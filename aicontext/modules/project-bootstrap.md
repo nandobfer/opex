@@ -47,6 +47,10 @@ auditado e publicado em `project-bootstrap-updated`) enquanto o bootstrap está 
    - visibilidade (padrão privado), contexto geral (objetivo e stack) e os **badges de tecnologia** ao vivo
      (`detectTechnologies`: sem acento e caixa, palavra inteira, aceita `.`/`#`/`+`, sem repetir, agrupado na ordem dos
      grupos);
+   - **Arquivos de referência** (opcional): seleção múltipla ou arrastar e soltar, com nome, tipo, tamanho, progresso,
+     remoção e nova tentativa. Envio em andamento (inclusive confirmação) ou com erro bloqueia **Enviar ao Agente de
+     Bootstrap** até concluir, reenviar ou remover o item. A tela vincula os arquivos confirmados ao enviar Informações;
+     depois, eles ficam disponíveis só para download em Informações, Provisionamento, Concluído e no resumo do cancelamento.
    - diretório no host (padrão `<raiz dos repositórios>/<nome>`; editável), conferido no host
      (`GET /api/project-bootstraps/check-directory`): inexistente/vazio segue, clone do mesmo repositório é reaproveitado,
      outro conteúdo ou outro remoto bloqueia;
@@ -117,6 +121,14 @@ aguardando ou com falha), com índice único parcial (`active_repo_unique`, cria
 - As instruções duráveis levam o contexto do dono e as tecnologias reconhecidas, então valem em toda tentativa e numa
   sessão nova. **Tentar novamente** sem sessão (o primeiro turno nem chegou ao agente, ex.: skill ausente) reenvia o prompt
   inicial; com sessão, pede que complete o que faltou ou continue de onde parou.
+- **OPE-231 — referências:** cada turno novo (inclusive após recriar a sessão ou voltar de um deploy com falha) assina os
+  downloads por 24 h. A reconexão acompanha o turno existente. O agente baixa todos para `/tmp/opex-bootstrap/<id>/`, fora
+  do repositório, lê antes de provisionar e relata na conversa o que aproveitou de cada arquivo, sem reproduzir conteúdo
+  sensível. O caminho local é distinto mesmo quando dois nomes são iguais. Se a assinatura falhar, a etapa falha e oferece
+  **Tentar novamente**; se o host não alcançar o endpoint ou não conseguir ler um formato, o agente pede ajuda antes de
+  continuar. A Saída da IA mostra o estado das ferramentas, omitindo seus argumentos e saídas quando há referências, pois
+  poderiam levar conteúdo ou links assinados. Ao concluir ou cancelar, a pasta temporária é removida em melhor esforço;
+  falhas dessa limpeza ficam no log do servidor e os arquivos permanecem no S3.
 
 ## Skills do host
 
@@ -154,6 +166,18 @@ só com bootstrap executando, aguardando ou com falha.
 
 - Coleções `project_bootstraps`, `project_bootstrap_tech_groups` e `project_bootstrap_technologies`; conversa em
   `agentic_events` (chave = id do bootstrap).
+- **Referências (OPE-231):** `project_bootstrap_files` guarda metadados; o navegador faz PUT direto no Storage S3.
+  `POST /api/project-bootstraps/files` reserva e assina o PUT por 15 minutos; `POST /api/project-bootstraps/files/[id]/complete`
+  verifica o tamanho real e promove `project-bootstrap/tmp/{id}/{nome}` para `project-bootstrap/files/{id}/{nome}`.
+  `GET /api/project-bootstraps/files/[id]` baixa e `DELETE` remove antes do vínculo. O início recebe `fileIds` e grava a
+  lista no bootstrap antes de iniciar o agente; o evento `project-bootstrap-updated` mantém o payload `{ id }`. Reservas
+  sem vínculo por 24 h são elegíveis para limpeza oportunista, disparada por novos uploads no máximo uma vez por hora.
+- Auditoria `ArquivoBootstrapProjeto`: confirmação com nome, tamanho e tipo; remoção de arquivo confirmado com nome e
+  tamanho. A auditoria do início registra nome e tamanho dos vinculados. Nunca inclui bytes ou URLs assinadas.
+- **Decisões do dono (30/11/2026, plano v1):** D1 substitui a rejeição por tipo da especificação: qualquer tipo é aceito;
+  recusam-se arquivos vazios e acima de 100 MB (o limite dos anexos da mesa). D2 mantém N arbitrário, sem teto de quantidade
+  ou de soma no formulário e no schema. D3 define o Storage S3 como fonte dos arquivos e download pelo agente via link
+  pré-assinado, com endpoint acessível a partir do host do OpenCode.
 - Auditoria (`BootstrapProjeto`, `TecnologiaBootstrap`, `GrupoTecnologiaBootstrap`) em início, conferência, conclusão,
   deploy com falha, nova tentativa, mensagem (só o tamanho, `mensagemCaracteres`: o texto pode trazer uma credencial),
   cancelamento e no catálogo. O `.env` nunca vai para log, evento ou auditoria.
@@ -164,5 +188,5 @@ só com bootstrap executando, aguardando ou com falha.
 
 Catálogo (`list_bootstrap_tech_catalog`, criar/editar grupo e tecnologia; remover é `destructive`), skills do agente
 (`get_bootstrap_agent_skills`, `set_bootstrap_agent_skills`) e consulta (`list_project_bootstraps`,
-`get_project_bootstrap`, que traz `comAmbiente`). **Não** há ferramenta para iniciar, retomar ou cancelar um bootstrap. O conteúdo das skills fica
+`get_project_bootstrap`, que traz `comAmbiente` e `arquivos` com nome e tamanho). **Não** há ferramenta para iniciar, retomar ou cancelar um bootstrap. O conteúdo das skills fica
 com as ferramentas de recursos do OpenCode.

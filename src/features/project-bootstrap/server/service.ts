@@ -1,4 +1,4 @@
-import { isValidObjectId } from "mongoose"
+import { isValidObjectId, Types } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
 import { loggerFor } from "@/lib/logger"
@@ -17,7 +17,8 @@ import type { DirectoryCheckDto, ProjectBootstrapDto, ProjectBootstrapPrefillDto
 import { getTechCatalog } from "./catalog"
 import { publishProjectBootstrap } from "./events"
 import { assertBootstrapColumns, checkRepoName, initialLinkColumns } from "./github"
-import { checkHostDirectory } from "./host"
+import { claimBootstrapFiles, loadClaimableBootstrapFiles, releaseBootstrapFiles, toBootstrapFileDto } from "./files"
+import { checkHostDirectory, removeBootstrapDownloads } from "./host"
 import { ProjectBootstrap, type IProjectBootstrap } from "./models"
 import { abortBootstrap, loadBootstrapDoc, resumeIfStale, startActivation } from "./runner"
 import { projectBootstrapBlockers } from "./settings"
@@ -75,6 +76,7 @@ export function toBootstrapDto(doc: IProjectBootstrap): ProjectBootstrapDto {
         result: doc.result ?? null,
         created: { repoUrl: created.repoUrl ?? `https://github.com/${doc.repo}`, projectId: created.projectId ?? null, centralId: created.centralId ?? null, environmentId: created.environmentId ?? null, deployId: created.deployId ?? null, port: created.port ?? null },
         deploys: (doc.deploys ?? []).map((item) => ({ deployId: item.deployId, attempt: item.attempt, status: item.status as "running" | "success" | "failed", error: item.error ?? null, at: new Date(item.at).toISOString() })),
+        files: (doc.files ?? []).map(toBootstrapFileDto),
         usage: { costUsd: doc.usage?.costUsd ?? 0, inputTokens: doc.usage?.inputTokens ?? 0, outputTokens: doc.usage?.outputTokens ?? 0 },
         startedAt: iso(doc.startedAt) ?? new Date().toISOString(),
         updatedAt: iso(doc.updatedAt) ?? new Date().toISOString(),
@@ -155,9 +157,14 @@ export async function startProjectBootstrap(input: ProjectBootstrapStartValues, 
     const mode = check.state === "existing" ? "existing" : "new"
     const branch = check.defaultBranch ?? "main"
     const visibility = mode === "existing" ? (check.private === false ? "public" : "private") : input.visibility
+    // Arquivos de referência (OPE-231): conferidos antes e vinculados ao id do bootstrap antes de criá-lo.
+    const files = await loadClaimableBootstrapFiles(input.fileIds)
     await dbConnect()
+    const bootstrapId = new Types.ObjectId()
+    await claimBootstrapFiles(files, bootstrapId.toString())
     // A trava `activeRepo` (índice único parcial) torna a reserva atômica: o segundo envio concorrente cai aqui.
     const createdDoc = await ProjectBootstrap.create({
+            _id: bootstrapId,
             repo,
             activeRepo: repo,
             owner: input.owner,
@@ -171,13 +178,16 @@ export async function startProjectBootstrap(input: ProjectBootstrapStartValues, 
             entryColumnKey: input.entryColumnKey,
             closedColumnKey: input.closedColumnKey,
             withEnvironment: input.withEnvironment !== false,
+            files,
             step: "provision",
             status: "running",
             phase: "turn",
             attempt: 1,
             stateAt: new Date(),
             heartbeatAt: new Date(),
-        }).catch((error: unknown) => {
+        }).catch(async (error: unknown) => {
+            // O bootstrap não nasceu: os arquivos voltam a ficar sem dono (podem ir num novo envio).
+            await releaseBootstrapFiles(bootstrapId.toString()).catch((release: unknown) => log.warn({ err: errorText(release) }, "[project-bootstrap] falha ao liberar os arquivos de referência"))
             if ((error as { code?: number }).code === 11000) throw new DomainError(409, `Já há um bootstrap em andamento para ${repo}.`, "BOOTSTRAP_ALREADY_RUNNING")
             throw error
         })
@@ -188,10 +198,10 @@ export async function startProjectBootstrap(input: ProjectBootstrapStartValues, 
         entidade: PROJECT_BOOTSTRAP_AUDIT_ENTITY,
         entidadeId: id,
         acao: AcaoAuditoria.CRIAR,
-        depois: { repositorio: repo, modo: mode === "new" ? "novo" : "existente", visibilidade: visibility, branch, diretorio: input.directory, comAmbiente: input.withEnvironment !== false, tecnologias: technologies.map((tech) => tech.name) },
+        depois: { repositorio: repo, modo: mode === "new" ? "novo" : "existente", visibilidade: visibility, branch, diretorio: input.directory, comAmbiente: input.withEnvironment !== false, tecnologias: technologies.map((tech) => tech.name), arquivos: files.map((file) => ({ nome: file.name, tamanho: file.size })) },
     })
     log.info({ bootstrapId: id, repo, mode }, "[project-bootstrap] bootstrap iniciado")
-    await startActivation(id, { kind: "turn", prompt: buildBootstrapPrompt({ owner: input.owner, name: input.name, context: input.context, technologies }), userText: input.context }, { previous: null })
+    await startActivation(id, { kind: "turn", prompt: buildBootstrapPrompt({ owner: input.owner, name: input.name, context: input.context, technologies, fileCount: files.length }), userText: input.context }, { previous: null })
     return toBootstrapDto(await load(id))
 }
 
@@ -215,7 +225,7 @@ export async function retryProjectBootstrap(id: string, actorId: string): Promis
     if (doc.step === "provision") {
         // Sem sessão, o primeiro turno nem chegou ao agente (ex.: skill ausente): recomeça pelo prompt inicial.
         const prompt = !doc.sessionId
-            ? buildBootstrapPrompt({ owner: doc.owner, name: doc.name, context: doc.context, technologies: doc.technologies ?? [] })
+            ? buildBootstrapPrompt({ owner: doc.owner, name: doc.name, context: doc.context, technologies: doc.technologies ?? [], fileCount: doc.files?.length ?? 0 })
             : doc.missing?.length
               ? buildMissingPrompt(doc.missing)
               : doc.status === "waiting"
@@ -243,6 +253,8 @@ export async function cancelProjectBootstrap(id: string, actorId: string): Promi
         await client?.session.interrupt({ sessionID: doc.sessionId }).catch(() => undefined)
     }
     abortBootstrap(id)
+    // Cópias baixadas pelo agente no host (acessório: os arquivos continuam no Storage S3 e no resumo).
+    if (doc.files?.length) await removeBootstrapDownloads(id)
     await prepareHub(id)
     publishWorkbenchEvent(id, { type: "notice", level: "warn", message: "Bootstrap cancelado pelo dono. Nada do que já foi criado foi apagado." })
     const created = doc.created ?? null

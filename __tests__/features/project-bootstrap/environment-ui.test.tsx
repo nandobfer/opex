@@ -11,6 +11,9 @@ const mocks = vi.hoisted(() => ({
     skills: { data: [] as { id: string; name: string; description: string | null; empty: boolean }[], isLoading: false, isError: false, error: null, refetch: vi.fn() },
     setEnvironment: vi.fn(),
     start: vi.fn(async (values: unknown) => ({ id: 'b'.repeat(24), values })),
+    fileIds: [] as string[],
+    uploadBlock: null as string | null,
+    clearSent: vi.fn(),
 }))
 
 vi.mock('framer-motion', () => framerMotionMock())
@@ -33,7 +36,7 @@ vi.mock('@/features/project-bootstrap/hooks/useBootstrapInfoForm', async () => {
     return {
         useBootstrapInfoForm: () => {
             const form = useRealForm({ defaultValues: { owner: 'org', name: 'plugin', visibility: 'private', context: 'Plugin', directory: '/home/u/code/plugin', entryColumnKey: 'todo', closedColumnKey: null, withEnvironment: true } })
-            return { form, owners: [], repoCheck: null, repoPending: false, detected: [], board: { columns: [], isLoading: false }, dirCheck: null, dirPending: false, markDirectoryEdited: vi.fn(), blockers: [], blockReason: null }
+            return { form, owners: [], repoCheck: null, repoPending: false, detected: [], board: { columns: [], isLoading: false }, dirCheck: null, dirPending: false, markDirectoryEdited: vi.fn(), blockers: [], blockReason: mocks.uploadBlock, files: { items: [], onFiles: vi.fn(), onRetry: vi.fn(), onRemove: vi.fn(), fileIds: mocks.fileIds, blockReason: mocks.uploadBlock, clearSent: mocks.clearSent } }
         },
     }
 })
@@ -48,11 +51,13 @@ import type { ProjectBootstrapDto } from '@/features/project-bootstrap/types'
 
 const CREATED = { repoUrl: 'https://github.com/org/plugin', projectId: 'p'.repeat(24), centralId: 'c'.repeat(24), environmentId: null, deployId: null, port: null }
 const dto = (extra: Partial<ProjectBootstrapDto>) =>
-    ({ id: 'b1', repo: 'org/plugin', visibility: 'private', branch: 'main', directory: '/home/u/code/plugin', step: 'provision', status: 'running', phase: 'turn', withEnvironment: true, created: CREATED, deploys: [], result: null, error: null, notice: null, pendingForms: [], pendingPermissions: [], running: true, ...extra }) as unknown as ProjectBootstrapDto
+    ({ id: 'b1', repo: 'org/plugin', visibility: 'private', branch: 'main', directory: '/home/u/code/plugin', step: 'provision', status: 'running', phase: 'turn', withEnvironment: true, created: CREATED, deploys: [], result: null, error: null, notice: null, pendingForms: [], pendingPermissions: [], running: true, files: [], ...extra }) as unknown as ProjectBootstrapDto
 
 afterEach(() => cleanup())
 beforeEach(() => {
     vi.clearAllMocks()
+    mocks.fileIds = []
+    mocks.uploadBlock = null
     mocks.skills.data = [{ id: 'bootstrap-docker', name: 'bootstrap-docker', description: 'Dockeriza', empty: false }]
 })
 
@@ -66,6 +71,26 @@ describe('etapa 1', () => {
             fireEvent.click(screen.getByRole('button', { name: /Enviar ao Agente de Bootstrap/ }))
         })
         expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ withEnvironment: false }))
+    })
+
+    it('OPE-231: tem a seção de arquivos de referência e envia os ids prontos, tirando-os da fila no sucesso', async () => {
+        mocks.fileIds = ['f'.repeat(24)]
+        render(<BootstrapInfoForm initialRepo="org/plugin" />)
+        expect(screen.getByText('Arquivos de referência')).toBeTruthy()
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: /Enviar ao Agente de Bootstrap/ }))
+        })
+        expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ fileIds: ['f'.repeat(24)] }))
+        expect(mocks.clearSent).toHaveBeenCalled()
+    })
+
+    it('OPE-231: desabilita o envio enquanto os arquivos sobem', () => {
+        mocks.uploadBlock = 'Aguarde o envio dos arquivos'
+        render(<BootstrapInfoForm initialRepo="org/plugin" />)
+        const submit = screen.getByRole('button', { name: /Enviar ao Agente de Bootstrap/ })
+        expect(submit.hasAttribute('disabled')).toBe(true)
+        expect(screen.getByText(mocks.uploadBlock)).toBeTruthy()
+        expect(mocks.start).not.toHaveBeenCalled()
     })
 })
 

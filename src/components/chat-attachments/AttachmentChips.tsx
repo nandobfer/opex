@@ -4,6 +4,7 @@ import { createElement } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { AlertCircle, RotateCw, X } from "lucide-react"
 import { formatAttachmentSize } from "@/lib/attachments"
+import { CHAT_FILE_KIND_LABELS } from "@/lib/chat-files/kind"
 import { cn } from "@/lib/utils"
 import type { ChatUploadItem } from "@/hooks/useChatUploads"
 import { fileIcon } from "./file-icons"
@@ -12,10 +13,13 @@ interface AttachmentChipsProps {
     items: ChatUploadItem[]
     onRetry: (localId: string) => void
     onRemove: (localId: string) => void
+    /** Mostra o tipo antes do tamanho (ex.: "PDF · 1,2 MB"); padrão: só o tamanho. */
+    showType?: boolean
+    disabled?: boolean
 }
 
 /** Arquivos da próxima mensagem: miniatura ou ícone, progresso do envio, erro com nova tentativa. */
-export function AttachmentChips({ items, onRetry, onRemove }: AttachmentChipsProps) {
+export function AttachmentChips({ items, onRetry, onRemove, showType = false, disabled }: AttachmentChipsProps) {
     return (
         <AnimatePresence initial={false}>
             {items.length > 0 && (
@@ -62,16 +66,17 @@ export function AttachmentChips({ items, onRetry, onRemove }: AttachmentChipsPro
                                             </span>
                                         </span>
                                     ) : (
-                                        <span className="block text-[10px] text-muted-foreground">{item.status === "uploading" ? `Enviando… ${item.progress}%` : item.status === "confirming" ? "Confirmando…" : formatAttachmentSize(item.size)}</span>
+                                        <span className="block text-[10px] text-muted-foreground">{item.status === "uploading" ? `Enviando… ${item.progress}%` : item.status === "confirming" ? "Confirmando…" : showType ? `${CHAT_FILE_KIND_LABELS[item.kind]} · ${formatAttachmentSize(item.size)}` : formatAttachmentSize(item.size)}</span>
                                     )}
                                 </span>
                                 {item.status === "error" && (
-                                    <button type="button" onClick={() => onRetry(item.localId)} aria-label={`Enviar ${item.name} de novo`} title="Tentar novamente" className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+                                    <button type="button" disabled={disabled} onClick={() => onRetry(item.localId)} aria-label={`Enviar ${item.name} de novo`} title="Tentar novamente" className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground">
                                         <RotateCw className="h-3.5 w-3.5" aria-hidden />
                                     </button>
                                 )}
                                 <button
                                     type="button"
+                                    disabled={disabled}
                                     onClick={() => onRemove(item.localId)}
                                     aria-label={`Remover ${item.name}`}
                                     className="absolute right-1 top-1 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"

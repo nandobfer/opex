@@ -25,9 +25,9 @@ const mocks = vi.hoisted(() => ({
     skillListFails: false,
     probe: { outcome: 'attached', follow: true, message: null as string | null },
     settings: { enabled: true, agent: { agent: null, model: 'anthropic/claude', variant: null, fallbacks: [] }, timeoutMinutes: 60, instructions: '', skills: ['bootstrap-docker'] },
-    recordAudit: vi.fn(async (_input: unknown) => {}),
-    publishAppEvent: vi.fn(async (_event: string, _payload: unknown) => {}),
-    publishWorkbenchEvent: vi.fn((_id: string, _event: unknown) => {}),
+    recordAudit: vi.fn<(input: unknown) => Promise<void>>(async () => {}),
+    publishAppEvent: vi.fn<(event: string, payload: unknown) => Promise<void>>(async () => {}),
+    publishWorkbenchEvent: vi.fn<(id: string, event: unknown) => void>(),
     client: {
         session: {
             get: vi.fn(async () => ({ id: 'sess-1' })),
@@ -49,6 +49,14 @@ const mocks = vi.hoisted(() => ({
     envText: null as string | null,
     createGate: null as { arrive: () => Promise<void> } | null,
     savedEnv: { name: 'app', slug: 'app', source: { projectName: 'app' }, limits: null, composeOverrides: null } as Record<string, unknown>,
+    /** Arquivos de referência (OPE-231): os prontos para o envio, os vínculos e os links gerados. */
+    claimable: [] as { id: string; name: string; mediaType: string; size: number }[],
+    claims: [] as string[],
+    released: [] as string[],
+    linkSeq: 0,
+    linkFails: false,
+    linkCalls: 0,
+    removeDownloadsOk: true,
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.recordAudit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', EXECUTAR: 'EXECUTAR' } }))
@@ -80,6 +88,26 @@ vi.mock('@/features/project-bootstrap/server/host', () => ({
     }),
     readBootstrapEnv: vi.fn(async () => mocks.envText ?? `MONGODB_URI=mongodb://app:${SECRET}@mongo/app\n`),
     checkHostDirectory: vi.fn(async () => ({ path: '/home/u/code/app', kind: 'free', reason: null, message: 'A pasta não existe: será criada.' })),
+    removeBootstrapDownloads: vi.fn(async () => {
+        mocks.calls.push('rm-downloads')
+        return mocks.removeDownloadsOk
+    }),
+}))
+vi.mock('@/features/project-bootstrap/server/files', () => ({
+    loadClaimableBootstrapFiles: vi.fn(async (ids: string[] | undefined) => (ids ?? []).map((id) => mocks.claimable.find((file) => file.id === id)!)),
+    claimBootstrapFiles: vi.fn(async (files: unknown[], bootstrapId: string) => {
+        if (files.length) mocks.claims.push(bootstrapId)
+    }),
+    releaseBootstrapFiles: vi.fn(async (bootstrapId: string) => {
+        mocks.released.push(bootstrapId)
+    }),
+    toBootstrapFileDto: (file: { id: string; name: string; mediaType: string; size: number }) => ({ ...file, kind: 'pdf', url: `/api/project-bootstraps/files/${file.id}` }),
+    referenceFilesForAgent: vi.fn(async (bootstrapId: string, files: { name: string; mediaType: string; size: number }[] | undefined) => {
+        mocks.linkCalls += 1
+        if (mocks.linkFails && files?.length) throw Object.assign(new Error('Não foi possível gerar o link do arquivo de referência "manual.pdf" no Storage S3'), { status: 502 })
+        const downloadDir = `/tmp/opex-bootstrap/${bootstrapId}`
+        return { downloadDir, entries: (files ?? []).map((file, index) => ({ ...file, kind: 'pdf', path: `${downloadDir}/0${index + 1}-${file.name}`, url: `https://s3.local/${file.name}?sig=${++mocks.linkSeq}` })) }
+    }),
 }))
 vi.mock('@/features/project-bootstrap/server/github', () => ({
     checkRepoName: vi.fn(async () => ({ repo: 'org/app', state: 'free', blocked: false, message: 'Nome livre', defaultBranch: null, private: null, bootstrapId: null })),
@@ -270,6 +298,13 @@ beforeEach(() => {
     mocks.hostSkills = [{ id: 'bootstrap-docker', name: 'bootstrap-docker' }]
     mocks.skillListFails = false
     mocks.probe = { outcome: 'attached', follow: true, message: null }
+    mocks.claimable = []
+    mocks.claims = []
+    mocks.released = []
+    mocks.linkSeq = 0
+    mocks.linkFails = false
+    mocks.linkCalls = 0
+    mocks.removeDownloadsOk = true
     vi.clearAllMocks()
 })
 
@@ -686,5 +721,102 @@ describe('achados da revisão (v5, rodada 1)', () => {
         await expect(startProjectBootstrap(input, 'local')).rejects.toMatchObject({ status: 400, code: 'COLUMN_NOT_FOUND' })
         expect(docs()).toHaveLength(0)
         expect(mocks.turns).toHaveLength(0)
+    })
+})
+
+describe('arquivos de referência (OPE-231)', () => {
+    const FILES = [
+        { id: 'a'.repeat(24), name: 'manual.pdf', mediaType: 'application/pdf', size: 2048 },
+        { id: 'b'.repeat(24), name: 'exemplo.ts', mediaType: 'text/plain', size: 512 },
+    ]
+    const input = { owner: 'org', name: 'app', visibility: 'private' as const, context: 'API', directory: '/home/u/code/app', entryColumnKey: 'todo', closedColumnKey: null, withEnvironment: true }
+    const instructionsAt = (index: number) => (mocks.client.session.instructions.entry.put.mock.calls as unknown as [{ value: string }][])[index]![0].value
+
+    it('o envio vincula os arquivos, grava a lista, audita só nome e tamanho e o agente recebe caminho e link de cada um', async () => {
+        mocks.claimable = FILES
+        const dto = await startProjectBootstrap({ ...input, fileIds: FILES.map((file) => file.id) }, 'local')
+        await settle()
+        expect(mocks.claims).toEqual([dto.id])
+        expect(dto.files.map((file) => file.name)).toEqual(['manual.pdf', 'exemplo.ts'])
+        expect(current(dto.id).files).toEqual(FILES)
+        expect(mocks.recordAudit).toHaveBeenCalledWith(expect.objectContaining({ acao: 'CRIAR', depois: expect.objectContaining({ arquivos: [{ nome: 'manual.pdf', tamanho: 2048 }, { nome: 'exemplo.ts', tamanho: 512 }] }) }))
+        const instructions = instructionsAt(0)
+        expect(instructions).toContain('## Arquivos de referência do dono')
+        expect(instructions).toContain(`/tmp/opex-bootstrap/${dto.id}/01-manual.pdf`)
+        expect(instructions).toContain('https://s3.local/exemplo.ts?sig=2')
+        expect(instructions).toContain('Baixe TODOS')
+        expect(mocks.turns[0]!.text).toContain('Comece baixando e lendo os 2 arquivos de referência')
+        // Concluído: a pasta baixada no host é apagada (o S3 continua com os arquivos).
+        expect(mocks.calls.at(-1)).toBe('rm-downloads')
+        expect(current(dto.id)).toMatchObject({ status: 'done' })
+    })
+
+    it('sem arquivos, nada muda: nem seção nas instruções, nem vínculo, nem limpeza no host', async () => {
+        const dto = await startProjectBootstrap(input, 'local')
+        await settle()
+        expect(dto.files).toEqual([])
+        expect(mocks.claims).toEqual([])
+        expect(instructionsAt(0)).not.toContain('Arquivos de referência')
+        expect(mocks.turns[0]!.text).toContain('Comece pelas conferências de "Antes de começar".')
+        expect(mocks.calls).not.toContain('rm-downloads')
+    })
+
+    it('envio recusado pela trava do repositório devolve os arquivos para sem dono', async () => {
+        seed({ activeRepo: 'org/app' })
+        mocks.claimable = FILES
+        await expect(startProjectBootstrap({ ...input, fileIds: FILES.map((file) => file.id) }, 'local')).rejects.toMatchObject({ status: 409, code: 'BOOTSTRAP_ALREADY_RUNNING' })
+        expect(mocks.released).toEqual(mocks.claims)
+        expect(mocks.released).toHaveLength(1)
+    })
+
+    it('Tentar novamente e a volta do deploy com falha mantêm os arquivos com links novos', async () => {
+        const id = seed({ status: 'failed', sessionId: 'sess-1', files: FILES })
+        mocks.deployQueue = ['failed', 'success']
+        await retryProjectBootstrap(id, 'local')
+        await settle()
+        expect(mocks.linkCalls).toBe(2)
+        expect(instructionsAt(0)).toContain('manual.pdf?sig=1')
+        expect(instructionsAt(1)).toContain('manual.pdf?sig=3')
+        expect(current(id)).toMatchObject({ status: 'done', files: FILES })
+    })
+
+    it('sem o link de algum arquivo, a etapa 2 falha antes do turno (o agente precisa de todos)', async () => {
+        mocks.linkFails = true
+        const id = seed({ files: FILES })
+        await startActivation(id, { kind: 'turn', prompt: 'Provisione' }, { previous: null })
+        await settle()
+        expect(mocks.calls).not.toContain('turn')
+        expect(current(id)).toMatchObject({ status: 'failed', error: expect.stringContaining('Storage S3') })
+    })
+
+    it('repõe as instruções com todas as referências quando a sessão antiga precisa ser recriada', async () => {
+        mocks.client.session.get.mockRejectedValueOnce(new Error('Sessão removida'))
+        const id = seed({ status: 'failed', sessionId: 'sess-perdida', files: FILES })
+        await retryProjectBootstrap(id, 'local')
+        await settle()
+        expect(mocks.client.session.create).toHaveBeenCalledOnce()
+        expect(instructionsAt(0)).toContain('manual.pdf?sig=1')
+        expect(instructionsAt(0)).toContain('exemplo.ts?sig=2')
+        expect(current(id)).toMatchObject({ sessionId: 'sess-1', files: FILES })
+    })
+
+    it('reconectar não gera links nem regrava as instruções', async () => {
+        const id = seed({ sessionId: 'sess-1', files: FILES, turnStartedAt: new Date(), heartbeatAt: new Date(0), stateAt: new Date(0), activationId: 'velha' })
+        await resumeIfStale(current(id) as never)
+        await settle()
+        expect(mocks.linkCalls).toBe(0)
+        expect(mocks.client.session.instructions.entry.put).not.toHaveBeenCalled()
+    })
+
+    it('a limpeza da pasta no host é acessória: falhar não derruba a conclusão; cancelar também limpa', async () => {
+        mocks.removeDownloadsOk = false
+        const id = seed({ files: FILES })
+        await startActivation(id, { kind: 'turn', prompt: 'Provisione' }, { previous: null })
+        await settle()
+        expect(current(id)).toMatchObject({ status: 'done' })
+        mocks.calls = []
+        const open = seed({ repo: 'org/outro', status: 'failed', files: FILES })
+        await cancelProjectBootstrap(open, 'local')
+        expect(mocks.calls).toContain('rm-downloads')
     })
 })

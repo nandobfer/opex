@@ -50,6 +50,8 @@ export const PROJECT_BOOTSTRAP_UPDATED_EVENT = "project-bootstrap-updated"
 export const PROJECT_BOOTSTRAP_CATALOG_UPDATED_EVENT = "project-bootstrap-catalog-updated"
 
 export const PROJECT_BOOTSTRAP_AUDIT_ENTITY = "BootstrapProjeto"
+/** Arquivos de referência da etapa 1 (envio e remoção: só nome, tamanho e tipo, nunca o conteúdo). */
+export const PROJECT_BOOTSTRAP_FILE_AUDIT_ENTITY = "ArquivoBootstrapProjeto"
 export const PROJECT_BOOTSTRAP_TECH_AUDIT_ENTITY = "TecnologiaBootstrap"
 export const PROJECT_BOOTSTRAP_TECH_GROUP_AUDIT_ENTITY = "GrupoTecnologiaBootstrap"
 

@@ -9,6 +9,7 @@ import { submitBlockReason } from "../form-state"
 import { defaultBootstrapDirectory, isValidRepoName, isValidRepoOwner, parseRepoInput, repoFullName } from "../repo-name"
 import { projectBootstrapStartSchema, type ProjectBootstrapStartInput, type ProjectBootstrapStartValues } from "../schemas"
 import { detectTechnologies } from "../tech-detect"
+import { useBootstrapFiles } from "./useBootstrapFiles"
 import { useDebouncedValue } from "./useDebouncedValue"
 import { useBootstrapPrefill, useDirectoryCheck, useRepoCheck, useRepoOwners, useTechCatalog } from "./useProjectBootstrap"
 
@@ -23,12 +24,13 @@ export function useBootstrapInfoForm(initialRepo: string) {
     const form = useForm<ProjectBootstrapStartInput, unknown, ProjectBootstrapStartValues>({
         resolver: zodResolver(projectBootstrapStartSchema),
         mode: "onChange",
-        defaultValues: { owner: parsed.owner ?? "", name: parsed.name, visibility: "private", context: "", directory: "", entryColumnKey: "", closedColumnKey: null, withEnvironment: true },
+        defaultValues: { owner: parsed.owner ?? "", name: parsed.name, visibility: "private", context: "", directory: "", entryColumnKey: "", closedColumnKey: null, withEnvironment: true, fileIds: [] },
     })
     const prefill = useBootstrapPrefill()
     const owners = useRepoOwners()
     const catalog = useTechCatalog()
     const board = useTaskBoard()
+    const files = useBootstrapFiles()
     const [owner, name, context, directory, visibility] = useWatch({ control: form.control, name: ["owner", "name", "context", "directory", "visibility"] })
     const directoryEdited = useRef(false)
     const columnsApplied = useRef(false)
@@ -69,6 +71,7 @@ export function useBootstrapInfoForm(initialRepo: string) {
         blockers: blockers.length,
         repo: { loading: !repoReady ? false : repoPending || repoCheck.isFetching, check: repoReady ? (repoCheck.data ?? null) : null, error: repoCheck.error ? apiErrorMessage(repoCheck.error, "Não foi possível conferir o nome no GitHub") : !repoReady ? "Informe o dono e um nome de repositório válido." : null },
         directory: { loading: dirPending || dirCheck.isFetching, check: dirCheck.data ?? null, error: dirCheck.error ? apiErrorMessage(dirCheck.error, "Não foi possível conferir a pasta no host") : null },
+        uploads: files.blockReason,
     })
 
     return {
@@ -76,6 +79,7 @@ export function useBootstrapInfoForm(initialRepo: string) {
         prefill,
         owners,
         board,
+        files,
         detected,
         blockers,
         blockReason,

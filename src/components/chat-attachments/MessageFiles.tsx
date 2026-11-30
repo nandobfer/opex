@@ -9,7 +9,7 @@ import { formatAttachmentSize } from "@/lib/attachments"
 import { withBasePath } from "@/lib/base-path"
 import { cn } from "@/lib/utils"
 import { SAFE_AREA_INSET_6 } from "@/components/ui/safe-area"
-import type { ChatFileDto } from "@/lib/chat-files/kind"
+import { CHAT_FILE_KIND_LABELS, type ChatFileDto } from "@/lib/chat-files/kind"
 import { fileIcon } from "./file-icons"
 
 /** Rota de download: a própria `url` do arquivo com `?download=1`. */
@@ -24,11 +24,11 @@ const defaultHref: FileHref = (file, download) => withBasePath(download ? downlo
  * Arquivos de uma mensagem do usuário: imagens em miniatura (ampliam ao clicar) e os demais para
  * baixar. `fileHref` troca a rota quando ela depende do contexto (ex.: Agente Opex do portal).
  */
-export function MessageFiles({ files, align = "end", className, fileHref = defaultHref }: { files: ChatFileDto[]; align?: "start" | "end"; className?: string; fileHref?: FileHref }) {
+export function MessageFiles({ files, align = "end", className, fileHref = defaultHref, downloadOnly = false }: { files: ChatFileDto[]; align?: "start" | "end"; className?: string; fileHref?: FileHref; downloadOnly?: boolean }) {
     const [zoomed, setZoomed] = useState<ChatFileDto | null>(null)
     if (!files.length) return null
-    const images = files.filter((file) => file.kind === "image")
-    const others = files.filter((file) => file.kind !== "image")
+    const images = downloadOnly ? [] : files.filter((file) => file.kind === "image")
+    const others = downloadOnly ? files : files.filter((file) => file.kind !== "image")
 
     return (
         <div className={cn("flex max-w-[85%] flex-col gap-1.5", align === "end" ? "items-end" : "items-start", className)}>
@@ -59,7 +59,7 @@ export function MessageFiles({ files, align = "end", className, fileHref = defau
                 >
                     {createElement(fileIcon(file.kind), { className: "h-4 w-4 shrink-0 text-primary", "aria-hidden": true })}
                     <span className="min-w-0 truncate font-medium">{file.name}</span>
-                    <span className="shrink-0 text-[10px] text-muted-foreground">{formatAttachmentSize(file.size)}</span>
+                    <span className="shrink-0 text-[10px] text-muted-foreground">{downloadOnly ? `${CHAT_FILE_KIND_LABELS[file.kind]} · ` : ""}{formatAttachmentSize(file.size)}</span>
                     <Download className="h-3.5 w-3.5 shrink-0 text-muted-foreground group-hover:text-foreground" aria-hidden />
                 </a>
             ))}

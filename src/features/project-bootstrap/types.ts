@@ -1,4 +1,5 @@
 import type { OpencodeFormDto, OpencodePermissionDto } from "@/lib/ai/opencode-events"
+import type { ChatFileDto } from "@/lib/chat-files/kind"
 import type { AiFeatureAvailability } from "@/features/ai/types"
 import type { ReconnectOutcome } from "@/features/agentic/reconnect"
 import type { ProjectBootstrapStatus, ProjectBootstrapStep } from "./constants"
@@ -65,6 +66,8 @@ export interface ProjectBootstrapDto {
     result: BootstrapResult | null
     created: BootstrapCreatedDto
     deploys: BootstrapDeployDto[]
+    /** Arquivos de referência enviados na etapa 1 (OPE-231), só leitura depois do envio. */
+    files: ChatFileDto[]
     usage: { costUsd: number; inputTokens: number; outputTokens: number }
     startedAt: string
     updatedAt: string

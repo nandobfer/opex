@@ -5,6 +5,7 @@ import { useTaskBoard } from "@/features/tasks/hooks/useTaskBoard"
 import { useTechCatalog } from "../../hooks/useProjectBootstrap"
 import type { DetectedTechGroup } from "../../tech-detect"
 import type { ProjectBootstrapDto } from "../../types"
+import { ReferenceFilesList } from "../ReferenceFilesList"
 import { TechBadges } from "../TechBadges"
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -49,6 +50,9 @@ export function InfoPanel({ bootstrap }: { bootstrap: ProjectBootstrapDto }) {
             </Row>
             <Row label="Tecnologias">
                 <TechBadges groups={groups} emptyText="Nenhuma tecnologia reconhecida no contexto." />
+            </Row>
+            <Row label="Arquivos de referência">
+                <ReferenceFilesList files={bootstrap.files} emptyText="Nenhum arquivo de referência enviado." />
             </Row>
         </dl>
     )
