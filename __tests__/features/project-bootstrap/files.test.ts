@@ -16,6 +16,10 @@ const mocks = vi.hoisted(() => ({
     deleted: [] as string[],
     linkFails: false,
     links: 0,
+    bootstraps: new Set<string>(),
+    object: null as null | { body: ReadableStream<Uint8Array>; contentLength: number; contentRange?: string; acceptRanges?: string },
+    objectError: null as null | 'not_found' | 'unavailable',
+    objectCalls: [] as { key: string; options: unknown }[],
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.recordAudit, AcaoAuditoria: { CRIAR: 'CRIAR', EXCLUIR: 'EXCLUIR', ATUALIZAR: 'ATUALIZAR' } }))
@@ -27,7 +31,11 @@ vi.mock('@/lib/storage/s3', () => ({
         mocks.links += 1
         return `https://s3.local/get/${key}?sig=${mocks.links}`
     }),
-    getFileObject: vi.fn(),
+    getFileObject: vi.fn(async (key: string, options: unknown) => {
+        mocks.objectCalls.push({ key, options })
+        if (mocks.objectError) throw new Error(mocks.objectError)
+        return { contentType: 'application/pdf', lastModified: undefined, etag: undefined, contentRange: undefined, acceptRanges: undefined, ...mocks.object }
+    }),
     headFile: vi.fn(async () => {
         if (mocks.headFails) throw Object.assign(new Error('NotFound'), { name: 'NotFound' })
         return mocks.head
@@ -36,15 +44,16 @@ vi.mock('@/lib/storage/s3', () => ({
     deleteFile: vi.fn(async (key: string) => {
         mocks.deleted.push(key)
     }),
-    storageErrorInfo: () => ({ kind: mocks.headFails ?? 'unavailable', httpStatus: 404, code: 'NotFound' }),
+    storageErrorInfo: () => ({ kind: mocks.objectError ?? mocks.headFails ?? 'unavailable', httpStatus: 404, code: 'NotFound' }),
 }))
 vi.mock('@/features/project-bootstrap/server/models', () => ({
     get ProjectBootstrapFile() {
         return mocks.store
     },
+    ProjectBootstrap: { exists: async (filter: { _id: string }) => (mocks.bootstraps.has(String(filter._id)) ? { _id: filter._id } : null) },
 }))
 
-import { claimBootstrapFiles, cleanupPendingBootstrapFiles, completeBootstrapFile, deletePendingBootstrapFile, loadClaimableBootstrapFiles, referenceFilesForAgent, releaseBootstrapFiles, reserveBootstrapFile } from '@/features/project-bootstrap/server/files'
+import { bootstrapFileContent, claimBootstrapFiles, cleanupPendingBootstrapFiles, completeBootstrapFile, deletePendingBootstrapFile, loadClaimableBootstrapFiles, referenceFilesForAgent, releaseBootstrapFiles, reserveBootstrapFile } from '@/features/project-bootstrap/server/files'
 import { BOOTSTRAP_FILES_LIMITS } from '@/features/project-bootstrap/files'
 import { checkFiles } from '@/hooks/useChatUploads'
 
@@ -65,6 +74,10 @@ beforeEach(() => {
     mocks.deleted = []
     mocks.linkFails = false
     mocks.links = 0
+    mocks.bootstraps = new Set()
+    mocks.object = null
+    mocks.objectError = null
+    mocks.objectCalls = []
     vi.clearAllMocks()
 })
 
@@ -162,5 +175,81 @@ describe('entrega ao agente (D3)', () => {
         mocks.linkFails = true
         await expect(referenceFilesForAgent(bootstrapId, [{ id: a, name: 'a.pdf', mediaType: 'application/pdf', size: 2048 }])).rejects.toMatchObject({ status: 502, code: 'BOOTSTRAP_FILE_LINK_FAILED' })
         expect(await referenceFilesForAgent(bootstrapId, [])).toEqual({ entries: [], downloadDir: `/tmp/opex-bootstrap/${bootstrapId}` })
+    })
+})
+
+describe('envio interrompido entre o vínculo e a criação do bootstrap (F1)', () => {
+    const lost = '9'.repeat(24)
+    const old = () => new Date(Date.now() - 11 * 60 * 1000)
+
+    it('a limpeza libera o vínculo vencido sem bootstrap; os arquivos voltam a ser usáveis e removíveis', async () => {
+        // O envio vincula e o processo cai antes do `ProjectBootstrap.create` (nenhum bootstrap com esse id).
+        const a = readyFile('a.pdf')
+        await claimBootstrapFiles(await loadClaimableBootstrapFiles([a]), lost)
+        await expect(deletePendingBootstrapFile(a, 'local')).rejects.toMatchObject({ status: 409 })
+        rows().find((row) => String(row._id) === a)!.claimedAt = old()
+        const live = readyFile('b.pdf', { bootstrapId: 'c'.repeat(24), claimedAt: old() })
+        mocks.bootstraps.add('c'.repeat(24))
+        await cleanupPendingBootstrapFiles()
+        expect(rows().find((row) => String(row._id) === a)).toMatchObject({ bootstrapId: null, claimedAt: null })
+        expect(rows().find((row) => String(row._id) === live)!.bootstrapId).toBe('c'.repeat(24))
+        expect(await loadClaimableBootstrapFiles([a])).toHaveLength(1)
+        await deletePendingBootstrapFile(a, 'local')
+        expect(rows().some((row) => String(row._id) === a)).toBe(false)
+    })
+
+    it('órfão antigo (mais de 24 h) é liberado e apagado na mesma limpeza', async () => {
+        const createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000)
+        const orphan = readyFile('velho.pdf', { bootstrapId: lost, claimedAt: old(), createdAt })
+        expect(await cleanupPendingBootstrapFiles()).toEqual({ removed: 1, failed: 0 })
+        expect(rows().some((row) => String(row._id) === orphan)).toBe(false)
+    })
+
+    it('reenviar com o mesmo arquivo depois do lease reaproveita o órfão; dentro do lease, o vínculo é respeitado', async () => {
+        const recent = readyFile('recente.pdf', { bootstrapId: lost, claimedAt: new Date() })
+        await expect(loadClaimableBootstrapFiles([recent])).rejects.toMatchObject({ status: 400 })
+        rows().find((row) => String(row._id) === recent)!.claimedAt = old()
+        expect(await loadClaimableBootstrapFiles([recent])).toEqual([{ id: recent, name: 'recente.pdf', mediaType: 'application/pdf', size: 2048 }])
+    })
+})
+
+describe('download do arquivo (F2)', () => {
+    const body = () => new ReadableStream<Uint8Array>({ start: (controller) => (controller.enqueue(new TextEncoder().encode('conteúdo do manual')), controller.close()) })
+
+    it('arquivo inteiro: 200, sempre como anexo, com tamanho e o corpo do storage', async () => {
+        const id = readyFile('manual da marca.pdf')
+        mocks.object = { body: body(), contentLength: 19 }
+        const response = await bootstrapFileContent(id)
+        expect(response.status).toBe(200)
+        expect(mocks.objectCalls).toEqual([{ key: `project-bootstrap/files/${id}/manual da marca.pdf`, options: {} }])
+        expect(response.headers.get('content-disposition')).toBe(`attachment; filename*=UTF-8''${encodeURIComponent('manual da marca.pdf')}`)
+        expect(response.headers.get('content-type')).toBe('application/octet-stream')
+        expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+        expect(response.headers.get('content-length')).toBe('19')
+        expect(response.headers.get('accept-ranges')).toBe('bytes')
+        expect(await response.text()).toBe('conteúdo do manual')
+    })
+
+    it('com Range: repassa o pedido e responde 206 com Content-Range', async () => {
+        const id = readyFile('video.mp4')
+        mocks.object = { body: body(), contentLength: 5, contentRange: 'bytes 0-4/19', acceptRanges: 'bytes' }
+        const response = await bootstrapFileContent(id, 'bytes=0-4')
+        expect(mocks.objectCalls[0]!.options).toEqual({ range: 'bytes=0-4' })
+        expect(response.status).toBe(206)
+        expect(response.headers.get('content-range')).toBe('bytes 0-4/19')
+        expect(response.headers.get('content-length')).toBe('5')
+    })
+
+    it('objeto ausente vira 404; storage indisponível vira 502; arquivo não confirmado ou id inválido, 404', async () => {
+        const id = readyFile('a.pdf')
+        mocks.objectError = 'not_found'
+        await expect(bootstrapFileContent(id)).rejects.toMatchObject({ status: 404, code: 'BOOTSTRAP_FILE_NOT_FOUND' })
+        mocks.objectError = 'unavailable'
+        await expect(bootstrapFileContent(id)).rejects.toMatchObject({ status: 502, code: 'BOOTSTRAP_FILE_STORAGE_UNAVAILABLE' })
+        mocks.objectError = null
+        const pending = readyFile('b.pdf', { ready: false })
+        await expect(bootstrapFileContent(pending)).rejects.toMatchObject({ status: 404 })
+        await expect(bootstrapFileContent('nao-e-id')).rejects.toMatchObject({ status: 404 })
+        expect(mocks.objectCalls).toHaveLength(2)
     })
 })

@@ -172,6 +172,9 @@ só com bootstrap executando, aguardando ou com falha.
   `GET /api/project-bootstraps/files/[id]` baixa e `DELETE` remove antes do vínculo. O início recebe `fileIds` e grava a
   lista no bootstrap antes de iniciar o agente; o evento `project-bootstrap-updated` mantém o payload `{ id }`. Reservas
   sem vínculo por 24 h são elegíveis para limpeza oportunista, disparada por novos uploads no máximo uma vez por hora.
+  Os arquivos são vinculados (`bootstrapId` + `claimedAt`) antes de criar o bootstrap; se o processo cair entre as duas
+  gravações, o vínculo com mais de 10 minutos cujo bootstrap não existe é liberado (`reconcileOrphanBootstrapFiles`) pela
+  mesma limpeza e por um novo envio com esses arquivos, que voltam a ser reutilizáveis, removíveis e sujeitos às 24 h.
 - Auditoria `ArquivoBootstrapProjeto`: confirmação com nome, tamanho e tipo; remoção de arquivo confirmado com nome e
   tamanho. A auditoria do início registra nome e tamanho dos vinculados. Nunca inclui bytes ou URLs assinadas.
 - **Decisões do dono (30/11/2026, plano v1):** D1 substitui a rejeição por tipo da especificação: qualquer tipo é aceito;

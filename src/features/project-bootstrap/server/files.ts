@@ -18,7 +18,7 @@ import {
     bootstrapHostFileName,
     type ReferenceFileEntry,
 } from "../files"
-import { ProjectBootstrapFile, type IProjectBootstrapFile, type ProjectBootstrapFileRef } from "./models"
+import { ProjectBootstrap, ProjectBootstrapFile, type IProjectBootstrapFile, type ProjectBootstrapFileRef } from "./models"
 
 /**
  * Arquivos de referência do bootstrap (OPE-231) — SOMENTE servidor. O binário vai direto do navegador ao
@@ -28,6 +28,8 @@ import { ProjectBootstrapFile, type IProjectBootstrapFile, type ProjectBootstrap
  */
 
 const FALLBACK_MIME = "application/octet-stream"
+/** Vínculo sem bootstrap criado depois disso é tratado como envio interrompido (o create vem logo após o vínculo). */
+export const BOOTSTRAP_FILE_CLAIM_LEASE_MS = 10 * 60 * 1000
 const log = () => loggerFor({ module: "project-bootstrap", feature: "files" })
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -165,7 +167,10 @@ export async function loadClaimableBootstrapFiles(fileIds: readonly string[] | u
     const notClaimable = () => new DomainError(400, "Algum arquivo de referência não foi encontrado (expirou, ainda está em envio ou já foi usado): envie de novo", "BOOTSTRAP_FILE_NOT_FOUND")
     if (ids.some((id) => !Types.ObjectId.isValid(id))) throw notClaimable()
     await dbConnect()
-    const docs = await ProjectBootstrapFile.find({ _id: { $in: ids }, ready: true, bootstrapId: null, deleting: { $ne: true } }).lean<IProjectBootstrapFile[]>()
+    const query = () => ProjectBootstrapFile.find({ _id: { $in: ids }, ready: true, bootstrapId: null, deleting: { $ne: true } }).lean<IProjectBootstrapFile[]>()
+    let docs = await query()
+    // Um envio interrompido pode ter deixado os arquivos presos a um bootstrap que nunca nasceu: libera e confere de novo.
+    if (docs.length !== ids.length && (await reconcileOrphanBootstrapFiles())) docs = await query()
     if (docs.length !== ids.length) throw notClaimable()
     const byId = new Map(docs.map((doc) => [doc._id.toString(), refOf(doc)]))
     return ids.map((id) => byId.get(id)!)
@@ -224,9 +229,31 @@ async function purgeBootstrapFile(doc: Pick<IProjectBootstrapFile, "_id" | "key"
     return true
 }
 
-/** Remove os arquivos enviados e nunca usados num bootstrap há mais de 24 h (o metadado só sai depois do objeto). */
+/**
+ * Devolve para "sem dono" os arquivos cujo vínculo venceu o lease sem que o bootstrap tenha sido criado
+ * (processo interrompido entre `claimBootstrapFiles` e `ProjectBootstrap.create`).
+ */
+export async function reconcileOrphanBootstrapFiles(now: Date = new Date()): Promise<number> {
+    await dbConnect()
+    const leaseCutoff = new Date(now.getTime() - BOOTSTRAP_FILE_CLAIM_LEASE_MS)
+    const claimed = (await ProjectBootstrapFile.distinct("bootstrapId", { bootstrapId: { $ne: null }, claimedAt: { $lte: leaseCutoff } })) as (string | null)[]
+    let released = 0
+    for (const bootstrapId of claimed) {
+        if (!bootstrapId || !Types.ObjectId.isValid(bootstrapId) || (await ProjectBootstrap.exists({ _id: bootstrapId }))) continue
+        const result = await ProjectBootstrapFile.updateMany({ bootstrapId, claimedAt: { $lte: leaseCutoff } }, { $set: { bootstrapId: null, claimedAt: null } })
+        released += result.modifiedCount
+    }
+    if (released) log().warn({ released }, "[project-bootstrap] vínculos de arquivos de referência sem bootstrap liberados")
+    return released
+}
+
+/**
+ * Libera os vínculos órfãos (envio interrompido entre o vínculo e a criação do bootstrap) e remove os
+ * arquivos enviados e nunca usados num bootstrap há mais de 24 h (o metadado só sai depois do objeto).
+ */
 export async function cleanupPendingBootstrapFiles(now: Date = new Date()): Promise<{ removed: number; failed: number }> {
     await dbConnect()
+    await reconcileOrphanBootstrapFiles(now)
     const cutoff = new Date(now.getTime() - BOOTSTRAP_FILE_PENDING_TTL_MS)
     const stale = await ProjectBootstrapFile.find({ bootstrapId: null, createdAt: { $lte: cutoff } }).select({ _id: 1 }).lean<Pick<IProjectBootstrapFile, "_id">[]>()
     let removed = 0
