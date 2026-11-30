@@ -57,6 +57,8 @@ const mocks = vi.hoisted(() => ({
     linkFails: false,
     linkCalls: 0,
     removeDownloadsOk: true,
+    commits: [] as string[],
+    commitFails: false,
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.recordAudit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', EXECUTAR: 'EXECUTAR' } }))
@@ -97,6 +99,10 @@ vi.mock('@/features/project-bootstrap/server/files', () => ({
     loadClaimableBootstrapFiles: vi.fn(async (ids: string[] | undefined) => (ids ?? []).map((id) => mocks.claimable.find((file) => file.id === id)!)),
     claimBootstrapFiles: vi.fn(async (files: unknown[], bootstrapId: string) => {
         if (files.length) mocks.claims.push(bootstrapId)
+    }),
+    commitBootstrapFiles: vi.fn(async (files: unknown[], bootstrapId: string) => {
+        if (mocks.commitFails && files.length) throw Object.assign(new Error('Algum arquivo de referência acabou de ser usado ou removido'), { status: 409, code: 'BOOTSTRAP_FILE_CONFLICT' })
+        if (files.length) mocks.commits.push(bootstrapId)
     }),
     releaseBootstrapFiles: vi.fn(async (bootstrapId: string) => {
         mocks.released.push(bootstrapId)
@@ -305,6 +311,8 @@ beforeEach(() => {
     mocks.linkFails = false
     mocks.linkCalls = 0
     mocks.removeDownloadsOk = true
+    mocks.commits = []
+    mocks.commitFails = false
     vi.clearAllMocks()
 })
 
@@ -737,6 +745,7 @@ describe('arquivos de referência (OPE-231)', () => {
         const dto = await startProjectBootstrap({ ...input, fileIds: FILES.map((file) => file.id) }, 'local')
         await settle()
         expect(mocks.claims).toEqual([dto.id])
+        expect(mocks.commits).toEqual([dto.id])
         expect(dto.files.map((file) => file.name)).toEqual(['manual.pdf', 'exemplo.ts'])
         expect(current(dto.id).files).toEqual(FILES)
         expect(mocks.recordAudit).toHaveBeenCalledWith(expect.objectContaining({ acao: 'CRIAR', depois: expect.objectContaining({ arquivos: [{ nome: 'manual.pdf', tamanho: 2048 }, { nome: 'exemplo.ts', tamanho: 512 }] }) }))
@@ -767,6 +776,15 @@ describe('arquivos de referência (OPE-231)', () => {
         await expect(startProjectBootstrap({ ...input, fileIds: FILES.map((file) => file.id) }, 'local')).rejects.toMatchObject({ status: 409, code: 'BOOTSTRAP_ALREADY_RUNNING' })
         expect(mocks.released).toEqual(mocks.claims)
         expect(mocks.released).toHaveLength(1)
+    })
+
+    it('arquivo perdido entre o vínculo e a confirmação: recusa (409), não deixa bootstrap nem inicia o agente', async () => {
+        mocks.claimable = FILES
+        mocks.commitFails = true
+        await expect(startProjectBootstrap({ ...input, fileIds: FILES.map((file) => file.id) }, 'local')).rejects.toMatchObject({ status: 409, code: 'BOOTSTRAP_FILE_CONFLICT' })
+        expect(docs()).toHaveLength(0)
+        expect(mocks.released).toEqual(mocks.claims)
+        expect(mocks.turns).toHaveLength(0)
     })
 
     it('Tentar novamente e a volta do deploy com falha mantêm os arquivos com links novos', async () => {

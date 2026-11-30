@@ -173,6 +173,8 @@ export interface IProjectBootstrapFile {
     uploadKey: string | null
     ready: boolean
     deleting?: boolean
+    /** Vínculo confirmado depois de o bootstrap existir: a reconciliação nunca o desfaz. */
+    committed?: boolean
     createdAt: Date
     updatedAt: Date
 }
@@ -188,6 +190,7 @@ const ProjectBootstrapFileSchema = new Schema<IProjectBootstrapFile>(
         uploadKey: { type: String, default: null },
         ready: { type: Boolean, default: false },
         deleting: { type: Boolean, default: false },
+        committed: { type: Boolean, default: false },
     },
     { collection: "project_bootstrap_files", versionKey: false, timestamps: true },
 )

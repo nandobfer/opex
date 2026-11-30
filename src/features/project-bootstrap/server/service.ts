@@ -17,7 +17,7 @@ import type { DirectoryCheckDto, ProjectBootstrapDto, ProjectBootstrapPrefillDto
 import { getTechCatalog } from "./catalog"
 import { publishProjectBootstrap } from "./events"
 import { assertBootstrapColumns, checkRepoName, initialLinkColumns } from "./github"
-import { claimBootstrapFiles, loadClaimableBootstrapFiles, releaseBootstrapFiles, toBootstrapFileDto } from "./files"
+import { claimBootstrapFiles, commitBootstrapFiles, loadClaimableBootstrapFiles, releaseBootstrapFiles, toBootstrapFileDto } from "./files"
 import { checkHostDirectory, removeBootstrapDownloads } from "./host"
 import { ProjectBootstrap, type IProjectBootstrap } from "./models"
 import { abortBootstrap, loadBootstrapDoc, resumeIfStale, startActivation } from "./runner"
@@ -191,6 +191,12 @@ export async function startProjectBootstrap(input: ProjectBootstrapStartValues, 
             if ((error as { code?: number }).code === 11000) throw new DomainError(409, `Já há um bootstrap em andamento para ${repo}.`, "BOOTSTRAP_ALREADY_RUNNING")
             throw error
         })
+    // Confirma o vínculo com o bootstrap já existente; se algum arquivo se perdeu no caminho, o bootstrap não fica.
+    await commitBootstrapFiles(files, bootstrapId.toString()).catch(async (error: unknown) => {
+        await ProjectBootstrap.deleteOne({ _id: bootstrapId })
+        await releaseBootstrapFiles(bootstrapId.toString()).catch((release: unknown) => log.warn({ err: errorText(release) }, "[project-bootstrap] falha ao liberar os arquivos de referência"))
+        throw error
+    })
     const doc = createdDoc.toObject() as unknown as IProjectBootstrap
     const id = String(doc._id)
     await recordAudit({

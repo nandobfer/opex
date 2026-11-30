@@ -180,15 +180,33 @@ export async function loadClaimableBootstrapFiles(fileIds: readonly string[] | u
 export async function claimBootstrapFiles(files: readonly ProjectBootstrapFileRef[], bootstrapId: string): Promise<void> {
     if (!files.length) return
     const ids = files.map((file) => new Types.ObjectId(file.id))
-    const result = await ProjectBootstrapFile.updateMany({ _id: { $in: ids }, ready: true, bootstrapId: null, deleting: { $ne: true } }, { $set: { bootstrapId, claimedAt: new Date() } })
+    const result = await ProjectBootstrapFile.updateMany({ _id: { $in: ids }, ready: true, bootstrapId: null, deleting: { $ne: true } }, { $set: { bootstrapId, claimedAt: new Date(), committed: false } })
     if (result.modifiedCount === files.length) return
     await releaseBootstrapFiles(bootstrapId)
-    throw new DomainError(409, "Algum arquivo de referência acabou de ser usado ou removido: envie os arquivos de novo", "BOOTSTRAP_FILE_CONFLICT")
+    throw fileConflict()
+}
+
+const fileConflict = () => new DomainError(409, "Algum arquivo de referência acabou de ser usado ou removido: envie os arquivos de novo", "BOOTSTRAP_FILE_CONFLICT")
+
+/**
+ * Confirma o vínculo depois de o bootstrap existir (`committed`): a partir daqui a reconciliação não o desfaz.
+ * Se a reconciliação liberou algum arquivo entre o vínculo e a criação (pedido suspenso além do lease),
+ * retoma o arquivo de forma atômica; se outro envio já o levou, recusa (409) e quem chamou desfaz o bootstrap.
+ */
+export async function commitBootstrapFiles(files: readonly ProjectBootstrapFileRef[], bootstrapId: string): Promise<void> {
+    if (!files.length) return
+    const ids = files.map((file) => new Types.ObjectId(file.id))
+    await ProjectBootstrapFile.updateMany({ _id: { $in: ids }, bootstrapId }, { $set: { committed: true } })
+    const committed = () => ProjectBootstrapFile.countDocuments({ _id: { $in: ids }, bootstrapId, committed: true })
+    if ((await committed()) === files.length) return
+    await ProjectBootstrapFile.updateMany({ _id: { $in: ids }, ready: true, bootstrapId: null, deleting: { $ne: true } }, { $set: { bootstrapId, claimedAt: new Date(), committed: true } })
+    if ((await committed()) === files.length) return
+    throw fileConflict()
 }
 
 /** Devolve os arquivos de um bootstrap que não chegou a ser criado para "sem dono". */
 export async function releaseBootstrapFiles(bootstrapId: string): Promise<void> {
-    await ProjectBootstrapFile.updateMany({ bootstrapId }, { $set: { bootstrapId: null, claimedAt: null } })
+    await ProjectBootstrapFile.updateMany({ bootstrapId }, { $set: { bootstrapId: null, claimedAt: null, committed: false } })
 }
 
 // ── Entrega ao agente ──────────────────────────────────────────────────────
@@ -236,11 +254,12 @@ async function purgeBootstrapFile(doc: Pick<IProjectBootstrapFile, "_id" | "key"
 export async function reconcileOrphanBootstrapFiles(now: Date = new Date()): Promise<number> {
     await dbConnect()
     const leaseCutoff = new Date(now.getTime() - BOOTSTRAP_FILE_CLAIM_LEASE_MS)
-    const claimed = (await ProjectBootstrapFile.distinct("bootstrapId", { bootstrapId: { $ne: null }, claimedAt: { $lte: leaseCutoff } })) as (string | null)[]
+    const claimed = (await ProjectBootstrapFile.distinct("bootstrapId", { bootstrapId: { $ne: null }, claimedAt: { $lte: leaseCutoff }, committed: { $ne: true } })) as (string | null)[]
     let released = 0
     for (const bootstrapId of claimed) {
         if (!bootstrapId || !Types.ObjectId.isValid(bootstrapId) || (await ProjectBootstrap.exists({ _id: bootstrapId }))) continue
-        const result = await ProjectBootstrapFile.updateMany({ bootstrapId, claimedAt: { $lte: leaseCutoff } }, { $set: { bootstrapId: null, claimedAt: null } })
+        // `committed` fecha a corrida com um bootstrap criado logo depois do `exists`: o vínculo confirmado nunca é desfeito.
+        const result = await ProjectBootstrapFile.updateMany({ bootstrapId, claimedAt: { $lte: leaseCutoff }, committed: { $ne: true } }, { $set: { bootstrapId: null, claimedAt: null } })
         released += result.modifiedCount
     }
     if (released) log().warn({ released }, "[project-bootstrap] vínculos de arquivos de referência sem bootstrap liberados")

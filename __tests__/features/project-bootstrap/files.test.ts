@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     linkFails: false,
     links: 0,
     bootstraps: new Set<string>(),
+    afterExists: null as null | (() => Promise<void>),
     object: null as null | { body: ReadableStream<Uint8Array>; contentLength: number; contentRange?: string; acceptRanges?: string },
     objectError: null as null | 'not_found' | 'unavailable',
     objectCalls: [] as { key: string; options: unknown }[],
@@ -50,10 +51,17 @@ vi.mock('@/features/project-bootstrap/server/models', () => ({
     get ProjectBootstrapFile() {
         return mocks.store
     },
-    ProjectBootstrap: { exists: async (filter: { _id: string }) => (mocks.bootstraps.has(String(filter._id)) ? { _id: filter._id } : null) },
+    ProjectBootstrap: {
+        exists: async (filter: { _id: string }) => {
+            const found = mocks.bootstraps.has(String(filter._id)) ? { _id: filter._id } : null
+            // O que acontece logo depois de a reconciliação observar (ex.: o envio suspenso cria o bootstrap agora).
+            await mocks.afterExists?.()
+            return found
+        },
+    },
 }))
 
-import { bootstrapFileContent, claimBootstrapFiles, cleanupPendingBootstrapFiles, completeBootstrapFile, deletePendingBootstrapFile, loadClaimableBootstrapFiles, referenceFilesForAgent, releaseBootstrapFiles, reserveBootstrapFile } from '@/features/project-bootstrap/server/files'
+import { bootstrapFileContent, claimBootstrapFiles, commitBootstrapFiles, reconcileOrphanBootstrapFiles, cleanupPendingBootstrapFiles, completeBootstrapFile, deletePendingBootstrapFile, loadClaimableBootstrapFiles, referenceFilesForAgent, releaseBootstrapFiles, reserveBootstrapFile } from '@/features/project-bootstrap/server/files'
 import { BOOTSTRAP_FILES_LIMITS } from '@/features/project-bootstrap/files'
 import { checkFiles } from '@/hooks/useChatUploads'
 
@@ -75,6 +83,7 @@ beforeEach(() => {
     mocks.linkFails = false
     mocks.links = 0
     mocks.bootstraps = new Set()
+    mocks.afterExists = null
     mocks.object = null
     mocks.objectError = null
     mocks.objectCalls = []
@@ -251,5 +260,49 @@ describe('download do arquivo (F2)', () => {
         await expect(bootstrapFileContent(pending)).rejects.toMatchObject({ status: 404 })
         await expect(bootstrapFileContent('nao-e-id')).rejects.toMatchObject({ status: 404 })
         expect(mocks.objectCalls).toHaveLength(2)
+    })
+})
+
+describe('corrida entre a reconcilia\u00e7\u00e3o e a cria\u00e7\u00e3o do bootstrap (F3)', () => {
+    const id = '8'.repeat(24)
+    const old = () => new Date(Date.now() - 11 * 60 * 1000)
+
+    async function claimedLongAgo(name: string): Promise<{ fileId: string; files: Awaited<ReturnType<typeof loadClaimableBootstrapFiles>> }> {
+        const fileId = readyFile(name)
+        const files = await loadClaimableBootstrapFiles([fileId])
+        await claimBootstrapFiles(files, id)
+        rows().find((row) => String(row._id) === fileId)!.claimedAt = old()
+        return { fileId, files }
+    }
+
+    it('bootstrap criado (e v\u00ednculo confirmado) entre o `exists` e a libera\u00e7\u00e3o: o v\u00ednculo \u00e9 preservado', async () => {
+        const { fileId, files } = await claimedLongAgo('manual.pdf')
+        mocks.afterExists = async () => {
+            mocks.bootstraps.add(id)
+            await commitBootstrapFiles(files, id)
+        }
+        expect(await reconcileOrphanBootstrapFiles()).toBe(0)
+        expect(rows().find((row) => String(row._id) === fileId)).toMatchObject({ bootstrapId: id, committed: true })
+        expect(await referenceFilesForAgent(id, files)).toMatchObject({ entries: [{ name: 'manual.pdf' }] })
+    })
+
+    it('liberado antes da confirma\u00e7\u00e3o: a confirma\u00e7\u00e3o retoma o arquivo; se outro envio o levou, recusa (409)', async () => {
+        const { fileId, files } = await claimedLongAgo('a.pdf')
+        expect(await reconcileOrphanBootstrapFiles()).toBe(1)
+        await commitBootstrapFiles(files, id)
+        expect(rows().find((row) => String(row._id) === fileId)).toMatchObject({ bootstrapId: id, committed: true })
+
+        const other = await claimedLongAgo('b.pdf')
+        await reconcileOrphanBootstrapFiles()
+        await claimBootstrapFiles(other.files, '7'.repeat(24))
+        await expect(commitBootstrapFiles(other.files, id)).rejects.toMatchObject({ status: 409, code: 'BOOTSTRAP_FILE_CONFLICT' })
+        expect(rows().find((row) => String(row._id) === other.fileId)!.bootstrapId).toBe('7'.repeat(24))
+    })
+
+    it('v\u00ednculo confirmado nunca \u00e9 liberado, mesmo vencido e sem o bootstrap', async () => {
+        const { fileId, files } = await claimedLongAgo('c.pdf')
+        await commitBootstrapFiles(files, id)
+        expect(await reconcileOrphanBootstrapFiles()).toBe(0)
+        expect(rows().find((row) => String(row._id) === fileId)!.bootstrapId).toBe(id)
     })
 })
