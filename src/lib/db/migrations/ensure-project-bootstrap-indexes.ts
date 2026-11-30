@@ -4,6 +4,7 @@
  * `dbConnect()` (não chama `dbConnect` de novo, para não travar o registro).
  */
 export async function ensureProjectBootstrapIndexes(): Promise<void> {
-    const { ProjectBootstrap } = await import("@/features/project-bootstrap/server/models")
+    const { ProjectBootstrap, ProjectBootstrapFile } = await import("@/features/project-bootstrap/server/models")
     await ProjectBootstrap.createIndexes()
+    await ProjectBootstrapFile.createIndexes()
 }

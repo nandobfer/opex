@@ -1,4 +1,5 @@
 import { BOOTSTRAP_DEPLOY_LOG_TAIL, USED_PORTS_FILE } from "./constants"
+import { referenceFilesSection, type ReferenceFileEntry } from "./files"
 import { bootstrapResultExample } from "./result"
 
 /**
@@ -21,6 +22,10 @@ export interface BootstrapPromptInput {
     instructions: string
     /** Criar ambiente e container Docker (padrão). Sem ambiente: nada de Dockerfile, compose, porta nem deploy. */
     withEnvironment?: boolean
+    /** Arquivos de referência do dono (OPE-231), com o caminho no host e um link novo a cada turno. */
+    files?: readonly ReferenceFileEntry[]
+    /** Pasta no host (fora do repositório) onde o agente baixa os arquivos. */
+    downloadDir?: string
 }
 
 export function buildBootstrapInstructions(input: BootstrapPromptInput): string {
@@ -37,6 +42,7 @@ export function buildBootstrapInstructions(input: BootstrapPromptInput): string 
         "Escreva em português do Brasil. Seja direto e mostre o que está fazendo.",
         "",
         ...projectSection(input),
+        ...referenceFilesSection(input.files ?? [], input.downloadDir ?? ""),
         "## Repositório e pasta",
         `- Repositório: ${input.owner}/${input.name} (${input.mode === "new" ? "novo" : "existente"}).`,
         `- Diretório no host: \`${input.directory}\` (crie-o se não existir; se já for um clone deste repositório, reaproveite).`,
@@ -115,8 +121,12 @@ function projectSection(input: Pick<BootstrapPromptInput, "context" | "technolog
     return ["## Contexto do projeto (escrito pelo dono)", input.context.trim() || "(sem contexto)", "", "## Tecnologias reconhecidas", techLines(input.technologies), ""]
 }
 
-export function buildBootstrapPrompt(input: Pick<BootstrapPromptInput, "owner" | "name" | "context" | "technologies">): string {
-    return [`Provisione o projeto ${input.owner}/${input.name}.`, "", ...projectSection(input), "Comece pelas conferências de \"Antes de começar\"."].join("\n")
+export function buildBootstrapPrompt(input: Pick<BootstrapPromptInput, "owner" | "name" | "context" | "technologies"> & { fileCount?: number }): string {
+    const files = input.fileCount ?? 0
+    const start = files
+        ? `Comece baixando e lendo ${files === 1 ? "o arquivo de referência" : `os ${files} arquivos de referência`} do dono (seção "Arquivos de referência do dono" das instruções) e depois siga pelas conferências de "Antes de começar".`
+        : "Comece pelas conferências de \"Antes de começar\"."
+    return [`Provisione o projeto ${input.owner}/${input.name}.`, "", ...projectSection(input), start].join("\n")
 }
 
 export function buildMissingPrompt(missing: readonly string[]): string {

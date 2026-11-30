@@ -19,7 +19,14 @@ export function ProjectBootstrapPageSkeleton() {
                 ))}
             </div>
             <Skeleton className="h-16 w-full rounded-xl" data-testid="bootstrap-environment-toggle-skeleton" />
-            <Skeleton className="h-[60vh] min-h-[24rem] w-full rounded-md" />
+            <div className="space-y-4 rounded-md border bg-card p-6">
+                <Skeleton className="h-4 w-32" />
+                <div className="space-y-1.5">
+                    <Skeleton className="h-3 w-36" />
+                    <Skeleton className="h-8 w-56 rounded-lg" />
+                </div>
+                <Skeleton className="h-[55vh] min-h-[20rem] w-full rounded-md" />
+            </div>
         </div>
     )
 }

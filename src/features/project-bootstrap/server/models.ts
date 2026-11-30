@@ -49,11 +49,21 @@ export interface IProjectBootstrap {
     /** Trava do repositório enquanto o bootstrap está aberto (índice único parcial); `null` ao concluir ou cancelar. */
     activeRepo: string | null
     deploys: { deployId: string; attempt: number; status: string; error: string | null; at: Date }[]
+    /** Arquivos de referência enviados na etapa 1 (OPE-231; registros antigos sem o campo = nenhum). */
+    files?: ProjectBootstrapFileRef[]
     usage: { costUsd: number; inputTokens: number; outputTokens: number }
     startedAt: Date
     finishedAt: Date | null
     createdAt: Date
     updatedAt: Date
+}
+
+/** Referência de um arquivo de referência gravada no bootstrap (lista exibida e entregue ao agente). */
+export interface ProjectBootstrapFileRef {
+    id: string
+    name: string
+    mediaType: string
+    size: number
 }
 
 const EMPTY_CREATED = () => ({ repoUrl: null, projectId: null, centralId: null, environmentId: null, deployId: null, port: null })
@@ -94,6 +104,10 @@ const ProjectBootstrapSchema = new Schema<IProjectBootstrap>(
         activeRepo: { type: String, default: null },
         deploys: {
             type: [new Schema({ deployId: { type: String, required: true }, attempt: { type: Number, required: true }, status: { type: String, required: true }, error: { type: String, default: null }, at: { type: Date, required: true } }, { _id: false })],
+            default: [],
+        },
+        files: {
+            type: [new Schema({ id: { type: String, required: true }, name: { type: String, required: true }, mediaType: { type: String, required: true }, size: { type: Number, required: true } }, { _id: false })],
             default: [],
         },
         usage: { type: Schema.Types.Mixed, default: () => ({ costUsd: 0, inputTokens: 0, outputTokens: 0 }) },
@@ -142,13 +156,55 @@ const TechnologySchema = new Schema<IProjectBootstrapTechnology>(
     { collection: "project_bootstrap_technologies", versionKey: false, timestamps: true },
 )
 
+/**
+ * Arquivo de referência do bootstrap (OPE-231): só metadados; o binário fica no Storage S3. Nasce sem dono
+ * (`bootstrapId: null`) e é vinculado no envio da etapa 1; sem dono há mais de 24 h, é removido.
+ */
+export interface IProjectBootstrapFile {
+    _id: Types.ObjectId
+    bootstrapId: string | null
+    claimedAt: Date | null
+    name: string
+    mediaType: string
+    size: number
+    /** Chave definitiva no storage. */
+    key: string
+    /** Chave temporária do PUT (`null` depois da confirmação). */
+    uploadKey: string | null
+    ready: boolean
+    deleting?: boolean
+    /** Vínculo confirmado depois de o bootstrap existir: a reconciliação nunca o desfaz. */
+    committed?: boolean
+    createdAt: Date
+    updatedAt: Date
+}
+
+const ProjectBootstrapFileSchema = new Schema<IProjectBootstrapFile>(
+    {
+        bootstrapId: { type: String, default: null },
+        claimedAt: { type: Date, default: null },
+        name: { type: String, required: true },
+        mediaType: { type: String, required: true },
+        size: { type: Number, required: true },
+        key: { type: String, required: true },
+        uploadKey: { type: String, default: null },
+        ready: { type: Boolean, default: false },
+        deleting: { type: Boolean, default: false },
+        committed: { type: Boolean, default: false },
+    },
+    { collection: "project_bootstrap_files", versionKey: false, timestamps: true },
+)
+ProjectBootstrapFileSchema.index({ bootstrapId: 1, createdAt: 1 })
+
 if (process.env.NODE_ENV === "development") {
     delete models.ProjectBootstrap
+    delete models.ProjectBootstrapFile
     delete models.ProjectBootstrapTechGroup
     delete models.ProjectBootstrapTechnology
 }
 
 export const ProjectBootstrap: Model<IProjectBootstrap> = (models.ProjectBootstrap as Model<IProjectBootstrap>) || model<IProjectBootstrap>("ProjectBootstrap", ProjectBootstrapSchema)
+export const ProjectBootstrapFile: Model<IProjectBootstrapFile> = (models.ProjectBootstrapFile as Model<IProjectBootstrapFile>) || model<IProjectBootstrapFile>("ProjectBootstrapFile", ProjectBootstrapFileSchema)
 export const ProjectBootstrapTechGroup: Model<IProjectBootstrapTechGroup> =
     (models.ProjectBootstrapTechGroup as Model<IProjectBootstrapTechGroup>) || model<IProjectBootstrapTechGroup>("ProjectBootstrapTechGroup", TechGroupSchema)
 export const ProjectBootstrapTechnology: Model<IProjectBootstrapTechnology> =

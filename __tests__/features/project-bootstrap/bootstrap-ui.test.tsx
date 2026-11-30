@@ -111,6 +111,7 @@ describe('ProvisionPanel', () => {
         sessionId: 's1',
         pendingForms: [{ id: 'f1' }],
         pendingPermissions: [{ id: 'p1' }],
+        files: [],
     } as unknown as ProjectBootstrapDto
 
     it('mostra a conversa e os cards de permissão e de pergunta, respondendo pelo bootstrap', () => {

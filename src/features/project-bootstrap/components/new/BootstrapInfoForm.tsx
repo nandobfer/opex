@@ -12,6 +12,7 @@ import { useStartProjectBootstrap } from "../../hooks/useProjectBootstrap"
 import { BlockersNotice } from "./BlockersNotice"
 import { ContextField } from "./ContextField"
 import { HostFields } from "./HostFields"
+import { ReferenceFilesField } from "./ReferenceFilesField"
 import { RepoFields } from "./RepoFields"
 
 /** Etapa 1 do bootstrap: repositório, contexto com as tecnologias, diretório no host e colunas. */
@@ -21,8 +22,11 @@ export function BootstrapInfoForm({ initialRepo }: { initialRepo: string }) {
     const start = useStartProjectBootstrap()
     const { form } = state
     const submit = form.handleSubmit(async (values) => {
-        const created = await start.mutateAsync(values).catch(() => null)
-        if (created) router.replace(projectBootstrapPath(created.id))
+        if (state.blockReason || start.isPending) return
+        const created = await start.mutateAsync({ ...values, fileIds: state.files.fileIds }).catch(() => null)
+        if (!created) return
+        state.files.clearSent()
+        router.replace(projectBootstrapPath(created.id))
     })
     const disabled = start.isPending || Boolean(state.blockReason)
 
@@ -51,6 +55,15 @@ export function BootstrapInfoForm({ initialRepo }: { initialRepo: string }) {
                 </CardHeader>
                 <CardContent>
                     <ContextField form={form} groups={state.detected} />
+                </CardContent>
+            </Card>
+            <Card>
+                <CardHeader>
+                    <CardTitle className="text-base">Arquivos de referência</CardTitle>
+                    <CardDescription>Lidos pelo Agente de Bootstrap e considerados durante todo o provisionamento: referências, manual da marca, exemplos, documentos de produto. Opcional.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                    <ReferenceFilesField field={state.files} disabled={start.isPending} />
                 </CardContent>
             </Card>
             <Card>

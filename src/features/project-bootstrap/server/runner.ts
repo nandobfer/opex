@@ -18,7 +18,8 @@ import { parseBootstrapResult } from "../result"
 import type { BootstrapResult } from "../schemas"
 import { missingSkillsMessage, resolveSkills, sessionSkills, skillsToActivate } from "../skills"
 import type { BootstrapPhase } from "../steps"
-import { ensureHostDirectory, readBootstrapEnv, verifyDeliverables } from "./host"
+import { referenceFilesForAgent } from "./files"
+import { ensureHostDirectory, readBootstrapEnv, removeBootstrapDownloads, verifyDeliverables } from "./host"
 import { ProjectBootstrap, type IProjectBootstrap } from "./models"
 import { publishProjectBootstrap } from "./events"
 import { loadProjectBootstrapSettings } from "./settings"
@@ -249,6 +250,14 @@ async function prepareSession(activation: Activation, doc: IProjectBootstrap, at
         }
     }
     if (pending.length) await setOwned(activation, { activeSkills: { sessionId, ids: activated } })
+    // Arquivos de referência (OPE-231): links novos a cada turno; sem o link de algum, a etapa falha (o agente precisa de todos).
+    let references: Awaited<ReturnType<typeof referenceFilesForAgent>>
+    try {
+        references = await referenceFilesForAgent(activation.id, doc.files)
+    } catch {
+        await fail(activation, "Não foi possível gerar o link dos arquivos de referência no Storage S3: confira a integração e use Tentar novamente.")
+        return null
+    }
     const instructions = buildBootstrapInstructions({
         repo: doc.repo,
         owner: doc.owner,
@@ -262,6 +271,8 @@ async function prepareSession(activation: Activation, doc: IProjectBootstrap, at
         skills: skills.found.map((skill) => skill.name),
         instructions: settings.instructions,
         withEnvironment,
+        files: references.entries,
+        downloadDir: references.downloadDir,
     })
     return { sessionId, instructions }
 }
@@ -291,7 +302,19 @@ async function runProvisionTurn(activation: Activation, prompt: string, attach: 
     }
     const { settings } = await loadProjectBootstrapSettings()
     const { hooks, accumulated } = turnHooks(activation)
-    const publish = (event: WorkbenchEventPayload) => publishWorkbenchEvent(activation.id, event)
+    const publish = (event: WorkbenchEventPayload) => {
+        // A saída de ferramentas pode conter bytes dos arquivos ou URLs assinadas. A conversa
+        // mantém o estado da ferramenta e o relato do agente sobre as referências que usou.
+        if (doc.files?.length) {
+            if (event.type === "tool-progress") return
+            if (event.type === "tool") {
+                const { id, name, state } = event
+                publishWorkbenchEvent(activation.id, { type: "tool", id, name, state })
+                return
+            }
+        }
+        publishWorkbenchEvent(activation.id, event)
+    }
     const startedAt = doc.turnStartedAt ? new Date(doc.turnStartedAt).getTime() : Date.now()
     const agent = { agent: settings.agent.agent, model: settings.agent.model, variant: settings.agent.variant, fallbacks: settings.agent.fallbacks ?? [] }
     log.info({ bootstrapId: activation.id, model: agent.model, attach }, `${PROJECT_BOOTSTRAP_STAGE_LABEL} ${doc.repo}: turno iniciado`)
@@ -442,6 +465,7 @@ async function completeWithoutEnvironment(activation: Activation, doc: IProjectB
     publishWorkbenchEvent(activation.id, { type: "notice", level: "success", message: "Projeto sem ambiente: a etapa Ambiente e deploy não se aplica. Bootstrap concluído." })
     await recordAudit({ userId: actorId(), entidade: PROJECT_BOOTSTRAP_AUDIT_ENTITY, entidadeId: activation.id, acao: AcaoAuditoria.ATUALIZAR, depois: { repositorio: doc.repo, concluido: true, semAmbiente: true, ambiente: doc.created?.environmentId ?? null } })
     log.info({ bootstrapId: activation.id }, `${PROJECT_BOOTSTRAP_STAGE_LABEL} ${doc.repo}: concluído sem ambiente`)
+    if (doc.files?.length) await removeBootstrapDownloads(activation.id)
     return null
 }
 
@@ -539,6 +563,7 @@ async function runDeployStep(activation: Activation): Promise<Continuation | nul
         await setOwned(activation, { status: "done", step: "done", phase: null, error: null, activeRepo: null, finishedAt: new Date() })
         await recordAudit({ userId: actorId(), entidade: PROJECT_BOOTSTRAP_AUDIT_ENTITY, entidadeId: activation.id, acao: AcaoAuditoria.ATUALIZAR, depois: { repositorio: doc.repo, concluido: true, ambiente: environmentId, deploy: deployId } })
         log.info({ bootstrapId: activation.id }, `${PROJECT_BOOTSTRAP_STAGE_LABEL} ${doc.repo}: concluído`)
+        if (doc.files?.length) await removeBootstrapDownloads(activation.id)
         return null
     }
     // Build ou deploy com falha: volta à conversa do agente com o erro e o fim do log, sem limite de voltas.

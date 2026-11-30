@@ -53,6 +53,8 @@ export const projectBootstrapStartSchema = z.object({
     closedColumnKey: z.string().trim().min(1).nullable(),
     /** Criar ambiente e container Docker (etapa 4). Desligado: projetos que não rodam em container (bibliotecas, plugins, CLIs). */
     withEnvironment: z.boolean().default(true),
+    /** Arquivos de referência já confirmados no Storage S3 (OPE-231; opcional e sem teto de quantidade, D2). */
+    fileIds: z.array(z.string().trim().regex(/^[a-f0-9]{24}$/i, "Arquivo de referência inválido: envie de novo")).default([]),
 })
 export type ProjectBootstrapStartInput = z.input<typeof projectBootstrapStartSchema>
 export type ProjectBootstrapStartValues = z.output<typeof projectBootstrapStartSchema>

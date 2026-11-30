@@ -5,6 +5,7 @@ import { Ban, PartyPopper } from "lucide-react"
 import { centralSettingsPath } from "@/features/agentic/constants"
 import type { ProjectBootstrapDto } from "../../types"
 import { createdSummary } from "../../view"
+import { ReferenceFilesList } from "../ReferenceFilesList"
 import { ProgressRow } from "./ProgressRow"
 
 /** Conclusão (links do repositório, da central e, com ambiente, do ambiente e a porta) ou o resumo do cancelamento. */
@@ -27,6 +28,7 @@ export function DonePanel({ bootstrap }: { bootstrap: ProjectBootstrapDto }) {
                 ) : (
                     <p className="text-sm text-muted-foreground">Nada tinha sido criado ainda.</p>
                 )}
+                <DoneFiles bootstrap={bootstrap} />
             </div>
         )
     }
@@ -51,6 +53,18 @@ export function DonePanel({ bootstrap }: { bootstrap: ProjectBootstrapDto }) {
                     <ProgressRow label="Ambiente" description={created.port ? `Porta ${created.port} (anotada em /home/used_ports)` : undefined} state={created.environmentId ? "done" : "pending"} href={created.environmentId ? `/ambientes/${created.environmentId}/editar` : null} />
                 )}
             </ul>
+            <DoneFiles bootstrap={bootstrap} />
+        </div>
+    )
+}
+
+/** Arquivos de referência no resumo da conclusão ou do cancelamento (só quando houve algum). */
+function DoneFiles({ bootstrap }: { bootstrap: ProjectBootstrapDto }) {
+    if (!bootstrap.files.length) return null
+    return (
+        <div className="space-y-1.5" data-testid="bootstrap-done-files">
+            <p className="text-xs font-semibold text-muted-foreground">Arquivos de referência</p>
+            <ReferenceFilesList files={bootstrap.files} />
         </div>
     )
 }

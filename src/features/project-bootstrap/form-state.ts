@@ -25,6 +25,8 @@ export interface SubmitState {
     blockers: number
     repo: { loading: boolean; check: Pick<RepoCheckDto, "blocked" | "message"> | null; error: string | null }
     directory: { loading: boolean; check: Pick<DirectoryCheckDto, "kind" | "reason"> | null; error: string | null }
+    /** Arquivos de referência enviando ou com erro (`uploadsBlockReason`; OPE-231). Sem arquivos, `null`. */
+    uploads?: string | null
 }
 
 /** Por que o envio está bloqueado agora (`null` = pode enviar). */
@@ -36,5 +38,6 @@ export function submitBlockReason(state: SubmitState): string | null {
     if (state.directory.error) return state.directory.error
     if (state.directory.loading || !state.directory.check) return "Conferindo a pasta no host…"
     if (state.directory.check.kind === "blocked") return state.directory.check.reason ?? "A pasta escolhida não pode ser usada."
+    if (state.uploads) return state.uploads
     return null
 }
