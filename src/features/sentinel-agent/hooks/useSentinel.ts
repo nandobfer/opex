@@ -112,6 +112,8 @@ export function useAnswerDecision(workbenchId: string) {
         },
         onSuccess: (saved) => {
             queryClient.setQueryData<SentinelWorkbenchDto>(key, (current) => (current ? { ...current, triages: current.triages.map((triage) => (triage.id === saved.id ? saved : triage)) } : current))
+            // O resumo da mesa (`WorkbenchDto.sentinel`: Implementar, Aplicar, contador da aba) não depende do Pusher.
+            void queryClient.invalidateQueries({ queryKey: agenticKey("workbench") })
         },
     })
 }
@@ -144,6 +146,8 @@ export function useAnswerDeviation(workbenchId: string) {
         },
         onSuccess: (saved) => {
             queryClient.setQueryData<SentinelWorkbenchDto>(key, (current) => (current ? { ...current, reviews: current.reviews.map((review) => (review.id === saved.id ? saved : review)) } : current))
+            // O resumo da mesa (Aprovar e seguir, Enviar ao planejador, contador da aba) não depende do Pusher.
+            void queryClient.invalidateQueries({ queryKey: agenticKey("workbench") })
         },
     })
 }

@@ -1531,7 +1531,8 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
  */
 async function implementTurnPlan(loaded: Loaded, info: string | null, fileIds?: string[]): Promise<{ turn: TurnPlan; extraSet: Record<string, unknown>; approvedPlanVersion: number }> {
     const ctx = contextOf(loaded)
-    const approvedPlanVersion = loaded.doc.plans?.length ?? 1
+    // Versão vigente pela numeração do último plano (a mesma que a guarda D7 confere; mesa com plano duplicado).
+    const approvedPlanVersion = currentPlanVersion(loaded.doc.plans) || 1
     const files = fileIds?.length ? { fileIds } : {}
     if (isPluginDoc(loaded.doc)) {
         // Mesa Plugin (OPE-172): o Opex exporta as fontes (ou o esqueleto) e o SDK para a pasta de trabalho; sem worktree nem branch.
@@ -2571,6 +2572,9 @@ export async function setWorkbenchStage(id: string, input: SetWorkbenchStageInpu
         await update(doc, { stage: target, runState: "idle", error: null, pendingTurn: null, buildQueuedAt: null })
         pumpQueue(doc.centralId)
     }
+    // Espera descartada: a avaliação do Sentinela volta a aguardar o dono e o ciclo D10 não implementa sozinho
+    // depois (revisão adversária, como no cancelar a espera).
+    if (doc.pendingTurn) await restoreSentinelAfterDroppedWait(id, doc.pendingTurn)
     if (leftBuildQueue) pumpBuildQueue()
     return getWorkbench(id)
 }

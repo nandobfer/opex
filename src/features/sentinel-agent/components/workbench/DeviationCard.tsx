@@ -40,6 +40,18 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer 
     const answer = hunk.answer
     const [choice, setChoice] = useState<DeviationAnswerKind | null>(answer?.answer ?? null)
     const [text, setText] = useState(answer?.text ?? "")
+    // A resposta mudou fora do card (falha ao salvar revertida no cache, aprovação parcial, outra aba): o card
+    // acompanha, a menos que haja um rascunho não salvo diferente da última resposta conhecida (revisão adversária).
+    const [known, setKnown] = useState(answer)
+    if (known !== answer) {
+        const draft = choice !== (known?.answer ?? null) || (choice !== null && choice !== "keep" && text.trim() !== (known?.text ?? ""))
+        const matchesNew = choice === (answer?.answer ?? null) && (choice === "keep" || text.trim() === (answer?.text ?? ""))
+        setKnown(answer)
+        if (!draft || matchesNew) {
+            setChoice(answer?.answer ?? null)
+            setText(answer?.text ?? "")
+        }
+    }
     const id = `deviation-${hunk.id}`
     const disabled = !interactive || pending
     // Escolha ou texto diferente do que está salvo no servidor (F7): selo "Não salvo" e as saídas da barra bloqueadas.

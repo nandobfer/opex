@@ -40,6 +40,16 @@ export function DecisionCard({
     const [otherOpen, setOtherOpen] = useState(Boolean(answer?.otherText))
     const [other, setOther] = useState(answer?.otherText ?? "")
     const [free, setFree] = useState(answer?.freeText ?? "")
+    // A resposta mudou fora do card (outra vista, outra aba, reversão de falha): os textos acompanham.
+    const [known, setKnown] = useState(answer)
+    if (known !== answer) {
+        setKnown(answer)
+        if (other.trim() === (known?.otherText ?? "")) {
+            setOther(answer?.otherText ?? "")
+            setOtherOpen(Boolean(answer?.otherText))
+        }
+        if (free.trim() === (known?.freeText ?? "")) setFree(answer?.freeText ?? "")
+    }
     const id = `decision-${decision.id}`
     const multiple = decision.kind === "multiple"
     const selected = answer?.optionIds ?? []
@@ -49,7 +59,9 @@ export function DecisionCard({
     const choose = (value: string | string[]) => {
         const optionIds = Array.isArray(value) ? value : [value]
         if (!optionIds.length && !other.trim()) return
-        onAnswer({ optionIds, otherText: multiple && otherOpen && other.trim() ? other.trim() : null, freeText: null })
+        // Na múltipla, a "Outra resposta" salva continua valendo mesmo com a caixa fechada (revisão adversária, F5).
+        const otherText = multiple ? (otherOpen && other.trim() ? other.trim() : (answer?.otherText ?? null)) : null
+        onAnswer({ optionIds, otherText, freeText: null })
     }
 
     return (
@@ -117,7 +129,17 @@ export function DecisionCard({
                                 <Textarea aria-label="Outra resposta" rows={2} value={other} disabled={disabled} onChange={(event) => setOther(event.target.value)} placeholder="Descreva outra resposta…" />
                                 {interactive && (
                                     <div className="flex justify-end gap-2">
-                                        <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={() => setOtherOpen(false)}>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            disabled={pending}
+                                            onClick={() => {
+                                                // Cancelar descarta só o rascunho: volta ao texto salvo.
+                                                setOther(answer?.otherText ?? "")
+                                                setOtherOpen(false)
+                                            }}
+                                        >
                                             Cancelar
                                         </Button>
                                         <Button

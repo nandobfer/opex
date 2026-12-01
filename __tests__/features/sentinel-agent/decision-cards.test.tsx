@@ -114,3 +114,31 @@ describe('card de decisão', () => {
     expect(screen.getByText('Como no plano')).toBeTruthy()
   })
 })
+
+/** Revisão adversária (plano v3, F5): fechar a caixa de "Outra resposta" não apaga o texto salvo. */
+describe('F5: "Outra resposta" salva na múltipla escolha', () => {
+  const saved = decision({ kind: 'multiple', recommendedIds: [], answer: { optionIds: ['o1'], otherText: 'X', freeText: null, source: 'owner', answeredAt: 'x' } })
+
+  it('Cancelar e marcar outra opção mantém o otherText salvo', () => {
+    const onAnswer = vi.fn()
+    renderCard(saved, {}, onAnswer)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    fireEvent.click(screen.getAllByRole('checkbox')[1]!)
+    expect(onAnswer).toHaveBeenCalledWith({ optionIds: ['o1', 'o2'], otherText: 'X', freeText: null })
+  })
+
+  it('Cancelar descarta só o rascunho: reabrir mostra o texto salvo', () => {
+    renderCard(saved)
+    fireEvent.change(screen.getByLabelText('Outra resposta'), { target: { value: 'rascunho' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    fireEvent.click(screen.getByText('Outra resposta'))
+    expect((screen.getByLabelText('Outra resposta') as HTMLTextAreaElement).value).toBe('X')
+  })
+
+  it('a resposta mudou fora do card: o texto acompanha', () => {
+    const view = render(<DecisionCard item={item()} decision={saved} threshold={70} interactive pending={false} onAnswer={vi.fn()} onOpenPlan={null} />)
+    const next = decision({ kind: 'multiple', recommendedIds: [], answer: { optionIds: ['o1'], otherText: 'Y', freeText: null, source: 'owner', answeredAt: 'y' } })
+    view.rerender(<DecisionCard item={item()} decision={next} threshold={70} interactive pending={false} onAnswer={vi.fn()} onOpenPlan={null} />)
+    expect((screen.getByLabelText('Outra resposta') as HTMLTextAreaElement).value).toBe('Y')
+  })
+})

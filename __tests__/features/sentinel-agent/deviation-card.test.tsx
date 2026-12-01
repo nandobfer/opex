@@ -70,3 +70,36 @@ describe('F7: decisão de desvio não salva', () => {
     expect((screen.getByLabelText('Observação ao planejador') as HTMLTextAreaElement).value).toBe('')
   })
 })
+
+/** Revisão adversária (plano v3, F1): o card acompanha a resposta salva (falha revertida, aprovação parcial, outra aba). */
+describe('F1: card de desvio acompanha a resposta do servidor', () => {
+  const card = (answer: ReviewHunk['answer'], onAnswer = vi.fn()) => <DeviationCard hunk={{ ...hunk, answer }} threshold={70} interactive pending={false} onAnswer={onAnswer} />
+
+  it('"Manter" que falhou ao salvar volta a "Pede sua decisão" e libera as saídas', () => {
+    const view = render(<Harness>{card(null)}</Harness>)
+    fireEvent.click(screen.getByText('Manter a mudança'))
+    // Resposta otimista no cache…
+    view.rerender(<Harness>{card({ answer: 'keep', text: null, answeredAt: 'x' })}</Harness>)
+    expect(screen.queryByText('Não salvo')).toBeNull()
+    // …e a reversão do erro devolve o cache a "sem resposta".
+    view.rerender(<Harness>{card(null)}</Harness>)
+    expect(screen.queryByText('Não salvo')).toBeNull()
+    expect(screen.getByText('Pede sua decisão')).toBeTruthy()
+  })
+
+  it('resposta gravada fora do card (aprovação parcial) aparece sem "Não salvo"', () => {
+    const view = render(<Harness>{card(null)}</Harness>)
+    view.rerender(<Harness>{card({ answer: 'keep', text: null, answeredAt: 'x' })}</Harness>)
+    expect(screen.queryByText('Não salvo')).toBeNull()
+    expect(screen.getAllByText('Manter a mudança').length).toBeGreaterThan(1)
+  })
+
+  it('rascunho não salvo de "Outra resposta" é preservado quando a resposta muda fora', () => {
+    const view = render(<Harness>{card(null)}</Harness>)
+    fireEvent.click(screen.getByText('Outra resposta'))
+    fireEvent.change(screen.getByLabelText('Outra resposta'), { target: { value: 'Meu rascunho' } })
+    view.rerender(<Harness>{card({ answer: 'keep', text: null, answeredAt: 'x' })}</Harness>)
+    expect((screen.getByLabelText('Outra resposta') as HTMLTextAreaElement).value).toBe('Meu rascunho')
+    expect(screen.getByText('Não salvo')).toBeTruthy()
+  })
+})

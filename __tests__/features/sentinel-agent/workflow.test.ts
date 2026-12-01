@@ -113,7 +113,7 @@ vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 import { DEFAULT_SENTINEL_POLICY, DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
-import { cancelWait, generatePlan, getWorkbench, implement, retry, sentinelApply, sentinelApprove, sentinelReplan, sentinelSkip } from '@/features/agentic/server/workflow'
+import { cancelWait, generatePlan, getWorkbench, implement, retry, sentinelApply, sentinelApprove, sentinelReplan, sentinelSkip, setWorkbenchStage } from '@/features/agentic/server/workflow'
 
 const model = AgenticWorkbench as unknown as { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
 
@@ -237,6 +237,14 @@ describe('D7: Implementar bloqueado com decisões pendentes ou diferentes do pla
     const wb = await workbench({ plans: [plan, { ...plan }] })
     await expect(implement(wb._id)).rejects.toMatchObject({ status: 409 })
     expect(mocks.implementBlock).toHaveBeenCalledWith(wb._id, 1)
+  })
+
+  it('plano duplicado (revisão adversária do plano v3, F4): a implementação aprova a v1, não a "v2" da quantidade', async () => {
+    const plan = { version: 1, text: PLAN, feedback: null, createdAt: new Date() }
+    const wb = await workbench({ plans: [plan, { ...plan }] })
+    await implement(wb._id)
+    await waitFor('build_queued')
+    expect(doc().approvedPlanVersion).toBe(1)
   })
 
   it('com resposta diferente do plano devolve 409 SENTINEL_DECISIONS_CHANGED', async () => {
@@ -400,6 +408,18 @@ describe('revisão adversária da OPE-232 (rodada 1)', () => {
     await sentinelReplan(wb._id)
     expect(doc().sentinel).toMatchObject({ autoImplementNext: true })
     await cancelWait(wb._id)
+    expect(mocks.restoreForCancelledWait).toHaveBeenCalledWith(wb._id, { action: 'sentinel-replan', fromStage: 'sentinel_blocked' })
+    expect(doc().sentinel).toMatchObject({ autoImplementNext: false })
+  })
+
+  it('revisão adversária (plano v3, F3): "Definir etapa" que descarta a espera também restaura o Sentinela e desliga a implementação automática', async () => {
+    mocks.prepareReplan.mockResolvedValue({ reviewId: 'r1', feedback: 'decisões' })
+    const wb = await workbench({ stage: 'sentinel_blocked', approvedPlanVersion: 1 })
+    await occupyCentral()
+    await sentinelReplan(wb._id)
+    expect(doc().sentinel).toMatchObject({ autoImplementNext: true })
+    await setWorkbenchStage(wb._id, { stage: 'plan_review', reason: 'voltar ao plano' })
+    expect(doc().pendingTurn).toBeNull()
     expect(mocks.restoreForCancelledWait).toHaveBeenCalledWith(wb._id, { action: 'sentinel-replan', fromStage: 'sentinel_blocked' })
     expect(doc().sentinel).toMatchObject({ autoImplementNext: false })
   })
