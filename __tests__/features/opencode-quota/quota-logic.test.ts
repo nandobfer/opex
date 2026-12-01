@@ -61,8 +61,10 @@ describe('matchQuotaAccount', () => {
   })
 
   it('acha a integração pela lista de providers e aceita o rótulo com o nome do provedor', () => {
-    const rows = [auth([account('c1', 'Claude Pro'), account('c2', 'Outra')], { id: 'claude', name: 'Claude', providers: ['anthropic'] })]
+    // `providers` vem com os nomes dos providers, como `mergeAuthProviders` devolve.
+    const rows = [auth([account('c1', 'Claude Pro'), account('c2', 'Outra')], { id: 'claude', name: 'Claude', providers: ['Anthropic'] })]
     expect(matchQuotaAccount(p, 'Pro (OAuth)', rows)?.accountId).toBe('c1')
+    expect(matchQuotaAccount({ id: 'copilot', name: 'GitHub Copilot' }, 'Pro', [auth([account('c3', 'Pro')], { id: 'github-copilot', name: 'GitHub', providers: ['GitHub Copilot'] })])?.accountId).toBe('c3')
     expect(matchQuotaAccount({ id: 'openai', name: 'OpenAI' }, 'Pro', rows)).toBeNull()
   })
 

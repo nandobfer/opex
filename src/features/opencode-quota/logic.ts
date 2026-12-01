@@ -59,13 +59,15 @@ const matchesLabel = (text: string, label: string) => text === label || [" (", "
  * traz o id da credencial: o plugin monta a conta pelo rótulo (apelido + categoria, apelido repetido
  * numerado, rótulo genérico sem apelido), então o vínculo é pelo nome e conservador — sem
  * correspondência única e segura, `null` (sem botão).
- * - Integração: a de mesmo id do provedor da quota ou que o lista em `providers`.
+ * - Integração: a de mesmo id do provedor da quota ou que lista o id ou o nome dele em `providers` (nomes, sem caixa).
  * - Conta `null`: só quando a integração tem uma única credencial.
  * - Rótulo genérico nunca casa; o rótulo também vale sem o nome do provedor no início.
  * - Vence o rótulo mais longo; empate entre credenciais → `null`.
  */
 export function matchQuotaAccount(provider: Pick<QuotaProviderDto, "id" | "name">, account: string | null, authProviders: readonly OpencodeAuthProviderDto[]): QuotaAccountLink | null {
-    const integration = authProviders.find((item) => item.id === provider.id) ?? authProviders.find((item) => item.providers.includes(provider.id))
+    // `providers` traz os nomes dos providers do OpenCode (ex.: "Anthropic"), não os ids: compara com id e nome.
+    const targets = new Set([provider.id, provider.name].map(normalize).filter(Boolean))
+    const integration = authProviders.find((item) => item.id === provider.id) ?? authProviders.find((item) => item.providers.some((entry) => targets.has(normalize(entry))))
     if (!integration) return null
     const toLink = (credential: OpencodeAuthProviderDto["accounts"][number]): QuotaAccountLink => ({ integrationId: integration.id, accountId: credential.id, label: credential.label, active: credential.active })
     if (account === null) return integration.accounts.length === 1 ? toLink(integration.accounts[0]!) : null

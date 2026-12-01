@@ -127,8 +127,8 @@ OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal�
   tempo real `opencode-accounts-updated`); falha nessa consulta só tira os botões.
   - **Vínculo pelo nome** (`matchQuotaAccount`): o export do plugin não traz o id da credencial, e a conta é montada
     pelo rótulo (apelido + categoria, ex.: "Sipal Fernando (OAuth)"/"Sipal Fernando • OAuth"; apelido repetido
-    numerado; rótulo genérico sem apelido). A integração é a de mesmo id do provedor da quota ou que o lista em
-    `providers`; o texto (sem " (active)", sem caixa) casa com o rótulo igual ou seguido de " (", " •" ou " ·"
+    numerado; rótulo genérico sem apelido). A integração é a de mesmo id do provedor da quota ou a que lista o id ou o
+    nome dele em `providers` (que traz os **nomes** dos providers do OpenCode, ex.: "Anthropic"; sem caixa); o texto (sem " (active)", sem caixa) casa com o rótulo igual ou seguido de " (", " •" ou " ·"
     (também sem o nome do provedor no início do rótulo); vence o rótulo mais longo. Conta `null` só casa com
     integração de credencial única. Rótulo genérico (`default`, `OAuth`, `API key`), empate ou nenhuma
     correspondência: sem botão. Só as contas que aparecem na quota ganham o botão.
