@@ -17,7 +17,7 @@ beforeEach(() => vi.clearAllMocks())
 
 describe('abas de Integrações › Agentes (OPE-122, OPE-230)', () => {
   it('só os agentes, na ordem do fluxo e sem "Agente": a aba Provedores saiu (os provedores têm integração própria)', () => {
-    expect(AI_EDITOR_TABS.map((tab) => tab.label)).toEqual(['Opex', 'Maddox', 'Secretário', 'Orçamentista', 'Catalogador', 'Refinador', 'Desenvolvedor', 'Arquiteto', 'Adversário', 'Revisor', 'Mentor', 'Rotineiros', 'Bootstrap'])
+    expect(AI_EDITOR_TABS.map((tab) => tab.label)).toEqual(['Opex', 'Maddox', 'Secretário', 'Orçamentista', 'Catalogador', 'Refinador', 'Desenvolvedor', 'Arquiteto', 'Sentinela', 'Adversário', 'Revisor', 'Mentor', 'Rotineiros', 'Bootstrap'])
     expect(AI_EDITOR_TABS.map((tab) => tab.id)).toEqual([...AI_TABS])
   })
 

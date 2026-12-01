@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
 /** Aba "Sentinela (N)" da mesa (OPE-232, D2): triagem, desvios e a Revisão humana, com skeleton, vazio e erro. */
@@ -11,6 +11,7 @@ vi.mock('@/features/sentinel-agent/hooks/useSentinel', () => ({
   useWorkbenchSentinel: () => query.current,
   useAnswerDecision: () => ({ mutate: vi.fn(), isPending: false }),
   useAnswerDeviation: () => ({ mutate: vi.fn(), isPending: false }),
+  useSentinelRealtime: () => undefined,
 }))
 vi.mock('framer-motion', () => framerMotionMock())
 

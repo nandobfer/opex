@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import type { WorkbenchAction } from "@/features/agentic/logic"
 import type { WorkbenchDto } from "@/features/agentic/types"
+import type { WorkbenchSentinelDto } from "../../types"
 import { useSentinelWorkbenchAction, type SentinelAction } from "../../hooks/useSentinel"
 import { sentinelCanApply } from "../../workbench-gate"
 import { SentinelProgress } from "./DecisionList"
@@ -37,18 +38,28 @@ const CONFIRM_COPY: Record<Exclude<Confirm, null>, { title: string; description:
  * planejador" (D10); e "Seguir sem o Sentinela" quando a avaliação foi interrompida.
  */
 export function SentinelActions({ workbench, actions }: { workbench: WorkbenchDto; actions: readonly WorkbenchAction[] }) {
+    const summary = workbench.sentinel
+    const planVersion = workbench.plans.length
+    const triage = summary?.triage && summary.triage.planVersion === planVersion && summary.triage.state === "done" && summary.triage.total > 0 ? summary.triage : null
+    const review = summary?.review
+    const showPlan = actions.includes("sentinel-apply") && Boolean(triage)
+    const showDeviations = actions.includes("sentinel-approve") && Boolean(review)
+    const showSkip = actions.includes("sentinel-skip")
+    // Sem nada do Sentinela na etapa, a barra não muda e nenhum hook é chamado (a ação e a mutação ficam no corpo).
+    if (!showPlan && !showDeviations && !showSkip) return null
+    return <SentinelActionsBody workbench={workbench} triage={showPlan ? (triage ?? null) : null} review={showDeviations ? (review ?? null) : null} skip={showSkip} />
+}
+
+function SentinelActionsBody({ workbench, triage, review, skip }: { workbench: WorkbenchDto; triage: WorkbenchSentinelDto["triage"] | null; review: WorkbenchSentinelDto["review"] | null; skip: boolean }) {
     const mutation = useSentinelWorkbenchAction(workbench)
     const [confirm, setConfirm] = useState<Confirm>(null)
     const summary = workbench.sentinel
     const planVersion = workbench.plans.length
     const run = (action: SentinelAction) => mutation.mutate(action)
     const pending = mutation.isPending
-    const triage = summary?.triage && summary.triage.planVersion === planVersion && summary.triage.state === "done" && summary.triage.total > 0 ? summary.triage : null
-    const review = summary?.review
-    const showPlan = actions.includes("sentinel-apply") && triage
-    const showDeviations = actions.includes("sentinel-approve") && review
-    const showSkip = actions.includes("sentinel-skip")
-    if (!showPlan && !showDeviations && !showSkip) return null
+    const showPlan = Boolean(triage)
+    const showDeviations = Boolean(review)
+    const showSkip = skip
     return (
         <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }} className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3" data-testid="sentinel-actions">
             <p className="flex items-center gap-1.5 text-sm font-medium">

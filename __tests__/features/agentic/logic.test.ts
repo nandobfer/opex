@@ -116,7 +116,7 @@ describe('pickPreviewPort', () => {
 
 describe('workbenchActions', () => {
   it('cada etapa oferece só as ações dela', () => {
-    expect(workbenchActions('plan_review', 'idle', false)).toEqual(['implement', 'revise-plan'])
+    expect(workbenchActions('plan_review', 'idle', false)).toEqual(['implement', 'revise-plan', 'sentinel-apply'])
     expect(workbenchActions('preview', 'idle', true)).toEqual(['open-preview', 'rebuild-preview', 'request-correction', 'approve'])
     // Prévia fora do ar (sem endereço): ainda dá para gerar uma nova.
     expect(workbenchActions('preview', 'idle', false)).toEqual(['rebuild-preview', 'request-correction', 'approve'])
@@ -124,6 +124,13 @@ describe('workbenchActions', () => {
     expect(workbenchActions('done', 'idle', false)).toEqual(['reopen'])
     expect(workbenchActions('pr_open', 'idle', false)).toEqual([])
     expect(workbenchActions('build_queued', 'idle', false)).toEqual([])
+  })
+
+  it('Agente Sentinela (OPE-232): desvios pedem decisão; avaliação interrompida refaz ou segue sem ele', () => {
+    expect(workbenchActions('sentinel_blocked', 'idle', false)).toEqual(['sentinel-approve', 'sentinel-replan'])
+    expect(workbenchActions('plan_triage', 'running', false)).toEqual(['interrupt'])
+    expect(workbenchActions('plan_triage', 'interrupted', false)).toEqual(['retry', 'sentinel-skip'])
+    expect(workbenchActions('sentinel_review', 'failed', false)).toEqual(['retry', 'sentinel-skip'])
   })
 
   it('executando só permite parar; falha permite reconectar e tentar de novo', () => {

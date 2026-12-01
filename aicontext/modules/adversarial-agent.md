@@ -10,15 +10,18 @@ OPE-87) sem o sistema de betas: a aplicação depende só da ativação da próp
 ## Fluxo
 
 ```
-implementing ─► adversarial_review ─┬─ aprovado ─────────────► build_queued | building (GitHub) | opening_pr
-                                    ├─ bloqueou + automático ─► implementing (correção) ─► adversarial_review (rodada N+1)
-                                    ├─ bloqueou + confirmação ► adversarial_blocked
-                                    ├─ limite de rodadas ─────► conforme config (padrão: adversarial_blocked)
-                                    └─ falha ─────────────────► conforme config (padrão: para com Tentar novamente / Seguir mesmo assim)
-adversarial_blocked ─┬─ Corrigir (texto opcional, achados desmarcáveis) ─► implementing ─► adversarial_review
+(implementing ─► sentinel_review ─►)? ─► adversarial_review ─┬─ aprovado ─────────────► build_queued | building (GitHub) | opening_pr
+                                                             ├─ bloqueou + automático ─► implementing (correção) ─► sentinel_review? ─► adversarial_review (rodada N+1)
+                                                             ├─ bloqueou + confirmação ► adversarial_blocked
+                                                             ├─ limite de rodadas ─────► conforme config (padrão: adversarial_blocked)
+                                                             └─ falha ─────────────────► conforme config (padrão: para com Tentar novamente / Seguir mesmo assim)
+adversarial_blocked ─┬─ Corrigir (texto opcional, achados desmarcáveis) ─► implementing ─► sentinel_review? ─► adversarial_review
                      ├─ Revisar de novo ─────────────────────────────────► adversarial_review
                      └─ Seguir mesmo assim (confirmação) ────────────────► build_queued | building (GitHub) | opening_pr
 ```
+
+`?` = só com o **Agente Sentinela** aplicado (OPE-232): a implementação passa antes pela conferência de
+desvios e o desvio pendente para em `sentinel_blocked` antes do Adversário (`modules/sentinel-agent.md`).
 
 - **Aplicação** (`adversaryApplies`, `server/settings.ts`): "Agente Adversário" ativo + central no
   escopo (`scope.all` ou `scope.centralIds`). Sem isso o fluxo é idêntico ao de sempre. Nunca lança
@@ -29,6 +32,12 @@ adversarial_blocked ─┬─ Corrigir (texto opcional, achados desmarcáveis) �
   resposta do implementador, que traz as contestações de uma correção). Aprovado/seguir: PR
   automático → `opening_pr`; prévia **GitHub** → turno `building` remoto (sem fila); prévia **local**
   → `build_queued`.
+  Com o **Agente Sentinela** aplicado (OPE-232, `modules/sentinel-agent.md`), a implementação passa
+  antes por `sentinel_review`: o Adversário só recebe a implementação quando o Sentinela aprova — sem
+  desvio pendente, no modo **Só sinalizar** ou depois de o dono responder e aprovar os desvios em
+  `sentinel_blocked`. Correções do Adversário (a automática e a ação `adversarialFix`) gravam
+  `sentinel.nextScope = "fix"`, e a conferência seguinte do Sentinela avalia só o diff desde o último
+  head avaliado (`<head anterior>..HEAD` + o que não foi commitado).
 - `adversarial_review` ocupa vaga (`RUNNING_STAGES`); `adversarial_blocked` não
   (`SLOT_EXEMPT_STAGES`). As decisões que saem do bloqueio usam `launchOrQueue` (aguardam vaga com as
   ações pendentes `adversarial-fix`/`adversarial-skip`/`adversarial-rerun`, na fila FIFO de retomadas

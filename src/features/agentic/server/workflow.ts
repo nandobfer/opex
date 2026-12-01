@@ -1381,7 +1381,7 @@ async function adversarialTurn(loaded: Loaded, turn: TurnPlan, controller: Abort
 
 /** Agente Sentinela: a próxima conferência de desvios avalia só o diff da correção do Adversário. */
 async function markSentinelFixScope(doc: Pick<IAgenticWorkbench, "_id" | "sentinel">): Promise<void> {
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { sentinel: { nextScope: "fix", autoImplementNext: doc.sentinel?.autoImplementNext ?? false, lastHeadSha: doc.sentinel?.lastHeadSha ?? null } } })
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { sentinel: { ...(doc.sentinel ?? {}), nextScope: "fix", autoImplementNext: doc.sentinel?.autoImplementNext ?? false, lastHeadSha: doc.sentinel?.lastHeadSha ?? null } } })
 }
 
 /** Texto do plano aprovado (ou da versão mais recente) para a conferência de desvios. */
@@ -1469,7 +1469,7 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
               signal: controller.signal,
           })
         : ({ kind: "failed", reviewId: null, headSha: null, message: "O Agente Sentinela não está disponível para esta central; a mesa seguiu sem a conferência." } as const)
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: outcome.headSha ?? doc.sentinel?.lastHeadSha ?? null } } })
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { sentinel: { ...(doc.sentinel ?? {}), nextScope: null, autoImplementNext: false, lastHeadSha: outcome.headSha ?? doc.sentinel?.lastHeadSha ?? null } } })
     await prepareHub(id)
     if (outcome.reviewId && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: outcome.counts.deviations, flagged: outcome.counts.flagged })
     if (outcome.message) publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "proceed" ? "info" : "warn", message: outcome.message })
@@ -2386,7 +2386,7 @@ export async function sentinelReplan(id: string): Promise<WorkbenchDto> {
     assertAction(loaded.doc, "sentinel-replan")
     const sentinel = await sentinelModule()
     const { reviewId, feedback } = await sentinel.prepareReplan(id)
-    await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { sentinel: { nextScope: null, autoImplementNext: true, lastHeadSha: loaded.doc.sentinel?.lastHeadSha ?? null } } })
+    await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { sentinel: { ...(loaded.doc.sentinel ?? {}), nextScope: null, autoImplementNext: true, lastHeadSha: loaded.doc.sentinel?.lastHeadSha ?? null } } })
     try {
         await launchOrQueue(loaded, "sentinel-replan", { stage: "planning", text: previewCorrectionPrompt(loaded.config, feedback) }, { userText: "Enviar as decisões dos desvios ao planejador (Agente Sentinela)", feedback })
     } catch (error) {

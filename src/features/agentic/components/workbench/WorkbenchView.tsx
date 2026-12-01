@@ -31,8 +31,7 @@ import { MentorLearningTab, useMentorLearningTab } from "@/features/adversarial-
 import { PluginContribution } from "@/features/plugins/client/PluginContribution"
 import { SentinelTab, useSentinelTab } from "@/features/sentinel-agent/components/workbench/SentinelTab"
 import { SentinelNavProvider, type PlanTarget } from "@/features/sentinel-agent/components/workbench/SentinelNav"
-import { HumanReviewCard } from "@/features/sentinel-agent/components/workbench/HumanReviewCard"
-import { useSentinelRealtime, useWorkbenchSentinel } from "@/features/sentinel-agent/hooks/useSentinel"
+import { HumanReviewGate } from "@/features/sentinel-agent/components/workbench/HumanReviewGate"
 import { isPluginTabId, usePluginSlotTabs, type PluginTabId } from "@/features/plugins/client/usePluginSlotTabs"
 
 type View = "description" | "spec" | "output" | "plan" | "sentinel" | "build" | "adversarial" | "architect" | "learning" | "forks" | PluginTabId
@@ -68,7 +67,6 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
     const pluginTab = pluginTabs.find((item) => item.id === selected) ?? null
     // Agente Sentinela (OPE-232): aba "Sentinela (N)" depois do plano, "Ver no plano" e a Revisão humana.
     const sentinelTab = useSentinelTab(workbench)
-    useSentinelRealtime(sentinelTab.visible)
     const [planTarget, setPlanTarget] = useState<PlanTarget | null>(null)
     const sentinelNav = useMemo(
         () => ({
@@ -82,7 +80,6 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
         [workbench, planTarget],
     )
     const showHumanReview = (workbench.stage === "preview" || workbench.stage === "pr_open") && Boolean(workbench.sentinel?.review)
-    const humanReview = useWorkbenchSentinel(workbench.id, showHumanReview).data?.humanReview ?? []
     const openAdversarialRound = (reviewId: string) => {
         setAdversarialRound(reviewId)
         setView("adversarial")
@@ -147,7 +144,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
                 </motion.div>
             </AnimatePresence>
             {/* Celular (`< lg`, OPE-166): os pedidos ficam na folha "Pedidos do agente" do dock (ActionBar). */}
-            {view !== "forks" && view !== "sentinel" && showHumanReview && humanReview.length > 0 && <HumanReviewCard items={humanReview} className="mx-3 mb-2" />}
+            {view !== "forks" && view !== "sentinel" && showHumanReview && <HumanReviewGate workbenchId={workbench.id} className="mx-3 mb-2" />}
             {view !== "forks" && !compact && <PendingRequests workbench={workbench} />}
             <ForksDonePrompt workbench={workbench} />
             {view !== "forks" && (

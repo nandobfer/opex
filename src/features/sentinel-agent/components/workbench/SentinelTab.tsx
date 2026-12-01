@@ -6,7 +6,7 @@ import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import type { WorkbenchDto } from "@/features/agentic/types"
-import { useWorkbenchSentinel } from "../../hooks/useSentinel"
+import { useSentinelRealtime, useWorkbenchSentinel } from "../../hooks/useSentinel"
 import { DecisionList, DecisionListSkeleton } from "./DecisionList"
 import { DeviationList } from "./DeviationList"
 import { HumanReviewCard } from "./HumanReviewCard"
@@ -26,6 +26,8 @@ type Section = "plan" | "deviations"
  * com seletor das versões/rodadas anteriores (somente leitura) e a Revisão humana.
  */
 export function SentinelTab({ workbench }: { workbench: WorkbenchDto }) {
+    // Tempo real só enquanto a aba está aberta (o resumo da mesa já vem por `agentic-updated`).
+    useSentinelRealtime()
     const query = useWorkbenchSentinel(workbench.id)
     const [section, setSection] = useState<Section>(workbench.stage === "sentinel_blocked" || workbench.stage === "sentinel_review" ? "deviations" : "plan")
     const [triageId, setTriageId] = useState<string | null>(null)

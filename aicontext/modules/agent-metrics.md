@@ -23,6 +23,7 @@ ver `modules/layout.md`).
 | Refinador | `/agente-refinador` | `refinar-tarefa` | cliente, repositório | Visão geral, Histórico |
 | Desenvolvedor | `/agente-desenvolvedor` | `desenvolvimento-agentico` | cliente, repositório | Visão geral, Histórico, Memórias |
 | Arquiteto | `/agente-arquiteto` | `agente-arquiteto` | cliente, repositório | Visão geral, Histórico, Memórias |
+| Sentinela (OPE-232) | `/agente-sentinela` | `agente-sentinela` | cliente, repositório | Visão geral, Avaliações, Calibração (sem Histórico e sem Memórias; ver `modules/sentinel-agent.md`) |
 | Adversário | `/agente-adversario` | `agente-adversario` | cliente, repositório | Visão geral, Revisões, Memórias |
 | Revisor | `/agente-revisor` | `revisao-pr` | cliente, repositório | Visão geral, Revisões |
 | Mentor | `/agente-mentor` | `agente-mentor` | cliente, repositório | Visão geral, Execuções |

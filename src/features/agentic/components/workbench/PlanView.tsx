@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { format } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import { AnimatePresence, motion } from "framer-motion"
@@ -15,14 +15,13 @@ import type { PlanVersionDto, WorkbenchDto } from "../../types"
  * Agente Sentinela daquela versão (OPE-232). "Ver no plano" troca para a versão do item e rola até o trecho.
  */
 export function PlanView({ plans, workbench }: { plans: PlanVersionDto[]; workbench?: WorkbenchDto }) {
-    const [selected, setSelected] = useState<number | null>(null)
+    // A versão escolhida no seletor; `nonce` diz de qual "Ver no plano" ela veio (um clique novo volta a mandar).
+    const [picked, setPicked] = useState<{ version: number; nonce: number | null } | null>(null)
     const nav = useSentinelNav()
     const container = useRef<HTMLDivElement>(null)
     const target = nav?.planTarget ?? null
-    useEffect(() => {
-        if (target) setSelected(target.version)
-    }, [target])
-    const plan = plans.find((item) => item.version === selected) ?? plans.at(-1)
+    const version = target && picked?.nonce !== target.nonce ? target.version : (picked?.version ?? null)
+    const plan = plans.find((item) => item.version === version) ?? plans.at(-1)
     usePlanTargetScroll(container, plan?.version ?? 0)
     if (!plan) return null
     return (
@@ -30,7 +29,7 @@ export function PlanView({ plans, workbench }: { plans: PlanVersionDto[]; workbe
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-muted-foreground">Gerado em {format(new Date(plan.createdAt), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })}</p>
                 {plans.length > 1 && (
-                    <Select value={String(plan.version)} onValueChange={(value) => setSelected(Number(value))}>
+                    <Select value={String(plan.version)} onValueChange={(value) => setPicked({ version: Number(value), nonce: target?.nonce ?? null })}>
                         <SelectTrigger className="w-40" aria-label="Versão do plano">
                             <SelectValue />
                         </SelectTrigger>

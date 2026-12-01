@@ -1,4 +1,5 @@
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
+import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
@@ -181,6 +182,8 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
         const implement = counts.total === 0 && (policy.autoApprove || input.autoImplement)
         const outcome = counts.total === 0 ? (implement ? "auto-approved" : "no-decisions") : "review"
         await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, items, costUsd: usage.costUsd, finishedAt: new Date() } })
+        // Motivo da espera na lista de "Trabalhos em andamento", sem consultar esta coleção.
+        await AgenticWorkbench.updateOne({ _id: workbench.id }, { $set: { "sentinel.pendingDecisions": counts.pending } }).catch(() => undefined)
         await recordAudit({
             userId: getLocalUser().id,
             entidade: SENTINEL_AUDIT_ENTITY,

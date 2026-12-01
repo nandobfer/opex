@@ -22,6 +22,11 @@ vi.mock('@/features/agentic/server/workflow', () => ({
   continueRefinementInWorkbench: mocks.continueRefinement,
   restartRefinementInWorkbench: mocks.restartRefinement,
   rebuildPreview: vi.fn(),
+  // Agente Sentinela (OPE-232): ações da rota.
+  sentinelApply: vi.fn(),
+  sentinelApprove: vi.fn(),
+  sentinelReplan: vi.fn(),
+  sentinelSkip: vi.fn(),
 }))
 
 import { POST } from '@/app/api/agentic/workbenches/[id]/actions/[action]/route'

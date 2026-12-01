@@ -1,4 +1,5 @@
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
+import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
@@ -145,6 +146,8 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         const blocked = counts.deviations > 0 && policy.deviationMode === "pause"
         const outcome: ReviewOutcome = blocked ? "blocked" : counts.deviations + counts.flagged > 0 ? "flagged" : "clear"
         await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, headSha, hunks, truncated: parsed.truncated || diff.output.length > DIFF_BYTES_MAX, costUsd: usage.costUsd, finishedAt: new Date() } })
+        // Motivo da espera na lista de "Trabalhos em andamento", sem consultar esta coleção.
+        await AgenticWorkbench.updateOne({ _id: workbench.id }, { $set: { "sentinel.pendingDeviations": counts.pending } }).catch(() => undefined)
         await recordAudit({
             userId: getLocalUser().id,
             entidade: SENTINEL_AUDIT_ENTITY,

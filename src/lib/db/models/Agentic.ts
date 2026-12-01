@@ -221,7 +221,7 @@ export interface IAgenticWorkbench {
      * do Adversário (desde `lastHeadSha`); `autoImplementNext` (D10) faz a triagem seguinte implementar sozinha
      * quando não houver decisão nova.
      */
-    sentinel?: { nextScope: "fix" | null; autoImplementNext: boolean; lastHeadSha: string | null } | null
+    sentinel?: { nextScope: "fix" | null; autoImplementNext: boolean; lastHeadSha: string | null; pendingDecisions?: number; pendingDeviations?: number } | null
     /** Turno aguardando vaga no limite de mesas da central (`null` quando não há espera). */
     pendingTurn: IPendingTurn | null
     /** Último número de fork usado (os números não se repetem). */

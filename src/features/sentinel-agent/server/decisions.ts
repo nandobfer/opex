@@ -20,6 +20,15 @@ const iso = (value: Date | null | undefined) => (value ? new Date(value).toISOSt
 const duration = (doc: { startedAt: Date; finishedAt: Date | null }) => (doc.finishedAt ? new Date(doc.finishedAt).getTime() - new Date(doc.startedAt).getTime() : null)
 const actorId = () => getLocalUser().id
 
+/**
+ * Contadores no próprio documento da mesa (`sentinel.pendingDecisions`/`pendingDeviations`): a lista de
+ * "Trabalhos em andamento" mostra o motivo da espera sem consultar as coleções do Sentinela.
+ */
+async function syncPending(workbenchId: string, pending: { decisions?: number; deviations?: number }): Promise<void> {
+    const update = Object.fromEntries(Object.entries(pending).map(([key, value]) => [`sentinel.pending${key === "decisions" ? "Decisions" : "Deviations"}`, value]))
+    if (Object.keys(update).length) await AgenticWorkbench.updateOne({ _id: workbenchId }, { $set: update }).catch(() => undefined)
+}
+
 export function toTriageDto(doc: ISentinelTriage): SentinelTriageDto {
     return {
         id: String(doc._id),
@@ -92,7 +101,12 @@ export async function humanReviewFor(workbenchId: string): Promise<HumanReviewIt
     }
     const seen = new Set<string>()
     const hunks: ReviewHunk[] = []
-    for (const review of current) for (const hunk of review.hunks ?? []) if (!seen.has(hunk.hash)) (seen.add(hunk.hash), hunks.push(hunk))
+    for (const review of current)
+        for (const hunk of review.hunks ?? []) {
+            if (seen.has(hunk.hash)) continue
+            seen.add(hunk.hash)
+            hunks.push(hunk)
+        }
     return humanReviewItems(hunks, current[0]?.threshold ?? 100)
 }
 
@@ -122,15 +136,6 @@ export async function workbenchSentinelSummary(workbenchId: string, applies: boo
     } catch {
         return { applies, triage: null, review: null }
     }
-}
-
-/** Decisões sem resposta da triagem mais recente de cada mesa (motivo da espera em "Trabalhos em andamento"). */
-export async function pendingDecisionsByWorkbench(workbenchIds: readonly string[]): Promise<Map<string, number>> {
-    await sentinelDb()
-    const triages = await SentinelTriage.find({ workbenchId: { $in: workbenchIds }, state: "done" }).sort({ createdAt: 1 }).select({ workbenchId: 1, items: 1, outcome: 1 }).lean()
-    const pending = new Map<string, number>()
-    for (const triage of triages) pending.set(triage.workbenchId, triage.outcome === "applied" ? 0 : decisionCounts(triage.items ?? []).pending)
-    return pending
 }
 
 /** Guarda do Implementar (D7): a triagem concluída da versão a implementar precisa estar toda decidida e igual ao plano. */
@@ -168,6 +173,7 @@ export async function answerDecision(triageId: string, decisionId: string, input
     const answer = { optionIds: decision.kind === "free" ? [] : input.optionIds, otherText: decision.kind === "free" ? null : input.otherText, freeText: decision.kind === "free" ? input.freeText : null, source: "owner" as const, answeredAt: new Date().toISOString() }
     const next = items.map((entry) => (entry.id === item.id ? { ...entry, decision: { ...decision, answer, status: "answered" as const } } : entry))
     await SentinelTriage.updateOne({ _id: triage._id }, { $set: { items: next } })
+    await syncPending(triage.workbenchId, { decisions: decisionCounts(next).pending })
     await recordAudit({ userId: actorId(), entidade: SENTINEL_AUDIT_ENTITY, entidadeId: triageId, acao: AcaoAuditoria.ATUALIZAR, antes: { tarefa: taskCode, decisao: decision.question, resposta: before }, depois: { tarefa: taskCode, decisao: decision.question, resposta: decisionAnswerText({ ...decision, answer }) } })
     await publish(triage.workbenchId, "triage", triageId)
     return toTriageDto({ ...triage, items: next })
@@ -187,6 +193,7 @@ export async function answerDeviation(reviewId: string, deviationId: string, inp
     const answer = { answer: input.answer, text: input.answer === "keep" ? null : input.text, answeredAt: new Date().toISOString() }
     const next = hunks.map((entry) => (entry.id === hunk.id ? { ...entry, answer } : entry))
     await SentinelReview.updateOne({ _id: review._id }, { $set: { hunks: next } })
+    await syncPending(review.workbenchId, { deviations: deviationCounts(next).pending })
     await recordAudit({
         userId: actorId(),
         entidade: SENTINEL_AUDIT_ENTITY,
@@ -207,6 +214,7 @@ export async function prepareApply(workbenchId: string): Promise<{ triageId: str
     const counts = decisionCounts(triage.items ?? [])
     if (!canApply(counts)) throw new DomainError(409, counts.pending ? `Responda as ${counts.pending} decisão(ões) pendente(s) antes de aplicar` : "Todas as respostas coincidem com o plano: implemente direto", "SENTINEL_CANNOT_APPLY")
     await SentinelTriage.updateOne({ _id: triage._id }, { $set: { outcome: "applied" } })
+    await syncPending(workbenchId, { decisions: 0 })
     await recordAudit({ userId: actorId(), entidade: SENTINEL_AUDIT_ENTITY, entidadeId: String(triage._id), acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: triage.taskCode, decisoesAplicadas: counts.differs, plano: `v${triage.planVersion}` } })
     await publish(workbenchId, "triage", String(triage._id))
     return { triageId: String(triage._id), feedback: decisionsFeedback(triage.items ?? []) }
@@ -233,6 +241,7 @@ export async function approveDeviations(workbenchId: string, deviationIds?: read
     const counts = deviationCounts(next)
     const proceed = counts.pending === 0 && canApproveDeviations(counts)
     await SentinelReview.updateOne({ _id: review._id }, { $set: { hunks: next, ...(proceed ? { outcome: "approved" } : {}) } })
+    await syncPending(workbenchId, { deviations: counts.pending })
     await recordAudit({ userId: actorId(), entidade: SENTINEL_AUDIT_ENTITY, entidadeId: String(review._id), acao: AcaoAuditoria.APROVAR, depois: { tarefa: review.taskCode, desviosAprovados: targets.size, seguiu: proceed } })
     await publish(workbenchId, "review", String(review._id))
     return { reviewId: String(review._id), proceed }
