@@ -3,7 +3,7 @@
  * memorizado). Tudo o que o fluxo da mesa usa do Sentinela passa por aqui.
  */
 export { sentinelApplies, sentinelPolicyFor } from "./settings"
-export { runPlanTriage, type TriageOutcomeResult } from "./triage"
+export { clearPendingDecisions, runPlanTriage, type TriageOutcomeResult } from "./triage"
 export { runDeviationReview, type DeviationOutcomeResult } from "./deviations"
-export { approveDeviations, failOrphanEvaluations, humanReviewFor, implementBlockFor, prepareApply, prepareReplan, restoreReview, restoreTriage, workbenchSentinelSummary } from "./decisions"
+export { approveDeviations, failOrphanEvaluations, humanReviewFor, implementBlockFor, prepareApply, prepareReplan, restoreForCancelledWait, restoreReview, restoreTriage, workbenchSentinelSummary } from "./decisions"
 export { humanReviewPrSection } from "../prompt"

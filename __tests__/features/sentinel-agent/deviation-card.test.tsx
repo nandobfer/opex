@@ -1,0 +1,72 @@
+// @vitest-environment happy-dom
+
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { useCallback, useState, type ReactNode } from 'react'
+import { framerMotionMock } from '../../helpers/framer-motion'
+
+/**
+ * Card de desvio (revisão adversária da OPE-232, F7): escolha feita e não salva aparece como "Não salvo" e bloqueia
+ * "Aprovar e seguir" e "Enviar decisões ao planejador" — senão o servidor gravaria "Manter" contra a tela.
+ */
+
+vi.mock('framer-motion', () => framerMotionMock())
+const mutation = vi.hoisted(() => ({ mutate: vi.fn(), isPending: false }))
+vi.mock('@/features/sentinel-agent/hooks/useSentinel', () => ({ useSentinelWorkbenchAction: () => mutation }))
+
+import { DeviationCard } from '@/features/sentinel-agent/components/workbench/DeviationCard'
+import { SentinelActions } from '@/features/sentinel-agent/components/workbench/SentinelActions'
+import { SentinelNavProvider } from '@/features/sentinel-agent/components/workbench/SentinelNav'
+import type { WorkbenchDto } from '@/features/agentic/types'
+import type { ReviewHunk } from '@/features/sentinel-agent/types'
+
+const hunk: ReviewHunk = { id: 'H1', file: 'src/a.ts', oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, text: '+x', hash: 'x', score: 90, categories: [], topics: [], inPlan: 0.1, reason: null, forcedBy: null, cls: 'deviation', answer: null }
+const workbench = { id: 'w1', taskId: 't1', stage: 'sentinel_blocked', runState: 'idle', plans: [{ version: 1 }], sentinel: { applies: true, triage: null, review: { id: 'r1', state: 'done', outcome: 'blocked', deviations: 1, pending: 1, changed: 0 } } } as unknown as WorkbenchDto
+
+function Harness({ children }: { children: ReactNode }) {
+  const [unsaved, setUnsaved] = useState<ReadonlySet<string>>(new Set())
+  // Mesmo desenho do WorkbenchView: função estável e sem estado novo quando nada muda.
+  const setUnsavedDeviation = useCallback((id: string, flag: boolean) => {
+    setUnsaved((current) => {
+      if (current.has(id) === flag) return current
+      const next = new Set(current)
+      if (flag) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
+  const value = { workbench, planTarget: null, openPlan: () => undefined, unsavedDeviations: unsaved, setUnsavedDeviation }
+  return <SentinelNavProvider value={value}>{children}</SentinelNavProvider>
+}
+
+const renderAll = (onAnswer = vi.fn()) =>
+  render(
+    <Harness>
+      <DeviationCard hunk={hunk} threshold={70} interactive pending={false} onAnswer={onAnswer} />
+      <SentinelActions workbench={workbench} actions={['sentinel-approve', 'sentinel-replan']} />
+    </Harness>,
+  )
+
+describe('F7: decisão de desvio não salva', () => {
+  it('"Outra resposta" digitada e não salva: selo "Não salvo" e "Aprovar e seguir" bloqueado', () => {
+    const onAnswer = vi.fn()
+    renderAll(onAnswer)
+    expect(screen.getByRole('button', { name: /Aprovar e seguir/ }).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(screen.getByText('Outra resposta'))
+    fireEvent.change(screen.getByLabelText('Outra resposta'), { target: { value: 'Faça diferente' } })
+    expect(onAnswer).not.toHaveBeenCalled()
+    expect(screen.getByText('Não salvo')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Aprovar e seguir/ }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('button', { name: /Enviar decisões ao planejador/ }).hasAttribute('disabled')).toBe(true)
+  })
+
+  it('"Reverter ao plano" salva na hora; trocar de opção não leva o texto da anterior', () => {
+    const onAnswer = vi.fn()
+    renderAll(onAnswer)
+    fireEvent.click(screen.getByText('Outra resposta'))
+    fireEvent.change(screen.getByLabelText('Outra resposta'), { target: { value: 'Faça diferente' } })
+    fireEvent.click(screen.getByText('Reverter ao plano'))
+    expect(onAnswer).toHaveBeenCalledWith({ answer: 'revert', text: null })
+    expect((screen.getByLabelText('Observação ao planejador') as HTMLTextAreaElement).value).toBe('')
+  })
+})

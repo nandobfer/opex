@@ -1,5 +1,4 @@
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
-import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
@@ -8,12 +7,13 @@ import { forcedByOf, isPlanDecision } from "../decide"
 import { firstMatchingGlob } from "../globs"
 import { locateExcerpt, pathsIn } from "../plan-items"
 import { cardsInstructions, cardsPrompt, decisionAnswerText, fallbackCard, parseCards, parseSplit, splitInstructions, splitPrompt } from "../prompt"
-import { decisionCounts } from "../progress"
+import { decisionCounts, triageCoverageNote } from "../progress"
 import { reuseDecisions, type PriorDecision } from "../reuse"
 import type { SentinelPolicy, SentinelSettings } from "../schemas"
 import type { DecisionCounts, PlanDecision, PlanItem } from "../types"
 import { generateText, log, type SentinelCall, type SentinelUsage } from "./generate"
 import { scoreEntries } from "./scorer"
+import { setSentinelCounters } from "./counters"
 import { SentinelTriage, sentinelDb, type ISentinelTriage } from "./models"
 
 /**
@@ -34,6 +34,37 @@ export interface PlanEvaluationInput {
     origin?: string
     jevFeature?: string
     signal?: AbortSignal
+    /** Preenchido com o que ficou fora da avaliação (F4: nada some sem contagem). */
+    stats?: PlanEvaluationStats
+}
+
+export interface PlanEvaluationStats {
+    proposed: number
+    discarded: number
+    cut: number
+    pathItems: number
+}
+
+const emptyStats = (): PlanEvaluationStats => ({ proposed: 0, discarded: 0, cut: 0, pathItems: 0 })
+
+/**
+ * Caminhos obrigatórios citados no plano que nenhum item do redator cobre (F4 da revisão adversária): o código cria
+ * um item com a linha do plano que cita o caminho, para a regra "sempre exige o dono" não depender do redator.
+ */
+function uncoveredPathLines(planText: string, paths: readonly string[], covered: ReadonlySet<string>): { line: string; path: string }[] {
+    if (!paths.length) return []
+    const out: { line: string; path: string }[] = []
+    const seen = new Set<string>()
+    for (const line of planText.split("\n")) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        for (const path of pathsIn(trimmed)) {
+            if (covered.has(path) || seen.has(path) || !firstMatchingGlob(path, paths)) continue
+            seen.add(path)
+            out.push({ line: trimmed, path })
+        }
+    }
+    return out
 }
 
 function callOf(settings: SentinelSettings, part: "writer" | "scorer", input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal">): SentinelCall {
@@ -71,14 +102,32 @@ export async function evaluatePlan(input: PlanEvaluationInput, usage: SentinelUs
     const previousForWriter = input.previous.filter((entry) => entry.decision.answer).map((entry) => ({ id: entry.decision.id, question: entry.decision.question, answer: decisionAnswerText(entry.decision) }))
     const split = parseSplit(await generateText(writer, { instructions: splitInstructions(settings.instructions), prompt: splitPrompt({ taskTitle: input.taskTitle, plan: input.planText, previous: previousForWriter }) }, usage))
     if (!split) throw new Error("O redator do Agente Sentinela respondeu sem a lista de itens do plano")
+    const stats = input.stats ?? emptyStats()
+    stats.proposed = split.length
     const seen = new Set<string>()
     const located: { id: string; summary: string; previousDecisionId: string | null; at: NonNullable<ReturnType<typeof locateExcerpt>> }[] = []
     for (const entry of split) {
         const at = locateExcerpt(input.planText, entry.excerpt)
-        if (!at || seen.has(at.hash)) continue
+        if (!at) {
+            stats.discarded += 1
+            continue
+        }
+        if (seen.has(at.hash)) continue
+        if (located.length >= PLAN_ITEMS_MAX) {
+            stats.cut += 1
+            continue
+        }
         seen.add(at.hash)
         located.push({ id: `I${located.length + 1}`, summary: entry.summary, previousDecisionId: entry.previousDecisionId, at })
-        if (located.length >= PLAN_ITEMS_MAX) break
+    }
+    // Caminho obrigatório citado no plano e fora dos itens do redator: vira item (e decisão) mesmo assim.
+    const covered = new Set(located.flatMap((entry) => pathsIn(entry.at.excerpt)))
+    for (const { line, path } of uncoveredPathLines(input.planText, policy.alwaysOwner.paths, covered)) {
+        const at = locateExcerpt(input.planText, line)
+        if (!at || seen.has(at.hash)) continue
+        seen.add(at.hash)
+        stats.pathItems += 1
+        located.push({ id: `I${located.length + 1}`, summary: `Trecho do plano que cita ${path}`, previousDecisionId: null, at })
     }
     if (!located.length) throw new Error("Nenhum item do plano pôde ser localizado no texto (o redator não copiou os trechos literalmente)")
     const scores = await scoreEntries(
@@ -144,14 +193,19 @@ export interface TriageWorkbench {
 }
 
 export type TriageOutcomeResult =
-    /** Plano com decisões (ou sem aprovação automática): a mesa para em "Plano pronto". */
-    | { kind: "review"; triageId: string; counts: DecisionCounts; message: string }
+    /** Plano com decisões (ou sem aprovação automática): a mesa para em "Plano pronto". `note`: o que ficou sem avaliar. */
+    | { kind: "review"; triageId: string; counts: DecisionCounts; message: string; note?: string | null }
     /** Sem decisão aberta e aprovação automática (ou ciclo de desvios, D10): implementa sozinho. */
-    | { kind: "implement"; triageId: string; counts: DecisionCounts; message: string }
+    | { kind: "implement"; triageId: string; counts: DecisionCounts; message: string; note?: string | null }
     /** Falha do Sentinela: nunca trava a mesa — segue para "Plano pronto" com aviso. */
     | { kind: "failed"; triageId: string | null; message: string }
 
 const publish = (workbenchId: string, id: string) => publishAppEvent(SENTINEL_UPDATED_EVENT, { workbenchId, kind: "triage", id }).catch(() => undefined)
+
+/** Zera o contador de decisões pendentes da mesa (motivo da espera em "Trabalhos em andamento"). */
+export async function clearPendingDecisions(workbenchId: string): Promise<void> {
+    await setSentinelCounters(workbenchId, { pendingDecisions: 0 })
+}
 
 export async function runPlanTriage(input: { workbench: TriageWorkbench; settings: SentinelSettings; policy: SentinelPolicy; planVersion: number; planText: string; autoImplement: boolean; signal?: AbortSignal }): Promise<TriageOutcomeResult> {
     const { workbench, settings, policy } = input
@@ -177,13 +231,17 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
             })
         ).toObject()
         await publish(workbench.id, String(doc._id))
-        const items = await evaluatePlan({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, previous: await priorDecisions(workbench.id), cards: true, subject: workbench.taskId, signal: input.signal }, usage)
+        // Triagem nova: as pendências da versão anterior não valem mais (F9), nem se esta falhar.
+        await clearPendingDecisions(workbench.id)
+        const stats = emptyStats()
+        const items = await evaluatePlan({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, previous: await priorDecisions(workbench.id), cards: true, subject: workbench.taskId, signal: input.signal, stats }, usage)
         const counts = decisionCounts(items)
         const implement = counts.total === 0 && (policy.autoApprove || input.autoImplement)
         const outcome = counts.total === 0 ? (implement ? "auto-approved" : "no-decisions") : "review"
-        await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, items, costUsd: usage.costUsd, finishedAt: new Date() } })
+        const note = triageCoverageNote({ ...stats, unscored: items.filter((item) => item.score === null).length })
+        await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, items, coverage: stats, costUsd: usage.costUsd, finishedAt: new Date() } })
         // Motivo da espera na lista de "Trabalhos em andamento", sem consultar esta coleção.
-        await AgenticWorkbench.updateOne({ _id: workbench.id }, { $set: { "sentinel.pendingDecisions": counts.pending } }).catch(() => undefined)
+        await setSentinelCounters(workbench.id, { pendingDecisions: counts.pending })
         await recordAudit({
             userId: getLocalUser().id,
             entidade: SENTINEL_AUDIT_ENTITY,
@@ -193,9 +251,10 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
         })
         await publish(workbench.id, String(doc._id))
         const triageId = String(doc._id)
-        if (implement) return { kind: "implement", triageId, counts, message: `Agente Sentinela: nada a decidir no plano v${input.planVersion}${input.autoImplement ? " (decisões dos desvios já aplicadas)" : ""}; a implementação começa sozinha.` }
-        if (counts.total === 0) return { kind: "review", triageId, counts, message: `Agente Sentinela: nada pede sua decisão no plano v${input.planVersion}.` }
-        return { kind: "review", triageId, counts, message: `Agente Sentinela: ${counts.total} decisão(ões) no plano v${input.planVersion}${counts.pending ? ` (${counts.pending} sem resposta)` : ""}. Veja na aba Sentinela.` }
+        const suffix = note ? ` ${note}` : ""
+        if (implement) return { kind: "implement", triageId, counts, note, message: `Agente Sentinela: nada a decidir no plano v${input.planVersion}${input.autoImplement ? " (decisões dos desvios já aplicadas)" : ""}; a implementação começa sozinha.${suffix}` }
+        if (counts.total === 0) return { kind: "review", triageId, counts, note, message: `Agente Sentinela: nada pede sua decisão no plano v${input.planVersion}.${suffix}` }
+        return { kind: "review", triageId, counts, note, message: `Agente Sentinela: ${counts.total} decisão(ões) no plano v${input.planVersion}${counts.pending ? ` (${counts.pending} sem resposta)` : ""}. Veja na aba Sentinela.${suffix}` }
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         log.warn({ workbenchId: workbench.id, reason: message }, "[sentinela] triagem do plano falhou")

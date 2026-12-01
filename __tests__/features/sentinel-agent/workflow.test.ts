@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   prepareReplan: vi.fn(),
   restoreTriage: vi.fn(async () => undefined),
   restoreReview: vi.fn(async () => undefined),
+  restoreForCancelledWait: vi.fn(async () => undefined),
+  clearPending: vi.fn(async () => undefined),
   failOrphans: vi.fn(async () => undefined),
   humanReview: vi.fn(async () => [] as unknown[]),
   humanReviewSection: vi.fn(() => ''),
@@ -103,13 +105,15 @@ vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
   prepareReplan: mocks.prepareReplan,
   restoreReview: mocks.restoreReview,
   restoreTriage: mocks.restoreTriage,
+  restoreForCancelledWait: mocks.restoreForCancelledWait,
+  clearPendingDecisions: mocks.clearPending,
   workbenchSentinelSummary: vi.fn(async (_id: string, applies: boolean) => ({ applies, triage: null, review: null })),
 }))
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 import { DEFAULT_SENTINEL_POLICY, DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
-import { generatePlan, getWorkbench, implement, retry, sentinelApply, sentinelApprove, sentinelReplan, sentinelSkip } from '@/features/agentic/server/workflow'
+import { cancelWait, generatePlan, getWorkbench, implement, retry, sentinelApply, sentinelApprove, sentinelReplan, sentinelSkip } from '@/features/agentic/server/workflow'
 
 const model = AgenticWorkbench as unknown as { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
 
@@ -342,5 +346,66 @@ describe('avaliação interrompida (o app reiniciou)', () => {
     await retry(wb._id)
     await waitFor('plan_review')
     expect(mocks.triage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('revisão adversária da OPE-232 (rodada 1)', () => {
+  const occupyCentral = async () => {
+    for (const code of ['OPX-8', 'OPX-9']) await workbench({ taskId: code, taskCode: code, stage: 'implementing', runState: 'running' })
+  }
+
+  it('F1: cancelar a espera por vaga de "Aplicar decisões" devolve a triagem para aguardar o dono', async () => {
+    mocks.prepareApply.mockResolvedValue({ triageId: 'tr1', feedback: 'decisões' })
+    const wb = await workbench()
+    await occupyCentral()
+    await sentinelApply(wb._id)
+    expect(doc().pendingTurn).toMatchObject({ action: 'sentinel-apply', fromStage: 'plan_review' })
+    expect(mocks.restoreTriage).not.toHaveBeenCalled()
+    await cancelWait(wb._id)
+    expect(doc().pendingTurn).toBeNull()
+    expect(mocks.restoreForCancelledWait).toHaveBeenCalledWith(wb._id, { action: 'sentinel-apply', fromStage: 'plan_review' })
+  })
+
+  it('F1: cancelar a espera de "Enviar decisões ao planejador" devolve os desvios e desliga a implementação automática', async () => {
+    mocks.prepareReplan.mockResolvedValue({ reviewId: 'r1', feedback: 'decisões' })
+    const wb = await workbench({ stage: 'sentinel_blocked', approvedPlanVersion: 1 })
+    await occupyCentral()
+    await sentinelReplan(wb._id)
+    expect(doc().sentinel).toMatchObject({ autoImplementNext: true })
+    await cancelWait(wb._id)
+    expect(mocks.restoreForCancelledWait).toHaveBeenCalledWith(wb._id, { action: 'sentinel-replan', fromStage: 'sentinel_blocked' })
+    expect(doc().sentinel).toMatchObject({ autoImplementNext: false })
+  })
+
+  it('F2: "Aprovar e seguir" leva ao Adversário a resposta do implementador (com as contestações)', async () => {
+    mocks.adversaryApplies.mockResolvedValue(true)
+    mocks.round.mockResolvedValue({ kind: 'blocked', message: 'Bloqueou' })
+    mocks.approve.mockResolvedValue({ reviewId: 'r1', proceed: true })
+    const answer = 'Corrigido.\n```json\n{"disputes":[{"id":"F2","reason":"não procede"}]}\n```'
+    const wb = await workbench({ stage: 'sentinel_blocked', approvedPlanVersion: 1, lastPrompt: { stage: 'sentinel_review', text: answer } })
+    await sentinelApprove(wb._id)
+    await waitFor('adversarial_blocked')
+    expect(mocks.round.mock.calls[0]![0]).toMatchObject({ implementationText: answer })
+  })
+
+  it('F6: conferência que falhou não avança o head avaliado (a correção seguinte ainda confere desde o último avaliado)', async () => {
+    mocks.review.mockResolvedValue({ kind: 'failed', reviewId: 'r1', headSha: 'novo', message: 'falhou' })
+    const wb = await workbench({ sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: 'antigo' } })
+    await implement(wb._id)
+    await waitFor('build_queued')
+    expect(doc().sentinel).toMatchObject({ lastHeadSha: 'antigo' })
+  })
+
+  it('F9: triagem que falha ou é pulada zera as decisões pendentes da mesa', async () => {
+    mocks.triage.mockResolvedValue({ kind: 'failed', triageId: 'tr2', message: 'falhou' })
+    const wb = await workbench({ stage: 'spec_ready', plans: [] })
+    await generatePlan(wb._id)
+    await waitFor('plan_review')
+    expect(mocks.clearPending).toHaveBeenCalledWith(wb._id)
+    mocks.clearPending.mockClear()
+    model.docs.length = 0
+    const other = await workbench({ stage: 'plan_triage', runState: 'interrupted', lastPrompt: { text: '' } })
+    await sentinelSkip(other._id)
+    expect(mocks.clearPending).toHaveBeenCalledWith(other._id)
   })
 })

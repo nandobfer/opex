@@ -24,6 +24,8 @@ export interface ParsedDiff {
     /** Passou do teto: trechos agrupados por arquivo e/ou cortados. */
     truncated: boolean
     excludedFiles: string[]
+    /** Saída que não é um diff (erro do git ou formato inesperado): a conferência falha em vez de dar "sem desvios" (F3). */
+    unreadable: boolean
 }
 
 const fileOf = (name: string | undefined) => (name && name !== "/dev/null" ? name.replace(/^[ab]\//, "") : null)
@@ -65,11 +67,15 @@ export function parseUnifiedDiff(raw: string, options: { maxHunks?: number; excl
     const hunks: DiffHunk[] = []
     const seen = new Set<string>()
     let patches: ReturnType<typeof parsePatch> = []
+    let unreadable = false
     try {
         patches = parsePatch(raw)
     } catch {
-        patches = []
+        unreadable = true
     }
+    // Saída não vazia sem nenhum arquivo lido não é "sem mudanças": é um diff que não pôde ser lido (F3).
+    // (Diff só de binários tem o cabeçalho `diff --git` sem trechos: é lido, só não tem o que avaliar.)
+    if (!unreadable && raw.trim() && !/^diff --git /m.test(raw) && !patches.some((patch) => fileOf(patch.newFileName) ?? fileOf(patch.oldFileName))) unreadable = true
     for (const patch of patches) {
         const file = fileOf(patch.newFileName) ?? fileOf(patch.oldFileName)
         if (!file) continue
@@ -87,9 +93,9 @@ export function parseUnifiedDiff(raw: string, options: { maxHunks?: number; excl
             hunks.push({ file, oldStart: hunk.oldStart, oldLines: hunk.oldLines, newStart: hunk.newStart, newLines: hunk.newLines, text: clip(hunk.lines.join("\n")), hash })
         }
     }
-    if (hunks.length <= max) return { hunks, truncated: false, excludedFiles: [...excluded] }
+    if (hunks.length <= max) return { hunks, truncated: false, excludedFiles: [...excluded], unreadable }
     const grouped = groupByFile(hunks)
-    return { hunks: grouped.slice(0, max), truncated: true, excludedFiles: [...excluded] }
+    return { hunks: grouped.slice(0, max), truncated: true, excludedFiles: [...excluded], unreadable }
 }
 
 /** Linhas do trecho no arquivo novo, para a Revisão humana ("L10–24"). */
@@ -109,6 +115,8 @@ export function diffCommand(input: { worktree: string; baseRef: string; sinceSha
     const flags = "--no-color --no-ext-diff -U3"
     return [
         `cd ${q(input.worktree)}`,
-        `{ git diff ${flags} ${q(range)}; git diff ${flags} HEAD; git ls-files --others --exclude-standard -z | xargs -0 -r -I{} git diff ${flags} --no-index -- /dev/null {}; true; }`,
+        // Erro do git (ref inválida, objeto ausente) sai com código ≠ 0 e vira falha da conferência (F3); só o
+        // `--no-index` dos arquivos novos sai com 1 quando há diferença, por isso ele é o único tolerado.
+        `git diff ${flags} ${q(range)} && git diff ${flags} HEAD && { git ls-files --others --exclude-standard -z | xargs -0 -r -I{} git diff ${flags} --no-index -- /dev/null {}; true; }`,
     ].join(" && ")
 }

@@ -99,9 +99,14 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
   (diff pelo par `PLUGIN_WORK_BRANCH`/`PLUGIN_BASE_BRANCH`).
 - **Correções do Adversário** (automática no `adversarialTurn` "fix" e na ação `adversarialFix`) gravam
   `sentinel.nextScope = "fix"`: a conferência seguinte avalia só `<último head avaliado>..HEAD` mais o
-  que não foi commitado, e o campo é limpo depois.
+  que não foi commitado, e o campo é limpo depois. O head avaliado (`sentinel.lastHeadSha`) **só avança com
+  a conferência concluída**: depois de uma falha, a correção seguinte ainda é conferida desde o último head
+  que o Sentinela de fato avaliou (revisão adversária da OPE-232, F6).
 - **Falha nunca trava a mesa.** Provedor, JEV, diff ou JSON inválido viram `state: "failed"` na
-  avaliação, com aviso `warn` na saída; o fluxo segue como se o Sentinela estivesse desligado.
+  avaliação, com aviso `warn` na saída; o fluxo segue como se o Sentinela estivesse desligado. O
+  `git rev-parse`/`git diff` com código de saída ≠ 0 (worktree ausente, ref inválida, objeto ausente) e uma
+  saída que não é diff também são **falha** — nunca "sem desvios" (F3). Só o diff dos arquivos novos
+  (`--no-index`, que sai com 1 quando há diferença) tem o código tolerado; diff só de binários é lido normalmente.
 - **Reinício do app** (`reconcile`): a avaliação `running` vira falha (`failOrphanEvaluations`), a mesa
   fica `interrupted` com **Tentar novamente** e, em `plan_triage`/`sentinel_review`, **Seguir sem o
   Sentinela** (`sentinel-skip`).
@@ -117,8 +122,25 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
 
 `sentinel-apply` e `sentinel-replan` seguem o desenho do `revisePlan` (planejador via `launchOrQueue`);
 `sentinel-approve` segue o do `adversarialSkip` (`launchOrQueue` para o Adversário ou PR automático e
-`enterBuildQueueOrWait` para a prévia). Se a mesa não puder sair da espera, a triagem/conferência volta
-ao estado anterior (`restoreTriage`/`restoreReview`).
+`enterBuildQueueOrWait` para a prévia). O "seguir" de "Aprovar e seguir" leva ao Adversário a **resposta do
+implementador** guardada na conferência (`lastPrompt` do `sentinel_review`), com as contestações de uma
+correção (F2). Se a mesa não puder sair da espera, a triagem/conferência volta ao estado anterior
+(`restoreTriage`/`restoreReview`, só o desfecho que a própria chamada gravou).
+
+Revisão adversária da OPE-232 (rodada 1):
+
+- **Reivindicação atômica (F8):** aplicar, aprovar e enviar ao planejador gravam o desfecho com
+  `updateOne` condicionado ao desfecho esperado (`review`/`blocked`); a segunda chamada (duplo clique, outra
+  aba) recebe 409 sem regravar nada.
+- **Espera por vaga cancelada ou descartada (F1):** com a central no limite, a ação fica em `pendingTurn`
+  com a triagem já "aplicada" ou a conferência "aprovada"/"enviada". Ao cancelar (`cancelWait`) ou quando
+  `startPendingTurn` descarta a espera, `restoreForCancelledWait` devolve a avaliação a "aguardando o dono"
+  (e desliga `autoImplementNext` do "Enviar decisões ao planejador"); as respostas e as ações voltam a valer.
+- **Decisão de desvio não salva (F7):** "Manter a mudança" e "Reverter ao plano" salvam ao escolher;
+  "Outra resposta" (e o texto opcional do Reverter) só ao "Salvar decisão". Enquanto houver escolha ou
+  texto diferente do salvo, o card mostra **"Não salvo"** e a barra bloqueia "Aprovar e seguir" e "Enviar
+  decisões ao planejador" (estado `unsavedDeviations` no `SentinelNav` da mesa). Trocar de opção não leva o
+  texto da opção anterior.
 
 ## Tabela de decisão (`decide.ts`, módulo puro)
 
@@ -153,26 +175,39 @@ Duas opções, escolhidas na configuração:
   origem `sentinel-agent`.
 
 Item/trecho sem nota fica `null` (não vira decisão nem desvio); **todos** sem nota = falha da avaliação.
-Nota `null` num trecho segue como `ok`.
+Nota `null` num trecho segue como `ok`, mas **nunca em silêncio** (F4): a triagem guarda em `coverage` os
+itens propostos, **descartados** (trecho fora do plano), **cortados** (além de `PLAN_ITEMS_MAX = 40`) e os
+criados para caminho obrigatório, e conta os **sem nota**; a conferência conta os trechos sem nota e lista-os
+em "Não avaliados (sem nota): confira você mesmo". O aviso ("Não avaliados: …", `triageCoverageNote`/
+`reviewCoverageNote`) vai no topo da lista de cards e na Saída da IA como `warn`.
 
 O **redator** (`server/writer` dentro de `triage.ts`) é sempre modelo de texto: divide o plano em itens
-com **trecho literal** (validado por offsets — item que não existe no texto é descartado) e redige os
+com **trecho literal** (validado por offsets — item que não existe no texto é descartado e contado) e redige os
 cards (pergunta curta, tipo, opções e a recomendada = o que o plano adotou). Se o redator falhar nos
 cards, entra um card de **resposta livre** de reserva com o resumo do item.
+
+**Caminho obrigatório fora dos itens do redator (F4):** os caminhos citados em **todo o texto do plano** são
+comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre vira um item criado pelo código
+(a linha do plano que o cita, resumo "Trecho do plano que cita <caminho>"), que recebe nota e vira decisão
+(`forcedBy: "path"`). A regra "sempre exige o dono" não depende do redator.
 
 ## Dados
 
 - `sentinel_triages`: uma por versão do plano — itens (trecho, offsets, seção, hash, nota, categorias,
   temas, caminhos, motivo, `forcedBy`, decisão perguntada/respondida, `status: pending|answered|reused`,
-  `reusedFrom`, `decidedIn`), `state`, `outcome`, `threshold`, `scorer`, custo e duração.
+  `reusedFrom`, `decidedIn`), `coverage` (`proposed`, `discarded`, `cut`, `pathItems`), `state`, `outcome`,
+  `threshold`, `scorer`, custo e duração.
 - `sentinel_reviews`: uma por implementação — versão aprovada, `scope: full|fix`, `baseRef`, `headSha`,
-  modo, trechos (nota, categorias, `inPlan`, motivo, `cls`, resposta), `outcome`, `truncated`, custo.
+  modo, trechos (nota, categorias, `inPlan`, motivo, `cls`, resposta), `outcome`, `truncated`,
+  `excludedFiles` (lockfiles e gerados), custo.
 - `sentinel_calibrations`: parâmetros, progresso, relatório, estado, custo, limiar aplicado, batimento.
 - Índices criados no primeiro uso (`sentinelDb()`); nenhuma migração.
 - **Motivo da espera sem consulta extra**: `sentinel.pendingDecisions` e `sentinel.pendingDeviations` ficam no
   próprio documento da mesa (`agentic_workbenches`), gravados pela triagem, pela conferência e por cada
   resposta/aprovação — a lista de "Trabalhos em andamento" mostra "O Agente Sentinela pede N decisão(ões)"
-  sem ler as coleções do Sentinela.
+  sem ler as coleções do Sentinela. O campo `sentinel` nasce `null` nas mesas, por isso os contadores regravam o
+  objeto inteiro (`server/counters.ts`). Uma triagem nova zera as decisões pendentes ao começar, e a triagem que
+  falha ou é pulada ("Seguir sem o Sentinela") as deixa em zero (F9).
 
 Reaproveitamento (`reuse.ts`): mesmo hash de trecho reaproveita a resposta; se a resposta **mudava o
 plano**, o card continua aberto (pré-preenchido, `source: "reused"`); o redator pode apontar
@@ -272,7 +307,7 @@ KPIs: triagens, decisões por plano, % de planos com decisão, aprovações auto
 `engine` (triagem e conferência com provedor/JEV/shell mockados, falha sem lançar, escopo `fix`),
 `workflow` (etapas, D7 no `implement`, `sentinel-apply`, Pausar × Só sinalizar, D10, reinício, Sentinela
 desligado), `routes` (feature, respostas com 409, ações), `naming` (colisão com o rotineiro),
-`decision-cards`, `sentinel-actions`, `sentinel-tab`, `human-review-card` e `agent-question-options`
+`decisions` (reivindicação atômica, espera cancelada e contadores), `deviation-card` ("Não salvo" bloqueia as saídas), `decision-cards`, `sentinel-actions`, `sentinel-tab`, `human-review-card` e `agent-question-options`
 (variante `cards`).
 
 ## Pendências de conferência visual

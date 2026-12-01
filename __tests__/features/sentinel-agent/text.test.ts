@@ -85,3 +85,17 @@ describe('nota', () => {
     expect(parseTextScores('sem json', [], false).size).toBe(0)
   })
 })
+
+describe('F3 (revisão adversária): diff ilegível nunca vira "sem mudanças"', () => {
+  it('saída que não é diff é marcada como ilegível; vazio e só binários não', () => {
+    expect(parseUnifiedDiff('fatal: not a git repository').unreadable).toBe(true)
+    expect(parseUnifiedDiff('').unreadable).toBe(false)
+    expect(parseUnifiedDiff('diff --git a/img.png b/img.png\nindex 1..2 100644\nBinary files a/img.png and b/img.png differ\n').unreadable).toBe(false)
+    expect(parseUnifiedDiff(diff('src/a.ts', 1, '+x')).unreadable).toBe(false)
+  })
+
+  it('o comando só tolera o código de saída do diff dos arquivos novos', () => {
+    const command = diffCommand({ worktree: '/w', baseRef: 'origin/main', sinceSha: null })
+    expect(command).toMatch(/git diff [^;]+'origin\/main\.\.\.HEAD' && git diff [^;]+ HEAD && \{/)
+  })
+})

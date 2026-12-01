@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { FileCode2, FileText } from "lucide-react"
 import { ReplyTargetProvider } from "@/components/agent-reply/ReplyTargetProvider"
@@ -68,16 +68,28 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
     // Agente Sentinela (OPE-232): aba "Sentinela (N)" depois do plano, "Ver no plano" e a Revisão humana.
     const sentinelTab = useSentinelTab(workbench)
     const [planTarget, setPlanTarget] = useState<PlanTarget | null>(null)
+    const [unsavedDeviations, setUnsavedDeviations] = useState<ReadonlySet<string>>(() => new Set())
+    const setUnsavedDeviation = useCallback((hunkId: string, unsaved: boolean) => {
+        setUnsavedDeviations((current) => {
+            if (current.has(hunkId) === unsaved) return current
+            const next = new Set(current)
+            if (unsaved) next.add(hunkId)
+            else next.delete(hunkId)
+            return next
+        })
+    }, [])
     const sentinelNav = useMemo(
         () => ({
             workbench,
             planTarget,
+            unsavedDeviations,
+            setUnsavedDeviation,
             openPlan: (target: Omit<PlanTarget, "nonce">) => {
                 setPlanTarget({ ...target, nonce: Date.now() })
                 setView("plan")
             },
         }),
-        [workbench, planTarget],
+        [workbench, planTarget, unsavedDeviations, setUnsavedDeviation],
     )
     const showHumanReview = (workbench.stage === "preview" || workbench.stage === "pr_open") && Boolean(workbench.sentinel?.review)
     const openAdversarialRound = (reviewId: string) => {

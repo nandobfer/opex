@@ -33,6 +33,8 @@ export interface ISentinelTriage extends EvaluationBase {
     planVersion: number
     outcome: TriageOutcome | null
     items: PlanItem[]
+    /** Itens descartados, cortados e criados para caminho obrigatório (os sem nota saem dos itens). */
+    coverage: { proposed: number; discarded: number; cut: number; pathItems: number } | null
 }
 
 /** Conferência de desvios de uma implementação — `sentinel_reviews`. */
@@ -45,6 +47,8 @@ export interface ISentinelReview extends EvaluationBase {
     outcome: ReviewOutcome | null
     hunks: ReviewHunk[]
     truncated: boolean
+    /** Arquivos fora da conferência (lockfiles e gerados). */
+    excludedFiles: string[]
 }
 
 /** Calibração (backtest) — `sentinel_calibrations`. */
@@ -80,7 +84,7 @@ const base = {
 }
 
 const SentinelTriageSchema = new Schema<ISentinelTriage>(
-    { ...base, planVersion: { type: Number, required: true }, outcome: { type: String, default: null }, items: { type: Schema.Types.Mixed, default: [] } },
+    { ...base, planVersion: { type: Number, required: true }, outcome: { type: String, default: null }, items: { type: Schema.Types.Mixed, default: [] }, coverage: { type: Schema.Types.Mixed, default: null } },
     { collection: "sentinel_triages", versionKey: false, timestamps: true, minimize: false },
 )
 SentinelTriageSchema.index({ workbenchId: 1, createdAt: -1 })
@@ -97,6 +101,7 @@ const SentinelReviewSchema = new Schema<ISentinelReview>(
         outcome: { type: String, default: null },
         hunks: { type: Schema.Types.Mixed, default: [] },
         truncated: { type: Boolean, default: false },
+        excludedFiles: { type: [String], default: [] },
     },
     { collection: "sentinel_reviews", versionKey: false, timestamps: true, minimize: false },
 )

@@ -406,6 +406,7 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
     if (!pending) return "dropped"
     if (doc.deletionRequestedAt || asStage(doc.stage) !== pending.fromStage || isWorkbenchActive(id)) {
         await update(doc, { pendingTurn: null })
+        await restoreSentinelAfterDroppedWait(id, pending)
         centralLogger(doc.centralId, doc.taskCode).warn("Espera por vaga descartada: a mesa mudou de etapa", { workbenchId: id })
         return "dropped"
     }
@@ -445,6 +446,21 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
     return "started"
 }
 
+/**
+ * Agente Sentinela (F1 da revisão adversária): a ação que aguardava vaga já marcou a triagem como "aplicada" ou a
+ * conferência como "aprovada"/"enviada ao planejador". Sem o turno, a mesa volta à etapa de origem e a avaliação
+ * volta a aguardar a decisão do dono (senão as respostas e as ações dariam 409 e o Implementar ficaria bloqueado).
+ */
+async function restoreSentinelAfterDroppedWait(id: string, pending: Pick<IPendingTurn, "action" | "fromStage">): Promise<void> {
+    if (!pending.action.startsWith("sentinel-") && pending.fromStage !== "sentinel_blocked") return
+    try {
+        await (await sentinelModule()).restoreForCancelledWait(id, { action: pending.action, fromStage: pending.fromStage })
+        if (pending.action === "sentinel-replan") await patchSentinel(id, { autoImplementNext: false })
+    } catch (error) {
+        logger.warn({ workbenchId: id, reason: error instanceof Error ? error.message : String(error) }, "[sentinela] não foi possível restaurar a avaliação após a espera cancelada")
+    }
+}
+
 /** Cancela a espera por vaga: a mesa volta a aguardar a ação do usuário na etapa em que estava. */
 export async function cancelWait(id: string): Promise<WorkbenchDto> {
     const initial = await loadWorkbench(id)
@@ -453,6 +469,7 @@ export async function cancelWait(id: string): Promise<WorkbenchDto> {
         assertAction(doc, "cancel-wait")
         const pending = doc.pendingTurn!
         await update(doc, { pendingTurn: null })
+        await restoreSentinelAfterDroppedWait(id, pending)
         const label = PENDING_TURN_LABELS[pending.action as PendingTurnAction] ?? pending.action
         await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { tarefa: doc.taskCode, aguardandoVaga: label }, depois: { tarefa: doc.taskCode, aguardandoVaga: null } })
         await prepareHub(id)
@@ -1381,7 +1398,17 @@ async function adversarialTurn(loaded: Loaded, turn: TurnPlan, controller: Abort
 
 /** Agente Sentinela: a próxima conferência de desvios avalia só o diff da correção do Adversário. */
 async function markSentinelFixScope(doc: Pick<IAgenticWorkbench, "_id" | "sentinel">): Promise<void> {
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { sentinel: { ...(doc.sentinel ?? {}), nextScope: "fix", autoImplementNext: doc.sentinel?.autoImplementNext ?? false, lastHeadSha: doc.sentinel?.lastHeadSha ?? null } } })
+    await patchSentinel(doc._id, { nextScope: "fix" })
+}
+
+/**
+ * Altera campos de `sentinel` na mesa a partir do valor ATUAL no banco (o campo nasce `null`, então não dá para usar
+ * `$set` com caminho; e o documento carregado no início do turno já pode estar velho — os contadores do Sentinela
+ * são gravados durante a avaliação).
+ */
+async function patchSentinel(id: IAgenticWorkbench["_id"] | string, fields: Partial<NonNullable<IAgenticWorkbench["sentinel"]>>): Promise<void> {
+    const current = (await AgenticWorkbench.findById(id).select({ sentinel: 1 }).lean())?.sentinel ?? null
+    await AgenticWorkbench.updateOne({ _id: id }, { $set: { sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: null, ...(current ?? {}), ...fields } } })
 }
 
 /** Texto do plano aprovado (ou da versão mais recente) para a conferência de desvios. */
@@ -1419,13 +1446,16 @@ async function sentinelTriageTurn(loaded: Loaded, controller: AbortController): 
             : ({ kind: "failed", triageId: null, message: "O Agente Sentinela não está disponível para esta central; a mesa seguiu sem a triagem." } as const)
     await prepareHub(id)
     if (outcome.triageId && plan && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-triage", triageId: outcome.triageId, planVersion: plan.version, total: outcome.counts.total, pending: outcome.counts.pending })
-    publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "failed" ? "warn" : "info", message: outcome.message })
+    // Itens não avaliados (sem nota, descartados ou cortados) aparecem como aviso, nunca em silêncio (F4).
+    publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "failed" || outcome.note ? "warn" : "info", message: outcome.message })
     await flushWorkbenchEvents(id)
     log[outcome.kind === "failed" ? "warn" : "info"](`${WORKBENCH_STAGE_LABELS.plan_triage}: ${outcome.kind}`, { workbenchId: id })
     const fresh = await loadAll(id)
     if (fresh.doc.deletionRequestedAt || controller.signal.aborted) return null
     // O ciclo dos desvios (D10) vale uma vez: com decisão nova, o dono decide em "Plano pronto".
-    if (autoImplement) await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "sentinel.autoImplementNext": false } })
+    if (autoImplement) await patchSentinel(doc._id, { autoImplementNext: false })
+    // Triagem que falhou (ou não pôde rodar): nenhuma decisão pendente vale para esta versão (F9).
+    if (outcome.kind === "failed") await sentinel.clearPendingDecisions(id)
     if (outcome.kind === "implement") {
         const prepared = await implementTurnPlan(fresh, null)
         await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { ...prepared.extraSet, approvedPlanVersion: prepared.approvedPlanVersion } })
@@ -1469,10 +1499,12 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
               signal: controller.signal,
           })
         : ({ kind: "failed", reviewId: null, headSha: null, message: "O Agente Sentinela não está disponível para esta central; a mesa seguiu sem a conferência." } as const)
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { sentinel: { ...(doc.sentinel ?? {}), nextScope: null, autoImplementNext: false, lastHeadSha: outcome.headSha ?? doc.sentinel?.lastHeadSha ?? null } } })
+    // O head só avança com a conferência concluída (F6): depois de uma falha, a próxima correção ainda é conferida
+    // desde o último head que o Sentinela de fato avaliou.
+    await patchSentinel(doc._id, { nextScope: null, autoImplementNext: false, ...(outcome.kind !== "failed" && outcome.headSha ? { lastHeadSha: outcome.headSha } : {}) })
     await prepareHub(id)
     if (outcome.reviewId && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: outcome.counts.deviations, flagged: outcome.counts.flagged })
-    if (outcome.message) publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "proceed" ? "info" : "warn", message: outcome.message })
+    if (outcome.message) publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "proceed" && !outcome.note ? "info" : "warn", message: outcome.message })
     await flushWorkbenchEvents(id)
     log[outcome.kind === "failed" ? "warn" : "info"](`${WORKBENCH_STAGE_LABELS.sentinel_review}: ${outcome.kind}`, { workbenchId: id })
     const fresh = await loadAll(id)
@@ -2337,7 +2369,8 @@ export async function sentinelApply(id: string): Promise<WorkbenchDto> {
 async function proceedAfterSentinel(ready: Loaded, action: PendingTurnAction): Promise<void> {
     const id = String(ready.doc._id)
     if (await (await adversaryModule()).adversaryApplies(ready.doc.centralId)) {
-        await launchOrQueue(ready, action, { stage: "adversarial_review", text: "" })
+        // O texto da conferência é a resposta do implementador (com as contestações de uma correção, F2).
+        await launchOrQueue(ready, action, { stage: "adversarial_review", text: ready.doc.lastPrompt?.text ?? "" })
         return
     }
     if (isPluginDoc(ready.doc)) {
@@ -2370,7 +2403,7 @@ export async function sentinelApprove(id: string, deviationIds?: string[]): Prom
     try {
         await proceedAfterSentinel(loaded, "sentinel-approve")
     } catch (error) {
-        await sentinel.restoreReview(reviewId)
+        await sentinel.restoreReview(reviewId, ["approved"])
         throw error
     }
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, agenteSentinela: "desvios aprovados" } })
@@ -2386,12 +2419,12 @@ export async function sentinelReplan(id: string): Promise<WorkbenchDto> {
     assertAction(loaded.doc, "sentinel-replan")
     const sentinel = await sentinelModule()
     const { reviewId, feedback } = await sentinel.prepareReplan(id)
-    await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { sentinel: { ...(loaded.doc.sentinel ?? {}), nextScope: null, autoImplementNext: true, lastHeadSha: loaded.doc.sentinel?.lastHeadSha ?? null } } })
+    await patchSentinel(loaded.doc._id, { nextScope: null, autoImplementNext: true })
     try {
         await launchOrQueue(loaded, "sentinel-replan", { stage: "planning", text: previewCorrectionPrompt(loaded.config, feedback) }, { userText: "Enviar as decisões dos desvios ao planejador (Agente Sentinela)", feedback })
     } catch (error) {
-        await sentinel.restoreReview(reviewId)
-        await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { "sentinel.autoImplementNext": false } })
+        await sentinel.restoreReview(reviewId, ["replanned"])
+        await patchSentinel(loaded.doc._id, { autoImplementNext: false })
         throw error
     }
     metricEvent(loaded.doc, METRIC_EVENT.correction, { kind: "plan" })
@@ -2409,6 +2442,8 @@ export async function sentinelSkip(id: string): Promise<WorkbenchDto> {
     publishWorkbenchEvent(id, { type: "user", text: "Seguir sem o Agente Sentinela" })
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: doc.taskCode, agenteSentinela: "seguiu sem ele", etapa: asStage(doc.stage) } })
     if (asStage(doc.stage) === "plan_triage") {
+        // Sem a triagem desta versão, nenhuma decisão pendente vale (F9).
+        await (await sentinelModule()).clearPendingDecisions(id)
         await update(doc, { stage: "plan_review", runState: "idle", error: null })
         pumpQueue(doc.centralId)
         return getWorkbench(id)

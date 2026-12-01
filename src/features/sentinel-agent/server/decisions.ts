@@ -1,6 +1,7 @@
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
+import { setSentinelCounters } from "./counters"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { DEVIATION_ANSWER_LABELS, SENTINEL_AUDIT_ENTITY, SENTINEL_UPDATED_EVENT } from "../constants"
@@ -20,13 +21,12 @@ const iso = (value: Date | null | undefined) => (value ? new Date(value).toISOSt
 const duration = (doc: { startedAt: Date; finishedAt: Date | null }) => (doc.finishedAt ? new Date(doc.finishedAt).getTime() - new Date(doc.startedAt).getTime() : null)
 const actorId = () => getLocalUser().id
 
-/**
- * Contadores no próprio documento da mesa (`sentinel.pendingDecisions`/`pendingDeviations`): a lista de
- * "Trabalhos em andamento" mostra o motivo da espera sem consultar as coleções do Sentinela.
- */
+/** Contadores no próprio documento da mesa (motivo da espera em "Trabalhos em andamento"). */
 async function syncPending(workbenchId: string, pending: { decisions?: number; deviations?: number }): Promise<void> {
-    const update = Object.fromEntries(Object.entries(pending).map(([key, value]) => [`sentinel.pending${key === "decisions" ? "Decisions" : "Deviations"}`, value]))
-    if (Object.keys(update).length) await AgenticWorkbench.updateOne({ _id: workbenchId }, { $set: update }).catch(() => undefined)
+    await setSentinelCounters(workbenchId, {
+        ...(pending.decisions !== undefined ? { pendingDecisions: pending.decisions } : {}),
+        ...(pending.deviations !== undefined ? { pendingDeviations: pending.deviations } : {}),
+    })
 }
 
 export function toTriageDto(doc: ISentinelTriage): SentinelTriageDto {
@@ -45,6 +45,7 @@ export function toTriageDto(doc: ISentinelTriage): SentinelTriageDto {
         scorer: doc.scorer ?? null,
         items: doc.items ?? [],
         counts: decisionCounts(doc.items ?? []),
+        coverage: { proposed: 0, discarded: 0, cut: 0, pathItems: 0, ...(doc.coverage ?? {}), unscored: (doc.items ?? []).filter((item) => item.score === null).length },
         costUsd: doc.costUsd ?? 0,
         durationMs: duration(doc),
         createdAt: iso(doc.createdAt)!,
@@ -72,6 +73,7 @@ export function toReviewDto(doc: ISentinelReview): SentinelReviewDto {
         scorer: doc.scorer ?? null,
         hunks: doc.hunks ?? [],
         counts: deviationCounts(doc.hunks ?? []),
+        coverage: { unscored: (doc.hunks ?? []).filter((hunk) => hunk.score === null).length, excludedFiles: doc.excludedFiles?.length ?? 0 },
         truncated: Boolean(doc.truncated),
         costUsd: doc.costUsd ?? 0,
         durationMs: duration(doc),
@@ -213,16 +215,22 @@ export async function prepareApply(workbenchId: string): Promise<{ triageId: str
     if (!triage || triage.state !== "done" || triage.outcome === "applied") throw new DomainError(409, "Não há decisões do Agente Sentinela para aplicar", "SENTINEL_NOTHING_TO_APPLY")
     const counts = decisionCounts(triage.items ?? [])
     if (!canApply(counts)) throw new DomainError(409, counts.pending ? `Responda as ${counts.pending} decisão(ões) pendente(s) antes de aplicar` : "Todas as respostas coincidem com o plano: implemente direto", "SENTINEL_CANNOT_APPLY")
-    await SentinelTriage.updateOne({ _id: triage._id }, { $set: { outcome: "applied" } })
+    // Reivindicação atômica (F8): só uma chamada passa de "review" para "applied"; a outra (duplo clique, outra aba) recebe 409.
+    const claim = await SentinelTriage.updateOne({ _id: triage._id, state: "done", outcome: triage.outcome ?? null }, { $set: { outcome: "applied" } })
+    if (!claim.matchedCount) throw new DomainError(409, "As decisões do Agente Sentinela já foram enviadas ao planejador", "SENTINEL_NOTHING_TO_APPLY")
     await syncPending(workbenchId, { decisions: 0 })
     await recordAudit({ userId: actorId(), entidade: SENTINEL_AUDIT_ENTITY, entidadeId: String(triage._id), acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: triage.taskCode, decisoesAplicadas: counts.differs, plano: `v${triage.planVersion}` } })
     await publish(workbenchId, "triage", String(triage._id))
     return { triageId: String(triage._id), feedback: decisionsFeedback(triage.items ?? []) }
 }
 
-/** Desfaz a marcação quando o turno não pôde começar. */
+/** Desfaz a marcação quando o turno não pôde começar (ou a espera por vaga foi cancelada/descartada, F1). */
 export async function restoreTriage(triageId: string): Promise<void> {
-    await SentinelTriage.updateOne({ _id: triageId, outcome: "applied" }, { $set: { outcome: "review" } })
+    await sentinelDb()
+    const triage = await SentinelTriage.findOneAndUpdate({ _id: triageId, outcome: "applied" }, { $set: { outcome: "review" } }, { new: true }).lean()
+    if (!triage) return
+    await syncPending(triage.workbenchId, { decisions: decisionCounts(triage.items ?? []).pending })
+    await publish(triage.workbenchId, "triage", triageId)
 }
 
 /**
@@ -240,16 +248,42 @@ export async function approveDeviations(workbenchId: string, deviationIds?: read
     const next = hunks.map((hunk) => (hunk.cls === "deviation" && targets.has(hunk.id) ? { ...hunk, answer: { answer: "keep" as const, text: null, answeredAt: now } } : hunk))
     const counts = deviationCounts(next)
     const proceed = counts.pending === 0 && canApproveDeviations(counts)
-    await SentinelReview.updateOne({ _id: review._id }, { $set: { hunks: next, ...(proceed ? { outcome: "approved" } : {}) } })
+    // Reivindicação atômica (F8): só grava se a conferência ainda aguarda a decisão.
+    const claim = await SentinelReview.updateOne({ _id: review._id, outcome: "blocked" }, { $set: { hunks: next, ...(proceed ? { outcome: "approved" } : {}) } })
+    if (!claim.matchedCount) throw new DomainError(409, "Os desvios do Agente Sentinela já foram decididos", "SENTINEL_NOTHING_TO_APPROVE")
     await syncPending(workbenchId, { deviations: counts.pending })
     await recordAudit({ userId: actorId(), entidade: SENTINEL_AUDIT_ENTITY, entidadeId: String(review._id), acao: AcaoAuditoria.APROVAR, depois: { tarefa: review.taskCode, desviosAprovados: targets.size, seguiu: proceed } })
     await publish(workbenchId, "review", String(review._id))
     return { reviewId: String(review._id), proceed }
 }
 
-/** Desfaz "Aprovar e seguir" quando a mesa não pôde seguir (volta a aguardar a decisão). */
-export async function restoreReview(reviewId: string): Promise<void> {
-    await SentinelReview.updateOne({ _id: reviewId, outcome: { $in: ["approved", "replanned"] } }, { $set: { outcome: "blocked" } })
+/**
+ * Desfaz "Aprovar e seguir"/"Enviar decisões ao planejador" quando a mesa não pôde seguir (ou a espera por vaga foi
+ * cancelada/descartada, F1): volta a aguardar a decisão. `from` restringe ao desfecho que a própria chamada gravou (F8).
+ */
+export async function restoreReview(reviewId: string, from: readonly ("approved" | "replanned")[] = ["approved", "replanned"]): Promise<void> {
+    await sentinelDb()
+    const review = await SentinelReview.findOneAndUpdate({ _id: reviewId, outcome: { $in: [...from] } }, { $set: { outcome: "blocked" } }, { new: true }).lean()
+    if (!review) return
+    await syncPending(review.workbenchId, { deviations: deviationCounts(review.hunks ?? []).pending })
+    await publish(review.workbenchId, "review", reviewId)
+}
+
+/**
+ * Espera por vaga cancelada ou descartada (F1): a mesa volta à etapa de origem, então a triagem/conferência
+ * marcada pela ação que aguardava vaga volta a aguardar a decisão do dono. `fromStage`/`action` vêm do
+ * `pendingTurn`; a última avaliação da mesa é a que a ação marcou.
+ */
+export async function restoreForCancelledWait(workbenchId: string, pending: { action: string; fromStage: string }): Promise<void> {
+    await sentinelDb()
+    if (pending.action === "sentinel-apply") {
+        const triage = await latestTriage(workbenchId)
+        if (triage?.outcome === "applied") await restoreTriage(String(triage._id))
+        return
+    }
+    if (pending.fromStage !== "sentinel_blocked") return
+    const review = await latestReview(workbenchId)
+    if (review && (review.outcome === "approved" || review.outcome === "replanned")) await restoreReview(String(review._id), [review.outcome])
 }
 
 /** "Enviar decisões ao planejador" (D10): o texto com as respostas dos desvios. */
@@ -259,7 +293,8 @@ export async function prepareReplan(workbenchId: string): Promise<{ reviewId: st
     if (!review || review.outcome !== "blocked") throw new DomainError(409, "Não há desvios do Agente Sentinela aguardando decisão", "SENTINEL_NOTHING_TO_REPLAN")
     const counts = deviationCounts(review.hunks ?? [])
     if (!canReplanDeviations(counts)) throw new DomainError(409, counts.pending ? `Responda os ${counts.pending} desvio(s) pendente(s) antes de enviar` : 'Todos os desvios estão como "Manter": use "Aprovar e seguir"', "SENTINEL_CANNOT_REPLAN")
-    await SentinelReview.updateOne({ _id: review._id }, { $set: { outcome: "replanned" } })
+    const claim = await SentinelReview.updateOne({ _id: review._id, outcome: "blocked" }, { $set: { outcome: "replanned" } })
+    if (!claim.matchedCount) throw new DomainError(409, "Os desvios do Agente Sentinela já foram decididos", "SENTINEL_NOTHING_TO_REPLAN")
     await recordAudit({ userId: actorId(), entidade: SENTINEL_AUDIT_ENTITY, entidadeId: String(review._id), acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: review.taskCode, desviosAoPlanejador: counts.deviations, mudancas: counts.changed } })
     await publish(workbenchId, "review", String(review._id))
     return { reviewId: String(review._id), feedback: deviationsFeedback(review.hunks ?? []) }

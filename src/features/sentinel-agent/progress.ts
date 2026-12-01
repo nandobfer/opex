@@ -1,4 +1,4 @@
-import type { DecisionCounts, DeviationCounts, PlanDecision, PlanItem, ReviewHunk } from "./types"
+import type { DecisionCounts, DeviationCounts, PlanDecision, PlanItem, ReviewCoverage, ReviewHunk, TriageCoverage } from "./types"
 
 /**
  * Progresso das decisões e dos desvios (OPE-232), a mesma regra na tela e na guarda do servidor. Módulo puro.
@@ -63,3 +63,21 @@ export function deviationCounts(hunks: readonly ReviewHunk[]): DeviationCounts {
  */
 export const canApproveDeviations = (counts: DeviationCounts) => counts.changed === 0
 export const canReplanDeviations = (counts: DeviationCounts) => counts.pending === 0 && counts.changed > 0
+
+/**
+ * Aviso do que ficou fora da avaliação (revisão adversária da OPE-232, F4): itens descartados ou cortados e
+ * itens/trechos sem nota nunca somem em silêncio. `null` quando tudo foi avaliado.
+ */
+export function triageCoverageNote(coverage: Pick<TriageCoverage, "discarded" | "cut" | "unscored">): string | null {
+    const parts = [
+        coverage.unscored ? `${coverage.unscored} item(ns) sem nota` : null,
+        coverage.discarded ? `${coverage.discarded} item(ns) do redator descartado(s) (trecho fora do plano)` : null,
+        coverage.cut ? `${coverage.cut} item(ns) além do limite` : null,
+    ].filter(Boolean)
+    return parts.length ? `Não avaliados: ${parts.join(", ")}.` : null
+}
+
+export function reviewCoverageNote(coverage: ReviewCoverage, truncated: boolean): string | null {
+    const parts = [coverage.unscored ? `${coverage.unscored} trecho(s) do diff sem nota` : null, truncated ? "diff acima do limite (trechos agrupados por arquivo)" : null].filter(Boolean)
+    return parts.length ? `Não avaliados: ${parts.join(", ")}.` : null
+}

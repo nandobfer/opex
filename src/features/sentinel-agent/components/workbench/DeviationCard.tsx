@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { motion } from "framer-motion"
 import { CheckCircle2, CircleDashed, FileDiff, Save } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -13,6 +13,7 @@ import { hunkLines } from "../../diff"
 import type { DeviationAnswerInput } from "../../schemas"
 import type { ReviewHunk } from "../../types"
 import { SentinelBadges } from "./SentinelBadges"
+import { useSentinelNav } from "./SentinelNav"
 
 const DIFF_PREVIEW_LINES = 24
 
@@ -41,11 +42,20 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer 
     const [text, setText] = useState(answer?.text ?? "")
     const id = `deviation-${hunk.id}`
     const disabled = !interactive || pending
+    // Escolha ou texto diferente do que está salvo no servidor (F7): selo "Não salvo" e as saídas da barra bloqueadas.
+    const unsaved = interactive && choice !== null && (choice !== (answer?.answer ?? null) || (choice !== "keep" && text.trim() !== (answer?.text ?? "")))
+    const setUnsaved = useSentinelNav()?.setUnsavedDeviation
+    useEffect(() => {
+        setUnsaved?.(hunk.id, unsaved)
+        return () => setUnsaved?.(hunk.id, false)
+    }, [setUnsaved, hunk.id, unsaved])
     const select = (value: DeviationAnswerKind) => {
         setChoice(value)
-        // "Manter" salva na hora; as outras pedem (ou aceitam) um texto.
+        // Trocar de opção não leva o texto da outra: volta ao texto salvo desta opção (ou vazio).
+        setText(value === answer?.answer ? (answer.text ?? "") : "")
+        // "Manter" e "Reverter ao plano" (texto opcional) salvam na hora; "Outra resposta" pede o texto.
         if (value === "keep") onAnswer({ answer: "keep", text: null })
-        if (value === "revert" && !text.trim()) onAnswer({ answer: "revert", text: null })
+        if (value === "revert") onAnswer({ answer: "revert", text: null })
     }
     return (
         <motion.article layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }} aria-labelledby={id} className={cn("space-y-3 rounded-xl border bg-card p-4 shadow-sm", answer ? "border-border" : "border-amber-500/50")}>
@@ -56,9 +66,9 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer 
                         <span className="truncate font-mono text-xs">{hunk.file}</span>
                         <span className="shrink-0 text-xs font-normal text-muted-foreground">{hunkLines(hunk)}</span>
                     </h4>
-                    <span className={cn("inline-flex shrink-0 items-center gap-1 text-[11px]", answer ? "text-emerald-300" : "text-muted-foreground")}>
-                        {answer ? <CheckCircle2 className="h-3.5 w-3.5" aria-hidden /> : <CircleDashed className="h-3.5 w-3.5" aria-hidden />}
-                        {answer ? DEVIATION_ANSWER_LABELS[answer.answer].label : "Pede sua decisão"}
+                    <span className={cn("inline-flex shrink-0 items-center gap-1 text-[11px]", unsaved ? "text-amber-300" : answer ? "text-emerald-300" : "text-muted-foreground")}>
+                        {answer && !unsaved ? <CheckCircle2 className="h-3.5 w-3.5" aria-hidden /> : <CircleDashed className="h-3.5 w-3.5" aria-hidden />}
+                        {unsaved ? "Não salvo" : answer ? DEVIATION_ANSWER_LABELS[answer.answer].label : "Pede sua decisão"}
                     </span>
                 </div>
                 <SentinelBadges score={hunk.score} threshold={threshold} categories={hunk.categories} forcedBy={hunk.forcedBy} topics={hunk.topics} />

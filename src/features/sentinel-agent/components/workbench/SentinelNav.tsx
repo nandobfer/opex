@@ -21,6 +21,13 @@ export interface SentinelNavValue {
     planTarget: PlanTarget | null
     /** A mesa aberta (os cards da Saída da IA decidem se são interativos pela etapa). */
     workbench: WorkbenchDto
+    /**
+     * Desvios com escolha feita na tela e ainda não salva (F7 da revisão adversária): enquanto houver algum,
+     * "Aprovar e seguir" e "Enviar decisões ao planejador" ficam bloqueados — senão o servidor gravaria "Manter"
+     * contra o que a tela mostra.
+     */
+    unsavedDeviations?: ReadonlySet<string>
+    setUnsavedDeviation?: (hunkId: string, unsaved: boolean) => void
 }
 
 const SentinelNavContext = createContext<SentinelNavValue | null>(null)

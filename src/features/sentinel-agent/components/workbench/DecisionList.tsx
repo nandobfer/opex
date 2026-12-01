@@ -5,7 +5,7 @@ import { AlertTriangle, History, ShieldCheck } from "lucide-react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { TRIAGE_OUTCOME_LABELS } from "../../constants"
-import { decisionCounts } from "../../progress"
+import { decisionCounts, triageCoverageNote } from "../../progress"
 import type { SentinelTriageDto } from "../../types"
 import { useAnswerDecision } from "../../hooks/useSentinel"
 import { DecisionCard } from "./DecisionCard"
@@ -23,6 +23,16 @@ export function SentinelProgress({ done, total, label }: { done: number; total: 
                 <motion.div className="h-full rounded-full bg-primary" initial={false} animate={{ width: `${Math.round(ratio * 100)}%` }} transition={{ duration: 0.25 }} />
             </div>
         </div>
+    )
+}
+
+/** O que ficou sem avaliar (F4 da revisão adversária): aviso visível no topo da lista, nunca em silêncio. */
+export function CoverageNotice({ note }: { note: string | null }) {
+    if (!note) return null
+    return (
+        <p className="flex items-start gap-1.5 text-xs text-amber-300" role="status">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> {note}
+        </p>
     )
 }
 
@@ -82,6 +92,7 @@ export function DecisionList({ workbenchId, triage, interactive, compact = false
                 ) : (
                     <p className="text-xs text-muted-foreground">Nada pede sua decisão neste plano ({triage.items.length} item(ns) avaliado(s)).</p>
                 )}
+                <CoverageNotice note={triageCoverageNote(triage.coverage)} />
             </div>
             <AnimatePresence initial={false}>
                 {decisions.map((item) => (

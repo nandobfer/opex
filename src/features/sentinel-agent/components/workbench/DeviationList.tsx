@@ -4,10 +4,10 @@ import { AnimatePresence } from "framer-motion"
 import { AlertTriangle, ShieldCheck } from "lucide-react"
 import { DEVIATION_MODE_LABELS, REVIEW_OUTCOME_LABELS } from "../../constants"
 import { hunkLines } from "../../diff"
-import { deviationCounts, deviationsOf } from "../../progress"
+import { deviationCounts, deviationsOf, reviewCoverageNote } from "../../progress"
 import type { SentinelReviewDto } from "../../types"
 import { useAnswerDeviation } from "../../hooks/useSentinel"
-import { DecisionListSkeleton, SentinelProgress } from "./DecisionList"
+import { CoverageNotice, DecisionListSkeleton, SentinelProgress } from "./DecisionList"
 import { DeviationCard } from "./DeviationCard"
 
 /**
@@ -27,6 +27,7 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
     const counts = deviationCounts(review.hunks)
     const deviations = deviationsOf(review.hunks)
     const flagged = review.hunks.filter((hunk) => hunk.cls === "flag")
+    const unscored = review.hunks.filter((hunk) => hunk.score === null && hunk.cls !== "deviation")
     return (
         <section className="space-y-3" aria-label="Desvios do plano aprovado">
             <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
@@ -40,6 +41,7 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                 ) : (
                     <p className="text-xs text-muted-foreground">Nenhum desvio do plano aprovado ({counts.hunks} trecho(s) avaliado(s){review.truncated ? ", diff grande agrupado por arquivo" : ""}).</p>
                 )}
+                <CoverageNotice note={reviewCoverageNote(review.coverage, review.truncated)} />
             </div>
             <AnimatePresence initial={false}>
                 {deviations.map((hunk) => (
@@ -53,6 +55,18 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                     />
                 ))}
             </AnimatePresence>
+            {unscored.length > 0 && (
+                <div className="space-y-1 rounded-lg border border-amber-500/40 p-3">
+                    <p className="text-xs font-medium">Não avaliados (sem nota): confira você mesmo</p>
+                    <ul className="space-y-0.5 text-xs text-muted-foreground">
+                        {unscored.map((hunk) => (
+                            <li key={hunk.id}>
+                                <span className="font-mono">{hunk.file}</span> · {hunkLines(hunk)}
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
             {flagged.length > 0 && (
                 <div className="space-y-1 rounded-lg border p-3">
                     <p className="text-xs font-medium">Previstos no plano, com nota alta (Revisão humana)</p>

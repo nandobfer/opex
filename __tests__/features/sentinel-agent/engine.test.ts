@@ -190,3 +190,60 @@ describe('conferência de desvios', () => {
     expect(reviewDocs()[0]).toMatchObject({ state: 'failed' })
   })
 })
+
+describe('revisão adversária da OPE-232 (rodada 1)', () => {
+  const runReview = () => runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
+
+  it('F3: git diff com erro é falha da conferência, não "sem desvios"', async () => {
+    mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => (String(command).includes('rev-parse') ? { exitCode: 0, output: 'abc\n' } : { exitCode: 128, output: "fatal: bad revision 'origin/main...HEAD'" }))
+    const result = await runReview()
+    expect(result).toMatchObject({ kind: 'failed' })
+    expect(result.message).toContain('git diff falhou')
+    expect(reviewDocs()[0]).toMatchObject({ state: 'failed', outcome: 'failed' })
+    expect(mocks.score).not.toHaveBeenCalled()
+  })
+
+  it('F3: worktree ausente (rev-parse falha) é falha da conferência', async () => {
+    mocks.shell.mockResolvedValue({ exitCode: 1, output: 'cd: no such file or directory' })
+    expect(await runReview()).toMatchObject({ kind: 'failed' })
+  })
+
+  it('F3: saída que não é diff é falha; diff vazio de verdade segue sem desvios', async () => {
+    mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? 'abc\n' : 'warning: algo inesperado\n' }))
+    expect(await runReview()).toMatchObject({ kind: 'failed' })
+    mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? 'abc\n' : '' }))
+    mocks.score.mockResolvedValue(new Map())
+    expect(await runReview()).toMatchObject({ kind: 'proceed', counts: { hunks: 0 } })
+  })
+
+  it('F4: trecho do diff sem nota fica contado e avisado (não some como "sem desvios")', async () => {
+    mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? 'abc\n' : 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n ctx\n+nova linha\n' }))
+    mocks.score.mockResolvedValue(new Map([['H1', { score: null, categories: [], topics: [], inPlan: null, reason: null }]]))
+    const result = await runReview()
+    expect(result).toMatchObject({ kind: 'proceed', note: expect.stringContaining('1 trecho(s) do diff sem nota') })
+    expect(result.message).toContain('Não avaliados')
+  })
+
+  it('F4: itens descartados, além do limite e sem nota ficam contados na triagem', async () => {
+    const excerpts = Array.from({ length: 41 }, (_, index) => `Linha ${index} do plano.`)
+    const plan = `# Plano\n\n${excerpts.join('\n')}\n`
+    mocks.queue.push(split([...excerpts.map((excerpt) => ({ excerpt, summary: 'x' })), { excerpt: 'Frase inventada.', summary: 'y' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
+    const result = await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: plan, autoImplement: false })
+    expect(result).toMatchObject({ kind: 'review', note: expect.stringContaining('39 item(ns) sem nota') })
+    expect(triageDocs()[0]).toMatchObject({ coverage: { proposed: 42, discarded: 1, cut: 1, pathItems: 0 } })
+    expect(result.kind !== 'failed' && result.note).toContain('1 item(ns) do redator descartado(s)')
+    expect(result.kind !== 'failed' && result.note).toContain('1 item(ns) além do limite')
+  })
+
+  it('F4: caminho obrigatório citado no plano e fora dos itens do redator vira decisão mesmo assim', async () => {
+    const plan = '# Plano\n\n- Criar o botão na tela.\n- Ajustar `src/lib/auth/session.ts` para o novo papel.\n'
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.queue.push(cards([]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)], ['I2', scoreOf(10)]]))
+    const items = await evaluatePlan({ ...{ settings, taskTitle: 'x', previous: [], cards: true, subject: 't1' }, policy: { ...policy, alwaysOwner: { topics: [], paths: ['src/lib/auth/**'] } }, planText: plan }, { costUsd: 0 })
+    expect(items).toHaveLength(2)
+    expect(items[1]).toMatchObject({ forcedBy: 'path', paths: ['src/lib/auth/session.ts'], summary: 'Trecho do plano que cita src/lib/auth/session.ts' })
+    expect(items[1]!.decision).not.toBeNull()
+  })
+})

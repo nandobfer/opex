@@ -89,6 +89,26 @@ export interface ReviewHunk {
     answer: DeviationAnswer | null
 }
 
+/**
+ * O que ficou fora da avaliação do plano (revisão adversária da OPE-232, F4): nada some sem contagem.
+ * `discarded` = itens do redator cujo trecho não existe no plano; `cut` = itens além do teto; `pathItems` =
+ * itens criados pelo código para um caminho obrigatório citado no plano que o redator não cobriu; `unscored`
+ * = itens sem nota (falha do JEV/modelo no item).
+ */
+export interface TriageCoverage {
+    proposed: number
+    discarded: number
+    cut: number
+    pathItems: number
+    unscored: number
+}
+
+/** Trechos do diff sem nota (não avaliados) e arquivos fora da conferência (lockfiles e gerados). */
+export interface ReviewCoverage {
+    unscored: number
+    excludedFiles: number
+}
+
 export interface DecisionCounts {
     total: number
     decided: number
@@ -120,6 +140,7 @@ export interface SentinelTriageDto {
     scorer: string | null
     items: PlanItem[]
     counts: DecisionCounts
+    coverage: TriageCoverage
     costUsd: number
     durationMs: number | null
     createdAt: string
@@ -145,6 +166,7 @@ export interface SentinelReviewDto {
     scorer: string | null
     hunks: ReviewHunk[]
     counts: DeviationCounts
+    coverage: ReviewCoverage
     truncated: boolean
     costUsd: number
     durationMs: number | null

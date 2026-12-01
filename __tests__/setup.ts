@@ -65,6 +65,8 @@ vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
   prepareReplan: vi.fn(),
   restoreReview: vi.fn(async () => undefined),
   restoreTriage: vi.fn(async () => undefined),
+  restoreForCancelledWait: vi.fn(async () => undefined),
+  clearPendingDecisions: vi.fn(async () => undefined),
   workbenchSentinelSummary: vi.fn(async (_id: string, applies: boolean) => ({ applies, triage: null, review: null })),
 }))
 

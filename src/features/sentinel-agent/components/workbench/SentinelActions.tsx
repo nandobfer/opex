@@ -10,6 +10,7 @@ import type { WorkbenchDto } from "@/features/agentic/types"
 import type { WorkbenchSentinelDto } from "../../types"
 import { useSentinelWorkbenchAction, type SentinelAction } from "../../hooks/useSentinel"
 import { sentinelCanApply } from "../../workbench-gate"
+import { useSentinelNav } from "./SentinelNav"
 import { SentinelProgress } from "./DecisionList"
 
 type Confirm = "sentinel-approve" | "sentinel-replan" | "sentinel-skip" | null
@@ -60,6 +61,9 @@ function SentinelActionsBody({ workbench, triage, review, skip }: { workbench: W
     const showPlan = Boolean(triage)
     const showDeviations = Boolean(review)
     const showSkip = skip
+    // F7: escolha feita num card de desvio e ainda não salva bloqueia as saídas (o servidor não a conhece).
+    const unsaved = useSentinelNav()?.unsavedDeviations?.size ?? 0
+    const unsavedTitle = unsaved ? `Salve ${unsaved === 1 ? "a decisão não salva" : `as ${unsaved} decisões não salvas`} nos cards de desvio` : undefined
     return (
         <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }} className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3" data-testid="sentinel-actions">
             <p className="flex items-center gap-1.5 text-sm font-medium">
@@ -76,10 +80,10 @@ function SentinelActionsBody({ workbench, triage, review, skip }: { workbench: W
                 )}
                 {showDeviations && review && (
                     <>
-                        <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={pending || review.pending > 0 || review.changed === 0} title={review.pending > 0 ? "Responda todos os desvios" : review.changed === 0 ? 'Todos estão como "Manter": aprove e siga' : undefined} onClick={() => setConfirm("sentinel-replan")}>
+                        <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={pending || unsaved > 0 || review.pending > 0 || review.changed === 0} title={unsavedTitle ?? (review.pending > 0 ? "Responda todos os desvios" : review.changed === 0 ? 'Todos estão como "Manter": aprove e siga' : undefined)} onClick={() => setConfirm("sentinel-replan")}>
                             <Send className="h-3.5 w-3.5" aria-hidden /> Enviar decisões ao planejador
                         </Button>
-                        <Button type="button" size="sm" className="gap-1.5" disabled={pending || review.changed > 0} title={review.changed > 0 ? 'Há desvios com outra decisão além de "Manter"' : undefined} onClick={() => setConfirm("sentinel-approve")}>
+                        <Button type="button" size="sm" className="gap-1.5" disabled={pending || unsaved > 0 || review.changed > 0} title={unsavedTitle ?? (review.changed > 0 ? 'Há desvios com outra decisão além de "Manter"' : undefined)} onClick={() => setConfirm("sentinel-approve")}>
                             <CheckCheck className="h-3.5 w-3.5" aria-hidden /> Aprovar e seguir
                         </Button>
                     </>
