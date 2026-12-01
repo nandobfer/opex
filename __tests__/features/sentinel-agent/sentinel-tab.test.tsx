@@ -19,7 +19,7 @@ import { SentinelTab, useSentinelTab } from '@/features/sentinel-agent/component
 import type { WorkbenchDto } from '@/features/agentic/types'
 import type { SentinelReviewDto, SentinelTriageDto } from '@/features/sentinel-agent/types'
 
-const workbench = (stage = 'plan_review', sentinel: unknown = { applies: true, triage: null, review: null }): WorkbenchDto => ({ id: 'w1', taskId: 't1', stage, runState: 'idle', slotQueue: null, sentinel }) as unknown as WorkbenchDto
+const workbench = (stage = 'plan_review', sentinel: unknown = { applies: true, triage: null, review: null }): WorkbenchDto => ({ id: 'w1', taskId: 't1', stage, runState: 'idle', slotQueue: null, plans: [{ version: 1 }, { version: 2 }], sentinel }) as unknown as WorkbenchDto
 
 const triage: SentinelTriageDto = {
   id: 'tr2',
@@ -55,6 +55,7 @@ const triage: SentinelTriageDto = {
   ],
   counts: { total: 1, decided: 1, pending: 0, differs: 0 },
   coverage: { proposed: 1, discarded: 0, cut: 0, pathItems: 0, unscored: 0 },
+  modelSwitches: [],
   costUsd: 0.02,
   durationMs: 1200,
   createdAt: new Date().toISOString(),
@@ -80,8 +81,9 @@ const review: SentinelReviewDto = {
   scorer: 'jev/jev-latest',
   hunks: [{ id: 'H1', file: 'src/a.ts', oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, text: '+x', hash: 'x', score: 90, categories: [], topics: [], inPlan: 0.1, reason: 'Muda acesso', forcedBy: null, cls: 'deviation', answer: null }],
   counts: { hunks: 1, deviations: 1, flagged: 0, pending: 1, kept: 0, changed: 0 },
-  coverage: { unscored: 0, excludedFiles: 0 },
+  coverage: { unscored: 0, excludedFiles: 0, unreadableFiles: [] },
   truncated: false,
+  modelSwitches: [],
   costUsd: 0.01,
   durationMs: 800,
   createdAt: new Date().toISOString(),

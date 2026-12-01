@@ -99,3 +99,37 @@ describe('F3 (revisão adversária): diff ilegível nunca vira "sem mudanças"',
     expect(command).toMatch(/git diff [^;]+'origin\/main\.\.\.HEAD' && git diff [^;]+ HEAD && \{/)
   })
 })
+
+/** Revisão da prévia (01/12/2026): o diff da OPE-234 (52.982 caracteres) chegava cortado em 20.000 e falhava inteiro. */
+describe('diff grande: cada arquivo é lido à parte', () => {
+  const bigDiff = (files: number) =>
+    Array.from({ length: files }, (_, index) => {
+      const body = Array.from({ length: 60 }, (__, line) => `+linha ${line} do arquivo ${index} ${'x'.repeat(30)}`).join('\n')
+      return `diff --git a/src/f${index}.ts b/src/f${index}.ts\n--- a/src/f${index}.ts\n+++ b/src/f${index}.ts\n@@ -1,1 +1,61 @@\n ctx\n${body}\n`
+    }).join('')
+
+  it('um diff de mais de 20.000 caracteres com vários arquivos lê todos os trechos', () => {
+    const raw = bigDiff(12)
+    expect(raw.length).toBeGreaterThan(20_000)
+    const parsed = parseUnifiedDiff(raw)
+    expect(parsed.unreadable).toBe(false)
+    expect(parsed.unreadableFiles).toEqual([])
+    expect(new Set(parsed.hunks.map((hunk) => hunk.file)).size).toBe(12)
+  })
+
+  it('cortado no meio do último trecho: lê os arquivos completos e conta 1 ilegível', () => {
+    const raw = bigDiff(12)
+    const cut = raw.slice(0, raw.lastIndexOf('+linha 30 do arquivo 11'))
+    // Antes (parse do texto inteiro) o corte derrubava a conferência toda.
+    const parsed = parseUnifiedDiff(cut)
+    expect(parsed.unreadable).toBe(false)
+    expect(parsed.unreadableFiles).toEqual(['src/f11.ts'])
+    expect(new Set(parsed.hunks.map((hunk) => hunk.file)).size).toBe(11)
+  })
+
+  it('saída que não é diff continua ilegível (falha da conferência)', () => {
+    const parsed = parseUnifiedDiff('warning: algo inesperado\n')
+    expect(parsed.unreadable).toBe(true)
+    expect(parsed.unreadableFiles).toEqual([])
+  })
+})

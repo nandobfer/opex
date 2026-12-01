@@ -15,6 +15,7 @@ import { log, type SentinelUsage } from "./generate"
 import { SentinelCalibration, sentinelDb, type ISentinelCalibration } from "./models"
 import { loadSentinelSettings, saveSentinelSettings, sentinelModelsAvailability } from "./settings"
 import { evaluatePlan } from "./triage"
+import { modelSwitchNotice } from "./model-chain"
 
 /**
  * Calibração (backtest, OPE-232, D4): roda a triagem e a conferência de desvios SEM EFEITO nas mesas sobre
@@ -180,6 +181,8 @@ async function runCalibration(id: string): Promise<void> {
                 'Plano "revisado" = houve pedido de correção do plano antes da versão seguinte (eventos de métrica); nas mesas anteriores às métricas, versão seguinte com pedido e esta não aprovada.',
                 "Desvios: diff dos PRs mergeados (GitHub) contra o plano aprovado; achado = arquivo/linha de achado bloqueante do Adversário (±3 linhas).",
                 "Nenhuma mesa foi alterada; só houve consumo de IA (origem sentinel-agent-calibration).",
+                // Trocas de modelo pela corrente de fallback (D12).
+                ...(usage.switches ?? []).map((change) => modelSwitchNotice(change)),
             ],
         })
         await SentinelCalibration.updateOne({ _id: id }, { $set: { state: "done", report, costUsd: usage.costUsd, progress: { done: total, total, step: null }, finishedAt: new Date(), heartbeatAt: new Date() } })

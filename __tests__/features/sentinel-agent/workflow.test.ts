@@ -171,6 +171,25 @@ describe('D1: triagem do plano como etapa própria', () => {
     expect(mocks.triage).toHaveBeenCalledWith(expect.objectContaining({ planVersion: 1, planText: PLAN, autoImplement: false }))
     expect(stages()).toEqual(['planning'])
     expect(mocks.publish).toHaveBeenCalledWith(wb._id, expect.objectContaining({ type: 'sentinel-triage', triageId: 'tr1', total: 2, pending: 1 }))
+    // O aviso vem ANTES dos cards e aponta para eles (revisão da prévia).
+    const types = mocks.publish.mock.calls.map(([, event]) => (event as { type: string; message?: string }).type + ':' + ((event as { message?: string }).message ?? ''))
+    expect(types.indexOf('notice:2 decisões')).toBeLessThan(types.findIndex((entry) => entry.startsWith('sentinel-triage')))
+  })
+
+  it('D11: um segundo fechamento do mesmo turno (plano já gravado) não duplica a versão nem dispara outra triagem', async () => {
+    mocks.triage.mockResolvedValue({ kind: 'review', triageId: 'tr1', counts: counts(1), message: 'ok' })
+    const wb = await workbench({ stage: 'spec_ready', plans: [] })
+    // Outra instância (mesmo banco) grava o plano deste turno antes deste fechamento.
+    mocks.runTurn.mockImplementationOnce(async () => {
+      // Troca o array (o documento carregado no início do turno fica com a lista antiga, como no Mongo).
+      doc().plans = [...(doc().plans as unknown[]), { version: 1, text: PLAN, feedback: null, createdAt: new Date() }]
+      return succeeded(PLAN)
+    })
+    await generatePlan(wb._id)
+    await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(doc().plans).toHaveLength(1)
+    expect(mocks.triage).not.toHaveBeenCalled()
   })
 
   it('sem decisões e com aprovação automática: implementa sozinho (aprovado pelo Agente Sentinela)', async () => {
@@ -210,6 +229,14 @@ describe('D7: Implementar bloqueado com decisões pendentes ou diferentes do pla
     const wb = await workbench()
     await expect(implement(wb._id)).rejects.toMatchObject({ status: 409, code: 'SENTINEL_DECISIONS_PENDING' })
     expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('plano gravado duas vezes como v1 (revisão da prévia): a trava confere a triagem da v1, não a "v2" da quantidade', async () => {
+    mocks.implementBlock.mockResolvedValue({ code: 'SENTINEL_DECISIONS_PENDING', message: 'pendente' })
+    const plan = { version: 1, text: PLAN, feedback: null, createdAt: new Date() }
+    const wb = await workbench({ plans: [plan, { ...plan }] })
+    await expect(implement(wb._id)).rejects.toMatchObject({ status: 409 })
+    expect(mocks.implementBlock).toHaveBeenCalledWith(wb._id, 1)
   })
 
   it('com resposta diferente do plano devolve 409 SENTINEL_DECISIONS_CHANGED', async () => {

@@ -2,7 +2,7 @@ import { Schema, model, models, type Model, type Types } from "mongoose"
 import { dbConnect } from "@/lib/db"
 import type { CalibrationState, DeviationMode, EvaluationState, ReviewOutcome, TriageOutcome } from "../constants"
 import type { CalibrationStartInput } from "../schemas"
-import type { CalibrationReport, PlanItem, ReviewHunk } from "../types"
+import type { CalibrationReport, ModelSwitch, PlanItem, ReviewHunk } from "../types"
 
 /**
  * Coleções do Agente Sentinela (OPE-232; índices garantidos no primeiro uso, sem migração). Ver
@@ -22,6 +22,8 @@ interface EvaluationBase {
     /** Quem deu a nota (`provedor/modelo`). */
     scorer: string | null
     costUsd: number
+    /** Trocas de modelo pela corrente de fallback (D12). */
+    modelSwitches: ModelSwitch[]
     startedAt: Date
     finishedAt: Date | null
     createdAt: Date
@@ -49,6 +51,8 @@ export interface ISentinelReview extends EvaluationBase {
     truncated: boolean
     /** Arquivos fora da conferência (lockfiles e gerados). */
     excludedFiles: string[]
+    /** Arquivos cuja seção do diff não pôde ser lida (não avaliados). */
+    unreadableFiles: string[]
 }
 
 /** Calibração (backtest) — `sentinel_calibrations`. */
@@ -79,6 +83,7 @@ const base = {
     threshold: { type: Number, required: true },
     scorer: { type: String, default: null },
     costUsd: { type: Number, default: 0 },
+    modelSwitches: { type: Schema.Types.Mixed, default: [] },
     startedAt: { type: Date, required: true },
     finishedAt: { type: Date, default: null },
 }
@@ -102,6 +107,7 @@ const SentinelReviewSchema = new Schema<ISentinelReview>(
         hunks: { type: Schema.Types.Mixed, default: [] },
         truncated: { type: Boolean, default: false },
         excludedFiles: { type: [String], default: [] },
+        unreadableFiles: { type: [String], default: [] },
     },
     { collection: "sentinel_reviews", versionKey: false, timestamps: true, minimize: false },
 )

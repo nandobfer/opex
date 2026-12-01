@@ -1,19 +1,19 @@
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
-import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
-import { DIFF_BYTES_MAX, REVIEW_OUTCOME_LABELS, SENTINEL_AUDIT_ENTITY, SENTINEL_CONSUMPTION_ORIGIN, SENTINEL_SCORE_JEV_FEATURE, SENTINEL_UPDATED_EVENT, type ReviewOutcome } from "../constants"
+import { DIFF_BYTES_MAX, REVIEW_OUTCOME_LABELS, SENTINEL_AUDIT_ENTITY, SENTINEL_UPDATED_EVENT, type ReviewOutcome } from "../constants"
 import { classifyHunk, forcedByOf } from "../decide"
 import { diffCommand, hunkLines, parseUnifiedDiff, type DiffHunk } from "../diff"
 import { firstMatchingGlob } from "../globs"
 import { deviationCounts, reviewCoverageNote } from "../progress"
 import type { SentinelPolicy, SentinelSettings } from "../schemas"
-import type { DeviationCounts, ReviewHunk } from "../types"
-import { log, type SentinelCall, type SentinelUsage } from "./generate"
+import type { DeviationCounts, ModelSwitch, ReviewHunk } from "../types"
+import { log, type SentinelUsage } from "./generate"
 import { setSentinelCounters } from "./counters"
 import { SentinelReview, sentinelDb, type ISentinelReview } from "./models"
 import { scoreEntries } from "./scorer"
-import { scorerLabel, type TriageWorkbench } from "./triage"
+import { runHostCommandFull } from "./host-shell"
+import { chainOf, scorerLabel, type TriageWorkbench } from "./triage"
 
 /**
  * Conferência de desvios (OPE-232): ao fim de cada implementação, cada trecho do diff recebe a nota e a
@@ -38,19 +38,13 @@ export interface HunkEvaluationInput {
     signal?: AbortSignal
 }
 
-function scorerCall(settings: SentinelSettings, input: Pick<HunkEvaluationInput, "subject" | "origin" | "jevFeature" | "signal">): SentinelCall {
-    const { provider, model, variant } = settings.scorer
-    if (!provider || !model) throw new Error("O modelo que dá a nota do Agente Sentinela não está configurado")
-    return { provider: provider as AiProviderId, model, variant, timeoutSeconds: settings.timeoutSeconds, origin: input.origin ?? SENTINEL_CONSUMPTION_ORIGIN, jevFeature: input.jevFeature ?? SENTINEL_SCORE_JEV_FEATURE, subject: input.subject, signal: input.signal }
-}
-
 /** Avalia os trechos (sem gravar nada; também usada pela calibração). */
 export async function evaluateHunks(input: HunkEvaluationInput, usage: SentinelUsage): Promise<ReviewHunk[]> {
     if (!input.hunks.length) return []
     const plan = input.planText.length > PLAN_STATE_MAX ? `${input.planText.slice(0, PLAN_STATE_MAX)}\n… (plano cortado)` : input.planText
     const ids = input.hunks.map((_, index) => `H${index + 1}`)
     const scores = await scoreEntries(
-        scorerCall(input.settings, input),
+        chainOf(input.settings, "scorer", input),
         input.hunks.map((hunk, index) => ({
             id: ids[index]!,
             state: { tarefa: input.taskTitle, planoAprovado: plan, arquivo: hunk.file, linhas: hunkLines(hunk), trecho: hunk.text },
@@ -58,6 +52,7 @@ export async function evaluateHunks(input: HunkEvaluationInput, usage: SentinelU
         })),
         { topics: input.policy.alwaysOwner.topics, deviation: true, context: `# Tarefa\n${input.taskTitle}\n\n# Plano aprovado\n${plan}`, extra: input.settings.instructions },
         usage,
+        input.signal,
     )
     return input.hunks.map((hunk, index) => {
         const score = scores.get(ids[index]!) ?? null
@@ -87,11 +82,12 @@ export async function approvedHashes(workbenchId: string): Promise<Set<string>> 
     return hashes
 }
 
+/** `switches`: trocas de modelo pela corrente de fallback (D12), avisadas na Saída da IA. */
 export type DeviationOutcomeResult =
-    | { kind: "proceed"; reviewId: string; counts: DeviationCounts; headSha: string | null; message: string | null; note?: string | null }
-    | { kind: "blocked"; reviewId: string; counts: DeviationCounts; headSha: string | null; message: string; note?: string | null }
+    | { kind: "proceed"; reviewId: string; counts: DeviationCounts; headSha: string | null; message: string | null; note?: string | null; switches?: ModelSwitch[] }
+    | { kind: "blocked"; reviewId: string; counts: DeviationCounts; headSha: string | null; message: string; note?: string | null; switches?: ModelSwitch[] }
     /** Falha do Sentinela: nunca trava a mesa (segue o fluxo normal com aviso). */
-    | { kind: "failed"; reviewId: string | null; headSha: string | null; message: string }
+    | { kind: "failed"; reviewId: string | null; headSha: string | null; message: string; switches?: ModelSwitch[] }
 
 const publish = (workbenchId: string, id: string) => publishAppEvent(SENTINEL_UPDATED_EVENT, { workbenchId, kind: "review", id }).catch(() => undefined)
 
@@ -140,19 +136,20 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         // Worktree ausente ou git com erro: falha da conferência (aviso e o fluxo segue), nunca "sem desvios" (F3).
         if (head.exitCode !== 0) throw new Error(`o git não respondeu no worktree (código ${head.exitCode})`)
         headSha = head.output.trim().split(/\s+/)[0] || null
-        const diff = await runOpencodeShell(client, input.worktree, diffCommand({ worktree: input.worktree, baseRef: input.baseRef, sinceSha: input.sinceSha }), { timeoutMs: 60_000, signal: input.signal })
+        // Saída inteira, paginada (o `runOpencodeShell` lê só 20.000 caracteres; revisão da prévia, OPE-234).
+        const diff = await runHostCommandFull(client, input.worktree, diffCommand({ worktree: input.worktree, baseRef: input.baseRef, sinceSha: input.sinceSha }), { maxBytes: DIFF_BYTES_MAX, timeoutMs: 60_000, signal: input.signal })
         if (diff.exitCode !== 0) throw new Error(`o git diff falhou (código ${diff.exitCode})`)
-        const raw = diff.output.length > DIFF_BYTES_MAX ? diff.output.slice(0, DIFF_BYTES_MAX) : diff.output
-        const parsed = parseUnifiedDiff(raw)
+        // Cada arquivo é lido à parte: o cortado no teto vira "não avaliado"; só falha se NENHUM pôde ser lido.
+        const parsed = parseUnifiedDiff(diff.output)
         if (parsed.unreadable) throw new Error("a saída do git diff não pôde ser lida")
         const hunks = await evaluateHunks({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, hunks: parsed.hunks, approved: await approvedHashes(workbench.id), subject: workbench.taskId, signal: input.signal }, usage)
         const counts = deviationCounts(hunks)
         const blocked = counts.deviations > 0 && policy.deviationMode === "pause"
         const outcome: ReviewOutcome = blocked ? "blocked" : counts.deviations + counts.flagged > 0 ? "flagged" : "clear"
-        const truncated = parsed.truncated || diff.output.length > DIFF_BYTES_MAX
-        // Trechos sem nota e o diff cortado ficam contados e avisados, nunca em silêncio (F4).
-        const note = reviewCoverageNote({ unscored: hunks.filter((hunk) => hunk.score === null).length, excludedFiles: parsed.excludedFiles.length }, truncated)
-        await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, headSha, hunks, truncated, excludedFiles: parsed.excludedFiles, costUsd: usage.costUsd, finishedAt: new Date() } })
+        const truncated = parsed.truncated || diff.truncated
+        // Trechos sem nota, arquivos não lidos e o diff cortado ficam contados e avisados, nunca em silêncio (F4).
+        const note = reviewCoverageNote({ unscored: hunks.filter((hunk) => hunk.score === null).length, unreadableFiles: parsed.unreadableFiles }, truncated)
+        await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, headSha, hunks, truncated, excludedFiles: parsed.excludedFiles, unreadableFiles: parsed.unreadableFiles, modelSwitches: usage.switches ?? [], costUsd: usage.costUsd, finishedAt: new Date() } })
         // Motivo da espera na lista de "Trabalhos em andamento", sem consultar esta coleção.
         await setSentinelCounters(workbench.id, { pendingDeviations: counts.pending })
         await recordAudit({
@@ -165,17 +162,18 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         await publish(workbench.id, String(doc._id))
         const reviewId = String(doc._id)
         const suffix = note ? ` ${note}` : ""
-        if (blocked) return { kind: "blocked", reviewId, counts, headSha, note, message: `O Agente Sentinela encontrou ${counts.deviations} desvio(s) do plano aprovado: decida como seguir na aba Sentinela.${suffix}` }
-        if (counts.deviations) return { kind: "proceed", reviewId, counts, headSha, note, message: `Agente Sentinela: ${counts.deviations} desvio(s) sinalizado(s) (modo Só sinalizar); a mesa segue.${suffix}` }
-        if (counts.flagged) return { kind: "proceed", reviewId, counts, headSha, note, message: `Agente Sentinela: sem desvios; ${counts.flagged} trecho(s) de nota alta na Revisão humana.${suffix}` }
-        return { kind: "proceed", reviewId, counts, headSha, note, message: note ? `Agente Sentinela: sem desvios entre os trechos avaliados. ${note}` : null }
+        const switches = usage.switches ?? []
+        if (blocked) return { kind: "blocked", reviewId, counts, headSha, note, switches, message: `O Agente Sentinela encontrou ${counts.deviations} desvio(s) do plano aprovado. Decida nos cards abaixo.${suffix}` }
+        if (counts.deviations) return { kind: "proceed", reviewId, counts, headSha, note, switches, message: `Agente Sentinela: ${counts.deviations} desvio(s) sinalizado(s) (modo Só sinalizar); a mesa segue.${suffix}` }
+        if (counts.flagged) return { kind: "proceed", reviewId, counts, headSha, note, switches, message: `Agente Sentinela: sem desvios; ${counts.flagged} trecho(s) de nota alta na Revisão humana.${suffix}` }
+        return { kind: "proceed", reviewId, counts, headSha, note, switches, message: note ? `Agente Sentinela: sem desvios entre os trechos avaliados. ${note}` : null }
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         log.warn({ workbenchId: workbench.id, reason: message }, "[sentinela] conferência de desvios falhou")
         if (doc) {
-            await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "failed", outcome: "failed", error: message, headSha, costUsd: usage.costUsd, finishedAt: new Date() } }).catch(() => undefined)
+            await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "failed", outcome: "failed", error: message, headSha, modelSwitches: usage.switches ?? [], costUsd: usage.costUsd, finishedAt: new Date() } }).catch(() => undefined)
             await publish(workbench.id, String(doc._id))
         }
-        return { kind: "failed", reviewId: doc ? String(doc._id) : null, headSha, message: `O Agente Sentinela não conseguiu conferir os desvios (${message}); a mesa seguiu sem a conferência.` }
+        return { kind: "failed", reviewId: doc ? String(doc._id) : null, headSha, switches: usage.switches ?? [], message: `O Agente Sentinela não conseguiu conferir os desvios (${message}); a mesa seguiu sem a conferência.` }
     }
 }

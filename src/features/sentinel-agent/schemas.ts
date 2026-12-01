@@ -1,5 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdSchema, aiTextProviderIdSchema } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
+import { isAiTextProviderId, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { addFallbackIssues, fallbackListSchema, type ModelChoice } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 import { csvList, isoDate, objectIdCsv, pageQuery } from "@/lib/list/query"
 import {
     CALIBRATION_SAMPLE_DEFAULT,
@@ -62,14 +64,55 @@ export const centralSentinelSchema = sentinelPolicySchema.extend({ inherit: z.bo
 export type CentralSentinel = z.infer<typeof centralSentinelSchema>
 export const DEFAULT_CENTRAL_SENTINEL: CentralSentinel = { inherit: true, ...DEFAULT_SENTINEL_POLICY, alwaysOwner: { topics: [], paths: [] } }
 
+export type SentinelModelPart = "writer" | "scorer"
+
+/** Um modelo da corrente do Sentinela (o principal ou um fallback, D12). */
+export interface SentinelModelRef {
+    provider: AiProviderId
+    model: string
+    variant: string | null
+}
+
+/** Separa `provedor/modelo` no PRIMEIRO `/` (ids do Vercel AI Gateway têm `/` depois do provedor). */
+export function splitModelRef(id: string): { provider: string; model: string } | null {
+    const at = id.indexOf("/")
+    if (at <= 0 || at === id.length - 1) return null
+    return { provider: id.slice(0, at), model: id.slice(at + 1) }
+}
+
+/**
+ * Provedores aceitos nos fallbacks de cada parte (D12, dono em 01/12/2026): o redator só modelos de texto; a nota
+ * também o JEV. O OpenCode de sessão fica fora das duas listas (motor separado).
+ */
+export function fallbackProviderAllowed(part: SentinelModelPart, provider: string): boolean {
+    if (provider === "opencode") return false
+    if (part === "scorer" && provider === "jev") return true
+    return isAiTextProviderId(provider)
+}
+
+export const FALLBACK_PROVIDER_MESSAGE = "Provedor não permitido para este modelo"
+
+/** `provedor/modelo` do modelo principal de uma parte (ou `null` sem modelo). */
+const primaryChoice = (config: { provider: string | null; model: string | null; variant: string | null }) => ({ model: config.provider && config.model ? `${config.provider}/${config.model}` : null, variant: config.variant })
+
+function addProviderIssues(ctx: z.RefinementCtx, part: SentinelModelPart, list: readonly ModelChoice[]): void {
+    list.forEach((item, index) => {
+        const ref = splitModelRef(item.model)
+        if (!ref || !fallbackProviderAllowed(part, ref.provider)) ctx.addIssue({ code: "custom", path: [part, "fallbacks", index, "model"], message: FALLBACK_PROVIDER_MESSAGE })
+    })
+}
+
 /** Configuração do Agente Sentinela (aba de `/integracoes/ia`) — o mesmo schema na tela e na API. */
 export const sentinelSettingsSchema = z
     .object({
         enabled: z.boolean(),
-        /** Redator: divide o plano em itens e redige os cards de decisão (modelo de texto). */
-        writer: z.object({ provider: aiTextProviderIdSchema.nullable(), ...modelFields }),
-        /** Quem dá a nota: JEV (perguntas tipadas) ou qualquer modelo de texto (JSON). */
-        scorer: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields }),
+        /**
+         * Redator: divide o plano em itens e redige os cards de decisão (modelo de texto). `fallbacks` (D12): até 5
+         * modelos `provedor/modelo`, tentados em ordem quando o anterior falha no provedor. Só no padrão global.
+         */
+        writer: z.object({ provider: aiTextProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),
+        /** Quem dá a nota: JEV (perguntas tipadas) ou qualquer modelo de texto (JSON); fallbacks aceitam os dois (D12c). */
+        scorer: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),
         instructions: z.string().trim().max(8000, "Até 8.000 caracteres"),
         timeoutSeconds: z
             .number({ error: "Informe um número" })
@@ -82,6 +125,10 @@ export const sentinelSettingsSchema = z
     .superRefine((value, ctx) => {
         if (value.writer.provider && !value.writer.model) ctx.addIssue({ code: "custom", path: ["writer", "model"], message: "Selecione o modelo" })
         if (value.scorer.provider && !value.scorer.model) ctx.addIssue({ code: "custom", path: ["scorer", "model"], message: "Selecione o modelo" })
+        for (const part of ["writer", "scorer"] as const) {
+            addFallbackIssues(ctx, value[part].fallbacks, primaryChoice(value[part]), [part, "fallbacks"])
+            addProviderIssues(ctx, part, value[part].fallbacks)
+        }
         if (!value.enabled) return
         if (!value.writer.provider) ctx.addIssue({ code: "custom", path: ["writer", "provider"], message: "Escolha o provedor do redator" })
         if (!value.scorer.provider) ctx.addIssue({ code: "custom", path: ["scorer", "provider"], message: "Escolha quem dá a nota" })
@@ -90,8 +137,8 @@ export type SentinelSettings = z.infer<typeof sentinelSettingsSchema>
 
 export const DEFAULT_SENTINEL_SETTINGS: SentinelSettings = {
     enabled: false,
-    writer: { provider: null, model: null, variant: null },
-    scorer: { provider: null, model: null, variant: null },
+    writer: { provider: null, model: null, variant: null, fallbacks: [] },
+    scorer: { provider: null, model: null, variant: null, fallbacks: [] },
     instructions: "",
     timeoutSeconds: SENTINEL_TIMEOUT_DEFAULT,
     defaults: DEFAULT_SENTINEL_POLICY,
@@ -106,11 +153,32 @@ export function withSentinelDefaults(saved: unknown): unknown {
     return {
         ...defaults,
         ...value,
-        writer: { ...defaults.writer, ...(value.writer ?? {}) },
-        scorer: { ...defaults.scorer, ...(value.scorer ?? {}) },
+        // Configuração salva antes dos fallbacks (D12): lista vazia.
+        writer: { ...defaults.writer, ...(value.writer ?? {}), fallbacks: value.writer?.fallbacks ?? [] },
+        scorer: { ...defaults.scorer, ...(value.scorer ?? {}), fallbacks: value.scorer?.fallbacks ?? [] },
         defaults: { ...policy, alwaysOwner: { ...defaults.defaults.alwaysOwner, ...(policy.alwaysOwner ?? {}) } },
     }
 }
+
+/**
+ * Corrente de modelos de uma parte (D12): o principal seguido dos fallbacks, sem repetidos e sem os que não são
+ * aceitos naquela parte. Vazia sem o modelo principal (a disponibilidade continua exigindo o principal).
+ */
+export function sentinelModelChain(settings: Pick<SentinelSettings, SentinelModelPart>, part: SentinelModelPart): SentinelModelRef[] {
+    const config = settings[part]
+    if (!config.provider || !config.model) return []
+    const chain: SentinelModelRef[] = [{ provider: config.provider as AiProviderId, model: config.model, variant: config.variant ?? null }]
+    for (const item of config.fallbacks ?? []) {
+        const ref = splitModelRef(item.model)
+        if (!ref || !fallbackProviderAllowed(part, ref.provider)) continue
+        const entry: SentinelModelRef = { provider: ref.provider as AiProviderId, model: ref.model, variant: item.variant ?? null }
+        if (chain.some((known) => known.provider === entry.provider && known.model === entry.model && known.variant === entry.variant)) continue
+        chain.push(entry)
+    }
+    return chain
+}
+
+export const modelRefLabel = (ref: Pick<SentinelModelRef, "provider" | "model" | "variant">) => `${ref.provider}/${ref.model}${ref.variant ? ` (${ref.variant})` : ""}`
 
 /** Configuração da central salva antes do Sentinela (ou incompleta): herda o padrão global. */
 export function withCentralSentinelDefaults(saved: unknown): CentralSentinel {

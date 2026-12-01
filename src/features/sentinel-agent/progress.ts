@@ -77,7 +77,12 @@ export function triageCoverageNote(coverage: Pick<TriageCoverage, "discarded" | 
     return parts.length ? `Não avaliados: ${parts.join(", ")}.` : null
 }
 
-export function reviewCoverageNote(coverage: ReviewCoverage, truncated: boolean): string | null {
-    const parts = [coverage.unscored ? `${coverage.unscored} trecho(s) do diff sem nota` : null, truncated ? "diff acima do limite (trechos agrupados por arquivo)" : null].filter(Boolean)
+export function reviewCoverageNote(coverage: Pick<ReviewCoverage, "unscored"> & Partial<Pick<ReviewCoverage, "unreadableFiles">>, truncated: boolean): string | null {
+    const unreadable = coverage.unreadableFiles?.length ?? 0
+    const parts = [
+        coverage.unscored ? `${coverage.unscored} trecho(s) do diff sem nota` : null,
+        unreadable ? `${unreadable} arquivo(s) do diff não lido(s)` : null,
+        truncated ? "diff acima do limite (trechos agrupados por arquivo)" : null,
+    ].filter(Boolean)
     return parts.length ? `Não avaliados: ${parts.join(", ")}.` : null
 }

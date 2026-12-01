@@ -60,6 +60,7 @@ vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
   failOrphanEvaluations: vi.fn(async () => undefined),
   humanReviewFor: vi.fn(async () => []),
   humanReviewPrSection: vi.fn(() => ''),
+  modelSwitchNotice: vi.fn(() => ''),
   implementBlockFor: vi.fn(async () => null),
   prepareApply: vi.fn(),
   prepareReplan: vi.fn(),

@@ -7,7 +7,7 @@ import { hunkLines } from "../../diff"
 import { deviationCounts, deviationsOf, reviewCoverageNote } from "../../progress"
 import type { SentinelReviewDto } from "../../types"
 import { useAnswerDeviation } from "../../hooks/useSentinel"
-import { CoverageNotice, DecisionListSkeleton, SentinelProgress } from "./DecisionList"
+import { CoverageNotice, DecisionListSkeleton, ModelSwitchesNote, SentinelProgress } from "./DecisionList"
 import { DeviationCard } from "./DeviationCard"
 
 /**
@@ -42,6 +42,7 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                     <p className="text-xs text-muted-foreground">Nenhum desvio do plano aprovado ({counts.hunks} trecho(s) avaliado(s){review.truncated ? ", diff grande agrupado por arquivo" : ""}).</p>
                 )}
                 <CoverageNotice note={reviewCoverageNote(review.coverage, review.truncated)} />
+                <ModelSwitchesNote switches={review.modelSwitches ?? []} />
             </div>
             <AnimatePresence initial={false}>
                 {deviations.map((hunk) => (
@@ -55,13 +56,18 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                     />
                 ))}
             </AnimatePresence>
-            {unscored.length > 0 && (
+            {(unscored.length > 0 || review.coverage.unreadableFiles.length > 0) && (
                 <div className="space-y-1 rounded-lg border border-amber-500/40 p-3">
-                    <p className="text-xs font-medium">Não avaliados (sem nota): confira você mesmo</p>
+                    <p className="text-xs font-medium">Não avaliados: confira você mesmo</p>
                     <ul className="space-y-0.5 text-xs text-muted-foreground">
                         {unscored.map((hunk) => (
                             <li key={hunk.id}>
-                                <span className="font-mono">{hunk.file}</span> · {hunkLines(hunk)}
+                                <span className="font-mono">{hunk.file}</span> · {hunkLines(hunk)} · sem nota
+                            </li>
+                        ))}
+                        {review.coverage.unreadableFiles.map((file) => (
+                            <li key={`unreadable-${file}`}>
+                                <span className="font-mono">{file}</span> · diff não lido
                             </li>
                         ))}
                     </ul>

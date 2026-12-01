@@ -6,7 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { TRIAGE_OUTCOME_LABELS } from "../../constants"
 import { decisionCounts, triageCoverageNote } from "../../progress"
-import type { SentinelTriageDto } from "../../types"
+import type { ModelSwitch, SentinelTriageDto } from "../../types"
 import { useAnswerDecision } from "../../hooks/useSentinel"
 import { DecisionCard } from "./DecisionCard"
 import { useSentinelNav } from "./SentinelNav"
@@ -33,6 +33,20 @@ export function CoverageNotice({ note }: { note: string | null }) {
         <p className="flex items-start gap-1.5 text-xs text-amber-300" role="status">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> {note}
         </p>
+    )
+}
+
+/** Trocas de modelo pela corrente de fallback (D12) no topo da avaliação: "Redator: X falhou (motivo); usou Y". */
+export function ModelSwitchesNote({ switches }: { switches: readonly ModelSwitch[] }) {
+    if (!switches.length) return null
+    return (
+        <ul className="space-y-0.5 text-xs text-muted-foreground" aria-label="Trocas de modelo">
+            {switches.map((change) => (
+                <li key={`${change.part}-${change.from}-${change.to}`}>
+                    {change.part === "writer" ? "Redator" : "Nota"}: {change.from} falhou ({change.reason}); usou {change.to}
+                </li>
+            ))}
+        </ul>
     )
 }
 
@@ -93,6 +107,7 @@ export function DecisionList({ workbenchId, triage, interactive, compact = false
                     <p className="text-xs text-muted-foreground">Nada pede sua decisão neste plano ({triage.items.length} item(ns) avaliado(s)).</p>
                 )}
                 <CoverageNotice note={triageCoverageNote(triage.coverage)} />
+                <ModelSwitchesNote switches={triage.modelSwitches ?? []} />
             </div>
             <AnimatePresence initial={false}>
                 {decisions.map((item) => (

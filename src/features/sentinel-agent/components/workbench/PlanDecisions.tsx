@@ -4,12 +4,13 @@ import { useEffect, type RefObject } from "react"
 import { animate, useReducedMotion } from "framer-motion"
 import type { WorkbenchDto } from "@/features/agentic/types"
 import { useWorkbenchSentinel } from "../../hooks/useSentinel"
+import { decisionsInteractive } from "../../workbench-gate"
 import { DecisionList, DecisionListSkeleton } from "./DecisionList"
 import { findPlanElement, useSentinelNav } from "./SentinelNav"
 
 /**
  * Decisões do Agente Sentinela no fim de uma versão do plano (OPE-232, D2): na aba do plano e na Saída da IA.
- * Só a triagem vigente da versão atual, com a mesa em "Plano pronto", é interativa.
+ * Interativa pela mesma regra da aba Sentinela (`decisionsInteractive`): o dono decide de qualquer lugar.
  */
 export function PlanDecisions({ workbench, version, triageId }: { workbench: Pick<WorkbenchDto, "id" | "stage" | "runState" | "slotQueue" | "plans" | "sentinel">; version: number; triageId?: string }) {
     const query = useWorkbenchSentinel(workbench.id, Boolean(workbench.sentinel?.applies || workbench.sentinel?.triage))
@@ -18,8 +19,7 @@ export function PlanDecisions({ workbench, version, triageId }: { workbench: Pic
     const triages = query.data?.triages ?? []
     const triage = triageId ? triages.find((entry) => entry.id === triageId) : triages.filter((entry) => entry.planVersion === version).at(-1)
     if (!triage) return null
-    const latest = triages.at(-1)
-    const interactive = workbench.stage === "plan_review" && workbench.runState !== "running" && !workbench.slotQueue && version === workbench.plans.length && triage.id === latest?.id && triage.outcome !== "applied"
+    const interactive = decisionsInteractive(workbench, triage, triages.at(-1)?.id)
     return <DecisionList workbenchId={workbench.id} triage={triage} interactive={interactive} compact />
 }
 

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
@@ -64,6 +64,22 @@ export function useSentinelRealtime(enabled = true): void {
             releaseChannel(name)
         }
     }, [enabled, queryClient])
+}
+
+/**
+ * O resumo do Sentinela na mesa (`WorkbenchDto.sentinel`, vindo por `agentic-updated`) mudou: relê as avaliações da
+ * mesa. Mantém os cards da Saída da IA e do plano atualizados mesmo sem o evento do Sentinela (revisão da prévia).
+ */
+export function useSentinelSummarySync(workbench: Pick<WorkbenchDto, "id" | "sentinel">): void {
+    const queryClient = useQueryClient()
+    const summary = workbench.sentinel
+    const signature = summary ? JSON.stringify([summary.triage, summary.review]) : ""
+    const previous = useRef(signature)
+    useEffect(() => {
+        if (previous.current === signature) return
+        previous.current = signature
+        void queryClient.invalidateQueries({ queryKey: sentinelWorkbenchKey(workbench.id) })
+    }, [signature, workbench.id, queryClient])
 }
 
 /** Responde uma decisão do plano (otimista: o card muda na hora; reverte com toast na falha). */

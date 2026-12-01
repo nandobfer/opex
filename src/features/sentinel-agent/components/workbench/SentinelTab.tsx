@@ -6,7 +6,8 @@ import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import type { WorkbenchDto } from "@/features/agentic/types"
-import { useSentinelRealtime, useWorkbenchSentinel } from "../../hooks/useSentinel"
+import { useWorkbenchSentinel } from "../../hooks/useSentinel"
+import { decisionsInteractive, deviationsInteractive } from "../../workbench-gate"
 import { DecisionList, DecisionListSkeleton } from "./DecisionList"
 import { DeviationList } from "./DeviationList"
 import { HumanReviewCard } from "./HumanReviewCard"
@@ -26,8 +27,6 @@ type Section = "plan" | "deviations"
  * com seletor das versões/rodadas anteriores (somente leitura) e a Revisão humana.
  */
 export function SentinelTab({ workbench }: { workbench: WorkbenchDto }) {
-    // Tempo real só enquanto a aba está aberta (o resumo da mesa já vem por `agentic-updated`).
-    useSentinelRealtime()
     const query = useWorkbenchSentinel(workbench.id)
     const [section, setSection] = useState<Section>(workbench.stage === "sentinel_blocked" || workbench.stage === "sentinel_review" ? "deviations" : "plan")
     const [triageId, setTriageId] = useState<string | null>(null)
@@ -41,8 +40,6 @@ export function SentinelTab({ workbench }: { workbench: WorkbenchDto }) {
     const latestReview = reviews.at(-1) ?? null
     const triage = triages.find((entry) => entry.id === triageId) ?? latestTriage
     const review = reviews.find((entry) => entry.id === reviewId) ?? latestReview
-    const awaitingPlan = workbench.stage === "plan_review" && workbench.runState !== "running" && !workbench.slotQueue
-    const awaitingDeviations = workbench.stage === "sentinel_blocked" && workbench.runState !== "running" && !workbench.slotQueue
     return (
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
             <OptionTabs<Section>
@@ -65,7 +62,7 @@ export function SentinelTab({ workbench }: { workbench: WorkbenchDto }) {
                             onChange={setTriageId}
                         />
                     )}
-                    <DecisionList workbenchId={workbench.id} triage={triage} interactive={awaitingPlan && triage.id === latestTriage?.id && triage.outcome !== "applied"} />
+                    <DecisionList workbenchId={workbench.id} triage={triage} interactive={decisionsInteractive(workbench, triage, latestTriage?.id)} />
                 </div>
             ) : review ? (
                 <div className="space-y-3">
@@ -78,7 +75,7 @@ export function SentinelTab({ workbench }: { workbench: WorkbenchDto }) {
                             onChange={setReviewId}
                         />
                     )}
-                    <DeviationList workbenchId={workbench.id} review={review} interactive={awaitingDeviations && review.id === latestReview?.id && review.outcome === "blocked"} />
+                    <DeviationList workbenchId={workbench.id} review={review} interactive={deviationsInteractive(workbench, review, latestReview?.id)} />
                 </div>
             ) : null}
             {humanReview.length > 0 && <HumanReviewCard items={humanReview} />}

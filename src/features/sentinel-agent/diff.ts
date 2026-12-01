@@ -24,6 +24,11 @@ export interface ParsedDiff {
     /** Passou do teto: trechos agrupados por arquivo e/ou cortados. */
     truncated: boolean
     excludedFiles: string[]
+    /**
+     * Arquivos cuja seção do diff não pôde ser lida (ex.: a última, cortada no teto): ficam como "não avaliados" e
+     * não derrubam as outras seções (revisão da prévia).
+     */
+    unreadableFiles: string[]
     /** Saída que não é um diff (erro do git ou formato inesperado): a conferência falha em vez de dar "sem desvios" (F3). */
     unreadable: boolean
 }
@@ -59,23 +64,46 @@ function groupByFile(hunks: DiffHunk[]): DiffHunk[] {
     })
 }
 
-/** Diff unificado (um ou mais `git diff` concatenados) → trechos avaliáveis, sem os arquivos excluídos. */
+/** Separa a saída nas seções `diff --git` (cada arquivo). Sem esse cabeçalho, a saída inteira é uma seção só. */
+function diffSections(raw: string): string[] {
+    const starts = [...raw.matchAll(/^diff --git /gm)].map((match) => match.index ?? 0)
+    if (!starts.length) return raw.trim() ? [raw] : []
+    return starts.map((start, index) => raw.slice(start, starts[index + 1] ?? raw.length))
+}
+
+/** Arquivo citado no cabeçalho `diff --git a/x b/x` (para contar a seção ilegível). */
+function sectionFile(section: string): string {
+    const header = /^diff --git (?:"?a\/)?(\S+)(?:"?) (?:"?b\/)?(\S+?)"?$/m.exec(section)
+    return header?.[2] ?? header?.[1] ?? "(arquivo desconhecido)"
+}
+
+/**
+ * Diff unificado (um ou mais `git diff` concatenados) → trechos avaliáveis, sem os arquivos excluídos. Cada arquivo
+ * é lido à parte: uma seção que não pode ser lida entra em `unreadableFiles` e as outras seguem (revisão da prévia).
+ */
 export function parseUnifiedDiff(raw: string, options: { maxHunks?: number; exclude?: readonly string[] } = {}): ParsedDiff {
     const max = options.maxHunks ?? DIFF_HUNKS_MAX
     const exclude = options.exclude ?? DIFF_EXCLUDED_PATTERNS
     const excluded = new Set<string>()
+    const unreadableFiles: string[] = []
     const hunks: DiffHunk[] = []
     const seen = new Set<string>()
-    let patches: ReturnType<typeof parsePatch> = []
-    let unreadable = false
-    try {
-        patches = parsePatch(raw)
-    } catch {
-        unreadable = true
+    const patches: ReturnType<typeof parsePatch> = []
+    const sections = diffSections(raw)
+    let read = 0
+    for (const section of sections) {
+        try {
+            const parsed = parsePatch(section)
+            if (!/^diff --git /m.test(section) && !parsed.some((patch) => fileOf(patch.newFileName) ?? fileOf(patch.oldFileName))) throw new Error("sem arquivo")
+            patches.push(...parsed)
+            read += 1
+        } catch {
+            unreadableFiles.push(sectionFile(section))
+        }
     }
-    // Saída não vazia sem nenhum arquivo lido não é "sem mudanças": é um diff que não pôde ser lido (F3).
+    // Saída não vazia sem NENHUMA seção lida não é "sem mudanças": é um diff que não pôde ser lido (F3).
     // (Diff só de binários tem o cabeçalho `diff --git` sem trechos: é lido, só não tem o que avaliar.)
-    if (!unreadable && raw.trim() && !/^diff --git /m.test(raw) && !patches.some((patch) => fileOf(patch.newFileName) ?? fileOf(patch.oldFileName))) unreadable = true
+    const unreadable = sections.length > 0 && read === 0
     for (const patch of patches) {
         const file = fileOf(patch.newFileName) ?? fileOf(patch.oldFileName)
         if (!file) continue
@@ -93,9 +121,10 @@ export function parseUnifiedDiff(raw: string, options: { maxHunks?: number; excl
             hunks.push({ file, oldStart: hunk.oldStart, oldLines: hunk.oldLines, newStart: hunk.newStart, newLines: hunk.newLines, text: clip(hunk.lines.join("\n")), hash })
         }
     }
-    if (hunks.length <= max) return { hunks, truncated: false, excludedFiles: [...excluded], unreadable }
+    const unread = unreadable ? [] : unreadableFiles
+    if (hunks.length <= max) return { hunks, truncated: false, excludedFiles: [...excluded], unreadableFiles: unread, unreadable }
     const grouped = groupByFile(hunks)
-    return { hunks: grouped.slice(0, max), truncated: true, excludedFiles: [...excluded], unreadable }
+    return { hunks: grouped.slice(0, max), truncated: true, excludedFiles: [...excluded], unreadableFiles: unread, unreadable }
 }
 
 /** Linhas do trecho no arquivo novo, para a Revisão humana ("L10–24"). */

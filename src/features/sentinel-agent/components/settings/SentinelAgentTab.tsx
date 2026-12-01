@@ -24,6 +24,7 @@ import { DEFAULT_SENTINEL_SETTINGS, sentinelSettingsSchema, type SentinelSetting
 import { useSaveSentinelSettings, useSentinelSettings } from "../../hooks/useSentinel"
 import { CalibrationSection } from "../calibration/CalibrationSection"
 import { SentinelPolicyCard } from "./SentinelPolicyFields"
+import { SentinelFallbacksField } from "./SentinelFallbacksField"
 
 type Section = "geral" | "padrao" | "calibracao"
 const SECTIONS: { value: Section; label: string }[] = [
@@ -36,7 +37,7 @@ const noticeMotion = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1
 
 /**
  * Aba "Sentinela" de `/integracoes/ia` (OPE-232, D6): ativação, o redator (divide o plano e redige os cards),
- * quem dá a nota (JEV ou modelo de texto), o padrão das centrais e a calibração (D4). O formulário fica acima das
+ * quem dá a nota (JEV ou modelo de texto), os modelos de fallback de cada um (D12), o padrão das centrais e a calibração (D4). O formulário fica acima das
  * seções (trocar de seção não descarta o rascunho); a calibração age na hora, fora do formulário.
  */
 export function SentinelAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
@@ -56,7 +57,7 @@ export function SentinelAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boo
         return () => onDirtyChange(false)
     }, [dirty, onDirtyChange])
 
-    if (query.isLoading) return <Skeleton className="h-96 w-full" />
+    if (query.isLoading) return <SentinelAgentTabSkeleton />
     if (query.isError || !query.data) return <ErrorState title="Não foi possível carregar a configuração" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />
 
     const availability = query.data.availability
@@ -73,7 +74,7 @@ export function SentinelAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boo
             if (saved) form.reset(saved.settings)
         },
         (formErrors) => {
-            setSection(formErrors.defaults ? "padrao" : "geral")
+            setSection(formErrors.defaults && !formErrors.writer && !formErrors.scorer ? "padrao" : "geral")
             toast.error("Corrija os campos destacados antes de salvar")
         },
     )
@@ -106,10 +107,12 @@ export function SentinelAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boo
                             <section aria-label="Redator" className="space-y-2">
                                 <p className="text-sm font-medium">Redator (divide o plano em itens e escreve os cards)</p>
                                 <ProviderModelCard form={form} providers={providers.filter((provider) => provider.id !== "jev")} onProviderChange={changeProvider("writer")} names={names("writer")} hideAgent idPrefix="sentinel-writer" />
+                                <SentinelFallbacksField form={form} part="writer" />
                             </section>
                             <section aria-label="Quem dá a nota" className="space-y-2">
                                 <p className="text-sm font-medium">Quem dá a nota (JEV com perguntas tipadas, ou um modelo de texto)</p>
                                 <ProviderModelCard form={form} providers={providers} onProviderChange={changeProvider("scorer")} names={names("scorer")} hideAgent idPrefix="sentinel-scorer" />
+                                <SentinelFallbacksField form={form} part="scorer" />
                             </section>
                             <Card>
                                 <CardHeader>
@@ -158,5 +161,23 @@ export function SentinelAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boo
                 </div>
             )}
         </>
+    )
+}
+
+/** Skeleton da seção Geral: abas, ativação, redator e nota (cada um com o bloco de fallbacks) e instruções. */
+export function SentinelAgentTabSkeleton() {
+    return (
+        <div className="space-y-6" data-testid="sentinel-settings-skeleton">
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-20 w-full" />
+            {["writer", "scorer"].map((part) => (
+                <div key={part} className="space-y-2">
+                    <Skeleton className="h-4 w-64" />
+                    <Skeleton className="h-36 w-full" />
+                    <Skeleton className="h-28 w-full" />
+                </div>
+            ))}
+            <Skeleton className="h-56 w-full" />
+        </div>
     )
 }

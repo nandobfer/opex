@@ -42,6 +42,11 @@ function getPath(doc: Doc, path: string): unknown {
     const parts = path.split(".")
     let current: unknown = doc
     for (let index = 0; index < parts.length; index++) {
+        // Índice numérico (`plans.2`): o elemento daquela posição, como no Mongo.
+        if (Array.isArray(current) && /^\d+$/.test(parts[index]!)) {
+            current = current[Number(parts[index])]
+            continue
+        }
         if (Array.isArray(current)) {
             const rest = parts.slice(index).join(".")
             return current.flatMap((item) => {

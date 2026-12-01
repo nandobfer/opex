@@ -36,7 +36,7 @@ import { StatusNoticeList } from "./WorkbenchStatusNotices"
 import { WorkbenchMobileBar } from "./mobile/WorkbenchMobileBar"
 import { AdversarialActions } from "@/features/adversarial-agent/components/workbench/AdversarialActions"
 import { SentinelActions } from "@/features/sentinel-agent/components/workbench/SentinelActions"
-import { sentinelImplementBlockReason } from "@/features/sentinel-agent/workbench-gate"
+import { currentPlanVersion, sentinelImplementBlockReason } from "@/features/sentinel-agent/workbench-gate"
 
 /**
  * Botões da etapa atual; correções abrem o campo de texto que vai para o planejador. No desktop (`>= lg`)
@@ -104,7 +104,7 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
               : null,
     )
 
-    const items = workbenchActionItems({ actions, failed, pending, prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason: sentinelImplementBlockReason(workbench.sentinel, workbench.plans.length) })
+    const items = workbenchActionItems({ actions, failed, pending, prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason: sentinelImplementBlockReason(workbench.sentinel, currentPlanVersion(workbench.plans)) })
     const sentinelAvailable = actions.some((action) => action.startsWith("sentinel-"))
     const notices = workbenchNotices(workbench, { failed, reconnectNotice: autoReconnect.notice })
     const adversarialAvailable = actions.some((action) => action.startsWith("adversarial-"))

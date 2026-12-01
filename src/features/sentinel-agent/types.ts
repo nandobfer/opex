@@ -103,10 +103,26 @@ export interface TriageCoverage {
     unscored: number
 }
 
-/** Trechos do diff sem nota (não avaliados) e arquivos fora da conferência (lockfiles e gerados). */
+/**
+ * Trechos do diff sem nota (não avaliados), arquivos fora da conferência (lockfiles e gerados) e arquivos cuja seção
+ * do diff não pôde ser lida (ex.: cortada no teto; revisão da prévia).
+ */
 export interface ReviewCoverage {
     unscored: number
     excludedFiles: number
+    unreadableFiles: string[]
+}
+
+/** Troca de modelo pela corrente de fallback do Sentinela (D12): `from`/`to` em `provedor/modelo`. */
+export interface ModelSwitch {
+    part: "writer" | "scorer"
+    from: string
+    to: string
+    reason: string
+    /** Posição do fallback que assumiu (1 = primeiro) e quantos a corrente tem. */
+    index: number
+    total: number
+    at: string
 }
 
 export interface DecisionCounts {
@@ -141,6 +157,7 @@ export interface SentinelTriageDto {
     items: PlanItem[]
     counts: DecisionCounts
     coverage: TriageCoverage
+    modelSwitches: ModelSwitch[]
     costUsd: number
     durationMs: number | null
     createdAt: string
@@ -168,6 +185,7 @@ export interface SentinelReviewDto {
     counts: DeviationCounts
     coverage: ReviewCoverage
     truncated: boolean
+    modelSwitches: ModelSwitch[]
     costUsd: number
     durationMs: number | null
     createdAt: string

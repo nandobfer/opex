@@ -1,10 +1,15 @@
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { loggerFor } from "@/lib/logger"
+import { sentinelModelChain, type SentinelModelPart, type SentinelSettings } from "../schemas"
+import type { ModelSwitch } from "../types"
 
 export const log = loggerFor({ module: "sentinel-agent" })
 
+/** Custo, trocas de modelo (D12) e onde a corrente de cada parte começa nesta avaliação (corrente "pegajosa"). */
 export interface SentinelUsage {
     costUsd: number
+    switches?: ModelSwitch[]
+    chainStart?: Partial<Record<SentinelModelPart, number>>
 }
 
 /** Chamada de modelo do Sentinela: provedor, consumo (origem) e prazo. */
@@ -18,6 +23,11 @@ export interface SentinelCall {
     jevFeature: string
     subject: string
     signal?: AbortSignal
+}
+
+/** Chamadas da corrente de uma parte (principal + fallbacks, D12) com o consumo e o prazo da avaliação. */
+export function sentinelCalls(settings: SentinelSettings, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal">): SentinelCall[] {
+    return sentinelModelChain(settings, part).map((ref) => ({ ...ref, timeoutSeconds: settings.timeoutSeconds, ...base }))
 }
 
 export const callSignal = (call: Pick<SentinelCall, "signal" | "timeoutSeconds">) =>

@@ -2,6 +2,7 @@
 
 import { ShieldCheck } from "lucide-react"
 import { useWorkbenchSentinel } from "../../hooks/useSentinel"
+import { deviationsInteractive } from "../../workbench-gate"
 import { DecisionListSkeleton } from "./DecisionList"
 import { DeviationList } from "./DeviationList"
 import { PlanDecisions } from "./PlanDecisions"
@@ -9,7 +10,7 @@ import { useSentinelNav } from "./SentinelNav"
 
 /**
  * Cards do Agente Sentinela na Saída da IA (OPE-232, D2): as decisões depois do texto do plano e os desvios logo
- * após a implementação. Interativos enquanto a mesa aguarda; somente leitura depois. Fora da mesa (sem o
+ * após a implementação. Interativos enquanto a mesa aguarda (mesma regra da aba Sentinela); somente leitura depois. Fora da mesa (sem o
  * contexto), só o resumo.
  */
 export function SentinelTimelineItem({ kind, id, planVersion, total, deviations }: { kind: "triage" | "review"; id: string; planVersion?: number; total?: number; deviations?: number }) {
@@ -27,6 +28,5 @@ export function SentinelTimelineItem({ kind, id, planVersion, total, deviations 
     const reviews = query.data?.reviews ?? []
     const review = reviews.find((entry) => entry.id === id)
     if (!review) return null
-    const interactive = workbench.stage === "sentinel_blocked" && workbench.runState !== "running" && !workbench.slotQueue && review.id === reviews.at(-1)?.id && review.outcome === "blocked"
-    return <DeviationList workbenchId={workbench.id} review={review} interactive={interactive} />
+    return <DeviationList workbenchId={workbench.id} review={review} interactive={deviationsInteractive(workbench, review, reviews.at(-1)?.id)} />
 }

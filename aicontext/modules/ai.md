@@ -576,7 +576,7 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
   | Refinador | `refinar-tarefa` | Refinar tarefa (texto ou skill) — `modules/refinement.md` |
   | Desenvolvedor | `desenvolvimento-agentico` | Ícone `</>` (`CodeXml`); abas internas **Agentes** (agentes padrão e colunas globais, OPE-79) e **Centrais de desenvolvimento** (`abaAgentic`; centrais em `/integracoes/ia/centrais/[id]`) — `modules/agentic-dev.md` |
   | Arquiteto | `agente-arquiteto` | Diagrama do plano aprovado (ícone `Network`) — `modules/architect-agent.md` |
-  | Sentinela | `agente-sentinela` | Agente Sentinela (ícone `ShieldCheck`, OPE-232): Geral (ativação, redator, quem dá a nota — JEV ou modelo de texto —, instruções e tempo), Padrão das centrais e Calibração — `modules/sentinel-agent.md` |
+  | Sentinela | `agente-sentinela` | Agente Sentinela (ícone `ShieldCheck`, OPE-232): Geral (ativação, redator, quem dá a nota — JEV ou modelo de texto —, cada um com os "Modelos de fallback" do `FallbackModelsField` compartilhado, de qualquer provedor conectado em `provedor/modelo` (D12), instruções e tempo), Padrão das centrais e Calibração — `modules/sentinel-agent.md` |
   | Adversário | `agente-adversario` | Revisor da implementação (ícone `Swords`) — `modules/adversarial-agent.md` |
   | Revisor | `revisao-pr` | Só a configuração; as revisões ficam em `/agente-revisor` — `modules/pr-review.md` |
   | Mentor | `agente-mentor` | Lições das mesas que viram memórias (ícone `GraduationCap`) — `modules/adversarial-agent.md`, "Agente Mentor" |

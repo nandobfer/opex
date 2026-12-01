@@ -9,7 +9,7 @@ import type { WorkbenchAction } from "@/features/agentic/logic"
 import type { WorkbenchDto } from "@/features/agentic/types"
 import type { WorkbenchSentinelDto } from "../../types"
 import { useSentinelWorkbenchAction, type SentinelAction } from "../../hooks/useSentinel"
-import { sentinelCanApply } from "../../workbench-gate"
+import { currentPlanVersion, sentinelCanApply } from "../../workbench-gate"
 import { useSentinelNav } from "./SentinelNav"
 import { SentinelProgress } from "./DecisionList"
 
@@ -40,7 +40,7 @@ const CONFIRM_COPY: Record<Exclude<Confirm, null>, { title: string; description:
  */
 export function SentinelActions({ workbench, actions }: { workbench: WorkbenchDto; actions: readonly WorkbenchAction[] }) {
     const summary = workbench.sentinel
-    const planVersion = workbench.plans.length
+    const planVersion = currentPlanVersion(workbench.plans)
     const triage = summary?.triage && summary.triage.planVersion === planVersion && summary.triage.state === "done" && summary.triage.total > 0 ? summary.triage : null
     const review = summary?.review
     const showPlan = actions.includes("sentinel-apply") && Boolean(triage)
@@ -55,7 +55,7 @@ function SentinelActionsBody({ workbench, triage, review, skip }: { workbench: W
     const mutation = useSentinelWorkbenchAction(workbench)
     const [confirm, setConfirm] = useState<Confirm>(null)
     const summary = workbench.sentinel
-    const planVersion = workbench.plans.length
+    const planVersion = currentPlanVersion(workbench.plans)
     const run = (action: SentinelAction) => mutation.mutate(action)
     const pending = mutation.isPending
     const showPlan = Boolean(triage)

@@ -84,6 +84,7 @@ import { fallbackNotice, runWithFallback } from "./model-fallback"
 import { syncWorkbenchTimer } from "./timer-sync"
 import { needsSlotToRun, occupiedSlots, runInCentral, slotQueuePosition, slotQueuePositions } from "./slots"
 import { reserveRemotePreview, invalidateRemotePreview, assertRemotePreview, remotePreviewTimeoutMinutes } from "./remote-preview"
+import { currentPlanVersion } from "@/features/sentinel-agent/workbench-gate"
 
 /**
  * Fluxo da mesa de trabalho: planejar → (corrigir) → implementar → subir a prévia → (corrigir) →
@@ -970,7 +971,8 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
             const fresh = await loadAll(id)
             // Exclusão pedida durante o turno: não avança a etapa — a limpeza da exclusão assume daqui.
             if (fresh.doc.deletionRequestedAt && turn.stage !== "finishing") return
-            next = await afterTurn(client, fresh, turn.stage, result)
+            // D11: a quantidade de planos lida no INÍCIO do turno (o `fresh` já pode ter o plano de outro fechamento).
+            next = await afterTurn(client, fresh, turn.stage, result, { plansAtStart: loaded.doc.plans?.length ?? 0 })
         } catch (error) {
             // Interrompido durante as tentativas de ler a sessão (OPE-178): é interrupção, não falha do OpenCode.
             if (error instanceof OpencodeLookupAbortedError) {
@@ -1445,9 +1447,12 @@ async function sentinelTriageTurn(loaded: Loaded, controller: AbortController): 
               })
             : ({ kind: "failed", triageId: null, message: "O Agente Sentinela não está disponível para esta central; a mesa seguiu sem a triagem." } as const)
     await prepareHub(id)
-    if (outcome.triageId && plan && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-triage", triageId: outcome.triageId, planVersion: plan.version, total: outcome.counts.total, pending: outcome.counts.pending })
-    // Itens não avaliados (sem nota, descartados ou cortados) aparecem como aviso, nunca em silêncio (F4).
+    // Trocas de modelo pela corrente de fallback (D12): o mesmo aviso dos outros agentes.
+    for (const change of ("switches" in outcome ? outcome.switches : undefined) ?? []) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: sentinel.modelSwitchNotice(change) })
+    // Itens não avaliados (sem nota, descartados ou cortados) aparecem como aviso, nunca em silêncio (F4). O aviso vem
+    // ANTES dos cards e aponta para eles ("Decida nos cards abaixo"): o dono decide ali mesmo (revisão da prévia).
     publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "failed" || outcome.note ? "warn" : "info", message: outcome.message })
+    if (outcome.triageId && plan && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-triage", triageId: outcome.triageId, planVersion: plan.version, total: outcome.counts.total, pending: outcome.counts.pending })
     await flushWorkbenchEvents(id)
     log[outcome.kind === "failed" ? "warn" : "info"](`${WORKBENCH_STAGE_LABELS.plan_triage}: ${outcome.kind}`, { workbenchId: id })
     const fresh = await loadAll(id)
@@ -1503,8 +1508,10 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
     // desde o último head que o Sentinela de fato avaliou.
     await patchSentinel(doc._id, { nextScope: null, autoImplementNext: false, ...(outcome.kind !== "failed" && outcome.headSha ? { lastHeadSha: outcome.headSha } : {}) })
     await prepareHub(id)
-    if (outcome.reviewId && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: outcome.counts.deviations, flagged: outcome.counts.flagged })
+    for (const change of ("switches" in outcome ? outcome.switches : undefined) ?? []) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: sentinel.modelSwitchNotice(change) })
+    // Aviso antes dos cards de desvio (revisão da prévia).
     if (outcome.message) publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "proceed" && !outcome.note ? "info" : "warn", message: outcome.message })
+    if (outcome.reviewId && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: outcome.counts.deviations, flagged: outcome.counts.flagged })
     await flushWorkbenchEvents(id)
     log[outcome.kind === "failed" ? "warn" : "info"](`${WORKBENCH_STAGE_LABELS.sentinel_review}: ${outcome.kind}`, { workbenchId: id })
     const fresh = await loadAll(id)
@@ -1544,7 +1551,7 @@ async function implementTurnPlan(loaded: Loaded, info: string | null, fileIds?: 
 }
 
 /** Resultado de um turno bem-sucedido → próxima etapa (ou o próximo turno encadeado). */
-async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: WorkbenchStage, result: TurnResult): Promise<TurnPlan | null> {
+async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: WorkbenchStage, result: TurnResult, turnStart: { plansAtStart?: number } = {}): Promise<TurnPlan | null> {
     const { doc, config } = loaded
     const id = String(doc._id)
     const notice = (level: "info" | "warn" | "success" | "error", message: string) => publishWorkbenchEvent(id, { type: "notice", level, message })
@@ -1556,12 +1563,20 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             if (!text) throw new Error("O planejador não devolveu um plano")
             // Só um anúncio ("fecho o plano quando os resultados chegarem"): não vira versão nem vai à revisão (OPE-216).
             if (!isPlanText(text)) throw new Error(NOT_A_PLAN_MESSAGE)
-            const version = (doc.plans?.length ?? 0) + 1
+            const known = turnStart.plansAtStart ?? doc.plans?.length ?? 0
+            const version = known + 1
             // Agente Sentinela (OPE-232, D1): com ele, o plano passa pela triagem (etapa própria, ainda ocupando a vaga).
             const triage = await (await sentinelModule()).sentinelApplies(doc.centralId)
-            const push = { $push: { plans: { version, text, feedback: doc.pendingFeedback ?? null, createdAt: new Date() } } }
-            if (triage) await update(doc, { pendingFeedback: null }, push)
-            else await update(doc, { stage: "plan_review", runState: "idle", pendingFeedback: null }, push)
+            // D11 (dono, 01/12/2026, revisão da prévia): o plano só é gravado se a mesa ainda tem a quantidade de planos
+            // lida no início do turno. Um segundo fechamento do mesmo turno (outra instância no mesmo banco) não duplica
+            // a versão, não muda a etapa e não dispara triagem nem arquiteto.
+            const pushed = await AgenticWorkbench.updateOne({ _id: doc._id, [`plans.${known}`]: { $exists: false } }, { $push: { plans: { version, text, feedback: doc.pendingFeedback ?? null, createdAt: new Date() } } })
+            if (pushed.matchedCount === 0) {
+                logger.warn({ workbenchId: id, version }, "[mesa] plano já gravado por outro fechamento do mesmo turno; ignorando a duplicata")
+                return null
+            }
+            if (triage) await update(doc, { pendingFeedback: null })
+            else await update(doc, { stage: "plan_review", runState: "idle", pendingFeedback: null })
             // Plano pronto não ocupa vaga: a próxima mesa da central pode executar.
             if (!triage) pumpQueue(doc.centralId)
             // Agente Arquiteto: diagrama do plano pronto, para a análise do plano (em paralelo; nunca atrasa a mesa).
@@ -2234,7 +2249,8 @@ export async function implement(id: string, additionalInfo?: string, fileIds?: s
     assertAction(loaded.doc, "implement")
     // Agente Sentinela (OPE-232, D7 — dono em 01/12/2026): com decisões sem resposta ou respostas que mudam o
     // plano, Implementar é recusado (tela, rota e Agente Opex); a saída é "Aplicar decisões e revisar o plano".
-    const block = await (await sentinelModule()).implementBlockFor(id, loaded.doc.plans?.length ?? 1)
+    // A versão vigente é a numeração do último plano, não a quantidade (plano gravado duas vezes, revisão da prévia).
+    const block = await (await sentinelModule()).implementBlockFor(id, currentPlanVersion(loaded.doc.plans) || 1)
     if (block) throw new DomainError(409, block.message, block.code)
     const files = await loadClaimableFiles(fileIds, id)
     // Informações adicionais digitadas ao aprovar o plano vão no prompt de implementação.

@@ -36,7 +36,9 @@ Cada decisão é requisito e está coberta por teste (o nome do teste cita a dec
   pronto, encadeada no **mesmo turno** do planejamento.
 - **D2 — onde aparecem os cards.** Decisões: aba **"Sentinela (N)"** da mesa, fim do texto do plano na
   **Saída da IA** e fim do texto do plano na **aba do plano**. Desvios: aba Sentinela e Saída da IA,
-  logo após a implementação. Interativos enquanto a mesa aguarda; somente leitura depois.
+  logo após a implementação. Interativos enquanto a mesa aguarda; somente leitura depois. **A mesma regra vale
+  nos três lugares** (revisão da prévia, 01/12/2026: o dono decide de qualquer lugar onde o card aparece), por
+  uma única função pura (`decisionsInteractive`/`deviationsInteractive` em `workbench-gate.ts`).
 - **D3 — navegação.** Item "Sentinela" na categoria Agentes da sidebar e página `/agente-sentinela`
   (`AgentPage`) com Visão geral, Avaliações e Calibração.
 - **D4 — calibração.** Seção na aba de configuração **e** na página do agente: rodar, progresso,
@@ -67,6 +69,21 @@ Cada decisão é requisito e está coberta por teste (o nome do teste cita a dec
 - Consequências sem escolha nova: o modo **Só sinalizar** registra os desvios e segue; os cards de
   desvio **não têm pré-seleção**.
 
+### Decisões das revisões da prévia (01/12/2026, planos v2 e v3)
+
+- **D11 — plano sem duplicata.** Na prévia, a mesa OPE-234 ficou com dois planos "v1" iguais (13 ms de
+  diferença), provavelmente porque produção e prévia (mesmo banco e mesmo OpenCode) fecharam o mesmo turno. A
+  gravação do plano passou a ser condicional (`agentic-dev.md`, "Fim do planejamento"): um segundo fechamento
+  do mesmo turno não grava, não muda a etapa e não dispara triagem nem arquiteto. Os dados já duplicados da
+  OPE-234 não foram corrigidos.
+- **Versão vigente = numeração do último plano** (`currentPlanVersion`), nunca a quantidade de planos: com a
+  duplicata, a comparação com a quantidade deixava os cards da Saída da IA e do plano só para leitura e
+  desligava a trava D7. Vale nos cards, na barra (`SentinelActions`, `ActionBar`) e na guarda do `implement()`.
+- **D12 — fallbacks** (ver "Modelos de fallback"): (a) uma lista para o redator e outra para a nota, até 5
+  cada; (b) de **qualquer provedor**, com a lista e o componente que os outros agentes já usam; (c) a lista da
+  nota aceita o JEV e modelos de texto; (d) troca **só em falha do provedor**; (e) **só no padrão global** (a aba
+  da central continua só com a política).
+
 ## Fluxo
 
 ```
@@ -92,7 +109,15 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
   ligada (`resolveCentralSentinel`). **Nunca lança**: na dúvida, não se aplica — o fluxo segue como
   sempre.
 - **Fim do planejamento** (`afterTurn` em `agentic/server/workflow.ts`): com o Sentinela aplicado, o
-  turno encadeado é `plan_triage`; o arquiteto (`onPlanReady`) continua como antes.
+  turno encadeado é `plan_triage`; o arquiteto (`onPlanReady`) continua como antes. A gravação do plano é
+  condicional (D11).
+- **Aviso antes dos cards.** Na triagem e na conferência, o aviso da Saída da IA é publicado **antes** do
+  evento dos cards e aponta para eles: "Agente Sentinela: N decisão(ões) no plano vX. Decida nos cards abaixo."
+  e "O Agente Sentinela encontrou N desvio(s) do plano aprovado. Decida nos cards abaixo." As trocas de modelo
+  da corrente de fallback (D12) vêm antes, como `warn`.
+- **Tempo real na mesa inteira.** `useSentinelRealtime` fica no `WorkbenchView` (não só na aba Sentinela), e
+  `useSentinelSummarySync` relê as avaliações da mesa quando o resumo `WorkbenchDto.sentinel` muda (vem por
+  `agentic-updated`): os cards da Saída da IA e do plano não ficam presos no cache com a aba fechada.
 - **Fim da implementação** (`implementationDone`): com o gate ativo, encadeia `sentinel_review` (o texto
   é a resposta do implementador). O "seguir" do `sentinelReviewTurn` chama `afterSentinel` — o antigo
   corpo de `implementationDone` (Adversário ou `afterImplementation`), inclusive na **Mesa Plugin**
@@ -107,6 +132,18 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
   `git rev-parse`/`git diff` com código de saída ≠ 0 (worktree ausente, ref inválida, objeto ausente) e uma
   saída que não é diff também são **falha** — nunca "sem desvios" (F3). Só o diff dos arquivos novos
   (`--no-index`, que sai com 1 quando há diferença) tem o código tolerado; diff só de binários é lido normalmente.
+- **Leitura do diff** (`server/host-shell.ts`, revisão da prévia): o `runOpencodeShell` da lib lê só os
+  primeiros **20.000 caracteres** da saída (e faz `trim`); o diff da OPE-234 (52.982) chegava cortado no meio de um
+  trecho e a conferência falhava inteira ("a saída do git diff não pôde ser lida"). `runHostCommandFull` lê a
+  saída inteira em páginas (`shell.output` com `cursor`/`limit`) até `DIFF_BYTES_MAX` (400 KB), sem `trim`, e
+  remove o shell no `finally`; continua rodando **no host** pelo OpenCode. A página seguinte pede a partir do
+  `cursor` devolvido; se ele não avançar, o deslocamento segue pelo tamanho lido. **Pendência:** a semântica do
+  `cursor` foi tirada do contrato do cliente (`ShellOutputInput`), sem a chamada real prevista no plano — um
+  script avulso (`npx tsx`) não carrega o `@opencode/client` (só ESM) fora do Next; conferir na prévia com um
+  diff grande. Se falhar, a conferência falha com aviso (nunca trava a mesa).
+- **Parse por arquivo** (`parseUnifiedDiff`): cada seção `diff --git` é lida à parte; a que não pode ser lida
+  (ex.: a última, cortada no teto) entra em `unreadableFiles` e aparece em "Não avaliados: confira você mesmo"
+  ("diff não lido") e no aviso. A conferência só falha quando a saída não é vazia e **nenhuma** seção foi lida.
 - **Reinício do app** (`reconcile`): a avaliação `running` vira falha (`failOrphanEvaluations`), a mesa
   fica `interrupted` com **Tentar novamente** e, em `plan_triage`/`sentinel_review`, **Seguir sem o
   Sentinela** (`sentinel-skip`).
@@ -181,6 +218,10 @@ criados para caminho obrigatório, e conta os **sem nota**; a conferência conta
 em "Não avaliados (sem nota): confira você mesmo". O aviso ("Não avaliados: …", `triageCoverageNote`/
 `reviewCoverageNote`) vai no topo da lista de cards e na Saída da IA como `warn`.
 
+Com os fallbacks (D12), a nota roda em **lotes de até 15** itens pela corrente da nota: um lote do JEV em que
+**todas** as perguntas falham é falha do provedor e troca de modelo — inclusive para um modelo de texto, que dá
+a nota no mesmo formato; item que falha sozinho no JEV (com os outros respondidos) fica sem nota, como antes.
+
 O **redator** (`server/writer` dentro de `triage.ts`) é sempre modelo de texto: divide o plano em itens
 com **trecho literal** (validado por offsets — item que não existe no texto é descartado e contado) e redige os
 cards (pergunta curta, tipo, opções e a recomendada = o que o plano adotou). Se o redator falhar nos
@@ -199,7 +240,9 @@ comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre v
   `threshold`, `scorer`, custo e duração.
 - `sentinel_reviews`: uma por implementação — versão aprovada, `scope: full|fix`, `baseRef`, `headSha`,
   modo, trechos (nota, categorias, `inPlan`, motivo, `cls`, resposta), `outcome`, `truncated`,
-  `excludedFiles` (lockfiles e gerados), custo.
+  `excludedFiles` (lockfiles e gerados), `unreadableFiles` (seções do diff não lidas), custo.
+- Nas duas: `modelSwitches` (`{ part, from, to, reason, index, total, at }`), as trocas de modelo da corrente
+  de fallback (D12), mostradas no topo da avaliação ("Redator: X falhou (motivo); usou Y").
 - `sentinel_calibrations`: parâmetros, progresso, relatório, estado, custo, limiar aplicado, batimento.
 - Índices criados no primeiro uso (`sentinelDb()`); nenhuma migração.
 - **Motivo da espera sem consulta extra**: `sentinel.pendingDecisions` e `sentinel.pendingDeviations` ficam no
@@ -216,7 +259,8 @@ plano**, o card continua aberto (pré-preenchido, `source: "reused"`); o redator
 ## Configuração (`/integracoes/ia?aba=agente-sentinela`, D6)
 
 - **Geral**: ativação, **redator** (provedor/modelo/variante pelo `ProviderModelCard`), **quem dá a
-  nota** (JEV ou modelo de texto), instruções e tempo máximo por chamada (20–900 s, padrão 120).
+  nota** (JEV ou modelo de texto), cada um seguido do bloco **"Modelos de fallback"** (D12), instruções e
+  tempo máximo por chamada (20–900 s, padrão 120).
 - **Padrão das centrais** (`SentinelPolicyFields`): ativação por central, limiar (0–100, padrão **70**),
   modo dos desvios (Pausar/Só sinalizar), **aprovar sozinho o plano sem decisões**, temas e caminhos
   obrigatórios.
@@ -225,6 +269,34 @@ plano**, o card continua aberto (pré-preenchido, `source: "reused"`); o redator
 Cada central escolhe **Padrão global** ou **Personalizar** na aba "Sentinela" da página dela
 (`SentinelCentralSection`), que faz parte do formulário da central (`centralConfigSchema.sentinel`,
 `inherit: true` por padrão — inclusive nas centrais antigas, por `parseCentralConfig`).
+
+## Modelos de fallback (D12, dono em 01/12/2026)
+
+- **Listas**: `writer.fallbacks` e `scorer.fallbacks` (`fallbackListSchema` da lib: até 5 itens `{ model,
+  variant }`), cada `model` no formato **`provedor/modelo`** — o Sentinela chama os provedores direto
+  (`streamAi` e JEV), não pelo OpenCode. O provedor é separado no **primeiro** `/` (ids do Vercel AI Gateway têm
+  `/` depois do provedor).
+- **Validação** (mesmo schema na tela e na API): igual ao principal e repetido pelo `addFallbackIssues`; o
+  prefixo precisa ser aceito na parte (`fallbackProviderAllowed`) — **redator**: provedores de texto;
+  **nota**: `jev` ou provedores de texto; **nunca** o OpenCode de sessão. Mensagem: "Provedor não permitido para
+  este modelo". Configuração salva antes dos fallbacks recebe listas vazias (`withSentinelDefaults`).
+- **Tela**: na seção Geral, abaixo do card do redator e do card da nota, o mesmo `FallbackModelsField` dos
+  outros agentes (`SentinelFallbacksField`). O catálogo (`useSentinelModelCatalog`) junta os modelos dos
+  provedores **conectados** e aceitos naquela parte (a nota inclui o JEV), cada opção com id `provedor/modelo` e
+  nome "Modelo · Provedor". Trocar o principal não apaga fallbacks: o igual ao principal fica apontado pela
+  validação. Só no padrão global: a aba Sentinela da central não tem fallbacks.
+- **Execução** (`server/model-chain.ts`, `runSentinelChain` sobre o `runModelChain` da lib): troca **só em falha
+  do provedor** — erro do `streamAi`, erro do JEV, indisponível, 429, tempo esgotado (`timeoutSeconds`). Não
+  trocam: o cancelamento da mesa e a resposta fora do formato (conferida depois, fora da corrente: card livre de
+  reserva ou item sem nota). A corrente é **"pegajosa"** na avaliação: depois de uma troca, as próximas chamadas
+  começam pelo modelo que funcionou (com o JEV fora, os lotes seguintes não tentam o JEV de novo).
+- **Registro**: `modelSwitches` na avaliação, aviso `warn` na Saída da IA com o texto dos outros agentes
+  ("Agente Sentinela (redator): X falhou (motivo): continuando com Y — fallback 1 de 2.") e as trocas nas notas
+  do relatório da calibração. Custo e consumo seguem a origem de cada chamada (`sentinel-agent`,
+  `sentinel-agent-score` no JEV, `sentinel-agent-calibration` na calibração).
+- **Corrente esgotada**: a avaliação falha com "Todos os modelos de fallback também falharam (motivo)" e a mesa
+  segue sem o Sentinela. A disponibilidade continua exigindo o modelo principal; os fallbacks só entram em falha.
+- **Prazo**: no pior caso, uma chamada pode levar até (1 + nº de fallbacks) × `timeoutSeconds`.
 
 ## Calibração (backtest, D4)
 
@@ -250,17 +322,18 @@ integração JEV configuradas — `ai_provider_keys` vazio —, e não havia ins
 calibração). Sem base, não há relatório para escolher outro limiar. **Pendência do dono:** rodar a
 calibração pela seção Calibração (aba `/integracoes/ia?aba=agente-sentinela` ou
 `/agente-sentinela?aba=calibracao`), conferir o relatório e usar o limiar sugerido se ele diferir de 70%;
-até lá, 70% é o valor em uso.
+até lá, 70% é o valor em uso. A triagem já rodou na prévia com provedor configurado, então a calibração pode
+rodar pela prévia (`http://189.24.7.73:7001/agente-sentinela?aba=calibracao`); ela gera custo de IA.
 
 ## Interfaces
 
 - **Aba "Sentinela (N)"** da mesa (`SentinelTab`), depois de "Plano vN": decisões do plano e desvios,
   seletor das versões/rodadas anteriores, Revisão humana, "Avaliando…" com skeleton.
 - **Aba do plano**: abaixo de cada versão, o bloco de decisões daquela versão (`PlanDecisions`); só a
-  versão vigente em `plan_review` é interativa. "Ver no plano" acende o trecho usando os
+  versão vigente em `plan_review` é interativa (`decisionsInteractive`, a mesma regra da aba e da Saída da IA). "Ver no plano" acende o trecho usando os
   `data-md-start`/`data-md-end` gravados pelo `rehypeSourceOffsets`.
 - **Saída da IA**: `sentinel-triage` depois do texto do plano e `sentinel-deviations` depois da
-  implementação (`SentinelTimelineItem`).
+  implementação (`SentinelTimelineItem`), interativos pela mesma regra — o dono decide ali, sem trocar de aba.
 - **Barra da mesa** (`SentinelActions`): progresso e "Aplicar decisões e revisar o plano" em Plano
   pronto; "Aprovar e seguir" e "Enviar decisões ao planejador" (ambos com confirmação) em Desvios para
   decidir; "Seguir sem o Sentinela" quando a avaliação foi interrompida.
@@ -308,7 +381,11 @@ KPIs: triagens, decisões por plano, % de planos com decisão, aprovações auto
 `workflow` (etapas, D7 no `implement`, `sentinel-apply`, Pausar × Só sinalizar, D10, reinício, Sentinela
 desligado), `routes` (feature, respostas com 409, ações), `naming` (colisão com o rotineiro),
 `decisions` (reivindicação atômica, espera cancelada e contadores), `deviation-card` ("Não salvo" bloqueia as saídas), `decision-cards`, `sentinel-actions`, `sentinel-tab`, `human-review-card` e `agent-question-options`
-(variante `cards`).
+(variante `cards`). Revisão da prévia: `gate` (versão vigente e regra única, D7 com plano duplicado),
+`timeline-decisions` (cards da Saída da IA e do plano interativos com `[v1, v1]`), `summary-sync` (tempo real com a
+aba fechada), `host-shell` (paginação, teto, sem `trim`), `text` (diff > 20.000 caracteres e seção cortada),
+`workflow` (D11, aviso antes dos cards, D7 com duplicata), `fallbacks` (D12: schema, corrente, nota JEV → texto)
+e `settings-tab` (blocos "Modelos de fallback").
 
 ## Pendências de conferência visual
 

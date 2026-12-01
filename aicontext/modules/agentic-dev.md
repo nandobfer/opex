@@ -793,6 +793,11 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   `sentinel_blocked` quando há desvio (D10 — "Aprovar e seguir" ou "Enviar decisões ao planejador").
   Falha do Sentinela nunca trava a mesa. Campo `WorkbenchDto.sentinel` (`applies`, `triage`, `review`)
   e eventos `sentinel-triage`/`sentinel-deviations` na Saída da IA. Ver `modules/sentinel-agent.md`.
+- **Plano sem duplicata (D11, dono em 01/12/2026, revisão da prévia da OPE-232)**: no fim do planejamento
+  (`afterTurn`), o plano só é gravado se a mesa ainda tem a quantidade de planos lida no **início** do turno
+  (`updateOne({ _id, "plans.<n>": { $exists: false } }, { $push })`). Um segundo fechamento do mesmo turno — outra
+  instância no mesmo banco, como produção e prévia — não grava a versão de novo, não muda a etapa e não dispara
+  triagem nem arquiteto (log `warn`). Antes disso, a OPE-234 ficou com dois planos "v1" iguais.
 - **Agente Arquiteto (OPE-105)**: o fim do turno de planejamento (plano pronto, mesa em
   `plan_review`) chama `onPlanReady` do arquiteto (`runAfterResponse`), que desenha a arquitetura da
   funcionalidade consolidando todos os planos da mesa, para a análise do plano. O **Implementar** grava

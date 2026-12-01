@@ -32,6 +32,7 @@ import { PluginContribution } from "@/features/plugins/client/PluginContribution
 import { SentinelTab, useSentinelTab } from "@/features/sentinel-agent/components/workbench/SentinelTab"
 import { SentinelNavProvider, type PlanTarget } from "@/features/sentinel-agent/components/workbench/SentinelNav"
 import { HumanReviewGate } from "@/features/sentinel-agent/components/workbench/HumanReviewGate"
+import { useSentinelRealtime, useSentinelSummarySync } from "@/features/sentinel-agent/hooks/useSentinel"
 import { isPluginTabId, usePluginSlotTabs, type PluginTabId } from "@/features/plugins/client/usePluginSlotTabs"
 
 type View = "description" | "spec" | "output" | "plan" | "sentinel" | "build" | "adversarial" | "architect" | "learning" | "forks" | PluginTabId
@@ -67,6 +68,9 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
     const pluginTab = pluginTabs.find((item) => item.id === selected) ?? null
     // Agente Sentinela (OPE-232): aba "Sentinela (N)" depois do plano, "Ver no plano" e a Revisão humana.
     const sentinelTab = useSentinelTab(workbench)
+    // Tempo real na mesa inteira: os cards da Saída da IA e do plano decidem sem abrir a aba Sentinela (D2).
+    useSentinelRealtime(sentinelTab.visible)
+    useSentinelSummarySync(workbench)
     const [planTarget, setPlanTarget] = useState<PlanTarget | null>(null)
     const [unsavedDeviations, setUnsavedDeviations] = useState<ReadonlySet<string>>(() => new Set())
     const setUnsavedDeviation = useCallback((hunkId: string, unsaved: boolean) => {

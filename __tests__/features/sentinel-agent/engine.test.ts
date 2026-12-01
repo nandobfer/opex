@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   queue: [] as string[],
   /** Quando definido, a próxima chamada do redator falha. */
   failRedator: false,
+  /** Provedor do redator que falha (fallbacks, D12). */
+  failProvider: null as string | null,
   publish: vi.fn(async () => undefined),
   audit: vi.fn(async () => undefined),
   shell: vi.fn(),
@@ -24,11 +26,18 @@ vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({ getOpencodeClient: vi.fn(async () => ({})), runOpencodeShell: mocks.shell }))
+// O diff é lido inteiro (paginado) pelo `runHostCommandFull`; aqui ele delega ao mesmo dublê do shell.
+vi.mock('@/features/sentinel-agent/server/host-shell', () => ({
+  runHostCommandFull: vi.fn(async (client: unknown, cwd: string, command: string) => {
+    const result = (await mocks.shell(client, cwd, command)) as { exitCode: number | null; output: string }
+    return { ...result, status: 'exited', size: result.output.length, truncated: false }
+  }),
+}))
 vi.mock('@/features/sentinel-agent/server/scorer', () => ({ scoreEntries: mocks.score }))
 // O redator fala pelo `streamAi`: a fila acima devolve, na ordem, a divisão em itens e os cards.
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
-  streamAi: async function* streamAi() {
-    if (mocks.failRedator) {
+  streamAi: async function* streamAi(request: { provider: string }) {
+    if (mocks.failRedator || mocks.failProvider === request.provider) {
       yield { type: 'error', message: 'provedor fora do ar' }
       return
     }
@@ -68,6 +77,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.queue.length = 0
   mocks.failRedator = false
+  mocks.failProvider = null
   triageDocs().length = 0
   reviewDocs().length = 0
 })
@@ -110,6 +120,17 @@ describe('triagem do plano', () => {
     expect(items).toHaveLength(1)
   })
 
+  it('D12: o redator principal falha no provedor e o fallback divide o plano; a troca fica gravada e volta no resultado', async () => {
+    mocks.failProvider = 'anthropic'
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
+    const withFallback = { ...settings, writer: { ...settings.writer, fallbacks: [{ model: 'openai/gpt-5', variant: null }] } }
+    const result = await runPlanTriage({ workbench, settings: withFallback, policy, planVersion: 1, planText: PLAN, autoImplement: false })
+    expect(result.kind).toBe('review')
+    expect(result.switches).toEqual([expect.objectContaining({ part: 'writer', from: 'anthropic/claude-haiku', to: 'openai/gpt-5', reason: 'provedor fora do ar' })])
+    expect(triageDocs()[0]!.modelSwitches).toEqual(result.switches)
+  })
+
   it('falha do provedor vira triagem "failed", sem auditoria e sem lançar', async () => {
     mocks.failRedator = true
     const result = await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: false })
@@ -145,6 +166,18 @@ describe('conferência de desvios', () => {
   const hunk = { file: 'src/app/api/x/route.ts', oldStart: 1, oldLines: 1, newStart: 1, newLines: 4, text: '+x', hash: 'h1' }
   const diffOutput = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n ctx\n+nova linha\n'
   const shellWith = (head: string, diff = diffOutput) => mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? `${head}\n` : diff }))
+
+  it('cenário da OPE-234: diff grande (> 20.000 caracteres) com o último arquivo cortado é avaliado, sem falhar', async () => {
+    const files = Array.from({ length: 12 }, (_, index) => `diff --git a/src/f${index}.ts b/src/f${index}.ts\n--- a/src/f${index}.ts\n+++ b/src/f${index}.ts\n@@ -1,1 +1,61 @@\n ctx\n${Array.from({ length: 60 }, (__, line) => `+linha ${line} ${'x'.repeat(40)}`).join('\n')}\n`).join('')
+    const cut = files.slice(0, files.lastIndexOf('+linha 30'))
+    expect(cut.length).toBeGreaterThan(20_000)
+    shellWith('abc', cut)
+    mocks.score.mockImplementation(async (_chain: unknown, entries: { id: string }[]) => new Map(entries.map((entry) => [entry.id, scoreOf(10)])))
+    const result = await runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
+    expect(result.kind).toBe('proceed')
+    expect(reviewDocs()[0]).toMatchObject({ state: 'done', unreadableFiles: ['src/f11.ts'] })
+    expect(result.kind !== 'failed' && result.message).toContain('1 arquivo(s) do diff não lido(s)')
+  })
 
   it('nota alta e não previsto no plano é desvio; previsto (> 0,7) só sinaliza', async () => {
     mocks.score.mockResolvedValue(new Map([['H1', scoreOf(90, { inPlan: 0.1 })], ['H2', scoreOf(90, { inPlan: 0.9 })]]))
