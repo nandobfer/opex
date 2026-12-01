@@ -5,6 +5,10 @@ import { AlertTriangle, ChevronDown } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { hasMultipleAccounts, summaryWindows } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/logic"
 import type { QuotaProviderDto } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/types"
+import type { QuotaAccountResolver } from "../hooks/useQuotaAccountLinks"
+import { groupWindowsByAccount } from "../logic"
+import { QuotaAccountActivateButton } from "./QuotaAccountActivateButton"
+import { QuotaSummaryBar } from "./QuotaSummaryBar"
 import { QuotaWindowBar } from "./QuotaWindowBar"
 
 interface QuotaProviderGroupProps {
@@ -12,17 +16,18 @@ interface QuotaProviderGroupProps {
     now: number
     expanded: boolean
     onToggle: () => void
+    resolve: QuotaAccountResolver
 }
 
 /**
  * Um provedor recolhível: expandido, todas as janelas que o plugin informou e os erros (parcial/falha,
- * discretos); recolhido, só a primeira janela de cada conta (`summaryWindows`).
+ * discretos), com um cabeçalho por conta quando há mais de uma (nome e botão de ativar, OPE-234);
+ * recolhido, só a primeira janela de cada conta (`summaryWindows`), com o % semanal e o botão.
  */
-export function QuotaProviderGroup({ provider, now, expanded, onToggle }: QuotaProviderGroupProps) {
+export function QuotaProviderGroup({ provider, now, expanded, onToggle, resolve }: QuotaProviderGroupProps) {
     const reduceMotion = useReducedMotion()
     const bodyId = `quota-provider-${provider.id}-body`
-    const windows = expanded ? provider.windows : summaryWindows(provider)
-    const showAccount = !expanded && hasMultipleAccounts(provider)
+    const multiAccount = hasMultipleAccounts(provider)
     return (
         <motion.section
             aria-label={`Quota ${provider.name}`}
@@ -57,9 +62,29 @@ export function QuotaProviderGroup({ provider, now, expanded, onToggle }: QuotaP
                     transition={{ duration: reduceMotion ? 0 : 0.18, ease: "easeOut" }}
                     className="space-y-1.5 overflow-hidden"
                 >
-                    {windows.map((window) => (
-                        <QuotaWindowBar key={window.id} providerName={provider.name} window={window} now={now} label={showAccount && window.account ? `${window.account} · ${window.label}` : undefined} />
-                    ))}
+                    {!expanded &&
+                        summaryWindows(provider).map((window) => (
+                            <QuotaSummaryBar key={window.id} provider={provider} window={window} now={now} label={multiAccount && window.account ? `${window.account} · ${window.label}` : undefined} resolve={resolve} />
+                        ))}
+                    {expanded && !multiAccount && provider.windows.map((window) => <QuotaWindowBar key={window.id} providerName={provider.name} window={window} now={now} />)}
+                    {expanded &&
+                        multiAccount &&
+                        groupWindowsByAccount(provider.windows).map((group) => {
+                            const link = resolve(provider, group.account)
+                            return (
+                                <div key={group.account ?? ""} className="space-y-1.5" data-quota-account={group.account ?? ""}>
+                                    <div className="group flex min-w-0 items-center gap-1">
+                                        {link && <QuotaAccountActivateButton link={link} />}
+                                        <span className="truncate text-[10px] font-medium text-muted-foreground" title={group.account ?? undefined}>
+                                            {group.account ?? "Conta sem nome"}
+                                        </span>
+                                    </div>
+                                    {group.windows.map((window) => (
+                                        <QuotaWindowBar key={window.id} providerName={group.account ? `${provider.name} (${group.account})` : provider.name} window={window} now={now} />
+                                    ))}
+                                </div>
+                            )
+                        })}
                     {expanded &&
                         provider.errors.map((error) => (
                             <p key={error} className={cn("flex items-center gap-1 text-[10px]", provider.status === "error" ? "text-destructive" : "text-warning")}>

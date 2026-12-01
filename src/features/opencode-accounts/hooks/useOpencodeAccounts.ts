@@ -125,10 +125,14 @@ export const useToggleOpencodeAccount = () =>
         success: ({ selected }) => (selected ? "Conta posta em uso" : "Conta tirada de uso"),
     })
 
+/** Ativações em andamento (`useIsMutating`): os botões de ativar do painel da quota esperam a atual. */
+export const OPENCODE_ACTIVATE_MUTATION_KEY = ["ai", "opencode-accounts", "activate"] as const
+
 export function useActivateOpencodeAccount() {
     const queryClient = useQueryClient()
     const invalidate = useInvalidate()
     return useMutation({
+        mutationKey: OPENCODE_ACTIVATE_MUTATION_KEY,
         mutationFn: async ({ accountId }: { integrationId: string; accountId: string }) => unwrapApi((await api.post<ApiResponse<unknown>>(`${BASE}/credentials/${seg(accountId)}/activate`)).data),
         onMutate: async ({ integrationId, accountId }) => {
             await queryClient.cancelQueries({ queryKey: OPENCODE_ACCOUNTS_QUERY_KEY })

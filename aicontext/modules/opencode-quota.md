@@ -103,6 +103,34 @@ OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal�
   **expandidos**, rotuladas "Provedor · janela" (`summaryLabel`; com várias contas,
   "Provedor (conta) · janela"). Provedores recolhidos ficam ocultos; sem dados `ok` ou com todos
   recolhidos, aparece só o título.
+- **% semanal nas linhas-resumo** (OPE-234; card recolhido e provedor recolhido, `QuotaSummaryBar`): depois do %
+  da janela-resumo vem um divisor discreto e o % da janela **Semanal** da mesma conta (`70% │ 10%`,
+  `QuotaWeeklyPercent`, `data-quota-weekly`). A semanal é a janela de rótulo exatamente "Semanal" (o `Weekly` do
+  plugin traduzido por `WINDOW_LABELS`; `WEEKLY_WINDOW_LABEL`, `weeklyWindowFor` em `src/features/opencode-quota/logic.ts`)
+  e com %; sem ela (ou quando o próprio resumo já é a semanal) nada é acrescentado — "Weekly Sonnet" e afins não
+  contam. O texto é menor e em `text-muted-foreground`, sem cor de nível, com `AnimatedNumber`, dica "Semanal: N%
+  usado" e "Semanal:" para leitor de tela; a barra, o % e a cor da janela principal não mudam, e a semanal não
+  entra na bolinha (`visibleQuotaLevel`). Vem pelas props opcionais `leading`/`trailing` da `UsageBar`.
+- **Nome da conta no expandido** (OPE-234): provedor expandido com mais de uma conta agrupa as janelas por conta
+  (`groupWindowsByAccount`, ordem do snapshot) sob um cabeçalho com o nome da conta (`data-quota-account`, texto
+  pequeno e truncado com `title`); o `aria-label` das barras cita "Provedor (conta) janela". Com uma única conta,
+  nada muda (sem cabeçalho redundante).
+- **Ativar a conta pelo painel** (OPE-234, `QuotaAccountActivateButton`): no cabeçalho de cada conta do expandido e
+  em cada linha-resumo, à esquerda do nome. Na conta **ativa**, ícone `CircleCheck` em `text-primary`, sempre
+  visível (botão desabilitado, `aria-pressed`, "Conta {rótulo} ativa"); nas demais, ícone `Zap` ("Usar a conta
+  {rótulo}") que aparece no hover/foco da linha e fica sempre visível em telas de toque. Ativa pelo mesmo caminho da
+  aba Contas (`useActivateOpencodeAccount` → `POST /api/ai/providers/opencode/accounts/credentials/[id]/activate` →
+  `activateAccount`, que põe em uso antes a conta fora da rotação), otimista com reversão e toast pt-BR na falha;
+  os botões ficam desabilitados durante uma ativação. A troca do ícone anima (Framer Motion, sem movimento com
+  movimento reduzido). As contas vêm de `useQuotaAccountLinks` (consulta das contas só com a quota `ok`, mais o
+  tempo real `opencode-accounts-updated`); falha nessa consulta só tira os botões.
+  - **Vínculo pelo nome** (`matchQuotaAccount`): o export do plugin não traz o id da credencial, e a conta é montada
+    pelo rótulo (apelido + categoria, ex.: "Sipal Fernando (OAuth)"/"Sipal Fernando • OAuth"; apelido repetido
+    numerado; rótulo genérico sem apelido). A integração é a de mesmo id do provedor da quota ou que o lista em
+    `providers`; o texto (sem " (active)", sem caixa) casa com o rótulo igual ou seguido de " (", " •" ou " ·"
+    (também sem o nome do provedor no início do rótulo); vence o rótulo mais longo. Conta `null` só casa com
+    integração de credencial única. Rótulo genérico (`default`, `OAuth`, `API key`), empate ou nenhuma
+    correspondência: sem botão. Só as contas que aparecem na quota ganham o botão.
 - Cada janela (`QuotaWindowBar`, sobre a barra compartilhada `UsageBar` de `src/components/metrics/`): rótulo, só o tempo restante até o reset ("2 h 15 min",
   `formatResetIn`, relógio de 30 s), % usado com `AnimatedNumber` e barra `role="progressbar"`.
   O texto visível não tem o prefixo "reinicia em"; a dica (`title`, "Reinicia em dd/MM às HH:mm")

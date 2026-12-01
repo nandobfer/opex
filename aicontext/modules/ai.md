@@ -751,7 +751,9 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
   - **ativa** (a que o OpenCode usa agora) tem o selo **Ativa**, à parte do **Em uso**; **Usar agora** (ícone
     `Zap`) ativa outra conta e, se ela estiver fora da rotação, a põe em uso antes (`activateAccount`); se o
     OpenCode recusar a ativação, ela volta para fora da rotação. O mesmo vale para `multiaccount_switch` e
-    `/multiaccount usar` no próprio plugin. O resumo
+    `/multiaccount usar` no próprio plugin, e para o botão de ativar do painel **Quota do OpenCode** (OPE-234,
+    `modules/opencode-quota.md`), que chama o mesmo `useActivateOpencodeAccount` (mutation key
+    `OPENCODE_ACTIVATE_MUTATION_KEY`, para os botões do painel esperarem a ativação em andamento). O resumo
     da linha mostra a ativa e "+N em uso";
   - **cooldown**: selo "Em cooldown até HH:mm" ("dd/MM HH:mm" em outro dia; date-fns pt-BR; `title` com a
     origem). Some sozinho no horário (`useCooldownExpiry`: timer até o próximo fim, que também relê a lista);
