@@ -33,6 +33,7 @@ describe("navegação em seções (padrão SideNavigation do DS Sipal)", () => {
                     ["Refinador", "/agente-refinador"],
                     ["Desenvolvedor", "/agente-desenvolvedor"],
                     ["Arquiteto", "/agente-arquiteto"],
+                    ["Sentinela", "/agente-sentinela"],
                     ["Adversário", "/agente-adversario"],
                     ["Revisor", "/agente-revisor"],
                     ["Mentor", "/agente-mentor"],
@@ -72,6 +73,7 @@ describe("navegação em seções (padrão SideNavigation do DS Sipal)", () => {
             "/agente-refinador",
             "/agente-desenvolvedor",
             "/agente-arquiteto",
+            "/agente-sentinela",
             "/agente-adversario",
             "/agente-revisor",
             "/agente-mentor",
@@ -174,9 +176,9 @@ describe("contadores do menu", () => {
 describe("categoria Agentes (OPE-122)", () => {
     const agentes = APP_NAV[0]!.items.filter(isNavGroup).find((group) => group.id === "agentes")!
 
-    it("lista os 12 itens do catálogo (os 11 agentes e os Rotineiros, OPE-130), na ordem do fluxo, sem a palavra Agente no rótulo", () => {
+    it("lista os 13 itens do catálogo (os 12 agentes e os Rotineiros, OPE-130), na ordem do fluxo, sem a palavra Agente no rótulo", () => {
         expect(agentes.items.map((item) => item.href)).toEqual(AGENT_CATALOG.map((agent) => agent.href))
-        expect(agentes.items).toHaveLength(12)
+        expect(agentes.items).toHaveLength(13)
         for (const item of agentes.items) expect(item.label).not.toMatch(/agente/i)
         for (const item of agentes.items) expect(item.title).toMatch(/^Agentes? /)
     })

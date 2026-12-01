@@ -729,10 +729,13 @@ etapa (`prompts.ts`). Os turnos rodam **em segundo plano no servidor** (`workflo
 `runner.ts`): fechar a tela não para a IA.
 
 ```
-planning → plan_review ─┬─ Solicitar correção do plano → planning
-                        ├─ Implementar (prévia Local) → implementing → build_queued → building → preview
-                        ├─ Implementar (prévia GitHub Action) → implementing → building → preview
-                        └─ Implementar (fluxo PR automático)   → implementing → opening_pr → pr_open
+planning ─► (plan_triage ─►)? plan_review ─┬─ Solicitar correção do plano → planning
+                                           ├─ Implementar (prévia Local) → implementing → (sentinel_review ─►)? build_queued → building → preview
+                                           ├─ Implementar (prévia GitHub Action) → implementing → (sentinel_review ─►)? building → preview
+                                           └─ Implementar (fluxo PR automático) → implementing → (sentinel_review ─►)? opening_pr → pr_open
+plan_review ─► Aplicar decisões e revisar o plano → planning (texto vai ao planejador)
+sentinel_blocked ─┬─ Aprovar e seguir → (adversarial_review) | build/PR
+                  └─ Enviar decisões ao planejador → planning → plan_triage → …
 preview ─┬─ Solicitar correção → planning (texto vai ao planejador)
          ├─ Gerar nova prévia → build_queued/building → preview (código atual, sem replanejar)
          └─ Aprovar e abrir PR → opening_pr → pr_open
@@ -747,6 +750,9 @@ pr_open ─┬─ comentário novo (conversa/linha) ou revisão com "@opex" → 
 done → Reabrir mesa (texto ao planejador) → planning
 qualquer etapa (exceto done) → Definir etapa (manual, com motivo) → plan_review | preview | pr_open | changes_requested | done (Concluir sem PR)
 ```
+
+`(…)?` = só com o Agente Sentinela aplicado (OPE-232, `modules/sentinel-agent.md`): a triagem entra
+depois do planejamento e a conferência de desvios depois da implementação, antes do Adversário.
 
 - `runState`: `idle` | `running` | `failed` | `interrupted`. Ações por etapa em
   `workbenchActions` (mesma regra na tela e nas rotas): executando só **Parar**; falha/interrupção →
@@ -774,6 +780,24 @@ qualquer etapa (exceto done) → Definir etapa (manual, com motivo) → plan_rev
   novo, Seguir mesmo assim, saindo por `launchOrQueue` com as ações pendentes `adversarial-*`). Sem
   chat durante a revisão e sem Reconectar na revisão que falhou. Trilha com o passo "Revisão
   adversária" (`WorkbenchDto.adversarial`) e aba **Adversário (N)**. Ver `modules/adversarial-agent.md`.
+  Com o **Agente Sentinela** aplicado, a implementação passa antes por `sentinel_review` e a desvio
+  pendente para em `sentinel_blocked`: o Adversário só roda depois que o Sentinela aprova (ou no modo
+  **Só sinalizar**). As correções do Adversário gravam `sentinel.nextScope = "fix"`, e a conferência
+  seguinte do Sentinela avalia só o diff da correção. Ver `modules/sentinel-agent.md`.
+- **Agente Sentinela (OPE-232)**: etapa `plan_triage` ("Triagem do Sentinela") entre o fim do
+  planejamento e Plano pronto — divide o plano em itens, dá a nota de "quanto precisa do dono" e vira
+  **cards de decisão** (aba **Sentinela (N)**, fim do plano na Saída da IA e na aba do plano);
+  **Implementar** só com todas respondidas e iguais ao plano (D7 — 409 `SENTINEL_DECISIONS_PENDING` /
+  `SENTINEL_DECISIONS_CHANGED`, com "Aplicar decisões e revisar o plano" para respostas diferentes);
+  ao fim de cada implementação, `sentinel_review` confere o diff contra o plano aprovado e para em
+  `sentinel_blocked` quando há desvio (D10 — "Aprovar e seguir" ou "Enviar decisões ao planejador").
+  Falha do Sentinela nunca trava a mesa. Campo `WorkbenchDto.sentinel` (`applies`, `triage`, `review`)
+  e eventos `sentinel-triage`/`sentinel-deviations` na Saída da IA. Ver `modules/sentinel-agent.md`.
+- **Plano sem duplicata (D11, dono em 01/12/2026, revisão da prévia da OPE-232)**: no fim do planejamento
+  (`afterTurn`), o plano só é gravado se a mesa ainda tem a quantidade de planos lida no **início** do turno
+  (`updateOne({ _id, "plans.<n>": { $exists: false } }, { $push })`). Um segundo fechamento do mesmo turno — outra
+  instância no mesmo banco, como produção e prévia — não grava a versão de novo, não muda a etapa e não dispara
+  triagem nem arquiteto (log `warn`). Antes disso, a OPE-234 ficou com dois planos "v1" iguais.
 - **Agente Arquiteto (OPE-105)**: o fim do turno de planejamento (plano pronto, mesa em
   `plan_review`) chama `onPlanReady` do arquiteto (`runAfterResponse`), que desenha a arquitetura da
   funcionalidade consolidando todos os planos da mesa, para a análise do plano. O **Implementar** grava
@@ -1063,11 +1087,14 @@ A mesa usa as mesmas etapas, mas **sem worktree do repositório, prévia em cont
 build de imagem nem deploy**. O plugin e as versões estão em `modules/plugins.md`.
 
 ```
-planning → plan_review → Implementar → implementing → (adversarial_review) → preview (prévia ao vivo)
+planning → (plan_triage →)? plan_review → Implementar → implementing → (sentinel_review →)? (adversarial_review) → preview (prévia ao vivo)
 preview ─┬─ Solicitar correção → planning (desfaz a aprovação)
          └─ Aprovar e consolidar → fixing_ci ("Testes do plugin") ─┬─ passou → finishing ("Consolidando") → done
                                                                     └─ falhou → implementing (correção) → preview publicada de novo → fixing_ci
 ```
+
+`(…)?` = só com o Agente Sentinela aplicado (OPE-232, `modules/sentinel-agent.md`); a conferência de
+desvios da mesa Plugin usa as branches `PLUGIN_WORK_BRANCH`/`PLUGIN_BASE_BRANCH`.
 
 **Etapas:**
 
@@ -1412,8 +1439,8 @@ O agente da mesa (qualquer etapa, fork ou fork de fork, depois de falha, reconex
 
   | Etapa da mesa | Texto mostra / "Etapa atual" no popover |
   |---|---|
-  | Planejando, Plano pronto, Mudanças pedidas no PR | Plano (papel Planejamento) |
-  | Implementando, Revisão bloqueou | Implementação |
+  | Planejando, Triagem do Sentinela, Plano pronto, Mudanças pedidas no PR | Plano (papel Planejamento) |
+  | Implementando, Conferência de desvios, Desvios para decidir, Revisão bloqueou | Implementação |
   | Revisão adversária | Agente Adversário (troca desta mesa ou o da aba do agente — OPE-187) |
   | Na fila do build, Subindo a prévia, Prévia pronta | Prévia (papel Build e ambiente) |
   | Abrindo o PR, PR aberto, Resolvendo conflitos, Corrigindo o CI, Mergeando o PR, Excluindo a branch remota | Pull Request |
@@ -1464,7 +1491,8 @@ O agente da mesa (qualquer etapa, fork ou fork de fork, depois de falha, reconex
   continuam valendo (com "Sem mesa" marcado a lista fica vazia). Filtros salvos antes da chave
   continuam válidos, com ela desligada (`z.boolean().default(false)`, sem trocar a chave `v1`).
   Estados combinam por OU: interação, falha/interrupção, agente trabalhando, sem mesa, fila e etapas.
-  "Implementando" inclui Revisão adversária e Revisão bloqueou (esta também em "Requer interação").
+  "Implementando" inclui Revisão adversária, Revisão bloqueou (esta também em "Requer interação"),
+  Conferência de desvios e Desvios para decidir (o `plan_triage` entra em "Planejando").
   Filtros combinam entre si por E. Persistência aditiva compatível com `opex:dev-center-filters:v1`;
   registros antigos sem estados continuam válidos. `allColumns` distingue ausência de seleção
   explícita (nenhuma coluna) do filtro legado vazio (todas).

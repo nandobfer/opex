@@ -17,11 +17,13 @@ export async function listWorkbenchesInProgress(): Promise<InProgressWorkbenchDt
     await dbConnect()
     const [docs, slots] = await Promise.all([
         AgenticWorkbench.find({ $or: [{ stage: { $ne: "done" } }, { pendingTurn: { $ne: null } }] })
-            .select({ centralId: 1, taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, updatedAt: 1 })
+            .select({ centralId: 1, taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, sentinel: 1, updatedAt: 1 })
             .sort({ updatedAt: -1 })
             .lean(),
         slotQueuePositions(),
     ])
+    // Agente Sentinela (OPE-232): as decisões pendentes ficam no próprio documento (`sentinel.pendingDecisions`),
+    // gravadas pela triagem e por cada resposta — a lista não consulta outra coleção.
     const items = docs.map((doc) => {
         const stage = asStage(doc.stage)
         // "running" sem turno vivo neste processo (o app reiniciou) é interrupção, não execução.
@@ -33,6 +35,7 @@ export async function listWorkbenchesInProgress(): Promise<InProgressWorkbenchDt
             pendingForms: doc.pendingForms?.length ?? 0,
             waitingSlot: Boolean(doc.pendingTurn),
             slotQueuePosition: slots.get(String(doc._id)) ?? null,
+            sentinelPending: doc.sentinel?.pendingDecisions ?? 0,
         })
         return {
             workbenchId: String(doc._id),

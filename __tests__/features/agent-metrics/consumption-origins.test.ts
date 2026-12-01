@@ -15,6 +15,8 @@ const EXPECTED: Record<string, string[]> = {
   refinador: ['refinement'],
   desenvolvedor: ['agentic'],
   arquiteto: ['architect-agent'],
+  // Agente Sentinela (OPE-232): redator/nota por modelo de texto e a calibração (o JEV usa `ai_usage_logs`).
+  sentinela: ['sentinel-agent', 'sentinel-agent-calibration'],
   adversario: ['adversarial-agent'],
   revisor: ['pr-review'],
   mentor: ['adversarial-mentor-decision', 'adversarial-mentor-router', 'adversarial-mentor-digest', 'adversarial-mentor-writer', 'adversarial-mentor-reorg-router', 'adversarial-mentor-reorg-writer'],

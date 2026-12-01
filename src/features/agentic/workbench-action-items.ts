@@ -67,10 +67,12 @@ export interface ActionItemsInput {
     implementBlockReason: string | null
     /** Mesa Plugin (OPE-172): aprovar roda os testes do plugin e consolida (sem PR). */
     plugin?: boolean
+    /** Agente Sentinela (OPE-232, D7): decisões do plano sem resposta ou diferentes do plano. */
+    sentinelBlockReason?: string | null
 }
 
-/** Ações que não viram botão da linha: a prévia abre pelo cabeçalho; as do adversário têm bloco próprio. */
-const OUTSIDE_ROW = (action: WorkbenchAction) => action === "open-preview" || action === "rebuild-preview" || action.startsWith("adversarial-")
+/** Ações que não viram botão da linha: a prévia abre pelo cabeçalho; as do adversário e do Sentinela têm bloco próprio. */
+const OUTSIDE_ROW = (action: WorkbenchAction) => action === "open-preview" || action === "rebuild-preview" || action.startsWith("adversarial-") || action.startsWith("sentinel-")
 
 function item(id: ActionItemId, patch: Partial<WorkbenchActionItem> & Pick<WorkbenchActionItem, "kind" | "label">): WorkbenchActionItem {
     return { id, hint: null, iconOnly: false, variant: "default", ariaLabel: true, disabledReason: null, title: null, ctrlEnter: false, ...patch }
@@ -94,7 +96,8 @@ function actionItem(action: WorkbenchAction, input: ActionItemsInput): Workbench
     }
     switch (action) {
         case "implement":
-            return item(action, { kind: "run", label: "Implementar", ariaLabel: false, disabledReason: busy ?? input.implementBlockReason, title: input.implementBlockReason, ctrlEnter: true })
+            // Agente Sentinela (D7): decisões pendentes ou diferentes do plano bloqueiam o Implementar.
+            return item(action, { kind: "run", label: "Implementar", ariaLabel: false, disabledReason: busy ?? input.implementBlockReason ?? input.sentinelBlockReason ?? null, title: input.implementBlockReason ?? input.sentinelBlockReason ?? null, ctrlEnter: true })
         case "approve":
             if (input.plugin) return item(action, { kind: "confirm", label: "Aprovar e consolidar", disabledReason: busy })
             return input.prOpen ? item(action, { kind: "confirm", label: "Aprovar", disabledReason: busy }) : item(action, { kind: "confirm", label: "Aprovar e abrir PR", disabledReason: busy })

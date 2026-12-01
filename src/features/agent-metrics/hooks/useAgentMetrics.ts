@@ -16,6 +16,7 @@ import { MADDOX_SESSION_DELETED_EVENT, MADDOX_SESSION_UPDATED_EVENT, OPEX_SESSIO
 import { ORCAMENTOS_UPDATED_EVENT } from "@/features/orcamentos/constants"
 import { PR_REVIEW_UPDATED_EVENT } from "@/features/pr-review/constants"
 import { REFINEMENT_UPDATED_EVENT } from "@/features/refinement/constants"
+import { SENTINEL_UPDATED_EVENT } from "@/features/sentinel-agent/constants"
 import { TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
 import type { AgentId } from "../catalog"
 import { AGENT_METRICS_UPDATED_EVENT } from "../constants"
@@ -60,6 +61,7 @@ export const AGENT_REALTIME_EVENTS: Record<AgentId, readonly string[]> = {
     refinador: [REFINEMENT_UPDATED_EVENT],
     desenvolvedor: [AGENTIC_UPDATED_EVENT, ADVERSARIAL_UPDATED_EVENT, MENTOR_UPDATED_EVENT],
     arquiteto: [ARCHITECT_UPDATED_EVENT],
+    sentinela: [SENTINEL_UPDATED_EVENT, AI_CONSUMPTION_UPDATED_EVENT],
     adversario: [ADVERSARIAL_UPDATED_EVENT, AGENTIC_UPDATED_EVENT],
     revisor: [PR_REVIEW_UPDATED_EVENT, AGENTIC_UPDATED_EVENT],
     mentor: [MENTOR_UPDATED_EVENT],

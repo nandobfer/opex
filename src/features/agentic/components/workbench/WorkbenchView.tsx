@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { FileCode2, FileText } from "lucide-react"
 import { ReplyTargetProvider } from "@/components/agent-reply/ReplyTargetProvider"
@@ -29,9 +29,13 @@ import { AdversarialRoundsView, AdversarialTabNavProvider, useAdversarialTab } f
 import { ArchitectTab, useArchitectTab } from "@/features/architect-agent/components/workbench/ArchitectTab"
 import { MentorLearningTab, useMentorLearningTab } from "@/features/adversarial-agent/components/workbench/MentorLearningTab"
 import { PluginContribution } from "@/features/plugins/client/PluginContribution"
+import { SentinelTab, useSentinelTab } from "@/features/sentinel-agent/components/workbench/SentinelTab"
+import { SentinelNavProvider, type PlanTarget } from "@/features/sentinel-agent/components/workbench/SentinelNav"
+import { HumanReviewGate } from "@/features/sentinel-agent/components/workbench/HumanReviewGate"
+import { useSentinelRealtime, useSentinelSummarySync } from "@/features/sentinel-agent/hooks/useSentinel"
 import { isPluginTabId, usePluginSlotTabs, type PluginTabId } from "@/features/plugins/client/usePluginSlotTabs"
 
-type View = "description" | "spec" | "output" | "plan" | "build" | "adversarial" | "architect" | "learning" | "forks" | PluginTabId
+type View = "description" | "spec" | "output" | "plan" | "sentinel" | "build" | "adversarial" | "architect" | "learning" | "forks" | PluginTabId
 
 /**
  * Mesa de trabalho: cabeçalho, etapas, descrição e spec. da tarefa (só leitura), saída ao vivo (ou o
@@ -62,6 +66,36 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
     // Slot `workbench.panel` (OPE-172): abas dos plugins ativos.
     const pluginTabs = usePluginSlotTabs("workbench.panel")
     const pluginTab = pluginTabs.find((item) => item.id === selected) ?? null
+    // Agente Sentinela (OPE-232): aba "Sentinela (N)" depois do plano, "Ver no plano" e a Revisão humana.
+    const sentinelTab = useSentinelTab(workbench)
+    // Tempo real na mesa inteira: os cards da Saída da IA e do plano decidem sem abrir a aba Sentinela (D2).
+    useSentinelRealtime(sentinelTab.visible)
+    useSentinelSummarySync(workbench)
+    const [planTarget, setPlanTarget] = useState<PlanTarget | null>(null)
+    const [unsavedDeviations, setUnsavedDeviations] = useState<ReadonlySet<string>>(() => new Set())
+    const setUnsavedDeviation = useCallback((hunkId: string, unsaved: boolean) => {
+        setUnsavedDeviations((current) => {
+            if (current.has(hunkId) === unsaved) return current
+            const next = new Set(current)
+            if (unsaved) next.add(hunkId)
+            else next.delete(hunkId)
+            return next
+        })
+    }, [])
+    const sentinelNav = useMemo(
+        () => ({
+            workbench,
+            planTarget,
+            unsavedDeviations,
+            setUnsavedDeviation,
+            openPlan: (target: Omit<PlanTarget, "nonce">) => {
+                setPlanTarget({ ...target, nonce: Date.now() })
+                setView("plan")
+            },
+        }),
+        [workbench, planTarget, unsavedDeviations, setUnsavedDeviation],
+    )
+    const showHumanReview = (workbench.stage === "preview" || workbench.stage === "pr_open") && Boolean(workbench.sentinel?.review)
     const openAdversarialRound = (reviewId: string) => {
         setAdversarialRound(reviewId)
         setView("adversarial")
@@ -73,12 +107,13 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
     const lastCheck = latestPrWatch(timeline.items)
     const prWatch = watchingPr && schedule ? { enabled: schedule.enabled, nextCheckAt: nextPrWatchAt(schedule.nextCheckAt, lastCheck?.nextCheckAt), checking: lastCheck?.outcome === null } : null
     // Sem forks (todos descartados) ou sem rodadas do adversário, a aba some e a visão volta para a saída.
-    const view: View = (selected === "forks" && !forks.length) || (selected === "adversarial" && !adversarialTab.visible) || (selected === "architect" && !architectTab.visible) || (selected === "learning" && !learningTab.visible) || (selected === "build" && !buildCount) || (isPluginTabId(selected) && !pluginTab) ? "output" : selected
+    const view: View = (selected === "forks" && !forks.length) || (selected === "adversarial" && !adversarialTab.visible) || (selected === "architect" && !architectTab.visible) || (selected === "learning" && !learningTab.visible) || (selected === "sentinel" && !sentinelTab.visible) || (selected === "build" && !buildCount) || (isPluginTabId(selected) && !pluginTab) ? "output" : selected
     const tabs: WorkbenchTab<View>[] = [
         { id: "description", label: "Descrição" },
         { id: "spec", label: "Especificação" },
         { id: "output", label: "Saída da IA" },
         { id: "plan", label: plans.length ? `Plano v${plans.length}` : "Plano", disabled: !plans.length },
+        { id: "sentinel", label: `Sentinela (${sentinelTab.count})`, hidden: !sentinelTab.visible },
         { id: "build", label: `Build (${buildCount})`, hidden: !buildCount },
         { id: "adversarial", label: `Adversário (${adversarialTab.count})`, hidden: !adversarialTab.visible },
         { id: "architect", label: `Arquitetura (${architectTab.count})`, hidden: !architectTab.visible },
@@ -90,6 +125,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
     return (
         <ReplyTargetProvider>
         <AdversarialTabNavProvider value={adversarialTab.visible ? openAdversarialRound : null}>
+        <SentinelNavProvider value={sentinelNav}>
         <div className="flex min-h-0 flex-1 flex-col">
             <WorkbenchHeader workbench={workbench} central={central} connected={connected} />
             <StageSteps stage={workbench.stage} runState={workbench.runState} flow={workbench.agenticFlow} adversarial={workbench.adversarial} refinement={workbench.refinementPhase} kind={workbench.kind} />
@@ -103,7 +139,9 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
                     ) : view === "output" ? (
                         <Timeline timeline={timeline} running={workbench.runState === "running"} prWatch={prWatch} />
                     ) : view === "plan" ? (
-                        <PlanView plans={plans} />
+                        <PlanView plans={plans} workbench={workbench} />
+                    ) : view === "sentinel" ? (
+                        <SentinelTab workbench={workbench} />
                     ) : view === "build" ? (
                         <BuildLogView workbenchId={workbench.id} selectedId={buildId} onSelect={setBuildId} />
                     ) : view === "adversarial" ? (
@@ -122,6 +160,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
                 </motion.div>
             </AnimatePresence>
             {/* Celular (`< lg`, OPE-166): os pedidos ficam na folha "Pedidos do agente" do dock (ActionBar). */}
+            {view !== "forks" && view !== "sentinel" && showHumanReview && <HumanReviewGate workbenchId={workbench.id} className="mx-3 mb-2" />}
             {view !== "forks" && !compact && <PendingRequests workbench={workbench} />}
             <ForksDonePrompt workbench={workbench} />
             {view !== "forks" && (
@@ -135,6 +174,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
                 />
             )}
         </div>
+        </SentinelNavProvider>
         </AdversarialTabNavProvider>
         </ReplyTargetProvider>
     )

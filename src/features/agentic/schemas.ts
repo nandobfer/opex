@@ -3,6 +3,7 @@ import { colorValueSchema } from "@/lib/colors"
 import { AGENT_ROLES, FORK_DONE_POLICIES, FORK_INTEGRATION_TARGETS, FORK_MODES, LIVE_CHAT_POLICIES, MANUAL_STAGES, PREVIEW_PORT_MAX, PREVIEW_PORT_MIN, WORKBENCH_MODEL_ROLES, type AgentRole, type WorkbenchModelRole } from "./constants"
 import { AGENTIC_FILES_PER_MESSAGE } from "./files"
 import { defaultPreviewHost, isLoopbackHost, LOOPBACK_PREVIEW_HOST_MESSAGE } from "./preview-host"
+import { centralSentinelSchema, DEFAULT_CENTRAL_SENTINEL } from "@/features/sentinel-agent/schemas"
 
 import { addFallbackIssues, fallbackListSchema } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 
@@ -281,6 +282,8 @@ export const centralConfigSchema = z.object({
     forks: z.object({ onWorkbenchDone: z.enum(FORK_DONE_POLICIES) }),
     /** Chat durante a execução nesta central: `inherit` segue o padrão global; `on`/`off` prevalecem. */
     liveChat: z.enum(LIVE_CHAT_POLICIES),
+    /** Agente Sentinela (OPE-232, aba "Sentinela" da central): `inherit` usa o padrão global da aba "Sentinela" de /integracoes/ia. */
+    sentinel: centralSentinelSchema,
     instructions: z.object(Object.fromEntries(AGENT_ROLES.map((role) => [role, optionalText(4000)])) as Record<AgentRole, ReturnType<typeof optionalText>>),
 }).superRefine((value, ctx) => {
     // A faixa própria só vale (e só é conferida) quando a central não herda a faixa padrão global.
@@ -332,6 +335,7 @@ export function defaultCentralConfig(sessionDirectory: string): CentralConfig {
         include: { comments: true, history: false },
         forks: { onWorkbenchDone: "ask" },
         liveChat: "inherit",
+        sentinel: { ...DEFAULT_CENTRAL_SENTINEL, alwaysOwner: { topics: [], paths: [] } },
         instructions: { planning: "", implementation: "", build: "", pr: "", fork: "" },
     }
 }

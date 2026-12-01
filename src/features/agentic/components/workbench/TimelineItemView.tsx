@@ -11,6 +11,7 @@ import { NoticeMemoryDetail } from "./NoticeMemoryDetail"
 import { PrWatchItem } from "./PrWatchItem"
 import { ToolItem } from "./ToolItem"
 import { AdversarialVerdictItem } from "@/features/adversarial-agent/components/workbench/AdversarialVerdictItem"
+import { SentinelTimelineItem } from "@/features/sentinel-agent/components/workbench/SentinelTimelineItem"
 
 const usd = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "USD", maximumFractionDigits: 3 })
 
@@ -99,5 +100,9 @@ function TimelineItemContent({ item, latestPrWatch = false }: { item: TimelineIt
             return <PrWatchItem item={item} latest={latestPrWatch} />
         case "adversarial-verdict":
             return <AdversarialVerdictItem reviewId={item.reviewId} round={item.round} level={item.level} summary={item.summary} outcome={item.outcome} findings={item.findings} />
+        case "sentinel-triage":
+            return <SentinelTimelineItem kind="triage" id={item.triageId} planVersion={item.planVersion} total={item.total} />
+        case "sentinel-deviations":
+            return <SentinelTimelineItem kind="review" id={item.reviewId} deviations={item.deviations} />
     }
 }

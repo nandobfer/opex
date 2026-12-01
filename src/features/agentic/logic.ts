@@ -4,6 +4,7 @@ import { REFINEMENT_IN_PROGRESS_REASON } from "@/features/refinement/constants"
 import { normalizeColor } from "@/lib/colors"
 import { defaultPreviewHost, isLoopbackHost } from "./preview-host"
 import { modelChainOf } from "@nandobfer/integracoes/ia/agents"
+import { withCentralSentinelDefaults } from "@/features/sentinel-agent/schemas"
 import { centralConfigSchema, DEFAULT_AGENTIC_CI, defaultCentralConfig, type AgentConfig, type AgenticCi, type AgenticColumns, type AgenticPorts, type AgenticSettings, type CentralConfig } from "./schemas"
 
 import type { ModelChoiceDto, ModelSourceDto, WorkbenchKind, WorkbenchModelsDto } from "./types"
@@ -189,6 +190,8 @@ export function parseCentralConfig(raw: unknown, sessionDirectory = "/"): Centra
         cleanup: { ...base.cleanup, ...value.cleanup },
         include: { ...base.include, ...value.include },
         forks: { ...base.forks, ...value.forks },
+        // Agente Sentinela (OPE-232): central salva antes dele (ou incompleta) herda o padrão global.
+        sentinel: withCentralSentinelDefaults(value.sentinel),
         instructions: { ...base.instructions, ...value.instructions },
     }
     const parsed = centralConfigSchema.safeParse(merged)
@@ -332,6 +335,15 @@ export type WorkbenchAction =
     | "adversarial-fix"
     | "adversarial-skip"
     | "adversarial-rerun"
+    /**
+     * Agente Sentinela (OPE-232): aplicar as decisões do plano (Plano pronto), seguir com os desvios aprovados e
+     * enviar as decisões dos desvios ao planejador (Desvios para decidir), e seguir sem o Sentinela (triagem ou
+     * conferência interrompida).
+     */
+    | "sentinel-apply"
+    | "sentinel-approve"
+    | "sentinel-replan"
+    | "sentinel-skip"
     /** Refinamento na mesa (OPE-137), em "Especificação pronta". */
     | "generate-plan"
     | "continue-refinement"
@@ -356,6 +368,8 @@ export function workbenchActions(stage: WorkbenchStage, runState: RunState, hasP
         if (!RUNNING_STAGES.includes(stage)) return []
         // A revisão adversária roda numa sessão própria (já excluída): sem reconectar; refaz a rodada ou segue sem ela.
         if (stage === "adversarial_review") return ["retry", "adversarial-skip", "request-correction"]
+        // Agente Sentinela: avaliação fora da sessão (sem reconectar); refaz ou segue sem ele — nunca trava a mesa.
+        if (stage === "plan_triage" || stage === "sentinel_review") return ["retry", "sentinel-skip"]
         const reconnect: WorkbenchAction[] = hasSession ? ["reconnect"] : []
         // Falha depois do plano: reconectar (sem reenviar), tentar de novo ou voltar ao planejamento com uma correção.
         // Merge e exclusão da branch remota não têm "voltar ao planejamento": só reconectar e tentar de novo.
@@ -364,7 +378,9 @@ export function workbenchActions(stage: WorkbenchStage, runState: RunState, hasP
     }
     switch (stage) {
         case "plan_review":
-            return ["implement", "revise-plan"]
+            return ["implement", "revise-plan", "sentinel-apply"]
+        case "sentinel_blocked":
+            return ["sentinel-approve", "sentinel-replan"]
         case "adversarial_blocked":
             return ["adversarial-fix", "adversarial-rerun", "adversarial-skip"]
         case "preview":
@@ -453,7 +469,7 @@ export function workbenchProgressTone(input: { running: boolean; runState: RunSt
  * precisa de ação, em falha/interrupção). `null` quando o agente está trabalhando (período ativo).
  * Falha/interrupção vêm antes das pendências: uma mesa reconciliada não deve exibir pedido obsoleto.
  */
-export function workbenchWaitingReason(input: { stage: WorkbenchStage; runState: RunState; pendingPermissions: number; pendingForms: number; slotQueuePosition?: number | null; waitingSlot?: boolean }): string | null {
+export function workbenchWaitingReason(input: { stage: WorkbenchStage; runState: RunState; pendingPermissions: number; pendingForms: number; slotQueuePosition?: number | null; waitingSlot?: boolean; sentinelPending?: number }): string | null {
     const { stage, runState, pendingPermissions, pendingForms } = input
     if (input.waitingSlot) return `Aguardando vaga na central${input.slotQueuePosition ? ` (#${input.slotQueuePosition})` : ""}`
     if (runState === "running" && pendingPermissions === 0 && pendingForms === 0) return null
@@ -468,7 +484,9 @@ export function workbenchWaitingReason(input: { stage: WorkbenchStage; runState:
         case "spec_ready":
             return "Especificação pronta: gere o plano ou continue o refinamento"
         case "plan_review":
-            return "Aguardando revisão do plano"
+            return input.sentinelPending ? `O Agente Sentinela pede ${input.sentinelPending} decisão(ões) no plano` : "Aguardando revisão do plano"
+        case "sentinel_blocked":
+            return "O Agente Sentinela encontrou desvios: decida como seguir"
         case "adversarial_blocked":
             return "O agente adversário bloqueou: decida como seguir"
         case "preview":

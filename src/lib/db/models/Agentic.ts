@@ -216,6 +216,12 @@ export interface IAgenticWorkbench {
     /** Versão do plano aprovado no último "Implementar" (Agente Arquiteto); ausente em mesas antigas. */
     approvedPlanVersion?: number | null
     pendingFeedback: string | null
+    /**
+     * Agente Sentinela (OPE-232): `nextScope: "fix"` faz a próxima conferência de desvios avaliar só o diff da correção
+     * do Adversário (desde `lastHeadSha`); `autoImplementNext` (D10) faz a triagem seguinte implementar sozinha
+     * quando não houver decisão nova.
+     */
+    sentinel?: { nextScope: "fix" | null; autoImplementNext: boolean; lastHeadSha: string | null; pendingDecisions?: number; pendingDeviations?: number } | null
     /** Turno aguardando vaga no limite de mesas da central (`null` quando não há espera). */
     pendingTurn: IPendingTurn | null
     /** Último número de fork usado (os números não se repetem). */
@@ -279,6 +285,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         plans: { type: [Schema.Types.Mixed] as unknown as IPlanVersion[], default: [] },
         approvedPlanVersion: { type: Number, default: null },
         pendingFeedback: { type: String, default: null },
+        sentinel: { type: Schema.Types.Mixed, default: null },
         pendingTurn: { type: Schema.Types.Mixed, default: null },
         forkSeq: { type: Number, default: 0 },
         modelOverrides: { type: Schema.Types.Mixed, default: null },

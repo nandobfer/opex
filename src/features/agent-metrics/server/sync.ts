@@ -259,6 +259,46 @@ async function architectRuns(from: Date): Promise<RunDoc[]> {
     return out
 }
 
+/** Agente Sentinela (OPE-232): cada triagem do plano e cada conferência de desvios é uma execução. */
+async function sentinelRuns(from: Date): Promise<RunDoc[]> {
+    const { SentinelReview, SentinelTriage, sentinelDb } = await import("@/features/sentinel-agent/server/models")
+    await sentinelDb()
+    const select = { workbenchId: 1, centralId: 1, taskId: 1, taskCode: 1, taskTitle: 1, state: 1, error: 1, costUsd: 1, startedAt: 1, finishedAt: 1, outcome: 1 }
+    const [triages, reviews] = await Promise.all([
+        SentinelTriage.find({ state: { $ne: "running" }, finishedAt: { $gte: from } }).select({ ...select, planVersion: 1 }).lean(),
+        SentinelReview.find({ state: { $ne: "running" }, finishedAt: { $gte: from } }).select({ ...select, scope: 1 }).lean(),
+    ])
+    const resolve = createLinkResolver()
+    const out: RunDoc[] = []
+    const docs = [...triages.map((doc) => ({ doc, kind: "sentinel-triage", title: `${doc.taskTitle} · triagem do plano v${doc.planVersion}` })), ...reviews.map((doc) => ({ doc, kind: "sentinel-review", title: `${doc.taskTitle} · conferência de desvios${doc.scope === "fix" ? " (correção)" : ""}` }))]
+    for (const { doc, kind, title } of docs) {
+        if (!doc.finishedAt) continue
+        const links = await resolve({ taskId: doc.taskId, centralId: doc.centralId })
+        out.push({
+            ...base,
+            dedupKey: `${kind}:${String(doc._id)}`,
+            agent: "sentinela",
+            kind,
+            refId: String(doc._id),
+            title,
+            taskId: doc.taskId,
+            taskCode: doc.taskCode,
+            clientId: links.clientId,
+            projectId: links.projectId,
+            centralId: doc.centralId,
+            workbenchId: doc.workbenchId,
+            startedAt: asDate(doc.startedAt),
+            finishedAt: new Date(doc.finishedAt),
+            ok: doc.state === "done",
+            error: doc.state === "failed" ? (doc.error ?? "falhou") : null,
+            costUsd: doc.costUsd ?? null,
+            durationMs: doc.startedAt ? new Date(doc.finishedAt).getTime() - new Date(doc.startedAt).getTime() : null,
+            data: { outcome: doc.outcome ?? null },
+        })
+    }
+    return out
+}
+
 async function conversationRuns(agent: "opex" | "maddox", from: Date): Promise<RunDoc[]> {
     const sessions = await OpexSession.find(agent === "opex" ? { $or: [{ agent: "opex" }, { agent: { $exists: false } }] } : { agent: "maddox" })
         .select({ title: 1, clientId: 1 })
@@ -391,6 +431,7 @@ const SOURCES: Record<AgentId, (from: Date) => Promise<RunDoc[]>> = {
     refinador: legacyRefinementRuns,
     desenvolvedor: developerRuns,
     arquiteto: architectRuns,
+    sentinela: sentinelRuns,
     adversario: adversarialRuns,
     revisor: reviewerRuns,
     mentor: mentorRuns,

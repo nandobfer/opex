@@ -16,6 +16,9 @@ export type TimelineItem =
     | { kind: "pr-watch"; key: string; checkId: string; prNumber: number; startedAt: string; steps: PrWatchStep[]; outcome: PrWatchOutcome | null; summary: string | null; nextCheckAt: string | null }
     /** Veredito do Agente Adversário. */
     | { kind: "adversarial-verdict"; key: string; reviewId: string; round: number; level: string; summary: string; outcome: string; findings: AdversarialVerdictFinding[] }
+    /** Agente Sentinela (OPE-232): cards de decisão do plano (depois do texto do plano) e de desvios (depois da implementação). */
+    | { kind: "sentinel-triage"; key: string; triageId: string; planVersion: number; total: number; pending: number }
+    | { kind: "sentinel-deviations"; key: string; reviewId: string; deviations: number; flagged: number }
 
 export interface TimelineState {
     items: TimelineItem[]
@@ -138,6 +141,10 @@ export function applyTimelineLine(state: TimelineState, line: WorkbenchStreamLin
         }
         case "adversarial-verdict":
             return { ...state, items: [...items, { kind: "adversarial-verdict", key: `adv-${line.reviewId}`, reviewId: line.reviewId, round: line.round, level: line.level, summary: line.summary, outcome: line.outcome, findings: line.findings }] }
+        case "sentinel-triage":
+            return { ...state, items: [...items, { kind: "sentinel-triage", key: `sentinel-triage-${line.triageId}`, triageId: line.triageId, planVersion: line.planVersion, total: line.total, pending: line.pending }] }
+        case "sentinel-deviations":
+            return { ...state, items: [...items, { kind: "sentinel-deviations", key: `sentinel-review-${line.reviewId}`, reviewId: line.reviewId, deviations: line.deviations, flagged: line.flagged }] }
     }
 }
 

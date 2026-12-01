@@ -22,8 +22,14 @@ export const WORKBENCH_STAGES = [
     /** Refinamento concluído ou encerrado, aguardando o dono (não ocupa vaga). */
     "spec_ready",
     "planning",
+    /** Agente Sentinela (OPE-232): triagem do plano pronto (decisões do dono) antes de "Plano pronto". */
+    "plan_triage",
     "plan_review",
     "implementing",
+    /** Agente Sentinela (OPE-232): conferência dos desvios do diff contra o plano aprovado. */
+    "sentinel_review",
+    /** Agente Sentinela: desvios aguardando a decisão do dono. */
+    "sentinel_blocked",
     /** Agente Adversário: revisão do agente adversário depois da implementação. */
     "adversarial_review",
     /** Agente Adversário: o adversário bloqueou e a mesa aguarda o usuário. */
@@ -43,13 +49,13 @@ export const WORKBENCH_STAGES = [
 ] as const
 export type WorkbenchStage = (typeof WORKBENCH_STAGES)[number]
 
-export const RUNNING_STAGES: readonly WorkbenchStage[] = ["refining", "planning", "implementing", "adversarial_review", "building", "opening_pr", "resolving_conflicts", "fixing_ci", "merging_pr", "deleting_pr_branch", "finishing"]
+export const RUNNING_STAGES: readonly WorkbenchStage[] = ["refining", "planning", "plan_triage", "implementing", "sentinel_review", "adversarial_review", "building", "opening_pr", "resolving_conflicts", "fixing_ci", "merging_pr", "deleting_pr_branch", "finishing"]
 
 /**
  * Etapas que NÃO ocupam vaga no limite de mesas da central (`maxConcurrent`): a mesa espera o
  * usuário (plano/prévia) ou o PR. Ao sair delas para executar, a mesa aguarda vaga se o limite estiver cheio.
  */
-export const SLOT_EXEMPT_STAGES: readonly WorkbenchStage[] = ["spec_ready", "plan_review", "adversarial_blocked", "preview", "pr_open"]
+export const SLOT_EXEMPT_STAGES: readonly WorkbenchStage[] = ["spec_ready", "plan_review", "sentinel_blocked", "adversarial_blocked", "preview", "pr_open"]
 
 /**
  * Etapas que o usuário (ou o Agente Opex) pode definir diretamente na mesa ("Definir etapa"), com
@@ -75,6 +81,10 @@ export const PENDING_TURN_ACTIONS = [
     "adversarial-fix",
     "adversarial-skip",
     "adversarial-rerun",
+    /** Agente Sentinela (OPE-232): decisões do plano ao planejador, seguir com os desvios aprovados e desvios ao planejador. */
+    "sentinel-apply",
+    "sentinel-approve",
+    "sentinel-replan",
     /** Refinamento na mesa (OPE-137): saídas de "Especificação pronta". */
     "generate-plan",
     "continue-refinement",
@@ -98,6 +108,9 @@ export const PENDING_TURN_LABELS: Record<PendingTurnAction, string> = {
     "adversarial-fix": "Corrigir os bloqueios do agente adversário",
     "adversarial-skip": "Seguir sem os bloqueios do agente adversário",
     "adversarial-rerun": "Revisar de novo (agente adversário)",
+    "sentinel-apply": "Aplicar decisões e revisar o plano",
+    "sentinel-approve": "Seguir com os desvios aprovados",
+    "sentinel-replan": "Enviar decisões ao planejador",
     "generate-plan": "Gerar o plano",
     "continue-refinement": "Continuar o refinamento",
     "restart-refinement": "Recomeçar o refinamento",
@@ -107,8 +120,11 @@ export const WORKBENCH_STAGE_LABELS: Record<WorkbenchStage, string> = {
     refining: "Refinando",
     spec_ready: "Especificação pronta",
     planning: "Planejando",
+    plan_triage: "Triagem do Sentinela",
     plan_review: "Plano pronto",
     implementing: "Implementando",
+    sentinel_review: "Conferência de desvios",
+    sentinel_blocked: "Desvios para decidir",
     adversarial_review: "Revisão adversária",
     adversarial_blocked: "Revisão bloqueou",
     build_queued: "Na fila do build",
@@ -205,9 +221,12 @@ export const STAGE_MODEL_ROLE: Record<WorkbenchStage, WorkbenchModelRole | null>
     // "Gerar plano" é a ação principal de Especificação pronta.
     spec_ready: "planning",
     planning: "planning",
+    plan_triage: "planning",
     plan_review: "planning",
     changes_requested: "planning",
     implementing: "implementation",
+    sentinel_review: "implementation",
+    sentinel_blocked: "implementation",
     adversarial_review: "adversarial",
     adversarial_blocked: "implementation",
     build_queued: "build",
@@ -227,8 +246,8 @@ export const STAGE_MODEL_ROLE: Record<WorkbenchStage, WorkbenchModelRole | null>
 export const WORKBENCH_STEPS = [
     /** Só aparece nas mesas que passaram pelo refinamento (`refinementPhase`). */
     { id: "refine", label: "Refinamento", stages: ["refining", "spec_ready"] },
-    { id: "plan", label: "Plano", stages: ["planning", "plan_review"] },
-    { id: "implement", label: "Implementação", stages: ["implementing", "adversarial_review", "adversarial_blocked"] },
+    { id: "plan", label: "Plano", stages: ["planning", "plan_triage", "plan_review"] },
+    { id: "implement", label: "Implementação", stages: ["implementing", "sentinel_review", "sentinel_blocked", "adversarial_review", "adversarial_blocked"] },
     { id: "preview", label: "Prévia", stages: ["build_queued", "building", "preview"] },
     { id: "pr", label: "Pull Request", stages: ["opening_pr", "pr_open", "changes_requested", "resolving_conflicts", "fixing_ci", "merging_pr", "deleting_pr_branch"] },
     { id: "done", label: "Concluída", stages: ["finishing", "done"] },

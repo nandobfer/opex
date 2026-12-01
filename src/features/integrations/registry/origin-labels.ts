@@ -10,6 +10,10 @@ export const OPEX_CONSUMPTION_ORIGIN_LABELS: Record<string, string> = {
     "plugin-version-summary": "Descritivo de versão de plugin",
     "adversarial-agent": "Agente Adversário",
     "architect-agent": "Agente Arquiteto",
+    // Agente Sentinela (OPE-232): redator/nota por modelo de texto, nota pelo JEV e calibração.
+    "sentinel-agent": "Agente Sentinela",
+    "sentinel-agent-score": "Agente Sentinela (nota)",
+    "sentinel-agent-calibration": "Agente Sentinela (calibração)",
     "adversarial-mentor-decision": "Agente Mentor (decisor)",
     "adversarial-mentor-writer": "Agente Mentor (redator)",
     "adversarial-mentor-router": "Agente Mentor (roteador)",
