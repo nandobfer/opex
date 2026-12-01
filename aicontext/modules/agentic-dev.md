@@ -729,10 +729,13 @@ etapa (`prompts.ts`). Os turnos rodam **em segundo plano no servidor** (`workflo
 `runner.ts`): fechar a tela não para a IA.
 
 ```
-planning → plan_review ─┬─ Solicitar correção do plano → planning
-                        ├─ Implementar (prévia Local) → implementing → build_queued → building → preview
-                        ├─ Implementar (prévia GitHub Action) → implementing → building → preview
-                        └─ Implementar (fluxo PR automático)   → implementing → opening_pr → pr_open
+planning ─► (plan_triage ─►)? plan_review ─┬─ Solicitar correção do plano → planning
+                                           ├─ Implementar (prévia Local) → implementing → (sentinel_review ─►)? build_queued → building → preview
+                                           ├─ Implementar (prévia GitHub Action) → implementing → (sentinel_review ─►)? building → preview
+                                           └─ Implementar (fluxo PR automático) → implementing → (sentinel_review ─►)? opening_pr → pr_open
+plan_review ─► Aplicar decisões e revisar o plano → planning (texto vai ao planejador)
+sentinel_blocked ─┬─ Aprovar e seguir → (adversarial_review) | build/PR
+                  └─ Enviar decisões ao planejador → planning → plan_triage → …
 preview ─┬─ Solicitar correção → planning (texto vai ao planejador)
          ├─ Gerar nova prévia → build_queued/building → preview (código atual, sem replanejar)
          └─ Aprovar e abrir PR → opening_pr → pr_open
@@ -747,6 +750,9 @@ pr_open ─┬─ comentário novo (conversa/linha) ou revisão com "@opex" → 
 done → Reabrir mesa (texto ao planejador) → planning
 qualquer etapa (exceto done) → Definir etapa (manual, com motivo) → plan_review | preview | pr_open | changes_requested | done (Concluir sem PR)
 ```
+
+`(…)?` = só com o Agente Sentinela aplicado (OPE-232, `modules/sentinel-agent.md`): a triagem entra
+depois do planejamento e a conferência de desvios depois da implementação, antes do Adversário.
 
 - `runState`: `idle` | `running` | `failed` | `interrupted`. Ações por etapa em
   `workbenchActions` (mesma regra na tela e nas rotas): executando só **Parar**; falha/interrupção →

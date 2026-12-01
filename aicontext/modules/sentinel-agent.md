@@ -169,6 +169,10 @@ cards, entra um card de **resposta livre** de reserva com o resumo do item.
   modo, trechos (nota, categorias, `inPlan`, motivo, `cls`, resposta), `outcome`, `truncated`, custo.
 - `sentinel_calibrations`: parâmetros, progresso, relatório, estado, custo, limiar aplicado, batimento.
 - Índices criados no primeiro uso (`sentinelDb()`); nenhuma migração.
+- **Motivo da espera sem consulta extra**: `sentinel.pendingDecisions` e `sentinel.pendingDeviations` ficam no
+  próprio documento da mesa (`agentic_workbenches`), gravados pela triagem, pela conferência e por cada
+  resposta/aprovação — a lista de "Trabalhos em andamento" mostra "O Agente Sentinela pede N decisão(ões)"
+  sem ler as coleções do Sentinela.
 
 Reaproveitamento (`reuse.ts`): mesmo hash de trecho reaproveita a resposta; se a resposta **mudava o
 plano**, o card continua aberto (pré-preenchido, `source: "reused"`); o redator pode apontar
