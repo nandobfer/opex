@@ -110,13 +110,14 @@ OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal�
   e com %; sem ela (ou quando o próprio resumo já é a semanal) nada é acrescentado — "Weekly Sonnet" e afins não
   contam. O texto é menor e em `text-muted-foreground`, sem cor de nível, com `AnimatedNumber`, dica "Semanal: N%
   usado" e "Semanal:" para leitor de tela; a barra, o % e a cor da janela principal não mudam, e a semanal não
-  entra na bolinha (`visibleQuotaLevel`). Vem pelas props opcionais `leading`/`trailing` da `UsageBar`.
+  entra na bolinha (`visibleQuotaLevel`). Vem pelas props opcionais `labelAddon`/`trailing` da `UsageBar`.
 - **Nome da conta no expandido** (OPE-234): provedor expandido com mais de uma conta agrupa as janelas por conta
   (`groupWindowsByAccount`, ordem do snapshot) sob um cabeçalho com o nome da conta (`data-quota-account`, texto
   pequeno e truncado com `title`); o `aria-label` das barras cita "Provedor (conta) janela". Com uma única conta,
   nada muda (sem cabeçalho redundante).
 - **Ativar a conta pelo painel** (OPE-234, `QuotaAccountActivateButton`): no cabeçalho de cada conta do expandido e
-  em cada linha-resumo, à esquerda do nome. Na conta **ativa**, ícone `CircleCheck` em `text-primary`, sempre
+  em cada linha-resumo, à **direita do nome**, colado a ele (prop `labelAddon` da `UsageBar`, logo depois do rótulo truncado;
+  o nome trunca e o botão continua visível; o lado direito segue com tempo, % e % semanal). Na conta **ativa**, ícone `CircleCheck` em `text-primary`, sempre
   visível (botão desabilitado, `aria-pressed`, "Conta {rótulo} ativa"); nas demais, ícone `Zap` ("Usar a conta
   {rótulo}") que aparece no hover/foco da linha e fica sempre visível em telas de toque. Ativa pelo mesmo caminho da
   aba Contas (`useActivateOpencodeAccount` → `POST /api/ai/providers/opencode/accounts/credentials/[id]/activate` →

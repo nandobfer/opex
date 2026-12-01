@@ -282,6 +282,14 @@ describe('OpencodeQuotaPanel', () => {
     expect(use.tagName).toBe('BUTTON')
     expect(use.disabled).toBe(false)
     for (const name of ['opacity-0', 'group-hover:opacity-100', 'group-focus-within:opacity-100', 'focus-visible:opacity-100']) expect(use.classList.contains(name)).toBe(true)
+    // No cabeçalho de cada conta, o nome vem antes do botão (à direita do nome).
+    for (const [name, buttonName] of [['Pro (OAuth)', 'Conta Pro ativa'], ['Max (OAuth)', 'Usar a conta Max']] as const) {
+      const header = document.querySelector(`[data-quota-account="${name}"]`)!
+      const nameNode = [...header.querySelectorAll('span.truncate')].find((node) => node.textContent === name)!
+      const button = screen.getByRole('button', { name: buttonName })
+      expect(header.contains(button)).toBe(true)
+      expect(nameNode.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
     // O hover em qualquer parte do grupo da conta (nome e barras) revela o botão.
     const group = use.closest('.group')!
     expect(group.hasAttribute('data-quota-account')).toBe(true)
@@ -302,7 +310,14 @@ describe('OpencodeQuotaPanel', () => {
     await screen.findByRole('button', { name: 'Conta Pro ativa' })
     const row = document.querySelector('[data-quota-window="a.5h:max"]')!
     expect(row.textContent).toMatch(/30%│\s*Semanal:\s*40%$/)
-    fireEvent.click(screen.getByRole('button', { name: 'Usar a conta Max' }))
+    // O botão fica à direita do nome: depois do rótulo e antes do % e do semanal.
+    const button = screen.getByRole('button', { name: 'Usar a conta Max' })
+    const label = [...row.querySelectorAll('span.truncate')].find((node) => node.textContent === 'Anthropic (Max (OAuth)) · 5h')!
+    expect(row.contains(button)).toBe(true)
+    expect(label.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(button.compareDocumentPosition(row.querySelector('.font-semibold')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(button.compareDocumentPosition(row.querySelector('[data-quota-weekly]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(button)
     await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`${ACCOUNTS_URL}/credentials/c-max/activate`))
   })
 

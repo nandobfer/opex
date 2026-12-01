@@ -17,14 +17,14 @@ interface QuotaWindowBarProps {
     now: number
     /** Substitui o rótulo da janela (ex.: "Anthropic · 5h" nas barras-resumo). */
     label?: string
-    /** Antes do rótulo (botão de ativar a conta, OPE-234). */
-    leading?: ReactNode
+    /** Logo depois do rótulo (botão de ativar a conta, OPE-234). */
+    labelAddon?: ReactNode
     /** Depois do % (o "│ 10%" semanal das linhas-resumo, OPE-234). */
     trailing?: ReactNode
 }
 
 /** Uma janela da quota: rótulo, % usado animado, barra colorida pelo consumo e o tempo até o reset (`UsageBar`). */
-export function QuotaWindowBar({ providerName, window, now, label: labelOverride, leading, trailing }: QuotaWindowBarProps) {
+export function QuotaWindowBar({ providerName, window, now, label: labelOverride, labelAddon, trailing }: QuotaWindowBarProps) {
     const resetIn = window.resetAt ? formatResetIn(window.resetAt, now) : null
     const text = labelOverride ?? window.label
     const resetTitle = window.resetAt ? `Reinicia em ${format(new Date(window.resetAt), "dd/MM 'às' HH:mm", { locale: ptBR })}` : undefined
@@ -33,8 +33,8 @@ export function QuotaWindowBar({ providerName, window, now, label: labelOverride
         return (
             <div className="group flex items-center justify-between gap-2 text-[11px]" data-quota-window={window.id}>
                 <span className="flex min-w-0 items-center gap-1">
-                    {leading}
                     <span className="truncate text-muted-foreground">{text}</span>
+                    {labelAddon}
                 </span>
                 <span className="flex shrink-0 items-baseline gap-1.5">
                     <span className="font-mono text-foreground">{window.value}</span>
@@ -46,7 +46,7 @@ export function QuotaWindowBar({ providerName, window, now, label: labelOverride
 
     const used = window.usedPercent
     const label = `${labelOverride ?? `${providerName} ${window.label}`}: ${used}% usado${resetIn ? `, reinicia em ${resetIn}` : ""}`
-    const bar = <UsageBar label={text} percent={used} ariaLabel={label} detail={resetIn} detailTitle={resetTitle} dataAttributes={{ "data-quota-window": window.id }} leading={leading} trailing={trailing} />
+    const bar = <UsageBar label={text} percent={used} ariaLabel={label} detail={resetIn} detailTitle={resetTitle} dataAttributes={{ "data-quota-window": window.id }} labelAddon={labelAddon} trailing={trailing} />
 
-    return leading ? <div className="group">{bar}</div> : bar
+    return labelAddon ? <div className="group">{bar}</div> : bar
 }

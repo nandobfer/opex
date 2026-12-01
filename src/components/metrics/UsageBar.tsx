@@ -34,8 +34,8 @@ interface UsageBarProps {
     tone?: "level" | "primary"
     /** Célula curta (várias lado a lado): só rótulo e %, o detalhe vai para o `title` (OPE-218). */
     compact?: boolean
-    /** Antes do rótulo (ex.: botão de ativar a conta da quota); só no layout normal. */
-    leading?: ReactNode
+    /** Logo depois do rótulo (ex.: botão de ativar a conta da quota); só no layout normal. */
+    labelAddon?: ReactNode
     /** Depois do % (ex.: "│ 10%" semanal nas linhas-resumo da quota); só no layout normal. */
     trailing?: ReactNode
 }
@@ -46,7 +46,7 @@ interface UsageBarProps {
  * pulso no vermelho a partir de 95% — sem animação com movimento reduzido. Também serve a progresso
  * (`tone="primary"`), inclusive indeterminado (`percent={null}`).
  */
-export function UsageBar({ label, percent, ariaLabel, ariaValueText, detail, detailTitle, dataAttributes, fractionDigits = 0, tone = "level", compact = false, leading, trailing }: UsageBarProps) {
+export function UsageBar({ label, percent, ariaLabel, ariaValueText, detail, detailTitle, dataAttributes, fractionDigits = 0, tone = "level", compact = false, labelAddon, trailing }: UsageBarProps) {
     const reduceMotion = useReducedMotion()
     const indeterminate = percent === null
     const used = indeterminate ? 0 : Math.min(100, Math.max(0, percent))
@@ -104,10 +104,10 @@ export function UsageBar({ label, percent, ariaLabel, ariaValueText, detail, det
     return (
         <div className="space-y-1" {...stateAttributes} data-indeterminate={indeterminate ? "true" : undefined} {...dataAttributes}>
             <div className="flex items-baseline justify-between gap-2 text-[11px]">
-                {leading ? (
+                {labelAddon ? (
                     <span className="flex min-w-0 items-center gap-1">
-                        {leading}
                         <span className="truncate text-muted-foreground">{label}</span>
+                        {labelAddon}
                     </span>
                 ) : (
                     <span className="truncate text-muted-foreground">{label}</span>
