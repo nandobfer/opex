@@ -1,8 +1,7 @@
 "use client"
 
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
-import * as DialogPrimitive from "@radix-ui/react-dialog"
-import * as PopoverPrimitive from "@radix-ui/react-popover"
+import { Dialog as DialogPrimitive, Popover as PopoverPrimitive } from "radix-ui"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { cn } from "@/lib/utils"
 import { SAFE_AREA_Y } from "@/components/ui/safe-area"

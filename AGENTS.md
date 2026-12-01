@@ -363,7 +363,9 @@ Não considere a tarefa concluída se qualquer etapa foi pulada.
 - Aplicação: app Next.js único, gerenciado com pnpm
 - Framework: Next.js 16 + React 19
 - Linguagem: TypeScript 5 em modo strict
-- UI: Tailwind CSS 4 + Shadcn/ui + Radix, tema escuro fixo (primária `#8000FF`)
+- UI: Tailwind CSS 4 + Shadcn/ui + Radix, tema escuro fixo (primária `#8000FF`). O Radix vem só do pacote único
+  `radix-ui` (`import { Dialog as DialogPrimitive } from "radix-ui"`), o mesmo da lib de integrações; importar
+  `@radix-ui/*` é barrado pelo ESLint (OPE-233: duas cópias do Radix não se enxergam)
 - Auth: login do dono (`ADMIN_USER`/`ADMIN_EMAIL`/`ADMIN_PASSWORD`) e usuários de cliente (scrypt),
 sessão em cookie assinado com `kind` (`admin`/`client`), guarda em `src/middleware.ts` e papéis finos
 no servidor Node (`src/features/auth/server/context.ts`); API pública por token de sistema
@@ -424,8 +426,8 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
   segredos, teste, debug, explorador, agendador e rotas da central, mais Pusher, SMTP, Storage S3, Gotenberg, GitHub, Crons,
   API interna e a camada de IA; o Opex registra os adaptadores em `src/features/integrations/registry/`
   (`aicontext/modules/integrations.md`). A interface da lib usa o pacote único `radix-ui` (dependência de par
-  exigida pela lib ≥ 0.6.0, ao lado dos `@radix-ui/react-*` do Opex); partes de diálogo passadas para um diálogo
-  da lib vêm de `@nandobfer/integracoes/modules/react/ui/dialog`
+  exigida pela lib ≥ 0.6.0), e o Opex também usa só `radix-ui`: diálogos e painéis do Opex e da lib dividem a mesma
+  cópia do Radix (OPE-233)
 - Integrações: terminal de logs com `@xterm/xterm` (+ `@xterm/addon-fit`, `@xterm/addon-search`),
   Swagger UI via `swagger-ui-dist` (CDN)
 

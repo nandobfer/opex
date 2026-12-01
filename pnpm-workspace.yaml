@@ -1,3 +1,15 @@
+# OPE-233: o Opex e a lib de integrações usam o pacote único `radix-ui`; a `@engramind/client` declara os
+# `@radix-ui/react-*` soltos. Estas versões são as de dentro do `radix-ui` 1.8.1, para o app ficar com uma cópia
+# só do Radix (duas cópias não se enxergam: diálogo modal bloqueia clique e foco do painel da outra cópia).
+# Ao subir o `radix-ui`, alinhe com `pnpm why @radix-ui/react-dismissable-layer` (deve haver uma versão só).
+overrides:
+  '@radix-ui/react-alert-dialog': 1.2.1
+  '@radix-ui/react-dialog': 1.3.1
+  '@radix-ui/react-label': 2.1.17
+  '@radix-ui/react-popover': 1.3.1
+  '@radix-ui/react-select': 2.4.1
+  '@radix-ui/react-slot': 1.5.0
+  '@radix-ui/react-tooltip': 1.4.1
 allowBuilds:
   '@tsparticles/engine': false
   core-js: true

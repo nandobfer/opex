@@ -109,9 +109,15 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   Campos de chaveiro e gerenciados pelo card são recusados. O Opex não injeta o gancho `permissions`, então o dono
   tem todas as capacidades (`FULL_CAPABILITIES`). O campo privado próprio do Opex (`SecretValueInput` de
   `src/components/ui/secret-value-input.tsx`, MCPs do Agente Opex e Engramind) não tem Visualizar.
-- **Diálogos da lib** usam o pacote `radix-ui` (dependência de par, lib ≥ 0.6.0), que é outra cópia do Radix: as
-  partes passadas para dentro de um diálogo da lib (título, descrição, fechar) vêm de
-  `@nandobfer/integracoes/modules/react/ui/dialog`, nunca de `@/components/ui/dialog` (ex.: `PluginDebugDialog`).
+- **Uma cópia só do Radix** (OPE-233): a lib usa o pacote `radix-ui` (dependência de par, lib ≥ 0.6.0) e o Opex
+  também importa só dele (`src/components/ui/*` e os demais), nunca de `@radix-ui/*` (barrado pelo ESLint). Duas
+  cópias não se enxergam: um `Dialog` modal do Opex punha `pointer-events: none` no `body` e prendia o foco, e o
+  popover da lib (busca de modelo no editor do agente rotineiro) ficava sem clique, hover nem foco. A
+  `@engramind/client` declara `@radix-ui/react-*` soltos; os `overrides` do `pnpm-workspace.yaml` fixam as mesmas
+  versões de dentro do `radix-ui`. Ao subir o `radix-ui`, alinhe os `overrides` e confira com
+  `pnpm why @radix-ui/react-dismissable-layer` (uma versão só). As partes de diálogo da lib
+  (`@nandobfer/integracoes/modules/react/ui/dialog`) continuam no `PluginDebugDialog` só pelo estilo igual ao do
+  `DebugLogsDialog`.
 - PATCH de segredo: `{ action: "set", value }` criptografa; `{ action: "clear" }` grava `null`;
   ausente mantém. Sem chave → **409** "configure INTEGRATIONS_ENCRYPTION_KEY".
 - Auditoria (`entidade: "Integracao"`, ator `local`) registra os campos públicos alterados e, para

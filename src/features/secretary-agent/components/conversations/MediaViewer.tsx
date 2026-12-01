@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect } from "react"
-import * as DialogPrimitive from "@radix-ui/react-dialog"
+import { Dialog as DialogPrimitive } from "radix-ui"
 import { format } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"

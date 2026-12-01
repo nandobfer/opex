@@ -3,7 +3,7 @@
 import { useEffect } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import * as PopoverPrimitive from "@radix-ui/react-popover"
+import { Popover as PopoverPrimitive } from "radix-ui"
 import { ChevronRight, Settings } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { navGroupActive } from "../../navigation"

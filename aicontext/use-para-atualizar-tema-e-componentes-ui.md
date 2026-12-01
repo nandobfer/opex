@@ -56,7 +56,7 @@ O app tem **um único tema, escuro**. Não há tema claro nem tema por empresa.
   - `TimePicker` (`ui/time-picker.tsx`): botão no desenho do `DatePicker` + popover com horários;
   - `TimeSlotList` (`ui/time-slot-list.tsx`): lista de horários (`min`, `max`, `step` em minutos,
     `isDisabled`), `listbox` com setas/Home/End — para painéis inline;
-  - `Slider` (`ui/slider.tsx`, `@radix-ui/react-slider`): trilho `muted`, preenchimento e polegar
+  - `Slider` (`ui/slider.tsx`, `Slider` do pacote `radix-ui`): trilho `muted`, preenchimento e polegar
     `primary`, polegar animado (Framer Motion), `marks` clicáveis e `formatValue` (`aria-valuetext`).
   (A tela de Crons das integrações foi migrada para o `TimePicker`.)
 - Campo rotulado com erro pt-BR: `Field` (`ui/field.tsx`).
@@ -470,7 +470,7 @@ Regra obrigatória em diálogos, abas, cards e passos de assistente:
 - **`Select` dentro de `<form>`**: o Radix espelha o valor num `<select>` nativo oculto e chama
   `onValueChange("")` quando o valor controlado muda antes de a opção existir (ex.: `form.reset`
   com o valor salvo). O wrapper `Select` de `ui/select.tsx` **ignora esse `""`**, para o campo
-  não ficar vazio nem o formulário "sujo" sozinho: use sempre ele, nunca `@radix-ui/react-select`
+  não ficar vazio nem o formulário "sujo" sozinho: use sempre ele, nunca o `Select` do `radix-ui`
   direto. Represente "nenhum" com um marcador (ex.: `__none__`/`__default__`), nunca com `""`, e
   mostre uma opção reserva para o valor desconhecido ("Carregando…"/"removido") em vez de deixar o
   campo vazio — como o `ColumnsCard` e o `AgentConfigFields`.
