@@ -97,6 +97,25 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
   - **Gatilhos** (vários): a cada N minutos/horas, diário em horário fixo, dias da semana com
     horário, único (data e hora) — sempre no horário de Brasília (UTC−3 fixo) — e **Webhook
     externo** (liga/desliga). O manual está sempre disponível.
+    - **Intervalo com janela (OPE-1)**: o gatilho `kind: "interval"` aceita dois campos opcionais
+      `from`/`to` (`HH:mm`, horário de Brasília), exibidos como **Das/Às** no editor, mesmo padrão do
+      horário diário. **Sem janela** (ambos vazios): comportamento idêntico ao atual (a cada N
+      minutos/horas contados do último disparo, dispara 24h); **nada é migrado nem alterado**. **Com
+      janela**: dispara só dentro dela, **inclusive `das` e `às`**. `das` sempre dispara; `às`
+      dispara quando `(às − das)` é múltiplo do intervalo (`(toMin − fromMin) % stepMinutes == 0`),
+      ex.: *a cada 15 min das 08:00 às 20:00 → 08:00, 08:15, …, 20:00*; caso contrário o último
+      disparo fica antes de `às`. **Fora da janela não dispara e não acumula**: depois do último
+      disparo do dia, o próximo é o `das` do dia seguinte; o disparo perdido continua sendo **um
+      só** (nada de rajada na abertura). **Grade diária ancorada em `das`**: `das`, `das+N`,
+      `das+2N`, …; reinicia a cada dia; **ignora `lastFiredAt`, considera `now`**; próximo horário
+      **estritamente depois** de `after`. **Um único gatilho**: não consome o teto de 20 gatilhos.
+      `nextFireAt`/`nextAt` (`schedule[].nextAt`)/`nextFireAt` (lista e página) refletem a janela;
+      `buildTriggerStates` recalcula ao salvar com o mesmo critério (gatilho inalterado mantém
+      `nextAt`, alterado ganha novo; comparação `JSON.stringify(old.trigger) ===
+      JSON.stringify(trigger)`); `describeTrigger` descreve `A cada N min (HH:mm–HH:mm)`, ex.: `A
+      cada 15 min (08:00–20:00)`. **Validação 400** (`routineTriggerSchema`, `superRefine`, pt-BR):
+      intervalo com **só uma das pontas** preenchida; **`às <= das`**; **`HH:mm`** inválido. A janela
+      **não pode cruzar a meia-noite** (`às > das` obrigatório; mensagem documenta a restrição).
   - **Provisionamento** (só editando): status, agente no Engramind, canais base, extras com o motivo
     (cada um com **"Remover"**), **canais bloqueados** (com **"Assinar de novo"** e **"Desbloquear"**) e o
     campo **"Bloquear canal"**, avisos, pasta no host, **"Tentar de novo"** e **"Reprovisionar"**.
@@ -456,7 +475,11 @@ Roda só no Opex original (na prévia o agendador fica desligado).
 3. Hibernada vencida → volta para a fila na mesma sessão, com o motivo e o atraso.
 4. Gatilho vencido: **um** disparo mesmo com várias janelas perdidas (atraso em `delayMs`); o
    próximo horário é gravado antes de disparar (dois ticks não repetem a janela); agente pausado,
-   arquivado ou sem provisionamento descarta o disparo.
+   arquivado ou sem provisionamento descarta o disparo. Com **janela** (`from`/`to`, OPE-1): só
+   dispara se o horário agendado está in-janela; `nextAt` = `nextFireAt(trigger, now, now)` considera
+   **`now`, não `lastFiredAt`** e só recalcula para horário válido; **fora da janela não dispara e
+   não acumula** (próximo `das` do dia seguinte); **não exige `now` in-janela** (o horário agendado
+   é in-janela; um disparo único atrasado pela tick não é perdido).
 5. A fila de cada agente anda.
 
 ## Páginas

@@ -215,6 +215,17 @@ ele roda a fila das mesas não inicia, e ao terminar a fila é acionada.
 
 ### Método da prévia: Local ou GitHub Action
 
+**Endereço da prévia (`environment.previewHost`, OPE-1).** O link da mesa ("Prévia: http://<endereço>:<porta>",
+"Abrir prévia"), o teste de saúde e o `OPEX_PREVIEW_URL` saem desse campo da central (Ambiente). Num servidor
+remoto `localhost` só abre no próprio servidor, então o campo **recusa loopback** (`localhost`, `*.localhost`,
+`127.x.x.x`, `0.0.0.0`, `::1`; `isLoopbackHost`, `src/features/agentic/preview-host.ts`) com "Use o IP ou o domínio
+do servidor…", e só aceita vazio com a prévia desligada. O padrão da central nova é o host público do próprio
+Opex (`NEXT_PUBLIC_APP_URL`, depois `APP_URL`; `defaultPreviewHost`), sem IP fixo no código. Na leitura
+(`parseCentralConfig`), um `localhost` salvo antes vira esse padrão (ou vazio) sem perder o resto da configuração.
+Ao subir a prévia, endereço vazio ou loopback para a mesa com o erro "Configure o Endereço da prévia da central
+com o IP do servidor (Central › Ambiente)", antes de reservar a porta. Mesas antigas guardam o `previewUrl`
+anterior até o próximo build.
+
 **Marcação de prévia (OPE-147).** Os dois métodos injetam no `docker compose` da publicação
 `OPEX_PREVIEW=1` e `OPEX_PREVIEW_URL=http://<previewHost>:<porta>` — o mesmo endereço que a mesa usa
 para a prévia, inclusive na Builder Machine (`previewMarkerEnv`, `src/lib/preview-marker.ts`; Local: no

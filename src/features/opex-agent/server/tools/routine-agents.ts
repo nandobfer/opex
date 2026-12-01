@@ -30,7 +30,7 @@ const agentFields = {
     opencode: routineOpencodeEngineSchema.partial().optional().describe("Motor OpenCode: model (provedor/modelo), variant, agent, fallbacks (até 5 { model, variant }, tentados em ordem quando o modelo falha no provedor), enabledMcps (nomes do opencode.jsonc), enabledSkills (ids das skills globais/nativas do OpenCode no host; as demais ficam bloqueadas)"),
     confirmIrreversible: z.boolean().optional().describe("Pedir confirmação antes de ações irreversíveis (padrão: sim)"),
     limits: routineLimitsSchema.partial().optional().describe("concurrency, maxActiveMinutes, maxWaitingMinutes, maxTokens, maxLiveWaitMinutes (null = sem limite)"),
-    triggers: z.array(routineTriggerSchema).optional().describe("Gatilhos: interval, daily, weekly, once (YYYY-MM-DDTHH:mm, Brasília) e webhook"),
+    triggers: z.array(routineTriggerSchema).optional().describe("Gatilhos: interval (a cada N minutos/horas; com janela opcional from/to HH:mm Brasília 'das'/'às', ambos ou nenhum e às > das; só dispara dentro da janela, não cruza meia-noite), daily, weekly, once (YYYY-MM-DDTHH:mm, Brasília) e webhook"),
 }
 
 function mergeInput(base: RoutineAgentInput, patch: Partial<Record<keyof typeof agentFields, unknown>>): RoutineAgentInput {

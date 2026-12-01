@@ -407,6 +407,32 @@ describe('tick do agendador', () => {
     await runDueRoutineAgents(now)
     expect(runsOf(active._id)).toHaveLength(1)
   })
+
+  it('intervalo com janela (OPE-1): dispara dentro, um só, recalcula nextAt in-janela, fora da janela não dispara', async () => {
+    // a cada 15 min das 08:00 às 20:00 (Brasília); 2026-11-05 quinta. `now` = 09:15 BR = 12:15Z.
+    const trigger = { id: 't1', enabled: true, kind: 'interval', every: 15, unit: 'minutes', from: '08:00', to: '20:00' }
+    const now = new Date('2026-11-05T12:15:00Z') // 09:15 Brasília
+    const runsOf = (agentId: unknown) => holder.runs.docs.filter((doc) => String(doc.agentId) === String(agentId))
+    // agendado dentro da janela, vencido -> UMA execução
+    const active = seedAgent({ triggers: [{ trigger, nextAt: new Date('2026-11-05T12:15:00Z'), lastFiredAt: null }] })
+    await runDueRoutineAgents(now)
+    await flush()
+    expect(runsOf(active._id)).toHaveLength(1)
+    expect(runsOf(active._id)[0]).toMatchObject({ origin: 'schedule', triggerId: 't1' })
+    const state = holder.agents.docs.find((doc) => doc._id === active._id)!.triggers as { nextAt: Date; lastFiredAt: Date }[]
+    // nextAt recalculado in-janela a partir de agora; lastFiredAt=now
+    expect(state[0]!.nextAt.toISOString()).toBe('2026-11-05T12:30:00.000Z') // 09:30 Brasília
+    expect(state[0]!.lastFiredAt.toISOString()).toBe(now.toISOString())
+    // mesmo tick de novo não dispara a mesma janela
+    await runDueRoutineAgents(now)
+    expect(runsOf(active._id)).toHaveLength(1)
+
+    // agente com disparo agendado fora da janela -> não dispara
+    const outside = seedAgent({ slug: 'out', triggers: [{ trigger, nextAt: new Date('2026-11-06T01:00:00Z'), lastFiredAt: null }] }) // 22:00 BR fora da janela
+    await runDueRoutineAgents(new Date('2026-11-06T01:00:00Z'))
+    await flush()
+    expect(runsOf(outside._id)).toHaveLength(0)
+  })
 })
 
 describe('confirmação de ferramenta interceptada (motor Opex)', () => {

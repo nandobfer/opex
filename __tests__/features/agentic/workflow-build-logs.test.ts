@@ -188,7 +188,7 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect(mocks.beginSection).toHaveBeenCalledWith(id, UP)
     const input = mocks.runBuild.mock.calls[0]![0] as { run: string; jobId: string }
     // Marcação de prévia (OPE-147) no comando que o app executa.
-    expect(input.run).toBe(`cd '/home/u/app/worktrees/ope-88' && BUILDKIT_PROGRESS=plain OPEX_PREVIEW=1 OPEX_PREVIEW_URL='http://localhost:4015' ${UP}`)
+    expect(input.run).toBe(`cd '/home/u/app/worktrees/ope-88' && BUILDKIT_PROGRESS=plain OPEX_PREVIEW=1 OPEX_PREVIEW_URL='http://192.168.0.64:4015' ${UP}`)
     expect(input.jobId).toMatch(/^build-/)
     expect(appended()).toContain('#1 [internal] load build definition')
     expect(appended()).toContain('exit 0')
@@ -204,7 +204,7 @@ describe('workflow — build da prévia rodado pelo app', () => {
     const wb = await workbench({ port: null })
     await startBuildTurn(String(wb._id))
     await vi.waitFor(() => expect(mocks.allocatePort).toHaveBeenCalled())
-    expect(mocks.allocatePort.mock.calls[0]).toEqual([String(wb._id), 'localhost', { min: 6000, max: 6010 }, undefined])
+    expect(mocks.allocatePort.mock.calls[0]).toEqual([String(wb._id), '192.168.0.64', { min: 6000, max: 6010 }, undefined])
     // O turno termina antes do próximo caso (um turno ainda rodando contaminaria o build seguinte).
     await vi.waitFor(() => expect(mocks.settleBuild).toHaveBeenCalled())
   })
@@ -311,6 +311,19 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
     expect(mocks.runBuild).toHaveBeenCalledTimes(1)
     expect(mocks.settleBuild).toHaveBeenCalledWith(String(wb._id), 'failed', expect.stringContaining('tempo limite'))
+  })
+
+  it('OPE-1: endereço da prévia loopback ou vazio para a mesa com erro acionável, sem reservar porta nem rodar o build', async () => {
+    for (const previewHost of ['localhost', '127.0.0.1', '']) {
+      vi.clearAllMocks()
+      model.docs.length = 0
+      const config = localConfig()
+      mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: { ...config, environment: { ...config.environment, previewHost } } })
+      const wb = await workbench()
+      await expect(startBuildTurn(String(wb._id))).rejects.toThrow(/Endereço da prévia/)
+      expect(mocks.allocatePort).not.toHaveBeenCalled()
+      expect(mocks.runBuild).not.toHaveBeenCalled()
+    }
   })
 
   it('falha no registro do build não derruba o build', async () => {

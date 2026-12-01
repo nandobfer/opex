@@ -1,7 +1,7 @@
 "use client"
 
 import { Controller, useWatch, type UseFormReturn } from "react-hook-form"
-import { Trash2 } from "lucide-react"
+import { Trash2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DatePicker } from "@/components/ui/date-picker"
 import { Field } from "@/components/ui/field"
@@ -52,13 +52,38 @@ export function RoutineTriggerRow({ form, index, onRemove, webhookUrl }: { form:
                 </Button>
             </div>
             {trigger.kind === "interval" && (
-                <div className={FORM_GRID}>
-                    <Field id={`${prefix}-every`} label="Intervalo" error={errors?.every?.message}>
-                        <Input id={`${prefix}-every`} type="number" min={1} value={trigger.every} onChange={(event) => setTrigger({ ...trigger, every: Number(event.target.value) })} />
-                    </Field>
-                    <Field id={`${prefix}-unit`} label="Unidade">
-                        <OptionTabs id={`${prefix}-unit`} aria-label="Unidade" className="w-full" options={UNIT_OPTIONS} value={trigger.unit} onChange={(unit) => setTrigger({ ...trigger, unit })} />
-                    </Field>
+                <div className="space-y-3">
+                    <div className={FORM_GRID}>
+                        <Field id={`${prefix}-every`} label="Intervalo" error={errors?.every?.message}>
+                            <Input id={`${prefix}-every`} type="number" min={1} value={trigger.every} onChange={(event) => setTrigger({ ...trigger, every: Number(event.target.value) })} />
+                        </Field>
+                        <Field id={`${prefix}-unit`} label="Unidade">
+                            <OptionTabs id={`${prefix}-unit`} aria-label="Unidade" className="w-full" options={UNIT_OPTIONS} value={trigger.unit} onChange={(unit) => setTrigger({ ...trigger, unit })} />
+                        </Field>
+                    </div>
+                    {/* Janela opcional (OPE-1, horário de Brasília): só dispara das/às, inclusive; ambos ou nenhum. */}
+                    <div className={FORM_GRID}>
+                        <Field id={`${prefix}-from`} label="Das (opcional)" error={errors?.from?.message}>
+                            <div className="flex items-center gap-1">
+                                <TimePicker id={`${prefix}-from`} step={5} value={trigger.from ?? ""} onChange={(time) => setTrigger({ ...trigger, from: time || undefined })} aria-label="Das" className="w-full flex-1" placeholder="Sem janela" />
+                                {trigger.from && (
+                                    <Button type="button" variant="ghost" size="icon" aria-label="Limpar 'das'" onClick={() => setTrigger({ ...trigger, from: undefined })}>
+                                        <X className="h-4 w-4" aria-hidden />
+                                    </Button>
+                                )}
+                            </div>
+                        </Field>
+                        <Field id={`${prefix}-to`} label="Às (opcional)" error={errors?.to?.message}>
+                            <div className="flex items-center gap-1">
+                                <TimePicker id={`${prefix}-to`} step={5} value={trigger.to ?? ""} onChange={(time) => setTrigger({ ...trigger, to: time || undefined })} aria-label="Às" className="w-full flex-1" placeholder="Sem janela" />
+                                {trigger.to && (
+                                    <Button type="button" variant="ghost" size="icon" aria-label="Limpar 'às'" onClick={() => setTrigger({ ...trigger, to: undefined })}>
+                                        <X className="h-4 w-4" aria-hidden />
+                                    </Button>
+                                )}
+                            </div>
+                        </Field>
+                    </div>
                 </div>
             )}
             {(trigger.kind === "daily" || trigger.kind === "weekly") && (

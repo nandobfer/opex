@@ -2,6 +2,7 @@ import { z } from "zod"
 import { colorValueSchema } from "@/lib/colors"
 import { AGENT_ROLES, FORK_DONE_POLICIES, FORK_INTEGRATION_TARGETS, FORK_MODES, LIVE_CHAT_POLICIES, MANUAL_STAGES, PREVIEW_PORT_MAX, PREVIEW_PORT_MIN, WORKBENCH_MODEL_ROLES, type AgentRole, type WorkbenchModelRole } from "./constants"
 import { AGENTIC_FILES_PER_MESSAGE } from "./files"
+import { defaultPreviewHost, isLoopbackHost, LOOPBACK_PREVIEW_HOST_MESSAGE } from "./preview-host"
 
 import { addFallbackIssues, fallbackListSchema } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 
@@ -226,7 +227,8 @@ export const centralConfigSchema = z.object({
             .max(100, "Máximo 100 caracteres")
             .regex(/^([A-Za-z0-9][A-Za-z0-9._-]*)?$/, "Nome de builder inválido"),
         portEnvVar: z.string().trim().min(1, "Informe a variável").max(60).regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Nome de variável inválido"),
-        previewHost: z.string().trim().min(1, "Informe o endereço").max(200).regex(/^[A-Za-z0-9.-]+$/, "Informe só o host (ex.: localhost ou 192.168.0.64)"),
+        // Vazio só é aceito com a prévia desligada (conferido no `superRefine` da central); loopback nunca (OPE-1).
+        previewHost: z.string().trim().max(200).regex(/^([A-Za-z0-9.-]+)?$/, "Informe só o host (ex.: 192.168.0.64)"),
         healthPath: z.string().trim().max(200).regex(/^(\/.*)?$/, "Comece com /"),
         buildTimeoutMinutes: z.number({ error: "Informe um número" }).int().min(2, "Mínimo 2").max(120, "Máximo 120"),
         /**
@@ -285,6 +287,12 @@ export const centralConfigSchema = z.object({
     if (!value.environment.inheritPorts && value.environment.previewPortMin > value.environment.previewPortMax) {
         ctx.addIssue({ code: "custom", path: ["environment", "previewPortMax"], message: "A porta final deve ser maior ou igual à inicial" })
     }
+    // Numa máquina remota `localhost` não abre fora do servidor: o endereço da prévia é o IP (ou domínio) do servidor.
+    if (isLoopbackHost(value.environment.previewHost)) {
+        ctx.addIssue({ code: "custom", path: ["environment", "previewHost"], message: LOOPBACK_PREVIEW_HOST_MESSAGE })
+    } else if (value.environment.publishPreview && !value.environment.previewHost) {
+        ctx.addIssue({ code: "custom", path: ["environment", "previewHost"], message: "Informe o endereço" })
+    }
     if (value.git.autoMerge && value.git.prDraft) {
         ctx.addIssue({ code: "custom", path: ["git", "autoMerge"], message: "O merge automático não combina com abrir o PR como rascunho: desligue uma das opções" })
     }
@@ -317,7 +325,7 @@ export function defaultCentralConfig(sessionDirectory: string): CentralConfig {
             setupCommands: "",
             validateCommands: "",
         },
-        environment: { previewMethod: "local", githubWorkflow: "preview.yml", previewService: "app", composeFile: "", composeServices: [], dockerBuilder: "", portEnvVar: "PORT", previewHost: "localhost", healthPath: "/", buildTimeoutMinutes: 20, backupDatabase: true, publishPreview: true, planAfterRefinement: false, inheritPorts: true, previewPortMin: PREVIEW_PORT_MIN, previewPortMax: PREVIEW_PORT_MAX },
+        environment: { previewMethod: "local", githubWorkflow: "preview.yml", previewService: "app", composeFile: "", composeServices: [], dockerBuilder: "", portEnvVar: "PORT", previewHost: defaultPreviewHost(), healthPath: "/", buildTimeoutMinutes: 20, backupDatabase: true, publishPreview: true, planAfterRefinement: false, inheritPorts: true, previewPortMin: PREVIEW_PORT_MIN, previewPortMax: PREVIEW_PORT_MAX },
         // Central nova herda os padrões globais de fila e movimentação (a personalização é explícita).
         columns: { inheritQueue: true, inheritMovement: true, queue: null, onStart: null, onPr: null, onDone: null },
         cleanup: { teardownEnvironment: true, removeWorktree: true, deleteBranch: true },

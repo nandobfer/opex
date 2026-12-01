@@ -30,6 +30,61 @@ export function brasiliaParts(date: Date): { year: number; month: number; day: n
 
 const parseTime = (time: string) => time.split(":").map(Number) as [number, number]
 
+/** `HH:mm` → minutos do dia (0..1439). */
+function timeToMinutes(time: string): number {
+    const [hours, minutes] = parseTime(time)
+    return hours * 60 + minutes
+}
+
+/** Gatilho de intervalo (`kind: "interval"`). */
+type IntervalTrigger = Extract<RoutineTrigger, { kind: "interval" }>
+
+/** Janela (`from`/`to`, OPE-1) presente e válida? `from`/`to` `HH:mm`; sem janela → 24h. */
+export function hasWindow(trigger: IntervalTrigger): boolean {
+    return trigger.from !== undefined && trigger.from !== "" && trigger.to !== undefined && trigger.to !== ""
+}
+
+/** Minutos da janela `[from, to]`. */
+function windowBounds(trigger: IntervalTrigger): { fromMin: number; toMin: number } {
+    return { fromMin: timeToMinutes(trigger.from!), toMin: timeToMinutes(trigger.to!) }
+}
+
+/** Passo em minutos (`every` minutos/horas). */
+function stepMinutes(trigger: IntervalTrigger): number {
+    return trigger.every * (trigger.unit === "hours" ? 60 : 1)
+}
+
+/**
+ * `true` se `date` cai dentro da janela `[from, to]` (inclusivo nos extremos), no horário de Brasília.
+ * Só vale com `hasWindow`; sem janela, sempre `true`.
+ */
+export function isInWindow(trigger: IntervalTrigger, date: Date): boolean {
+    if (!hasWindow(trigger)) return true
+    const { fromMin, toMin } = windowBounds(trigger)
+    const p = brasiliaParts(date)
+    const minutes = p.hours * 60 + p.minutes
+    return minutes >= fromMin && minutes <= toMin
+}
+
+/**
+ * Próximo disparo in-janela estritamente depois de `after` (OPE-1). Grade **diária ancorada em `from`**;
+ * disparos em `from`, `from + step`, … até `to` (inclusivo se `(to − from) % step == 0`); reinicia a cada dia;
+ * ignora `lastFiredAt`, considera `now` (`after`); após `to`/fim de janela → `from` do dia seguinte; Brasília.
+ */
+export function nextWindowedSlot(trigger: IntervalTrigger, after: Date): Date | null {
+    const step = stepMinutes(trigger)
+    const { fromMin, toMin } = windowBounds(trigger)
+    const afterMs = after.getTime()
+    const base = brasiliaParts(after)
+    for (let offset = 0; offset <= 400; offset++) {
+        for (let min = fromMin; min <= toMin; min += step) {
+            const candidate = brasiliaToUtc(base.year, base.month, base.day + offset, Math.floor(min / 60), min % 60)
+            if (candidate.getTime() > afterMs) return candidate
+        }
+    }
+    return null
+}
+
 /** `YYYY-MM-DDTHH:mm` de Brasília → instante; inválida → `null`. */
 export function parseBrasiliaLocal(value: string): Date | null {
     const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value)
@@ -67,6 +122,8 @@ export function nextFireAt(trigger: RoutineTrigger, after: Date, lastFiredAt: Da
     switch (trigger.kind) {
         case "interval": {
             const step = trigger.every * (trigger.unit === "hours" ? 3_600_000 : 60_000)
+            // OPE-1: com janela (`from`/`to`), grade diária ancorada em `from`, considera `now`, ignora `lastFiredAt`.
+            if (hasWindow(trigger)) return nextWindowedSlot(trigger, after)
             const anchor = lastFiredAt ?? after
             const next = new Date(anchor.getTime() + step)
             return next.getTime() > after.getTime() ? next : new Date(after.getTime() + step)
@@ -97,6 +154,8 @@ export interface DueFire {
 export function dueFire(trigger: RoutineTrigger, scheduledAt: Date | null, now: Date): DueFire | null {
     if (!trigger.enabled || !scheduledAt || trigger.kind === "webhook") return null
     if (scheduledAt.getTime() > now.getTime()) return null
+    // OPE-1: com janela, só dispara se o horário agendado está dentro dela; `nextAt` considera `now`, não `lastFiredAt`.
+    if (trigger.kind === "interval" && hasWindow(trigger) && !isInWindow(trigger, scheduledAt)) return null
     const delayMs = Math.max(0, now.getTime() - scheduledAt.getTime())
     const nextAt = trigger.kind === "once" ? null : nextFireAt(trigger, now, now)
     return { delayMs, nextAt }
@@ -106,8 +165,11 @@ export function dueFire(trigger: RoutineTrigger, scheduledAt: Date | null, now: 
 export function describeTrigger(trigger: RoutineTrigger): string {
     const WEEKDAYS = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"]
     switch (trigger.kind) {
-        case "interval":
-            return `A cada ${trigger.every} ${trigger.unit === "hours" ? (trigger.every === 1 ? "hora" : "horas") : "min"}`
+        case "interval": {
+            const base = `A cada ${trigger.every} ${trigger.unit === "hours" ? (trigger.every === 1 ? "hora" : "horas") : "min"}`
+            // OPE-1: janela "das–às" (Brasília), ex.: "A cada 15 min (08:00–20:00)".
+            return hasWindow(trigger) ? `${base} (${trigger.from}–${trigger.to})` : base
+        }
         case "daily":
             return `Diário às ${trigger.time}`
         case "weekly":

@@ -67,6 +67,7 @@ import { claimAgenticFiles, transferAgenticFiles, deleteWorkbenchFiles, fileDtos
 import { agenticDownloadDir, withAttachmentsSection } from "../files"
 import { withWorkbenchContext } from "../workbench-context"
 import { isPlanText, NOT_A_PLAN_MESSAGE } from "../plan-text"
+import { EMPTY_PREVIEW_HOST_MESSAGE, isLoopbackHost, LOOPBACK_PREVIEW_HOST_MESSAGE } from "../preview-host"
 import { syncWorkbenchContext, type WorkbenchTurnContext } from "./workbench-context"
 import { registerWorkbenchMcpAt } from "./workbench-mcp/register"
 import { lookupOpencodeSession, OpencodeLookupAbortedError } from "@/lib/ai/opencode-sessions"
@@ -1591,6 +1592,9 @@ async function prepareBuildTurn(loaded: Loaded, method: "local" | "github"): Pro
     const id = String(loaded.doc._id)
     const env = loaded.config.environment
     const ctx = contextOf(loaded)
+    // O link da prévia sai do "Endereço da prévia" da central: sem endereço, ou com loopback, ele não abre fora do servidor.
+    if (!env.previewHost.trim()) throw new Error(EMPTY_PREVIEW_HOST_MESSAGE)
+    if (isLoopbackHost(env.previewHost)) throw new Error(`${LOOPBACK_PREVIEW_HOST_MESSAGE} ${EMPTY_PREVIEW_HOST_MESSAGE}`)
     // Builder Machine: com o túnel aberto o build local vai para o Docker do PC. A prévia no GitHub
     // Action fica sempre no servidor (derruba a prévia anterior que estava no PC).
     const local = await localDockerHooks()

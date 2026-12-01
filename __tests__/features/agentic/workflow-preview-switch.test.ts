@@ -188,11 +188,11 @@ describe('desligar "Gerar prévia"', () => {
 
     expect(mocks.runBuild).toHaveBeenCalledTimes(1)
     expect(stages().at(-1)).toBe('opening_pr')
-    expect(doc(wb._id).previewUrl).toBe('http://localhost:4010')
+    expect(doc(wb._id).previewUrl).toBe('http://192.168.0.64:4010')
   })
 
   it('com a prévia pronta: fica como está (vale na próxima implementação)', async () => {
-    const wb = await workbench({ stage: 'preview', previewUrl: 'http://localhost:4010', previewHealthy: true })
+    const wb = await workbench({ stage: 'preview', previewUrl: 'http://192.168.0.64:4010', previewHealthy: true })
     await setWorkbenchPreview(wb._id, { enabled: false })
     expect(doc(wb._id).stage).toBe('preview')
     expect(mocks.runTurn).not.toHaveBeenCalled()
@@ -255,7 +255,7 @@ describe('"Gerar prévia": bordas', () => {
 
 describe('"Gerar nova prévia"', () => {
   it('na prévia pronta: volta à fila do build sem replanejar nem revisar de novo, audita e avisa quem pediu', async () => {
-    const wb = await workbench({ stage: 'preview', previewUrl: 'http://localhost:4010', previewHealthy: true })
+    const wb = await workbench({ stage: 'preview', previewUrl: 'http://192.168.0.64:4010', previewHealthy: true })
     await rebuildPreview(wb._id, 'Fork 2')
 
     expect(doc(wb._id).stage).toBe('build_queued')
@@ -269,7 +269,7 @@ describe('"Gerar nova prévia"', () => {
   it('central no limite: aguarda vaga e entra na fila do build quando a vaga chega', async () => {
     mocks.loadCentral.mockResolvedValue(centralWith({ maxConcurrent: 1 }))
     await workbench({ stage: 'implementing', runState: 'running' })
-    const wb = await workbench({ stage: 'preview', previewUrl: 'http://localhost:4010' })
+    const wb = await workbench({ stage: 'preview', previewUrl: 'http://192.168.0.64:4010' })
     const dto = await rebuildPreview(wb._id)
 
     expect(doc(wb._id).stage).toBe('preview')

@@ -98,7 +98,7 @@ export function EnvironmentSection({ form, centralId }: { form: CentralForm; cen
                                         <Input id="central-env-port-var" className="font-mono" {...form.register("environment.portEnvVar")} aria-invalid={errors?.portEnvVar ? true : undefined} />
                                     </Field>
                                     <Field id="central-env-host" label="Endereço da prévia" error={errors?.previewHost?.message}>
-                                        <Input id="central-env-host" className="font-mono" placeholder="localhost ou 192.168.0.64" {...form.register("environment.previewHost")} aria-invalid={errors?.previewHost ? true : undefined} />
+                                        <Input id="central-env-host" className="font-mono" placeholder="IP do servidor (ex.: 192.168.0.64)" {...form.register("environment.previewHost")} aria-invalid={errors?.previewHost ? true : undefined} />
                                     </Field>
                                     <Field id="central-env-health" label="Caminho do teste de saúde" error={errors?.healthPath?.message}>
                                         <Input id="central-env-health" className="font-mono" placeholder="/" {...form.register("environment.healthPath")} aria-invalid={errors?.healthPath ? true : undefined} />
@@ -124,7 +124,7 @@ export function EnvironmentSection({ form, centralId }: { form: CentralForm; cen
                                     />
                                 </div>
                                 <p className="mt-4 text-xs text-muted-foreground">
-                                    O botão &quot;Abrir prévia&quot; usa http://{env.previewHost || "localhost"}:&lt;porta&gt;. Abrindo o app de outra máquina, use o IP do servidor, não localhost.{local ? " Sem serviços do compose, o build sobe todos; com serviços, sobe só eles e as dependências deles." : ""}
+                                    O botão &quot;Abrir prévia&quot; usa http://{env.previewHost || "<endereço>"}:&lt;porta&gt;. Use o IP do servidor: localhost não abre fora dele.{local ? " Sem serviços do compose, o build sobe todos; com serviços, sobe só eles e as dependências deles." : ""}
                                 </p>
                             </motion.div>
                         ) : (

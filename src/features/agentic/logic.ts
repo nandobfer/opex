@@ -2,6 +2,7 @@ import { LEGACY_PREVIEW_PORT_MAX, LEGACY_PREVIEW_PORT_MIN, MANUAL_STAGES, PREVIE
 import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import { REFINEMENT_IN_PROGRESS_REASON } from "@/features/refinement/constants"
 import { normalizeColor } from "@/lib/colors"
+import { defaultPreviewHost, isLoopbackHost } from "./preview-host"
 import { modelChainOf } from "@nandobfer/integracoes/ia/agents"
 import { centralConfigSchema, DEFAULT_AGENTIC_CI, defaultCentralConfig, type AgentConfig, type AgenticCi, type AgenticColumns, type AgenticPorts, type AgenticSettings, type CentralConfig } from "./schemas"
 
@@ -174,7 +175,7 @@ export function parseCentralConfig(raw: unknown, sessionDirectory = "/"): Centra
         agents: { ...base.agents, ...value.agents },
         // Correção de CI: central sem valor próprio (anterior à OPE-81) herda o padrão global.
         git: { ...base.git, ...value.git, inheritCi: typeof value.git?.inheritCi === "boolean" ? value.git.inheritCi : value.git?.fixCi === undefined },
-        environment: { ...base.environment, ...value.environment, ...savedPorts(raw) },
+        environment: { ...base.environment, ...value.environment, ...savedPorts(raw), previewHost: savedPreviewHost(value.environment?.previewHost, base.environment.previewHost) },
         // Colunas: valores salvos são preservados como personalização (centrais antigas continuam como
         // estão); só o que foi explicitamente salvo herda o padrão global (`inheritQueue`/`inheritMovement`).
         columns: {
@@ -191,7 +192,18 @@ export function parseCentralConfig(raw: unknown, sessionDirectory = "/"): Centra
         instructions: { ...base.instructions, ...value.instructions },
     }
     const parsed = centralConfigSchema.safeParse(merged)
-    return parsed.success ? parsed.data : base
+    if (parsed.success) return parsed.data
+    // Só o endereço da prévia está vazio (nenhum host público conhecido): o resto da configuração é preservado e a mesa
+    // avisa ao subir a prévia (a tela da central pede o endereço).
+    const onlyPreviewHost = parsed.error.issues.every((issue) => issue.path.join(".") === "environment.previewHost")
+    return onlyPreviewHost ? (merged as CentralConfig) : base
+}
+
+/** Endereço da prévia salvo: loopback (`localhost`…) de versões antigas vira o padrão (host público do Opex) ou vazio. */
+function savedPreviewHost(saved: unknown, fallback: string): string {
+    if (typeof saved !== "string") return fallback
+    const host = saved.trim()
+    return isLoopbackHost(host) ? (defaultPreviewHost() || "") : host
 }
 
 /** Chat durante a execução efetivo: a central liga/desliga só nela ou segue o padrão global. */

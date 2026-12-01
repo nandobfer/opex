@@ -234,7 +234,7 @@ describe('prévia GitHub Action', () => {
     await waitForStage('preview')
     expect(model.docs[0]!.buildQueuedAt ?? null).toBeNull()
     expect(model.docs[0]!.previewBuild).toMatchObject({ method: 'github', statePath: expect.stringContaining('remote-preview-') })
-    expect(model.docs[0]!.previewUrl).toBe('http://localhost:4010')
+    expect(model.docs[0]!.previewUrl).toBe('http://192.168.0.64:4010')
     expect(model.docs[0]!.pr).toBeNull()
     expect(mocks.runTurn.mock.calls.map(([, r]) => r.stage)).toEqual(['implementing', 'building'])
     // O agente só prepara (commit); quem roda o script da prévia remota é o app (aba Build).

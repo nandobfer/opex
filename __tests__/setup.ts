@@ -10,6 +10,10 @@ process.env.MONGODB_URI ??= 'mongodb://localhost:27017/opex-test'
 // padrões dos campos, e nada tenta conectar ao Mongo (ver `src/lib/integrations/runtime.ts`).
 process.env.OPEX_INTEGRATIONS_STORE ??= 'memory'
 
+// "Endereço da prévia" padrão das centrais (`defaultPreviewHost`): o host público do próprio Opex. Nos testes é um
+// IP de servidor fictício (nunca localhost: a central recusa loopback). ??= respeita um valor real do ambiente.
+process.env.NEXT_PUBLIC_APP_URL ??= 'http://192.168.0.64:3100'
+
 // O runtime da central é criado pelo `src/lib/integrations/runtime.ts` (no app, o `instrumentation.ts`
 // o importa no boot). Num teste que alcança o servidor da biblioteca, ele é ligado antes de cada caso —
 // por import dinâmico, depois dos `vi.mock` do arquivo, que então valem para as dependências injetadas.

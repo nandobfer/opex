@@ -19,8 +19,39 @@ const LOCAL_DATETIME = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/
 
 const triggerBase = { id: z.string().trim().min(1).max(40), enabled: z.boolean() }
 
+/** Horário `HH:mm`. */
+const timeSchema = z.string().regex(TIME, "Horário inválido (HH:mm)")
+
+/** `HH:mm` → minutos do dia (0..1439). */
+const timeToMinutes = (time: string): number => {
+    const [hours, minutes] = time.split(":").map(Number)
+    return (hours ?? 0) * 60 + (minutes ?? 0)
+}
+
+export const INTERVAL_WINDOW_BOTH_MESSAGE = "Informe 'das' e 'às' juntos (ambos os horários) ou deixe os dois vazios"
+export const INTERVAL_WINDOW_ORDER_MESSAGE = "'Às' deve ser maior que 'das' (a janela não pode cruzar a meia-noite)"
+
 export const routineTriggerSchema = z.discriminatedUnion("kind", [
-    z.object({ ...triggerBase, kind: z.literal("interval"), every: z.number({ error: "Informe o intervalo" }).int("Use um número inteiro").min(1, "Mínimo de 1").max(10_000, "Intervalo grande demais"), unit: z.enum(["minutes", "hours"]) }),
+    z
+        .object({
+            ...triggerBase,
+            kind: z.literal("interval"),
+            every: z.number({ error: "Informe o intervalo" }).int("Use um número inteiro").min(1, "Mínimo de 1").max(10_000, "Intervalo grande demais"),
+            unit: z.enum(["minutes", "hours"]),
+            /** Janela opcional (OPE-1, horário de Brasília, `HH:mm`): `das`. Ambos ou nenhum. */
+            from: timeSchema.optional(),
+            /** Janela opcional (OPE-1, horário de Brasília, `HH:mm`): `às`. Inclusivo se alinhado; `às > das`. */
+            to: timeSchema.optional(),
+        })
+        .superRefine((value, ctx) => {
+            const hasFrom = value.from !== undefined && value.from !== ""
+            const hasTo = value.to !== undefined && value.to !== ""
+            if (hasFrom !== hasTo) {
+                ctx.addIssue({ code: "custom", path: hasFrom ? ["to"] : ["from"], message: INTERVAL_WINDOW_BOTH_MESSAGE })
+            } else if (hasFrom && hasTo && timeToMinutes(value.to!) <= timeToMinutes(value.from!)) {
+                ctx.addIssue({ code: "custom", path: ["to"], message: INTERVAL_WINDOW_ORDER_MESSAGE })
+            }
+        }),
     z.object({ ...triggerBase, kind: z.literal("daily"), time: z.string().regex(TIME, "Horário inválido (HH:mm)") }),
     z.object({
         ...triggerBase,
