@@ -147,11 +147,16 @@ async function reconcile(doc: IAgenticWorkbench): Promise<IAgenticWorkbench> {
     }
     if (doc.runState !== "running" || isWorkbenchActive(id)) return doc
     const adversarial = asStage(doc.stage) === "adversarial_review"
+    const sentinel = asStage(doc.stage) === "plan_triage" || asStage(doc.stage) === "sentinel_review"
     const error = adversarial
         ? "A revisão adversária foi perdida neste app (o app reiniciou durante a rodada). Tente novamente ou siga mesmo assim."
-        : "A execução foi perdida neste app (o app reiniciou durante a etapa). Tente novamente ou reconecte se o agente ainda estiver rodando."
+        : sentinel
+          ? "A avaliação do Agente Sentinela foi perdida neste app (o app reiniciou). Tente novamente ou siga sem o Sentinela."
+          : "A execução foi perdida neste app (o app reiniciou durante a etapa). Tente novamente ou reconecte se o agente ainda estiver rodando."
     // A rodada do adversário que estava "revisando" vira falha (o "Tentar novamente" repete a mesma rodada).
     if (adversarial) await (await adversaryModule()).failOrphanReviews(id, error).catch(() => undefined)
+    // Agente Sentinela: a avaliação "avaliando" vira falha; a mesa nunca trava (Tentar novamente / Seguir sem o Sentinela).
+    if (sentinel) await (await sentinelModule()).failOrphanEvaluations(id, error).catch(() => undefined)
     await AgenticWorkbench.updateOne({ _id: doc._id, runState: "running" }, { $set: { runState: "interrupted", error, pendingPermissions: [], pendingForms: [] } })
     await syncWorkbenchTimer(String(doc._id))
     return { ...doc, runState: "interrupted", error, pendingPermissions: [], pendingForms: [] }
@@ -166,7 +171,9 @@ async function workbenchDto(doc: IAgenticWorkbench): Promise<WorkbenchDto> {
     const adversary = await adversaryModule()
     const adversarial = await adversary.adversaryApplies(doc.centralId)
     const models = await workbenchModels(doc, adversarial ? { agent: await adversary.adversaryAgent() } : undefined)
-    return toWorkbenchDto(doc, await buildQueuePosition(id), doc.pendingTurn ? await slotQueuePosition(id) : null, models, await liveChatEnabled(doc.centralId), adversarial, await (await architectModule()).workbenchArchitect(doc))
+    const sentinel = await sentinelModule()
+    const sentinelSummary = await sentinel.workbenchSentinelSummary(id, await sentinel.sentinelApplies(doc.centralId))
+    return toWorkbenchDto(doc, await buildQueuePosition(id), doc.pendingTurn ? await slotQueuePosition(id) : null, models, await liveChatEnabled(doc.centralId), adversarial, await (await architectModule()).workbenchArchitect(doc), sentinelSummary)
 }
 
 export async function getWorkbench(id: string): Promise<WorkbenchDto> {
@@ -314,6 +321,10 @@ const forksModule = () => import("./forks")
 /** Agente Adversário (import dinâmico: só carrega quando a mesa chega ao fim da implementação; uma vez por processo). */
 let adversaryImport: Promise<typeof import("@/features/adversarial-agent/server/workflow-hook")> | null = null
 const adversaryModule = () => (adversaryImport ??= import("@/features/adversarial-agent/server/workflow-hook"))
+
+/** Agente Sentinela (OPE-232; import dinâmico, uma vez por processo): triagem do plano e conferência de desvios. */
+let sentinelImport: Promise<typeof import("@/features/sentinel-agent/server/workflow-hook")> | null = null
+const sentinelModule = () => (sentinelImport ??= import("@/features/sentinel-agent/server/workflow-hook"))
 
 /** Agente Arquiteto (import dinâmico, uma vez por processo): paralelo à mesa, nunca muda o estado dela. */
 let architectImport: Promise<typeof import("@/features/architect-agent/server/workflow-hook")> | null = null
@@ -502,11 +513,24 @@ async function skipsPreview(id: string): Promise<boolean> {
     return asAgenticFlow(fresh?.agenticFlow) === "auto_pr"
 }
 
+/**
+ * Agente Sentinela (OPE-232, D5): a seção "Revisão humana" (trechos de nota alta) entra no pedido do PR. Nunca
+ * bloqueia: sem o Sentinela ou com falha, o pedido segue como está.
+ */
+async function withHumanReview(id: string, text: string): Promise<string> {
+    try {
+        const sentinel = await sentinelModule()
+        return text + sentinel.humanReviewPrSection(await sentinel.humanReviewFor(id))
+    } catch {
+        return text
+    }
+}
+
 /** Turno que publica no PR sem prévia (abre o PR ou, se já existe, atualiza e comenta). */
-function autoPrTurn(loaded: Loaded): TurnPlan {
+async function autoPrTurn(loaded: Loaded): Promise<TurnPlan> {
     const { doc, config } = loaded
     const pr = doc.pr && doc.pr.state === "open" ? { number: doc.pr.number, url: doc.pr.url } : null
-    return { stage: "opening_pr", text: prPrompt(config, contextOf(loaded), { code: doc.taskCode, title: doc.taskTitle }, pr, { fromPreview: false }) }
+    return { stage: "opening_pr", text: await withHumanReview(String(doc._id), prPrompt(config, contextOf(loaded), { code: doc.taskCode, title: doc.taskTitle }, pr, { fromPreview: false })) }
 }
 
 /**
@@ -522,7 +546,7 @@ async function afterImplementation(loaded: Loaded): Promise<TurnPlan | null> {
     if (isPluginDoc(doc)) return afterPluginImplementation(loaded)
     if (await skipsPreview(id)) {
         notice("Geração de prévia desligada: pulando a prévia e publicando no Pull Request.")
-        return autoPrTurn(loaded)
+        return await autoPrTurn(loaded)
     }
     if (config.environment.previewMethod === "github") {
         notice("Implementação concluída. Iniciando testes e build no GitHub, sem fila local.")
@@ -557,10 +581,22 @@ async function afterPluginImplementation(loaded: Loaded): Promise<TurnPlan | nul
 }
 
 /**
- * Implementação concluída: o Agente Adversário revisa com contexto limpo antes da prévia/PR (a
- * resposta do implementador segue no turno: traz as contestações de uma correção); sem ele, segue.
+ * Implementação concluída: com o Agente Sentinela (OPE-232), a conferência de desvios vem primeiro; depois
+ * (ou sem ele) segue `afterSentinel`.
  */
 async function implementationDone(loaded: Loaded, implementerText: string): Promise<TurnPlan | null> {
+    if (await (await sentinelModule()).sentinelApplies(loaded.doc.centralId)) {
+        publishWorkbenchEvent(String(loaded.doc._id), { type: "notice", level: "info", message: "Implementação concluída. O Agente Sentinela vai conferir se o código segue o plano aprovado." })
+        return { stage: "sentinel_review", text: implementerText }
+    }
+    return afterSentinel(loaded, implementerText)
+}
+
+/**
+ * Depois da conferência do Sentinela (ou sem ela): o Agente Adversário revisa com contexto limpo antes da
+ * prévia/PR (a resposta do implementador segue no turno: traz as contestações de uma correção); sem ele, segue.
+ */
+async function afterSentinel(loaded: Loaded, implementerText: string): Promise<TurnPlan | null> {
     if (await (await adversaryModule()).adversaryApplies(loaded.doc.centralId)) {
         publishWorkbenchEvent(String(loaded.doc._id), { type: "notice", level: "info", message: "Implementação concluída. O agente adversário vai revisar o código antes de seguir." })
         return { stage: "adversarial_review", text: implementerText }
@@ -731,7 +767,7 @@ export async function setWorkbenchPreview(id: string, input: WorkbenchPreviewInp
     if (!input.enabled) {
         if (stage === "build_queued" && idle) {
             notice("Geração de prévia desligada: a mesa saiu da fila do build e vai publicar no Pull Request.")
-            await launchTurn(current, autoPrTurn(current), { extraSet: { buildQueuedAt: null } })
+            await launchTurn(current, await autoPrTurn(current), { extraSet: { buildQueuedAt: null } })
         } else if (stage === "building") {
             notice("Geração de prévia desligada: o build em andamento termina e a mesa publica no Pull Request sem parar na prévia.")
         } else if (stage === "preview") {
@@ -835,7 +871,7 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         .finally(() => {
             clearWorkbenchActive(id, controller)
             // Terminou um build (liberou a vaga) ou uma implementação/revisão adversária (entrou na fila): avalia a fila do build.
-            if (turn.stage === "building" || turn.stage === "implementing" || turn.stage === "adversarial_review") pumpBuildQueue()
+            if (turn.stage === "building" || turn.stage === "implementing" || turn.stage === "adversarial_review" || turn.stage === "sentinel_review") pumpBuildQueue()
         })
 }
 
@@ -850,9 +886,10 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
         if (turn !== first) await update(loaded.doc, { stage: turn.stage, runState: "running", error: null, lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text }, heartbeatAt: new Date() })
         let next: TurnPlan | null = null
         // Agente Adversário: a revisão roda numa sessão própria (contexto limpo), fora da sessão da mesa.
-        if (turn.stage === "adversarial_review") {
+        // Agente Sentinela (OPE-232): triagem e conferência rodam no servidor do app, fora da sessão da mesa.
+        if (turn.stage === "adversarial_review" || turn.stage === "plan_triage" || turn.stage === "sentinel_review") {
             try {
-                next = await adversarialTurn(loaded, turn, controller)
+                next = turn.stage === "adversarial_review" ? await adversarialTurn(loaded, turn, controller) : turn.stage === "plan_triage" ? await sentinelTriageTurn(loaded, controller) : await sentinelReviewTurn(loaded, turn, controller)
             } catch (error) {
                 log.error(`${WORKBENCH_STAGE_LABELS[turn.stage]}: falhou`, error, { workbenchId: id })
                 await prepareHub(id)
@@ -1172,7 +1209,7 @@ async function afterBuild(client: OpencodeClient, loaded: Loaded): Promise<TurnP
     if (asAgenticFlow(fresh.agenticFlow) === "auto_pr") {
         await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewUrl, previewHealthy: healthy } })
         notice("info", "Geração de prévia desligada: publicando no Pull Request sem parar na prévia.")
-        return autoPrTurn(loaded)
+        return await autoPrTurn(loaded)
     }
     await update(doc, { stage: "preview", runState: "idle", previewUrl, previewHealthy: healthy })
     pumpQueue(doc.centralId)
@@ -1325,6 +1362,8 @@ async function adversarialTurn(loaded: Loaded, turn: TurnPlan, controller: Abort
             return afterImplementation(fresh)
         case "fix":
             notice("warn", outcome.message)
+            // Agente Sentinela: na correção do Adversário, só o diff da correção é conferido.
+            await markSentinelFixScope(fresh.doc)
             return { stage: "implementing", text: outcome.text }
         case "blocked":
             notice("warn", outcome.message)
@@ -1337,6 +1376,138 @@ async function adversarialTurn(loaded: Loaded, turn: TurnPlan, controller: Abort
             notice(outcome.kind === "failed" ? "error" : "warn", outcome.message)
             await update(doc, { runState: outcome.kind, error: outcome.message })
             return null
+    }
+}
+
+/** Agente Sentinela: a próxima conferência de desvios avalia só o diff da correção do Adversário. */
+async function markSentinelFixScope(doc: Pick<IAgenticWorkbench, "_id" | "sentinel">): Promise<void> {
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { sentinel: { nextScope: "fix", autoImplementNext: doc.sentinel?.autoImplementNext ?? false, lastHeadSha: doc.sentinel?.lastHeadSha ?? null } } })
+}
+
+/** Texto do plano aprovado (ou da versão mais recente) para a conferência de desvios. */
+function approvedPlanOf(doc: Pick<IAgenticWorkbench, "plans" | "approvedPlanVersion">): { version: number | null; text: string } {
+    const plans = doc.plans ?? []
+    const plan = (doc.approvedPlanVersion ? plans.find((entry) => entry.version === doc.approvedPlanVersion) : null) ?? plans.at(-1)
+    return { version: plan?.version ?? null, text: plan?.text ?? "" }
+}
+
+/**
+ * Agente Sentinela (OPE-232, D1): triagem do plano pronto. Sem decisão aberta e com a aprovação automática (ou
+ * no ciclo dos desvios, D10), encadeia a implementação; senão, a mesa para em "Plano pronto". Falha nunca trava
+ * a mesa: segue para "Plano pronto" com aviso.
+ */
+async function sentinelTriageTurn(loaded: Loaded, controller: AbortController): Promise<TurnPlan | null> {
+    const { doc } = loaded
+    const id = String(doc._id)
+    const log = centralLogger(doc.centralId, doc.taskCode)
+    const sentinel = await sentinelModule()
+    const plan = (doc.plans ?? []).at(-1)
+    const autoImplement = doc.sentinel?.autoImplementNext === true
+    const policy = await sentinel.sentinelPolicyFor(doc.centralId)
+    log.step(`${WORKBENCH_STAGE_LABELS.plan_triage}: iniciada`, { workbenchId: id, planVersion: plan?.version ?? null })
+    const outcome =
+        plan && policy
+            ? await sentinel.runPlanTriage({
+                  workbench: { id, centralId: doc.centralId, taskId: doc.taskId, taskCode: doc.taskCode, taskTitle: doc.taskTitle },
+                  settings: policy.settings,
+                  policy: policy.policy,
+                  planVersion: plan.version,
+                  planText: plan.text,
+                  autoImplement,
+                  signal: controller.signal,
+              })
+            : ({ kind: "failed", triageId: null, message: "O Agente Sentinela não está disponível para esta central; a mesa seguiu sem a triagem." } as const)
+    await prepareHub(id)
+    if (outcome.triageId && plan && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-triage", triageId: outcome.triageId, planVersion: plan.version, total: outcome.counts.total, pending: outcome.counts.pending })
+    publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "failed" ? "warn" : "info", message: outcome.message })
+    await flushWorkbenchEvents(id)
+    log[outcome.kind === "failed" ? "warn" : "info"](`${WORKBENCH_STAGE_LABELS.plan_triage}: ${outcome.kind}`, { workbenchId: id })
+    const fresh = await loadAll(id)
+    if (fresh.doc.deletionRequestedAt || controller.signal.aborted) return null
+    // O ciclo dos desvios (D10) vale uma vez: com decisão nova, o dono decide em "Plano pronto".
+    if (autoImplement) await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "sentinel.autoImplementNext": false } })
+    if (outcome.kind === "implement") {
+        const prepared = await implementTurnPlan(fresh, null)
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { ...prepared.extraSet, approvedPlanVersion: prepared.approvedPlanVersion } })
+        await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.APROVAR, depois: { tarefa: doc.taskCode, plano: `v${prepared.approvedPlanVersion}`, aprovadoPor: "Agente Sentinela" } })
+        publishWorkbenchEvent(id, { type: "user", text: `Plano v${prepared.approvedPlanVersion} aprovado automaticamente pelo Agente Sentinela: implementar` })
+        runAfterResponse("architect-plan-approved", async () => (await architectModule()).onPlanApproved(id))
+        return prepared.turn
+    }
+    await update(doc, { stage: "plan_review", runState: "idle", error: null })
+    // Plano pronto não ocupa vaga: a próxima mesa da central pode executar.
+    pumpQueue(doc.centralId)
+    return null
+}
+
+/**
+ * Agente Sentinela (OPE-232): conferência de desvios ao fim da implementação. Sem desvio pendente (ou no modo
+ * "Só sinalizar") segue para o Adversário/prévia/PR; com desvios no modo "Pausar" para em "Desvios para
+ * decidir"; falha segue com aviso (nunca trava a mesa).
+ */
+async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: AbortController): Promise<TurnPlan | null> {
+    const { doc, config } = loaded
+    const id = String(doc._id)
+    const ctx = contextOf(loaded)
+    const log = centralLogger(doc.centralId, doc.taskCode)
+    const sentinel = await sentinelModule()
+    const policy = await sentinel.sentinelPolicyFor(doc.centralId)
+    const plan = approvedPlanOf(doc)
+    const fixScope = doc.sentinel?.nextScope === "fix" && Boolean(doc.sentinel?.lastHeadSha)
+    log.step(`${WORKBENCH_STAGE_LABELS.sentinel_review}: iniciada`, { workbenchId: id, scope: fixScope ? "fix" : "full" })
+    const outcome = policy
+        ? await sentinel.runDeviationReview({
+              workbench: { id, centralId: doc.centralId, taskId: doc.taskId, taskCode: doc.taskCode, taskTitle: doc.taskTitle },
+              settings: policy.settings,
+              policy: policy.policy,
+              worktree: ctx.worktreePath,
+              // Mesa Plugin (OPE-172): a diferença é a da pasta contra o commit base, como no Adversário.
+              baseRef: `origin/${isPluginDoc(doc) ? PLUGIN_BASE_BRANCH : config.git.baseBranch}`,
+              sinceSha: fixScope ? doc.sentinel!.lastHeadSha : null,
+              planVersion: plan.version,
+              planText: plan.text,
+              signal: controller.signal,
+          })
+        : ({ kind: "failed", reviewId: null, headSha: null, message: "O Agente Sentinela não está disponível para esta central; a mesa seguiu sem a conferência." } as const)
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: outcome.headSha ?? doc.sentinel?.lastHeadSha ?? null } } })
+    await prepareHub(id)
+    if (outcome.reviewId && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: outcome.counts.deviations, flagged: outcome.counts.flagged })
+    if (outcome.message) publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "proceed" ? "info" : "warn", message: outcome.message })
+    await flushWorkbenchEvents(id)
+    log[outcome.kind === "failed" ? "warn" : "info"](`${WORKBENCH_STAGE_LABELS.sentinel_review}: ${outcome.kind}`, { workbenchId: id })
+    const fresh = await loadAll(id)
+    if (fresh.doc.deletionRequestedAt || controller.signal.aborted) return null
+    if (outcome.kind === "blocked") {
+        await update(doc, { stage: "sentinel_blocked", runState: "idle", error: null })
+        // Aguardando o dono não ocupa vaga: a próxima mesa da central pode executar.
+        pumpQueue(doc.centralId)
+        return null
+    }
+    return afterSentinel(fresh, turn.text)
+}
+
+/**
+ * Turno de implementação do plano mais recente (ação Implementar e a aprovação automática do Sentinela): o
+ * prompt, o que a mesa grava ao começar e a versão aprovada.
+ */
+async function implementTurnPlan(loaded: Loaded, info: string | null, fileIds?: string[]): Promise<{ turn: TurnPlan; extraSet: Record<string, unknown>; approvedPlanVersion: number }> {
+    const ctx = contextOf(loaded)
+    const approvedPlanVersion = loaded.doc.plans?.length ?? 1
+    const files = fileIds?.length ? { fileIds } : {}
+    if (isPluginDoc(loaded.doc)) {
+        // Mesa Plugin (OPE-172): o Opex exporta as fontes (ou o esqueleto) e o SDK para a pasta de trabalho; sem worktree nem branch.
+        const flow = await pluginFlow()
+        const prepared = await flow.preparePluginImplementation(loaded.doc, loaded.config)
+        const text = pluginImplementPrompt(loaded.config, ctx, approvedPlanVersion, { pluginId: prepared.pluginId, scope: prepared.scope, workDir: prepared.workDir }, info)
+        // Novo turno do agente: a marca de compilação pendente e o descritivo de uma rodada anterior não
+        // valem mais (o Tentar novamente de uma falha deste turno precisa rodar o agente de novo).
+        await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { "plugin.compilePending": false, "plugin.changeSummary": null } })
+        return { turn: { stage: "implementing", text, ...files }, extraSet: { worktreePath: prepared.workDir, branch: null }, approvedPlanVersion }
+    }
+    return {
+        turn: { stage: "implementing", text: implementPrompt(loaded.config, ctx, approvedPlanVersion, info), ...files },
+        extraSet: { branch: ctx.branch, worktreePath: ctx.worktreePath, composeProject: ctx.composeProject },
+        approvedPlanVersion,
     }
 }
 
@@ -1354,12 +1525,16 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             // Só um anúncio ("fecho o plano quando os resultados chegarem"): não vira versão nem vai à revisão (OPE-216).
             if (!isPlanText(text)) throw new Error(NOT_A_PLAN_MESSAGE)
             const version = (doc.plans?.length ?? 0) + 1
-            await update(doc, { stage: "plan_review", runState: "idle", pendingFeedback: null }, { $push: { plans: { version, text, feedback: doc.pendingFeedback ?? null, createdAt: new Date() } } })
+            // Agente Sentinela (OPE-232, D1): com ele, o plano passa pela triagem (etapa própria, ainda ocupando a vaga).
+            const triage = await (await sentinelModule()).sentinelApplies(doc.centralId)
+            const push = { $push: { plans: { version, text, feedback: doc.pendingFeedback ?? null, createdAt: new Date() } } }
+            if (triage) await update(doc, { pendingFeedback: null }, push)
+            else await update(doc, { stage: "plan_review", runState: "idle", pendingFeedback: null }, push)
             // Plano pronto não ocupa vaga: a próxima mesa da central pode executar.
-            pumpQueue(doc.centralId)
+            if (!triage) pumpQueue(doc.centralId)
             // Agente Arquiteto: diagrama do plano pronto, para a análise do plano (em paralelo; nunca atrasa a mesa).
             runAfterResponse("architect-plan-ready", async () => (await architectModule()).onPlanReady(id))
-            return null
+            return triage ? { stage: "plan_triage", text: "" } : null
         }
         case "implementing": {
             const info = await client.session.get({ sessionID: doc.sessionId! }).catch(() => null)
@@ -2025,29 +2200,17 @@ export async function revisePlan(id: string, feedback: string, fileIds?: string[
 export async function implement(id: string, additionalInfo?: string, fileIds?: string[]): Promise<WorkbenchDto> {
     const loaded = await loadAll(id)
     assertAction(loaded.doc, "implement")
+    // Agente Sentinela (OPE-232, D7 — dono em 01/12/2026): com decisões sem resposta ou respostas que mudam o
+    // plano, Implementar é recusado (tela, rota e Agente Opex); a saída é "Aplicar decisões e revisar o plano".
+    const block = await (await sentinelModule()).implementBlockFor(id, loaded.doc.plans?.length ?? 1)
+    if (block) throw new DomainError(409, block.message, block.code)
     const files = await loadClaimableFiles(fileIds, id)
-    const ctx = contextOf(loaded)
     // Informações adicionais digitadas ao aprovar o plano vão no prompt de implementação.
     const info = additionalInfo?.trim() || null
     const userText = info ? `Plano aprovado: implementar\n\n${info}` : "Plano aprovado: implementar"
-    const approvedPlanVersion = loaded.doc.plans?.length ?? 1
-    if (isPluginDoc(loaded.doc)) {
-        // Mesa Plugin (OPE-172): o Opex exporta as fontes (ou o esqueleto) e o SDK para a pasta de trabalho; sem worktree nem branch.
-        const flow = await pluginFlow()
-        const prepared = await flow.preparePluginImplementation(loaded.doc, loaded.config)
-        const text = pluginImplementPrompt(loaded.config, ctx, approvedPlanVersion, { pluginId: prepared.pluginId, scope: prepared.scope, workDir: prepared.workDir }, info)
-        // Novo turno do agente: a marca de compilação pendente e o descritivo de uma rodada anterior não
-        // valem mais (o Tentar novamente de uma falha deste turno precisa rodar o agente de novo).
-        await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { "plugin.compilePending": false, "plugin.changeSummary": null } })
-        await launchOrQueue(loaded, "implement", { stage: "implementing", text, ...fileIdsOf(files) }, { userText, extraSet: { worktreePath: prepared.workDir, branch: null } })
-    } else {
-        await launchOrQueue(
-            loaded,
-            "implement",
-            { stage: "implementing", text: implementPrompt(loaded.config, ctx, approvedPlanVersion, info), ...fileIdsOf(files) },
-            { userText, extraSet: { branch: ctx.branch, worktreePath: ctx.worktreePath, composeProject: ctx.composeProject } },
-        )
-    }
+    const prepared = await implementTurnPlan(loaded, info, fileIdsOf(files).fileIds)
+    const approvedPlanVersion = prepared.approvedPlanVersion
+    await launchOrQueue(loaded, "implement", prepared.turn, { userText, extraSet: prepared.extraSet })
     // A versão aprovada vale na hora, mesmo com a mesa aguardando vaga (o Agente Arquiteto lê dela).
     await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { approvedPlanVersion } })
     await claimAgenticFiles(files, { workbenchId: id })
@@ -2081,7 +2244,7 @@ export async function approve(id: string, options: { approvedBy?: string } = {})
     }
     const task = await getTask(loaded.doc.taskId)
     const pr = loaded.doc.pr && loaded.doc.pr.state === "open" ? { number: loaded.doc.pr.number, url: loaded.doc.pr.url } : null
-    await launchOrQueue(loaded, "approve", { stage: "opening_pr", text: prPrompt(loaded.config, contextOf(loaded), { code: task.code, title: task.title }, pr) }, { userText: "Prévia aprovada: abrir o Pull Request" })
+    await launchOrQueue(loaded, "approve", { stage: "opening_pr", text: await withHumanReview(id, prPrompt(loaded.config, contextOf(loaded), { code: task.code, title: task.title }, pr)) }, { userText: "Prévia aprovada: abrir o Pull Request" })
     return getWorkbench(id)
 }
 
@@ -2096,6 +2259,8 @@ export async function adversarialFix(id: string, input: { text?: string; exclude
     const adversary = await adversaryModule()
     const text = await adversary.prepareUserFix(id, contextOf(loaded).worktreePath, input)
     const note = input.text?.trim()
+    // Agente Sentinela: na correção do Adversário, só o diff da correção é conferido.
+    await markSentinelFixScope(loaded.doc)
     try {
         await launchOrQueue(loaded, "adversarial-fix", { stage: "implementing", text }, { userText: note ? `Corrigir os bloqueios do agente adversário\n\n${note}` : "Corrigir os bloqueios do agente adversário" })
     } catch (error) {
@@ -2136,11 +2301,122 @@ export async function adversarialSkip(id: string): Promise<WorkbenchDto> {
         if (next) await launchTurn(ready, next)
         else pumpBuildQueue()
     } else if (await skipsPreview(id)) {
-        await launchOrQueue(ready, "adversarial-skip", autoPrTurn(ready))
+        await launchOrQueue(ready, "adversarial-skip", await autoPrTurn(ready))
     } else if (await enterBuildQueueOrWait(ready)) {
         const position = await slotQueuePosition(id)
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Limite de ${loaded.config.maxConcurrent} mesa(s) ocupando vaga nesta central: "Gerar a prévia" aguarda vaga${position ? ` (posição #${position})` : ""} e começa sozinho quando liberar.` })
     }
+    return getWorkbench(id)
+}
+
+// ---------------------------------------------------------------------------
+// Agente Sentinela (OPE-232): decisões do dono no plano e nos desvios
+// ---------------------------------------------------------------------------
+
+/** "Aplicar decisões e revisar o plano": as respostas estruturadas vão ao planejador (nova versão → nova triagem). */
+export async function sentinelApply(id: string): Promise<WorkbenchDto> {
+    const loaded = await loadAll(id)
+    assertAction(loaded.doc, "sentinel-apply")
+    const sentinel = await sentinelModule()
+    const { triageId, feedback } = await sentinel.prepareApply(id)
+    try {
+        await launchOrQueue(loaded, "sentinel-apply", { stage: "planning", text: revisePlanPrompt(loaded.config, feedback) }, { userText: "Aplicar as decisões do Agente Sentinela e revisar o plano", feedback })
+    } catch (error) {
+        await sentinel.restoreTriage(triageId)
+        throw error
+    }
+    metricEvent(loaded.doc, METRIC_EVENT.correction, { kind: "plan" })
+    await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, agenteSentinela: "decisões enviadas ao planejador" } })
+    return getWorkbench(id)
+}
+
+/**
+ * Depois dos desvios aprovados (ou sem o Sentinela numa conferência interrompida): Adversário, PR automático ou
+ * a prévia — o mesmo destino do fim da implementação, a partir de uma etapa que não ocupa vaga.
+ */
+async function proceedAfterSentinel(ready: Loaded, action: PendingTurnAction): Promise<void> {
+    const id = String(ready.doc._id)
+    if (await (await adversaryModule()).adversaryApplies(ready.doc.centralId)) {
+        await launchOrQueue(ready, action, { stage: "adversarial_review", text: "" })
+        return
+    }
+    if (isPluginDoc(ready.doc)) {
+        const next = await afterPluginImplementation(ready)
+        if (next) await launchOrQueue(ready, action, next)
+        return
+    }
+    if (await skipsPreview(id)) {
+        await launchOrQueue(ready, action, await autoPrTurn(ready))
+        return
+    }
+    if (await enterBuildQueueOrWait(ready)) {
+        const position = await slotQueuePosition(id)
+        publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Limite de ${ready.config.maxConcurrent} mesa(s) ocupando vaga nesta central: "Gerar a prévia" aguarda vaga${position ? ` (posição #${position})` : ""} e começa sozinho quando liberar.` })
+    }
+}
+
+/**
+ * "Aprovar e seguir" (D10, dono em 01/12/2026): marca os desvios como "Manter" (todos os pendentes ou os
+ * escolhidos); quando nenhum fica pendente nem pede mudança, a mesa segue para o Adversário ou a prévia/PR.
+ */
+export async function sentinelApprove(id: string, deviationIds?: string[]): Promise<WorkbenchDto> {
+    const loaded = await loadAll(id)
+    assertAction(loaded.doc, "sentinel-approve")
+    const sentinel = await sentinelModule()
+    const { reviewId, proceed } = await sentinel.approveDeviations(id, deviationIds)
+    if (!proceed) return getWorkbench(id)
+    await prepareHub(id)
+    publishWorkbenchEvent(id, { type: "user", text: "Desvios aprovados: seguir (Agente Sentinela)" })
+    try {
+        await proceedAfterSentinel(loaded, "sentinel-approve")
+    } catch (error) {
+        await sentinel.restoreReview(reviewId)
+        throw error
+    }
+    await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, agenteSentinela: "desvios aprovados" } })
+    return getWorkbench(id)
+}
+
+/**
+ * "Enviar decisões ao planejador" (D10): as respostas dos desvios viram uma nova versão do plano; a triagem
+ * seguinte reaproveita as decisões e, sem decisão nova, a implementação começa sozinha.
+ */
+export async function sentinelReplan(id: string): Promise<WorkbenchDto> {
+    const loaded = await loadAll(id)
+    assertAction(loaded.doc, "sentinel-replan")
+    const sentinel = await sentinelModule()
+    const { reviewId, feedback } = await sentinel.prepareReplan(id)
+    await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { sentinel: { nextScope: null, autoImplementNext: true, lastHeadSha: loaded.doc.sentinel?.lastHeadSha ?? null } } })
+    try {
+        await launchOrQueue(loaded, "sentinel-replan", { stage: "planning", text: previewCorrectionPrompt(loaded.config, feedback) }, { userText: "Enviar as decisões dos desvios ao planejador (Agente Sentinela)", feedback })
+    } catch (error) {
+        await sentinel.restoreReview(reviewId)
+        await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { "sentinel.autoImplementNext": false } })
+        throw error
+    }
+    metricEvent(loaded.doc, METRIC_EVENT.correction, { kind: "plan" })
+    await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, agenteSentinela: "desvios enviados ao planejador" } })
+    return getWorkbench(id)
+}
+
+/** "Seguir sem o Sentinela": a triagem ou a conferência foi interrompida (o app reiniciou) — a mesa nunca trava. */
+export async function sentinelSkip(id: string): Promise<WorkbenchDto> {
+    const loaded = await loadAll(id)
+    const doc = await reconcile(loaded.doc)
+    assertAction(doc, "sentinel-skip")
+    const ready = { ...loaded, doc }
+    await prepareHub(id)
+    publishWorkbenchEvent(id, { type: "user", text: "Seguir sem o Agente Sentinela" })
+    await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: doc.taskCode, agenteSentinela: "seguiu sem ele", etapa: asStage(doc.stage) } })
+    if (asStage(doc.stage) === "plan_triage") {
+        await update(doc, { stage: "plan_review", runState: "idle", error: null })
+        pumpQueue(doc.centralId)
+        return getWorkbench(id)
+    }
+    // Conferência interrompida: a mesa ainda ocupa a vaga e segue direto (Adversário, fila do build, build no GitHub ou PR).
+    const next = await afterSentinel(ready, doc.lastPrompt?.text ?? "")
+    if (next) await launchTurn(ready, next)
+    else pumpBuildQueue()
     return getWorkbench(id)
 }
 
@@ -2377,6 +2653,11 @@ export async function retry(id: string): Promise<WorkbenchDto> {
         await launchTurn({ ...loaded, doc }, { stage, text: doc.lastPrompt.text }, { userText: "Tentar a revisão adversária novamente" })
         return getWorkbench(id)
     }
+    if (stage === "plan_triage" || stage === "sentinel_review") {
+        // Agente Sentinela: refaz a avaliação (o texto guardado na conferência é a resposta do implementador).
+        await launchTurn({ ...loaded, doc }, { stage, text: doc.lastPrompt.text }, { userText: stage === "plan_triage" ? "Tentar a triagem do Sentinela novamente" : "Tentar a conferência de desvios novamente" })
+        return getWorkbench(id)
+    }
     const text = `A execução anterior desta etapa não terminou (${doc.error ?? "motivo desconhecido"}). Retome de onde parou e conclua a etapa conforme as instruções abaixo.\n\n${doc.lastPrompt.text}`
     // Os anexos da mensagem original voltam junto (o turno não terminou: o agente pode não tê-los lido).
     await launchTurn({ ...loaded, doc }, { stage, text, ...(doc.lastPrompt.fileIds?.length ? { fileIds: doc.lastPrompt.fileIds } : {}) }, { userText: "Tentar novamente" })
@@ -2412,6 +2693,7 @@ export async function sendLiveMessage(id: string, text: string, fileIds?: string
     if (doc.deletionRequestedAt) throw new DomainError(409, "A mesa está sendo excluída: não é possível enviar mensagens", "WORKBENCH_DELETING")
     if (!isWorkbenchActive(id)) throw new DomainError(409, "O agente não está trabalhando nesta mesa: use as ações da etapa", "WORKBENCH_NOT_RUNNING")
     if (asStage(doc.stage) === "adversarial_review") throw new DomainError(409, "O agente adversário revisa sem interferência: aguarde o veredito para orientar a correção", "WORKBENCH_ADVERSARIAL_REVIEW")
+    if (asStage(doc.stage) === "plan_triage" || asStage(doc.stage) === "sentinel_review") throw new DomainError(409, "O Agente Sentinela está avaliando: aguarde para decidir", "WORKBENCH_SENTINEL_REVIEW")
     const files = await loadClaimableFiles(fileIds, id)
     const attachments = files.length ? await liveAttachments(files, agenticDownloadDir(doc.taskCode)) : undefined
     await deliverLiveMessage({ runId: id, centralId: doc.centralId, label: "a mesa", audit: { entidade: AGENTIC_AUDIT_WORKBENCH, contexto: { tarefa: doc.taskCode, etapa: asStage(doc.stage) } } }, text, attachments)

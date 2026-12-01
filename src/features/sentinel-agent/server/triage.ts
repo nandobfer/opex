@@ -1,0 +1,205 @@
+import { AcaoAuditoria, recordAudit } from "@/lib/db"
+import { getLocalUser } from "@/lib/local-user"
+import { publishAppEvent } from "@/lib/pusher/channels"
+import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { PLAN_ITEMS_MAX, SENTINEL_AUDIT_ENTITY, SENTINEL_CONSUMPTION_ORIGIN, SENTINEL_SCORE_JEV_FEATURE, SENTINEL_UPDATED_EVENT, TRIAGE_OUTCOME_LABELS } from "../constants"
+import { forcedByOf, isPlanDecision } from "../decide"
+import { firstMatchingGlob } from "../globs"
+import { locateExcerpt, pathsIn } from "../plan-items"
+import { cardsInstructions, cardsPrompt, decisionAnswerText, fallbackCard, parseCards, parseSplit, splitInstructions, splitPrompt } from "../prompt"
+import { decisionCounts } from "../progress"
+import { reuseDecisions, type PriorDecision } from "../reuse"
+import type { SentinelPolicy, SentinelSettings } from "../schemas"
+import type { DecisionCounts, PlanDecision, PlanItem } from "../types"
+import { generateText, log, type SentinelCall, type SentinelUsage } from "./generate"
+import { scoreEntries } from "./scorer"
+import { SentinelTriage, sentinelDb, type ISentinelTriage } from "./models"
+
+/**
+ * Triagem do plano (OPE-232, D1): divide o plano em itens, dá a nota, transforma em decisões do dono e
+ * reaproveita as respostas das versões anteriores. `evaluatePlan` não grava nada (também é usada pela
+ * calibração); `runPlanTriage` grava a triagem da versão, audita e publica.
+ */
+
+export interface PlanEvaluationInput {
+    settings: SentinelSettings
+    policy: SentinelPolicy
+    taskTitle: string
+    planText: string
+    previous: readonly PriorDecision[]
+    /** `false` na calibração: só as notas (sem redigir os cards). */
+    cards: boolean
+    subject: string
+    origin?: string
+    jevFeature?: string
+    signal?: AbortSignal
+}
+
+function callOf(settings: SentinelSettings, part: "writer" | "scorer", input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal">): SentinelCall {
+    const config = settings[part]
+    if (!config.provider || !config.model) throw new Error(`O ${part === "writer" ? "redator" : "modelo que dá a nota"} do Agente Sentinela não está configurado`)
+    return {
+        provider: config.provider as AiProviderId,
+        model: config.model,
+        variant: config.variant,
+        timeoutSeconds: settings.timeoutSeconds,
+        origin: input.origin ?? SENTINEL_CONSUMPTION_ORIGIN,
+        jevFeature: input.jevFeature ?? SENTINEL_SCORE_JEV_FEATURE,
+        subject: input.subject,
+        signal: input.signal,
+    }
+}
+
+export const scorerLabel = (settings: SentinelSettings) => (settings.scorer.provider && settings.scorer.model ? `${settings.scorer.provider}/${settings.scorer.model}` : null)
+
+/** Decisão inicial: a recomendada pré-selecionada já conta como resposta (D8, dono em 01/12/2026). */
+function initialDecision(card: Omit<PlanDecision, "answer" | "status" | "reusedFrom">): PlanDecision {
+    const recommended = card.recommendedIds.length > 0
+    return {
+        ...card,
+        answer: recommended ? { optionIds: card.recommendedIds, otherText: null, freeText: null, source: "recommended", answeredAt: null } : null,
+        status: recommended ? "answered" : "pending",
+        reusedFrom: null,
+    }
+}
+
+export async function evaluatePlan(input: PlanEvaluationInput, usage: SentinelUsage): Promise<PlanItem[]> {
+    const { settings, policy } = input
+    const writer = callOf(settings, "writer", input)
+    const scorer = callOf(settings, "scorer", input)
+    const previousForWriter = input.previous.filter((entry) => entry.decision.answer).map((entry) => ({ id: entry.decision.id, question: entry.decision.question, answer: decisionAnswerText(entry.decision) }))
+    const split = parseSplit(await generateText(writer, { instructions: splitInstructions(settings.instructions), prompt: splitPrompt({ taskTitle: input.taskTitle, plan: input.planText, previous: previousForWriter }) }, usage))
+    if (!split) throw new Error("O redator do Agente Sentinela respondeu sem a lista de itens do plano")
+    const seen = new Set<string>()
+    const located: { id: string; summary: string; previousDecisionId: string | null; at: NonNullable<ReturnType<typeof locateExcerpt>> }[] = []
+    for (const entry of split) {
+        const at = locateExcerpt(input.planText, entry.excerpt)
+        if (!at || seen.has(at.hash)) continue
+        seen.add(at.hash)
+        located.push({ id: `I${located.length + 1}`, summary: entry.summary, previousDecisionId: entry.previousDecisionId, at })
+        if (located.length >= PLAN_ITEMS_MAX) break
+    }
+    if (!located.length) throw new Error("Nenhum item do plano pôde ser localizado no texto (o redator não copiou os trechos literalmente)")
+    const scores = await scoreEntries(
+        scorer,
+        located.map((entry) => ({
+            id: entry.id,
+            state: { tarefa: input.taskTitle, secao: entry.at.heading, trecho: entry.at.excerpt, resumo: entry.summary, contexto: "Item de um plano de implementação, antes de implementar." },
+            text: `Seção: ${entry.at.heading ?? "—"}\nResumo: ${entry.summary}\nTrecho:\n${entry.at.excerpt}`,
+        })),
+        { topics: policy.alwaysOwner.topics, deviation: false, context: `# Tarefa\n${input.taskTitle}`, extra: settings.instructions },
+        usage,
+    )
+    let items: PlanItem[] = located.map((entry) => {
+        const score = scores.get(entry.id) ?? null
+        const paths = pathsIn(entry.at.excerpt)
+        const pathMatch = paths.map((path) => firstMatchingGlob(path, policy.alwaysOwner.paths)).find(Boolean) ?? null
+        const forcedBy = forcedByOf({ topics: score?.topics ?? [], pathMatch })
+        return {
+            id: entry.id,
+            excerpt: entry.at.excerpt,
+            summary: entry.summary,
+            start: entry.at.start,
+            end: entry.at.end,
+            heading: entry.at.heading,
+            hash: entry.at.hash,
+            score: score?.score ?? null,
+            categories: score?.categories ?? [],
+            topics: score?.topics ?? [],
+            paths,
+            reason: forcedBy === "path" ? `Caminho que sempre exige o dono (${pathMatch})${score?.reason ? ` · ${score.reason}` : ""}` : (score?.reason ?? null),
+            forcedBy,
+            decision: null,
+            decidedIn: null,
+        }
+    })
+    if (!input.cards) return items
+    const flagged = items.filter((item) => isPlanDecision(item, policy.threshold))
+    let cards = new Map<string, ReturnType<typeof fallbackCard>>()
+    if (flagged.length) {
+        try {
+            cards = parseCards(await generateText(writer, { instructions: cardsInstructions(settings.instructions), prompt: cardsPrompt({ taskTitle: input.taskTitle, items: flagged }) }, usage))
+        } catch (error) {
+            if (input.signal?.aborted) throw error
+            log.warn({ subject: input.subject, reason: error instanceof Error ? error.message : String(error) }, "[sentinela] o redator não redigiu os cards: usando cards de resposta livre")
+        }
+    }
+    items = items.map((item) => (flagged.includes(item) ? { ...item, decision: initialDecision(cards.get(item.id) ?? fallbackCard(item)) } : item))
+    return reuseDecisions(items, input.previous, new Map(located.map((entry) => [entry.id, entry.previousDecisionId])))
+}
+
+/** Decisões respondidas das triagens anteriores da mesa (da mais antiga para a mais nova). */
+async function priorDecisions(workbenchId: string): Promise<PriorDecision[]> {
+    const triages = await SentinelTriage.find({ workbenchId, state: "done" }).sort({ createdAt: 1 }).select({ planVersion: 1, items: 1 }).lean()
+    return triages.flatMap((triage) => (triage.items ?? []).flatMap((item) => (item.decision ? [{ triageId: String(triage._id), planVersion: triage.planVersion, itemHash: item.hash, decision: item.decision }] : [])))
+}
+
+export interface TriageWorkbench {
+    id: string
+    centralId: string
+    taskId: string
+    taskCode: string
+    taskTitle: string
+}
+
+export type TriageOutcomeResult =
+    /** Plano com decisões (ou sem aprovação automática): a mesa para em "Plano pronto". */
+    | { kind: "review"; triageId: string; counts: DecisionCounts; message: string }
+    /** Sem decisão aberta e aprovação automática (ou ciclo de desvios, D10): implementa sozinho. */
+    | { kind: "implement"; triageId: string; counts: DecisionCounts; message: string }
+    /** Falha do Sentinela: nunca trava a mesa — segue para "Plano pronto" com aviso. */
+    | { kind: "failed"; triageId: string | null; message: string }
+
+const publish = (workbenchId: string, id: string) => publishAppEvent(SENTINEL_UPDATED_EVENT, { workbenchId, kind: "triage", id }).catch(() => undefined)
+
+export async function runPlanTriage(input: { workbench: TriageWorkbench; settings: SentinelSettings; policy: SentinelPolicy; planVersion: number; planText: string; autoImplement: boolean; signal?: AbortSignal }): Promise<TriageOutcomeResult> {
+    const { workbench, settings, policy } = input
+    const startedAt = new Date()
+    let doc: ISentinelTriage | null = null
+    const usage: SentinelUsage = { costUsd: 0 }
+    try {
+        await sentinelDb()
+        doc = (
+            await SentinelTriage.create({
+                workbenchId: workbench.id,
+                centralId: workbench.centralId,
+                taskId: workbench.taskId,
+                taskCode: workbench.taskCode,
+                taskTitle: workbench.taskTitle,
+                planVersion: input.planVersion,
+                state: "running",
+                outcome: null,
+                items: [],
+                threshold: policy.threshold,
+                scorer: scorerLabel(settings),
+                startedAt,
+            })
+        ).toObject()
+        await publish(workbench.id, String(doc._id))
+        const items = await evaluatePlan({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, previous: await priorDecisions(workbench.id), cards: true, subject: workbench.taskId, signal: input.signal }, usage)
+        const counts = decisionCounts(items)
+        const implement = counts.total === 0 && (policy.autoApprove || input.autoImplement)
+        const outcome = counts.total === 0 ? (implement ? "auto-approved" : "no-decisions") : "review"
+        await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, items, costUsd: usage.costUsd, finishedAt: new Date() } })
+        await recordAudit({
+            userId: getLocalUser().id,
+            entidade: SENTINEL_AUDIT_ENTITY,
+            entidadeId: String(doc._id),
+            acao: AcaoAuditoria.CRIAR,
+            depois: { tarefa: workbench.taskCode, triagem: `plano v${input.planVersion}`, itens: items.length, decisoes: counts.total, pendentes: counts.pending, desfecho: TRIAGE_OUTCOME_LABELS[outcome] },
+        })
+        await publish(workbench.id, String(doc._id))
+        const triageId = String(doc._id)
+        if (implement) return { kind: "implement", triageId, counts, message: `Agente Sentinela: nada a decidir no plano v${input.planVersion}${input.autoImplement ? " (decisões dos desvios já aplicadas)" : ""}; a implementação começa sozinha.` }
+        if (counts.total === 0) return { kind: "review", triageId, counts, message: `Agente Sentinela: nada pede sua decisão no plano v${input.planVersion}.` }
+        return { kind: "review", triageId, counts, message: `Agente Sentinela: ${counts.total} decisão(ões) no plano v${input.planVersion}${counts.pending ? ` (${counts.pending} sem resposta)` : ""}. Veja na aba Sentinela.` }
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        log.warn({ workbenchId: workbench.id, reason: message }, "[sentinela] triagem do plano falhou")
+        if (doc) {
+            await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "failed", outcome: "failed", error: message, costUsd: usage.costUsd, finishedAt: new Date() } }).catch(() => undefined)
+            await publish(workbench.id, String(doc._id))
+        }
+        return { kind: "failed", triageId: doc ? String(doc._id) : null, message: `O Agente Sentinela não conseguiu fazer a triagem do plano (${message}); a mesa seguiu sem ela.` }
+    }
+}

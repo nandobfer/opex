@@ -1,0 +1,60 @@
+import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { loggerFor } from "@/lib/logger"
+
+export const log = loggerFor({ module: "sentinel-agent" })
+
+export interface SentinelUsage {
+    costUsd: number
+}
+
+/** Chamada de modelo do Sentinela: provedor, consumo (origem) e prazo. */
+export interface SentinelCall {
+    provider: AiProviderId
+    model: string
+    variant: string | null
+    timeoutSeconds: number
+    origin: string
+    /** Feature do uso do JEV (`ai_usage_logs`). */
+    jevFeature: string
+    subject: string
+    signal?: AbortSignal
+}
+
+export const callSignal = (call: Pick<SentinelCall, "signal" | "timeoutSeconds">) =>
+    call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(call.timeoutSeconds * 1000)]) : AbortSignal.timeout(call.timeoutSeconds * 1000)
+
+/** Gera texto pelo provedor configurado (`streamAi`, import sob demanda) e soma o custo; lança na falha. */
+export async function generateText(call: SentinelCall, request: { instructions: string; prompt: string }, usage: SentinelUsage): Promise<string> {
+    const { streamAi } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/stream")
+    let text = ""
+    for await (const event of streamAi({
+        provider: call.provider,
+        model: call.model,
+        variant: call.variant,
+        instructions: request.instructions,
+        prompt: request.prompt,
+        title: "Agente Sentinela",
+        signal: callSignal(call),
+        consumption: { origin: call.origin, subject: call.subject },
+    })) {
+        if (event.type === "delta") text += event.text
+        if (event.type === "error") throw new Error(event.message)
+        if (event.type === "done") usage.costUsd += event.usage.costUsd ?? 0
+    }
+    return text
+}
+
+/** Mapeia com concorrência limitada (as chamadas ao JEV não saem todas de uma vez). */
+export async function mapLimited<T, R>(items: readonly T[], limit: number, run: (item: T, index: number) => Promise<R>, signal?: AbortSignal): Promise<R[]> {
+    const results: R[] = new Array(items.length)
+    let next = 0
+    const worker = async () => {
+        while (next < items.length) {
+            if (signal?.aborted) throw signal.reason ?? new Error("Interrompido")
+            const index = next++
+            results[index] = await run(items[index]!, index)
+        }
+    }
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+    return results
+}

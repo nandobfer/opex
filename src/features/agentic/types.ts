@@ -1,4 +1,5 @@
 import type { WorkbenchArchitectDto } from "@/features/architect-agent/types"
+import type { WorkbenchSentinelDto } from "@/features/sentinel-agent/types"
 import type { AiAgentId } from "@/features/ai/agents"
 import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import type { OpencodeFormDto, OpencodePermissionDto } from "@/lib/ai/opencode-events"
@@ -166,6 +167,8 @@ export interface WorkbenchDto {
     adversarial: boolean
     /** Agente Arquiteto: se ele se aplica à central e a versão do plano aprovado (aba "Arquitetura"). */
     architect: WorkbenchArchitectDto | null
+    /** Agente Sentinela (OPE-232): se ele se aplica à central e o resumo da última triagem e conferência de desvios. */
+    sentinel: WorkbenchSentinelDto | null
     startedAt: string
     completedAt: string | null
     updatedAt: string
@@ -331,6 +334,10 @@ export type WorkbenchEventPayload =
     | { type: "pr-watch"; checkId: string; prNumber: number; startedAt: string; steps: PrWatchStep[]; outcome: PrWatchOutcome; summary: string; nextCheckAt: string | null }
     /** Veredito de uma rodada do Agente Adversário (gravado). */
     | { type: "adversarial-verdict"; reviewId: string; round: number; level: string; summary: string; outcome: string; findings: AdversarialVerdictFinding[] }
+    /** Agente Sentinela (OPE-232): triagem do plano (depois do texto do plano) — os cards são lidos pelo id (gravado). */
+    | { type: "sentinel-triage"; triageId: string; planVersion: number; total: number; pending: number }
+    /** Agente Sentinela: conferência de desvios (depois da implementação) — os cards são lidos pelo id (gravado). */
+    | { type: "sentinel-deviations"; reviewId: string; deviations: number; flagged: number }
 
 export type WorkbenchEvent = WorkbenchEventPayload & { seq?: number; ts: string }
 

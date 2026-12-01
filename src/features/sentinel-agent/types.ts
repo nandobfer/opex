@@ -1,0 +1,248 @@
+import type { AiFeatureAvailability } from "@/features/ai/types"
+import type { CalibrationState, DecisionKind, DeviationAnswerKind, DeviationMode, EvaluationKind, EvaluationState, HunkClass, ReviewOutcome, SentinelCategory, TriageOutcome } from "./constants"
+import type { CalibrationStartInput, SentinelSettings } from "./schemas"
+
+/** Tipos do Agente Sentinela compartilhados entre o banco, a API e a tela (OPE-232). */
+
+export interface DecisionOption {
+    id: string
+    label: string
+    description: string | null
+}
+
+/** Quem deu a resposta: o dono, a recomendada pré-selecionada (D8) ou uma versão anterior do plano. */
+export type DecisionAnswerSource = "owner" | "recommended" | "reused"
+
+export interface DecisionAnswer {
+    optionIds: string[]
+    otherText: string | null
+    freeText: string | null
+    source: DecisionAnswerSource
+    answeredAt: string | null
+}
+
+export type DecisionStatus = "pending" | "answered" | "reused"
+
+export interface PlanDecision {
+    id: string
+    question: string
+    /** Contexto curto (por que importa); o trecho do plano fica no item. */
+    context: string | null
+    kind: DecisionKind
+    options: DecisionOption[]
+    /** O que o plano já adotou (pré-selecionada). Vazio na resposta livre. */
+    recommendedIds: string[]
+    answer: DecisionAnswer | null
+    status: DecisionStatus
+    /** Resposta reaproveitada de uma versão anterior do plano. */
+    reusedFrom: { triageId: string; planVersion: number } | null
+}
+
+export type ForcedBy = "topic" | "path" | null
+
+/** Item do plano avaliado (trecho literal com os offsets no texto da versão). */
+export interface PlanItem {
+    id: string
+    excerpt: string
+    summary: string
+    start: number
+    end: number
+    heading: string | null
+    hash: string
+    /** Nota em % (0–100); `null` quando a nota falhou para o item. */
+    score: number | null
+    categories: SentinelCategory[]
+    topics: string[]
+    paths: string[]
+    reason: string | null
+    forcedBy: ForcedBy
+    decision: PlanDecision | null
+    /** O item aplica uma decisão de versão anterior (não é perguntado de novo). */
+    decidedIn: number | null
+}
+
+export interface DeviationAnswer {
+    answer: DeviationAnswerKind
+    text: string | null
+    answeredAt: string
+}
+
+/** Trecho do diff avaliado. */
+export interface ReviewHunk {
+    id: string
+    file: string
+    oldStart: number
+    oldLines: number
+    newStart: number
+    newLines: number
+    /** Linhas do trecho (+/-/contexto), cortadas no limite. */
+    text: string
+    hash: string
+    score: number | null
+    categories: SentinelCategory[]
+    topics: string[]
+    /** "O plano aprovado descreve esta mudança?" (0–1). */
+    inPlan: number | null
+    reason: string | null
+    forcedBy: ForcedBy
+    cls: HunkClass
+    answer: DeviationAnswer | null
+}
+
+export interface DecisionCounts {
+    total: number
+    decided: number
+    pending: number
+    differs: number
+}
+
+export interface DeviationCounts {
+    hunks: number
+    deviations: number
+    flagged: number
+    pending: number
+    kept: number
+    changed: number
+}
+
+export interface SentinelTriageDto {
+    id: string
+    workbenchId: string
+    centralId: string
+    taskId: string
+    taskCode: string
+    taskTitle: string
+    planVersion: number
+    state: EvaluationState
+    outcome: TriageOutcome | null
+    error: string | null
+    threshold: number
+    scorer: string | null
+    items: PlanItem[]
+    counts: DecisionCounts
+    costUsd: number
+    durationMs: number | null
+    createdAt: string
+    finishedAt: string | null
+}
+
+export interface SentinelReviewDto {
+    id: string
+    workbenchId: string
+    centralId: string
+    taskId: string
+    taskCode: string
+    taskTitle: string
+    planVersion: number | null
+    scope: "full" | "fix"
+    baseRef: string | null
+    headSha: string | null
+    mode: DeviationMode
+    state: EvaluationState
+    outcome: ReviewOutcome | null
+    error: string | null
+    threshold: number
+    scorer: string | null
+    hunks: ReviewHunk[]
+    counts: DeviationCounts
+    truncated: boolean
+    costUsd: number
+    durationMs: number | null
+    createdAt: string
+    finishedAt: string | null
+}
+
+/** Resumo do Sentinela na mesa (`WorkbenchDto.sentinel`). */
+export interface WorkbenchSentinelDto {
+    applies: boolean
+    triage: { id: string; planVersion: number; state: EvaluationState; outcome: TriageOutcome | null; total: number; pending: number; differs: number } | null
+    review: { id: string; state: EvaluationState; outcome: ReviewOutcome | null; deviations: number; pending: number; changed: number } | null
+}
+
+export interface SentinelWorkbenchDto {
+    triages: SentinelTriageDto[]
+    reviews: SentinelReviewDto[]
+    humanReview: HumanReviewItem[]
+}
+
+/** Trecho de nota alta para a "Revisão humana" (mesa e PR). */
+export interface HumanReviewItem {
+    file: string
+    lines: string
+    score: number
+    reason: string | null
+    deviation: boolean
+}
+
+export interface SentinelSettingsDto {
+    settings: SentinelSettings
+    isDefault: boolean
+    availability: AiFeatureAvailability
+    updatedAt: string | null
+}
+
+export interface CalibrationThresholdRow {
+    threshold: number
+    /** Planos com pedido de revisão do dono que teriam ≥ 1 decisão (0–1). */
+    planRecall: number | null
+    /** Planos aprovados sem revisão que teriam ≥ 1 decisão (0–1). */
+    planNoise: number | null
+    decisionsPerPlan: number | null
+    /** Trechos com achado bloqueante do Adversário marcados com nota alta (0–1). */
+    deviationRecall: number | null
+    /** Trechos sem achado marcados com nota alta (0–1). */
+    deviationNoise: number | null
+}
+
+export interface CalibrationReport {
+    plans: { evaluated: number; revised: number; approved: number; failed: number }
+    deviations: { mesas: number; hunks: number; withFindings: number; failed: number }
+    rows: CalibrationThresholdRow[]
+    suggestedThreshold: number | null
+    reason: string
+    notes: string[]
+}
+
+export interface CalibrationDto {
+    id: string
+    state: CalibrationState
+    params: CalibrationStartInput
+    progress: { done: number; total: number; step: string | null }
+    report: CalibrationReport | null
+    error: string | null
+    costUsd: number
+    appliedThreshold: number | null
+    createdAt: string
+    finishedAt: string | null
+}
+
+export interface CalibrationEstimateDto {
+    plans: number
+    mesas: number
+    calls: number
+}
+
+export interface EvaluationListItemDto {
+    id: string
+    kind: EvaluationKind
+    workbenchId: string
+    taskId: string
+    taskCode: string
+    taskTitle: string
+    centralId: string
+    state: EvaluationState
+    outcome: TriageOutcome | ReviewOutcome | null
+    summary: string
+    costUsd: number
+    durationMs: number | null
+    createdAt: string
+}
+
+export interface EvaluationListDto {
+    items: EvaluationListItemDto[]
+    page: number
+    limit: number
+    total: number
+    totalPages: number
+    centrals: { id: string; name: string }[]
+}
