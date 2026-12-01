@@ -70,7 +70,7 @@ export function AgentQuestionOptions({
                         <span className="min-w-0 space-y-0.5">
                             <span className="flex flex-wrap items-center gap-1.5 text-sm text-foreground">
                                 {option.label}
-                                {recommended.includes(option.value) && (
+                                {cards && recommended.includes(option.value) && (
                                     <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                                         <Sparkles className="h-3 w-3" aria-hidden /> Recomendada
                                     </span>

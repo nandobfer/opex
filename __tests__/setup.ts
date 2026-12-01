@@ -49,6 +49,25 @@ vi.mock('@/features/architect-agent/server/workflow-hook', () => ({
   workbenchArchitect: vi.fn(async () => ({ applies: false, planVersion: null })),
 }))
 
+// Agente Sentinela (OPE-232): triagem do plano e conferência de desvios. Fica de fora por padrão (o fluxo da mesa
+// segue idêntico ao anterior); os testes do Sentinela redefinem este mock.
+vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
+  sentinelApplies: vi.fn(async () => false),
+  sentinelPolicyFor: vi.fn(async () => null),
+  runPlanTriage: vi.fn(),
+  runDeviationReview: vi.fn(),
+  approveDeviations: vi.fn(),
+  failOrphanEvaluations: vi.fn(async () => undefined),
+  humanReviewFor: vi.fn(async () => []),
+  humanReviewPrSection: vi.fn(() => ''),
+  implementBlockFor: vi.fn(async () => null),
+  prepareApply: vi.fn(),
+  prepareReplan: vi.fn(),
+  restoreReview: vi.fn(async () => undefined),
+  restoreTriage: vi.fn(async () => undefined),
+  workbenchSentinelSummary: vi.fn(async (_id: string, applies: boolean) => ({ applies, triage: null, review: null })),
+}))
+
 // O Framer Motion usa as animações nativas do happy-dom: quando um componente desmonta no meio
 // da animação, o cancelamento rejeita uma promise fora do teste ("AbortError: The animation
 // was canceled.") e o Vitest derruba o run inteiro. `skipAnimations` faz o motion ir direto ao
