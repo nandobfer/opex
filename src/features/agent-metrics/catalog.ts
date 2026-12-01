@@ -1,4 +1,4 @@
-import { Bot, Calculator, CodeXml, GitPullRequest, GraduationCap, MessagesSquare, Orbit, Repeat, Swords, Tags, Wand2, type LucideIcon } from "lucide-react"
+import { Bot, Calculator, CodeXml, GitPullRequest, GraduationCap, MessagesSquare, Orbit, Repeat, ShieldCheck, Swords, Tags, Wand2, type LucideIcon } from "lucide-react"
 import { agentTabHref, type AiTab } from "@/features/ai/constants"
 import { ARCHITECT_ICON } from "@/features/architect-agent/components/icons"
 
@@ -9,7 +9,7 @@ import { ARCHITECT_ICON } from "@/features/architect-agent/components/icons"
  * palavra "Agente"; o título da página leva.
  */
 
-export const AGENT_IDS = ["opex", "maddox", "secretario", "orcamentista", "catalogador", "refinador", "desenvolvedor", "arquiteto", "adversario", "revisor", "mentor", "rotineiros"] as const
+export const AGENT_IDS = ["opex", "maddox", "secretario", "orcamentista", "catalogador", "refinador", "desenvolvedor", "arquiteto", "sentinela", "adversario", "revisor", "mentor", "rotineiros"] as const
 export type AgentId = (typeof AGENT_IDS)[number]
 
 export interface AgentDef {
@@ -128,6 +128,19 @@ export const AGENT_CATALOG: readonly AgentDef[] = [
         filters: { client: true, repo: true },
         hasHistory: true,
         hasMemories: true,
+    },
+    {
+        // Agente Sentinela (OPE-232). Não confundir com o agente ROTINEIRO "Sentinela" (`/agentes-rotineiros/<id>`).
+        id: "sentinela",
+        navLabel: "Sentinela",
+        title: "Agente Sentinela",
+        description: "Decisões do dono no plano antes da implementação e desvios do plano antes do Adversário. Atualiza em tempo real.",
+        icon: ShieldCheck,
+        href: "/agente-sentinela",
+        settingsTab: "agente-sentinela",
+        filters: { client: true, repo: true },
+        hasHistory: true,
+        hasMemories: false,
     },
     {
         id: "adversario",

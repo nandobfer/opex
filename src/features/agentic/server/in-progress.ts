@@ -22,6 +22,9 @@ export async function listWorkbenchesInProgress(): Promise<InProgressWorkbenchDt
             .lean(),
         slotQueuePositions(),
     ])
+    // Agente Sentinela (OPE-232): decisões pendentes das mesas em "Plano pronto" (motivo da espera).
+    const reviewIds = docs.filter((doc) => doc.stage === "plan_review").map((doc) => String(doc._id))
+    const sentinelPending = reviewIds.length ? await import("@/features/sentinel-agent/server/decisions").then((module) => module.pendingDecisionsByWorkbench(reviewIds)).catch(() => new Map<string, number>()) : new Map<string, number>()
     const items = docs.map((doc) => {
         const stage = asStage(doc.stage)
         // "running" sem turno vivo neste processo (o app reiniciou) é interrupção, não execução.
@@ -33,6 +36,7 @@ export async function listWorkbenchesInProgress(): Promise<InProgressWorkbenchDt
             pendingForms: doc.pendingForms?.length ?? 0,
             waitingSlot: Boolean(doc.pendingTurn),
             slotQueuePosition: slots.get(String(doc._id)) ?? null,
+            sentinelPending: sentinelPending.get(String(doc._id)) ?? 0,
         })
         return {
             workbenchId: String(doc._id),

@@ -124,6 +124,15 @@ export async function workbenchSentinelSummary(workbenchId: string, applies: boo
     }
 }
 
+/** Decisões sem resposta da triagem mais recente de cada mesa (motivo da espera em "Trabalhos em andamento"). */
+export async function pendingDecisionsByWorkbench(workbenchIds: readonly string[]): Promise<Map<string, number>> {
+    await sentinelDb()
+    const triages = await SentinelTriage.find({ workbenchId: { $in: workbenchIds }, state: "done" }).sort({ createdAt: 1 }).select({ workbenchId: 1, items: 1, outcome: 1 }).lean()
+    const pending = new Map<string, number>()
+    for (const triage of triages) pending.set(triage.workbenchId, triage.outcome === "applied" ? 0 : decisionCounts(triage.items ?? []).pending)
+    return pending
+}
+
 /** Guarda do Implementar (D7): a triagem concluída da versão a implementar precisa estar toda decidida e igual ao plano. */
 export async function implementBlockFor(workbenchId: string, planVersion: number): Promise<{ code: string; message: string } | null> {
     await sentinelDb()

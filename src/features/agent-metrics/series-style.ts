@@ -47,6 +47,10 @@ export const SERIES_STYLE: Readonly<Record<string, readonly [SemanticTone, Serie
     edges: ["pink", "solid"],
     owner: ["purple", "solid"],
     portal: ["pink", "solid"],
+    // Agente Sentinela (OPE-232): planos com decisão do dono e mesas paradas por desvio
+    withDecisions: ["purple", "solid"],
+    autoApproved: ["green", "solid"],
+    withDeviations: ["orange", "solid"],
     // Falhas
     failures: ["red", "solid"],
     failed: ["red", "solid"],

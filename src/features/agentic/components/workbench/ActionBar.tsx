@@ -35,6 +35,8 @@ import { WorkbenchModelSettings } from "./WorkbenchModelSettings"
 import { StatusNoticeList } from "./WorkbenchStatusNotices"
 import { WorkbenchMobileBar } from "./mobile/WorkbenchMobileBar"
 import { AdversarialActions } from "@/features/adversarial-agent/components/workbench/AdversarialActions"
+import { SentinelActions } from "@/features/sentinel-agent/components/workbench/SentinelActions"
+import { sentinelImplementBlockReason } from "@/features/sentinel-agent/workbench-gate"
 
 /**
  * Botões da etapa atual; correções abrem o campo de texto que vai para o planejador. No desktop (`>= lg`)
@@ -65,7 +67,7 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
     const liveMessage = useSendWorkbenchLiveMessage(workbench.id)
     // Chat durante a execução: com o agente trabalhando (e a opção ligada), mensagens entram no turno atual.
     // A revisão do agente adversário não recebe mensagens: ele revisa sem interferência.
-    const liveChat = workbench.liveChat && workbench.runState === "running" && !slotQueue && !workbench.deletionRequestedAt && workbench.stage !== "adversarial_review"
+    const liveChat = workbench.liveChat && workbench.runState === "running" && !slotQueue && !workbench.deletionRequestedAt && workbench.stage !== "adversarial_review" && workbench.stage !== "plan_triage" && workbench.stage !== "sentinel_review"
     const pending = mutation.isPending
     const feedbackFiles = useFieldAttachments(`feedback:${workbench.id}`)
     const implementFiles = useFieldAttachments(`implement:${workbench.id}`)
@@ -102,7 +104,8 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
               : null,
     )
 
-    const items = workbenchActionItems({ actions, failed, pending, prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin" })
+    const items = workbenchActionItems({ actions, failed, pending, prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason: sentinelImplementBlockReason(workbench.sentinel, workbench.plans.length) })
+    const sentinelAvailable = actions.some((action) => action.startsWith("sentinel-"))
     const notices = workbenchNotices(workbench, { failed, reconnectNotice: autoReconnect.notice })
     const adversarialAvailable = actions.some((action) => action.startsWith("adversarial-"))
     const editing = Boolean(composer) || forking
@@ -155,6 +158,9 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
                     />
                 )}
             </AnimatePresence>
+
+            {/* Agente Sentinela: decisões do plano, desvios e seguir sem ele (desktop e celular). */}
+            {!editing && sentinelAvailable && <SentinelActions workbench={workbench} actions={actions} />}
 
             {compact ? (
                 <WorkbenchMobileBar

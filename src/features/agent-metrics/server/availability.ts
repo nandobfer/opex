@@ -37,6 +37,8 @@ export async function agentAvailability(agent: AgentId): Promise<AgentAvailabili
                 return (await (await import("@/features/agentic/server/settings")).getAgenticSettings()).availability
             case "arquiteto":
                 return (await (await import("@/features/architect-agent/server/settings")).getArchitectSettings()).availability
+            case "sentinela":
+                return (await (await import("@/features/sentinel-agent/server/settings")).getSentinelSettings()).availability
             case "adversario":
                 return (await (await import("@/features/adversarial-agent/server/settings")).getAdversarialSettings()).availability
             case "revisor":
