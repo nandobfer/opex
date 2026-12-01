@@ -1,7 +1,7 @@
 "use client"
 
 import type { KeyboardEvent, MutableRefObject, PointerEvent, ReactNode, RefObject } from "react"
-import * as PopoverPrimitive from "@radix-ui/react-popover"
+import { Popover as PopoverPrimitive } from "radix-ui"
 import { AnimatePresence, motion } from "framer-motion"
 import { cn } from "@/lib/utils"
 import { SIDEBAR_FOCUS_RING } from "./sidebar-styles"
