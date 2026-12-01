@@ -72,8 +72,8 @@ export function QuotaProviderGroup({ provider, now, expanded, onToggle, resolve 
                         groupWindowsByAccount(provider.windows).map((group) => {
                             const link = resolve(provider, group.account)
                             return (
-                                <div key={group.account ?? ""} className="space-y-1.5" data-quota-account={group.account ?? ""}>
-                                    <div className="group flex min-w-0 items-center gap-1">
+                                <div key={group.account ?? ""} className="group space-y-1.5" data-quota-account={group.account ?? ""}>
+                                    <div className="flex min-w-0 items-center gap-1">
                                         {link && <QuotaAccountActivateButton link={link} />}
                                         <span className="truncate text-[10px] font-medium text-muted-foreground" title={group.account ?? undefined}>
                                             {group.account ?? "Conta sem nome"}

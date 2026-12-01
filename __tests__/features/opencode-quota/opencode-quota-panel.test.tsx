@@ -282,7 +282,10 @@ describe('OpencodeQuotaPanel', () => {
     expect(use.tagName).toBe('BUTTON')
     expect(use.disabled).toBe(false)
     for (const name of ['opacity-0', 'group-hover:opacity-100', 'group-focus-within:opacity-100', 'focus-visible:opacity-100']) expect(use.classList.contains(name)).toBe(true)
-    expect(use.closest('.group')).toBeTruthy()
+    // O hover em qualquer parte do grupo da conta (nome e barras) revela o botão.
+    const group = use.closest('.group')!
+    expect(group.hasAttribute('data-quota-account')).toBe(true)
+    expect(group.querySelectorAll('[data-quota-window]')).toHaveLength(2)
     use.focus()
     expect(document.activeElement).toBe(use)
 
@@ -301,6 +304,23 @@ describe('OpencodeQuotaPanel', () => {
     expect(row.textContent).toMatch(/30%│\s*Semanal:\s*40%$/)
     fireEvent.click(screen.getByRole('button', { name: 'Usar a conta Max' }))
     await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`${ACCOUNTS_URL}/credentials/c-max/activate`))
+  })
+
+  it('OPE-234: enquanto uma ativação está em andamento, todos os botões de ativar ficam desabilitados', async () => {
+    let finish: () => void = () => undefined
+    mocks.post.mockImplementation(() => new Promise((resolve) => (finish = () => resolve(ok(null)))))
+    const data = twoAccounts()
+    data.providers[0]!.windows.push({ id: 'a.5h:team', label: '5h', account: 'Team (OAuth)', usedPercent: 5, value: null, resetAt: null })
+    renderPanel(data, anthropicAccounts([credential('c-pro', 'Pro', true), credential('c-max', 'Max'), credential('c-team', 'Team')]))
+    fireEvent.click(await screen.findByRole('button', { name: 'Usar a conta Max' }))
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1))
+    const buttons = [...document.querySelectorAll('[data-quota-activate]')] as HTMLButtonElement[]
+    expect(buttons).toHaveLength(3)
+    expect(buttons.every((button) => button.disabled)).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Usar a conta Team' }))
+    expect(mocks.post).toHaveBeenCalledTimes(1)
+    finish()
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Usar a conta Team' }) as HTMLButtonElement).disabled).toBe(false))
   })
 
   it('OPE-234: falha ao ativar avisa e devolve o ícone para a conta anterior', async () => {
