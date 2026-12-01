@@ -139,7 +139,8 @@ export const AGENT_CATALOG: readonly AgentDef[] = [
         href: "/agente-sentinela",
         settingsTab: "agente-sentinela",
         filters: { client: true, repo: true },
-        hasHistory: true,
+        // D3 (dono, 01/12/2026): abas Visão geral, Avaliações e Calibração (as avaliações fazem o papel do Histórico).
+        hasHistory: false,
         hasMemories: false,
     },
     {

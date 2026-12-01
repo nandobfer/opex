@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { motion } from "framer-motion"
-import { ArrowLeft, Bot, Brain, Bug, FileText, FolderCog, GitBranch, LayoutDashboard, ListChecks, Server } from "lucide-react"
+import { ArrowLeft, Bot, Brain, Bug, FileText, FolderCog, GitBranch, LayoutDashboard, ListChecks, Server, ShieldCheck } from "lucide-react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { Button } from "@/components/ui/button"
@@ -26,10 +26,11 @@ import { GeneralSection } from "./GeneralSection"
 import { GitSection } from "./GitSection"
 import { InstructionsSection } from "./InstructionsSection"
 import { DeveloperMemoriesSection } from "../DeveloperMemoriesSection"
+import { SentinelCentralSection } from "@/features/sentinel-agent/components/central/SentinelCentralSection"
 
-const TAB_IDS = ["geral", "agentes", "git", "ambiente", "colunas", "instrucoes", "memorias", "logs", "mesas"] as const
+const TAB_IDS = ["geral", "agentes", "git", "ambiente", "colunas", "instrucoes", "sentinela", "memorias", "logs", "mesas"] as const
 type CentralTab = (typeof TAB_IDS)[number]
-const FORM_TABS: readonly CentralTab[] = ["geral", "agentes", "git", "ambiente", "colunas", "instrucoes"]
+const FORM_TABS: readonly CentralTab[] = ["geral", "agentes", "git", "ambiente", "colunas", "instrucoes", "sentinela"]
 
 const TABS: IntegrationTabDef<CentralTab>[] = [
     { id: "geral", label: "Geral", icon: FolderCog },
@@ -38,6 +39,8 @@ const TABS: IntegrationTabDef<CentralTab>[] = [
     { id: "ambiente", label: "Ambiente", icon: Server },
     { id: "colunas", label: "Colunas e conclusão", icon: ListChecks },
     { id: "instrucoes", label: "Instruções", icon: FileText },
+    // Agente Sentinela (OPE-232, D6): Padrão global ou Personalizar.
+    { id: "sentinela", label: "Sentinela", icon: ShieldCheck },
     { id: "memorias", label: "Memórias", icon: Brain },
     { id: "logs", label: "Logs", icon: Bug },
     { id: "mesas", label: "Mesas", icon: LayoutDashboard },
@@ -102,6 +105,7 @@ export function CentralPage({ id }: { id: string }) {
                     {tab === "ambiente" && <EnvironmentSection form={form} centralId={id} />}
                     {tab === "colunas" && <ColumnsSection form={form} />}
                     {tab === "instrucoes" && <InstructionsSection form={form} />}
+                    {tab === "sentinela" && <SentinelCentralSection form={form} />}
                     {tab === "memorias" && <DeveloperMemoriesSection centralId={id} />}
                     {tab === "logs" && <CentralLogsSection centralId={id} />}
                     {tab === "mesas" && <CentralWorkbenchesSection centralId={id} />}

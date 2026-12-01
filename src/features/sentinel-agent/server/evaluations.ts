@@ -75,5 +75,5 @@ export async function listEvaluations(query: EvaluationListQuery): Promise<Evalu
     ])
     const merged = [...triages.map(triageItem), ...reviews.map(reviewItem)].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     const items = merged.slice((query.page - 1) * query.limit, take)
-    return { items, ...pageInfo(query.page, query.limit, triageTotal + reviewTotal), centrals: centrals.map((central) => ({ id: String(central._id), name: central.projectName })) }
+    return { items, ...pageInfo(query.page, query.limit, triageTotal + reviewTotal), centrals: centrals.map((central) => ({ id: String(central._id), projectName: central.projectName })) }
 }

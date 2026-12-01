@@ -244,5 +244,5 @@ export interface EvaluationListDto {
     limit: number
     total: number
     totalPages: number
-    centrals: { id: string; name: string }[]
+    centrals: { id: string; projectName: string }[]
 }
