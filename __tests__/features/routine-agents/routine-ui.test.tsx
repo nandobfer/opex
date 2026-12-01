@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   agents: [] as unknown[],
   loaded: undefined as unknown,
   providers: [] as { id: string; connected: boolean }[],
+  models: {} as Record<string, { id: string; name: string; group?: string; variants: string[]; free?: boolean }[]>,
   opencode: {
     available: true,
     reason: null as string | null,
@@ -63,7 +64,7 @@ vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await impo
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   useAiProviderStatuses: () => ({ providers: mocks.providers }),
-  useAiModels: () => ({ data: [], isLoading: false, isError: false }),
+  useAiModels: (provider: string | null) => ({ data: (provider && mocks.models[provider]) || [], isLoading: false, isError: false, error: null }),
   useAiAgents: () => ({ data: [], isLoading: false, isError: false }),
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock('@/features/opex-agent/hooks/useOpexSettings', () => ({ useOpexSettings: () => ({ data: { tools: [] }, isLoading: false, isError: false }) }))
@@ -213,6 +214,93 @@ describe('editor do agente rotineiro', () => {
     expect(screen.getByLabelText('Máximo de tokens por execução')).toBeTruthy()
     expect(screen.queryByText(/Custo máximo/)).toBeNull()
     expect((screen.getByLabelText('Espera viva máxima (min)') as HTMLInputElement).placeholder).toBe('10 (padrão)')
+  })
+})
+
+/**
+ * OPE-233: a busca de modelo (popover da lib, `radix-ui`) dentro do diálogo modal do editor. Com duas cópias do Radix,
+ * o diálogo punha `pointer-events: none` no body sem liberar o popover (clique e hover passavam direto) e o Esc
+ * fechava o editor junto com a lista.
+ */
+describe('editor do agente rotineiro: busca de modelo (OPE-233)', () => {
+  const GO_MODELS = [
+    { id: 'kimi-k2', name: 'Kimi K2', variants: [] },
+    { id: 'glm-5', name: 'GLM 5', variants: [] },
+    { id: 'qwen3-coder', name: 'Qwen3 Coder', variants: [] },
+  ]
+  const ANTHROPIC_MODELS = [
+    { id: 'claude', name: 'Claude Sonnet', variants: [] },
+    { id: 'claude-opus', name: 'Claude Opus', variants: ['high', 'max'] },
+  ]
+
+  beforeEach(() => {
+    mocks.providers = ['anthropic', 'opencode-go'].map((id) => ({ id, connected: true }))
+    mocks.models = { 'opencode-go': GO_MODELS, anthropic: ANTHROPIC_MODELS }
+    mocks.loaded = { ...AGENT, opex: { ...AGENT.opex, enabledSkills: [] }, opencode: { ...AGENT.opencode, enabledSkills: [] } }
+  })
+  afterEach(() => {
+    mocks.providers = []
+    mocks.models = {}
+    mocks.loaded = undefined
+  })
+
+  const openMotor = () => {
+    render(<RoutineAgentEditor open agentId={AGENT.id} onClose={() => {}} />)
+    fireEvent.click(screen.getByRole('radio', { name: 'Motor' }))
+  }
+  const openModelList = () => {
+    fireEvent.click(document.getElementById('routine-opex-model')!)
+    return screen.getByRole('listbox', { name: 'Modelos' })
+  }
+  const saved = () => (mocks.save.mock.calls.at(-1)![0] as { input: { opex: { provider: string; model: string; variant: string | null } } }).input.opex
+
+  it('depois de trocar o provedor, a lista recebe clique, hover e foco por cima do diálogo modal e o modelo é salvo', async () => {
+    openMotor()
+    fireEvent.click(screen.getByRole('radio', { name: /OpenCode Go/ }))
+    const list = openModelList()
+
+    // O diálogo modal bloqueia o resto da página; o painel da lista, da mesma cópia do Radix, fica liberado.
+    expect(document.body.style.pointerEvents).toBe('none')
+    const panel = list.closest('[role="dialog"]') as HTMLElement
+    expect(panel.querySelector('[role="listbox"]')).toBe(list)
+    expect(panel.style.pointerEvents).toBe('auto')
+
+    const search = screen.getByRole('textbox', { name: 'Buscar modelo' })
+    search.focus()
+    expect(document.activeElement).toBe(search)
+    fireEvent.change(search, { target: { value: 'glm' } })
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([expect.stringContaining('GLM 5')])
+
+    const option = screen.getByRole('option', { name: /GLM 5/ })
+    fireEvent.mouseEnter(option)
+    expect(option.getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(option)
+
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Modelos' })).toBeNull())
+    expect(document.getElementById('routine-opex-model')!.textContent).toContain('GLM 5')
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar' }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalled())
+    expect(saved()).toMatchObject({ provider: 'opencode-go', model: 'glm-5', variant: null })
+  })
+
+  it('vale para outro provedor com lista de modelos; setas e Enter escolhem e o Esc fecha só a lista', async () => {
+    openMotor()
+    openModelList()
+    const search = screen.getByRole('textbox', { name: 'Buscar modelo' })
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Modelos' })).toBeNull())
+    expect(document.getElementById('routine-opex-model')!.textContent).toContain('Claude Opus')
+
+    openModelList()
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Buscar modelo' }), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Modelos' })).toBeNull())
+    expect(screen.getByText('Editar Agente Vagas')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar' }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalled())
+    expect(saved()).toMatchObject({ provider: 'anthropic', model: 'claude-opus', variant: null })
   })
 })
 

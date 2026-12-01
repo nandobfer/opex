@@ -1,7 +1,7 @@
 "use client"
 
 import { createElement, useState } from "react"
-import * as DialogPrimitive from "@radix-ui/react-dialog"
+import { Dialog as DialogPrimitive } from "radix-ui"
 import { AnimatePresence, motion } from "framer-motion"
 import { Download, X } from "lucide-react"
 import { VisuallyHidden } from "@/components/ui/visually-hidden"

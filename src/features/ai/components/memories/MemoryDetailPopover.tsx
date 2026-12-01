@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import * as PopoverPrimitive from "@radix-ui/react-popover"
+import { Popover as PopoverPrimitive } from "radix-ui"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { X } from "lucide-react"
 import { usePortalContainer } from "@/components/ui/portal-container"

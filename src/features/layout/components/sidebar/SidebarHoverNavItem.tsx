@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import * as PopoverPrimitive from "@radix-ui/react-popover"
+import { Popover as PopoverPrimitive } from "radix-ui"
 import { cn } from "@/lib/utils"
 import type { NavItemDef } from "../../types"
 import { useHoverPopover } from "@/hooks/useHoverPopover"

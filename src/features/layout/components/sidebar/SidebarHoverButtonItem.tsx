@@ -2,7 +2,7 @@
 
 import { useEffect, useId, type MouseEvent, type ReactNode } from "react"
 import { usePathname } from "next/navigation"
-import * as PopoverPrimitive from "@radix-ui/react-popover"
+import { Popover as PopoverPrimitive } from "radix-ui"
 import type { LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useHoverPopover } from "@/hooks/useHoverPopover"
