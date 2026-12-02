@@ -31,6 +31,10 @@ describe('nome gerado (D8)', () => {
     expect(() => parseGeneratedIdentity('sem json', { name: true, objective: false }, TAKEN)).toThrow(/JSON/)
   })
 
+  it('lê o objetivo que cita uma cerca de código (OPE-239)', () => {
+    expect(parseGeneratedIdentity('```json\n{"name":"Outro","objective":"Revisar blocos ```sql dos relatórios."}\n```', { name: false, objective: true }, TAKEN)).toEqual({ objective: 'Revisar blocos ```sql dos relatórios.' })
+  })
+
   it('título mostra "Agente <nome>" e o estado de geração', () => {
     expect(routineAgentTitle('Recrutador')).toBe('Agente Recrutador')
     expect(routineAgentTitle('Agente Vagas')).toBe('Agente Vagas')

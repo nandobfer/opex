@@ -93,7 +93,9 @@ export async function scoreEntries(chain: readonly SentinelCall[], entries: read
                 // Formato inválido não troca de modelo (D12d): os itens do lote ficam sem nota.
                 let parsed = new Map<string, ScoreResult>()
                 try {
-                    parsed = parseTextScores(value.text, options.topics, options.deviation)
+                    const read = parseTextScores(value.text, options.topics, options.deviation)
+                    if (read.problem) log.warn({ ...read.problem, length: value.text.length }, "[sentinela] resposta da nota sem a lista de itens")
+                    parsed = read.scores
                 } catch (error) {
                     log.warn({ reason: error instanceof Error ? error.message : String(error) }, "[sentinela] resposta da nota fora do formato")
                 }

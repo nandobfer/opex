@@ -258,6 +258,12 @@ describe('leitura das respostas', () => {
     expect(extractJsonBlock('sem json')).toBeNull()
   })
 
+  it('extractJsonBlock lê o bloco final com crases dentro das strings e objetos aninhados (OPE-239)', () => {
+    const block = { changeSummary: 'Mostra o bloco ```diff e `{`', meta: { ok: true } }
+    expect(extractJsonBlock('Feito.\n```json\n' + JSON.stringify(block) + '\n```')).toEqual(block)
+    expect(extractJsonBlock('Feito: ' + JSON.stringify(block))).toEqual(block)
+  })
+
   it('extractPrUrl pega o último PR citado', () => {
     expect(extractPrUrl('abri https://github.com/org/app/pull/3 e https://github.com/org/app/pull/4')).toEqual({ url: 'https://github.com/org/app/pull/4', number: 4 })
     expect(extractPrUrl('nada')).toBeNull()

@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { extractModelJsonText } from "@/lib/ai/model-json"
 import { SERVICE_SUMMARY_MAX, SERVICE_TITLE_MAX } from "./constants"
 
 /**
@@ -39,16 +40,8 @@ const responseSchema = z.object({
     summary: z.string().trim().max(SERVICE_SUMMARY_MAX).nullish(),
 })
 
-/** Extrai o primeiro objeto JSON do texto (aceita cercas de código ```json). */
-function extractJsonObject(text: string): string | null {
-    const segments = text.includes("```") ? text.split("```") : [text]
-    for (const segment of segments) {
-        const start = segment.indexOf("{")
-        const end = segment.lastIndexOf("}")
-        if (start !== -1 && end > start) return segment.slice(start, end + 1)
-    }
-    return null
-}
+/** Trecho do primeiro objeto JSON do texto (cercas ```json e crases dentro das strings, OPE-239). */
+const extractJsonObject = (text: string) => extractModelJsonText(text, { from: "first" })
 
 /** Valida a saída e devolve `{ title, summary }`; `null` quando o JSON for inválido. */
 export function parseServiceAi(text: string): { title: string | null; summary: string | null } | null {

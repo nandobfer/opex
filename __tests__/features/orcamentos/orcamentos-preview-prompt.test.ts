@@ -128,6 +128,12 @@ describe("parse da saída da IA", () => {
         expect(parseDraftPreview(text)).toEqual({ title: "Corrigir X", taskType: "bugfix", priority: "high", technicalSpec: "## Passos", summary: "Corrige X" })
     })
 
+    it("lê a prévia cuja especificação traz cercas de código (OPE-239)", () => {
+        const spec = "## Passos\n```ts\nconst a = { b: 1 }\n```"
+        const text = "Segue:\n```json\n" + JSON.stringify({ title: "T", taskType: null, priority: "low", technicalSpec: spec, summary: "S" }) + "\n```"
+        expect(parseDraftPreview(text)?.technicalSpec).toBe(spec)
+    })
+
     it("aceita taskType nulo", () => {
         const parsed = parseDraftPreview('{"title":"T","taskType":null,"priority":"low","technicalSpec":"","summary":"S"}')
         expect(parsed?.taskType).toBeNull()

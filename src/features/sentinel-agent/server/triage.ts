@@ -1,3 +1,4 @@
+import { modelJsonProblemLabel } from "@/lib/ai/model-json"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
@@ -99,8 +100,14 @@ export async function evaluatePlan(input: PlanEvaluationInput, usage: SentinelUs
     const writer = chainOf(settings, "writer", input)
     const scorer = chainOf(settings, "scorer", input)
     const previousForWriter = input.previous.filter((entry) => entry.decision.answer).map((entry) => ({ id: entry.decision.id, question: entry.decision.question, answer: decisionAnswerText(entry.decision) }))
-    const split = parseSplit(await writerText(writer, { instructions: splitInstructions(settings.instructions), prompt: splitPrompt({ taskTitle: input.taskTitle, plan: input.planText, previous: previousForWriter }), step: SENTINEL_STEP_TITLES.split }, usage, input.signal))
-    if (!split) throw new Error("O redator do Agente Sentinela respondeu sem a lista de itens do plano")
+    const splitText = await writerText(writer, { instructions: splitInstructions(settings.instructions), prompt: splitPrompt({ taskTitle: input.taskTitle, plan: input.planText, previous: previousForWriter }), step: SENTINEL_STEP_TITLES.split }, usage, input.signal)
+    const parsedSplit = parseSplit(splitText)
+    if ("problem" in parsedSplit) {
+        // Só o diagnóstico (motivo, contagens, caminhos do schema): nunca o texto da resposta.
+        log.warn({ subject: input.subject, ...parsedSplit.problem, length: splitText.length }, "[sentinela] resposta do redator sem a lista de itens do plano")
+        throw new Error(`O redator do Agente Sentinela respondeu sem a lista de itens do plano (${modelJsonProblemLabel(parsedSplit.problem)})`)
+    }
+    const split = parsedSplit.items
     const stats = input.stats ?? emptyStats()
     stats.proposed = split.length
     const seen = new Set<string>()
@@ -168,7 +175,10 @@ export async function evaluatePlan(input: PlanEvaluationInput, usage: SentinelUs
     let cards = new Map<string, ReturnType<typeof fallbackCard>>()
     if (flagged.length) {
         try {
-            cards = parseCards(await writerText(writer, { instructions: cardsInstructions(settings.instructions), prompt: cardsPrompt({ taskTitle: input.taskTitle, items: flagged }), step: SENTINEL_STEP_TITLES.cards }, usage, input.signal))
+            const cardsText = await writerText(writer, { instructions: cardsInstructions(settings.instructions), prompt: cardsPrompt({ taskTitle: input.taskTitle, items: flagged }), step: SENTINEL_STEP_TITLES.cards }, usage, input.signal)
+            const parsedCards = parseCards(cardsText)
+            if (parsedCards.problem) log.warn({ subject: input.subject, ...parsedCards.problem, length: cardsText.length }, "[sentinela] resposta do redator sem os cards: usando cards de resposta livre")
+            cards = parsedCards.cards
         } catch (error) {
             if (input.signal?.aborted) throw error
             log.warn({ subject: input.subject, reason: error instanceof Error ? error.message : String(error) }, "[sentinela] o redator não redigiu os cards: usando cards de resposta livre")
