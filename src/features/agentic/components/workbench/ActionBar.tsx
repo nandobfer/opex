@@ -21,9 +21,10 @@ import { useCompactWorkbench } from "../../hooks/useCompactWorkbench"
 import { workbenchActions, type WorkbenchAction } from "../../logic"
 import type { CentralDto, ForkDto, WorkbenchDto } from "../../types"
 import { PENDING_TURN_LABELS } from "../../constants"
-import { FEEDBACK, isFeedback, workbenchActionItems, type FeedbackAction, type WorkbenchActionItem } from "../../workbench-action-items"
+import { FEEDBACK, isFeedback, PENDING_REASON, workbenchActionItems, type FeedbackAction, type WorkbenchActionItem } from "../../workbench-action-items"
 import { reconnectHintNotice, RECONNECT_HINT, workbenchNotices } from "../../workbench-notices"
 import { useFieldAttachments, type FieldAttachments } from "../../hooks/useWorkbenchFiles"
+import { appendQuoteToWorkbenchDraft, clearWorkbenchDraft, readWorkbenchDraft, useWorkbenchDraft, type WorkbenchDraftField } from "../../hooks/useWorkbenchDraft"
 import { FeedbackComposer } from "./FeedbackComposer"
 import { ForkComposer } from "./ForkComposer"
 import { ImplementInfoField } from "./ImplementInfoField"
@@ -32,6 +33,7 @@ import { useAutoReconnect } from "../../hooks/useAutoReconnect"
 import { PreviewSwitch, previewSwitchVisible } from "./PreviewSwitch"
 import { ICON_BUTTON, WorkbenchActionButton } from "./WorkbenchActionButton"
 import { WorkbenchModelSettings } from "./WorkbenchModelSettings"
+import { hasActionPopover, WorkbenchActionPopover } from "./WorkbenchActionPopover"
 import { StatusNoticeList } from "./WorkbenchStatusNotices"
 import { WorkbenchMobileBar } from "./mobile/WorkbenchMobileBar"
 import { AdversarialActions } from "@/features/adversarial-agent/components/workbench/AdversarialActions"
@@ -39,10 +41,11 @@ import { SentinelActions } from "@/features/sentinel-agent/components/workbench/
 import { currentPlanVersion, sentinelImplementBlockReason } from "@/features/sentinel-agent/workbench-gate"
 
 /**
- * Botões da etapa atual; correções abrem o campo de texto que vai para o planejador. No desktop (`>= lg`)
- * é a linha de botões; abaixo de `lg` (OPE-166) vira o dock com a ação principal e a folha "Mais ações"
- * (`WorkbenchMobileBar`). Os dois leem o mesmo descritor (`workbenchActionItems`). `central` alimenta o
- * "Excluir mesa" da folha do celular.
+ * Botões da etapa atual. No desktop (`>= lg`) é a linha de botões: Implementar ("Informações adicionais") e os
+ * feedbacks ao planejador abrem um popover no hover do botão (OPE-245, um aberto por vez); abaixo de `lg`
+ * (OPE-166) vira o dock com a ação principal e a folha "Mais ações" (`WorkbenchMobileBar`), e os campos
+ * continuam na mesa (D2). Os dois leem o mesmo descritor (`workbenchActionItems`) e o mesmo rascunho
+ * (`useWorkbenchDraft`). `central` alimenta o "Excluir mesa" da folha do celular.
  */
 export function ActionBar({ workbench, central = null, onForkOpened }: { workbench: WorkbenchDto; central?: CentralDto | null; onForkOpened?: (fork: ForkDto) => void }) {
     const compact = useCompactWorkbench()
@@ -58,9 +61,20 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
         episodeKey: `${workbench.id}:${workbench.turnStartedAt ?? workbench.startedAt}`,
         attempt: () => reconnect.mutateAsync().then((saved) => (saved.runState === "running" ? "attached" : (saved.reconnect?.outcome ?? null)), () => null),
     })
-    const [composer, setComposer] = useState<FeedbackAction | null>(workbench.stage === "changes_requested" && workbench.runState === "idle" ? "submit-pr-feedback" : null)
-    const [text, setText] = useState("")
-    const [additional, setAdditional] = useState("")
+    // PR com mudanças sem comentário: o campo do PR já abre (no desktop, o popover do botão).
+    const initialFeedback: FeedbackAction | null = workbench.stage === "changes_requested" && workbench.runState === "idle" ? "submit-pr-feedback" : null
+    // Celular: campo de feedback aberto na mesa. Desktop: popover aberto (só um por vez).
+    const [composer, setComposer] = useState<FeedbackAction | null>(initialFeedback)
+    const [openPopover, setOpenPopover] = useState<WorkbenchDraftField | null>(initialFeedback)
+    // Popover cuja ação saiu da etapa (avanço por tempo real, outra aba) ou de outra mesa é esquecido: não volta
+    // aberto sozinho quando a etapa reaparece (ajuste de estado durante o render).
+    const [popoverWorkbench, setPopoverWorkbench] = useState(workbench.id)
+    if (popoverWorkbench !== workbench.id) {
+        setPopoverWorkbench(workbench.id)
+        setOpenPopover(null)
+    } else if (openPopover !== null && !actions.includes(openPopover)) setOpenPopover(null)
+    const implementDraft = useWorkbenchDraft(workbench.id, "implement")
+    const composerDraft = useWorkbenchDraft(workbench.id, composer ?? "revise-plan")
     const [confirm, setConfirm] = useState<"interrupt" | "approve" | "cancel-wait" | null>(null)
     const [forking, setForking] = useState(false)
     const [liveText, setLiveText] = useState("")
@@ -78,22 +92,30 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
             {
                 onSuccess: () => {
                     setComposer(null)
-                    setText("")
-                    setAdditional("")
+                    setOpenPopover(null)
+                    if (action === "implement" || isFeedback(action)) clearWorkbenchDraft(workbench.id, action)
                     files?.clearSent()
                 },
             },
         )
     // Ao aprovar o plano, o usuário pode anexar informações adicionais ao prompt de implementação.
     const canImplement = actions.includes("implement")
-    // Citação de linha da saída da IA sem campo aberto: abre o primeiro feedback da etapa já com ela.
+    // Citação de linha da saída da IA sem campo aberto: no celular abre o primeiro feedback da etapa já com ela;
+    // no desktop (D4) abre o popover do Implementar (ou, sem ele, o do primeiro feedback) com a citação.
     const feedbackAction = actions.find(isFeedback) ?? null
+    const quoteTarget: WorkbenchDraftField | null = compact ? feedbackAction : canImplement ? "implement" : feedbackAction
     useReplyFallback(
-        feedbackAction && !pending
+        quoteTarget && !pending
             ? (quote) => {
                   setForking(false)
-                  setComposer((current) => current ?? feedbackAction)
-                  setText((current) => insertQuote(current, current.length, quote).value)
+                  if (compact) {
+                      const target = composer ?? (quoteTarget as FeedbackAction)
+                      setComposer(target)
+                      appendQuoteToWorkbenchDraft(workbench.id, target, quote)
+                      return true
+                  }
+                  appendQuoteToWorkbenchDraft(workbench.id, quoteTarget, quote)
+                  setOpenPopover(quoteTarget)
                   return true
               }
             : liveChat && !forking
@@ -104,16 +126,21 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
               : null,
     )
 
-    const items = workbenchActionItems({ actions, failed, pending, prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason: sentinelImplementBlockReason(workbench.sentinel, currentPlanVersion(workbench.plans)) })
+    const sentinelBlockReason = sentinelImplementBlockReason(workbench.sentinel, currentPlanVersion(workbench.plans))
+    const items = workbenchActionItems({ actions, failed, pending, prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason })
     const sentinelAvailable = actions.some((action) => action.startsWith("sentinel-"))
     const notices = workbenchNotices(workbench, { failed, reconnectNotice: autoReconnect.notice })
     const adversarialAvailable = actions.some((action) => action.startsWith("adversarial-"))
-    const editing = Boolean(composer) || forking
+    // No desktop os campos vivem em popovers: só o fork esconde a linha de botões.
+    const editing = (compact && Boolean(composer)) || forking
     const select = (item: WorkbenchActionItem) => {
-        if (item.id === "fork") return setForking(true)
+        if (item.id === "fork") {
+            setOpenPopover(null)
+            return setForking(true)
+        }
         if (item.id === "reconnect") return autoReconnect.retryNow()
-        if (isFeedback(item.id)) return setComposer(item.id)
-        if (item.id === "implement") return run("implement", additional.trim() || undefined, implementFiles)
+        if (isFeedback(item.id)) return compact ? setComposer(item.id) : setOpenPopover(item.id)
+        if (item.id === "implement") return run("implement", readWorkbenchDraft(workbench.id, "implement").trim() || undefined, implementFiles)
         if (item.id === "retry") return run("retry")
         if (item.id === "approve" || item.id === "interrupt" || item.id === "cancel-wait") setConfirm(item.id)
     }
@@ -122,8 +149,9 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
         <div className="space-y-2 border-t p-3" data-ctrl-enter-scope>
             {!compact && <StatusNoticeList notices={notices} />}
             <AnimatePresence initial={false}>
-                {!editing && canImplement && <ImplementInfoField key="implement-info" value={additional} onValueChange={setAdditional} attachments={implementFiles} collapsible={compact} />}
-                {composer && <FeedbackComposer key="composer" copy={FEEDBACK[composer]} value={text} onValueChange={setText} attachments={feedbackFiles} pending={pending} rows={compact ? 3 : 4} onCancel={() => setComposer(null)} onSubmit={(value) => run(composer, value, feedbackFiles)} />}
+                {/* Celular (D2): os campos continuam na mesa; no desktop eles vivem nos popovers dos botões. */}
+                {compact && !editing && canImplement && <ImplementInfoField key="implement-info" value={implementDraft.value} onValueChange={implementDraft.setValue} attachments={implementFiles} collapsible />}
+                {compact && composer && <FeedbackComposer key="composer" copy={FEEDBACK[composer]} value={composerDraft.value} onValueChange={composerDraft.setValue} attachments={feedbackFiles} pending={pending} rows={3} onCancel={() => setComposer(null)} onSubmit={(value) => run(composer, value, feedbackFiles)} />}
                 {liveChat && !editing && (
                     <LiveMessageComposer
                         key="live-message"
@@ -191,13 +219,30 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
                             </div>
                             <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-2">
                                 {/* A prévia e o PR abrem pelos links do cabeçalho; "Gerar nova prévia" fica junto da chave. */}
-                                {items.map((item) => (
-                                    <WorkbenchActionButton key={item.id} item={item} reconnecting={autoReconnect.reconnecting} onSelect={select} />
-                                ))}
+                                {items.map((item) => {
+                                    const id = item.id
+                                    if (!hasActionPopover(id)) return <WorkbenchActionButton key={id} item={item} reconnecting={autoReconnect.reconnecting} onSelect={select} />
+                                    const implement = id === "implement"
+                                    return (
+                                        <WorkbenchActionPopover
+                                            key={id}
+                                            item={{ ...item, id }}
+                                            workbenchId={workbench.id}
+                                            open={openPopover === id}
+                                            onOpenChange={(next) => setOpenPopover((current) => (next ? id : current === id ? null : current))}
+                                            reconnecting={autoReconnect.reconnecting}
+                                            onSelect={select}
+                                            attachments={implement ? implementFiles : feedbackFiles}
+                                            pending={pending}
+                                            implementOpenBlockReason={pending ? PENDING_REASON : sentinelBlockReason}
+                                            onSubmit={(value) => (implement ? run("implement", value || undefined, implementFiles) : run(id, value, feedbackFiles))}
+                                        />
+                                    )
+                                })}
                             </div>
                         </div>
                     )}
-                    {!composer && actions.includes("reconnect") && (
+                    {actions.includes("reconnect") && (
                         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                             <PlugZap className="h-3.5 w-3.5" aria-hidden /> {RECONNECT_HINT}
                         </p>

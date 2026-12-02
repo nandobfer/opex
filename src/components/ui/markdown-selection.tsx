@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { createPortal } from "react-dom"
 import { AnimatePresence, motion } from "framer-motion"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
+import { KEEP_POPOVER_OPEN_ATTR } from "@/components/ui/sticky-hover-popover"
 import { COMMENT_HIGHLIGHT, FLASH_HIGHLIGHT, setHighlightRanges } from "@/lib/markdown/highlights"
 import { quoteOf } from "@/lib/markdown/lines"
 import { caretAt, lineElements, rangeEndRect, readSelection, selectionRange, type MarkdownSelection } from "@/lib/markdown/selection"
@@ -205,6 +206,7 @@ export function MarkdownSelectionLayer({ rootRef, action, source }: { rootRef: R
                             key="selection-action"
                             type="button"
                             data-md-selection-action
+                            {...(action.keepsPopoversOpen ? { [KEEP_POPOVER_OPEN_ATTR]: "" } : {})}
                             aria-label={label}
                             title={label}
                             initial={{ opacity: 0, scale: 0.8, y: -4 }}

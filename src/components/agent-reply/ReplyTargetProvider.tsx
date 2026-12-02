@@ -85,7 +85,7 @@ export function ReplyTargetProvider({ children }: { children: ReactNode }) {
         for (const fallback of [...fallbacks.current].reverse()) if (fallback(text)) return
         void copyLine(text)
     }, [])
-    const action = useMemo<MarkdownLineAction>(() => ({ icon: TextQuote, label: "Citar no campo de resposta", selectionLabel: "Citar o trecho no campo de resposta", onSelect: (context) => deliver(lineQuoteText(context)) }), [deliver])
+    const action = useMemo<MarkdownLineAction>(() => ({ icon: TextQuote, label: "Citar no campo de resposta", selectionLabel: "Citar o trecho no campo de resposta", keepsPopoversOpen: true, onSelect: (context) => deliver(lineQuoteText(context)) }), [deliver])
     return (
         <RegistryContext.Provider value={registry}>
             <MarkdownLineActionProvider action={action}>{children}</MarkdownLineActionProvider>

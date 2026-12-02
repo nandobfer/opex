@@ -594,7 +594,8 @@ intermediário). Em `>= lg` a mesa continua igual. A escolha do leiaute é feita
 - **Campos**: **Informações adicionais** (Plano pronto e Especificação pronta) começa recolhido num
   botão; o campo continua montado (oculto), então a **citação de linha** cai nele e ele abre sozinho
   ao ganhar texto ou anexo. O **chat durante a execução** é uma linha com **Enviar** ao lado, que
-  cresce ao focar. O campo de correção usa 3 linhas.
+  cresce ao focar. O campo de correção usa 3 linhas. Esses campos continuam na mesa no celular (OPE-245, D2:
+  sem hover, os popovers dos botões são só do desktop), com o mesmo rascunho no navegador (`useWorkbenchDraft`).
 - **Cabeçalho**: duas linhas — **Voltar para tarefas** (ícone), código, etapa, "ao vivo" e o título;
   **Abrir prévia** e **Abrir PR** viram ícones e branch, worktree, porta e custo ficam atrás de
   **Detalhes da mesa**. O menu **Mais ações** do cabeçalho e o **Excluir mesa** saem do cabeçalho
@@ -770,7 +771,7 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   sessão** com a ferramenta `session_move` do OpenCode, roda o preparo e implementa (commits locais,
   sem push nesta etapa; no modo remoto o turno Build publica a branch). Ao fim o app confere o diretório da sessão; se não moveu, move pelo cliente (aviso).
   Ao aprovar o plano (ação **Implementar**), o usuário pode anexar **Informações adicionais**
-  opcionais (campo mostrado na etapa de revisão do plano): elas são enviadas no prompt de
+  opcionais (no desktop, no popover do botão Implementar — OPE-245; no celular, campo recolhível na mesa): elas são enviadas no prompt de
   implementação (seção própria do prompt) e aparecem como mensagem do usuário na saída — mesmo
   comportamento das informações informadas na abertura da mesa.
 - **Revisão adversária (OPE-87)**: com o **Agente Adversário** ativo e a central no escopo, ao fim de
@@ -900,10 +901,44 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   atualizado). A prévia e o PR abrem pelos links do cabeçalho da mesa, em nova guia (a barra não tem
   atalhos para eles). **Abrir fork** (sempre o primeiro da linha; bloqueado com a dica "A mesa está
   sendo excluída" durante a exclusão), **Solicitar correção** (e a variante **Voltar ao
-  planejamento** da mesa com falha) e **Solicitar correção do plano** são botões de ícone com dica
-  (`TooltipIconButton`, bloqueados com "Aguarde a ação em andamento" durante outra ação), com o nome
-  completo no `aria-label`. Abaixo de `lg` a linha de botões vira o dock do celular: ver "Mesa no
-  celular (OPE-166)".
+  planejamento** da mesa com falha) e **Solicitar correção do plano** são botões de ícone com o nome
+  completo no `aria-label`; bloqueados ("Aguarde a ação em andamento" durante outra ação) mostram o motivo
+  na dica (`TooltipIconButton`); disponíveis, abrem o popover de formulário (abaixo) no lugar da dica. Abaixo
+  de `lg` a linha de botões vira o dock do celular: ver "Mesa no celular (OPE-166)".
+- **Popovers da barra (OPE-245, desktop `>= lg`)**: **Implementar** ("Informações adicionais (opcional)") e os
+  quatro feedbacks ao planejador (**Solicitar correção do plano**, **Solicitar correção**, **Descrever as
+  mudanças**, **Reabrir mesa**) abrem um popover ancorado no próprio botão, com o mesmo componente
+  (`ActionFormPopover` = `StickyHoverPopover` de `src/components/ui` + `FeedbackComposer` com `inline={false}`;
+  `WorkbenchActionPopover` liga cada item):
+  - **abre** no hover do mouse, na hora (sem atraso), no foco por Tab e no clique/Enter (o clique leva o foco ao
+    campo; hover e Tab não roubam o foco); um popover aberto por vez (o hover em outro botão troca);
+  - **fecha** só com clique fora, Esc ou **Cancelar** — tirar o mouse ou perder o foco não fecha; o clique no
+    próprio botão não conta como "fora"; não é modal (o clique fora segue para o alvo) e anima entrada e saída
+    com Framer Motion;
+  - **rascunho**: o texto fica no navegador por mesa e por campo (`useWorkbenchDraft`, chave
+    `workbench-draft:v1:<mesa>:<campo>`, `usePersistentState`), como o rascunho do chat do Agente Opex: fechar,
+    trocar de aba ou recarregar não perde o texto; some no envio com sucesso. O celular usa o mesmo rascunho;
+  - **Implementar**: o clique do mouse no botão continua implementando com o texto do rascunho e os anexos; o
+    popover tem o próprio "Implementar" (pode ir vazio, Ctrl+Enter no campo). Sem hover, o primeiro toque no
+    botão abre o popover em vez de executar. Com ação em andamento ou decisões do Agente Sentinela pendentes (e
+    sem anexos na fila) o hover não abre. Anexo subindo ou com erro bloqueia o botão (`aria-disabled`, o clique
+    não implementa) mas **não** a abertura: o popover é o único lugar do desktop para remover ou reenviar o
+    arquivo. Aberto, o envio do popover fica bloqueado com o motivo no `title`;
+  - um popover cuja ação sai da etapa (tempo real, outra aba) ou de outra mesa é esquecido: não volta aberto
+    sozinho quando a etapa reaparece;
+  - "Citar no campo de resposta" (linha ou trecho) não fecha o popover aberto: a citação entra no campo dele
+    (`keepsPopoversOpen` da ação → `data-keep-popover-open`, respeitado pelo `StickyHoverPopover`);
+  - **feedbacks**: mínimo de 3 caracteres, envio ao planejador pelo mesmo caminho (`run(ação, texto, anexos)`);
+    a linha de botões e o card do Sentinela não somem mais com o campo aberto (só o fork esconde a linha). Em
+    "Mudanças no PR" sem comentário o popover de "Descrever as mudanças" já abre.
+  - Respostas do dono (02/12/2026): D1 os quatro feedbacks também; D2 celular sem mudança (campos na mesa),
+    exceto o card do Sentinela; D3 rascunho no `localStorage`; D4 citação sem campo aberto abre o Implementar;
+    D5 abrir sem atraso; D6/D7 card do Sentinela (ver `sentinel-agent.md`). Esc fechar, o primeiro toque abrir
+    o popover do Implementar e o PR abrir sozinho estão no plano aprovado como pontos para confirmação.
+  - **Pendência de conferência visual**: o popover não foi conferido em navegador real nesta entrega — falta
+    conferir em ≥ 1024 px (temas claro e escuro) que ele fica ancorado acima do botão sem cortar, que o seletor
+    de modelo e a chave "Gerar prévia" continuam clicáveis com ele aberto, e o card do Sentinela (ícone no canto)
+    em 360, 390 e ≥ 1024 px.
 - **PR**: a IA valida, faz commit (padrão da central) e push e abre o PR com o `gh`
   (`--base`, título, `--draft`, revisores, labels); PR já aberto só é atualizado (push + comentário).
   Resposta `{"url", "number"}` (ou a última URL de PR do texto).
@@ -1596,9 +1631,10 @@ O agente da mesa (qualquer etapa, fork ou fork de fork, depois de falha, reconex
 - **Citar uma linha da saída** (`ReplyTargetProvider` no `WorkbenchView`): cada linha do texto da
   IA, do **Plano** e das abas **Descrição** e **Spec.** tem, no hover, **Citar no campo de resposta**, que insere `> linha` no cursor do
   campo focado por último (resposta de pergunta pendente, correção/feedback da etapa, **Informações
-  adicionais**, mensagem do Abrir fork). Sem campo aberto, abre o primeiro feedback da etapa
-  (`revise-plan` → `request-correction` → `submit-pr-feedback` → `reopen`) já com a citação; sem
-  nenhum, copia a linha (toast). Selecionando texto, **Citar o trecho no campo de resposta** (botão
+  adicionais**, mensagem do Abrir fork). Sem campo aberto: no desktop (OPE-245, D4) abre o popover do
+  **Implementar** ("Informações adicionais") com a citação no fim do rascunho e, sem Implementar na etapa, o
+  popover do primeiro feedback; no celular abre o primeiro feedback da etapa na mesa (`revise-plan` →
+  `request-correction` → `submit-pr-feedback` → `reopen`) já com a citação; sem nenhum, copia a linha (toast). Selecionando texto, **Citar o trecho no campo de resposta** (botão
   no fim da seleção) cita só o trecho, pelo mesmo destino. Cada fork tem provider próprio: a linha do fork vai para a mensagem
   do fork ou o pedido de ajuste do resumo da integração.
 - **Copiar bloco de código**: todo bloco de código da saída (e do Plano, Descrição e Spec.) tem o botão
@@ -1732,7 +1768,8 @@ subagentes: o turno **espera**.
   `src/components/chat-attachments`) mostram miniatura/ícone, progresso, erro com "Tentar novamente"
   e X (apaga a reserva). O botão de envio fica desabilitado com envio em andamento ou com erro
   (dica no `title`). O texto continua obrigatório onde já era (correções, reabrir, fork); nas
-  Informações adicionais dá para mandar só arquivos. Cancelar o campo mantém os anexos na fila.
+  Informações adicionais dá para mandar só arquivos. Cancelar o campo (ou fechar o popover) mantém os anexos
+  na fila e o texto no rascunho (`useWorkbenchDraft`).
 - **Fila**: `WorkbenchUploadsProvider` (`hooks/useWorkbenchFiles.ts`, sobre a fila genérica
   `src/hooks/useChatUploads.tsx`) fica no `WorkbenchPane`, separada por campo (`scope`: `start:<tarefa>`,
   `implement:/feedback:/live:<mesa>`, `fork-new:<mesa|fork pai>`, `fork:<fork>`); trocar de aba, fork
