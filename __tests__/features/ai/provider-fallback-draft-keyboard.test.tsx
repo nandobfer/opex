@@ -48,6 +48,31 @@ describe('rascunho de fallback pelo teclado (OPE-246)', () => {
     expect(screen.getByTestId('fb-new-model')).toBeTruthy()
   })
 
+  it('Trocar um fallback de provedor desconectado: a referência aparece em "Atual" e um provedor conectado fica na tabulação', () => {
+    render(
+      <ProviderFallbackModelsField
+        id="fb"
+        providers={PROVIDERS}
+        allowed={['gemini', 'openai', 'anthropic'] as never}
+        value={[{ model: 'gemini/gemini-pro', variant: null }]}
+        onChange={vi.fn()}
+        primary={{ model: null, variant: null }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Trocar o fallback 1' }))
+
+    expect(screen.getByTestId('fb-0-edit-current').textContent).toContain('Gemini · gemini-pro')
+    const radios = screen.getAllByRole('radio') as HTMLButtonElement[]
+    // Nenhuma aba marcada (a desconectada não pode ser a marcada): a primeira habilitada entra na tabulação.
+    expect(radios.some((radio) => radio.getAttribute('aria-checked') === 'true')).toBe(false)
+    const tabbable = radios.filter((radio) => radio.tabIndex === 0)
+    expect(tabbable).toHaveLength(1)
+    expect(tabbable[0]!.textContent).toBe('OpenAI')
+    expect(tabbable[0]!.disabled).toBe(false)
+    expect(document.activeElement).toBe(tabbable[0])
+    expect((screen.getByRole('button', { name: 'Aplicar' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('connectedProvidersFirst: conectados antes, ordem preservada', () => {
     expect(connectedProvidersFirst(['gemini', 'openai', 'jev', 'anthropic'] as never, PROVIDERS)).toEqual(['openai', 'anthropic', 'gemini', 'jev'])
   })

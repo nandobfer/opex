@@ -23,6 +23,7 @@ export function framerMotionMock() {
     MotionConfig: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     motion: new Proxy({}, { get: (_, tag: string) => (cache[tag] ??= passthrough(tag)) }),
     useReducedMotion: () => true,
+    useIsPresent: () => true,
     useMotionValue: (value: unknown) => ({ get: () => value, set: () => {} }),
     useTransform: (source: { get: () => unknown }, transform: (value: unknown) => unknown) => transform(source.get()),
     animate: () => ({ stop: () => {} }),

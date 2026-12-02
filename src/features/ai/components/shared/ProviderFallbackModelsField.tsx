@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
@@ -36,6 +36,10 @@ export function ProviderFallbackModelsField({ id, providers, allowed, value, onC
     const reduced = useReducedMotion()
     const [adding, setAdding] = useState(false)
     const [editing, setEditing] = useState<number | null>(null)
+    const latest = useRef(value)
+    useEffect(() => {
+        latest.current = value
+    }, [value])
     const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }))
     const ids = value.map((_, index) => `${id}-item-${index}`)
     const full = value.length >= MAX_MODEL_FALLBACKS
@@ -53,7 +57,9 @@ export function ProviderFallbackModelsField({ id, providers, allowed, value, onC
             primary={primary}
             editing={index === null ? null : { index, item: value[index]! }}
             onCancel={() => (index === null ? setAdding(false) : setEditing(null))}
-            onSubmit={(next) => {
+            onSubmit={(next, base) => {
+                // Editor que ainda sai (AnimatePresence) com a lista antiga: aplicar restauraria um item removido.
+                if (base !== latest.current) return
                 onChange(next)
                 setAdding(false)
                 setEditing(null)

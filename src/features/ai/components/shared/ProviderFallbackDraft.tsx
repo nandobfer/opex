@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "framer-motion"
 import { Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Field } from "@/components/ui/field"
@@ -12,7 +12,8 @@ import { AiProviderTabs } from "@nandobfer/integracoes/modules/integrations/ia/f
 import { ModelPickerField, VariantSelectField } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/ModelFields"
 import { fallbackIssue } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/model-picker/FallbackModelsField"
 import { sameModelChoice, type ModelChoice } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
-import { applyFallbackChoice, connectedProvidersFirst } from "../../fallback-draft"
+import { applyFallbackChoice, connectedProvidersFirst, isSelectableProvider } from "../../fallback-draft"
+import { fallbackProviderLabel } from "./ProviderFallbackRow"
 import { joinModelRef, splitModelRef } from "../../model-ref"
 
 interface ProviderFallbackDraftProps {
@@ -23,7 +24,8 @@ interface ProviderFallbackDraftProps {
     primary: { model: string | null; variant: string | null }
     /** Item em edição (trocar provedor/modelo/variante na mesma posição); sem ele, adiciona no fim. */
     editing?: { index: number; item: ModelChoice } | null
-    onSubmit: (next: ModelChoice[]) => void
+    /** Lista com a escolha aplicada e a lista de origem (o campo recusa se ela já mudou). */
+    onSubmit: (next: ModelChoice[], base: ModelChoice[]) => void
     onCancel: () => void
 }
 
@@ -51,10 +53,15 @@ function focusProviderTab(root: HTMLElement | null): void {
  */
 export function ProviderFallbackDraft({ id, providers, allowed, value, primary, editing = null, onSubmit, onCancel }: ProviderFallbackDraftProps) {
     const reduced = useReducedMotion()
+    // Saindo (AnimatePresence ainda o mantém montado): nada mais pode ser confirmado.
+    const present = useIsPresent()
     const initial = editing ? splitModelRef(editing.item.model) : null
-    const [provider, setProvider] = useState<AiProviderId | null>((initial?.provider ?? null) as AiProviderId | null)
-    const [modelId, setModelId] = useState<string | null>(initial?.model ?? null)
-    const [variant, setVariant] = useState<string | null>(editing?.item.variant ?? null)
+    // Provedor salvo que não pode ser escolhido (desconectado, excluído ou fora da parte): a referência fica no texto
+    // "Atual", e as abas começam sem marcação para que a primeira habilitada entre na ordem de tabulação.
+    const initialUsable = Boolean(initial && isSelectableProvider(initial.provider, allowed, providers))
+    const [provider, setProvider] = useState<AiProviderId | null>(initialUsable ? (initial!.provider as AiProviderId) : null)
+    const [modelId, setModelId] = useState<string | null>(initialUsable ? initial!.model : null)
+    const [variant, setVariant] = useState<string | null>(initialUsable ? (editing?.item.variant ?? null) : null)
     const rootRef = useRef<HTMLDivElement>(null)
     const models = useAiModels(provider)
     const model = models.data?.find((item) => item.id === modelId)
@@ -67,12 +74,19 @@ export function ProviderFallbackDraft({ id, providers, allowed, value, primary, 
 
     return (
         <div ref={rootRef} className="space-y-4 rounded-md border p-4" data-testid={`${id}-draft`}>
+            {editing && initial && !initialUsable && (
+                <p className="text-xs text-muted-foreground" data-testid={`${id}-current`}>
+                    Atual: {fallbackProviderLabel(initial.provider, providers)} · {initial.model}
+                    {editing.item.variant ? ` (${editing.item.variant})` : ""} — provedor indisponível: escolha outro.
+                </p>
+            )}
             <Field id={`${id}-provider`} label="Provedor">
                 <AiProviderTabs
                     id={`${id}-provider`}
                     providers={providers}
                     allowed={ordered}
                     value={provider}
+                    disabled={!present}
                     emptyText="Nenhum provedor conectado: configure e teste um provedor em Provedores de IA."
                     onChange={(next) => {
                         if (next === provider) return
@@ -91,6 +105,7 @@ export function ProviderFallbackDraft({ id, providers, allowed, value, primary, 
                                 provider={provider}
                                 models={models}
                                 modelId={modelId}
+                                disabled={!present}
                                 onPick={(item) => {
                                     setModelId(item.id)
                                     setVariant(null)
@@ -103,10 +118,10 @@ export function ProviderFallbackDraft({ id, providers, allowed, value, primary, 
             </AnimatePresence>
             {issue && <p className="text-xs text-destructive">{issue}</p>}
             <div className="flex flex-wrap justify-end gap-2">
-                <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+                <Button type="button" variant="ghost" size="sm" disabled={!present} onClick={onCancel}>
                     Cancelar
                 </Button>
-                <Button type="button" size="sm" className="gap-1.5" disabled={!applied || Boolean(issue)} onClick={() => applied && onSubmit(applied.list)}>
+                <Button type="button" size="sm" className="gap-1.5" disabled={!present || !applied || Boolean(issue)} onClick={() => present && applied && onSubmit(applied.list, value)}>
                     <Check className="h-3.5 w-3.5" aria-hidden /> {editing ? "Aplicar" : "Adicionar"}
                 </Button>
             </div>

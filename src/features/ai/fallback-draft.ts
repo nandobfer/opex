@@ -11,6 +11,11 @@ export function connectedProvidersFirst(allowed: readonly AiProviderId[], provid
     return [...allowed.filter(connected), ...allowed.filter((id) => !connected(id))]
 }
 
+/** Provedor que pode ser marcado nas abas do rascunho: permitido na parte e conectado. */
+export function isSelectableProvider(provider: string, allowed: readonly AiProviderId[], providers: readonly AiProviderStatusDto[]): boolean {
+    return allowed.includes(provider as AiProviderId) && providers.some((item) => item.id === provider && item.connected)
+}
+
 /** Lista com a escolha do rascunho aplicada: no fim (adicionar) ou na mesma posição (trocar). */
 export function applyFallbackChoice(list: readonly ModelChoice[], choice: ModelChoice, index: number | null): { list: ModelChoice[]; position: number } {
     if (index === null || index < 0 || index >= list.length) return { list: [...list, choice], position: list.length }
