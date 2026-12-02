@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { integrationPath } from "@/features/integrations/registry/definitions"
 import type { OpencodeQuotaDto } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/types"
+import type { QuotaAccountResolver } from "../hooks/useQuotaAccountLinks"
 import { QuotaProviderGroup } from "./QuotaProviderGroup"
 
 interface QuotaPanelBodyProps {
@@ -18,10 +19,11 @@ interface QuotaPanelBodyProps {
     onRetry: () => void
     collapsedProviders: readonly string[]
     onToggleProvider: (id: string) => void
+    resolve: QuotaAccountResolver
 }
 
 /** Conteúdo expandido do painel: carregando, estados de falha/vazio ou os provedores com as barras. */
-export function QuotaPanelBody({ data, isLoading, error, now, onRetry, collapsedProviders, onToggleProvider }: QuotaPanelBodyProps) {
+export function QuotaPanelBody({ data, isLoading, error, now, onRetry, collapsedProviders, onToggleProvider, resolve }: QuotaPanelBodyProps) {
     if (isLoading) {
         return (
             <div className="space-y-2" aria-label="Carregando quota do OpenCode">
@@ -71,7 +73,7 @@ export function QuotaPanelBody({ data, isLoading, error, now, onRetry, collapsed
         <div className="space-y-3">
             <AnimatePresence initial={false}>
                 {data.providers.map((provider) => (
-                    <QuotaProviderGroup key={provider.id} provider={provider} now={now} expanded={!collapsedProviders.includes(provider.id)} onToggle={() => onToggleProvider(provider.id)} />
+                    <QuotaProviderGroup key={provider.id} provider={provider} now={now} expanded={!collapsedProviders.includes(provider.id)} onToggle={() => onToggleProvider(provider.id)} resolve={resolve} />
                 ))}
             </AnimatePresence>
         </div>

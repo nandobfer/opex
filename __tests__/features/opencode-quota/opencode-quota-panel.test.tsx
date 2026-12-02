@@ -6,12 +6,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpencodeQuotaDto } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/types"
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), toastError: vi.fn(), toastSuccess: vi.fn() }))
 
 vi.mock('framer-motion', async () => (await import("../../helpers/framer-motion")).framerMotionMock())
 vi.mock('next/link', () => ({ default: ({ children, href, ...props }: { children: React.ReactNode; href: string }) => <a href={href} {...props}>{children}</a> }))
 vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/lib/api")>()), api: { get: mocks.get, post: mocks.post } }))
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError, success: mocks.toastSuccess } }))
 
+import type { OpencodeAccountDto, OpencodeAuthProviderDto } from "@/features/opencode-accounts/types"
 import { OpencodeQuotaPanel } from "@/features/opencode-quota/components/OpencodeQuotaPanel"
 import { OPENCODE_QUOTA_PANEL_KEY, OPENCODE_SETTINGS_HREF } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/constants"
 
@@ -44,8 +46,32 @@ function visibleResetTexts() {
   return [...document.querySelectorAll('[data-quota-window]')].map((node) => node.textContent ?? '')
 }
 
-function renderPanel(data: OpencodeQuotaDto | Error) {
-  mocks.get.mockImplementation(async () => {
+const ACCOUNTS_URL = '/ai/providers/opencode/accounts'
+
+const credential = (id: string, label: string, active = false): OpencodeAccountDto => ({ id, label, method: 'oauth', active, needsAuth: null, inRotation: true, cooldown: null })
+
+const anthropicAccounts = (accounts: OpencodeAccountDto[]): OpencodeAuthProviderDto[] => [
+  { id: 'anthropic', name: 'Anthropic', providers: ['anthropic'], methods: [], envNames: [], accounts, envConnections: [], activeAccountId: accounts.find((item) => item.active)?.id ?? null, connected: true, rotation: { available: true, reason: null } },
+]
+
+/** Anthropic com duas contas (pro e max), cada uma com 5h e Semanal. */
+function twoAccounts(): OpencodeQuotaDto {
+  const data = quota()
+  data.providers[0]!.windows = [
+    { id: 'a.5h:pro', label: '5h', account: 'Pro (OAuth)', usedPercent: 70, value: null, resetAt: null },
+    { id: 'a.weekly:pro', label: 'Semanal', account: 'Pro (OAuth)', usedPercent: 10, value: null, resetAt: null },
+    { id: 'a.5h:max', label: '5h', account: 'Max (OAuth)', usedPercent: 30, value: null, resetAt: null },
+    { id: 'a.weekly:max', label: 'Semanal', account: 'Max (OAuth)', usedPercent: 40, value: null, resetAt: null },
+  ]
+  return data
+}
+
+function renderPanel(data: OpencodeQuotaDto | Error, accounts: OpencodeAuthProviderDto[] | Error | (() => OpencodeAuthProviderDto[]) = []) {
+  mocks.get.mockImplementation(async (url: string) => {
+    if (url === ACCOUNTS_URL) {
+      if (accounts instanceof Error) throw accounts
+      return ok(typeof accounts === 'function' ? accounts() : accounts)
+    }
     if (data instanceof Error) throw data
     return ok(data)
   })
@@ -195,6 +221,142 @@ describe('OpencodeQuotaPanel', () => {
     expect(screen.getByTestId('opencode-quota-config').getAttribute('href')).toBe('/integracoes/provedores-ia/opencode')
     fireEvent.click(screen.getByRole('button', { name: 'Atualizar quota do OpenCode' }))
     await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/opencode/quota/refresh'))
+  })
+
+  it('OPE-234: a linha-resumo mostra o % semanal discreto depois do % da janela curta', async () => {
+    window.localStorage.setItem(OPENCODE_QUOTA_PANEL_KEY, JSON.stringify({ collapsed: true, collapsedProviders: [] }))
+    renderPanel(quota())
+    await waitFor(() => expect(screen.getAllByRole('progressbar')).toHaveLength(2))
+    const row = document.querySelector('[data-quota-window="a.5h"]')!
+    const weekly = row.querySelector('[data-quota-weekly]') as HTMLElement
+    expect(weekly.getAttribute('data-quota-weekly')).toBe('a.weekly')
+    expect(row.textContent).toMatch(/92%│\s*Semanal:\s*19%$/)
+    expect(weekly.classList.contains('text-muted-foreground')).toBe(true)
+    expect(weekly.classList.contains('text-[10px]')).toBe(true)
+    expect(weekly.querySelector('.text-destructive, .text-success, .text-warning')).toBeNull()
+    // O % principal mantém a cor do próprio nível; a Semanal (ok) não o muda.
+    expect(row.getAttribute('data-level')).toBe('critical')
+    expect(row.querySelector('.text-destructive')?.textContent).toBe('92%')
+    // Sem janela semanal, nada é acrescentado.
+    expect(document.querySelector('[data-quota-window="g.monthly"] [data-quota-weekly]')).toBeNull()
+  })
+
+  it('OPE-234: o provedor recolhido dentro do card expandido também mostra o % semanal', async () => {
+    window.localStorage.setItem(OPENCODE_QUOTA_PANEL_KEY, JSON.stringify({ collapsed: false, collapsedProviders: ['anthropic'] }))
+    renderPanel(quota())
+    await waitFor(() => expect(screen.getAllByRole('progressbar')).toHaveLength(2))
+    expect(document.querySelector('[data-quota-window="a.5h"] [data-quota-weekly]')?.textContent).toMatch(/19%$/)
+  })
+
+  it('OPE-234: expandido com várias contas mostra o nome de cada conta; com uma, nenhum cabeçalho', async () => {
+    renderPanel(twoAccounts())
+    await waitFor(() => expect(screen.getAllByRole('progressbar')).toHaveLength(5))
+    const headers = [...document.querySelectorAll('[data-quota-account]')]
+    expect(headers.map((node) => node.getAttribute('data-quota-account'))).toEqual(['Pro (OAuth)', 'Max (OAuth)'])
+    expect(screen.getByText('Pro (OAuth)')).toBeTruthy()
+    expect(headers[0]!.querySelectorAll('[data-quota-window]')).toHaveLength(2)
+    // Expandido não tem o resumo semanal: a Semanal já é uma barra.
+    expect(document.querySelector('[data-quota-weekly]')).toBeNull()
+    // OpenCode Go (uma conta) segue sem cabeçalho.
+    expect(document.querySelector('[data-quota-provider="opencode-go"] [data-quota-account]')).toBeNull()
+  })
+
+  it('OPE-234: provedor de uma conta só não ganha cabeçalho de conta no expandido', async () => {
+    renderPanel(quota(), anthropicAccounts([credential('c1', 'pro', true)]))
+    await screen.findAllByRole('progressbar')
+    expect(document.querySelector('[data-quota-account]')).toBeNull()
+    expect(screen.queryByText('pro')).toBeNull()
+  })
+
+  it('OPE-234: a conta ativa tem o ícone de ativa; as outras ativam pelo botão revelado no hover/foco', async () => {
+    let activeId = 'c-pro'
+    mocks.post.mockImplementation(async (url: string) => {
+      activeId = url.split('/').at(-2)!
+      return ok(null)
+    })
+    renderPanel(twoAccounts(), () => anthropicAccounts([credential('c-pro', 'Pro', activeId === 'c-pro'), credential('c-max', 'Max', activeId === 'c-max')]))
+    const active = await screen.findByRole('button', { name: 'Conta Pro ativa' })
+    expect(active.getAttribute('aria-pressed')).toBe('true')
+    expect((active as HTMLButtonElement).disabled).toBe(true)
+    const use = screen.getByRole('button', { name: 'Usar a conta Max' }) as HTMLButtonElement
+    expect(use.tagName).toBe('BUTTON')
+    expect(use.disabled).toBe(false)
+    for (const name of ['opacity-0', 'group-hover:opacity-100', 'group-focus-within:opacity-100', 'focus-visible:opacity-100']) expect(use.classList.contains(name)).toBe(true)
+    // No cabeçalho de cada conta, o nome vem antes do botão (à direita do nome).
+    for (const [name, buttonName] of [['Pro (OAuth)', 'Conta Pro ativa'], ['Max (OAuth)', 'Usar a conta Max']] as const) {
+      const header = document.querySelector(`[data-quota-account="${name}"]`)!
+      const nameNode = [...header.querySelectorAll('span.truncate')].find((node) => node.textContent === name)!
+      const button = screen.getByRole('button', { name: buttonName })
+      expect(header.contains(button)).toBe(true)
+      expect(nameNode.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+    // O hover em qualquer parte do grupo da conta (nome e barras) revela o botão.
+    const group = use.closest('.group')!
+    expect(group.hasAttribute('data-quota-account')).toBe(true)
+    expect(group.querySelectorAll('[data-quota-window]')).toHaveLength(2)
+    use.focus()
+    expect(document.activeElement).toBe(use)
+
+    fireEvent.click(use)
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`${ACCOUNTS_URL}/credentials/c-max/activate`))
+    expect(await screen.findByRole('button', { name: 'Conta Max ativa' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Usar a conta Pro' })).toBeTruthy()
+  })
+
+  it('OPE-234: o card recolhido também tem o botão de ativar em cada conta', async () => {
+    window.localStorage.setItem(OPENCODE_QUOTA_PANEL_KEY, JSON.stringify({ collapsed: true, collapsedProviders: ['opencode-go'] }))
+    mocks.post.mockResolvedValue(ok(null))
+    renderPanel(twoAccounts(), anthropicAccounts([credential('c-pro', 'Pro', true), credential('c-max', 'Max')]))
+    await screen.findByRole('button', { name: 'Conta Pro ativa' })
+    const row = document.querySelector('[data-quota-window="a.5h:max"]')!
+    expect(row.textContent).toMatch(/30%│\s*Semanal:\s*40%$/)
+    // O botão fica à direita do nome: depois do rótulo e antes do % e do semanal.
+    const button = screen.getByRole('button', { name: 'Usar a conta Max' })
+    const label = [...row.querySelectorAll('span.truncate')].find((node) => node.textContent === 'Anthropic (Max (OAuth)) · 5h')!
+    expect(row.contains(button)).toBe(true)
+    expect(label.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(button.compareDocumentPosition(row.querySelector('.font-semibold')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(button.compareDocumentPosition(row.querySelector('[data-quota-weekly]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(button)
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`${ACCOUNTS_URL}/credentials/c-max/activate`))
+  })
+
+  it('OPE-234: enquanto uma ativação está em andamento, todos os botões de ativar ficam desabilitados', async () => {
+    let finish: () => void = () => undefined
+    mocks.post.mockImplementation(() => new Promise((resolve) => (finish = () => resolve(ok(null)))))
+    const data = twoAccounts()
+    data.providers[0]!.windows.push({ id: 'a.5h:team', label: '5h', account: 'Team (OAuth)', usedPercent: 5, value: null, resetAt: null })
+    renderPanel(data, anthropicAccounts([credential('c-pro', 'Pro', true), credential('c-max', 'Max'), credential('c-team', 'Team')]))
+    fireEvent.click(await screen.findByRole('button', { name: 'Usar a conta Max' }))
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1))
+    const buttons = [...document.querySelectorAll('[data-quota-activate]')] as HTMLButtonElement[]
+    expect(buttons).toHaveLength(3)
+    expect(buttons.every((button) => button.disabled)).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Usar a conta Team' }))
+    expect(mocks.post).toHaveBeenCalledTimes(1)
+    finish()
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Usar a conta Team' }) as HTMLButtonElement).disabled).toBe(false))
+  })
+
+  it('OPE-234: falha ao ativar avisa e devolve o ícone para a conta anterior', async () => {
+    mocks.post.mockRejectedValue(new Error('recusado'))
+    renderPanel(twoAccounts(), anthropicAccounts([credential('c-pro', 'Pro', true), credential('c-max', 'Max')]))
+    fireEvent.click(await screen.findByRole('button', { name: 'Usar a conta Max' }))
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalled())
+    expect(await screen.findByRole('button', { name: 'Conta Pro ativa' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Usar a conta Max' })).toBeTruthy()
+  })
+
+  it('OPE-234: sem correspondência segura ou com falha nas contas, a quota aparece sem botões', async () => {
+    const { unmount } = renderPanel(twoAccounts(), anthropicAccounts([credential('c1', 'OAuth', true), credential('c2', 'OAuth')]))
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(ACCOUNTS_URL))
+    await screen.findAllByRole('progressbar')
+    expect(document.querySelector('[data-quota-activate]')).toBeNull()
+    unmount()
+    renderPanel(twoAccounts(), new Error('opencode fora'))
+    await waitFor(() => expect(screen.getAllByRole('progressbar')).toHaveLength(5))
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(ACCOUNTS_URL))
+    expect(document.querySelector('[data-quota-activate]')).toBeNull()
   })
 
   it('sem provedores com dados mostra o estado vazio', async () => {

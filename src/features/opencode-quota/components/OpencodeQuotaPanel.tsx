@@ -10,6 +10,7 @@ import { apiErrorMessage } from "@/lib/api"
 import { useOpencodeQuota, useOpencodeQuotaRealtime, useRefreshOpencodeQuota } from "../hooks/useOpencodeQuota"
 import { OPENCODE_SETTINGS_HREF } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/constants"
 import { isQuotaStale } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/logic"
+import { useQuotaAccountLinks } from "../hooks/useQuotaAccountLinks"
 import { useQuotaPanelPrefs } from "../hooks/useQuotaPanelPrefs"
 import { QuotaCompactList } from "./QuotaCompactList"
 import { QuotaPanelBody } from "./QuotaPanelBody"
@@ -17,7 +18,8 @@ import { QuotaPanelBody } from "./QuotaPanelBody"
 /**
  * Quota do OpenCode (plugin opencode-quota), mostrada só no painel "Servidor e quota" da barra lateral e
  * do cabeçalho do celular (OPE-228; mesma query, preferência e evento das bolinhas). Expandido, todos
- * os provedores (cada um recolhível); recolhido, a primeira janela de cada provedor expandido.
+ * os provedores (cada um recolhível); recolhido, a primeira janela de cada provedor expandido. As contas
+ * da quota ligadas a credenciais do OpenCode ganham o botão de ativar (OPE-234).
  * Atualiza pelo tempo real. O cabeçalho tem Atualizar, o atalho para a configuração do OpenCode no
  * host (`/integracoes/provedores-ia/opencode`) e a seta de recolher.
  */
@@ -29,6 +31,7 @@ export function OpencodeQuotaPanel() {
     const now = useNow(30_000)
     const reduceMotion = useReducedMotion()
     const data = query.data
+    const resolveAccount = useQuotaAccountLinks(data)
     const collapsed = prefs.collapsed
     const compact = collapsed && data?.state === "ok" && data.providers.some((provider) => !prefs.collapsedProviders.includes(provider.id))
     const toggleProvider = (id: string) =>
@@ -99,6 +102,7 @@ export function OpencodeQuotaPanel() {
                                 onRetry={() => refresh.mutate()}
                                 collapsedProviders={prefs.collapsedProviders}
                                 onToggleProvider={toggleProvider}
+                                resolve={resolveAccount}
                             />
                         </div>
                     </motion.div>
@@ -114,7 +118,7 @@ export function OpencodeQuotaPanel() {
                             className="overflow-hidden"
                         >
                             <div className="pt-2">
-                                <QuotaCompactList providers={data?.providers ?? []} collapsedProviders={prefs.collapsedProviders} now={now} />
+                                <QuotaCompactList providers={data?.providers ?? []} collapsedProviders={prefs.collapsedProviders} now={now} resolve={resolveAccount} />
                             </div>
                         </motion.div>
                     )
