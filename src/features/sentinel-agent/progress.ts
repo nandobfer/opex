@@ -86,3 +86,9 @@ export function reviewCoverageNote(coverage: Pick<ReviewCoverage, "unscored"> & 
     ].filter(Boolean)
     return parts.length ? `Não avaliados: ${parts.join(", ")}.` : null
 }
+
+/** Desvios que o redator não explicou (OPE-238): o card desses mostra só o código. `null` quando todos foram explicados. */
+export const explanationMissingNote = (missing: number): string | null => (missing > 0 ? `O redator não explicou ${missing} desvio(s); esses cards mostram só o código.` : null)
+
+/** Junta os avisos da conferência (o que ficou sem avaliar e sem explicação) numa linha só. */
+export const joinNotes = (...notes: readonly (string | null)[]): string | null => notes.filter(Boolean).join(" ") || null

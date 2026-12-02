@@ -36,7 +36,7 @@ const sectionMotion = { initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y:
 const noticeMotion = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: { duration: 0.2 } }
 
 /**
- * Aba "Sentinela" de `/integracoes/ia` (OPE-232, D6): ativação, o redator (divide o plano e redige os cards),
+ * Aba "Sentinela" de `/integracoes/ia` (OPE-232, D6): ativação, o redator (divide o plano, redige os cards e explica os desvios),
  * quem dá a nota (JEV ou modelo de texto), os modelos de fallback de cada um (D12), o padrão das centrais e a calibração (D4). O formulário fica acima das
  * seções (trocar de seção não descarta o rascunho); a calibração age na hora, fora do formulário.
  */
@@ -105,7 +105,7 @@ export function SentinelAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boo
                                 </CardContent>
                             </Card>
                             <section aria-label="Redator" className="space-y-2">
-                                <p className="text-sm font-medium">Redator (divide o plano em itens e escreve os cards)</p>
+                                <p className="text-sm font-medium">Redator (divide o plano em itens, escreve os cards e explica os desvios)</p>
                                 <ProviderModelCard form={form} providers={providers.filter((provider) => provider.id !== "jev")} onProviderChange={changeProvider("writer")} names={names("writer")} hideAgent idPrefix="sentinel-writer" />
                                 <SentinelFallbacksField form={form} part="writer" />
                             </section>

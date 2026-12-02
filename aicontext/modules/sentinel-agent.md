@@ -84,6 +84,24 @@ Cada decisão é requisito e está coberta por teste (o nome do teste cita a dec
   nota aceita o JEV e modelos de texto; (d) troca **só em falha do provedor**; (e) **só no padrão global** (a aba
   da central continua só com a política).
 
+### Explicação dos desvios pelo redator (OPE-238, dono em 02/12/2026)
+
+Cada trecho `deviation` da conferência passa pelo **redator**, que recebe o trecho do diff, o arquivo, as linhas,
+as categorias, os temas, o motivo e o **plano aprovado** e devolve em pt-BR, sem citar código, três partes. O
+card mostra essas partes em destaque, e o diff fica recolhido em "Ver código" (ver "Explicação dos desvios").
+
+- **R1 — só desvios.** Trechos `flag` (previstos no plano), `ok` e `carried` não passam pelo redator. Vale nos
+  modos Pausar e **Só sinalizar** e na conferência de **correção** (`scope: fix`). A lista "Previstos no plano, com
+  nota alta" não mudou.
+- **R2 — ao planejador vai o texto.** Em "Enviar decisões ao planejador" (`deviationsFeedback`), o desvio
+  explicado vai com as três linhas, **sem o diff**. O desvio sem explicação (o redator falhou ou a conferência é
+  anterior à OPE-238) continua indo com o diff. Essa reserva é uma suposição do plano (D1 do plano da OPE-238), sem
+  decisão explícita do dono.
+- **R3 — três linhas rotuladas**, em campos separados: "O plano previa" (`planned`, ou "O plano não falava
+  disso."), "A implementação fez" (`changed`) e "Efeito" (`effect`).
+- **Fora do escopo:** a nota, a previsão (`inPlan`), a tabela `decide.ts`, as opções do card e a calibração, que
+  continua sem o redator nos trechos (o backtest não gasta chamadas extras).
+
 ## Fluxo
 
 ```
@@ -120,7 +138,8 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
   modelo (`generateText`, com `step`) vira um bloco: título em negrito com `provedor/modelo` e o texto num bloco de
   código de 4 crases (válido mesmo se o modelo usar 3), sempre fechado em `finally`. Blocos: "Dividindo o
   plano em itens" → "Nota dos itens — lote i de n" → "Redigindo os cards de decisão"; na conferência, "Diff lido: X
-  trechos em Y arquivos" → "Nota dos trechos — lote i de n". A nota pelo JEV (sem texto) mostra "Nota pelo JEV — lote
+  trechos em Y arquivos" → "Nota dos trechos — lote i de n" → "Explicando os desvios — lote i de n" (só com desvio,
+  OPE-238). A nota pelo JEV (sem texto) mostra "Nota pelo JEV — lote
   i de n (k itens)…" e "x de k com nota.". O fallback abre o próprio bloco (a resposta parcial do modelo que falhou
   fica visível). Formatação em `output.ts` (puro). Sem `onText` (calibração), nada é publicado. O texto vai para
   `agentic_events` pelo hub (fica na transcrição) e os `turn-end` com `stage` do Sentinela ficam fora das execuções
@@ -146,6 +165,10 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
   `git rev-parse`/`git diff` com código de saída ≠ 0 (worktree ausente, ref inválida, objeto ausente) e uma
   saída que não é diff também são **falha** — nunca "sem desvios" (F3). Só o diff dos arquivos novos
   (`--no-index`, que sai com 1 quando há diferença) tem o código tolerado; diff só de binários é lido normalmente.
+  A **explicação dos desvios** (OPE-238) é a exceção: a falha dela (provedor, corrente esgotada, JSON fora do
+  formato ou desvio omitido na resposta) **não** falha a conferência. O desvio fica com `explanation: null`, o card
+  mostra só o código e a `note` ganha "O redator não explicou N desvio(s); esses cards mostram só o código.", que
+  sai como `warn` na Saída da IA. Só o cancelamento da mesa é relançado.
 - **Leitura do diff** (`server/host-shell.ts`, revisão da prévia): o `runOpencodeShell` da lib lê só os
   primeiros **20.000 caracteres** da saída (e faz `trim`); o diff da OPE-234 (52.982) chegava cortado no meio de um
   trecho e a conferência falhava inteira ("a saída do git diff não pôde ser lida"). `runHostCommandFull` lê a
@@ -178,6 +201,11 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
 implementador** guardada na conferência (`lastPrompt` do `sentinel_review`), com as contestações de uma
 correção (F2). Se a mesa não puder sair da espera, a triagem/conferência volta ao estado anterior
 (`restoreTriage`/`restoreReview`, só o desfecho que a própria chamada gravou).
+
+O texto do `sentinel-replan` (`deviationsFeedback`) leva, por desvio respondido, o arquivo e as linhas, o motivo do
+Sentinela e a decisão do dono. Desde a OPE-238 (R2), o desvio explicado vai com as três linhas da explicação e
+**sem o diff**; o desvio sem explicação vai com o diff (até 1.500 caracteres). Com a explicação, o planejador não
+recebe o código: ele tem o arquivo e as linhas e pode ler o worktree.
 
 Revisão adversária da OPE-232 (rodada 1):
 
@@ -253,6 +281,28 @@ com **trecho literal** (validado por offsets — item que não existe no texto �
 cards (pergunta curta, tipo, opções e a recomendada = o que o plano adotou). Se o redator falhar nos
 cards, entra um card de **resposta livre** de reserva com o resumo do item.
 
+### Explicação dos desvios (OPE-238, `server/explain.ts`)
+
+Na conferência, depois da nota e antes de gravar o desfecho, `explainDeviations` manda ao redator os trechos
+`deviation` (R1), em lotes de até `EXPLAIN_BATCH = 8` por chamada.
+
+- **Pedido** (`explainPrompt`, `prompt.ts`): a tarefa, o plano aprovado (cortado em 30.000 caracteres, o mesmo corte
+  da nota) e, por trecho, arquivo, linhas, categorias, temas, motivo, previsão e o diff cortado em
+  `EXPLAIN_HUNK_MAX = 3.000` caracteres. As instruções do dono entram como nos outros pedidos.
+- **Resposta**: JSON `{"items":[{"id","planned","changed","effect"}]}` lido por `parseExplanations`. Item inválido ou
+  de outro lote é descartado sozinho, e cada parte é cortada em `EXPLANATION_PART_MAX = 600` caracteres.
+- **Segredos** (critério 7): o diff vai ao redator já com os segredos removidos, e cada parte da resposta passa de
+  novo pela remoção antes de ser gravada (`redactSecretText`, `src/lib/secrets/redact-text.ts`, os mesmos padrões
+  do foco das memórias: tokens do Engramind/Opex, Bearer, chaves `sk-`/`ghp_`/AWS/Slack, JWT e `NOME_KEY=valor`). A
+  instrução também proíbe repetir valores. Um valor sem padrão conhecido (texto arbitrário fora de `KEY=`) depende
+  só da instrução ao modelo.
+- **Modelos e consumo**: a mesma corrente do redator (principal + fallbacks D12, `runSentinelChain("writer")`), com o
+  custo na origem `sentinel-agent` e as trocas em `modelSwitches`.
+- **Prazo**: cada lote pode levar até (1 + nº de fallbacks do redator) × `timeoutSeconds`. A conferência continua
+  `running` (skeleton na aba) até a explicação terminar.
+- **Falha** (ver "Falha nunca trava a mesa"): o desvio fica sem explicação e o card mostra o código, como antes.
+- A **calibração** usa `evaluateHunks` e não chama o redator nos trechos.
+
 **Caminho obrigatório fora dos itens do redator (F4):** os caminhos citados em **todo o texto do plano** são
 comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre vira um item criado pelo código
 (a linha do plano que o cita, resumo "Trecho do plano que cita <caminho>"), que recebe nota e vira decisão
@@ -265,7 +315,9 @@ comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre v
   `reusedFrom`, `decidedIn`), `coverage` (`proposed`, `discarded`, `cut`, `pathItems`), `state`, `outcome`,
   `threshold`, `scorer`, custo e duração.
 - `sentinel_reviews`: uma por implementação — versão aprovada, `scope: full|fix`, `baseRef`, `headSha`,
-  modo, trechos (nota, categorias, `inPlan`, motivo, `cls`, resposta), `outcome`, `truncated`,
+  modo, trechos (nota, categorias, `inPlan`, motivo, `cls`, resposta e, nos desvios, `explanation: { planned,
+  changed, effect } | null` — OPE-238; campo opcional, as conferências antigas não o têm e mostram só o diff),
+  `outcome`, `truncated`,
   `excludedFiles` (lockfiles e gerados), `unreadableFiles` (seções do diff não lidas), custo.
 - Nas duas: `modelSwitches` (`{ part, from, to, reason, index, total, at }`), as trocas de modelo da corrente
   de fallback (D12), mostradas no topo da avaliação ("Redator: X falhou (motivo); usou Y").
@@ -371,7 +423,15 @@ rodar pela prévia (`http://189.24.7.73:7001/agente-sentinela?aba=calibracao`); 
 - **Revisão humana** (`HumanReviewCard`, D5) em Prévia pronta e PR aberto.
 - **Cards**: `DecisionCard` (pergunta, selos de nota/motivo, trecho, opções na variante `cards` do
   `AgentQuestionOptions` com o selo "Recomendada", "Outra resposta" e resposta livre) e `DeviationCard`
-  (arquivo, linhas, nota, previsão no plano, diff, Manter/Reverter/Outra resposta, sem pré-seleção).
+  (arquivo, linhas, nota, previsão no plano; a explicação do redator em destaque, `DeviationExplanation`, com as
+  três linhas "O plano previa", "A implementação fez" e "Efeito"; o diff recolhido em **"Ver código"** /
+  "Ocultar código" pelo `Disclosure` compartilhado de `src/components/ui/disclosure.tsx`, fechado ao abrir o card;
+  Manter/Reverter/Outra resposta, sem pré-seleção). Sem explicação (o redator falhou ou a conferência é antiga),
+  o diff aparece aberto, como antes da OPE-238.
+- **Skeleton dos desvios** (`DeviationListSkeleton`, `DeviationList.tsx`): topo e dois cards com a explicação, a
+  linha "Ver código" e a faixa de opções, com as mesmas classes do card (`DEVIATION_CARD_CLASS`,
+  `DEVIATION_EXPLANATION_CLASS`). Aparece na conferência em andamento e nos cards de desvio da Saída da IA enquanto
+  carregam.
 
 ## APIs (só o dono; sem OpenAPI)
 
@@ -419,11 +479,16 @@ desligado), `routes` (feature, respostas com 409, ações), `naming` (colisão c
 `timeline-decisions` (cards da Saída da IA e do plano interativos com `[v1, v1]`), `summary-sync` (tempo real com a
 aba fechada), `host-shell` (paginação, teto, sem `trim`), `text` (diff > 20.000 caracteres e seção cortada),
 `workflow` (D11, aviso antes dos cards, D7 com duplicata), `fallbacks` (D12: schema, corrente, nota JEV → texto)
-e `settings-tab` (blocos "Modelos de fallback").
+e `settings-tab` (blocos "Modelos de fallback"). OPE-238: `engine` (desvio explicado e gravado, só desvios ao
+redator, diff sem segredo, falha e JSON inválido sem derrubar a conferência, fallback do redator, Só sinalizar e
+correção, calibração sem redator, cancelamento), `text` (pedido, corte, instruções e leitura com segredos removidos),
+`progress` (R2 sem diff, reserva com diff, aviso), `deviation-card` (destaque antes das opções, "Ver código"),
+`sentinel-tab` (skeleton dos desvios) e `__tests__/components/disclosure.test.tsx`.
 
 ## Pendências de conferência visual
 
 Os testes de DOM provam papéis e estados, não leiaute. **Falta conferir na prévia**, em 360 px, 390 px e
-≥ 1024 px: altura e rolagem da aba Sentinela, dos cards de decisão/desvio (inclusive o diff longo), do
+≥ 1024 px: altura e rolagem da aba Sentinela, dos cards de decisão/desvio (inclusive o diff longo e, desde a
+OPE-238, o bloco da explicação com o "Ver código" aberto e fechado), do
 card de Revisão humana junto da barra de ações e da seção Calibração (tabela do relatório com rolagem
 horizontal). Nada disso foi medido no ambiente da implementação (sem prévia desta branch).

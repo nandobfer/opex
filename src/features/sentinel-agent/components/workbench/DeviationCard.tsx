@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import { motion } from "framer-motion"
 import { CheckCircle2, CircleDashed, FileDiff, Save } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Disclosure } from "@/components/ui/disclosure"
 import { Textarea } from "@/components/ui/textarea"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { cn } from "@/lib/utils"
@@ -12,10 +13,14 @@ import { inPlanLabel } from "../../decide"
 import { hunkLines } from "../../diff"
 import type { DeviationAnswerInput } from "../../schemas"
 import type { ReviewHunk } from "../../types"
+import { DeviationExplanation } from "./DeviationExplanation"
 import { SentinelBadges } from "./SentinelBadges"
 import { useSentinelNav } from "./SentinelNav"
 
 const DIFF_PREVIEW_LINES = 24
+
+/** Classes do card (o skeleton da lista de desvios usa as mesmas). */
+export const DEVIATION_CARD_CLASS = "space-y-3 rounded-xl border bg-card p-4 shadow-sm"
 
 function DiffPreview({ text }: { text: string }) {
     const lines = text.split("\n")
@@ -33,8 +38,9 @@ function DiffPreview({ text }: { text: string }) {
 }
 
 /**
- * Card de um desvio (OPE-232, D10): arquivo, linhas, nota, motivo, previsão no plano e o trecho do diff, com
- * Manter a mudança, Reverter ao plano ou Outra resposta. Sem pré-seleção: o plano não adotou nada para ele.
+ * Card de um desvio (OPE-232, D10): arquivo, linhas, nota, motivo e previsão no plano; a explicação do redator em
+ * destaque com o diff recolhido em "Ver código" (OPE-238) — sem explicação, o diff aparece aberto —; e Manter a
+ * mudança, Reverter ao plano ou Outra resposta. Sem pré-seleção: o plano não adotou nada para ele.
  */
 export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer }: { hunk: ReviewHunk; threshold: number; interactive: boolean; pending: boolean; onAnswer: (answer: DeviationAnswerInput) => void }) {
     const answer = hunk.answer
@@ -70,7 +76,7 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer 
         if (value === "revert") onAnswer({ answer: "revert", text: null })
     }
     return (
-        <motion.article layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }} aria-labelledby={id} className={cn("space-y-3 rounded-xl border bg-card p-4 shadow-sm", answer ? "border-border" : "border-amber-500/50")}>
+        <motion.article layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }} aria-labelledby={id} className={cn(DEVIATION_CARD_CLASS, answer ? "border-border" : "border-amber-500/50")}>
             <header className="space-y-2">
                 <div className="flex items-start justify-between gap-2">
                     <h4 id={id} className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-foreground">
@@ -89,7 +95,16 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer 
                     {hunk.reason ? ` · ${hunk.reason}` : ""}
                 </p>
             </header>
-            <DiffPreview text={hunk.text} />
+            {hunk.explanation ? (
+                <>
+                    <DeviationExplanation explanation={hunk.explanation} />
+                    <Disclosure label="Ver código" openLabel="Ocultar código">
+                        <DiffPreview text={hunk.text} />
+                    </Disclosure>
+                </>
+            ) : (
+                <DiffPreview text={hunk.text} />
+            )}
             <OptionTabs
                 aria-label="Decisão sobre o desvio"
                 options={DEVIATION_ANSWERS.map((value) => ({ value, label: DEVIATION_ANSWER_LABELS[value].label, title: DEVIATION_ANSWER_LABELS[value].description }))}

@@ -7,8 +7,41 @@ import { hunkLines } from "../../diff"
 import { deviationCounts, deviationsOf, reviewCoverageNote } from "../../progress"
 import type { SentinelReviewDto } from "../../types"
 import { useAnswerDeviation } from "../../hooks/useSentinel"
-import { CoverageNotice, DecisionListSkeleton, ModelSwitchesNote, SentinelProgress } from "./DecisionList"
-import { DeviationCard } from "./DeviationCard"
+import { Skeleton } from "@/components/ui/skeleton"
+import { CoverageNotice, ModelSwitchesNote, SentinelProgress } from "./DecisionList"
+import { DEVIATION_CARD_CLASS, DeviationCard } from "./DeviationCard"
+import { DEVIATION_EXPLANATION_CLASS } from "./DeviationExplanation"
+
+/** Skeleton com a estrutura da lista de desvios: topo e cards com a explicação, "Ver código" e as opções (OPE-238). */
+export function DeviationListSkeleton() {
+    return (
+        <div className="space-y-3" data-testid="sentinel-deviations-skeleton">
+            <div className="space-y-2 rounded-lg border p-3">
+                <Skeleton className="h-4 w-56" />
+                <Skeleton className="h-1.5 w-full" />
+            </div>
+            {[0, 1].map((index) => (
+                <div key={index} className={DEVIATION_CARD_CLASS}>
+                    <Skeleton className="h-4 w-2/3" />
+                    <Skeleton className="h-4 w-1/3" />
+                    <Skeleton className="h-3 w-1/2" />
+                    <div className={DEVIATION_EXPLANATION_CLASS}>
+                        <div className="space-y-2">
+                            {[0, 1, 2].map((line) => (
+                                <div key={line} className="space-y-1">
+                                    <Skeleton className="h-3 w-24" />
+                                    <Skeleton className="h-4 w-full" />
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                    <Skeleton className="h-3 w-20" />
+                    <Skeleton className="h-9 w-full" />
+                </div>
+            ))}
+        </div>
+    )
+}
 
 /**
  * Desvios de uma conferência (OPE-232): topo com "N de M decididos", os cards dos desvios e os trechos só
@@ -17,7 +50,7 @@ import { DeviationCard } from "./DeviationCard"
  */
 export function DeviationList({ workbenchId, review, interactive }: { workbenchId: string; review: SentinelReviewDto; interactive: boolean }) {
     const answer = useAnswerDeviation(workbenchId)
-    if (review.state === "running") return <DecisionListSkeleton />
+    if (review.state === "running") return <DeviationListSkeleton />
     if (review.state === "failed")
         return (
             <p className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm text-amber-300" role="alert">
