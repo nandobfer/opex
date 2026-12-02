@@ -8,9 +8,14 @@ import { cn } from "@/lib/utils"
 import type { FieldAttachments } from "../../hooks/useWorkbenchFiles"
 import { AttachableTextarea } from "./AttachableTextarea"
 
-const IMPLEMENT_HINT = "Essas informações (e os arquivos anexados) são enviadas ao agente junto do plano aprovado, no prompt de implementação."
+export const IMPLEMENT_HINT = "Essas informações (e os arquivos anexados) são enviadas ao agente junto do plano aprovado, no prompt de implementação."
 
-const LABEL = "Informações adicionais (opcional)"
+/** Rótulo do campo (aqui e no popover do Implementar no desktop, OPE-245). */
+export const IMPLEMENT_INFO_LABEL = "Informações adicionais (opcional)"
+
+export const IMPLEMENT_INFO_PLACEHOLDER = "Ex.: regras de negócio, decisões, links, o que evitar…"
+
+const LABEL = IMPLEMENT_INFO_LABEL
 
 interface ImplementInfoFieldProps {
     value: string
@@ -28,7 +33,8 @@ interface ImplementInfoFieldProps {
 
 /**
  * "Informações adicionais" opcionais (texto e anexos) de uma ação da mesa: ao aprovar o plano vão no
- * prompt de implementação; em "Especificação pronta", no "Gerar plano" (OPE-137).
+ * prompt de implementação; em "Especificação pronta", no "Gerar plano" (OPE-137). No desktop o campo do
+ * Implementar vive no popover do botão (OPE-245); este campo fica no celular e no "Gerar plano".
  */
 export function ImplementInfoField({ value, onValueChange, attachments, id = "workbench-implement-info", hint = IMPLEMENT_HINT, collapsible = false }: ImplementInfoFieldProps) {
     const [expanded, setExpanded] = useState(false)
@@ -51,7 +57,7 @@ export function ImplementInfoField({ value, onValueChange, attachments, id = "wo
                         {LABEL}
                     </label>
                 )}
-                <AttachableTextarea id={id} rows={3} value={value} onValueChange={onValueChange} replyPriority={REPLY_PRIORITY.extra} placeholder="Ex.: regras de negócio, decisões, links, o que evitar…" attachments={attachments} />
+                <AttachableTextarea id={id} rows={3} value={value} onValueChange={onValueChange} replyPriority={REPLY_PRIORITY.extra} placeholder={IMPLEMENT_INFO_PLACEHOLDER} attachments={attachments} />
                 <p className="text-xs text-muted-foreground">{hint}</p>
             </div>
         </motion.div>

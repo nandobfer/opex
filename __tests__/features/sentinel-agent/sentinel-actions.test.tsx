@@ -25,16 +25,33 @@ const triage = (pending: number, differs: number): WorkbenchSentinelDto => ({ ap
 const review = (changed: number, pending = 0): WorkbenchSentinelDto => ({ applies: true, triage: null, review: { id: 'r1', state: 'done', outcome: 'blocked', deviations: 2, pending, changed } })
 
 describe('ações do Sentinela em "Plano pronto"', () => {
-  it('com pendência: o progresso aparece e "Aplicar" fica desabilitado', () => {
+  it('com pendência: o progresso aparece e "Aplicar" (ícone) fica bloqueado com o motivo', () => {
+    mutation.mutate.mockClear()
     render(<SentinelActions workbench={workbench(triage(1, 0))} actions={['sentinel-apply']} />)
     expect(screen.getByText('2 de 3 decididas')).toBeTruthy()
-    const apply = screen.getByRole('button', { name: /Aplicar decisões e revisar o plano/ })
-    expect(apply.hasAttribute('disabled')).toBe(true)
+    const apply = screen.getByRole('button', { name: 'Aplicar decisões e revisar o plano' })
+    expect(apply.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(apply)
+    expect(mutation.mutate).not.toHaveBeenCalled()
   })
 
-  it('todas respondidas e uma diferente do plano: "Aplicar" libera', () => {
+  it('todas respondidas e uma diferente do plano: "Aplicar" libera e pede a ação', () => {
+    mutation.mutate.mockClear()
     render(<SentinelActions workbench={workbench(triage(0, 1))} actions={['sentinel-apply']} />)
-    expect(screen.getByRole('button', { name: /Aplicar decisões e revisar o plano/ }).hasAttribute('disabled')).toBe(false)
+    const apply = screen.getByRole('button', { name: 'Aplicar decisões e revisar o plano' })
+    expect(apply.hasAttribute('aria-disabled')).toBe(false)
+    fireEvent.click(apply)
+    expect(mutation.mutate).toHaveBeenCalledWith({ action: 'sentinel-apply' })
+  })
+
+  it('OPE-245 (D6/D7): título "Decisões do Agente Sentinela" e "Aplicar" só como ícone no canto, na linha do título', () => {
+    render(<SentinelActions workbench={workbench(triage(0, 1))} actions={['sentinel-apply']} />)
+    const title = screen.getByText('Decisões do Agente Sentinela')
+    const apply = screen.getByRole('button', { name: 'Aplicar decisões e revisar o plano' })
+    expect(apply.textContent?.trim()).toBe('')
+    expect(title.parentElement!.contains(apply)).toBe(true)
+    expect(title.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByText(/Aplicar decisões e revisar o plano/)).toBeNull()
   })
 
   it('triagem de versão anterior não governa a barra', () => {

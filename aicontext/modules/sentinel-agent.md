@@ -427,8 +427,10 @@ rodar pela prévia (`http://189.24.7.73:7001/agente-sentinela?aba=calibracao`); 
   `data-md-start`/`data-md-end` gravados pelo `rehypeSourceOffsets`.
 - **Saída da IA**: `sentinel-triage` depois do texto do plano e `sentinel-deviations` depois da
   implementação (`SentinelTimelineItem`), interativos pela mesma regra — o dono decide ali, sem trocar de aba.
-- **Barra da mesa** (`SentinelActions`): progresso e "Aplicar decisões e revisar o plano" em Plano
-  pronto; "Aprovar e seguir" e "Enviar decisões ao planejador" (ambos com confirmação) em Desvios para
+- **Barra da mesa** (`SentinelActions`): em Plano pronto, o card "Decisões do Agente Sentinela" com o progresso e
+  "Aplicar decisões e revisar o plano" como botão de ícone no canto superior direito, na linha do título (OPE-245,
+  D6/D7, 02/12/2026, desktop e celular; bloqueado com o motivo na dica: "Aguarde a ação em andamento" ou
+  "Disponível quando todas estão respondidas e alguma muda o plano"); "Aprovar e seguir" e "Enviar decisões ao planejador" (ambos com confirmação) em Desvios para
   decidir; "Seguir sem o Sentinela" quando a avaliação foi interrompida; "Tentar a triagem novamente" (sem
   confirmação, resposta otimista) quando a triagem da versão vigente falhou (OPE-235).
 - **Revisão humana** (`HumanReviewCard`, D5) em Prévia pronta e PR aberto.

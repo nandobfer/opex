@@ -587,6 +587,15 @@ Regra obrigatória em diálogos, abas, cards e passos de assistente:
   transferência com toast. Linha de código vira código inline. Montado na mesa de trabalho (saída e
   plano; cada fork tem provider próprio), no refinamento e no chat do Agente Opex. Selecionando
   texto, **Citar o trecho no campo de resposta** cita só o trecho (cada linha com `> `).
+- **Popover fixo por hover** (`ui/sticky-hover-popover.tsx`, `StickyHoverPopover`, OPE-245): painel controlado
+  (`open`/`onOpenChange`) ancorado num botão (`Popover.Anchor`, não `Trigger`), que **abre** no hover do mouse
+  (na hora), no foco por Tab e no toque e **só fecha** com clique fora, Esc ou pelo conteúdo (sair com o cursor
+  ou perder o foco não fecha; o clique no próprio gatilho não conta como fora). Não modal, portal no
+  `usePortalContainer`, animado com Framer Motion (respeita movimento reduzido) e escopo de Ctrl+Enter.
+  Hover e Tab não roubam o foco; a abertura pelo consumidor (clique) leva o foco ao primeiro campo. `disabled`
+  bloqueia a abertura sem fechar um painel aberto; `touchOpensInsteadOfClick` faz o primeiro toque abrir o painel
+  em vez de acionar o botão. Diferente do `useHoverPopover` (menus da barra lateral, detalhe de memória), que
+  fecha ao sair com o cursor. Usado pelos popovers de formulário da barra da mesa (`ActionFormPopover`).
 - **Ação sobre o texto selecionado** (`ui/markdown-selection.tsx`, montado pelo `Markdown` com
   `lineAction`; puro em `src/lib/markdown/selection.ts`): ao soltar uma seleção (mouse, teclado ou
   toque; espera de 120 ms) aparece um botão flutuante (Framer Motion) no fim dela, com o nome

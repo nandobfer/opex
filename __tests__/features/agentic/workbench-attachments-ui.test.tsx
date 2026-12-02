@@ -53,6 +53,7 @@ let finishPut: () => void = () => undefined
 
 beforeEach(() => {
   vi.clearAllMocks()
+  window.localStorage.clear()
   mocks.post.mockImplementation(async (url: string) => {
     if (url === '/agentic/files') return { data: { data: { id: FILE_ID, method: 'PUT', url: 'http://storage.test/put', headers: { 'Content-Type': 'image/png' }, expiresIn: 900 } } }
     return { data: { data: { id: FILE_ID, name: 'tela.png', mediaType: 'image/png', size: 3, kind: 'image', url: `/api/agentic/files/${FILE_ID}` } } }
@@ -67,7 +68,8 @@ const openCorrection = () => {
     </WorkbenchUploadsProvider>,
   )
   fireEvent.click(screen.getByRole('button', { name: 'Solicitar correção do plano' }))
-  return screen.getByLabelText('O que precisa mudar no plano?')
+  // OPE-245: no desktop o campo vive no popover do botão.
+  return screen.getByLabelText('O que precisa mudar no plano?', { selector: 'textarea' })
 }
 
 describe('campos da mesa com anexos', () => {

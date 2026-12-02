@@ -3,7 +3,7 @@ import '../../helpers/integrations-render'
 
 
 import React from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
@@ -23,6 +23,7 @@ vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await impo
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi", async (importOriginal) => [Object.getOwnPropertyDescriptors((await (async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({ useAiModels: () => ({ data: [{ id: 'anthropic/opus', name: 'Claude Opus', group: 'Anthropic', variants: [] }], isLoading: false, isError: false, error: null }) }))(importOriginal)) as Record<string, unknown>) }))(importOriginal)) as object)].reduce((target, descriptors) => Object.defineProperties(target, descriptors), { ...(await importOriginal<Record<string, unknown>>()) }))
 
 import { ActionBar } from '@/features/agentic/components/workbench/ActionBar'
+import { ACTION_FORM_POPOVER_TEST_ID } from '@/features/agentic/components/workbench/ActionFormPopover'
 import { ReplyTargetProvider } from '@/components/agent-reply/ReplyTargetProvider'
 import { Markdown } from '@/components/ui/markdown'
 import type { WorkbenchDto } from '@/features/agentic/types'
@@ -63,7 +64,20 @@ const workbench = (patch: Partial<WorkbenchDto>): WorkbenchDto => ({
   ...patch,
 })
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  window.localStorage.clear()
+})
+
+const mouse = { pointerType: 'mouse' }
+const popover = () => screen.queryByTestId(ACTION_FORM_POPOVER_TEST_ID)
+const textarea = (label: string) => screen.getByLabelText(label, { selector: 'textarea' }) as HTMLTextAreaElement
+// O Radix registra o "clique fora" no próximo tique depois de abrir; com o botão principal espera o `click`.
+const clickOutside = async () => {
+  await act(() => new Promise((resolve) => setTimeout(resolve, 5)))
+  fireEvent.pointerDown(document.body, { button: 0, pointerType: 'mouse' })
+  fireEvent.click(document.body)
+}
 
 describe('ActionBar', () => {
   it('chat durante a execução ligado: com o agente trabalhando, envia a mensagem ao turno atual', () => {
@@ -115,10 +129,10 @@ describe('ActionBar', () => {
       </ReplyTargetProvider>,
     )
     fireEvent.click(screen.getByRole('button', { name: 'Citar no campo de resposta' }))
-    expect((screen.getByLabelText('O que está errado?') as HTMLTextAreaElement).value).toBe('> O botão fica no rodapé\n\n')
+    expect(textarea('O que está errado?').value).toBe('> O botão fica no rodapé\n\n')
   })
 
-  it('na revisão do plano, a citação vai para "Informações adicionais"', () => {
+  it('na revisão do plano, a citação abre o popover do Implementar com "Informações adicionais" (D4)', () => {
     render(
       <ReplyTargetProvider>
         <Markdown>{'Passo 1'}</Markdown>
@@ -126,7 +140,8 @@ describe('ActionBar', () => {
       </ReplyTargetProvider>,
     )
     fireEvent.click(screen.getByRole('button', { name: 'Citar no campo de resposta' }))
-    expect((screen.getByLabelText('Informações adicionais (opcional)') as HTMLTextAreaElement).value).toBe('> Passo 1\n\n')
+    expect(popover()).toBeTruthy()
+    expect(textarea('Informações adicionais (opcional)').value).toBe('> Passo 1\n\n')
   })
 
   it('plano pronto: implementar ou pedir correção (texto vai ao planejador)', () => {
@@ -135,18 +150,93 @@ describe('ActionBar', () => {
     expect(mocks.mutate).toHaveBeenCalledWith({ action: 'implement', text: undefined }, expect.anything())
 
     fireEvent.click(screen.getByRole('button', { name: /Solicitar correção do plano/ }))
-    const field = screen.getByLabelText('O que precisa mudar no plano?')
+    const field = textarea('O que precisa mudar no plano?')
     fireEvent.change(field, { target: { value: 'Use o componente X' } })
     fireEvent.click(screen.getByRole('button', { name: /Enviar ao planejador/ }))
     expect(mocks.mutate).toHaveBeenLastCalledWith({ action: 'revise-plan', text: 'Use o componente X' }, expect.anything())
   })
 
-  it('informações adicionais ao aprovar o plano vão no texto da ação implementar', () => {
+  it('plano pronto: sem o campo "Informações adicionais" solto na mesa (OPE-245)', () => {
     render(<ActionBar workbench={workbench({})} />)
-    const field = screen.getByLabelText('Informações adicionais (opcional)')
-    fireEvent.change(field, { target: { value: 'Use o componente X' } })
-    fireEvent.click(screen.getByRole('button', { name: /Implementar/ }))
+    expect(screen.queryByLabelText('Informações adicionais (opcional)')).toBeNull()
+    expect(popover()).toBeNull()
+  })
+
+  it('hover no Implementar abre "Informações adicionais"; clicar fora fecha e o texto volta ao reabrir; o botão envia o texto', async () => {
+    render(<ActionBar workbench={workbench({})} />)
+    const implement = screen.getByRole('button', { name: /^Implementar$/ })
+    fireEvent.pointerEnter(implement, mouse)
+    expect(popover()).toBeTruthy()
+    fireEvent.change(textarea('Informações adicionais (opcional)'), { target: { value: 'Use o componente X' } })
+    fireEvent.pointerLeave(implement, mouse)
+    expect(popover()).toBeTruthy()
+    await clickOutside()
+    expect(popover()).toBeNull()
+    fireEvent.pointerEnter(implement, mouse)
+    expect(textarea('Informações adicionais (opcional)').value).toBe('Use o componente X')
+    fireEvent.click(implement)
     expect(mocks.mutate).toHaveBeenCalledWith({ action: 'implement', text: 'Use o componente X' }, expect.anything())
+  })
+
+  it('o envio pelo popover do Implementar manda o texto e, com sucesso, limpa o rascunho e fecha', () => {
+    mocks.mutate.mockImplementation((_input: unknown, options: { onSuccess: () => void }) => options.onSuccess())
+    const { unmount } = render(<ActionBar workbench={workbench({})} />)
+    fireEvent.pointerEnter(screen.getByRole('button', { name: /^Implementar$/ }), mouse)
+    fireEvent.change(textarea('Informações adicionais (opcional)'), { target: { value: 'Regra X' } })
+    const submits = screen.getAllByRole('button', { name: /Implementar/ })
+    fireEvent.click(submits.at(-1)!)
+    expect(mocks.mutate).toHaveBeenCalledWith({ action: 'implement', text: 'Regra X' }, expect.anything())
+    expect(popover()).toBeNull()
+    unmount()
+    render(<ActionBar workbench={workbench({})} />)
+    fireEvent.pointerEnter(screen.getByRole('button', { name: /^Implementar$/ }), mouse)
+    expect(textarea('Informações adicionais (opcional)').value).toBe('')
+    mocks.mutate.mockReset()
+  })
+
+  it('o texto do popover sobrevive a desmontar a barra (rascunho no navegador, como o chat)', () => {
+    const { unmount } = render(<ActionBar workbench={workbench({})} />)
+    fireEvent.pointerEnter(screen.getByRole('button', { name: /Solicitar correção do plano/ }), mouse)
+    fireEvent.change(textarea('O que precisa mudar no plano?'), { target: { value: 'Mude o passo 2' } })
+    unmount()
+    render(<ActionBar workbench={workbench({})} />)
+    fireEvent.pointerEnter(screen.getByRole('button', { name: /Solicitar correção do plano/ }), mouse)
+    expect(textarea('O que precisa mudar no plano?').value).toBe('Mude o passo 2')
+  })
+
+  it('"Solicitar correção do plano" abre no hover o mesmo popover; clicar fora preserva o texto; um popover aberto por vez', async () => {
+    render(<ActionBar workbench={workbench({})} />)
+    const revise = screen.getByRole('button', { name: 'Solicitar correção do plano' })
+    fireEvent.pointerEnter(revise, mouse)
+    expect(popover()).toBeTruthy()
+    expect(revise.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.change(textarea('O que precisa mudar no plano?'), { target: { value: 'Use o componente Y' } })
+    await clickOutside()
+    expect(popover()).toBeNull()
+    // Hover no Implementar troca o popover aberto (o mesmo componente, outro conteúdo).
+    fireEvent.pointerEnter(revise, mouse)
+    fireEvent.pointerEnter(screen.getByRole('button', { name: /^Implementar$/ }), mouse)
+    expect(screen.getAllByTestId(ACTION_FORM_POPOVER_TEST_ID)).toHaveLength(1)
+    expect(screen.queryByLabelText('O que precisa mudar no plano?', { selector: 'textarea' })).toBeNull()
+    expect(textarea('Informações adicionais (opcional)')).toBeTruthy()
+    fireEvent.pointerEnter(revise, mouse)
+    expect(textarea('O que precisa mudar no plano?').value).toBe('Use o componente Y')
+    // A linha de botões continua visível com o popover aberto.
+    expect(screen.getByRole('button', { name: /Abrir fork/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Enviar ao planejador/ }))
+    expect(mocks.mutate).toHaveBeenLastCalledWith({ action: 'revise-plan', text: 'Use o componente Y' }, expect.anything())
+  })
+
+  it.each([
+    ['request-correction', { stage: 'preview', previewUrl: 'http://localhost:4001' }, 'Solicitar correção', 'O que está errado?'],
+    ['reopen', { stage: 'done' }, 'Reabrir mesa', 'O que fazer agora?'],
+  ] as const)('feedback %s também abre o popover no hover (D1)', (action, patch, button, title) => {
+    render(<ActionBar workbench={workbench(patch as Partial<WorkbenchDto>)} />)
+    fireEvent.pointerEnter(screen.getByRole('button', { name: button }), mouse)
+    expect(popover()).toBeTruthy()
+    fireEvent.change(textarea(title), { target: { value: 'Ajuste o rodapé' } })
+    fireEvent.click(screen.getAllByRole('button', { name: /Enviar ao planejador|Reabrir e planejar/ }).at(-1)!)
+    expect(mocks.mutate).toHaveBeenLastCalledWith({ action, text: 'Ajuste o rodapé' }, expect.anything())
   })
 
   it('campo de informações adicionais só aparece na revisão do plano', () => {
@@ -161,7 +251,7 @@ describe('ActionBar', () => {
     const correction = screen.getByRole('button', { name: 'Solicitar correção' })
     expect(correction.textContent?.trim()).toBe('')
     fireEvent.click(correction)
-    expect(screen.getByLabelText('O que está errado?')).toBeTruthy()
+    expect(textarea('O que está errado?')).toBeTruthy()
   })
 
   it('sem PR aberto o botão é "Aprovar e abrir PR"; com PR aberto, só "Aprovar"', () => {
@@ -285,7 +375,8 @@ describe('ActionBar', () => {
     render(<ActionBar workbench={workbench({ stage: 'preview', previewUrl: 'http://localhost:4001', pr } as never)} />)
     expect(screen.queryAllByRole('link')).toHaveLength(0)
     const fork = screen.getByRole('button', { name: 'Abrir fork' })
-    const order = Array.from(fork.parentElement!.children).map((element) => element.getAttribute('aria-label'))
+    const row = fork.closest('div')!
+    const order = Array.from(row.children).map((element) => element.getAttribute('aria-label') ?? element.querySelector('button')?.getAttribute('aria-label'))
     expect(order).toEqual(['Abrir fork', 'Solicitar correção', 'Aprovar'])
   })
 
@@ -296,12 +387,14 @@ describe('ActionBar', () => {
     expect(screen.queryByRole('link', { name: /#12/ })).toBeNull()
   })
 
-  it('Solicitar correção do plano é ícone com nome acessível e abre o campo', () => {
+  it('Solicitar correção do plano é ícone com nome acessível e o clique abre o popover com o foco no campo', async () => {
     render(<ActionBar workbench={workbench({ stage: 'plan_review' })} />)
     const button = screen.getByRole('button', { name: 'Solicitar correção do plano' })
     expect(button.textContent?.trim()).toBe('')
+    expect(button.getAttribute('aria-haspopup')).toBe('dialog')
     fireEvent.click(button)
-    expect(screen.getByLabelText('O que precisa mudar no plano?')).toBeTruthy()
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)))
+    expect(document.activeElement).toBe(textarea('O que precisa mudar no plano?'))
   })
 
   it('desktop: Abrir fork é ícone (sem texto) e os demais com o rótulo completo (abaixo de lg a linha vira o dock, OPE-166)', () => {
@@ -346,7 +439,8 @@ describe('ActionBar', () => {
 
   it('PR com mudanças sem motivo já abre o campo de texto', () => {
     render(<ActionBar workbench={workbench({ stage: 'changes_requested' })} />)
-    expect(screen.getByLabelText('O que o PR pediu?')).toBeTruthy()
+    expect(popover()).toBeTruthy()
+    expect(textarea('O que o PR pediu?')).toBeTruthy()
   })
 
   it('mesa falha com sessão oferece Reconectar (sem reenviar) ao lado de Tentar novamente', () => {
