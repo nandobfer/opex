@@ -3,6 +3,7 @@ import { aiProviderIdSchema, aiTextProviderIdSchema } from "@nandobfer/integraco
 import { isAiTextProviderId, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { addFallbackIssues, fallbackListSchema, type ModelChoice } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 import { csvList, isoDate, objectIdCsv, pageQuery } from "@/lib/list/query"
+import { splitModelRef } from "@/features/ai/model-ref"
 import {
     CALIBRATION_SAMPLE_DEFAULT,
     CALIBRATION_SAMPLE_MAX,
@@ -74,11 +75,7 @@ export interface SentinelModelRef {
 }
 
 /** Separa `provedor/modelo` no PRIMEIRO `/` (ids do Vercel AI Gateway têm `/` depois do provedor). */
-export function splitModelRef(id: string): { provider: string; model: string } | null {
-    const at = id.indexOf("/")
-    if (at <= 0 || at === id.length - 1) return null
-    return { provider: id.slice(0, at), model: id.slice(at + 1) }
-}
+export { splitModelRef }
 
 /**
  * Provedores aceitos nos fallbacks de cada parte (D12, dono em 01/12/2026): o redator só modelos de texto; a nota
