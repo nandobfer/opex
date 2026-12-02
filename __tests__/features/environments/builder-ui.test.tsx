@@ -165,8 +165,6 @@ describe('página', () => {
       useEnvironmentDeploys: stub,
       useSaveEnvironment: stub,
       useAdoptProject: stub,
-      useEnvironmentsSettings: stub,
-      useSaveEnvironmentsSettings: stub,
       useRegistryStatus: stub,
       useEnvironmentEnvValues: stub,
     }))

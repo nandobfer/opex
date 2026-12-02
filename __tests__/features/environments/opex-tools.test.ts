@@ -12,14 +12,43 @@ const mocks = vi.hoisted(() => ({
   builderStatus: vi.fn(),
   saveBuilder: vi.fn(),
   builderAction: vi.fn(),
+  updateServer: vi.fn(async (_id: string, input: Record<string, unknown>) => ({ ...SERVER, name: input.name, host: input.host, hostFingerprint: input.hostFingerprint, settings: input.settings })),
 }))
 
 vi.mock('@/features/environments/server/settings', () => ({
   runEnvHost: 'host-runner',
   envLog: { warn: vi.fn(), info: vi.fn() },
-  getEnvironmentsSettings: async () => ({ settings: { baseDir: 'opex-envs', registryPort: 5050, keepTags: 5 }, isDefault: true }),
-  saveEnvironmentsSettings: async (input: unknown) => ({ settings: input, isDefault: false }),
 }))
+vi.mock('@/features/environments/server/servers', () => ({
+  listServers: async () => [SERVER],
+  getServer: async () => SERVER,
+  loadOpexServerDoc: async () => ({ _id: 'srv-opex' }),
+  updateServer: mocks.updateServer,
+}))
+const SERVER = {
+  id: 'srv-opex',
+  kind: 'opex',
+  isDefault: true,
+  name: 'Servidor do Opex',
+  host: '192.168.0.64',
+  port: 22,
+  username: 'burgos',
+  authKind: 'key',
+  hasPassword: false,
+  hasPrivateKey: true,
+  hasPassphrase: false,
+  keyInfo: { type: 'ed25519', fingerprint: 'SHA256:+bl1FI/eZiCmpw5kfB0fdkP3nXCTaxRI8v4RGC793j8', fileName: null, encrypted: false },
+  hostFingerprint: 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  hostKeyMismatch: null,
+  lastTest: null,
+  settings: { baseDir: 'opex-envs', registryPort: 5050, keepTags: 5, portLinkHost: '' },
+  readiness: 'ready',
+  reason: null,
+  environmentCount: 1,
+  environments: [{ id: 'e1', name: 'Loja' }],
+  createdAt: '',
+  updatedAt: '',
+}
 vi.mock('@/features/environments/server/service', () => ({
   resolveEnvironmentRef: async (ref: string) => {
     const found = mocks.envs.find((env) => env._id === ref || env.slug === ref)
@@ -66,6 +95,7 @@ vi.mock('@/features/environments/server/registry', () => ({ runRegistryCleanup: 
 vi.mock('@/features/environments/server/opex-notice', () => ({ notifyOpexRegistryCleanup: mocks.notifyRegistry }))
 vi.mock('@/features/environments/server/builder', () => ({ getBuilderStatus: mocks.builderStatus, saveBuilderConfig: mocks.saveBuilder, runBuilderAction: mocks.builderAction }))
 
+import { ED25519_PRIVATE, ED25519_PUBLIC } from '../../helpers/ssh-keys'
 import { environmentTools } from '@/features/opex-agent/server/tools/environments'
 import { toolErrorMessage } from '@/features/opex-agent/server/tools/define'
 import { toolConfirms as needsConfirmation } from '@/features/opex-agent/tool-tree'
@@ -313,5 +343,41 @@ describe('ferramentas do Agente Opex para os ambientes', () => {
     expect(out).toMatchObject({ status: 'running', nota: 'Limpeza em andamento em segundo plano.' })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(mocks.notifyRegistry).not.toHaveBeenCalled()
+  })
+})
+
+describe('OPE-241: servidores pelas ferramentas', () => {
+  it('get_environments_settings lista os servidores sem segredos (só se há credencial e a impressão da chave)', async () => {
+    const out = (await run('get_environments_settings', {})) as { servidores: Record<string, unknown>[] }
+    expect(out.servidores[0]).toMatchObject({ nome: 'Servidor do Opex', padrao: true, prontidao: 'ready', credencial: { tipo: 'chave', chaveDefinida: true, senhaDefinida: false }, ambientes: ['Loja'] })
+    const one = (await run('get_environments_settings', { server: 'opex' })) as Record<string, unknown>
+    expect(one).toMatchObject({ servidor: { id: 'srv-opex' }, registry: { running: true } })
+  })
+
+  it('update_environments_settings aceita segredos, é destrutiva e mascara a chave no card e na confirmação', async () => {
+    const tool = find('update_environments_settings')
+    expect(tool.risk).toBe('destructive')
+    const input = tool.input.parse({ privateKey: ED25519_PRIVATE, password: 'segredo-da-senha', keepTags: 7 }) as Record<string, unknown>
+    expect(JSON.stringify(tool.redact!(input as never))).not.toMatch(/PRIVATE KEY|segredo-da-senha/)
+    expect(tool.redact!(input as never)).toMatchObject({ privateKey: '[valor oculto]', password: '[valor oculto]', keepTags: 7 })
+    const summary = tool.summarize!(input as never)
+    expect(summary).toContain('chave privada nova (ed25519 SHA256:+bl1FI/eZiCmpw5kfB0fdkP3nXCTaxRI8v4RGC793j8)')
+    expect(summary).toContain('senha nova')
+    expect(summary).not.toMatch(/PRIVATE KEY|segredo-da-senha/)
+    const out = (await tool.execute(input, context)) as Record<string, unknown>
+    expect(mocks.updateServer).toHaveBeenCalledWith('srv-opex', expect.objectContaining({ privateKey: ED25519_PRIVATE, password: 'segredo-da-senha', settings: expect.objectContaining({ keepTags: 7 }) }), 'local')
+    expect(JSON.stringify(out)).not.toMatch(/PRIVATE KEY|segredo-da-senha/)
+  })
+
+  it('sem segredo no patch grava só os campos públicos; mudar o host avisa que a identidade foi limpa', async () => {
+    mocks.updateServer.mockResolvedValueOnce({ ...SERVER, host: '10.0.0.2', hostFingerprint: null } as never)
+    const out = (await run('update_environments_settings', { host: '10.0.0.2' })) as Record<string, unknown>
+    const sent = mocks.updateServer.mock.calls.at(-1)![1] as Record<string, unknown>
+    expect(sent).toMatchObject({ host: '10.0.0.2', privateKey: undefined, password: undefined, passphrase: undefined })
+    expect(out.nota).toMatch(/identidade confiada foi limpa/)
+  })
+
+  it('chave pública pela ferramenta é recusada com a mensagem', async () => {
+    await expect(run('update_environments_settings', { privateKey: ED25519_PUBLIC })).rejects.toThrow(/\.pub/)
   })
 })
