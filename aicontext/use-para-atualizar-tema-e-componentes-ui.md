@@ -98,6 +98,11 @@ fundo do card (`bg-transparent`), sem o `bg-background` do botão `outline`. Hoo
   inteiro põe o item em uso; `onRename`/`onRemove` são opcionais (sem eles, sem os botões),
   `activatable={false}` desenha o card sem o botão que cobre a linha (item que não pode ser posto em
   uso) e `badges` entram ao lado do nome.
+- **Exportar em JSON** (`JsonExportDialog`, `src/components/ui/json-export-dialog.tsx`, OPE-237): o texto num bloco
+  somente leitura com **Copiar** (vira "Copiado") e **Fechar**; `loading` mostra o skeleton do bloco e `error` o
+  `ErrorState` com Tentar novamente, nunca um JSON vazio. Usado na aba Visualização do Engramind e nas contas do OpenCode.
+- **Envio de arquivos** (`FileDropzone`, `src/components/ui/file-dropzone.tsx`, OPE-237): arrastar e soltar ou escolher,
+  com `accept`, `multiple` e os textos configuráveis (o `AttachmentDropzone` das tarefas é ele com os textos de anexos).
 - **Escolha com busca** (OPE-172, regra do projeto): filtro ou campo que escolhe numa lista de opções usa
   o `SearchPicker` (`src/components/ui/search-picker.tsx`), com busca — nos filtros de lista, o
   `CadastroSearchPicker` (`src/components/list`: fundo do card, resumo "Todos"/rótulo/"N itens", botão de

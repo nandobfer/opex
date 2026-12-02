@@ -133,3 +133,97 @@ export const rotationStateSchema = z.object({
 export type RotationState = z.infer<typeof rotationStateSchema>
 
 export const rotationStateListSchema = z.object({ version: z.string(), integrations: z.array(rotationStateSchema) })
+
+/* ---------- Exportar / Importar (OPE-237): JSON do `opencode auth export` / `auth import` ---------- */
+
+/** Limite de contas num arquivo de importação. */
+export const OPENCODE_IMPORT_MAX_ENTRIES = 500
+
+const requiredText = (message: string) => z.string({ error: message }).min(1, message)
+const metadataSchema = z.record(z.string(), z.json(), { error: "Os metadados precisam ser um objeto" }).optional()
+
+/** Valor da credencial como o OpenCode exporta (`CredentialValue`): chave, OAuth ou externa. */
+export const exportedCredentialValueSchema = z.discriminatedUnion(
+    "type",
+    [
+        z.object({ type: z.literal("key"), key: requiredText("Informe a chave"), metadata: metadataSchema }),
+        z.object({
+            type: z.literal("oauth"),
+            methodID: requiredText("Informe o método de login (methodID)"),
+            refresh: z.string({ error: "Informe o refresh token" }),
+            access: z.string({ error: "Informe o access token" }),
+            expires: z.number({ error: "Informe a validade (expires) em milissegundos" }),
+            metadata: metadataSchema,
+        }),
+        z.object({ type: z.literal("external"), methodID: requiredText("Informe o método (methodID)"), metadata: metadataSchema }),
+    ],
+    { error: "Tipo de credencial desconhecido: use key, oauth ou external" },
+)
+
+/** Uma conta do JSON do `opencode auth export` (`CredentialEntry`). */
+export const exportedCredentialSchema = z.object(
+    {
+        id: requiredText("Informe o id da conta"),
+        integrationID: requiredText("Informe o provider (integrationID)"),
+        label: z.string({ error: "O nome da conta (label) precisa ser texto" }).max(OPENCODE_ACCOUNT_LABEL_MAX, `Use até ${OPENCODE_ACCOUNT_LABEL_MAX} caracteres no nome`).default(""),
+        active: z.boolean({ error: "O campo active precisa ser verdadeiro ou falso" }).default(false),
+        value: exportedCredentialValueSchema,
+    },
+    { error: "Cada conta precisa ser um objeto" },
+)
+export type ExportedCredential = z.infer<typeof exportedCredentialSchema>
+
+/** O arquivo inteiro: a lista de contas. */
+export const exportFileSchema = z
+    .array(exportedCredentialSchema, { error: "O JSON precisa ser uma lista de contas, como o opencode auth export gera" })
+    .max(OPENCODE_IMPORT_MAX_ENTRIES, `Importe até ${OPENCODE_IMPORT_MAX_ENTRIES} contas por vez`)
+
+/** Corpo das rotas de pré-visualização e de importação. */
+export const importBodySchema = z.object({ entries: exportFileSchema.min(1, "Nenhuma conta para importar") })
+export type ImportBody = z.infer<typeof importBodySchema>
+
+/**
+ * `new`: não existe no OpenCode; `update`: existe e muda (valor mais novo ou rótulo); `unchanged`: já está igual (ou a do
+ * OpenCode é mais recente); `unknown_provider`: o OpenCode não conhece o provider; `duplicate`: repetida no arquivo.
+ */
+export type OpencodeImportStatus = "new" | "update" | "unchanged" | "unknown_provider" | "duplicate"
+
+/** Item da pré-visualização: nunca carrega o valor da credencial. */
+export interface OpencodeImportItemDto {
+    /** Posição no arquivo (chave estável da lista e da remoção). */
+    key: number
+    /** Id da conta no arquivo. */
+    id: string
+    integrationId: string
+    providerName: string
+    label: string
+    method: ExportedCredential["value"]["type"]
+    methodLabel: string
+    status: OpencodeImportStatus
+    /** Explicação curta da situação (ex.: "A conta do OpenCode é mais recente"). */
+    note: string | null
+    /** Nome atual no OpenCode quando a conta casou por conteúdo com outro nome. */
+    existingLabel: string | null
+    /** O que muda (nomes, sem valores): "chave", "tokens", "rótulo"… */
+    changes: string[]
+}
+
+export interface OpencodeExportDto {
+    /** JSON igual ao do `opencode auth export` (contém segredos: só vai à tela do dono que pediu). */
+    json: string
+    count: number
+    providers: string[]
+}
+
+export interface OpencodeImportFailureDto {
+    id: string
+    label: string
+    message: string
+}
+
+export interface OpencodeImportResultDto {
+    created: number
+    updated: number
+    unchanged: number
+    failed: OpencodeImportFailureDto[]
+}

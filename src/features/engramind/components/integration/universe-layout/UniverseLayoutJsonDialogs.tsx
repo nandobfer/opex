@@ -2,45 +2,25 @@
 
 import { useState } from "react"
 import { AnimatePresence, motion } from "framer-motion"
-import { Check, Copy, Upload } from "lucide-react"
+import { Upload } from "lucide-react"
 import { toast } from "sonner"
 import { formatUniverseLayoutJson, parseUniverseLayoutJson, type UniverseLayoutConfig, type UniverseLayoutIssue } from "@engramind/client"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { JsonExportDialog } from "@/components/ui/json-export-dialog"
 import { Textarea } from "@/components/ui/textarea"
 
 /** Exportar: o JSON do que está no formulário (inclusive o não salvo), para copiar. */
 export function UniverseLayoutExportDialog({ open, onOpenChange, values }: { open: boolean; onOpenChange: (open: boolean) => void; values: UniverseLayoutConfig }) {
-    const [copied, setCopied] = useState(false)
-    const text = formatUniverseLayoutJson(values)
-    const copy = async () => {
-        try {
-            await navigator.clipboard.writeText(text)
-            setCopied(true)
-            toast.success("JSON copiado")
-            setTimeout(() => setCopied(false), 1800)
-        } catch {
-            toast.error("Não foi possível copiar. Selecione o texto e copie manualmente.")
-        }
-    }
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-xl">
-                <DialogHeader>
-                    <DialogTitle>Exportar visualização</DialogTitle>
-                    <DialogDescription>O JSON dos valores que estão no formulário, salvos ou não. Cole-o em Importar para aplicar de novo.</DialogDescription>
-                </DialogHeader>
-                <Textarea vim={false} readOnly value={text} rows={14} aria-label="JSON da visualização" className="font-mono text-xs" onFocus={(event) => event.currentTarget.select()} />
-                <DialogFooter>
-                    <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                        Fechar
-                    </Button>
-                    <Button type="button" onClick={() => void copy()}>
-                        {copied ? <Check className="mr-2 h-4 w-4" aria-hidden /> : <Copy className="mr-2 h-4 w-4" aria-hidden />} Copiar
-                    </Button>
-                </DialogFooter>
-            </DialogContent>
-        </Dialog>
+        <JsonExportDialog
+            open={open}
+            onOpenChange={onOpenChange}
+            title="Exportar visualização"
+            description="O JSON dos valores que estão no formulário, salvos ou não. Cole-o em Importar para aplicar de novo."
+            text={formatUniverseLayoutJson(values)}
+            textLabel="JSON da visualização"
+        />
     )
 }
 

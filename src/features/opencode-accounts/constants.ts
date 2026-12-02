@@ -26,3 +26,12 @@ export const OPENCODE_METHOD_KIND_LABELS = {
     command: "Comando",
     external: "Externa",
 } as const
+
+/** Selos das contas na importação (OPE-237). */
+export const OPENCODE_IMPORT_STATUS_LABELS = {
+    new: "Nova",
+    update: "Atualiza",
+    unchanged: "Sem alteração",
+    unknown_provider: "Provider desconhecido",
+    duplicate: "Repetida",
+} as const

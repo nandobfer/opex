@@ -32,7 +32,7 @@ import type {
 
 const log = loggerFor({ module: "opencode-accounts" })
 
-interface Session {
+export interface Session {
     client: OpencodeClient
     location: { directory: string } | undefined
 }
@@ -70,7 +70,7 @@ export function toDomainError(error: unknown): DomainError {
     return new DomainError(502, message ? `O OpenCode respondeu com erro: ${message}` : "O OpenCode respondeu com erro", "OPENCODE_ERROR")
 }
 
-async function call<T>(action: string, run: () => Promise<T>): Promise<T> {
+export async function call<T>(action: string, run: () => Promise<T>): Promise<T> {
     try {
         return await run()
     } catch (error) {
@@ -80,7 +80,7 @@ async function call<T>(action: string, run: () => Promise<T>): Promise<T> {
     }
 }
 
-async function openSession(): Promise<Session> {
+export async function openSession(): Promise<Session> {
     const connection = await call("connection", () => getOpencodeConnection())
     const client = await getOpencodeClient(connection)
     return { client, location: connection.directory ? { directory: connection.directory } : undefined }
@@ -130,7 +130,7 @@ async function settleNewAccount(session: Session, integrationId: string, beforeI
  * Estado da rotação pelo RPC do opencode-multiaccount. Nunca derruba a lista: plugin ausente, antigo ou
  * com falha vira `available: false` (a aba volta para "uma conta ativa").
  */
-async function readRotation(session: Session): Promise<RotationSnapshot> {
+export async function readRotation(session: Session): Promise<RotationSnapshot> {
     try {
         return { available: true, states: await readRotationStates(session.client) }
     } catch (error) {

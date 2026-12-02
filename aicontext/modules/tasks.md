@@ -464,7 +464,7 @@ navegador recebe uma URL assinada de `PUT` e envia direto ao bucket.
   espelhamento no GitHub: a issue recebe a referência do Opex.
 - **Aba Anexos** (`attachments/components/`): contador em `attachmentsCount`; arrastar e soltar ou
   escolher vários arquivos, fila com **progresso real**, cancelar, tentar de novo, baixar e excluir.
-  `AttachmentDropzone` realça a área ao arrastar (contagem por profundidade, sem piscar) e
+  `AttachmentDropzone` (o `FileDropzone` compartilhado de `src/components/ui`) realça a área ao arrastar (contagem por profundidade, sem piscar) e
   `AttachmentList` avisa quando o anexo está **referenciado na descrição** antes da exclusão.
 - **Formulário**: na criação os arquivos são enviados **antes** de o registro existir e ficam
   pendentes; os ids vão em `attachmentIds` no `POST /api/tasks` (`createTaskWithIssue` valida os

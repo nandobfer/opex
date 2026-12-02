@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react"
 import Fuse from "fuse.js"
-import { KeyRound } from "lucide-react"
+import { Download, KeyRound, Upload } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -18,6 +19,8 @@ import { useOpencodeAccounts, useOpencodeAccountsRealtime } from "../hooks/useOp
 import type { OpencodeAuthProviderDto } from "../types"
 import { AuthProviderRow } from "./AuthProviderRow"
 import { AddAccountDialog } from "./AddAccountDialog"
+import { ExportAccountsDialog } from "./ExportAccountsDialog"
+import { ImportAccountsDialog } from "./ImportAccountsDialog"
 
 const ROW_ESTIMATE = 60
 const SKELETON_ROWS = 4
@@ -57,6 +60,9 @@ export function OpencodeAccountsCard({ dirty }: { dirty: boolean }) {
     const [onlyConnected, setOnlyConnected] = useState(true)
     const [expanded, setExpanded] = useState<string | null>(null)
     const [adding, setAdding] = useState<OpencodeAuthProviderDto | null>(null)
+    const [transfer, setTransfer] = useState<"export" | "import" | null>(null)
+    // Exportar e Importar falam com o mesmo OpenCode da lista: esperam a configuração salva e a conexão funcionando.
+    const transferDisabled = dirty || accounts.isLoading || accounts.isError
 
     const rows = useMemo(() => accounts.data ?? [], [accounts.data])
     const now = useCooldownExpiry(rows)
@@ -70,7 +76,7 @@ export function OpencodeAccountsCard({ dirty }: { dirty: boolean }) {
 
     return (
         <Card>
-            <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+            <CardHeader className="flex flex-col gap-3 space-y-0 sm:flex-row sm:items-start sm:justify-between">
                 <div className="space-y-1.5">
                     <CardTitle className="text-base">
                         Contas dos providers
@@ -78,7 +84,15 @@ export function OpencodeAccountsCard({ dirty }: { dirty: boolean }) {
                     </CardTitle>
                     <CardDescription>Adicione contas, escolha as que entram na rotação do 429 (opencode-multiaccount) e arraste para definir a ordem. Chaves e tokens nunca são exibidos.</CardDescription>
                 </div>
-                <RefreshButton onClick={() => void accounts.refetch()} fetching={accounts.isFetching} disabled={dirty} />
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                    <Button type="button" variant="outline" size="sm" onClick={() => setTransfer("import")} disabled={transferDisabled}>
+                        <Upload className="mr-2 h-4 w-4" aria-hidden /> Importar
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" onClick={() => setTransfer("export")} disabled={transferDisabled}>
+                        <Download className="mr-2 h-4 w-4" aria-hidden /> Exportar
+                    </Button>
+                    <RefreshButton onClick={() => void accounts.refetch()} fetching={accounts.isFetching} disabled={dirty} />
+                </div>
             </CardHeader>
             <CardContent className="space-y-3">
                 {dirty ? (
@@ -122,6 +136,8 @@ export function OpencodeAccountsCard({ dirty }: { dirty: boolean }) {
                 )}
             </CardContent>
             <AddAccountDialog key={adding?.id ?? "closed"} provider={adding} onClose={() => setAdding(null)} />
+            <ExportAccountsDialog open={transfer === "export"} onOpenChange={(open) => setTransfer(open ? "export" : null)} />
+            <ImportAccountsDialog open={transfer === "import"} onOpenChange={(open) => setTransfer(open ? "import" : null)} />
         </Card>
     )
 }

@@ -791,8 +791,55 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
   - **comando** (`integration.command.*`): roda na máquina do OpenCode, com status e Cancelar.
   Fechar o diálogo cancela o login pendente. Ao concluir, a conta nova vira a **selecionada** quando o
   OpenCode não a ativou sozinho.
+- **Exportar / Importar (OPE-237)**: botões **Importar** e **Exportar** na barra da aba (ao lado de Atualizar;
+  desabilitados com a configuração não salva, durante a carga ou com a lista em erro). Código em
+  `import-logic.ts` (puro), `server/transfer.ts`, `hooks/useOpencodeAccountsTransfer.ts`, `hooks/useImportAccountsFlow.ts`
+  e `components/{Export,Import}AccountsDialog.tsx`, `ImportSourceStep`, `ImportReviewStep`, `ImportAccountCard`.
+  - **Execução (D2)**: o `opencode auth export`/`import` é só um cliente da API do serviço; o Opex faz as **mesmas
+    chamadas** pelo `@opencode/client` (export = `credential.list`; import = `credential.create` com o id do arquivo),
+    sem shell, arquivo temporário nem sessão do OpenCode (rodar o binário pelo shell deixaria o JSON no histórico).
+  - **Formato** (conferido no OpenCode 2.4.2): lista de `CredentialEntry` — `{ id, integrationID, label, active,
+    value }`, com `value` `{ type: "key", key, metadata? }`, `{ type: "oauth", methodID, refresh, access, expires,
+    metadata? }` ou `{ type: "external", methodID, metadata? }`. Schema `exportFileSchema` (até 500 contas), o mesmo
+    na tela e nas rotas.
+  - **Exportar**: `POST /api/ai/providers/opencode/accounts/export` (`Cache-Control: no-store`) devolve
+    `{ json, count, providers }`, buscado só quando o diálogo abre (mutation, sem cache; fechar descarta). O diálogo
+    (`JsonExportDialog`) mostra o JSON com **Copiar** e o aviso de que contém chaves e tokens; carregando = skeleton do
+    bloco; falha = mensagem em pt-BR com Tentar novamente e nenhum JSON. Sem contas: 409 `OPENCODE_EXPORT_EMPTY`.
+    Auditoria `ContaOpenCode` EXECUTAR `{ operacao: "exportar", quantidade, providers }`, sem evento.
+  - **Importar**: `OptionTabs` **Arquivo** (`FileDropzone`, um `.json`, lido na hora) ou **Colar texto** (**Ler
+    contas**). JSON inválido lista os erros em pt-BR (linha/coluna do erro de sintaxe; caminho do campo, ex.
+    `[1].value.key`) e não consulta o servidor; lista vazia mostra "Nenhuma conta no arquivo". Válido →
+    `POST .../import/preview { entries }` (não grava) → revisão: resumo (novas, atualizam, sem alteração, não
+    importáveis, removidas, com `AnimatedNumber`) e um card por conta (`ActiveItemRow`): provider · método, selo,
+    o que muda (só nomes: chave, tokens, nome…), "No OpenCode: «nome atual»" e **Remover da importação** /
+    **Desfazer**. Lista rolável no diálogo, virtualizada acima de 50 (`VirtualStack`). Rodapé: "Isso grava credenciais
+    no OpenCode e substitui as N contas marcadas como Atualiza", a confirmação **Entendo que as credenciais serão
+    gravadas**, Voltar, Cancelar e **Importar N contas** (novas + atualizam, sem as removidas). Confirmar envia
+    `POST .../import { entries }` só com as não removidas.
+  - **Comparação** (`classifyImport`, no servidor, que lê o cofre pelo `credential.list`): identidade pelo mesmo id; sem
+    ele, pela mesma conta no mesmo provider (`sameAccount`: chave igual; OAuth do mesmo método com o mesmo
+    `metadata.accountID` quando os dois têm, senão o mesmo refresh; externa com o mesmo método e metadados). Conta
+    que já existe com outro nome não é duplicada (o nome atual fica). Situações: **Nova**; **Atualiza** (valor
+    mudou, ou o nome mudou com o mesmo id); **Sem alteração**; **Provider desconhecido** (nem listado pelo OpenCode nem
+    com contas no cofre); **Repetida** (mesmo id ou mesma conta já no arquivo). **OAuth: o mais recente vence (D3)** —
+    `expires` do arquivo igual ou mais antigo que o atual = Sem alteração ("a conta do OpenCode é mais recente").
+  - **Gravação** (`importAccounts`, reclassifica no servidor): nova = `credential.create` com o id do arquivo, ativando
+    como o CLI (só a primeira marcada ativa de um provider sem contas); só o nome = `credential.update`; valor mudou
+    (**D1**, o CLI ignoraria) = `remove` + `create` com o **mesmo id**, o nome e a ativa de antes. Se o `create` falha, a
+    cópia anterior é recriada (a conta nunca fica apagada; se nem a restauração passar, 502
+    `OPENCODE_IMPORT_RESTORE_FAILED`). Com o opencode-multiaccount, a ordem e as contas fora de uso de antes são
+    regravadas. Uma conta que falha não interrompe as outras: a resposta é 502 `OPENCODE_IMPORT_FAILED` com
+    `details { created, updated, unchanged, failed: [{ id, label, message }] }`, o diálogo continua aberto com a
+    seleção e a conta que falhou marcada. Sucesso: fecha, relê a lista e os modelos e mostra o toast "N contas gravadas
+    no OpenCode" (novas · atualizadas). Auditoria `ContaOpenCode` IMPORTAR `{ quantidade, novas, atualizadas, falhas,
+    providers }`, cache de modelos limpo uma vez e `opencode-accounts-updated` por provider alterado.
+  - **Segurança**: o JSON só aparece no Exportar pedido pelo dono e o Copiar é ação dele; o texto colado e o arquivo
+    ficam só no estado do diálogo (sem `localStorage`/URL; fechar limpa). A pré-visualização nunca devolve valores, os
+    erros de validação (Zod) não ecoam o corpo, e JSON/segredos nunca vão para log, auditoria ou evento. As rotas são do
+    dono (sessão do middleware), fora da API por token.
 - **Segredos**: o valor das credenciais (`key`, `refresh`, `access`) nunca sai do servidor (DTO
-  próprio); a chave digitada só vai no corpo do `POST` e não volta na resposta, em log ou auditoria.
+  próprio, exceto no Exportar explícito); a chave digitada só vai no corpo do `POST` e não volta na resposta, em log ou auditoria.
 - **Efeitos de cada mudança**: auditoria `ContaOpenCode` (CRIAR, ATUALIZAR para selecionar/renomear,
   EXCLUIR) com provider, nome da conta e método; cache de modelos limpo (`clearAiCatalogCache`); evento
   Pusher. Erros do OpenCode viram mensagens em pt-BR (`toDomainError`: senha recusada 502, provider,

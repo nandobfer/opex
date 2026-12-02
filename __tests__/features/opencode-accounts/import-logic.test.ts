@@ -1,0 +1,148 @@
+import { describe, expect, it } from "vitest"
+import type { CredentialEntry } from "@opencode/client"
+import { classifyImport, describeJsonSyntaxError, parseExportJson, sameAccount, summarizeImport } from "@/features/opencode-accounts/import-logic"
+import type { ExportedCredential } from "@/features/opencode-accounts/types"
+
+const key = (id: string, keyValue: string, overrides: Partial<ExportedCredential> = {}): ExportedCredential => ({ id, integrationID: "anthropic", label: id, active: false, value: { type: "key", key: keyValue }, ...overrides })
+const oauth = (id: string, expires: number, overrides: Partial<ExportedCredential> = {}, metadata?: Record<string, string>): ExportedCredential => ({
+    id,
+    integrationID: "openai",
+    label: id,
+    active: false,
+    value: { type: "oauth", methodID: "chatgpt", refresh: `r-${id}`, access: `a-${expires}`, expires, ...(metadata ? { metadata } : {}) },
+    ...overrides,
+})
+const integrations = [
+    { id: "anthropic", name: "Anthropic" },
+    { id: "openai", name: "OpenAI", methodLabels: { chatgpt: "ChatGPT Plus/Pro" } },
+]
+
+describe("leitura do JSON do opencode auth export", () => {
+    it("aceita o formato real (chave e OAuth com metadados)", () => {
+        const text = JSON.stringify([key("cred_a", "sk-1"), oauth("cred_b", 10, {}, { accountID: "acc-1" })], null, 2)
+        const result = parseExportJson(text)
+        expect(result.ok).toBe(true)
+        if (result.ok) expect(result.entries.map((entry) => entry.id)).toEqual(["cred_a", "cred_b"])
+    })
+
+    it("JSON malformado diz a linha e a coluna", () => {
+        const result = parseExportJson('[\n  { "id": "x",\n  }\n]')
+        expect(result.ok).toBe(false)
+        if (!result.ok) expect(result.errors[0]!.message).toMatch(/JSON inválido na linha \d+, coluna \d+|JSON incompleto/)
+        expect(describeJsonSyntaxError("[1,", new SyntaxError("Unexpected token } in JSON at position 2"))).toBe("JSON inválido na linha 1, coluna 3")
+    })
+
+    it("item inválido aponta o caminho, em pt-BR", () => {
+        const result = parseExportJson(JSON.stringify([key("cred_a", "sk-1"), { id: "cred_b", integrationID: "anthropic", label: "B", active: false, value: { type: "key" } }]))
+        expect(result.ok).toBe(false)
+        if (!result.ok) expect(result.errors).toContainEqual({ path: "[1].value.key", message: "Informe a chave" })
+    })
+
+    it("objeto no lugar da lista e tipo desconhecido são recusados", () => {
+        const notList = parseExportJson('{"id":"x"}')
+        expect(notList.ok).toBe(false)
+        if (!notList.ok) expect(notList.errors[0]!.message).toMatch(/lista de contas/)
+        const weird = parseExportJson(JSON.stringify([{ id: "x", integrationID: "y", label: "", active: false, value: { type: "magic" } }]))
+        expect(weird.ok).toBe(false)
+        if (!weird.ok) expect(weird.errors[0]!.message).toMatch(/Tipo de credencial desconhecido/)
+    })
+
+    it("lista vazia é válida (o diálogo mostra o estado vazio) e texto vazio pede o JSON", () => {
+        expect(parseExportJson("[]")).toEqual({ ok: true, entries: [] })
+        expect(parseExportJson("  ").ok).toBe(false)
+    })
+
+    it("acima do limite de contas é recusado", () => {
+        const many = Array.from({ length: 501 }, (_, index) => key(`c${index}`, `k${index}`))
+        expect(parseExportJson(JSON.stringify(many)).ok).toBe(false)
+    })
+})
+
+describe("comparação com as contas do OpenCode", () => {
+    const current: CredentialEntry[] = [
+        { id: "cred_a", integrationID: "anthropic", label: "Pessoal", active: true, value: { type: "key", key: "sk-1" } },
+        { id: "cred_o", integrationID: "openai", label: "ChatGPT", active: true, value: { type: "oauth", methodID: "chatgpt", refresh: "r-old", access: "a", expires: 100, metadata: { accountID: "acc-1" } } },
+    ]
+
+    it("conta nova, igual pelo id e igual pelo conteúdo com outro nome (não duplica)", () => {
+        const items = classifyImport([key("cred_new", "sk-2"), key("cred_a", "sk-1", { label: "Pessoal" }), key("cred_other", "sk-1", { label: "Outro nome" })], current, integrations)
+        expect(items.map((item) => item.item.status)).toEqual(["new", "unchanged", "duplicate"])
+        const alone = classifyImport([key("cred_other", "sk-1", { label: "Outro nome" })], current, integrations)[0]!
+        expect(alone.item).toMatchObject({ status: "unchanged", existingLabel: "Pessoal" })
+        expect(alone.action.kind).toBe("none")
+    })
+
+    it("mesma chave com outro id e outro nome mantém o nome atual", () => {
+        const [item] = classifyImport([key("cred_x", "sk-1", { label: "Importada" })], current, integrations)
+        expect(item!.item.existingLabel).toBe("Pessoal")
+        expect(item!.item.status).toBe("unchanged")
+    })
+
+    it("chave diferente com o mesmo id atualiza; só o nome mudado renomeia", () => {
+        const [changed, renamed] = classifyImport([key("cred_a", "sk-NOVA", { label: "Pessoal" })], current, integrations).concat(classifyImport([key("cred_a", "sk-1", { label: "Renomeada" })], current, integrations))
+        expect(changed!.item).toMatchObject({ status: "update", changes: ["chave"] })
+        expect(changed!.action).toMatchObject({ kind: "replace", label: "Pessoal" })
+        expect(renamed!.item).toMatchObject({ status: "update", changes: ["nome"] })
+        expect(renamed!.action).toMatchObject({ kind: "rename", label: "Renomeada" })
+    })
+
+    it("OAuth casa pelo accountID; o mais recente vence (D3)", () => {
+        const older = classifyImport([oauth("cred_z", 50, {}, { accountID: "acc-1" })], current, integrations)[0]!
+        expect(older.item.status).toBe("unchanged")
+        expect(older.item.note).toMatch(/mais recente/)
+        const newer = classifyImport([oauth("cred_z", 500, {}, { accountID: "acc-1" })], current, integrations)[0]!
+        expect(newer.item).toMatchObject({ status: "update", changes: ["tokens"], existingLabel: "ChatGPT", methodLabel: "ChatGPT Plus/Pro", providerName: "OpenAI" })
+        expect(newer.action).toMatchObject({ kind: "replace", label: "ChatGPT" })
+        if (newer.action.kind === "replace") expect(newer.action.target.id).toBe("cred_o")
+    })
+
+    it("OAuth de outra conta (outro accountID) é nova", () => {
+        expect(classifyImport([oauth("cred_z", 500, {}, { accountID: "acc-2" })], current, integrations)[0]!.item.status).toBe("new")
+    })
+
+    it("provider desconhecido não é importável; provider com contas no cofre continua conhecido", () => {
+        const [unknown] = classifyImport([key("c1", "k", { integrationID: "nada" })], current, integrations)
+        expect(unknown!.item.status).toBe("unknown_provider")
+        const [orphan] = classifyImport([key("c2", "k", { integrationID: "mcp-x" })], [...current, { id: "m", integrationID: "mcp-x", label: "", active: true, value: { type: "key", key: "z" } }], integrations)
+        expect(orphan!.item.status).toBe("new")
+    })
+
+    it("ativa como o CLI: só a primeira marcada ativa de um provider sem contas", () => {
+        const items = classifyImport([key("a1", "k1", { integrationID: "openai", active: true }), key("a2", "k2", { integrationID: "openai", active: true }), key("a3", "k3", { active: true })], [], integrations)
+        expect(items.map((item) => item.action)).toEqual([
+            { kind: "create", activate: true },
+            { kind: "create", activate: false },
+            { kind: "create", activate: true },
+        ])
+        const withAccounts = classifyImport([key("b1", "kb", { active: true })], current, integrations)
+        expect(withAccounts[0]!.action).toEqual({ kind: "create", activate: false })
+    })
+
+    it("o DTO nunca carrega o valor da credencial", () => {
+        const items = classifyImport([key("cred_a", "sk-SEGREDO-NOVO"), oauth("cred_q", 999)], current, integrations)
+        const dto = JSON.stringify(items.map((item) => item.item))
+        expect(dto).not.toContain("sk-SEGREDO-NOVO")
+        expect(dto).not.toContain("r-cred_q")
+        expect(dto).not.toContain("sk-1")
+    })
+
+    it("sameAccount compara só dentro do mesmo tipo e método", () => {
+        expect(sameAccount({ type: "key", key: "a" }, { type: "key", key: "a" })).toBe(true)
+        expect(sameAccount({ type: "external", methodID: "m", metadata: { a: 1, b: 2 } }, { type: "external", methodID: "m", metadata: { b: 2, a: 1 } })).toBe(true)
+        expect(sameAccount({ type: "oauth", methodID: "x", refresh: "r", access: "a", expires: 1 }, { type: "oauth", methodID: "y", refresh: "r", access: "a", expires: 1 })).toBe(false)
+    })
+})
+
+describe("resumo da importação", () => {
+    it("conta por situação e tira as removidas", () => {
+        const items = [
+            { key: 0, status: "new" as const },
+            { key: 1, status: "new" as const },
+            { key: 2, status: "update" as const },
+            { key: 3, status: "unchanged" as const },
+            { key: 4, status: "duplicate" as const },
+        ]
+        expect(summarizeImport(items, new Set())).toEqual({ new: 2, update: 1, unchanged: 1, blocked: 1, removed: 0, importable: 3 })
+        expect(summarizeImport(items, new Set([0, 2]))).toEqual({ new: 1, update: 0, unchanged: 1, blocked: 1, removed: 2, importable: 1 })
+    })
+})

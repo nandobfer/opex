@@ -27,6 +27,11 @@ vi.mock("@/features/opencode-accounts/hooks/useOpencodeAccounts", () => {
     }
 })
 
+vi.mock("@/features/opencode-accounts/hooks/useOpencodeAccountsTransfer", () => {
+    const idle = { mutate: vi.fn(), reset: vi.fn(), isPending: false, isIdle: true, isError: false, data: undefined }
+    return { useExportOpencodeAccounts: () => idle, usePreviewOpencodeImport: () => idle, useImportOpencodeAccounts: () => idle, importFailureResult: () => null }
+})
+
 vi.mock("@/features/opencode-accounts/hooks/useCooldownExpiry", () => ({ useCooldownExpiry: () => mocks.now() }))
 
 import { OpencodeAccountsCard } from "@/features/opencode-accounts/components/OpencodeAccountsCard"
@@ -70,6 +75,19 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe("aba Contas do OpenCode", () => {
+    it("Exportar e Importar ficam na barra da aba e esperam a configuração salva", () => {
+        const { unmount } = inPage(<OpencodeAccountsCard dirty={false} />)
+        const exportButton = screen.getByRole("button", { name: /Exportar/ }) as HTMLButtonElement
+        expect(exportButton.disabled).toBe(false)
+        expect((screen.getByRole("button", { name: /Importar/ }) as HTMLButtonElement).disabled).toBe(false)
+        fireEvent.click(exportButton)
+        expect(screen.getByText("Exportar contas do OpenCode")).toBeTruthy()
+        unmount()
+        inPage(<OpencodeAccountsCard dirty />)
+        expect((screen.getByRole("button", { name: /Exportar/ }) as HTMLButtonElement).disabled).toBe(true)
+        expect((screen.getByRole("button", { name: /Importar/ }) as HTMLButtonElement).disabled).toBe(true)
+    })
+
     it("mostra só os conectados com a conta em uso; buscar mostra todos", () => {
         inPage(<OpencodeAccountsCard dirty={false} />)
         expect(screen.getByText("Anthropic")).toBeTruthy()
