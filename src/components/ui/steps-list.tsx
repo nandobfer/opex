@@ -2,10 +2,15 @@
 
 import { motion } from "framer-motion"
 import { CheckCircle2, XCircle } from "lucide-react"
-import type { LocalDockerStepDto } from "../../types"
 
-/** Resultado passo a passo de uma ação no PC. */
-export function StepsList({ steps }: { steps: LocalDockerStepDto[] }) {
+export interface StepsListItem {
+    label: string
+    ok: boolean
+    detail: string
+}
+
+/** Resultado passo a passo de uma ação (preparo do PC, Testar conexão de um servidor). */
+export function StepsList({ steps }: { steps: readonly StepsListItem[] }) {
     return (
         <ul className="space-y-1 text-sm">
             {steps.map((step, index) => (

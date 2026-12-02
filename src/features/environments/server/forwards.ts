@@ -21,6 +21,9 @@ export function pcPortsOf(envs: Pick<IEnvironment, "deployedOn" | "ports">[]): n
  */
 export async function runEnvironmentsTick(run: HostRunner = runEnvHost): Promise<void> {
     await environmentsDb()
+    // Servidor do Opex sem prontidão (OPE-241): nada roda; os deploys órfãos esperam o servidor voltar.
+    const { opexServerStatus } = await import("./servers")
+    if (!(await opexServerStatus()).available) return
     await resumeInterruptedDeploys(run).catch((error: unknown) => envLog.warn({ err: error }, "[environments] Falha ao retomar deploys interrompidos"))
     await import("./builder").then(({ runPendingBuilderRecreate }) => runPendingBuilderRecreate(run)).catch((error: unknown) => envLog.warn({ err: error }, "[environments] Falha na recriação pendente do builder"))
     const envs = await Environment.find({ "deployedOn.runOn": "pc" }).select({ deployedOn: 1, ports: 1 }).lean<IEnvironment[]>()

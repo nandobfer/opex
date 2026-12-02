@@ -26,7 +26,7 @@ vi.mock('@/features/environments/server/settings', async () => {
     runEnvHost: (...args: unknown[]) => mocks.run(...args),
     publishEnvironment: mocks.publish,
     loadEnvironmentsSettings: async () => DEFAULT_ENVIRONMENTS_SETTINGS,
-    machineAccess: async () => ({ targets, pcAvailable: mocks.pcAvailable, pcReason: mocks.pcAvailable ? null : 'Túnel fechado' }),
+    machineAccess: async () => ({ targets, pcAvailable: mocks.pcAvailable, pcReason: mocks.pcAvailable ? null : 'Túnel fechado', serverAvailable: true, serverReason: null, serverId: 'srv' }),
   }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({ loadCentral: async () => ({ config: { sessionDirectory: '/home/u/loja' } }) }))

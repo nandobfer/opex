@@ -3,15 +3,16 @@
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { useWatch } from "react-hook-form"
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
-import { AlertCircle, Boxes, CheckCircle2, Gauge, GitBranch, KeyRound, Loader2, Server, Tag, type LucideIcon } from "lucide-react"
+import { motion, useReducedMotion } from "framer-motion"
+import { Boxes, Gauge, GitBranch, KeyRound, Loader2, Server, Tag, type LucideIcon } from "lucide-react"
 import { FormPageHeader } from "@/components/form-page/FormPageHeader"
+import { FormStatusText } from "@/components/form-page/FormStatusText"
 import { FormSectionNav, scrollToSection } from "@/components/form-page/FormSectionNav"
 import { useUnsavedChangesGuard } from "@/components/form-page/useUnsavedChangesGuard"
 import { Button } from "@/components/ui/button"
 import { FormFooter } from "@/components/ui/form-footer"
 import { ENVIRONMENTS_PATH } from "../../constants"
-import { dirtySections, EDITOR_SECTION_LABELS, EDITOR_SECTIONS as SECTIONS, editorStatus, errorSections, sectionAnchor, type EditorSection, type EditorStatus } from "../../editor-sections"
+import { dirtySections, EDITOR_SECTION_LABELS, EDITOR_SECTIONS as SECTIONS, editorStatus, errorSections, sectionAnchor, type EditorSection } from "../../editor-sections"
 import { EDITOR_GRID, EDITOR_SECTIONS } from "../../environment-editor-layout"
 import { ComposeReadProvider } from "../../hooks/useFormComposeRead"
 import { useEnvironmentEditor } from "../../hooks/useEnvironmentEditor"
@@ -28,27 +29,6 @@ import { SourceSection } from "./SourceSection"
 import { VariablesSection } from "./VariablesSection"
 
 const SECTION_ICONS: Record<EditorSection, LucideIcon> = { identidade: Tag, origem: GitBranch, execucao: Server, variaveis: KeyRound, recursos: Gauge, servicos: Boxes }
-
-/** Status ao lado do Salvar (o de erro leva à primeira seção com erro). */
-function StatusText({ status, onGoTo }: { status: EditorStatus; onGoTo: (section: EditorSection) => void }) {
-    return (
-        <AnimatePresence mode="wait" initial={false}>
-            <motion.span key={status.kind === "saved" ? "saved" : status.text} initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -2 }} transition={{ duration: 0.15 }} role="status" className="text-xs">
-                {status.kind === "error" ? (
-                    <button type="button" className="flex items-center gap-1.5 text-destructive hover:underline" onClick={() => onGoTo(status.section)}>
-                        <AlertCircle className="h-3.5 w-3.5" aria-hidden /> {status.text}
-                    </button>
-                ) : status.kind === "dirty" ? (
-                    <span className="text-muted-foreground">{status.text}</span>
-                ) : (
-                    <span className="flex items-center gap-1.5 text-muted-foreground">
-                        <CheckCircle2 className="h-3.5 w-3.5 text-success" aria-hidden /> Tudo salvo
-                    </span>
-                )}
-            </motion.span>
-        </AnimatePresence>
-    )
-}
 
 interface Props {
     env: EnvironmentDto | null
@@ -99,7 +79,7 @@ export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts }: Pro
                 backLabel="Ambientes"
                 title={env ? `Editar ${env.name}` : "Novo ambiente"}
                 description={env ? "As mudanças valem no próximo deploy." : "O ambiente é criado sem implantar; faça o deploy depois, na lista ou aqui."}
-                status={<StatusText status={status} onGoTo={goTo} />}
+                status={<FormStatusText status={status} onGoTo={goTo} />}
                 actions={actions}
             />
             <EditorNotices env={env} changedElsewhere={editor.changedElsewhere} onReload={editor.reload} onKeep={editor.keepEditing} savedAt={editor.savedAt} onDismissSaved={editor.dismissSaved} />

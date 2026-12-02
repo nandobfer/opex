@@ -1,11 +1,12 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useForm, type FieldErrors } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useReducedMotion } from "framer-motion"
 import { scrollToSection } from "@/components/form-page/FormSectionNav"
+import { useEditorSession } from "@/components/form-page/useEditorSession"
 import { ENVIRONMENTS_PATH } from "../constants"
 import { firstErrorSection, sectionAnchor } from "../editor-sections"
 import { environmentCreateSchema, environmentInputSchema, type EnvironmentInput } from "../schemas"
@@ -44,19 +45,17 @@ export function useEnvironmentEditor(env: EnvironmentDto | null) {
     const envStatus: EnvValuesStatus = !env ? "ready" : envValues.isError && !envValues.isFetching ? "error" : fresh ? "ready" : "loading"
 
     // Alteração feita em outro lugar (outra aba, o Agente Opex) enquanto a página está aberta.
-    const [loadedAt, setLoadedAt] = useState(env?.updatedAt ?? null)
-    // Só uma versão MAIS NOVA que a carregada conta (a lista pode chegar atrasada logo depois do próprio salvar).
-    const changedElsewhere = Boolean(env && loadedAt && env.updatedAt > loadedAt)
+    const session = useEditorSession(env?.updatedAt ?? null)
+    const { changedElsewhere, savedAt } = session
     const reload = () => {
         if (!env) return
         applied.current = false
-        setLoadedAt(env.updatedAt)
+        session.markLoaded(env.updatedAt)
         form.reset(formValuesOf(env, DEFAULTS))
         void envValues.refetch()
     }
-    const keepEditing = () => env && setLoadedAt(env.updatedAt)
+    const keepEditing = () => env && session.markLoaded(env.updatedAt)
 
-    const [savedAt, setSavedAt] = useState<number | null>(null)
     const onInvalid = (errors: FieldErrors<EnvironmentInput>) => {
         const section = firstErrorSection(errors)
         if (section) scrollToSection(sectionAnchor(section), { smooth: !reduced, focusInvalid: true })
@@ -70,13 +69,13 @@ export function useEnvironmentEditor(env: EnvironmentDto | null) {
                         router.push(ENVIRONMENTS_PATH)
                         return
                     }
-                    setLoadedAt(saved.updatedAt)
+                    session.markLoaded(saved.updatedAt)
                     form.reset(values)
-                    setSavedAt(Date.now())
+                    session.markSaved()
                 },
             }),
         onInvalid,
     )
 
-    return { form, save, submit, envValues, envStatus, changedElsewhere, reload, keepEditing, savedAt, dismissSaved: () => setSavedAt(null) }
+    return { form, save, submit, envValues, envStatus, changedElsewhere, reload, keepEditing, savedAt, dismissSaved: session.dismissSaved }
 }

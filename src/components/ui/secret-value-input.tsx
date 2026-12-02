@@ -2,7 +2,8 @@
 
 import { useState } from "react"
 import { AnimatePresence, motion } from "framer-motion"
-import { Eraser, Pencil, Undo2 } from "lucide-react"
+import { Eraser, Eye, Pencil, Undo2 } from "lucide-react"
+import { RevealedSecret, useSecretReveal } from "@/components/ui/revealed-secret"
 import { IconAction } from "@/components/ui/icon-action"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -30,6 +31,11 @@ interface SecretValueInputProps {
     initiallyEditing?: boolean
     /** Valor de várias linhas (ex.: chave privada): textarea com os caracteres mascarados. */
     multiline?: boolean
+    /**
+     * "Visualizar" do valor salvo (buscado na hora e auditado pelo servidor; some no Ocultar, ao sair ou em 1 min).
+     * Sem a função, o campo não oferece Visualizar.
+     */
+    onReveal?: () => Promise<string>
 }
 
 const swap = { initial: { opacity: 0, y: -4 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: 4 }, transition: { duration: 0.18 } }
@@ -39,7 +45,19 @@ const swap = { initial: { opacity: 0, y: -4 }, animate: { opacity: 1, y: 0 }, ex
  * ou limpar; "Desfazer" volta a manter o atual. Usado nos campos privados das integrações e nos
  * headers/variáveis dos MCPs do Agente Opex.
  */
-export function SecretValueInput({ id, label, configured, statusLabel, action, onChange, disabled, editBlockedReason, allowClear = true, initiallyEditing = false, multiline = false }: SecretValueInputProps) {
+export function SecretValueInput(props: SecretValueInputProps) {
+    const secret = useSecretReveal(props.onReveal)
+    if (!props.onReveal) return <SecretValueField {...props} />
+    const mode = props.action?.action ? props.action.action : "keep"
+    return (
+        <div className="space-y-2">
+            <SecretValueField {...props} reveal={{ loading: secret.loading, onReveal: () => void secret.reveal() }} />
+            <AnimatePresence initial={false}>{secret.value !== null && mode === "keep" ? <RevealedSecret key="revealed" value={secret.value} noun={props.label.toLowerCase()} multiline={props.multiline} onHide={secret.hide} /> : null}</AnimatePresence>
+        </div>
+    )
+}
+
+function SecretValueField({ id, label, configured, statusLabel, action, onChange, disabled, editBlockedReason, allowClear = true, initiallyEditing = false, multiline = false, reveal }: SecretValueInputProps & { reveal?: { loading: boolean; onReveal: () => void } }) {
     const [editing, setEditing] = useState(initiallyEditing)
     const mode = action?.action === "clear" ? "clear" : editing || action?.action === "set" ? "set" : "keep"
 
@@ -101,6 +119,7 @@ export function SecretValueInput({ id, label, configured, statusLabel, action, o
                             <IconAction label="Desfazer" icon={Undo2} onClick={reset} />
                         ) : (
                             <>
+                                {configured && reveal ? <IconAction label="Visualizar" icon={Eye} busy={reveal.loading} disabledReason={disabled ? "Indisponível" : null} onClick={reveal.onReveal} /> : null}
                                 <IconAction
                                     label={configured ? "Substituir" : "Definir"}
                                     icon={Pencil}

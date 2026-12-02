@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useState, type ReactNode } from "react"
+import { useId, useRef, useState, type ReactNode } from "react"
 import { motion, useReducedMotion } from "framer-motion"
 import { UploadCloud } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -22,6 +22,11 @@ interface FileDropzoneProps {
     idleText?: string
     /** Texto enquanto há um arquivo sobre a área. */
     draggingText?: string
+    /**
+     * Variante que envolve um campo (ex.: o da chave SSH): sem o ícone e o texto padrão, só o soltar, o realce e o
+     * conteúdo devolvido aqui (com `open` para o link "enviar o arquivo").
+     */
+    wrap?: (api: { dragging: boolean; open: () => void }) => ReactNode
 }
 
 /**
@@ -39,14 +44,16 @@ export function FileDropzone({
     inputLabel = "Escolher arquivos para anexar",
     idleText = "Arraste os arquivos ou",
     draggingText = "Solte os arquivos aqui",
+    wrap,
 }: FileDropzoneProps) {
     const reduceMotion = useReducedMotion()
-    const inputRef = useRef<HTMLInputElement>(null)
+    const inputId = useId()
     const depth = useRef(0)
     const [dragging, setDragging] = useState(false)
 
+    // Pelo id (e não por ref): `open` também vai para o conteúdo da variante `wrap`, montado no render.
     const open = () => {
-        if (!disabled) inputRef.current?.click()
+        if (!disabled) (document.getElementById(inputId) as HTMLInputElement | null)?.click()
     }
 
     const reset = () => {
@@ -82,14 +89,15 @@ export function FileDropzone({
                 if (files && files.length > 0) onFiles(files)
             }}
             className={cn(
-                "rounded-lg border border-dashed p-4 transition-colors",
+                "rounded-lg border border-dashed transition-colors",
+                !wrap && "p-4",
                 dragging ? "border-primary bg-primary/10" : "border-border bg-muted/20",
                 disabled && "opacity-60",
                 className,
             )}
         >
             <input
-                ref={inputRef}
+                id={inputId}
                 type="file"
                 multiple={multiple}
                 accept={accept}
@@ -101,7 +109,8 @@ export function FileDropzone({
                     event.target.value = ""
                 }}
             />
-            <motion.div
+            {wrap ? wrap({ dragging, open }) : null}
+            {!wrap && <motion.div
                 animate={dragging && !reduceMotion ? { scale: 1.01 } : { scale: 1 }}
                 transition={{ duration: 0.15 }}
                 className="flex flex-col items-center gap-1.5 text-center"
@@ -122,8 +131,8 @@ export function FileDropzone({
                     )}
                 </p>
                 {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
-            </motion.div>
-            {children}
+            </motion.div>}
+            {!wrap && children}
         </div>
     )
 }

@@ -1,19 +1,23 @@
-import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { loggerFor } from "@/lib/logger"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { connectionProblem } from "@/features/local-docker/commands"
 import { loadState as loadBuilderState, settingsOf as builderSettingsOf } from "@/features/local-docker/server/settings"
 import { isTunnelOpen } from "@/features/local-docker/server/tunnel"
-import { runOnHost, type HostRunner } from "@/features/local-docker/server/shell"
+import type { HostRunner } from "@/features/local-docker/server/shell"
 import type { DockerTarget } from "../commands"
-import { ENVIRONMENTS_AUDIT_ENTITY, ENVIRONMENTS_EVENT, ENVIRONMENTS_FEATURE } from "../constants"
+import { ENVIRONMENTS_EVENT, ENVIRONMENTS_FEATURE } from "../constants"
 import { DEFAULT_ENVIRONMENTS_SETTINGS, environmentsBuilderSchema, environmentsSettingsSchema, type EnvironmentsBuilder, type EnvironmentsSettings, type Machine } from "../schemas"
 import type { EnvironmentsSettingsDto } from "../types"
 import { EnvironmentsState, environmentsDb, type IEnvironmentsState } from "./models"
 
 export const envLog = loggerFor({ feature: ENVIRONMENTS_FEATURE })
-/** Comandos no host do OpenCode (o debug sai na integração Builder Machine, dona da conexão com o PC). */
-export const runEnvHost: HostRunner = runOnHost
+
+/**
+ * Comandos determinísticos dos ambientes no Servidor do Opex, por SSH direto (OPE-241; antes pelo shell do
+ * OpenCode). O debug continua na integração Builder Machine, dona da conexão com o PC. Servidor sem
+ * prontidão recusa com 409 e o motivo.
+ */
+export const runEnvHost: HostRunner = async (command, timeoutMs, options) => (await import("./servers")).opexServerRunner(command, timeoutMs, options)
 
 export type EnvironmentChange = "created" | "updated" | "deleted" | "deploy" | "status" | "settings" | "builder" | "compose" | "usage"
 
@@ -32,29 +36,19 @@ export async function publishEnvironment(id: string | null, change: EnvironmentC
     }
 }
 
+/** Configuração legada de `environments_state.settings` (antes da OPE-241; só a migração a lê). */
 export function settingsOf(state: Pick<IEnvironmentsState, "settings"> | null): EnvironmentsSettingsDto {
     if (!state?.settings) return { settings: DEFAULT_ENVIRONMENTS_SETTINGS, isDefault: true }
     const parsed = environmentsSettingsSchema.safeParse({ ...DEFAULT_ENVIRONMENTS_SETTINGS, ...state.settings })
     return parsed.success ? { settings: parsed.data, isDefault: false } : { settings: DEFAULT_ENVIRONMENTS_SETTINGS, isDefault: true }
 }
 
-export async function getEnvironmentsSettings(): Promise<EnvironmentsSettingsDto> {
-    await environmentsDb()
-    return settingsOf(await EnvironmentsState.findOne({ key: "default" }).lean<IEnvironmentsState>())
-}
-
+/** Pasta base, porta do registry, tags mantidas e endereço dos links: as do Servidor do Opex (OPE-241). */
 export async function loadEnvironmentsSettings(): Promise<EnvironmentsSettings> {
-    return (await getEnvironmentsSettings()).settings
+    const { loadOpexServerDoc, settingsOfServer } = await import("./servers")
+    return settingsOfServer(await loadOpexServerDoc())
 }
 
-export async function saveEnvironmentsSettings(input: EnvironmentsSettings, actorId: string): Promise<EnvironmentsSettingsDto> {
-    const before = await getEnvironmentsSettings()
-    await EnvironmentsState.updateOne({ key: "default" }, { $set: { settings: input, updatedAt: new Date() } }, { upsert: true })
-    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: "configuracao", acao: before.isDefault ? AcaoAuditoria.CRIAR : AcaoAuditoria.ATUALIZAR, antes: before.isDefault ? undefined : before.settings, depois: input })
-    envLog.info(input, "[environments] Configuração salva")
-    await publishEnvironment(null, "settings")
-    return { settings: input, isDefault: false }
-}
 
 /** Builder do buildx do servidor configurado em Ambientes (`null` = não gerenciado: o padrão do host). */
 export async function loadBuilderConfig(): Promise<EnvironmentsBuilder | null> {
@@ -69,9 +63,13 @@ export interface MachineAccess {
     targets: Record<Machine, DockerTarget>
     pcAvailable: boolean
     pcReason: string | null
+    /** O Servidor do Opex está pronto para os comandos (OPE-241). Sem ele, o PC também não (os comandos passam pelo servidor). */
+    serverAvailable: boolean
+    serverReason: string | null
+    serverId: string | null
 }
 
-/** Docker de cada máquina e se o PC está alcançável (túnel do Builder Machine aberto). */
+/** Docker de cada máquina, se o Servidor do Opex está pronto e se o PC está alcançável (túnel do Builder Machine aberto). */
 export async function machineAccess(run: HostRunner = runEnvHost): Promise<MachineAccess> {
     const builder = await loadBuilderState()
     const { settings } = builderSettingsOf(builder)
@@ -81,9 +79,13 @@ export async function machineAccess(run: HostRunner = runEnvHost): Promise<Machi
         return null
     })
     const targets: Record<Machine, DockerTarget> = { server: { machine: "server", ...base, serverBuilder }, pc: { machine: "pc", ...base } }
-    if (!builder?.publicKey) return { targets, pcAvailable: false, pcReason: "Configure o Builder Machine (Integrações › Builder Machine) para usar o PC" }
+    const { opexServerStatus } = await import("./servers")
+    const status = await opexServerStatus()
+    const server = { serverAvailable: status.available, serverReason: status.reason, serverId: status.id }
+    if (!status.available) return { targets, pcAvailable: false, pcReason: status.reason, ...server }
+    if (!builder?.publicKey) return { targets, pcAvailable: false, pcReason: "Configure o Builder Machine (Integrações › Builder Machine) para usar o PC", ...server }
     const problem = connectionProblem(settings)
-    if (problem) return { targets, pcAvailable: false, pcReason: problem }
+    if (problem) return { targets, pcAvailable: false, pcReason: problem, ...server }
     const open = await isTunnelOpen(run).catch(() => false)
-    return { targets, pcAvailable: open, pcReason: open ? null : "Túnel do Builder Machine fechado: abra-o em Integrações › Builder Machine" }
+    return { targets, pcAvailable: open, pcReason: open ? null : "Túnel do Builder Machine fechado: abra-o em Integrações › Builder Machine", ...server }
 }

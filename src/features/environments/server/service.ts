@@ -18,6 +18,7 @@ import type { EnvironmentDeployDto, EnvironmentDeploySummaryDto, EnvironmentDto,
 import { deployLogSoFar } from "./hub"
 import { Environment, EnvironmentComposeVersion, EnvironmentDeploy, environmentsDb, type IEnvironment, type IEnvironmentDeploy } from "./models"
 import { envLog, loadEnvironmentsSettings, machineAccess, publishEnvironment, runEnvHost } from "./settings"
+import { assertServerReady } from "./readiness"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 
 /** Pasta e arquivos do compose de um ambiente (puro). */
@@ -172,7 +173,8 @@ async function previewProjects(): Promise<Set<string>> {
  */
 export async function environmentItems(envs: IEnvironment[], run: HostRunner = runEnvHost): Promise<{ items: EnvironmentDto[]; byMachine: Record<Machine, ComposeContainer[]>; access: Awaited<ReturnType<typeof machineAccess>> }> {
     const access = await machineAccess(run)
-    const needs = (machine: Machine) => envs.some((env) => (env.deployedOn?.runOn ?? env.runOn) === machine)
+    // Servidor do Opex sem prontidão (OPE-241): nenhum comando; os itens vêm sem containers e a tela mostra o motivo.
+    const needs = (machine: Machine) => access.serverAvailable && envs.some((env) => (env.deployedOn?.runOn ?? env.runOn) === machine)
     const [server, pc] = await Promise.all([
         needs("server") ? snapshot("server", access.targets.server.context, run) : Promise.resolve(EMPTY_SNAPSHOT),
         access.pcAvailable && needs("pc") ? snapshot("pc", access.targets.pc.context, run) : Promise.resolve(EMPTY_SNAPSHOT),
@@ -187,8 +189,8 @@ async function itemsOf(envs: IEnvironment[], byMachine: Record<Machine, ComposeC
     await Promise.all(
         (["server", "pc"] as const).map((machine) => loadContainerVersions(machine, access.targets[machine].context, byMachine[machine].filter((item) => projects.has(item.project)), run)),
     )
-    // Deploy cujo processo morreu (ex.: o redeploy do próprio app): retomado em segundo plano.
-    void import("./resume").then(({ scheduleDeployResume }) => scheduleDeployResume(run)).catch((error: unknown) => envLog.warn({ err: error }, "[environments] Falha ao retomar deploys interrompidos"))
+    // Deploy cujo processo morreu (ex.: o redeploy do próprio app): retomado em segundo plano (só com o servidor pronto).
+    if (access.serverAvailable) void import("./resume").then(({ scheduleDeployResume }) => scheduleDeployResume(run)).catch((error: unknown) => envLog.warn({ err: error }, "[environments] Falha ao retomar deploys interrompidos"))
     // Disco dos containers: a última leitura (no máximo a cada 5 min, em segundo plano; nunca espera aqui).
     const disk: Record<Machine, DiskRead> = {
         server: byMachine.server.some((item) => projects.has(item.project)) ? diskUsageFor("server", access.targets.server.context, run) : null,
@@ -208,7 +210,7 @@ export async function listEnvironments(run: HostRunner = runEnvHost): Promise<En
     const access = await machineAccess(run)
     const [envs, server, pc, previews, settings] = await Promise.all([
         Environment.find().sort({ name: 1 }).lean<IEnvironment[]>(),
-        snapshot("server", access.targets.server.context, run),
+        access.serverAvailable ? snapshot("server", access.targets.server.context, run) : Promise.resolve(EMPTY_SNAPSHOT),
         access.pcAvailable ? snapshot("pc", access.targets.pc.context, run) : Promise.resolve(EMPTY_SNAPSHOT),
         previewProjects(),
         loadEnvironmentsSettings(),
@@ -223,7 +225,18 @@ export async function listEnvironments(run: HostRunner = runEnvHost): Promise<En
         const git = dirs.length ? parseGitDirs((await run(gitDirsCommand(machine, dirs), 20_000, { retryOnLost: true })).output) : new Set<string>()
         unmanaged.push(...groupUnmanaged(machine, containers, excluded, git))
     }
-    return { items, unmanaged, pcAvailable: access.pcAvailable, pcReason: access.pcReason, hosts: { server: server.host, pc: pc.host }, portLinkHost: settings.portLinkHost || null, checkedAt: new Date().toISOString() }
+    return {
+        items,
+        unmanaged,
+        pcAvailable: access.pcAvailable,
+        pcReason: access.pcReason,
+        hosts: { server: server.host, pc: pc.host },
+        portLinkHost: settings.portLinkHost || null,
+        serverAvailable: access.serverAvailable,
+        serverReason: access.serverReason,
+        serverId: access.serverId,
+        checkedAt: new Date().toISOString(),
+    }
 }
 
 export const composeProjectOf = (env: Pick<IEnvironment, "source">) => env.source.projectName
@@ -345,6 +358,7 @@ export async function updateEnvironment(id: string, input: EnvironmentInput, act
 /** Adota um projeto do compose já em execução (com ou sem git). */
 export async function adoptProject(input: AdoptInput, actorId: string, run: HostRunner = runEnvHost): Promise<IEnvironment> {
     const list = await listEnvironments(run)
+    assertServerReady(list)
     const project = list.unmanaged.find((item) => item.machine === input.machine && item.projectName === input.projectName)
     if (!project) throw new DomainError(404, "Projeto não encontrado entre os não gerenciados (ele ainda está em execução?)", "ENVIRONMENT_PROJECT_NOT_FOUND")
     if (!project.workingDir || !project.configFiles.length) throw new DomainError(422, "O projeto não informa a pasta nem os arquivos do compose (labels do Docker Compose ausentes)", "ENVIRONMENT_PROJECT_INCOMPLETE")

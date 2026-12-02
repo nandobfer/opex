@@ -2,7 +2,8 @@ import { Schema, model, models, type Model, type Types } from "mongoose"
 import { dbConnect } from "@/lib/db"
 import type { EncryptedSecret } from "@/lib/crypto/secretBox"
 import { DEPLOY_TTL_SECONDS } from "../constants"
-import type { ComposeOverrides, EnvironmentLimits, EnvironmentSource, Machine } from "../schemas"
+import type { ComposeOverrides, EnvironmentLimits, EnvironmentSource, EnvironmentsSettings, Machine } from "../schemas"
+import type { ServerAuthKind, ServerKind } from "../server-schemas"
 import type { DeployKind, DeployStatus } from "../types"
 
 /** Coleções do módulo Ambientes (índices garantidos no primeiro uso). Ver `aicontext/modules/environments.md`. */
@@ -34,6 +35,44 @@ export interface IEnvironment {
     /** Compose gerenciado: revisão implantada no último deploy com sucesso. */
     deployedComposeVersion?: number | null
     lastDeployId: string | null
+    /**
+     * Servidor do ambiente (OPE-241; ausente/`null` = o Servidor do Opex). Nesta parte é só lido; a escolha do
+     * servidor no ambiente vem com a OPE-242.
+     */
+    serverId?: string | null
+    createdAt: Date
+    updatedAt: Date
+}
+
+/** Metadados públicos da chave privada (o texto da chave nunca sai cifrado do banco). */
+export interface ServerKeyInfo {
+    type: string | null
+    fingerprint: string | null
+    fileName: string | null
+    encrypted: boolean
+}
+
+/** Servidor onde os ambientes rodam (OPE-241), acessado por SSH direto. Segredos cifrados com `secretBox`. */
+export interface IEnvironmentServer {
+    _id: Types.ObjectId
+    /** `opex` = o Servidor do Opex (padrão, criado por migração, não removível). */
+    kind: ServerKind
+    name: string
+    host: string | null
+    port: number
+    username: string | null
+    authKind: ServerAuthKind
+    password: EncryptedSecret | null
+    privateKey: EncryptedSecret | null
+    passphrase: EncryptedSecret | null
+    keyInfo: ServerKeyInfo | null
+    /** Impressão digital da chave do host confiada pelo dono (`SHA256:…`). */
+    hostFingerprint: string | null
+    /** Uma conexão encontrou outra impressão digital: as ações param até o dono confiar de novo. */
+    hostKeyMismatch: { fingerprint: string; detectedAt: Date } | null
+    lastTest: { ok: boolean; at: Date; code: string | null; message: string; docker: string | null; compose: string | null } | null
+    /** Pasta base, porta do registry, tags mantidas e endereço dos links (antes em Ambientes › Configurações). */
+    settings: EnvironmentsSettings
     createdAt: Date
     updatedAt: Date
 }
@@ -141,11 +180,36 @@ const environmentSchema = new Schema<IEnvironment>(
         deployedVersion: { type: String, default: null },
         deployedComposeVersion: { type: Number, default: null },
         lastDeployId: { type: String, default: null },
+        serverId: { type: String, default: undefined },
         createdAt: { type: Date, default: () => new Date() },
         updatedAt: { type: Date, default: () => new Date() },
     },
     { collection: "environments", versionKey: false },
 )
+
+const serverSchema = new Schema<IEnvironmentServer>(
+    {
+        kind: { type: String, required: true },
+        name: { type: String, required: true },
+        host: { type: String, default: null },
+        port: { type: Number, default: 22 },
+        username: { type: String, default: null },
+        authKind: { type: String, required: true, default: "key" },
+        password: { type: Schema.Types.Mixed, default: null },
+        privateKey: { type: Schema.Types.Mixed, default: null },
+        passphrase: { type: Schema.Types.Mixed, default: null },
+        keyInfo: { type: Schema.Types.Mixed, default: null },
+        hostFingerprint: { type: String, default: null },
+        hostKeyMismatch: { type: Schema.Types.Mixed, default: null },
+        lastTest: { type: Schema.Types.Mixed, default: null },
+        settings: { type: Schema.Types.Mixed, required: true },
+        createdAt: { type: Date, default: () => new Date() },
+        updatedAt: { type: Date, default: () => new Date() },
+    },
+    { collection: "environment_servers", versionKey: false },
+)
+// Um único Servidor do Opex.
+serverSchema.index({ kind: 1 }, { unique: true, partialFilterExpression: { kind: "opex" } })
 
 const deploySchema = new Schema<IEnvironmentDeploy>(
     {
@@ -207,12 +271,13 @@ export const EnvironmentDeploy: Model<IEnvironmentDeploy> = (models.EnvironmentD
 export const EnvironmentComposeVersion: Model<IEnvironmentComposeVersion> =
     (models.EnvironmentComposeVersion as Model<IEnvironmentComposeVersion>) ?? model<IEnvironmentComposeVersion>("EnvironmentComposeVersion", composeVersionSchema)
 export const EnvironmentsState: Model<IEnvironmentsState> = (models.EnvironmentsState as Model<IEnvironmentsState>) ?? model<IEnvironmentsState>("EnvironmentsState", stateSchema)
+export const EnvironmentServer: Model<IEnvironmentServer> = (models.EnvironmentServer as Model<IEnvironmentServer>) ?? model<IEnvironmentServer>("EnvironmentServer", serverSchema)
 
 let indexesReady: Promise<void> | null = null
 
 export async function environmentsDb(): Promise<void> {
     await dbConnect()
-    indexesReady ??= Promise.all([Environment.createIndexes(), EnvironmentDeploy.createIndexes(), EnvironmentComposeVersion.createIndexes(), EnvironmentsState.createIndexes()])
+    indexesReady ??= Promise.all([Environment.createIndexes(), EnvironmentDeploy.createIndexes(), EnvironmentComposeVersion.createIndexes(), EnvironmentsState.createIndexes(), EnvironmentServer.createIndexes()])
         .then(() => undefined)
         .catch((error: unknown) => {
             indexesReady = null

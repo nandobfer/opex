@@ -52,6 +52,7 @@ import { currentComposeRevision, deleteComposeRevisions, markComposeDeployed } f
 import { ensureComposeEnvFiles } from "./env-files"
 import { composePlanOf, envVarsOf, loadEnvironment } from "./service"
 import { envLog, loadEnvironmentsSettings, machineAccess, publishEnvironment, runEnvHost, type MachineAccess } from "./settings"
+import { assertServerReady } from "./readiness"
 
 /** Trava do build no PC (um por vez), por processo. */
 const PC_LOCK_KEY = Symbol.for("opex.environments.pc-build")
@@ -408,6 +409,7 @@ export async function startDeploy(id: string, actorId: string, input: StartDeplo
     const env: IEnvironment = input.placement ? { ...saved, ...input.placement } : saved
     const run = input.run ?? runEnvHost
     const access = await machineAccess(run)
+    assertServerReady(access)
     if ((env.buildOn === "pc" || env.runOn === "pc") && !access.pcAvailable) throw new DomainError(409, access.pcReason ?? "O PC não está disponível", "ENVIRONMENT_PC_UNAVAILABLE")
     if (busy().has(id)) throw new DomainError(409, "Já há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     busy().add(id)
@@ -601,6 +603,7 @@ export async function resumeDeploy(deploy: IEnvironmentDeploy, run: HostRunner =
         const env: IEnvironment = { ...saved, buildOn: deploy.buildOn, runOn: deploy.runOn }
         resumedEnv = env
         const access = await machineAccess(run)
+        if (!access.serverAvailable) throw new StepError(`Não foi possível retomar o deploy depois de o app reiniciar: ${access.serverReason ?? "o Servidor do Opex não está pronto"}`)
         if ((env.buildOn === "pc" || env.runOn === "pc") && !access.pcAvailable) throw new StepError(`Não foi possível retomar o deploy depois de o app reiniciar: ${access.pcReason ?? "o PC não está disponível"}`)
         const settings = await loadEnvironmentsSettings()
         ctx.write(`\n\u001b[33m↻ O app reiniciou durante o deploy: retomando no passo ${checkpoint.step + 1}.\u001b[0m\n`)
@@ -634,6 +637,7 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
     if (busy().has(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     const on = env.deployedOn?.runOn ?? env.runOn
     const access = await machineAccess(run)
+    assertServerReady(access)
     if (on === "pc" && !access.pcAvailable) throw new DomainError(409, access.pcReason ?? "O PC não está disponível", "ENVIRONMENT_PC_UNAVAILABLE")
     const plan = composePlanOf(env, await loadEnvironmentsSettings())
     const target = access.targets[on]
@@ -660,8 +664,9 @@ export async function deleteEnvironment(id: string, options: { volumes: boolean 
     if (busy().has(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     const settings = await loadEnvironmentsSettings()
     const plan = composePlanOf(env, settings)
+    const access = await machineAccess(run)
+    assertServerReady(access)
     if (env.deployedOn) {
-        const access = await machineAccess(run)
         const on = env.deployedOn.runOn
         if (on === "pc" && !access.pcAvailable) throw new DomainError(409, `${access.pcReason ?? "O PC não está disponível"} (o ambiente está no PC)`, "ENVIRONMENT_PC_UNAVAILABLE")
         await ensureComposeEnvFiles(plan, access.targets[on], run)

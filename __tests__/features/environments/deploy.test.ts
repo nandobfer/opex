@@ -9,6 +9,7 @@ import type { HostResult } from '@/features/local-docker/server/shell'
 
 const mocks = vi.hoisted(() => ({
   pcAvailable: true,
+  serverAvailable: true,
   exclusive: vi.fn(async <T,>(run: () => Promise<T>) => run()),
   publish: vi.fn(async () => {}),
   queueFollowUp: vi.fn(async () => {}),
@@ -34,7 +35,7 @@ vi.mock('@/features/environments/server/settings', async () => {
     runEnvHost: vi.fn(),
     publishEnvironment: mocks.publish,
     loadEnvironmentsSettings: async () => DEFAULT_ENVIRONMENTS_SETTINGS,
-    machineAccess: async () => ({ targets, pcAvailable: mocks.pcAvailable, pcReason: mocks.pcAvailable ? null : 'Túnel fechado' }),
+    machineAccess: async () => ({ targets, pcAvailable: mocks.pcAvailable, pcReason: mocks.pcAvailable ? null : 'Túnel fechado', serverAvailable: mocks.serverAvailable, serverReason: mocks.serverAvailable ? null : 'Envie a chave SSH para gerenciar ambientes neste servidor', serverId: 'srv' }),
   }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({ loadCentral: async () => ({ config: { sessionDirectory: '/home/u/loja' } }) }))
@@ -111,6 +112,23 @@ beforeEach(() => {
   deploys.docs.length = 0
   revisions.docs.length = 0
   mocks.pcAvailable = true
+  mocks.serverAvailable = true
+})
+
+describe('OPE-241: Servidor do Opex sem prontidão', () => {
+  it('deploy, ações e apagar param com 409 e o motivo, sem rodar nenhum comando nem criar o deploy', async () => {
+    const env = await createEnvironment(input(), 'local')
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: { buildOn: 'server', runOn: 'server' } } })
+    mocks.serverAvailable = false
+    const { run } = host()
+    const reason = { status: 409, code: 'ENV_SERVER_NOT_READY', message: 'Envie a chave SSH para gerenciar ambientes neste servidor' }
+    await expect(startDeploy(String(env._id), 'local', { kind: 'deploy', run, wait: true })).rejects.toMatchObject(reason)
+    await expect(runEnvironmentAction(String(env._id), { action: 'restart' }, 'local', run)).rejects.toMatchObject(reason)
+    await expect(deleteEnvironment(String(env._id), { volumes: false }, 'local', run)).rejects.toMatchObject(reason)
+    expect(run).not.toHaveBeenCalled()
+    expect(deploys.docs).toHaveLength(0)
+    expect(envs.docs).toHaveLength(1)
+  })
 })
 
 describe('deploy — saída do compose, executor desacoplado e build reaproveitado', () => {

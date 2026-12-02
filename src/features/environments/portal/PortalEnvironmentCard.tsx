@@ -20,7 +20,8 @@ const LAST_DEPLOY_LABEL = { success: "ok", failed: "com falha", running: "em and
 export function PortalEnvironmentCard({ env, isAdmin, pending, linkHost, onAction }: { env: PortalEnvironmentDto; isAdmin: boolean; pending: boolean; linkHost: string; onAction: (action: PortalEnvironmentAction) => void }) {
     const busy = pending || env.deploying
     const neverDeployed = env.health === "never"
-    const reason = busy ? "Há uma ação em andamento" : neverDeployed ? "O ambiente ainda não foi implantado" : null
+    const blocked = env.blockedReason ?? null
+    const reason = busy ? "Há uma ação em andamento" : (blocked ?? (neverDeployed ? "O ambiente ainda não foi implantado" : null))
     const running = runningText(env.services)
     return (
         <EnvironmentCardFrame
@@ -42,7 +43,7 @@ export function PortalEnvironmentCard({ env, isAdmin, pending, linkHost, onActio
             actions={
                 isAdmin ? (
                     <>
-                        <Button type="button" size="sm" className="gap-1.5" disabled={busy} title={env.ref ? `Implantar a ref ${env.ref}` : "Implantar"} onClick={() => onAction("deploy")}>
+                        <Button type="button" size="sm" className="gap-1.5" disabled={busy || Boolean(blocked)} title={blocked ?? (env.ref ? `Implantar a ref ${env.ref}` : "Implantar")} onClick={() => onAction("deploy")}>
                             <Rocket className="h-4 w-4" aria-hidden /> Implantar
                         </Button>
                         <EnvironmentActionsMenu

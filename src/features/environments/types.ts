@@ -2,6 +2,7 @@ import type { ContainerPortDto } from "./container-ports"
 import type { ResourceLimits } from "./resource-limits"
 import type { ContainerUsageDto } from "./resource-usage"
 import type { BuilderAction, ComposeOverrides, EnvironmentLimits, ServiceValues, EnvironmentSource, EnvironmentsBuilder, EnvironmentsSettings, Machine } from "./schemas"
+import type { ServerAuthKind, ServerKind } from "./server-schemas"
 
 export type DeployStatus = "running" | "success" | "failed"
 export type DeployKind = "deploy" | "move" | "delete"
@@ -129,8 +130,14 @@ export interface EnvironmentsListDto {
     pcReason: string | null
     /** CPUs e memória de cada máquina (`null` = não lidas). */
     hosts: Record<Machine, HostCapacityDto | null>
-    /** Host dos links das portas (Configurações; `null` = o endereço com que a tela foi aberta). */
+    /** Host dos links das portas (do Servidor do Opex; `null` = o endereço com que a tela foi aberta). */
     portLinkHost: string | null
+    /** O Servidor do Opex está pronto para os comandos (OPE-241): sem ele, a lista não lê os Dockers e as ações param. */
+    serverAvailable: boolean
+    /** O que fazer para o servidor ficar pronto (`null` = pronto). */
+    serverReason: string | null
+    /** Id do Servidor do Opex (link da página dele). */
+    serverId: string | null
     checkedAt: string
 }
 
@@ -177,6 +184,77 @@ export type DeployStreamEvent = DeployEvent | DeployMetaEvent
 export interface EnvironmentsSettingsDto {
     settings: EnvironmentsSettings
     isDefault: boolean
+}
+
+/** Prontidão de um servidor para os comandos dos ambientes (OPE-241). */
+export type ServerReadiness = "ready" | "incomplete" | "untrusted" | "host-key-mismatch"
+
+export interface ServerLastTestDto {
+    ok: boolean
+    at: string
+    code: string | null
+    message: string
+    docker: string | null
+    compose: string | null
+}
+
+/** Servidor visto pela tela e pelas ferramentas: nunca leva senha, chave nem passphrase. */
+export interface EnvironmentServerDto {
+    id: string
+    kind: ServerKind
+    isDefault: boolean
+    name: string
+    host: string | null
+    port: number
+    username: string | null
+    authKind: ServerAuthKind
+    hasPassword: boolean
+    hasPrivateKey: boolean
+    hasPassphrase: boolean
+    keyInfo: { type: string | null; fingerprint: string | null; fileName: string | null; encrypted: boolean } | null
+    hostFingerprint: string | null
+    hostKeyMismatch: { fingerprint: string; detectedAt: string } | null
+    lastTest: ServerLastTestDto | null
+    settings: EnvironmentsSettings
+    readiness: ServerReadiness
+    reason: string | null
+    environmentCount: number
+    environments: { id: string; name: string }[]
+    createdAt: string
+    updatedAt: string
+}
+
+export interface ConnectionTestStepDto {
+    label: string
+    ok: boolean
+    detail: string
+}
+
+/** Resultado do Testar conexão (o rascunho do formulário). */
+export interface ConnectionTestDto {
+    ok: boolean
+    steps: ConnectionTestStepDto[]
+    /** Código do problema (`SSH_AUTH_KEY`, `DOCKER_MISSING`…), `null` sem problema. */
+    code: string | null
+    message: string
+    /** Impressão digital apresentada pelo host (`null` = não foi possível ler). */
+    fingerprint: string | null
+    /** O host ainda não é confiado: a tela pede Confiar. */
+    needsTrust: boolean
+    /** A impressão digital apresentada difere da confiada. */
+    mismatch: boolean
+    docker: string | null
+    compose: string | null
+    /** O teste foi do servidor salvo e ficou registrado como o último teste. */
+    recorded: boolean
+}
+
+/** Inspeção da chave privada (`POST /api/environments/servers/inspect-key`), sem a chave. */
+export interface KeyInspectDto {
+    type: string | null
+    fingerprint: string | null
+    encrypted: boolean
+    passphraseOk: boolean | null
 }
 
 export interface RegistryStatusDto {
@@ -261,4 +339,6 @@ export interface PortalEnvironmentDto {
     lastDeploy: { status: DeployStatus; startedAt: string; finishedAt: string | null; durationMs: number | null; version: string | null } | null
     /** Há um deploy em andamento (as ações ficam bloqueadas). */
     deploying: boolean
+    /** As ações estão paradas porque o servidor não está pronto (OPE-241; `null` = liberadas). */
+    blockedReason: string | null
 }

@@ -22,7 +22,10 @@ import type { IEnvironment } from "@/features/environments/server/models"
 import { environmentLimitsOf, environmentLimitsText } from "@/features/environments/resource-limits"
 import { composeOverridesText } from "@/features/environments/service-overrides"
 import { moveWarning, slugify } from "@/features/environments/view"
-import { builderView, deployView, environmentDetailView, environmentsListView, mergeBuilderPatch, mergeEnvironmentPatch, mergeSettingsPatch, redactEnvValues, restoreHiddenOverrides, stripAnsi, tailLines } from "@/features/environments/opex-format"
+import { builderView, deployView, environmentDetailView, environmentsListView, mergeBuilderPatch, mergeEnvironmentPatch, mergeServerPatch, redactEnvValues, redactServerSecrets, restoreHiddenOverrides, SERVER_PATCH_SECRETS, serverView, stripAnsi, tailLines } from "@/features/environments/opex-format"
+import { environmentServerInputSchema, SERVER_AUTH_KINDS, serverHostSchema, serverNameSchema, serverPortSchema, serverUserSchema } from "@/features/environments/server-schemas"
+import { classifyPrivateKey } from "@/lib/ssh/private-key"
+import { fingerprintOf } from "@/lib/ssh/fingerprint"
 
 /**
  * Ferramentas do Agente Opex do dono para o módulo Ambientes (montadas no registro do agente). Chamam os mesmos
@@ -33,6 +36,50 @@ import { builderView, deployView, environmentDetailView, environmentsListView, m
 const service = () => import("@/features/environments/server/service")
 const deploys = () => import("@/features/environments/server/deploy")
 const settingsModule = () => import("@/features/environments/server/settings")
+const serversModule = () => import("@/features/environments/server/servers")
+
+const serverRef = z.string().trim().min(1).max(100).describe('Id do servidor (de get_environments_settings) ou "opex" para o Servidor do Opex')
+
+const updateServerInput = z.object({
+    server: serverRef.optional().describe('Servidor a alterar (padrão: "opex")'),
+    name: serverNameSchema.optional(),
+    host: serverHostSchema.optional(),
+    port: serverPortSchema.optional(),
+    username: serverUserSchema.optional(),
+    ...environmentsSettingsSchema.partial().shape,
+    authKind: z.enum(SERVER_AUTH_KINDS).optional().describe("key = chave privada; password = senha"),
+    password: z.string().min(1).max(1000).optional().describe("Senha SSH (gravada cifrada)"),
+    privateKey: z.string().min(1).max(32_000).optional().describe("Chave PRIVADA SSH inteira (gravada cifrada)"),
+    passphrase: z.string().min(1).max(1000).optional().describe("Passphrase da chave privada (gravada cifrada)"),
+})
+type UpdateServerInput = z.infer<typeof updateServerInput>
+
+async function resolveServer(ref: string) {
+    const servers = await serversModule()
+    const value = ref.trim()
+    if (value.toLowerCase() === "opex") return servers.getServer(String((await servers.loadOpexServerDoc())._id))
+    const list = await servers.listServers()
+    const found = list.find((item) => item.id === value) ?? list.find((item) => item.name.toLowerCase() === value.toLowerCase())
+    if (!found) throw new Error(`Servidor "${value}" não encontrado (use o id de get_environments_settings ou "opex")`)
+    return found
+}
+
+/** Resumo da confirmação: os campos públicos com o valor e os segredos só como "nova" (a chave com o tipo e a impressão digital). */
+function serverPatchSummary(input: UpdateServerInput): string {
+    const parts: string[] = []
+    for (const [key, value] of Object.entries(input)) {
+        if (key === "server" || value === undefined || (SERVER_PATCH_SECRETS as readonly string[]).includes(key)) continue
+        parts.push(`${key}: ${String(value)}`)
+    }
+    if (input.password) parts.push("senha nova")
+    if (input.privateKey) {
+        const check = classifyPrivateKey(input.privateKey)
+        const print = check.ok && check.publicBlob ? ` ${fingerprintOf(check.publicBlob)}` : ""
+        parts.push(check.ok ? `chave privada nova (${check.type ?? "chave"}${print})` : "chave privada nova")
+    }
+    if (input.passphrase) parts.push("passphrase nova")
+    return `Salvar o servidor ${input.server && input.server !== "opex" ? input.server : "do Opex"} (${parts.join(", ") || "sem mudanças"})`
+}
 const builderModule = () => import("@/features/environments/server/builder")
 
 const BUILDER_TOOLS: Record<BuilderAction, { name: string; label: string; risk: "write" | "destructive"; description: string; summary: string }> = {
@@ -355,28 +402,38 @@ export const environmentTools = [
     }),
     tool({
         name: "get_environments_settings",
-        label: "Configuração dos ambientes",
+        label: "Servidores dos ambientes",
         risk: "read",
-        description: "Configuração dos ambientes (pasta base no servidor, porta do registry, tags mantidas por ambiente) e o estado do registry local.",
-        input: z.object({}),
-        execute: async () => {
-            const [{ getEnvironmentsSettings }, { getRegistryStatus }] = await Promise.all([settingsModule(), import("@/features/environments/server/registry")])
-            const [current, registry] = await Promise.all([getEnvironmentsSettings(), getRegistryStatus().catch((error: unknown) => ({ erro: error instanceof Error ? error.message : String(error) }))])
-            return { ...current, registry }
+        description:
+            "Servidores dos ambientes (OPE-241): nome, host, porta, usuário, tipo de credencial (sem segredos: só se há senha/passphrase e a impressão digital da chave), identidade confiada, prontidão e o motivo, último teste de conexão, configurações (pasta base, porta do registry, tags mantidas, endereço dos links) e os ambientes de cada um. Com `server`, só aquele servidor e o estado do registry. Segredos nunca são revelados por aqui (só pela tela).",
+        input: z.object({ server: serverRef.optional() }),
+        execute: async (input) => {
+            const servers = await serversModule()
+            if (!input.server) return { servidores: (await servers.listServers()).map(serverView) }
+            const server = await resolveServer(input.server)
+            const registry = server.isDefault
+                ? await (await import("@/features/environments/server/registry")).getRegistryStatus().catch((error: unknown) => ({ erro: error instanceof Error ? error.message : String(error) }))
+                : null
+            return { servidor: serverView(server), ...(registry ? { registry } : {}) }
         },
     }),
     tool({
         name: "update_environments_settings",
-        label: "Salvar configuração",
-        risk: "write",
-        confirmByDefault: true,
-        description: "Altera a configuração dos ambientes: só os campos enviados mudam (pasta base relativa ao $HOME, porta do registry, tags mantidas).",
-        input: environmentsSettingsSchema.partial(),
-        summarize: (input) => `Salvar a configuração dos ambientes (${Object.entries(input).map(([key, value]) => `${key}: ${String(value)}`).join(", ") || "sem mudanças"})`,
+        label: "Salvar servidor",
+        risk: "destructive",
+        description:
+            'Altera um servidor dos ambientes (padrão: o Servidor do Opex, server="opex"): só os campos enviados mudam. Dados: name, host, port, username e as configurações (baseDir relativa ao $HOME, registryPort, keepTags, portLinkHost). Credenciais (gravadas cifradas; ausente = mantém a salva): authKind (key|password; trocar exige a credencial nova e apaga a anterior), privateKey (a chave PRIVADA inteira, OpenSSH ou PEM; nunca a .pub), passphrase (só de chave protegida por senha) e password. Mudar host ou porta limpa a identidade confiada: o dono confia de novo em Ambientes › Servidores › Testar conexão.',
+        input: updateServerInput,
+        summarize: (input) => serverPatchSummary(input),
+        redact: (input) => redactServerSecrets(input),
         execute: async (input, context) => {
-            const { getEnvironmentsSettings, saveEnvironmentsSettings } = await settingsModule()
-            const current = (await getEnvironmentsSettings()).settings
-            return saveEnvironmentsSettings(environmentsSettingsSchema.parse(mergeSettingsPatch(current, input)), context.actorId)
+            const servers = await serversModule()
+            const { server: ref, ...patch } = input
+            const current = await resolveServer(ref ?? "opex")
+            const next = environmentServerInputSchema.parse(mergeServerPatch(current, patch))
+            const saved = await servers.updateServer(current.id, next, context.actorId)
+            const identityCleared = Boolean(current.hostFingerprint && !saved.hostFingerprint)
+            return { servidor: serverView(saved), ...(identityCleared ? { nota: "O host ou a porta mudou e a identidade confiada foi limpa: peça ao dono para confiar de novo em Ambientes › Servidores › Testar conexão." } : {}) }
         },
     }),
     tool({

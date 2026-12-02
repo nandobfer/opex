@@ -5,7 +5,7 @@ import { clientChannel } from "@/lib/pusher/channel-names"
 import { publishToChannels } from "@/lib/pusher/channels"
 import { assertClientAdmin, type ClientActor } from "@/features/auth/server/context"
 import type { HostRunner } from "@/features/local-docker/server/shell"
-import { CLIENTE_ENVIRONMENTS_EVENT, type PortalEnvironmentAction } from "../constants"
+import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_SERVER_UNAVAILABLE, type PortalEnvironmentAction } from "../constants"
 import type { EnvironmentDto, PortalEnvironmentDto } from "../types"
 import { healthOf } from "../view"
 import { runEnvironmentAction } from "./deploy"
@@ -42,7 +42,7 @@ async function clientEnvironments(client: PortalClient): Promise<IEnvironment[]>
 }
 
 /** Visão reduzida do ambiente para o portal (puro). */
-export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | null = null): PortalEnvironmentDto {
+export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | null = null, blockedReason: string | null = null): PortalEnvironmentDto {
     const last = env.lastDeploy
     return {
         id: env.id,
@@ -55,14 +55,17 @@ export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | 
         portLinkHost,
         lastDeploy: last && last.kind !== "delete" ? { status: last.status, startedAt: last.startedAt, finishedAt: last.finishedAt, durationMs: last.durationMs, version: last.version } : null,
         deploying: last?.status === "running",
+        blockedReason,
     }
 }
 
 export async function listPortalEnvironments(client: PortalClient, run: HostRunner = runEnvHost): Promise<PortalEnvironmentDto[]> {
     const envs = await clientEnvironments(client)
     if (!envs.length) return []
-    const [{ items }, settings] = await Promise.all([environmentItems(envs, run), loadEnvironmentsSettings()])
-    return items.map((item) => toPortalEnvironment(item, settings.portLinkHost || null))
+    const [{ items, access }, settings] = await Promise.all([environmentItems(envs, run), loadEnvironmentsSettings()])
+    // O motivo vai como texto neutro (sem o nome nem o endereço do servidor): "servidor indisponível".
+    const blocked = access.serverAvailable ? null : PORTAL_SERVER_UNAVAILABLE
+    return items.map((item) => toPortalEnvironment(item, settings.portLinkHost || null, blocked))
 }
 
 /** Ambiente do cliente ou 404 (ambiente de outro cliente, adotado ou inexistente: mesma resposta). */
@@ -80,6 +83,16 @@ export async function loadPortalEnvironment(client: PortalClient, id: string): P
 export async function runPortalEnvironmentAction(actor: ClientActor, id: string, action: PortalEnvironmentAction, run: HostRunner = runEnvHost): Promise<{ started: boolean }> {
     assertClientAdmin(actor)
     await loadPortalEnvironment(actor.client, id)
+    try {
+        return await portalAction(actor, id, action, run)
+    } catch (error) {
+        // O motivo do dono (chave, identidade do servidor) não vai para o cliente.
+        if (error instanceof DomainError && error.code?.startsWith("ENV_SERVER_")) throw new DomainError(409, PORTAL_SERVER_UNAVAILABLE, "ENVIRONMENT_SERVER_UNAVAILABLE")
+        throw error
+    }
+}
+
+async function portalAction(actor: ClientActor, id: string, action: PortalEnvironmentAction, run: HostRunner): Promise<{ started: boolean }> {
     if (action === "deploy") {
         await runEnvironmentAction(id, { action: "deploy" }, actor.userId, run)
         envLog.info({ id, clientId: String(actor.client._id), userId: actor.userId }, "[environments] Deploy pedido pelo portal do cliente")
