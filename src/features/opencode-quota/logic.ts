@@ -1,3 +1,6 @@
+import { format } from "date-fns"
+import { ptBR } from "date-fns/locale"
+import { formatResetIn } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/logic"
 import type { QuotaProviderDto, QuotaWindowDto } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/types"
 import type { OpencodeAuthProviderDto } from "@/features/opencode-accounts/types"
 
@@ -13,6 +16,29 @@ export const WEEKLY_WINDOW_LABEL = "Semanal"
 export function weeklyWindowFor(provider: Pick<QuotaProviderDto, "windows">, summary: QuotaWindowDto): QuotaWindowDto | null {
     if (summary.label === WEEKLY_WINDOW_LABEL) return null
     return provider.windows.find((window) => window.id !== summary.id && window.account === summary.account && window.label === WEEKLY_WINDOW_LABEL && window.usedPercent !== null) ?? null
+}
+
+/** Data e hora exata do reset ("02/12 às 14:30"), a mesma da dica das barras de janela. */
+export function formatResetAt(resetAt: string): string {
+    return format(new Date(resetAt), "dd/MM 'às' HH:mm", { locale: ptBR })
+}
+
+export interface WeeklyTooltipInfo {
+    used: number
+    /** Tempo até o reset (`formatResetIn`); `null` sem horário de reset. */
+    resetIn: string | null
+    /** Data e hora exata do reset; `null` sem horário de reset. */
+    resetAt: string | null
+    /** Nome acessível do % semanal: uso e, quando houver, o reinício. */
+    ariaLabel: string
+}
+
+/** Dados do tooltip do % semanal das linhas-resumo (OPE-236), recalculados a cada tique do relógio. */
+export function weeklyTooltipInfo(window: QuotaWindowDto, now: number): WeeklyTooltipInfo {
+    const used = window.usedPercent ?? 0
+    const resetIn = window.resetAt ? formatResetIn(window.resetAt, now) : null
+    const resetAt = window.resetAt ? formatResetAt(window.resetAt) : null
+    return { used, resetIn, resetAt, ariaLabel: `${WEEKLY_WINDOW_LABEL}: ${used}% usado${resetIn ? `, reinicia em ${resetIn}` : ""}` }
 }
 
 export interface QuotaAccountGroup {

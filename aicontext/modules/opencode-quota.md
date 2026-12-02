@@ -108,9 +108,19 @@ OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal�
   `QuotaWeeklyPercent`, `data-quota-weekly`). A semanal é a janela de rótulo exatamente "Semanal" (o `Weekly` do
   plugin traduzido por `WINDOW_LABELS`; `WEEKLY_WINDOW_LABEL`, `weeklyWindowFor` em `src/features/opencode-quota/logic.ts`)
   e com %; sem ela (ou quando o próprio resumo já é a semanal) nada é acrescentado — "Weekly Sonnet" e afins não
-  contam. O texto é menor e em `text-muted-foreground`, sem cor de nível, com `AnimatedNumber`, dica "Semanal: N%
-  usado" e "Semanal:" para leitor de tela; a barra, o % e a cor da janela principal não mudam, e a semanal não
-  entra na bolinha (`visibleQuotaLevel`). Vem pelas props opcionais `labelAddon`/`trailing` da `UsageBar`.
+  contam. O texto é menor e em `text-muted-foreground`, sem cor de nível, com `AnimatedNumber`; a barra, o % e a cor
+  da janela principal não mudam, e a semanal não entra na bolinha (`visibleQuotaLevel`). Vem pelas props opcionais
+  `labelAddon`/`trailing` da `UsageBar`.
+  - **Tooltip do % semanal** (OPE-236): o `%` semanal é um botão focável (sem `title` nativo) que abre, no hover e no
+    foco do teclado, o tooltip do app (`Tooltip` de `src/components/ui/tooltip.tsx`, em portal, então o `overflow` do
+    painel de altura limitada não o corta; fecha no Esc, no blur e ao sair o cursor). O conteúdo
+    (`QuotaWeeklyTooltipContent`) é a `UsageBar` "Semanal" com a cor do nível (`usageLevel`) e o tempo até o reset, e
+    a linha "Reinicia em 3 d 4 h · 05/12 às 14:30" (`formatResetIn` + `formatResetAt`); sem horário de reset, só a
+    barra. Os dados vêm de `weeklyTooltipInfo(window, now)` (`logic.ts`), recalculados pelo relógio de 30 s sem fechar
+    o tooltip. O nome acessível do botão (e do tooltip) é "Semanal: N% usado, reinicia em {tempo}" (sem reset, só
+    "Semanal: N% usado"). A entrada/saída usa as classes do tooltip compartilhado, desligadas com movimento reduzido
+    (`motion-reduce:animate-none`). Sem janela semanal, não há gatilho nem tooltip. Vale nos dois pontos do painel
+    (página e "Servidor e quota" da barra lateral).
 - **Nome da conta no expandido** (OPE-234): provedor expandido com mais de uma conta agrupa as janelas por conta
   (`groupWindowsByAccount`, ordem do snapshot) sob um cabeçalho com o nome da conta (`data-quota-account`, texto
   pequeno e truncado com `title`); o `aria-label` das barras cita "Provedor (conta) janela". Com uma única conta,

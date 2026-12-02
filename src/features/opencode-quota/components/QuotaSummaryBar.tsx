@@ -29,7 +29,7 @@ export function QuotaSummaryBar({ provider, window, now, label, resolve }: Quota
             now={now}
             label={label}
             labelAddon={link ? <QuotaAccountActivateButton link={link} /> : undefined}
-            trailing={weekly ? <QuotaWeeklyPercent window={weekly} /> : undefined}
+            trailing={weekly ? <QuotaWeeklyPercent window={weekly} now={now} /> : undefined}
         />
     )
 }
