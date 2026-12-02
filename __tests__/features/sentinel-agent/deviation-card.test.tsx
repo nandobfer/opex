@@ -103,3 +103,36 @@ describe('F1: card de desvio acompanha a resposta do servidor', () => {
     expect(screen.getByText('Não salvo')).toBeTruthy()
   })
 })
+
+/** OPE-238: a explicação do redator em destaque e o diff recolhido em "Ver código". */
+describe('OPE-238: explicação do desvio no card', () => {
+  const explanation = { planned: 'O plano previa comparar só o refresh.', changed: 'Passou a comparar o token de acesso.', effect: 'Contas sem refresh deixam de ser deduplicadas.' }
+  const withCode = { ...hunk, text: '+return a.access === b.access' }
+
+  it('com explicação: as três linhas rotuladas vêm antes das opções e o diff só aparece em "Ver código"', () => {
+    render(<Harness><DeviationCard hunk={{ ...withCode, explanation }} threshold={70} interactive pending={false} onAnswer={vi.fn()} /></Harness>)
+    const labels = ['O plano previa', 'A implementação fez', 'Efeito'].map((label) => screen.getByText(label))
+    expect(screen.getByText(explanation.effect)).toBeTruthy()
+    const options = screen.getByRole('radiogroup', { name: 'Decisão sobre o desvio' })
+    for (const label of labels) expect(label.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByText('+return a.access === b.access')).toBeNull()
+    const toggle = screen.getByRole('button', { name: 'Ver código' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    expect(screen.getByText('+return a.access === b.access')).toBeTruthy()
+    const open = screen.getByRole('button', { name: 'Ocultar código' })
+    expect(open.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(open)
+    expect(screen.queryByText('+return a.access === b.access')).toBeNull()
+  })
+
+  it('sem explicação (redator falhou ou conferência antiga): o diff aparece direto, como antes', () => {
+    for (const value of [null, undefined]) {
+      const view = render(<Harness><DeviationCard hunk={{ ...withCode, explanation: value }} threshold={70} interactive pending={false} onAnswer={vi.fn()} /></Harness>)
+      expect(screen.getByText('+return a.access === b.access')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Ver código' })).toBeNull()
+      expect(screen.queryByText('O plano previa')).toBeNull()
+      view.unmount()
+    }
+  })
+})

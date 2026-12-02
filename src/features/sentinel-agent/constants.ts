@@ -35,6 +35,11 @@ export const DIFF_HUNKS_MAX = 120
 export const DIFF_BYTES_MAX = 400_000
 export const HUNK_TEXT_MAX = 4_000
 export const SCORE_CONCURRENCY = 4
+/** Explicação dos desvios pelo redator (OPE-238): desvios por chamada e corte do trecho do diff enviado. */
+export const EXPLAIN_BATCH = 8
+export const EXPLAIN_HUNK_MAX = 3_000
+/** Tamanho máximo de cada parte da explicação gravada. */
+export const EXPLANATION_PART_MAX = 600
 
 export const SENTINEL_TIMEOUT_DEFAULT = 120
 export const SENTINEL_TIMEOUT_MIN = 20
@@ -97,6 +102,10 @@ export const DEVIATION_ANSWER_LABELS: Record<DeviationAnswerKind, { label: strin
     revert: { label: "Reverter ao plano", description: "A mudança volta a seguir o plano aprovado." },
     other: { label: "Outra resposta", description: "Descreva o que fazer com esta mudança." },
 }
+
+/** Rótulos das três partes da explicação de um desvio (OPE-238, R3), no card e no que vai ao planejador. */
+export const DEVIATION_EXPLANATION_LABELS = { planned: "O plano previa", changed: "A implementação fez", effect: "Efeito" } as const
+export const DEVIATION_EXPLANATION_PARTS = ["planned", "changed", "effect"] as const
 
 /** Estado de uma avaliação (triagem ou conferência de desvios). */
 export const EVALUATION_STATES = ["running", "done", "failed"] as const

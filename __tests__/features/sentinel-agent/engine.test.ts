@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   shell: vi.fn(),
   triageModel: null as { docs: Record<string, unknown>[] } | null,
   reviewModel: null as { docs: Record<string, unknown>[] } | null,
+  /** Pedidos feitos ao redator (OPE-238: o que foi mandado para explicar). */
+  requests: [] as { provider: string; prompt: string; instructions: string }[],
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', APROVAR: 'APROVAR' } }))
@@ -36,7 +38,8 @@ vi.mock('@/features/sentinel-agent/server/host-shell', () => ({
 vi.mock('@/features/sentinel-agent/server/scorer', () => ({ scoreEntries: mocks.score }))
 // O redator fala pelo `streamAi`: a fila acima devolve, na ordem, a divisão em itens e os cards.
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
-  streamAi: async function* streamAi(request: { provider: string }) {
+  streamAi: async function* streamAi(request: { provider: string; prompt: string; instructions: string }) {
+    mocks.requests.push(request)
     if (mocks.failRedator || mocks.failProvider === request.provider) {
       yield { type: 'error', message: 'provedor fora do ar' }
       return
@@ -78,6 +81,7 @@ beforeEach(() => {
   mocks.queue.length = 0
   mocks.failRedator = false
   mocks.failProvider = null
+  mocks.requests.length = 0
   triageDocs().length = 0
   reviewDocs().length = 0
 })
@@ -313,5 +317,93 @@ describe('revisão adversária da OPE-232 (rodada 1)', () => {
     expect(items).toHaveLength(2)
     expect(items[1]).toMatchObject({ forcedBy: 'path', paths: ['src/lib/auth/session.ts'], summary: 'Trecho do plano que cita src/lib/auth/session.ts' })
     expect(items[1]!.decision).not.toBeNull()
+  })
+})
+
+describe('OPE-238: o redator explica os desvios', () => {
+  const twoFiles = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n ctx\n+API_KEY=sk-abcdefghijklmnopqrstu\n' + 'diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,1 +1,2 @@\n ctx\n+outra linha\n'
+  const shell = () => mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? 'abc\n' : twoFiles }))
+  const explained = (items: unknown[]) => JSON.stringify({ items })
+  const review = (extra: Partial<Parameters<typeof runDeviationReview>[0]> = {}) => runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN, ...extra })
+  const writerRequests = () => mocks.requests.filter((request) => request.instructions.includes('DESVIO'))
+
+  beforeEach(() => {
+    shell()
+    // H1 é desvio; H2 é previsto no plano (flag) e não passa pelo redator (R1).
+    mocks.score.mockResolvedValue(new Map([['H1', scoreOf(90, { inPlan: 0.1 })], ['H2', scoreOf(90, { inPlan: 0.9 })]]))
+  })
+
+  it('caminho feliz: o desvio ganha a explicação gravada, só os desvios vão ao redator e o custo é somado', async () => {
+    mocks.queue.push(explained([{ id: 'H1', planned: 'O plano não falava disso.', changed: 'Passou a ler a chave.', effect: 'A rota exige configuração nova.' }]))
+    const chunks: string[] = []
+    const result = await review({ onText: (text) => chunks.push(text) })
+    expect(result).toMatchObject({ kind: 'blocked', note: null })
+    const hunks = reviewDocs()[0]!.hunks as Record<string, unknown>[]
+    expect(hunks[0]!.explanation).toEqual({ planned: 'O plano não falava disso.', changed: 'Passou a ler a chave.', effect: 'A rota exige configuração nova.' })
+    expect(hunks[1]!.explanation).toBeUndefined()
+    const [request] = writerRequests()
+    expect(writerRequests()).toHaveLength(1)
+    expect(request!.prompt).toContain('## H1 · src/a.ts')
+    expect(request!.prompt).not.toContain('## H2')
+    // O plano aprovado vai no pedido e o diff já sai sem o valor do segredo (critério 7).
+    expect(request!.prompt).toContain('# Plano aprovado')
+    expect(request!.prompt).not.toContain('sk-abcdefghijklmnopqrstu')
+    expect(chunks.join('')).toContain('**Explicando os desvios — lote 1 de 1** · `anthropic/claude-haiku`')
+    expect(result.costUsd).toBeCloseTo(0.01)
+  })
+
+  it('o redator falha: a conferência conclui, o desvio fica sem explicação e o aviso vai na mensagem', async () => {
+    mocks.failRedator = true
+    const result = await review()
+    expect(result.kind).toBe('blocked')
+    expect(reviewDocs()[0]).toMatchObject({ state: 'done', outcome: 'blocked' })
+    expect((reviewDocs()[0]!.hunks as Record<string, unknown>[])[0]!.explanation).toBeNull()
+    expect(result.kind !== 'failed' && result.note).toBe('O redator não explicou 1 desvio(s); esses cards mostram só o código.')
+    expect(result.message).toContain('O redator não explicou 1 desvio(s)')
+  })
+
+  it('resposta fora do formato também conta como desvio sem explicação', async () => {
+    mocks.queue.push('não é json')
+    const result = await review()
+    expect(result.kind !== 'failed' && result.note).toContain('O redator não explicou 1 desvio(s)')
+  })
+
+  it('D12: o principal do redator falha e o fallback explica; a troca fica gravada', async () => {
+    mocks.failProvider = 'anthropic'
+    mocks.queue.push(explained([{ id: 'H1', planned: 'a', changed: 'b', effect: 'c' }]))
+    const withFallback = { ...settings, writer: { ...settings.writer, fallbacks: [{ model: 'openai/gpt-5', variant: null }] } }
+    const result = await review({ settings: withFallback })
+    expect(result.switches).toEqual([expect.objectContaining({ part: 'writer', from: 'anthropic/claude-haiku', to: 'openai/gpt-5' })])
+    expect((reviewDocs()[0]!.hunks as Record<string, unknown>[])[0]!.explanation).toEqual({ planned: 'a', changed: 'b', effect: 'c' })
+  })
+
+  it('modo Só sinalizar e correção do Adversário também explicam', async () => {
+    mocks.queue.push(explained([{ id: 'H1', planned: 'a', changed: 'b', effect: 'c' }]))
+    await review({ policy: { ...policy, deviationMode: 'flag' } })
+    mocks.queue.push(explained([{ id: 'H1', planned: 'a', changed: 'b', effect: 'c' }]))
+    await review({ sinceSha: 'abc' })
+    expect(reviewDocs().map((doc) => [doc.scope, doc.mode, (doc.hunks as Record<string, unknown>[])[0]!.explanation])).toEqual([
+      ['full', 'flag', { planned: 'a', changed: 'b', effect: 'c' }],
+      ['fix', 'pause', { planned: 'a', changed: 'b', effect: 'c' }],
+    ])
+  })
+
+  it('sem desvio, o redator não é chamado; a calibração (evaluateHunks) também não chama', async () => {
+    mocks.score.mockResolvedValue(new Map([['H1', scoreOf(10)], ['H2', scoreOf(90, { inPlan: 0.9 })]]))
+    expect(await review()).toMatchObject({ kind: 'proceed', note: null })
+    mocks.score.mockResolvedValue(new Map([['H1', scoreOf(90, { inPlan: 0.1 })]]))
+    await evaluateHunks({ settings, policy, taskTitle: 'x', planText: PLAN, hunks: [{ file: 'src/a.ts', oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, text: '+x', hash: 'h' }], approved: new Set(), subject: 't1' }, { costUsd: 0 })
+    expect(mocks.requests).toHaveLength(0)
+  })
+
+  it('mesa cancelada durante a explicação: a conferência falha como antes', async () => {
+    const controller = new AbortController()
+    mocks.score.mockImplementation(async () => {
+      controller.abort()
+      return new Map([['H1', scoreOf(90, { inPlan: 0.1 })]])
+    })
+    const result = await review({ signal: controller.signal })
+    expect(result.kind).toBe('failed')
+    expect(reviewDocs()[0]).toMatchObject({ state: 'failed' })
   })
 })

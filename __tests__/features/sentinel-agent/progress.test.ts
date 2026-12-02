@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, implementBlock } from '@/features/sentinel-agent/progress'
+import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, explanationMissingNote, implementBlock, joinNotes } from '@/features/sentinel-agent/progress'
 import { reuseDecisions } from '@/features/sentinel-agent/reuse'
 import { decisionsFeedback, deviationsFeedback, humanReviewItems, humanReviewPrSection, parseCards, parseSplit } from '@/features/sentinel-agent/prompt'
 import { sentinelCanApply, sentinelCanRetriage, sentinelImplementBlockReason } from '@/features/sentinel-agent/workbench-gate'
@@ -120,6 +120,26 @@ describe('textos do redator, do planejador e do PR', () => {
     const text = deviationsFeedback([hunk({ answer: { answer: 'revert', text: 'volte ao plano', answeredAt: 'x' } })])
     expect(text).toContain('src/a.ts (L1–2)')
     expect(text).toContain('Reverter ao plano — volte ao plano')
+  })
+  it('OPE-238 (R2): desvio explicado vai ao planejador só com as três linhas, sem o diff', () => {
+    const explanation = { planned: 'O plano não falava disso.', changed: 'Passou a comparar o token de acesso.', effect: 'Contas sem refresh deixam de ser deduplicadas.' }
+    const text = deviationsFeedback([hunk({ explanation, answer: { answer: 'keep', text: null, answeredAt: 'x' } })])
+    expect(text).toContain('O plano previa: O plano não falava disso.')
+    expect(text).toContain('A implementação fez: Passou a comparar o token de acesso.')
+    expect(text).toContain('Efeito: Contas sem refresh deixam de ser deduplicadas.')
+    expect(text).not.toContain('```diff')
+  })
+  it('OPE-238: desvio sem explicação (redator falhou ou conferência antiga) continua indo com o diff', () => {
+    for (const explanation of [null, undefined]) {
+      const text = deviationsFeedback([hunk({ explanation, answer: { answer: 'revert', text: null, answeredAt: 'x' } })])
+      expect(text).toContain('```diff')
+      expect(text).not.toContain('O plano previa:')
+    }
+  })
+  it('OPE-238: aviso dos desvios sem explicação junto do que ficou sem avaliar', () => {
+    expect(explanationMissingNote(0)).toBeNull()
+    expect(joinNotes('Não avaliados: x.', explanationMissingNote(2))).toBe('Não avaliados: x. O redator não explicou 2 desvio(s); esses cards mostram só o código.')
+    expect(joinNotes(null, null)).toBeNull()
   })
   it('Revisão humana: desvios e trechos de nota alta, da maior nota para a menor, e a seção do PR', () => {
     const items = humanReviewItems([hunk({ cls: 'ok', score: 20 }), hunk({ id: 'H2', file: 'src/b.ts', cls: 'flag', score: 75 }), hunk({ id: 'H3', cls: 'carried', score: 95 })], 70)

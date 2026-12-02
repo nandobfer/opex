@@ -78,7 +78,7 @@ export function chainOf(settings: SentinelSettings, part: "writer" | "scorer", i
 }
 
 /** Texto do redator pela corrente (troca de modelo só em falha do provedor; o formato é conferido depois). */
-const writerText = (chain: readonly SentinelCall[], request: { instructions: string; prompt: string; step: string }, usage: SentinelUsage, signal?: AbortSignal) =>
+export const writerText = (chain: readonly SentinelCall[], request: { instructions: string; prompt: string; step: string }, usage: SentinelUsage, signal?: AbortSignal) =>
     runSentinelChain("writer", chain, usage, (call) => generateText(call, request, usage), signal).then((result) => result.value)
 
 export const scorerLabel = (settings: SentinelSettings) => (settings.scorer.provider && settings.scorer.model ? `${settings.scorer.provider}/${settings.scorer.model}` : null)
