@@ -8,7 +8,7 @@ import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/i
  * fora do catálogo: sem item na sidebar). Orçamentista e Catalogador fundem duas features cada (uma seção por
  * feature). Os provedores ficam em "Provedores de IA" (`/integracoes/provedores-ia`); `?aba=provedores` leva para lá.
  */
-export const AI_TABS = ["agente-opex", "agente-maddox", "agente-secretario", "orcamentista", "catalogador", "refinar-tarefa", "desenvolvimento-agentico", "agente-arquiteto", "agente-adversario", "revisao-pr", "agente-mentor", "rotineiros", "agente-bootstrap"] as const
+export const AI_TABS = ["agente-opex", "agente-maddox", "agente-secretario", "orcamentista", "catalogador", "refinar-tarefa", "desenvolvimento-agentico", "agente-arquiteto", "agente-sentinela", "agente-adversario", "revisao-pr", "agente-mentor", "rotineiros", "agente-bootstrap"] as const
 export type AiTab = (typeof AI_TABS)[number]
 
 /** Caminho de Integrações › Agentes (o hub `ai` da biblioteca). */

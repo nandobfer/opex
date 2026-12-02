@@ -1,0 +1,282 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+/**
+ * Motor do Agente Sentinela (OPE-232): divisão do plano, notas, cards e reaproveitamento (triagem) e o diff
+ * lido no host com a tabela de desvios. Provedor, JEV e shell do OpenCode são sempre mockados; falha do
+ * provedor vira avaliação `failed` sem lançar.
+ */
+
+const mocks = vi.hoisted(() => ({
+  score: vi.fn(),
+  /** Respostas do redator, na ordem (divisão em itens e depois os cards). */
+  queue: [] as string[],
+  /** Quando definido, a próxima chamada do redator falha. */
+  failRedator: false,
+  /** Provedor do redator que falha (fallbacks, D12). */
+  failProvider: null as string | null,
+  publish: vi.fn(async () => undefined),
+  audit: vi.fn(async () => undefined),
+  shell: vi.fn(),
+  triageModel: null as { docs: Record<string, unknown>[] } | null,
+  reviewModel: null as { docs: Record<string, unknown>[] } | null,
+}))
+
+vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', APROVAR: 'APROVAR' } }))
+vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
+vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
+vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({ getOpencodeClient: vi.fn(async () => ({})), runOpencodeShell: mocks.shell }))
+// O diff é lido inteiro (paginado) pelo `runHostCommandFull`; aqui ele delega ao mesmo dublê do shell.
+vi.mock('@/features/sentinel-agent/server/host-shell', () => ({
+  runHostCommandFull: vi.fn(async (client: unknown, cwd: string, command: string) => {
+    const result = (await mocks.shell(client, cwd, command)) as { exitCode: number | null; output: string }
+    return { ...result, status: 'exited', size: result.output.length, truncated: false }
+  }),
+}))
+vi.mock('@/features/sentinel-agent/server/scorer', () => ({ scoreEntries: mocks.score }))
+// O redator fala pelo `streamAi`: a fila acima devolve, na ordem, a divisão em itens e os cards.
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
+  streamAi: async function* streamAi(request: { provider: string }) {
+    if (mocks.failRedator || mocks.failProvider === request.provider) {
+      yield { type: 'error', message: 'provedor fora do ar' }
+      return
+    }
+    yield { type: 'delta', text: mocks.queue.shift() ?? '' }
+    yield { type: 'done', usage: { costUsd: 0.01 } }
+  },
+}))
+vi.mock('@/features/sentinel-agent/server/models', async () => {
+  const { memoryModel } = await import('../../helpers/memory-model')
+  const triage = memoryModel()
+  const review = memoryModel()
+  mocks.triageModel = triage
+  mocks.reviewModel = review
+  return { SentinelTriage: triage, SentinelReview: review, SentinelCalibration: memoryModel(), sentinelDb: vi.fn(async () => undefined) }
+})
+
+import { DEFAULT_SENTINEL_POLICY, DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
+import { evaluatePlan, runPlanTriage } from '@/features/sentinel-agent/server/triage'
+import { evaluateHunks, runDeviationReview } from '@/features/sentinel-agent/server/deviations'
+
+const settings = {
+  ...DEFAULT_SENTINEL_SETTINGS,
+  enabled: true,
+  writer: { provider: 'anthropic' as const, model: 'claude-haiku', variant: null, agent: null },
+  scorer: { provider: 'jev' as const, model: 'jev-latest', variant: null, agent: null },
+}
+const policy = { ...DEFAULT_SENTINEL_POLICY, threshold: 70 }
+const workbench = { id: 'w1', centralId: 'c1', taskId: 't1', taskCode: 'OPX-1', taskTitle: 'Exportar CSV' }
+const PLAN = '# Plano\n\n- A rota `src/app/api/x/route.ts` exige o escopo `api:v1:x`.\n- Criar o botão na tela.\n'
+const triageDocs = () => mocks.triageModel!.docs
+const reviewDocs = () => mocks.reviewModel!.docs
+const split = (items: unknown[]) => JSON.stringify({ items })
+const scoreOf = (score: number, extra: Record<string, unknown> = {}) => ({ score, categories: [] as string[], topics: [] as string[], inPlan: extra.inPlan ?? null, reason: extra.reason ?? null })
+const cards = (items: unknown[]) => JSON.stringify({ cards: items })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.queue.length = 0
+  mocks.failRedator = false
+  mocks.failProvider = null
+  triageDocs().length = 0
+  reviewDocs().length = 0
+})
+
+describe('triagem do plano', () => {
+  const input = { settings, policy, taskTitle: 'Exportar CSV', planText: PLAN, previous: [], cards: true, subject: 't1' }
+
+  it('divide, dá a nota e só o item no limiar vira card (recomendada pré-selecionada conta, D8)', async () => {
+    mocks.queue.push(split([{ excerpt: 'A rota `src/app/api/x/route.ts` exige o escopo `api:v1:x`.', summary: 'Escopo da rota' }, { excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.queue.push(cards([{ id: 'I1', question: 'Qual escopo?', kind: 'single', options: [{ label: 'api:v1:x' }, { label: 'api:v1:*' }], recommended: [0] }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(85, { reason: 'Muda o contrato público' })], ['I2', scoreOf(20)]]))
+    const items = await evaluatePlan(input, { costUsd: 0 })
+    expect(items.map((item) => [item.id, item.score, item.decision?.status ?? null])).toEqual([['I1', 85, 'answered'], ['I2', 20, null]])
+    expect(items[0]!.decision).toMatchObject({ question: 'Qual escopo?', recommendedIds: ['o1'], answer: { optionIds: ['o1'], source: 'recommended' } })
+    expect(items[0]).toMatchObject({ heading: 'Plano', paths: ['src/app/api/x/route.ts'], reason: 'Muda o contrato público' })
+  })
+
+  it('tema ou caminho obrigatório vira decisão mesmo com nota baixa (D9)', async () => {
+    mocks.queue.push(split([{ excerpt: 'A rota `src/app/api/x/route.ts` exige o escopo `api:v1:x`.', summary: 'Escopo' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(5)]]))
+    const items = await evaluatePlan({ ...input, cards: false, policy: { ...policy, alwaysOwner: { topics: [], paths: ['src/app/api/**'] } } }, { costUsd: 0 })
+    expect(items[0]).toMatchObject({ forcedBy: 'path', score: 5, reason: 'Caminho que sempre exige o dono (src/app/api/**)' })
+  })
+
+  it('redator sem cards: entra o card de resposta livre de reserva', async () => {
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(90)]]))
+    const failing = { ...mocks, failCards: true }
+    void failing
+    // A segunda chamada do redator (os cards) responde algo que não é JSON.
+    mocks.queue.push('não é json')
+    const items = await evaluatePlan(input, { costUsd: 0 })
+    expect(items[0]!.decision).toMatchObject({ kind: 'free', status: 'pending', answer: null })
+  })
+
+  it('item com trecho que não existe no plano é descartado', async () => {
+    mocks.queue.push(split([{ excerpt: 'Frase inventada pelo redator.', summary: 'x' }, { excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
+    const items = await evaluatePlan({ ...input, cards: false }, { costUsd: 0 })
+    expect(items).toHaveLength(1)
+  })
+
+  it('D12: o redator principal falha no provedor e o fallback divide o plano; a troca fica gravada e volta no resultado', async () => {
+    mocks.failProvider = 'anthropic'
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
+    const withFallback = { ...settings, writer: { ...settings.writer, fallbacks: [{ model: 'openai/gpt-5', variant: null }] } }
+    const result = await runPlanTriage({ workbench, settings: withFallback, policy, planVersion: 1, planText: PLAN, autoImplement: false })
+    expect(result.kind).toBe('review')
+    expect(result.switches).toEqual([expect.objectContaining({ part: 'writer', from: 'anthropic/claude-haiku', to: 'openai/gpt-5', reason: 'provedor fora do ar' })])
+    expect(triageDocs()[0]!.modelSwitches).toEqual(result.switches)
+  })
+
+  it('falha do provedor vira triagem "failed", sem auditoria e sem lançar', async () => {
+    mocks.failRedator = true
+    const result = await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: false })
+    expect(result).toMatchObject({ kind: 'failed' })
+    expect(result.kind === 'failed' && result.message).toContain('provedor fora do ar')
+    expect(triageDocs()[0]).toMatchObject({ state: 'failed', outcome: 'failed' })
+    expect(mocks.audit).not.toHaveBeenCalled()
+  })
+
+  it('sem decisões e aprovação automática: implementa sozinho; com decisão: para na revisão', async () => {
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
+    expect(await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: true })).toMatchObject({ kind: 'implement' })
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.queue.push(cards([{ id: 'I1', question: 'Qual botão?', kind: 'single', options: [{ label: 'A' }, { label: 'B' }] }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(95)]]))
+    expect(await runPlanTriage({ workbench, settings, policy, planVersion: 2, planText: PLAN, autoImplement: true })).toMatchObject({ kind: 'review' })
+  })
+
+  it('a versão nova reaproveita a resposta do mesmo trecho', async () => {
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.queue.push(cards([{ id: 'I1', question: 'Qual botão?', kind: 'single', options: [{ label: 'A' }, { label: 'B' }], recommended: [0] }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(90)]]))
+    await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: false })
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    const second = await runPlanTriage({ workbench, settings, policy, planVersion: 2, planText: PLAN, autoImplement: false })
+    expect(second).toMatchObject({ kind: 'review', counts: { total: 0 } })
+    expect(triageDocs()[1]).toMatchObject({ items: [{ decision: { status: 'reused', reusedFrom: { planVersion: 1 } } }] })
+  })
+})
+
+describe('conferência de desvios', () => {
+  const hunk = { file: 'src/app/api/x/route.ts', oldStart: 1, oldLines: 1, newStart: 1, newLines: 4, text: '+x', hash: 'h1' }
+  const diffOutput = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n ctx\n+nova linha\n'
+  const shellWith = (head: string, diff = diffOutput) => mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? `${head}\n` : diff }))
+
+  it('cenário da OPE-234: diff grande (> 20.000 caracteres) com o último arquivo cortado é avaliado, sem falhar', async () => {
+    const files = Array.from({ length: 12 }, (_, index) => `diff --git a/src/f${index}.ts b/src/f${index}.ts\n--- a/src/f${index}.ts\n+++ b/src/f${index}.ts\n@@ -1,1 +1,61 @@\n ctx\n${Array.from({ length: 60 }, (__, line) => `+linha ${line} ${'x'.repeat(40)}`).join('\n')}\n`).join('')
+    const cut = files.slice(0, files.lastIndexOf('+linha 30'))
+    expect(cut.length).toBeGreaterThan(20_000)
+    shellWith('abc', cut)
+    mocks.score.mockImplementation(async (_chain: unknown, entries: { id: string }[]) => new Map(entries.map((entry) => [entry.id, scoreOf(10)])))
+    const result = await runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
+    expect(result.kind).toBe('proceed')
+    expect(reviewDocs()[0]).toMatchObject({ state: 'done', unreadableFiles: ['src/f11.ts'] })
+    expect(result.kind !== 'failed' && result.message).toContain('1 arquivo(s) do diff não lido(s)')
+  })
+
+  it('nota alta e não previsto no plano é desvio; previsto (> 0,7) só sinaliza', async () => {
+    mocks.score.mockResolvedValue(new Map([['H1', scoreOf(90, { inPlan: 0.1 })], ['H2', scoreOf(90, { inPlan: 0.9 })]]))
+    const hunks = await evaluateHunks({ settings, policy, taskTitle: 'x', planText: PLAN, hunks: [hunk, { ...hunk, file: 'src/b.ts', hash: 'h2' }], approved: new Set(), subject: 't1' }, { costUsd: 0 })
+    expect(hunks.map((entry) => entry.cls)).toEqual(['deviation', 'flag'])
+  })
+
+  it('modo Pausar para; modo Só sinalizar segue com a mensagem', async () => {
+    shellWith('abc123')
+    mocks.score.mockResolvedValue(new Map([['H1', scoreOf(95, { inPlan: 0.1 })]]))
+    const blocked = await runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
+    expect(blocked).toMatchObject({ kind: 'blocked', headSha: 'abc123', counts: { deviations: 1 } })
+    expect(reviewDocs()[0]).toMatchObject({ scope: 'full', headSha: 'abc123', outcome: 'blocked' })
+    const flagged = await runDeviationReview({ workbench, settings, policy: { ...policy, deviationMode: 'flag' }, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
+    expect(flagged).toMatchObject({ kind: 'proceed', counts: { deviations: 1 } })
+    expect(flagged.kind === 'proceed' && flagged.message).toContain('Só sinalizar')
+  })
+
+  it('correção do Adversário avalia só desde o head já avaliado', async () => {
+    shellWith('def456', '')
+    mocks.score.mockResolvedValue(new Map())
+    const result = await runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: 'abc123', planVersion: 1, planText: PLAN })
+    expect(result).toMatchObject({ kind: 'proceed', counts: { hunks: 0 } })
+    expect(mocks.shell.mock.calls.some(([, , command]) => String(command).includes("'abc123..HEAD'"))).toBe(true)
+    expect(reviewDocs()[0]).toMatchObject({ scope: 'fix', baseRef: 'abc123' })
+  })
+
+  it('trecho já aprovado ("Manter") em conferência anterior não volta a parar', async () => {
+    shellWith('ff99')
+    mocks.score.mockResolvedValue(new Map([['H1', scoreOf(100, { inPlan: 0 })]]))
+    await runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
+    const first = reviewDocs()[0]!
+    ;(first.hunks as Record<string, unknown>[])[0]!.answer = { answer: 'keep', text: null, answeredAt: 'x' }
+    const again = await runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
+    expect(again).toMatchObject({ kind: 'proceed', counts: { deviations: 0 } })
+    expect((reviewDocs()[1]!.hunks as Record<string, unknown>[])[0]).toMatchObject({ cls: 'carried' })
+  })
+
+  it('falha do shell vira avaliação "failed", sem lançar', async () => {
+    mocks.shell.mockRejectedValue(new Error('shell fora do ar'))
+    const result = await runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
+    expect(result).toMatchObject({ kind: 'failed' })
+    expect(reviewDocs()[0]).toMatchObject({ state: 'failed' })
+  })
+})
+
+describe('revisão adversária da OPE-232 (rodada 1)', () => {
+  const runReview = () => runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
+
+  it('F3: git diff com erro é falha da conferência, não "sem desvios"', async () => {
+    mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => (String(command).includes('rev-parse') ? { exitCode: 0, output: 'abc\n' } : { exitCode: 128, output: "fatal: bad revision 'origin/main...HEAD'" }))
+    const result = await runReview()
+    expect(result).toMatchObject({ kind: 'failed' })
+    expect(result.message).toContain('git diff falhou')
+    expect(reviewDocs()[0]).toMatchObject({ state: 'failed', outcome: 'failed' })
+    expect(mocks.score).not.toHaveBeenCalled()
+  })
+
+  it('F3: worktree ausente (rev-parse falha) é falha da conferência', async () => {
+    mocks.shell.mockResolvedValue({ exitCode: 1, output: 'cd: no such file or directory' })
+    expect(await runReview()).toMatchObject({ kind: 'failed' })
+  })
+
+  it('F3: saída que não é diff é falha; diff vazio de verdade segue sem desvios', async () => {
+    mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? 'abc\n' : 'warning: algo inesperado\n' }))
+    expect(await runReview()).toMatchObject({ kind: 'failed' })
+    mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? 'abc\n' : '' }))
+    mocks.score.mockResolvedValue(new Map())
+    expect(await runReview()).toMatchObject({ kind: 'proceed', counts: { hunks: 0 } })
+  })
+
+  it('F4: trecho do diff sem nota fica contado e avisado (não some como "sem desvios")', async () => {
+    mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? 'abc\n' : 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n ctx\n+nova linha\n' }))
+    mocks.score.mockResolvedValue(new Map([['H1', { score: null, categories: [], topics: [], inPlan: null, reason: null }]]))
+    const result = await runReview()
+    expect(result).toMatchObject({ kind: 'proceed', note: expect.stringContaining('1 trecho(s) do diff sem nota') })
+    expect(result.message).toContain('Não avaliados')
+  })
+
+  it('F4: itens descartados, além do limite e sem nota ficam contados na triagem', async () => {
+    const excerpts = Array.from({ length: 41 }, (_, index) => `Linha ${index} do plano.`)
+    const plan = `# Plano\n\n${excerpts.join('\n')}\n`
+    mocks.queue.push(split([...excerpts.map((excerpt) => ({ excerpt, summary: 'x' })), { excerpt: 'Frase inventada.', summary: 'y' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
+    const result = await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: plan, autoImplement: false })
+    expect(result).toMatchObject({ kind: 'review', note: expect.stringContaining('39 item(ns) sem nota') })
+    expect(triageDocs()[0]).toMatchObject({ coverage: { proposed: 42, discarded: 1, cut: 1, pathItems: 0 } })
+    expect(result.kind !== 'failed' && result.note).toContain('1 item(ns) do redator descartado(s)')
+    expect(result.kind !== 'failed' && result.note).toContain('1 item(ns) além do limite')
+  })
+
+  it('F4: caminho obrigatório citado no plano e fora dos itens do redator vira decisão mesmo assim', async () => {
+    const plan = '# Plano\n\n- Criar o botão na tela.\n- Ajustar `src/lib/auth/session.ts` para o novo papel.\n'
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.queue.push(cards([]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)], ['I2', scoreOf(10)]]))
+    const items = await evaluatePlan({ ...{ settings, taskTitle: 'x', previous: [], cards: true, subject: 't1' }, policy: { ...policy, alwaysOwner: { topics: [], paths: ['src/lib/auth/**'] } }, planText: plan }, { costUsd: 0 })
+    expect(items).toHaveLength(2)
+    expect(items[1]).toMatchObject({ forcedBy: 'path', paths: ['src/lib/auth/session.ts'], summary: 'Trecho do plano que cita src/lib/auth/session.ts' })
+    expect(items[1]!.decision).not.toBeNull()
+  })
+})

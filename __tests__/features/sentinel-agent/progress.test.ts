@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest'
+import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, implementBlock } from '@/features/sentinel-agent/progress'
+import { reuseDecisions } from '@/features/sentinel-agent/reuse'
+import { decisionsFeedback, deviationsFeedback, humanReviewItems, humanReviewPrSection, parseCards, parseSplit } from '@/features/sentinel-agent/prompt'
+import { sentinelCanApply, sentinelImplementBlockReason } from '@/features/sentinel-agent/workbench-gate'
+import type { PlanDecision, PlanItem, ReviewHunk } from '@/features/sentinel-agent/types'
+
+/** Progresso das decisões (D7, D8), reaproveitamento entre versões, desvios (D10) e textos ao planejador e ao PR. */
+
+const decision = (overrides: Partial<PlanDecision> = {}): PlanDecision => ({
+  id: 'd-I1',
+  question: 'Qual escopo?',
+  context: null,
+  kind: 'single',
+  options: [
+    { id: 'o1', label: 'api:v1:x', description: null },
+    { id: 'o2', label: 'api:v1:*', description: null },
+  ],
+  recommendedIds: ['o1'],
+  answer: { optionIds: ['o1'], otherText: null, freeText: null, source: 'recommended', answeredAt: null },
+  status: 'answered',
+  reusedFrom: null,
+  ...overrides,
+})
+
+const item = (overrides: Partial<PlanItem> = {}): PlanItem => ({
+  id: 'I1', excerpt: 'A rota exige o escopo', summary: 'Escopo', start: 0, end: 10, heading: null, hash: 'h1', score: 80, categories: [], topics: [], paths: [], reason: null, forcedBy: null, decision: decision(), decidedIn: null, ...overrides,
+})
+
+const hunk = (overrides: Partial<ReviewHunk> = {}): ReviewHunk => ({
+  id: 'H1', file: 'src/a.ts', oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, text: '+x', hash: 'x', score: 90, categories: [], topics: [], inPlan: 0.1, reason: 'Muda acesso', forcedBy: null, cls: 'deviation', answer: null, ...overrides,
+})
+
+describe('D8: a recomendada pré-selecionada já conta como decidida', () => {
+  it('recomendada conta; resposta livre sem resposta fica pendente', () => {
+    const counts = decisionCounts([item(), item({ id: 'I2', decision: decision({ id: 'd-I2', kind: 'free', options: [], recommendedIds: [], answer: null, status: 'pending' }) })])
+    expect(counts).toEqual({ total: 2, decided: 1, pending: 1, differs: 0 })
+  })
+})
+
+describe('D7: Implementar só com todas respondidas e iguais ao plano', () => {
+  it('pendente bloqueia', () => expect(implementBlock({ total: 1, decided: 0, pending: 1, differs: 0 })?.code).toBe('SENTINEL_DECISIONS_PENDING'))
+  it('resposta diferente bloqueia e libera o Aplicar', () => {
+    const counts = decisionCounts([item({ decision: decision({ answer: { optionIds: ['o2'], otherText: null, freeText: null, source: 'owner', answeredAt: 'x' } }) })])
+    expect(implementBlock(counts)?.code).toBe('SENTINEL_DECISIONS_CHANGED')
+    expect(canApply(counts)).toBe(true)
+  })
+  it('"Outra resposta" difere do plano', () => expect(answerDiffers(decision({ answer: { optionIds: ['o1'], otherText: 'outra', freeText: null, source: 'owner', answeredAt: 'x' } }))).toBe(true))
+  it('todas iguais ao plano: implementa e não aplica', () => {
+    const counts = decisionCounts([item()])
+    expect(canImplement(counts)).toBe(true)
+    expect(canApply(counts)).toBe(false)
+    expect(canImplement(null)).toBe(true)
+  })
+  it('barra da mesa: a regra vale só para a triagem concluída da versão vigente', () => {
+    const summary = { applies: true, triage: { id: 't', planVersion: 2, state: 'done' as const, outcome: 'review' as const, total: 2, pending: 1, differs: 0 }, review: null }
+    expect(sentinelImplementBlockReason(summary, 2)).toContain('1 decisão')
+    expect(sentinelImplementBlockReason(summary, 3)).toBeNull()
+    expect(sentinelCanApply({ ...summary, triage: { ...summary.triage, pending: 0, differs: 1 } }, 2)).toBe(true)
+  })
+})
+
+describe('reaproveitamento entre versões do plano', () => {
+  it('mesmo trecho com resposta igual ao plano vira "reused" (não conta)', () => {
+    const [next] = reuseDecisions([item({ decision: decision({ answer: null, status: 'pending' }) })], [{ triageId: 'tr1', planVersion: 1, itemHash: 'h1', decision: decision() }])
+    expect(next!.decision).toMatchObject({ status: 'reused', reusedFrom: { triageId: 'tr1', planVersion: 1 } })
+    expect(decisionCounts([next!]).total).toBe(0)
+  })
+  it('mesmo trecho com resposta que mudava o plano continua aberto e preenchido', () => {
+    const previous = decision({ answer: { optionIds: ['o2'], otherText: null, freeText: null, source: 'owner', answeredAt: 'x' } })
+    const [next] = reuseDecisions([item()], [{ triageId: 'tr1', planVersion: 1, itemHash: 'h1', decision: previous }])
+    expect(next!.decision).toMatchObject({ status: 'answered', answer: { optionIds: ['o2'], source: 'reused' } })
+  })
+  it('item que aplica uma decisão anterior (previousDecisionId) não ganha card', () => {
+    const [next] = reuseDecisions([item({ hash: 'novo' })], [{ triageId: 'tr1', planVersion: 1, itemHash: 'h1', decision: decision() }], new Map([['I1', 'd-I1']]))
+    expect(next).toMatchObject({ decision: null, decidedIn: 1 })
+  })
+})
+
+describe('D10: desvios', () => {
+  it('"Aprovar e seguir" só sem desvio pedindo mudança; "Enviar ao planejador" com todos respondidos e alguma mudança', () => {
+    const kept = deviationCounts([hunk({ answer: { answer: 'keep', text: null, answeredAt: 'x' } })])
+    expect(canApproveDeviations(kept)).toBe(true)
+    expect(canReplanDeviations(kept)).toBe(false)
+    const reverted = deviationCounts([hunk({ answer: { answer: 'revert', text: null, answeredAt: 'x' } }), hunk({ id: 'H2', answer: null })])
+    expect(canApproveDeviations(reverted)).toBe(false)
+    expect(canReplanDeviations(reverted)).toBe(false)
+    expect(canReplanDeviations(deviationCounts([hunk({ answer: { answer: 'other', text: 'faça X', answeredAt: 'x' } })]))).toBe(true)
+  })
+})
+
+describe('textos do redator, do planejador e do PR', () => {
+  it('divisão e cards do redator (ids estáveis, recomendada pelo índice, card inválido descartado)', () => {
+    expect(parseSplit('{"items":[{"excerpt":"a","summary":"b"}]}')).toEqual([{ excerpt: 'a', summary: 'b', previousDecisionId: null }])
+    const cards = parseCards('{"cards":[{"id":"I1","question":"Qual?","kind":"single","options":[{"label":"A"},{"label":"B"}],"recommended":[1]},{"id":"I2","question":"Só uma","kind":"single","options":[{"label":"A"}]}]}')
+    expect(cards.get('I1')).toMatchObject({ id: 'd-I1', options: [{ id: 'o1' }, { id: 'o2' }], recommendedIds: ['o2'] })
+    expect(cards.has('I2')).toBe(false)
+  })
+  it('decisões ao planejador trazem pergunta, trecho, o que o plano adotava e a resposta', () => {
+    const text = decisionsFeedback([item({ decision: decision({ answer: { optionIds: ['o2'], otherText: null, freeText: null, source: 'owner', answeredAt: 'x' } }) })])
+    expect(text).toContain('Qual escopo?')
+    expect(text).toContain('O plano adotava: api:v1:x')
+    expect(text).toContain('Resposta do dono: api:v1:*')
+  })
+  it('desvios ao planejador trazem arquivo, linhas e a decisão do dono', () => {
+    const text = deviationsFeedback([hunk({ answer: { answer: 'revert', text: 'volte ao plano', answeredAt: 'x' } })])
+    expect(text).toContain('src/a.ts (L1–2)')
+    expect(text).toContain('Reverter ao plano — volte ao plano')
+  })
+  it('Revisão humana: desvios e trechos de nota alta, da maior nota para a menor, e a seção do PR', () => {
+    const items = humanReviewItems([hunk({ cls: 'ok', score: 20 }), hunk({ id: 'H2', file: 'src/b.ts', cls: 'flag', score: 75 }), hunk({ id: 'H3', cls: 'carried', score: 95 })], 70)
+    expect(items.map((entry) => [entry.file, entry.score, entry.deviation])).toEqual([['src/a.ts', 95, true], ['src/b.ts', 75, false]])
+    expect(humanReviewPrSection(items)).toContain('## Revisão humana')
+    expect(humanReviewPrSection([])).toBe('')
+  })
+})

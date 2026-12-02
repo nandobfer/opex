@@ -24,6 +24,7 @@ const SETTINGS_KEYS: Record<AiTab, readonly string[]> = {
     "refinar-tarefa": ["task-refinement"],
     "desenvolvimento-agentico": ["agentic-dev"],
     "agente-arquiteto": ["architect-agent"],
+    "agente-sentinela": ["sentinel-agent"],
     "agente-adversario": ["adversarial-agent"],
     "revisao-pr": ["pr-review"],
     "agente-mentor": ["adversarial-mentor"],
@@ -37,6 +38,8 @@ const REQUIREMENTS: Partial<Record<AiTab, AiAgentRequirements>> = {
     "agente-maddox": { opencodeOnly: true },
     orcamentista: { allowJev: true },
     catalogador: { allowJev: true },
+    // Agente Sentinela (OPE-232): o JEV pode dar a nota (o redator é modelo de texto).
+    "agente-sentinela": { allowJev: true },
     "refinar-tarefa": { opencodeOnly: true },
     "desenvolvimento-agentico": { opencodeOnly: true },
     "agente-adversario": { opencodeOnly: true },

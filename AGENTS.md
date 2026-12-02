@@ -219,6 +219,10 @@ sem pedido explícito.
   (`{ reorgId }`) em `private-app` — execuções (o aprendizado na conclusão da mesa, OPE-165: na fila, ao
   iniciar, avançar, concluir e falhar; alimenta a aba "Aprendizado" da mesa) e reorganização do acervo (ver
   `aicontext/modules/adversarial-agent.md`, "Agente Mentor" e "Reorganização do acervo").
+- Agente Sentinela (OPE-232): `sentinel-updated` (`{ workbenchId, kind: "triage" | "review", id }`) em
+  `private-app` a cada triagem do plano ou conferência de desvios criada, concluída ou respondida, e
+  `sentinel-calibration-updated` (`{ id }`) em `private-app` a cada passo da calibração do limiar (ver
+  `aicontext/modules/sentinel-agent.md`).
 - Métricas dos agentes: `agent-metrics-updated` (`{ agents }`) em `private-app` quando a rotina
   `agent-usage-daily` grava execuções ou resumos; as páginas `/agente-<nome>` também reagem aos eventos
   que já existem de cada agente (ver `aicontext/modules/agent-metrics.md`).

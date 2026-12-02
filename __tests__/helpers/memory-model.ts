@@ -42,6 +42,11 @@ function getPath(doc: Doc, path: string): unknown {
     const parts = path.split(".")
     let current: unknown = doc
     for (let index = 0; index < parts.length; index++) {
+        // Índice numérico (`plans.2`): o elemento daquela posição, como no Mongo.
+        if (Array.isArray(current) && /^\d+$/.test(parts[index]!)) {
+            current = current[Number(parts[index])]
+            continue
+        }
         if (Array.isArray(current)) {
             const rest = parts.slice(index).join(".")
             return current.flatMap((item) => {
@@ -198,15 +203,15 @@ export function memoryModel() {
             const found = docs.find((doc) => matches(doc, filter))
             if (found) {
                 applyUpdate(found, update, false)
-                return { upsertedCount: 0, modifiedCount: 1 }
+                return { matchedCount: 1, upsertedCount: 0, modifiedCount: 1 }
             }
             if (options?.upsert) {
                 const doc: Doc = { _id: fakeId(), ...Object.fromEntries(Object.entries(filter).filter(([, value]) => typeof value !== "object" || value === null)) }
                 applyUpdate(doc, update, true)
                 docs.push(doc)
-                return { upsertedCount: 1, modifiedCount: 0 }
+                return { matchedCount: 0, upsertedCount: 1, modifiedCount: 0 }
             }
-            return { upsertedCount: 0, modifiedCount: 0 }
+            return { matchedCount: 0, upsertedCount: 0, modifiedCount: 0 }
         },
         updateMany: async (filter: Doc, update: Doc) => {
             const found = docs.filter((item) => matches(item, filter))

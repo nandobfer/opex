@@ -184,6 +184,12 @@ function blocksOf(events: readonly TranscriptEvent[]): Block[] {
                 blocks.push({ kind: "verdict", keep: true, text: [`[Veredito do Adversário · rodada ${str(event.round)}: ${str(event.outcome)}] ${str(event.summary)}`, ...lines].join("\n") })
                 break
             }
+            case "sentinel-triage":
+                blocks.push({ kind: "verdict", keep: true, text: `[Agente Sentinela · triagem do plano v${str(event.planVersion)}: ${str(event.total)} decisão(ões) do dono, ${str(event.pending)} sem resposta]` })
+                break
+            case "sentinel-deviations":
+                blocks.push({ kind: "verdict", keep: true, text: `[Agente Sentinela · conferência de desvios: ${str(event.deviations)} desvio(s), ${str(event.flagged)} trecho(s) sinalizado(s)]` })
+                break
             default:
                 // reasoning, tool-progress, pr-watch-step, form-closed: sem conteúdo para a lição.
                 break

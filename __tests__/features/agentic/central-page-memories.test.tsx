@@ -48,9 +48,9 @@ describe('página da central: aba Memórias (OPE-97)', () => {
     expect(screen.queryByRole('button', { name: /Salvar/ })).toBeNull()
   })
 
-  it('a aba fica entre Instruções e Logs', () => {
+  it('a aba fica depois de Sentinela e antes de Logs', () => {
     render(<CentralPage id={CENTRAL} />)
     const tabs = screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())
-    expect(tabs.slice(tabs.indexOf('Instruções'), tabs.indexOf('Instruções') + 3)).toEqual(['Instruções', 'Memórias', 'Logs'])
+    expect(tabs.slice(tabs.indexOf('Instruções'), tabs.indexOf('Instruções') + 4)).toEqual(['Instruções', 'Sentinela', 'Memórias', 'Logs'])
   })
 })
