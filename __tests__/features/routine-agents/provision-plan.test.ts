@@ -34,6 +34,11 @@ describe('parseExtraChannelPlan com canais bloqueados', () => {
   it('sem bloqueados o comportamento é o de sempre', () => {
     expect(parseExtraChannelPlan(answer, existing, [], [], L).items).toHaveLength(4)
   })
+
+  it('lê o JSON com crases dentro das strings, em cerca ```json (OPE-239)', () => {
+    const text = '```json\n' + JSON.stringify({ subscribe: [{ channel: 'vagas/empresa-x', reason: 'cita ```ts e `}`' }], create: [] }) + '\n```'
+    expect(parseExtraChannelPlan(text, existing, [], [], L).items.map((item) => item.channel)).toEqual(['vagas/empresa-x'])
+  })
 })
 
 describe('extraChannelPrompt com canais bloqueados', () => {

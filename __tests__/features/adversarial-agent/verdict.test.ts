@@ -33,6 +33,13 @@ describe('parseReviewOutput', () => {
     expect(parsed.previous).toEqual([{ id: 'F0', status: 'resolved', note: '' }])
   })
 
+  it('lê o bloco final com achado que cita código com cerca (objeto aninhado, OPE-239)', () => {
+    const output = ['Resumo.', '```json', JSON.stringify({ summary: 'Cerca ```ts no achado', findings: [finding({ evidence: '```ts\nif (x) { save() }\n```' })], previous: [] }), '```'].join('\n')
+    const parsed = parseReviewOutput(output)!
+    expect(parsed.summary).toBe('Cerca ```ts no achado')
+    expect(parsed.findings[0]!.evidence).toBe('```ts\nif (x) { save() }\n```')
+  })
+
   it('sem JSON é null (a rodada falha)', () => {
     expect(parseReviewOutput('Achei problemas, mas esqueci o formato.')).toBeNull()
   })

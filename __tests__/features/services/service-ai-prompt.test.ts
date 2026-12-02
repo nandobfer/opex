@@ -36,6 +36,10 @@ describe("parseServiceAi", () => {
         expect(parseServiceAi('Claro!\n```json\n{"title":"Ajuste","summary":"Correção"}\n```')).toEqual({ title: "Ajuste", summary: "Correção" })
     })
 
+    it("lê o JSON com crases dentro das strings (OPE-239)", () => {
+        expect(parseServiceAi('```json\n{"title":"Ajuste","summary":"Corrige o bloco ```ts do relatório"}\n```')).toEqual({ title: "Ajuste", summary: "Corrige o bloco ```ts do relatório" })
+    })
+
     it("devolve null quando não há JSON válido", () => {
         expect(parseServiceAi("sem json aqui")).toBeNull()
         expect(parseServiceAi('{"outra":"chave"}')).toEqual({ title: null, summary: null })

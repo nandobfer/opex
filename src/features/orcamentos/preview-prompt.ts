@@ -1,5 +1,6 @@
 import { TASK_PRIORITY_LABELS, TASK_TYPE_LABELS, TASK_TYPES, type TaskType } from "@/features/tasks/constants"
 import type { JevQuestion } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
+import { extractModelJsonText } from "@/lib/ai/model-json"
 import { draftEstimateSchema, draftPreviewSchema, type DraftPreview } from "./schemas"
 
 /**
@@ -212,15 +213,9 @@ export function mapJevEstimateScore(score: number): number {
 export const TASK_TYPE_LABEL_LIST = TASK_TYPES.map((type) => TASK_TYPE_LABELS[type])
 export const TASK_PRIORITY_LABEL_LIST = TASK_PRIORITY_LABELS
 
-/** Extrai o primeiro objeto JSON do texto (aceita cercas de código ```json). */
+/** Trecho do primeiro objeto JSON do texto (cercas ```json e crases dentro das strings, OPE-239). */
 export function extractJsonObject(text: string): string | null {
-    const segments = text.includes("```") ? text.split("```") : [text]
-    for (const segment of segments) {
-        const start = segment.indexOf("{")
-        const end = segment.lastIndexOf("}")
-        if (start !== -1 && end > start) return segment.slice(start, end + 1)
-    }
-    return null
+    return extractModelJsonText(text, { from: "first" })
 }
 
 /** Valida a saída da IA contra o schema da prévia; `null` quando não for JSON válido. */

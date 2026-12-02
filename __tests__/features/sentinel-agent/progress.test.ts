@@ -105,8 +105,8 @@ describe('D10: desvios', () => {
 
 describe('textos do redator, do planejador e do PR', () => {
   it('divisão e cards do redator (ids estáveis, recomendada pelo índice, card inválido descartado)', () => {
-    expect(parseSplit('{"items":[{"excerpt":"a","summary":"b"}]}')).toEqual([{ excerpt: 'a', summary: 'b', previousDecisionId: null }])
-    const cards = parseCards('{"cards":[{"id":"I1","question":"Qual?","kind":"single","options":[{"label":"A"},{"label":"B"}],"recommended":[1]},{"id":"I2","question":"Só uma","kind":"single","options":[{"label":"A"}]}]}')
+    expect(parseSplit('{"items":[{"excerpt":"a","summary":"b"}]}')).toEqual({ items: [{ excerpt: 'a', summary: 'b', previousDecisionId: null }] })
+    const { cards } = parseCards('{"cards":[{"id":"I1","question":"Qual?","kind":"single","options":[{"label":"A"},{"label":"B"}],"recommended":[1]},{"id":"I2","question":"Só uma","kind":"single","options":[{"label":"A"}]}]}')
     expect(cards.get('I1')).toMatchObject({ id: 'd-I1', options: [{ id: 'o1' }, { id: 'o2' }], recommendedIds: ['o2'] })
     expect(cards.has('I2')).toBe(false)
   })

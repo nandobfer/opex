@@ -169,6 +169,17 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
   formato ou desvio omitido na resposta) **não** falha a conferência. O desvio fica com `explanation: null`, o card
   mostra só o código e a `note` ganha "O redator não explicou N desvio(s); esses cards mostram só o código.", que
   sai como `warn` na Saída da IA. Só o cancelamento da mesa é relançado.
+- **Leitura do JSON do redator e da nota** (OPE-239): `parseSplit`, `parseCards`, `parseExplanations` e
+  `parseTextScores` leem pelo `parseModelJson` de `src/lib/ai/model-json.ts` (ver `aicontext/modules/ai.md`,
+  "Leitura do JSON das respostas dos modelos"). Como o `excerpt` copia o plano literalmente, as strings trazem
+  cercas de código ("bloco ```diff"), chaves soltas e escapes; a leitura antiga quebrava o texto em ``` e a triagem
+  falhava com a lista válida. Prefixos antes do JSON (a marcação de mensagem do Magic Context do OpenCode do host)
+  são tolerados. As 4 crases (````json) da Saída da IA são só da exibição (`stepOpening`/`stepClosing`), não fazem
+  parte da resposta lida. Sem a lista de itens, a triagem falha com o motivo na mensagem — "O redator do Agente
+  Sentinela respondeu sem a lista de itens do plano (resposta sem JSON | JSON inválido | JSON fora do formato
+  esperado)" — e o `log.warn` registra só o diagnóstico (`reason`, `candidates`, `invalid`, `issues` como
+  `caminho:código` do Zod e o tamanho da resposta), nunca o texto. Cards, explicações e notas sem formato também
+  registram o diagnóstico antes de seguir com a reserva (card livre, desvio sem explicação, item sem nota).
 - **Leitura do diff** (`server/host-shell.ts`, revisão da prévia): o `runOpencodeShell` da lib lê só os
   primeiros **20.000 caracteres** da saída (e faz `trim`); o diff da OPE-234 (52.982) chegava cortado no meio de um
   trecho e a conferência falhava inteira ("a saída do git diff não pôde ser lida"). `runHostCommandFull` lê a

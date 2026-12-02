@@ -449,6 +449,27 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
   `inputTokens` sem cache no OpenCode de sessão. Detalhe ausente é `null`; zero explícito é preservado,
   inclusive quando o servidor OpenCode já converteu ausência em zero. Não há estimativa de tokens históricos.
 
+## Leitura do JSON das respostas dos modelos (`src/lib/ai/model-json.ts`, OPE-239)
+
+Módulo puro e único ponto para tirar um objeto JSON do texto de um modelo. Ele varre o texto e procura objetos
+`{…}` com chaves balanceadas, contando chaves **só fora das strings** (respeita `\"`, `\\` e escapes encadeados).
+Com isso lê o JSON puro, dentro de cerca ```json (3 ou 4 crases), com texto antes ou depois (ex.: a marcação de
+mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dentro das strings**.
+
+- Um objeto que fecha e passa no `JSON.parse` vira candidato, e a varredura segue depois dele (os objetos internos
+  não contam). Um trecho que não fecha ou não passa conta como inválido, e a varredura segue no `{` seguinte.
+- `from: "first"`: primeiro objeto de nível superior (Sentinela, Orçamentos, Serviços, Tags, provisionamento dos
+  rotineiros). `from: "last"`: último objeto, o bloco final da resposta (`extractJsonBlock` de
+  `agentic/prompts.ts`: workflow da mesa, Adversário, revisão de PR, descritivo de plugin, Mentor).
+- `extractModelJson` devolve o valor, `extractModelJsonText` o trecho cru e `parseModelJson(text, schema)` o primeiro
+  candidato que valida no schema ou o diagnóstico: `no-json` (nenhum objeto), `invalid-json` (só trechos inválidos;
+  inclui o JSON truncado, mesmo que itens internos completos sejam lidos) e `schema` (JSON lido fora do formato).
+  O diagnóstico traz só contagens e `caminho:código` do Zod, nunca o texto nem valores; os rótulos pt-BR ficam em
+  `MODEL_JSON_PROBLEM_LABELS`.
+- **Regra:** extrator novo usa este módulo. Nunca quebre o texto em ``` nem pegue "do primeiro `{` ao último `}`"
+  de um pedaço: as respostas citam código dentro das strings. Os extratores que já leem o objeto externo inteiro
+  (`outerJson`, `writerJson`, `architect-agent/parse.ts`, `opex-agent/title.ts`) ficaram como estavam (D2).
+
 ## OpenCode Go (`opencode-go`, OPE-154)
 
 - **O que é**: gateway de inferência da assinatura OpenCode Go. O Opex chama a API do gateway com a

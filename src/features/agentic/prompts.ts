@@ -2,6 +2,7 @@ import type { CiFailure } from "./ci"
 import { PLUGIN_BASE_BRANCH } from "./plugin-flow"
 import type { AgentRole } from "./constants"
 import { backupExistsCommand, shellQuote } from "./preview-backup"
+import { extractModelJson } from "@/lib/ai/model-json"
 import { previewMarkerEnv } from "@/lib/preview-marker"
 import type { CentralConfig } from "./schemas"
 
@@ -523,20 +524,9 @@ export function cleanupPrompt(
     return [intro, ...steps, `- ${JSON_RULE} Formato: {"ok": true} ou {"ok": false, "error": "motivo"}.`].join("\n")
 }
 
-/** Último bloco ```json``` (ou o último objeto `{…}`) do texto, já interpretado. */
+/** Último objeto JSON de nível superior do texto (o bloco ```json``` final), já interpretado (OPE-239). */
 export function extractJsonBlock(text: string): unknown {
-    const fenced = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((match) => match[1]!.trim())
-    const candidates = fenced.reverse()
-    const lastBrace = text.lastIndexOf("{")
-    if (lastBrace >= 0) candidates.push(text.slice(lastBrace).replace(/`+\s*$/, "").trim())
-    for (const candidate of candidates) {
-        try {
-            return JSON.parse(candidate)
-        } catch {
-            // tenta o próximo
-        }
-    }
-    return null
+    return extractModelJson(text, { from: "last" })
 }
 
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)/g
