@@ -12,11 +12,16 @@ import { DecisionList, DecisionListSkeleton } from "./DecisionList"
 import { DeviationList } from "./DeviationList"
 import { HumanReviewCard } from "./HumanReviewCard"
 
-/** A aba "Sentinela (N)" aparece quando o Sentinela se aplica à mesa ou já avaliou algo nela; N = decisões/desvios pendentes. */
-export function useSentinelTab(workbench: WorkbenchDto): { visible: boolean; count: number } {
+/**
+ * A aba "Sentinela (N)" aparece quando o Sentinela se aplica à mesa ou já avaliou algo nela; N = execuções do
+ * Sentinela na mesa (triagens + conferências, OPE-235), em tempo real pelo `sentinel-updated` (a avaliação conta
+ * desde que começa).
+ */
+export function useSentinelTab(workbench: Pick<WorkbenchDto, "id" | "sentinel">): { visible: boolean; count: number } {
     const summary = workbench.sentinel
     const visible = Boolean(summary && (summary.applies || summary.triage || summary.review))
-    const count = (summary?.triage?.pending ?? 0) + (workbench.stage === "sentinel_blocked" ? (summary?.review?.pending ?? 0) : 0)
+    const query = useWorkbenchSentinel(workbench.id, visible)
+    const count = (query.data?.triages.length ?? 0) + (query.data?.reviews.length ?? 0)
     return { visible, count }
 }
 

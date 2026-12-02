@@ -1,6 +1,7 @@
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { loggerFor } from "@/lib/logger"
-import { sentinelModelChain, type SentinelModelPart, type SentinelSettings } from "../schemas"
+import { SENTINEL_AGENT_LABEL, stepClosing, stepOpening, type SentinelTextSink } from "../output"
+import { modelRefLabel, sentinelModelChain, type SentinelModelPart, type SentinelSettings } from "../schemas"
 import type { ModelSwitch } from "../types"
 
 export const log = loggerFor({ module: "sentinel-agent" })
@@ -23,33 +24,47 @@ export interface SentinelCall {
     jevFeature: string
     subject: string
     signal?: AbortSignal
+    /** Saída ao vivo na mesa (OPE-235); sem ela (calibração), nada é publicado. */
+    onText?: SentinelTextSink
 }
 
 /** Chamadas da corrente de uma parte (principal + fallbacks, D12) com o consumo e o prazo da avaliação. */
-export function sentinelCalls(settings: SentinelSettings, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal">): SentinelCall[] {
+export function sentinelCalls(settings: SentinelSettings, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal" | "onText">): SentinelCall[] {
     return sentinelModelChain(settings, part).map((ref) => ({ ...ref, timeoutSeconds: settings.timeoutSeconds, ...base }))
 }
 
 export const callSignal = (call: Pick<SentinelCall, "signal" | "timeoutSeconds">) =>
     call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(call.timeoutSeconds * 1000)]) : AbortSignal.timeout(call.timeoutSeconds * 1000)
 
-/** Gera texto pelo provedor configurado (`streamAi`, import sob demanda) e soma o custo; lança na falha. */
-export async function generateText(call: SentinelCall, request: { instructions: string; prompt: string }, usage: SentinelUsage): Promise<string> {
+/**
+ * Gera texto pelo provedor configurado (`streamAi`, import sob demanda) e soma o custo; lança na falha. Com
+ * `call.onText`, a chamada vira um bloco ao vivo na Saída da IA (`step` é o título); o bloco sempre fecha.
+ */
+export async function generateText(call: SentinelCall, request: { instructions: string; prompt: string; step?: string }, usage: SentinelUsage): Promise<string> {
     const { streamAi } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/stream")
+    const emit = call.onText
     let text = ""
-    for await (const event of streamAi({
-        provider: call.provider,
-        model: call.model,
-        variant: call.variant,
-        instructions: request.instructions,
-        prompt: request.prompt,
-        title: "Agente Sentinela",
-        signal: callSignal(call),
-        consumption: { origin: call.origin, subject: call.subject },
-    })) {
-        if (event.type === "delta") text += event.text
-        if (event.type === "error") throw new Error(event.message)
-        if (event.type === "done") usage.costUsd += event.usage.costUsd ?? 0
+    if (emit) emit(stepOpening(request.step ?? SENTINEL_AGENT_LABEL, modelRefLabel(call)))
+    try {
+        for await (const event of streamAi({
+            provider: call.provider,
+            model: call.model,
+            variant: call.variant,
+            instructions: request.instructions,
+            prompt: request.prompt,
+            title: "Agente Sentinela",
+            signal: callSignal(call),
+            consumption: { origin: call.origin, subject: call.subject },
+        })) {
+            if (event.type === "delta") {
+                text += event.text
+                if (emit && event.text) emit(event.text)
+            }
+            if (event.type === "error") throw new Error(event.message)
+            if (event.type === "done") usage.costUsd += event.usage.costUsd ?? 0
+        }
+    } finally {
+        if (emit) emit(stepClosing())
     }
     return text
 }

@@ -29,6 +29,15 @@ export function sentinelCanApply(sentinel: WorkbenchSentinelDto | null, planVers
     return Boolean(triage && triage.state === "done" && triage.planVersion === planVersion && triage.outcome !== "applied" && triage.pending === 0 && triage.differs > 0)
 }
 
+/**
+ * "Tentar a triagem novamente" disponível (OPE-235): o Sentinela se aplica à central e a triagem mais recente é da
+ * versão vigente e falhou. A barra da mesa e a guarda do servidor (`sentinelRetriage`) usam esta regra.
+ */
+export function sentinelCanRetriage(sentinel: WorkbenchSentinelDto | null | undefined, planVersion: number): boolean {
+    const triage = sentinel?.triage
+    return Boolean(sentinel?.applies && triage && planVersion > 0 && triage.planVersion === planVersion && triage.state === "failed")
+}
+
 type GateWorkbench = Pick<WorkbenchDto, "stage" | "runState" | "slotQueue" | "plans">
 
 /**

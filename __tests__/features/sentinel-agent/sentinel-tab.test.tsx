@@ -1,14 +1,17 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, renderHook, screen } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
 /** Aba "Sentinela (N)" da mesa (OPE-232, D2): triagem, desvios e a Revisão humana, com skeleton, vazio e erro. */
 
-const query = vi.hoisted(() => ({ current: {} as Record<string, unknown> }))
+const query = vi.hoisted(() => ({ current: {} as Record<string, unknown>, calls: [] as unknown[][] }))
 vi.mock('@/features/sentinel-agent/hooks/useSentinel', () => ({
-  useWorkbenchSentinel: () => query.current,
+  useWorkbenchSentinel: (...args: unknown[]) => {
+    query.calls.push(args)
+    return query.current
+  },
   useAnswerDecision: () => ({ mutate: vi.fn(), isPending: false }),
   useAnswerDeviation: () => ({ mutate: vi.fn(), isPending: false }),
   useSentinelRealtime: () => undefined,
@@ -91,10 +94,19 @@ const review: SentinelReviewDto = {
 }
 
 describe('aba Sentinela', () => {
-  it('a aba aparece com o Sentinela aplicado (ou com avaliação) e conta as pendências', () => {
-    const visible = useSentinelTab(workbench('plan_review', { applies: true, triage: { id: 'tr2', planVersion: 2, state: 'done', outcome: 'review', total: 3, pending: 2, differs: 0 }, review: null }))
-    expect(visible).toEqual({ visible: true, count: 2 })
-    expect(useSentinelTab(workbench('plan_review', { applies: false, triage: null, review: null })).visible).toBe(false)
+  it('a aba aparece com o Sentinela aplicado (ou com avaliação) e conta as execuções: triagens + conferências (OPE-235)', () => {
+    // Tudo respondido (a recomendada conta como resposta, D8): antes a aba ficava em "Sentinela (0)".
+    query.current = { isPending: false, isError: false, data: { triages: [triage, { ...triage, id: 'tr3', state: 'failed' }], reviews: [review], humanReview: [] } }
+    const summary = { applies: true, triage: { id: 'tr3', planVersion: 2, state: 'failed', outcome: 'failed', total: 0, pending: 0, differs: 0 }, review: null }
+    expect(renderHook(() => useSentinelTab(workbench('plan_review', summary))).result.current).toEqual({ visible: true, count: 3 })
+  })
+
+  it('carregando: conta 0; sem o Sentinela nem avaliação, a aba some e a consulta fica desligada', () => {
+    query.current = { isPending: true }
+    expect(renderHook(() => useSentinelTab(workbench('plan_review', { applies: true, triage: null, review: null }))).result.current).toEqual({ visible: true, count: 0 })
+    query.calls.length = 0
+    expect(renderHook(() => useSentinelTab(workbench('plan_review', { applies: false, triage: null, review: null }))).result.current.visible).toBe(false)
+    expect(query.calls.at(-1)).toEqual(['w1', false])
   })
 
   it('carregando: skeleton com a estrutura dos cards', () => {

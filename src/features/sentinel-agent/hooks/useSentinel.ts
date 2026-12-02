@@ -152,12 +152,13 @@ export function useAnswerDeviation(workbenchId: string) {
     })
 }
 
-export type SentinelAction = { action: "sentinel-apply" } | { action: "sentinel-replan" } | { action: "sentinel-skip" } | { action: "sentinel-approve"; deviationIds?: string[] }
+export type SentinelAction = { action: "sentinel-apply" } | { action: "sentinel-replan" } | { action: "sentinel-skip" } | { action: "sentinel-retriage" } | { action: "sentinel-approve"; deviationIds?: string[] }
 
 const ACTION_TOASTS: Record<SentinelAction["action"], string> = {
     "sentinel-apply": "Decisões enviadas ao planejador",
     "sentinel-replan": "Decisões dos desvios enviadas ao planejador",
     "sentinel-skip": "Seguindo sem o Agente Sentinela",
+    "sentinel-retriage": "Refazendo a triagem do Agente Sentinela",
     "sentinel-approve": "Desvios aprovados",
 }
 

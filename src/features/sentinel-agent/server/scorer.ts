@@ -1,4 +1,5 @@
 import { SCORE_CONCURRENCY } from "../constants"
+import { jevBatchDone, jevBatchStart, scoreStepTitle } from "../output"
 import { scoreInstructions } from "../prompt"
 import { buildJevScoreQuestions, parseJevScore, parseTextScores, type ScoreResult } from "../score"
 import { callSignal, generateText, log, mapLimited, type SentinelCall, type SentinelUsage } from "./generate"
@@ -33,8 +34,16 @@ const BATCH = 15
 
 type BatchRaw = { kind: "jev"; answers: Map<string, Parameters<typeof parseJevScore>[0] | null> } | { kind: "text"; text: string }
 
-async function askBatch(call: SentinelCall, batch: readonly ScoreEntry[], options: ScoreOptions, usage: SentinelUsage): Promise<BatchRaw> {
+/** Lote atual e total (título do bloco ao vivo na Saída da IA, OPE-235). */
+interface BatchPosition {
+    index: number
+    total: number
+}
+
+async function askBatch(call: SentinelCall, batch: readonly ScoreEntry[], options: ScoreOptions, usage: SentinelUsage, position: BatchPosition): Promise<BatchRaw> {
     if (call.provider === "jev") {
+        // O JEV não gera texto: a saída ao vivo mostra o andamento do lote.
+        call.onText?.(jevBatchStart(position.index, position.total, batch.length))
         const { askJevSystemOne } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/jev")
         const questions = buildJevScoreQuestions({ topics: options.topics, deviation: options.deviation })
         const answers = new Map<string, Parameters<typeof parseJevScore>[0] | null>()
@@ -55,23 +64,26 @@ async function askBatch(call: SentinelCall, batch: readonly ScoreEntry[], option
             },
             call.signal,
         )
+        call.onText?.(jevBatchDone([...answers.values()].filter((value) => value !== null).length, batch.length))
         // Lote inteiro sem resposta: falha do provedor (troca para o próximo modelo da corrente).
         if (batch.length && [...answers.values()].every((value) => value === null)) throw firstError ?? new Error("O JEV não respondeu")
         return { kind: "jev", answers }
     }
     const instructions = scoreInstructions({ topics: options.topics, deviation: options.deviation, extra: options.extra })
     const prompt = [options.context, "# Itens", ...batch.map((entry) => `## ${entry.id}\n${entry.text}`)].join("\n\n")
-    return { kind: "text", text: await generateText(call, { instructions, prompt }, usage) }
+    return { kind: "text", text: await generateText(call, { instructions, prompt, step: scoreStepTitle(options.deviation, position.index, position.total) }, usage) }
 }
 
 export async function scoreEntries(chain: readonly SentinelCall[], entries: readonly ScoreEntry[], options: ScoreOptions, usage: SentinelUsage, signal?: AbortSignal): Promise<Map<string, ScoreResult | null>> {
     const scores = new Map<string, ScoreResult | null>()
     if (!entries.length) return scores
     let exhausted: string | null = null
+    const total = Math.ceil(entries.length / BATCH)
     for (let start = 0; start < entries.length; start += BATCH) {
         const batch = entries.slice(start, start + BATCH)
+        const position = { index: start / BATCH + 1, total }
         try {
-            const { value } = await runSentinelChain("scorer", chain, usage, (call) => askBatch(call, batch, options, usage), signal)
+            const { value } = await runSentinelChain("scorer", chain, usage, (call) => askBatch(call, batch, options, usage, position), signal)
             if (value.kind === "jev") {
                 for (const entry of batch) {
                     const answers = value.answers.get(entry.id)

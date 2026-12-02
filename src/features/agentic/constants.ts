@@ -85,6 +85,8 @@ export const PENDING_TURN_ACTIONS = [
     "sentinel-apply",
     "sentinel-approve",
     "sentinel-replan",
+    /** OPE-235: refazer a triagem do plano que falhou (Plano pronto). */
+    "sentinel-retriage",
     /** Refinamento na mesa (OPE-137): saídas de "Especificação pronta". */
     "generate-plan",
     "continue-refinement",
@@ -111,6 +113,7 @@ export const PENDING_TURN_LABELS: Record<PendingTurnAction, string> = {
     "sentinel-apply": "Aplicar decisões e revisar o plano",
     "sentinel-approve": "Seguir com os desvios aprovados",
     "sentinel-replan": "Enviar decisões ao planejador",
+    "sentinel-retriage": "Tentar a triagem novamente",
     "generate-plan": "Gerar o plano",
     "continue-refinement": "Continuar o refinamento",
     "restart-refinement": "Recomeçar o refinamento",

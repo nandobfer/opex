@@ -150,6 +150,31 @@ describe('triagem do plano', () => {
     expect(await runPlanTriage({ workbench, settings, policy, planVersion: 2, planText: PLAN, autoImplement: true })).toMatchObject({ kind: 'review' })
   })
 
+  it('OPE-235: com `onText`, cada chamada do redator vira um bloco ao vivo (divisão e cards) e o custo volta no resultado', async () => {
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.queue.push(cards([{ id: 'I1', question: 'Qual botão?', kind: 'single', options: [{ label: 'A' }, { label: 'B' }], recommended: [0] }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(90)]]))
+    const chunks: string[] = []
+    const result = await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: false, onText: (text) => chunks.push(text) })
+    const output = chunks.join('')
+    expect(output).toContain('**Dividindo o plano em itens** · `anthropic/claude-haiku`')
+    expect(output).toContain('**Redigindo os cards de decisão**')
+    expect(output).toContain('"summary":"Botão"')
+    expect(output.indexOf('Dividindo')).toBeLessThan(output.indexOf('Redigindo'))
+    // A cadeia do redator leva o mesmo destino até quem dá a nota.
+    expect((mocks.score.mock.calls[0]![0] as { onText?: unknown }[])[0]!.onText).toBeTypeOf('function')
+    expect(result.costUsd).toBeCloseTo(0.02)
+  })
+
+  it('OPE-235: falha do redator fecha o bloco e o custo segue no resultado da falha', async () => {
+    mocks.failRedator = true
+    const chunks: string[] = []
+    const result = await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: false, onText: (text) => chunks.push(text) })
+    expect(result.kind).toBe('failed')
+    expect(result.costUsd).toBe(0)
+    expect(chunks.at(-1)).toBe('\n````\n')
+  })
+
   it('a versão nova reaproveita a resposta do mesmo trecho', async () => {
     mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
     mocks.queue.push(cards([{ id: 'I1', question: 'Qual botão?', kind: 'single', options: [{ label: 'A' }, { label: 'B' }], recommended: [0] }]))
@@ -194,6 +219,16 @@ describe('conferência de desvios', () => {
     const flagged = await runDeviationReview({ workbench, settings, policy: { ...policy, deviationMode: 'flag' }, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN })
     expect(flagged).toMatchObject({ kind: 'proceed', counts: { deviations: 1 } })
     expect(flagged.kind === 'proceed' && flagged.message).toContain('Só sinalizar')
+  })
+
+  it('OPE-235: com `onText`, a conferência mostra o diff lido e repassa o destino a quem dá a nota', async () => {
+    shellWith('abc123')
+    mocks.score.mockResolvedValue(new Map([['H1', scoreOf(10)]]))
+    const chunks: string[] = []
+    const result = await runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN, onText: (text) => chunks.push(text) })
+    expect(chunks.join('')).toContain('Diff lido: 1 trecho em 1 arquivo.')
+    expect((mocks.score.mock.calls[0]![0] as { onText?: unknown }[])[0]!.onText).toBeTypeOf('function')
+    expect(result.costUsd).toBe(0)
   })
 
   it('correção do Adversário avalia só desde o head já avaliado', async () => {

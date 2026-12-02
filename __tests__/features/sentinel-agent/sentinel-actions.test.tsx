@@ -74,6 +74,27 @@ describe('ações do Sentinela em "Desvios para decidir"', () => {
   })
 })
 
+describe('OPE-235: triagem que falhou em "Plano pronto"', () => {
+  const failed = (planVersion = 2): WorkbenchSentinelDto => ({ applies: true, triage: { id: 'tr2', planVersion, state: 'failed', outcome: 'failed', total: 0, pending: 0, differs: 0 }, review: null })
+  const planActions = ['implement', 'revise-plan', 'sentinel-apply', 'sentinel-retriage'] as const
+
+  it('mostra "Tentar a triagem novamente" e o clique pede a ação sem confirmação', () => {
+    mutation.mutate.mockClear()
+    render(<SentinelActions workbench={workbench(failed())} actions={[...planActions]} />)
+    expect(screen.getByText('A triagem do Agente Sentinela falhou nesta versão do plano')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Tentar a triagem novamente/ }))
+    expect(mutation.mutate).toHaveBeenCalledWith({ action: 'sentinel-retriage' })
+  })
+
+  it('triagem concluída ou de outra versão: sem o botão', () => {
+    const { unmount } = render(<SentinelActions workbench={workbench({ ...failed(), triage: { ...failed().triage!, state: 'done', outcome: 'no-decisions' } })} actions={[...planActions]} />)
+    expect(screen.queryByRole('button', { name: /Tentar a triagem novamente/ })).toBeNull()
+    unmount()
+    render(<SentinelActions workbench={workbench(failed(1))} actions={[...planActions]} />)
+    expect(screen.queryByTestId('sentinel-actions')).toBeNull()
+  })
+})
+
 describe('avaliação interrompida', () => {
   it('"Seguir sem o Sentinela" aparece quando a etapa oferece a ação', () => {
     render(<SentinelActions workbench={workbench(null, 'plan_triage')} actions={['sentinel-skip']} />)
