@@ -25,7 +25,8 @@ export function ImportAccountsDialog({ open, onOpenChange }: { open: boolean; on
         flow.reset()
         onOpenChange(false)
     }
-    const count = flow.summary.importable
+    const count = flow.summary.selected
+    const updating = flow.summary.selectedUpdate
     const canRead = flow.source === "text" && flow.text.trim() !== ""
     return (
         <Dialog open={open} onOpenChange={close}>
@@ -34,14 +35,24 @@ export function ImportAccountsDialog({ open, onOpenChange }: { open: boolean; on
                     <DialogTitle>Importar contas do OpenCode</DialogTitle>
                     <DialogDescription>
                         {flow.step === "review"
-                            ? "Confira o que vai acontecer com cada conta. Remova as que não quer importar: nada é gravado até você confirmar."
+                            ? "Clique nas contas que quer importar. Nada é gravado até você confirmar."
                             : "Envie o arquivo .json ou cole o JSON gerado pelo Exportar (ou pelo opencode auth export). As contas são listadas antes de qualquer gravação."}
                     </DialogDescription>
                 </DialogHeader>
                 <AnimatePresence mode="wait" initial={false}>
                     {flow.step === "review" ? (
                         <motion.div key="review" {...stepMotion}>
-                            <ImportReviewStep items={flow.items} removed={flow.removed} failures={flow.failure?.byId ?? new Map()} summary={flow.summary} onToggle={flow.toggle} />
+                            <ImportReviewStep
+                                items={flow.items}
+                                selected={flow.selected}
+                                renew={flow.renew}
+                                failures={flow.failure?.byId ?? new Map()}
+                                summary={flow.summary}
+                                onToggle={flow.toggleSelected}
+                                onRenewChange={flow.setRenew}
+                                onSelectAll={flow.selectAll}
+                                onClearSelection={flow.clearSelection}
+                            />
                         </motion.div>
                     ) : flow.previewing ? (
                         <motion.div key="loading" {...stepMotion}>
@@ -75,7 +86,8 @@ export function ImportAccountsDialog({ open, onOpenChange }: { open: boolean; on
                     <div className="space-y-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2.5">
                         <p className="text-xs text-muted-foreground">
                             Isso grava credenciais no OpenCode
-                            {flow.summary.update > 0 ? ` e substitui ${flow.summary.update === 1 ? "a conta marcada" : `as ${flow.summary.update} contas marcadas`} como Atualiza` : ""}.
+                            {updating > 0 ? ` e substitui ${updating === 1 ? "a conta marcada" : `as ${updating} contas marcadas`} como Atualiza` : ""}.
+                            {flow.renewing > 0 ? ` ${flow.renewing === 1 ? "1 conta será renovada" : `${flow.renewing} contas serão renovadas`} no primeiro uso.` : ""}
                         </p>
                         <div className="flex items-center gap-2">
                             <Checkbox id="opencode-import-confirm" checked={flow.confirmed} onCheckedChange={flow.setConfirmed} disabled={flow.importing || count === 0} />

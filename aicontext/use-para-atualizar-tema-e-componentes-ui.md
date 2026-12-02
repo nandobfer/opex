@@ -97,7 +97,8 @@ fundo do card (`bg-transparent`), sem o `bg-background` do botão `outline`. Hoo
 - **Um item em uso** (`ActiveItemRow`, contas do OpenCode, chaves de IA e versões de plugin): o card
   inteiro põe o item em uso; `onRename`/`onRemove` são opcionais (sem eles, sem os botões),
   `activatable={false}` desenha o card sem o botão que cobre a linha (item que não pode ser posto em
-  uso) e `badges` entram ao lado do nome.
+  uso) e `badges` entram ao lado do nome. `activeBadgeLabel` troca o texto do selo do item ativo (padrão "Em uso"; a
+  importação de contas do OpenCode usa "Selecionada" com `onDeactivate` para marcar e desmarcar).
 - **Exportar em JSON** (`JsonExportDialog`, `src/components/ui/json-export-dialog.tsx`, OPE-237): o texto num bloco
   somente leitura com **Copiar** (vira "Copiado") e **Fechar**; `loading` mostra o skeleton do bloco e `error` o
   `ErrorState` com Tentar novamente, nunca um JSON vazio. Usado na aba Visualização do Engramind e nas contas do OpenCode.

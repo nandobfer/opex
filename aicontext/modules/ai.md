@@ -810,13 +810,28 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
   - **Importar**: `OptionTabs` **Arquivo** (`FileDropzone`, um `.json`, lido na hora) ou **Colar texto** (**Ler
     contas**). JSON inválido lista os erros em pt-BR (linha/coluna do erro de sintaxe; caminho do campo, ex.
     `[1].value.key`) e não consulta o servidor; lista vazia mostra "Nenhuma conta no arquivo". Válido →
-    `POST .../import/preview { entries }` (não grava) → revisão: resumo (novas, atualizam, sem alteração, não
-    importáveis, removidas, com `AnimatedNumber`) e um card por conta (`ActiveItemRow`): provider · método, selo,
-    o que muda (só nomes: chave, tokens, nome…), "No OpenCode: «nome atual»" e **Remover da importação** /
-    **Desfazer**. Lista rolável no diálogo, virtualizada acima de 50 (`VirtualStack`). Rodapé: "Isso grava credenciais
-    no OpenCode e substitui as N contas marcadas como Atualiza", a confirmação **Entendo que as credenciais serão
-    gravadas**, Voltar, Cancelar e **Importar N contas** (novas + atualizam, sem as removidas). Confirmar envia
-    `POST .../import { entries }` só com as não removidas.
+    `POST .../import/preview { entries }` (não grava) → revisão (**D4**): **todas as contas começam desmarcadas** e
+    **clicar no card marca** a conta para importar (clicar de novo desmarca). O card é o `ActiveItemRow` no modo de
+    vários itens ativos (`onDeactivate`, `aria-pressed`): a marcada fica destacada (borda/fundo em primária, barra
+    lateral) com o selo **Selecionada** (`activeBadgeLabel`). Só Nova e Atualiza podem ser marcadas (`isSelectable`); as
+    demais ficam sem ação e esmaecidas. Cada card: provider · método, selo da situação, o que muda (só nomes: chave,
+    tokens, nome…) e "No OpenCode: «nome atual»". Resumo (`AnimatedNumber`): selecionadas, novas, atualizam, sem
+    alteração e não importáveis, com **Selecionar todas (N)** (só as importáveis) e **Limpar seleção**. Lista rolável
+    no diálogo, virtualizada acima de 50 (`VirtualStack`). Rodapé: "Isso grava credenciais no OpenCode e substitui as N
+    contas marcadas como Atualiza" (+ "N contas serão renovadas no primeiro uso"), a confirmação **Entendo que as
+    credenciais serão gravadas**, Voltar, Cancelar e **Importar N contas** (N = marcadas). Confirmar envia
+    `POST .../import { entries, renew }` só com as marcadas, na ordem do arquivo. Voltar e ler de novo recomeça
+    desmarcado.
+  - **Vencimento e renovação (D5)**: contas OAuth mostram o vencimento do **token de acesso** (`expires` do arquivo e,
+    quando a conta já existe, o do OpenCode: "expira em 05/12 às 14:30 (em 3 dias)", "venceu há 2 horas" em tom
+    destrutivo ou "não expira"; `formatTokenExpiry`). O refresh token não tem prazo no arquivo nem no OpenCode. O
+    switch **Renovar imediatamente** (só em conta importável que expira; desabilitado sem refresh token) fica acima do
+    botão do card (não alterna a seleção); ligar também marca a conta. O OpenCode (2.4.2) não tem API de renovar:
+    ele renova sozinho quando `expires !== 0 && expires <= agora + 5 min`, e `expires: 0` é "não expira". Por isso a
+    conta é gravada com `expires: 1` (`renewedValue`) e o OpenCode troca o token com o refresh na primeira chamada dela.
+    O servidor classifica com o `expires` original (senão a D3 veria a conta como mais antiga) e só depois aplica a
+    renovação (`applyRenewal`): conta que só renomearia vira troca; ids de conta não renovável ou não gravada são
+    ignorados. Use um arquivo recém-exportado: refresh tokens antigos podem ter sido trocados pelo provedor.
   - **Comparação** (`classifyImport`, no servidor, que lê o cofre pelo `credential.list`): identidade pelo mesmo id; sem
     ele, pela mesma conta no mesmo provider (`sameAccount`: chave igual; OAuth do mesmo método com o mesmo
     `metadata.accountID` quando os dois têm, senão o mesmo refresh — ou, sem refresh, o mesmo access; token vazio nunca
@@ -832,10 +847,10 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     cópia anterior é recriada (a conta nunca fica apagada; se nem a restauração passar, 502
     `OPENCODE_IMPORT_RESTORE_FAILED`). Com o opencode-multiaccount, a ordem e as contas fora de uso de antes são
     regravadas depois de toda troca, inclusive a que falhou e foi restaurada. Uma conta que falha não interrompe as outras: a resposta é 502 `OPENCODE_IMPORT_FAILED` com
-    `details { created, updated, unchanged, failed: [{ id, label, message }] }`, o diálogo continua aberto com a
-    seleção e a conta que falhou marcada. Sucesso: fecha, relê a lista e os modelos e mostra o toast "N contas gravadas
-    no OpenCode" (novas · atualizadas). Auditoria `ContaOpenCode` IMPORTAR `{ quantidade, novas, atualizadas, falhas,
-    providers }`, cache de modelos limpo uma vez e `opencode-accounts-updated` por provider alterado.
+    `details { created, updated, unchanged, renewed, failed: [{ id, label, message }] }`, o diálogo continua aberto com a
+    seleção, os switches e a conta que falhou marcada (o alerta some ao desmarcá-la). Sucesso: fecha, relê a lista e os
+    modelos e mostra o toast "N contas gravadas no OpenCode" (novas · atualizadas · renovadas). Auditoria `ContaOpenCode`
+    IMPORTAR `{ quantidade, novas, atualizadas, renovadas, falhas, providers }`, cache de modelos limpo uma vez e `opencode-accounts-updated` por provider alterado.
   - **Segurança**: o JSON só aparece no Exportar pedido pelo dono e o Copiar é ação dele; o texto colado e o arquivo
     ficam só no estado do diálogo (sem `localStorage`/URL; fechar limpa). A pré-visualização nunca devolve valores, os
     erros de validação (Zod) não ecoam o corpo, e JSON/segredos nunca vão para log, auditoria ou evento. As rotas são do

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { CredentialEntry } from "@opencode/client"
-import { classifyImport, describeJsonSyntaxError, parseExportJson, sameAccount, summarizeImport } from "@/features/opencode-accounts/import-logic"
+import { applyRenewal, classifyImport, describeJsonSyntaxError, formatTokenExpiry, isSelectable, parseExportJson, renewedValue, RENEW_EXPIRES_AT, sameAccount, summarizeImport } from "@/features/opencode-accounts/import-logic"
 import type { ExportedCredential } from "@/features/opencode-accounts/types"
 
 const key = (id: string, keyValue: string, overrides: Partial<ExportedCredential> = {}): ExportedCredential => ({ id, integrationID: "anthropic", label: id, active: false, value: { type: "key", key: keyValue }, ...overrides })
@@ -109,7 +109,7 @@ describe("comparação com as contas do OpenCode", () => {
         const [item] = classifyImport([key("cred_o", "sk-z")], current, integrations)
         expect(item!.item.status).toBe("id_conflict")
         expect(item!.action.kind).toBe("none")
-        expect(summarizeImport([item!.item], new Set())).toMatchObject({ unchanged: 0, blocked: 1, importable: 0 })
+        expect(summarizeImport([item!.item], new Set([item!.item.key]))).toMatchObject({ unchanged: 0, blocked: 1, selected: 0 })
     })
 
     it("OAuth de outra conta (outro accountID) é nova", () => {
@@ -149,16 +149,69 @@ describe("comparação com as contas do OpenCode", () => {
     })
 })
 
-describe("resumo da importação", () => {
-    it("conta por situação e tira as removidas", () => {
-        const items = [
-            { key: 0, status: "new" as const },
-            { key: 1, status: "new" as const },
-            { key: 2, status: "update" as const },
-            { key: 3, status: "unchanged" as const },
-            { key: 4, status: "duplicate" as const },
-        ]
-        expect(summarizeImport(items, new Set())).toEqual({ new: 2, update: 1, unchanged: 1, blocked: 1, removed: 0, importable: 3 })
-        expect(summarizeImport(items, new Set([0, 2]))).toEqual({ new: 1, update: 0, unchanged: 1, blocked: 1, removed: 2, importable: 1 })
+describe("resumo e seleção da importação", () => {
+    const items = [
+        { key: 0, status: "new" as const },
+        { key: 1, status: "new" as const },
+        { key: 2, status: "update" as const },
+        { key: 3, status: "unchanged" as const },
+        { key: 4, status: "duplicate" as const },
+    ]
+
+    it("só Nova e Atualiza podem ser marcadas", () => {
+        expect(["new", "update", "unchanged", "unknown_provider", "duplicate", "id_conflict"].map((status) => isSelectable(status as never))).toEqual([true, true, false, false, false, false])
+    })
+
+    it("conta por situação e pelas marcadas, ignorando não importáveis marcadas por engano", () => {
+        expect(summarizeImport(items, new Set())).toEqual({ new: 2, update: 1, unchanged: 1, blocked: 1, selected: 0, selectedNew: 0, selectedUpdate: 0 })
+        expect(summarizeImport(items, new Set([0, 2, 3, 4]))).toEqual({ new: 2, update: 1, unchanged: 1, blocked: 1, selected: 2, selectedNew: 1, selectedUpdate: 1 })
+    })
+})
+
+describe("vencimento e renovação do token", () => {
+    const NOW = Date.UTC(2026, 11, 2, 12, 0, 0)
+
+    it("renewedValue grava expires 1 (vencido, e não 0 que é 'não expira') e mantém o resto", () => {
+        const value = oauth("c", 999).value
+        expect(renewedValue(value)).toEqual({ ...value, expires: 1 })
+        expect(RENEW_EXPIRES_AT).not.toBe(0)
+        expect(renewedValue({ type: "key", key: "k" })).toEqual({ type: "key", key: "k" })
+    })
+
+    it("formatTokenExpiry: futuro, vencido e não expira", () => {
+        expect(formatTokenExpiry(NOW + 3 * 86_400_000, NOW)).toEqual({ text: expect.stringMatching(/^expira em \d{2}\/\d{2} às \d{2}:\d{2} \(em 3 dias\)$/), expired: false })
+        expect(formatTokenExpiry(NOW - 2 * 3_600_000, NOW)).toEqual({ text: "venceu há 2 horas", expired: true })
+        expect(formatTokenExpiry(0, NOW)).toEqual({ text: "não expira", expired: false })
+    })
+
+    it("renovável só OAuth com refresh e que expira; o DTO traz os vencimentos", () => {
+        const current: CredentialEntry[] = [{ id: "cred_o", integrationID: "openai", label: "Atual", active: true, value: { type: "oauth", methodID: "chatgpt", refresh: "r-x", access: "a", expires: 100, metadata: { accountID: "acc-1" } } }]
+        const [matched, noRefresh, never, keyItem] = classifyImport(
+            [
+                oauth("cred_z", 500, {}, { accountID: "acc-1" }),
+                { ...oauth("cred_r", 600), value: { ...(oauth("cred_r", 600).value as object), refresh: "" } as ExportedCredential["value"] },
+                oauth("cred_n", 0),
+                key("cred_k", "sk"),
+            ],
+            current,
+            integrations,
+        )
+        expect(matched!.item).toMatchObject({ expiresAt: 500, currentExpiresAt: 100, renewable: true })
+        expect(noRefresh!.item).toMatchObject({ renewable: false, currentExpiresAt: null })
+        expect(never!.item).toMatchObject({ expiresAt: 0, renewable: false })
+        expect(keyItem!.item).toMatchObject({ expiresAt: null, currentExpiresAt: null, renewable: false })
+    })
+
+    it("applyRenewal vence o token só das OAuth renováveis que vão ser gravadas; renomear vira troca", () => {
+        const current: CredentialEntry[] = [{ id: "cred_o", integrationID: "openai", label: "Atual", active: false, value: oauth("cred_o", 500).value as CredentialEntry["value"] }]
+        const items = classifyImport([oauth("cred_new", 900), oauth("cred_o", 500, { label: "Renomeada" }), key("cred_k", "sk")], current, integrations)
+        expect(items[1]!.action.kind).toBe("rename")
+        const result = applyRenewal(items, ["cred_new", "cred_o", "cred_k", "nada"])
+        expect(result.renewed).toEqual(new Set([0, 1]))
+        expect(result.ignored).toBe(2)
+        expect(result.items[0]!.entry.value).toMatchObject({ expires: 1 })
+        expect(result.items[1]!.action).toMatchObject({ kind: "replace", label: "Renomeada" })
+        expect(result.items[1]!.entry.value).toMatchObject({ expires: 1 })
+        expect(result.items[2]).toBe(items[2])
     })
 })

@@ -55,6 +55,12 @@ describe('ActiveItemRow (card de item em uso, OPE-159)', () => {
     expect(handlers.onActivate).not.toHaveBeenCalled()
   })
 
+  it('activeBadgeLabel troca o texto do selo do item ativo (padrão "Em uso")', () => {
+    setup({ active: true, activeBadgeLabel: 'Selecionada' })
+    expect(screen.getByText('Selecionada')).toBeTruthy()
+    expect(screen.queryByText('Em uso')).toBeNull()
+  })
+
   it('o selo "Em uso" fica à direita do nome, na linha do título de altura fixa, antes das ações', () => {
     setup({ active: true })
     const badge = screen.getByText('Em uso')

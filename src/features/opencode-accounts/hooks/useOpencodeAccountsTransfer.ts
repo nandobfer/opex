@@ -28,7 +28,7 @@ export const usePreviewOpencodeImport = () =>
 export function useImportOpencodeAccounts() {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (entries: ExportedCredential[]) => unwrapApi((await api.post<ApiResponse<OpencodeImportResultDto>>(`${BASE}/import`, { entries })).data),
+        mutationFn: async ({ entries, renew }: { entries: ExportedCredential[]; renew: string[] }) => unwrapApi((await api.post<ApiResponse<OpencodeImportResultDto>>(`${BASE}/import`, { entries, renew })).data),
         onSettled: () => {
             void queryClient.invalidateQueries({ queryKey: OPENCODE_ACCOUNTS_QUERY_KEY })
             void queryClient.invalidateQueries({ queryKey: MODELS_QUERY_KEY })

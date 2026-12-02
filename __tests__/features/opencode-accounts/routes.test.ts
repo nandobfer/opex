@@ -96,6 +96,12 @@ describe("rotas do Exportar / Importar (OPE-237)", () => {
         mocks.importAccounts.mockResolvedValue({ created: 1, updated: 0, unchanged: 0, failed: [] })
         const imported = await IMPORT(new NextRequest(`${BASE}/import`, json({ entries: [entry] })), none)
         expect(imported.status).toBe(200)
+        expect(mocks.importAccounts).toHaveBeenLastCalledWith([entry], [])
+        await IMPORT(new NextRequest(`${BASE}/import`, json({ entries: [entry], renew: ["cred_a"] })), none)
+        expect(mocks.importAccounts).toHaveBeenLastCalledWith([entry], ["cred_a"])
+        const badRenew = await IMPORT(new NextRequest(`${BASE}/import`, json({ entries: [entry], renew: ["", 3] })), none)
+        expect(badRenew.status).toBe(400)
+        expect(JSON.stringify(await badRenew.json())).not.toContain("sk-SEGREDO")
         expect(JSON.stringify(await imported.json())).not.toContain("sk-SEGREDO")
     })
 

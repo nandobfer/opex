@@ -36,3 +36,8 @@ export const OPENCODE_IMPORT_STATUS_LABELS = {
     duplicate: "Repetida",
     id_conflict: "Id em uso",
 } as const
+
+/** "Renovar imediatamente" na importação (OPE-237): a conta é gravada com o token de acesso vencido. */
+export const OPENCODE_RENEW_HINT =
+    "O token é gravado como vencido e o OpenCode o renova com o refresh token na primeira chamada desta conta. Use um arquivo recém-exportado: refresh tokens antigos podem ter sido trocados."
+export const OPENCODE_RENEW_UNAVAILABLE_HINT = "Sem refresh token: o OpenCode não consegue renovar esta conta"

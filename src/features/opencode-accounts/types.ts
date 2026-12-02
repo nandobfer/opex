@@ -179,7 +179,11 @@ export const exportFileSchema = z
     .max(OPENCODE_IMPORT_MAX_ENTRIES, `Importe até ${OPENCODE_IMPORT_MAX_ENTRIES} contas por vez`)
 
 /** Corpo das rotas de pré-visualização e de importação. */
-export const importBodySchema = z.object({ entries: exportFileSchema.min(1, "Nenhuma conta para importar") })
+export const importBodySchema = z.object({
+    entries: exportFileSchema.min(1, "Nenhuma conta para importar"),
+    /** Ids das contas OAuth com "Renovar imediatamente": gravadas com o token de acesso vencido. */
+    renew: z.array(z.string().min(1, "Id inválido"), { error: "A lista de renovação precisa ser uma lista de ids" }).max(OPENCODE_IMPORT_MAX_ENTRIES).default([]),
+})
 export type ImportBody = z.infer<typeof importBodySchema>
 
 /**
@@ -207,6 +211,12 @@ export interface OpencodeImportItemDto {
     existingLabel: string | null
     /** O que muda (nomes, sem valores): "chave", "tokens", "rótulo"… */
     changes: string[]
+    /** Vencimento do token de acesso no arquivo (só OAuth; `0` = não expira). */
+    expiresAt: number | null
+    /** Vencimento do token de acesso da conta atual no OpenCode (OAuth que casou). */
+    currentExpiresAt: number | null
+    /** OAuth com refresh token e que expira: pode ser gravada com o token vencido para o OpenCode renovar. */
+    renewable: boolean
 }
 
 export interface OpencodeExportDto {
@@ -226,5 +236,7 @@ export interface OpencodeImportResultDto {
     created: number
     updated: number
     unchanged: number
+    /** Contas gravadas com o token vencido ("Renovar imediatamente"). */
+    renewed: number
     failed: OpencodeImportFailureDto[]
 }

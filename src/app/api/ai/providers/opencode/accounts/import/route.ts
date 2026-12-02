@@ -10,5 +10,5 @@ export const dynamic = "force-dynamic"
 export const POST = withRoute(async ({ req }) => {
     const body = await parseBody(req, importBodySchema)
     if (!body.ok) return body.response
-    return ok(await importAccounts(body.data.entries))
+    return ok(await importAccounts(body.data.entries, body.data.renew))
 })

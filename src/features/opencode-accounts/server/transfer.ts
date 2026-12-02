@@ -7,7 +7,7 @@ import { getLocalUser } from "@/lib/local-user"
 import { loggerFor } from "@/lib/logger"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { OPENCODE_ACCOUNTS_AUDIT_ENTITY, OPENCODE_ACCOUNTS_UPDATED_EVENT } from "../constants"
-import { classifyImport, distinctProviders, type ClassifiedImportItem, type ImportIntegrationInfo } from "../import-logic"
+import { applyRenewal, classifyImport, distinctProviders, type ClassifiedImportItem, type ImportIntegrationInfo } from "../import-logic"
 import type { ExportedCredential, OpencodeExportDto, OpencodeImportFailureDto, OpencodeImportItemDto, OpencodeImportResultDto, RotationState } from "../types"
 import { writeRotationOrder, writeRotationSelection } from "./multiaccount-rpc"
 import { call, openSession, readRotation, toDomainError, type Session } from "./service"
@@ -136,13 +136,16 @@ async function restoreRotation(session: Session, before: readonly RotationState[
  * novas (create com o id do arquivo) e as que mudaram (rename ou troca). Falha de uma conta não interrompe as demais:
  * a resposta lista as que falharam (502 `OPENCODE_IMPORT_FAILED`), com as gravadas já valendo.
  */
-export async function importAccounts(entries: readonly ExportedCredential[]): Promise<OpencodeImportResultDto> {
+export async function importAccounts(entries: readonly ExportedCredential[], renew: readonly string[] = []): Promise<OpencodeImportResultDto> {
     const session = await openSession()
-    const { items } = await classify(session, entries)
+    // Classifica com o valor original do arquivo e só depois aplica a renovação (com `expires: 1` a D3 a veria como mais antiga).
+    const renewal = applyRenewal((await classify(session, entries)).items, renew)
+    const items = renewal.items
+    if (renewal.ignored > 0) log.info({ ignored: renewal.ignored }, "[opencode-accounts] Pedidos de renovação ignorados")
     const replacing = new Set(items.filter((item) => item.action.kind === "replace").map((item) => item.entry.integrationID))
     const before = replacing.size > 0 ? await readRotation(session) : { available: false, states: [] }
 
-    const result: OpencodeImportResultDto = { created: 0, updated: 0, unchanged: 0, failed: [] }
+    const result: OpencodeImportResultDto = { created: 0, updated: 0, unchanged: 0, renewed: 0, failed: [] }
     const touched = new Set<string>()
     const replaced = new Set<string>()
     for (const item of items) {
@@ -152,6 +155,7 @@ export async function importAccounts(entries: readonly ExportedCredential[]): Pr
             const outcome = await applyItem(session, item)
             result[outcome] += 1
             if (outcome !== "unchanged") touched.add(item.entry.integrationID)
+            if (outcome !== "unchanged" && renewal.renewed.has(item.item.key)) result.renewed += 1
         } catch (error) {
             const domain = toDomainError(error)
             result.failed.push({ id: item.entry.id, label: item.item.label, message: domain.message } satisfies OpencodeImportFailureDto)
@@ -169,12 +173,12 @@ export async function importAccounts(entries: readonly ExportedCredential[]): Pr
             entidade: OPENCODE_ACCOUNTS_AUDIT_ENTITY,
             entidadeId: "import",
             acao: AcaoAuditoria.IMPORTAR,
-            depois: { quantidade: result.created + result.updated, novas: result.created, atualizadas: result.updated, falhas: result.failed.length, providers },
+            depois: { quantidade: result.created + result.updated, novas: result.created, atualizadas: result.updated, renovadas: result.renewed, falhas: result.failed.length, providers },
         })
         clearAiCatalogCache()
         for (const integrationId of providers) await publishAppEvent(OPENCODE_ACCOUNTS_UPDATED_EVENT, { integrationId })
     }
-    log.info({ created: result.created, updated: result.updated, unchanged: result.unchanged, failed: result.failed.length }, "[opencode-accounts] Importação concluída")
+    log.info({ created: result.created, updated: result.updated, unchanged: result.unchanged, renewed: result.renewed, failed: result.failed.length }, "[opencode-accounts] Importação concluída")
 
     if (result.failed.length > 0) {
         const saved = result.created + result.updated

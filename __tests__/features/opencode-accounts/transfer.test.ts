@@ -90,11 +90,11 @@ describe("importar contas no OpenCode", () => {
 
     it("cria as novas com o id do arquivo e o activate do CLI; contas iguais não chamam a API", async () => {
         const result = await importAccounts([fresh, same])
-        expect(result).toEqual({ created: 1, updated: 0, unchanged: 1, failed: [] })
+        expect(result).toEqual({ created: 1, updated: 0, unchanged: 1, renewed: 0, failed: [] })
         expect(mocks.client.credential.create).toHaveBeenCalledTimes(1)
         expect(mocks.client.credential.create).toHaveBeenCalledWith({ id: "cred_n", integrationID: "openai", label: "ChatGPT", value: fresh.value, activate: true })
         expect(mocks.client.credential.remove).not.toHaveBeenCalled()
-        expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ acao: "IMPORTAR", depois: { quantidade: 1, novas: 1, atualizadas: 0, falhas: 0, providers: ["openai"] } }))
+        expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ acao: "IMPORTAR", depois: { quantidade: 1, novas: 1, atualizadas: 0, renovadas: 0, falhas: 0, providers: ["openai"] } }))
         expect(mocks.publish).toHaveBeenCalledWith(OPENCODE_ACCOUNTS_UPDATED_EVENT, { integrationId: "openai" })
         expect(mocks.clearCache).toHaveBeenCalledTimes(1)
     })
@@ -120,9 +120,45 @@ describe("importar contas no OpenCode", () => {
         expect(mocks.audit).not.toHaveBeenCalled()
     })
 
+    describe("Renovar imediatamente", () => {
+        const oauthCurrent: CredentialEntry = { id: "cred_o", integrationID: "openai", label: "ChatGPT", active: true, value: { type: "oauth", methodID: "chatgpt", refresh: "r-atual", access: "a-atual", expires: 100 } }
+        const newer: ExportedCredential = { ...oauthCurrent, value: { type: "oauth", methodID: "chatgpt", refresh: "r-arquivo", access: "a-arquivo", expires: 500 } }
+
+        it("conta nova é gravada com o token vencido (expires 1) e a auditoria conta as renovadas sem valores", async () => {
+            const result = await importAccounts([fresh], ["cred_n"])
+            expect(result).toMatchObject({ created: 1, renewed: 1 })
+            expect(mocks.client.credential.create).toHaveBeenCalledWith(expect.objectContaining({ id: "cred_n", value: { ...fresh.value, expires: 1 } }))
+            expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ renovadas: 1 }) }))
+            expect(serialized()).not.toContain("r-SEGREDO")
+        })
+
+        it("regressão: a OAuth mais nova continua Atualiza (classifica com o expires original) e é trocada vencida", async () => {
+            vault = [oauthCurrent]
+            const result = await importAccounts([newer], ["cred_o"])
+            expect(result).toMatchObject({ updated: 1, renewed: 1, unchanged: 0 })
+            expect(mocks.client.credential.remove).toHaveBeenCalledWith({ credentialID: "cred_o" })
+            expect(vault[0]!.value).toEqual({ ...newer.value, expires: 1 })
+        })
+
+        it("conta que só renomearia vira troca para regravar o token vencido", async () => {
+            vault = [oauthCurrent]
+            const result = await importAccounts([{ ...oauthCurrent, label: "Nova etiqueta" }], ["cred_o"])
+            expect(result).toMatchObject({ updated: 1, renewed: 1 })
+            expect(mocks.client.credential.update).not.toHaveBeenCalled()
+            expect(vault[0]).toMatchObject({ id: "cred_o", label: "Nova etiqueta", active: true, value: { ...oauthCurrent.value, expires: 1 } })
+        })
+
+        it("ids de conta de chave ou que não será gravada são ignorados", async () => {
+            vault = [oauthCurrent]
+            const result = await importAccounts([changed, { ...oauthCurrent }], ["cred_a", "cred_o", "x"])
+            expect(result).toMatchObject({ created: 1, unchanged: 1, renewed: 0 })
+            expect(vault.find((item) => item.id === "cred_o")!.value).toEqual(oauthCurrent.value)
+        })
+    })
+
     it("só o nome mudado renomeia sem remover nem recriar", async () => {
         const result = await importAccounts([{ ...same, label: "Renomeada" }])
-        expect(result).toEqual({ created: 0, updated: 1, unchanged: 0, failed: [] })
+        expect(result).toEqual({ created: 0, updated: 1, unchanged: 0, renewed: 0, failed: [] })
         expect(mocks.client.credential.update).toHaveBeenCalledWith({ credentialID: "cred_a", label: "Renomeada" })
         expect(mocks.client.credential.remove).not.toHaveBeenCalled()
         expect(mocks.client.credential.create).not.toHaveBeenCalled()
@@ -130,7 +166,7 @@ describe("importar contas no OpenCode", () => {
 
     it("só contas iguais: nenhuma chamada de gravação, auditoria ou evento", async () => {
         const result = await importAccounts([same])
-        expect(result).toEqual({ created: 0, updated: 0, unchanged: 1, failed: [] })
+        expect(result).toEqual({ created: 0, updated: 0, unchanged: 1, renewed: 0, failed: [] })
         expect(mocks.client.credential.create).not.toHaveBeenCalled()
         expect(mocks.client.credential.update).not.toHaveBeenCalled()
         expect(mocks.audit).not.toHaveBeenCalled()

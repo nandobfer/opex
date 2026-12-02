@@ -46,16 +46,16 @@ describe("hooks do Exportar / Importar", () => {
 
     it("importar relê a lista da aba e os modelos, com sucesso ou com falha", async () => {
         const { wrapper, invalidate } = setup()
-        mocks.post.mockResolvedValueOnce({ data: { success: true, data: { created: 1, updated: 0, unchanged: 0, failed: [] } } })
+        mocks.post.mockResolvedValueOnce({ data: { success: true, data: { created: 1, updated: 0, unchanged: 0, renewed: 1, failed: [] } } })
         const { result } = renderHook(() => useImportOpencodeAccounts(), { wrapper })
-        act(() => result.current.mutate([entry]))
+        act(() => result.current.mutate({ entries: [entry], renew: ["cred_a"] }))
         await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: OPENCODE_ACCOUNTS_QUERY_KEY }))
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ["ai", "models", "opencode"] })
-        expect(mocks.post).toHaveBeenCalledWith("/ai/providers/opencode/accounts/import", { entries: [entry] })
+        expect(mocks.post).toHaveBeenCalledWith("/ai/providers/opencode/accounts/import", { entries: [entry], renew: ["cred_a"] })
 
         invalidate.mockClear()
         mocks.post.mockRejectedValueOnce(failure({ success: false, error: "x", code: "OPENCODE_IMPORT_FAILED" }))
-        act(() => result.current.mutate([entry]))
+        act(() => result.current.mutate({ entries: [entry], renew: ["cred_a"] }))
         await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: OPENCODE_ACCOUNTS_QUERY_KEY }))
     })
 

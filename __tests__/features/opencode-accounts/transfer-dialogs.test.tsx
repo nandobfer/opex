@@ -36,9 +36,9 @@ const entries = [
     { id: "cred_c", integrationID: "anthropic", label: "Trabalho", active: false, value: { type: "key", key: "sk-c" } },
 ]
 const items: OpencodeImportItemDto[] = [
-    { key: 0, id: "cred_a", integrationId: "anthropic", providerName: "Anthropic", label: "Pessoal", method: "key", methodLabel: "Chave de API", status: "update", note: null, existingLabel: null, changes: ["chave"] },
-    { key: 1, id: "cred_b", integrationId: "openai", providerName: "OpenAI", label: "ChatGPT", method: "oauth", methodLabel: "ChatGPT Plus/Pro", status: "new", note: null, existingLabel: null, changes: [] },
-    { key: 2, id: "cred_c", integrationId: "anthropic", providerName: "Anthropic", label: "Trabalho", method: "key", methodLabel: "Chave de API", status: "unchanged", note: "Já está igual no OpenCode", existingLabel: null, changes: [] },
+    { key: 0, id: "cred_a", integrationId: "anthropic", providerName: "Anthropic", label: "Pessoal", method: "key", methodLabel: "Chave de API", status: "update", note: null, existingLabel: null, changes: ["chave"], expiresAt: null, currentExpiresAt: null, renewable: false },
+    { key: 1, id: "cred_b", integrationId: "openai", providerName: "OpenAI", label: "ChatGPT", method: "oauth", methodLabel: "ChatGPT Plus/Pro", status: "new", note: null, existingLabel: null, changes: [], expiresAt: Date.now() + 3 * 86_400_000, currentExpiresAt: Date.now() - 7_200_000, renewable: true },
+    { key: 2, id: "cred_c", integrationId: "anthropic", providerName: "Anthropic", label: "Trabalho", method: "key", methodLabel: "Chave de API", status: "unchanged", note: "Já está igual no OpenCode", existingLabel: null, changes: [], expiresAt: null, currentExpiresAt: null, renewable: false },
 ]
 
 beforeEach(() => {
@@ -78,6 +78,8 @@ describe("Exportar contas", () => {
         expect(await screen.findByRole("button", { name: /Copiado/ })).toBeTruthy()
     })
 })
+
+const submit = () => screen.getByRole("button", { name: /Importar \d+ conta/ }) as HTMLButtonElement
 
 const pasteAndRead = (text: string) => {
     fireEvent.click(screen.getByRole("radio", { name: "Colar texto" }))
@@ -137,58 +139,116 @@ describe("Importar contas", () => {
         expect((screen.getByLabelText("JSON das contas a importar") as HTMLTextAreaElement).value).toBe("")
     })
 
-    it("revisão: selos, resumo, remover/desfazer ajustam o botão e o corpo enviado", () => {
+    it("revisão: nada marcado; clicar no card marca, destaca e clicar de novo desmarca", () => {
         render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
         pasteAndRead(JSON.stringify(entries))
         expect(mocks.previewMutate.mock.calls[0]![0]).toHaveLength(3)
         expect(screen.getByText("Atualiza")).toBeTruthy()
         expect(screen.getByText("Nova")).toBeTruthy()
         expect(screen.getByText("Sem alteração")).toBeTruthy()
-        expect(screen.getByTestId("import-summary").textContent).toMatch(/1nova.*1atualiza.*1sem alteração/)
-        const submit = () => screen.getByRole("button", { name: /Importar \d+ conta/ }) as HTMLButtonElement
-        expect(submit().textContent).toMatch(/Importar 2 contas/)
+        expect(screen.getByTestId("import-summary").textContent).toMatch(/0selecionadas.*1nova.*1atualiza.*1sem alteração/)
+        expect(submit().textContent).toMatch(/Importar 0 contas/)
         expect(submit().disabled).toBe(true)
+        expect(screen.queryByText("Selecionada")).toBeNull()
+
+        const card = screen.getByRole("button", { name: "Selecionar a conta Pessoal para importar" })
+        fireEvent.click(card)
+        const selected = screen.getByRole("button", { name: "Tirar a conta Pessoal da importação" })
+        expect(selected.getAttribute("aria-pressed")).toBe("true")
+        expect(selected.closest("[data-active]")?.getAttribute("data-active")).toBe("true")
+        expect(screen.getByText("Selecionada")).toBeTruthy()
+        expect(submit().textContent).toMatch(/Importar 1 conta$/)
         expect(screen.getByText(/substitui a conta marcada como Atualiza/)).toBeTruthy()
+        fireEvent.click(selected)
+        expect(submit().textContent).toMatch(/Importar 0 contas/)
+        // Conta sem alteração não é clicável.
+        expect(screen.queryByRole("button", { name: /a conta Trabalho/ })).toBeNull()
+    })
 
-        fireEvent.click(screen.getByRole("button", { name: "Remover Pessoal da importação" }))
-        expect(submit().textContent).toMatch(/Importar 1 conta/)
-        fireEvent.click(screen.getByRole("button", { name: "Desfazer a remoção de Pessoal" }))
-        expect(submit().textContent).toMatch(/Importar 2 contas/)
-        fireEvent.click(screen.getByRole("button", { name: "Remover ChatGPT da importação" }))
-
+    it("envia só as marcadas, na ordem do arquivo", () => {
+        render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        pasteAndRead(JSON.stringify(entries))
+        fireEvent.click(screen.getByRole("button", { name: "Selecionar a conta ChatGPT para importar" }))
+        fireEvent.click(screen.getByRole("button", { name: "Selecionar a conta Pessoal para importar" }))
         fireEvent.click(screen.getByLabelText("Entendo que as credenciais serão gravadas"))
         expect(submit().disabled).toBe(false)
         fireEvent.click(submit())
-        expect(mocks.importMutate.mock.calls[0]![0].map((entry: { id: string }) => entry.id)).toEqual(["cred_a", "cred_c"])
+        const body = mocks.importMutate.mock.calls[0]![0] as { entries: { id: string }[]; renew: string[] }
+        expect(body.entries.map((entry) => entry.id)).toEqual(["cred_a", "cred_b"])
+        expect(body.renew).toEqual([])
+    })
+
+    it("Selecionar todas marca só as importáveis; Limpar desmarca", () => {
+        render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        pasteAndRead(JSON.stringify(entries))
+        fireEvent.click(screen.getByRole("button", { name: /Selecionar todas \(2\)/ }))
+        expect(submit().textContent).toMatch(/Importar 2 contas/)
+        fireEvent.click(screen.getByRole("button", { name: "Limpar seleção" }))
+        expect(submit().textContent).toMatch(/Importar 0 contas/)
+    })
+
+    it("OAuth mostra o vencimento; ligar Renovar imediatamente marca a conta sem alternar e envia o id", () => {
+        render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        pasteAndRead(JSON.stringify(entries))
+        expect(screen.getByText(/Token de acesso \(arquivo\)/)).toBeTruthy()
+        expect(screen.getByText(/expira em .* \(em/)).toBeTruthy()
+        expect(screen.getByText(/^venceu há 2 horas$/).className).toMatch(/text-destructive/)
+        expect(screen.queryByLabelText("Renovar imediatamente a conta Pessoal")).toBeNull()
+        fireEvent.click(screen.getByLabelText("Renovar imediatamente a conta ChatGPT"))
+        expect(screen.getByRole("button", { name: "Tirar a conta ChatGPT da importação" })).toBeTruthy()
+        expect(screen.getByText(/1 conta será renovada no primeiro uso/)).toBeTruthy()
+        // Desligar o switch não desmarca a conta.
+        fireEvent.click(screen.getByLabelText("Renovar imediatamente a conta ChatGPT"))
+        expect(screen.getByRole("button", { name: "Tirar a conta ChatGPT da importação" })).toBeTruthy()
+        fireEvent.click(screen.getByLabelText("Renovar imediatamente a conta ChatGPT"))
+        fireEvent.click(screen.getByLabelText("Entendo que as credenciais serão gravadas"))
+        fireEvent.click(submit())
+        expect(mocks.importMutate.mock.calls[0]![0]).toMatchObject({ renew: ["cred_b"] })
+    })
+
+    it("OAuth sem refresh token: o switch aparece desabilitado", () => {
+        mocks.previewMutate.mockImplementation((_entries: unknown, callbacks: Callbacks) => callbacks.onSuccess?.(items.map((item) => (item.key === 1 ? { ...item, renewable: false } : item))))
+        render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        pasteAndRead(JSON.stringify(entries))
+        expect((screen.getByLabelText("Renovar imediatamente a conta ChatGPT") as HTMLInputElement).disabled).toBe(true)
+    })
+
+    it("Voltar e ler de novo recomeça tudo desmarcado", () => {
+        render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        pasteAndRead(JSON.stringify(entries))
+        fireEvent.click(screen.getByRole("button", { name: "Selecionar a conta Pessoal para importar" }))
+        fireEvent.click(screen.getByRole("button", { name: /Voltar/ }))
+        fireEvent.click(screen.getByRole("button", { name: "Ler contas" }))
+        expect(submit().textContent).toMatch(/Importar 0 contas/)
     })
 
     it("sucesso fecha o diálogo e mostra quantas contas foram gravadas", () => {
         const onOpenChange = vi.fn()
-        mocks.importMutate.mockImplementation((_entries: unknown, callbacks: Callbacks) => callbacks.onSuccess?.({ created: 1, updated: 1, unchanged: 1, failed: [] }))
+        mocks.importMutate.mockImplementation((_body: unknown, callbacks: Callbacks) => callbacks.onSuccess?.({ created: 1, updated: 1, unchanged: 0, renewed: 1, failed: [] }))
         render(<ImportAccountsDialog open onOpenChange={onOpenChange} />)
         pasteAndRead(JSON.stringify(entries))
+        fireEvent.click(screen.getByRole("button", { name: /Selecionar todas/ }))
         fireEvent.click(screen.getByLabelText("Entendo que as credenciais serão gravadas"))
         fireEvent.click(screen.getByRole("button", { name: /Importar 2 contas/ }))
-        expect(mocks.toastSuccess).toHaveBeenCalledWith("2 contas gravadas no OpenCode", { description: "1 nova · 1 atualizada" })
+        expect(mocks.toastSuccess).toHaveBeenCalledWith("2 contas gravadas no OpenCode", { description: "1 nova · 1 atualizada · 1 renovada" })
         expect(onOpenChange).toHaveBeenCalledWith(false)
     })
 
-    it("falha mantém o diálogo aberto, a seleção e marca a conta que falhou", () => {
+    it("falha mantém o diálogo aberto, a seleção e marca a conta que falhou; desmarcar apaga o alerta", () => {
         const onOpenChange = vi.fn()
-        const details = { created: 1, updated: 0, unchanged: 0, failed: [{ id: "cred_a", label: "Pessoal", message: "O OpenCode recusou o pedido" }] }
-        mocks.importMutate.mockImplementation((_entries: unknown, callbacks: Callbacks) => callbacks.onError?.({ details }))
+        const details = { created: 1, updated: 0, unchanged: 0, renewed: 0, failed: [{ id: "cred_a", label: "Pessoal", message: "O OpenCode recusou o pedido" }] }
+        mocks.importMutate.mockImplementation((_body: unknown, callbacks: Callbacks) => callbacks.onError?.({ details }))
         render(<ImportAccountsDialog open onOpenChange={onOpenChange} />)
         pasteAndRead(JSON.stringify(entries))
-        fireEvent.click(screen.getByRole("button", { name: "Remover Trabalho da importação" }))
+        fireEvent.click(screen.getByRole("button", { name: /Selecionar todas/ }))
         fireEvent.click(screen.getByLabelText("Entendo que as credenciais serão gravadas"))
         fireEvent.click(screen.getByRole("button", { name: /Importar 2 contas/ }))
         expect(onOpenChange).not.toHaveBeenCalledWith(false)
         expect(screen.getByText("O OpenCode recusou o pedido")).toBeTruthy()
-        expect(screen.getByRole("button", { name: "Desfazer a remoção de Trabalho" })).toBeTruthy()
+        expect(screen.getByRole("button", { name: "Tirar a conta ChatGPT da importação" })).toBeTruthy()
         expect(document.body.textContent).not.toContain(SECRET)
 
-        // Tirar da importação a conta que falhou apaga o alerta dela.
-        fireEvent.click(screen.getByRole("button", { name: "Remover Pessoal da importação" }))
+        fireEvent.click(screen.getByRole("button", { name: "Tirar a conta Pessoal da importação" }))
         expect(screen.queryByText("O OpenCode recusou o pedido")).toBeNull()
     })
 })

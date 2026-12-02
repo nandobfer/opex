@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 import { apiErrorMessage } from "@/lib/api"
-import { parseExportJson, summarizeImport, type ImportParseIssue } from "../import-logic"
+import { isSelectable, parseExportJson, summarizeImport, type ImportParseIssue } from "../import-logic"
 import type { ExportedCredential, OpencodeImportItemDto, OpencodeImportResultDto } from "../types"
 import type { ImportSource } from "../components/ImportSourceStep"
 import { importFailureResult, useImportOpencodeAccounts, usePreviewOpencodeImport } from "./useOpencodeAccountsTransfer"
@@ -14,13 +14,17 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 export function importSuccessMessage(result: OpencodeImportResultDto): { title: string; description: string | undefined } {
     const saved = result.created + result.updated
     if (saved === 0) return { title: "Nenhuma conta mudou no OpenCode", description: "As contas do arquivo já estavam iguais." }
-    const parts = [result.created ? plural(result.created, "nova", "novas") : null, result.updated ? plural(result.updated, "atualizada", "atualizadas") : null].filter(Boolean)
+    const parts = [
+        result.created ? plural(result.created, "nova", "novas") : null,
+        result.updated ? plural(result.updated, "atualizada", "atualizadas") : null,
+        result.renewed ? plural(result.renewed, "renovada", "renovadas") : null,
+    ].filter(Boolean)
     return { title: `${plural(saved, "conta gravada", "contas gravadas")} no OpenCode`, description: parts.join(" · ") }
 }
 
 /**
  * Estado do Importar (OPE-237): origem (arquivo ou texto), leitura e validação do JSON, pré-visualização no servidor,
- * contas removidas da importação, confirmação e gravação. O JSON só vive neste estado: fechar limpa tudo.
+ * contas marcadas para importar (todas começam desmarcadas), "Renovar imediatamente", confirmação e gravação. O JSON só vive neste estado: fechar limpa tudo.
  */
 export function useImportAccountsFlow(onClose: () => void) {
     const preview = usePreviewOpencodeImport()
@@ -32,11 +36,13 @@ export function useImportAccountsFlow(onClose: () => void) {
     const [empty, setEmpty] = useState(false)
     const [entries, setEntries] = useState<ExportedCredential[]>([])
     const [items, setItems] = useState<OpencodeImportItemDto[] | null>(null)
-    const [removed, setRemoved] = useState<ReadonlySet<number>>(new Set())
+    const [selected, setSelected] = useState<ReadonlySet<number>>(new Set())
+    const [renew, setRenewKeys] = useState<ReadonlySet<number>>(new Set())
     const [confirmed, setConfirmed] = useState(false)
     const [failure, setFailure] = useState<{ message: string; byId: Map<string, string> } | null>(null)
 
-    const summary = useMemo(() => summarizeImport(items ?? [], removed), [items, removed])
+    const summary = useMemo(() => summarizeImport(items ?? [], selected), [items, selected])
+    const renewing = useMemo(() => (items ?? []).filter((item) => item.renewable && selected.has(item.key) && renew.has(item.key) && isSelectable(item.status)).length, [items, selected, renew])
 
     const resetAll = () => {
         setSource("file")
@@ -46,7 +52,8 @@ export function useImportAccountsFlow(onClose: () => void) {
         setEmpty(false)
         setEntries([])
         setItems(null)
-        setRemoved(new Set())
+        setSelected(new Set())
+        setRenewKeys(new Set())
         setConfirmed(false)
         setFailure(null)
         preview.reset()
@@ -63,7 +70,8 @@ export function useImportAccountsFlow(onClose: () => void) {
             onSuccess: (result) => {
                 setEntries(parsed.entries)
                 setItems(result)
-                setRemoved(new Set())
+                setSelected(new Set())
+                setRenewKeys(new Set())
                 setConfirmed(false)
                 setFailure(null)
             },
@@ -84,17 +92,30 @@ export function useImportAccountsFlow(onClose: () => void) {
         read(content)
     }
 
-    const toggle = (key: number) =>
-        setRemoved((current) => {
-            const next = new Set(current)
-            if (next.has(key)) next.delete(key)
-            else next.add(key)
-            return next
-        })
+    const selectableKeys = (items ?? []).filter((item) => isSelectable(item.status)).map((item) => item.key)
+    const toggleIn = (key: number, on: boolean) => (current: ReadonlySet<number>) => {
+        const next = new Set(current)
+        if (on) next.add(key)
+        else next.delete(key)
+        return next
+    }
+    const toggleSelected = (key: number) => {
+        if (!selectableKeys.includes(key)) return
+        setSelected((current) => toggleIn(key, !current.has(key))(current))
+    }
+    /** Ligar "Renovar imediatamente" também marca a conta; desligar não a desmarca. */
+    const setRenew = (key: number, on: boolean) => {
+        if (!selectableKeys.includes(key)) return
+        setRenewKeys(toggleIn(key, on))
+        if (on) setSelected(toggleIn(key, true))
+    }
 
     const submit = () => {
-        const selected = entries.filter((_, index) => !removed.has(index))
-        importing.mutate(selected, {
+        const chosen = (items ?? []).filter((item) => selected.has(item.key) && isSelectable(item.status))
+        const keys = new Set(chosen.map((item) => item.key))
+        const payload = entries.filter((_, index) => keys.has(index))
+        const renewIds = chosen.filter((item) => item.renewable && renew.has(item.key)).map((item) => item.id)
+        importing.mutate({ entries: payload, renew: renewIds }, {
             onSuccess: (result) => {
                 const message = importSuccessMessage(result)
                 toast.success(message.title, { description: message.description })
@@ -126,7 +147,9 @@ export function useImportAccountsFlow(onClose: () => void) {
         errors,
         empty,
         items: items ?? [],
-        removed,
+        selected,
+        renew,
+        renewing,
         summary,
         confirmed,
         setConfirmed,
@@ -135,7 +158,10 @@ export function useImportAccountsFlow(onClose: () => void) {
         importing: importing.isPending,
         read: () => read(text),
         readFile: (file: File) => void readFile(file),
-        toggle,
+        toggleSelected,
+        setRenew,
+        selectAll: () => setSelected(new Set(selectableKeys)),
+        clearSelection: () => setSelected(new Set()),
         back: () => {
             setItems(null)
             setFailure(null)

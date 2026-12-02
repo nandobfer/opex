@@ -1,4 +1,6 @@
 import type { CredentialEntry } from "@opencode/client"
+import { format, formatDistanceStrict } from "date-fns"
+import { ptBR } from "date-fns/locale"
 import { OPENCODE_METHOD_KIND_LABELS } from "./constants"
 import { exportFileSchema, type ExportedCredential, type OpencodeImportItemDto, type OpencodeImportStatus } from "./types"
 
@@ -164,6 +166,9 @@ export function classifyImport(entries: readonly ExportedCredential[], existing:
             note: null,
             existingLabel: null,
             changes: [],
+            expiresAt: entry.value.type === "oauth" ? entry.value.expires : null,
+            currentExpiresAt: null,
+            renewable: isRenewable(entry.value),
         }
         const result = (status: OpencodeImportStatus, action: ImportAction, extra: Partial<OpencodeImportItemDto> = {}): ClassifiedImportItem => ({ entry, item: { ...base, status, ...extra }, action })
 
@@ -186,12 +191,58 @@ export function classifyImport(entries: readonly ExportedCredential[], existing:
         // Casou pelo id: o nome do arquivo vale. Casou pelo conteúdo: o nome atual do OpenCode fica.
         const label = byId ? entry.label || target.label : target.label
         const existingLabel = !byId && target.label !== entry.label ? target.label : null
+        const currentExpiresAt = target.value.type === "oauth" && entry.value.type === "oauth" ? target.value.expires : null
         const { changes, olderOauth } = valueDiff(target.value, entry.value)
         const renamed = Boolean(byId) && label !== target.label
-        if (changes.length > 0) return result("update", { kind: "replace", target, label }, { existingLabel, changes: renamed ? [...changes, "nome"] : changes })
-        if (renamed) return result("update", { kind: "rename", target, label }, { existingLabel, changes: ["nome"], note: olderOauth ? IMPORT_NOTES.olderOauth : null })
-        return result("unchanged", { kind: "none" }, { existingLabel, note: olderOauth ? IMPORT_NOTES.olderOauth : IMPORT_NOTES.same })
+        if (changes.length > 0) return result("update", { kind: "replace", target, label }, { existingLabel, currentExpiresAt, changes: renamed ? [...changes, "nome"] : changes })
+        if (renamed) return result("update", { kind: "rename", target, label }, { existingLabel, currentExpiresAt, changes: ["nome"], note: olderOauth ? IMPORT_NOTES.olderOauth : null })
+        return result("unchanged", { kind: "none" }, { existingLabel, currentExpiresAt, note: olderOauth ? IMPORT_NOTES.olderOauth : IMPORT_NOTES.same })
     })
+}
+
+/** Só as contas que vão gravar algo (Nova e Atualiza) podem ser marcadas para importar. */
+export const isSelectable = (status: OpencodeImportStatus): boolean => status === "new" || status === "update"
+
+/**
+ * OAuth que o OpenCode consegue renovar sozinho: tem refresh token e expira. O OpenCode renova quando
+ * `expires !== 0 && expires <= agora + 5 min`; `expires: 0` é "não expira".
+ */
+export function isRenewable(value: ExportedCredential["value"]): boolean {
+    return value.type === "oauth" && value.refresh !== "" && value.expires !== 0
+}
+
+/** Vencimento que força a renovação no primeiro uso (passado e diferente de 0, que seria "não expira"). */
+export const RENEW_EXPIRES_AT = 1
+
+/** Valor OAuth com o token de acesso vencido, para o OpenCode renovar com o refresh token no primeiro uso. */
+export function renewedValue<T extends ExportedCredential["value"]>(value: T): T {
+    return value.type === "oauth" ? { ...value, expires: RENEW_EXPIRES_AT } : value
+}
+
+/** "expira em 05/12 às 14:30 (em 3 dias)", "venceu há 2 horas" ou "não expira". */
+export function formatTokenExpiry(expiresAt: number, now: number): { text: string; expired: boolean } {
+    if (expiresAt === 0) return { text: "não expira", expired: false }
+    const distance = formatDistanceStrict(expiresAt, now, { locale: ptBR })
+    if (expiresAt <= now) return { text: `venceu há ${distance}`, expired: true }
+    return { text: `expira em ${format(expiresAt, "dd/MM 'às' HH:mm", { locale: ptBR })} (em ${distance})`, expired: false }
+}
+
+/**
+ * "Renovar imediatamente" (OPE-237): depois de classificar com o valor original (a D3 compara o `expires` do arquivo),
+ * troca o valor das contas pedidas pelo valor com o token vencido. Só vale para OAuth renovável que vai ser gravada;
+ * a conta que só renomearia passa a ser trocada, porque renovar exige regravar o token. Os demais ids são ignorados.
+ */
+export function applyRenewal(items: readonly ClassifiedImportItem[], renew: readonly string[]): { items: ClassifiedImportItem[]; renewed: Set<number>; ignored: number } {
+    const wanted = new Set(renew)
+    const renewed = new Set<number>()
+    const next = items.map((item) => {
+        if (!wanted.has(item.entry.id) || !isRenewable(item.entry.value) || item.action.kind === "none") return item
+        renewed.add(item.item.key)
+        const entry = { ...item.entry, value: renewedValue(item.entry.value) }
+        const action: ImportAction = item.action.kind === "rename" ? { kind: "replace", target: item.action.target, label: item.action.label } : item.action
+        return { ...item, entry, action }
+    })
+    return { items: next, renewed, ignored: wanted.size - renewed.size }
 }
 
 export interface ImportSummary {
@@ -200,25 +251,25 @@ export interface ImportSummary {
     unchanged: number
     /** Não importáveis: provider desconhecido, repetidas no arquivo ou id de conta de outro provider. */
     blocked: number
-    removed: number
-    /** Contas que serão gravadas (novas + atualizadas, sem as removidas). */
-    importable: number
+    /** Contas marcadas para importar (só as importáveis contam). */
+    selected: number
+    selectedNew: number
+    selectedUpdate: number
 }
 
-/** Contagem por situação, sem as removidas da importação (resumo do topo e "Importar N contas"). */
-export function summarizeImport(items: readonly Pick<OpencodeImportItemDto, "key" | "status">[], removed: ReadonlySet<number>): ImportSummary {
-    const summary: ImportSummary = { new: 0, update: 0, unchanged: 0, blocked: 0, removed: 0, importable: 0 }
+/** Contagem por situação e das marcadas (resumo do topo e "Importar N contas"). */
+export function summarizeImport(items: readonly Pick<OpencodeImportItemDto, "key" | "status">[], selected: ReadonlySet<number>): ImportSummary {
+    const summary: ImportSummary = { new: 0, update: 0, unchanged: 0, blocked: 0, selected: 0, selectedNew: 0, selectedUpdate: 0 }
     for (const item of items) {
-        if (removed.has(item.key)) {
-            summary.removed += 1
-            continue
-        }
         if (item.status === "new") summary.new += 1
         else if (item.status === "update") summary.update += 1
         else if (item.status === "unchanged") summary.unchanged += 1
         else summary.blocked += 1
+        if (!selected.has(item.key) || !isSelectable(item.status)) continue
+        summary.selected += 1
+        if (item.status === "new") summary.selectedNew += 1
+        else summary.selectedUpdate += 1
     }
-    summary.importable = summary.new + summary.update
     return summary
 }
 

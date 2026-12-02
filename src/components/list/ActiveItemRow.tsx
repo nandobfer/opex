@@ -28,6 +28,8 @@ interface ActiveItemRowProps {
     onDeactivate?: () => void
     /** Rótulo acessível do card em uso quando `onDeactivate` existe (ex.: "Tirar a chave Pessoal de uso"). */
     deactivateLabel?: string
+    /** Texto do selo do item ativo (padrão "Em uso"; ex.: "Selecionada" na importação de contas). */
+    activeBadgeLabel?: string
     /** Sem ele, não há o botão de renomear. */
     onRename?: () => void
     /** Sem ele, não há o botão de remover. */
@@ -59,7 +61,7 @@ const stop = (event: MouseEvent) => event.stopPropagation()
  * as ações ficam numa camada acima dele, sem botão dentro de botão. As ações aparecem no hover ou no
  * foco do card (sempre visíveis em telas de toque) e continuam no DOM para o teclado.
  */
-export function ActiveItemRow({ label, sublabel, active, activateLabel, activateDisabled, activatable = true, onActivate, onDeactivate, deactivateLabel, onRename, onRemove, badges, actions, editing, children, leading, as = "li", className }: ActiveItemRowProps) {
+export function ActiveItemRow({ label, sublabel, active, activateLabel, activateDisabled, activatable = true, onActivate, onDeactivate, deactivateLabel, activeBadgeLabel = "Em uso", onRename, onRemove, badges, actions, editing, children, leading, as = "li", className }: ActiveItemRowProps) {
     const clickable = (!active || Boolean(onDeactivate)) && !editing && activatable
     const buttonLabel = active ? (deactivateLabel ?? activateLabel) : activateLabel
     const Item = as === "div" ? motion.div : motion.li
@@ -103,7 +105,7 @@ export function ActiveItemRow({ label, sublabel, active, activateLabel, activate
                                 <motion.span key="active" className="flex shrink-0" initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: 0.18 }}>
                                     <Badge className="h-4 gap-0.5 px-1.5 py-0 text-[10px] leading-none">
                                         <Check className="h-2.5 w-2.5" aria-hidden />
-                                        Em uso
+                                        {activeBadgeLabel}
                                     </Badge>
                                 </motion.span>
                             ) : null}
