@@ -6,6 +6,7 @@ import { AiConsumption } from "@nandobfer/integracoes/modules/integrations/ia/mo
 import { OpexMessage, OpexSession } from "@/lib/db/models/Opex"
 import { PrReview } from "@/lib/db/models/PrReview"
 import { AGENT_IDS, type AgentId } from "../catalog"
+import { SENTINEL_TURN_STAGES } from "@/features/sentinel-agent/output"
 import { createLinkResolver } from "./links"
 
 /**
@@ -14,7 +15,7 @@ import { createLinkResolver } from "./links"
  *
  * | Agente | Fonte |
  * |---|---|
- * | Desenvolvedor | `agentic_events` `turn-end` (mesas vivas: a mesa excluída sai das métricas) |
+ * | Desenvolvedor | `agentic_events` `turn-end` (mesas vivas: a mesa excluída sai das métricas; sem os turnos do Sentinela, OPE-235) |
  * | Adversário | `adversarial_reviews` |
  * | Revisor | `pr_reviews` |
  * | Mentor | `adversarial_mentor_runs` |
@@ -52,7 +53,8 @@ const asDate = (value: unknown): Date | null => (value ? new Date(value as strin
 // ── Fontes ────────────────────────────────────────────────────────────────
 
 async function developerRuns(from: Date): Promise<RunDoc[]> {
-    const events = await AgenticEvent.find({ "payload.type": "turn-end", ts: { $gte: from } }).select({ workbenchId: 1, seq: 1, payload: 1, ts: 1 }).lean()
+    // Os turnos do Agente Sentinela (`stage` no fim do turno, OPE-235) têm métricas próprias (`sentinelRuns`).
+    const events = await AgenticEvent.find({ "payload.type": "turn-end", "payload.stage": { $nin: [...SENTINEL_TURN_STAGES] }, ts: { $gte: from } }).select({ workbenchId: 1, seq: 1, payload: 1, ts: 1 }).lean()
     if (!events.length) return []
     const ids = [...new Set(events.map((event) => event.workbenchId))]
     const workbenches = await AgenticWorkbench.find({ _id: { $in: ids } }).select({ taskId: 1, taskCode: 1, taskTitle: 1, centralId: 1 }).lean()

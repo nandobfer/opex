@@ -1,0 +1,97 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+/**
+ * Saída ao vivo do Agente Sentinela na Saída da IA (OPE-235): cada chamada de modelo vira um bloco (título, modelo e
+ * o texto chegando aos poucos), sempre fechado — também em erro; a nota pelo JEV, que não gera texto, mostra o
+ * andamento de cada lote. Sem destino (calibração), nada é publicado.
+ */
+
+const mocks = vi.hoisted(() => ({ jev: vi.fn(), stream: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/jev', () => ({ askJevSystemOne: mocks.jev }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
+  streamAi: async function* streamAi(request: { provider: string; model: string }) {
+    const result = mocks.stream(request) as { chunks?: string[]; error?: string }
+    for (const chunk of result.chunks ?? []) yield { type: 'delta', text: chunk }
+    if (result.error) {
+      yield { type: 'error', message: result.error }
+      return
+    }
+    yield { type: 'done', usage: { costUsd: 0.01 } }
+  },
+}))
+
+import { generateText, type SentinelCall } from '@/features/sentinel-agent/server/generate'
+import { scoreEntries } from '@/features/sentinel-agent/server/scorer'
+import { sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, stepClosing, stepOpening } from '@/features/sentinel-agent/output'
+import { DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
+
+const call = (provider: string, model: string, onText?: (text: string) => void): SentinelCall => ({ provider: provider as SentinelCall['provider'], model, variant: null, timeoutSeconds: 30, origin: 'sentinel-agent', jevFeature: 'sentinel-agent-score', subject: 't1', ...(onText ? { onText } : {}) })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+})
+
+describe('generateText ao vivo', () => {
+  it('publica abertura, pedaços e fechamento na ordem; o texto devolvido não muda', async () => {
+    mocks.stream.mockReturnValue({ chunks: ['{"items":', '[]}'] })
+    const chunks: string[] = []
+    const usage = { costUsd: 0 }
+    const text = await generateText(call('anthropic', 'claude-haiku', (chunk) => chunks.push(chunk)), { instructions: 'i', prompt: 'p', step: 'Dividindo o plano em itens' }, usage)
+    expect(text).toBe('{"items":[]}')
+    expect(chunks).toEqual([stepOpening('Dividindo o plano em itens', 'anthropic/claude-haiku'), '{"items":', '[]}', stepClosing()])
+    expect(chunks[0]).toContain('````json')
+    expect(usage.costUsd).toBe(0.01)
+  })
+
+  it('erro no meio: o bloco fecha e o erro sobe', async () => {
+    mocks.stream.mockReturnValue({ chunks: ['{"ite'], error: 'provedor fora do ar' })
+    const chunks: string[] = []
+    await expect(generateText(call('anthropic', 'claude-haiku', (chunk) => chunks.push(chunk)), { instructions: 'i', prompt: 'p', step: 'x' }, { costUsd: 0 })).rejects.toThrow('provedor fora do ar')
+    expect(chunks.slice(1)).toEqual(['{"ite', stepClosing()])
+  })
+
+  it('sem destino (calibração), nada é publicado', async () => {
+    mocks.stream.mockReturnValue({ chunks: ['ok'] })
+    expect(await generateText(call('anthropic', 'claude-haiku'), { instructions: 'i', prompt: 'p' }, { costUsd: 0 })).toBe('ok')
+  })
+})
+
+describe('nota ao vivo', () => {
+  const entries = [{ id: 'I1', state: { trecho: 'a' }, text: 'a' }, { id: 'I2', state: { trecho: 'b' }, text: 'b' }]
+  const options = { topics: [], deviation: true, context: '# Tarefa', extra: '' }
+  const textScores = JSON.stringify({ items: [{ id: 'I1', level: 5, categories: [], topics: [], reason: null, inPlan: 0.1 }, { id: 'I2', level: 1, categories: [], topics: [], reason: null, inPlan: 0.9 }] })
+
+  it('modelo de texto: bloco com o título do lote ("Nota dos trechos — lote 1 de 1")', async () => {
+    mocks.stream.mockReturnValue({ chunks: [textScores] })
+    const chunks: string[] = []
+    await scoreEntries([call('anthropic', 'claude-haiku', (chunk) => chunks.push(chunk))], entries, options, { costUsd: 0 })
+    expect(chunks[0]).toBe(stepOpening('Nota dos trechos — lote 1 de 1', 'anthropic/claude-haiku'))
+    expect(chunks.join('')).toContain(textScores)
+  })
+
+  it('JEV fora do ar: as linhas do lote aparecem e o fallback de texto abre o próprio bloco', async () => {
+    mocks.jev.mockRejectedValue(new Error('JEV indisponível'))
+    mocks.stream.mockReturnValue({ chunks: [textScores] })
+    const chunks: string[] = []
+    const sink = (chunk: string) => chunks.push(chunk)
+    await scoreEntries([call('jev', 'jev-latest', sink), call('anthropic', 'claude-haiku', sink)], entries, options, { costUsd: 0 })
+    const output = chunks.join('')
+    expect(output).toContain('Nota pelo JEV — lote 1 de 1 (2 itens)…')
+    expect(output).toContain('0 de 2 com nota.')
+    expect(output.indexOf('com nota.')).toBeLessThan(output.indexOf('**Nota dos trechos — lote 1 de 1** · `anthropic/claude-haiku`'))
+  })
+})
+
+describe('cabeçalho e fim do turno', () => {
+  it('títulos, modelo principal e desfecho', () => {
+    expect(sentinelTurnTitle({ kind: 'triage', planVersion: 3 })).toBe('Agente Sentinela · triagem do plano v3')
+    expect(sentinelTurnTitle({ kind: 'review', fix: true })).toBe('Agente Sentinela · conferência de desvios (correção)')
+    const settings = { ...DEFAULT_SENTINEL_SETTINGS, writer: { provider: 'anthropic' as const, model: 'claude-haiku', variant: null, fallbacks: [] } }
+    expect(sentinelTurnModel(settings, 'writer')).toBe('anthropic/claude-haiku')
+    expect(sentinelTurnModel(null, 'writer')).toBeNull()
+    expect(sentinelTurnOutcome('review', false)).toBe('succeeded')
+    expect(sentinelTurnOutcome('failed', false)).toBe('failed')
+    expect(sentinelTurnOutcome('failed', true)).toBe('interrupted')
+  })
+})

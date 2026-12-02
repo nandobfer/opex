@@ -6,6 +6,7 @@ import { forcedByOf, isPlanDecision } from "../decide"
 import { firstMatchingGlob } from "../globs"
 import { locateExcerpt, pathsIn } from "../plan-items"
 import { cardsInstructions, cardsPrompt, decisionAnswerText, fallbackCard, parseCards, parseSplit, splitInstructions, splitPrompt } from "../prompt"
+import { SENTINEL_STEP_TITLES, type SentinelTextSink } from "../output"
 import { decisionCounts, triageCoverageNote } from "../progress"
 import { reuseDecisions, type PriorDecision } from "../reuse"
 import type { SentinelPolicy, SentinelSettings } from "../schemas"
@@ -34,6 +35,8 @@ export interface PlanEvaluationInput {
     origin?: string
     jevFeature?: string
     signal?: AbortSignal
+    /** Saída ao vivo na mesa (OPE-235). */
+    onText?: SentinelTextSink
     /** Preenchido com o que ficou fora da avaliação (F4: nada some sem contagem). */
     stats?: PlanEvaluationStats
 }
@@ -68,14 +71,14 @@ function uncoveredPathLines(planText: string, paths: readonly string[], covered:
 }
 
 /** Corrente de uma parte (principal + fallbacks, D12) com o consumo desta avaliação. */
-export function chainOf(settings: SentinelSettings, part: "writer" | "scorer", input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal">): SentinelCall[] {
-    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_CONSUMPTION_ORIGIN, jevFeature: input.jevFeature ?? SENTINEL_SCORE_JEV_FEATURE, subject: input.subject, signal: input.signal })
+export function chainOf(settings: SentinelSettings, part: "writer" | "scorer", input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal" | "onText">): SentinelCall[] {
+    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_CONSUMPTION_ORIGIN, jevFeature: input.jevFeature ?? SENTINEL_SCORE_JEV_FEATURE, subject: input.subject, signal: input.signal, ...(input.onText ? { onText: input.onText } : {}) })
     if (!chain.length) throw new Error(`O ${part === "writer" ? "redator" : "modelo que dá a nota"} do Agente Sentinela não está configurado`)
     return chain
 }
 
 /** Texto do redator pela corrente (troca de modelo só em falha do provedor; o formato é conferido depois). */
-const writerText = (chain: readonly SentinelCall[], request: { instructions: string; prompt: string }, usage: SentinelUsage, signal?: AbortSignal) =>
+const writerText = (chain: readonly SentinelCall[], request: { instructions: string; prompt: string; step: string }, usage: SentinelUsage, signal?: AbortSignal) =>
     runSentinelChain("writer", chain, usage, (call) => generateText(call, request, usage), signal).then((result) => result.value)
 
 export const scorerLabel = (settings: SentinelSettings) => (settings.scorer.provider && settings.scorer.model ? `${settings.scorer.provider}/${settings.scorer.model}` : null)
@@ -96,7 +99,7 @@ export async function evaluatePlan(input: PlanEvaluationInput, usage: SentinelUs
     const writer = chainOf(settings, "writer", input)
     const scorer = chainOf(settings, "scorer", input)
     const previousForWriter = input.previous.filter((entry) => entry.decision.answer).map((entry) => ({ id: entry.decision.id, question: entry.decision.question, answer: decisionAnswerText(entry.decision) }))
-    const split = parseSplit(await writerText(writer, { instructions: splitInstructions(settings.instructions), prompt: splitPrompt({ taskTitle: input.taskTitle, plan: input.planText, previous: previousForWriter }) }, usage, input.signal))
+    const split = parseSplit(await writerText(writer, { instructions: splitInstructions(settings.instructions), prompt: splitPrompt({ taskTitle: input.taskTitle, plan: input.planText, previous: previousForWriter }), step: SENTINEL_STEP_TITLES.split }, usage, input.signal))
     if (!split) throw new Error("O redator do Agente Sentinela respondeu sem a lista de itens do plano")
     const stats = input.stats ?? emptyStats()
     stats.proposed = split.length
@@ -165,7 +168,7 @@ export async function evaluatePlan(input: PlanEvaluationInput, usage: SentinelUs
     let cards = new Map<string, ReturnType<typeof fallbackCard>>()
     if (flagged.length) {
         try {
-            cards = parseCards(await writerText(writer, { instructions: cardsInstructions(settings.instructions), prompt: cardsPrompt({ taskTitle: input.taskTitle, items: flagged }) }, usage, input.signal))
+            cards = parseCards(await writerText(writer, { instructions: cardsInstructions(settings.instructions), prompt: cardsPrompt({ taskTitle: input.taskTitle, items: flagged }), step: SENTINEL_STEP_TITLES.cards }, usage, input.signal))
         } catch (error) {
             if (input.signal?.aborted) throw error
             log.warn({ subject: input.subject, reason: error instanceof Error ? error.message : String(error) }, "[sentinela] o redator não redigiu os cards: usando cards de resposta livre")
@@ -189,14 +192,16 @@ export interface TriageWorkbench {
     taskTitle: string
 }
 
-/** `switches`: trocas de modelo pela corrente de fallback (D12), avisadas na Saída da IA. */
-export type TriageOutcomeResult =
+/** `switches`: trocas de modelo pela corrente de fallback (D12), avisadas na Saída da IA. `costUsd`: custo da avaliação (fim do turno). */
+export type TriageOutcomeResult = (
+
     /** Plano com decisões (ou sem aprovação automática): a mesa para em "Plano pronto". `note`: o que ficou sem avaliar. */
     | { kind: "review"; triageId: string; counts: DecisionCounts; message: string; note?: string | null; switches?: ModelSwitch[] }
     /** Sem decisão aberta e aprovação automática (ou ciclo de desvios, D10): implementa sozinho. */
     | { kind: "implement"; triageId: string; counts: DecisionCounts; message: string; note?: string | null; switches?: ModelSwitch[] }
     /** Falha do Sentinela: nunca trava a mesa — segue para "Plano pronto" com aviso. */
     | { kind: "failed"; triageId: string | null; message: string; switches?: ModelSwitch[] }
+) & { costUsd?: number }
 
 const publish = (workbenchId: string, id: string) => publishAppEvent(SENTINEL_UPDATED_EVENT, { workbenchId, kind: "triage", id }).catch(() => undefined)
 
@@ -205,7 +210,7 @@ export async function clearPendingDecisions(workbenchId: string): Promise<void> 
     await setSentinelCounters(workbenchId, { pendingDecisions: 0 })
 }
 
-export async function runPlanTriage(input: { workbench: TriageWorkbench; settings: SentinelSettings; policy: SentinelPolicy; planVersion: number; planText: string; autoImplement: boolean; signal?: AbortSignal }): Promise<TriageOutcomeResult> {
+export async function runPlanTriage(input: { workbench: TriageWorkbench; settings: SentinelSettings; policy: SentinelPolicy; planVersion: number; planText: string; autoImplement: boolean; signal?: AbortSignal; onText?: SentinelTextSink }): Promise<TriageOutcomeResult> {
     const { workbench, settings, policy } = input
     const startedAt = new Date()
     let doc: ISentinelTriage | null = null
@@ -232,7 +237,7 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
         // Triagem nova: as pendências da versão anterior não valem mais (F9), nem se esta falhar.
         await clearPendingDecisions(workbench.id)
         const stats = emptyStats()
-        const items = await evaluatePlan({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, previous: await priorDecisions(workbench.id), cards: true, subject: workbench.taskId, signal: input.signal, stats }, usage)
+        const items = await evaluatePlan({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, previous: await priorDecisions(workbench.id), cards: true, subject: workbench.taskId, signal: input.signal, onText: input.onText, stats }, usage)
         const counts = decisionCounts(items)
         const implement = counts.total === 0 && (policy.autoApprove || input.autoImplement)
         const outcome = counts.total === 0 ? (implement ? "auto-approved" : "no-decisions") : "review"
@@ -251,9 +256,10 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
         const triageId = String(doc._id)
         const suffix = note ? ` ${note}` : ""
         const switches = usage.switches ?? []
-        if (implement) return { kind: "implement", triageId, counts, note, switches, message: `Agente Sentinela: nada a decidir no plano v${input.planVersion}${input.autoImplement ? " (decisões dos desvios já aplicadas)" : ""}; a implementação começa sozinha.${suffix}` }
-        if (counts.total === 0) return { kind: "review", triageId, counts, note, switches, message: `Agente Sentinela: nada pede sua decisão no plano v${input.planVersion}.${suffix}` }
-        return { kind: "review", triageId, counts, note, switches, message: `Agente Sentinela: ${counts.total} decisão(ões) no plano v${input.planVersion}${counts.pending ? ` (${counts.pending} sem resposta)` : ""}. Decida nos cards abaixo.${suffix}` }
+        const costUsd = usage.costUsd
+        if (implement) return { kind: "implement", triageId, counts, note, switches, costUsd, message: `Agente Sentinela: nada a decidir no plano v${input.planVersion}${input.autoImplement ? " (decisões dos desvios já aplicadas)" : ""}; a implementação começa sozinha.${suffix}` }
+        if (counts.total === 0) return { kind: "review", triageId, counts, note, switches, costUsd, message: `Agente Sentinela: nada pede sua decisão no plano v${input.planVersion}.${suffix}` }
+        return { kind: "review", triageId, counts, note, switches, costUsd, message: `Agente Sentinela: ${counts.total} decisão(ões) no plano v${input.planVersion}${counts.pending ? ` (${counts.pending} sem resposta)` : ""}. Decida nos cards abaixo.${suffix}` }
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         log.warn({ workbenchId: workbench.id, reason: message }, "[sentinela] triagem do plano falhou")
@@ -261,6 +267,6 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
             await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "failed", outcome: "failed", error: message, modelSwitches: usage.switches ?? [], costUsd: usage.costUsd, finishedAt: new Date() } }).catch(() => undefined)
             await publish(workbench.id, String(doc._id))
         }
-        return { kind: "failed", triageId: doc ? String(doc._id) : null, switches: usage.switches ?? [], message: `O Agente Sentinela não conseguiu fazer a triagem do plano (${message}); a mesa seguiu sem ela.` }
+        return { kind: "failed", triageId: doc ? String(doc._id) : null, switches: usage.switches ?? [], costUsd: usage.costUsd, message: `O Agente Sentinela não conseguiu fazer a triagem do plano (${message}); a mesa seguiu sem ela.` }
     }
 }

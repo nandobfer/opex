@@ -30,7 +30,7 @@ vi.mock('@/features/agentic/components/workbench/PendingRequests', () => ({ Pend
 vi.mock('@/features/agentic/components/workbench/ForksDonePrompt', () => ({ ForksDonePrompt: () => null }))
 vi.mock('@/features/agentic/components/workbench/ActionBar', () => ({ ActionBar: () => null }))
 // Agente Sentinela (OPE-232): o tempo real fica na mesa inteira (revisão da prévia); aqui sem Pusher nem consulta.
-vi.mock('@/features/sentinel-agent/hooks/useSentinel', () => ({ useSentinelRealtime: () => undefined, useSentinelSummarySync: () => undefined }))
+vi.mock('@/features/sentinel-agent/hooks/useSentinel', () => ({ useSentinelRealtime: () => undefined, useSentinelSummarySync: () => undefined, useWorkbenchSentinel: () => ({ data: undefined }) }))
 vi.mock('@/features/adversarial-agent/components/workbench/AdversarialRoundsView', () => ({
   useAdversarialTab: () => ({ visible: mocks.rounds > 0, count: mocks.rounds }),
   AdversarialTabNavProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,

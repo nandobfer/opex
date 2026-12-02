@@ -2,14 +2,14 @@
 
 import { useState } from "react"
 import { motion } from "framer-motion"
-import { CheckCheck, FastForward, Send, ShieldCheck } from "lucide-react"
+import { CheckCheck, FastForward, RotateCcw, Send, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import type { WorkbenchAction } from "@/features/agentic/logic"
 import type { WorkbenchDto } from "@/features/agentic/types"
 import type { WorkbenchSentinelDto } from "../../types"
 import { useSentinelWorkbenchAction, type SentinelAction } from "../../hooks/useSentinel"
-import { currentPlanVersion, sentinelCanApply } from "../../workbench-gate"
+import { currentPlanVersion, sentinelCanApply, sentinelCanRetriage } from "../../workbench-gate"
 import { useSentinelNav } from "./SentinelNav"
 import { SentinelProgress } from "./DecisionList"
 
@@ -36,7 +36,8 @@ const CONFIRM_COPY: Record<Exclude<Confirm, null>, { title: string; description:
 /**
  * Decisões do Agente Sentinela na barra da mesa (OPE-232): em "Plano pronto", o progresso das decisões e
  * "Aplicar decisões e revisar o plano" (D7); em "Desvios para decidir", "Aprovar e seguir" e "Enviar decisões ao
- * planejador" (D10); e "Seguir sem o Sentinela" quando a avaliação foi interrompida.
+ * planejador" (D10); "Seguir sem o Sentinela" quando a avaliação foi interrompida; e "Tentar a triagem novamente"
+ * quando a triagem da versão vigente falhou e a mesa seguiu para Plano pronto (OPE-235).
  */
 export function SentinelActions({ workbench, actions }: { workbench: WorkbenchDto; actions: readonly WorkbenchAction[] }) {
     const summary = workbench.sentinel
@@ -46,12 +47,20 @@ export function SentinelActions({ workbench, actions }: { workbench: WorkbenchDt
     const showPlan = actions.includes("sentinel-apply") && Boolean(triage)
     const showDeviations = actions.includes("sentinel-approve") && Boolean(review)
     const showSkip = actions.includes("sentinel-skip")
+    const showRetriage = actions.includes("sentinel-retriage") && sentinelCanRetriage(summary, planVersion)
     // Sem nada do Sentinela na etapa, a barra não muda e nenhum hook é chamado (a ação e a mutação ficam no corpo).
-    if (!showPlan && !showDeviations && !showSkip) return null
-    return <SentinelActionsBody workbench={workbench} triage={showPlan ? (triage ?? null) : null} review={showDeviations ? (review ?? null) : null} skip={showSkip} />
+    if (!showPlan && !showDeviations && !showSkip && !showRetriage) return null
+    return <SentinelActionsBody workbench={workbench} triage={showPlan ? (triage ?? null) : null} review={showDeviations ? (review ?? null) : null} skip={showSkip} retriage={showRetriage} />
 }
 
-function SentinelActionsBody({ workbench, triage, review, skip }: { workbench: WorkbenchDto; triage: WorkbenchSentinelDto["triage"] | null; review: WorkbenchSentinelDto["review"] | null; skip: boolean }) {
+function actionsTitle(state: { deviations: boolean; plan: boolean; retriage: boolean }): string {
+    if (state.deviations) return "O Agente Sentinela encontrou desvios do plano aprovado"
+    if (state.plan) return "Decisões do Agente Sentinela no plano"
+    if (state.retriage) return "A triagem do Agente Sentinela falhou nesta versão do plano"
+    return "A avaliação do Agente Sentinela foi interrompida"
+}
+
+function SentinelActionsBody({ workbench, triage, review, skip, retriage }: { workbench: WorkbenchDto; triage: WorkbenchSentinelDto["triage"] | null; review: WorkbenchSentinelDto["review"] | null; skip: boolean; retriage: boolean }) {
     const mutation = useSentinelWorkbenchAction(workbench)
     const [confirm, setConfirm] = useState<Confirm>(null)
     const summary = workbench.sentinel
@@ -68,7 +77,7 @@ function SentinelActionsBody({ workbench, triage, review, skip }: { workbench: W
         <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }} className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3" data-testid="sentinel-actions">
             <p className="flex items-center gap-1.5 text-sm font-medium">
                 <ShieldCheck className="h-4 w-4 text-primary" aria-hidden />
-                {showDeviations ? "O Agente Sentinela encontrou desvios do plano aprovado" : showPlan ? "Decisões do Agente Sentinela no plano" : "A avaliação do Agente Sentinela foi interrompida"}
+                {actionsTitle({ deviations: showDeviations, plan: showPlan, retriage })}
             </p>
             {showPlan && triage && <SentinelProgress done={triage.total - triage.pending} total={triage.total} label="decididas" />}
             {showDeviations && review && <SentinelProgress done={review.deviations - review.pending} total={review.deviations} label="decididos" />}
@@ -87,6 +96,11 @@ function SentinelActionsBody({ workbench, triage, review, skip }: { workbench: W
                             <CheckCheck className="h-3.5 w-3.5" aria-hidden /> Aprovar e seguir
                         </Button>
                     </>
+                )}
+                {retriage && (
+                    <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={pending} onClick={() => run({ action: "sentinel-retriage" })}>
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden /> Tentar a triagem novamente
+                    </Button>
                 )}
                 {showSkip && (
                     <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={pending} onClick={() => setConfirm("sentinel-skip")}>

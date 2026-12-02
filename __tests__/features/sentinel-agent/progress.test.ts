@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, implementBlock } from '@/features/sentinel-agent/progress'
 import { reuseDecisions } from '@/features/sentinel-agent/reuse'
 import { decisionsFeedback, deviationsFeedback, humanReviewItems, humanReviewPrSection, parseCards, parseSplit } from '@/features/sentinel-agent/prompt'
-import { sentinelCanApply, sentinelImplementBlockReason } from '@/features/sentinel-agent/workbench-gate'
+import { sentinelCanApply, sentinelCanRetriage, sentinelImplementBlockReason } from '@/features/sentinel-agent/workbench-gate'
 import type { PlanDecision, PlanItem, ReviewHunk } from '@/features/sentinel-agent/types'
 
 /** Progresso das decisões (D7, D8), reaproveitamento entre versões, desvios (D10) e textos ao planejador e ao PR. */
@@ -57,6 +57,20 @@ describe('D7: Implementar só com todas respondidas e iguais ao plano', () => {
     expect(sentinelImplementBlockReason(summary, 2)).toContain('1 decisão')
     expect(sentinelImplementBlockReason(summary, 3)).toBeNull()
     expect(sentinelCanApply({ ...summary, triage: { ...summary.triage, pending: 0, differs: 1 } }, 2)).toBe(true)
+  })
+})
+
+describe('OPE-235: "Tentar a triagem novamente" só com a triagem da versão vigente que falhou', () => {
+  const failed = { applies: true, triage: { id: 't', planVersion: 2, state: 'failed' as const, outcome: 'failed' as const, total: 0, pending: 0, differs: 0 }, review: null }
+  it('triagem vigente que falhou, com o Sentinela aplicado: disponível', () => expect(sentinelCanRetriage(failed, 2)).toBe(true))
+  it('casos de borda: sem triagem, versão anterior, em andamento, concluída, Sentinela desligado ou mesa sem plano', () => {
+    expect(sentinelCanRetriage({ ...failed, triage: null }, 2)).toBe(false)
+    expect(sentinelCanRetriage(failed, 3)).toBe(false)
+    expect(sentinelCanRetriage({ ...failed, triage: { ...failed.triage, state: 'running' } }, 2)).toBe(false)
+    expect(sentinelCanRetriage({ ...failed, triage: { ...failed.triage, state: 'done' } }, 2)).toBe(false)
+    expect(sentinelCanRetriage({ ...failed, applies: false }, 2)).toBe(false)
+    expect(sentinelCanRetriage({ ...failed, triage: { ...failed.triage, planVersion: 0 } }, 0)).toBe(false)
+    expect(sentinelCanRetriage(null, 2)).toBe(false)
   })
 })
 

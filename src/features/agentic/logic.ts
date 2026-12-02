@@ -337,13 +337,14 @@ export type WorkbenchAction =
     | "adversarial-rerun"
     /**
      * Agente Sentinela (OPE-232): aplicar as decisões do plano (Plano pronto), seguir com os desvios aprovados e
-     * enviar as decisões dos desvios ao planejador (Desvios para decidir), e seguir sem o Sentinela (triagem ou
-     * conferência interrompida).
+     * enviar as decisões dos desvios ao planejador (Desvios para decidir), seguir sem o Sentinela (triagem ou
+     * conferência interrompida) e refazer a triagem que falhou (Plano pronto, OPE-235).
      */
     | "sentinel-apply"
     | "sentinel-approve"
     | "sentinel-replan"
     | "sentinel-skip"
+    | "sentinel-retriage"
     /** Refinamento na mesa (OPE-137), em "Especificação pronta". */
     | "generate-plan"
     | "continue-refinement"
@@ -378,7 +379,7 @@ export function workbenchActions(stage: WorkbenchStage, runState: RunState, hasP
     }
     switch (stage) {
         case "plan_review":
-            return ["implement", "revise-plan", "sentinel-apply"]
+            return ["implement", "revise-plan", "sentinel-apply", "sentinel-retriage"]
         case "sentinel_blocked":
             return ["sentinel-approve", "sentinel-replan"]
         case "adversarial_blocked":

@@ -327,7 +327,8 @@ export type WorkbenchEventPayload =
     | { type: "form-closed"; id: string }
     /** Trabalho em segundo plano que o turno aguarda (OPE-216); tudo zerado = a espera acabou. Gravado (a tela volta no estado certo). */
     | { type: "background"; subagents: number; shells: number; other: number }
-    | { type: "turn-end"; outcome: "succeeded" | "failed" | "interrupted"; message: string | null; durationMs: number; costUsd: number }
+    /** `stage`: só nos turnos do Agente Sentinela (OPE-235), que ficam fora das execuções do desenvolvedor nas métricas. */
+    | { type: "turn-end"; outcome: "succeeded" | "failed" | "interrupted"; message: string | null; durationMs: number; costUsd: number; stage?: string }
     /** Passo ao vivo de uma verificação do PR (transitório). */
     | { type: "pr-watch-step"; checkId: string; prNumber: number; level: PrWatchLevel; text: string }
     /** Verificação do PR concluída (gravada). */

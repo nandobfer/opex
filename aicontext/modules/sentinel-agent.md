@@ -91,7 +91,8 @@ planning ─► plan_triage ─┬─ sem decisões + autoApprove (ou ciclo de d
                          ├─ com decisões / sem autoApprove ────────────────────────► plan_review
                          └─ falha do Sentinela ────────────────────────────────────► plan_review (aviso)
 plan_review ─┬─ Implementar (D7) ─────────────────────────────────────────────────► implementing
-             └─ Aplicar decisões e revisar o plano ─► planning ─► plan_triage (reaproveita respostas)
+             ├─ Aplicar decisões e revisar o plano ─► planning ─► plan_triage (reaproveita respostas)
+             └─ Tentar a triagem novamente (triagem vigente falhou, OPE-235) ─► plan_triage
 implementing ─► sentinel_review ─┬─ sem desvio (ou modo Só sinalizar) ─► adversarial_review | build/PR
                                  ├─ desvios (modo Pausar) ──────────────► sentinel_blocked
                                  └─ falha ──────────────────────────────► segue o fluxo normal (aviso)
@@ -111,6 +112,19 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
 - **Fim do planejamento** (`afterTurn` em `agentic/server/workflow.ts`): com o Sentinela aplicado, o
   turno encadeado é `plan_triage`; o arquiteto (`onPlanReady`) continua como antes. A gravação do plano é
   condicional (D11).
+- **Saída ao vivo na Saída da IA (OPE-235).** Os turnos `plan_triage`/`sentinel_review` publicam, como os outros
+  agentes, `turn` (título "Agente Sentinela · triagem do plano vN" ou "… · conferência de desvios" com " (correção)",
+  agente "Agente Sentinela", modelo principal do redator/da nota), o texto ao vivo (`text`) e `turn-end` com
+  desfecho, duração, custo e `stage` (o motivo da falha fica no aviso; o cabeçalho mostra "falhou"/"interrompido").
+  O destino `onText` desce de `runPlanTriage`/`runDeviationReview` até `SentinelCall.onText`; cada chamada de
+  modelo (`generateText`, com `step`) vira um bloco: título em negrito com `provedor/modelo` e o texto num bloco de
+  código de 4 crases (válido mesmo se o modelo usar 3), sempre fechado em `finally`. Blocos: "Dividindo o
+  plano em itens" → "Nota dos itens — lote i de n" → "Redigindo os cards de decisão"; na conferência, "Diff lido: X
+  trechos em Y arquivos" → "Nota dos trechos — lote i de n". A nota pelo JEV (sem texto) mostra "Nota pelo JEV — lote
+  i de n (k itens)…" e "x de k com nota.". O fallback abre o próprio bloco (a resposta parcial do modelo que falhou
+  fica visível). Formatação em `output.ts` (puro). Sem `onText` (calibração), nada é publicado. O texto vai para
+  `agentic_events` pelo hub (fica na transcrição) e os `turn-end` com `stage` do Sentinela ficam fora das execuções
+  do desenvolvedor nas métricas (o Sentinela tem `sentinelRuns`).
 - **Aviso antes dos cards.** Na triagem e na conferência, o aviso da Saída da IA é publicado **antes** do
   evento dos cards e aponta para eles: "Agente Sentinela: N decisão(ões) no plano vX. Decida nos cards abaixo."
   e "O Agente Sentinela encontrou N desvio(s) do plano aprovado. Decida nos cards abaixo." As trocas de modelo
@@ -156,6 +170,7 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
 | `sentinel-approve` | `{ deviationIds? }` | sim | "Seguir com os desvios aprovados" |
 | `sentinel-replan` | — | sim | "Enviar decisões ao planejador" |
 | `sentinel-skip` | — | — | só em `plan_triage`/`sentinel_review` interrompidos |
+| `sentinel-retriage` | — | sim | "Tentar a triagem novamente" (Plano pronto, triagem vigente `failed`; OPE-235) |
 
 `sentinel-apply` e `sentinel-replan` seguem o desenho do `revisePlan` (planejador via `launchOrQueue`);
 `sentinel-approve` segue o do `adversarialSkip` (`launchOrQueue` para o Adversário ou PR automático e
@@ -166,6 +181,17 @@ correção (F2). Se a mesa não puder sair da espera, a triagem/conferência vol
 
 Revisão adversária da OPE-232 (rodada 1):
 
+- **Triagem que falhou (OPE-235):** a falha leva a mesa a "Plano pronto" (nunca trava), e ali a barra do
+  Sentinela oferece **"Tentar a triagem novamente"** (`sentinel-retriage`). Regra pura `sentinelCanRetriage`
+  (`workbench-gate.ts`, a mesma na barra e no servidor): Sentinela aplicado à central **e** a triagem mais recente
+  é da versão vigente **e** está `failed`; fora disso o servidor responde 409 `SENTINEL_NOTHING_TO_RETRIAGE`.
+  `sentinelRetriage` lança `plan_triage` por `launchOrQueue` (mensagem "Tentar a triagem do Agente Sentinela
+  novamente", auditoria `MesaDeTrabalho` `agenteSentinela: "triagem refeita"`) e o turno é o mesmo da triagem
+  normal (saída ao vivo, triagem nova, Plano pronto ou implementação automática). Nada é gravado antes do turno:
+  cancelar a espera por vaga deixa a mesa em Plano pronto com a triagem falha e o botão (o
+  `restoreForCancelledWait` não age). Sem limite de tentativas.
+- **Conferência de desvios que falhou** (pendência, D5 da OPE-235): não há "conferir de novo" — a mesa já
+  seguiu para o Adversário/prévia, e refazê-la ali mudaria o fluxo de etapas.
 - **Reivindicação atômica (F8):** aplicar, aprovar e enviar ao planejador gravam o desfecho com
   `updateOne` condicionado ao desfecho esperado (`review`/`blocked`); a segunda chamada (duplo clique, outra
   aba) recebe 409 sem regravar nada.
@@ -328,7 +354,11 @@ rodar pela prévia (`http://189.24.7.73:7001/agente-sentinela?aba=calibracao`); 
 ## Interfaces
 
 - **Aba "Sentinela (N)"** da mesa (`SentinelTab`), depois de "Plano vN": decisões do plano e desvios,
-  seletor das versões/rodadas anteriores, Revisão humana, "Avaliando…" com skeleton.
+  seletor das versões/rodadas anteriores, Revisão humana, "Avaliando…" com skeleton. N = execuções do Sentinela
+  na mesa (triagens + conferências, inclusive em andamento ou que falharam; OPE-235), pela mesma consulta da aba
+  (`useWorkbenchSentinel`) e em tempo real pelo `sentinel-updated`. A aba aparece quando o Sentinela se aplica à
+  central ou já avaliou a mesa.
+- **Saída da IA ao vivo** (OPE-235): o cabeçalho do turno do Sentinela e o texto de cada chamada (ver "Fluxo").
 - **Aba do plano**: abaixo de cada versão, o bloco de decisões daquela versão (`PlanDecisions`); só a
   versão vigente em `plan_review` é interativa (`decisionsInteractive`, a mesma regra da aba e da Saída da IA). "Ver no plano" acende o trecho usando os
   `data-md-start`/`data-md-end` gravados pelo `rehypeSourceOffsets`.
@@ -336,7 +366,8 @@ rodar pela prévia (`http://189.24.7.73:7001/agente-sentinela?aba=calibracao`); 
   implementação (`SentinelTimelineItem`), interativos pela mesma regra — o dono decide ali, sem trocar de aba.
 - **Barra da mesa** (`SentinelActions`): progresso e "Aplicar decisões e revisar o plano" em Plano
   pronto; "Aprovar e seguir" e "Enviar decisões ao planejador" (ambos com confirmação) em Desvios para
-  decidir; "Seguir sem o Sentinela" quando a avaliação foi interrompida.
+  decidir; "Seguir sem o Sentinela" quando a avaliação foi interrompida; "Tentar a triagem novamente" (sem
+  confirmação, resposta otimista) quando a triagem da versão vigente falhou (OPE-235).
 - **Revisão humana** (`HumanReviewCard`, D5) em Prévia pronta e PR aberto.
 - **Cards**: `DecisionCard` (pergunta, selos de nota/motivo, trecho, opções na variante `cards` do
   `AgentQuestionOptions` com o selo "Recomendada", "Outra resposta" e resposta livre) e `DeviationCard`
@@ -350,7 +381,7 @@ rodar pela prévia (`http://189.24.7.73:7001/agente-sentinela?aba=calibracao`); 
 | `GET /api/sentinel/workbenches/[id]` | Triagens, conferências e Revisão humana da mesa |
 | `PUT /api/sentinel/triages/[id]/decisions/[decisionId]` | Resposta de uma decisão (409 fora da vigente) |
 | `PUT /api/sentinel/reviews/[id]/deviations/[deviationId]` | Resposta de um desvio |
-| `POST /api/agentic/workbenches/[id]/actions/sentinel-apply \| sentinel-approve \| sentinel-replan \| sentinel-skip` | Ações da mesa |
+| `POST /api/agentic/workbenches/[id]/actions/sentinel-apply \| sentinel-approve \| sentinel-replan \| sentinel-skip \| sentinel-retriage` | Ações da mesa |
 | `GET /api/sentinel/evaluations?q&kinds&outcomes&centrals&from&to&page&limit` | Aba Avaliações |
 | `GET/POST /api/sentinel/calibrations`, `GET …/preview-count`, `GET …/[id]`, `POST …/[id]/cancel`, `POST …/[id]/apply-threshold` | Calibração |
 | `GET /api/agent-metrics/sentinela` | Visão geral (rota existente de métricas) |
@@ -362,7 +393,10 @@ rodar pela prévia (`http://189.24.7.73:7001/agente-sentinela?aba=calibracao`); 
 - `sentinel-calibration-updated` (`{ id }`) em `private-app` a cada passo da calibração.
 - Auditoria `AgenteSentinela`: `CRIAR` (triagem/conferência), `ATUALIZAR` (resposta e limiar aplicado),
   `APROVAR` (desvios), `EXECUTAR` (rodar a calibração) e `ABORTAR` (cancelar). A aprovação automática do
-  plano é auditada na mesa (`MesaDeTrabalho`) com `aprovadoPor: "Agente Sentinela"`.
+  plano é auditada na mesa (`MesaDeTrabalho`) com `aprovadoPor: "Agente Sentinela"`, e "Tentar a triagem
+  novamente" com `agenteSentinela: "triagem refeita"` (OPE-235).
+- Saída da IA (barramento da mesa, NDJSON, não Pusher): `turn`, `text` e `turn-end` (com `stage`) dos turnos do
+  Sentinela (OPE-235).
 - Consumo: redator e nota por modelo de texto em `sentinel-agent`; JEV em `sentinel-agent-score`;
   calibração em `sentinel-agent-calibration`.
 

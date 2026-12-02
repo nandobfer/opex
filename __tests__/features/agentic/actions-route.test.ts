@@ -27,6 +27,7 @@ vi.mock('@/features/agentic/server/workflow', () => ({
   sentinelApprove: vi.fn(),
   sentinelReplan: vi.fn(),
   sentinelSkip: vi.fn(),
+  sentinelRetriage: vi.fn(),
 }))
 
 import { POST } from '@/app/api/agentic/workbenches/[id]/actions/[action]/route'

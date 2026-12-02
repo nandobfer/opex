@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   apply: vi.fn(),
   replan: vi.fn(),
   skip: vi.fn(),
+  retriage: vi.fn(),
   calibrations: vi.fn(),
   start: vi.fn(),
 }))
@@ -43,6 +44,7 @@ vi.mock('@/features/agentic/server/workflow', () => ({
   sentinelApply: mocks.apply,
   sentinelReplan: mocks.replan,
   sentinelSkip: mocks.skip,
+  sentinelRetriage: mocks.retriage,
 }))
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@/lib/logger', () => ({ logApiError: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
@@ -103,5 +105,15 @@ describe('ações da mesa', () => {
     expect((await call('sentinel-approve', { deviationIds: ['H1'] })).status).toBe(200)
     expect(mocks.approve).toHaveBeenCalledWith('w1', ['H1'])
     expect(mocks.apply).toHaveBeenCalledWith('w1')
+  })
+
+  it('OPE-235: sentinel-retriage sem corpo; a regra do servidor responde 409 quando não há o que refazer', async () => {
+    mocks.retriage.mockResolvedValueOnce({ id: 'w1' })
+    expect((await call('sentinel-retriage')).status).toBe(200)
+    expect(mocks.retriage).toHaveBeenCalledWith('w1')
+    mocks.retriage.mockRejectedValueOnce(new DomainError(409, 'A triagem do Agente Sentinela desta versão do plano não falhou: não há o que refazer', 'SENTINEL_NOTHING_TO_RETRIAGE'))
+    const conflict = await call('sentinel-retriage')
+    expect(conflict.status).toBe(409)
+    expect((await conflict.json()).code).toBe('SENTINEL_NOTHING_TO_RETRIAGE')
   })
 })

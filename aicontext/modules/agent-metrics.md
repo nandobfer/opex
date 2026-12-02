@@ -238,7 +238,8 @@ ambas marcadas.
 ## Persistência (`src/lib/db/models/AgentMetrics.ts`, sem expiração)
 
 - `agent_runs`: uma execução por documento, idempotente por `dedupKey` vinda do id de origem.
-  Sincronizada das fontes do app (`server/sync.ts`): turnos das mesas (`agentic_events` `turn-end`),
+  Sincronizada das fontes do app (`server/sync.ts`): turnos das mesas (`agentic_events` `turn-end`; os do Agente Sentinela, com
+  `stage` `plan_triage`/`sentinel_review`, ficam de fora porque o Sentinela tem fonte própria — OPE-235),
   rodadas do Adversário, revisões de PR, execuções do Mentor, versões de diagrama, respostas do Opex e
   do Maddox, `ai_usage_logs` (Estimar prazos, Resumos, Tags) e `ai_consumption_logs` (Orçamentos e o
   passado das demais; o limite entre um e outro é fixado na primeira sincronização para não contar

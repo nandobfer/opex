@@ -84,7 +84,8 @@ import { fallbackNotice, runWithFallback } from "./model-fallback"
 import { syncWorkbenchTimer } from "./timer-sync"
 import { needsSlotToRun, occupiedSlots, runInCentral, slotQueuePosition, slotQueuePositions } from "./slots"
 import { reserveRemotePreview, invalidateRemotePreview, assertRemotePreview, remotePreviewTimeoutMinutes } from "./remote-preview"
-import { currentPlanVersion } from "@/features/sentinel-agent/workbench-gate"
+import { currentPlanVersion, sentinelCanRetriage } from "@/features/sentinel-agent/workbench-gate"
+import { SENTINEL_AGENT_LABEL, sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle } from "@/features/sentinel-agent/output"
 
 /**
  * Fluxo da mesa de trabalho: planejar → (corrigir) → implementar → subir a prévia → (corrigir) →
@@ -1421,6 +1422,25 @@ function approvedPlanOf(doc: Pick<IAgenticWorkbench, "plans" | "approvedPlanVers
 }
 
 /**
+ * Turno do Agente Sentinela na Saída da IA (OPE-235): cabeçalho como nos outros agentes, o texto ao vivo de cada
+ * chamada de modelo (`onText`) e o fim do turno com duração e custo. O `stage` no fim do turno tira a avaliação
+ * das execuções do desenvolvedor nas métricas (o Sentinela tem as próprias).
+ */
+async function sentinelTurnStart(id: string, stage: "plan_triage" | "sentinel_review", title: string, model: string | null) {
+    await prepareHub(id)
+    const startedAt = Date.now()
+    publishWorkbenchEvent(id, { type: "turn", stage, title, agent: SENTINEL_AGENT_LABEL, model })
+    return {
+        onText: (text: string) => void publishWorkbenchEvent(id, { type: "text", text }),
+        // O motivo da falha vai no aviso logo abaixo; o cabeçalho só marca o desfecho.
+        end: (outcome: { kind: string; costUsd?: number }, aborted: boolean) => {
+            const result = sentinelTurnOutcome(outcome.kind, aborted)
+            publishWorkbenchEvent(id, { type: "turn-end", outcome: result, message: result === "failed" ? "falhou" : result === "interrupted" ? "interrompido" : null, durationMs: Date.now() - startedAt, costUsd: outcome.costUsd ?? 0, stage })
+        },
+    }
+}
+
+/**
  * Agente Sentinela (OPE-232, D1): triagem do plano pronto. Sem decisão aberta e com a aprovação automática (ou
  * no ciclo dos desvios, D10), encadeia a implementação; senão, a mesa para em "Plano pronto". Falha nunca trava
  * a mesa: segue para "Plano pronto" com aviso.
@@ -1434,6 +1454,7 @@ async function sentinelTriageTurn(loaded: Loaded, controller: AbortController): 
     const autoImplement = doc.sentinel?.autoImplementNext === true
     const policy = await sentinel.sentinelPolicyFor(doc.centralId)
     log.step(`${WORKBENCH_STAGE_LABELS.plan_triage}: iniciada`, { workbenchId: id, planVersion: plan?.version ?? null })
+    const turn = await sentinelTurnStart(id, "plan_triage", sentinelTurnTitle({ kind: "triage", planVersion: plan?.version ?? null }), sentinelTurnModel(policy?.settings, "writer"))
     const outcome =
         plan && policy
             ? await sentinel.runPlanTriage({
@@ -1444,9 +1465,11 @@ async function sentinelTriageTurn(loaded: Loaded, controller: AbortController): 
                   planText: plan.text,
                   autoImplement,
                   signal: controller.signal,
+                  onText: turn.onText,
               })
             : ({ kind: "failed", triageId: null, message: "O Agente Sentinela não está disponível para esta central; a mesa seguiu sem a triagem." } as const)
     await prepareHub(id)
+    turn.end(outcome, controller.signal.aborted)
     // Trocas de modelo pela corrente de fallback (D12): o mesmo aviso dos outros agentes.
     for (const change of ("switches" in outcome ? outcome.switches : undefined) ?? []) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: sentinel.modelSwitchNotice(change) })
     // Itens não avaliados (sem nota, descartados ou cortados) aparecem como aviso, nunca em silêncio (F4). O aviso vem
@@ -1490,6 +1513,7 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
     const plan = approvedPlanOf(doc)
     const fixScope = doc.sentinel?.nextScope === "fix" && Boolean(doc.sentinel?.lastHeadSha)
     log.step(`${WORKBENCH_STAGE_LABELS.sentinel_review}: iniciada`, { workbenchId: id, scope: fixScope ? "fix" : "full" })
+    const turnOut = await sentinelTurnStart(id, "sentinel_review", sentinelTurnTitle({ kind: "review", fix: fixScope }), sentinelTurnModel(policy?.settings, "scorer"))
     const outcome = policy
         ? await sentinel.runDeviationReview({
               workbench: { id, centralId: doc.centralId, taskId: doc.taskId, taskCode: doc.taskCode, taskTitle: doc.taskTitle },
@@ -1502,12 +1526,14 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
               planVersion: plan.version,
               planText: plan.text,
               signal: controller.signal,
+              onText: turnOut.onText,
           })
         : ({ kind: "failed", reviewId: null, headSha: null, message: "O Agente Sentinela não está disponível para esta central; a mesa seguiu sem a conferência." } as const)
     // O head só avança com a conferência concluída (F6): depois de uma falha, a próxima correção ainda é conferida
     // desde o último head que o Sentinela de fato avaliou.
     await patchSentinel(doc._id, { nextScope: null, autoImplementNext: false, ...(outcome.kind !== "failed" && outcome.headSha ? { lastHeadSha: outcome.headSha } : {}) })
     await prepareHub(id)
+    turnOut.end(outcome, controller.signal.aborted)
     for (const change of ("switches" in outcome ? outcome.switches : undefined) ?? []) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: sentinel.modelSwitchNotice(change) })
     // Aviso antes dos cards de desvio (revisão da prévia).
     if (outcome.message) publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "proceed" && !outcome.note ? "info" : "warn", message: outcome.message })
@@ -2376,6 +2402,23 @@ export async function sentinelApply(id: string): Promise<WorkbenchDto> {
     }
     metricEvent(loaded.doc, METRIC_EVENT.correction, { kind: "plan" })
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, agenteSentinela: "decisões enviadas ao planejador" } })
+    return getWorkbench(id)
+}
+
+/**
+ * "Tentar a triagem novamente" (OPE-235): a triagem da versão vigente falhou e a mesa seguiu para Plano pronto;
+ * refaz a triagem dessa versão pelo mesmo turno (saída ao vivo, triagem nova). Nada é gravado antes do turno:
+ * cancelar a espera por vaga deixa a mesa em Plano pronto com a triagem falha (e o botão) como estava.
+ */
+export async function sentinelRetriage(id: string): Promise<WorkbenchDto> {
+    const loaded = await loadAll(id)
+    assertAction(loaded.doc, "sentinel-retriage")
+    const sentinel = await sentinelModule()
+    const planVersion = currentPlanVersion(loaded.doc.plans)
+    const summary = await sentinel.workbenchSentinelSummary(id, await sentinel.sentinelApplies(loaded.doc.centralId))
+    if (!sentinelCanRetriage(summary, planVersion)) throw new DomainError(409, "A triagem do Agente Sentinela desta versão do plano não falhou: não há o que refazer", "SENTINEL_NOTHING_TO_RETRIAGE")
+    await launchOrQueue(loaded, "sentinel-retriage", { stage: "plan_triage", text: "" }, { userText: "Tentar a triagem do Agente Sentinela novamente" })
+    await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, agenteSentinela: "triagem refeita", plano: `v${planVersion}` } })
     return getWorkbench(id)
 }
 
