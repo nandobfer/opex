@@ -112,6 +112,16 @@ describe("comparação com as contas do OpenCode", () => {
         expect(summarizeImport([item!.item], new Set([item!.item.key]))).toMatchObject({ unchanged: 0, blocked: 1, selected: 0 })
     })
 
+    it("OAuth que não expira (expires 0) com tokens novos atualiza, em vez de ficar Sem alteração", () => {
+        const vault: CredentialEntry[] = [{ id: "cred_g", integrationID: "openai", label: "Copilot", active: true, value: { type: "oauth", methodID: "chatgpt", refresh: "r-velho", access: "a-velho", expires: 0, metadata: { accountID: "acc-g" } } }]
+        const incoming = oauth("cred_g", 0, { label: "Copilot" }, { accountID: "acc-g" })
+        const [item] = classifyImport([incoming], vault, integrations)
+        expect(item!.item).toMatchObject({ status: "update", changes: ["tokens"], note: null })
+        // Mesmos tokens com expires 0 continuam Sem alteração.
+        const [same] = classifyImport([{ ...incoming, value: vault[0]!.value as ExportedCredential["value"] }], vault, integrations)
+        expect(same!.item.status).toBe("unchanged")
+    })
+
     it("OAuth de outra conta (outro accountID) é nova", () => {
         expect(classifyImport([oauth("cred_z", 500, {}, { accountID: "acc-2" })], current, integrations)[0]!.item.status).toBe("new")
     })
@@ -182,6 +192,14 @@ describe("vencimento e renovação do token", () => {
         expect(formatTokenExpiry(NOW + 3 * 86_400_000, NOW)).toEqual({ text: expect.stringMatching(/^expira em \d{2}\/\d{2} às \d{2}:\d{2} \(em 3 dias\)$/), expired: false })
         expect(formatTokenExpiry(NOW - 2 * 3_600_000, NOW)).toEqual({ text: "venceu há 2 horas", expired: true })
         expect(formatTokenExpiry(0, NOW)).toEqual({ text: "não expira", expired: false })
+        expect(formatTokenExpiry(1_764_680_000_000_000_000, NOW)).toEqual({ text: "data inválida", expired: false })
+    })
+
+    it("expires fora do alcance de uma data (ex.: em nanossegundos) ou negativo é recusado na leitura", () => {
+        const nanos = parseExportJson(JSON.stringify([oauth("c", 1_764_680_000_000_000_000)]))
+        expect(nanos.ok).toBe(false)
+        if (!nanos.ok) expect(nanos.errors[0]).toEqual({ path: "[0].value.expires", message: "A validade (expires) precisa estar em milissegundos" })
+        expect(parseExportJson(JSON.stringify([oauth("c", -5)])).ok).toBe(false)
     })
 
     it("renovável só OAuth com refresh e que expira; o DTO traz os vencimentos", () => {

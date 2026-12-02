@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 import React from "react"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { framerMotionMock } from "../../helpers/framer-motion"
 import type { OpencodeImportItemDto } from "@/features/opencode-accounts/types"
@@ -211,6 +211,37 @@ describe("Importar contas", () => {
         render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
         pasteAndRead(JSON.stringify(entries))
         expect((screen.getByLabelText("Renovar imediatamente a conta ChatGPT") as HTMLInputElement).disabled).toBe(true)
+    })
+
+    it("fechar durante a pré-visualização descarta a resposta que chega depois", () => {
+        let pending: Callbacks = {}
+        mocks.previewMutate.mockImplementation((_entries: unknown, callbacks: Callbacks) => {
+            pending = callbacks
+        })
+        const { rerender } = render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        pasteAndRead(JSON.stringify(entries))
+        fireEvent.click(screen.getByRole("button", { name: "Cancelar" }))
+        rerender(<ImportAccountsDialog open={false} onOpenChange={vi.fn()} />)
+        act(() => pending.onSuccess?.(items))
+        rerender(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        expect(screen.queryByText("Pessoal")).toBeNull()
+        expect(screen.getByRole("radio", { name: "Arquivo" })).toBeTruthy()
+        act(() => pending.onError?.(new Error("tarde")))
+        expect(screen.queryByRole("alert")).toBeNull()
+    })
+
+    it("fechar enquanto o arquivo é lido descarta a leitura", async () => {
+        let resolveText!: (value: string) => void
+        const file = new File(["x"], "contas.json", { type: "application/json" })
+        Object.defineProperty(file, "text", { value: () => new Promise<string>((resolve) => (resolveText = resolve)) })
+        const { rerender } = render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        fireEvent.change(screen.getByLabelText("Escolher o arquivo JSON das contas"), { target: { files: [file] } })
+        fireEvent.click(screen.getByRole("button", { name: "Cancelar" }))
+        rerender(<ImportAccountsDialog open={false} onOpenChange={vi.fn()} />)
+        await act(async () => resolveText(JSON.stringify(entries)))
+        rerender(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        expect(mocks.previewMutate).not.toHaveBeenCalled()
+        expect(screen.queryByText("Pessoal")).toBeNull()
     })
 
     it("Voltar e ler de novo recomeça tudo desmarcado", () => {

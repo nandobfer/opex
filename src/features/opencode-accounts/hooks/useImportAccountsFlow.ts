@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { apiErrorMessage } from "@/lib/api"
 import { isSelectable, parseExportJson, summarizeImport, type ImportParseIssue } from "../import-logic"
@@ -44,7 +44,14 @@ export function useImportAccountsFlow(onClose: () => void) {
     const summary = useMemo(() => summarizeImport(items ?? [], selected), [items, selected])
     const renewing = useMemo(() => (items ?? []).filter((item) => item.renewable && selected.has(item.key) && renew.has(item.key) && isSelectable(item.status)).length, [items, selected, renew])
 
+    // Geração da leitura: fechar, voltar ou ler de novo descarta a leitura de arquivo e a pré-visualização em andamento
+    // (o `reset()` do TanStack Query não cancela os callbacks passados ao `mutate`).
+    const generation = useRef(0)
+    const nextGeneration = () => ++generation.current
+    const isCurrent = (id: number) => generation.current === id
+
     const resetAll = () => {
+        nextGeneration()
         setSource("file")
         setText("")
         setFileName(null)
@@ -66,8 +73,10 @@ export function useImportAccountsFlow(onClose: () => void) {
         if (!parsed.ok) return setErrors(parsed.errors)
         setErrors([])
         if (parsed.entries.length === 0) return setEmpty(true)
+        const id = nextGeneration()
         preview.mutate(parsed.entries, {
             onSuccess: (result) => {
+                if (!isCurrent(id)) return
                 setEntries(parsed.entries)
                 setItems(result)
                 setSelected(new Set())
@@ -75,19 +84,24 @@ export function useImportAccountsFlow(onClose: () => void) {
                 setConfirmed(false)
                 setFailure(null)
             },
-            onError: (error) => setErrors([{ path: "", message: apiErrorMessage(error, "Não foi possível comparar as contas com o OpenCode") }]),
+            onError: (error) => {
+                if (isCurrent(id)) setErrors([{ path: "", message: apiErrorMessage(error, "Não foi possível comparar as contas com o OpenCode") }])
+            },
         })
     }
 
     const readFile = async (file: File) => {
+        const id = nextGeneration()
         setFileName(file.name)
         if (!/\.json$/i.test(file.name) && file.type !== "application/json") return setErrors([{ path: "", message: "Envie um arquivo .json, como o gerado pelo Exportar" }])
         let content: string
         try {
             content = await file.text()
         } catch {
-            return setErrors([{ path: "", message: "Não foi possível ler o arquivo" }])
+            if (isCurrent(id)) setErrors([{ path: "", message: "Não foi possível ler o arquivo" }])
+            return
         }
+        if (!isCurrent(id)) return
         setText(content)
         read(content)
     }
@@ -163,6 +177,7 @@ export function useImportAccountsFlow(onClose: () => void) {
         selectAll: () => setSelected(new Set(selectableKeys)),
         clearSelection: () => setSelected(new Set()),
         back: () => {
+            nextGeneration()
             setItems(null)
             setFailure(null)
             setConfirmed(false)

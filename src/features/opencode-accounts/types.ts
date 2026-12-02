@@ -152,7 +152,11 @@ export const exportedCredentialValueSchema = z.discriminatedUnion(
             methodID: requiredText("Informe o método de login (methodID)"),
             refresh: z.string({ error: "Informe o refresh token" }),
             access: z.string({ error: "Informe o access token" }),
-            expires: z.number({ error: "Informe a validade (expires) em milissegundos" }),
+            expires: z
+                .number({ error: "Informe a validade (expires) em milissegundos" })
+                .min(0, "A validade (expires) não pode ser negativa")
+                // Maior instante que uma data do JavaScript representa (ex.: expires em nanossegundos é recusado).
+                .max(8.64e15, "A validade (expires) precisa estar em milissegundos"),
             metadata: metadataSchema,
         }),
         z.object({ type: z.literal("external"), methodID: requiredText("Informe o método (methodID)"), metadata: metadataSchema }),

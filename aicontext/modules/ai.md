@@ -840,7 +840,9 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     mudou, ou o nome mudou com o mesmo id); **Sem alteração**; **Provider desconhecido** (nem listado pelo OpenCode nem
     com contas no cofre); **Repetida** (mesmo id ou mesma conta já no arquivo); **Id em uso** (o id já pertence a uma conta de outro
     provider). As três últimas não são importáveis e contam juntas no resumo. **OAuth: o mais recente vence (D3)** —
-    `expires` do arquivo igual ou mais antigo que o atual = Sem alteração ("a conta do OpenCode é mais recente").
+    `expires` do arquivo igual ou mais antigo que o atual = Sem alteração ("a conta do OpenCode é mais recente"). A
+    regra só vale quando os dois lados expiram: com `expires: 0` (não expira) em algum lado, tokens diferentes = Atualiza.
+    `expires` precisa estar em milissegundos (0 a 8,64e15; fora disso o arquivo é recusado na leitura).
   - **Gravação** (`importAccounts`, reclassifica no servidor): nova = `credential.create` com o id do arquivo, ativando
     como o CLI (só a primeira marcada ativa de um provider sem contas); só o nome = `credential.update`; valor mudou
     (**D1**, o CLI ignoraria) = `remove` + `create` com o **mesmo id**, o nome e a ativa de antes. Se o `create` falha, a

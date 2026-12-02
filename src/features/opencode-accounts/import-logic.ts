@@ -100,7 +100,8 @@ function valueDiff(current: CredentialEntry["value"], incoming: ExportedCredenti
     if (current.type !== incoming.type) return { changes: ["tipo de login"], olderOauth: false }
     if (current.type === "oauth" && incoming.type === "oauth") {
         // O OAuth renova os tokens sozinho: um arquivo com validade igual ou mais antiga não substitui a do OpenCode.
-        if (incoming.expires <= current.expires) return { changes: [], olderOauth: true }
+        // `expires: 0` é "não expira": sem vencimento dos dois lados não dá para dizer qual é a mais recente, e os tokens mudaram.
+        if (current.expires !== 0 && incoming.expires !== 0 && incoming.expires <= current.expires) return { changes: [], olderOauth: true }
         return { changes: current.methodID !== incoming.methodID ? ["método", "tokens"] : ["tokens"], olderOauth: false }
     }
     if (current.type === "key" && incoming.type === "key" && current.key !== incoming.key) return { changes: ["chave"], olderOauth: false }
@@ -222,6 +223,7 @@ export function renewedValue<T extends ExportedCredential["value"]>(value: T): T
 /** "expira em 05/12 às 14:30 (em 3 dias)", "venceu há 2 horas" ou "não expira". */
 export function formatTokenExpiry(expiresAt: number, now: number): { text: string; expired: boolean } {
     if (expiresAt === 0) return { text: "não expira", expired: false }
+    if (!Number.isFinite(expiresAt) || Number.isNaN(new Date(expiresAt).getTime())) return { text: "data inválida", expired: false }
     const distance = formatDistanceStrict(expiresAt, now, { locale: ptBR })
     if (expiresAt <= now) return { text: `venceu há ${distance}`, expired: true }
     return { text: `expira em ${format(expiresAt, "dd/MM 'às' HH:mm", { locale: ptBR })} (em ${distance})`, expired: false }
