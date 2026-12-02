@@ -113,7 +113,9 @@ OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal�
   `labelAddon`/`trailing` da `UsageBar`.
   - **Tooltip do % semanal** (OPE-236): o `%` semanal é um botão focável (sem `title` nativo) que abre, no hover e no
     foco do teclado, o tooltip do app (`Tooltip` de `src/components/ui/tooltip.tsx`, em portal, então o `overflow` do
-    painel de altura limitada não o corta; fecha no Esc, no blur e ao sair o cursor). O conteúdo
+    painel de altura limitada não o corta; fecha no Esc, no blur e ao sair o cursor). A dica é só informativa e não
+    recebe o cursor (`disableHoverableContent` + `pointer-events-none`): o portal fica fora do painel "Servidor e
+    quota" aberto por hover, e entrar nela tiraria o cursor do painel e o fecharia. O conteúdo
     (`QuotaWeeklyTooltipContent`) é a `UsageBar` "Semanal" com a cor do nível (`usageLevel`) e o tempo até o reset, e
     a linha "Reinicia em 3 d 4 h · 05/12 às 14:30" (`formatResetIn` + `formatResetAt`); sem horário de reset, só a
     barra. Os dados vêm de `weeklyTooltipInfo(window, now)` (`logic.ts`), recalculados pelo relógio de 30 s sem fechar
