@@ -102,6 +102,28 @@ card mostra essas partes em destaque, e o diff fica recolhido em "Ver código" (
 - **Fora do escopo:** a nota, a previsão (`inPlan`), a tabela `decide.ts`, as opções do card e a calibração, que
   continua sem o redator nos trechos (o backtest não gasta chamadas extras).
 
+### Cards de decisão sem opções (OPE-244, dono em 02/12/2026)
+
+Sintoma: na triagem do OPE-241 (plano v1) as 11 decisões vieram só com a resposta livre. Causa: o redator principal
+estourou o `timeoutSeconds` na chamada dos cards; o `streamAi` encerra o abort em silêncio (sem `error` nem `done`),
+o `generateText` devolvia `""` como sucesso, a corrente (D12) não tentava o fallback e todos os itens caíram no
+card de reserva (`fallbackCard`). A tela (`DecisionCard`, `AgentQuestionOptions` variante `cards`) não tinha defeito.
+
+- **D1 — correção no servidor.** `generateText` (`server/generate.ts`) lança no tempo esgotado ("o modelo não
+  terminou em N min (tempo máximo da configuração)", `sentinelTimeoutMessage`) e no fim sem `done` ("o provedor
+  encerrou a resposta sem concluir"): a corrente troca para o fallback. Vale para todas as chamadas de texto (divisão,
+  cards, nota por texto, explicação dos desvios). A interface das opções não mudou.
+- **D2 — resposta vazia com `done`** não é falha (segue ao parser), como nos outros agentes (`runDirectTurn` do
+  Agente Arquiteto).
+- **D3 — sem aviso** quando os cards caem na reserva (corrente esgotada): comportamento anterior mantido.
+- **D4 — botão "Aplicar decisões e revisar o plano" transferido para a OPE-245.** O critério de aceite da OPE-244
+  pedia o botão no canto superior direito do card "Decisões do Agente Sentinela no plano"; passou a valer o D2/D6 do
+  plano v1 da OPE-245 (ícone no canto superior direito do card do Sentinela, desktop e celular) e o D7 (título
+  "Decisões do Agente Sentinela"). Motivo: as duas tarefas mexem no mesmo trecho do `SentinelActions.tsx`; a OPE-244
+  não o altera. O critério de conferir o botão em 360/390/≥ 1024 px vai junto para a OPE-245.
+- **Dado já gravado:** a triagem do OPE-241 continua com os cards de resposta livre (sem correção de dados); uma
+  nova versão do plano gera triagem nova.
+
 ## Fluxo
 
 ```
@@ -375,7 +397,9 @@ Cada central escolhe **Padrão global** ou **Personalizar** na aba "Sentinela" d
   nome "Modelo · Provedor". Trocar o principal não apaga fallbacks: o igual ao principal fica apontado pela
   validação. Só no padrão global: a aba Sentinela da central não tem fallbacks.
 - **Execução** (`server/model-chain.ts`, `runSentinelChain` sobre o `runModelChain` da lib): troca **só em falha
-  do provedor** — erro do `streamAi`, erro do JEV, indisponível, 429, tempo esgotado (`timeoutSeconds`). Não
+  do provedor** — erro do `streamAi`, erro do JEV, indisponível, 429, tempo esgotado (`timeoutSeconds`) e fim do
+  stream sem `done` (OPE-244: o `streamAi` encerra o abort em silêncio, então o `generateText` confere o sinal de
+  prazo e o `done` e lança; resposta vazia **com** `done` não troca e vai ao parser). Não
   trocam: o cancelamento da mesa e a resposta fora do formato (conferida depois, fora da corrente: card livre de
   reserva ou item sem nota). A corrente é **"pegajosa"** na avaliação: depois de uma troca, as próximas chamadas
   começam pelo modelo que funcionou (com o JEV fora, os lotes seguintes não tentam o JEV de novo).
@@ -494,7 +518,9 @@ e `settings-tab` (blocos "Modelos de fallback"). OPE-238: `engine` (desvio expli
 redator, diff sem segredo, falha e JSON inválido sem derrubar a conferência, fallback do redator, Só sinalizar e
 correção, calibração sem redator, cancelamento), `text` (pedido, corte, instruções e leitura com segredos removidos),
 `progress` (R2 sem diff, reserva com diff, aviso), `deviation-card` (destaque antes das opções, "Ver código"),
-`sentinel-tab` (skeleton dos desvios) e `__tests__/components/disclosure.test.tsx`.
+`sentinel-tab` (skeleton dos desvios) e `__tests__/components/disclosure.test.tsx`. OPE-244: `output` (fim sem `done`,
+tempo esgotado, cancelamento da mesa e `done` vazio no `generateText`) e `engine` (redator dos cards sem concluir →
+fallback redige os cards com opções; corrente esgotada → card livre de reserva).
 
 ## Pendências de conferência visual
 
