@@ -34,7 +34,7 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   - `config-map.ts`: `IntegrationConfigMap` (valores resolvidos tipados por id).
 - **Comuns da biblioteca**: Pusher, API interna, Crons, GitHub, Provedores de IA (`ai_providers`: 9 provedores com o
   Vercel AI Gateway, provedores customizados, PTAX e models.dev) e Agentes (`ai`, só as abas dos agentes do app; OPE-230),
-  SMTP, Storage S3 e Gotenberg (PDF) (OPE-217; lib `v0.8.2` desde a OPE-230). **Do Opex**
+  SMTP, Storage S3 e Gotenberg (PDF) (OPE-217; lib `v0.24.0` desde a OPE-240, ver "Versão da biblioteca"). **Do Opex**
   (`src/features/integrations/adapters/`): Clientes (`orcamentos`), Builder Machine, Engramind, Evolution API e Google Drive (em
   desenvolvimento); e as **extensões** das comuns: rotas do GitHub (vínculos, mapeamento, sincronização),
   tokens e escopos da API interna, todas as rotinas do Opex nos Crons (abas **Jobs** e **Observações** do
@@ -54,6 +54,28 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   `integration_cron_jobs`, `api_tokens`). Nos testes (`OPEX_INTEGRATIONS_STORE=memory`), `extendPersistence` troca só a
   leitura das configurações (vazia) e delega o resto. Os dados de IA usam os modelos Mongoose da biblioteca
   (`configureIaServer({ models })` os trocaria).
+- **Versão da biblioteca** (OPE-240: `v0.8.2` → `v0.24.0`, commit `7ea41fdf`): sem migração de dados (mesmas coleções,
+  ids e cifra) e sem mudança de API nos pontos de consumo do Opex. O que mudou no comportamento: o estado "Sem teste de
+  conexão" (ver "Teste de conexão"), o card "Documentação da API" fora de Pusher, SMTP e Storage S3 (ver
+  "Documentação Swagger") e os cabeçalhos dos cards de IA com ações (Provedores, Chaves de API, Modelos, Provedor
+  customizado), que descem as ações para baixo do título quando o card é estreito (container query `@md`, gerada pelo
+  `@source` do `dist` no `globals.css`). A lib passou a depender de `sanitize-html` (Node ≥ 22.12; a imagem
+  `node:22-alpine` e o CI atendem). Pacote por tag Git não passa pela idade mínima de release do pnpm.
+- **Módulos da biblioteca não adotados** (avaliados na OPE-240 com o dono; adoção é tarefa própria):
+
+  | Módulo | Motivo |
+  |---|---|
+  | `/auth` (com convite e confirmação por e-mail) | Login do dono pelo `.env` e portal com scrypt próprio |
+  | `/perfix` | O Opex não tem perfis nem permissões |
+  | `/tema` | Tema escuro fixo com `#8000FF` |
+  | `/termos` (Redator e MCP) | Sem fluxo de aceite no portal; candidato a tarefa futura |
+  | `/planos` | O Opex não vende planos |
+  | `/landing` | Sem página de apresentação |
+  | `/guias` | Exigiria catálogo de telas; candidato a tarefa futura |
+  | `/pagamentos` | Sem cobrança |
+  | `/exa` | O Opex não usa a Exa |
+  | `/engramind` | O adaptador próprio do Opex é mais completo; trocar seria refatoração ampla |
+
 - **Ícone e ordem** (`icon`, `order`) são opcionais no contrato da definição; o Opex não declara nenhum, então a lista
   segue a ordem do registro e mostra só o nome.
 - **Rotas catch-all** (despacho pelo registro; as rotas estáticas antigas saíram para não sombrear):
@@ -270,6 +292,11 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
 - `POST /api/integrations/[id]/test` responde em NDJSON: `{type:"log", level, message, ts}` e uma
   final `{type:"result", ok, latencyMs, message}`. O modal mostra num terminal (xterm.js).
 - O resultado vira o status atual (`integration_statuses`), sem auditoria.
+- **Sem teste de conexão** (lib ≥ 0.19.0): integração sem `tester` aparece com o estado neutro `untested` ("Sem teste
+  de conexão", bolinha vazada), fora da verificação periódica, com "Testar conexão" desabilitado e o filtro "Sem teste"
+  na Situação; um `error` antigo gravado deixa de valer. No Opex toda integração configurável tem tester (inclusive o
+  hub Agentes, pelo `agentsTester`), então nenhuma cai nesse estado; integração nova sem tester cairia
+  (`__tests__/features/integrations/integration-testable.test.ts`).
 - Testers (o `tester` de cada adaptador de servidor; os das comuns são da biblioteca e os do Opex ficam em `src/features/integrations/adapters/`):
   - **Pusher**: `GET /channels`.
   - **API interna**: `GET /api/openapi.json` pela URL interna (exige OpenAPI 3.x) e conta os
@@ -431,8 +458,11 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
 
 ### Documentação Swagger (OpenAPI) e explorador
 
-- Campo `swaggerUrl` em todas as integrações (card "Documentação da API"): OpenAPI 3.x em JSON
-  ou a página do Swagger UI que a publica.
+- Campo `swaggerUrl` (card "Documentação da API"): OpenAPI 3.x em JSON ou a página do Swagger UI que a publica.
+- **Sem o card em Pusher, SMTP e Storage S3** (lib ≥ 0.21.0, aceito pelo dono na OPE-240): as três saem da biblioteca
+  com `apiDocs: false` (não têm API para explorar). A `swaggerUrl` já gravada (ex.: a da SMTP) fica no banco, só não
+  aparece; para voltar o card numa delas, `extendDefinition(smtpIntegration(), { apiDocs: true })`. As demais
+  integrações seguem com o card.
 - **Explorar** com URL salva e sem alterações pendentes: troca o formulário pelo explorador
   (`components/explorer/*`), com debug `[explorar] MÉTODO caminho → status`.
 - Localização da especificação (`openapi/spec-source.ts`), parser (`openapi/parser.ts`, puro),
