@@ -354,18 +354,41 @@ describe("generateApiToken", () => {
         expect(generateApiToken()).not.toBe(a)
     })
 
+    // Lib ≥ 0.21.0 (OPE-240): Pusher, SMTP e Storage S3 saem com `apiDocs: false` (sem API para explorar); o card
+    // continua nas demais integrações do editor padrão, como a Gotenberg (o Opex não declara permissões).
     describe("Documentação Swagger (OpenAPI)", () => {
         const explorar = () => screen.getByRole("button", { name: /Explorar/ })
+        const gotenberg = (overrides: Partial<IntegrationDetailDto> = {}) =>
+            detail({
+                id: "gotenberg",
+                name: "Gotenberg",
+                description: "Conversão de HTML em PDF e PNG",
+                publicValues: { url: "http://gotenberg:3000", timeoutSeconds: 30, urlTtlMinutes: null, urlTtlMaxMinutes: null },
+                secrets: {},
+                ...overrides,
+            })
+        const renderGotenberg = (overrides: Partial<IntegrationDetailDto> = {}) => {
+            mocks.useIntegration.mockReturnValue({ data: gotenberg(overrides), isLoading: false, isError: false })
+            mocks.mutateAsync.mockImplementation(async () => gotenberg(overrides))
+            render(<IntegrationDetailPage id="gotenberg" />)
+        }
+
+        it.each(["pusher", "smtp", "storage_s3"])("%s não mostra o card (apiDocs: false), mesmo com URL gravada", (id) => {
+            mocks.useIntegration.mockReturnValue({ data: detail({ id, swaggerUrl: "https://api.exemplo.com/docs" }), isLoading: false, isError: false })
+            render(<IntegrationDetailPage id={id} />)
+            expect(screen.queryByText("Documentação da API")).toBeNull()
+            expect(screen.queryByRole("button", { name: /Explorar/ })).toBeNull()
+        })
 
         it("campo fora dos públicos/privados, com a descrição OpenAPI 3.x; Explorar exige URL salva", () => {
-            render(<IntegrationDetailPage id="pusher" />)
+            renderGotenberg()
             expect(screen.getByText("Documentação da API")).toBeTruthy()
             expect(screen.getByText(/OpenAPI 3\.x \(JSON\).*Outros formatos não são aceitos/)).toBeTruthy()
             expect(explorar().hasAttribute("disabled")).toBe(true)
         })
 
         it("URL digitada e não salva: Explorar continua desabilitado e Salvar envia swaggerUrl", async () => {
-            render(<IntegrationDetailPage id="pusher" />)
+            renderGotenberg()
             fireEvent.change(screen.getByLabelText(/Documentação Swagger/), { target: { value: "https://api.exemplo.com/openapi.json" } })
             expect(explorar().hasAttribute("disabled")).toBe(true)
             await act(async () => {
@@ -375,22 +398,12 @@ describe("generateApiToken", () => {
         })
 
         it("com URL salva, Explorar fica habilitado", () => {
-            mocks.useIntegration.mockReturnValue({
-                data: detail({ swaggerUrl: "https://api.exemplo.com/docs" }),
-                isLoading: false,
-                isError: false,
-            })
-            render(<IntegrationDetailPage id="pusher" />)
+            renderGotenberg({ swaggerUrl: "https://api.exemplo.com/docs" })
             expect(explorar().hasAttribute("disabled")).toBe(false)
         })
 
         it("Explorar troca o formulário pelo explorador e Voltar restaura", () => {
-            mocks.useIntegration.mockReturnValue({
-                data: detail({ swaggerUrl: "https://api.exemplo.com/docs" }),
-                isLoading: false,
-                isError: false,
-            })
-            render(<IntegrationDetailPage id="pusher" />)
+            renderGotenberg({ swaggerUrl: "https://api.exemplo.com/docs" })
             fireEvent.click(explorar())
             expect(screen.getByTestId("explorer").textContent).toContain("https://api.exemplo.com/docs")
             expect(screen.queryByText("Documentação da API")).toBeNull()
