@@ -36,14 +36,29 @@ export function sentinelCalls(settings: SentinelSettings, part: SentinelModelPar
 export const callSignal = (call: Pick<SentinelCall, "signal" | "timeoutSeconds">) =>
     call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(call.timeoutSeconds * 1000)]) : AbortSignal.timeout(call.timeoutSeconds * 1000)
 
+/** Prazo da configuração estourado (OPE-244): o mesmo texto do turno direto do Agente Arquiteto. */
+export function sentinelTimeoutMessage(seconds: number): string {
+    const span = seconds >= 60 ? `${Math.round(seconds / 60)} min` : `${seconds} s`
+    return `o modelo não terminou em ${span} (tempo máximo da configuração)`
+}
+
+export const UNFINISHED_RESPONSE_MESSAGE = "o provedor encerrou a resposta sem concluir"
+
 /**
  * Gera texto pelo provedor configurado (`streamAi`, import sob demanda) e soma o custo; lança na falha. Com
  * `call.onText`, a chamada vira um bloco ao vivo na Saída da IA (`step` é o título); o bloco sempre fecha.
+ *
+ * OPE-244 (dono em 02/12/2026, D1/D2): o `streamAi` encerra o abort em silêncio (sem `error` nem `done`), então o
+ * tempo esgotado e o fim sem `done` são conferidos aqui e lançam — a corrente (D12) troca para o fallback. O
+ * cancelamento da mesa relança o motivo do abort (não troca). `done` com texto vazio não é falha: vai ao parser.
  */
 export async function generateText(call: SentinelCall, request: { instructions: string; prompt: string; step?: string }, usage: SentinelUsage): Promise<string> {
     const { streamAi } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/stream")
     const emit = call.onText
+    const timeout = AbortSignal.timeout(call.timeoutSeconds * 1000)
+    const signal = call.signal ? AbortSignal.any([call.signal, timeout]) : timeout
     let text = ""
+    let done = false
     if (emit) emit(stepOpening(request.step ?? SENTINEL_AGENT_LABEL, modelRefLabel(call)))
     try {
         for await (const event of streamAi({
@@ -53,7 +68,7 @@ export async function generateText(call: SentinelCall, request: { instructions: 
             instructions: request.instructions,
             prompt: request.prompt,
             title: "Agente Sentinela",
-            signal: callSignal(call),
+            signal,
             consumption: { origin: call.origin, subject: call.subject },
         })) {
             if (event.type === "delta") {
@@ -61,8 +76,14 @@ export async function generateText(call: SentinelCall, request: { instructions: 
                 if (emit && event.text) emit(event.text)
             }
             if (event.type === "error") throw new Error(event.message)
-            if (event.type === "done") usage.costUsd += event.usage.costUsd ?? 0
+            if (event.type === "done") {
+                done = true
+                usage.costUsd += event.usage.costUsd ?? 0
+            }
         }
+        if (call.signal?.aborted) throw call.signal.reason ?? new Error("Interrompido")
+        if (timeout.aborted && !done) throw new Error(sentinelTimeoutMessage(call.timeoutSeconds))
+        if (!done) throw new Error(UNFINISHED_RESPONSE_MESSAGE)
     } finally {
         if (emit) emit(stepClosing())
     }
