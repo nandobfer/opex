@@ -537,8 +537,10 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
 - **Fallbacks de vários provedores (OPE-246)**: o `FallbackModelsField` da lib edita só listas de **um**
   catálogo (o do OpenCode). Lista em `provedor/modelo` (hoje o Agente Sentinela) usa o
   `ProviderFallbackModelsField` (`src/features/ai/components/shared/`): "Adicionar fallback" abre provedor
-  (`AiProviderTabs`, só os `allowed`) → modelo (`ModelPickerField`) → variante → Adicionar; as linhas mantêm o
-  provedor e editam modelo/variante no catálogo dele, com arrastar, remover, limite `MAX_MODEL_FALLBACKS` e o
+  (`AiProviderTabs`, só os `allowed`) → modelo (`ModelPickerField`) → variante → Adicionar (abas com os conectados
+  primeiro e foco na primeira habilitada); as linhas editam modelo/variante no catálogo do provedor delas e
+  "Trocar" reabre o fluxo para mudar também o provedor na mesma posição (`applyFallbackChoice`,
+  `src/features/ai/fallback-draft.ts`), com arrastar, remover, limite `MAX_MODEL_FALLBACKS` e o
   aviso de igual ao principal/repetido (`fallbackIssue`). Separar/juntar `provedor/modelo` (primeiro `/`) fica em
   `src/features/ai/model-ref.ts`.
 - **Fora do Engramind**: o Go não é fonte do Redator nem do Curador do Engramind — o Engramind chamaria

@@ -28,19 +28,38 @@ export interface ProviderFallbackModelsFieldProps {
 /**
  * "Modelos de fallback" de vários provedores (OPE-246): até 5 itens `provedor/modelo`, tentados em ordem quando o
  * anterior falha. "Adicionar fallback" abre o fluxo do modelo principal (provedor → modelo → variante); cada linha
- * mantém o provedor e troca modelo/variante no catálogo dele; ordem por arrastar (dnd-kit). O `FallbackModelsField`
+ * troca modelo/variante no catálogo do provedor dela ou, por "Trocar", abre o mesmo fluxo para trocar também o
+ * provedor na mesma posição (aplicado só com uma escolha válida); ordem por arrastar (dnd-kit). O `FallbackModelsField`
  * da lib continua sendo o campo dos fallbacks só do OpenCode.
  */
 export function ProviderFallbackModelsField({ id, providers, allowed, value, onChange, primary }: ProviderFallbackModelsFieldProps) {
     const reduced = useReducedMotion()
     const [adding, setAdding] = useState(false)
+    const [editing, setEditing] = useState<number | null>(null)
     const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }))
     const ids = value.map((_, index) => `${id}-item-${index}`)
     const full = value.length >= MAX_MODEL_FALLBACKS
     const onDragEnd = ({ active, over }: DragEndEvent) => {
         if (!over || active.id === over.id) return
+        setEditing(null)
         onChange(arrayMove(value, ids.indexOf(String(active.id)), ids.indexOf(String(over.id))))
     }
+    const draft = (index: number | null) => (
+        <ProviderFallbackDraft
+            id={index === null ? `${id}-new` : `${id}-${index}-edit`}
+            providers={providers}
+            allowed={allowed}
+            value={value}
+            primary={primary}
+            editing={index === null ? null : { index, item: value[index]! }}
+            onCancel={() => (index === null ? setAdding(false) : setEditing(null))}
+            onSubmit={(next) => {
+                onChange(next)
+                setAdding(false)
+                setEditing(null)
+            }}
+        />
+    )
 
     return (
         <div className="space-y-3" role="group" aria-label="Modelos de fallback">
@@ -58,7 +77,15 @@ export function ProviderFallbackModelsField({ id, providers, allowed, value, onC
                                     providers={providers}
                                     issue={fallbackIssue(value, index, primary)}
                                     onChange={(next) => onChange(value.map((entry, position) => (position === index ? next : entry)))}
-                                    onRemove={() => onChange(value.filter((_, position) => position !== index))}
+                                    onRemove={() => {
+                                        setEditing(null)
+                                        onChange(value.filter((_, position) => position !== index))
+                                    }}
+                                    onEdit={() => {
+                                        setAdding(false)
+                                        setEditing((current) => (current === index ? null : index))
+                                    }}
+                                    editor={editing === index && value[index] ? draft(index) : undefined}
                                 />
                             ))}
                         </AnimatePresence>
@@ -72,22 +99,15 @@ export function ProviderFallbackModelsField({ id, providers, allowed, value, onC
                     </motion.p>
                 ) : adding ? (
                     <motion.div key="draft" initial={reduced ? false : { opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }} className="overflow-hidden">
-                        <ProviderFallbackDraft
-                            id={`${id}-new`}
-                            providers={providers}
-                            allowed={allowed}
-                            value={value}
-                            primary={primary}
-                            onCancel={() => setAdding(false)}
-                            onAdd={(item) => {
-                                onChange([...value, item])
-                                setAdding(false)
-                            }}
-                        />
+                        {draft(null)}
                     </motion.div>
                 ) : (
                     <motion.div key="add" initial={reduced ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
-                        <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => setAdding(true)}>
+                        <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => {
+                                setEditing(null)
+                                setAdding(true)
+                            }}
+                        >
                             <Plus className="h-3.5 w-3.5" aria-hidden /> Adicionar fallback
                         </Button>
                     </motion.div>

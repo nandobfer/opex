@@ -397,8 +397,11 @@ Cada central escolhe **Padrão global** ou **Personalizar** na aba "Sentinela" d
   `sentinelFallbackProviders` — redator: texto, inclusive Vercel AI Gateway e customizados; nota: também o JEV;
   nunca o OpenCode; os não conectados ficam desabilitados) → **Modelo** do catálogo daquele provedor →
   **Variante** quando houver → **Adicionar** (ou Cancelar). O rascunho não entra no formulário; "Adicionar" fica
-  desabilitado com o item igual ao principal ou repetido (mensagem no bloco). Cada linha mostra o provedor (fixo:
-  para trocar, remova e adicione), o modelo e a variante editáveis no catálogo dele, arrastar e remover; com 5
+  desabilitado com o item igual ao principal ou repetido (mensagem no bloco). As abas põem os conectados primeiro e o
+  foco vai para a primeira habilitável ao abrir (teclado). Cada linha mostra o provedor, o modelo e a variante
+  editáveis no catálogo dele, arrastar, **Trocar** (o mesmo bloco, já com a escolha atual, para mudar também o
+  provedor; "Aplicar" grava na mesma posição e só com escolha válida, recusando igual ao principal ou repetido)
+  e remover; com 5
   itens o botão vira "Limite de 5 modelos de fallback.". Trocar o principal não apaga fallbacks: o igual ao
   principal fica apontado pela validação. Só no padrão global: a aba Sentinela da central não tem fallbacks.
 - **Execução** (`server/model-chain.ts`, `runSentinelChain` sobre o `runModelChain` da lib): troca **só em falha

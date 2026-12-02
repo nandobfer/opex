@@ -2,8 +2,9 @@
 
 import { useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { motion, useReducedMotion } from "framer-motion"
-import { GripVertical, Trash2 } from "lucide-react"
+import type { ReactNode } from "react"
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
+import { GripVertical, Pencil, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { getAiProvider, type AiProviderId, type AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { useAiModels } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
@@ -21,6 +22,10 @@ interface ProviderFallbackRowProps {
     issue: string | null
     onChange: (next: ModelChoice) => void
     onRemove: () => void
+    /** Abre o bloco provedor → modelo → variante para trocar este item na mesma posição. */
+    onEdit: () => void
+    /** Bloco de troca aberto para esta linha (renderizado abaixo dela). */
+    editor?: ReactNode
 }
 
 /** Nome do provedor de um fallback: o do status, o do catálogo ou "Provedor removido" (customizado excluído). */
@@ -30,7 +35,7 @@ export function fallbackProviderLabel(provider: string | null, providers: readon
 }
 
 /** Um fallback da lista: arrastar, posição, provedor (fixo), modelo do catálogo dele, variante e remover. */
-export function ProviderFallbackRow({ sortableId, rowId, index, item, providers, issue, onChange, onRemove }: ProviderFallbackRowProps) {
+export function ProviderFallbackRow({ sortableId, rowId, index, item, providers, issue, onChange, onRemove, onEdit, editor }: ProviderFallbackRowProps) {
     const reduced = useReducedMotion()
     const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: sortableId })
     const ref = splitModelRef(item.model)
@@ -69,10 +74,20 @@ export function ProviderFallbackRow({ sortableId, rowId, index, item, providers,
                     </div>
                     {issue && <p className="text-xs text-destructive">{issue}</p>}
                 </div>
+                <Button type="button" variant="ghost" size="icon" className="mt-6 h-9 w-9 shrink-0" aria-label={`Trocar o fallback ${index + 1}`} title="Trocar provedor e modelo" aria-expanded={Boolean(editor)} onClick={onEdit}>
+                    <Pencil className="h-4 w-4" aria-hidden />
+                </Button>
                 <Button type="button" variant="ghost" size="icon" className="mt-6 h-9 w-9 shrink-0" aria-label={`Remover o fallback ${index + 1}`} onClick={onRemove}>
                     <Trash2 className="h-4 w-4" aria-hidden />
                 </Button>
             </div>
+            <AnimatePresence initial={false}>
+                {editor && (
+                    <motion.div key="editor" initial={reduced ? false : { opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }} className="overflow-hidden pt-2 pl-10">
+                        {editor}
+                    </motion.div>
+                )}
+            </AnimatePresence>
         </motion.li>
     )
 }

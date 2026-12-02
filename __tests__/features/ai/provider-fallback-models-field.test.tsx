@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
 /**
@@ -136,6 +136,79 @@ describe('ProviderFallbackModelsField (OPE-246)', () => {
     expect(screen.getByTestId('fb-0-model').getAttribute('data-model')).toBe('openai/gpt-5')
     fireEvent.click(screen.getByRole('button', { name: 'Remover o fallback 1' }))
     expect(onChange).toHaveBeenCalledWith([{ model: 'openai/gpt-4o', variant: null }])
+  })
+
+  it('Trocar abre provedor → modelo na própria linha e aplica a troca de provedor na mesma posição', () => {
+    const { onChange } = setup(
+      [
+        { model: 'openai/gpt-4o', variant: null },
+        { model: 'openai/gpt-5', variant: 'low' },
+      ],
+      ['openai', 'anthropic', 'vercel-gateway'],
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Trocar o fallback 1' }))
+    const draft = screen.getByTestId('fb-0-edit-draft')
+    // Começa com a escolha atual (provedor e modelo do item).
+    expect(within(draft).getByTestId('fb-0-edit-model').getAttribute('data-model')).toBe('gpt-4o')
+    expect((within(draft).getByRole('button', { name: 'Aplicar' }) as HTMLButtonElement).disabled).toBe(false)
+
+    // Trocar só o provedor ainda não é uma escolha válida: nada é aplicado sem o modelo.
+    fireEvent.click(within(draft).getByText('provedor:vercel-gateway'))
+    expect((within(draft).getByRole('button', { name: 'Aplicar' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(onChange).not.toHaveBeenCalled()
+
+    fireEvent.click(within(draft).getByText('fb-0-edit-model:openai/gpt-5'))
+    fireEvent.click(within(draft).getByRole('button', { name: 'Aplicar' }))
+    expect(onChange).toHaveBeenCalledWith([
+      { model: 'vercel-gateway/openai/gpt-5', variant: null },
+      { model: 'openai/gpt-5', variant: 'low' },
+    ])
+    expect(screen.queryByTestId('fb-0-edit-draft')).toBeNull()
+  })
+
+  it('Trocar recusa o item que repetiria outro da lista', () => {
+    setup([
+      { model: 'openai/gpt-4o', variant: null },
+      { model: 'openai/gpt-5', variant: null },
+    ])
+    fireEvent.click(screen.getByRole('button', { name: 'Trocar o fallback 1' }))
+    const draft = screen.getByTestId('fb-0-edit-draft')
+    fireEvent.click(within(draft).getByText('fb-0-edit-model:gpt-5'))
+    expect(within(draft).getByText('Modelo repetido')).toBeTruthy()
+    expect((within(draft).getByRole('button', { name: 'Aplicar' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('arrastar pelo teclado reordena a lista', async () => {
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const row = this.closest('li')
+      const index = row ? Array.from(row.parentElement?.children ?? []).indexOf(row) : 0
+      const top = index * 60
+      return { x: 0, y: top, top, left: 0, right: 300, bottom: top + 50, width: 300, height: 50, toJSON: () => ({}) } as DOMRect
+    })
+    try {
+      const { onChange } = setup([
+        { model: 'openai/gpt-4o', variant: null },
+        { model: 'openai/gpt-5', variant: 'high' },
+      ])
+      const handle = screen.getByRole('button', { name: 'Arrastar o fallback 1' })
+      handle.focus()
+      // O sensor de teclado do dnd-kit só passa a ouvir o documento no próximo tick.
+      const press = async (target: Element | Document, key: string, code: string) => {
+        await act(async () => {
+          fireEvent.keyDown(target, { key, code })
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      }
+      await press(handle, ' ', 'Space')
+      await press(document, 'ArrowDown', 'ArrowDown')
+      await press(document, ' ', 'Space')
+      expect(onChange).toHaveBeenCalledWith([
+        { model: 'openai/gpt-5', variant: 'high' },
+        { model: 'openai/gpt-4o', variant: null },
+      ])
+    } finally {
+      rect.mockRestore()
+    }
   })
 
   it('trocar o modelo de uma linha mantém o provedor dela e zera a variante', () => {
