@@ -27,7 +27,9 @@ export function validateManifest(manifest: { attempt: string; sha: string; image
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-const command = (name: string, args: string[], cwd: string, env = process.env): string => execFileSync(name, args, { cwd, env, encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 }).trim()
+// Download e `docker load` do artefato (~120 MB, ~3 min em conexão lenta): o limite curto de 120 s matava o processo no meio (OPE-245).
+const TRANSFER_TIMEOUT_MS = 10 * 60_000
+const command = (name: string, args: string[], cwd: string, env = process.env, timeout = 120_000): string => execFileSync(name, args, { cwd, env, encoding: "utf8", timeout, maxBuffer: 16 * 1024 * 1024 }).trim()
 
 async function portBusy(port: number): Promise<boolean> {
     return new Promise((resolve) => {
@@ -100,7 +102,7 @@ export async function runPreview(statePath: string, attempt: string): Promise<vo
         await sleep(10_000)
     }
     const artifactDir = mkdtempSync(resolve(dirname(statePath), `artifact-${attempt}-`))
-    gh("run", "download", String(s.runId), "--repo", s.repo, "--name", `preview-${attempt}`, "--dir", artifactDir)
+    command("gh", ["run", "download", String(s.runId), "--repo", s.repo, "--name", `preview-${attempt}`, "--dir", artifactDir], cwd, process.env, TRANSFER_TIMEOUT_MS)
     const archive = resolve(artifactDir, "image.tar.gz")
     const hash = createHash("sha256")
     for await (const chunk of createReadStream(archive)) hash.update(chunk)
@@ -120,7 +122,7 @@ export async function runPreview(statePath: string, attempt: string): Promise<vo
         const ports = bindings ? JSON.parse(bindings) as Record<string, { HostPort: string }[] | null> : {}
         if (!Object.values(ports).some((list) => list?.some((p) => p.HostPort === String(s.port)))) throw new Error("Porta reservada ocupada por outro processo; não será substituída")
     }
-    docker("load", "-i", archive)
+    command("docker", ["load", "-i", archive], cwd, process.env, TRANSFER_TIMEOUT_MS)
     const image = `opex-preview:${attempt}`
     const override = resolve(dirname(statePath), `compose-${attempt}.json`)
     writeFileSync(override, JSON.stringify({ services: { [s.service]: { image, pull_policy: "never" } } }))
