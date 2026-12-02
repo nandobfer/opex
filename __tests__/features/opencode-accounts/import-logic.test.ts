@@ -96,6 +96,22 @@ describe("comparação com as contas do OpenCode", () => {
         if (newer.action.kind === "replace") expect(newer.action.target.id).toBe("cred_o")
     })
 
+    it("OAuth sem accountID e com refresh vazio não casa por token vazio; usa o access como reserva", () => {
+        const empty = (id: string, access: string): ExportedCredential => ({ id, integrationID: "openai", label: id, active: false, value: { type: "oauth", methodID: "chatgpt", refresh: "", access, expires: 10 } })
+        expect(classifyImport([empty("o1", "a-1"), empty("o2", "a-2")], [], integrations).map((item) => item.item.status)).toEqual(["new", "new"])
+        expect(classifyImport([empty("o1", "a-1"), empty("o2", "a-1")], [], integrations).map((item) => item.item.status)).toEqual(["new", "duplicate"])
+        expect(sameAccount(empty("x", "").value, empty("y", "").value)).toBe(false)
+        const vault: CredentialEntry[] = [{ id: "cred_v", integrationID: "openai", label: "V", active: true, value: { type: "oauth", methodID: "chatgpt", refresh: "", access: "a-outra", expires: 1 } }]
+        expect(classifyImport([empty("o1", "a-1")], vault, integrations)[0]!.action.kind).toBe("create")
+    })
+
+    it("id de uma conta de outro provider não é importável e conta como bloqueada", () => {
+        const [item] = classifyImport([key("cred_o", "sk-z")], current, integrations)
+        expect(item!.item.status).toBe("id_conflict")
+        expect(item!.action.kind).toBe("none")
+        expect(summarizeImport([item!.item], new Set())).toMatchObject({ unchanged: 0, blocked: 1, importable: 0 })
+    })
+
     it("OAuth de outra conta (outro accountID) é nova", () => {
         expect(classifyImport([oauth("cred_z", 500, {}, { accountID: "acc-2" })], current, integrations)[0]!.item.status).toBe("new")
     })

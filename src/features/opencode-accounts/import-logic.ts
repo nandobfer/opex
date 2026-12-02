@@ -75,7 +75,8 @@ const accountIdOf = (value: AnyValue): string | null => {
 
 /**
  * Mesma conta pelo conteúdo (sem o id): chave igual; OAuth com o mesmo método e o mesmo `accountID` (quando os dois
- * têm) ou o mesmo refresh token; externa com o mesmo método e os mesmos metadados.
+ * têm) ou o mesmo refresh token (sem refresh, o mesmo access token; tokens vazios nunca casam); externa com o mesmo
+ * método e os mesmos metadados.
  */
 export function sameAccount(a: AnyValue, b: AnyValue): boolean {
     if (a.type === "key" && b.type === "key") return a.key === b.key
@@ -83,7 +84,9 @@ export function sameAccount(a: AnyValue, b: AnyValue): boolean {
         if (a.methodID !== b.methodID) return false
         const left = accountIdOf(a)
         const right = accountIdOf(b)
-        return left && right ? left === right : a.refresh === b.refresh
+        if (left && right) return left === right
+        if (a.refresh !== "" || b.refresh !== "") return a.refresh !== "" && a.refresh === b.refresh
+        return a.access !== "" && a.access === b.access
     }
     if (a.type === "external" && b.type === "external") return a.methodID === b.methodID && stable(a.metadata ?? {}) === stable(b.metadata ?? {})
     return false
@@ -169,7 +172,7 @@ export function classifyImport(entries: readonly ExportedCredential[], existing:
         if (repeated) return result("duplicate", { kind: "none" }, { note: IMPORT_NOTES.duplicate })
 
         const byId = existing.find((credential) => credential.id === entry.id)
-        if (byId && byId.integrationID !== entry.integrationID) return result("unchanged", { kind: "none" }, { note: IMPORT_NOTES.foreignId })
+        if (byId && byId.integrationID !== entry.integrationID) return result("id_conflict", { kind: "none" }, { note: IMPORT_NOTES.foreignId })
         if (!integration && !withAccounts.has(entry.integrationID)) return result("unknown_provider", { kind: "none" }, { note: IMPORT_NOTES.unknownProvider })
 
         const byContent = byId ? undefined : existing.find((credential) => credential.integrationID === entry.integrationID && sameAccount(credential.value, entry.value))
@@ -195,7 +198,7 @@ export interface ImportSummary {
     new: number
     update: number
     unchanged: number
-    /** Não importáveis: provider desconhecido ou repetidas no arquivo. */
+    /** Não importáveis: provider desconhecido, repetidas no arquivo ou id de conta de outro provider. */
     blocked: number
     removed: number
     /** Contas que serão gravadas (novas + atualizadas, sem as removidas). */

@@ -120,6 +120,36 @@ describe("importar contas no OpenCode", () => {
         expect(mocks.audit).not.toHaveBeenCalled()
     })
 
+    it("só o nome mudado renomeia sem remover nem recriar", async () => {
+        const result = await importAccounts([{ ...same, label: "Renomeada" }])
+        expect(result).toEqual({ created: 0, updated: 1, unchanged: 0, failed: [] })
+        expect(mocks.client.credential.update).toHaveBeenCalledWith({ credentialID: "cred_a", label: "Renomeada" })
+        expect(mocks.client.credential.remove).not.toHaveBeenCalled()
+        expect(mocks.client.credential.create).not.toHaveBeenCalled()
+    })
+
+    it("só contas iguais: nenhuma chamada de gravação, auditoria ou evento", async () => {
+        const result = await importAccounts([same])
+        expect(result).toEqual({ created: 0, updated: 0, unchanged: 1, failed: [] })
+        expect(mocks.client.credential.create).not.toHaveBeenCalled()
+        expect(mocks.client.credential.update).not.toHaveBeenCalled()
+        expect(mocks.audit).not.toHaveBeenCalled()
+        expect(mocks.publish).not.toHaveBeenCalled()
+        expect(mocks.clearCache).not.toHaveBeenCalled()
+    })
+
+    it("se nem a restauração passa, a falha diz que a conta anterior não voltou e a tela é avisada", async () => {
+        mocks.client.credential.create.mockRejectedValue({ _tag: "InvalidRequestError", message: "fora do ar" })
+        const error = await importAccounts([changed]).catch((reason: unknown) => reason)
+        expect(error).toMatchObject({ status: 502, code: "OPENCODE_IMPORT_FAILED" })
+        expect((error as { details: { failed: { message: string }[] } }).details.failed[0]!.message).toMatch(/não foi possível restaurar a conta anterior/)
+        expect(mocks.client.credential.create).toHaveBeenCalledTimes(2)
+        expect(mocks.log.error).toHaveBeenCalledWith({ action: "import.restore", credentialId: "cred_a" }, expect.any(String))
+        expect(mocks.publish).toHaveBeenCalledWith(OPENCODE_ACCOUNTS_UPDATED_EVENT, { integrationId: "anthropic" })
+        expect(serialized()).not.toContain(SECRET)
+        expect(serialized()).not.toContain(NEW_SECRET)
+    })
+
     it("uma conta que falha não interrompe as outras", async () => {
         mocks.client.credential.create.mockImplementationOnce(async () => {
             throw { _tag: "InvalidRequestError", message: "x" }
@@ -152,6 +182,18 @@ describe("importar contas no OpenCode", () => {
             state = { ...state, order: [...state.order, input.id] }
         })
         await importAccounts([changedB])
+        expect(state.order).toEqual(["cred_b", "cred_a"])
+        expect(state.excluded).toEqual(["cred_b"])
+
+        // Troca que falha e é restaurada: a cópia recriada também volta à posição e às excluídas de antes.
+        const create = mocks.client.credential.create.getMockImplementation()!
+        mocks.client.credential.create.mockImplementationOnce(async () => {
+            throw { _tag: "InvalidRequestError", message: "x" }
+        })
+        mocks.client.credential.create.mockImplementation(create)
+        const again: ExportedCredential = { ...other, value: { type: "key", key: "sk-b-outra" } }
+        vault = vault.map((item) => (item.id === "cred_b" ? { ...item, value: { type: "key", key: "sk-b-nova" } } : item))
+        await expect(importAccounts([again])).rejects.toMatchObject({ code: "OPENCODE_IMPORT_FAILED" })
         expect(state.order).toEqual(["cred_b", "cred_a"])
         expect(state.excluded).toEqual(["cred_b"])
     })

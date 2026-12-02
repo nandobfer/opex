@@ -146,11 +146,12 @@ export async function importAccounts(entries: readonly ExportedCredential[]): Pr
     const touched = new Set<string>()
     const replaced = new Set<string>()
     for (const item of items) {
+        // A troca (remove + create) mexe na rotação mesmo quando falha e a cópia anterior é restaurada.
+        if (item.action.kind === "replace") replaced.add(item.entry.integrationID)
         try {
             const outcome = await applyItem(session, item)
             result[outcome] += 1
             if (outcome !== "unchanged") touched.add(item.entry.integrationID)
-            if (outcome === "updated" && item.action.kind === "replace") replaced.add(item.entry.integrationID)
         } catch (error) {
             const domain = toDomainError(error)
             result.failed.push({ id: item.entry.id, label: item.item.label, message: domain.message } satisfies OpencodeImportFailureDto)

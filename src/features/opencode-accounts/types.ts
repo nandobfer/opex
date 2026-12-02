@@ -184,9 +184,10 @@ export type ImportBody = z.infer<typeof importBodySchema>
 
 /**
  * `new`: não existe no OpenCode; `update`: existe e muda (valor mais novo ou rótulo); `unchanged`: já está igual (ou a do
- * OpenCode é mais recente); `unknown_provider`: o OpenCode não conhece o provider; `duplicate`: repetida no arquivo.
+ * OpenCode é mais recente); `unknown_provider`: o OpenCode não conhece o provider; `duplicate`: repetida no arquivo;
+ * `id_conflict`: o id já pertence a uma conta de outro provider no OpenCode (não importada).
  */
-export type OpencodeImportStatus = "new" | "update" | "unchanged" | "unknown_provider" | "duplicate"
+export type OpencodeImportStatus = "new" | "update" | "unchanged" | "unknown_provider" | "duplicate" | "id_conflict"
 
 /** Item da pré-visualização: nunca carrega o valor da credencial. */
 export interface OpencodeImportItemDto {

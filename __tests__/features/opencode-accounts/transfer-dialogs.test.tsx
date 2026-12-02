@@ -10,6 +10,7 @@ type Callbacks = { onSuccess?: (data: unknown) => void; onError?: (error: unknow
 const mocks = vi.hoisted(() => ({
     exportState: { data: undefined as unknown, isPending: false, isIdle: false, isError: false, error: null as unknown },
     exportMutate: vi.fn(),
+    previewPending: false,
     previewMutate: vi.fn(),
     importMutate: vi.fn(),
     toastSuccess: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock("framer-motion", () => framerMotionMock())
 vi.mock("sonner", () => ({ toast: { success: mocks.toastSuccess, error: mocks.toastError } }))
 vi.mock("@/features/opencode-accounts/hooks/useOpencodeAccountsTransfer", () => ({
     useExportOpencodeAccounts: () => ({ ...mocks.exportState, mutate: mocks.exportMutate, reset: vi.fn() }),
-    usePreviewOpencodeImport: () => ({ mutate: mocks.previewMutate, reset: vi.fn(), isPending: false }),
+    usePreviewOpencodeImport: () => ({ mutate: mocks.previewMutate, reset: vi.fn(), isPending: mocks.previewPending }),
     useImportOpencodeAccounts: () => ({ mutate: mocks.importMutate, reset: vi.fn(), isPending: false }),
     importFailureResult: (error: { details?: unknown }) => error.details ?? null,
 }))
@@ -43,6 +44,7 @@ const items: OpencodeImportItemDto[] = [
 beforeEach(() => {
     vi.clearAllMocks()
     mocks.exportState = { data: undefined, isPending: false, isIdle: false, isError: false, error: null }
+    mocks.previewPending = false
     mocks.previewMutate.mockImplementation((_entries: unknown, callbacks: Callbacks) => callbacks.onSuccess?.(items))
 })
 afterEach(cleanup)
@@ -106,6 +108,35 @@ describe("Importar contas", () => {
         expect(await screen.findByText("ChatGPT")).toBeTruthy()
     })
 
+    it("arquivo que não é .json é recusado sem consultar o servidor", async () => {
+        render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        const file = new File(["x"], "contas.txt", { type: "text/plain" })
+        fireEvent.change(screen.getByLabelText("Escolher o arquivo JSON das contas"), { target: { files: [file] } })
+        expect((await screen.findByRole("alert")).textContent).toMatch(/Envie um arquivo \.json/)
+        expect(mocks.previewMutate).not.toHaveBeenCalled()
+    })
+
+    it("enquanto o servidor compara, mostra o skeleton da revisão", () => {
+        mocks.previewPending = true
+        render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        expect(screen.getByTestId("import-review-skeleton")).toBeTruthy()
+    })
+
+    it("Voltar mantém o texto; fechar e reabrir começa do zero", () => {
+        const { rerender } = render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        pasteAndRead(JSON.stringify(entries))
+        fireEvent.click(screen.getByRole("button", { name: /Voltar/ }))
+        expect((screen.getByLabelText("JSON das contas a importar") as HTMLTextAreaElement).value).toBe(JSON.stringify(entries))
+        fireEvent.click(screen.getByRole("button", { name: "Ler contas" }))
+        fireEvent.click(screen.getByRole("button", { name: "Cancelar" }))
+        rerender(<ImportAccountsDialog open={false} onOpenChange={vi.fn()} />)
+        rerender(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        expect(screen.queryByText("Pessoal")).toBeNull()
+        expect(screen.getByRole("radio", { name: "Arquivo" }).getAttribute("aria-checked")).toBe("true")
+        fireEvent.click(screen.getByRole("radio", { name: "Colar texto" }))
+        expect((screen.getByLabelText("JSON das contas a importar") as HTMLTextAreaElement).value).toBe("")
+    })
+
     it("revisão: selos, resumo, remover/desfazer ajustam o botão e o corpo enviado", () => {
         render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
         pasteAndRead(JSON.stringify(entries))
@@ -155,5 +186,9 @@ describe("Importar contas", () => {
         expect(screen.getByText("O OpenCode recusou o pedido")).toBeTruthy()
         expect(screen.getByRole("button", { name: "Desfazer a remoção de Trabalho" })).toBeTruthy()
         expect(document.body.textContent).not.toContain(SECRET)
+
+        // Tirar da importação a conta que falhou apaga o alerta dela.
+        fireEvent.click(screen.getByRole("button", { name: "Remover Pessoal da importação" }))
+        expect(screen.queryByText("O OpenCode recusou o pedido")).toBeNull()
     })
 })

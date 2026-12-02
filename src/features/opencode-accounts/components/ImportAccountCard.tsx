@@ -16,6 +16,7 @@ const STATUS_STYLE: Record<OpencodeImportStatus, { className: string; icon: type
     unchanged: { className: "font-normal text-muted-foreground", icon: Check, variant: "outline" },
     unknown_provider: { className: "border-destructive/50 text-destructive", icon: Ban, variant: "outline" },
     duplicate: { className: "border-destructive/50 text-destructive", icon: Ban, variant: "outline" },
+    id_conflict: { className: "border-destructive/50 text-destructive", icon: Ban, variant: "outline" },
 }
 
 /** Selo da situação da conta na importação. */

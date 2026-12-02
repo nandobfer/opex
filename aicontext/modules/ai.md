@@ -819,17 +819,19 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     `POST .../import { entries }` só com as não removidas.
   - **Comparação** (`classifyImport`, no servidor, que lê o cofre pelo `credential.list`): identidade pelo mesmo id; sem
     ele, pela mesma conta no mesmo provider (`sameAccount`: chave igual; OAuth do mesmo método com o mesmo
-    `metadata.accountID` quando os dois têm, senão o mesmo refresh; externa com o mesmo método e metadados). Conta
+    `metadata.accountID` quando os dois têm, senão o mesmo refresh — ou, sem refresh, o mesmo access; token vazio nunca
+    casa; externa com o mesmo método e metadados). Conta
     que já existe com outro nome não é duplicada (o nome atual fica). Situações: **Nova**; **Atualiza** (valor
     mudou, ou o nome mudou com o mesmo id); **Sem alteração**; **Provider desconhecido** (nem listado pelo OpenCode nem
-    com contas no cofre); **Repetida** (mesmo id ou mesma conta já no arquivo). **OAuth: o mais recente vence (D3)** —
+    com contas no cofre); **Repetida** (mesmo id ou mesma conta já no arquivo); **Id em uso** (o id já pertence a uma conta de outro
+    provider). As três últimas não são importáveis e contam juntas no resumo. **OAuth: o mais recente vence (D3)** —
     `expires` do arquivo igual ou mais antigo que o atual = Sem alteração ("a conta do OpenCode é mais recente").
   - **Gravação** (`importAccounts`, reclassifica no servidor): nova = `credential.create` com o id do arquivo, ativando
     como o CLI (só a primeira marcada ativa de um provider sem contas); só o nome = `credential.update`; valor mudou
     (**D1**, o CLI ignoraria) = `remove` + `create` com o **mesmo id**, o nome e a ativa de antes. Se o `create` falha, a
     cópia anterior é recriada (a conta nunca fica apagada; se nem a restauração passar, 502
     `OPENCODE_IMPORT_RESTORE_FAILED`). Com o opencode-multiaccount, a ordem e as contas fora de uso de antes são
-    regravadas. Uma conta que falha não interrompe as outras: a resposta é 502 `OPENCODE_IMPORT_FAILED` com
+    regravadas depois de toda troca, inclusive a que falhou e foi restaurada. Uma conta que falha não interrompe as outras: a resposta é 502 `OPENCODE_IMPORT_FAILED` com
     `details { created, updated, unchanged, failed: [{ id, label, message }] }`, o diálogo continua aberto com a
     seleção e a conta que falhou marcada. Sucesso: fecha, relê a lista e os modelos e mostra o toast "N contas gravadas
     no OpenCode" (novas · atualizadas). Auditoria `ContaOpenCode` IMPORTAR `{ quantidade, novas, atualizadas, falhas,

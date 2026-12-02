@@ -34,4 +34,5 @@ export const OPENCODE_IMPORT_STATUS_LABELS = {
     unchanged: "Sem alteração",
     unknown_provider: "Provider desconhecido",
     duplicate: "Repetida",
+    id_conflict: "Id em uso",
 } as const

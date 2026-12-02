@@ -61,7 +61,7 @@ export function ImportReviewStep({ items, removed, failures, summary, onToggle }
                         if (!item) return null
                         return (
                             <div role="listitem" className="pb-2">
-                                <ImportAccountCard item={item} removed={removed.has(item.key)} failure={failures.get(item.id) ?? null} onToggle={() => onToggle(item.key)} />
+                                <ImportAccountCard item={item} removed={removed.has(item.key)} failure={removed.has(item.key) ? null : (failures.get(item.id) ?? null)} onToggle={() => onToggle(item.key)} />
                             </div>
                         )
                     }}
