@@ -5,6 +5,10 @@
 Página **Ambientes** (`/ambientes`, no grupo **Configurações** do menu, junto de Integrações) para gerenciar ambientes **Docker Compose** no **servidor** e no **PC** (pela conexão
 do Builder Machine, nativo), com build e execução em máquinas diferentes por um **registry local**.
 
+Os comandos determinísticos dos ambientes (ler o Docker, deploy, ações, logs, registry, builder, repasses do PC) rodam
+por **SSH direto** (`ssh2`) no **Servidor do Opex**, cadastrado em **Ambientes › Servidores** (OPE-241, ver "Servidores");
+as operações complexas (publicar, restaurar, versão do banco) continuam com os agentes do OpenCode.
+
 O bootstrap de projeto (OPE-215, `modules/project-bootstrap.md`) cria o ambiente de uma central nova pelas mesmas funções
 (`createEnvironment` + `startDeploy`): origem Central, ref da branch do push, build e execução no servidor, a porta do
 projeto, URL de saúde e sem limites, com as variáveis lidas do `.env` do projeto no host (o conteúdo não vai para log,
@@ -256,9 +260,80 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   conteúdo, ou rastreado e alterado, continua contando como alteração.
 - **Sem variáveis extras** o deploy apaga o `.env.opex` (`removeEnvFileCommand`): o compose usa o
   arquivo sempre que ele existe, e o de um deploy anterior não pode continuar valendo.
-- **Configurações** (engrenagem): pasta base no servidor (`opex-envs`), porta do registry
-  (`5050`, só `127.0.0.1`), tags mantidas por ambiente (`5`) e o **Endereço dos links das portas** (`portLinkHost`,
-  só o host; vazio = o endereço da tela; OPE-211). A conexão com o PC é a do Builder Machine.
+- **Servidores** (botão no cabeçalho, no lugar das antigas Configurações; OPE-241): leva a `/ambientes/servidores`. A
+  pasta base no servidor (`opex-envs`), a porta do registry (`5050`, só `127.0.0.1`), as tags mantidas por ambiente
+  (`5`) e o **Endereço dos links das portas** (`portLinkHost`, só o host; vazio = o endereço da tela; OPE-211) passaram
+  para a seção **Pastas e registry** do **Servidor do Opex**. A conexão com o PC é a do Builder Machine.
+- **Servidor do Opex sem prontidão** (sem chave, sem identidade confiada ou com a identidade mudada): a linha de estado
+  do cabeçalho mostra o motivo com o link **Abrir o Servidor do Opex**; a lista não roda nenhum comando (os ambientes vêm
+  sem containers, sem 500); Deploy, Levantar, Derrubar, Reiniciar, Logs, Mover, Apagar e Adotar ficam desligados com o
+  motivo abaixo do rótulo (como "PC indisponível"), a API responde 409 (`ENV_SERVER_NOT_READY`,
+  `ENV_SERVER_UNTRUSTED` ou `ENV_SERVER_HOST_KEY_MISMATCH`) e o PC também fica indisponível (os comandos do PC passam
+  pelo servidor). `EnvironmentsListDto` traz `serverAvailable`, `serverReason` e `serverId`.
+
+### Servidores (OPE-241)
+
+- **Página** `/ambientes/servidores` (`components/servers/ServersPage`): `CadastroHeader` "Servidores" com Voltar para
+  Ambientes e **Novo servidor**; aviso animado no topo para cada servidor incompleto, sem identidade confiada ou com a
+  identidade mudada (motivo + "Abrir <nome>"); lista em `CadastroTableCard` (`ServerRow`): nome (link para o
+  formulário), selo **Padrão**, selo do estado quando não está pronto, `usuário@host:porta`, a conexão pelo último
+  teste ("Conectou há 5 min"/"Falhou…"/"Nunca testado", a mensagem no `title`), "N ambientes" e **Remover** (desligado no
+  padrão: "O Servidor do Opex não pode ser removido"). Remover pede confirmação e é otimista (volta animado com toast
+  na recusa). Skeleton das linhas, erro com Tentar novamente.
+- **Formulário** `/ambientes/servidores/novo` e `/ambientes/servidores/[id]` (`ServerEditorPage` → `ServerEditorForm`), na
+  estrutura do editor de ambiente (mesmas peças de `src/components/form-page/`): índice de seções, status ao lado do
+  Salvar ("Alterações não salvas em Conexão"), avisos "alterado em outro lugar" e "Salvo" (com o atalho **Testar
+  conexão**), aviso do servidor sem prontidão com o atalho para a seção, guarda de alterações, Novo volta para a lista.
+  react-hook-form com o mesmo `environmentServerInputSchema` da API (`environmentServerFormSchema` acrescenta a regra da
+  credencial do que está salvo). Seções (`server-editor-sections.ts`):
+  1. **Identificação**: nome.
+  2. **Conexão**: host, porta, usuário e o **Testar conexão** (`ConnectionTestPanel`), que testa os valores do formulário
+     mesmo antes de salvar (segredo vazio usa o salvo): lê a impressão digital do host sem autenticar; sem identidade
+     confiada mostra a impressão (`HostKeyTrustPrompt`, dica `ssh-keygen -lf`) e **Confiar**, que preenche
+     `hostFingerprint` no formulário e refaz o teste (Salvar grava); com a identidade mudada explica e oferece "Testar e
+     confiar de novo". Os passos (`StepsList`): Conexão SSH, `docker version`, `docker compose version` e a **Pasta base**
+     (`test -w "$HOME/<pasta>"` ou o `$HOME` gravável; avisa quando o usuário SSH não grava nela). Testar o servidor
+     salvo sem mudar a conexão grava o `lastTest`.
+  3. **Autenticação**: `OptionTabs` Chave privada / Senha. A chave entra pelo `SshPrivateKeyField`
+     (`src/components/ui/ssh-key-field/`): colar o bloco inteiro carrega na hora; o arquivo (sem extensão, `.pem`,
+     `.key`) é lido no navegador (`File.text`) por clique ou arrastando sobre o próprio campo (variante `wrap` do
+     `FileDropzone`). Validado no navegador (`classifyPrivateKey`): vazio, **chave pública** ("Esta é a chave pública
+     (.pub)…") e formato desconhecido são recusados. Depois de carregada a chave **não fica à mostra**: cartão com tipo,
+     impressão SHA256 (do bloco público do OpenSSH, sem cifra, via WebCrypto; PEM pela rota de inspeção) e nome do
+     arquivo, com Trocar e Remover. Chave com senha faz a **Passphrase** aparecer em destaque. O Opex não gera chaves.
+  4. **Pastas e registry**: pasta base, porta do registry (com o estado, só no padrão), tags mantidas e endereço dos
+     links.
+  5. **Builder do servidor** (só no Servidor do Opex): o mesmo `BuilderCard` de `/ambientes`, fora do `<form>`.
+- **Servidor do Opex**: criado pela migração `seed-opex-environment-server` (só cria, idempotente; falha de banco é
+  relançada) com o SSH da integração do OpenCode (`ai_opencode`: `sshHost` ou o host do `baseUrl`, `sshPort`, `sshUser`,
+  `sshHostFingerprint`) e a chave copiada para uma caixa **nova** (decifrada só em memória; trocar uma não muda a
+  outra), mais as configurações de `environments_state.settings`, que **continua intacto** (a prévia divide o banco com
+  a produção; a cópia é feita uma vez). Sem SSH na integração, nasce **incompleto** ("Envie a chave SSH para gerenciar
+  ambientes neste servidor"). Não pode ser removido.
+- **Prontidão** (`serverReadiness`, `server-view.ts`): `incomplete` (sem host/usuário ou sem a credencial do tipo
+  escolhido), `untrusted` (sem identidade confiada), `host-key-mismatch` (uma conexão achou outra impressão; gravada em
+  `hostKeyMismatch`) e `ready`, cada um com o motivo em pt-BR.
+- **Regras** (`server/servers.ts`): criar exige a credencial; na edição, segredo vazio mantém o salvo; trocar o tipo de
+  autenticação exige a credencial nova e apaga a do tipo anterior; mudar host ou porta sem enviar uma impressão nova
+  limpa a identidade confiada; chave com senha exige a passphrase certa (conferida com `ssh2.utils.parseKey`); remover o
+  padrão dá 422 `ENV_SERVER_DEFAULT`; servidor com ambientes dá 409 `ENV_SERVER_IN_USE` com `details.environments`.
+- **Segredos**: senha, chave privada e passphrase cifrados com `secretBox`; o DTO (`EnvironmentServerDto`) leva só
+  `hasPassword`, `hasPrivateKey`, `hasPassphrase` e `keyInfo` (tipo, impressão, nome do arquivo, se tem senha). **Revelar
+  sob demanda**: o **Visualizar** do campo salvo (`SecretValueInput` e `SshPrivateKeyField` com `onReveal`) chama `POST
+  /api/environments/servers/[id]/reveal` `{ field }`, que decifra só aquele campo (`Cache-Control: no-store`), audita
+  `REVELAR_SEGREDO` com `{ campo }` (nunca o valor), não publica evento e responde 404 `ENV_SERVER_SECRET_EMPTY` sem valor
+  salvo. No cliente o valor vem de uma **mutação** (`useRevealServerSecret`, zerada logo depois, nunca em cache de
+  consulta), fica só no estado do componente (`useSecretReveal`/`RevealedSecret`, com Copiar e Ocultar) e some no
+  Ocultar, ao sair da página ou em 60 s; revelar não marca o formulário como alterado.
+- **API**: `GET`/`POST /api/environments/servers`, `GET`/`PUT`/`DELETE /api/environments/servers/[id]`, `POST
+  /api/environments/servers/[id]/reveal`, `POST /api/environments/servers/test` (`{ server, serverId?, trustFingerprint? }`)
+  e `POST /api/environments/servers/inspect-key` (`{ privateKey, passphrase? }` → tipo, impressão, se tem senha e
+  `passphraseOk`; não grava nem registra log). A antiga `PUT /api/environments/settings` saiu.
+- **Tempo real**: `environment-servers-updated` `{ id, action: "created" | "updated" | "deleted" | "tested" }` em
+  `private-app` (`useEnvironmentServersRealtime`); mudanças no Servidor do Opex também publicam `environments`
+  `{ id: null, change: "settings" }` (a lista e o portal releem os links e a prontidão). Revelar não publica nada.
+- **Auditoria**: entidade `Servidor`, com os campos públicos e `credencial: { tipo, chave: "SHA256:…" | null, senha:
+  "definida" | null, passphrase: "definida" | null }`.
 
 ### Compose gerenciado (OPE-191)
 
@@ -577,7 +652,10 @@ mesma validação, auditoria, Pusher e erros.
   `limites: { salvos, configuracao, aplicados, diferem }`, serviços com os limites de cada container),
   `get_environment_logs` (últimas linhas, até 200, sem ANSI), `list_environment_deploys`
   (30 últimos), `get_environment_deploy` (resumo + fim do log, o ao vivo do processo quando em
-  andamento), `list_unmanaged_projects`, `get_environments_settings` (com o estado do registry),
+  andamento), `list_unmanaged_projects`, `get_environments_settings` (OPE-241: os servidores sem segredos — tipo de
+  credencial, `chaveDefinida`/`senhaDefinida`/`passphraseDefinida` e a impressão da chave —, identidade, prontidão e o
+  motivo, último teste, configurações e os ambientes; com `server` (id ou `opex`), só aquele e o estado do registry; nunca
+  revela segredo),
   `get_environments_builder` (builder do servidor: estado, limites aplicados e salvos, uso, avisos e, sem
   configuração, a sugestão para gerenciar).
 - Escrita sem confirmação: `create_environment` (campo `kind`: `central`, o padrão, com `centralId` obrigatório e ref
@@ -602,8 +680,16 @@ mesma validação, auditoria, Pusher e erros.
   `projectName` e `services`; `env`
   é a lista completa, valor vazio mantém o salvo — só nas ferramentas, que nunca veem os valores; pela
   tela, vazio grava vazio), `restart_environment`, `adopt_project`,
-  `update_environments_settings`, `clean_environments_registry`, `configure_environments_builder` (patch
+  `clean_environments_registry`, `configure_environments_builder` (patch
   sobre a configuração salva ou, sem ela, sobre a sugestão do host; `null` tira um limite).
+- `update_environments_settings` (OPE-241, **destrutiva**: grava usuário/senha/chave; exige `mcp:owner:destructive` no MCP
+  do dono por token): `server` (padrão `opex`) e um patch — nome, host, porta, usuário, as configurações e os segredos
+  `authKind`, `password`, `privateKey` e `passphrase` (ausente mantém o salvo), validados como na tela (`.pub` recusada,
+  formato desconhecido, passphrase faltando ou errada; trocar o tipo exige a credencial nova). O `redact` troca os três
+  segredos por `[valor oculto]` no card e no histórico; o resumo da confirmação cita só "senha nova", "chave privada
+  nova (ed25519 SHA256:…)" e "passphrase nova"; a entrada pendente fica cifrada; a saída é o servidor sem segredos. A
+  ferramenta não confia em identidade: mudar host ou porta limpa a confiada e a saída pede ao dono para confiar pela
+  tela. **Risco aceito**: o valor passa pelo modelo do provedor de IA que o dono usar.
 - Destrutivas (confirmação): `deploy_environment` (sem `ref` = a ref salva; outra ref só na origem
   central; o gerenciado implanta a revisão vigente), `move_environment` (a descrição manda avisar dos volumes e do tempo fora do ar; a saída
   traz `moveWarning`), `stop_environment`, `delete_environment` (`removeVolumes`),
@@ -619,6 +705,21 @@ mesma validação, auditoria, Pusher e erros.
 
 ### Servidor
 
+- **Execução por SSH direto** (OPE-241, `server/ssh-runner.ts`): `runEnvHost` (`server/settings.ts`) é o executor SSH do
+  Servidor do Opex, com a mesma interface `HostRunner` do shell do OpenCode que ele substituiu — todas as funções do
+  módulo recebem `run = runEnvHost`. Uma conexão `ssh2` por servidor, reaproveitada, com até 8 canais `exec` ao mesmo
+  tempo (o sshd aceita `MaxSessions 10`; o resto espera na fila), fechada depois de 60 s ociosa e refeita quando o
+  servidor é salvo de novo. Cada comando roda como `timeout -k 5 <s> bash -c '<cmd>'` (o processo morre no host), com
+  prazo do cliente +10 s (estourou: canal fechado e `exitCode: null`), stdout e stderr juntos na ordem, `onOutput` ao
+  vivo, corte em `HOST_OUTPUT_MAX` (`truncated`) e `signal`. Comandos longos (`detached`) usam o mesmo `runDetached`
+  (jobs em `$HOME/.cache/opex/jobs`, inclusive a retomada de um deploy iniciado antes da troca) e `retryOnLost` repete uma
+  vez a leitura cuja conexão caiu. **Toda conexão confere a impressão digital** do host: diferente grava
+  `hostKeyMismatch` e responde 409; sem identidade confiada, nem conecta. Erros viram mensagens acionáveis
+  (`src/lib/ssh/errors.ts`: porta fechada, host inalcançável, chave fora do `authorized_keys`, senha recusada,
+  passphrase, Docker/compose ausente, sem permissão no socket). O debug continua no da integração **Builder Machine**,
+  com o prefixo `ssh usuário@host`. O usuário SSH deve ser o mesmo do OpenCode (mesmo `$HOME`: socket do túnel do PC,
+  `~/opex-envs`, jobs e repositórios das centrais). Continuam no OpenCode: publicar, restaurar e versão do banco
+  (agentes), a integração Builder Machine, as prévias das mesas, o host-metrics e o Engramind.
 - **Origem central**: `git fetch origin --prune --tags` no repositório da central
   (`config.sessionDirectory`); a ref é resolvida para um commit nesta ordem: branch remota
   (`origin/<ref>`), tag (`refs/tags/<ref>`) ou commit; `git worktree add --detach
@@ -723,7 +824,7 @@ mesma validação, auditoria, Pusher e erros.
   (`ClienteAmbientesPage`) lista os ambientes **no mesmo card do dono** (OPE-211, `PortalEnvironmentCard` com as peças de
   `components/card/`): estado ("No ar", "Parcial", "Parado", "Nunca implantado", "Implantando"), nome (sem link), slug,
   ref e versão em execução (ou a implantada); os containers com serviço, situação e **portas** (link e copiar, com o
-  host das Configurações do dono, `PortalEnvironmentDto.portLinkHost`, ou o da página), sem CPU/RAM nem limites; no
+  host do Servidor do Opex, `PortalEnvironmentDto.portLinkHost`, ou o da página), sem CPU/RAM nem limites; no
   rodapé, o último deploy (texto) e "N/M no ar". Admin: **Implantar** visível e Levantar/Reiniciar no menu ⋯. Skeleton
   `EnvironmentCardSkeleton variant="portal"`. Atualiza a cada 15 s e em tempo real.
 - **Vínculo**: o cliente vê só ambientes de origem **central** cuja central (`AgenticCentral.projectId`)
@@ -738,7 +839,9 @@ mesma validação, auditoria, Pusher e erros.
   /api/cliente/ambientes/[id]/actions` `{ action: "deploy" | "up" | "restart" }`, chamando
   `runEnvironmentAction` do dono (mesma fila global do build, bloqueio de deploy em andamento,
   auditoria `Ambiente` com o usuário do portal). Implantar e Reiniciar pedem confirmação; Levantar e
-  Reiniciar ficam bloqueados em ambiente nunca implantado; tudo bloqueia durante um deploy. Resposta
+  Reiniciar ficam bloqueados em ambiente nunca implantado; tudo bloqueia durante um deploy. Com o servidor sem
+  prontidão (OPE-241) as ações ficam paradas com um motivo neutro (`blockedReason`, "O servidor dos ambientes está
+  indisponível no momento…", sem a chave nem a identidade) e a API responde 409 `ENVIRONMENT_SERVER_UNAVAILABLE`. Resposta
   otimista no deploy (a linha vai para "Implantando") com reversão e toast em falha.
 - **Tempo real**: cada `publishEnvironment` também publica `cliente-environments-updated` `{ id, change }`
   nos canais `private-client-{clientId}` dos clientes ativos vinculados ao repositório
@@ -760,19 +863,30 @@ mesma validação, auditoria, Pusher e erros.
   `components/editor/` (página Novo/Editar, OPE-211) e `components/services/` (editores dos campos), `server/compose-revisions.ts`, `hooks/useEnvironmentCompose.ts`, `components/` (tela do dono;
   `EnvironmentStatus.tsx` com o botão e os selos compartilhados com o portal), `hooks/`,
   `portal/` (página, linha e hooks do portal) e `server/` (`models`, `service`, `deploy`, `resume`,
-  `hub`, `stream`, `forwards`, `registry`, `settings`, `opex-notice`, `portal`).
-- Rotas: `src/app/api/environments/**` (dono; builder do servidor em `builder/` e `builder/actions/`), `src/app/api/cliente/ambientes/**` (portal); páginas
-  `src/app/(app)/ambientes/` e `src/app/cliente/(portal)/ambientes/`.
+  `hub`, `stream`, `forwards`, `registry`, `settings`, `opex-notice`, `portal`, `servers`, `ssh-client`, `ssh-runner`,
+  `readiness`).
+- Servidores (OPE-241): `server-schemas.ts`, `server-view.ts`, `server-editor-sections.ts` (puros),
+  `hooks/useEnvironmentServers.ts`, `hooks/useServerEditor.ts`, `components/servers/`; SSH puro em `src/lib/ssh/`
+  (`private-key.ts` isomórfico, `fingerprint.ts`, `parse-key.ts`, `errors.ts`); compartilhados em
+  `src/components/form-page/` (`FormStatusText`, `form-status.ts`, `FormNotice`, `FormPageSkeleton`,
+  `form-page-layout.ts`, `useEditorSession`), `src/components/ui/` (`collapsible-block`, `steps-list`, `revealed-secret`,
+  `ssh-key-field/`) e `src/components/ssh/HostKeyTrustPrompt.tsx`; migração `src/lib/db/migrations/seed-opex-environment-server.ts`.
+- Rotas: `src/app/api/environments/**` (dono; builder do servidor em `builder/` e `builder/actions/`; servidores em
+  `servers/`), `src/app/api/cliente/ambientes/**` (portal); páginas `src/app/(app)/ambientes/` (com `servidores/`) e
+  `src/app/cliente/(portal)/ambientes/`.
 - Integração: item em `APP_NAV`, tick no `runSchedulerTick` (`runEnvironmentsTick`), rotina
   `environments-registry-cleanup` (`catalog.ts` + `registerBuiltInJobs`), `runExclusiveBuild` na fila
   global do build (`agentic/server/build-queue.ts`), ferramentas no registro do Agente Opex do dono e do
   portal, `kind: "notice"` nas mensagens do Agente Opex (avisos de fim de deploy) e `readNdjson`
   (`src/lib/ndjson-client.ts`, log ao vivo do deploy).
-- Dados: `environments`, `environment_deploys` (TTL de 90 dias), `environment_compose_versions` (revisões do compose
-  gerenciado, sem TTL; saem ao apagar o ambiente), `environments_state`; auditoria
-  `entidade: "Ambiente"`.
+- Dados: `environments` (com `serverId?`, só lido nesta parte: ausente = Servidor do Opex), `environment_deploys` (TTL de
+  90 dias), `environment_compose_versions` (revisões do compose gerenciado, sem TTL; saem ao apagar o ambiente),
+  `environment_servers` (OPE-241; índice único parcial em `kind: "opex"`), `environments_state` (o `settings` antigo só
+  é lido pela migração); auditoria `entidade: "Ambiente"` e `"Servidor"`.
 - Testes: `__tests__/features/environments/` (`commands`, `deploy`, `resume`, `environments-ui`, `managed-compose`,
   `compose-revisions`, `compose-ui`, `service-overrides`, `editor-sections`, `environment-editor-ui`,
-  `opex-tools`, `portal`, `portal-ui`, `builder-commands`, `builder`, `builder-ui`),
+  `opex-tools`, `portal`, `portal-ui`, `builder-commands`, `builder`, `builder-ui`, `ssh-runner`, `servers`,
+  `seed-opex-server`, `environments-readiness`, `servers-ui`), `__tests__/lib/ssh/` (`private-key`, `ssh-errors`),
+  `__tests__/components/ssh-key-field-ui.test.tsx` e `__tests__/helpers/ssh-keys.ts` (chaves geradas só para os testes),
   `__tests__/features/agentic/build-queue.test.ts` (`runExclusiveBuild` e a recriação pendente antes da
   próxima mesa), `__tests__/features/opex-agent/client-tools.test.ts` (grupo do portal).
