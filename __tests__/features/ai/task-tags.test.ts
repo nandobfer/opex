@@ -26,6 +26,11 @@ describe("parseTaskTags", () => {
         expect(parseTaskTags('```json\n{"tags":["integracoes","integracoes","ghost","checkout"]}\n```', taxonomy, 5)).toEqual(["integracoes", "checkout"])
     })
 
+    it("lê o JSON com crases dentro das strings (OPE-239)", () => {
+        const taxonomy = [{ id: "checkout", label: "Checkout e carrinho" }]
+        expect(parseTaskTags('```json\n{"reason":"cita ```diff e `{`","tags":["checkout"]}\n```', taxonomy, 5)).toEqual(["checkout"])
+    })
+
     it("devolve null quando não é JSON válido ou não casa o contrato", () => {
         expect(parseTaskTags("sem json", DEFAULT_TASK_TAXONOMY, 5)).toBeNull()
         expect(parseTaskTags('{"tags":"api"}', DEFAULT_TASK_TAXONOMY, 5)).toBeNull()

@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { isReservedChannel, realFixedChannel, type ChannelNamespace } from "@/features/engramind/channel-namespace"
+import { extractModelJson } from "@/lib/ai/model-json"
 
 /**
  * Plano dos canais extras do subagente de provisionamento (OPE-130, módulo PURO). O modelo lê o
@@ -39,18 +40,9 @@ export function isEligibleExtraChannel(slug: string, ns: ChannelNamespace): bool
     return CHANNEL_SLUG.test(slug) && !isReservedChannel(ns, slug) && slug.length <= 120
 }
 
-/** Primeiro objeto JSON do texto (aceita bloco ```json```). */
+/** Primeiro objeto JSON do texto (bloco ```json``` e crases dentro das strings, OPE-239). */
 export function extractJsonObject(text: string): unknown {
-    const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)
-    const body = fenced?.[1] ?? text
-    const start = body.indexOf("{")
-    const end = body.lastIndexOf("}")
-    if (start < 0 || end <= start) return null
-    try {
-        return JSON.parse(body.slice(start, end + 1))
-    } catch {
-        return null
-    }
+    return extractModelJson(text, { from: "first" })
 }
 
 export function parseExtraChannelPlan(text: string, existing: readonly { slug: string; name: string }[], alreadyExtra: readonly string[], blocked: readonly string[], ns: ChannelNamespace): ExtraChannelPlan {

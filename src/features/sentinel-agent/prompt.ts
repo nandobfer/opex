@@ -1,9 +1,9 @@
 import { z } from "zod"
+import { parseModelJson, type ModelJsonProblem } from "@/lib/ai/model-json"
 import { redactSecretText } from "@/lib/secrets/redact-text"
 import { DECISION_KINDS, DEVIATION_ANSWER_LABELS, DEVIATION_EXPLANATION_LABELS, DEVIATION_EXPLANATION_PARTS, EXPLAIN_HUNK_MAX, EXPLANATION_PART_MAX, PLAN_ITEMS_MAX, SCORE_LEVELS, SENTINEL_CATEGORIES, SENTINEL_CATEGORY_LABELS, SENTINEL_CATEGORY_QUESTIONS } from "./constants"
 import { hunkLines } from "./diff"
 import { inPlanLabel } from "./decide"
-import { extractJson } from "./score"
 import type { DecisionOption, DeviationExplanation, HumanReviewItem, PlanDecision, PlanItem, ReviewHunk } from "./types"
 
 /**
@@ -39,10 +39,13 @@ const splitSchema = z.object({
     items: z.array(z.object({ excerpt: z.string(), summary: z.string().trim().max(400).optional().default(""), previousDecisionId: z.string().nullable().optional() })),
 })
 
-export function parseSplit(text: string): { excerpt: string; summary: string; previousDecisionId: string | null }[] | null {
-    const parsed = splitSchema.safeParse(extractJson(text))
-    if (!parsed.success) return null
-    return parsed.data.items.map((item) => ({ excerpt: item.excerpt, summary: item.summary, previousDecisionId: item.previousDecisionId ?? null }))
+export type SplitItem = { excerpt: string; summary: string; previousDecisionId: string | null }
+
+/** JSON do redator → itens do plano; sem a lista, o motivo (sem JSON, JSON inválido ou fora do formato). */
+export function parseSplit(text: string): { items: SplitItem[] } | { problem: ModelJsonProblem } {
+    const parsed = parseModelJson(text, splitSchema)
+    if (!parsed.ok) return { problem: parsed.problem }
+    return { items: parsed.data.items.map((item) => ({ excerpt: item.excerpt, summary: item.summary, previousDecisionId: item.previousDecisionId ?? null })) }
 }
 
 // ── Redator: cards de decisão ────────────────────────────────────────────────
@@ -79,10 +82,12 @@ const cardSchema = z.object({
 
 export type DraftCard = Omit<PlanDecision, "answer" | "status" | "reusedFrom">
 
-/** JSON do redator → cards por id do item (ids das opções estáveis: `o1`, `o2`…). */
-export function parseCards(text: string): Map<string, DraftCard> {
-    const json = extractJson(text) as { cards?: unknown } | null
-    const list = Array.isArray(json?.cards) ? json.cards : []
+const cardsListSchema = z.object({ cards: z.array(z.unknown()) })
+
+/** JSON do redator → cards por id do item (ids das opções estáveis: `o1`, `o2`…); `problem` sem a lista. */
+export function parseCards(text: string): { cards: Map<string, DraftCard>; problem: ModelJsonProblem | null } {
+    const parsed = parseModelJson(text, cardsListSchema)
+    const list = parsed.ok ? parsed.data.cards : []
     const cards = new Map<string, DraftCard>()
     for (const raw of list) {
         const parsed = cardSchema.safeParse(raw)
@@ -93,7 +98,7 @@ export function parseCards(text: string): Map<string, DraftCard> {
         const recommendedIds = card.recommended.filter((index) => index < options.length).map((index) => options[index]!.id)
         cards.set(card.id, { id: `d-${card.id}`, question: card.question, context: card.context ?? null, kind: card.kind, options, recommendedIds: card.kind === "single" ? recommendedIds.slice(0, 1) : recommendedIds })
     }
-    return cards
+    return { cards, problem: parsed.ok ? null : parsed.problem }
 }
 
 /** Card de reserva quando o redator falha: resposta livre com o resumo do item. */
@@ -166,10 +171,12 @@ const explanationPart = z
     .transform((text) => redactSecretText(text).slice(0, EXPLANATION_PART_MAX))
 const explanationSchema = z.object({ id: z.string(), planned: explanationPart, changed: explanationPart, effect: explanationPart })
 
-/** JSON do redator → explicações por id do trecho; item inválido é descartado sozinho; segredos removidos. */
-export function parseExplanations(text: string): Map<string, DeviationExplanation> {
-    const json = extractJson(text) as { items?: unknown } | null
-    const list = Array.isArray(json?.items) ? json.items : []
+const explanationsListSchema = z.object({ items: z.array(z.unknown()) })
+
+/** JSON do redator → explicações por id do trecho; item inválido é descartado sozinho; segredos removidos; `problem` sem a lista. */
+export function parseExplanations(text: string): { explanations: Map<string, DeviationExplanation>; problem: ModelJsonProblem | null } {
+    const json = parseModelJson(text, explanationsListSchema)
+    const list = json.ok ? json.data.items : []
     const out = new Map<string, DeviationExplanation>()
     for (const raw of list) {
         const parsed = explanationSchema.safeParse(raw)
@@ -177,7 +184,7 @@ export function parseExplanations(text: string): Map<string, DeviationExplanatio
         const { id, planned, changed, effect } = parsed.data
         out.set(id, { planned, changed, effect })
     }
-    return out
+    return { explanations: out, problem: json.ok ? null : json.problem }
 }
 
 /** As três linhas rotuladas da explicação (texto ao planejador). */

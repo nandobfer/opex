@@ -21,12 +21,14 @@ const mocks = vi.hoisted(() => ({
   reviewModel: null as { docs: Record<string, unknown>[] } | null,
   /** Pedidos feitos ao redator (OPE-238: o que foi mandado para explicar). */
   requests: [] as { provider: string; prompt: string; instructions: string }[],
+  /** `log.warn` do Sentinela (OPE-239: diagnóstico da leitura do JSON, sem o texto da resposta). */
+  warn: vi.fn(),
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', APROVAR: 'APROVAR' } }))
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
-vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: mocks.warn, error: vi.fn() }), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({ getOpencodeClient: vi.fn(async () => ({})), runOpencodeShell: mocks.shell }))
 // O diff é lido inteiro (paginado) pelo `runHostCommandFull`; aqui ele delega ao mesmo dublê do shell.
 vi.mock('@/features/sentinel-agent/server/host-shell', () => ({
@@ -133,6 +135,41 @@ describe('triagem do plano', () => {
     expect(result.kind).toBe('review')
     expect(result.switches).toEqual([expect.objectContaining({ part: 'writer', from: 'anthropic/claude-haiku', to: 'openai/gpt-5', reason: 'provedor fora do ar' })])
     expect(triageDocs()[0]!.modelSwitches).toEqual(result.switches)
+  })
+
+  it.each([
+    ['no-json', 'resposta sem JSON', 'Não consegui dividir o plano. RESPOSTA-SECRETA'],
+    ['invalid-json', 'JSON inválido', '{"items":[{"excerpt":"RESPOSTA-SECRETA","summary":"x"'],
+    ['schema', 'JSON fora do formato esperado', '{"itens":[{"excerpt":"RESPOSTA-SECRETA"}]}'],
+  ])('OPE-239: sem a lista de itens (%s), a triagem falha com o motivo e o log leva só o diagnóstico', async (reason, label, answer) => {
+    mocks.queue.push(answer)
+    const result = await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: false })
+    expect(result.kind === 'failed' && result.message).toContain(`O redator do Agente Sentinela respondeu sem a lista de itens do plano (${label})`)
+    const warned = mocks.warn.mock.calls.find(([, message]) => message === '[sentinela] resposta do redator sem a lista de itens do plano')
+    expect(warned?.[0]).toMatchObject({ subject: 't1', reason, length: answer.length })
+    expect(warned?.[0]).toHaveProperty('candidates')
+    expect(warned?.[0]).toHaveProperty('invalid')
+    expect(warned?.[0]).toHaveProperty('issues')
+    expect(JSON.stringify(mocks.warn.mock.calls)).not.toContain('RESPOSTA-SECRETA')
+  })
+
+  it('OPE-239: cards fora do formato registram o diagnóstico (sem o texto) e usam o card livre', async () => {
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.queue.push('Sem cards hoje. RESPOSTA-SECRETA')
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(90)]]))
+    const items = await evaluatePlan(input, { costUsd: 0 })
+    expect(items[0]!.decision).toMatchObject({ kind: 'free' })
+    const warned = mocks.warn.mock.calls.find(([, message]) => String(message).includes('sem os cards'))
+    expect(warned?.[0]).toMatchObject({ subject: 't1', reason: 'no-json', candidates: 0, invalid: 0, issues: [] })
+    expect(JSON.stringify(mocks.warn.mock.calls)).not.toContain('RESPOSTA-SECRETA')
+  })
+
+  it('OPE-239: a resposta real com crases dentro das strings segue a triagem', async () => {
+    mocks.queue.push(`\u00a72\u00a7 ${split([{ excerpt: 'Criar o botão na tela.', summary: 'Bloco ```diff e `{`' }])}`)
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
+    const items = await evaluatePlan({ ...input, cards: false }, { costUsd: 0 })
+    expect(items.map((item) => [item.id, item.summary])).toEqual([['I1', 'Bloco ```diff e `{`']])
+    expect(mocks.warn).not.toHaveBeenCalled()
   })
 
   it('falha do provedor vira triagem "failed", sem auditoria e sem lançar', async () => {
@@ -363,9 +400,13 @@ describe('OPE-238: o redator explica os desvios', () => {
   })
 
   it('resposta fora do formato também conta como desvio sem explicação', async () => {
-    mocks.queue.push('não é json')
+    mocks.queue.push('não é json RESPOSTA-SECRETA')
     const result = await review()
     expect(result.kind !== 'failed' && result.note).toContain('O redator não explicou 1 desvio(s)')
+    // OPE-239: o log leva só o diagnóstico da leitura, nunca o texto da resposta.
+    const warned = mocks.warn.mock.calls.find(([, message]) => String(message).includes('sem as explicações'))
+    expect(warned?.[0]).toMatchObject({ subject: 't1', reason: 'no-json', candidates: 0, invalid: 0, issues: [] })
+    expect(JSON.stringify(mocks.warn.mock.calls)).not.toContain('RESPOSTA-SECRETA')
   })
 
   it('D12: o principal do redator falha e o fallback explica; a troca fica gravada', async () => {

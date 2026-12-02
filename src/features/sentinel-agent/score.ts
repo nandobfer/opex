@@ -1,5 +1,6 @@
 import { z } from "zod"
 import type { JevAnswer, JevQuestion } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
+import { parseModelJson, type ModelJsonProblem } from "@/lib/ai/model-json"
 import { SCORE_LEVELS, SENTINEL_CATEGORIES, SENTINEL_CATEGORY_LABELS, SENTINEL_CATEGORY_QUESTIONS, type SentinelCategory } from "./constants"
 
 /**
@@ -88,33 +89,17 @@ const textScoreSchema = z.object({
     ),
 })
 
-/** Extrai o primeiro objeto JSON do texto (aceita cercas de código ```json). */
-export function extractJson(text: string): unknown {
-    const segments = text.includes("```") ? text.split("```").map((segment) => segment.replace(/^json\s*/i, "")) : [text]
-    for (const segment of segments) {
-        const start = segment.indexOf("{")
-        const end = segment.lastIndexOf("}")
-        if (start === -1 || end <= start) continue
-        try {
-            return JSON.parse(segment.slice(start, end + 1))
-        } catch {
-            continue
-        }
-    }
-    return null
-}
-
-/** JSON do modelo de texto → nota por id (itens ausentes ficam de fora). */
-export function parseTextScores(text: string, topics: readonly string[], deviation: boolean): Map<string, ScoreResult> {
-    const parsed = textScoreSchema.safeParse(extractJson(text))
-    const result = new Map<string, ScoreResult>()
-    if (!parsed.success) return result
+/** JSON do modelo de texto → nota por id (itens ausentes ficam de fora); `problem` quando o JSON não pôde ser lido. */
+export function parseTextScores(text: string, topics: readonly string[], deviation: boolean): { scores: Map<string, ScoreResult>; problem: ModelJsonProblem | null } {
+    const parsed = parseModelJson(text, textScoreSchema)
+    const scores = new Map<string, ScoreResult>()
+    if (!parsed.ok) return { scores, problem: parsed.problem }
     const lowerTopics = topics.map((topic) => topic.toLowerCase())
     for (const item of parsed.data.items) {
         const score = levelToPercent(item.level - 1)
         const categories = SENTINEL_CATEGORIES.filter((category) => item.categories.includes(category))
         const matched = topics.filter((_, index) => item.topics.some((value) => value.toLowerCase() === lowerTopics[index]))
-        result.set(item.id, { score, categories, topics: matched, inPlan: deviation ? (item.inPlan ?? null) : null, reason: item.reason?.trim() || reasonOf(score, categories, matched) })
+        scores.set(item.id, { score, categories, topics: matched, inPlan: deviation ? (item.inPlan ?? null) : null, reason: item.reason?.trim() || reasonOf(score, categories, matched) })
     }
-    return result
+    return { scores, problem: null }
 }

@@ -6,8 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  * texto; só no padrão global.
  */
 
-const mocks = vi.hoisted(() => ({ jev: vi.fn(), stream: vi.fn() }))
-vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
+const mocks = vi.hoisted(() => ({ jev: vi.fn(), stream: vi.fn(), warn: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: mocks.warn, error: vi.fn() }) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/jev', () => ({ askJevSystemOne: mocks.jev }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
   streamAi: async function* streamAi(request: { provider: string; model: string }) {
@@ -144,6 +144,22 @@ describe('nota com fallback (D12c/D12d)', () => {
     await expect(scoreEntries([call('anthropic', 'a'), call('openai', 'b')], entries, options, usage)).rejects.toThrow(/Nenhum item recebeu nota/)
     expect(mocks.stream).toHaveBeenCalledTimes(1)
     expect(usage.switches ?? []).toEqual([])
+  })
+
+  it('OPE-239: resposta da nota fora do formato registra só o diagnóstico, sem o texto', async () => {
+    const answer = '{"itens":[{"id":"I1","level":5,"reason":"RESPOSTA-SECRETA"}]}'
+    mocks.stream.mockReturnValueOnce({ text: answer })
+    await expect(scoreEntries([call('anthropic', 'a')], entries, options, { costUsd: 0 })).rejects.toThrow(/Nenhum item recebeu nota/)
+    const warned = mocks.warn.mock.calls.find(([, message]) => message === '[sentinela] resposta da nota sem a lista de itens')
+    expect(warned?.[0]).toEqual({ reason: 'schema', candidates: 1, invalid: 0, issues: ['items:invalid_type'], length: answer.length })
+    expect(JSON.stringify(mocks.warn.mock.calls)).not.toContain('RESPOSTA-SECRETA')
+  })
+
+  it('OPE-239: nota com crases dentro das strings é lida sem aviso', async () => {
+    mocks.stream.mockReturnValueOnce({ text: '```json\n' + JSON.stringify({ items: [{ id: 'I1', level: 5, categories: [], topics: [], reason: 'Muda o bloco ```diff e `{`' }] }) + '\n```' })
+    const scores = await scoreEntries([call('anthropic', 'a')], entries, options, { costUsd: 0 })
+    expect(scores.get('I1')).toMatchObject({ score: 100, reason: 'Muda o bloco ```diff e `{`' })
+    expect(mocks.warn).not.toHaveBeenCalledWith(expect.anything(), '[sentinela] resposta da nota sem a lista de itens')
   })
 
   it('todos os modelos falham: a avaliação falha com a mensagem da corrente esgotada', async () => {

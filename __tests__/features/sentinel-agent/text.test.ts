@@ -82,9 +82,12 @@ describe('nota', () => {
   })
   it('sem a pergunta principal, a nota falha', () => expect(() => parseJevScore({}, [], false)).toThrow())
   it('JSON do modelo de texto (com cerca) → notas por id', () => {
-    const scores = parseTextScores('```json\n{"items":[{"id":"I1","level":5,"categories":["permission"],"topics":["Cobrança"],"inPlan":0.2,"reason":"Muda acesso"}]}\n```', ['cobrança'], true)
+    const { scores, problem } = parseTextScores('```json\n{"items":[{"id":"I1","level":5,"categories":["permission"],"topics":["Cobrança"],"inPlan":0.2,"reason":"Muda acesso"}]}\n```', ['cobrança'], true)
     expect(scores.get('I1')).toMatchObject({ score: 100, categories: ['permission'], topics: ['cobrança'], inPlan: 0.2, reason: 'Muda acesso' })
-    expect(parseTextScores('sem json', [], false).size).toBe(0)
+    expect(problem).toBeNull()
+    const empty = parseTextScores('sem json', [], false)
+    expect(empty.scores.size).toBe(0)
+    expect(empty.problem?.reason).toBe('no-json')
   })
 })
 
@@ -169,9 +172,9 @@ describe('OPE-238: explicação dos desvios pelo redator', () => {
       { id: 'H2', planned: '', changed: 'x', effect: 'y' },
       { id: 'H3', planned: 'a' },
     ] }) + '\n```'
-    const explanations = parseExplanations(json)
+    const { explanations } = parseExplanations(json)
     expect([...explanations.keys()]).toEqual(['H1'])
     expect(explanations.get('H1')!.changed).toBe('Passou a usar API_KEY=[segredo] na chamada.')
-    expect(parseExplanations('não é json').size).toBe(0)
+    expect(parseExplanations('não é json').explanations.size).toBe(0)
   })
 })
