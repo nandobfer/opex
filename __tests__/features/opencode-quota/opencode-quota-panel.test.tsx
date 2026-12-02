@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpencodeQuotaDto } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/types"
@@ -230,7 +230,11 @@ describe('OpencodeQuotaPanel', () => {
     const row = document.querySelector('[data-quota-window="a.5h"]')!
     const weekly = row.querySelector('[data-quota-weekly]') as HTMLElement
     expect(weekly.getAttribute('data-quota-weekly')).toBe('a.weekly')
-    expect(row.textContent).toMatch(/92%│\s*Semanal:\s*19%$/)
+    expect(row.textContent).toMatch(/92%│\s*19%$/)
+    // OPE-236: sem tooltip nativo; o nome acessível traz o uso (sem reset no snapshot, sem "reinicia em").
+    expect(weekly.tagName).toBe('BUTTON')
+    expect(weekly.hasAttribute('title')).toBe(false)
+    expect(weekly.getAttribute('aria-label')).toBe('Semanal: 19% usado')
     expect(weekly.classList.contains('text-muted-foreground')).toBe(true)
     expect(weekly.classList.contains('text-[10px]')).toBe(true)
     expect(weekly.querySelector('.text-destructive, .text-success, .text-warning')).toBeNull()
@@ -238,6 +242,26 @@ describe('OpencodeQuotaPanel', () => {
     expect(row.getAttribute('data-level')).toBe('critical')
     expect(row.querySelector('.text-destructive')?.textContent).toBe('92%')
     // Sem janela semanal, nada é acrescentado.
+    expect(document.querySelector('[data-quota-window="g.monthly"] [data-quota-weekly]')).toBeNull()
+  })
+
+  it('OPE-236: no card recolhido, o hover no % semanal abre o tooltip do app com o uso e o tempo até o reset', async () => {
+    window.localStorage.setItem(OPENCODE_QUOTA_PANEL_KEY, JSON.stringify({ collapsed: true, collapsedProviders: [] }))
+    const data = quota()
+    data.providers[0]!.windows[1] = { ...data.providers[0]!.windows[1]!, resetAt: inHours(76) }
+    renderPanel(data)
+    await waitFor(() => expect(screen.getAllByRole('progressbar')).toHaveLength(2))
+    const weekly = document.querySelector('[data-quota-window="a.5h"] [data-quota-weekly]') as HTMLElement
+    expect(weekly.getAttribute('aria-label')).toBe('Semanal: 19% usado, reinicia em 3 d 4 h')
+    await act(async () => {
+      fireEvent.pointerMove(weekly)
+      fireEvent.focus(weekly)
+    })
+    const tooltip = await screen.findByRole('tooltip')
+    expect(tooltip.textContent).toBe('Semanal: 19% usado, reinicia em 3 d 4 h')
+    const content = document.querySelector('[data-quota-weekly-tooltip="a.weekly"]')!
+    expect(content.textContent).toMatch(/Reinicia em 3 d 4 h · \d{2}\/\d{2} às \d{2}:\d{2}/)
+    // Sem janela semanal (OpenCode Go · Mensal), nenhum gatilho.
     expect(document.querySelector('[data-quota-window="g.monthly"] [data-quota-weekly]')).toBeNull()
   })
 
@@ -309,7 +333,8 @@ describe('OpencodeQuotaPanel', () => {
     renderPanel(twoAccounts(), anthropicAccounts([credential('c-pro', 'Pro', true), credential('c-max', 'Max')]))
     await screen.findByRole('button', { name: 'Conta Pro ativa' })
     const row = document.querySelector('[data-quota-window="a.5h:max"]')!
-    expect(row.textContent).toMatch(/30%│\s*Semanal:\s*40%$/)
+    expect(row.textContent).toMatch(/30%│\s*40%$/)
+    expect(row.querySelector('[data-quota-weekly]')!.getAttribute('aria-label')).toBe('Semanal: 40% usado')
     // O botão fica à direita do nome: depois do rótulo e antes do % e do semanal.
     const button = screen.getByRole('button', { name: 'Usar a conta Max' })
     const label = [...row.querySelectorAll('span.truncate')].find((node) => node.textContent === 'Anthropic (Max (OAuth)) · 5h')!
