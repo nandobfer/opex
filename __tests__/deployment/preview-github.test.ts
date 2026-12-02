@@ -72,6 +72,14 @@ describe('prévia remota', () => {
     expect(up[2].env.OPEX_PREVIEW_URL).toBe('http://localhost:4010')
   })
 
+  it('OPE-245: download e docker load do artefato (~120 MB) têm limite acima de 120 s, sem matar a transferência', async () => {
+    await runPreview(statePath, 'one')
+    const download = mocks.exec.mock.calls.find(([name, args]) => name === 'gh' && (args as string[]).includes('download'))!
+    const load = mocks.exec.mock.calls.find(([name, args]) => name === 'docker' && (args as string[]).includes('load'))!
+    expect(download[2].timeout).toBeGreaterThanOrEqual(10 * 60_000)
+    expect(load[2].timeout).toBeGreaterThanOrEqual(10 * 60_000)
+  })
+
   it('testes falhando impedem download e publicação', async () => {
     conclusion = 'failure'
     await expect(runPreview(statePath, 'one')).rejects.toThrow('Testes/build remoto falharam')

@@ -44,6 +44,11 @@ export interface MarkdownLineAction {
     selectionLabel?: string | false
     /** Trechos a sublinhar na linha âncora `line`. */
     highlights?: (line: number) => MarkdownHighlight[]
+    /**
+     * O clique no botão (da linha e da seleção) não fecha um `StickyHoverPopover` aberto (OPE-245): a citação
+     * entra no campo do popover, que precisa continuar aberto.
+     */
+    keepsPopoversOpen?: boolean
 }
 
 /**

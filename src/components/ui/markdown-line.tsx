@@ -4,6 +4,7 @@ import { createContext, useContext, useMemo, useState, type MouseEvent, type Rea
 import { AnimatePresence, motion } from "framer-motion"
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { KEEP_POPOVER_OPEN_ATTR } from "@/components/ui/sticky-hover-popover"
 import { quoteOf } from "@/lib/markdown/lines"
 import { cn } from "@/lib/utils"
 import type { MarkdownLineAction, MarkdownLineContext } from "./markdown-line-action"
@@ -45,6 +46,7 @@ export function MarkdownLine({ line, endLine, code, children }: MarkdownLineProp
             type="button"
             aria-label={count > 0 ? `${action.label} (${count})` : action.label}
             title={action.label}
+            {...(action.keepsPopoversOpen ? { [KEEP_POPOVER_OPEN_ATTR]: "" } : {})}
             onClick={(event: MouseEvent) => {
                 event.stopPropagation()
                 if (!action.renderPopover) action.onSelect?.(context)

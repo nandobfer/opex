@@ -4,6 +4,8 @@ import { useState } from "react"
 import { motion } from "framer-motion"
 import { CheckCheck, FastForward, RotateCcw, Send, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { TooltipIconButton } from "@/components/ui/tooltip-icon-button"
+import { PENDING_REASON } from "@/features/agentic/workbench-action-items"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import type { WorkbenchAction } from "@/features/agentic/logic"
 import type { WorkbenchDto } from "@/features/agentic/types"
@@ -55,7 +57,7 @@ export function SentinelActions({ workbench, actions }: { workbench: WorkbenchDt
 
 function actionsTitle(state: { deviations: boolean; plan: boolean; retriage: boolean }): string {
     if (state.deviations) return "O Agente Sentinela encontrou desvios do plano aprovado"
-    if (state.plan) return "Decisões do Agente Sentinela no plano"
+    if (state.plan) return "Decisões do Agente Sentinela"
     if (state.retriage) return "A triagem do Agente Sentinela falhou nesta versão do plano"
     return "A avaliação do Agente Sentinela foi interrompida"
 }
@@ -73,20 +75,26 @@ function SentinelActionsBody({ workbench, triage, review, skip, retriage }: { wo
     // F7: escolha feita num card de desvio e ainda não salva bloqueia as saídas (o servidor não a conhece).
     const unsaved = useSentinelNav()?.unsavedDeviations?.size ?? 0
     const unsavedTitle = unsaved ? `Salve ${unsaved === 1 ? "a decisão não salva" : `as ${unsaved} decisões não salvas`} nos cards de desvio` : undefined
+    const canApply = sentinelCanApply(summary, planVersion)
+    const hasFooter = showDeviations || retriage || showSkip
     return (
         <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }} className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3" data-testid="sentinel-actions">
-            <p className="flex items-center gap-1.5 text-sm font-medium">
-                <ShieldCheck className="h-4 w-4 text-primary" aria-hidden />
-                {actionsTitle({ deviations: showDeviations, plan: showPlan, retriage })}
-            </p>
+            <div className="flex items-center justify-between gap-2">
+                <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+                    {actionsTitle({ deviations: showDeviations, plan: showPlan, retriage })}
+                </p>
+                {/* OPE-245 (D6, 02/12/2026): "Aplicar decisões e revisar o plano" é ícone no canto, no desktop e no celular. */}
+                {showPlan && (
+                    <TooltipIconButton label="Aplicar decisões e revisar o plano" disabledReason={pending ? PENDING_REASON : canApply ? null : "Disponível quando todas estão respondidas e alguma muda o plano"} className="h-8 min-w-8 shrink-0 px-2" onClick={() => run({ action: "sentinel-apply" })}>
+                        <Send aria-hidden />
+                    </TooltipIconButton>
+                )}
+            </div>
             {showPlan && triage && <SentinelProgress done={triage.total - triage.pending} total={triage.total} label="decididas" />}
             {showDeviations && review && <SentinelProgress done={review.deviations - review.pending} total={review.deviations} label="decididos" />}
+            {hasFooter && (
             <div className="flex flex-wrap justify-end gap-2">
-                {showPlan && (
-                    <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={pending || !sentinelCanApply(summary, planVersion)} title={sentinelCanApply(summary, planVersion) ? undefined : "Disponível quando todas estão respondidas e alguma muda o plano"} onClick={() => run({ action: "sentinel-apply" })}>
-                        <Send className="h-3.5 w-3.5" aria-hidden /> Aplicar decisões e revisar o plano
-                    </Button>
-                )}
                 {showDeviations && review && (
                     <>
                         <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={pending || unsaved > 0 || review.pending > 0 || review.changed === 0} title={unsavedTitle ?? (review.pending > 0 ? "Responda todos os desvios" : review.changed === 0 ? 'Todos estão como "Manter": aprove e siga' : undefined)} onClick={() => setConfirm("sentinel-replan")}>
@@ -108,6 +116,7 @@ function SentinelActionsBody({ workbench, triage, review, skip, retriage }: { wo
                     </Button>
                 )}
             </div>
+            )}
             <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
                 <AlertDialogContent>
                     {confirm && (
