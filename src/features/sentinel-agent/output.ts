@@ -28,6 +28,9 @@ export const SENTINEL_STEP_TITLES = {
 /** Título do lote da nota: itens do plano ou trechos do diff. */
 export const scoreStepTitle = (deviation: boolean, index: number, total: number) => `Nota ${deviation ? "dos trechos" : "dos itens"} — lote ${index} de ${total}`
 
+/** Título do lote da explicação dos desvios pelo redator (OPE-238). */
+export const explainStepTitle = (index: number, total: number) => `Explicando os desvios — lote ${index} de ${total}`
+
 export const jevBatchStart = (index: number, total: number, size: number) => statusLine(`_Nota pelo JEV — lote ${index} de ${total} (${size} ${size === 1 ? "item" : "itens"})…_`)
 
 export const jevBatchDone = (scored: number, size: number) => statusLine(`_${scored} de ${size} com nota._`)

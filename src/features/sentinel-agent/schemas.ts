@@ -107,7 +107,7 @@ export const sentinelSettingsSchema = z
     .object({
         enabled: z.boolean(),
         /**
-         * Redator: divide o plano em itens e redige os cards de decisão (modelo de texto). `fallbacks` (D12): até 5
+         * Redator: divide o plano em itens, redige os cards de decisão e explica os desvios (OPE-238; modelo de texto). `fallbacks` (D12): até 5
          * modelos `provedor/modelo`, tentados em ordem quando o anterior falha no provedor. Só no padrão global.
          */
         writer: z.object({ provider: aiTextProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),

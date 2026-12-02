@@ -3,8 +3,7 @@
 import { ShieldCheck } from "lucide-react"
 import { useWorkbenchSentinel } from "../../hooks/useSentinel"
 import { deviationsInteractive } from "../../workbench-gate"
-import { DecisionListSkeleton } from "./DecisionList"
-import { DeviationList } from "./DeviationList"
+import { DeviationList, DeviationListSkeleton } from "./DeviationList"
 import { PlanDecisions } from "./PlanDecisions"
 import { useSentinelNav } from "./SentinelNav"
 
@@ -24,7 +23,7 @@ export function SentinelTimelineItem({ kind, id, planVersion, total, deviations 
             </p>
         )
     if (kind === "triage") return <PlanDecisions workbench={workbench} version={planVersion ?? 0} triageId={id} />
-    if (query.isPending) return <DecisionListSkeleton />
+    if (query.isPending) return <DeviationListSkeleton />
     const reviews = query.data?.reviews ?? []
     const review = reviews.find((entry) => entry.id === id)
     if (!review) return null

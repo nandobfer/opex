@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { diffCommand, hunkLines, parseUnifiedDiff } from '@/features/sentinel-agent/diff'
 import { headingBefore, itemHash, locateExcerpt, pathsIn } from '@/features/sentinel-agent/plan-items'
 import { buildJevScoreQuestions, levelToPercent, parseJevScore, parseTextScores } from '@/features/sentinel-agent/score'
+import { explainInstructions, explainPrompt, parseExplanations } from '@/features/sentinel-agent/prompt'
+import { EXPLAIN_HUNK_MAX } from '@/features/sentinel-agent/constants'
 
 /** Itens do plano, trechos do diff e notas do Agente Sentinela (OPE-232). */
 
@@ -131,5 +133,45 @@ describe('diff grande: cada arquivo é lido à parte', () => {
     const parsed = parseUnifiedDiff('warning: algo inesperado\n')
     expect(parsed.unreadable).toBe(true)
     expect(parsed.unreadableFiles).toEqual([])
+  })
+})
+
+describe('OPE-238: explicação dos desvios pelo redator', () => {
+  const deviation = { id: 'H1', file: 'src/a.ts', oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, text: '+GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz123\n+linha', categories: ['businessRule' as const], topics: [], reason: 'Regra nova', inPlan: 0.5 }
+
+  it('o pedido leva o plano, a categoria e o diff sem o valor do segredo', () => {
+    const prompt = explainPrompt({ taskTitle: 'Contas', plan: 'Comparar o refresh.', hunks: [deviation] })
+    expect(prompt).toContain('# Plano aprovado\nComparar o refresh.')
+    expect(prompt).toContain('## H1 · src/a.ts (L1–2)')
+    expect(prompt).toContain('Regra de negócio')
+    expect(prompt).toContain('GITHUB_TOKEN=[segredo]')
+    expect(prompt).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz123')
+  })
+
+  it('o trecho longo é cortado no limite', () => {
+    const prompt = explainPrompt({ taskTitle: 'x', plan: 'p', hunks: [{ ...deviation, text: `+${'a'.repeat(EXPLAIN_HUNK_MAX + 500)}` }] })
+    expect(prompt).toContain('… (trecho cortado)')
+    expect(prompt.length).toBeLessThan(EXPLAIN_HUNK_MAX + 600)
+  })
+
+  it('as instruções pedem as três partes, proíbem repetir segredos e levam as instruções do dono', () => {
+    const text = explainInstructions('Seja breve.')
+    expect(text).toContain('`planned`')
+    expect(text).toContain('`changed`')
+    expect(text).toContain('`effect`')
+    expect(text).toContain('Nunca repita valores')
+    expect(text).toContain('Seja breve.')
+  })
+
+  it('lê o JSON, descarta o item inválido sozinho e remove segredos da resposta', () => {
+    const json = '```json\n' + JSON.stringify({ items: [
+      { id: 'H1', planned: 'O plano não falava disso.', changed: 'Passou a usar API_KEY=sk-abcdefghijklmnop123 na chamada.', effect: 'Exige a chave configurada.' },
+      { id: 'H2', planned: '', changed: 'x', effect: 'y' },
+      { id: 'H3', planned: 'a' },
+    ] }) + '\n```'
+    const explanations = parseExplanations(json)
+    expect([...explanations.keys()]).toEqual(['H1'])
+    expect(explanations.get('H1')!.changed).toBe('Passou a usar API_KEY=[segredo] na chamada.')
+    expect(parseExplanations('não é json').size).toBe(0)
   })
 })

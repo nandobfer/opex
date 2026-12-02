@@ -67,6 +67,19 @@ export interface DeviationAnswer {
     answeredAt: string
 }
 
+/**
+ * Explicação de um desvio em linguagem natural, redigida pelo redator (OPE-238, R3): três partes rotuladas no card
+ * e no que vai ao planejador. Segredos removidos antes de gravar.
+ */
+export interface DeviationExplanation {
+    /** O que o plano aprovado previa (ou que não falava disso). */
+    planned: string
+    /** O que a implementação fez de diferente. */
+    changed: string
+    /** O efeito prático no comportamento ou na regra de negócio. */
+    effect: string
+}
+
 /** Trecho do diff avaliado. */
 export interface ReviewHunk {
     id: string
@@ -87,6 +100,8 @@ export interface ReviewHunk {
     forcedBy: ForcedBy
     cls: HunkClass
     answer: DeviationAnswer | null
+    /** Só nos desvios (OPE-238). Ausente nas conferências antigas e `null` quando o redator não explicou. */
+    explanation?: DeviationExplanation | null
 }
 
 /**

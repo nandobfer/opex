@@ -1,9 +1,10 @@
 import { z } from "zod"
-import { DECISION_KINDS, DEVIATION_ANSWER_LABELS, PLAN_ITEMS_MAX, SCORE_LEVELS, SENTINEL_CATEGORIES, SENTINEL_CATEGORY_QUESTIONS } from "./constants"
+import { redactSecretText } from "@/lib/secrets/redact-text"
+import { DECISION_KINDS, DEVIATION_ANSWER_LABELS, DEVIATION_EXPLANATION_LABELS, DEVIATION_EXPLANATION_PARTS, EXPLAIN_HUNK_MAX, EXPLANATION_PART_MAX, PLAN_ITEMS_MAX, SCORE_LEVELS, SENTINEL_CATEGORIES, SENTINEL_CATEGORY_LABELS, SENTINEL_CATEGORY_QUESTIONS } from "./constants"
 import { hunkLines } from "./diff"
 import { inPlanLabel } from "./decide"
 import { extractJson } from "./score"
-import type { DecisionOption, HumanReviewItem, PlanDecision, PlanItem, ReviewHunk } from "./types"
+import type { DecisionOption, DeviationExplanation, HumanReviewItem, PlanDecision, PlanItem, ReviewHunk } from "./types"
 
 /**
  * Textos do Agente Sentinela (OPE-232): instruções do redator e do modelo que dá a nota, os pedidos e os
@@ -120,6 +121,68 @@ export function scoreInstructions(input: { topics: readonly string[]; deviation:
     )
 }
 
+// ── Redator: explicação dos desvios (OPE-238) ──────────────────────────────────
+
+export function explainInstructions(extra: string): string {
+    return withExtra(
+        [
+            "Você é o Agente Sentinela do Opex. Cada trecho abaixo é um DESVIO: uma mudança da implementação que o plano aprovado não previa (ou previa de outro jeito).",
+            "Para cada trecho, explique ao dono do produto, em pt-BR, em linguagem natural e sem citar código:",
+            '- `planned`: o que o plano aprovado previa sobre isto; se o plano não falava disso, escreva "O plano não falava disso."',
+            "- `changed`: o que a implementação fez de diferente.",
+            "- `effect`: o efeito prático no comportamento ou na regra de negócio.",
+            `Cada campo em uma ou duas frases (até ${EXPLANATION_PART_MAX} caracteres).`,
+            "Nunca repita valores de variáveis de ambiente, tokens, senhas, chaves ou outras credenciais que apareçam no trecho: cite só o nome.",
+            'Responda só com JSON: {"items":[{"id":"H1","planned":"…","changed":"…","effect":"…"}]}',
+        ].join("\n"),
+        extra,
+    )
+}
+
+type ExplainHunk = Pick<ReviewHunk, "id" | "file" | "oldStart" | "oldLines" | "newStart" | "newLines" | "text" | "categories" | "topics" | "reason" | "inPlan">
+
+/** Pedido ao redator: a tarefa, o plano aprovado e os desvios (diff sem segredos e cortado em `EXPLAIN_HUNK_MAX`). */
+export function explainPrompt(input: { taskTitle: string; plan: string; hunks: readonly ExplainHunk[] }): string {
+    const hunks = input.hunks.map((hunk) => {
+        const diff = redactSecretText(hunk.text)
+        const cut = diff.length > EXPLAIN_HUNK_MAX ? `${diff.slice(0, EXPLAIN_HUNK_MAX)}\n… (trecho cortado)` : diff
+        return [
+            `## ${hunk.id} · ${hunk.file} (${hunkLines(hunk)})`,
+            `Categorias: ${hunk.categories.length ? hunk.categories.map((category) => SENTINEL_CATEGORY_LABELS[category]).join(", ") : "—"}`,
+            `Temas: ${hunk.topics.length ? hunk.topics.join(", ") : "—"}`,
+            `Motivo do Sentinela: ${hunk.reason ?? "—"} · ${inPlanLabel(hunk.inPlan)}`,
+            "```diff",
+            cut,
+            "```",
+        ].join("\n")
+    })
+    return [`# Tarefa\n${input.taskTitle}`, `# Plano aprovado\n${input.plan}`, `# Desvios\n${hunks.join("\n\n")}`].join("\n\n")
+}
+
+const explanationPart = z
+    .string()
+    .trim()
+    .min(1)
+    .transform((text) => redactSecretText(text).slice(0, EXPLANATION_PART_MAX))
+const explanationSchema = z.object({ id: z.string(), planned: explanationPart, changed: explanationPart, effect: explanationPart })
+
+/** JSON do redator → explicações por id do trecho; item inválido é descartado sozinho; segredos removidos. */
+export function parseExplanations(text: string): Map<string, DeviationExplanation> {
+    const json = extractJson(text) as { items?: unknown } | null
+    const list = Array.isArray(json?.items) ? json.items : []
+    const out = new Map<string, DeviationExplanation>()
+    for (const raw of list) {
+        const parsed = explanationSchema.safeParse(raw)
+        if (!parsed.success) continue
+        const { id, planned, changed, effect } = parsed.data
+        out.set(id, { planned, changed, effect })
+    }
+    return out
+}
+
+/** As três linhas rotuladas da explicação (texto ao planejador). */
+export const explanationLines = (explanation: DeviationExplanation) => DEVIATION_EXPLANATION_PARTS.map((part) => `${DEVIATION_EXPLANATION_LABELS[part]}: ${explanation[part]}`)
+
 // ── Textos que voltam ao planejador ──────────────────────────────────────────
 
 function answerText(decision: PlanDecision): string {
@@ -159,14 +222,9 @@ export function deviationsFeedback(hunks: readonly ReviewHunk[]): string {
         .map((hunk, index) => {
             const answer = hunk.answer!
             const label = DEVIATION_ANSWER_LABELS[answer.answer].label
-            return [
-                `### ${index + 1}. ${hunk.file} (${hunkLines(hunk)})`,
-                `Motivo do Sentinela: ${hunk.reason ?? "—"} · ${inPlanLabel(hunk.inPlan)}`,
-                `Decisão do dono: ${label}${answer.text ? ` — ${answer.text}` : ""}`,
-                "```diff",
-                hunk.text.slice(0, 1500),
-                "```",
-            ].join("\n")
+            // Com a explicação do redator, vai só o texto (OPE-238, R2); sem ela (falha ou conferência antiga), o diff.
+            const body = hunk.explanation ? explanationLines(hunk.explanation) : ["```diff", hunk.text.slice(0, 1500), "```"]
+            return [`### ${index + 1}. ${hunk.file} (${hunkLines(hunk)})`, `Motivo do Sentinela: ${hunk.reason ?? "—"} · ${inPlanLabel(hunk.inPlan)}`, `Decisão do dono: ${label}${answer.text ? ` — ${answer.text}` : ""}`, ...body].join("\n")
         })
     return [
         "## Desvios da implementação (Agente Sentinela)",

@@ -6,9 +6,10 @@ import { classifyHunk, forcedByOf } from "../decide"
 import { diffCommand, hunkLines, parseUnifiedDiff, type DiffHunk } from "../diff"
 import { firstMatchingGlob } from "../globs"
 import { diffReadLine, type SentinelTextSink } from "../output"
-import { deviationCounts, reviewCoverageNote } from "../progress"
+import { deviationCounts, explanationMissingNote, joinNotes, reviewCoverageNote } from "../progress"
 import type { SentinelPolicy, SentinelSettings } from "../schemas"
 import type { DeviationCounts, ModelSwitch, ReviewHunk } from "../types"
+import { explainDeviations } from "./explain"
 import { log, type SentinelUsage } from "./generate"
 import { setSentinelCounters } from "./counters"
 import { SentinelReview, sentinelDb, type ISentinelReview } from "./models"
@@ -24,6 +25,9 @@ import { chainOf, scorerLabel, type TriageWorkbench } from "./triage"
  */
 
 const PLAN_STATE_MAX = 30_000
+
+/** Plano aprovado no limite da avaliação (o mesmo corte na nota e na explicação dos desvios). */
+const cutPlan = (planText: string) => (planText.length > PLAN_STATE_MAX ? `${planText.slice(0, PLAN_STATE_MAX)}\n… (plano cortado)` : planText)
 
 export interface HunkEvaluationInput {
     settings: SentinelSettings
@@ -44,7 +48,7 @@ export interface HunkEvaluationInput {
 /** Avalia os trechos (sem gravar nada; também usada pela calibração). */
 export async function evaluateHunks(input: HunkEvaluationInput, usage: SentinelUsage): Promise<ReviewHunk[]> {
     if (!input.hunks.length) return []
-    const plan = input.planText.length > PLAN_STATE_MAX ? `${input.planText.slice(0, PLAN_STATE_MAX)}\n… (plano cortado)` : input.planText
+    const plan = cutPlan(input.planText)
     const ids = input.hunks.map((_, index) => `H${index + 1}`)
     const scores = await scoreEntries(
         chainOf(input.settings, "scorer", input),
@@ -150,13 +154,15 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         const parsed = parseUnifiedDiff(diff.output)
         if (parsed.unreadable) throw new Error("a saída do git diff não pôde ser lida")
         input.onText?.(diffReadLine(parsed.hunks.length, new Set(parsed.hunks.map((hunk) => hunk.file)).size))
-        const hunks = await evaluateHunks({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, hunks: parsed.hunks, approved: await approvedHashes(workbench.id), subject: workbench.taskId, signal: input.signal, onText: input.onText }, usage)
+        const scored = await evaluateHunks({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, hunks: parsed.hunks, approved: await approvedHashes(workbench.id), subject: workbench.taskId, signal: input.signal, onText: input.onText }, usage)
+        // Cada desvio ganha a explicação do redator (OPE-238); a falha só deixa o card com o código, com aviso.
+        const { hunks, missing } = await explainDeviations({ settings, taskTitle: workbench.taskTitle, planText: cutPlan(input.planText), hunks: scored, subject: workbench.taskId, signal: input.signal, onText: input.onText }, usage)
         const counts = deviationCounts(hunks)
         const blocked = counts.deviations > 0 && policy.deviationMode === "pause"
         const outcome: ReviewOutcome = blocked ? "blocked" : counts.deviations + counts.flagged > 0 ? "flagged" : "clear"
         const truncated = parsed.truncated || diff.truncated
         // Trechos sem nota, arquivos não lidos e o diff cortado ficam contados e avisados, nunca em silêncio (F4).
-        const note = reviewCoverageNote({ unscored: hunks.filter((hunk) => hunk.score === null).length, unreadableFiles: parsed.unreadableFiles }, truncated)
+        const note = joinNotes(reviewCoverageNote({ unscored: hunks.filter((hunk) => hunk.score === null).length, unreadableFiles: parsed.unreadableFiles }, truncated), explanationMissingNote(missing))
         await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, headSha, hunks, truncated, excludedFiles: parsed.excludedFiles, unreadableFiles: parsed.unreadableFiles, modelSwitches: usage.switches ?? [], costUsd: usage.costUsd, finishedAt: new Date() } })
         // Motivo da espera na lista de "Trabalhos em andamento", sem consultar esta coleção.
         await setSentinelCounters(workbench.id, { pendingDeviations: counts.pending })

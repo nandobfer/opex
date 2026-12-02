@@ -137,6 +137,12 @@ describe('aba Sentinela', () => {
     expect(screen.getByText('Revisão humana')).toBeTruthy()
   })
 
+  it('OPE-238: conferência em andamento mostra o skeleton dos desvios (explicação, "Ver código" e opções)', () => {
+    query.current = { isPending: false, isError: false, data: { triages: [triage], reviews: [{ ...review, state: 'running', outcome: null, hunks: [] }], humanReview: [] } }
+    render(<SentinelTab workbench={workbench('sentinel_review')} />)
+    expect(screen.getByTestId('sentinel-deviations-skeleton')).toBeTruthy()
+  })
+
   it('em "Desvios para decidir", abre a aba dos desvios com o card interativo', () => {
     query.current = { isPending: false, isError: false, data: { triages: [triage], reviews: [review], humanReview: [] } }
     render(<SentinelTab workbench={workbench('sentinel_blocked')} />)
