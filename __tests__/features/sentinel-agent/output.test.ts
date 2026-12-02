@@ -10,9 +10,15 @@ const mocks = vi.hoisted(() => ({ jev: vi.fn(), stream: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/jev', () => ({ askJevSystemOne: mocks.jev }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
-  streamAi: async function* streamAi(request: { provider: string; model: string }) {
-    const result = mocks.stream(request) as { chunks?: string[]; error?: string }
+  streamAi: async function* streamAi(request: { provider: string; model: string; signal: AbortSignal }) {
+    const result = mocks.stream(request) as { chunks?: string[]; error?: string; noDone?: boolean; hang?: boolean }
     for (const chunk of result.chunks ?? []) yield { type: 'delta', text: chunk }
+    // Como o `streamAi` real: o abort (tempo ou cancelamento) encerra o stream em silêncio, sem `error` nem `done`.
+    if (result.hang) {
+      if (!request.signal.aborted) await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }))
+      return
+    }
+    if (result.noDone) return
     if (result.error) {
       yield { type: 'error', message: result.error }
       return
@@ -21,7 +27,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
   },
 }))
 
-import { generateText, type SentinelCall } from '@/features/sentinel-agent/server/generate'
+import { generateText, sentinelTimeoutMessage, UNFINISHED_RESPONSE_MESSAGE, type SentinelCall } from '@/features/sentinel-agent/server/generate'
 import { scoreEntries } from '@/features/sentinel-agent/server/scorer'
 import { sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, stepClosing, stepOpening } from '@/features/sentinel-agent/output'
 import { DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
@@ -49,6 +55,36 @@ describe('generateText ao vivo', () => {
     const chunks: string[] = []
     await expect(generateText(call('anthropic', 'claude-haiku', (chunk) => chunks.push(chunk)), { instructions: 'i', prompt: 'p', step: 'x' }, { costUsd: 0 })).rejects.toThrow('provedor fora do ar')
     expect(chunks.slice(1)).toEqual(['{"ite', stepClosing()])
+  })
+
+  it('OPE-244 (D1): stream sem `done` lança "o provedor encerrou a resposta sem concluir" e o bloco fecha', async () => {
+    mocks.stream.mockReturnValue({ chunks: ['{"ca'], noDone: true })
+    const chunks: string[] = []
+    await expect(generateText(call('anthropic', 'claude-haiku', (chunk) => chunks.push(chunk)), { instructions: 'i', prompt: 'p', step: 'x' }, { costUsd: 0 })).rejects.toThrow(UNFINISHED_RESPONSE_MESSAGE)
+    expect(chunks.at(-1)).toBe(stepClosing())
+  })
+
+  it('OPE-244 (D1): tempo esgotado lança a mensagem do prazo (para a corrente trocar de modelo)', async () => {
+    mocks.stream.mockReturnValue({ hang: true })
+    await expect(generateText({ ...call('anthropic', 'claude-haiku'), timeoutSeconds: 0.05 }, { instructions: 'i', prompt: 'p' }, { costUsd: 0 })).rejects.toThrow(sentinelTimeoutMessage(0.05))
+  })
+
+  it('OPE-244: cancelamento da mesa relança o motivo do abort, sem a mensagem do prazo', async () => {
+    mocks.stream.mockReturnValue({ hang: true })
+    const controller = new AbortController()
+    const pending = generateText({ ...call('anthropic', 'claude-haiku'), signal: controller.signal }, { instructions: 'i', prompt: 'p' }, { costUsd: 0 })
+    controller.abort(new Error('mesa parada'))
+    await expect(pending).rejects.toThrow('mesa parada')
+  })
+
+  it('OPE-244 (D2): `done` com texto vazio não é falha (vai ao parser)', async () => {
+    mocks.stream.mockReturnValue({ chunks: [] })
+    expect(await generateText(call('anthropic', 'claude-haiku'), { instructions: 'i', prompt: 'p' }, { costUsd: 0 })).toBe('')
+  })
+
+  it('OPE-244: mensagem do prazo em minutos ou segundos', () => {
+    expect(sentinelTimeoutMessage(600)).toBe('o modelo não terminou em 10 min (tempo máximo da configuração)')
+    expect(sentinelTimeoutMessage(30)).toBe('o modelo não terminou em 30 s (tempo máximo da configuração)')
   })
 
   it('sem destino (calibração), nada é publicado', async () => {

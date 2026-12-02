@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   requests: [] as { provider: string; prompt: string; instructions: string }[],
   /** `log.warn` do Sentinela (OPE-239: diagnóstico da leitura do JSON, sem o texto da resposta). */
   warn: vi.fn(),
+  /** OPE-244: chamadas que terminam sem `done` nem `error` (como o abort por tempo do `streamAi` real). */
+  unfinished: null as ((request: { provider: string; instructions: string }) => boolean) | null,
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', APROVAR: 'APROVAR' } }))
@@ -46,6 +48,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
       yield { type: 'error', message: 'provedor fora do ar' }
       return
     }
+    if (mocks.unfinished?.(request)) return
     yield { type: 'delta', text: mocks.queue.shift() ?? '' }
     yield { type: 'done', usage: { costUsd: 0.01 } }
   },
@@ -83,6 +86,7 @@ beforeEach(() => {
   mocks.queue.length = 0
   mocks.failRedator = false
   mocks.failProvider = null
+  mocks.unfinished = null
   mocks.requests.length = 0
   triageDocs().length = 0
   reviewDocs().length = 0
@@ -117,6 +121,29 @@ describe('triagem do plano', () => {
     mocks.queue.push('não é json')
     const items = await evaluatePlan(input, { costUsd: 0 })
     expect(items[0]!.decision).toMatchObject({ kind: 'free', status: 'pending', answer: null })
+  })
+
+  it('OPE-244 (D1): redator dos cards termina sem concluir (tempo esgotado) → o fallback redige os cards com opções', async () => {
+    const isCards = (request: { instructions: string }) => request.instructions.includes('CARD DE DECISÃO')
+    mocks.unfinished = (request) => request.provider === 'anthropic' && isCards(request)
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.queue.push(cards([{ id: 'I1', question: 'Qual botão?', kind: 'single', options: [{ label: 'A' }, { label: 'B' }], recommended: [0] }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(90)]]))
+    const withFallback = { ...settings, writer: { ...settings.writer, fallbacks: [{ model: 'openai/gpt-5', variant: null }] } }
+    const usage: { costUsd: number; switches?: unknown[] } = { costUsd: 0 }
+    const items = await evaluatePlan({ ...input, settings: withFallback }, usage)
+    expect(items[0]!.decision).toMatchObject({ question: 'Qual botão?', kind: 'single', options: [{ id: 'o1', label: 'A' }, { id: 'o2', label: 'B' }], recommendedIds: ['o1'] })
+    expect(mocks.requests.filter(isCards).map((request) => request.provider)).toEqual(['anthropic', 'openai'])
+    expect(usage.switches).toEqual([expect.objectContaining({ part: 'writer', from: 'anthropic/claude-haiku', to: 'openai/gpt-5', reason: 'o provedor encerrou a resposta sem concluir' })])
+  })
+
+  it('OPE-244: corrente esgotada nos cards (todos sem concluir) → card de resposta livre de reserva, como antes', async () => {
+    mocks.unfinished = (request) => request.instructions.includes('CARD DE DECISÃO')
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(90)]]))
+    const withFallback = { ...settings, writer: { ...settings.writer, fallbacks: [{ model: 'openai/gpt-5', variant: null }] } }
+    const items = await evaluatePlan({ ...input, settings: withFallback }, { costUsd: 0 })
+    expect(items[0]!.decision).toMatchObject({ kind: 'free', options: [], status: 'pending' })
   })
 
   it('item com trecho que não existe no plano é descartado', async () => {
