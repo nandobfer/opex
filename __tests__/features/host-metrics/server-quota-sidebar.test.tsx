@@ -172,6 +172,47 @@ describe('ServerQuotaSidebarItem (OPE-145)', () => {
   })
 })
 
+describe('Tooltip do % semanal no painel aberto por hover (OPE-236)', () => {
+  const withWeekly = (): OpencodeQuotaDto => ({
+    ...quota([]),
+    providers: [{ id: 'anthropic', name: 'Anthropic', status: 'ok', errors: [], windows: [
+      { id: 'a.5h', label: '5h', account: null, usedPercent: 30, value: null, resetAt: null },
+      { id: 'a.weekly', label: 'Semanal', account: null, usedPercent: 19, value: null, resetAt: new Date(Date.now() + 3_600_000).toISOString() },
+    ] }],
+  })
+
+  it('a dica não recebe o cursor e sair do % fecha só a dica, com o painel aberto', async () => {
+    window.localStorage.setItem(OPENCODE_QUOTA_PANEL_KEY, JSON.stringify({ collapsed: true, collapsedProviders: [] }))
+    serve(host(), withWeekly())
+    renderWith(<ServerQuotaSidebarItem collapsed />)
+    const trigger = screen.getByRole('button', { name: 'Servidor e quota' })
+    fireEvent.pointerEnter(trigger, { pointerType: 'mouse' })
+    const panel = await screen.findByTestId('sidebar-server-quota-panel')
+    fireEvent.pointerEnter(panel, { pointerType: 'mouse' })
+    fireEvent.pointerLeave(trigger, { pointerType: 'mouse', relatedTarget: panel })
+    const weekly = await waitFor(() => {
+      const found = panel.querySelector('[data-quota-weekly="a.weekly"]')
+      expect(found).toBeTruthy()
+      return found as HTMLElement
+    })
+    await act(async () => {
+      fireEvent.pointerMove(weekly, { pointerType: 'mouse' })
+    })
+    await screen.findByRole('tooltip')
+    const content = document.querySelector('[data-quota-weekly-tooltip="a.weekly"]')!.parentElement!
+    // O portal fica fora do painel: a dica é transparente ao cursor, que nunca sai do painel por ela.
+    expect(panel.contains(content)).toBe(false)
+    expect(content.classList.contains('pointer-events-none')).toBe(true)
+    // `disableHoverableContent`: sair do gatilho (de volta para o painel) fecha a dica na hora, sem a ponte até o conteúdo.
+    await act(async () => {
+      fireEvent.pointerLeave(weekly, { pointerType: 'mouse', relatedTarget: weekly.parentElement })
+    })
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(screen.getByTestId('sidebar-server-quota-panel')).toBeTruthy()
+  })
+})
+
 describe('Painel "Servidor e quota" com rolagem (OPE-228)', () => {
   const manyProviders = (): OpencodeQuotaDto => ({
     ...quota([]),

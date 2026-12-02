@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { QuotaProviderDto, QuotaWindowDto } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/types"
 import type { OpencodeAccountDto, OpencodeAuthProviderDto } from "@/features/opencode-accounts/types"
-import { groupWindowsByAccount, matchQuotaAccount, weeklyWindowFor } from "@/features/opencode-quota/logic"
+import { formatResetAt, groupWindowsByAccount, matchQuotaAccount, weeklyTooltipInfo, weeklyWindowFor } from "@/features/opencode-quota/logic"
 
 const win = (id: string, label: string, account: string | null, usedPercent: number | null = 10): QuotaWindowDto => ({ id, label, account, usedPercent, value: usedPercent === null ? '$5' : null, resetAt: null })
 
@@ -36,6 +36,28 @@ describe('weeklyWindowFor', () => {
     expect(weeklyWindowFor(provider([fiveH, win('a.weekly', 'Semanal', null, null)]), fiveH)).toBeNull()
     const weekly = win('a.weekly', 'Semanal', null)
     expect(weeklyWindowFor(provider([weekly, win('a.weekly2', 'Semanal', null)]), weekly)).toBeNull()
+  })
+})
+
+describe('weeklyTooltipInfo / formatResetAt (OPE-236)', () => {
+  const now = new Date(2026, 11, 2, 12, 0).getTime()
+  const resetAt = new Date(2026, 11, 5, 16, 30, 30).toISOString()
+
+  it('formata o horário exato do reset como na dica das barras', () => {
+    expect(formatResetAt(resetAt)).toBe('05/12 às 16:30')
+  })
+
+  it('com reset: uso, tempo restante, horário e nome acessível com o reinício', () => {
+    expect(weeklyTooltipInfo({ ...win('a.weekly', 'Semanal', 'pro', 19), resetAt }, now)).toEqual({
+      used: 19,
+      resetIn: '3 d 4 h',
+      resetAt: '05/12 às 16:30',
+      ariaLabel: 'Semanal: 19% usado, reinicia em 3 d 4 h',
+    })
+  })
+
+  it('sem reset: só o uso', () => {
+    expect(weeklyTooltipInfo(win('a.weekly', 'Semanal', 'pro', 40), now)).toEqual({ used: 40, resetIn: null, resetAt: null, ariaLabel: 'Semanal: 40% usado' })
   })
 })
 

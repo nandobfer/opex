@@ -1,12 +1,11 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { format } from "date-fns"
-import { ptBR } from "date-fns/locale"
 import { UsageBar } from "@/components/metrics/UsageBar"
 import { USAGE_LEVEL_CLASSES } from "@/components/metrics/usage-level"
 import { formatResetIn } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/logic"
 import type { QuotaLevel, QuotaWindowDto } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/types"
+import { formatResetAt } from "../logic"
 
 /** Cores por faixa de uso (tokens do tema; as mesmas da `UsageBar`). */
 export const QUOTA_LEVEL_CLASSES: Readonly<Record<QuotaLevel, { bar: string; text: string }>> = USAGE_LEVEL_CLASSES
@@ -27,7 +26,7 @@ interface QuotaWindowBarProps {
 export function QuotaWindowBar({ providerName, window, now, label: labelOverride, labelAddon, trailing }: QuotaWindowBarProps) {
     const resetIn = window.resetAt ? formatResetIn(window.resetAt, now) : null
     const text = labelOverride ?? window.label
-    const resetTitle = window.resetAt ? `Reinicia em ${format(new Date(window.resetAt), "dd/MM 'às' HH:mm", { locale: ptBR })}` : undefined
+    const resetTitle = window.resetAt ? `Reinicia em ${formatResetAt(window.resetAt)}` : undefined
 
     if (window.usedPercent === null) {
         return (
