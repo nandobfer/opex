@@ -2,6 +2,7 @@
 
 import { CheckCheck, GitFork, Hammer, MessageSquareWarning, PlugZap, RefreshCw, RotateCcw, Square, X, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import { TooltipIconButton } from "@/components/ui/tooltip-icon-button"
 import type { ActionItemId, WorkbenchActionItem } from "../../workbench-action-items"
 import { ReconnectButton } from "./ReconnectButton"
@@ -48,17 +49,21 @@ export function WorkbenchActionButton({ item, reconnecting, onSelect, popoverOpe
                 <Icon aria-hidden />
             </TooltipIconButton>
         )
+    const blocked = item.disabledReason !== null
+    // Com popover, o bloqueio é `aria-disabled` (não `disabled`): o botão continua recebendo hover e foco, e o
+    // popover abre para remover ou reenviar um anexo com erro (o clique não executa a ação).
+    const disabledProps = popoverOpen === undefined ? { disabled: blocked } : { "aria-disabled": blocked || undefined }
     return (
         <Button
             type="button"
             variant={item.variant}
             size="sm"
-            className={ACTION_BUTTON}
-            disabled={item.disabledReason !== null}
+            className={cn(ACTION_BUTTON, popoverOpen !== undefined && blocked && "cursor-not-allowed opacity-50")}
+            {...disabledProps}
             title={item.title ?? undefined}
             aria-label={item.ariaLabel ? item.label : undefined}
             data-ctrl-enter-submit={item.ctrlEnter || undefined}
-            onClick={() => onSelect(item)}
+            onClick={() => !blocked && onSelect(item)}
             {...popover}
         >
             <Icon className="h-3.5 w-3.5" aria-hidden />

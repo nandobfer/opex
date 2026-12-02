@@ -108,6 +108,30 @@ describe('campos da mesa com anexos', () => {
     expect(mocks.mutate).toHaveBeenCalledWith({ action: 'revise-plan', text: 'Mude o plano' }, expect.anything())
   })
 
+  it('F1: anexo do Implementar subindo bloqueia o botão, mas o popover reabre para mostrar o arquivo', async () => {
+    render(
+      <WorkbenchUploadsProvider>
+        <ActionBar workbench={workbench()} />
+      </WorkbenchUploadsProvider>,
+    )
+    const implement = screen.getByRole('button', { name: /^Implementar$/ })
+    fireEvent.pointerEnter(implement, { pointerType: 'mouse' })
+    const field = screen.getByLabelText('Informações adicionais (opcional)', { selector: 'textarea' })
+    fireEvent.paste(field, { clipboardData: { files: [new File(['abc'], 'tela.png', { type: 'image/png' })] } })
+    await waitFor(() => expect(mocks.put).toHaveBeenCalled())
+    await waitFor(() => expect(implement.getAttribute('aria-disabled')).toBe('true'))
+    // Fecha clicando fora e reabre pelo hover: o chip continua alcançável para remover/reenviar.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)))
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(document.body)
+    expect(screen.queryByText('tela.png')).toBeNull()
+    fireEvent.pointerEnter(implement, { pointerType: 'mouse' })
+    expect(await screen.findByText('tela.png')).toBeTruthy()
+    fireEvent.click(implement)
+    expect(mocks.mutate).not.toHaveBeenCalled()
+    await act(async () => finishPut())
+  })
+
   it('sem a fila montada, o campo segue só com texto (sem o clipe)', () => {
     render(<ActionBar workbench={workbench()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Solicitar correção do plano' }))

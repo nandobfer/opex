@@ -227,6 +227,32 @@ describe('ActionBar', () => {
     expect(mocks.mutate).toHaveBeenLastCalledWith({ action: 'revise-plan', text: 'Use o componente Y' }, expect.anything())
   })
 
+  it('F2: popover aberto cuja ação sai da etapa é esquecido e não volta aberto sozinho', () => {
+    const { rerender } = render(<ActionBar workbench={workbench({})} />)
+    fireEvent.pointerEnter(screen.getByRole('button', { name: 'Solicitar correção do plano' }), mouse)
+    expect(popover()).toBeTruthy()
+    rerender(<ActionBar workbench={workbench({ stage: 'planning', runState: 'running' })} />)
+    expect(popover()).toBeNull()
+    rerender(<ActionBar workbench={workbench({})} />)
+    expect(popover()).toBeNull()
+  })
+
+  it('F3: citar uma linha com o popover de correção aberto insere a citação e mantém o popover aberto', async () => {
+    render(
+      <ReplyTargetProvider>
+        <Markdown>{'Passo 3'}</Markdown>
+        <ActionBar workbench={workbench({})} />
+      </ReplyTargetProvider>,
+    )
+    fireEvent.pointerEnter(screen.getByRole('button', { name: 'Solicitar correção do plano' }), mouse)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)))
+    const quote = screen.getByRole('button', { name: 'Citar no campo de resposta' })
+    fireEvent.pointerDown(quote, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(quote)
+    expect(popover()).toBeTruthy()
+    expect(textarea('O que precisa mudar no plano?').value).toBe('> Passo 3\n\n')
+  })
+
   it.each([
     ['request-correction', { stage: 'preview', previewUrl: 'http://localhost:4001' }, 'Solicitar correção', 'O que está errado?'],
     ['reopen', { stage: 'done' }, 'Reabrir mesa', 'O que fazer agora?'],

@@ -21,6 +21,7 @@ function Harness({ disabled = false, touchOpensInsteadOfClick = false, initialOp
                 <textarea aria-label="Campo do painel" />
             </StickyHoverPopover>
             <button type="button">fora</button>
+            <button type="button" data-keep-popover-open="">citar</button>
         </div>
     )
 }
@@ -71,6 +72,14 @@ describe("StickyHoverPopover", () => {
         expect(onTriggerClick).toHaveBeenCalledTimes(1)
         clickOn(screen.getByRole("button", { name: "fora" }))
         expect(panel()).toBeNull()
+    })
+
+    it("clique num controle marcado com data-keep-popover-open (citar no campo) não fecha", async () => {
+        render(<Harness />)
+        fireEvent.pointerEnter(trigger(), mouse)
+        await settle()
+        clickOn(screen.getByRole("button", { name: "citar" }))
+        expect(panel()).toBeTruthy()
     })
 
     it("perder o foco não fecha; Esc fecha", async () => {

@@ -920,8 +920,14 @@ depois do planejamento e a conferência de desvios depois da implementação, an
     trocar de aba ou recarregar não perde o texto; some no envio com sucesso. O celular usa o mesmo rascunho;
   - **Implementar**: o clique do mouse no botão continua implementando com o texto do rascunho e os anexos; o
     popover tem o próprio "Implementar" (pode ir vazio, Ctrl+Enter no campo). Sem hover, o primeiro toque no
-    botão abre o popover em vez de executar. Bloqueado (decisões do Agente Sentinela, anexo subindo) o hover
-    não abre; aberto, o envio do popover também fica bloqueado com o motivo no `title`;
+    botão abre o popover em vez de executar. Com ação em andamento ou decisões do Agente Sentinela pendentes (e
+    sem anexos na fila) o hover não abre. Anexo subindo ou com erro bloqueia o botão (`aria-disabled`, o clique
+    não implementa) mas **não** a abertura: o popover é o único lugar do desktop para remover ou reenviar o
+    arquivo. Aberto, o envio do popover fica bloqueado com o motivo no `title`;
+  - um popover cuja ação sai da etapa (tempo real, outra aba) ou de outra mesa é esquecido: não volta aberto
+    sozinho quando a etapa reaparece;
+  - "Citar no campo de resposta" (linha ou trecho) não fecha o popover aberto: a citação entra no campo dele
+    (`keepsPopoversOpen` da ação → `data-keep-popover-open`, respeitado pelo `StickyHoverPopover`);
   - **feedbacks**: mínimo de 3 caracteres, envio ao planejador pelo mesmo caminho (`run(ação, texto, anexos)`);
     a linha de botões e o card do Sentinela não somem mais com o campo aberto (só o fork esconde a linha). Em
     "Mudanças no PR" sem comentário o popover de "Descrever as mudanças" já abre.

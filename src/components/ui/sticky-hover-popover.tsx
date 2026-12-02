@@ -7,6 +7,12 @@ import { CTRL_ENTER_SCOPE_ATTR } from "@/components/ctrl-enter-submit"
 import { usePortalContainer } from "@/components/ui/portal-container"
 import { cn } from "@/lib/utils"
 
+/**
+ * Controles fora do painel cujo clique não conta como "fora" (ex.: "Citar no campo de resposta", que insere a
+ * citação no campo do painel aberto e precisa dele aberto).
+ */
+export const KEEP_POPOVER_OPEN_ATTR = "data-keep-popover-open"
+
 /** Como o painel abriu: o hover e o foco por Tab não roubam o foco; o clique leva o foco ao campo. */
 type OpenedBy = "hover" | "focus" | "touch" | "external"
 
@@ -109,6 +115,7 @@ export function StickyHoverPopover({ open, onOpenChange, trigger, children, labe
                             onPointerDownOutside={(event) => {
                                 const target = event.target instanceof Node ? event.target : null
                                 if (target && anchorRef.current?.contains(target)) event.preventDefault()
+                                else if (target instanceof Element && target.closest(`[${KEEP_POPOVER_OPEN_ATTR}]`)) event.preventDefault()
                             }}
                         >
                             <motion.div

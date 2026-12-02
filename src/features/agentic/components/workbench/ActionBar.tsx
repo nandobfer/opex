@@ -21,7 +21,7 @@ import { useCompactWorkbench } from "../../hooks/useCompactWorkbench"
 import { workbenchActions, type WorkbenchAction } from "../../logic"
 import type { CentralDto, ForkDto, WorkbenchDto } from "../../types"
 import { PENDING_TURN_LABELS } from "../../constants"
-import { FEEDBACK, isFeedback, workbenchActionItems, type FeedbackAction, type WorkbenchActionItem } from "../../workbench-action-items"
+import { FEEDBACK, isFeedback, PENDING_REASON, workbenchActionItems, type FeedbackAction, type WorkbenchActionItem } from "../../workbench-action-items"
 import { reconnectHintNotice, RECONNECT_HINT, workbenchNotices } from "../../workbench-notices"
 import { useFieldAttachments, type FieldAttachments } from "../../hooks/useWorkbenchFiles"
 import { appendQuoteToWorkbenchDraft, clearWorkbenchDraft, readWorkbenchDraft, useWorkbenchDraft, type WorkbenchDraftField } from "../../hooks/useWorkbenchDraft"
@@ -66,6 +66,13 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
     // Celular: campo de feedback aberto na mesa. Desktop: popover aberto (só um por vez).
     const [composer, setComposer] = useState<FeedbackAction | null>(initialFeedback)
     const [openPopover, setOpenPopover] = useState<WorkbenchDraftField | null>(initialFeedback)
+    // Popover cuja ação saiu da etapa (avanço por tempo real, outra aba) ou de outra mesa é esquecido: não volta
+    // aberto sozinho quando a etapa reaparece (ajuste de estado durante o render).
+    const [popoverWorkbench, setPopoverWorkbench] = useState(workbench.id)
+    if (popoverWorkbench !== workbench.id) {
+        setPopoverWorkbench(workbench.id)
+        setOpenPopover(null)
+    } else if (openPopover !== null && !actions.includes(openPopover)) setOpenPopover(null)
     const implementDraft = useWorkbenchDraft(workbench.id, "implement")
     const composerDraft = useWorkbenchDraft(workbench.id, composer ?? "revise-plan")
     const [confirm, setConfirm] = useState<"interrupt" | "approve" | "cancel-wait" | null>(null)
@@ -119,7 +126,8 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
               : null,
     )
 
-    const items = workbenchActionItems({ actions, failed, pending, prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason: sentinelImplementBlockReason(workbench.sentinel, currentPlanVersion(workbench.plans)) })
+    const sentinelBlockReason = sentinelImplementBlockReason(workbench.sentinel, currentPlanVersion(workbench.plans))
+    const items = workbenchActionItems({ actions, failed, pending, prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason })
     const sentinelAvailable = actions.some((action) => action.startsWith("sentinel-"))
     const notices = workbenchNotices(workbench, { failed, reconnectNotice: autoReconnect.notice })
     const adversarialAvailable = actions.some((action) => action.startsWith("adversarial-"))
@@ -226,6 +234,7 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
                                             onSelect={select}
                                             attachments={implement ? implementFiles : feedbackFiles}
                                             pending={pending}
+                                            implementOpenBlockReason={pending ? PENDING_REASON : sentinelBlockReason}
                                             onSubmit={(value) => (implement ? run("implement", value || undefined, implementFiles) : run(id, value, feedbackFiles))}
                                         />
                                     )

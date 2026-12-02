@@ -23,6 +23,11 @@ interface WorkbenchActionPopoverProps {
     onSelect: (item: WorkbenchActionItem) => void
     attachments: FieldAttachments
     pending: boolean
+    /**
+     * Implementar: o que impede abrir o popover (ação em andamento ou decisões do Agente Sentinela). O anexo
+     * subindo ou com erro NÃO impede: o popover é o único lugar para remover ou reenviar o arquivo no desktop.
+     */
+    implementOpenBlockReason?: string | null
     onSubmit: (text: string) => void
 }
 
@@ -31,10 +36,11 @@ interface WorkbenchActionPopoverProps {
  * (opcional)", envio vazio permitido, o clique do mouse no botão continua implementando e o primeiro toque
  * abre o popover. Feedbacks: o texto (mínimo 3 caracteres) vai ao planejador. O rascunho é da mesa e do campo.
  */
-export function WorkbenchActionPopover({ item, workbenchId, open, onOpenChange, reconnecting, onSelect, attachments, pending, onSubmit }: WorkbenchActionPopoverProps) {
+export function WorkbenchActionPopover({ item, workbenchId, open, onOpenChange, reconnecting, onSelect, attachments, pending, implementOpenBlockReason = null, onSubmit }: WorkbenchActionPopoverProps) {
     const draft = useWorkbenchDraft(workbenchId, item.id)
     const implement = item.id === "implement"
-    const blocked = item.disabledReason !== null
+    // Com anexos na fila (subindo ou com erro), o popover do Implementar sempre abre para mostrá-los.
+    const blocked = implement ? attachments.items.length === 0 && implementOpenBlockReason !== null : item.disabledReason !== null
     return (
         <ActionFormPopover
             open={open}
