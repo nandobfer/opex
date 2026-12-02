@@ -10,6 +10,7 @@ import type { HostResult } from '@/features/local-docker/server/shell'
 const mocks = vi.hoisted(() => ({
   pcAvailable: true,
   serverAvailable: true,
+  pinned: null as null | { run: ReturnType<typeof vi.fn>; destination: string },
   exclusive: vi.fn(async <T,>(run: () => Promise<T>) => run()),
   publish: vi.fn(async () => {}),
   queueFollowUp: vi.fn(async () => {}),
@@ -35,6 +36,7 @@ vi.mock('@/features/environments/server/settings', async () => {
     runEnvHost: vi.fn(),
     publishEnvironment: mocks.publish,
     loadEnvironmentsSettings: async () => DEFAULT_ENVIRONMENTS_SETTINGS,
+    deployRunner: async (run: unknown) => mocks.pinned ?? { run, destination: null },
     machineAccess: async () => ({ targets, pcAvailable: mocks.pcAvailable, pcReason: mocks.pcAvailable ? null : 'Túnel fechado', serverAvailable: mocks.serverAvailable, serverReason: mocks.serverAvailable ? null : 'Envie a chave SSH para gerenciar ambientes neste servidor', serverId: 'srv' }),
   }
 })
@@ -47,6 +49,7 @@ vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchDeployFinishe
 
 import { Environment, EnvironmentComposeVersion, EnvironmentDeploy } from '@/features/environments/server/models'
 import { deleteEnvironment, runEnvironmentAction, startDeploy } from '@/features/environments/server/deploy'
+import { runEnvHost } from '@/features/environments/server/settings'
 import { createEnvironment, readEnvValues, updateEnvironment } from '@/features/environments/server/service'
 import { readComposeServices } from '@/features/environments/server/compose-read'
 import type { EnvironmentInput } from '@/features/environments/schemas'
@@ -113,6 +116,23 @@ beforeEach(() => {
   revisions.docs.length = 0
   mocks.pcAvailable = true
   mocks.serverAvailable = true
+  mocks.pinned = null
+})
+
+describe('OPE-241 (F2): o deploy inteiro fica no destino em que começou', () => {
+  it('todos os passos vão ao executor preso ao destino inicial (nenhum ao executor geral, que seguiria o servidor salvo de novo) e o destino fica no deploy', async () => {
+    const env = await createEnvironment(input(), 'local')
+    const { run: pinnedRun, calls } = host()
+    mocks.pinned = { run: pinnedRun, destination: 'burgos@10.0.0.5:22' }
+    const general = runEnvHost as unknown as ReturnType<typeof vi.fn>
+    general.mockClear()
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', wait: true })
+    expect(calls.length).toBeGreaterThan(2)
+    expect(calls.some((command) => command.includes(' build'))).toBe(true)
+    expect(calls.some((command) => command.includes('up -d'))).toBe(true)
+    expect(general).not.toHaveBeenCalled()
+    expect(deploys.docs[0]).toMatchObject({ status: 'success', serverDestination: 'burgos@10.0.0.5:22' })
+  })
 })
 
 describe('OPE-241: Servidor do Opex sem prontidão', () => {

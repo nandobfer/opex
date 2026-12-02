@@ -11,11 +11,11 @@ import { quote } from "@/features/local-docker/commands"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import { ENVIRONMENT_SERVERS_AUDIT_ENTITY, ENVIRONMENT_SERVERS_EVENT } from "../constants"
 import { DEFAULT_ENVIRONMENTS_SETTINGS, environmentsSettingsSchema, type EnvironmentsSettings } from "../schemas"
-import { credentialProblem, type EnvironmentServerInput, type InspectKeyInput, type ServerSecretField, type ServerTestInput } from "../server-schemas"
+import { credentialProblem, serverTargetKey, type EnvironmentServerInput, type InspectKeyInput, type ServerSecretField, type ServerTestInput } from "../server-schemas"
 import { serverMismatchReason, serverReadiness } from "../server-view"
 import type { ConnectionTestDto, ConnectionTestStepDto, EnvironmentServerDto, KeyInspectDto } from "../types"
 import { Environment, EnvironmentServer, environmentsDb, type IEnvironment, type IEnvironmentServer } from "./models"
-import { connectSsh, execOnClient, HostKeyMismatchError, probeHostFingerprint, type SshCredentials } from "./ssh-client"
+import { connectSsh, execOnClient, HostConnectionLostError, HostKeyMismatchError, probeHostFingerprint, type SshCredentials } from "./ssh-client"
 import { createSshRunner, invalidateSshConnection, wrapCommand, type SshTarget } from "./ssh-runner"
 
 /**
@@ -190,6 +190,7 @@ export async function createServer(input: EnvironmentServerInput, actorId: strin
     await environmentsDb()
     assertCredential(input, null)
     const secrets = await secretChanges(input, null)
+    if (input.hostFingerprint) assertFingerprintTarget(input)
     const now = new Date()
     const created = await EnvironmentServer.create({
         kind: "custom",
@@ -237,6 +238,7 @@ export async function updateServer(id: string, input: EnvironmentServerInput, ac
     let hostFingerprint = input.hostFingerprint ?? null
     if (hostChanged && hostFingerprint === saved.hostFingerprint) hostFingerprint = null
     const identityChanged = hostChanged || hostFingerprint !== saved.hostFingerprint
+    if (hostFingerprint && hostFingerprint !== saved.hostFingerprint) assertFingerprintTarget(input)
     const connectionChanged = hostChanged || identityChanged || saved.username !== input.username || saved.authKind !== input.authKind || Object.keys(secrets).length > 0
     const set: Partial<IEnvironmentServer> = {
         name: input.name,
@@ -260,6 +262,15 @@ export async function updateServer(id: string, input: EnvironmentServerInput, ac
     forgetServer(id)
     await publishServer(id, "updated", doc.kind === "opex")
     return getServer(id)
+}
+
+/**
+ * Impressão digital nova (confiada pela tela): só vale para o destino que a confirmou (`hostFingerprintTarget`, o
+ * `host:porta` testado). Confiar em A e trocar o host para B antes de salvar é recusado, sem gravar a identidade de A em B.
+ */
+function assertFingerprintTarget(input: Pick<EnvironmentServerInput, "host" | "port" | "hostFingerprintTarget">): void {
+    if (input.hostFingerprintTarget === serverTargetKey(input.host, input.port)) return
+    throw new DomainError(422, `A identidade confiada não foi confirmada para ${input.host}:${input.port}: use Testar conexão neste endereço e confie de novo.`, "ENV_SERVER_FINGERPRINT_UNCONFIRMED", { field: "hostFingerprint" })
 }
 
 const serverConflict = () =>
@@ -374,7 +385,7 @@ export async function testServerConnection(input: ServerTestInput): Promise<Conn
         return done(failure({ code: "ENV_SERVER_UNTRUSTED", message: "Confira a impressão digital do servidor e confie nela para continuar", fingerprint: observed, needsTrust: true, steps: [{ label: "Identidade do servidor", ok: false, detail: `O servidor apresentou ${observed}: confira e confie para continuar` }] }))
     }
     if (expected !== observed) {
-        if (recordable && saved) await recordHostKeyMismatch(String(saved._id), observed)
+        if (recordable && saved) await recordHostKeyMismatch(String(saved._id), observed, { updatedAt: saved.updatedAt, expected: saved.hostFingerprint })
         return done(failure({ code: "ENV_SERVER_HOST_KEY_MISMATCH", message: serverMismatchReason(observed), fingerprint: observed, needsTrust: true, mismatch: true, steps: [{ label: "Identidade do servidor", ok: false, detail: `Esperado ${expected}, recebido ${observed}` }] }))
     }
     const steps: ConnectionTestStepDto[] = []
@@ -387,19 +398,22 @@ export async function testServerConnection(input: ServerTestInput): Promise<Conn
         return done(failure({ code, message, fingerprint: observed, steps: [{ label: "Conexão SSH", ok: false, detail: message }] }))
     }
     let result: ConnectionTestDto
+    // Passo em andamento (uma queda de conexão no meio vira a falha dele, registrada como o último teste).
+    let current = "Docker"
     try {
         steps.push({ label: "Conexão SSH", ok: true, detail: `${creds.username}@${creds.host}:${creds.port} · identidade ${expected}` })
-        const exec = (command: string) => {
+        const exec = (label: string, command: string) => {
+            current = label
             const wrapped = wrapCommand(command, 20_000)
             return execOnClient(client!, wrapped.command, { deadlineMs: 30_000, maxOutput: 20_000, stdin: wrapped.stdin })
         }
-        const docker = await exec("docker version --format '{{.Server.Version}}'")
+        const docker = await exec("Docker", "docker version --format '{{.Server.Version}}'")
         const dockerIssue = dockerProblem("docker", docker, creds.username)
         steps.push({ label: "Docker", ok: !dockerIssue, detail: dockerIssue ? dockerIssue.message : `docker ${docker.output.split("\n").pop()?.trim() || "no ar"}` })
-        const compose = await exec("docker compose version --short")
+        const compose = await exec("Docker Compose", "docker compose version --short")
         const composeIssue = dockerProblem("compose", compose, creds.username)
         steps.push({ label: "Docker Compose", ok: !composeIssue, detail: composeIssue ? composeIssue.message : `compose ${compose.output.split("\n").pop()?.trim() || "no ar"}` })
-        const dir = await exec(baseDirCheckCommand(draft.settings.baseDir))
+        const dir = await exec("Pasta base", baseDirCheckCommand(draft.settings.baseDir))
         const dirState = dir.output.trim().split("\n").pop()
         const dirOk = dir.exitCode === 0 && (dirState === "writable" || dirState === "creatable")
         steps.push({ label: "Pasta base", ok: dirOk, detail: dirOk ? (dirState === "creatable" ? `~/${draft.settings.baseDir} será criada no primeiro deploy` : `~/${draft.settings.baseDir} com permissão de escrita`) : `O usuário ${creds.username} não consegue gravar em ~/${draft.settings.baseDir}: use o mesmo usuário do OpenCode ou ajuste a permissão da pasta` })
@@ -417,6 +431,9 @@ export async function testServerConnection(input: ServerTestInput): Promise<Conn
             compose: composeIssue ? null : compose.output.split("\n").pop()?.trim() || null,
             recorded: false,
         }
+    } catch (error) {
+        const message = error instanceof HostConnectionLostError ? `A conexão SSH caiu durante o passo ${current}: confira a rede e o servidor e teste de novo` : `O passo ${current} falhou: ${error instanceof Error ? error.message : String(error)}`
+        result = failure({ code: error instanceof HostConnectionLostError ? "SSH_CONNECTION_LOST" : "SSH_FAILED", message, fingerprint: observed, steps: [...steps, { label: current, ok: false, detail: message }] })
     } finally {
         client.end()
     }
@@ -435,10 +452,16 @@ async function recordTest(saved: IEnvironmentServer, result: ConnectionTestDto):
 }
 
 /** Uma conexão achou outra impressão digital: as ações param até o dono confiar de novo. */
-export async function recordHostKeyMismatch(id: string, fingerprint: string): Promise<void> {
+/**
+ * Uma conexão achou outra impressão digital: as ações param até o dono confiar de novo. Só vale para a configuração
+ * que observou a divergência (`observed`: a versão salva e a impressão confiada do alvo): um job preso a um destino
+ * antigo falha sozinho, sem marcar o servidor já salvo com outro destino e outra identidade.
+ */
+export async function recordHostKeyMismatch(id: string, fingerprint: string, observed: { updatedAt: Date | string; expected: string | null }): Promise<void> {
     const doc = await EnvironmentServer.findById(id).lean<IEnvironmentServer>()
     if (!doc || doc.hostKeyMismatch?.fingerprint === fingerprint) return
-    await EnvironmentServer.updateOne({ _id: id }, { $set: { hostKeyMismatch: { fingerprint, detectedAt: new Date() } } })
+    const written = await EnvironmentServer.updateOne({ _id: id, updatedAt: new Date(observed.updatedAt), hostFingerprint: observed.expected }, { $set: { hostKeyMismatch: { fingerprint, detectedAt: new Date() } } })
+    if (written.matchedCount === 0) return
     ;(await serverLog()).warn({ id, host: doc.host }, "[environments] A impressão digital do servidor mudou: ações paradas até confiar de novo")
     forgetServer(id)
     await publishServer(id, "updated", doc.kind === "opex")
@@ -466,7 +489,19 @@ function targetOf(doc: IEnvironmentServer): SshTarget {
     const id = String(doc._id)
     const base = { host: doc.host!, port: doc.port, username: doc.username! }
     const creds: SshCredentials = doc.authKind === "password" ? { ...base, auth: "password", password: decrypt(doc.password) } : { ...base, auth: "key", privateKey: decrypt(doc.privateKey), passphrase: decrypt(doc.passphrase) }
-    return { id, version: iso(doc.updatedAt), creds, fingerprint: doc.hostFingerprint!, onMismatch: (fingerprint) => recordHostKeyMismatch(id, fingerprint) }
+    return { id, version: iso(doc.updatedAt), creds, fingerprint: doc.hostFingerprint!, onMismatch: (fingerprint) => recordHostKeyMismatch(id, fingerprint, { updatedAt: doc.updatedAt, expected: doc.hostFingerprint }) }
+}
+
+/** Destino de um alvo (`usuário@host:porta`): o que um deploy grava para só ser retomado no mesmo lugar. */
+export const targetDestination = (target: Pick<SshTarget, "creds">) => `${target.creds.username}@${target.creds.host}:${target.creds.port}`
+
+/**
+ * Executor preso ao Servidor do Opex como está agora (usado por um deploy inteiro): todos os passos, inclusive os
+ * destacados, vão a este destino mesmo que o servidor seja salvo com outro no meio do deploy.
+ */
+export async function pinnedOpexRunner(): Promise<{ run: HostRunner; destination: string }> {
+    const target = await loadOpexTarget()
+    return { run: createSshRunner(async () => target), destination: targetDestination(target) }
 }
 
 /** Alvo SSH do Servidor do Opex (recusa com o motivo quando ele não está pronto). */

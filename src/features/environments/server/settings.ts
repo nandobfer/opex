@@ -19,6 +19,16 @@ export const envLog = loggerFor({ feature: ENVIRONMENTS_FEATURE })
  */
 export const runEnvHost: HostRunner = async (command, timeoutMs, options) => (await import("./servers")).opexServerRunner(command, timeoutMs, options)
 
+/**
+ * Executor de um deploy inteiro: com o executor padrão, prende o deploy ao destino atual do Servidor do Opex (todos os
+ * passos vão a ele, mesmo que o servidor seja salvo com outro no meio) e devolve o destino para gravar no deploy. Um
+ * executor próprio (testes, outras features) segue como está, sem destino.
+ */
+export async function deployRunner(run: HostRunner): Promise<{ run: HostRunner; destination: string | null }> {
+    if (run !== runEnvHost) return { run, destination: null }
+    return (await import("./servers")).pinnedOpexRunner()
+}
+
 export type EnvironmentChange = "created" | "updated" | "deleted" | "deploy" | "status" | "settings" | "builder" | "compose" | "usage"
 
 /**

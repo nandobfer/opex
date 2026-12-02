@@ -107,6 +107,11 @@ export interface IEnvironmentDeploy {
     checkpoint?: DeployCheckpoint | null
     /** Sessão do Agente Opex que pediu o deploy: recebe um aviso quando ele termina. */
     notifyOpexSessionId?: string | null
+    /**
+     * Destino do Servidor do Opex em que o deploy começou (`usuário@host:porta`, OPE-241): o deploy inteiro roda nele e
+     * só é retomado nele. `null`/ausente = deploy anterior ao SSH direto (ou com executor próprio).
+     */
+    serverDestination?: string | null
     /** Compose gerenciado: revisão gravada na pasta por este deploy. */
     composeVersion?: number | null
 }
@@ -233,6 +238,7 @@ const deploySchema = new Schema<IEnvironmentDeploy>(
         runnerId: { type: String, default: null },
         checkpoint: { type: Schema.Types.Mixed, default: null },
         notifyOpexSessionId: { type: String, default: null },
+        serverDestination: { type: String, default: null },
         composeVersion: { type: Number, default: null },
     },
     { collection: "environment_deploys", versionKey: false },

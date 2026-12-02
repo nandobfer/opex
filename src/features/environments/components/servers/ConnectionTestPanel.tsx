@@ -9,10 +9,10 @@ import { Button } from "@/components/ui/button"
 import { StepsList } from "@/components/ui/steps-list"
 import { apiErrorMessage } from "@/lib/api"
 import { useTestServerConnection } from "../../hooks/useEnvironmentServers"
-import type { EnvironmentServerInput } from "../../server-schemas"
+import { serverTargetKey, type EnvironmentServerInput } from "../../server-schemas"
 import type { ConnectionTestDto, EnvironmentServerDto } from "../../types"
 
-const targetOf = (host: string | undefined, port: number | undefined) => `${(host ?? "").trim().toLowerCase()}:${port ?? ""}`
+const targetOf = serverTargetKey
 
 const reveal = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: { duration: 0.2 } }
 
@@ -33,6 +33,20 @@ export function ConnectionTestPanel({ form, server, runSignal = 0 }: { form: Use
     const result = outcome && outcome.target === currentTarget ? outcome.result : null
     const mismatch = server?.hostKeyMismatch && trusted === server.hostFingerprint ? server.hostKeyMismatch : null
     const box = useRef<HTMLDivElement>(null)
+    const trustedFor = useWatch({ control: form.control, name: "hostFingerprintTarget" })
+
+    // A impressão confiada vale só para o destino que a confirmou: trocar host ou porta a tira do rascunho (salvar outro
+    // destino com ela seria confiar numa máquina que nunca foi conferida). Voltar ao destino salvo devolve a salva.
+    useEffect(() => {
+        if (trusted && trustedFor !== currentTarget) {
+            form.setValue("hostFingerprint", null, { shouldDirty: true, shouldValidate: true })
+            form.setValue("hostFingerprintTarget", null, { shouldDirty: true })
+        } else if (!trusted && server?.hostFingerprint && currentTarget === targetOf(server.host ?? "", server.port)) {
+            form.setValue("hostFingerprint", server.hostFingerprint, { shouldDirty: true, shouldValidate: true })
+            form.setValue("hostFingerprintTarget", currentTarget, { shouldDirty: true })
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- só a troca de destino dispara
+    }, [currentTarget])
 
     const run = async (trustFingerprint?: string) => {
         const valid = await form.trigger(["host", "port", "username"])
@@ -48,8 +62,10 @@ export function ConnectionTestPanel({ form, server, runSignal = 0 }: { form: Use
                     const now = form.getValues()
                     if (targetOf(now.host, now.port) !== target) return setOutcome(null)
                     setOutcome({ result: next, target })
-                    // A confiança só entra no formulário quando o próprio destino confirmou a impressão confiada.
+                    // A confiança só entra no formulário quando o próprio destino confirmou a impressão confiada, e fica
+                    // presa a esse destino até a gravação (`hostFingerprintTarget`).
                     if (trustFingerprint && next.fingerprint === trustFingerprint && !next.needsTrust && !next.mismatch) {
+                        form.setValue("hostFingerprintTarget", target, { shouldDirty: true })
                         form.setValue("hostFingerprint", trustFingerprint, { shouldDirty: true, shouldValidate: true })
                     }
                 },

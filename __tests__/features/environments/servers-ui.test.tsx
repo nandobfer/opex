@@ -252,6 +252,31 @@ describe("formulário do servidor", () => {
     );
   });
 
+  it("F5 (rodada 2): Confiar em A, trocar o host para B e salvar → B vai sem a impressão de A; voltar para A devolve a salva", async () => {
+    mocks.test.mockImplementation(
+      (input: { trustFingerprint?: string | null }, options: { onSuccess: (value: ConnectionTestDto) => void }) => options.onSuccess(input.trustFingerprint ? trustedResult : result),
+    );
+    render(<ServerEditorForm server={server({ id: "s2", kind: "custom", isDefault: false, name: "VPS", hostFingerprint: null, readiness: "untrusted", reason: "Confie" })} />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Testar conexão$/ })));
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Confiar" })));
+    await waitFor(() => expect(screen.getByText("Identidade do servidor confiada")).toBeTruthy());
+    await act(async () => fireEvent.change(document.getElementById("server-host")!, { target: { value: "10.9.9.9" } }));
+    await waitFor(() => expect(screen.getByText("Identidade do servidor ainda não confiada")).toBeTruthy());
+    await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Salvar" })[0]!));
+    await waitFor(() => expect(mocks.save).toHaveBeenCalled());
+    expect(mocks.save.mock.calls.at(-1)![0]).toMatchObject({ host: "10.9.9.9", hostFingerprint: null, hostFingerprintTarget: null });
+  });
+
+  it("F5 (rodada 2): servidor salvo — trocar a porta tira a impressão; voltar à porta salva devolve a identidade salva", async () => {
+    render(<ServerEditorForm server={server()} />);
+    expect(screen.getByText("Identidade do servidor confiada")).toBeTruthy();
+    await act(async () => fireEvent.change(document.getElementById("server-port")!, { target: { value: "2222" } }));
+    await waitFor(() => expect(screen.getByText("Identidade do servidor ainda não confiada")).toBeTruthy());
+    await act(async () => fireEvent.change(document.getElementById("server-port")!, { target: { value: "22" } }));
+    await waitFor(() => expect(screen.getByText("Identidade do servidor confiada")).toBeTruthy());
+    expect(screen.getByText(TRUSTED, { exact: false })).toBeTruthy();
+  });
+
   it("F5: mudar o host depois do teste descarta o resultado e o Confiar (nada é confiado para o host novo)", async () => {
     mocks.test.mockImplementation(
       (_input: unknown, options: { onSuccess: (value: ConnectionTestDto) => void }) => options.onSuccess(result),

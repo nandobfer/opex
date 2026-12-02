@@ -291,11 +291,13 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
      mesmo antes de salvar (segredo vazio usa o salvo): lê a impressão digital do host sem autenticar; sem identidade
      confiada mostra a impressão (`HostKeyTrustPrompt`, dica `ssh-keygen -lf`) e **Confiar**, que preenche
      `hostFingerprint` no formulário só depois de o mesmo destino (host e porta testados) confirmar a impressão (Salvar
-     grava); mudar o host ou a porta descarta o resultado e o Confiar, e um resultado que chega depois da troca é ignorado; com a identidade mudada explica e oferece "Testar e
+     grava); mudar o host ou a porta descarta o resultado e o Confiar, um resultado que chega depois da troca é ignorado e
+     a impressão já confiada sai do rascunho (voltar ao destino salvo devolve a salva). A impressão nova vai com o destino
+     que a confirmou (`hostFingerprintTarget`); salvar com outro host ou porta dá 422 `ENV_SERVER_FINGERPRINT_UNCONFIRMED`; com a identidade mudada explica e oferece "Testar e
      confiar de novo". Os passos (`StepsList`): Conexão SSH, `docker version`, `docker compose version` e a **Pasta base**
      (`test -w "$HOME/<pasta>"` ou o `$HOME` gravável; avisa quando o usuário SSH não grava nela). Testar o servidor
      salvo sem mudar a conexão grava o `lastTest`, com sucesso ou com a falha de qualquer passo (inclusive host fora do
-     ar). A lista relê os servidores ao reinscrever no canal depois de uma queda (`pusher:subscription_succeeded`).
+     ar e a conexão caindo no meio de um passo, `SSH_CONNECTION_LOST`). A lista relê os servidores ao reinscrever no canal depois de uma queda (`pusher:subscription_succeeded`).
   3. **Autenticação**: `OptionTabs` Chave privada / Senha. A chave entra pelo `SshPrivateKeyField`
      (`src/components/ui/ssh-key-field/`): colar o bloco inteiro carrega na hora; o arquivo (sem extensão, `.pem`,
      `.key`) é lido no navegador (`File.text`) por clique ou arrastando sobre o próprio campo (variante `wrap` do
@@ -725,7 +727,12 @@ mesma validação, auditoria, Pusher e erros.
   (`truncated`) e `signal` (cancelado ou vencido antes de o canal abrir, o canal é fechado assim que chega). Comandos longos (`detached`) usam o mesmo `runDetached`
   (jobs em `$HOME/.cache/opex/jobs`, inclusive a retomada de um deploy iniciado antes da troca), com o job **preso ao
   destino em que começou** (iniciar, consultar, cancelar e limpar vão ao mesmo host e usuário mesmo que o servidor seja
-  salvo com outra configuração no meio; a conexão antiga fecha quando o job termina), e `retryOnLost` repete uma
+  salvo com outra configuração no meio; a conexão antiga fecha quando o job termina). O **deploy inteiro** também fica
+  preso ao destino em que começou (`deployRunner`/`pinnedOpexRunner`: todos os passos vão ao mesmo `usuário@host:porta`,
+  gravado em `environment_deploys.serverDestination`); a retomada depois de o app reiniciar só acontece nesse destino e,
+  se o Servidor do Opex agora aponta para outro, o deploy falha dizendo onde o passo pode continuar rodando. Uma
+  divergência de identidade vista por um alvo antigo só é gravada se o servidor ainda está na versão e na identidade
+  daquele alvo (não para o servidor já salvo com outro destino). `retryOnLost` repete uma
   vez a leitura cuja conexão caiu. **Toda conexão confere a impressão digital** do host: diferente grava
   `hostKeyMismatch` e responde 409; sem identidade confiada, nem conecta. Erros viram mensagens acionáveis
   (`src/lib/ssh/errors.ts`: porta fechada, host inalcançável, chave fora do `authorized_keys`, senha recusada,

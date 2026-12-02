@@ -57,11 +57,16 @@ export const environmentServerInputSchema = z.object({
     privateKeyFileName: z.string().trim().max(200).nullable().optional(),
     passphrase: z.string().max(1000, "Passphrase grande demais").optional(),
     hostFingerprint: hostFingerprintSchema.nullable(),
+    /** Destino (`host:porta`, `serverTargetKey`) que confirmou uma impressão digital nova; outro destino é recusado ao salvar. */
+    hostFingerprintTarget: z.string().trim().max(300).nullable().optional(),
     settings: environmentsSettingsSchema,
     /** Versão editada (`updatedAt` lido pelo formulário ou pela ferramenta): outra gravação no meio dá 409. */
     expectedUpdatedAt: z.string().trim().max(40).nullable().optional(),
 })
 export type EnvironmentServerInput = z.infer<typeof environmentServerInputSchema>
+
+/** Chave de um destino (`host:porta`, host em minúsculas): a confiança numa impressão digital vale só para ele. */
+export const serverTargetKey = (host: string | null | undefined, port: number | null | undefined) => `${(host ?? "").trim().toLowerCase()}:${port ?? ""}`
 
 /** O que já está salvo (para a regra da credencial na edição). */
 export interface SavedCredential {

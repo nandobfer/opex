@@ -1,6 +1,6 @@
 import { flaggedSections, formStatus, type FormStatus } from "@/components/form-page/form-status"
 import { DEFAULT_ENVIRONMENTS_SETTINGS } from "./schemas"
-import type { EnvironmentServerInput } from "./server-schemas"
+import { serverTargetKey, type EnvironmentServerInput } from "./server-schemas"
 import type { EnvironmentServerDto } from "./types"
 
 /** Regras puras da página Novo/Editar servidor (OPE-241): seções, alterações, erros e os valores iniciais. */
@@ -24,6 +24,7 @@ const FIELD_SECTION: Record<keyof EnvironmentServerInput, ServerFormSection> = {
     port: "conexao",
     username: "conexao",
     hostFingerprint: "conexao",
+    hostFingerprintTarget: "conexao",
     authKind: "autenticacao",
     password: "autenticacao",
     privateKey: "autenticacao",
@@ -58,6 +59,7 @@ export function serverFormValues(server: EnvironmentServerDto | null): Environme
         privateKeyFileName: null,
         passphrase: "",
         hostFingerprint: server?.hostFingerprint ?? null,
+        hostFingerprintTarget: server?.hostFingerprint ? serverTargetKey(server.host, server.port) : null,
         settings: server?.settings ?? DEFAULT_ENVIRONMENTS_SETTINGS,
         expectedUpdatedAt: server?.updatedAt ?? null,
     }

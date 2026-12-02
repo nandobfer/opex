@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ENVIRONMENTS_SETTINGS } from "@/features/environments/schemas";
-import type { EnvironmentServerInput } from "@/features/environments/server-schemas";
+import { serverTargetKey, type EnvironmentServerInput } from "@/features/environments/server-schemas";
 import {
   ED25519_FINGERPRINT,
   ED25519_LOCKED_PASSPHRASE,
@@ -29,6 +29,7 @@ const h = vi.hoisted(() => ({
   exec: vi.fn(),
   end: vi.fn(),
   invalidate: vi.fn(),
+  LostError: class HostConnectionLostError extends Error {},
 }));
 
 vi.mock("@/features/environments/server/models", async () => {
@@ -70,6 +71,7 @@ vi.mock("@/features/environments/server/ssh-client", () => ({
   connectSsh: h.connect,
   execOnClient: h.exec,
   HostKeyMismatchError: class extends Error {},
+  HostConnectionLostError: h.LostError,
 }));
 vi.mock("@/features/environments/server/ssh-runner", () => ({
   createSshRunner: () => vi.fn(),
@@ -86,6 +88,7 @@ import {
   deleteServer,
   getServer,
   listServers,
+  recordHostKeyMismatch,
   revealServerSecret,
   testServerConnection,
   updateServer,
@@ -108,20 +111,24 @@ let opexId: string;
 
 const input = (
   overrides: Partial<EnvironmentServerInput> = {},
-): EnvironmentServerInput => ({
-  name: "VPS",
-  host: "10.0.0.9",
-  port: 22,
-  username: "deploy",
-  authKind: "key",
-  password: "",
-  privateKey: "",
-  privateKeyFileName: null,
-  passphrase: "",
-  hostFingerprint: TRUSTED,
-  settings: DEFAULT_ENVIRONMENTS_SETTINGS,
-  ...overrides,
-});
+): EnvironmentServerInput => {
+  const value: EnvironmentServerInput = {
+    name: "VPS",
+    host: "10.0.0.9",
+    port: 22,
+    username: "deploy",
+    authKind: "key",
+    password: "",
+    privateKey: "",
+    privateKeyFileName: null,
+    passphrase: "",
+    hostFingerprint: TRUSTED,
+    settings: DEFAULT_ENVIRONMENTS_SETTINGS,
+    ...overrides,
+  };
+  // A tela manda o destino que confirmou a impressão (o próprio host:porta do rascunho).
+  return "hostFingerprintTarget" in overrides ? value : { ...value, hostFingerprintTarget: serverTargetKey(value.host, value.port) };
+};
 
 beforeEach(async () => {
   servers.docs.length = 0;
@@ -577,5 +584,43 @@ describe('OPE-241 — correções da revisão', () => {
     expect(server.readiness).toBe('incomplete')
     expect(server.reason).toContain('Envie a chave SSH para gerenciar ambientes neste servidor')
     expect(server.reason).toContain('Informe o host e o usuário')
+  })
+})
+
+describe('OPE-241 — correções da revisão (rodada 2)', () => {
+  it('F5: impressão confiada para A não é gravada em B (Novo e Editar); com o destino confirmado, grava', async () => {
+    await expect(createServer(input({ host: '10.0.0.10', privateKey: ED25519_PRIVATE, hostFingerprint: OTHER, hostFingerprintTarget: serverTargetKey('10.0.0.9', 22) }), 'local')).rejects.toMatchObject({ status: 422, code: 'ENV_SERVER_FINGERPRINT_UNCONFIRMED' })
+    expect(servers.docs.filter((doc) => doc.kind === 'custom')).toHaveLength(0)
+    await expect(updateServer(opexId, input({ host: '192.168.0.65', username: 'burgos', hostFingerprint: OTHER, hostFingerprintTarget: serverTargetKey('192.168.0.64', 22) }), 'local')).rejects.toMatchObject({ code: 'ENV_SERVER_FINGERPRINT_UNCONFIRMED' })
+    await expect(updateServer(opexId, input({ host: '192.168.0.64', port: 2222, username: 'burgos', hostFingerprint: OTHER, hostFingerprintTarget: serverTargetKey('192.168.0.64', 22) }), 'local')).rejects.toMatchObject({ code: 'ENV_SERVER_FINGERPRINT_UNCONFIRMED' })
+    expect(servers.docs[0]).toMatchObject({ host: '192.168.0.64', hostFingerprint: TRUSTED })
+    expect(await updateServer(opexId, input({ host: '192.168.0.65', username: 'burgos', hostFingerprint: OTHER }), 'local')).toMatchObject({ host: '192.168.0.65', hostFingerprint: OTHER })
+  })
+
+  it('F7: conexão caída durante docker version num servidor que já conectou → o último teste passa a Falhou, com o passo', async () => {
+    servers.docs[0]!.lastTest = { ok: true, at: new Date(), code: null, message: 'ok', docker: '27', compose: '2' }
+    h.probe.mockResolvedValue(TRUSTED)
+    h.connect.mockResolvedValue({ end: h.end })
+    h.exec.mockRejectedValueOnce(new h.LostError())
+    const result = await testServerConnection({ server: input({ name: 'Servidor do Opex', host: '192.168.0.64', username: 'burgos' }), serverId: opexId })
+    expect(result).toMatchObject({ ok: false, code: 'SSH_CONNECTION_LOST', recorded: true })
+    expect(result.steps.at(-1)).toMatchObject({ label: 'Docker', ok: false })
+    expect(servers.docs[0]!.lastTest).toMatchObject({ ok: false, code: 'SSH_CONNECTION_LOST' })
+    expect(h.end).toHaveBeenCalled()
+    expect(h.publish).toHaveBeenCalledWith('environment-servers-updated', { id: opexId, action: 'tested' })
+  })
+
+  it('F13: divergência vista por um alvo antigo (job preso a A) não marca o servidor já salvo com B', async () => {
+    const old = { updatedAt: servers.docs[0]!.updatedAt as Date, expected: TRUSTED }
+    await updateServer(opexId, input({ host: '192.168.0.65', username: 'burgos', hostFingerprint: OTHER }), 'local')
+    await recordHostKeyMismatch(opexId, 'SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC', old)
+    expect(servers.docs[0]!.hostKeyMismatch).toBeNull()
+    expect(await getServer(opexId)).toMatchObject({ readiness: 'ready', hostFingerprint: OTHER })
+  })
+
+  it('F13: divergência vista pelo alvo atual continua parando o servidor', async () => {
+    const current = { updatedAt: servers.docs[0]!.updatedAt as Date, expected: TRUSTED }
+    await recordHostKeyMismatch(opexId, OTHER, current)
+    expect(await getServer(opexId)).toMatchObject({ readiness: 'host-key-mismatch' })
   })
 })
