@@ -183,31 +183,40 @@ describe("página Servidores", () => {
   });
 });
 
+const result: ConnectionTestDto = {
+  ok: false,
+  steps: [
+    {
+      label: "Identidade do servidor",
+      ok: false,
+      detail: `O servidor apresentou ${NEW}`,
+    },
+  ],
+  code: "ENV_SERVER_UNTRUSTED",
+  message: "Confie",
+  fingerprint: NEW,
+  needsTrust: true,
+  mismatch: false,
+  docker: null,
+  compose: null,
+  recorded: false,
+};
+const trustedResult: ConnectionTestDto = {
+  ...result,
+  ok: true,
+  steps: [{ label: "Conexão SSH", ok: true, detail: "ok" }],
+  code: null,
+  message: "Conexão e Docker funcionando",
+  needsTrust: false,
+};
+
 describe("formulário do servidor", () => {
   it('Testar conexão sem identidade: mostra a impressão, Confiar preenche e o status passa a "Alterações não salvas em Conexão"', async () => {
-    const result: ConnectionTestDto = {
-      ok: false,
-      steps: [
-        {
-          label: "Identidade do servidor",
-          ok: false,
-          detail: `O servidor apresentou ${NEW}`,
-        },
-      ],
-      code: "ENV_SERVER_UNTRUSTED",
-      message: "Confie",
-      fingerprint: NEW,
-      needsTrust: true,
-      mismatch: false,
-      docker: null,
-      compose: null,
-      recorded: false,
-    };
     mocks.test.mockImplementation(
       (
-        _input: unknown,
+        input: { trustFingerprint?: string | null },
         options: { onSuccess: (value: ConnectionTestDto) => void },
-      ) => options.onSuccess(result),
+      ) => options.onSuccess(input.trustFingerprint ? trustedResult : result),
     );
     render(
       <ServerEditorForm
@@ -229,17 +238,52 @@ describe("formulário do servidor", () => {
     await act(async () =>
       fireEvent.click(screen.getByRole("button", { name: "Confiar" })),
     );
+    // A confiança só entra no formulário depois de o destino confirmar a impressão (o pedido vai sem ela).
     expect(mocks.test).toHaveBeenLastCalledWith(
       expect.objectContaining({
         serverId: "s1",
         trustFingerprint: NEW,
-        server: expect.objectContaining({ hostFingerprint: NEW }),
+        server: expect.objectContaining({ hostFingerprint: null, host: "192.168.0.64" }),
       }),
       expect.anything(),
     );
     await waitFor(() =>
       expect(screen.getByText("Alterações não salvas em Conexão")).toBeTruthy(),
     );
+  });
+
+  it("F5: mudar o host depois do teste descarta o resultado e o Confiar (nada é confiado para o host novo)", async () => {
+    mocks.test.mockImplementation(
+      (_input: unknown, options: { onSuccess: (value: ConnectionTestDto) => void }) => options.onSuccess(result),
+    );
+    render(<ServerEditorForm server={server({ hostFingerprint: null, readiness: "untrusted", reason: "Confie" })} />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Testar conexão$/ })));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Confiar" })).toBeTruthy());
+    await act(async () => fireEvent.change(document.getElementById("server-host")!, { target: { value: "10.9.9.9" } }));
+    expect(screen.queryByRole("button", { name: "Confiar" })).toBeNull();
+    expect(mocks.test).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Alterações não salvas em Conexão")).not.toBeNull();
+    expect(screen.queryByText(NEW, { selector: "p" })).toBeNull();
+  });
+
+  it("F5: host trocado durante o teste de confiança → o resultado é descartado e a impressão não entra no formulário", async () => {
+    let pendingTrust: (() => void) | null = null;
+    mocks.test.mockImplementation(
+      (input: { trustFingerprint?: string | null }, options: { onSuccess: (value: ConnectionTestDto) => void }) => {
+        if (input.trustFingerprint) pendingTrust = () => options.onSuccess(trustedResult);
+        else options.onSuccess(result);
+      },
+    );
+    const getValues: { hostFingerprint?: string | null }[] = [];
+    render(<ServerEditorForm server={server({ hostFingerprint: null, readiness: "untrusted", reason: "Confie" })} />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Testar conexão$/ })));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Confiar" })).toBeTruthy());
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confiar" })));
+    await act(async () => fireEvent.change(document.getElementById("server-host")!, { target: { value: "10.9.9.9" } }));
+    await act(async () => pendingTrust!());
+    // Só o host mudou: a identidade continua não confiada (nenhuma impressão foi gravada no formulário).
+    expect(screen.getByText("Identidade do servidor ainda não confiada")).toBeTruthy();
+    void getValues;
   });
 
   it("Visualizar a senha mostra o valor e não marca o formulário como alterado", async () => {

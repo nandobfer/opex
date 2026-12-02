@@ -33,6 +33,7 @@ import {
   EnvironmentsState,
 } from "@/features/environments/server/models";
 import { seedOpexEnvironmentServer } from "@/lib/db/migrations/seed-opex-environment-server";
+import { serverReadiness } from "@/features/environments/server-view";
 
 type Store = {
   docs: Record<string, unknown>[];
@@ -131,6 +132,10 @@ describe("seed-opex-environment-server", () => {
       expect.any(String),
     );
     expect(JSON.stringify(h.warn.mock.calls)).not.toContain("PRIVATE KEY");
+    // F12: do servidor migrado ao aviso exibido — a orientação inclui a chave, mesmo faltando host e usuário.
+    const doc = servers.docs[0]! as { host: string | null; username: string | null; privateKey: unknown; password: unknown; hostFingerprint: string | null };
+    const { reason } = serverReadiness({ host: doc.host, username: doc.username, authKind: "key", hasPassword: Boolean(doc.password), hasPrivateKey: Boolean(doc.privateKey), hostFingerprint: doc.hostFingerprint, hostKeyMismatch: null });
+    expect(reason).toContain("Envie a chave SSH para gerenciar ambientes neste servidor");
   });
 
   it("chave que não decifra: incompleto, sem quebrar a migração", async () => {

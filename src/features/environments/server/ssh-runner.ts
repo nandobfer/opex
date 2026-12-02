@@ -1,6 +1,5 @@
 import type { Client } from "ssh2"
 import { DomainError } from "@/lib/api/route"
-import { quote } from "@/features/local-docker/commands"
 import { runDetached } from "@/features/local-docker/server/detached"
 import { builderDebug, HOST_OUTPUT_MAX, lastLine, type HostResult, type HostRunner, type HostRunOptions } from "@/features/local-docker/server/shell"
 import { SSH_IDLE_MS, SSH_MAX_CHANNELS } from "../constants"
@@ -36,17 +35,23 @@ interface Pool {
     active: number
     waiting: (() => void)[]
     idle: ReturnType<typeof setTimeout> | null
+    /** Configuração antiga (o servidor foi salvo de novo): fecha quando o último comando em curso terminar. */
+    retired: boolean
 }
 
 const POOLS_KEY = Symbol.for("opex.environments.ssh-pools")
 const poolStore = globalThis as unknown as Record<symbol, Map<string, Pool> | undefined>
 const pools = () => (poolStore[POOLS_KEY] ??= new Map())
 
-function poolOf(id: string): Pool {
-    let pool = pools().get(id)
+/** Uma conexão por servidor E versão salva: um job destacado preso à versão antiga segue no destino em que começou. */
+const poolKey = (target: Pick<SshTarget, "id" | "version">) => `${target.id}\u0000${target.version}`
+
+function poolOf(target: SshTarget): Pool {
+    const key = poolKey(target)
+    let pool = pools().get(key)
     if (!pool) {
-        pool = { version: null, client: null, connecting: null, active: 0, waiting: [], idle: null }
-        pools().set(id, pool)
+        pool = { version: null, client: null, connecting: null, active: 0, waiting: [], idle: null, retired: false }
+        pools().set(key, pool)
     }
     return pool
 }
@@ -58,18 +63,28 @@ function closeClient(pool: Pool): void {
     client?.end()
 }
 
-/** Descarta a conexão de um servidor (salvo de novo, removido). */
+/**
+ * Descarta as conexões de um servidor (salvo de novo, removido): as ociosas fecham na hora; as que têm comandos em curso
+ * (ex.: a consulta de um job destacado) terminam o que estão fazendo e fecham em seguida.
+ */
 export function invalidateSshConnection(id: string): void {
-    const pool = pools().get(id)
-    if (!pool) return
-    if (pool.idle) clearTimeout(pool.idle)
-    closeClient(pool)
-    if (pool.active === 0) pools().delete(id)
+    for (const [key, pool] of pools()) {
+        if (!key.startsWith(`${id}\u0000`)) continue
+        if (pool.idle) clearTimeout(pool.idle)
+        pool.idle = null
+        if (pool.active === 0) {
+            closeClient(pool)
+            pools().delete(key)
+        } else pool.retired = true
+    }
 }
 
 /** Fecha todas as conexões (testes). */
 export function closeAllSshConnections(): void {
-    for (const id of [...pools().keys()]) invalidateSshConnection(id)
+    for (const pool of pools().values()) {
+        if (pool.idle) clearTimeout(pool.idle)
+        closeClient(pool)
+    }
     pools().clear()
 }
 
@@ -82,10 +97,15 @@ async function acquire(pool: Pool): Promise<void> {
     pool.active++
 }
 
-function release(pool: Pool): void {
+function release(pool: Pool, key: string): void {
     pool.active--
     const next = pool.waiting.shift()
     if (next) return next()
+    if (pool.active === 0 && pool.retired) {
+        closeClient(pool)
+        if (pools().get(key) === pool) pools().delete(key)
+        return
+    }
     if (pool.active === 0 && pool.client) {
         pool.idle = setTimeout(() => closeClient(pool), SSH_IDLE_MS)
         pool.idle.unref?.()
@@ -124,10 +144,29 @@ async function clientFor(pool: Pool, target: SshTarget): Promise<Client> {
 
 const clip = (text: string, max = 600) => (text.length > max ? `${text.slice(0, max)}…` : text)
 
-/** Comando que o host roda: bash (a semântica que os comandos esperam) sob `timeout`, que mata o processo no host. */
-export function wrapCommand(command: string, timeoutMs: number): string {
+export interface WrappedCommand {
+    /** Linha curta que o sshd executa (cabe em qualquer limite de argumento). */
+    command: string
+    /** O script inteiro, pela entrada padrão. */
+    stdin: string
+}
+
+/**
+ * Comando que o host roda: o script vai pela entrada padrão para um arquivo temporário (sem o limite de 128 KiB de um
+ * único argumento do Linux, que um compose gerenciado em base64 passaria) e roda em bash (a semântica que os comandos
+ * esperam) sob `timeout`, que mata o processo no host. O arquivo sai no fim, inclusive quando o canal cai.
+ */
+export function wrapCommand(command: string, timeoutMs: number): WrappedCommand {
     const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
-    return `timeout -k 5 ${seconds} bash -c ${quote(command)}`
+    const line = [
+        'f=$(mktemp "${TMPDIR:-/tmp}/opex-cmd.XXXXXX") || exit 125',
+        `trap 'rm -f "$f"' EXIT`,
+        "trap 'exit 129' HUP",
+        "trap 'exit 143' TERM",
+        'cat > "$f" || exit 125',
+        `timeout -k 5 ${seconds} bash "$f" < /dev/null`,
+    ].join("; ")
+    return { command: line, stdin: command }
 }
 
 type Debug = Pick<typeof builderDebug, "request" | "response" | "warn" | "error">
@@ -137,7 +176,8 @@ async function runOnce(load: SshTargetLoader, debug: Debug, command: string, tim
     const shown = options.redactedAs ?? clip(command)
     const who = `${target.creds.username}@${target.creds.host}`
     if (!options.quiet) debug.request(`ssh ${who} $ ${shown}`)
-    const pool = poolOf(target.id)
+    const key = poolKey(target)
+    const pool = poolOf(target)
     await acquire(pool)
     try {
         let client: Client
@@ -147,7 +187,8 @@ async function runOnce(load: SshTargetLoader, debug: Debug, command: string, tim
             if (!options.quiet) debug.warn(`ssh ${who}: ${error instanceof Error ? error.message : String(error)}`)
             throw error
         }
-        const result = await execOnClient(client, wrapCommand(command, timeoutMs), { deadlineMs: timeoutMs + 10_000, maxOutput: options.maxOutput ?? HOST_OUTPUT_MAX, onOutput: options.onOutput, signal: options.signal })
+        const wrapped = wrapCommand(command, timeoutMs)
+        const result = await execOnClient(client, wrapped.command, { deadlineMs: timeoutMs + 10_000, maxOutput: options.maxOutput ?? HOST_OUTPUT_MAX, onOutput: options.onOutput, signal: options.signal, stdin: wrapped.stdin })
         const host: HostResult = { exitCode: result.exitCode, output: result.output, ...(result.truncated ? { truncated: true } : {}) }
         if (!options.quiet) {
             const line = `exit ${host.exitCode ?? "?"}${host.output ? ` — ${clip(lastLine(host.output), 300)}` : ""}`
@@ -156,16 +197,22 @@ async function runOnce(load: SshTargetLoader, debug: Debug, command: string, tim
         }
         return host
     } finally {
-        release(pool)
+        release(pool, key)
     }
 }
 
-/** Executor SSH do servidor que `load` devolve (o alvo é relido a cada comando; a conexão, reaproveitada). */
+/**
+ * Executor SSH do servidor que `load` devolve (o alvo é relido a cada comando; a conexão, reaproveitada). Um job
+ * destacado fica preso ao alvo em que começou: iniciar, consultar, cancelar e limpar vão sempre ao mesmo destino
+ * (host, usuário e `$HOME`), mesmo que o servidor seja salvo com outra configuração no meio do job.
+ */
 export function createSshRunner(load: SshTargetLoader, debug: Debug = builderDebug): HostRunner {
     const run: HostRunner = async (command, timeoutMs = 30_000, options = {}) => {
         if (options.detached) {
             const { onOutput, signal, redactedAs, jobId, pollMs } = options
-            const short: HostRunner = (cmd, timeout, inner) => run(cmd, timeout, { ...inner, detached: false })
+            const pinned = await load()
+            const pinnedRun = createSshRunner(async () => pinned, debug)
+            const short: HostRunner = (cmd, timeout, inner) => pinnedRun(cmd, timeout, { ...inner, detached: false })
             const result = await runDetached(short, command, { id: jobId, timeoutMs, onOutput, signal, redactedAs, pollMs })
             const line = `exit ${result.exitCode ?? "?"}${result.output ? ` — ${clip(lastLine(result.output), 300)}` : ""}`
             if (result.exitCode === 0) debug.response(line)

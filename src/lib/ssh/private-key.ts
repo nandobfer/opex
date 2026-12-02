@@ -89,6 +89,22 @@ export function shortKeyType(algorithm: string): string {
     return algorithm
 }
 
+/**
+ * Confere a parte privada do formato OpenSSH: sem cifra, os dois `checkint` batem e a chave declarada é a mesma do
+ * bloco público; com cifra, só dá para conferir o tamanho (múltiplo do bloco da cifra, ao menos um bloco).
+ */
+function privateSectionLooksValid(secret: Uint8Array, cipher: string, algorithm: string): boolean {
+    if (cipher !== "none") return secret.length >= 16 && secret.length % 8 === 0
+    if (secret.length < 8 || secret.length % 8 !== 0) return false
+    try {
+        const reader = new SshReader(secret)
+        if (reader.uint32() !== reader.uint32()) return false
+        return reader.text() === algorithm
+    } catch {
+        return false
+    }
+}
+
 function parseOpenSsh(body: string): PrivateKeyCheck {
     const bytes = base64ToBytes(body)
     if (!bytes || bytes.length < MAGIC.length) return fail("invalid")
@@ -96,13 +112,17 @@ function parseOpenSsh(body: string): PrivateKeyCheck {
     try {
         const reader = new SshReader(bytes)
         reader.skip(MAGIC.length)
-        reader.text() // cipher
+        const cipher = reader.text()
         const kdf = reader.text()
         reader.string() // opções do kdf
         const keys = reader.uint32()
         if (keys < 1) return fail("invalid")
         const publicBlob = reader.string()
+        for (let index = 1; index < keys; index++) reader.string()
         const algorithm = new SshReader(publicBlob).text()
+        // A parte privada precisa estar inteira (um arquivo cortado depois do bloco público não é uma chave).
+        const secret = reader.string()
+        if (!privateSectionLooksValid(secret, cipher, algorithm)) return fail("invalid")
         return { ok: true, format: "openssh", encrypted: kdf !== "none", type: shortKeyType(algorithm), publicBlob: new Uint8Array(publicBlob) }
     } catch {
         return fail("invalid")

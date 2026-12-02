@@ -290,10 +290,12 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   2. **Conexão**: host, porta, usuário e o **Testar conexão** (`ConnectionTestPanel`), que testa os valores do formulário
      mesmo antes de salvar (segredo vazio usa o salvo): lê a impressão digital do host sem autenticar; sem identidade
      confiada mostra a impressão (`HostKeyTrustPrompt`, dica `ssh-keygen -lf`) e **Confiar**, que preenche
-     `hostFingerprint` no formulário e refaz o teste (Salvar grava); com a identidade mudada explica e oferece "Testar e
+     `hostFingerprint` no formulário só depois de o mesmo destino (host e porta testados) confirmar a impressão (Salvar
+     grava); mudar o host ou a porta descarta o resultado e o Confiar, e um resultado que chega depois da troca é ignorado; com a identidade mudada explica e oferece "Testar e
      confiar de novo". Os passos (`StepsList`): Conexão SSH, `docker version`, `docker compose version` e a **Pasta base**
      (`test -w "$HOME/<pasta>"` ou o `$HOME` gravável; avisa quando o usuário SSH não grava nela). Testar o servidor
-     salvo sem mudar a conexão grava o `lastTest`.
+     salvo sem mudar a conexão grava o `lastTest`, com sucesso ou com a falha de qualquer passo (inclusive host fora do
+     ar). A lista relê os servidores ao reinscrever no canal depois de uma queda (`pusher:subscription_succeeded`).
   3. **Autenticação**: `OptionTabs` Chave privada / Senha. A chave entra pelo `SshPrivateKeyField`
      (`src/components/ui/ssh-key-field/`): colar o bloco inteiro carrega na hora; o arquivo (sem extensão, `.pem`,
      `.key`) é lido no navegador (`File.text`) por clique ou arrastando sobre o próprio campo (variante `wrap` do
@@ -309,19 +311,25 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   `sshHostFingerprint`) e a chave copiada para uma caixa **nova** (decifrada só em memória; trocar uma não muda a
   outra), mais as configurações de `environments_state.settings`, que **continua intacto** (a prévia divide o banco com
   a produção; a cópia é feita uma vez). Sem SSH na integração, nasce **incompleto** ("Envie a chave SSH para gerenciar
-  ambientes neste servidor"). Não pode ser removido.
+  ambientes neste servidor", também quando faltam host e usuário). Não pode ser removido.
+- **Chave carregada**: a estrutura OpenSSH inteira é conferida no navegador (parte privada presente, `checkint` iguais,
+  mesma chave do bloco público) e o servidor confirma toda chave pela rota de inspeção antes de o campo mostrá-la como
+  carregada.
 - **Prontidão** (`serverReadiness`, `server-view.ts`): `incomplete` (sem host/usuário ou sem a credencial do tipo
   escolhido), `untrusted` (sem identidade confiada), `host-key-mismatch` (uma conexão achou outra impressão; gravada em
   `hostKeyMismatch`) e `ready`, cada um com o motivo em pt-BR.
 - **Regras** (`server/servers.ts`): criar exige a credencial; na edição, segredo vazio mantém o salvo; trocar o tipo de
   autenticação exige a credencial nova e apaga a do tipo anterior; mudar host ou porta sem enviar uma impressão nova
-  limpa a identidade confiada; chave com senha exige a passphrase certa (conferida com `ssh2.utils.parseKey`); remover o
+  limpa a identidade confiada; mudar a conexão ou a credencial descarta o último teste; a edição vale só sobre a versão
+  lida (`expectedUpdatedAt` do formulário e da ferramenta, mais a gravação condicionada ao `updatedAt` lido): outra
+  gravação no meio dá 409 `ENV_SERVER_CONFLICT` sem gravar nada; chave com senha exige a passphrase certa (conferida com `ssh2.utils.parseKey`); remover o
   padrão dá 422 `ENV_SERVER_DEFAULT`; servidor com ambientes dá 409 `ENV_SERVER_IN_USE` com `details.environments`.
 - **Segredos**: senha, chave privada e passphrase cifrados com `secretBox`; o DTO (`EnvironmentServerDto`) leva só
   `hasPassword`, `hasPrivateKey`, `hasPassphrase` e `keyInfo` (tipo, impressão, nome do arquivo, se tem senha). **Revelar
   sob demanda**: o **Visualizar** do campo salvo (`SecretValueInput` e `SshPrivateKeyField` com `onReveal`) chama `POST
   /api/environments/servers/[id]/reveal` `{ field }`, que decifra só aquele campo (`Cache-Control: no-store`), audita
-  `REVELAR_SEGREDO` com `{ campo }` (nunca o valor), não publica evento e responde 404 `ENV_SERVER_SECRET_EMPTY` sem valor
+  `REVELAR_SEGREDO` com `{ campo }` (nunca o valor; `recordAuditStrict`: sem o registro gravado o valor não sai e a
+  resposta é 503 `ENV_SERVER_REVEAL_AUDIT_FAILED`), não publica evento e responde 404 `ENV_SERVER_SECRET_EMPTY` sem valor
   salvo. No cliente o valor vem de uma **mutação** (`useRevealServerSecret`, zerada logo depois, nunca em cache de
   consulta), fica só no estado do componente (`useSecretReveal`/`RevealedSecret`, com Copiar e Ocultar) e some no
   Ocultar, ao sair da página ou em 60 s; revelar não marca o formulário como alterado.
@@ -709,10 +717,15 @@ mesma validação, auditoria, Pusher e erros.
   Servidor do Opex, com a mesma interface `HostRunner` do shell do OpenCode que ele substituiu — todas as funções do
   módulo recebem `run = runEnvHost`. Uma conexão `ssh2` por servidor, reaproveitada, com até 8 canais `exec` ao mesmo
   tempo (o sshd aceita `MaxSessions 10`; o resto espera na fila), fechada depois de 60 s ociosa e refeita quando o
-  servidor é salvo de novo. Cada comando roda como `timeout -k 5 <s> bash -c '<cmd>'` (o processo morre no host), com
+  servidor é salvo de novo. Cada comando vai pela **entrada padrão** para um arquivo temporário e roda como
+  `timeout -k 5 <s> bash "$f"` (a linha do sshd é curta: um compose gerenciado em base64 passaria do limite de 128 KiB de
+  um argumento; o processo morre no host e o arquivo sai no fim), com
   prazo do cliente +10 s (estourou: canal fechado e `exitCode: null`), stdout e stderr juntos na ordem, `onOutput` ao
-  vivo, corte em `HOST_OUTPUT_MAX` (`truncated`) e `signal`. Comandos longos (`detached`) usam o mesmo `runDetached`
-  (jobs em `$HOME/.cache/opex/jobs`, inclusive a retomada de um deploy iniciado antes da troca) e `retryOnLost` repete uma
+  vivo (UTF-8 decodificado por fluxo, sem corromper um caractere dividido entre pacotes), corte em `HOST_OUTPUT_MAX`
+  (`truncated`) e `signal` (cancelado ou vencido antes de o canal abrir, o canal é fechado assim que chega). Comandos longos (`detached`) usam o mesmo `runDetached`
+  (jobs em `$HOME/.cache/opex/jobs`, inclusive a retomada de um deploy iniciado antes da troca), com o job **preso ao
+  destino em que começou** (iniciar, consultar, cancelar e limpar vão ao mesmo host e usuário mesmo que o servidor seja
+  salvo com outra configuração no meio; a conexão antiga fecha quando o job termina), e `retryOnLost` repete uma
   vez a leitura cuja conexão caiu. **Toda conexão confere a impressão digital** do host: diferente grava
   `hostKeyMismatch` e responde 409; sem identidade confiada, nem conecta. Erros viram mensagens acionáveis
   (`src/lib/ssh/errors.ts`: porta fechada, host inalcançável, chave fora do `authorized_keys`, senha recusada,

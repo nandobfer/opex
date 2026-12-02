@@ -58,3 +58,33 @@ describe('inspectPrivateKeyText (servidor, ssh2)', () => {
     await expect(inspectPrivateKeyText(ED25519_PUBLIC)).rejects.toMatchObject({ reason: 'public' })
   })
 })
+
+/** Chave OpenSSH com o corpo alterado por `edit` (mantém cabeçalho e rodapé PEM). */
+function tamperedOpenSsh(edit: (bytes: Buffer) => Buffer): string {
+  const body = ED25519_PRIVATE.replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, '')
+  const bytes = edit(Buffer.from(body, 'base64'))
+  const lines = bytes.toString('base64').match(/.{1,70}/g)!.join('\n')
+  return `-----BEGIN OPENSSH PRIVATE KEY-----\n${lines}\n-----END OPENSSH PRIVATE KEY-----\n`
+}
+/** Fim do bloco público: magic(15) + cipher "none"(8) + kdf "none"(8) + opções(4) + nº de chaves(4) + bloco público(4+51). */
+const PUBLIC_END = 15 + 8 + 8 + 4 + 4 + 4 + 51
+
+describe('F10: OpenSSH corrompida depois do bloco público', () => {
+  it('arquivo truncado logo depois do bloco público é recusado ao carregar', () => {
+    expect(classifyPrivateKey(tamperedOpenSsh((bytes) => bytes.subarray(0, PUBLIC_END)))).toMatchObject({ ok: false, problem: 'invalid' })
+    expect(classifyPrivateKey(tamperedOpenSsh((bytes) => bytes.subarray(0, PUBLIC_END + 20)))).toMatchObject({ ok: false, problem: 'invalid' })
+  })
+
+  it('parte privada com os checkint diferentes é recusada', () => {
+    const broken = tamperedOpenSsh((bytes) => {
+      const copy = Buffer.from(bytes)
+      copy[PUBLIC_END + 7] = copy[PUBLIC_END + 7]! ^ 1
+      return copy
+    })
+    expect(classifyPrivateKey(broken)).toMatchObject({ ok: false, problem: 'invalid' })
+  })
+
+  it('a chave inteira continua aceita', () => {
+    expect(classifyPrivateKey(tamperedOpenSsh((bytes) => bytes))).toMatchObject({ ok: true, type: 'ed25519' })
+  })
+})

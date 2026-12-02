@@ -32,7 +32,12 @@ export function useServerEditor(server: EnvironmentServerDto | null) {
         session.markLoaded(server.updatedAt)
         form.reset(serverFormValues(server))
     }
-    const keepEditing = () => server && session.markLoaded(server.updatedAt)
+    // Manter o que está sendo editado: a gravação passa a valer sobre a versão atual (escolha consciente do dono).
+    const keepEditing = () => {
+        if (!server) return
+        session.markLoaded(server.updatedAt)
+        form.setValue("expectedUpdatedAt", server.updatedAt, { shouldDirty: false })
+    }
 
     const onInvalid = (errors: FieldErrors<EnvironmentServerInput>) => {
         const section = serverErrorSections(errors)[0]

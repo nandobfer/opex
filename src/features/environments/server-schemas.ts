@@ -58,6 +58,8 @@ export const environmentServerInputSchema = z.object({
     passphrase: z.string().max(1000, "Passphrase grande demais").optional(),
     hostFingerprint: hostFingerprintSchema.nullable(),
     settings: environmentsSettingsSchema,
+    /** Versão editada (`updatedAt` lido pelo formulário ou pela ferramenta): outra gravação no meio dá 409. */
+    expectedUpdatedAt: z.string().trim().max(40).nullable().optional(),
 })
 export type EnvironmentServerInput = z.infer<typeof environmentServerInputSchema>
 

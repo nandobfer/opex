@@ -12,6 +12,8 @@ import { useTestServerConnection } from "../../hooks/useEnvironmentServers"
 import type { EnvironmentServerInput } from "../../server-schemas"
 import type { ConnectionTestDto, EnvironmentServerDto } from "../../types"
 
+const targetOf = (host: string | undefined, port: number | undefined) => `${(host ?? "").trim().toLowerCase()}:${port ?? ""}`
+
 const reveal = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: { duration: 0.2 } }
 
 /**
@@ -21,9 +23,14 @@ const reveal = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, heig
  */
 export function ConnectionTestPanel({ form, server, runSignal = 0 }: { form: UseFormReturn<EnvironmentServerInput>; server: EnvironmentServerDto | null; runSignal?: number }) {
     const test = useTestServerConnection()
-    const [result, setResult] = useState<ConnectionTestDto | null>(null)
+    // O resultado vale só para o destino consultado (host e porta): trocar o endereço descarta o resultado e o Confiar.
+    const [outcome, setOutcome] = useState<{ result: ConnectionTestDto; target: string } | null>(null)
     const [failure, setFailure] = useState<string | null>(null)
     const trusted = useWatch({ control: form.control, name: "hostFingerprint" })
+    const host = useWatch({ control: form.control, name: "host" })
+    const port = useWatch({ control: form.control, name: "port" })
+    const currentTarget = targetOf(host, port)
+    const result = outcome && outcome.target === currentTarget ? outcome.result : null
     const mismatch = server?.hostKeyMismatch && trusted === server.hostFingerprint ? server.hostKeyMismatch : null
     const box = useRef<HTMLDivElement>(null)
 
@@ -31,13 +38,27 @@ export function ConnectionTestPanel({ form, server, runSignal = 0 }: { form: Use
         const valid = await form.trigger(["host", "port", "username"])
         if (!valid) return
         setFailure(null)
+        const values = form.getValues()
+        const target = targetOf(values.host, values.port)
         test.mutate(
-            { server: form.getValues(), serverId: server?.id ?? null, trustFingerprint: trustFingerprint ?? null },
-            { onSuccess: setResult, onError: (error) => (setResult(null), setFailure(apiErrorMessage(error, "Não foi possível testar a conexão: tente de novo"))) },
+            { server: values, serverId: server?.id ?? null, trustFingerprint: trustFingerprint ?? null },
+            {
+                onSuccess: (next) => {
+                    // O endereço mudou durante a requisição: o resultado era de outro destino.
+                    const now = form.getValues()
+                    if (targetOf(now.host, now.port) !== target) return setOutcome(null)
+                    setOutcome({ result: next, target })
+                    // A confiança só entra no formulário quando o próprio destino confirmou a impressão confiada.
+                    if (trustFingerprint && next.fingerprint === trustFingerprint && !next.needsTrust && !next.mismatch) {
+                        form.setValue("hostFingerprint", trustFingerprint, { shouldDirty: true, shouldValidate: true })
+                    }
+                },
+                onError: (error) => (setOutcome(null), setFailure(apiErrorMessage(error, "Não foi possível testar a conexão: tente de novo"))),
+            },
         )
     }
     const trust = (fingerprint: string) => {
-        form.setValue("hostFingerprint", fingerprint, { shouldDirty: true, shouldValidate: true })
+        if (!outcome || outcome.target !== targetOf(form.getValues("host"), form.getValues("port"))) return setOutcome(null)
         void run(fingerprint)
     }
 

@@ -12,6 +12,7 @@ import type { EnvironmentServerInput, InspectKeyInput, ServerSecretField, Server
 import type { ConnectionTestDto, EnvironmentServerDto, KeyInspectDto } from "../types"
 
 const base = "/environments/servers"
+const SUBSCRIPTION_SUCCEEDED = "pusher:subscription_succeeded"
 export const environmentServersKey = [ENVIRONMENT_SERVERS_QUERY_KEY, "list"] as const
 
 /** Servidores dos ambientes (o Servidor do Opex primeiro), sem segredos. */
@@ -85,8 +86,11 @@ export function useEnvironmentServersRealtime(): void {
         const channel = acquireChannel(name)
         const handler = () => void queryClient.invalidateQueries({ queryKey: [ENVIRONMENT_SERVERS_QUERY_KEY] })
         channel.bind(ENVIRONMENT_SERVERS_EVENT, handler)
+        // Reinscrito depois de uma queda: relê o que pode ter mudado enquanto o canal estava fora.
+        channel.bind(SUBSCRIPTION_SUCCEEDED, handler)
         return () => {
             channel.unbind(ENVIRONMENT_SERVERS_EVENT, handler)
+            channel.unbind(SUBSCRIPTION_SUCCEEDED, handler)
             releaseChannel(name)
         }
     }, [queryClient])

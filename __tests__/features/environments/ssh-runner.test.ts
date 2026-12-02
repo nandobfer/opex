@@ -8,7 +8,7 @@ import { fingerprintOf } from '@/lib/ssh/fingerprint'
  */
 
 
-type Script = { stdout?: string[]; stderr?: string[]; exit?: number | null; hang?: boolean; dropConnection?: boolean }
+type Script = { stdout?: (string | Buffer)[]; stderr?: (string | Buffer)[]; exit?: number | null; hang?: boolean; dropConnection?: boolean }
 
 const h = vi.hoisted(() => ({
   hostKey: Buffer.from('chave-do-host'),
@@ -17,6 +17,10 @@ const h = vi.hoisted(() => ({
   authFails: false,
   scripts: [] as Script[],
   commands: [] as string[],
+  stdins: [] as string[],
+  connectHosts: [] as string[],
+  deferChannel: null as null | (() => void),
+  lastChannel: null as null | { closed: boolean; signal: ReturnType<typeof vi.fn> },
   active: 0,
   maxActive: 0,
   pending: [] as (() => void)[],
@@ -36,10 +40,14 @@ vi.mock('ssh2', async () => {
       h.active--
       this.emit('close', null)
     }
+    end(data?: string) {
+      if (data !== undefined) h.stdins.push(data)
+    }
   }
   class Client extends EventEmitter {
-    connect(config: { hostVerifier: (key: Buffer) => boolean }) {
+    connect(config: { host: string; hostVerifier: (key: Buffer) => boolean }) {
       h.connects++
+      h.connectHosts.push(config.host)
       queueMicrotask(() => {
         const ok = config.hostVerifier(h.presentedKey ?? h.hostKey)
         if (!ok) return this.emit('error', new Error('Host denied (verification failed)'))
@@ -53,6 +61,12 @@ vi.mock('ssh2', async () => {
       const channel = new FakeChannel()
       h.active++
       h.maxActive = Math.max(h.maxActive, h.active)
+      h.lastChannel = channel
+      if (h.deferChannel === null && (h as { deferNext?: boolean }).deferNext) {
+        ;(h as { deferNext?: boolean }).deferNext = false
+        h.deferChannel = () => cb(undefined, channel)
+        return
+      }
       cb(undefined, channel)
       const finish = () => {
         if (script.dropConnection) {
@@ -60,8 +74,8 @@ vi.mock('ssh2', async () => {
           return
         }
         if (script.hang) return
-        for (const chunk of script.stdout ?? []) channel.emit('data', Buffer.from(chunk))
-        for (const chunk of script.stderr ?? []) channel.stderr.emit('data', Buffer.from(chunk))
+        for (const chunk of script.stdout ?? []) channel.emit('data', Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        for (const chunk of script.stderr ?? []) channel.stderr.emit('data', Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
         channel.emit('exit', script.exit ?? 0)
         channel.closed = true
         h.active--
@@ -96,7 +110,7 @@ const target = (overrides: Partial<SshTarget> = {}): SshTarget => ({
 })
 
 beforeEach(() => {
-  Object.assign(h, { connects: 0, presentedKey: null, authFails: false, scripts: [], commands: [], active: 0, maxActive: 0, pending: [], hold: false })
+  Object.assign(h, { connects: 0, presentedKey: null, authFails: false, scripts: [], commands: [], stdins: [], connectHosts: [], deferChannel: null, deferNext: false, lastChannel: null, active: 0, maxActive: 0, pending: [], hold: false })
   vi.clearAllMocks()
 })
 afterEach(() => {
@@ -112,8 +126,9 @@ describe('executor SSH dos ambientes', () => {
     const result = await run("docker compose -p 'loja' ps", 120_000, { onOutput: (chunk) => chunks.push(chunk) })
     expect(result).toEqual({ exitCode: 3, output: 'linha 1\naviso' })
     expect(chunks).toEqual(['linha 1\n', 'aviso\n'])
-    expect(h.commands[0]).toBe(wrapCommand("docker compose -p 'loja' ps", 120_000))
-    expect(h.commands[0]).toMatch(/^timeout -k 5 120 bash -c 'docker compose -p '\\''loja'\\'' ps'$/)
+    expect(h.commands[0]).toBe(wrapCommand("docker compose -p 'loja' ps", 120_000).command)
+    expect(h.commands[0]).toContain('timeout -k 5 120 bash "$f" < /dev/null')
+    expect(h.stdins[0]).toBe("docker compose -p 'loja' ps")
   })
 
   it('saída acima do teto vem cortada e marcada como incompleta', async () => {
@@ -185,7 +200,7 @@ describe('executor SSH dos ambientes', () => {
     expect(command).toBe('docker compose up -d')
     expect(options).toMatchObject({ id: 'deploy-1-3', timeoutMs: 300_000 })
     await (short as (cmd: string, timeout: number) => Promise<unknown>)('cat job', 30_000)
-    expect(h.commands.at(-1)).toContain("bash -c 'cat job'")
+    expect(h.stdins.at(-1)).toBe('cat job')
   })
 
   it('servidor sem prontid\u00e3o: o erro de quem carrega o alvo chega a quem chamou e nada conecta', async () => {
@@ -194,5 +209,67 @@ describe('executor SSH dos ambientes', () => {
     })
     await expect(run('docker ps', 30_000)).rejects.toMatchObject({ status: 409 })
     expect(h.connects).toBe(0)
+  })
+
+  it('F1: script maior que o limite de um argumento (compose gerenciado em base64) vai pela entrada padrão; a linha do sshd é curta', async () => {
+    const compose = Buffer.from('x'.repeat(120 * 1024)).toString('base64')
+    const script = `printf %s '${compose}' | base64 -d > docker-compose.yml`
+    expect(script.length).toBeGreaterThan(128 * 1024)
+    await createSshRunner(async () => target())(script, 30_000)
+    expect(h.commands[0]!.length).toBeLessThan(400)
+    expect(h.commands[0]).not.toContain(compose.slice(0, 50))
+    expect(h.stdins[0]).toBe(script)
+  })
+
+  it('F2: job destacado fica preso ao destino em que começou, mesmo com o servidor salvo com outro host no meio', async () => {
+    let current = target()
+    h.detached.mockImplementation(async (short: (cmd: string, timeout: number) => Promise<unknown>) => {
+      await short('iniciar job', 30_000)
+      current = target({ version: 'v2', creds: { ...current.creds, host: '10.9.9.9', username: 'outro' } })
+      await short('consultar job', 30_000)
+      await short('limpar job', 30_000)
+      return { exitCode: 0, output: 'feito' }
+    })
+    const run = createSshRunner(async () => current)
+    await run('docker compose up -d', 300_000, { detached: true, jobId: 'deploy-1-3' })
+    expect(h.connectHosts).toEqual(['10.0.0.5'])
+    expect(h.stdins).toEqual(['iniciar job', 'consultar job', 'limpar job'])
+    // Comandos novos (fora do job) já vão ao destino novo.
+    await run('docker ps', 30_000)
+    expect(h.connectHosts).toEqual(['10.0.0.5', '10.9.9.9'])
+  })
+
+  it('F8: caractere UTF-8 dividido entre dois pacotes não se corrompe (stdout e stderr com decodificadores próprios)', async () => {
+    const accented = Buffer.from('ação\n')
+    const err = Buffer.from('é\n')
+    h.scripts.push({ stdout: [accented.subarray(0, 2), accented.subarray(2)], stderr: [err.subarray(0, 1), err.subarray(1)], exit: 0 })
+    const chunks: string[] = []
+    const result = await createSshRunner(async () => target())('echo ação', 30_000, { onOutput: (chunk) => chunks.push(chunk) })
+    expect(result.output).toBe('ação\né')
+    expect(chunks.join('')).not.toContain('\uFFFD')
+  })
+
+  it('F9: cancelado antes de o canal chegar, o canal é fechado na hora e a saída dele é ignorada', async () => {
+    ;(h as { deferNext?: boolean }).deferNext = true
+    const controller = new AbortController()
+    const pending = createSshRunner(async () => target())('sleep 999', 30_000, { signal: controller.signal })
+    await vi.waitFor(() => expect(h.deferChannel).not.toBeNull())
+    controller.abort()
+    await expect(pending).resolves.toMatchObject({ exitCode: null })
+    const chunks: string[] = []
+    h.deferChannel!()
+    expect(h.lastChannel!.closed).toBe(true)
+    expect(h.lastChannel!.signal).toHaveBeenCalledWith('KILL')
+    expect(chunks).toEqual([])
+  })
+
+  it('F9: prazo estourado antes de o canal chegar também fecha o canal quando ele chega', async () => {
+    vi.useFakeTimers()
+    ;(h as { deferNext?: boolean }).deferNext = true
+    const pending = createSshRunner(async () => target())('sleep 999', 1_000)
+    await vi.advanceTimersByTimeAsync(11_500)
+    await expect(pending).resolves.toMatchObject({ exitCode: null })
+    h.deferChannel!()
+    expect(h.lastChannel!.closed).toBe(true)
   })
 })

@@ -21,9 +21,11 @@ export const serverMismatchReason = (fingerprint: string) => `A identidade do se
 
 /** Prontidão para os comandos e o que fazer quando não está pronto. */
 export function serverReadiness(server: ReadinessInput): { readiness: ServerReadiness; reason: string | null } {
-    if (!server.host || !server.username) return { readiness: "incomplete", reason: SERVER_ADDRESS_MISSING_REASON }
-    if (server.authKind === "key" && !server.hasPrivateKey) return { readiness: "incomplete", reason: SERVER_KEY_MISSING_REASON }
-    if (server.authKind === "password" && !server.hasPassword) return { readiness: "incomplete", reason: SERVER_PASSWORD_MISSING_REASON }
+    const credentialMissing = server.authKind === "key" ? !server.hasPrivateKey : !server.hasPassword
+    const credentialReason = server.authKind === "key" ? SERVER_KEY_MISSING_REASON : SERVER_PASSWORD_MISSING_REASON
+    // Instalação sem SSH (nada migrado): o aviso da chave vem primeiro, com o que mais falta.
+    if (!server.host || !server.username) return { readiness: "incomplete", reason: credentialMissing ? `${credentialReason}. ${SERVER_ADDRESS_MISSING_REASON}` : SERVER_ADDRESS_MISSING_REASON }
+    if (credentialMissing) return { readiness: "incomplete", reason: credentialReason }
     if (server.hostKeyMismatch) return { readiness: "host-key-mismatch", reason: serverMismatchReason(server.hostKeyMismatch.fingerprint) }
     if (!server.hostFingerprint) return { readiness: "untrusted", reason: SERVER_UNTRUSTED_REASON }
     return { readiness: "ready", reason: null }

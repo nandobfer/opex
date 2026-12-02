@@ -30,6 +30,8 @@ const FIELD_SECTION: Record<keyof EnvironmentServerInput, ServerFormSection> = {
     privateKeyFileName: "autenticacao",
     passphrase: "autenticacao",
     settings: "pastas",
+    // Controle de versão (nunca marcado como alteração).
+    expectedUpdatedAt: "identificacao",
 }
 
 export const serverSectionAnchor = (section: ServerEditorSection) => `servidor-${section}`
@@ -57,5 +59,6 @@ export function serverFormValues(server: EnvironmentServerDto | null): Environme
         passphrase: "",
         hostFingerprint: server?.hostFingerprint ?? null,
         settings: server?.settings ?? DEFAULT_ENVIRONMENTS_SETTINGS,
+        expectedUpdatedAt: server?.updatedAt ?? null,
     }
 }

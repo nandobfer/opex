@@ -37,6 +37,7 @@ function Harness({
   saved = null,
   onReveal,
   onMeta,
+  inspect,
 }: {
   saved?: {
     type: string | null;
@@ -45,6 +46,7 @@ function Harness({
   } | null;
   onReveal?: () => Promise<string>;
   onMeta?: (meta: LoadedKeyMeta | null) => void;
+  inspect?: (text: string) => Promise<{ type: string | null; fingerprint: string | null }>;
 }) {
   const [value, setValue] = useState<SshKeyValue | null>(null);
   const [meta, setMeta] = useState<LoadedKeyMeta | null>(null);
@@ -55,6 +57,7 @@ function Harness({
         value={value}
         saved={saved}
         onReveal={onReveal}
+        inspect={inspect}
         onChange={(next, info) => (
           setValue(next),
           setMeta(info),
@@ -192,5 +195,26 @@ describe("SshPrivateKeyField", () => {
       expect(screen.queryByTestId("revealed-secret")).toBeNull(),
     );
     expect(document.body.innerHTML).not.toContain("OPENSSH PRIVATE KEY");
+  });
+
+  it("F10: OpenSSH truncada depois do bloco público é recusada ao carregar (não aparece como carregada)", async () => {
+    const body = ED25519_PRIVATE.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, "");
+    const cut = Buffer.from(body, "base64").subarray(0, 94).toString("base64");
+    const truncated = `-----BEGIN OPENSSH PRIVATE KEY-----\n${cut}\n-----END OPENSSH PRIVATE KEY-----\n`;
+    render(<Harness />);
+    await act(async () => fireEvent.paste(textarea(), { clipboardData: { getData: () => truncated } }));
+    expect(screen.getByRole("alert").textContent).toContain("corrompida");
+    expect(screen.queryByText("Chave carregada")).toBeNull();
+  });
+
+  it("F10: com a inspeção do servidor, toda chave é confirmada por ela; recusa do servidor mantém o campo vazio", async () => {
+    const inspect = vi.fn(async () => {
+      throw new Error("Não foi possível ler a chave privada: envie a chave de novo (OpenSSH ou PEM)");
+    });
+    render(<Harness inspect={inspect} />);
+    await act(async () => fireEvent.paste(textarea(), { clipboardData: { getData: () => ED25519_PRIVATE } }));
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Não foi possível ler a chave privada"));
+    expect(screen.queryByText("Chave carregada")).toBeNull();
   });
 });

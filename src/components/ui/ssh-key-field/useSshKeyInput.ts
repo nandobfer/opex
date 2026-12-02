@@ -41,10 +41,11 @@ export function useSshKeyInput({ onChange, inspect }: { onChange: (value: SshKey
             setLoading(true)
             try {
                 let info = await privateKeyMeta(check)
-                if (!info.fingerprint && inspect) {
+                // O servidor confirma toda chave (estrutura completa, PEM e o tipo/impressão que o navegador não deriva).
+                if (inspect) {
                     try {
                         const inspected = await inspect(normalizePrivateKey(raw))
-                        info = { ...info, type: inspected.type ?? info.type, fingerprint: inspected.fingerprint }
+                        info = { ...info, type: inspected.type ?? info.type, fingerprint: inspected.fingerprint ?? info.fingerprint }
                     } catch (failure) {
                         if (current !== attempt.current) return false
                         setError(failure instanceof Error && failure.message ? failure.message : "Não foi possível ler a chave privada: envie a chave de novo")

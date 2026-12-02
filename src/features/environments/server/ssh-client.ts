@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder"
 import { Client, type ClientChannel, type ConnectConfig } from "ssh2"
 import { DomainError } from "@/lib/api/route"
 import { classifySshError } from "@/lib/ssh/errors"
@@ -143,9 +144,14 @@ export interface ExecOptions {
     maxOutput: number
     onOutput?: (chunk: string) => void
     signal?: AbortSignal
+    /** Enviado pela entrada padrão do comando (o canal recebe EOF depois). */
+    stdin?: string
 }
 
-/** Roda um comando num canal da conexão e espera o fim (stdout e stderr juntos, na ordem em que chegam). */
+/**
+ * Roda um comando num canal da conexão e espera o fim (stdout e stderr juntos, na ordem em que chegam, cada um com
+ * o próprio decodificador UTF-8 incremental: um caractere dividido entre dois pacotes não se corrompe).
+ */
 export function execOnClient(client: Client, command: string, options: ExecOptions): Promise<ExecResult> {
     return new Promise<ExecResult>((resolve, reject) => {
         let output = ""
@@ -186,9 +192,19 @@ export function execOnClient(client: Client, command: string, options: ExecOptio
         options.signal?.addEventListener("abort", onAbort, { once: true })
         client.exec(command, (error, channel) => {
             if (error) return finish(() => reject(new HostConnectionLostError()))
+            // O prazo ou o cancelamento chegaram antes do canal: ele é encerrado na hora, sem ouvir a saída.
+            if (settled) {
+                try {
+                    channel.signal("KILL")
+                } catch {
+                    // Sem suporte a sinais: fechar basta.
+                }
+                channel.close()
+                return
+            }
             stream = channel
-            const take = (chunk: Buffer) => {
-                const text = chunk.toString("utf8")
+            const append = (text: string) => {
+                if (!text) return
                 options.onOutput?.(text)
                 if (truncated) return
                 output += text
@@ -197,15 +213,21 @@ export function execOnClient(client: Client, command: string, options: ExecOptio
                     truncated = true
                 }
             }
-            channel.on("data", take)
-            channel.stderr.on("data", take)
+            const stdout = new StringDecoder("utf8")
+            const stderr = new StringDecoder("utf8")
+            channel.on("data", (chunk: Buffer) => append(stdout.write(chunk)))
+            channel.stderr.on("data", (chunk: Buffer) => append(stderr.write(chunk)))
             channel.on("exit", (code: number | null) => {
                 exitCode = typeof code === "number" ? code : null
             })
             channel.on("close", (code?: number | null) => {
+                if (settled) return
+                append(stdout.end())
+                append(stderr.end())
                 const final = exitCode ?? (typeof code === "number" ? code : null)
                 finish(() => resolve({ exitCode: final, output: output.trim(), ...(truncated ? { truncated: true } : {}) }))
             })
+            if (options.stdin !== undefined) channel.end(options.stdin)
         })
     })
 }

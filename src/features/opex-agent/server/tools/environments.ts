@@ -430,7 +430,8 @@ export const environmentTools = [
             const servers = await serversModule()
             const { server: ref, ...patch } = input
             const current = await resolveServer(ref ?? "opex")
-            const next = environmentServerInputSchema.parse(mergeServerPatch(current, patch))
+            // A gravação vale só sobre a versão lida aqui (outra gravação no meio dá 409, sem gravar).
+            const next = environmentServerInputSchema.parse({ ...mergeServerPatch(current, patch), expectedUpdatedAt: current.updatedAt })
             const saved = await servers.updateServer(current.id, next, context.actorId)
             const identityCleared = Boolean(current.hostFingerprint && !saved.hostFingerprint)
             return { servidor: serverView(saved), ...(identityCleared ? { nota: "O host ou a porta mudou e a identidade confiada foi limpa: peça ao dono para confiar de novo em Ambientes › Servidores › Testar conexão." } : {}) }

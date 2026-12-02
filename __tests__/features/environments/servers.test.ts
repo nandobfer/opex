@@ -19,6 +19,9 @@ const h = vi.hoisted(() => ({
   audit: vi.fn<(entry: Record<string, unknown>) => Promise<void>>(
     async () => {},
   ),
+  auditStrict: vi.fn<(entry: Record<string, unknown>) => Promise<void>>(
+    async () => {},
+  ),
   publish: vi.fn(async () => {}),
   publishEnvironment: vi.fn(async () => {}),
   probe: vi.fn(),
@@ -38,6 +41,7 @@ vi.mock("@/features/environments/server/models", async () => {
 });
 vi.mock("@/lib/db", () => ({
   recordAudit: h.audit,
+  recordAuditStrict: h.auditStrict,
   AcaoAuditoria: {
     CRIAR: "CRIAR",
     ATUALIZAR: "ATUALIZAR",
@@ -58,7 +62,7 @@ vi.mock("@/lib/db/migrations/seed-opex-environment-server", () => ({
   seedOpexEnvironmentServer: async () => "exists",
 }));
 vi.mock("@/features/environments/server/settings", () => ({
-  envLog: { info: vi.fn(), warn: vi.fn() },
+  envLog: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   publishEnvironment: h.publishEnvironment,
 }));
 vi.mock("@/features/environments/server/ssh-client", () => ({
@@ -70,7 +74,7 @@ vi.mock("@/features/environments/server/ssh-client", () => ({
 vi.mock("@/features/environments/server/ssh-runner", () => ({
   createSshRunner: () => vi.fn(),
   invalidateSshConnection: h.invalidate,
-  wrapCommand: (command: string) => command,
+  wrapCommand: (command: string) => ({ command: "wrapped", stdin: command }),
 }));
 
 import {
@@ -357,14 +361,14 @@ describe("servidores dos ambientes", () => {
   it("Visualizar decifra na hora, audita REVELAR_SEGREDO só com o nome do campo e não publica evento; vazio é 404", async () => {
     const revealed = await revealServerSecret(opexId, "privateKey", "local");
     expect(revealed).toEqual({ field: "privateKey", value: ED25519_PRIVATE });
-    expect(h.audit).toHaveBeenCalledWith({
+    expect(h.auditStrict).toHaveBeenCalledWith({
       userId: "local",
       entidade: "Servidor",
       entidadeId: opexId,
       acao: "REVELAR_SEGREDO",
       depois: { campo: "privateKey" },
     });
-    expect(JSON.stringify(h.audit.mock.calls)).not.toContain("PRIVATE KEY");
+    expect(JSON.stringify(h.auditStrict.mock.calls)).not.toContain("PRIVATE KEY");
     expect(h.publish).not.toHaveBeenCalled();
     await expect(
       revealServerSecret(opexId, "password", "local"),
@@ -383,7 +387,7 @@ describe("servidores dos ambientes", () => {
 describe("Testar conexão", () => {
   const fakeClient = { end: h.end };
   const okExec = () => {
-    h.exec.mockImplementation(async (_client: unknown, command: string) => {
+    h.exec.mockImplementation(async (_client: unknown, _line: string, { stdin: command }: { stdin: string }) => {
       if (command.startsWith("docker version"))
         return { exitCode: 0, output: "27.3.1" };
       if (command.startsWith("docker compose"))
@@ -439,7 +443,7 @@ describe("Testar conexão", () => {
   it("servidor salvo sem mudanças: o teste vira o último teste (com Docker ausente dizendo o que fazer)", async () => {
     h.probe.mockResolvedValue(TRUSTED);
     h.connect.mockResolvedValue(fakeClient);
-    h.exec.mockImplementation(async (_client: unknown, command: string) =>
+    h.exec.mockImplementation(async (_client: unknown, _line: string, { stdin: command }: { stdin: string }) =>
       command.startsWith("docker")
         ? { exitCode: 127, output: "docker: command not found" }
         : { exitCode: 0, output: "writable" },
@@ -505,3 +509,73 @@ describe("Testar conexão", () => {
     });
   });
 });
+
+describe('OPE-241 — correções da revisão', () => {
+  it('F6: auditoria do Visualizar não gravada → nada é revelado (503, sem o segredo na resposta)', async () => {
+    h.auditStrict.mockRejectedValueOnce(new Error('falha ao gravar AuditLog'))
+    const error = await revealServerSecret(opexId, 'privateKey', 'local').then(
+      () => null,
+      (failure: unknown) => failure,
+    )
+    expect(error).toMatchObject({ status: 503, code: 'ENV_SERVER_REVEAL_AUDIT_FAILED' })
+    expect(JSON.stringify(error)).not.toContain('PRIVATE KEY')
+    expect((error as Error).message).not.toContain('PRIVATE KEY')
+  })
+
+  it('F3: edição sobre versão antiga é recusada (409) — troca de credencial primeiro, edição de nome depois', async () => {
+    const version = (await getServer(opexId)).updatedAt
+    await updateServer(opexId, input({ host: '192.168.0.64', username: 'burgos', authKind: 'password', password: 'p4ss', expectedUpdatedAt: version }), 'local')
+    await expect(updateServer(opexId, input({ name: 'Opex', host: '192.168.0.64', username: 'burgos', expectedUpdatedAt: version }), 'local')).rejects.toMatchObject({ status: 409, code: 'ENV_SERVER_CONFLICT' })
+    expect(await getServer(opexId)).toMatchObject({ authKind: 'password', hasPassword: true, readiness: 'ready' })
+  })
+
+  it('F3: edição de nome primeiro, troca de credencial depois sobre a mesma versão → recusada; a chave continua', async () => {
+    const version = (await getServer(opexId)).updatedAt
+    await updateServer(opexId, input({ name: 'Opex', host: '192.168.0.64', username: 'burgos', expectedUpdatedAt: version }), 'local')
+    await expect(updateServer(opexId, input({ host: '192.168.0.64', username: 'burgos', authKind: 'password', password: 'p4ss', expectedUpdatedAt: version }), 'local')).rejects.toMatchObject({ status: 409 })
+    expect(await getServer(opexId)).toMatchObject({ name: 'Opex', authKind: 'key', hasPrivateKey: true, hasPassword: false, readiness: 'ready' })
+  })
+
+  it('F3: gravação concorrente entre a leitura e a escrita também é recusada (escrita condicionada ao updatedAt lido)', async () => {
+    const original = servers.docs[0]!.updatedAt
+    const update = (EnvironmentServer as unknown as { updateOne: (...args: unknown[]) => Promise<unknown> }).updateOne
+    const spy = vi.spyOn(EnvironmentServer as unknown as { updateOne: (...args: unknown[]) => Promise<unknown> }, 'updateOne').mockImplementationOnce(async (...args: unknown[]) => {
+      servers.docs[0]!.updatedAt = new Date('2026-12-02T00:00:00Z')
+      servers.docs[0]!.authKind = 'password'
+      return update(...args)
+    })
+    await expect(updateServer(opexId, input({ name: 'Opex', host: '192.168.0.64', username: 'burgos' }), 'local')).rejects.toMatchObject({ code: 'ENV_SERVER_CONFLICT' })
+    expect(servers.docs[0]!.name).toBe('Servidor do Opex')
+    spy.mockRestore()
+    void original
+  })
+
+  it('F7: sucesso seguido de porta fechada no servidor salvo → o último teste passa a Falhou', async () => {
+    h.probe.mockResolvedValue(TRUSTED)
+    h.connect.mockResolvedValue({ end: h.end })
+    h.exec.mockResolvedValue({ exitCode: 0, output: 'writable' })
+    const saved = input({ name: 'Servidor do Opex', host: '192.168.0.64', username: 'burgos' })
+    await testServerConnection({ server: saved, serverId: opexId })
+    expect(servers.docs[0]!.lastTest).toMatchObject({ ok: true })
+    h.probe.mockRejectedValueOnce(Object.assign(new Error('A porta 22 de 192.168.0.64 recusou a conexão'), { status: 502, code: 'SSH_PORT_CLOSED' }))
+    const result = await testServerConnection({ server: saved, serverId: opexId })
+    expect(result).toMatchObject({ ok: false, recorded: true })
+    expect(servers.docs[0]!.lastTest).toMatchObject({ ok: false, message: expect.stringContaining('recusou a conexão') })
+  })
+
+  it('F7: salvar outro host descarta o último teste (era de outra configuração); só renomear, não', async () => {
+    servers.docs[0]!.lastTest = { ok: true, at: new Date(), code: null, message: 'ok', docker: '27', compose: '2' }
+    await updateServer(opexId, input({ name: 'Opex', host: '192.168.0.64', username: 'burgos' }), 'local')
+    expect(servers.docs[0]!.lastTest).toMatchObject({ ok: true })
+    await updateServer(opexId, input({ host: '10.1.1.1', username: 'burgos', hostFingerprint: OTHER }), 'local')
+    expect(servers.docs[0]!.lastTest).toBeNull()
+  })
+
+  it('F12: instalação sem SSH (sem host, usuário nem chave) mostra o aviso da chave', async () => {
+    Object.assign(servers.docs[0]!, { host: null, username: null, privateKey: null, keyInfo: null, hostFingerprint: null })
+    const server = await getServer(opexId)
+    expect(server.readiness).toBe('incomplete')
+    expect(server.reason).toContain('Envie a chave SSH para gerenciar ambientes neste servidor')
+    expect(server.reason).toContain('Informe o host e o usuário')
+  })
+})

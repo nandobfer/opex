@@ -1,6 +1,6 @@
 import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
-import { AcaoAuditoria, recordAudit } from "@/lib/db"
+import { AcaoAuditoria, recordAudit, recordAuditStrict } from "@/lib/db"
 import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/crypto/secretBox"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { dockerProblem } from "@/lib/ssh/errors"
@@ -220,16 +220,24 @@ export async function createServer(input: EnvironmentServerInput, actorId: strin
 
 /**
  * Edita: segredo vazio mantém o salvo; trocar o tipo de autenticação exige a credencial nova e apaga a do tipo
- * anterior; mudar host ou porta sem uma impressão digital nova limpa a identidade confiada.
+ * anterior; mudar host ou porta sem uma impressão digital nova limpa a identidade confiada; mudar a conexão ou a
+ * credencial descarta o último teste (ele era de outra configuração).
+ *
+ * Concorrência: a edição vale só sobre a versão que foi lida (`expectedUpdatedAt` do formulário ou da ferramenta e,
+ * entre a leitura e a gravação, o `updatedAt` lido aqui). Outra gravação no meio responde 409
+ * `ENV_SERVER_CONFLICT`, sem gravar nada: as decisões sobre a credencial (manter, apagar) foram tomadas sobre a
+ * versão lida e não podem ser aplicadas sobre outra.
  */
 export async function updateServer(id: string, input: EnvironmentServerInput, actorId: string): Promise<EnvironmentServerDto> {
     const saved = await loadServerDoc(id)
+    if (input.expectedUpdatedAt && input.expectedUpdatedAt !== iso(saved.updatedAt)) throw serverConflict()
     assertCredential(input, saved)
     const secrets = await secretChanges(input, saved)
     const hostChanged = saved.host !== input.host || saved.port !== input.port
     let hostFingerprint = input.hostFingerprint ?? null
     if (hostChanged && hostFingerprint === saved.hostFingerprint) hostFingerprint = null
     const identityChanged = hostChanged || hostFingerprint !== saved.hostFingerprint
+    const connectionChanged = hostChanged || identityChanged || saved.username !== input.username || saved.authKind !== input.authKind || Object.keys(secrets).length > 0
     const set: Partial<IEnvironmentServer> = {
         name: input.name,
         host: input.host,
@@ -239,10 +247,13 @@ export async function updateServer(id: string, input: EnvironmentServerInput, ac
         ...secrets,
         hostFingerprint,
         ...(identityChanged ? { hostKeyMismatch: null } : {}),
+        ...(connectionChanged ? { lastTest: null } : {}),
         settings: input.settings,
-        updatedAt: new Date(),
+        // Sempre maior que a lida (duas gravações no mesmo milissegundo continuam distinguíveis).
+        updatedAt: new Date(Math.max(Date.now(), new Date(saved.updatedAt).getTime() + 1)),
     }
-    await EnvironmentServer.updateOne({ _id: id }, { $set: set })
+    const written = await EnvironmentServer.updateOne({ _id: id, updatedAt: saved.updatedAt }, { $set: set })
+    if (written.matchedCount === 0) throw serverConflict()
     const doc = (await EnvironmentServer.findById(id).lean<IEnvironmentServer>())!
     await recordAudit({ userId: actorId, entidade: ENVIRONMENT_SERVERS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: auditView(saved), depois: auditView(doc) })
     ;(await serverLog()).info({ id, host: doc.host, identityChanged }, "[environments] Servidor salvo")
@@ -250,6 +261,9 @@ export async function updateServer(id: string, input: EnvironmentServerInput, ac
     await publishServer(id, "updated", doc.kind === "opex")
     return getServer(id)
 }
+
+const serverConflict = () =>
+    new DomainError(409, "O servidor foi alterado em outro lugar enquanto você editava: recarregue para ver a versão atual e salve de novo", "ENV_SERVER_CONFLICT")
 
 /** Remove: o Servidor do Opex nunca; um servidor com ambientes, também não (com a lista). */
 export async function deleteServer(id: string, actorId: string): Promise<void> {
@@ -273,7 +287,13 @@ export async function revealServerSecret(id: string, field: ServerSecretField, a
     const box = doc[field]
     if (!box) throw new DomainError(404, "Não há valor salvo neste campo", "ENV_SERVER_SECRET_EMPTY")
     const value = decryptSecret(box)
-    await recordAudit({ userId: actorId, entidade: ENVIRONMENT_SERVERS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.REVELAR_SEGREDO, depois: { campo: field } })
+    // O valor só sai com o registro gravado: falha na auditoria não revela nada.
+    try {
+        await recordAuditStrict({ userId: actorId, entidade: ENVIRONMENT_SERVERS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.REVELAR_SEGREDO, depois: { campo: field } })
+    } catch (error) {
+        ;(await serverLog()).error({ err: error instanceof Error ? error.message : String(error), id, campo: field }, "[environments] Falha ao auditar o Visualizar: valor não revelado")
+        throw new DomainError(503, "Não foi possível registrar o acesso na auditoria: o valor não foi mostrado. Tente de novo.", "ENV_SERVER_REVEAL_AUDIT_FAILED")
+    }
     return { field, value }
 }
 
@@ -328,14 +348,18 @@ export const baseDirCheckCommand = (baseDir: string) => `d="$HOME"/${quote(baseD
 export async function testServerConnection(input: ServerTestInput): Promise<ConnectionTestDto> {
     const saved = input.serverId ? await loadServerDoc(input.serverId) : null
     const draft = input.server
+    // É a configuração salva (mesma conexão, mesma identidade, sem segredo novo nem confiança nova): o resultado,
+    // sucesso ou falha em qualquer passo, vira o último teste do servidor.
+    const recordable = sameAsSaved(saved, draft) && (draft.hostFingerprint ?? null) === saved.hostFingerprint && (!input.trustFingerprint || input.trustFingerprint === saved.hostFingerprint)
+    const done = (result: ConnectionTestDto) => (recordable && saved ? recordTest(saved, result) : Promise.resolve(result))
     const creds = testCredentials(draft, saved)
-    if (!creds) return failure({ code: "ENV_SERVER_CREDENTIAL_REQUIRED", message: draft.authKind === "key" ? "Envie a chave privada para testar" : "Informe a senha para testar", steps: [{ label: "Credencial", ok: false, detail: draft.authKind === "key" ? "Envie a chave privada SSH" : "Informe a senha SSH" }] })
+    if (!creds) return done(failure({ code: "ENV_SERVER_CREDENTIAL_REQUIRED", message: draft.authKind === "key" ? "Envie a chave privada para testar" : "Informe a senha para testar", steps: [{ label: "Credencial", ok: false, detail: draft.authKind === "key" ? "Envie a chave privada SSH" : "Informe a senha SSH" }] }))
     if (creds.auth === "key") {
         try {
             await checkedKey(creds.privateKey!, creds.passphrase ?? null)
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
-            return failure({ code: error instanceof DomainError ? (error.code ?? "ENV_SERVER_KEY_INVALID") : "ENV_SERVER_KEY_INVALID", message, steps: [{ label: "Chave privada", ok: false, detail: message }] })
+            return done(failure({ code: error instanceof DomainError ? (error.code ?? "ENV_SERVER_KEY_INVALID") : "ENV_SERVER_KEY_INVALID", message, steps: [{ label: "Chave privada", ok: false, detail: message }] }))
         }
     }
     let observed: string
@@ -343,16 +367,15 @@ export async function testServerConnection(input: ServerTestInput): Promise<Conn
         observed = await probeHostFingerprint(draft.host, draft.port, draft.username)
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        return failure({ code: error instanceof DomainError ? (error.code ?? "SSH_FAILED") : "SSH_FAILED", message, steps: [{ label: "Conexão SSH", ok: false, detail: message }] })
+        return done(failure({ code: error instanceof DomainError ? (error.code ?? "SSH_FAILED") : "SSH_FAILED", message, steps: [{ label: "Conexão SSH", ok: false, detail: message }] }))
     }
-    const recordable = sameAsSaved(saved, draft)
     const expected = input.trustFingerprint ?? draft.hostFingerprint ?? null
     if (!expected) {
-        return failure({ code: "ENV_SERVER_UNTRUSTED", message: "Confira a impressão digital do servidor e confie nela para continuar", fingerprint: observed, needsTrust: true, steps: [{ label: "Identidade do servidor", ok: false, detail: `O servidor apresentou ${observed}: confira e confie para continuar` }] })
+        return done(failure({ code: "ENV_SERVER_UNTRUSTED", message: "Confira a impressão digital do servidor e confie nela para continuar", fingerprint: observed, needsTrust: true, steps: [{ label: "Identidade do servidor", ok: false, detail: `O servidor apresentou ${observed}: confira e confie para continuar` }] }))
     }
     if (expected !== observed) {
-        if (recordable && saved.hostFingerprint === expected) await recordHostKeyMismatch(String(saved._id), observed)
-        return failure({ code: "ENV_SERVER_HOST_KEY_MISMATCH", message: serverMismatchReason(observed), fingerprint: observed, needsTrust: true, mismatch: true, steps: [{ label: "Identidade do servidor", ok: false, detail: `Esperado ${expected}, recebido ${observed}` }] })
+        if (recordable && saved) await recordHostKeyMismatch(String(saved._id), observed)
+        return done(failure({ code: "ENV_SERVER_HOST_KEY_MISMATCH", message: serverMismatchReason(observed), fingerprint: observed, needsTrust: true, mismatch: true, steps: [{ label: "Identidade do servidor", ok: false, detail: `Esperado ${expected}, recebido ${observed}` }] }))
     }
     const steps: ConnectionTestStepDto[] = []
     let client
@@ -361,13 +384,15 @@ export async function testServerConnection(input: ServerTestInput): Promise<Conn
     } catch (error) {
         const message = error instanceof HostKeyMismatchError ? serverMismatchReason(error.fingerprint) : error instanceof Error ? error.message : String(error)
         const code = error instanceof DomainError ? (error.code ?? "SSH_FAILED") : error instanceof HostKeyMismatchError ? "ENV_SERVER_HOST_KEY_MISMATCH" : "SSH_FAILED"
-        const result = failure({ code, message, fingerprint: observed, steps: [{ label: "Conexão SSH", ok: false, detail: message }] })
-        return recordable ? recordTest(saved, result) : result
+        return done(failure({ code, message, fingerprint: observed, steps: [{ label: "Conexão SSH", ok: false, detail: message }] }))
     }
     let result: ConnectionTestDto
     try {
         steps.push({ label: "Conexão SSH", ok: true, detail: `${creds.username}@${creds.host}:${creds.port} · identidade ${expected}` })
-        const exec = (command: string) => execOnClient(client!, wrapCommand(command, 20_000), { deadlineMs: 30_000, maxOutput: 20_000 })
+        const exec = (command: string) => {
+            const wrapped = wrapCommand(command, 20_000)
+            return execOnClient(client!, wrapped.command, { deadlineMs: 30_000, maxOutput: 20_000, stdin: wrapped.stdin })
+        }
         const docker = await exec("docker version --format '{{.Server.Version}}'")
         const dockerIssue = dockerProblem("docker", docker, creds.username)
         steps.push({ label: "Docker", ok: !dockerIssue, detail: dockerIssue ? dockerIssue.message : `docker ${docker.output.split("\n").pop()?.trim() || "no ar"}` })
@@ -395,13 +420,15 @@ export async function testServerConnection(input: ServerTestInput): Promise<Conn
     } finally {
         client.end()
     }
-    return recordable && saved.hostFingerprint === expected ? recordTest(saved, result) : result
+    return done(result)
 }
 
 async function recordTest(saved: IEnvironmentServer, result: ConnectionTestDto): Promise<ConnectionTestDto> {
     const id = String(saved._id)
     const lastTest = { ok: result.ok, at: new Date(), code: result.code, message: result.message, docker: result.docker, compose: result.compose }
-    await EnvironmentServer.updateOne({ _id: id }, { $set: { lastTest, ...(result.ok ? { hostKeyMismatch: null } : {}) } })
+    // Só vale para a versão testada: salvo no meio do teste, o resultado era de outra configuração.
+    const written = await EnvironmentServer.updateOne({ _id: id, updatedAt: saved.updatedAt }, { $set: { lastTest, ...(result.ok ? { hostKeyMismatch: null } : {}) } })
+    if (written.matchedCount === 0) return result
     forgetServer(id, { keepConnection: true })
     await publishServer(id, "tested", saved.kind === "opex")
     return { ...result, recorded: true }
