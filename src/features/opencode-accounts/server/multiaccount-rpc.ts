@@ -1,6 +1,6 @@
 import type { OpencodeClient } from "@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client"
 import { MULTIACCOUNT_RPC_ID, MULTIACCOUNT_RPC_METHODS, MULTIACCOUNT_RPC_TIMEOUT_MS } from "../constants"
-import { rotationStateListSchema, rotationStateSchema, type RotationState } from "../types"
+import { credentialRefreshSchema, rotationStateListSchema, rotationStateSchema, type CredentialRefresh, type RotationState } from "../types"
 
 /**
  * RPC `nandobfer.opencode-multiaccount` do plugin opencode-multiaccount (≥ 0.3.0) no `opencode serve`.
@@ -58,6 +58,15 @@ export async function readRotationStates(client: OpencodeClient): Promise<Rotati
 
 export async function writeRotationOrder(client: OpencodeClient, integrationID: string, order: readonly string[]): Promise<RotationState> {
     return parse(rotationStateSchema, await callRpc(client, MULTIACCOUNT_RPC_METHODS.setOrder, { integrationID, order: [...order] }))
+}
+
+/**
+ * Renova agora uma credencial OAuth vencida (plugin ≥ 0.4.0, OPE-237): o plugin chama o `resolve` do OpenCode, que roda
+ * o refresh do provedor e grava o token novo. Volta só o vencimento; erros declarados (`not_renewable`,
+ * `refresh_failed`…) chegam como `rule` e plugin sem o método como `unavailable`.
+ */
+export async function refreshCredential(client: OpencodeClient, credentialID: string): Promise<CredentialRefresh> {
+    return parse(credentialRefreshSchema, await callRpc(client, MULTIACCOUNT_RPC_METHODS.refresh, { credentialID }))
 }
 
 export async function writeRotationSelection(client: OpencodeClient, integrationID: string, credentialID: string, selected: boolean): Promise<RotationState> {
