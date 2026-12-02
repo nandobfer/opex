@@ -87,7 +87,7 @@ export function ImportAccountsDialog({ open, onOpenChange }: { open: boolean; on
                         <p className="text-xs text-muted-foreground">
                             Isso grava credenciais no OpenCode
                             {updating > 0 ? ` e substitui ${updating === 1 ? "a conta marcada" : `as ${updating} contas marcadas`} como Atualiza` : ""}.
-                            {flow.renewing > 0 ? ` ${flow.renewing === 1 ? "1 conta será renovada" : `${flow.renewing} contas serão renovadas`} no primeiro uso.` : ""}
+                            {flow.renewing > 0 ? ` ${flow.renewing === 1 ? "1 conta será renovada" : `${flow.renewing} contas serão renovadas`} na importação.` : ""}
                         </p>
                         <div className="flex items-center gap-2">
                             <Checkbox id="opencode-import-confirm" checked={flow.confirmed} onCheckedChange={flow.setConfirmed} disabled={flow.importing || count === 0} />
@@ -112,7 +112,7 @@ export function ImportAccountsDialog({ open, onOpenChange }: { open: boolean; on
                         {flow.step === "review" ? (
                             <Button type="button" onClick={flow.submit} disabled={count === 0 || !flow.confirmed || flow.importing}>
                                 {flow.importing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden /> : <Upload className="mr-2 h-4 w-4" aria-hidden />}
-                                {count === 1 ? "Importar 1 conta" : `Importar ${count} contas`}
+                                {flow.importing ? (flow.renewing > 0 ? "Importando e renovando…" : "Importando…") : count === 1 ? "Importar 1 conta" : `Importar ${count} contas`}
                             </Button>
                         ) : flow.source === "text" ? (
                             <Button type="button" onClick={flow.read} disabled={!canRead || flow.previewing}>

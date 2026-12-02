@@ -13,7 +13,7 @@ import { ImportAccountCard } from "./ImportAccountCard"
 
 /** Lista rolável dentro do diálogo (o mesmo contêiner no skeleton). */
 const LIST_CLASS = "max-h-[50vh] overflow-y-auto pr-1"
-const CARD_ESTIMATE = 96
+const CARD_ESTIMATE = 84
 
 interface ImportReviewStepProps {
     items: readonly OpencodeImportItemDto[]

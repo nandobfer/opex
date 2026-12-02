@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils"
 import { OPENCODE_IMPORT_STATUS_LABELS } from "../constants"
 import { isSelectable } from "../import-logic"
 import type { OpencodeImportItemDto, OpencodeImportStatus } from "../types"
+import { ImportRenewCheckbox, showsRenewCheckbox } from "./ImportRenewCheckbox"
 import { ImportTokenExpiry } from "./ImportTokenExpiry"
 
 const BADGE_CLASS = "h-4 gap-0.5 px-1.5 py-0 text-[10px] leading-none"
@@ -47,7 +48,7 @@ interface ImportAccountCardProps {
  * Uma conta do arquivo na revisão da importação, no card das listas com vários itens em uso (`ActiveItemRow` com
  * `onDeactivate`): clicar marca a conta para importar e clicar de novo desmarca; a marcada fica destacada com o selo
  * "Selecionada". Contas não importáveis ficam sem ação e esmaecidas. Mostra provider e método, a situação, o que muda
- * (sem valores) e, no OAuth, o vencimento do token e "Renovar imediatamente".
+ * (sem valores) e, no OAuth, o vencimento do token e o checkbox "Renovar" no canto superior direito.
  */
 export function ImportAccountCard({ item, selected, renew, failure, onToggle, onRenewChange, now }: ImportAccountCardProps) {
     const label = item.label || item.existingLabel || "Sem nome"
@@ -67,9 +68,10 @@ export function ImportAccountCard({ item, selected, renew, failure, onToggle, on
             deactivateLabel={`Tirar a conta ${label} da importação`}
             className={cn(!selectable && "opacity-60", failure && "border-destructive/60")}
             badges={<ImportStatusBadge status={item.status} />}
+            trailing={showsRenewCheckbox(item, selectable) ? <ImportRenewCheckbox item={item} label={label} checked={renew} onCheckedChange={onRenewChange} /> : undefined}
         >
             {detail ? <p className="mt-1 text-xs text-muted-foreground">{detail}</p> : null}
-            <ImportTokenExpiry item={item} label={label} selectable={selectable} renew={renew} onRenewChange={onRenewChange} now={now} />
+            <ImportTokenExpiry item={item} now={now} />
             {failure ? (
                 <p className="mt-1.5 flex items-center gap-1.5 text-xs text-destructive" role="alert">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />

@@ -14,11 +14,12 @@ const mocks = vi.hoisted(() => ({
     previewMutate: vi.fn(),
     importMutate: vi.fn(),
     toastSuccess: vi.fn(),
+    toastWarning: vi.fn(),
     toastError: vi.fn(),
 }))
 
 vi.mock("framer-motion", () => framerMotionMock())
-vi.mock("sonner", () => ({ toast: { success: mocks.toastSuccess, error: mocks.toastError } }))
+vi.mock("sonner", () => ({ toast: { success: mocks.toastSuccess, warning: mocks.toastWarning, error: mocks.toastError } }))
 vi.mock("@/features/opencode-accounts/hooks/useOpencodeAccountsTransfer", () => ({
     useExportOpencodeAccounts: () => ({ ...mocks.exportState, mutate: mocks.exportMutate, reset: vi.fn() }),
     usePreviewOpencodeImport: () => ({ mutate: mocks.previewMutate, reset: vi.fn(), isPending: mocks.previewPending }),
@@ -194,9 +195,13 @@ describe("Importar contas", () => {
         expect(screen.getByText(/expira em .* \(em/)).toBeTruthy()
         expect(screen.getByText(/^venceu há 2 horas$/).className).toMatch(/text-destructive/)
         expect(screen.queryByLabelText("Renovar imediatamente a conta Pessoal")).toBeNull()
+        const checkbox = screen.getByLabelText("Renovar imediatamente a conta ChatGPT")
+        expect(checkbox.getAttribute("type")).toBe("checkbox")
+        expect(checkbox.closest('[data-slot="item-trailing"]')).toBeTruthy()
+        expect(screen.getByText(/Token de acesso \(arquivo\)/).closest('[data-slot="token-expiry"]')!.contains(checkbox)).toBe(false)
         fireEvent.click(screen.getByLabelText("Renovar imediatamente a conta ChatGPT"))
         expect(screen.getByRole("button", { name: "Tirar a conta ChatGPT da importação" })).toBeTruthy()
-        expect(screen.getByText(/1 conta será renovada no primeiro uso/)).toBeTruthy()
+        expect(screen.getByText(/1 conta será renovada na importação/)).toBeTruthy()
         // Desligar o switch não desmarca a conta.
         fireEvent.click(screen.getByLabelText("Renovar imediatamente a conta ChatGPT"))
         expect(screen.getByRole("button", { name: "Tirar a conta ChatGPT da importação" })).toBeTruthy()
@@ -211,6 +216,28 @@ describe("Importar contas", () => {
         render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
         pasteAndRead(JSON.stringify(entries))
         expect((screen.getByLabelText("Renovar imediatamente a conta ChatGPT") as HTMLInputElement).disabled).toBe(true)
+    })
+
+    it("renovação que falhou ou ficou adiada: fecha o diálogo com um toast de aviso", () => {
+        const onOpenChange = vi.fn()
+        const result = { created: 1, updated: 0, unchanged: 0, renewed: 0, renewFailed: [{ id: "cred_b", label: "ChatGPT", message: "Não foi possível renovar agora: o provider recusou o refresh token. A conta foi importada com o token do arquivo." }], renewDeferred: 0, failed: [] }
+        mocks.importMutate.mockImplementation((_body: unknown, callbacks: Callbacks) => callbacks.onSuccess?.(result))
+        render(<ImportAccountsDialog open onOpenChange={onOpenChange} />)
+        pasteAndRead(JSON.stringify(entries))
+        fireEvent.click(screen.getByLabelText("Renovar imediatamente a conta ChatGPT"))
+        fireEvent.click(screen.getByLabelText("Entendo que as credenciais serão gravadas"))
+        fireEvent.click(submit())
+        expect(mocks.toastSuccess).not.toHaveBeenCalled()
+        expect(mocks.toastWarning).toHaveBeenCalledWith("1 conta gravada; 1 não foi renovada", { description: expect.stringMatching(/recusou o refresh token.*Veja na aba Contas\.$/) })
+        expect(onOpenChange).toHaveBeenCalledWith(false)
+    })
+
+    it("conta de chave não tem o checkbox; OAuth que não expira também não", () => {
+        mocks.previewMutate.mockImplementation((_entries: unknown, callbacks: Callbacks) => callbacks.onSuccess?.(items.map((item) => (item.key === 1 ? { ...item, expiresAt: 0, renewable: false } : item))))
+        render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        pasteAndRead(JSON.stringify(entries))
+        expect(screen.queryByLabelText(/Renovar imediatamente/)).toBeNull()
+        expect(screen.getByText("não expira")).toBeTruthy()
     })
 
     it("fechar durante a pré-visualização descarta a resposta que chega depois", () => {
@@ -255,7 +282,7 @@ describe("Importar contas", () => {
 
     it("sucesso fecha o diálogo e mostra quantas contas foram gravadas", () => {
         const onOpenChange = vi.fn()
-        mocks.importMutate.mockImplementation((_body: unknown, callbacks: Callbacks) => callbacks.onSuccess?.({ created: 1, updated: 1, unchanged: 0, renewed: 1, failed: [] }))
+        mocks.importMutate.mockImplementation((_body: unknown, callbacks: Callbacks) => callbacks.onSuccess?.({ created: 1, updated: 1, unchanged: 0, renewed: 1, renewFailed: [], renewDeferred: 0, failed: [] }))
         render(<ImportAccountsDialog open onOpenChange={onOpenChange} />)
         pasteAndRead(JSON.stringify(entries))
         fireEvent.click(screen.getByRole("button", { name: /Selecionar todas/ }))
@@ -267,7 +294,7 @@ describe("Importar contas", () => {
 
     it("falha mantém o diálogo aberto, a seleção e marca a conta que falhou; desmarcar apaga o alerta", () => {
         const onOpenChange = vi.fn()
-        const details = { created: 1, updated: 0, unchanged: 0, renewed: 0, failed: [{ id: "cred_a", label: "Pessoal", message: "O OpenCode recusou o pedido" }] }
+        const details = { created: 1, updated: 0, unchanged: 0, renewed: 0, renewFailed: [], renewDeferred: 0, failed: [{ id: "cred_a", label: "Pessoal", message: "O OpenCode recusou o pedido" }] }
         mocks.importMutate.mockImplementation((_body: unknown, callbacks: Callbacks) => callbacks.onError?.({ details }))
         render(<ImportAccountsDialog open onOpenChange={onOpenChange} />)
         pasteAndRead(JSON.stringify(entries))

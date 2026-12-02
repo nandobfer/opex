@@ -240,7 +240,15 @@ export interface OpencodeImportResultDto {
     created: number
     updated: number
     unchanged: number
-    /** Contas gravadas com o token vencido ("Renovar imediatamente"). */
+    /** Contas com o token renovado na importação ("Renovar", pelo RPC `refresh` do plugin). */
     renewed: number
+    /** Contas importadas cuja renovação falhou: ficaram com o token do arquivo. */
+    renewFailed: OpencodeImportFailureDto[]
+    /** Contas gravadas vencidas sem o plugin ≥ 0.4.0: o OpenCode renova na primeira chamada. */
+    renewDeferred: number
     failed: OpencodeImportFailureDto[]
 }
+
+/** Resposta do RPC `refresh` do opencode-multiaccount: só o vencimento, nunca o token. */
+export const credentialRefreshSchema = z.object({ credentialID: z.string(), refreshed: z.boolean(), expires: z.number() })
+export type CredentialRefresh = z.infer<typeof credentialRefreshSchema>

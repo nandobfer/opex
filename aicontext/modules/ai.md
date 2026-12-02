@@ -747,7 +747,9 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
   e a **ordem da lista é a ordem da rotação** do 429. O plugin guarda a configuração no próprio `ctx.storage`
   (o OpenCode não tem ordem nem prioridade na credencial) e o Opex fala com ele pelo RPC
   `nandobfer.opencode-multiaccount` (`server/multiaccount-rpc.ts`, sem `location`: o storage do plugin é o
-  mesmo em todas as locations), só com ids e instantes, nunca segredos:
+  mesmo em todas as locations), só com ids e instantes, nunca segredos (desde a 0.4.0, OPE-237, também o método
+  `refresh`, que renova agora uma credencial OAuth vencida e devolve só o vencimento; usado pelo "Renovar" do
+  Importar, abaixo):
   - **leitura**: `state` junto da lista (`mergeAuthProviders` + `applyRotation`): contas na ordem do plugin
     (as que ele não conhece, ex. criadas no TUI, vão no fim **em uso**), `inRotation` (fora das excluídas) e
     `cooldown` vigente `{ until, source }`. A lista **nunca falha** por causa do RPC;
@@ -839,20 +841,33 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     tokens, nome…) e "No OpenCode: «nome atual»". Resumo (`AnimatedNumber`): selecionadas, novas, atualizam, sem
     alteração e não importáveis, com **Selecionar todas (N)** (só as importáveis) e **Limpar seleção**. Lista rolável
     no diálogo, virtualizada acima de 50 (`VirtualStack`). Rodapé: "Isso grava credenciais no OpenCode e substitui as N
-    contas marcadas como Atualiza" (+ "N contas serão renovadas no primeiro uso"), a confirmação **Entendo que as
+    contas marcadas como Atualiza" (+ "N contas serão renovadas na importação"; durante a gravação, "Importando e
+    renovando…"), a confirmação **Entendo que as
     credenciais serão gravadas**, Voltar, Cancelar e **Importar N contas** (N = marcadas). Confirmar envia
     `POST .../import { entries, renew }` só com as marcadas, na ordem do arquivo. Voltar e ler de novo recomeça
     desmarcado.
   - **Vencimento e renovação (D5)**: contas OAuth mostram o vencimento do **token de acesso** (`expires` do arquivo e,
     quando a conta já existe, o do OpenCode: "expira em 05/12 às 14:30 (em 3 dias)", "venceu há 2 horas" em tom
     destrutivo ou "não expira"; `formatTokenExpiry`). O refresh token não tem prazo no arquivo nem no OpenCode. O
-    switch **Renovar imediatamente** (só em conta importável que expira; desabilitado sem refresh token) fica acima do
-    botão do card (não alterna a seleção); ligar também marca a conta. O OpenCode (2.4.2) não tem API de renovar:
-    ele renova sozinho quando `expires !== 0 && expires <= agora + 5 min`, e `expires: 0` é "não expira". Por isso a
-    conta é gravada com `expires: 1` (`renewedValue`) e o OpenCode troca o token com o refresh na primeira chamada dela.
-    O servidor classifica com o `expires` original (senão a D3 veria a conta como mais antiga) e só depois aplica a
-    renovação (`applyRenewal`): conta que só renomearia vira troca; ids de conta não renovável ou não gravada são
-    ignorados. Use um arquivo recém-exportado: refresh tokens antigos podem ter sido trocados pelo provedor.
+    checkbox **Renovar** (`ImportRenewCheckbox`) fica no canto superior direito do card (`trailing` do `ActiveItemRow`,
+    sempre visível; o clique não alterna a seleção): só em conta importável OAuth que expira, desabilitado sem
+    refresh token; marcá-lo também marca a conta. **O token é renovado no ato da importação** (decisão do dono): a API
+    HTTP do OpenCode (2.4.2) não tem chamada de renovar, mas o `Integration.connection.resolve` interno renova a
+    credencial vencida (`expires !== 0 && expires <= agora + 5 min`; `expires: 0` é "não expira") e os plugins o
+    alcançam. Então a conta é gravada com `expires: 1` (`renewedValue`) e, depois de todas as gravações, o Opex chama
+    o RPC **`refresh`** do opencode-multiaccount (≥ 0.4.0, `refreshCredential` em `server/multiaccount-rpc.ts`) para
+    cada conta gravada, em série: o plugin faz o `resolve`, o OpenCode renova com o refresh token e o plugin devolve só
+    `{ credentialID, refreshed, expires }`. Se a renovação falha (`not_renewable`, `refresh_failed`, `refreshed:
+    false`, sem resposta), a conta continua importada e volta ao **valor do arquivo** (troca segura, rotação regravada),
+    com a mensagem "Não foi possível renovar agora: … A conta foi importada com o token do arquivo." em `renewFailed`.
+    Plugin ausente ou sem o método (`rpc.unavailable`/`rpc.method_not_found`): a renovação fica **adiada**
+    (`renewDeferred`; a conta segue vencida e o OpenCode renova na primeira chamada dela) e as demais não esperam de
+    novo. Falha ou adiamento não é falha da importação: o diálogo fecha com um toast de **aviso** ("N contas gravadas;
+    M não foram renovadas", com o motivo e "Veja na aba Contas"). O servidor classifica com o `expires` original
+    (senão a D3 veria a conta como mais antiga) e só depois aplica a renovação (`applyRenewal`): conta que só
+    renomearia vira troca; ids de conta não renovável ou não gravada são ignorados. Use um arquivo recém-exportado:
+    refresh tokens antigos podem ter sido trocados pelo provedor (e renovar aqui pode invalidar a sessão da máquina de
+    origem nos providers que rotacionam o refresh).
   - **Comparação** (`classifyImport`, no servidor, que lê o cofre pelo `credential.list`): identidade pelo mesmo id; sem
     ele, pela mesma conta no mesmo provider (`sameAccount`: chave igual; OAuth do mesmo método com o mesmo
     `metadata.accountID` quando os dois têm, senão o mesmo refresh — ou, sem refresh, o mesmo access; token vazio nunca
@@ -870,10 +885,11 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     cópia anterior é recriada (a conta nunca fica apagada; se nem a restauração passar, 502
     `OPENCODE_IMPORT_RESTORE_FAILED`). Com o opencode-multiaccount, a ordem e as contas fora de uso de antes são
     regravadas depois de toda troca, inclusive a que falhou e foi restaurada. Uma conta que falha não interrompe as outras: a resposta é 502 `OPENCODE_IMPORT_FAILED` com
-    `details { created, updated, unchanged, renewed, failed: [{ id, label, message }] }`, o diálogo continua aberto com a
-    seleção, os switches e a conta que falhou marcada (o alerta some ao desmarcá-la). Sucesso: fecha, relê a lista e os
-    modelos e mostra o toast "N contas gravadas no OpenCode" (novas · atualizadas · renovadas). Auditoria `ContaOpenCode`
-    IMPORTAR `{ quantidade, novas, atualizadas, renovadas, falhas, providers }`, cache de modelos limpo uma vez e `opencode-accounts-updated` por provider alterado.
+    `details { created, updated, unchanged, renewed, renewFailed, renewDeferred, failed: [{ id, label, message }] }`, o
+    diálogo continua aberto com a seleção, os checkboxes e a conta que falhou marcada (o alerta some ao desmarcá-la).
+    Conta cuja gravação falhou não é renovada. Sucesso: fecha, relê a lista e os modelos e mostra o toast "N contas
+    gravadas no OpenCode" (novas · atualizadas · renovadas). Auditoria `ContaOpenCode` IMPORTAR `{ quantidade, novas,
+    atualizadas, renovadas, renovacaoFalhou, renovacaoAdiada, falhas, providers }`, cache de modelos limpo uma vez e `opencode-accounts-updated` por provider alterado.
   - **Segurança**: o JSON só aparece no Exportar pedido pelo dono e o Copiar é ação dele; o texto colado e o arquivo
     ficam só no estado do diálogo (sem `localStorage`/URL; fechar limpa). A pré-visualização nunca devolve valores, os
     erros de validação (Zod) não ecoam o corpo, e JSON/segredos nunca vão para log, auditoria ou evento. As rotas são do

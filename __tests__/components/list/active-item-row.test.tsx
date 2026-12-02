@@ -61,6 +61,25 @@ describe('ActiveItemRow (card de item em uso, OPE-159)', () => {
     expect(screen.queryByText('Em uso')).toBeNull()
   })
 
+  it('trailing fica na linha do nome, sempre visível, e o clique nele não ativa nem desativa o card', () => {
+    const onDeactivate = vi.fn()
+    const onToggle = vi.fn()
+    const handlers = setup({ active: true, onDeactivate, trailing: <input type="checkbox" aria-label="Renovar" onChange={onToggle} /> })
+    const trailing = screen.getByLabelText('Renovar').closest('[data-slot="item-trailing"]')!
+    expect(trailing).toBeTruthy()
+    expect(trailing.classList.contains('opacity-0')).toBe(false)
+    expect(trailing.closest('[data-slot="item-actions"]')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Renovar'))
+    expect(onToggle).toHaveBeenCalledTimes(1)
+    expect(handlers.onActivate).not.toHaveBeenCalled()
+    expect(onDeactivate).not.toHaveBeenCalled()
+  })
+
+  it('sem trailing, não há o espaço', () => {
+    setup()
+    expect(document.querySelector('[data-slot="item-trailing"]')).toBeNull()
+  })
+
   it('o selo "Em uso" fica à direita do nome, na linha do título de altura fixa, antes das ações', () => {
     setup({ active: true })
     const badge = screen.getByText('Em uso')

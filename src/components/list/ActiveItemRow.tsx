@@ -36,8 +36,13 @@ interface ActiveItemRowProps {
     onRemove?: () => void
     /** Selos ao lado do nome (ex.: o estado de uma versão). */
     badges?: ReactNode
-    /** Ações extras antes de renomear (ex.: substituir o segredo). */
+    /** Ações extras antes de renomear (ex.: substituir o segredo). Aparecem no hover ou no foco do card. */
     actions?: ReactNode
+    /**
+     * Controle no canto direito da linha do nome, sempre visível (ex.: o checkbox "Renovar" da importação de contas):
+     * acima do botão do card e sem repassar o clique a ele.
+     */
+    trailing?: ReactNode
     /** Conteúdo no lugar da linha (ex.: o `InlineRenameField` durante a edição). */
     editing?: ReactNode
     /** Avisos abaixo da linha e diálogos do item. */
@@ -61,7 +66,7 @@ const stop = (event: MouseEvent) => event.stopPropagation()
  * as ações ficam numa camada acima dele, sem botão dentro de botão. As ações aparecem no hover ou no
  * foco do card (sempre visíveis em telas de toque) e continuam no DOM para o teclado.
  */
-export function ActiveItemRow({ label, sublabel, active, activateLabel, activateDisabled, activatable = true, onActivate, onDeactivate, deactivateLabel, activeBadgeLabel = "Em uso", onRename, onRemove, badges, actions, editing, children, leading, as = "li", className }: ActiveItemRowProps) {
+export function ActiveItemRow({ label, sublabel, active, activateLabel, activateDisabled, activatable = true, onActivate, onDeactivate, deactivateLabel, activeBadgeLabel = "Em uso", onRename, onRemove, badges, actions, trailing, editing, children, leading, as = "li", className }: ActiveItemRowProps) {
     const clickable = (!active || Boolean(onDeactivate)) && !editing && activatable
     const buttonLabel = active ? (deactivateLabel ?? activateLabel) : activateLabel
     const Item = as === "div" ? motion.div : motion.li
@@ -130,6 +135,11 @@ export function ActiveItemRow({ label, sublabel, active, activateLabel, activate
                             </Button>
                         ) : null}
                     </div>
+                    {trailing ? (
+                        <div data-slot="item-trailing" onClick={stop} className="pointer-events-auto relative z-10 flex shrink-0 items-center">
+                            {trailing}
+                        </div>
+                    ) : null}
                 </div>
             )}
             <div className="pointer-events-none relative">{children}</div>

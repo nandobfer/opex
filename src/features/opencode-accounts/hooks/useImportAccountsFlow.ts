@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { apiErrorMessage } from "@/lib/api"
+import { OPENCODE_RENEW_DEFERRED_MESSAGE } from "../constants"
 import { isSelectable, parseExportJson, summarizeImport, type ImportParseIssue } from "../import-logic"
 import type { ExportedCredential, OpencodeImportItemDto, OpencodeImportResultDto } from "../types"
 import type { ImportSource } from "../components/ImportSourceStep"
@@ -10,21 +11,33 @@ import { importFailureResult, useImportOpencodeAccounts, usePreviewOpencodeImpor
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
-/** Toast do sucesso: quantas contas foram gravadas, com novas e atualizadas. */
-export function importSuccessMessage(result: OpencodeImportResultDto): { title: string; description: string | undefined } {
+/**
+ * Toast do sucesso: quantas contas foram gravadas (novas · atualizadas · renovadas). Com renovação que falhou ou ficou
+ * adiada (plugin sem o RPC `refresh`), vira aviso: a importação deu certo, mas nem todas foram renovadas.
+ */
+export function importSuccessMessage(result: OpencodeImportResultDto): { kind: "success" | "warning"; title: string; description: string | undefined } {
     const saved = result.created + result.updated
-    if (saved === 0) return { title: "Nenhuma conta mudou no OpenCode", description: "As contas do arquivo já estavam iguais." }
+    const notRenewed = result.renewFailed.length + result.renewDeferred
+    if (notRenewed > 0) {
+        const reason = result.renewFailed[0]?.message ?? OPENCODE_RENEW_DEFERRED_MESSAGE
+        return {
+            kind: "warning",
+            title: `${plural(saved, "conta gravada", "contas gravadas")}; ${notRenewed === 1 ? "1 não foi renovada" : `${notRenewed} não foram renovadas`}`,
+            description: `${reason} Veja na aba Contas.`,
+        }
+    }
+    if (saved === 0) return { kind: "success", title: "Nenhuma conta mudou no OpenCode", description: "As contas do arquivo já estavam iguais." }
     const parts = [
         result.created ? plural(result.created, "nova", "novas") : null,
         result.updated ? plural(result.updated, "atualizada", "atualizadas") : null,
         result.renewed ? plural(result.renewed, "renovada", "renovadas") : null,
     ].filter(Boolean)
-    return { title: `${plural(saved, "conta gravada", "contas gravadas")} no OpenCode`, description: parts.join(" · ") }
+    return { kind: "success", title: `${plural(saved, "conta gravada", "contas gravadas")} no OpenCode`, description: parts.join(" · ") }
 }
 
 /**
  * Estado do Importar (OPE-237): origem (arquivo ou texto), leitura e validação do JSON, pré-visualização no servidor,
- * contas marcadas para importar (todas começam desmarcadas), "Renovar imediatamente", confirmação e gravação. O JSON só vive neste estado: fechar limpa tudo.
+ * contas marcadas para importar (todas começam desmarcadas), "Renovar" (renovação na importação), confirmação e gravação. O JSON só vive neste estado: fechar limpa tudo.
  */
 export function useImportAccountsFlow(onClose: () => void) {
     const preview = usePreviewOpencodeImport()
@@ -132,7 +145,7 @@ export function useImportAccountsFlow(onClose: () => void) {
         importing.mutate({ entries: payload, renew: renewIds }, {
             onSuccess: (result) => {
                 const message = importSuccessMessage(result)
-                toast.success(message.title, { description: message.description })
+                toast[message.kind](message.title, { description: message.description })
                 resetAll()
                 onClose()
             },
