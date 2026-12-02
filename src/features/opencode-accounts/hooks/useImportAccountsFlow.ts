@@ -106,6 +106,10 @@ export function useImportAccountsFlow(onClose: () => void) {
     const readFile = async (file: File) => {
         const id = nextGeneration()
         setFileName(file.name)
+        // O arquivo novo substitui o anterior: some o estado vazio, os erros e o texto lido antes.
+        setEmpty(false)
+        setErrors([])
+        setText("")
         if (!/\.json$/i.test(file.name) && file.type !== "application/json") return setErrors([{ path: "", message: "Envie um arquivo .json, como o gerado pelo Exportar" }])
         let content: string
         try {

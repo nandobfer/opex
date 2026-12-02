@@ -119,6 +119,19 @@ describe("Importar contas", () => {
         expect(mocks.previewMutate).not.toHaveBeenCalled()
     })
 
+    it("arquivo com lista vazia seguido de arquivo inválido mostra só o erro e limpa o texto anterior", async () => {
+        render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
+        const input = () => screen.getByLabelText("Escolher o arquivo JSON das contas")
+        fireEvent.change(input(), { target: { files: [new File(["[]"], "vazio.json", { type: "application/json" })] } })
+        expect(await screen.findByText("Nenhuma conta no arquivo")).toBeTruthy()
+        fireEvent.change(input(), { target: { files: [new File(["x"], "contas.txt", { type: "text/plain" })] } })
+        expect((await screen.findByRole("alert")).textContent).toMatch(/Envie um arquivo \.json/)
+        expect(screen.queryByText("Nenhuma conta no arquivo")).toBeNull()
+        fireEvent.click(screen.getByRole("radio", { name: "Colar texto" }))
+        expect((screen.getByLabelText("JSON das contas a importar") as HTMLTextAreaElement).value).toBe("")
+        expect(mocks.previewMutate).not.toHaveBeenCalled()
+    })
+
     it("enquanto o servidor compara, mostra o skeleton da revisão", () => {
         mocks.previewPending = true
         render(<ImportAccountsDialog open onOpenChange={vi.fn()} />)
