@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { Types } from "mongoose"
 import { z } from "zod"
 import { DomainError } from "@/lib/api/route"
@@ -126,6 +127,9 @@ const WRITE_ATTEMPTS = 5
  * Grava o documento só se ele ainda está na revisão lida (`updatedAt`, avançado sempre). O histórico das calibrações e
  * as auditorias a gravar seguem junto em TODA gravação (inclusive o salvar do formulário), para nenhuma se perder.
  */
+/** `_id` determinístico do documento da configuração do Sentinela (o mesmo em toda instância; F16). */
+export const SENTINEL_SETTINGS_ID = new Types.ObjectId(createHash("sha1").update(`ai_feature_settings:${SENTINEL_FEATURE}`).digest("hex").slice(0, 24))
+
 /** Revisão da próxima gravação: agora, sempre depois da lida (estritamente crescente entre gravações). */
 const nextRevision = (doc: SentinelDocument) => new Date(Math.max(Date.now(), (doc.updatedAt?.getTime() ?? 0) + 1))
 
@@ -136,9 +140,10 @@ async function compareAndSet(doc: SentinelDocument, next: SentinelSettings, extr
     const settings = { ...next, ...legacySentinelFields(next), calibrationApplied: extras.calibrationApplied, auditOutbox: extras.auditOutbox, settingsRevision }
     try {
         if (!doc.exists) {
-            // Primeira gravação (F16): só insere, nunca atualiza um documento inserido por outra requisição no meio — a
-            // chave única de `feature` recusa (11000) e a perdedora relê e refaz sobre ele.
-            await AiFeatureSetting.create({ feature: SENTINEL_FEATURE, settings, updatedAt: revision, updatedBy: actorId })
+            // Primeira gravação (F16): só insere, com um `_id` fixo da configuração do Sentinela — a unicidade do `_id` o
+            // Mongo sempre garante, mesmo antes de o índice único de `feature` existir. A segunda inserção recebe 11000 e a
+            // perdedora relê e refaz sobre o documento inserido.
+            await AiFeatureSetting.create({ _id: SENTINEL_SETTINGS_ID, feature: SENTINEL_FEATURE, settings, updatedAt: revision, updatedBy: actorId })
             return true
         }
         const result = await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: doc.updatedAt }, { $set: { settings, updatedAt: revision, updatedBy: actorId } })

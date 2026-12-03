@@ -144,8 +144,15 @@ describe('"Usar como limiar": limiar, histórico e auditoria numa gravação só
     expect(stored().auditOutbox).toHaveLength(1)
   })
 
-  it('F16: duas primeiras aplicações concorrentes sem documento salvo — nenhuma sobrescreve a outra', async () => {
-    state.settings = uniqueFeature(memoryModel())
+  it('F16: duas primeiras aplicações concorrentes sem documento salvo e SEM o índice de `feature` — um documento só, nenhuma sobrescreve a outra', async () => {
+    // Só a unicidade do `_id` (que o Mongo sempre garante): o índice único de `feature` ainda não existe.
+    const model = memoryModel()
+    const create = model.create
+    model.create = async (doc: Record<string, unknown>) => {
+      if (doc._id !== undefined && model.docs.some((item) => String(item._id) === String(doc._id))) throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 })
+      return create(doc)
+    }
+    state.settings = model
     await Promise.all([applyCalibrationThreshold('c1', 60, 'triage', 'local'), applyCalibrationThreshold('c2', 85, 'review', 'local')])
     expect(state.settings.docs).toHaveLength(1)
     expect(stored().defaults).toMatchObject({ triage: { threshold: 60 }, review: { threshold: 85 } })

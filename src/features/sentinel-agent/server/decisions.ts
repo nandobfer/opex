@@ -22,11 +22,15 @@ const duration = (doc: { startedAt: Date; finishedAt: Date | null }) => (doc.fin
 const actorId = () => getLocalUser().id
 
 /** Contadores no próprio documento da mesa (motivo da espera em "Trabalhos em andamento"). */
-async function syncPending(workbenchId: string, pending: { decisions?: number; deviations?: number }): Promise<void> {
-    await setSentinelCounters(workbenchId, {
-        ...(pending.decisions !== undefined ? { pendingDecisions: pending.decisions } : {}),
-        ...(pending.deviations !== undefined ? { pendingDeviations: pending.deviations } : {}),
-    })
+async function syncPending(workbenchId: string, pending: { decisions?: number; deviations?: number }, planVersion?: number): Promise<void> {
+    await setSentinelCounters(
+        workbenchId,
+        {
+            ...(pending.decisions !== undefined ? { pendingDecisions: pending.decisions } : {}),
+            ...(pending.deviations !== undefined ? { pendingDeviations: pending.deviations } : {}),
+        },
+        planVersion,
+    )
 }
 
 export function toTriageDto(doc: ISentinelTriage): SentinelTriageDto {
@@ -175,11 +179,12 @@ export async function implementBlockFor(workbenchId: string, planVersion: number
     return implementBlock(decisionCounts(triage.items ?? []))
 }
 
-async function assertStage(workbenchId: string, stage: "plan_review" | "sentinel_blocked"): Promise<{ taskCode: string }> {
-    const workbench = await AgenticWorkbench.findById(workbenchId).select({ stage: 1, taskCode: 1, pendingTurn: 1 }).lean()
+async function assertStage(workbenchId: string, stage: "plan_review" | "sentinel_blocked"): Promise<{ taskCode: string; planVersion: number }> {
+    const workbench = await AgenticWorkbench.findById(workbenchId).select({ stage: 1, taskCode: 1, pendingTurn: 1, "plans.version": 1 }).lean()
     if (!workbench) throw new DomainError(404, "Mesa de trabalho não encontrada", "WORKBENCH_NOT_FOUND")
     if (workbench.stage !== stage || workbench.pendingTurn) throw new DomainError(409, stage === "plan_review" ? "As decisões só podem ser respondidas com o plano pronto" : "Os desvios só podem ser respondidos com a mesa aguardando a decisão", "SENTINEL_NOT_AWAITING")
-    return { taskCode: workbench.taskCode }
+    const planVersion = Math.max(0, ...(workbench.plans ?? []).map((plan) => plan.version))
+    return { taskCode: workbench.taskCode, planVersion }
 }
 
 /** Responde uma decisão do plano (só a triagem mais recente, com a mesa em "Plano pronto"). */
@@ -189,7 +194,9 @@ export async function answerDecision(triageId: string, decisionId: string, input
     if (!triage) throw new DomainError(404, "Triagem não encontrada", "SENTINEL_TRIAGE_NOT_FOUND")
     const latest = await latestTriage(triage.workbenchId)
     if (!latest || String(latest._id) !== triageId || triage.state !== "done" || triage.outcome === "applied") throw new DomainError(409, "Esta triagem não é mais a vigente: atualize a mesa", "SENTINEL_TRIAGE_STALE")
-    const { taskCode } = await assertStage(triage.workbenchId, "plan_review")
+    const { taskCode, planVersion } = await assertStage(triage.workbenchId, "plan_review")
+    // F18: a triagem precisa ser da versão vigente — uma versão nova sem triagem deixa a anterior só para leitura.
+    if (triage.planVersion !== planVersion) throw new DomainError(409, "Esta triagem é de uma versão anterior do plano: atualize a mesa", "SENTINEL_TRIAGE_STALE")
     const items: PlanItem[] = triage.items ?? []
     const item = items.find((entry) => entry.decision?.id === decisionId)
     const decision = item?.decision
@@ -202,7 +209,8 @@ export async function answerDecision(triageId: string, decisionId: string, input
     const answer = { optionIds: decision.kind === "free" ? [] : input.optionIds, otherText: decision.kind === "free" ? null : input.otherText, freeText: decision.kind === "free" ? input.freeText : null, source: "owner" as const, answeredAt: new Date().toISOString() }
     const next = items.map((entry) => (entry.id === item.id ? { ...entry, decision: { ...decision, answer, status: "answered" as const } } : entry))
     await SentinelTriage.updateOne({ _id: triage._id }, { $set: { items: next } })
-    await syncPending(triage.workbenchId, { decisions: decisionCounts(next).pending })
+    // O contador só é gravado se a versão ainda é a da triagem (uma versão nova pode chegar no meio).
+    await syncPending(triage.workbenchId, { decisions: decisionCounts(next).pending }, triage.planVersion)
     await recordAudit({ userId: actorId(), entidade: SENTINEL_AUDIT_ENTITY, entidadeId: triageId, acao: AcaoAuditoria.ATUALIZAR, antes: { tarefa: taskCode, decisao: decision.question, resposta: before }, depois: { tarefa: taskCode, decisao: decision.question, resposta: decisionAnswerText({ ...decision, answer }) } })
     await publish(triage.workbenchId, "triage", triageId)
     return toTriageDto({ ...triage, items: next })

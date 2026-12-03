@@ -438,7 +438,9 @@ comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre v
   consumida na mesma gravação que leva a versão nova a Plano pronto sem triagem; uma triagem religada depois não
   implementa sozinha (F2). Na mesma gravação, o contador de decisões pendentes (`sentinel.pendingDecisions`) zera: as
   decisões eram da versão anterior (só leitura), e Trabalhos em andamento não anuncia decisão pendente na versão nova;
-  a avaliação anterior fica no histórico (F18).
+  a avaliação anterior fica no histórico (F18). Uma resposta a um card só é aceita se a triagem for da versão vigente do
+  plano (senão 409 `SENTINEL_TRIAGE_STALE`), e o contador gravado pela resposta é condicionado à mesma versão
+  (`setSentinelCounters` com `planVersion`): uma aba antiga não devolve as pendências da v1 à v2.
 - **Leitura da configuração** (`loadSentinelSettings`): o documento salvo vai direto para `withSentinelDefaults`, sem
   antes receber os blocos `triage`/`review` vazios dos valores iniciais — é isso que faz a configuração única antiga
   valer para as duas execuções (critério 7, F7).
@@ -571,8 +573,9 @@ em nenhuma mesa**, e compara com o que aconteceu:
   `settings.settingsRevision`, que só avança quando a configuração muda — salvar ou aplicar um limiar — e não quando a
   fila de auditoria anda): se a configuração mudou desde então (outra aba ou "Usar como limiar"), responde 409
   `SENTINEL_SETTINGS_STALE` e não desfaz a mudança; o dono recarrega e refaz (F17). A primeira gravação, sem documento,
-  só insere (chave única de `feature`): duas primeiras gravações simultâneas não se sobrescrevem — a perdedora relê e
-  refaz sobre o documento inserido (F16). A gravação parte da mesma leitura do carregamento (`readSentinelDocument`): a configuração única antiga
+  só insere, com um `_id` determinístico (`SENTINEL_SETTINGS_ID`, derivado do nome da feature), cuja unicidade o Mongo
+  garante mesmo antes de o índice único de `feature` existir: duas primeiras gravações simultâneas não se sobrescrevem
+  nem duplicam o documento — a perdedora relê e refaz sobre o inserido (F16). A gravação parte da mesma leitura do carregamento (`readSentinelDocument`): a configuração única antiga
   continua com o redator, a nota e os fallbacks, e um documento salvo que não pôde ser interpretado não é regravado
   (409 `SENTINEL_SETTINGS_UNREADABLE`; a fila espera). A tela mostra as sugestões e o aplicado de cada execução
   (`appliedThresholds` do DTO: o histórico da configuração e, antes dele, os campos `appliedThresholds`/
