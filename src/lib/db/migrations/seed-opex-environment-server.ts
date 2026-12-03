@@ -50,7 +50,7 @@ export async function seedOpexEnvironmentServer(): Promise<"created" | "exists">
     if (await EnvironmentServer.exists({ kind: "opex" })) return "exists"
     const [integration, state] = await Promise.all([
         Integration.findOne({ integrationId: "ai_opencode" }).lean() as Promise<{ publicValues?: Record<string, unknown>; secretValues?: Record<string, unknown> } | null>,
-        EnvironmentsState.findOne({ key: "default" }).lean<{ settings?: Record<string, unknown> | null }>(),
+        EnvironmentsState.findOne({ key: "default" }).lean<{ settings?: Record<string, unknown> | null; builder?: Record<string, unknown> | null; builderPending?: unknown; builderLastAction?: unknown }>(),
     ])
     const values = integration?.publicValues ?? {}
     const host = text(values.sshHost) ?? hostOfUrl(text(values.baseUrl))
@@ -76,6 +76,10 @@ export async function seedOpexEnvironmentServer(): Promise<"created" | "exists">
             identityRevision: 0,
             lastTest: null,
             settings: legacySettings(state?.settings),
+            // OPE-242: o builder passa a ser por servidor (o de `environments_state` vira o do Servidor do Opex).
+            builder: state?.builder ?? null,
+            builderPending: (state?.builderPending as IEnvironmentServer["builderPending"]) ?? null,
+            builderLastAction: (state?.builderLastAction as IEnvironmentServer["builderLastAction"]) ?? null,
             createdAt: now,
             updatedAt: now,
         })

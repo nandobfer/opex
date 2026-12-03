@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   saveBuilder: vi.fn(),
   builderAction: vi.fn(),
   updateServer: vi.fn(async (_id: string, input: Record<string, unknown>) => ({ ...SERVER, name: input.name, host: input.host, hostFingerprint: input.hostFingerprint, settings: input.settings })),
+  runServerCommand: vi.fn(async () => ({ servidor: 'Produção', codigo: 0, duracaoMs: 5, saida: 'ok', cortada: false })),
 }))
 
 vi.mock('@/features/environments/server/settings', () => ({
@@ -24,6 +25,8 @@ vi.mock('@/features/environments/server/servers', () => ({
   getServer: async () => SERVER,
   loadOpexServerDoc: async () => ({ _id: 'srv-opex' }),
   updateServer: mocks.updateServer,
+  resolveServerRef: async (ref: string) => (ref.toLowerCase() === 'opex' ? { _id: 'srv-opex', kind: 'opex', name: 'Servidor do Opex' } : { _id: 'a'.repeat(24), kind: 'custom', name: 'Produção' }),
+  runServerCommand: mocks.runServerCommand,
 }))
 const SERVER = {
   id: 'srv-opex',
@@ -132,9 +135,9 @@ describe('ferramentas do Agente Opex para os ambientes', () => {
 
     expect(await run('get_environments_builder', {})).toMatchObject({ nome: 'limited-builder', gerenciado: false, estado: 'No ar', limitesAplicados: 'RAM 24 GiB · swap +16 GiB · 6 CPUs', sugestaoParaGerenciar: saved })
     await run('configure_environments_builder', { memoryGb: 16, cpus: null })
-    expect(mocks.saveBuilder).toHaveBeenCalledWith({ ...saved, memoryGb: 16, cpus: null }, 'local')
+    expect(mocks.saveBuilder).toHaveBeenCalledWith({ ...saved, memoryGb: 16, cpus: null }, 'local', 'host-runner', null)
     await run('delete_environments_builder', { force: true })
-    expect(mocks.builderAction).toHaveBeenCalledWith({ action: 'delete', confirm: true, force: true }, 'local')
+    expect(mocks.builderAction).toHaveBeenCalledWith({ action: 'delete', confirm: true, force: true }, 'local', 'host-runner', null)
 
     for (const name of ['stop_environments_builder', 'recreate_environments_builder', 'delete_environments_builder']) expect(find(name).risk).toBe('destructive')
     for (const name of ['configure_environments_builder', 'delete_environments_builder']) expect(needsConfirmation(find(name) as never)).toBe(true)
@@ -151,9 +154,9 @@ describe('ferramentas do Agente Opex para os ambientes', () => {
     const { DomainError } = await import('@/lib/api/route')
     mocks.builderAction.mockRejectedValue(new DomainError(409, 'Há um build em andamento', 'BUILDER_BUILD_RUNNING'))
     await expect(run('stop_environments_builder', {})).rejects.toMatchObject({ code: 'BUILDER_BUILD_RUNNING' })
-    expect(mocks.builderAction).toHaveBeenCalledWith({ action: 'stop', confirm: false, force: false }, 'local')
+    expect(mocks.builderAction).toHaveBeenCalledWith({ action: 'stop', confirm: false, force: false }, 'local', 'host-runner', null)
     await expect(run('delete_environments_builder', {})).rejects.toMatchObject({ code: 'BUILDER_BUILD_RUNNING' })
-    expect(mocks.builderAction).toHaveBeenLastCalledWith({ action: 'delete', confirm: true, force: false }, 'local')
+    expect(mocks.builderAction).toHaveBeenLastCalledWith({ action: 'delete', confirm: true, force: false }, 'local', 'host-runner', null)
   })
 
   it('lista agrupada por máquina com estado, versão e serviços no ar', async () => {
@@ -379,5 +382,53 @@ describe('OPE-241: servidores pelas ferramentas', () => {
 
   it('chave pública pela ferramenta é recusada com a mensagem', async () => {
     await expect(run('update_environments_settings', { privateKey: ED25519_PUBLIC })).rejects.toThrow(/\.pub/)
+  })
+})
+
+describe('OPE-242: servidores pelas ferramentas dos ambientes', () => {
+  const REMOTE = 'a'.repeat(24)
+
+  it('mover para outro servidor leva o servidor e a escolha da origem; o resumo da confirmação diz a escolha', async () => {
+    const summary = (find('move_environment').summarize as (input: unknown) => string)({ environment: 'loja', buildOn: 'server', runOn: 'server', server: 'Produção', originCleanup: 'delete' })
+    expect(summary).toContain('para o servidor Produção')
+    expect(summary).toContain('apagar os volumes e a pasta no servidor de origem')
+    await run('move_environment', { environment: 'loja', buildOn: 'server', runOn: 'server', server: 'Produção', originCleanup: 'keep', originServer: 'opex' })
+    expect(mocks.runEnvironmentAction).toHaveBeenCalledWith('e1', { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: REMOTE }, 'local', 'host-runner', expect.anything())
+    expect(find('move_environment').input.parse({ environment: 'loja', buildOn: 'server', runOn: 'server' })).toBeTruthy()
+  })
+
+  it('a descrição do mover e do deploy manda perguntar ao dono sobre a origem', () => {
+    for (const name of ['move_environment', 'deploy_environment']) expect((find(name) as unknown as { description: string }).description).toMatch(/pergunte ao dono|PERGUNTE ao dono/i)
+  })
+
+  it('deploy repassa a escolha da origem (troca de servidor salva no Editar)', async () => {
+    await run('deploy_environment', { environment: 'loja', originCleanup: 'delete', originServer: 'opex', server: 'Produção' })
+    expect(mocks.runEnvironmentAction).toHaveBeenCalledWith('e1', { action: 'deploy', ref: '', originCleanup: 'delete', expectedOriginServerId: null, expectedServerId: REMOTE }, 'local', 'host-runner', expect.anything())
+    // F3: a escolha sem a origem que o dono viu não vale.
+    mocks.runEnvironmentAction.mockClear()
+    await expect(run('deploy_environment', { environment: 'loja', originCleanup: 'delete' })).rejects.toMatchObject({ code: 'ENVIRONMENT_ORIGIN_CHOICE_REQUIRED' })
+    expect(mocks.runEnvironmentAction).not.toHaveBeenCalled()
+  })
+
+  it('criar num servidor pelo nome; "opex" grava sem servidor (o padrão)', async () => {
+    await run('create_environment', { name: 'Nova', centralId: 'c1', server: 'Produção', codeDelivery: 'clone' })
+    expect(mocks.createEnvironment).toHaveBeenLastCalledWith(expect.objectContaining({ serverId: REMOTE, codeDelivery: 'clone' }), 'local')
+    await run('create_environment', { name: 'Outra', centralId: 'c1', server: 'opex' })
+    expect(mocks.createEnvironment).toHaveBeenLastCalledWith(expect.objectContaining({ serverId: null }), 'local')
+  })
+
+  it('run_server_command: destrutiva, pede confirmação e chama o serviço com o servidor e o prazo', async () => {
+    const tool = find('run_server_command')
+    expect(tool.risk).toBe('destructive')
+    expect(needsConfirmation(tool as never)).toBe(true)
+    const result = await run('run_server_command', { server: 'Produção', command: 'docker ps' })
+    expect(mocks.runServerCommand).toHaveBeenCalledWith('Produção', 'docker ps', 120, 'local')
+    expect(result).toMatchObject({ servidor: 'Produção', saida: 'ok' })
+  })
+
+  it('o builder de outro servidor pelo `server`', async () => {
+    mocks.builderStatus.mockResolvedValue({ config: null, suggested: { name: 'b', memoryGb: null, cpus: null, swapGb: null, useAsDefault: false, allowNetworkHost: false }, status: 'running', notices: [] })
+    await run('get_environments_builder', { server: 'Produção' }).catch(() => undefined)
+    expect(mocks.builderStatus).toHaveBeenCalledWith('host-runner', REMOTE)
   })
 })

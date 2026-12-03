@@ -1,5 +1,4 @@
 import { urlFilterCodecs, type UrlFilterSchema } from "@/hooks/useUrlFilters"
-import { MACHINES, type Machine } from "./schemas"
 import type { EnvironmentDto, UnmanagedProjectDto } from "./types"
 import { healthOf, type EnvironmentHealth } from "./view"
 
@@ -13,7 +12,10 @@ export const ORIGIN_LABELS: Record<EnvironmentOrigin, string> = { central: "Cent
 
 export interface EnvironmentFilters {
     q: string
-    machines: Machine[]
+    /**
+     * "Máquina" (OPE-242): ids dos servidores e `pc`. O valor antigo `server` (links salvos) vale como o Servidor do Opex.
+     */
+    machines: string[]
     healths: EnvironmentHealth[]
     origins: EnvironmentOrigin[]
 }
@@ -22,7 +24,7 @@ export const DEFAULT_ENVIRONMENT_FILTERS: EnvironmentFilters = { q: "", machines
 
 export const ENVIRONMENT_FILTER_SCHEMA: UrlFilterSchema<EnvironmentFilters> = {
     q: urlFilterCodecs.string(),
-    machines: urlFilterCodecs.strings<Machine>(MACHINES),
+    machines: urlFilterCodecs.strings(),
     healths: urlFilterCodecs.strings<EnvironmentHealth>(ENVIRONMENT_HEALTHS),
     origins: urlFilterCodecs.strings<EnvironmentOrigin>(ENVIRONMENT_ORIGINS),
 }
@@ -74,18 +76,28 @@ const unmanagedHealth = (project: UnmanagedProjectDto): EnvironmentHealth => (!p
  * máquina, a situação e a origem: E entre os filtros, OU dentro de cada um. "Não gerenciado" vale para a
  * lista dos não gerenciados; as outras origens, para os ambientes.
  */
-export function filterEnvironmentList(list: { items: readonly EnvironmentDto[]; unmanaged: readonly UnmanagedProjectDto[] }, filters: EnvironmentFilters): { items: EnvironmentDto[]; unmanaged: UnmanagedProjectDto[] } {
+/** Os valores do filtro Máquina com o legado `server` trocado pelo id do Servidor do Opex (OPE-242). */
+export function normalizeMachineFilter(values: readonly string[], opexId: string | null): string[] {
+    return [...new Set(values.map((value) => (value === "server" ? (opexId ?? value) : value)))]
+}
+
+/** Onde o item roda, no vocabulário do filtro: `pc` ou o id do servidor (sem id = o Servidor do Opex). */
+const placeOf = (runOn: string, serverId: string | null | undefined, opexId: string | null) => (runOn === "pc" ? "pc" : (serverId ?? opexId ?? "server"))
+
+export function filterEnvironmentList(list: { items: readonly EnvironmentDto[]; unmanaged: readonly UnmanagedProjectDto[] }, filters: EnvironmentFilters, opexId: string | null = null): { items: EnvironmentDto[]; unmanaged: UnmanagedProjectDto[] } {
     const origins = new Set(filters.origins)
     const managedOrigins = filters.origins.filter((origin) => origin !== "unmanaged")
+    const machines = normalizeMachineFilter(filters.machines, opexId)
     const items = list.items.filter((env) => {
         if (origins.size && !managedOrigins.includes(env.source.kind)) return false
-        if (filters.machines.length && !filters.machines.includes(env.deployedOn?.runOn ?? env.runOn)) return false
+        const located = env.deployedOn ? env.deployedOn.serverId : env.serverId
+        if (machines.length && !machines.includes(placeOf(env.deployedOn?.runOn ?? env.runOn, located, opexId))) return false
         if (filters.healths.length && !filters.healths.includes(healthOf(env))) return false
         return matches(envSearchable(env), filters.q)
     })
     const unmanaged = list.unmanaged.filter((project) => {
         if (origins.size && !origins.has("unmanaged")) return false
-        if (filters.machines.length && !filters.machines.includes(project.machine)) return false
+        if (machines.length && !machines.includes(placeOf(project.machine, project.serverId, opexId))) return false
         if (filters.healths.length && !filters.healths.includes(unmanagedHealth(project))) return false
         return matches(unmanagedSearchable(project), filters.q)
     })

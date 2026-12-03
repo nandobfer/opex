@@ -2,7 +2,7 @@ import { Schema, model, models, type Model, type Types } from "mongoose"
 import { dbConnect } from "@/lib/db"
 import type { EncryptedSecret } from "@/lib/crypto/secretBox"
 import { DEPLOY_TTL_SECONDS } from "../constants"
-import type { ComposeOverrides, EnvironmentLimits, EnvironmentSource, EnvironmentsSettings, Machine } from "../schemas"
+import type { CodeDelivery, ComposeOverrides, EnvironmentLimits, EnvironmentSource, EnvironmentsSettings, Machine, OriginCleanup } from "../schemas"
 import type { ServerAuthKind, ServerKind } from "../server-schemas"
 import type { DeployKind, DeployStatus } from "../types"
 
@@ -27,7 +27,20 @@ export interface IEnvironment {
     composeOverrides?: ComposeOverrides | null
     /** Ajustes gravados no override do último deploy com sucesso. */
     deployedComposeOverrides?: ComposeOverrides | null
-    deployedOn: { buildOn: Machine; runOn: Machine } | null
+    /** Onde o ambiente está de fato (`serverId` ausente/`null` = Servidor do Opex; OPE-242). */
+    deployedOn: { buildOn: Machine; runOn: Machine; serverId?: string | null } | null
+    /**
+     * Origem de um mover entre servidores que ainda não foi retirada (OPE-242): o destino subiu, mas o deploy falhou antes
+     * de derrubar a origem. O próximo deploy a derruba (e pergunta o que fazer com os dados de lá); `null` = nenhuma.
+     */
+    pendingOrigin?: { serverId: string | null; runOn: Machine } | null
+    /**
+     * Volumes do ambiente registrados num servidor antes de derrubá-lo num mover (OPE-242, F10): `server` é a chave do
+     * servidor (`opex` = o Servidor do Opex). O retorno reconhece esses volumes legados (sem o label do Opex).
+     */
+    ownedVolumes?: { server: string; name: string; createdAt: string }[]
+    /** Revis00e3o de `ownedVolumes` (grava00e700e3o condicionada; ausente = nunca gravada). */
+    ownedVolumesRev?: number | null
     deployedRef: string | null
     deployedCommit: string | null
     /** Versão do `package.json` do código do último deploy com sucesso. */
@@ -35,11 +48,10 @@ export interface IEnvironment {
     /** Compose gerenciado: revisão implantada no último deploy com sucesso. */
     deployedComposeVersion?: number | null
     lastDeployId: string | null
-    /**
-     * Servidor do ambiente (OPE-241; ausente/`null` = o Servidor do Opex). Nesta parte é só lido; a escolha do
-     * servidor no ambiente vem com a OPE-242.
-     */
+    /** Servidor do ambiente (OPE-242; ausente/`null` = o Servidor do Opex). */
     serverId?: string | null
+    /** Central em servidor remoto (OPE-242): transferir o código pelo Opex (padrão) ou clonar no servidor. */
+    codeDelivery?: CodeDelivery | null
     createdAt: Date
     updatedAt: Date
 }
@@ -78,6 +90,17 @@ export interface IEnvironmentServer {
     lastTest: { ok: boolean; at: Date; code: string | null; message: string; docker: string | null; compose: string | null } | null
     /** Pasta base, porta do registry, tags mantidas e endereço dos links (antes em Ambientes › Configurações). */
     settings: EnvironmentsSettings
+    /** Builder do buildx deste servidor (`environmentsBuilderSchema`; OPE-242); `null` = não gerenciado. */
+    builder?: Record<string, unknown> | null
+    /** Recriação com `--keep-state` adiada até o build em andamento neste servidor terminar. */
+    builderPending?: { requestedAt: Date; reason: string } | null
+    /**
+     * Tentativa que tomou a pendência (OPE-242, F15): só ela pode devolvê-la. Apagar o builder ou um pedido novo a invalida
+     * (`null`), e a pendência cancelada não volta.
+     */
+    builderPendingClaim?: string | null
+    /** Última ação no builder deste servidor. */
+    builderLastAction?: { action: string; ok: boolean; message: string; at: Date } | null
     createdAt: Date
     updatedAt: Date
 }
@@ -117,8 +140,19 @@ export interface IEnvironmentDeploy {
      * só é retomado nele. `null`/ausente = deploy anterior ao SSH direto (ou com executor próprio).
      */
     serverDestination?: string | null
+    /** Servidor de destino (OPE-242; `null`/ausente = Servidor do Opex). */
+    serverId?: string | null
+    /** Mover entre servidores: o servidor de origem, o destino SSH dele e a escolha sobre os volumes e a pasta lá. */
+    fromServerId?: string | null
+    fromServerDestination?: string | null
+    originCleanup?: OriginCleanup | null
     /** Compose gerenciado: revisão gravada na pasta por este deploy. */
     composeVersion?: number | null
+    /**
+     * Deploy parado por volumes do projeto sem dono no destino (OPE-242, F10): o servidor e os volumes (nome e criação) que
+     * o dono pode vincular ao ambiente ("Vincular volumes").
+     */
+    unclaimedVolumes?: { id?: string; serverId: string | null; server: string; serverName?: string; volumes: { name: string; createdAt: string }[] } | null
 }
 
 /** Revisão do compose gerenciado (OPE-191): nunca é sobrescrita; a vigente é a de maior `version`. */
@@ -156,6 +190,10 @@ export interface DeployCheckpoint {
     overrides?: ComposeOverrides | null
     /** Serviços com imagem própria buscados antes de subir (build e execução na mesma máquina). */
     pullServices?: string[]
+    /** Mover entre servidores (OPE-242): servidor de origem (`null` = Servidor do Opex) e a escolha sobre os dados de lá. */
+    fromServerId?: string | null
+    fromServerChange?: boolean
+    originCleanup?: OriginCleanup | null
 }
 
 export interface IEnvironmentsState {
@@ -185,12 +223,16 @@ const environmentSchema = new Schema<IEnvironment>(
         composeOverrides: { type: Schema.Types.Mixed, default: null },
         deployedComposeOverrides: { type: Schema.Types.Mixed, default: null },
         deployedOn: { type: Schema.Types.Mixed, default: null },
+        pendingOrigin: { type: Schema.Types.Mixed, default: null },
+        ownedVolumes: { type: Schema.Types.Mixed, default: [] },
+        ownedVolumesRev: { type: Number },
         deployedRef: { type: String, default: null },
         deployedCommit: { type: String, default: null },
         deployedVersion: { type: String, default: null },
         deployedComposeVersion: { type: Number, default: null },
         lastDeployId: { type: String, default: null },
         serverId: { type: String, default: undefined },
+        codeDelivery: { type: String, default: undefined },
         createdAt: { type: Date, default: () => new Date() },
         updatedAt: { type: Date, default: () => new Date() },
     },
@@ -214,6 +256,10 @@ const serverSchema = new Schema<IEnvironmentServer>(
         identityRevision: { type: Number, default: 0 },
         lastTest: { type: Schema.Types.Mixed, default: null },
         settings: { type: Schema.Types.Mixed, required: true },
+        builder: { type: Schema.Types.Mixed, default: null },
+        builderPending: { type: Schema.Types.Mixed, default: null },
+        builderPendingClaim: { type: String, default: null },
+        builderLastAction: { type: Schema.Types.Mixed, default: null },
         createdAt: { type: Date, default: () => new Date() },
         updatedAt: { type: Date, default: () => new Date() },
     },
@@ -245,7 +291,12 @@ const deploySchema = new Schema<IEnvironmentDeploy>(
         checkpoint: { type: Schema.Types.Mixed, default: null },
         notifyOpexSessionId: { type: String, default: null },
         serverDestination: { type: String, default: null },
+        serverId: { type: String, default: null },
+        fromServerId: { type: String, default: null },
+        fromServerDestination: { type: String, default: null },
+        originCleanup: { type: String, default: null },
         composeVersion: { type: Number, default: null },
+        unclaimedVolumes: { type: Schema.Types.Mixed, default: null },
     },
     { collection: "environment_deploys", versionKey: false },
 )

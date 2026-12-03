@@ -14,6 +14,7 @@ import type { PortalEnvironmentDto } from "../types"
 import { EnvironmentCardSkeleton } from "../components/card/EnvironmentCardSkeleton"
 import { ENV_CARD_LIST_CLASS } from "../components/card/environment-card-layout"
 import { usePortLinkHost } from "../components/card/usePortLinkHost"
+import { portLinkHost } from "../container-ports"
 import { PortalEnvironmentCard } from "./PortalEnvironmentCard"
 import { usePortalEnvironmentAction, usePortalEnvironments, usePortalEnvironmentsRealtime } from "./hooks"
 
@@ -32,7 +33,9 @@ export function ClienteAmbientesPage() {
     const reduced = useReducedMotion()
     const [confirm, setConfirm] = useState<{ env: PortalEnvironmentDto; action: PortalEnvironmentAction } | null>(null)
     const items = query.data ?? []
-    const linkHost = usePortLinkHost(items[0]?.portLinkHost)
+    const pageHost = usePortLinkHost(null)
+    // Host dos links por ambiente (OPE-242): o configurado do servidor dele; num remoto sem endereço público, sem link.
+    const linkHostOf = (env: PortalEnvironmentDto) => (env.portLinks === false ? "" : portLinkHost(env.portLinkHost, pageHost))
 
     const request = (env: PortalEnvironmentDto, next: PortalEnvironmentAction) => {
         if (CONFIRM[next]) setConfirm({ env, action: next })
@@ -63,7 +66,7 @@ export function ClienteAmbientesPage() {
                     <AnimatePresence initial={false}>
                         {items.map((env) => (
                             <motion.div key={env.id} initial={reduced ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={reduced ? { opacity: 0 } : { opacity: 0, y: -6 }} transition={{ duration: 0.18 }}>
-                                <PortalEnvironmentCard env={env} isAdmin={isAdmin} linkHost={linkHost} pending={action.isPending && action.variables?.id === env.id} onAction={(next) => request(env, next)} />
+                                <PortalEnvironmentCard env={env} isAdmin={isAdmin} linkHost={linkHostOf(env)} pending={action.isPending && action.variables?.id === env.id} onAction={(next) => request(env, next)} />
                             </motion.div>
                         ))}
                     </AnimatePresence>

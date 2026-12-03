@@ -18,7 +18,7 @@ import { useSaveEnvironmentServer } from "./useEnvironmentServers"
  * outro lugar, o salvar (Novo volta para a lista; Editar fica na página com o aviso "Salvo") e o salto até a
  * primeira seção com erro. Os segredos começam vazios e voltam a vazio depois de salvar.
  */
-export function useServerEditor(server: EnvironmentServerDto | null) {
+export function useServerEditor(server: EnvironmentServerDto | null, options: { onCreated?: (server: EnvironmentServerDto) => void } = {}) {
     const router = useRouter()
     const reduced = useReducedMotion()
     const save = useSaveEnvironmentServer(server?.id ?? null)
@@ -50,7 +50,9 @@ export function useServerEditor(server: EnvironmentServerDto | null) {
                     const next = serverFormValues(result)
                     form.reset(next)
                     if (!server) {
-                        router.push(ENVIRONMENT_SERVERS_PATH)
+                        // O painel "Novo servidor" do editor de ambiente (OPE-242) escolhe o criado; a página volta para a lista.
+                        if (options.onCreated) options.onCreated(result)
+                        else router.push(ENVIRONMENT_SERVERS_PATH)
                         return
                     }
                     session.markLoaded(result.updatedAt)

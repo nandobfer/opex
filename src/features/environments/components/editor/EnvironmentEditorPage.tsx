@@ -32,5 +32,5 @@ export function EnvironmentEditorPage({ id }: { id?: string }) {
             </EmptyState>
         )
     }
-    return <EnvironmentEditorForm key={env?.id ?? "novo"} env={env} pcAvailable={data.pcAvailable} pcReason={data.pcReason} hosts={data.hosts ?? NO_HOSTS} />
+    return <EnvironmentEditorForm key={env?.id ?? "novo"} env={env} pcAvailable={data.pcAvailable} pcReason={data.pcReason} hosts={data.hosts ?? NO_HOSTS} listServers={data.servers ?? []} githubTokenConfigured={Boolean(data.githubTokenConfigured)} />
 }

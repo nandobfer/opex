@@ -2,6 +2,8 @@ import { z } from "zod"
 import { contextSessionId, defineTool } from "./define"
 import {
     adoptInputSchema,
+    CODE_DELIVERIES,
+    ORIGIN_CLEANUPS,
     composeOverridesSchema,
     environmentsBuilderSchema,
     type BuilderAction,
@@ -17,7 +19,9 @@ import {
     serviceSchema,
     slugSchema,
     type EnvironmentInput,
+    type OriginCleanup,
 } from "@/features/environments/schemas"
+import { DomainError } from "@/lib/api/route"
 import type { IEnvironment } from "@/features/environments/server/models"
 import { environmentLimitsOf, environmentLimitsText } from "@/features/environments/resource-limits"
 import { composeOverridesText } from "@/features/environments/service-overrides"
@@ -82,6 +86,28 @@ function serverPatchSummary(input: UpdateServerInput): string {
 }
 const builderModule = () => import("@/features/environments/server/builder")
 
+/** Servidor do ambiente pelo id, nome ou "opex" (OPE-242): `null` = o Servidor do Opex; ausente = não muda. */
+const serverOption = z.string().trim().min(1).max(100).describe('Servidor do ambiente: id, nome (get_environments_settings) ou "opex" (o Servidor do Opex). Num servidor remoto, o build e a execução ficam nele.')
+async function serverIdOf(ref: string | undefined): Promise<string | null | undefined> {
+    if (ref === undefined) return undefined
+    const doc = await (await serversModule()).resolveServerRef(ref)
+    return doc.kind === "opex" ? null : String(doc._id)
+}
+const codeDelivery = z.enum(CODE_DELIVERIES).describe("Só origem central num servidor remoto: transfer = o Opex envia o código da ref (padrão); clone = o servidor clona do GitHub com a credencial do Opex (precisa do token em Integrações › GitHub)")
+const originCleanup = z
+    .enum(ORIGIN_CLEANUPS)
+    .describe("Só quando o ambiente troca de servidor: keep = os volumes e a pasta ficam no servidor de origem; delete = são apagados lá depois de o deploy no destino concluir. PERGUNTE AO DONO antes de escolher; não há padrão.")
+/** Origem confirmada pelo dono (OPE-242, F3): vai junto com `originCleanup`; o deploy só aceita se a origem ainda for ela. */
+const originServer = z.string().trim().min(1).max(100).describe('Servidor de origem que o dono confirmou (id, nome ou "opex"; o `servidor` de get_environment antes da troca, ou o de onde está no ar). Obrigatório com originCleanup: se o ambiente mudar de lugar antes, a escolha é recusada e você pergunta de novo.')
+const originText = (choice: string | undefined, from?: string) => (choice === "delete" ? ` e apagar os volumes e a pasta no servidor de origem${from ? ` (${from})` : ""}` : choice === "keep" ? ` (volumes e pasta mantidos na origem${from ? `, ${from}` : ""})` : "")
+
+/** A confirmação da origem para a ação: a escolha com a origem e o destino que o dono viu (o servidor confere). */
+async function originConfirmationOf(input: { originCleanup?: OriginCleanup; originServer?: string }, destServerId: string | null | undefined, envServerId: string | null): Promise<Record<string, unknown>> {
+    if (!input.originCleanup) return {}
+    if (!input.originServer) throw new DomainError(422, "Informe também originServer: o servidor de origem que o dono confirmou ao escolher o que fazer com os volumes e a pasta.", "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED")
+    return { originCleanup: input.originCleanup, expectedOriginServerId: (await serverIdOf(input.originServer)) ?? null, expectedServerId: destServerId === undefined ? envServerId : destServerId }
+}
+
 const BUILDER_TOOLS: Record<BuilderAction, { name: string; label: string; risk: "write" | "destructive"; description: string; summary: string }> = {
     create: { name: "create_environments_builder", label: "Criar builder", risk: "write", description: "Cria o builder do buildx do servidor com a configuração salva (quando já existe, só o levanta).", summary: "Criar o builder do servidor" },
     start: { name: "start_environments_builder", label: "Levantar builder", risk: "write", description: "Levanta o builder do buildx do servidor (o cache continua).", summary: "Levantar o builder do servidor" },
@@ -126,7 +152,19 @@ const DEPLOY_LOG_LINES_DEFAULT = 80
 
 /** Valores do formulário a partir do ambiente salvo (variáveis com valor vazio = mantém o salvo). */
 function inputOf(env: IEnvironment): EnvironmentInput {
-    return { name: env.name, slug: env.slug, source: env.source, env: env.env.map((item) => ({ key: item.key, value: "" })), ports: env.ports, healthUrl: env.healthUrl ?? "", buildOn: env.buildOn, runOn: env.runOn, limits: env.limits ?? null, composeOverrides: env.composeOverrides ?? null }
+    return {
+        name: env.name,
+        slug: env.slug,
+        source: env.source,
+        env: env.env.map((item) => ({ key: item.key, value: "" })),
+        ports: env.ports,
+        healthUrl: env.healthUrl ?? "",
+        buildOn: env.buildOn,
+        runOn: env.runOn,
+        limits: env.limits ?? null,
+        composeOverrides: env.composeOverrides ?? null,
+        ...(env.codeDelivery ? { codeDelivery: env.codeDelivery } : {}),
+    }
 }
 
 const tool = <I>(def: Omit<Parameters<typeof defineTool<I>>[0], "group">) => defineTool<I>({ ...def, group: "environments" })
@@ -148,6 +186,8 @@ const createInput = z.object({
     runOn: machine.optional().describe("Onde executar (padrão server)"),
     limits: limits.optional(),
     composeOverrides: composeOverrides.optional(),
+    server: serverOption.optional().describe('Servidor do ambiente (padrão: "opex"). Num servidor remoto, build e execução ficam nele.'),
+    codeDelivery: codeDelivery.optional(),
 })
 
 const updateInput = z.object({
@@ -171,6 +211,8 @@ const updateInput = z.object({
     runOn: machine.optional(),
     limits: limits.optional(),
     composeOverrides: composeOverrides.nullable().optional().describe("Ajustes dos serviços (substitui os salvos; null = sem ajustes)"),
+    server: serverOption.optional().describe("Troca o servidor: o próximo deploy move o ambiente (e exige originCleanup, perguntado ao dono). Adotado não troca."),
+    codeDelivery: codeDelivery.optional(),
 })
 type UpdateInput = z.infer<typeof updateInput>
 
@@ -242,6 +284,8 @@ export const environmentTools = [
                 limits: input.limits ?? null,
                 // Sem ambiente salvo, `[valor oculto]` não tem o que manter: recusa com o que fazer (OPE-211).
                 composeOverrides: restoreHiddenOverrides(input.composeOverrides ?? null, null),
+                serverId: (await serverIdOf(input.server)) ?? null,
+                ...(input.codeDelivery ? { codeDelivery: input.codeDelivery } : {}),
             })
             const env = await (await service()).createEnvironment(parsed, context.actorId)
             return { id: String(env._id), slug: env.slug, nome: env.name, criado: true, ...(managed ? { compose: "v1" } : {}), proximoPasso: "Implante com deploy_environment quando o usuário pedir." }
@@ -263,9 +307,12 @@ export const environmentTools = [
         execute: async (input, context) => {
             const saved = await resolve(input.environment)
             const current = inputOf(saved)
-            const next = environmentInputSchema.parse(
-                mergeEnvironmentPatch(current, { name: input.name, slug: input.slug, source: sourcePatch(current.source, input), env: input.env, ports: input.ports, healthUrl: input.healthUrl, buildOn: input.buildOn, runOn: input.runOn, limits: input.limits, composeOverrides: input.composeOverrides }),
-            )
+            const serverId = await serverIdOf(input.server)
+            const next = environmentInputSchema.parse({
+                ...mergeEnvironmentPatch(current, { name: input.name, slug: input.slug, source: sourcePatch(current.source, input), env: input.env, ports: input.ports, healthUrl: input.healthUrl, buildOn: input.buildOn, runOn: input.runOn, limits: input.limits, composeOverrides: input.composeOverrides }),
+                ...(serverId !== undefined ? { serverId } : {}),
+                ...(input.codeDelivery ? { codeDelivery: input.codeDelivery } : {}),
+            })
             const env = await (await service()).updateEnvironment(String(saved._id), next, context.actorId)
             return { id: String(env._id), slug: env.slug, atualizado: true, variaveis: env.env.map((item) => item.key), limites: environmentLimitsText(environmentLimitsOf(env.limits)), ajustesDosServicos: composeOverridesText(env.composeOverrides) || "sem ajustes" }
         },
@@ -288,15 +335,16 @@ export const environmentTools = [
         label: "Deploy/Redeploy",
         risk: "destructive",
         description:
-            "Implanta (ou reimplanta) o ambiente em segundo plano. Sem `ref`, usa a ref salva da central (\"Última de <ref>\"); com `ref`, outra branch, tag ou commit (só origem central; adotado refaz o build da pasta; compose gerenciado implanta a revisão vigente do compose). Volta na hora com o deployId: o resultado chega sozinho nesta conversa quando terminar — não fique consultando; use get_environment_deploy só se o usuário pedir o andamento.",
-        input: z.object({ environment, ref: refSchema.optional().describe("Outra ref (omitido = a ref salva)") }),
-        summarize: (input) => `${input.ref ? `Implantar ${input.ref} no` : "Redeploy do"} ambiente ${input.environment}`,
+            "Implanta (ou reimplanta) o ambiente em segundo plano. Sem `ref`, usa a ref salva da central (\"Última de <ref>\"); com `ref`, outra branch, tag ou commit (só origem central; adotado refaz o build da pasta; compose gerenciado implanta a revisão vigente do compose). Com o servidor trocado (trocaDeServidorPendente em get_environment), o deploy move o ambiente e exige `originCleanup`: pergunte ao dono se os volumes e a pasta ficam no servidor de origem ou são apagados lá. Volta na hora com o deployId: o resultado chega sozinho nesta conversa quando terminar — não fique consultando; use get_environment_deploy só se o usuário pedir o andamento.",
+        input: z.object({ environment, ref: refSchema.optional().describe("Outra ref (omitido = a ref salva)"), originCleanup: originCleanup.optional(), originServer: originServer.optional(), server: serverOption.optional().describe("Com originCleanup: o servidor de destino que o dono confirmou (o salvo no ambiente)") }),
+        summarize: (input) => `${input.ref ? `Implantar ${input.ref} no` : "Redeploy do"} ambiente ${input.environment}${input.server ? ` em ${input.server}` : ""}${originText(input.originCleanup, input.originServer)}`,
         execute: async (input, context) => {
             const env = await resolve(input.environment)
             if (input.ref && env.source.kind !== "central") throw new Error("Só a origem central aceita outra ref: o adotado refaz o build da pasta do projeto (com git pull, se ligado) e o compose gerenciado implanta a revisão vigente. Chame sem `ref`.")
             const { runEnvironmentAction } = await deploys()
             const { runEnvHost } = await settingsModule()
-            const result = await runEnvironmentAction(String(env._id), { action: "deploy", ref: input.ref ?? "" }, context.actorId, runEnvHost, { notifyOpexSessionId: contextSessionId(context) })
+            const confirmation = await originConfirmationOf(input, await serverIdOf(input.server), env.serverId ?? null)
+            const result = await runEnvironmentAction(String(env._id), { action: "deploy", ref: input.ref ?? "", ...confirmation }, context.actorId, runEnvHost, { notifyOpexSessionId: contextSessionId(context) })
             const ref = input.ref ?? (env.source.kind === "central" ? env.source.ref : null)
             return { deployId: result.deployId, status: "running", ref, nota: "Deploy em andamento: o resultado chega automaticamente nesta conversa quando terminar." }
         },
@@ -306,15 +354,18 @@ export const environmentTools = [
         label: "Mover ambiente",
         risk: "destructive",
         description:
-            "Troca as máquinas de build e execução e reimplanta no destino (segundo plano; o resultado chega sozinho nesta conversa). ANTES de chamar, avise o usuário: os volumes não migram (os dados do destino começam vazios) e, com portas, o ambiente fica fora do ar durante o deploy. Adotado do PC fica no PC.",
-        input: z.object({ environment, buildOn: machine, runOn: machine }),
-        summarize: (input) => `Mover o ambiente ${input.environment}: build no ${MACHINE_LABELS[input.buildOn].toLowerCase()}, execução no ${MACHINE_LABELS[input.runOn].toLowerCase()}`,
+            "Troca as máquinas de build e execução e/ou o servidor (`server`) e reimplanta no destino (segundo plano; o resultado chega sozinho nesta conversa). ANTES de chamar, avise o usuário: os volumes não migram (os dados do destino começam vazios) e, com portas, o ambiente fica fora do ar durante o deploy. Trocando de servidor, PERGUNTE ao dono se os volumes e a pasta ficam no servidor de origem (originCleanup: keep) ou são apagados lá depois do deploy (delete): é obrigatório. Num servidor remoto, build e execução ficam no servidor. Adotado do PC fica no PC; adotado não troca de servidor.",
+        input: z.object({ environment, buildOn: machine, runOn: machine, server: serverOption.optional().describe("Servidor de destino (omitido = o mesmo)"), codeDelivery: codeDelivery.optional(), originCleanup: originCleanup.optional(), originServer: originServer.optional() }),
+        summarize: (input) => `Mover o ambiente ${input.environment}${input.server ? ` para o servidor ${input.server}` : ""}: build no ${MACHINE_LABELS[input.buildOn].toLowerCase()}, execução no ${MACHINE_LABELS[input.runOn].toLowerCase()}${originText(input.originCleanup, input.originServer)}`,
         execute: async (input, context) => {
             const env = await resolve(input.environment)
             const { runEnvironmentAction } = await deploys()
             const { runEnvHost } = await settingsModule()
-            const result = await runEnvironmentAction(String(env._id), { action: "move", buildOn: input.buildOn, runOn: input.runOn }, context.actorId, runEnvHost, { notifyOpexSessionId: contextSessionId(context) })
-            return { deployId: result.deployId, status: "running", aviso: moveWarning(env, input.runOn), nota: "Mudança em andamento: o resultado chega automaticamente nesta conversa quando terminar." }
+            const serverId = await serverIdOf(input.server)
+            const action = { action: "move" as const, buildOn: input.buildOn, runOn: input.runOn, ...(serverId !== undefined ? { serverId } : {}), ...(input.codeDelivery ? { codeDelivery: input.codeDelivery } : {}), ...(await originConfirmationOf(input, serverId, env.serverId ?? null)) }
+            const result = await runEnvironmentAction(String(env._id), action, context.actorId, runEnvHost, { notifyOpexSessionId: contextSessionId(context) })
+            const change = serverId !== undefined && (serverId ?? null) !== (env.deployedOn ? (env.deployedOn.serverId ?? null) : (env.serverId ?? null))
+            return { deployId: result.deployId, status: "running", aviso: moveWarning(env, input.runOn, { change }), ...(change ? { dadosDaOrigem: input.originCleanup === "delete" ? "apagados depois do deploy" : "mantidos" } : {}), nota: "Mudança em andamento: o resultado chega automaticamente nesta conversa quando terminar." }
         },
     }),
     ...(["up", "down", "restart"] as const).map((action) => {
@@ -392,10 +443,11 @@ export const environmentTools = [
         risk: "write",
         confirmByDefault: true,
         description: "Passa a gerenciar um projeto do compose já em execução (de list_unmanaged_projects) como ambiente. Sem git, o redeploy só refaz o build; adotado do PC fica no PC.",
-        input: z.object({ machine, projectName: projectNameSchema, name: z.string().trim().min(2).max(80), slug: slugSchema.optional().describe("Omitido: sugerido pelo nome") }),
-        summarize: (input) => `Adotar o projeto ${input.projectName} (${MACHINE_LABELS[input.machine]}) como o ambiente ${input.name}`,
+        input: z.object({ machine, projectName: projectNameSchema, name: z.string().trim().min(2).max(80), slug: slugSchema.optional().describe("Omitido: sugerido pelo nome"), server: serverOption.optional().describe('Servidor onde o projeto roda (serverId de list_unmanaged_projects; padrão "opex")') }),
+        summarize: (input) => `Adotar o projeto ${input.projectName} (${MACHINE_LABELS[input.machine]}${input.server ? `, servidor ${input.server}` : ""}) como o ambiente ${input.name}`,
         execute: async (input, context) => {
-            const parsed = adoptInputSchema.parse({ ...input, slug: input.slug ?? slugify(input.name) })
+            const { server, ...rest } = input
+            const parsed = adoptInputSchema.parse({ ...rest, slug: input.slug ?? slugify(input.name), serverId: (await serverIdOf(server)) ?? null })
             const env = await (await service()).adoptProject(parsed, context.actorId)
             return { id: String(env._id), slug: env.slug, nome: env.name, adotado: true }
         },
@@ -461,8 +513,11 @@ export const environmentTools = [
         risk: "read",
         description:
             "Builder do buildx do servidor (linha Builder do servidor em /ambientes): estado (No ar, Parado, Não existe), se é o builder padrão do host, limites aplicados e salvos (RAM, swap além da RAM, CPUs), uso de CPU/RAM, build em andamento, recriação pendente e avisos. Sem configuração, mostra o builder atual do host e a sugestão para gerenciá-lo.",
-        input: z.object({}),
-        execute: async () => builderView(await (await builderModule()).getBuilderStatus()),
+        input: z.object({ server: serverOption.optional().describe('Servidor do builder (padrão: "opex"; cada servidor tem o seu)') }),
+        execute: async (input) => {
+            const { runEnvHost } = await settingsModule()
+            return builderView(await (await builderModule()).getBuilderStatus(runEnvHost, (await serverIdOf(input.server)) ?? null))
+        },
     }),
     tool({
         name: "configure_environments_builder",
@@ -478,12 +533,16 @@ export const environmentTools = [
             swapGb: environmentsBuilderSchema.shape.swapGb.optional().describe("Swap além da RAM em GiB (null = padrão do Docker; 0 = sem swap)"),
             useAsDefault: z.boolean().optional().describe("Builder atual do host (--use): as prévias das mesas também o usam"),
             allowNetworkHost: z.boolean().optional().describe("--allow-insecure-entitlement=network.host no BuildKit"),
+            server: serverOption.optional().describe('Servidor do builder (padrão: "opex")'),
         }),
-        summarize: (input) => `Configurar o builder do servidor (${Object.entries(input).map(([key, value]) => `${key}: ${String(value)}`).join(", ") || "sem mudanças"})`,
+        summarize: (input) => `Configurar o builder do servidor${input.server ? ` ${input.server}` : ""} (${Object.entries(input).filter(([key]) => key !== "server").map(([key, value]) => `${key}: ${String(value)}`).join(", ") || "sem mudanças"})`,
         execute: async (input, context) => {
             const { getBuilderStatus, saveBuilderConfig } = await builderModule()
-            const current = await getBuilderStatus()
-            const result = await saveBuilderConfig(environmentsBuilderSchema.parse(mergeBuilderPatch(current.config ?? current.suggested, input)), context.actorId)
+            const { runEnvHost } = await settingsModule()
+            const { server, ...patch } = input
+            const serverId = (await serverIdOf(server)) ?? null
+            const current = await getBuilderStatus(runEnvHost, serverId)
+            const result = await saveBuilderConfig(environmentsBuilderSchema.parse(mergeBuilderPatch(current.config ?? current.suggested, patch)), context.actorId, runEnvHost, serverId)
             return { mensagem: result.message, builder: builderView(result.builder) }
         },
     }),
@@ -495,12 +554,30 @@ export const environmentTools = [
             label: meta.label,
             risk: meta.risk,
             description: meta.description,
-            input: forceable ? z.object({ force: z.boolean().optional().describe("Confirmar mesmo com um build em andamento (ele falha)") }) : z.object({}),
-            summarize: (input: { force?: boolean }) => `${meta.summary}${input.force ? " (com um build em andamento, que falha)" : ""}`,
-            execute: async (input: { force?: boolean }, context) => {
-                const result = await (await builderModule()).runBuilderAction({ action, confirm: action === "delete", force: input.force ?? false }, context.actorId)
+            input: forceable
+                ? z.object({ force: z.boolean().optional().describe("Confirmar mesmo com um build em andamento (ele falha)"), server: serverOption.optional().describe('Servidor do builder (padrão: "opex")') })
+                : z.object({ server: serverOption.optional().describe('Servidor do builder (padrão: "opex")') }),
+            summarize: (input: { force?: boolean; server?: string }) => `${meta.summary}${input.server ? ` (${input.server})` : ""}${input.force ? " (com um build em andamento, que falha)" : ""}`,
+            execute: async (input: { force?: boolean; server?: string }, context) => {
+                const { runEnvHost } = await settingsModule()
+                const result = await (await builderModule()).runBuilderAction({ action, confirm: action === "delete", force: input.force ?? false }, context.actorId, runEnvHost, (await serverIdOf(input.server)) ?? null)
                 return { mensagem: result.message, builder: builderView(result.builder) }
             },
         })
+    }),
+    tool({
+        name: "run_server_command",
+        label: "Comando no servidor",
+        risk: "destructive",
+        confirmByDefault: true,
+        description:
+            'Roda um comando de shell (bash) num servidor dos ambientes pelo executor SSH do Opex (OPE-242): o agente nunca recebe a senha nem a chave. Use para operar num servidor remoto (ex.: conferir o Docker, um backup, a versão do banco). `server` = id, nome ou "opex". A saída vem sem cores, cortada no fim e com a senha e a passphrase do servidor ocultas. Prefira as ferramentas de ambientes quando elas resolvem; comandos destrutivos só com o pedido do dono.',
+        input: z.object({
+            server: serverOption,
+            command: z.string().trim().min(1).max(20_000).describe("Comando bash (roda no $HOME do usuário SSH do servidor)"),
+            timeoutSeconds: z.number().int().min(1).max(600).optional().describe("Prazo em segundos (padrão 120, máx. 600)"),
+        }),
+        summarize: (input) => `Rodar no servidor ${input.server}: ${input.command.length > 200 ? `${input.command.slice(0, 200)}…` : input.command}`,
+        execute: async (input, context) => (await serversModule()).runServerCommand(input.server, input.command, input.timeoutSeconds ?? 120, context.actorId),
     }),
 ]

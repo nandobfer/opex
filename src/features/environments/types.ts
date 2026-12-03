@@ -1,7 +1,7 @@
 import type { ContainerPortDto } from "./container-ports"
 import type { ResourceLimits } from "./resource-limits"
 import type { ContainerUsageDto } from "./resource-usage"
-import type { BuilderAction, ComposeOverrides, EnvironmentLimits, ServiceValues, EnvironmentSource, EnvironmentsBuilder, EnvironmentsSettings, Machine } from "./schemas"
+import type { BuilderAction, CodeDelivery, ComposeOverrides, EnvironmentLimits, ServiceValues, EnvironmentSource, EnvironmentsBuilder, EnvironmentsSettings, Machine, OriginCleanup } from "./schemas"
 import type { ServerAuthKind, ServerKind } from "./server-schemas"
 
 export type DeployStatus = "running" | "success" | "failed"
@@ -44,6 +44,12 @@ export interface EnvironmentDeploySummaryDto {
     resumed: boolean
     /** Compose gerenciado: revisão gravada por este deploy. */
     composeVersion: number | null
+    /** Servidor de destino (OPE-242; `null` = Servidor do Opex) e, no mover entre servidores, a origem e a escolha sobre ela. */
+    serverId: string | null
+    fromServerId: string | null
+    originCleanup: OriginCleanup | null
+    /** Deploy parado por volumes sem dono no destino: os nomes que "Vincular volumes" pode ligar ao ambiente (OPE-242). */
+    unclaimedVolumes?: { id: string; serverId: string | null; serverName: string; volumes: string[] } | null
 }
 
 /** Uma revisão do compose gerenciado na lista (sem o conteúdo). */
@@ -96,8 +102,22 @@ export interface EnvironmentDto {
     composeOverrides: ComposeOverrides | null
     /** Ajustes do último deploy com sucesso (`null` = nenhum deploy desde a OPE-211 ou sem ajustes). */
     deployedComposeOverrides: ComposeOverrides | null
-    /** Onde está no ar (último deploy com sucesso); `null` = nunca implantado. */
-    deployedOn: { buildOn: Machine; runOn: Machine } | null
+    /** Onde está no ar (último deploy com sucesso); `null` = nunca implantado. `serverId` = o servidor (resolvido). */
+    deployedOn: { buildOn: Machine; runOn: Machine; serverId?: string | null } | null
+    /** Servidor do ambiente (OPE-242; sempre resolvido: sem configuração = o id do Servidor do Opex). */
+    serverId: string | null
+    serverName: string
+    /** O servidor salvo difere do implantado: o próximo deploy move (e pergunta o que fazer na origem). */
+    serverChangePending: boolean
+    /**
+     * Servidor que o próximo deploy retira (resolvido; com `serverChangePending`): onde está implantado ou a origem de um
+     * mover que falhou antes de derrubá-la. A confirmação da origem manda este id (e o destino) para o servidor conferir.
+     */
+    originServerId?: string | null
+    /** Origem de um mover que falhou antes de derrubá-la e ainda roda lá (resolvido; `null` = nenhuma). */
+    pendingOriginServerId?: string | null
+    /** Central em servidor remoto: como o código chega lá. */
+    codeDelivery: CodeDelivery
     /** Versão do código do último deploy com sucesso. */
     deployedVersion: string | null
     /** Compose gerenciado: revisão implantada (`null` = nunca, ou outra origem). */
@@ -132,6 +152,8 @@ export interface EnvironmentDeployProgressDto {
 
 export interface UnmanagedProjectDto {
     machine: Machine
+    /** Servidor onde o projeto roda (OPE-242; no PC, o Servidor do Opex). */
+    serverId: string | null
     projectName: string
     workingDir: string | null
     configFiles: string[]
@@ -159,7 +181,28 @@ export interface EnvironmentsListDto {
     serverReason: string | null
     /** Id do Servidor do Opex (link da página dele). */
     serverId: string | null
+    /** Todos os servidores (OPE-242): o do Opex primeiro, com a prontidão, a capacidade e o host dos links. */
+    servers: EnvironmentListServerDto[]
+    /** Há token em Integrações › GitHub (o modo Clonar precisa dele). */
+    githubTokenConfigured: boolean
     checkedAt: string
+}
+
+/** Um servidor na lista de ambientes (sem dados de conexão além do host dos links). */
+export interface EnvironmentListServerDto {
+    id: string
+    name: string
+    isDefault: boolean
+    /** Pronto e respondendo (lido nesta consulta). */
+    available: boolean
+    reason: string | null
+    readiness: ServerReadiness
+    /** `usuário@host` (só no dono; para o resumo do seletor). */
+    address: string | null
+    host: HostCapacityDto | null
+    /** Host dos links das portas: `portLinkHost` ou, num remoto, o host SSH (`null` = o endereço da tela). */
+    linkHost: string | null
+    lastTestOk: boolean | null
 }
 
 /** "Ler compose" do formulário: os serviços e os limites declarados no compose (sem o override do app). */
@@ -329,6 +372,11 @@ export interface EnvironmentsBuilderDto {
     pending: { requestedAt: string; reason: string } | null
     lastAction: BuilderLastActionDto | null
     buildRunning: boolean
+    /**
+     * Reserva vencida da fila do build de um servidor remoto (OPE-242): um build anterior que o Opex não conseguiu conferir
+     * (ex.: a conta SSH mudou). "Liberar a fila" tira a reserva depois de o dono conferir que o job terminou.
+     */
+    staleQueue?: { jobId: string; account: string | null; expiredAt: string } | null
     /** Falha ao ler o Docker do servidor. */
     error: string | null
     checkedAt: string
@@ -351,12 +399,16 @@ export interface PortalEnvironmentDto {
     slug: string
     /** Ref (branch/tag) que o ambiente implanta. */
     ref: string
+    /** Nome do servidor onde o ambiente roda (OPE-242; sem host, usuário nem dados de conexão). */
+    serverName: string
     health: "running" | "partial" | "stopped" | "never"
     /** Versão do código no ar (último deploy com sucesso). */
     deployedVersion: string | null
     services: { service: string; state: string; status: string; version: string | null; listen: ContainerPortDto[] }[]
     /** Host dos links das portas (`null` = o endereço com que a tela foi aberta). */
     portLinkHost: string | null
+    /** As portas viram link (OPE-242: `false` num servidor remoto sem endereço dos links configurado). */
+    portLinks: boolean
     lastDeploy: { status: DeployStatus; startedAt: string; finishedAt: string | null; durationMs: number | null; version: string | null } | null
     /** Há um deploy em andamento (as ações ficam bloqueadas). */
     deploying: boolean

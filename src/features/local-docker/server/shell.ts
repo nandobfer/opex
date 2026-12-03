@@ -42,6 +42,12 @@ export interface HostRunOptions {
     /** Não escreve no debug da integração (consultas repetitivas do executor desacoplado). */
     quiet?: boolean
     signal?: AbortSignal
+    /**
+     * Variáveis secretas (OPE-242: o token do GitHub no modo Clonar): o executor SSH as entrega pela entrada padrão, antes
+     * do script, direto para variáveis exportadas: nunca no texto do comando, no arquivo temporário, no debug nem no log.
+     * Recusado junto com `detached` (o job destacado grava o script em disco).
+     */
+    secretEnv?: Record<string, string>
 }
 
 /** O OpenCode descartou o shell no meio do comando ("Shell command not found"). */

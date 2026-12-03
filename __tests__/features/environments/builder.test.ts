@@ -4,36 +4,91 @@ import type { EnvironmentsBuilder } from '@/features/environments/schemas'
 /** Builder do servidor: salvar (recriar, pendente ou nada), ações com confirmação, pendência, auditoria e tempo real. */
 
 const mocks = vi.hoisted(() => ({
+  /** Documento do Servidor do Opex (o builder fica nele desde a OPE-242). */
   doc: null as Record<string, unknown> | null,
+  /** Servidores remotos (OPE-242), por id. */
+  remote: {} as Record<string, Record<string, unknown>>,
+  queues: [] as (string | undefined)[],
   building: false,
   preview: false,
   exclusive: vi.fn(async <T,>(run: () => Promise<T>) => run()),
   audit: vi.fn(async () => undefined),
   publish: vi.fn(async () => undefined),
+  /** Reserva vencida da fila de cada remoto (OPE-242, F11), por fila. */
+  stale: {} as Record<string, { jobId: string; jobAccount: string | null; expiredAt: string }>,
+  /** O erro real da fila presa (OPE-242, F11), como o `build-lease` lança. */
+  Blocked: class BuildQueueBlockedError extends Error {
+    readonly code = 'BUILD_QUEUE_BLOCKED'
+    constructor(
+      readonly jobId: string,
+      readonly jobAccount: string | null,
+    ) {
+      super(`A fila do build deste servidor está presa a um build anterior (job ${jobId}, iniciado pela conta SSH ${jobAccount}). Confira no servidor e use "Liberar a fila" no Builder do servidor.`)
+    }
+  },
 }))
 
 vi.mock('@/lib/db', () => ({ recordAudit: mocks.audit, AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', CRIAR: 'CRIAR' } }))
 vi.mock('@/lib/instance', () => ({ isPreviewInstance: () => mocks.preview }))
-vi.mock('@/features/agentic/server/build-queue', () => ({ isBuildActive: async () => mocks.building, runExclusiveBuild: mocks.exclusive }))
-vi.mock('@/features/environments/server/models', () => ({
-  environmentsDb: async () => {},
-  EnvironmentsState: {
-    findOne: () => ({ select: () => ({ lean: async () => mocks.doc }) }),
-    updateOne: async (_query: unknown, update: { $set: Record<string, unknown> }) => {
-      mocks.doc = { ...(mocks.doc ?? {}), ...update.$set }
-    },
-    // Atômico como no Mongo: confere e grava no mesmo passo (sem `await` no meio).
-    findOneAndUpdate: (query: { builderPending?: unknown }, update: { $set: Record<string, unknown> }) => {
-      const before = mocks.doc
-      const matches = Boolean(before) && (!('builderPending' in query) || (before!.builderPending !== null && before!.builderPending !== undefined))
-      if (matches) mocks.doc = { ...before, ...update.$set }
-      return { lean: async () => (matches ? before : null) }
-    },
+vi.mock('@/features/agentic/server/build-queue', () => ({
+  isBuildActive: async (queue?: string) => (queue ? Boolean(mocks.remote[queue.replace('server:', '')]?.building) : mocks.building),
+  runExclusiveBuild: async <T,>(run: () => Promise<T>, options?: { queue?: string }) => {
+    mocks.queues.push(options?.queue)
+    return mocks.exclusive(run)
   },
+}))
+vi.mock('@/features/agentic/server/build-lease', () => ({
+  BuildQueueBlockedError: mocks.Blocked,
+  staleBuildLease: async (key: string) => mocks.stale[key] ?? null,
+  releaseStaleBuildLease: async (key: string, jobId: string) => {
+    if (mocks.stale[key]?.jobId !== jobId) return false
+    delete mocks.stale[key]
+    return true
+  },
+}))
+vi.mock('@/features/environments/server/models', () => {
+  type Query = { _id?: string; kind?: string; builderPending?: unknown; builderPendingClaim?: unknown }
+  const read = (query: Query) => (query._id ? (mocks.remote[query._id] ?? null) : mocks.doc)
+  const write = (query: Query, next: Record<string, unknown>) => {
+    if (query._id) mocks.remote[query._id] = next
+    else mocks.doc = next
+  }
+  return {
+    environmentsDb: async () => {},
+    EnvironmentServer: {
+      findOne: (query: Query) => ({ select: () => ({ lean: async () => read(query) }) }),
+      find: (query: { builderPending?: unknown }) => ({
+        select: () => ({ lean: async () => Object.entries(mocks.remote).filter(([, doc]) => !('builderPending' in query) || (doc.builderPending ?? null) !== null).map(([id]) => ({ _id: id })) }),
+      }),
+      updateOne: async (query: Query, update: { $set: Record<string, unknown> }) => {
+        // Gravações condicionadas: `builderPending: null` e a reivindicação da tentativa (`builderPendingClaim`).
+        const doc = read(query)
+        if ('builderPending' in query && query.builderPending === null && (doc?.builderPending ?? null) !== null) return { modifiedCount: 0 }
+        if ('builderPendingClaim' in query && (doc?.builderPendingClaim ?? null) !== query.builderPendingClaim) return { modifiedCount: 0 }
+        write(query, { ...(doc ?? {}), ...update.$set })
+        return { modifiedCount: 1 }
+      },
+      // Atômico como no Mongo: confere e grava no mesmo passo (sem `await` no meio).
+      findOneAndUpdate: (query: Query, update: { $set: Record<string, unknown> }) => {
+        const before = read(query)
+        const matches = Boolean(before) && (!('builderPending' in query) || (before!.builderPending !== null && before!.builderPending !== undefined))
+        if (matches) write(query, { ...before, ...update.$set })
+        return { lean: async () => (matches ? before : null) }
+      },
+    },
+  }
+})
+vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
+vi.mock('@/features/environments/server/access', async (original) => ({
+  ...((await original()) as object),
+  resolveEnvServer: async (id: string | null) => ({ id, key: id ?? 'opex', name: 'Produção' }),
+  // O executor informado atende o servidor (sem SSH de verdade, inclusive pela rota).
+  toRunners: (run: unknown) => ({ forServer: () => run }),
+  pinServerRunner: async (server: { run: unknown }) => ({ run: server.run, destination: null }),
 }))
 vi.mock('@/features/environments/server/settings', () => ({ envLog: { info: vi.fn(), warn: vi.fn() }, publishEnvironment: mocks.publish, runEnvHost: vi.fn() }))
 
-import { getBuilderStatus, runBuilderAction, runPendingBuilderRecreate, saveBuilderConfig } from '@/features/environments/server/builder'
+import { getBuilderStatus, releaseBuildQueue, runBuilderAction, runPendingBuilderRecreate, saveBuilderConfig } from '@/features/environments/server/builder'
 
 const config = (overrides: Partial<EnvironmentsBuilder> = {}): EnvironmentsBuilder => ({ name: 'limited-builder', memoryGb: 24, cpus: 6, swapGb: 16, useAsDefault: true, allowNetworkHost: true, ...overrides })
 
@@ -68,8 +123,11 @@ function host(options: { exists?: boolean; driver?: string; state?: string; fail
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.doc = null
+  mocks.remote = {}
+  mocks.queues = []
   mocks.building = false
   mocks.preview = false
+  mocks.stale = {}
 })
 
 describe('estado', () => {
@@ -256,5 +314,121 @@ describe('recriação pendente', () => {
     mocks.preview = true
     expect(await runPendingBuilderRecreate(run)).toBe(false)
     expect(commands).toEqual([])
+  })
+})
+
+describe('OPE-242: builder por servidor', () => {
+  const REMOTE = 'a'.repeat(24)
+
+  it('estado e configuração ficam no documento do servidor; a recriação vai na fila dele (não na global)', async () => {
+    mocks.remote[REMOTE] = { builder: config({ memoryGb: 8 }) }
+    const { run, commands } = host()
+    const result = await saveBuilderConfig(config({ memoryGb: 12 }), 'local', run, REMOTE)
+    expect(mocks.remote[REMOTE]!.builder).toMatchObject({ memoryGb: 12 })
+    expect(mocks.doc).toBeNull()
+    expect(commands.some((command) => command.includes('--keep-state'))).toBe(true)
+    expect(mocks.queues).toEqual([`server:${REMOTE}`])
+    expect(mocks.publish).toHaveBeenCalledWith(null, 'builder', { serverId: REMOTE })
+    expect(result.builder.managed).toBe(true)
+  })
+
+  it('F11: a reserva vencida da fila aparece no estado; "Liberar a fila" é explícito, auditado e só vale para aquele job', async () => {
+    mocks.remote[REMOTE] = { builder: config() }
+    mocks.stale[`server:${REMOTE}`] = { jobId: 'envdeploy-d1-3', jobAccount: 'deploy-a', expiredAt: '2026-12-03T10:00:00.000Z' }
+    const { run } = host()
+    expect((await getBuilderStatus(run, REMOTE)).staleQueue).toEqual({ jobId: 'envdeploy-d1-3', account: 'deploy-a', expiredAt: '2026-12-03T10:00:00.000Z' })
+    // O Servidor do Opex usa a fila das mesas: nunca mostra reserva.
+    mocks.doc = { builder: config() }
+    expect((await getBuilderStatus(run)).staleQueue).toBeNull()
+    await expect(releaseBuildQueue(REMOTE, 'outro-job', 'local', run)).rejects.toMatchObject({ status: 409, code: 'BUILD_QUEUE_NOT_STALE' })
+    expect(mocks.audit).not.toHaveBeenCalled()
+    const result = await releaseBuildQueue(REMOTE, 'envdeploy-d1-3', 'local', run)
+    expect(result.message).toContain('Fila do build liberada')
+    expect(result.builder.staleQueue).toBeNull()
+    expect(mocks.audit).toHaveBeenCalledTimes(1)
+    expect(mocks.publish).toHaveBeenCalledWith(null, 'builder', { serverId: REMOTE })
+  })
+
+  it('F11: Recriar com a fila presa responde 409 BUILD_QUEUE_BLOCKED com o que fazer (não o 500 genérico)', async () => {
+    mocks.remote[REMOTE] = { builder: config() }
+    mocks.exclusive.mockRejectedValueOnce(new mocks.Blocked('envdeploy-d1-3', 'deploy-a'))
+    const { run } = host()
+    await expect(runBuilderAction({ action: 'recreate' }, 'local', run, REMOTE)).rejects.toMatchObject({ status: 409, code: 'BUILD_QUEUE_BLOCKED', message: expect.stringContaining('Liberar a fila'), details: { jobId: 'envdeploy-d1-3', account: 'deploy-a' } })
+  })
+
+  it('F11: a rota de Recriar devolve 409 com a instrução', async () => {
+    mocks.remote[REMOTE] = { builder: config() }
+    mocks.exclusive.mockRejectedValueOnce(new mocks.Blocked('envdeploy-d1-3', 'deploy-a'))
+    const { runEnvHost } = await import('@/features/environments/server/settings')
+    vi.mocked(runEnvHost).mockImplementation(host().run)
+    const { POST } = await import('@/app/api/environments/servers/[id]/builder/actions/route')
+    const { NextRequest } = await import('next/server')
+    const res = await POST(new NextRequest(`http://localhost/api/environments/servers/${REMOTE}/builder/actions`, { method: 'POST', body: JSON.stringify({ action: 'recreate' }) }), { params: Promise.resolve({ id: REMOTE }) })
+    expect(res.status).toBe(409)
+    const body = JSON.stringify(await res.json())
+    expect(body).toContain('BUILD_QUEUE_BLOCKED')
+    expect(body).toContain('Liberar a fila')
+  })
+
+  it('F12: a pendência volta quando a fila está presa; depois de liberar, o próximo tick recria', async () => {
+    const requestedAt = new Date('2026-12-03T09:00:00Z')
+    mocks.remote[REMOTE] = { builder: config(), builderPending: { requestedAt, reason: 'Limites alterados durante um build' } }
+    const { run, commands } = host()
+    mocks.exclusive.mockRejectedValueOnce(new mocks.Blocked('envdeploy-d1-3', 'deploy-a'))
+    expect(await runPendingBuilderRecreate(run)).toBe(false)
+    expect(mocks.remote[REMOTE]!.builderPending).toEqual({ requestedAt, reason: 'Limites alterados durante um build' })
+    expect(mocks.remote[REMOTE]!.builderLastAction).toMatchObject({ action: 'pending', ok: false, message: expect.stringContaining('Liberar a fila') })
+    // O dono liberou a fila: o próximo tick roda a recriação prometida.
+    expect(await runPendingBuilderRecreate(run)).toBe(true)
+    expect(mocks.remote[REMOTE]!.builderPending).toBeNull()
+    expect(commands.filter((command) => command.includes('--keep-state'))).toHaveLength(1)
+  })
+
+  it('F15: reivindicar, Apagar no meio, fila presa e liberar: a pendência cancelada não volta nem recria o builder', async () => {
+    mocks.remote[REMOTE] = { builder: config(), builderPending: { requestedAt: new Date('2026-12-03T09:00:00Z'), reason: 'antigo' } }
+    const { run, commands } = host()
+    mocks.exclusive.mockImplementationOnce(async () => {
+      // Enquanto o tick esperava a fila, o dono apagou o builder (a pendência é cancelada).
+      await runBuilderAction({ action: 'delete', confirm: true }, 'local', run, REMOTE)
+      throw new mocks.Blocked('envdeploy-d1-3', 'deploy-a')
+    })
+    expect(await runPendingBuilderRecreate(run)).toBe(false)
+    expect(mocks.remote[REMOTE]!.builderPending).toBeNull()
+    // A fila foi liberada: o próximo tick não tem nada a recriar.
+    expect(await runPendingBuilderRecreate(run)).toBe(false)
+    expect(commands.filter((command) => command.includes('--keep-state'))).toHaveLength(0)
+  })
+
+  it('F12: um pedido mais novo feito durante a tentativa não é sobrescrito pela pendência antiga', async () => {
+    mocks.remote[REMOTE] = { builder: config(), builderPending: { requestedAt: new Date('2026-12-03T09:00:00Z'), reason: 'antigo' } }
+    const newer = { requestedAt: new Date('2026-12-03T09:05:00Z'), reason: 'novo' }
+    mocks.exclusive.mockImplementationOnce(async () => {
+      mocks.remote[REMOTE]!.builderPending = newer
+      mocks.remote[REMOTE]!.builderPendingClaim = null
+      throw new mocks.Blocked('envdeploy-d1-3', 'deploy-a')
+    })
+    expect(await runPendingBuilderRecreate(host().run)).toBe(false)
+    expect(mocks.remote[REMOTE]!.builderPending).toEqual(newer)
+  })
+
+  it('o builder do Servidor do Opex continua na fila global e no documento do Opex', async () => {
+    mocks.doc = { builder: config({ memoryGb: 8 }) }
+    const { run } = host()
+    await saveBuilderConfig(config({ memoryGb: 12 }), 'local', run)
+    expect(mocks.doc?.builder).toMatchObject({ memoryGb: 12 })
+    expect(mocks.queues).toEqual([undefined])
+  })
+
+  it('pendência por servidor: o build de outro servidor não segura a recriação; cada um consome a sua', async () => {
+    mocks.doc = { builder: config(), builderPending: { requestedAt: new Date(), reason: 'x' } }
+    mocks.building = true
+    mocks.remote[REMOTE] = { builder: config(), builderPending: { requestedAt: new Date(), reason: 'y' } }
+    const { run, commands } = host()
+    expect(await runPendingBuilderRecreate(run)).toBe(true)
+    // O Opex tem build em andamento: a pendência dele fica; a do remoto roda.
+    expect(mocks.doc?.builderPending).not.toBeNull()
+    expect(mocks.remote[REMOTE]!.builderPending).toBeNull()
+    expect(commands.filter((command) => command.includes('--keep-state'))).toHaveLength(1)
+    expect(mocks.queues).toEqual([`server:${REMOTE}`])
   })
 })

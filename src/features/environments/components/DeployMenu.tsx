@@ -24,7 +24,8 @@ export function DeployMenu({ env, disabled, reason, onDeploy }: { env: Environme
         onDeploy(choice === "ref" ? ref.trim() : "")
         setOpen(false)
     }
-    if (!central)
+    // Com o servidor trocado (OPE-242), o diálogo da troca pergunta a ref e o que fazer na origem.
+    if (!central || env.serverChangePending)
         return (
             <Button type="button" size="sm" className="gap-1.5" disabled={disabled} title={reason ?? undefined} onClick={() => onDeploy("")}>
                 <Rocket className="h-4 w-4" aria-hidden /> {label}

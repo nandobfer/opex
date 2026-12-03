@@ -1,9 +1,11 @@
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import { deleteTagCommand, ensureRegistryCommand, garbageCollectCommand, registryCatalogCommand, registryStatusCommand, registryTagsCommand } from "../commands"
-import { REGISTRY_NAMESPACE } from "../constants"
+import { OPEX_SERVER_NAME, REGISTRY_NAMESPACE } from "../constants"
+import type { EnvironmentsSettings } from "../schemas"
 import type { RegistryStatusDto } from "../types"
-import { Environment, EnvironmentDeploy, environmentsDb, type IEnvironment, type IEnvironmentDeploy } from "./models"
+import { Environment, EnvironmentDeploy, EnvironmentServer, environmentsDb, type IEnvironment, type IEnvironmentDeploy, type IEnvironmentServer } from "./models"
 import { envLog, loadEnvironmentsSettings, runEnvHost } from "./settings"
+import { envServerAccessOf, envServerOfDoc, OPEX_KEY, toRunners, type ServerRunners } from "./access"
 
 const parseJson = <T>(output: string): T | null => {
     const start = output.indexOf("{")
@@ -50,16 +52,47 @@ export async function ensureRegistry(run: HostRunner = runEnvHost): Promise<Regi
 }
 
 /**
- * Rotina `environments-registry-cleanup` (diária, nasce desligada): mantém as N últimas tags de cada
- * ambiente (pelos deploys com sucesso) e roda o `garbage-collect` do registry.
+ * Rotina `environments-registry-cleanup` (diária, nasce desligada): em **cada servidor** (OPE-242), mantém as N últimas
+ * tags de cada ambiente dele (pelos deploys com sucesso) e roda o `garbage-collect` do registry. Um servidor inalcançável
+ * ou sem prontidão entra no resumo e não impede os outros; a rotina só falha quando todos falham.
  */
-export async function runRegistryCleanup(run: HostRunner = runEnvHost): Promise<string> {
-    const settings = await loadEnvironmentsSettings()
-    if ((await run(registryStatusCommand(), 20_000)).output.trim() !== "true") return "Registry dos ambientes não está no ar: nada a limpar"
+export async function runRegistryCleanup(run: HostRunner | ServerRunners = runEnvHost): Promise<string> {
+    const runners = toRunners(run)
+    await environmentsDb()
+    const [opexDoc, remoteDocs, allEnvs] = await Promise.all([
+        EnvironmentServer.findOne({ kind: "opex" }).lean<IEnvironmentServer>(),
+        EnvironmentServer.find({ kind: { $ne: "opex" } }).lean<IEnvironmentServer[]>(),
+        Environment.find().select({ slug: 1, deployedCommit: 1, lastDeployId: 1, serverId: 1, deployedOn: 1 }).lean<IEnvironment[]>(),
+    ])
+    const opexId = opexDoc ? String(opexDoc._id) : null
+    const keyOf = (env: IEnvironment) => {
+        const id = env.deployedOn ? (env.deployedOn.serverId ?? null) : (env.serverId ?? null)
+        return !id || id === opexId ? OPEX_KEY : id
+    }
+    const servers = [opexDoc ? envServerOfDoc(opexDoc) : { key: OPEX_KEY, id: null, remote: false, name: OPEX_SERVER_NAME, doc: null }, ...(remoteDocs ?? []).sort((a, b) => a.name.localeCompare(b.name, "pt-BR")).map(envServerOfDoc)]
+    const results: { name: string; ok: boolean; text: string }[] = []
+    for (const server of servers) {
+        try {
+            const access = await envServerAccessOf(server, runners)
+            if (!access.access.serverAvailable) throw new Error(access.access.serverReason ?? "o servidor não está pronto")
+            const text = await cleanupServer(access.run, access.settings, allEnvs.filter((env) => keyOf(env) === server.key))
+            results.push({ name: server.name, ok: true, text })
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            envLog.warn({ server: server.name, err: reason }, "[environments] Limpeza do registry falhou num servidor")
+            results.push({ name: server.name, ok: false, text: `falhou (${reason})` })
+        }
+    }
+    const summary = results.map((item) => `${item.name}: ${item.text}`).join("; ")
+    if (results.length && results.every((item) => !item.ok)) throw new Error(summary)
+    return summary
+}
+
+/** Limpeza do registry de um servidor (os ambientes que estão nele). */
+async function cleanupServer(run: HostRunner, settings: EnvironmentsSettings, envs: IEnvironment[]): Promise<string> {
+    if ((await run(registryStatusCommand(), 20_000)).output.trim() !== "true") return "registry não está no ar: nada a limpar"
     const catalog = parseJson<{ repositories?: string[] }>((await run(registryCatalogCommand(settings), 30_000)).output)
     const repositories = (catalog?.repositories ?? []).filter((repo) => repo.startsWith(`${REGISTRY_NAMESPACE}/`))
-    await environmentsDb()
-    const envs = await Environment.find().select({ slug: 1, deployedCommit: 1, lastDeployId: 1 }).lean<IEnvironment[]>()
     const slugs = envs.map((env) => env.slug)
     const slugOf = new Map(envs.map((env) => [String(env._id), env.slug]))
     const recorded = new Map<string, string>()
@@ -86,5 +119,5 @@ export async function runRegistryCleanup(run: HostRunner = runEnvHost): Promise<
     const gc = await run(garbageCollectCommand(), 600_000, { detached: true })
     if (gc.exitCode !== 0) throw new Error(`garbage-collect falhou: ${gc.output.slice(-300)}`)
     envLog.info({ removed }, "[environments] Limpeza do registry concluída")
-    return `${removed} tag(s) apagada(s) do registry; garbage-collect concluído`
+    return `${removed} tag(s) apagada(s); garbage-collect concluído`
 }

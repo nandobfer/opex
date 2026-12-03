@@ -27,8 +27,8 @@ export function validateManifest(manifest: { attempt: string; sha: string; image
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-// Download e `docker load` do artefato (~120 MB, ~3 min em conexão lenta): o limite curto de 120 s matava o processo no meio (OPE-245).
-const TRANSFER_TIMEOUT_MS = 10 * 60_000
+// Download e `docker load` do artefato (~120 MB): o limite curto de 120 s matava o processo no meio (OPE-245). Em conexão de ~180 KB/s o download leva ~11 min, então 10 min estourava (ETIMEDOUT); 20 min cobre essa velocidade.
+const TRANSFER_TIMEOUT_MS = 20 * 60_000
 const command = (name: string, args: string[], cwd: string, env = process.env, timeout = 120_000): string => execFileSync(name, args, { cwd, env, encoding: "utf8", timeout, maxBuffer: 16 * 1024 * 1024 }).trim()
 
 async function portBusy(port: number): Promise<boolean> {

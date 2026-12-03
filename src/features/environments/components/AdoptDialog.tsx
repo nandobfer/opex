@@ -14,11 +14,12 @@ import type { UnmanagedProjectDto } from "../types"
 import { slugify } from "../view"
 
 /** Adotar um projeto descoberto: nome e slug (pasta, arquivos e máquina vêm dos labels). */
-export function AdoptDialog({ project, onClose }: { project: UnmanagedProjectDto | null; onClose: () => void }) {
+export function AdoptDialog({ project, serverName = null, onClose }: { project: UnmanagedProjectDto | null; serverName?: string | null; onClose: () => void }) {
     const adopt = useAdoptProject()
     const form = useForm<AdoptInput>({ resolver: zodResolver(adoptInputSchema), mode: "onChange" })
     useEffect(() => {
-        if (project) form.reset({ machine: project.machine, projectName: project.projectName, name: project.projectName, slug: slugify(project.projectName) })
+        // O ambiente adotado fica no servidor onde o projeto foi descoberto (OPE-242).
+        if (project) form.reset({ machine: project.machine, serverId: project.serverId ?? null, projectName: project.projectName, name: project.projectName, slug: slugify(project.projectName) })
     }, [project, form])
     const errors = form.formState.errors
     const submit = form.handleSubmit((values) => adopt.mutate(values, { onSuccess: onClose }))
@@ -29,7 +30,7 @@ export function AdoptDialog({ project, onClose }: { project: UnmanagedProjectDto
                     <DialogHeader>
                         <DialogTitle>Adotar {project?.projectName}</DialogTitle>
                         <DialogDescription>
-                            {project?.machine === "pc" ? "No PC" : "No servidor"}, em {project?.workingDir}. {project?.git ? "Com git: o redeploy pode fazer git pull (editar depois)." : "Sem git: o redeploy só refaz o build."}
+                            {project?.machine === "pc" ? "No PC" : serverName ? `Em ${serverName}` : "No servidor"}, em {project?.workingDir}. {project?.git ? "Com git: o redeploy pode fazer git pull (editar depois)." : "Sem git: o redeploy só refaz o build."}
                         </DialogDescription>
                     </DialogHeader>
                     <div className={FORM_GRID}>

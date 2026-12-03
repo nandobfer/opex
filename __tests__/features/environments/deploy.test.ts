@@ -26,7 +26,7 @@ vi.mock('@/lib/crypto/secretBox', () => ({ encryptSecret: (plain: string) => ({ 
 } }))
 vi.mock('@/features/environments/server/models', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
-  return { Environment: memoryModel(), EnvironmentDeploy: memoryModel(), EnvironmentComposeVersion: memoryModel(), EnvironmentsState: memoryModel(), environmentsDb: async () => {} }
+  return { Environment: memoryModel(), EnvironmentDeploy: memoryModel(), EnvironmentComposeVersion: memoryModel(), EnvironmentsState: memoryModel(), EnvironmentServer: memoryModel(), environmentsDb: async () => {} }
 })
 vi.mock('@/features/environments/server/settings', async () => {
   const { DEFAULT_ENVIRONMENTS_SETTINGS } = await import('@/features/environments/schemas')
@@ -848,7 +848,7 @@ describe('serviços do compose no deploy (OPE-211)', () => {
       await vi.waitFor(() => expect(deploys.docs[1]!.status).toBe('failed'))
       expect(files.read('docker-compose.opex.yml')).toBe(deployed)
       expect(String(deploys.docs[1]!.log)).toContain('voltaram aos do último deploy concluído')
-      expect(envs.docs[0]!.deployedOn).toEqual({ buildOn: 'server', runOn: 'server' })
+      expect(envs.docs[0]!.deployedOn).toEqual({ buildOn: 'server', runOn: 'server', serverId: null })
       files.fail.on = ''
       await runEnvironmentAction(String(env._id), { action: 'up' }, 'local', files.run)
       expect(files.containers.at(-1)).toBe(deployed)

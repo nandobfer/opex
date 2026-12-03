@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   startBuildTurn: vi.fn(),
   isActive: vi.fn(),
   pendingBuilder: vi.fn(async () => false),
+  /** Reservas no "banco" (OPE-242, F8): compartilhadas entre os processos simulados. */
+  leases: new Map<string, { owner: string; expiresAt: number; jobId?: string | null }>(),
   models: {} as Record<string, { docs: unknown[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }>,
 }))
 
@@ -17,6 +19,25 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 vi.mock('@/features/agentic/server/hub', () => ({ isWorkbenchActive: mocks.isActive }))
 vi.mock('@/features/agentic/server/workflow', () => ({ startBuildTurn: mocks.startBuildTurn }))
 vi.mock('@/features/environments/server/builder', () => ({ runPendingBuilderRecreate: mocks.pendingBuilder }))
+vi.mock('@/features/agentic/server/build-lease', () => {
+  let seq = 0
+  return {
+    BUILD_LEASE_TTL_MS: 60_000,
+    newLeaseOwner: () => `p-${++seq}`,
+    acquireBuildLease: async (key: string, owner: string, job: { jobId?: string | null; isJobAlive?: (id: string) => Promise<boolean> } = {}) => {
+      const held = mocks.leases.get(key)
+      if (held && held.owner !== owner && held.expiresAt > Date.now()) return false
+      if (held && held.owner !== owner && held.jobId && held.jobId !== job.jobId && job.isJobAlive && (await job.isJobAlive(held.jobId))) return false
+      mocks.leases.set(key, { owner, expiresAt: Date.now() + 60_000, jobId: job.jobId ?? null })
+      return true
+    },
+    renewBuildLease: async () => true,
+    releaseBuildLease: async (key: string, owner: string) => {
+      if (mocks.leases.get(key)?.owner === owner) mocks.leases.delete(key)
+    },
+    isBuildLeased: async (key: string) => (mocks.leases.get(key)?.expiresAt ?? 0) > Date.now(),
+  }
+})
 
 import { buildQueuePosition, buildQueuePositions, pumpBuildQueue, runExclusiveBuild, waitingBuilds } from '@/features/agentic/server/build-queue'
 
@@ -27,6 +48,7 @@ const queued = async (at: Date, overrides: Record<string, unknown> = {}) =>
 beforeEach(() => {
   vi.clearAllMocks()
   for (const model of Object.values(mocks.models)) model.docs.length = 0
+  mocks.leases.clear()
 })
 
 describe('fila do build — posições', () => {
@@ -155,5 +177,81 @@ describe('runExclusiveBuild — build de fora das mesas (Ambientes) na vez da fi
     }
     await Promise.all([runExclusiveBuild(slow('a'), { pollMs: 5 }), runExclusiveBuild(slow('b'), { pollMs: 5 })])
     expect(order).toEqual(['a:início', 'a:fim', 'b:início', 'b:fim'])
+  })
+})
+
+describe('OPE-242: fila por servidor dos Ambientes', () => {
+  const deferred = () => {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => (resolve = done))
+    return { promise, resolve }
+  }
+
+  it('servidores diferentes buildam em paralelo; no mesmo servidor, um por vez (FIFO); as mesas não seguram', async () => {
+    // Uma mesa buildando na fila global não segura os servidores remotos.
+    await mocks.models.workbench.create({ stage: 'building', runState: 'running' })
+    mocks.isActive.mockReturnValue(true)
+    const order: string[] = []
+    const a1 = deferred()
+    const first = runExclusiveBuild(async () => {
+      order.push('a1:start')
+      await a1.promise
+      order.push('a1:end')
+    }, { queue: 'server:a' })
+    const second = runExclusiveBuild(async () => order.push('a2'), { queue: 'server:a' })
+    const other = runExclusiveBuild(async () => order.push('b1'), { queue: 'server:b' })
+    await other
+    expect(order).toEqual(['a1:start', 'b1'])
+    a1.resolve()
+    await Promise.all([first, second])
+    expect(order).toEqual(['a1:start', 'b1', 'a1:end', 'a2'])
+  })
+
+  it('isBuildActive por fila: o build de um servidor não conta como o da fila global', async () => {
+    const { isBuildActive } = await import('@/features/agentic/server/build-queue')
+    const gate = deferred()
+    const job = runExclusiveBuild(() => gate.promise, { queue: 'server:c' })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(await isBuildActive('server:c')).toBe(true)
+    expect(await isBuildActive('server:d')).toBe(false)
+    expect(await isBuildActive()).toBe(false)
+    gate.resolve()
+    await job
+    expect(await isBuildActive('server:c')).toBe(false)
+  })
+})
+
+describe('OPE-242 (F8): reserva da fila de um servidor entre processos', () => {
+  it('outro processo (pr\u00e9via no mesmo banco) segurando a fila: este espera; ao liberar, builda; servidores diferentes seguem em paralelo', async () => {
+    // A reserva de outro processo no servidor A (a fila em mem\u00f3ria deste processo est\u00e1 livre).
+    mocks.leases.set('server:a', { owner: 'outro-processo', expiresAt: Date.now() + 60_000 })
+    const { isBuildActive } = await import('@/features/agentic/server/build-queue')
+    expect(await isBuildActive('server:a')).toBe(true)
+    const order: string[] = []
+    const waiting = runExclusiveBuild(async () => order.push('a'), { queue: 'server:a', pollMs: 5 })
+    await runExclusiveBuild(async () => order.push('b'), { queue: 'server:b', pollMs: 5 })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(order).toEqual(['b'])
+    mocks.leases.delete('server:a')
+    await waiting
+    expect(order).toEqual(['b', 'a'])
+    // Terminado, a reserva sai.
+    expect(mocks.leases.has('server:a')).toBe(false)
+  })
+})
+
+describe('OPE-242 (F8): reserva vencida presa ao job remoto', () => {
+  it('a produção reiniciou com o build ainda rodando: a reserva venceu, mas outro processo espera o job terminar', async () => {
+    mocks.leases.set('server:a', { owner: 'producao', expiresAt: Date.now() - 1_000, jobId: 'envdeploy-d1-3' })
+    let alive = true
+    const isJobAlive = vi.fn(async () => alive)
+    const order: string[] = []
+    const waiting = runExclusiveBuild(async () => order.push('previa'), { queue: 'server:a', pollMs: 5, jobId: 'envdeploy-d2-3', isJobAlive })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(order).toEqual([])
+    expect(isJobAlive).toHaveBeenCalledWith('envdeploy-d1-3')
+    alive = false
+    await waiting
+    expect(order).toEqual(['previa'])
   })
 })

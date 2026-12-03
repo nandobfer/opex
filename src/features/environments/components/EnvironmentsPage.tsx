@@ -16,9 +16,10 @@ import { ENVIRONMENT_NEW_PATH, ENVIRONMENT_SERVERS_PATH, environmentServerPath }
 import { listSkewMs } from "../started-deploy"
 import { useDeployQueryParam } from "../hooks/useDeployQueryParam"
 import { useEnvironments, useEnvironmentsRealtime } from "../hooks/useEnvironments"
-import type { Machine } from "../schemas"
-import type { EnvironmentDto, UnmanagedProjectDto } from "../types"
-import { environmentLogsReason, groupByMachine } from "../view"
+import { Badge } from "@/components/ui/badge"
+import type { EnvironmentDto, EnvironmentListServerDto, EnvironmentsListDto, UnmanagedProjectDto } from "../types"
+import { environmentLogsReason, groupByPlacement, serverNameOf, type PlacementGroup } from "../view"
+import { portLinkHost } from "../container-ports"
 import { AdoptDialog } from "./AdoptDialog"
 import { ComposeDialog } from "./ComposeDialog"
 import { BuilderCard } from "./builder/BuilderCard"
@@ -34,10 +35,13 @@ import { usePortLinkHost } from "./card/usePortLinkHost"
 import { MoveDialog } from "./MoveDialog"
 import { UnmanagedList } from "./UnmanagedList"
 
-const GROUPS: { machine: Machine; title: string; icon: typeof Server }[] = [
-    { machine: "server", title: "Servidor", icon: Server },
-    { machine: "pc", title: "PC", icon: Monitor },
-]
+/** Servidores da lista; uma resposta antiga (sem `servers`) vira só o Servidor do Opex. */
+function listServers(data: EnvironmentsListDto): EnvironmentListServerDto[] {
+    if (data.servers?.length) return data.servers
+    const id = data.serverId ?? "opex"
+    const available = data.serverAvailable !== false
+    return [{ id, name: "Servidor do Opex", isDefault: true, available, reason: data.serverReason ?? null, readiness: available ? "ready" : "incomplete", address: null, host: data.hosts?.server ?? null, linkHost: data.portLinkHost, lastTestOk: null }]
+}
 
 type Dialog = { kind: "delete" | "move" | "history" | "compose"; env: EnvironmentDto } | { kind: "adopt"; project: UnmanagedProjectDto } | null
 
@@ -84,11 +88,28 @@ function EnvironmentsContent() {
         return true
     }
     const [filters, setFilters, resetFilters] = useUrlFilters(DEFAULT_ENVIRONMENT_FILTERS, ENVIRONMENT_FILTER_SCHEMA)
-    const filtered = useMemo(() => filterEnvironmentList({ items: data?.items ?? [], unmanaged: data?.unmanaged ?? [] }, filters), [data, filters])
-    const groups = groupByMachine(filtered.items)
+    const servers = useMemo(() => (data ? listServers(data) : []), [data])
+    const opexId = servers.find((server) => server.isDefault)?.id ?? null
+    const filtered = useMemo(() => filterEnvironmentList({ items: data?.items ?? [], unmanaged: data?.unmanaged ?? [] }, filters, opexId), [data, filters, opexId])
+    const groups = groupByPlacement(filtered.items, servers)
     const filtering = hasActiveEnvironmentFilters(filters)
     const nothingFound = Boolean(data && filtering && (data.items.length || data.unmanaged.length) && !filtered.items.length && !filtered.unmanaged.length)
     const linkHost = usePortLinkHost(data?.portLinkHost)
+    const pageHost = usePortLinkHost(null)
+    const serverOf = (id: string | null | undefined) => servers.find((server) => server.id === (id ?? opexId)) ?? null
+    /** Props do card pelo servidor onde o ambiente está (OPE-242): motivo, links, capacidade e o nome. */
+    const cardServer = (env: EnvironmentDto, group: PlacementGroup) => {
+        const located = serverOf(env.deployedOn ? env.deployedOn.serverId : env.serverId)
+        const remote = located && !located.isDefault ? located : null
+        return {
+            serverReason: located && !located.available ? (located.reason ?? `${located.name} não está pronto`) : !located && data?.serverAvailable === false ? (data.serverReason ?? "O Servidor do Opex não está pronto") : null,
+            linkHost: remote ? portLinkHost(remote.linkHost, pageHost) : linkHost,
+            capacity: group.kind === "pc" ? (data?.hosts?.pc ?? null) : (located?.host ?? data?.hosts?.server ?? null),
+            remoteServerName: remote?.name ?? null,
+            // A origem que o próximo deploy retira (a pendente de um mover que falhou, ou onde está implantado).
+            deployedServerName: env.originServerId ? serverNameOf(servers, env.originServerId) : env.deployedOn ? serverNameOf(servers, env.deployedOn.serverId ?? opexId) : null,
+        }
+    }
     const onIntent = (env: EnvironmentDto, intent: CardIntent) => {
         if (intent.kind === "deploy-started" || intent.kind === "open-deploy") openDeploy(intent.deployId)
         else setDialog({ kind: intent.kind, env })
@@ -119,7 +140,7 @@ function EnvironmentsContent() {
                 </div>
             </CadastroHeader>
             <BuilderCard />
-            <EnvironmentsFiltersBar filters={filters} setFilters={setFilters} onClear={resetFilters} total={filtered.items.length + filtered.unmanaged.length} />
+            <EnvironmentsFiltersBar filters={filters} setFilters={setFilters} onClear={resetFilters} total={filtered.items.length + filtered.unmanaged.length} servers={servers} />
             {query.isLoading ? (
                 <EnvironmentCardSkeleton />
             ) : query.isError || !data ? (
@@ -128,24 +149,34 @@ function EnvironmentsContent() {
                 <>
                     {nothingFound && <EmptyState icon={SearchX} title="Nenhum ambiente com estes filtros" description="Ajuste a busca, a máquina, a situação ou a origem." actionLabel="Limpar filtros" onAction={resetFilters} />}
                     {!data.items.length && !filtering && <EmptyState icon={Server} title="Nenhum ambiente ainda" description="Crie um a partir do repositório de uma central ou com um compose gerenciado (escrito aqui), ou adote um projeto do compose em execução." actionLabel="Novo ambiente" onAction={() => router.push(ENVIRONMENT_NEW_PATH)} />}
-                    {GROUPS.filter((group) => groups[group.machine].length).map(({ machine, title, icon: Icon }) => (
-                        <section key={machine} aria-label={title} className="space-y-3">
-                            <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                                <Icon className="h-4 w-4" aria-hidden /> {title}
-                                <span className="font-normal text-muted-foreground">{groups[machine].length}</span>
-                            </h2>
-                            <ul className={ENV_CARD_LIST_CLASS}>
-                                <AnimatePresence initial={false}>
-                                    {groups[machine].map((env) => (
-                                        <motion.li key={env.id} layout="position" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }}>
-                                            <EnvironmentCard env={env} pcAvailable={data.pcAvailable} serverReason={data.serverAvailable === false ? (data.serverReason ?? "O Servidor do Opex não está pronto") : null} linkHost={linkHost} capacity={data.hosts?.[machine] ?? null} clock={clock} onIntent={(intent) => onIntent(env, intent)} />
-                                        </motion.li>
-                                    ))}
-                                </AnimatePresence>
-                            </ul>
-                        </section>
-                    ))}
-                    <UnmanagedList projects={filtered.unmanaged} onAdopt={(project) => setDialog({ kind: "adopt", project })} />
+                    {groups.map((group) => {
+                        const Icon = group.kind === "pc" ? Monitor : Server
+                        const server = group.kind === "server" ? serverOf(group.serverId) : null
+                        return (
+                            <section key={group.key} aria-label={group.name} className="space-y-3">
+                                <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
+                                    <Icon className="h-4 w-4" aria-hidden /> {group.name}
+                                    {group.isDefault && group.kind === "server" ? <Badge variant="secondary">Padrão</Badge> : null}
+                                    <span className="font-normal text-muted-foreground">{group.items.length}</span>
+                                    {server && !server.available ? (
+                                        <span className="flex items-center gap-1 text-xs font-normal text-warning" role="alert">
+                                            <AlertTriangle className="h-3.5 w-3.5" aria-hidden /> {server.reason ?? "Indisponível"}
+                                        </span>
+                                    ) : null}
+                                </h2>
+                                <ul className={ENV_CARD_LIST_CLASS}>
+                                    <AnimatePresence initial={false}>
+                                        {group.items.map((env) => (
+                                            <motion.li key={env.id} layout="position" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }}>
+                                                <EnvironmentCard env={env} pcAvailable={data.pcAvailable} {...cardServer(env, group)} clock={clock} onIntent={(intent) => onIntent(env, intent)} />
+                                            </motion.li>
+                                        ))}
+                                    </AnimatePresence>
+                                </ul>
+                            </section>
+                        )
+                    })}
+                    <UnmanagedList projects={filtered.unmanaged} servers={servers} onAdopt={(project) => setDialog({ kind: "adopt", project })} />
                 </>
             )}
             <DeleteEnvironmentDialog env={dialog?.kind === "delete" ? dialog.env : null} onClose={() => setDialog(null)} />
@@ -154,7 +185,7 @@ function EnvironmentsContent() {
             <DeployDialog deployId={deployId} onClose={closeDeploy} onEnvironmentLogs={openEnvironmentLogs} canOpenEnvironmentLogs={canOpenEnvironmentLogs} />
             {logsFor && <EnvironmentLogsLauncher key={`${logsFor.opening}:${logsFor.id}`} environmentId={logsFor.id} name={logsFor.name} onLoaded={onEnvironmentLogsLoaded} onClose={() => setLogsFor(null)} />}
             <ComposeDialog env={dialog?.kind === "compose" ? (data?.items.find((item) => item.id === dialog.env.id) ?? dialog.env) : null} onClose={() => setDialog(null)} />
-            <AdoptDialog project={dialog?.kind === "adopt" ? dialog.project : null} onClose={() => setDialog(null)} />
+            <AdoptDialog project={dialog?.kind === "adopt" ? dialog.project : null} serverName={dialog?.kind === "adopt" ? serverNameOf(servers, dialog.project.serverId) : null} onClose={() => setDialog(null)} />
         </div>
     )
 }
