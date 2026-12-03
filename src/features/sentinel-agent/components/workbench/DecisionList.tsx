@@ -9,6 +9,7 @@ import { decisionCounts, triageCoverageNote } from "../../progress"
 import type { ModelSwitch, SentinelTriageDto } from "../../types"
 import { useAnswerDecision } from "../../hooks/useSentinel"
 import { DecisionCard } from "./DecisionCard"
+import { EvaluationMeta } from "./EvaluationMeta"
 import { useSentinelNav } from "./SentinelNav"
 
 /** Barra de progresso animada ("2 de 5 decididas"). */
@@ -55,6 +56,7 @@ export function DecisionListSkeleton() {
     return (
         <div className="space-y-3" data-testid="sentinel-decisions-skeleton">
             <Skeleton className="h-4 w-40" />
+            <Skeleton className="h-3 w-64" />
             <Skeleton className="h-1.5 w-full" />
             {[0, 1].map((index) => (
                 <div key={index} className="space-y-3 rounded-xl border p-4">
@@ -96,6 +98,7 @@ export function DecisionList({ workbenchId, triage, interactive, compact = false
                     <ShieldCheck className="h-4 w-4 text-primary" aria-hidden /> Agente Sentinela · plano v{triage.planVersion}
                     {triage.outcome && <span className="text-xs font-normal text-muted-foreground">· {TRIAGE_OUTCOME_LABELS[triage.outcome]}</span>}
                 </p>
+                <EvaluationMeta execution="triage" evaluation={triage} />
                 {counts.total > 0 ? (
                     <>
                         <p className="text-xs text-muted-foreground">

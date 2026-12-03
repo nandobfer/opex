@@ -1,7 +1,7 @@
 import { z } from "zod"
 import type { JevAnswer, JevQuestion } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
 import { parseModelJson, type ModelJsonProblem } from "@/lib/ai/model-json"
-import { SCORE_LEVELS, SENTINEL_CATEGORIES, SENTINEL_CATEGORY_LABELS, SENTINEL_CATEGORY_QUESTIONS, type SentinelCategory } from "./constants"
+import { REVIEW_SCORE_LEVELS, SCORE_LEVELS, SENTINEL_CATEGORIES, SENTINEL_CATEGORY_LABELS, SENTINEL_CATEGORY_QUESTIONS, type SentinelCategory } from "./constants"
 
 /**
  * Nota do Sentinela (OPE-232): uma pergunta `score` de 5 níveis descritos como situações + perguntas `noul`
@@ -32,13 +32,23 @@ export function levelToPercent(position: number, levels = SCORE_LEVELS.length): 
     return Math.round((clamped / top) * 100)
 }
 
+/** Escala da nota: a da triagem ou a da conferência de desvios (OPE-248). */
+export const scoreLevelsOf = (deviation: boolean): readonly string[] => (deviation ? REVIEW_SCORE_LEVELS : SCORE_LEVELS)
+
+/** Pergunta principal da conferência (OPE-248): julgada contra o que o dono decidiu, não contra o texto do plano. */
+export const REVIEW_LEVEL_INSTRUCTIONS =
+    "Esta mudança cria uma decisão que o dono não tomou e que muda o que ele aprovou? A referência é o que foi decidido: o plano aprovado mais as decisões do dono. Não estar escrito no plano NÃO é motivo para nota alta quando a mudança decorre do plano ou de uma decisão (nomes, código auxiliar, testes do pedido, ajustes de tela, validações e mensagens). Escolha a situação que melhor descreve o trecho."
+
+/** Pergunta da cobertura na conferência (o campo continua `inPlan`, 0–1). */
+export const IN_PLAN_INSTRUCTIONS = "Esta mudança decorre do plano aprovado ou de uma decisão do dono, mesmo sem estar escrita literalmente (é o jeito de cumprir o que foi aprovado)?"
+
 /** Perguntas do JEV de um item (plano) ou trecho (diff, com `inPlan`). */
 export function buildJevScoreQuestions(input: { topics: readonly string[]; deviation: boolean }): Record<string, JevQuestion> {
     const questions: Record<string, JevQuestion> = {
         [LEVEL_QUESTION]: {
             type: "score",
-            instructions: "Quanto esta mudança precisa de uma decisão humana do dono do produto antes de seguir? Escolha a situação que melhor descreve o trecho.",
-            criteria: [...SCORE_LEVELS],
+            instructions: input.deviation ? REVIEW_LEVEL_INSTRUCTIONS : "Quanto esta mudança precisa de uma decisão humana do dono do produto antes de seguir? Escolha a situação que melhor descreve o trecho.",
+            criteria: [...scoreLevelsOf(input.deviation)],
         },
     }
     for (const category of SENTINEL_CATEGORIES) questions[categoryKey(category)] = { type: "noul", instructions: SENTINEL_CATEGORY_QUESTIONS[category] }
@@ -48,16 +58,17 @@ export function buildJevScoreQuestions(input: { topics: readonly string[]; devia
     if (input.deviation) {
         questions[IN_PLAN_QUESTION] = {
             type: "noul",
-            instructions: "O plano aprovado descreve esta mudança (o que muda e onde), mesmo que com outras palavras?",
-            criteria: { true: "O plano prevê esta mudança", false: "O plano não fala desta mudança ou prevê outra coisa" },
+            instructions: IN_PLAN_INSTRUCTIONS,
+            criteria: { true: "Decorre do plano aprovado ou de uma decisão do dono", false: "Muda o que foi aprovado ou trata de algo que o dono não decidiu" },
         }
     }
     return questions
 }
 
 /** Motivo legível: situação do nível mais as categorias. */
-export function reasonOf(score: number, categories: readonly SentinelCategory[], topics: readonly string[] = []): string {
-    const level = SCORE_LEVELS[Math.round((score / 100) * (SCORE_LEVELS.length - 1))]!
+export function reasonOf(score: number, categories: readonly SentinelCategory[], topics: readonly string[] = [], deviation = false): string {
+    const levels = scoreLevelsOf(deviation)
+    const level = levels[Math.round((score / 100) * (levels.length - 1))]!
     const parts = [...categories.map((category) => SENTINEL_CATEGORY_LABELS[category]), ...topics.map((topic) => `Tema: ${topic}`)]
     return parts.length ? `${level.split(":")[0]} · ${parts.join(", ")}` : level
 }
@@ -73,7 +84,7 @@ export function parseJevScore(answers: Record<string, JevAnswer> | undefined, to
     const score = levelToPercent(level.score)
     const categories = SENTINEL_CATEGORIES.filter((category) => (noul(categoryKey(category)) ?? 0) >= NOUL_YES)
     const matched = topics.filter((_, index) => (noul(topicKey(index)) ?? 0) >= NOUL_YES)
-    return { score, categories, topics: matched, inPlan: deviation ? noul(IN_PLAN_QUESTION) : null, reason: reasonOf(score, categories, matched) }
+    return { score, categories, topics: matched, inPlan: deviation ? noul(IN_PLAN_QUESTION) : null, reason: reasonOf(score, categories, matched, deviation) }
 }
 
 const textScoreSchema = z.object({
@@ -99,7 +110,7 @@ export function parseTextScores(text: string, topics: readonly string[], deviati
         const score = levelToPercent(item.level - 1)
         const categories = SENTINEL_CATEGORIES.filter((category) => item.categories.includes(category))
         const matched = topics.filter((_, index) => item.topics.some((value) => value.toLowerCase() === lowerTopics[index]))
-        scores.set(item.id, { score, categories, topics: matched, inPlan: deviation ? (item.inPlan ?? null) : null, reason: item.reason?.trim() || reasonOf(score, categories, matched) })
+        scores.set(item.id, { score, categories, topics: matched, inPlan: deviation ? (item.inPlan ?? null) : null, reason: item.reason?.trim() || reasonOf(score, categories, matched, deviation) })
     }
     return { scores, problem: null }
 }

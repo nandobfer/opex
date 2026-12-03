@@ -1,5 +1,5 @@
 import type { AiFeatureAvailability } from "@/features/ai/types"
-import type { CalibrationState, DecisionKind, DeviationAnswerKind, DeviationMode, EvaluationKind, EvaluationState, HunkClass, ReviewOutcome, SentinelCategory, TriageOutcome } from "./constants"
+import type { CalibrationState, DecisionKind, DeviationAnswerKind, DeviationMode, EvaluationKind, EvaluationState, HunkClass, ReviewOutcome, SentinelCategory, SentinelExecution, TriageOutcome } from "./constants"
 import type { CalibrationStartInput, SentinelSettings } from "./schemas"
 
 /** Tipos do Agente Sentinela compartilhados entre o banco, a API e a tela (OPE-232). */
@@ -59,6 +59,11 @@ export interface PlanItem {
     decision: PlanDecision | null
     /** O item aplica uma decisão de versão anterior (não é perguntado de novo). */
     decidedIn: number | null
+    /**
+     * Qual decisão o item aplica (OPE-248): a triagem e o id da decisão de origem, para a conferência receber a
+     * resposta que o dono deu. Ausente nas triagens anteriores.
+     */
+    decidedFrom?: { triageId: string; decisionId: string } | null
 }
 
 export interface DeviationAnswer {
@@ -169,6 +174,10 @@ export interface SentinelTriageDto {
     error: string | null
     threshold: number
     scorer: string | null
+    /** Redator principal configurado na abertura (OPE-248); `null` nas triagens antigas. */
+    writer: string | null
+    /** Modelos que de fato responderam, por parte (F6); `null` nas avaliações anteriores ao registro. */
+    modelsUsed?: { writer: string[]; scorer: string[] } | null
     items: PlanItem[]
     counts: DecisionCounts
     coverage: TriageCoverage
@@ -196,6 +205,10 @@ export interface SentinelReviewDto {
     error: string | null
     threshold: number
     scorer: string | null
+    /** Redator principal configurado na abertura (OPE-248); `null` nas conferências antigas. */
+    writer: string | null
+    /** Modelos que de fato responderam, por parte (F6); `null` nas avaliações anteriores ao registro. */
+    modelsUsed?: { writer: string[]; scorer: string[] } | null
     hunks: ReviewHunk[]
     counts: DeviationCounts
     coverage: ReviewCoverage
@@ -209,7 +222,10 @@ export interface SentinelReviewDto {
 
 /** Resumo do Sentinela na mesa (`WorkbenchDto.sentinel`). */
 export interface WorkbenchSentinelDto {
+    /** Alguma execução se aplica à central. */
     applies: boolean
+    /** Execuções que se aplicam à central (OPE-248). */
+    executions: Record<SentinelExecution, boolean>
     triage: { id: string; planVersion: number; state: EvaluationState; outcome: TriageOutcome | null; total: number; pending: number; differs: number } | null
     review: { id: string; state: EvaluationState; outcome: ReviewOutcome | null; deviations: number; pending: number; changed: number } | null
 }
@@ -242,7 +258,11 @@ export interface SentinelSettingsDto {
     settings: SentinelSettings
     isDefault: boolean
     availability: AiFeatureAvailability
+    /** Disponibilidade de cada execução (OPE-248), no topo da seção dela. */
+    executions: Record<SentinelExecution, AiFeatureAvailability>
     updatedAt: string | null
+    /** Revisão da configuração carregada: o salvar a devolve, e uma configuração mudada desde então é recusada (409). */
+    revision: number | null
 }
 
 export interface CalibrationThresholdRow {
@@ -252,9 +272,9 @@ export interface CalibrationThresholdRow {
     /** Planos aprovados sem revisão que teriam ≥ 1 decisão (0–1). */
     planNoise: number | null
     decisionsPerPlan: number | null
-    /** Trechos com achado bloqueante do Adversário marcados com nota alta (0–1). */
+    /** Trechos com achado bloqueante do Adversário que parariam a mesa pela tabela da conferência (0–1; F5). */
     deviationRecall: number | null
-    /** Trechos sem achado marcados com nota alta (0–1). */
+    /** Trechos sem achado que parariam a mesa (0–1). */
     deviationNoise: number | null
 }
 
@@ -262,9 +282,17 @@ export interface CalibrationReport {
     plans: { evaluated: number; revised: number; approved: number; failed: number }
     deviations: { mesas: number; hunks: number; withFindings: number; failed: number }
     rows: CalibrationThresholdRow[]
+    /** Sugestão única de antes da OPE-248 (planos + desvios somados). */
     suggestedThreshold: number | null
     reason: string
+    /** Sugestão por execução (OPE-248): a triagem pelos planos, a conferência pelos trechos. */
+    suggested: Record<SentinelExecution, ThresholdSuggestion>
     notes: string[]
+}
+
+export interface ThresholdSuggestion {
+    threshold: number | null
+    reason: string
 }
 
 export interface CalibrationDto {
@@ -275,7 +303,8 @@ export interface CalibrationDto {
     report: CalibrationReport | null
     error: string | null
     costUsd: number
-    appliedThreshold: number | null
+    /** Limiar aplicado por execução (o `appliedThreshold` antigo é lido como o da triagem). */
+    appliedThresholds: Record<SentinelExecution, number | null>
     createdAt: string
     finishedAt: string | null
 }

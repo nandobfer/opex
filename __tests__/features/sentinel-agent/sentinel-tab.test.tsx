@@ -38,6 +38,7 @@ const triage: SentinelTriageDto = {
   error: null,
   threshold: 70,
   scorer: 'jev/jev-latest',
+  writer: null,
   items: [
     {
       id: 'I1',
@@ -83,6 +84,7 @@ const review: SentinelReviewDto = {
   error: null,
   threshold: 70,
   scorer: 'jev/jev-latest',
+  writer: null,
   hunks: [{ id: 'H1', file: 'src/a.ts', oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, text: '+x', hash: 'x', score: 90, categories: [], topics: [], inPlan: 0.1, reason: 'Muda acesso', forcedBy: null, cls: 'deviation', answer: null }],
   counts: { hunks: 1, deviations: 1, flagged: 0, pending: 1, kept: 0, changed: 0 },
   coverage: { unscored: 0, excludedFiles: 0, unreadableFiles: [] },
@@ -147,9 +149,31 @@ describe('aba Sentinela', () => {
   it('em "Desvios para decidir", abre a aba dos desvios com o card interativo', () => {
     query.current = { isPending: false, isError: false, data: { triages: [triage], reviews: [review], humanReview: [] } }
     render(<SentinelTab workbench={workbench('sentinel_blocked')} />)
+    // OPE-249: o card não mostra arquivo nem linhas; o rótulo da previsão no plano é o da OPE-248 (D5).
     expect(screen.getByText('Desvio 1 de 1')).toBeTruthy()
-    expect(screen.getByText(/Não previsto no plano/)).toBeTruthy()
+    expect(screen.queryByText('src/a.ts')).toBeNull()
+    expect(screen.getByText(/Não decidido pelo dono/)).toBeTruthy()
     expect(screen.getByText('Manter a mudança').closest('[role="radio"]')).toBeTruthy()
+  })
+
+  it('OPE-248: as abas identificam a execução e cada avaliação mostra os modelos e o limiar com que rodou', () => {
+    query.current = { isPending: false, isError: false, data: { triages: [{ ...triage, writer: 'anthropic/claude-haiku' }], reviews: [{ ...review, writer: 'openai/gpt-5', scorer: 'openai/gpt-5-mini', threshold: 85 }], humanReview: [] } }
+    render(<SentinelTab workbench={workbench('sentinel_blocked')} />)
+    const tabs = screen.getAllByRole('radio').map((radio) => radio.textContent)
+    expect(tabs).toEqual(expect.arrayContaining(['Triagem do plano (1)', 'Conferência de desvios (1)']))
+    expect(screen.getByTestId('sentinel-evaluation-meta').textContent).toBe('Conferência de desvios · redator openai/gpt-5 · nota openai/gpt-5-mini · limiar 85%')
+  })
+
+  it('OPE-248 (F6): a linha mostra o modelo que concluiu pelo fallback e a parte sem chamada', () => {
+    query.current = { isPending: false, isError: false, data: { triages: [{ ...triage, writer: 'anthropic/claude-haiku', modelsUsed: { writer: [], scorer: ['openai/gpt-5'] } }], reviews: [], humanReview: [] } }
+    render(<SentinelTab workbench={workbench()} />)
+    expect(screen.getByTestId('sentinel-evaluation-meta').textContent).toBe('Triagem do plano · redator anthropic/claude-haiku (sem chamada) · nota openai/gpt-5 (configurado jev/jev-latest) · limiar 70%')
+  })
+
+  it('OPE-248: avaliação antiga (sem o redator gravado) mostra só a nota e o limiar', () => {
+    query.current = { isPending: false, isError: false, data: { triages: [{ ...triage, writer: null }], reviews: [], humanReview: [] } }
+    render(<SentinelTab workbench={workbench()} />)
+    expect(screen.getByTestId('sentinel-evaluation-meta').textContent).toBe('Triagem do plano · nota jev/jev-latest · limiar 70%')
   })
 })
 

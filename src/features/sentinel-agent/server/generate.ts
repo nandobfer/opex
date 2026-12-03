@@ -1,7 +1,7 @@
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { loggerFor } from "@/lib/logger"
 import { SENTINEL_AGENT_LABEL, stepClosing, stepOpening, stepProgress, type SentinelTextSink } from "../output"
-import { modelRefLabel, sentinelModelChain, type SentinelModelPart, type SentinelSettings } from "../schemas"
+import { modelRefLabel, sentinelModelChain, type SentinelModelPart, type SentinelRunSettings } from "../schemas"
 import type { ModelSwitch } from "../types"
 
 export const log = loggerFor({ module: "sentinel-agent" })
@@ -11,7 +11,12 @@ export interface SentinelUsage {
     costUsd: number
     switches?: ModelSwitch[]
     chainStart?: Partial<Record<SentinelModelPart, number>>
+    /** Modelos (`provedor/modelo`) que responderam sem falha nesta avaliação, por parte (OPE-248, F6). */
+    used?: Partial<Record<SentinelModelPart, string[]>>
 }
+
+/** O que gravar em `modelsUsed` ao fechar a avaliação (lista vazia = a parte não foi chamada). */
+export const modelsUsedOf = (usage: SentinelUsage) => ({ writer: usage.used?.writer ?? [], scorer: usage.used?.scorer ?? [] })
 
 /** Chamada de modelo do Sentinela: provedor, consumo (origem) e prazo. */
 export interface SentinelCall {
@@ -34,7 +39,7 @@ export interface SentinelCall {
 }
 
 /** Chamadas da corrente de uma parte (principal + fallbacks, D12) com o consumo e o prazo da avaliação. */
-export function sentinelCalls(settings: SentinelSettings, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal" | "onText" | "progressOnly">): SentinelCall[] {
+export function sentinelCalls(settings: Pick<SentinelRunSettings, SentinelModelPart | "timeoutSeconds">, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal" | "onText" | "progressOnly">): SentinelCall[] {
     return sentinelModelChain(settings, part).map((ref) => ({ ...ref, timeoutSeconds: settings.timeoutSeconds, ...base }))
 }
 

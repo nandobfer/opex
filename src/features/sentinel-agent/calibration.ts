@@ -1,5 +1,6 @@
-import { CALIBRATION_THRESHOLDS } from "./constants"
-import type { CalibrationReport, CalibrationThresholdRow } from "./types"
+import { CALIBRATION_THRESHOLDS, type SentinelCategory, type SentinelExecution } from "./constants"
+import { classifyHunk } from "./decide"
+import type { CalibrationReport, CalibrationThresholdRow, ForcedBy, ThresholdSuggestion } from "./types"
 
 /**
  * Métricas da calibração (backtest, OPE-232): compara as notas do Sentinela com o que aconteceu de fato nas
@@ -17,6 +18,19 @@ export interface HunkSample {
     score: number | null
     /** O trecho coincide com arquivo/linha de um achado bloqueante do Adversário. */
     finding: boolean
+    /**
+     * O que a tabela de decisão da conferência usa além da nota (OPE-248, F5): cobertura pelo decidido, categorias e
+     * tema/caminho obrigatório. Sem eles (amostras antigas), conta só a nota ≥ limiar.
+     */
+    inPlan?: number | null
+    categories?: readonly SentinelCategory[]
+    forcedBy?: ForcedBy
+}
+
+/** O trecho pararia a mesa neste limiar? A mesma tabela da conferência (`classifyHunk`): só `deviation` para. */
+export function hunkStops(hunk: HunkSample, threshold: number): boolean {
+    if (hunk.inPlan === undefined && hunk.categories === undefined && hunk.forcedBy === undefined) return hunk.score !== null && hunk.score >= threshold
+    return classifyHunk({ score: hunk.score, inPlan: hunk.inPlan ?? null, forcedBy: hunk.forcedBy ?? null, approved: false, categories: hunk.categories ?? [] }, threshold) === "deviation"
 }
 
 const ratio = (part: number, total: number) => (total ? part / total : null)
@@ -28,7 +42,7 @@ export function thresholdRow(threshold: number, plans: readonly PlanSample[], hu
     const approved = plans.filter((plan) => !plan.revised)
     const withFinding = hunks.filter((hunk) => hunk.finding)
     const without = hunks.filter((hunk) => !hunk.finding)
-    const high = (hunk: HunkSample) => hunk.score !== null && hunk.score >= threshold
+    const high = (hunk: HunkSample) => hunkStops(hunk, threshold)
     return {
         threshold,
         planRecall: round(ratio(revised.filter((plan) => decisionsOf(plan) > 0).length, revised.length)),
@@ -39,11 +53,14 @@ export function thresholdRow(threshold: number, plans: readonly PlanSample[], hu
     }
 }
 
-/** Ganho do limiar: cobertura − ruído de planos e de desvios (partes sem base ficam de fora). */
-export function rowGain(row: CalibrationThresholdRow): number | null {
+/**
+ * Ganho do limiar: cobertura − ruído (partes sem base ficam de fora). Por execução (OPE-248): a triagem só pelos
+ * planos, a conferência só pelos trechos; sem execução, a soma das duas (sugestão única antiga).
+ */
+export function rowGain(row: CalibrationThresholdRow, execution?: SentinelExecution): number | null {
     const parts: number[] = []
-    if (row.planRecall !== null && row.planNoise !== null) parts.push(row.planRecall - row.planNoise)
-    if (row.deviationRecall !== null && row.deviationNoise !== null) parts.push(row.deviationRecall - row.deviationNoise)
+    if (execution !== "review" && row.planRecall !== null && row.planNoise !== null) parts.push(row.planRecall - row.planNoise)
+    if (execution !== "triage" && row.deviationRecall !== null && row.deviationNoise !== null) parts.push(row.deviationRecall - row.deviationNoise)
     return parts.length ? parts.reduce((sum, value) => sum + value, 0) : null
 }
 
@@ -52,20 +69,35 @@ export function calibrationRows(plans: readonly PlanSample[], hunks: readonly Hu
 }
 
 /** Limiar com o maior ganho (empate: o maior limiar, menos interrupções). `null` sem base. */
-export function suggestThreshold(rows: readonly CalibrationThresholdRow[]): { threshold: number | null; reason: string } {
+export function suggestThreshold(rows: readonly CalibrationThresholdRow[], execution?: SentinelExecution): ThresholdSuggestion {
     let best: { row: CalibrationThresholdRow; gain: number } | null = null
     for (const row of rows) {
-        const gain = rowGain(row)
+        const gain = rowGain(row, execution)
         if (gain === null) continue
         if (!best || gain > best.gain || (gain === best.gain && row.threshold > best.row.threshold)) best = { row, gain }
     }
-    if (!best) return { threshold: null, reason: "Sem base suficiente: nenhum plano revisado/aprovado nem trecho com achado na amostra." }
+    if (!best) {
+        if (execution === "triage") return { threshold: null, reason: "Sem base suficiente: nenhum plano revisado/aprovado na amostra." }
+        if (execution === "review") return { threshold: null, reason: "Sem base suficiente: nenhum trecho de PR avaliado com e sem achado na amostra." }
+        return { threshold: null, reason: "Sem base suficiente: nenhum plano revisado/aprovado nem trecho com achado na amostra." }
+    }
     const pct = (value: number | null) => (value === null ? "—" : `${Math.round(value * 100)}%`)
     const { row } = best
-    return {
-        threshold: row.threshold,
-        reason: `Em ${row.threshold}%: planos revisados com decisão ${pct(row.planRecall)} × aprovados sem revisão com decisão ${pct(row.planNoise)}; trechos com achado bloqueante marcados ${pct(row.deviationRecall)} × sem achado ${pct(row.deviationNoise)} (maior cobertura − ruído).`,
-    }
+    const plans = `planos revisados com decisão ${pct(row.planRecall)} × aprovados sem revisão com decisão ${pct(row.planNoise)}`
+    const hunks = `trechos com achado bloqueante marcados ${pct(row.deviationRecall)} × sem achado ${pct(row.deviationNoise)}`
+    const detail = execution === "triage" ? plans : execution === "review" ? hunks : `${plans}; ${hunks}`
+    return { threshold: row.threshold, reason: `Em ${row.threshold}%: ${detail} (maior cobertura − ruído).` }
+}
+
+/** Sugestão de cada execução a partir das linhas (também recalcula os relatórios anteriores à OPE-248). */
+export function suggestionsOf(rows: readonly CalibrationThresholdRow[]): CalibrationReport["suggested"] {
+    return { triage: suggestThreshold(rows, "triage"), review: suggestThreshold(rows, "review") }
+}
+
+/** Relatório gravado antes da OPE-248 (sem `suggested`): as sugestões por execução vêm das linhas gravadas. */
+export function normalizeCalibrationReport(report: CalibrationReport | null | undefined): CalibrationReport | null {
+    if (!report) return null
+    return report.suggested ? report : { ...report, suggested: suggestionsOf(report.rows ?? []) }
 }
 
 export function buildCalibrationReport(input: { plans: readonly PlanSample[]; planFailures: number; hunks: readonly HunkSample[]; mesas: number; hunkFailures: number; notes?: string[] }): CalibrationReport {
@@ -77,6 +109,7 @@ export function buildCalibrationReport(input: { plans: readonly PlanSample[]; pl
         rows,
         suggestedThreshold: suggestion.threshold,
         reason: suggestion.reason,
+        suggested: suggestionsOf(rows),
         notes: input.notes ?? [],
     }
 }

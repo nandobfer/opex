@@ -18,6 +18,7 @@ import { CALIBRATION_SAMPLE_MAX, CALIBRATION_STATE_LABELS } from "../../constant
 import { calibrationStartSchema, DEFAULT_CALIBRATION_START, type CalibrationStartInput } from "../../schemas"
 import { useCalibrationAction, useCalibrationEstimate, useCalibrations, useSentinelRealtime } from "../../hooks/useSentinel"
 import { SentinelProgress } from "../workbench/DecisionList"
+import type { CalibrationDto } from "../../types"
 import { CalibrationReportView } from "./CalibrationReport"
 
 const usd = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "USD", maximumFractionDigits: 2 })
@@ -25,8 +26,18 @@ const usd = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "USD",
 /**
  * Calibração do Agente Sentinela (OPE-232, D4 — na aba de configuração e na página do agente): roda a triagem e a
  * conferência de desvios sobre planos e PRs antigos SEM mexer nas mesas e compara com o que o dono fez. Rodar,
- * progresso, cancelar, histórico e relatório, com "Usar como limiar padrão".
+ * progresso, cancelar, histórico e relatório, com um limiar sugerido por execução (OPE-248).
  */
+
+/** Resumo de uma calibração no histórico: sugestões e limiares aplicados de cada execução (OPE-248). */
+export function calibrationHistoryLabel(item: Pick<CalibrationDto, "report" | "appliedThresholds">): string {
+    const parts: string[] = []
+    const suggested = item.report?.suggested
+    if (suggested && (suggested.triage.threshold !== null || suggested.review.threshold !== null)) parts.push(`sugerido: triagem ${suggested.triage.threshold ?? "—"}% · conferência ${suggested.review.threshold ?? "—"}%`)
+    const applied = [item.appliedThresholds.triage !== null ? `triagem ${item.appliedThresholds.triage}%` : null, item.appliedThresholds.review !== null ? `conferência ${item.appliedThresholds.review}%` : null].filter(Boolean)
+    if (applied.length) parts.push(`aplicado: ${applied.join(" · ")}`)
+    return parts.join(" · ")
+}
 export function CalibrationSection() {
     useSentinelRealtime()
     const list = useCalibrations()
@@ -98,7 +109,7 @@ export function CalibrationSection() {
                                         <span>{format(new Date(item.createdAt), "dd/MM/yyyy HH:mm", { locale: ptBR })}</span>
                                         <span className="text-xs text-muted-foreground">
                                             {CALIBRATION_STATE_LABELS[item.state]}
-                                            {item.report?.suggestedThreshold != null ? ` · sugerido ${item.report.suggestedThreshold}%` : ""}
+                                            {calibrationHistoryLabel(item) ? ` · ${calibrationHistoryLabel(item)}` : ""}
                                             {item.error ? ` · ${item.error}` : ""} · {usd.format(item.costUsd)}
                                         </span>
                                     </button>
@@ -106,7 +117,7 @@ export function CalibrationSection() {
                             ))}
                         </ul>
                     )}
-                    {selected?.report && <CalibrationReportView calibration={selected} pending={action.isPending} onApply={(threshold) => action.mutate({ kind: "apply", id: selected.id, threshold })} />}
+                    {selected?.report && <CalibrationReportView calibration={selected} pending={action.isPending} onApply={(threshold, execution) => action.mutate({ kind: "apply", id: selected.id, threshold, execution })} />}
                 </CardContent>
             </Card>
         </div>

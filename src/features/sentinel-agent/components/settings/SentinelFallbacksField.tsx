@@ -4,6 +4,7 @@ import { useWatch, type UseFormReturn } from "react-hook-form"
 import type { AiProviderId, AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ProviderFallbackModelsField } from "@/features/ai/components/shared/ProviderFallbackModelsField"
+import type { SentinelExecution } from "../../constants"
 import { fallbackProviderAllowed, type SentinelModelPart, type SentinelSettings } from "../../schemas"
 
 const COPY: Record<SentinelModelPart, string> = {
@@ -19,13 +20,14 @@ export function sentinelFallbackProviders(part: SentinelModelPart, providers: re
 /**
  * "Modelos de fallback" do redator e da nota (D12, dono em 01/12/2026), com modelos de qualquer provedor aceito na
  * parte (`provedor/modelo`). "Adicionar fallback" abre provedor → modelo → variante (OPE-246). Só no padrão global.
+ * Uma lista por parte de cada execução (OPE-248).
  */
-export function SentinelFallbacksField({ form, part, providers }: { form: UseFormReturn<SentinelSettings>; part: SentinelModelPart; providers: readonly AiProviderStatusDto[] }) {
-    const provider = useWatch({ control: form.control, name: `${part}.provider` })
-    const model = useWatch({ control: form.control, name: `${part}.model` })
-    const variant = useWatch({ control: form.control, name: `${part}.variant` })
-    const value = useWatch({ control: form.control, name: `${part}.fallbacks` })
-    const error = form.formState.errors[part]?.fallbacks
+export function SentinelFallbacksField({ form, execution, part, providers }: { form: UseFormReturn<SentinelSettings>; execution: SentinelExecution; part: SentinelModelPart; providers: readonly AiProviderStatusDto[] }) {
+    const provider = useWatch({ control: form.control, name: `${execution}.${part}.provider` })
+    const model = useWatch({ control: form.control, name: `${execution}.${part}.model` })
+    const variant = useWatch({ control: form.control, name: `${execution}.${part}.variant` })
+    const value = useWatch({ control: form.control, name: `${execution}.${part}.fallbacks` })
+    const error = form.formState.errors[execution]?.[part]?.fallbacks
     const messages = Array.isArray(error) ? error.flatMap((item) => (item?.model?.message ? [item.model.message] : [])) : []
     return (
         <Card>
@@ -35,11 +37,11 @@ export function SentinelFallbacksField({ form, part, providers }: { form: UseFor
             </CardHeader>
             <CardContent className="space-y-2">
                 <ProviderFallbackModelsField
-                    id={`sentinel-${part}-fallbacks`}
+                    id={`sentinel-${execution}-${part}-fallbacks`}
                     providers={providers}
                     allowed={sentinelFallbackProviders(part, providers)}
                     value={value ?? []}
-                    onChange={(next) => form.setValue(`${part}.fallbacks`, next, { shouldDirty: true, shouldValidate: true })}
+                    onChange={(next) => form.setValue(`${execution}.${part}.fallbacks`, next, { shouldDirty: true, shouldValidate: true })}
                     primary={{ model: provider && model ? `${provider}/${model}` : null, variant: variant ?? null }}
                 />
                 {messages.map((message, index) => (

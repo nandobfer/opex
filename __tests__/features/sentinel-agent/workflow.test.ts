@@ -13,8 +13,10 @@ const mocks = vi.hoisted(() => ({
   getTask: vi.fn(),
   settings: vi.fn(),
   shell: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
-  applies: vi.fn(async () => true),
-  policyFor: vi.fn(),
+  /** OPE-248: a execução (`triage` | `review`) se aplica à central? Sem override, as duas. */
+  applies: vi.fn<(execution?: string) => Promise<boolean>>(async () => true),
+  executionFor: vi.fn(),
+  executions: vi.fn(),
   triage: vi.fn(),
   review: vi.fn(),
   approve: vi.fn(),
@@ -31,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   adversaryApplies: vi.fn(async () => false),
   round: vi.fn(),
   audit: vi.fn(async () => undefined),
-  summary: vi.fn(async (_id: string, applies: boolean) => ({ applies, triage: null as unknown, review: null })),
+  summary: vi.fn(async (_id: string, executions: { triage: boolean; review: boolean }) => ({ applies: executions.triage || executions.review, executions, triage: null as unknown, review: null })),
 }))
 
 vi.mock('@/features/agentic/server/workbench-context', () => ({ syncWorkbenchContext: vi.fn(async () => ({ header: '', fallback: null, mcp: false })) }))
@@ -94,7 +96,8 @@ vi.mock('@/features/adversarial-agent/server/workflow-hook', () => ({
 }))
 vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
   sentinelApplies: mocks.applies,
-  sentinelPolicyFor: mocks.policyFor,
+  sentinelExecutionFor: mocks.executionFor,
+  sentinelExecutionsFor: mocks.executions,
   runPlanTriage: mocks.triage,
   runDeviationReview: mocks.review,
   approveDeviations: mocks.approve,
@@ -113,13 +116,16 @@ vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
-import { DEFAULT_SENTINEL_POLICY, DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
-import { cancelWait, generatePlan, getWorkbench, implement, retry, sentinelApply, sentinelApprove, sentinelReplan, sentinelRetriage, sentinelSkip, setWorkbenchStage } from '@/features/agentic/server/workflow'
+import { DEFAULT_SENTINEL_POLICY, DEFAULT_SENTINEL_SETTINGS, type SentinelSettings } from '@/features/sentinel-agent/schemas'
+import { executionRunSettings, runPolicy } from '@/features/sentinel-agent/policy'
+import { syncWorkbenchTimer } from '@/features/agentic/server/timer-sync'
+import { cancelWait, generatePlan, revisePlan, getWorkbench, implement, retry, sentinelApply, sentinelApprove, sentinelReplan, sentinelRetriage, sentinelSkip, setWorkbenchStage } from '@/features/agentic/server/workflow'
 import { workbenchActions } from '@/features/agentic/logic'
 
 const model = AgenticWorkbench as unknown as { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
 
 const PLAN = '# Plano\n\n1. Criar a rota\n2. Criar a tela\n3. Testes'
+const ready = (execution: 'triage' | 'review', settings: SentinelSettings = DEFAULT_SENTINEL_SETTINGS) => ({ status: 'ready', run: executionRunSettings(settings, execution), policy: runPolicy(settings.defaults, execution), settings, central: settings.defaults })
 const counts = (total: number, pending = 0) => ({ total, decided: total - pending, pending, differs: 0 })
 const devCounts = { hunks: 2, deviations: 1, flagged: 0, pending: 1, kept: 0, changed: 0 }
 
@@ -153,20 +159,21 @@ beforeEach(() => {
   vi.clearAllMocks()
   model.docs.length = 0
   mocks.applies.mockResolvedValue(true)
+  mocks.executionFor.mockImplementation(async (_central: string, execution: 'triage' | 'review') => ((await mocks.applies(execution)) ? ready(execution) : { status: 'off' }))
+  mocks.executions.mockImplementation(async () => ({ triage: await mocks.applies('triage'), review: await mocks.applies('review') }))
   mocks.adversaryApplies.mockResolvedValue(false)
   mocks.implementBlock.mockResolvedValue(null)
-  mocks.policyFor.mockResolvedValue({ settings: DEFAULT_SENTINEL_SETTINGS, policy: DEFAULT_SENTINEL_POLICY })
   mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: defaultCentralConfig('/home/u/app') })
   mocks.settings.mockResolvedValue({ settings: DEFAULT_AGENTIC_SETTINGS })
   mocks.getTask.mockResolvedValue({ id: 't1', code: 'OPX-1', title: 'Exportar CSV' })
   mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string }) => succeeded(request.stage === 'planning' ? PLAN : 'Implementado.'))
   mocks.review.mockResolvedValue({ kind: 'proceed', reviewId: 'r1', counts: { ...devCounts, deviations: 0, pending: 0 }, headSha: 'abc', message: null })
-  mocks.summary.mockImplementation(async (_id: string, applies: boolean) => ({ applies, triage: null, review: null }))
+  mocks.summary.mockImplementation(async (_id: string, executions: { triage: boolean; review: boolean }) => ({ applies: executions.triage || executions.review, executions, triage: null, review: null }))
 })
 
 /** Eventos publicados na Saída da IA, em ordem (`tipo` ou `tipo:mensagem`). */
 const published = () => mocks.publish.mock.calls.map(([, event]) => event as { type: string; message?: string; stage?: string; outcome?: string; text?: string; costUsd?: number })
-const failedTriage = (planVersion = 1) => ({ applies: true, triage: { id: 'tr1', planVersion, state: 'failed', outcome: 'failed', total: 0, pending: 0, differs: 0 }, review: null })
+const failedTriage = (planVersion = 1) => ({ applies: true, executions: { triage: true, review: true }, triage: { id: 'tr1', planVersion, state: 'failed', outcome: 'failed', total: 0, pending: 0, differs: 0 }, review: null })
 
 describe('OPE-235: saída ao vivo do Sentinela na Saída da IA', () => {
   it('triagem: turno → texto ao vivo → fim do turno (com stage e custo) → aviso → cards', async () => {
@@ -174,7 +181,8 @@ describe('OPE-235: saída ao vivo do Sentinela na Saída da IA', () => {
       input.onText('{"items":[]}')
       return { kind: 'review', triageId: 'tr1', counts: counts(2, 1), message: '2 decisões', costUsd: 0.03 }
     })
-    mocks.policyFor.mockResolvedValue({ settings: { ...DEFAULT_SENTINEL_SETTINGS, writer: { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [] } }, policy: DEFAULT_SENTINEL_POLICY })
+    const withWriter = { ...DEFAULT_SENTINEL_SETTINGS, triage: { ...DEFAULT_SENTINEL_SETTINGS.triage, writer: { provider: 'anthropic' as const, model: 'claude-haiku', variant: null, fallbacks: [] } } }
+    mocks.executionFor.mockImplementation(async (_central: string, execution: 'triage' | 'review') => ready(execution, withWriter))
     const wb = await workbench({ stage: 'spec_ready', plans: [] })
     await generatePlan(wb._id)
     await waitFor('plan_review')
@@ -256,7 +264,7 @@ describe('OPE-235: "Tentar a triagem novamente" (sentinel-retriage)', () => {
 
   it('triagem concluída, de versão anterior ou Sentinela desligado: 409 sem lançar turno', async () => {
     const wb = await workbench()
-    for (const summary of [{ ...failedTriage(), triage: { ...failedTriage().triage, state: 'done' } }, failedTriage(0), { ...failedTriage(), applies: false }]) {
+    for (const summary of [{ ...failedTriage(), triage: { ...failedTriage().triage, state: 'done' } }, failedTriage(0), { ...failedTriage(), applies: false, executions: { triage: false, review: false } }, { ...failedTriage(), executions: { triage: false, review: true } }]) {
       mocks.summary.mockResolvedValueOnce(summary)
       await expect(sentinelRetriage(wb._id)).rejects.toMatchObject({ status: 409, code: 'SENTINEL_NOTHING_TO_RETRIAGE' })
     }
@@ -580,5 +588,108 @@ describe('revisão adversária da OPE-232 (rodada 1)', () => {
     const other = await workbench({ stage: 'plan_triage', runState: 'interrupted', lastPrompt: { text: '' } })
     await sentinelSkip(other._id)
     expect(mocks.clearPending).toHaveBeenCalledWith(other._id)
+  })
+})
+
+describe('OPE-248: ativação e disponibilidade por execução', () => {
+  it('triagem desligada: o plano vai direto para "Plano pronto", sem triagem; a conferência continua rodando', async () => {
+    mocks.applies.mockImplementation(async (execution?: string) => execution !== 'triage')
+    const wb = await workbench({ stage: 'spec_ready', plans: [] })
+    await generatePlan(wb._id)
+    await waitFor('plan_review')
+    expect(mocks.triage).not.toHaveBeenCalled()
+    expect(published().some((event) => event.type === 'turn' && event.stage === 'plan_triage')).toBe(false)
+    await implement(wb._id)
+    await waitFor('build_queued')
+    expect(mocks.review).toHaveBeenCalledTimes(1)
+    expect(stages()).toEqual(['planning', 'implementing'])
+  })
+
+  it('confer\u00eancia desligada: a implementa\u00e7\u00e3o segue direto para a pr\u00e9via, sem conferir o diff', async () => {
+    mocks.applies.mockImplementation(async (execution?: string) => execution !== 'review')
+    mocks.triage.mockResolvedValue({ kind: 'review', triageId: 'tr1', counts: counts(1), message: 'ok' })
+    const wb = await workbench({ stage: 'spec_ready', plans: [] })
+    await generatePlan(wb._id)
+    await waitFor('plan_review')
+    expect(mocks.triage).toHaveBeenCalledTimes(1)
+    await implement(wb._id)
+    await waitFor('build_queued')
+    expect(mocks.review).not.toHaveBeenCalled()
+    expect(published().some((event) => event.type === 'turn' && event.stage === 'sentinel_review')).toBe(false)
+  })
+
+  it('cada execu\u00e7\u00e3o roda com a pr\u00f3pria configura\u00e7\u00e3o e o pr\u00f3prio limiar', async () => {
+    const settings = {
+      ...DEFAULT_SENTINEL_SETTINGS,
+      triage: { ...DEFAULT_SENTINEL_SETTINGS.triage, writer: { provider: 'anthropic' as const, model: 'claude-haiku', variant: null, fallbacks: [] } },
+      review: { ...DEFAULT_SENTINEL_SETTINGS.review, scorer: { provider: 'openai' as const, model: 'gpt-5', variant: null, fallbacks: [] } },
+      defaults: { ...DEFAULT_SENTINEL_POLICY, triage: { enabled: true, threshold: 70 }, review: { enabled: true, threshold: 90 } },
+    }
+    mocks.executionFor.mockImplementation(async (_central: string, execution: 'triage' | 'review') => ready(execution, settings))
+    mocks.triage.mockResolvedValue({ kind: 'review', triageId: 'tr1', counts: counts(1), message: 'ok' })
+    const wb = await workbench({ stage: 'spec_ready', plans: [] })
+    await generatePlan(wb._id)
+    await waitFor('plan_review')
+    await implement(wb._id)
+    await waitFor('build_queued')
+    expect(mocks.triage).toHaveBeenCalledWith(expect.objectContaining({ settings: expect.objectContaining({ writer: expect.objectContaining({ model: 'claude-haiku' }) }), policy: expect.objectContaining({ threshold: 70 }) }))
+    expect(mocks.review).toHaveBeenCalledWith(expect.objectContaining({ settings: expect.objectContaining({ scorer: expect.objectContaining({ model: 'gpt-5' }) }), policy: expect.objectContaining({ threshold: 90 }) }))
+    expect(published().find((event) => event.type === 'turn' && event.stage === 'sentinel_review')).toMatchObject({ model: 'openai/gpt-5' })
+  })
+
+  it('execu\u00e7\u00e3o ligada mas indispon\u00edvel: a mesa segue sem ela, com aviso na Sa\u00edda da IA', async () => {
+    mocks.executionFor.mockImplementation(async (_central: string, execution: 'triage' | 'review') => (execution === 'triage' ? { status: 'unavailable', reason: 'Configure o modelo do "Agente Sentinela" (nota da triagem do plano).' } : ready(execution)))
+    const wb = await workbench({ stage: 'spec_ready', plans: [] })
+    await generatePlan(wb._id)
+    await waitFor('plan_review')
+    expect(mocks.triage).not.toHaveBeenCalled()
+    expect(published()).toContainEqual(expect.objectContaining({ type: 'notice', level: 'warn', message: 'Agente Sentinela: a triagem do plano est\u00e1 ligada, mas indispon\u00edvel (Configure o modelo do "Agente Sentinela" (nota da triagem do plano)); a mesa seguiu sem ela.' }))
+  })
+
+  it('triagem gravada continua decid\u00edvel depois de desligar a execu\u00e7\u00e3o: a trava D7 segue valendo', async () => {
+    mocks.applies.mockResolvedValue(false)
+    mocks.implementBlock.mockResolvedValue({ code: 'SENTINEL_DECISIONS_PENDING', message: 'O Agente Sentinela pede 1 decis\u00e3o(\u00f5es) no plano' })
+    const wb = await workbench()
+    await expect(implement(wb._id)).rejects.toMatchObject({ status: 409, code: 'SENTINEL_DECISIONS_PENDING' })
+  })
+})
+
+describe('revisão adversária da OPE-248 (rodada 1)', () => {
+  it('F2: replanejar com a triagem desligada consome a aprovação automática; religada, a triagem da versão seguinte não implementa sozinha', async () => {
+    mocks.applies.mockImplementation(async (execution?: string) => execution !== 'triage')
+    mocks.prepareReplan.mockResolvedValue({ reviewId: 'r1', feedback: 'decisões' })
+    const wb = await workbench({ stage: 'sentinel_blocked', approvedPlanVersion: 1, sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: 'abc' } })
+    // Rodada 2: o primeiro efeito depois da gravação (sincronizar o timer) simula o reinício — nesse instante, a
+    // mesa já em Plano pronto não pode ter a aprovação automática gravada.
+    const atPlanReview: unknown[] = []
+    vi.mocked(syncWorkbenchTimer).mockImplementation(async () => {
+      if (doc().stage === 'plan_review') atPlanReview.push((doc().sentinel as { autoImplementNext?: boolean } | null | undefined)?.autoImplementNext)
+    })
+    await sentinelReplan(wb._id)
+    await waitFor('plan_review')
+    expect(mocks.triage).not.toHaveBeenCalled()
+    expect(atPlanReview[0]).toBe(false)
+    vi.mocked(syncWorkbenchTimer).mockImplementation(async () => undefined)
+    expect(doc().sentinel).toMatchObject({ autoImplementNext: false })
+
+    // O dono religa a triagem e pede outra revisão do plano.
+    mocks.applies.mockResolvedValue(true)
+    mocks.triage.mockResolvedValue({ kind: 'review', triageId: 'tr3', counts: counts(0), message: 'nada a decidir' })
+    await revisePlan(wb._id, 'Ajuste o texto do plano')
+    await vi.waitFor(() => expect(mocks.triage).toHaveBeenCalledTimes(1))
+    await waitFor('plan_review')
+    expect(mocks.triage).toHaveBeenCalledWith(expect.objectContaining({ autoImplement: false }))
+  })
+})
+
+describe('revisão adversária da OPE-248 (versão 2, rodada 1)', () => {
+  it('F18: v1 com decisão pendente e a triagem desligada — a v2 vai a Plano pronto sem anunciar decisões pendentes', async () => {
+    mocks.applies.mockImplementation(async (execution?: string) => execution !== 'triage')
+    const wb = await workbench({ sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: null, pendingDecisions: 1 } })
+    await revisePlan(wb._id, 'Ajuste o texto do plano')
+    await vi.waitFor(() => expect((doc().plans as unknown[]).length).toBe(2))
+    await waitFor('plan_review')
+    expect(mocks.triage).not.toHaveBeenCalled()
+    expect(doc().sentinel).toMatchObject({ pendingDecisions: 0, autoImplementNext: false })
   })
 })

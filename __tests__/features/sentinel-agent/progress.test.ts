@@ -53,7 +53,7 @@ describe('D7: Implementar só com todas respondidas e iguais ao plano', () => {
     expect(canImplement(null)).toBe(true)
   })
   it('barra da mesa: a regra vale só para a triagem concluída da versão vigente', () => {
-    const summary = { applies: true, triage: { id: 't', planVersion: 2, state: 'done' as const, outcome: 'review' as const, total: 2, pending: 1, differs: 0 }, review: null }
+    const summary = { applies: true, executions: { triage: true, review: true }, triage: { id: 't', planVersion: 2, state: 'done' as const, outcome: 'review' as const, total: 2, pending: 1, differs: 0 }, review: null }
     expect(sentinelImplementBlockReason(summary, 2)).toContain('1 decisão')
     expect(sentinelImplementBlockReason(summary, 3)).toBeNull()
     expect(sentinelCanApply({ ...summary, triage: { ...summary.triage, pending: 0, differs: 1 } }, 2)).toBe(true)
@@ -61,14 +61,14 @@ describe('D7: Implementar só com todas respondidas e iguais ao plano', () => {
 })
 
 describe('OPE-235: "Tentar a triagem novamente" só com a triagem da versão vigente que falhou', () => {
-  const failed = { applies: true, triage: { id: 't', planVersion: 2, state: 'failed' as const, outcome: 'failed' as const, total: 0, pending: 0, differs: 0 }, review: null }
+  const failed = { applies: true, executions: { triage: true, review: true }, triage: { id: 't', planVersion: 2, state: 'failed' as const, outcome: 'failed' as const, total: 0, pending: 0, differs: 0 }, review: null }
   it('triagem vigente que falhou, com o Sentinela aplicado: disponível', () => expect(sentinelCanRetriage(failed, 2)).toBe(true))
   it('casos de borda: sem triagem, versão anterior, em andamento, concluída, Sentinela desligado ou mesa sem plano', () => {
     expect(sentinelCanRetriage({ ...failed, triage: null }, 2)).toBe(false)
     expect(sentinelCanRetriage(failed, 3)).toBe(false)
     expect(sentinelCanRetriage({ ...failed, triage: { ...failed.triage, state: 'running' } }, 2)).toBe(false)
     expect(sentinelCanRetriage({ ...failed, triage: { ...failed.triage, state: 'done' } }, 2)).toBe(false)
-    expect(sentinelCanRetriage({ ...failed, applies: false }, 2)).toBe(false)
+    expect(sentinelCanRetriage({ ...failed, applies: false, executions: { triage: false, review: false } }, 2)).toBe(false)
     expect(sentinelCanRetriage({ ...failed, triage: { ...failed.triage, planVersion: 0 } }, 0)).toBe(false)
     expect(sentinelCanRetriage(null, 2)).toBe(false)
   })
@@ -87,7 +87,15 @@ describe('reaproveitamento entre versões do plano', () => {
   })
   it('item que aplica uma decisão anterior (previousDecisionId) não ganha card', () => {
     const [next] = reuseDecisions([item({ hash: 'novo' })], [{ triageId: 'tr1', planVersion: 1, itemHash: 'h1', decision: decision() }], new Map([['I1', 'd-I1']]))
-    expect(next).toMatchObject({ decision: null, decidedIn: 1 })
+    expect(next).toMatchObject({ decision: null, decidedIn: 1, decidedFrom: { triageId: 'tr1', decisionId: 'd-I1' } })
+  })
+  it('OPE-248 (F1): o card novo com as opções em outra ordem reaproveita a pergunta e as opções da origem (a resposta continua sendo a mesma opção)', () => {
+    const previous = decision()
+    const chosen = previous.options.find((option) => option.id === previous.answer!.optionIds[0])!
+    const reordered = decision({ answer: null, status: 'pending', options: [...previous.options].reverse().map((option, index) => ({ ...option, id: `o${index + 1}` })) })
+    const [next] = reuseDecisions([item({ decision: reordered })], [{ triageId: 'tr1', planVersion: 1, itemHash: 'h1', decision: previous }])
+    expect(next!.decision!.status).toBe('reused')
+    expect(next!.decision!.options.find((option) => option.id === next!.decision!.answer!.optionIds[0])!.label).toBe(chosen.label)
   })
 })
 

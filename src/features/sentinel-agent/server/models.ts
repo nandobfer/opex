@@ -21,9 +21,13 @@ interface EvaluationBase {
     threshold: number
     /** Quem deu a nota (`provedor/modelo`). */
     scorer: string | null
+    /** Redator principal da execução (`provedor/modelo`, OPE-248); ausente nas avaliações antigas. */
+    writer?: string | null
     costUsd: number
     /** Trocas de modelo pela corrente de fallback (D12). */
     modelSwitches: ModelSwitch[]
+    /** Modelos que de fato responderam, por parte (OPE-248, F6); ausente nas avaliações anteriores. */
+    modelsUsed?: { writer: string[]; scorer: string[] } | null
     startedAt: Date
     finishedAt: Date | null
     createdAt: Date
@@ -64,7 +68,13 @@ export interface ISentinelCalibration {
     report: CalibrationReport | null
     error: string | null
     costUsd: number
+    /** Limiar aplicado antes da OPE-248 (lido como o da triagem). */
     appliedThreshold: number | null
+    /**
+     * Limiar aplicado por execução, só leitura: desde a revisão da OPE-248 (F10) o histórico do "Usar como limiar" é
+     * gravado na configuração, junto com o limiar (`settings.calibrationApplied`).
+     */
+    appliedThresholds?: { triage: number | null; review: number | null } | null
     cancelRequested: boolean
     heartbeatAt: Date | null
     finishedAt: Date | null
@@ -82,8 +92,10 @@ const base = {
     error: { type: String, default: null },
     threshold: { type: Number, required: true },
     scorer: { type: String, default: null },
+    writer: { type: String, default: null },
     costUsd: { type: Number, default: 0 },
     modelSwitches: { type: Schema.Types.Mixed, default: [] },
+    modelsUsed: { type: Schema.Types.Mixed, default: null },
     startedAt: { type: Date, required: true },
     finishedAt: { type: Date, default: null },
 }
@@ -123,6 +135,7 @@ const SentinelCalibrationSchema = new Schema<ISentinelCalibration>(
         error: { type: String, default: null },
         costUsd: { type: Number, default: 0 },
         appliedThreshold: { type: Number, default: null },
+        appliedThresholds: { type: Schema.Types.Mixed, default: null },
         cancelRequested: { type: Boolean, default: false },
         heartbeatAt: { type: Date, default: null },
         finishedAt: { type: Date, default: null },

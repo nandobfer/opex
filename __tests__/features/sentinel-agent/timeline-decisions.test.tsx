@@ -37,6 +37,7 @@ const triage: SentinelTriageDto = {
   error: null,
   threshold: 70,
   scorer: 'jev/jev-latest',
+  writer: null,
   items: [
     {
       id: 'I1',

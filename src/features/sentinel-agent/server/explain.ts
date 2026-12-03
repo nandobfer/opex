@@ -1,7 +1,7 @@
 import { EXPLAIN_BATCH } from "../constants"
 import { explainStepTitle, type SentinelTextSink } from "../output"
 import { explainInstructions, explainPrompt, parseExplanations } from "../prompt"
-import type { SentinelSettings } from "../schemas"
+import type { SentinelRunSettings } from "../schemas"
 import type { DeviationExplanation, ReviewHunk } from "../types"
 import { log, type SentinelUsage } from "./generate"
 import { chainOf, writerText } from "./triage"
@@ -14,10 +14,12 @@ import { chainOf, writerText } from "./triage"
  */
 
 export interface ExplainInput {
-    settings: SentinelSettings
+    settings: SentinelRunSettings
     taskTitle: string
     /** Plano aprovado, já cortado no limite da avaliação. */
     planText: string
+    /** Decisões do dono na triagem da versão aprovada (OPE-248, regra 4), já em texto; vazio sem triagem. */
+    decisions?: string
     hunks: readonly ReviewHunk[]
     subject: string
     signal?: AbortSignal
@@ -35,10 +37,10 @@ export async function explainDeviations(input: ExplainInput, usage: SentinelUsag
     for (const [index, batch] of batches.entries()) {
         if (input.signal?.aborted) throw input.signal.reason ?? new Error("Interrompido")
         try {
-            const chain = chainOf(input.settings, "writer", input)
+            const chain = chainOf(input.settings, "writer", "review", input)
             const text = await writerText(
                 chain,
-                { instructions: explainInstructions(input.settings.instructions), prompt: explainPrompt({ taskTitle: input.taskTitle, plan: input.planText, hunks: batch }), step: explainStepTitle(index + 1, batches.length) },
+                { instructions: explainInstructions(input.settings.instructions), prompt: explainPrompt({ taskTitle: input.taskTitle, plan: input.planText, decisions: input.decisions ?? "", hunks: batch }), step: explainStepTitle(index + 1, batches.length) },
                 usage,
                 input.signal,
             )

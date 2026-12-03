@@ -28,13 +28,15 @@ export function reuseDecisions(items: PlanItem[], prior: readonly PriorDecision[
     return items.map((item) => {
         const linked = previousDecisionIds.get(item.id)
         const applied = linked ? byId.get(linked) : undefined
-        if (applied && !byHash.has(item.hash)) return { ...item, decision: null, decidedIn: applied.planVersion }
+        if (applied && !byHash.has(item.hash)) return { ...item, decision: null, decidedIn: applied.planVersion, decidedFrom: { triageId: applied.triageId, decisionId: applied.decision.id } }
         const same = byHash.get(item.hash)
         if (!same || !item.decision) return item
         const reusedFrom = { triageId: same.triageId, planVersion: same.planVersion }
         const previous = same.decision
         if (!answerDiffers(previous)) {
-            return { ...item, decision: { ...item.decision, answer: { ...previous.answer!, source: "reused" }, status: "reused", reusedFrom } }
+            // Pergunta e opções da decisão de origem (OPE-248): os ids da resposta são dela, e o card novo pode numerar
+            // as opções em outra ordem.
+            return { ...item, decision: { ...previous, id: item.decision.id, answer: { ...previous.answer!, source: "reused" }, status: "reused", reusedFrom } }
         }
         // Mantém as opções da decisão anterior para a resposta continuar válida.
         return { ...item, decision: { ...previous, id: item.decision.id, answer: { ...previous.answer!, source: "reused" }, status: "answered", reusedFrom } }

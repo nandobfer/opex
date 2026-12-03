@@ -1,46 +1,50 @@
 "use client"
 
+import type { ReactNode } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ChipInput } from "@/components/ui/chip-input"
 import { Field } from "@/components/ui/field"
 import { FORM_GRID_WIDE } from "@/components/ui/form-grid"
-import { Input } from "@/components/ui/input"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { ToggleCard } from "@/components/ui/toggle-card"
-import { DEVIATION_MODE_LABELS, DEVIATION_MODES } from "../../constants"
-import type { SentinelPolicy } from "../../schemas"
+import { DEVIATION_MODE_LABELS, DEVIATION_MODES, SENTINEL_EXECUTION_LABELS, SENTINEL_EXECUTIONS } from "../../constants"
+import type { ExecutionPolicy, SentinelPolicy } from "../../schemas"
 
 export interface PolicyErrors {
-    threshold?: string
     topics?: string
     paths?: string
 }
 
-/** Campos da política do Sentinela (padrão global e personalização da central — o mesmo componente nos dois lugares). */
-export function SentinelPolicyFields({ idPrefix, value, onChange, errors = {} }: { idPrefix: string; value: SentinelPolicy; onChange: (next: SentinelPolicy) => void; errors?: PolicyErrors }) {
-    const set = <K extends keyof SentinelPolicy>(key: K, next: SentinelPolicy[K]) => onChange({ ...value, [key]: next })
+/** Campos gerais da política (os de cada execução ficam nas seções de execução ou nos blocos da central, OPE-248). */
+export type GeneralPolicy = Pick<SentinelPolicy, "enabled" | "autoApprove" | "alwaysOwner" | "deviationMode">
+
+/** "Ligada · limiar 70%" ou "Desligada" (resumo de uma execução). */
+export const executionSummary = (value: ExecutionPolicy) => (value.enabled ? `Ligada · limiar ${value.threshold}%` : "Desligada")
+
+/**
+ * Campos da política do Sentinela (padrão global e personalização da central — o mesmo componente nos dois lugares).
+ * `executions`: os blocos de ativação e limiar de cada execução (só na central; no padrão global ficam nas seções).
+ */
+export function SentinelPolicyFields<T extends GeneralPolicy>({ idPrefix, value, onChange, errors = {}, executions }: { idPrefix: string; value: T; onChange: (next: T) => void; errors?: PolicyErrors; executions?: ReactNode }) {
+    const set = <K extends keyof GeneralPolicy>(key: K, next: GeneralPolicy[K]) => onChange({ ...value, [key]: next })
     return (
         <div className="space-y-4">
-            <ToggleCard id={`${idPrefix}-enabled`} checked={value.enabled} onCheckedChange={(enabled) => set("enabled", enabled)} label="Agente Sentinela nas mesas" description="Triagem do plano pronto e conferência dos desvios ao fim de cada implementação." />
+            <ToggleCard id={`${idPrefix}-enabled`} checked={value.enabled} onCheckedChange={(enabled) => set("enabled", enabled)} label="Agente Sentinela nas mesas" description="Triagem do plano pronto e conferência dos desvios ao fim de cada implementação, cada uma com ativação e limiar próprios." />
             <AnimatePresence initial={false}>
                 {value.enabled && (
                     <motion.div key="fields" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }} className="space-y-4 overflow-hidden">
-                        <div className={FORM_GRID_WIDE}>
-                            <Field id={`${idPrefix}-threshold`} label="Limiar de decisão (%)" error={errors.threshold}>
-                                <Input id={`${idPrefix}-threshold`} type="number" min={0} max={100} step={5} value={value.threshold} onChange={(event) => set("threshold", event.target.value === "" ? 0 : Number(event.target.value))} aria-invalid={errors.threshold ? true : undefined} />
-                            </Field>
-                            <Field id={`${idPrefix}-mode`} label="Desvios na implementação">
-                                <OptionTabs
-                                    id={`${idPrefix}-mode`}
-                                    aria-label="Desvios na implementação"
-                                    options={DEVIATION_MODES.map((mode) => ({ value: mode, label: DEVIATION_MODE_LABELS[mode].label, tooltip: DEVIATION_MODE_LABELS[mode].description }))}
-                                    value={value.deviationMode}
-                                    onChange={(mode) => set("deviationMode", mode)}
-                                    className="w-full"
-                                />
-                            </Field>
-                        </div>
+                        {executions}
+                        <Field id={`${idPrefix}-mode`} label="Desvios na implementação">
+                            <OptionTabs
+                                id={`${idPrefix}-mode`}
+                                aria-label="Desvios na implementação"
+                                options={DEVIATION_MODES.map((mode) => ({ value: mode, label: DEVIATION_MODE_LABELS[mode].label, tooltip: DEVIATION_MODE_LABELS[mode].description }))}
+                                value={value.deviationMode}
+                                onChange={(mode) => set("deviationMode", mode)}
+                                className="w-full"
+                            />
+                        </Field>
                         <ToggleCard
                             id={`${idPrefix}-auto`}
                             checked={value.autoApprove}
@@ -66,14 +70,14 @@ export function SentinelPolicyFields({ idPrefix, value, onChange, errors = {} }:
     )
 }
 
-/** Resumo da política no modo "Padrão global" da central. */
-function PolicySummary({ value }: { value: SentinelPolicy | undefined }) {
+/** Resumo da política no modo "Padrão global" da central (as duas execuções com ativação e limiar). */
+export function PolicySummary({ value }: { value: SentinelPolicy | undefined }) {
     const rows: [string, string][] = value
         ? [
               ["Agente Sentinela", value.enabled ? "Ligado" : "Desligado"],
               ...(value.enabled
                   ? ([
-                        ["Limiar de decisão", `${value.threshold}%`],
+                        ...SENTINEL_EXECUTIONS.map((execution) => [SENTINEL_EXECUTION_LABELS[execution], executionSummary(value[execution])]),
                         ["Desvios", DEVIATION_MODE_LABELS[value.deviationMode].label],
                         ["Aprovar sozinho sem decisões", value.autoApprove ? "Sim" : "Não"],
                         ["Temas obrigatórios", value.alwaysOwner.topics.join(", ") || "Nenhum"],
@@ -96,15 +100,17 @@ function PolicySummary({ value }: { value: SentinelPolicy | undefined }) {
 
 /**
  * Card "Agente Sentinela" (D6, dono em 01/12/2026): na aba de `/integracoes/ia` edita o padrão global; na aba
- * "Sentinela" da central escolhe Padrão global (mostra o padrão) ou Personalizar (os mesmos campos).
+ * "Sentinela" da central escolhe Padrão global (mostra o padrão) ou Personalizar (os mesmos campos, mais os blocos
+ * de cada execução — OPE-248, D3).
  */
-export function SentinelPolicyCard({ idPrefix, value, onChange, errors, inherited, globalValue, title = "Padrão das centrais", description }: {
+export function SentinelPolicyCard<T extends GeneralPolicy>({ idPrefix, value, onChange, errors, inherited, globalValue, executions, title = "Padrão das centrais", description }: {
     idPrefix: string
-    value: SentinelPolicy
-    onChange: (next: SentinelPolicy) => void
+    value: T
+    onChange: (next: T) => void
     errors?: PolicyErrors
     inherited?: { value: boolean; onChange: (inherit: boolean) => void }
     globalValue?: SentinelPolicy
+    executions?: ReactNode
     title?: string
     description: string
 }) {
@@ -136,7 +142,7 @@ export function SentinelPolicyCard({ idPrefix, value, onChange, errors, inherite
                         </motion.div>
                     ) : (
                         <motion.div key="custom" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
-                            <SentinelPolicyFields idPrefix={idPrefix} value={value} onChange={onChange} errors={errors} />
+                            <SentinelPolicyFields idPrefix={idPrefix} value={value} onChange={onChange} errors={errors} executions={executions} />
                         </motion.div>
                     )}
                 </AnimatePresence>
