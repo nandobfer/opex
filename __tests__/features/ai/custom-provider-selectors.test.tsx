@@ -1,8 +1,9 @@
 /** @vitest-environment happy-dom */
 
+import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
-import { useForm } from 'react-hook-form'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useForm, type UseFormReturn } from 'react-hook-form'
 import type { AiProviderStatusDto } from '@nandobfer/integracoes/modules/integrations/ia/ai/providers'
 import { framerMotionMock } from '../../helpers/framer-motion'
 import { modelFavoritesMock } from '../../helpers/model-favorites'
@@ -51,6 +52,8 @@ import { DEFAULT_OPEX_AGENT_SETTINGS, type OpexAgentSettings } from '@/features/
 import { AgentCard, type AgentFormShape } from '@/features/ai/components/agent-settings/AgentCard'
 import { MentorDigestCard } from '@/features/adversarial-agent/components/mentor/MentorDigestCard'
 import { MentorDeciderCard } from '@/features/adversarial-agent/components/mentor/MentorDeciderCard'
+import { MentorRouterCard } from '@/features/adversarial-agent/components/mentor/MentorRouterCard'
+import { MentorWriterCard } from '@/features/adversarial-agent/components/mentor/MentorWriterCard'
 import { DEFAULT_MENTOR_SETTINGS, type MentorSettings } from '@/features/adversarial-agent/mentor/schemas'
 import { RoutineEngineFields } from '@/features/routine-agents/components/editor/RoutineEngineFields'
 import { RoutineProvisioningModelCard } from '@/features/routine-agents/components/settings/RoutineProvisioningModelCard'
@@ -97,6 +100,22 @@ function MentorCards() {
   )
 }
 
+const mentorForm: { current: UseFormReturn<MentorSettings> | null } = { current: null }
+
+/** Triador e Redator, com dois destinos ativos (sem isso o Triador não aparece). */
+function MentorRouterWriter() {
+  const form = useForm<MentorSettings>({ defaultValues: { ...DEFAULT_MENTOR_SETTINGS, targets: { adversarial: true, 'developer-global': true, 'developer-central': false } } })
+  useEffect(() => {
+    mentorForm.current = form
+  }, [form])
+  return (
+    <>
+      <div data-testid="router"><MentorRouterCard form={form} providers={statuses} /></div>
+      <div data-testid="writer"><MentorWriterCard form={form} providers={statuses} /></div>
+    </>
+  )
+}
+
 function RoutineEngine() {
   const form = useForm<RoutineAgentInput>({ defaultValues: { ...DEFAULT_ROUTINE_AGENT_INPUT, engine: 'opex' } })
   return <RoutineEngineFields form={form} editing={false} />
@@ -124,6 +143,17 @@ describe('provedor customizado nos seletores dos agentes (OPE-250)', () => {
     expectCustomProviders(screen.getByTestId('digest'))
     const decider = expectCustomProviders(screen.getByTestId('decider'))
     expect(decider.map((tab) => tab.label)).toContain('JEV')
+  })
+
+  it('Agente Mentor: o provedor customizado pode ser escolhido no Triador (com dois destinos) e no Redator', () => {
+    render(<MentorRouterWriter />)
+    for (const part of ['router', 'writer'] as const) {
+      const group = screen.getByTestId(part)
+      expectCustomProviders(group)
+      const groq = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((button) => button.textContent?.trim() === 'Groq')!
+      fireEvent.click(groq)
+      expect(mentorForm.current?.getValues(`${part}.provider`)).toBe('custom-groq')
+    }
   })
 
   it('agentes rotineiros (motor Opex) e subagente de provisionamento: aparece', () => {

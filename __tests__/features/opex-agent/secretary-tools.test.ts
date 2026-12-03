@@ -289,6 +289,10 @@ describe('consulta e alteração', () => {
     expect(main.providers.map((item) => item.provider)).toEqual(['opencode-go', 'custom-groq'])
     const decision = (await run('list_secretary_model_options', { role: 'decision' })) as { providers: { provider: string }[] }
     expect(decision.providers.map((item) => item.provider)).toEqual(['opencode-go', 'jev', 'custom-groq'])
+    mocks.models.mockClear()
+    const catalog = (await run('list_secretary_model_options', { role: 'decision', provider: 'custom-groq' })) as { role: string; models: unknown[] }
+    expect(mocks.models).toHaveBeenCalledWith('custom-groq')
+    expect(catalog).toMatchObject({ role: 'quem decide o assunto', models: [{ id: 'kimi-k2', name: 'Kimi K2', variants: ['high'] }] })
     mocks.store = configured
     await run('update_secretary_settings', {
       mediaModel: { sameAsAgent: false, provider: 'custom-groq', model: 'Kimi K2' },
