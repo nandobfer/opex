@@ -8,9 +8,9 @@ import type { HumanReviewItem } from "../../types"
 import { scoreTone } from "./SentinelBadges"
 
 /** Texto do trecho em linguagem natural: o que a implementação fez e o efeito (explicação do redator) ou o motivo da nota. */
-export function humanReviewText(item: Pick<HumanReviewItem, "explanation" | "reason">): string {
+export function humanReviewText(item: Pick<HumanReviewItem, "explanation" | "reason" | "file">): string {
     if (item.explanation) return `${item.explanation.changed} Efeito: ${item.explanation.effect}`
-    return ownerFacingReason(item.reason) ?? "O Agente Sentinela não registrou o motivo."
+    return ownerFacingReason(item.reason, [item.file]) ?? "O Agente Sentinela não registrou o motivo."
 }
 
 /** Selo do trecho (OPE-249): só "desvio aprovado" quando o dono aprovou; desvio sem resposta foi só sinalizado. */

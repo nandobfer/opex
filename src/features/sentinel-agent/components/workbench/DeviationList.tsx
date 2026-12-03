@@ -104,7 +104,7 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                         {flagged.map((hunk) => (
                             <li key={hunk.id} className="flex items-start gap-2">
                                 <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 font-medium", scoreTone(hunk.score, review.threshold))}>{hunk.score}%</span>
-                                <span>{ownerFacingReason(hunk.reason) ?? "O Agente Sentinela não registrou o motivo."}</span>
+                                <span>{ownerFacingReason(hunk.reason, [hunk.file]) ?? "O Agente Sentinela não registrou o motivo."}</span>
                             </li>
                         ))}
                     </ul>

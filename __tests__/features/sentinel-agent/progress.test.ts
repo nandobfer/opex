@@ -185,6 +185,13 @@ describe('OPE-249: resumo da conferência para o card curto da Saída da IA', ()
     // Sem caminho nem linha, nada muda (inclusive "e/ou" e nomes como Next.js).
     expect(ownerFacingReason('Muda e/ou remove a rota do Next.js.')).toBe('Muda e/ou remove a rota do Next.js.')
   })
+  it('F3/F8 (rodada 3): "arquivo:linha" some por inteiro; rota HTTP fica; o arquivo do trecho sai mesmo sem extensão', () => {
+    expect(ownerFacingReason('Muda a validação em src/lib/auth/session.ts:42')).toBe('Muda a validação em um arquivo')
+    expect(ownerFacingReason('Muda a validação em ./src/a.ts:42:5 e em b.tsx#L10-L20.')).toBe('Muda a validação em um arquivo e em um arquivo.')
+    expect(ownerFacingReason('Retira a validação do token em GET /api/v1/whoami')).toBe('Retira a validação do token em GET /api/v1/whoami')
+    expect(ownerFacingReason('Retira a validação do token em GET /api/v1/whoami, mexendo em src/app/api/v1/whoami/route.ts:12')).toBe('Retira a validação do token em GET /api/v1/whoami, mexendo em um arquivo')
+    expect(ownerFacingReason('Troca a imagem base no docker/Dockerfile:3', ['docker/Dockerfile'])).toBe('Troca a imagem base no um arquivo')
+  })
   it('F4: Revisão humana só marca como aprovado o desvio mantido pelo dono ou reaproveitado', () => {
     const items = humanReviewItems([
       hunk({ id: 'H1', cls: 'deviation', score: 99, answer: { answer: 'keep', text: null, answeredAt: 'x' } }),

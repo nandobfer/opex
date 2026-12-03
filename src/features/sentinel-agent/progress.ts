@@ -118,23 +118,44 @@ const PATH_REASON = /^Caminho que sempre exige o dono \(.*?\)(?= · |$)/
 
 const FILE_EXT = "(?:tsx?|jsx?|mjs|cjs|json|ya?ml|md|mdx|css|scss|html|py|go|rs|sh|sql|env|toml|lock|txt)"
 const PATH_CHAR = "[\\w.@\\[\\]*-]"
-/** Caminhos: com 2+ barras, com barra e extensão, ou só o nome com extensão conhecida (não pega "e/ou"). */
-const PATH_RE = new RegExp(`(?:${PATH_CHAR}+\\/){2,}${PATH_CHAR}+|(?:${PATH_CHAR}+\\/)+${PATH_CHAR}*\\.${FILE_EXT}\\b|\\b[\\w-]+\\.${FILE_EXT}\\b`, "g")
+/** Linha anexada ao arquivo: ":42", ":42:5", "#L42", "#L10-L20". */
+const LINE_SUFFIX = "(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?"
+/**
+ * Só arquivos (com extensão conhecida), com ou sem pastas e com a linha anexada. Sem extensão não é tratado como
+ * arquivo: rotas como "/api/v1/whoami" e "e/ou" ficam (revisão adversária, rodada 3).
+ */
+const PATH_RE = new RegExp(`(?:\\.{0,2}\\/)?(?:${PATH_CHAR}+\\/)*[\\w@\\[\\]*-]${PATH_CHAR}*?\\.${FILE_EXT}\\b${LINE_SUFFIX}`, "g")
 /** Referências a linhas: "linha 42", "linhas 10–20", "L399–464". */
 const LINE_RE = [/,?\s*\blinhas?\s+\d+(?:\s*(?:[–-]|a|até|e)\s*\d+)?/gi, /,?\s*\bL\d+(?:\s*[–-]\s*L?\d+)?\b/g]
+
+const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/** O próprio arquivo do trecho (inclusive sem extensão, ex.: "Dockerfile"), pelo caminho e pelo nome. */
+function literalFileRes(files: readonly string[]): RegExp[] {
+    const names = new Set<string>()
+    for (const file of files) {
+        if (!file) continue
+        names.add(file)
+        names.add(file.split("/").at(-1)!)
+    }
+    return [...names].sort((a, b) => b.length - a.length).map((name) => new RegExp(`(?<![\\w/.-])(?:\\.{0,2}\\/)?${escapeRe(name)}${LINE_SUFFIX}(?![\\w-])`, "g"))
+}
 
 /**
  * Motivo da nota como o dono lê na mesa (OPE-249: o dono não revisa por arquivo/linha). O motivo gravado de um trecho
  * forçado por caminho cita a regra ("Caminho que sempre exige o dono (<glob>)", `evaluateHunks`) e o do modelo pode
- * citar o arquivo e as linhas que recebeu: a tela tira a regra, as linhas e troca os caminhos por "um arquivo". O
- * gravado não muda (a tabela do PR e o planejador continuam com ele).
+ * citar o arquivo e as linhas que recebeu: a tela tira a regra, as linhas e troca os arquivos (o do trecho, `files`, e
+ * os com extensão, com a linha anexada) por "um arquivo". Rotas HTTP ficam. O gravado não muda (a tabela do PR e o
+ * planejador continuam com ele).
  */
-export function ownerFacingReason(reason: string | null): string | null {
+export function ownerFacingReason(reason: string | null, files: readonly string[] = []): string | null {
     if (!reason) return reason
     let text = reason.replace(PATH_REASON, "Caminho que sempre exige o dono")
+    for (const re of literalFileRes(files)) text = text.replace(re, "um arquivo")
+    // Nomes de tecnologia ("Next.js", "Node.js") não são arquivos. Os arquivos saem antes das linhas soltas, para a
+    // linha anexada ("#L10-L20", ":42") sair junto com o arquivo.
+    text = text.replace(PATH_RE, (match) => (/^[A-Z][a-z]+\.js$/.test(match) ? match : "um arquivo"))
     for (const re of LINE_RE) text = text.replace(re, "")
-    // Nomes de tecnologia ("Next.js", "Node.js") não são arquivos.
-    text = text.replace(PATH_RE, (match) => (/^[A-Z][a-z]+\.js$/.test(match) ? match : match.endsWith(".") ? "um arquivo." : "um arquivo"))
     return text
         .replace(/\(\s*\)/g, "")
         .replace(/\s+([,.;:)])/g, "$1")

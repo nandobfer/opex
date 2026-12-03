@@ -43,7 +43,7 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer,
     }
     const id = `deviation-${hunk.id}`
     // Sem o caminho da regra "sempre exige o dono" (OPE-249).
-    const reason = ownerFacingReason(hunk.reason)
+    const reason = ownerFacingReason(hunk.reason, [hunk.file])
     const disabled = !interactive || pending
     // Escolha ou texto diferente do que está salvo no servidor (F7): selo "Não salvo" e as saídas da barra bloqueadas.
     const unsaved = interactive && choice !== null && (choice !== (answer?.answer ?? null) || (choice !== "keep" && text.trim() !== (answer?.text ?? "")))

@@ -147,6 +147,18 @@ describe('OPE-238/OPE-249: explicação do desvio no card, sem arquivo/linha/có
     }
   })
 
+  it('F3/F8 (rodada 3): "arquivo:linha" não aparece no card e a rota HTTP citada continua', () => {
+    const cited = { ...withCode, reason: 'Retira a validação do token em GET /api/v1/whoami e muda src/lib/auth/session.ts:42' }
+    for (const value of [explanation, null]) {
+      const view = render(<Harness><DeviationCard hunk={{ ...cited, explanation: value }} threshold={70} interactive pending={false} onAnswer={vi.fn()} /></Harness>)
+      const text = view.container.textContent ?? ''
+      expect(text).not.toContain('session.ts')
+      expect(text).not.toContain(':42')
+      expect(text).toContain('Retira a validação do token em GET /api/v1/whoami e muda um arquivo')
+      view.unmount()
+    }
+  })
+
   it('F3: desvio forçado por caminho literal não mostra o caminho da regra, com e sem explicação', () => {
     const forced = { ...withCode, forcedBy: 'path' as const, reason: 'Caminho que sempre exige o dono (src/features/x/dedupe.ts) · Muda a deduplicação' }
     for (const value of [explanation, null]) {
