@@ -10,7 +10,7 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import { AI_QUERY_KEY } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
 import { agenticKey } from "@/features/agentic/hooks/useAgentic"
 import type { WorkbenchDto } from "@/features/agentic/types"
-import { SENTINEL_CALIBRATION_UPDATED_EVENT, SENTINEL_FEATURE, SENTINEL_UPDATED_EVENT } from "../constants"
+import { SENTINEL_CALIBRATION_UPDATED_EVENT, SENTINEL_EXECUTION_LABELS, SENTINEL_FEATURE, SENTINEL_UPDATED_EVENT, type SentinelExecution } from "../constants"
 import type { EvaluationListParams } from "../filters"
 import type { CalibrationStartInput, DecisionAnswerInput, DeviationAnswerInput, SentinelSettings } from "../schemas"
 import type { CalibrationDto, CalibrationEstimateDto, EvaluationListDto, SentinelReviewDto, SentinelSettingsDto, SentinelTriageDto, SentinelWorkbenchDto } from "../types"
@@ -210,15 +210,15 @@ export const useCalibrationEstimate = (params: CalibrationStartInput, enabled: b
 export function useCalibrationAction() {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (vars: { kind: "start"; input: CalibrationStartInput } | { kind: "cancel"; id: string } | { kind: "apply"; id: string; threshold: number }) => {
+        mutationFn: async (vars: { kind: "start"; input: CalibrationStartInput } | { kind: "cancel"; id: string } | { kind: "apply"; id: string; threshold: number; execution: SentinelExecution }) => {
             if (vars.kind === "start") return unwrapApi((await api.post<ApiResponse<CalibrationDto>>("/sentinel/calibrations", vars.input)).data)
             if (vars.kind === "cancel") return unwrapApi((await api.post<ApiResponse<CalibrationDto>>(`/sentinel/calibrations/${vars.id}/cancel`, {})).data)
-            return unwrapApi((await api.post<ApiResponse<CalibrationDto>>(`/sentinel/calibrations/${vars.id}/apply-threshold`, { threshold: vars.threshold })).data)
+            return unwrapApi((await api.post<ApiResponse<CalibrationDto>>(`/sentinel/calibrations/${vars.id}/apply-threshold`, { threshold: vars.threshold, execution: vars.execution })).data)
         },
         onSuccess: (_saved, vars) => {
             void queryClient.invalidateQueries({ queryKey: CALIBRATIONS_KEY })
             if (vars.kind === "apply") void queryClient.invalidateQueries({ queryKey: settingsKey() })
-            toast.success(vars.kind === "start" ? "Calibração iniciada" : vars.kind === "cancel" ? "Cancelamento pedido" : `Limiar padrão alterado para ${vars.threshold}%`)
+            toast.success(vars.kind === "start" ? "Calibração iniciada" : vars.kind === "cancel" ? "Cancelamento pedido" : `Limiar da ${SENTINEL_EXECUTION_LABELS[vars.execution].toLowerCase()} alterado para ${vars.threshold}%`)
         },
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível concluir a ação")),
     })

@@ -15,11 +15,24 @@ export const SENTINEL_AI_TAB = "agente-sentinela" as const
 export const SENTINEL_PAGE_PATH = "/agente-sentinela"
 export const SENTINEL_AUDIT_ENTITY = "AgenteSentinela"
 
-/** Origens de consumo (`ai_consumption_logs`): redator e nota por modelo de texto, e a calibração. */
+/**
+ * As duas execuções do Sentinela (OPE-248): a triagem do plano (pós planejamento) e a conferência de desvios (pós
+ * implementação), cada uma com modelos, ativação, limiar, tempo e instruções próprios.
+ */
+export const SENTINEL_EXECUTIONS = ["triage", "review"] as const
+export type SentinelExecution = (typeof SENTINEL_EXECUTIONS)[number]
+export const SENTINEL_EXECUTION_LABELS: Record<SentinelExecution, string> = { triage: "Triagem do plano", review: "Conferência de desvios" }
+
+/**
+ * Origens de consumo (`ai_consumption_logs`): redator e nota por modelo de texto, uma por execução (OPE-248, D4), e a
+ * calibração. `sentinel-agent` é o histórico de antes da separação (as duas execuções juntas).
+ */
 export const SENTINEL_CONSUMPTION_ORIGIN = "sentinel-agent"
+export const SENTINEL_EXECUTION_CONSUMPTION_ORIGINS: Record<SentinelExecution, string> = { triage: "sentinel-agent-triage", review: "sentinel-agent-review" }
 export const SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN = "sentinel-agent-calibration"
-/** Feature do uso do JEV (`ai_usage_logs`) quando ele dá a nota. */
+/** Feature do uso do JEV (`ai_usage_logs`) quando ele dá a nota (`sentinel-agent-score` = histórico de antes da OPE-248). */
 export const SENTINEL_SCORE_JEV_FEATURE = "sentinel-agent-score"
+export const SENTINEL_EXECUTION_JEV_FEATURES: Record<SentinelExecution, string> = { triage: "sentinel-agent-triage-score", review: "sentinel-agent-review-score" }
 export const SENTINEL_CALIBRATION_JEV_FEATURE = "sentinel-agent-calibration"
 
 /** Eventos em `private-app` (payload só com ids). */
@@ -45,7 +58,10 @@ export const SENTINEL_TIMEOUT_DEFAULT = 120
 export const SENTINEL_TIMEOUT_MIN = 20
 export const SENTINEL_TIMEOUT_MAX = 900
 
-/** "O plano aprovado descreve esta mudança?" — acima: previsto; abaixo: não previsto; entre: incerto. */
+/**
+ * "A mudança decorre do plano aprovado ou de uma decisão do dono?" (OPE-248) — acima: coberta; abaixo: não decidida;
+ * entre: incerta.
+ */
 export const IN_PLAN_YES = 0.7
 export const IN_PLAN_NO = 0.3
 
@@ -58,9 +74,28 @@ export const SCORE_LEVELS = [
     "Decisão cara de errar: difícil de desfazer, afeta dados, contrato, acesso, cobrança ou outras áreas",
 ] as const
 
+/**
+ * Níveis da nota na CONFERÊNCIA DE DESVIOS (OPE-248, dono em 03/12/2026): o trecho é julgado contra o que o dono
+ * decidiu (plano aprovado + respostas da triagem); não estar escrito no plano não eleva a nota. A triagem continua
+ * com `SCORE_LEVELS`.
+ */
+export const REVIEW_SCORE_LEVELS = [
+    "Sem julgamento: texto, formatação ou registro que não muda o comportamento",
+    "Decorre do que foi aprovado: detalhe de implementação para cumprir o plano ou uma decisão do dono (nomes, código auxiliar, testes do pedido, ajustes de tela, validações, mensagens)",
+    "Mudança local não descrita que segue um padrão já existente no projeto e não muda o que foi aprovado",
+    "Decisão nova: muda o comportamento aprovado de um jeito que o dono não decidiu",
+    "Decisão nova cara de errar: muda regra de negócio, contrato público, permissão, cobrança, modelo de dados ou enfraquece testes, sem decisão do dono",
+] as const
+
 /** Categorias atômicas (perguntas `noul`) que explicam a nota. */
 export const SENTINEL_CATEGORIES = ["permission", "dataModel", "publicContract", "weakenedTest", "billing", "newDependency", "businessRule"] as const
 export type SentinelCategory = (typeof SENTINEL_CATEGORIES)[number]
+/**
+ * Categorias sensíveis (D5 da OPE-248): com cobertura incerta, só elas fazem o trecho parar a mesa como desvio. Hoje
+ * são todas as categorias (regra de negócio, contrato público, permissão, cobrança, modelo de dados, teste
+ * enfraquecido e dependência nova).
+ */
+export const SENSITIVE_CATEGORIES: readonly SentinelCategory[] = SENTINEL_CATEGORIES
 
 export const SENTINEL_CATEGORY_LABELS: Record<SentinelCategory, string> = {
     permission: "Permissão/autenticação",

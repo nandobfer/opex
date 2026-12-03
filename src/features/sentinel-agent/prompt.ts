@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { parseModelJson, type ModelJsonProblem } from "@/lib/ai/model-json"
 import { redactSecretText } from "@/lib/secrets/redact-text"
-import { DECISION_KINDS, DEVIATION_ANSWER_LABELS, DEVIATION_EXPLANATION_LABELS, DEVIATION_EXPLANATION_PARTS, EXPLAIN_HUNK_MAX, EXPLANATION_PART_MAX, PLAN_ITEMS_MAX, SCORE_LEVELS, SENTINEL_CATEGORIES, SENTINEL_CATEGORY_LABELS, SENTINEL_CATEGORY_QUESTIONS } from "./constants"
+import { DECISION_KINDS, DEVIATION_ANSWER_LABELS, DEVIATION_EXPLANATION_LABELS, DEVIATION_EXPLANATION_PARTS, EXPLAIN_HUNK_MAX, EXPLANATION_PART_MAX, PLAN_ITEMS_MAX, REVIEW_SCORE_LEVELS, SCORE_LEVELS, SENTINEL_CATEGORIES, SENTINEL_CATEGORY_LABELS, SENTINEL_CATEGORY_QUESTIONS } from "./constants"
 import { hunkLines } from "./diff"
 import { inPlanLabel } from "./decide"
 import type { DecisionOption, DeviationExplanation, HumanReviewItem, PlanDecision, PlanItem, ReviewHunk } from "./types"
@@ -109,15 +109,17 @@ export function fallbackCard(item: Pick<PlanItem, "id" | "summary" | "reason">):
 // ── Nota por modelo de texto ─────────────────────────────────────────────────
 
 export function scoreInstructions(input: { topics: readonly string[]; deviation: boolean; extra: string }): string {
-    const levels = SCORE_LEVELS.map((level, index) => `${index + 1}. ${level}`).join("\n")
+    const levels = (input.deviation ? REVIEW_SCORE_LEVELS : SCORE_LEVELS).map((level, index) => `${index + 1}. ${level}`).join("\n")
     const categories = SENTINEL_CATEGORIES.map((category) => `- ${category}: ${SENTINEL_CATEGORY_QUESTIONS[category]}`).join("\n")
     return withExtra(
         [
-            "Você é o Agente Sentinela do Opex. Para cada item, diga quanto ele precisa de uma decisão humana do dono antes de seguir. Você NÃO procura bugs.",
+            input.deviation
+                ? "Você é o Agente Sentinela do Opex e confere a IMPLEMENTAÇÃO contra o que o dono DECIDIU: o plano aprovado mais as decisões do dono (lista \"Decisões do dono\"). Decisão tomada é decisão tomada. Para cada trecho do diff, diga se ele cria uma decisão que o dono não tomou e que muda o que ele aprovou. Não estar escrito no plano NÃO é motivo para nota alta: o que decorre do plano ou de uma decisão (nomes de arquivos e funções, código auxiliar, testes do pedido, ajustes de tela, validações e mensagens necessárias) fica nos níveis baixos. Você NÃO procura bugs."
+                : "Você é o Agente Sentinela do Opex. Para cada item, diga quanto ele precisa de uma decisão humana do dono antes de seguir. Você NÃO procura bugs.",
             `Nível (level, 1 a 5):\n${levels}`,
             `Categorias (inclua as que se aplicam):\n${categories}`,
             input.topics.length ? `Temas que sempre exigem o dono (inclua em topics os que o item toca, com o texto exato): ${input.topics.map((topic) => `"${topic}"`).join(", ")}` : "",
-            input.deviation ? "inPlan (0 a 1): o plano aprovado descreve esta mudança? 1 = descreve; 0 = não fala dela ou prevê outra coisa." : "",
+            input.deviation ? "inPlan (0 a 1): a mudança decorre do plano aprovado ou de uma decisão do dono, mesmo sem estar escrita literalmente? 1 = decorre; 0 = muda o que foi aprovado ou trata de algo que o dono não decidiu." : "",
             `Responda só com JSON: {"items":[{"id":"…","level":1,"categories":[],"topics":[],${input.deviation ? '"inPlan":0.5,' : ""}"reason":"motivo curto"}]}`,
         ]
             .filter(Boolean)
@@ -131,9 +133,9 @@ export function scoreInstructions(input: { topics: readonly string[]; deviation:
 export function explainInstructions(extra: string): string {
     return withExtra(
         [
-            "Você é o Agente Sentinela do Opex. Cada trecho abaixo é um DESVIO: uma mudança da implementação que o plano aprovado não previa (ou previa de outro jeito).",
+            "Você é o Agente Sentinela do Opex. Cada trecho abaixo é um DESVIO: uma mudança da implementação que o dono não decidiu (nem no plano aprovado nem nas decisões dele) ou que muda o que ele aprovou.",
             "Para cada trecho, explique ao dono do produto, em pt-BR, em linguagem natural e sem citar código:",
-            '- `planned`: o que o plano aprovado previa sobre isto; se o plano não falava disso, escreva "O plano não falava disso."',
+            '- `planned`: o que o plano aprovado ou as decisões do dono previam sobre isto. Se a mudança decorre de uma decisão respondida, diga isso ("Decorre da decisão: …", com a pergunta e a resposta). Só quando nem o plano nem as decisões falam disso, escreva "O plano não falava disso."',
             "- `changed`: o que a implementação fez de diferente.",
             "- `effect`: o efeito prático no comportamento ou na regra de negócio.",
             `Cada campo em uma ou duas frases (até ${EXPLANATION_PART_MAX} caracteres).`,
@@ -147,7 +149,7 @@ export function explainInstructions(extra: string): string {
 type ExplainHunk = Pick<ReviewHunk, "id" | "file" | "oldStart" | "oldLines" | "newStart" | "newLines" | "text" | "categories" | "topics" | "reason" | "inPlan">
 
 /** Pedido ao redator: a tarefa, o plano aprovado e os desvios (diff sem segredos e cortado em `EXPLAIN_HUNK_MAX`). */
-export function explainPrompt(input: { taskTitle: string; plan: string; hunks: readonly ExplainHunk[] }): string {
+export function explainPrompt(input: { taskTitle: string; plan: string; decisions?: string; hunks: readonly ExplainHunk[] }): string {
     const hunks = input.hunks.map((hunk) => {
         const diff = redactSecretText(hunk.text)
         const cut = diff.length > EXPLAIN_HUNK_MAX ? `${diff.slice(0, EXPLAIN_HUNK_MAX)}\n… (trecho cortado)` : diff
@@ -161,7 +163,47 @@ export function explainPrompt(input: { taskTitle: string; plan: string; hunks: r
             "```",
         ].join("\n")
     })
-    return [`# Tarefa\n${input.taskTitle}`, `# Plano aprovado\n${input.plan}`, `# Desvios\n${hunks.join("\n\n")}`].join("\n\n")
+    return [`# Tarefa\n${input.taskTitle}`, `# Plano aprovado\n${input.plan}`, `# Decisões do dono\n${input.decisions?.trim() || "(nenhuma)"}`, `# Desvios\n${hunks.join("\n\n")}`].join("\n\n")
+}
+
+// ── Referência da conferência: o que o dono decidiu (OPE-248) ────────────────────────────
+
+/** Teto do texto das decisões enviado à nota e à explicação da conferência. */
+export const DECISIONS_REFERENCE_MAX = 8_000
+
+/** Uma decisão tomada na triagem da versão aprovada (respondida, recomendada ou reaproveitada). */
+export interface DecidedEntry {
+    question: string
+    answer: string
+    excerpt: string
+}
+
+/** Decisões respondidas da triagem (itens com resposta e itens "decididos em vN") → entradas da referência. */
+export function decidedEntries(items: readonly Pick<PlanItem, "excerpt" | "summary" | "decision" | "decidedIn">[]): DecidedEntry[] {
+    const out: DecidedEntry[] = []
+    for (const item of items) {
+        const excerpt = item.excerpt.replace(/\s+/g, " ").trim().slice(0, 300)
+        if (item.decision?.answer) out.push({ question: item.decision.question, answer: answerText(item.decision), excerpt })
+        else if (item.decidedIn) out.push({ question: item.summary || "Item do plano", answer: `decidido no plano v${item.decidedIn}`, excerpt })
+    }
+    return out
+}
+
+/** Texto das decisões do dono (`pergunta → resposta (trecho)`), cortado em `DECISIONS_REFERENCE_MAX`; vazio sem decisões. */
+export function decisionsReferenceText(entries: readonly DecidedEntry[], max = DECISIONS_REFERENCE_MAX): string {
+    if (!entries.length) return ""
+    const lines: string[] = []
+    let size = 0
+    for (const entry of entries) {
+        const line = `- ${entry.question} → ${entry.answer}${entry.excerpt ? ` (trecho: "${entry.excerpt}")` : ""}`
+        if (size + line.length + 1 > max) {
+            lines.push(`… (${entries.length - lines.length} decisão(ões) cortada(s))`)
+            break
+        }
+        lines.push(line)
+        size += line.length + 1
+    }
+    return lines.join("\n")
 }
 
 const explanationPart = z

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { currentPlanVersion, decisionsInteractive, deviationsInteractive, sentinelImplementBlockReason } from '@/features/sentinel-agent/workbench-gate'
+import { currentPlanVersion, decisionsInteractive, deviationsInteractive, sentinelCanRetriage, sentinelImplementBlockReason } from '@/features/sentinel-agent/workbench-gate'
 import type { WorkbenchSentinelDto } from '@/features/sentinel-agent/types'
 
 /**
@@ -39,9 +39,19 @@ describe('versão vigente e interatividade dos cards', () => {
   })
 
   it('D7 com plano duplicado: a trava do Implementar vale para a v1', () => {
-    const summary: WorkbenchSentinelDto = { applies: true, triage: { id: 't1', planVersion: 1, state: 'done', outcome: 'review', total: 1, pending: 1, differs: 0 }, review: null }
+    const summary: WorkbenchSentinelDto = { applies: true, executions: { triage: true, review: true }, triage: { id: 't1', planVersion: 1, state: 'done', outcome: 'review', total: 1, pending: 1, differs: 0 }, review: null }
     expect(sentinelImplementBlockReason(summary, currentPlanVersion(duplicated))).toBeTruthy()
     // Com a quantidade (2), a trava sumia: regressão do bug.
     expect(sentinelImplementBlockReason(summary, duplicated.length)).toBeNull()
+  })
+})
+
+describe('OPE-248: "Tentar a triagem novamente" olha a execução da triagem', () => {
+  const failed = (executions: { triage: boolean; review: boolean }): WorkbenchSentinelDto => ({ applies: executions.triage || executions.review, executions, triage: { id: 't1', planVersion: 2, state: 'failed', outcome: 'failed', total: 0, pending: 0, differs: 0 }, review: null })
+  it('com a triagem ativa, a triagem falha da versão vigente pode ser refeita', () => expect(sentinelCanRetriage(failed({ triage: true, review: false }), 2)).toBe(true))
+  it('com só a conferência ativa, não', () => expect(sentinelCanRetriage(failed({ triage: false, review: true }), 2)).toBe(false))
+  it('com a triagem desligada, a trava do Implementar continua valendo para a triagem já gravada (D7)', () => {
+    const summary: WorkbenchSentinelDto = { applies: false, executions: { triage: false, review: false }, triage: { id: 't1', planVersion: 1, state: 'done', outcome: 'review', total: 1, pending: 1, differs: 0 }, review: null }
+    expect(sentinelImplementBlockReason(summary, 1)).not.toBeNull()
   })
 })

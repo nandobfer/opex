@@ -14,10 +14,12 @@ import {
     EVALUATIONS_PAGE_LIMIT,
     EVALUATIONS_PAGE_LIMIT_MAX,
     REVIEW_OUTCOMES,
+    SENTINEL_EXECUTIONS,
     SENTINEL_TIMEOUT_DEFAULT,
     SENTINEL_TIMEOUT_MAX,
     SENTINEL_TIMEOUT_MIN,
     TRIAGE_OUTCOMES,
+    type SentinelExecution,
 } from "./constants"
 
 const modelFields = {
@@ -37,13 +39,23 @@ const pathList = z
     )
     .max(50, "Até 50 caminhos")
 
+const thresholdSchema = z.number({ error: "Informe um número" }).int("Use um número inteiro").min(0, "Mínimo 0").max(100, "Máximo 100")
+
 /**
- * Política do Sentinela numa central (o padrão global fica em `SentinelSettings.defaults`). Limiar em %:
- * nota no limiar ou acima vira decisão (plano) ou desvio (diff, quando não previsto).
+ * Ativação e limiar de UMA execução (OPE-248). Limiar em %: nota no limiar ou acima vira decisão (triagem) ou desvio
+ * (conferência, quando não decorre do que foi decidido).
+ */
+export const executionPolicySchema = z.object({ enabled: z.boolean(), threshold: thresholdSchema })
+export type ExecutionPolicy = z.infer<typeof executionPolicySchema>
+
+/**
+ * Política do Sentinela numa central (o padrão global fica em `SentinelSettings.defaults`). `enabled` liga o agente
+ * na central; `triage`/`review` ligam cada execução e trazem o limiar dela (OPE-248).
  */
 export const sentinelPolicySchema = z.object({
     enabled: z.boolean(),
-    threshold: z.number({ error: "Informe um número" }).int("Use um número inteiro").min(0, "Mínimo 0").max(100, "Máximo 100"),
+    triage: executionPolicySchema,
+    review: executionPolicySchema,
     /** Plano sem nenhuma decisão segue direto para a implementação. */
     autoApprove: z.boolean(),
     /** Temas e caminhos que sempre exigem o dono, independentemente da nota. */
@@ -52,18 +64,34 @@ export const sentinelPolicySchema = z.object({
 })
 export type SentinelPolicy = z.infer<typeof sentinelPolicySchema>
 
+export const DEFAULT_EXECUTION_POLICY: ExecutionPolicy = { enabled: true, threshold: DEFAULT_THRESHOLD }
+
 export const DEFAULT_SENTINEL_POLICY: SentinelPolicy = {
     enabled: true,
-    threshold: DEFAULT_THRESHOLD,
+    triage: { ...DEFAULT_EXECUTION_POLICY },
+    review: { ...DEFAULT_EXECUTION_POLICY },
     autoApprove: false,
     alwaysOwner: { topics: [], paths: [] },
     deviationMode: "pause",
 }
 
+/** Política que uma avaliação usa: a da central, com o limiar da execução já resolvido. */
+export type SentinelRunPolicy = Pick<SentinelPolicy, "autoApprove" | "alwaysOwner" | "deviationMode"> & { threshold: number }
+
+/** Execução na central (D3 da OPE-248): `inherit` usa a ativação e o limiar do padrão global daquela execução. */
+export const centralExecutionPolicySchema = executionPolicySchema.extend({ inherit: z.boolean() })
+export type CentralExecutionPolicy = z.infer<typeof centralExecutionPolicySchema>
+
 /** Configuração da central: `inherit` usa o padrão global (Padrão global / Personalizar, como `git.inheritCi`). */
-export const centralSentinelSchema = sentinelPolicySchema.extend({ inherit: z.boolean() })
+export const centralSentinelSchema = sentinelPolicySchema.extend({ inherit: z.boolean(), triage: centralExecutionPolicySchema, review: centralExecutionPolicySchema })
 export type CentralSentinel = z.infer<typeof centralSentinelSchema>
-export const DEFAULT_CENTRAL_SENTINEL: CentralSentinel = { inherit: true, ...DEFAULT_SENTINEL_POLICY, alwaysOwner: { topics: [], paths: [] } }
+export const DEFAULT_CENTRAL_SENTINEL: CentralSentinel = {
+    inherit: true,
+    ...DEFAULT_SENTINEL_POLICY,
+    triage: { inherit: true, ...DEFAULT_EXECUTION_POLICY },
+    review: { inherit: true, ...DEFAULT_EXECUTION_POLICY },
+    alwaysOwner: { topics: [], paths: [] },
+}
 
 export type SentinelModelPart = "writer" | "scorer"
 
@@ -92,76 +120,140 @@ export const FALLBACK_PROVIDER_MESSAGE = "Provedor não permitido para este mode
 /** `provedor/modelo` do modelo principal de uma parte (ou `null` sem modelo). */
 const primaryChoice = (config: { provider: string | null; model: string | null; variant: string | null }) => ({ model: config.provider && config.model ? `${config.provider}/${config.model}` : null, variant: config.variant })
 
-function addProviderIssues(ctx: z.RefinementCtx, part: SentinelModelPart, list: readonly ModelChoice[]): void {
+function addProviderIssues(ctx: z.RefinementCtx, path: (string | number)[], part: SentinelModelPart, list: readonly ModelChoice[]): void {
     list.forEach((item, index) => {
         const ref = splitModelRef(item.model)
-        if (!ref || !fallbackProviderAllowed(part, ref.provider)) ctx.addIssue({ code: "custom", path: [part, "fallbacks", index, "model"], message: FALLBACK_PROVIDER_MESSAGE })
+        if (!ref || !fallbackProviderAllowed(part, ref.provider)) ctx.addIssue({ code: "custom", path: [...path, part, "fallbacks", index, "model"], message: FALLBACK_PROVIDER_MESSAGE })
     })
+}
+
+const timeoutSchema = z
+    .number({ error: "Informe um número" })
+    .int("Use um número inteiro")
+    .min(SENTINEL_TIMEOUT_MIN, `Mínimo ${SENTINEL_TIMEOUT_MIN}`)
+    .max(SENTINEL_TIMEOUT_MAX, `Máximo ${SENTINEL_TIMEOUT_MAX}`)
+
+const instructionsSchema = z.string().trim().max(8000, "Até 8.000 caracteres")
+
+/**
+ * Modelos e prazo de UMA execução (OPE-248): o redator (divide o plano, redige os cards e explica os desvios —
+ * OPE-238; modelo de texto), quem dá a nota (JEV ou modelo de texto), os fallbacks de cada um (D12: até 5 modelos
+ * `provedor/modelo`, tentados em ordem quando o anterior falha no provedor), o tempo máximo por chamada e as
+ * instruções próprias da execução (D2, somadas às gerais).
+ */
+export const sentinelExecutionSchema = z.object({
+    writer: z.object({ provider: aiTextProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),
+    scorer: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),
+    timeoutSeconds: timeoutSchema,
+    instructions: instructionsSchema,
+})
+export type SentinelExecutionSettings = z.infer<typeof sentinelExecutionSchema>
+
+/**
+ * O que uma avaliação usa (o motor recebe só isto): os modelos e o prazo da execução e as instruções já somadas
+ * (gerais + da execução). Nenhuma configuração de uma execução vaza para a outra.
+ */
+export type SentinelRunSettings = SentinelExecutionSettings
+
+function addExecutionIssues(ctx: z.RefinementCtx, execution: SentinelExecution, value: SentinelExecutionSettings, required: boolean): void {
+    if (value.writer.provider && !value.writer.model) ctx.addIssue({ code: "custom", path: [execution, "writer", "model"], message: "Selecione o modelo" })
+    if (value.scorer.provider && !value.scorer.model) ctx.addIssue({ code: "custom", path: [execution, "scorer", "model"], message: "Selecione o modelo" })
+    for (const part of ["writer", "scorer"] as const) {
+        addFallbackIssues(ctx, value[part].fallbacks, primaryChoice(value[part]), [execution, part, "fallbacks"])
+        addProviderIssues(ctx, [execution], part, value[part].fallbacks)
+    }
+    if (!required) return
+    if (!value.writer.provider) ctx.addIssue({ code: "custom", path: [execution, "writer", "provider"], message: "Escolha o provedor do redator" })
+    if (!value.scorer.provider) ctx.addIssue({ code: "custom", path: [execution, "scorer", "provider"], message: "Escolha quem dá a nota" })
 }
 
 /** Configuração do Agente Sentinela (aba de `/integracoes/ia`) — o mesmo schema na tela e na API. */
 export const sentinelSettingsSchema = z
     .object({
         enabled: z.boolean(),
-        /**
-         * Redator: divide o plano em itens, redige os cards de decisão e explica os desvios (OPE-238; modelo de texto). `fallbacks` (D12): até 5
-         * modelos `provedor/modelo`, tentados em ordem quando o anterior falha no provedor. Só no padrão global.
-         */
-        writer: z.object({ provider: aiTextProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),
-        /** Quem dá a nota: JEV (perguntas tipadas) ou qualquer modelo de texto (JSON); fallbacks aceitam os dois (D12c). */
-        scorer: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),
-        instructions: z.string().trim().max(8000, "Até 8.000 caracteres"),
-        timeoutSeconds: z
-            .number({ error: "Informe um número" })
-            .int("Use um número inteiro")
-            .min(SENTINEL_TIMEOUT_MIN, `Mínimo ${SENTINEL_TIMEOUT_MIN}`)
-            .max(SENTINEL_TIMEOUT_MAX, `Máximo ${SENTINEL_TIMEOUT_MAX}`),
+        /** Instruções gerais: valem nas duas execuções (antes das próprias de cada uma). */
+        instructions: instructionsSchema,
+        triage: sentinelExecutionSchema,
+        review: sentinelExecutionSchema,
         /** Padrão de todas as centrais (cada central herda ou personaliza). */
         defaults: sentinelPolicySchema,
     })
     .superRefine((value, ctx) => {
-        if (value.writer.provider && !value.writer.model) ctx.addIssue({ code: "custom", path: ["writer", "model"], message: "Selecione o modelo" })
-        if (value.scorer.provider && !value.scorer.model) ctx.addIssue({ code: "custom", path: ["scorer", "model"], message: "Selecione o modelo" })
-        for (const part of ["writer", "scorer"] as const) {
-            addFallbackIssues(ctx, value[part].fallbacks, primaryChoice(value[part]), [part, "fallbacks"])
-            addProviderIssues(ctx, part, value[part].fallbacks)
-        }
-        if (!value.enabled) return
-        if (!value.writer.provider) ctx.addIssue({ code: "custom", path: ["writer", "provider"], message: "Escolha o provedor do redator" })
-        if (!value.scorer.provider) ctx.addIssue({ code: "custom", path: ["scorer", "provider"], message: "Escolha quem dá a nota" })
+        // Cada execução valida no próprio bloco; os modelos só são obrigatórios na execução ligada (OPE-248).
+        for (const execution of SENTINEL_EXECUTIONS) addExecutionIssues(ctx, execution, value[execution], value.enabled && value.defaults.enabled && value.defaults[execution].enabled)
     })
 export type SentinelSettings = z.infer<typeof sentinelSettingsSchema>
 
+const emptyModel = { provider: null, model: null, variant: null, fallbacks: [] }
+
+export const DEFAULT_EXECUTION_SETTINGS: SentinelExecutionSettings = { writer: { ...emptyModel }, scorer: { ...emptyModel }, timeoutSeconds: SENTINEL_TIMEOUT_DEFAULT, instructions: "" }
+
 export const DEFAULT_SENTINEL_SETTINGS: SentinelSettings = {
     enabled: false,
-    writer: { provider: null, model: null, variant: null, fallbacks: [] },
-    scorer: { provider: null, model: null, variant: null, fallbacks: [] },
     instructions: "",
-    timeoutSeconds: SENTINEL_TIMEOUT_DEFAULT,
+    triage: { ...DEFAULT_EXECUTION_SETTINGS, writer: { ...emptyModel }, scorer: { ...emptyModel } },
+    review: { ...DEFAULT_EXECUTION_SETTINGS, writer: { ...emptyModel }, scorer: { ...emptyModel } },
     defaults: DEFAULT_SENTINEL_POLICY,
 }
 
-/** Configuração salva antes de um campo novo existir recebe o padrão dele antes de validar. */
+type Loose = Record<string, unknown>
+const objectOf = (value: unknown): Loose | null => (value && typeof value === "object" && !Array.isArray(value) ? (value as Loose) : null)
+const modelOf = (value: unknown) => {
+    const model = objectOf(value) ?? {}
+    return { ...emptyModel, ...model, fallbacks: Array.isArray(model.fallbacks) ? model.fallbacks : [] }
+}
+
+/**
+ * Configuração salva antes de um campo novo existir recebe o padrão dele antes de validar. Compatibilidade da OPE-248
+ * (critério 7): a configuração única antiga (`writer`, `scorer`, `timeoutSeconds`, `defaults.threshold`) vale para as
+ * DUAS execuções, ligadas e com o mesmo limiar — nada de execução sem modelo nem de configuração perdida.
+ */
 export function withSentinelDefaults(saved: unknown): unknown {
-    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return saved
-    const value = saved as Partial<SentinelSettings>
-    const defaults = DEFAULT_SENTINEL_SETTINGS
-    const policy = { ...defaults.defaults, ...(value.defaults ?? {}) }
-    return {
-        ...defaults,
-        ...value,
-        // Configuração salva antes dos fallbacks (D12): lista vazia.
-        writer: { ...defaults.writer, ...(value.writer ?? {}), fallbacks: value.writer?.fallbacks ?? [] },
-        scorer: { ...defaults.scorer, ...(value.scorer ?? {}), fallbacks: value.scorer?.fallbacks ?? [] },
-        defaults: { ...policy, alwaysOwner: { ...defaults.defaults.alwaysOwner, ...(policy.alwaysOwner ?? {}) } },
+    const value = objectOf(saved)
+    if (!value) return saved
+    const legacy: SentinelExecutionSettings = {
+        writer: modelOf(value.writer) as SentinelExecutionSettings["writer"],
+        scorer: modelOf(value.scorer) as SentinelExecutionSettings["scorer"],
+        timeoutSeconds: typeof value.timeoutSeconds === "number" ? value.timeoutSeconds : SENTINEL_TIMEOUT_DEFAULT,
+        instructions: "",
     }
+    const execution = (key: SentinelExecution): unknown => {
+        const own = objectOf(value[key])
+        if (!own) return legacy
+        return { ...DEFAULT_EXECUTION_SETTINGS, ...own, writer: modelOf(own.writer), scorer: modelOf(own.scorer) }
+    }
+    const policy = objectOf(value.defaults) ?? {}
+    const legacyThreshold = typeof policy.threshold === "number" ? policy.threshold : DEFAULT_THRESHOLD
+    const executionPolicy = (key: SentinelExecution) => ({ enabled: true, threshold: legacyThreshold, ...(objectOf(policy[key]) ?? {}) })
+    const alwaysOwner = objectOf(policy.alwaysOwner) ?? {}
+    const { threshold: _threshold, ...policyRest } = policy
+    void _threshold
+    const { writer: _writer, scorer: _scorer, timeoutSeconds: _timeout, ...rest } = value
+    void _writer
+    void _scorer
+    void _timeout
+    return {
+        ...DEFAULT_SENTINEL_SETTINGS,
+        ...rest,
+        triage: execution("triage"),
+        review: execution("review"),
+        defaults: { ...DEFAULT_SENTINEL_POLICY, ...policyRest, triage: executionPolicy("triage"), review: executionPolicy("review"), alwaysOwner: { ...DEFAULT_SENTINEL_POLICY.alwaysOwner, ...alwaysOwner } },
+    }
+}
+
+/**
+ * Campos da configuração única de antes da OPE-248, espelhando a TRIAGEM: gravados junto para que uma instância sem
+ * esta versão (produção e prévia dividem o banco) continue lendo a configuração depois de um salvar na prévia.
+ */
+export function legacySentinelFields(settings: SentinelSettings): { writer: SentinelExecutionSettings["writer"]; scorer: SentinelExecutionSettings["scorer"]; timeoutSeconds: number; defaults: SentinelPolicy & { threshold: number } } {
+    return { writer: settings.triage.writer, scorer: settings.triage.scorer, timeoutSeconds: settings.triage.timeoutSeconds, defaults: { ...settings.defaults, threshold: settings.defaults.triage.threshold } }
 }
 
 /**
  * Corrente de modelos de uma parte (D12): o principal seguido dos fallbacks, sem repetidos e sem os que não são
  * aceitos naquela parte. Vazia sem o modelo principal (a disponibilidade continua exigindo o principal).
  */
-export function sentinelModelChain(settings: Pick<SentinelSettings, SentinelModelPart>, part: SentinelModelPart): SentinelModelRef[] {
+export function sentinelModelChain(settings: Pick<SentinelRunSettings, SentinelModelPart>, part: SentinelModelPart): SentinelModelRef[] {
     const config = settings[part]
     if (!config.provider || !config.model) return []
     const chain: SentinelModelRef[] = [{ provider: config.provider as AiProviderId, model: config.model, variant: config.variant ?? null }]
@@ -177,10 +269,21 @@ export function sentinelModelChain(settings: Pick<SentinelSettings, SentinelMode
 
 export const modelRefLabel = (ref: Pick<SentinelModelRef, "provider" | "model" | "variant">) => `${ref.provider}/${ref.model}${ref.variant ? ` (${ref.variant})` : ""}`
 
-/** Configuração da central salva antes do Sentinela (ou incompleta): herda o padrão global. */
+/**
+ * Configuração da central salva antes do Sentinela (ou incompleta): herda o padrão global. Compatibilidade da OPE-248:
+ * o limiar único antigo vale para as duas execuções; a central que personalizava continua personalizando as duas
+ * com o mesmo limiar, e a que herdava continua herdando.
+ */
 export function withCentralSentinelDefaults(saved: unknown): CentralSentinel {
-    const parsed = centralSentinelSchema.safeParse(saved && typeof saved === "object" ? { ...DEFAULT_CENTRAL_SENTINEL, ...(saved as object) } : DEFAULT_CENTRAL_SENTINEL)
-    return parsed.success ? parsed.data : { ...DEFAULT_CENTRAL_SENTINEL }
+    const value = objectOf(saved)
+    if (!value) return structuredClone(DEFAULT_CENTRAL_SENTINEL)
+    const inherit = typeof value.inherit === "boolean" ? value.inherit : true
+    const legacyThreshold = typeof value.threshold === "number" ? value.threshold : DEFAULT_THRESHOLD
+    const execution = (key: SentinelExecution) => ({ inherit, enabled: true, threshold: legacyThreshold, ...(objectOf(value[key]) ?? {}) })
+    const { threshold: _threshold, ...rest } = value
+    void _threshold
+    const parsed = centralSentinelSchema.safeParse({ ...DEFAULT_CENTRAL_SENTINEL, ...rest, triage: execution("triage"), review: execution("review") })
+    return parsed.success ? parsed.data : structuredClone(DEFAULT_CENTRAL_SENTINEL)
 }
 
 const answerText = z.string().trim().max(4000, "Até 4.000 caracteres")
@@ -222,7 +325,9 @@ export const calibrationStartSchema = z
 export type CalibrationStartInput = z.infer<typeof calibrationStartSchema>
 export const DEFAULT_CALIBRATION_START: CalibrationStartInput = { sampleSize: CALIBRATION_SAMPLE_DEFAULT, plans: true, deviations: true }
 
-export const applyThresholdSchema = z.object({ threshold: z.number().int().min(0).max(100) })
+/** "Usar como limiar da triagem" / "… da conferência" (OPE-248): grava só o limiar daquela execução. */
+export const applyThresholdSchema = z.object({ threshold: z.number().int().min(0).max(100), execution: z.enum(SENTINEL_EXECUTIONS) })
+export type ApplyThresholdInput = z.infer<typeof applyThresholdSchema>
 
 /** `GET /api/sentinel/evaluations` — filtros e página (listas em CSV, datas ISO). */
 export const evaluationListQuerySchema = z.object({

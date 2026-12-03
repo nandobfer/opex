@@ -5,8 +5,10 @@ import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agenti
 import { AgentMetricEvent } from "@/lib/db/models/AgentMetrics"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
-import { CALIBRATION_THRESHOLDS, SENTINEL_AUDIT_ENTITY, SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN, SENTINEL_CALIBRATION_JEV_FEATURE, SENTINEL_CALIBRATION_UPDATED_EVENT } from "../constants"
-import { buildCalibrationReport, hunkHasFinding, type HunkSample, type PlanSample } from "../calibration"
+import { CALIBRATION_THRESHOLDS, SENTINEL_AUDIT_ENTITY, SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN, SENTINEL_CALIBRATION_JEV_FEATURE, SENTINEL_CALIBRATION_UPDATED_EVENT, SENTINEL_EXECUTION_LABELS, type SentinelExecution } from "../constants"
+import { buildCalibrationReport, hunkHasFinding, normalizeCalibrationReport, type HunkSample, type PlanSample } from "../calibration"
+import { executionRunSettings, runPolicy } from "../policy"
+import { decidedReference } from "./decisions"
 import { parseUnifiedDiff } from "../diff"
 import type { CalibrationStartInput } from "../schemas"
 import type { CalibrationDto, CalibrationEstimateDto } from "../types"
@@ -36,10 +38,11 @@ export function toCalibrationDto(doc: ISentinelCalibration): CalibrationDto {
         state: doc.state,
         params: doc.params,
         progress: doc.progress ?? { done: 0, total: 0, step: null },
-        report: doc.report ?? null,
+        report: normalizeCalibrationReport(doc.report),
         error: doc.error ?? null,
         costUsd: doc.costUsd ?? 0,
-        appliedThreshold: doc.appliedThreshold ?? null,
+        // O limiar aplicado antes da OPE-248 era o padrão único, que virou o da triagem.
+        appliedThresholds: { triage: doc.appliedThresholds?.triage ?? doc.appliedThreshold ?? null, review: doc.appliedThresholds?.review ?? null },
         createdAt: iso(doc.createdAt)!,
         finishedAt: iso(doc.finishedAt),
     }
@@ -134,7 +137,11 @@ async function runCalibration(id: string): Promise<void> {
         if (!doc) return
         const { settings } = await loadSentinelSettings()
         const { planDocs, prDocs } = await samples(doc.params)
-        const policy = settings.defaults
+        // Cada parte com a configuração da sua execução (OPE-248): planos pela triagem, trechos pela conferência.
+        const triageRun = executionRunSettings(settings, "triage")
+        const reviewRun = executionRunSettings(settings, "review")
+        const triagePolicy = runPolicy(settings.defaults, "triage")
+        const reviewPolicy = runPolicy(settings.defaults, "review")
         const total = planDocs.reduce((sum, mesa) => sum + versionsOf(mesa).length, 0) + prDocs.length
         let done = 0
         if (await setProgress(id, { state: "running", progress: { done, total, step: "Lendo as mesas" } })) throw new Error("cancelada")
@@ -144,7 +151,7 @@ async function runCalibration(id: string): Promise<void> {
         for (const mesa of planDocs) {
             for (const plan of await planLabels(mesa)) {
                 try {
-                    const items = await evaluatePlan({ settings, policy, taskTitle: mesa.taskTitle, planText: plan.text, previous: [], cards: false, subject: mesa.taskId, ...common }, usage)
+                    const items = await evaluatePlan({ settings: triageRun, policy: triagePolicy, taskTitle: mesa.taskTitle, planText: plan.text, previous: [], cards: false, subject: mesa.taskId, ...common }, usage)
                     planSamples.push({ revised: plan.revised, items: items.map((item) => ({ score: item.score, forced: Boolean(item.forcedBy) })) })
                 } catch (error) {
                     planFailures++
@@ -161,7 +168,8 @@ async function runCalibration(id: string): Promise<void> {
                 const parsed = parseUnifiedDiff(await prDiff(mesa))
                 const findings = await blockingFindings(String(mesa._id))
                 const plan = (mesa.plans ?? []).find((entry) => entry.version === mesa.approvedPlanVersion) ?? (mesa.plans ?? []).at(-1)
-                const hunks = await evaluateHunks({ settings, policy, taskTitle: mesa.taskTitle, planText: plan?.text ?? "", hunks: parsed.hunks, approved: new Set(), subject: mesa.taskId, ...common }, usage)
+                const decisions = plan ? await decidedReference(String(mesa._id), plan.version) : ""
+                const hunks = await evaluateHunks({ settings: reviewRun, policy: reviewPolicy, taskTitle: mesa.taskTitle, planText: plan?.text ?? "", decisions, hunks: parsed.hunks, approved: new Set(), subject: mesa.taskId, ...common }, usage)
                 for (const hunk of hunks) hunkSamples.push({ score: hunk.score, finding: hunkHasFinding(hunk, findings) })
             } catch (error) {
                 hunkFailures++
@@ -186,7 +194,7 @@ async function runCalibration(id: string): Promise<void> {
             ],
         })
         await SentinelCalibration.updateOne({ _id: id }, { $set: { state: "done", report, costUsd: usage.costUsd, progress: { done: total, total, step: null }, finishedAt: new Date(), heartbeatAt: new Date() } })
-        await recordAudit({ userId: getLocalUser().id, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.EXECUTAR, depois: { calibracao: "concluída", planos: report.plans.evaluated, trechos: report.deviations.hunks, limiarSugerido: report.suggestedThreshold } })
+        await recordAudit({ userId: getLocalUser().id, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.EXECUTAR, depois: { calibracao: "concluída", planos: report.plans.evaluated, trechos: report.deviations.hunks, limiarSugeridoTriagem: report.suggested.triage.threshold, limiarSugeridoConferencia: report.suggested.review.threshold } })
         await publish(id)
     } catch (error) {
         const cancelled = error instanceof Error && error.message === "cancelada"
@@ -200,8 +208,12 @@ export async function startCalibration(params: CalibrationStartInput, actorId: s
     await sentinelDb()
     await failStale()
     const { settings } = await loadSentinelSettings()
-    const ready = await sentinelModelsAvailability(settings)
-    if (!ready.available) throw new DomainError(409, ready.reason ?? "Configure o redator e quem dá a nota do Agente Sentinela antes de calibrar", "SENTINEL_UNAVAILABLE")
+    // Só as execuções calibradas precisam dos modelos (OPE-248): planos → triagem; desvios → conferência.
+    const parts: SentinelExecution[] = [...(params.plans ? (["triage"] as const) : []), ...(params.deviations ? (["review"] as const) : [])]
+    for (const execution of parts) {
+        const ready = await sentinelModelsAvailability(settings, execution)
+        if (!ready.available) throw new DomainError(409, ready.reason ?? `Configure o redator e quem dá a nota da ${SENTINEL_EXECUTION_LABELS[execution].toLowerCase()} antes de calibrar`, "SENTINEL_UNAVAILABLE")
+    }
     if (await SentinelCalibration.exists({ state: { $in: ["queued", "running"] } })) throw new DomainError(409, "Já há uma calibração em andamento", "SENTINEL_CALIBRATION_RUNNING")
     const doc = (await SentinelCalibration.create({ state: "queued", params, heartbeatAt: new Date() })).toObject()
     await recordAudit({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: String(doc._id), acao: AcaoAuditoria.EXECUTAR, depois: { calibracao: "iniciada", amostra: params.sampleSize, planos: params.plans, desvios: params.deviations } })
@@ -219,15 +231,20 @@ export async function cancelCalibration(id: string, actorId: string): Promise<Ca
     return toCalibrationDto(doc)
 }
 
-/** "Usar como limiar padrão": grava o limiar no padrão global das centrais (auditado). */
-export async function applyCalibrationThreshold(id: string, threshold: number, actorId: string): Promise<CalibrationDto> {
+/**
+ * "Usar como limiar da triagem" / "… da conferência" (OPE-248): grava só o limiar daquela execução no padrão global
+ * das centrais (auditado); o da outra execução fica como está.
+ */
+export async function applyCalibrationThreshold(id: string, threshold: number, execution: SentinelExecution, actorId: string): Promise<CalibrationDto> {
     await sentinelDb()
     const doc = await SentinelCalibration.findById(id).lean()
     if (!doc || doc.state !== "done") throw new DomainError(409, "Use o limiar de uma calibração concluída", "SENTINEL_CALIBRATION_NOT_DONE")
     const { settings } = await loadSentinelSettings()
-    await saveSentinelSettings({ ...settings, defaults: { ...settings.defaults, threshold } }, actorId)
-    await SentinelCalibration.updateOne({ _id: id }, { $set: { appliedThreshold: threshold } })
-    await recordAudit({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { limiarPadrao: settings.defaults.threshold }, depois: { limiarPadrao: threshold, origem: "calibração" } })
+    const before = settings.defaults[execution].threshold
+    await saveSentinelSettings({ ...settings, defaults: { ...settings.defaults, [execution]: { ...settings.defaults[execution], threshold } } }, actorId)
+    const applied = toCalibrationDto(doc).appliedThresholds
+    await SentinelCalibration.updateOne({ _id: id }, { $set: { appliedThresholds: { ...applied, [execution]: threshold } } })
+    await recordAudit({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: before }, depois: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: threshold, origem: "calibração" } })
     await publish(id)
     return getCalibration(id)
 }

@@ -85,7 +85,7 @@ import { syncWorkbenchTimer } from "./timer-sync"
 import { needsSlotToRun, occupiedSlots, runInCentral, slotQueuePosition, slotQueuePositions } from "./slots"
 import { reserveRemotePreview, invalidateRemotePreview, assertRemotePreview, remotePreviewTimeoutMinutes } from "./remote-preview"
 import { currentPlanVersion, sentinelCanRetriage } from "@/features/sentinel-agent/workbench-gate"
-import { SENTINEL_AGENT_LABEL, sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle } from "@/features/sentinel-agent/output"
+import { SENTINEL_AGENT_LABEL, sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, sentinelUnavailableNotice } from "@/features/sentinel-agent/output"
 
 /**
  * Fluxo da mesa de trabalho: planejar → (corrigir) → implementar → subir a prévia → (corrigir) →
@@ -174,7 +174,7 @@ async function workbenchDto(doc: IAgenticWorkbench): Promise<WorkbenchDto> {
     const adversarial = await adversary.adversaryApplies(doc.centralId)
     const models = await workbenchModels(doc, adversarial ? { agent: await adversary.adversaryAgent() } : undefined)
     const sentinel = await sentinelModule()
-    const sentinelSummary = await sentinel.workbenchSentinelSummary(id, await sentinel.sentinelApplies(doc.centralId))
+    const sentinelSummary = await sentinel.workbenchSentinelSummary(id, await sentinel.sentinelExecutionsFor(doc.centralId))
     return toWorkbenchDto(doc, await buildQueuePosition(id), doc.pendingTurn ? await slotQueuePosition(id) : null, models, await liveChatEnabled(doc.centralId), adversarial, await (await architectModule()).workbenchArchitect(doc), sentinelSummary)
 }
 
@@ -604,7 +604,7 @@ async function afterPluginImplementation(loaded: Loaded): Promise<TurnPlan | nul
  * (ou sem ele) segue `afterSentinel`.
  */
 async function implementationDone(loaded: Loaded, implementerText: string): Promise<TurnPlan | null> {
-    if (await (await sentinelModule()).sentinelApplies(loaded.doc.centralId)) {
+    if (await sentinelExecutionGate(loaded.doc, "review")) {
         publishWorkbenchEvent(String(loaded.doc._id), { type: "notice", level: "info", message: "Implementação concluída. O Agente Sentinela vai conferir se o código segue o plano aprovado." })
         return { stage: "sentinel_review", text: implementerText }
     }
@@ -1414,6 +1414,16 @@ async function patchSentinel(id: IAgenticWorkbench["_id"] | string, fields: Part
     await AgenticWorkbench.updateOne({ _id: id }, { $set: { sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: null, ...(current ?? {}), ...fields } } })
 }
 
+/**
+ * A execução do Agente Sentinela (OPE-248) se aplica à mesa? Desligada: segue sem ela, como com o Sentinela
+ * desligado. Ligada mas indisponível (modelos): segue sem ela, com aviso na Saída da IA.
+ */
+async function sentinelExecutionGate(doc: Pick<IAgenticWorkbench, "_id" | "centralId">, execution: "triage" | "review"): Promise<boolean> {
+    const status = await (await sentinelModule()).sentinelExecutionFor(doc.centralId, execution)
+    if (status.status === "unavailable") publishWorkbenchEvent(String(doc._id), { type: "notice", level: "warn", message: sentinelUnavailableNotice(execution, status.reason) })
+    return status.status === "ready"
+}
+
 /** Texto do plano aprovado (ou da versão mais recente) para a conferência de desvios. */
 function approvedPlanOf(doc: Pick<IAgenticWorkbench, "plans" | "approvedPlanVersion">): { version: number | null; text: string } {
     const plans = doc.plans ?? []
@@ -1452,15 +1462,16 @@ async function sentinelTriageTurn(loaded: Loaded, controller: AbortController): 
     const sentinel = await sentinelModule()
     const plan = (doc.plans ?? []).at(-1)
     const autoImplement = doc.sentinel?.autoImplementNext === true
-    const policy = await sentinel.sentinelPolicyFor(doc.centralId)
+    const execution = await sentinel.sentinelExecutionFor(doc.centralId, "triage")
+    const ready = execution.status === "ready" ? execution : null
     log.step(`${WORKBENCH_STAGE_LABELS.plan_triage}: iniciada`, { workbenchId: id, planVersion: plan?.version ?? null })
-    const turn = await sentinelTurnStart(id, "plan_triage", sentinelTurnTitle({ kind: "triage", planVersion: plan?.version ?? null }), sentinelTurnModel(policy?.settings, "writer"))
+    const turn = await sentinelTurnStart(id, "plan_triage", sentinelTurnTitle({ kind: "triage", planVersion: plan?.version ?? null }), sentinelTurnModel(ready?.run, "writer"))
     const outcome =
-        plan && policy
+        plan && ready
             ? await sentinel.runPlanTriage({
                   workbench: { id, centralId: doc.centralId, taskId: doc.taskId, taskCode: doc.taskCode, taskTitle: doc.taskTitle },
-                  settings: policy.settings,
-                  policy: policy.policy,
+                  settings: ready.run,
+                  policy: ready.policy,
                   planVersion: plan.version,
                   planText: plan.text,
                   autoImplement,
@@ -1509,16 +1520,17 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
     const ctx = contextOf(loaded)
     const log = centralLogger(doc.centralId, doc.taskCode)
     const sentinel = await sentinelModule()
-    const policy = await sentinel.sentinelPolicyFor(doc.centralId)
+    const execution = await sentinel.sentinelExecutionFor(doc.centralId, "review")
+    const ready = execution.status === "ready" ? execution : null
     const plan = approvedPlanOf(doc)
     const fixScope = doc.sentinel?.nextScope === "fix" && Boolean(doc.sentinel?.lastHeadSha)
     log.step(`${WORKBENCH_STAGE_LABELS.sentinel_review}: iniciada`, { workbenchId: id, scope: fixScope ? "fix" : "full" })
-    const turnOut = await sentinelTurnStart(id, "sentinel_review", sentinelTurnTitle({ kind: "review", fix: fixScope }), sentinelTurnModel(policy?.settings, "scorer"))
-    const outcome = policy
+    const turnOut = await sentinelTurnStart(id, "sentinel_review", sentinelTurnTitle({ kind: "review", fix: fixScope }), sentinelTurnModel(ready?.run, "scorer"))
+    const outcome = ready
         ? await sentinel.runDeviationReview({
               workbench: { id, centralId: doc.centralId, taskId: doc.taskId, taskCode: doc.taskCode, taskTitle: doc.taskTitle },
-              settings: policy.settings,
-              policy: policy.policy,
+              settings: ready.run,
+              policy: ready.policy,
               worktree: ctx.worktreePath,
               // Mesa Plugin (OPE-172): a diferença é a da pasta contra o commit base, como no Adversário.
               baseRef: `origin/${isPluginDoc(doc) ? PLUGIN_BASE_BRANCH : config.git.baseBranch}`,
@@ -1593,7 +1605,7 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             const known = turnStart.plansAtStart ?? doc.plans?.length ?? 0
             const version = known + 1
             // Agente Sentinela (OPE-232, D1): com ele, o plano passa pela triagem (etapa própria, ainda ocupando a vaga).
-            const triage = await (await sentinelModule()).sentinelApplies(doc.centralId)
+            const triage = await sentinelExecutionGate(doc, "triage")
             // D11 (dono, 01/12/2026, revisão da prévia): o plano só é gravado se a mesa ainda tem a quantidade de planos
             // lida no início do turno. Um segundo fechamento do mesmo turno (outra instância no mesmo banco) não duplica
             // a versão, não muda a etapa e não dispara triagem nem arquiteto.
@@ -2415,7 +2427,7 @@ export async function sentinelRetriage(id: string): Promise<WorkbenchDto> {
     assertAction(loaded.doc, "sentinel-retriage")
     const sentinel = await sentinelModule()
     const planVersion = currentPlanVersion(loaded.doc.plans)
-    const summary = await sentinel.workbenchSentinelSummary(id, await sentinel.sentinelApplies(loaded.doc.centralId))
+    const summary = await sentinel.workbenchSentinelSummary(id, await sentinel.sentinelExecutionsFor(loaded.doc.centralId))
     if (!sentinelCanRetriage(summary, planVersion)) throw new DomainError(409, "A triagem do Agente Sentinela desta versão do plano não falhou: não há o que refazer", "SENTINEL_NOTHING_TO_RETRIAGE")
     await launchOrQueue(loaded, "sentinel-retriage", { stage: "plan_triage", text: "" }, { userText: "Tentar a triagem do Agente Sentinela novamente" })
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, agenteSentinela: "triagem refeita", plano: `v${planVersion}` } })

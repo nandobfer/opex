@@ -62,17 +62,18 @@ vi.mock('@/features/sentinel-agent/server/models', async () => {
   return { SentinelTriage: triage, SentinelReview: review, SentinelCalibration: memoryModel(), sentinelDb: vi.fn(async () => undefined) }
 })
 
-import { DEFAULT_SENTINEL_POLICY, DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
+import { DEFAULT_EXECUTION_SETTINGS, DEFAULT_SENTINEL_POLICY } from '@/features/sentinel-agent/schemas'
+import { runPolicy } from '@/features/sentinel-agent/policy'
 import { evaluatePlan, runPlanTriage } from '@/features/sentinel-agent/server/triage'
 import { evaluateHunks, runDeviationReview } from '@/features/sentinel-agent/server/deviations'
 
+// OPE-248: o motor recebe só a configuração da execução (modelos, prazo e instruções) e a política com o limiar dela.
 const settings = {
-  ...DEFAULT_SENTINEL_SETTINGS,
-  enabled: true,
-  writer: { provider: 'anthropic' as const, model: 'claude-haiku', variant: null, agent: null },
-  scorer: { provider: 'jev' as const, model: 'jev-latest', variant: null, agent: null },
+  ...DEFAULT_EXECUTION_SETTINGS,
+  writer: { provider: 'anthropic' as const, model: 'claude-haiku', variant: null, fallbacks: [] as { model: string; variant: string | null }[] },
+  scorer: { provider: 'jev' as const, model: 'jev-latest', variant: null, fallbacks: [] as { model: string; variant: string | null }[] },
 }
-const policy = { ...DEFAULT_SENTINEL_POLICY, threshold: 70 }
+const policy = runPolicy(DEFAULT_SENTINEL_POLICY, 'triage')
 const workbench = { id: 'w1', centralId: 'c1', taskId: 't1', taskCode: 'OPX-1', taskTitle: 'Exportar CSV' }
 const PLAN = '# Plano\n\n- A rota `src/app/api/x/route.ts` exige o escopo `api:v1:x`.\n- Criar o botão na tela.\n'
 const triageDocs = () => mocks.triageModel!.docs
@@ -473,5 +474,73 @@ describe('OPE-238: o redator explica os desvios', () => {
     const result = await review({ signal: controller.signal })
     expect(result.kind).toBe('failed')
     expect(reviewDocs()[0]).toMatchObject({ state: 'failed' })
+  })
+})
+
+describe('OPE-248: execuções separadas e conferência contra o que foi decidido', () => {
+  const diffOutput = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n ctx\n+nova linha\n'
+  const shellWith = (head: string) => mocks.shell.mockImplementation(async (_client: unknown, _cwd: string, command: string) => ({ exitCode: 0, output: String(command).includes('rev-parse') ? `${head}\n` : diffOutput }))
+  const runReview = (extra: Partial<Parameters<typeof runDeviationReview>[0]> = {}) => runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN, ...extra })
+  const scored = (score: number, inPlan: number, categories: string[] = []) => new Map([['H1', { score, categories, topics: [], inPlan, reason: null }]])
+  const answered = { id: 'd-I1', question: 'Qual escopo?', context: null, kind: 'single', options: [{ id: 'o1', label: 'api:v1:x', description: null }, { id: 'o2', label: 'api:v1:*', description: null }], recommendedIds: ['o1'], answer: { optionIds: ['o2'], otherText: null, freeText: null, source: 'owner', answeredAt: null }, status: 'answered', reusedFrom: null }
+
+  it('cada execução consome pela própria origem e feature do JEV (D4) e grava o redator e o limiar dela', async () => {
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
+    await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: false })
+    const triageChain = mocks.score.mock.calls[0]![0] as { origin: string; jevFeature: string }[]
+    expect(triageChain[0]).toMatchObject({ origin: 'sentinel-agent-triage', jevFeature: 'sentinel-agent-triage-score' })
+    expect(mocks.requests[0]).toMatchObject({ consumption: { origin: 'sentinel-agent-triage' } })
+    expect(triageDocs()[0]).toMatchObject({ writer: 'anthropic/claude-haiku', scorer: 'jev/jev-latest', threshold: 70 })
+
+    shellWith('abc')
+    mocks.score.mockResolvedValue(scored(10, 0.9))
+    await runReview({ policy: { ...policy, threshold: 85 } })
+    const reviewChain = mocks.score.mock.calls[1]![0] as { origin: string; jevFeature: string }[]
+    expect(reviewChain[0]).toMatchObject({ origin: 'sentinel-agent-review', jevFeature: 'sentinel-agent-review-score' })
+    expect(reviewDocs()[0]).toMatchObject({ writer: 'anthropic/claude-haiku', threshold: 85 })
+  })
+
+  it('regra 1: a nota da conferência recebe as decisões do dono na triagem da versão aprovada (estado do JEV e contexto)', async () => {
+    triageDocs().push({ _id: 'tr1', workbenchId: 'w1', planVersion: 1, state: 'done', createdAt: new Date(), items: [{ id: 'I1', excerpt: 'A rota exige o escopo.', summary: 'Escopo', decision: answered, decidedIn: null }] })
+    shellWith('abc')
+    mocks.score.mockResolvedValue(scored(10, 0.9))
+    await runReview()
+    const [, entries, options] = mocks.score.mock.calls[0]! as [unknown, { state: { decisoesDoDono: string } }[], { context: string; deviation: boolean }]
+    const reference = '- Qual escopo? → api:v1:* (trecho: "A rota exige o escopo.")'
+    expect(entries[0]!.state.decisoesDoDono).toBe(reference)
+    expect(options).toMatchObject({ deviation: true })
+    expect(options.context).toContain(`# Decisões do dono\n${reference}`)
+  })
+
+  it('sem triagem da versão (execução desligada ou mesa antiga), a referência é só o plano', async () => {
+    triageDocs().push({ _id: 'tr0', workbenchId: 'w1', planVersion: 2, state: 'done', createdAt: new Date(), items: [{ id: 'I1', excerpt: 'x', summary: 'x', decision: answered, decidedIn: null }] })
+    shellWith('abc')
+    mocks.score.mockResolvedValue(scored(10, 0.9))
+    await runReview()
+    const [, entries] = mocks.score.mock.calls[0]! as [unknown, { state: { decisoesDoDono: string } }[]]
+    expect(entries[0]!.state.decisoesDoDono).toBe('(nenhuma)')
+  })
+
+  it('critério 4 (D5): nota alta com cobertura incerta e sem categoria sensível não para a mesa', async () => {
+    shellWith('abc')
+    mocks.score.mockResolvedValue(scored(100, 0.5))
+    const result = await runReview()
+    expect(result).toMatchObject({ kind: 'proceed', counts: { deviations: 0, flagged: 1 } })
+    expect(mocks.requests).toHaveLength(0)
+  })
+
+  it('critério 5: regra de negócio (ou o que não decorre do decidido) continua parando, com a explicação recebendo as decisões', async () => {
+    triageDocs().push({ _id: 'tr1', workbenchId: 'w1', planVersion: 1, state: 'done', createdAt: new Date(), items: [{ id: 'I1', excerpt: 'A rota exige o escopo.', summary: 'Escopo', decision: answered, decidedIn: null }] })
+    shellWith('abc')
+    mocks.score.mockResolvedValue(scored(100, 0.5, ['businessRule']))
+    mocks.queue.push(JSON.stringify({ items: [{ id: 'H1', planned: 'Decorre da decisão: Qual escopo? → api:v1:*', changed: 'Mudou a regra', effect: 'Outro efeito' }] }))
+    const result = await runReview()
+    expect(result).toMatchObject({ kind: 'blocked', counts: { deviations: 1 } })
+    expect(mocks.requests[0]!.prompt).toContain('# Decisões do dono\n- Qual escopo? → api:v1:*')
+    expect((reviewDocs()[0]!.hunks as { explanation: { planned: string } }[])[0]!.explanation.planned).toBe('Decorre da decisão: Qual escopo? → api:v1:*')
+    shellWith('abc')
+    mocks.score.mockResolvedValue(scored(100, 0.1))
+    expect(await runReview()).toMatchObject({ kind: 'blocked' })
   })
 })

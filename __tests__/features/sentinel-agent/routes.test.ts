@@ -15,11 +15,12 @@ const mocks = vi.hoisted(() => ({
   retriage: vi.fn(),
   calibrations: vi.fn(),
   start: vi.fn(),
+  applyThreshold: vi.fn(),
 }))
 
 vi.mock('@/features/sentinel-agent/server/settings', () => ({ getSentinelSettings: mocks.settings, saveSentinelSettings: mocks.save }))
 vi.mock('@/features/sentinel-agent/server/decisions', () => ({ answerDecision: mocks.answerDecision, answerDeviation: mocks.answerDeviation }))
-vi.mock('@/features/sentinel-agent/server/calibration', () => ({ listCalibrations: mocks.calibrations, startCalibration: mocks.start, estimateCalibration: vi.fn(async () => ({ plans: 1, mesas: 1, calls: 2 })), getCalibration: vi.fn(), cancelCalibration: vi.fn(), applyCalibrationThreshold: vi.fn() }))
+vi.mock('@/features/sentinel-agent/server/calibration', () => ({ listCalibrations: mocks.calibrations, startCalibration: mocks.start, estimateCalibration: vi.fn(async () => ({ plans: 1, mesas: 1, calls: 2 })), getCalibration: vi.fn(), cancelCalibration: vi.fn(), applyCalibrationThreshold: mocks.applyThreshold }))
 vi.mock('@/features/agentic/server/workflow', () => ({
   revisePlan: vi.fn(),
   requestCorrection: vi.fn(),
@@ -53,6 +54,7 @@ import { GET as getFeature, PUT as putFeature } from '@/app/api/ai/features/sent
 import { PUT as putDecision } from '@/app/api/sentinel/triages/[id]/decisions/[decisionId]/route'
 import { PUT as putDeviation } from '@/app/api/sentinel/reviews/[id]/deviations/[deviationId]/route'
 import { POST as postAction } from '@/app/api/agentic/workbenches/[id]/actions/[action]/route'
+import { POST as postApplyThreshold } from '@/app/api/sentinel/calibrations/[id]/apply-threshold/route'
 import { DomainError } from '@/lib/api/route'
 import { DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
 
@@ -70,9 +72,25 @@ describe('GET/PUT /api/ai/features/sentinel-agent', () => {
     const put = await putFeature(request('/api/ai/features/sentinel-agent', 'PUT', DEFAULT_SENTINEL_SETTINGS), { params: Promise.resolve({}) })
     expect(put.status).toBe(200)
     expect(mocks.save).toHaveBeenCalledWith(DEFAULT_SENTINEL_SETTINGS, 'local')
-    // Configuração inválida (limiar fora de 0–100) responde 400.
-    const invalid = await putFeature(request('/api/ai/features/sentinel-agent', 'PUT', { ...DEFAULT_SENTINEL_SETTINGS, defaults: { ...DEFAULT_SENTINEL_SETTINGS.defaults, threshold: 150 } }), { params: Promise.resolve({}) })
+    // Configuração inválida (limiar da conferência fora de 0–100, OPE-248) responde 400.
+    const invalid = await putFeature(request('/api/ai/features/sentinel-agent', 'PUT', { ...DEFAULT_SENTINEL_SETTINGS, defaults: { ...DEFAULT_SENTINEL_SETTINGS.defaults, review: { enabled: true, threshold: 150 } } }), { params: Promise.resolve({}) })
     expect(invalid.status).toBe(400)
+  })
+})
+
+describe('POST /api/sentinel/calibrations/[id]/apply-threshold (OPE-248)', () => {
+  const post = (body: unknown) => postApplyThreshold(request('/api/sentinel/calibrations/c1/apply-threshold', 'POST', body), { params: Promise.resolve({ id: 'c1' }) })
+
+  it('grava o limiar da execução escolhida', async () => {
+    mocks.applyThreshold.mockResolvedValue({ id: 'c1' })
+    expect((await post({ threshold: 80, execution: 'review' })).status).toBe(200)
+    expect(mocks.applyThreshold).toHaveBeenCalledWith('c1', 80, 'review', 'local')
+  })
+
+  it('sem a execução (ou com uma desconhecida) responde 400 sem gravar', async () => {
+    expect((await post({ threshold: 80 })).status).toBe(400)
+    expect((await post({ threshold: 80, execution: 'ambas' })).status).toBe(400)
+    expect(mocks.applyThreshold).not.toHaveBeenCalled()
   })
 })
 

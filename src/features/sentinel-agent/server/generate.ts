@@ -1,7 +1,7 @@
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { loggerFor } from "@/lib/logger"
 import { SENTINEL_AGENT_LABEL, stepClosing, stepOpening, type SentinelTextSink } from "../output"
-import { modelRefLabel, sentinelModelChain, type SentinelModelPart, type SentinelSettings } from "../schemas"
+import { modelRefLabel, sentinelModelChain, type SentinelModelPart, type SentinelRunSettings } from "../schemas"
 import type { ModelSwitch } from "../types"
 
 export const log = loggerFor({ module: "sentinel-agent" })
@@ -29,7 +29,7 @@ export interface SentinelCall {
 }
 
 /** Chamadas da corrente de uma parte (principal + fallbacks, D12) com o consumo e o prazo da avaliação. */
-export function sentinelCalls(settings: SentinelSettings, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal" | "onText">): SentinelCall[] {
+export function sentinelCalls(settings: Pick<SentinelRunSettings, SentinelModelPart | "timeoutSeconds">, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal" | "onText">): SentinelCall[] {
     return sentinelModelChain(settings, part).map((ref) => ({ ...ref, timeoutSeconds: settings.timeoutSeconds, ...base }))
 }
 

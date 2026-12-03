@@ -21,6 +21,8 @@ interface EvaluationBase {
     threshold: number
     /** Quem deu a nota (`provedor/modelo`). */
     scorer: string | null
+    /** Redator principal da execução (`provedor/modelo`, OPE-248); ausente nas avaliações antigas. */
+    writer?: string | null
     costUsd: number
     /** Trocas de modelo pela corrente de fallback (D12). */
     modelSwitches: ModelSwitch[]
@@ -64,7 +66,10 @@ export interface ISentinelCalibration {
     report: CalibrationReport | null
     error: string | null
     costUsd: number
+    /** Limiar aplicado antes da OPE-248 (lido como o da triagem). */
     appliedThreshold: number | null
+    /** Limiar aplicado por execução (OPE-248). */
+    appliedThresholds?: { triage: number | null; review: number | null } | null
     cancelRequested: boolean
     heartbeatAt: Date | null
     finishedAt: Date | null
@@ -82,6 +87,7 @@ const base = {
     error: { type: String, default: null },
     threshold: { type: Number, required: true },
     scorer: { type: String, default: null },
+    writer: { type: String, default: null },
     costUsd: { type: Number, default: 0 },
     modelSwitches: { type: Schema.Types.Mixed, default: [] },
     startedAt: { type: Date, required: true },
@@ -123,6 +129,7 @@ const SentinelCalibrationSchema = new Schema<ISentinelCalibration>(
         error: { type: String, default: null },
         costUsd: { type: Number, default: 0 },
         appliedThreshold: { type: Number, default: null },
+        appliedThresholds: { type: Schema.Types.Mixed, default: null },
         cancelRequested: { type: Boolean, default: false },
         heartbeatAt: { type: Date, default: null },
         finishedAt: { type: Date, default: null },

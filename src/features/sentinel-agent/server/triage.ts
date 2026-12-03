@@ -2,7 +2,7 @@ import { modelJsonProblemLabel } from "@/lib/ai/model-json"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
-import { PLAN_ITEMS_MAX, SENTINEL_AUDIT_ENTITY, SENTINEL_CONSUMPTION_ORIGIN, SENTINEL_SCORE_JEV_FEATURE, SENTINEL_UPDATED_EVENT, TRIAGE_OUTCOME_LABELS } from "../constants"
+import { PLAN_ITEMS_MAX, SENTINEL_AUDIT_ENTITY, SENTINEL_EXECUTION_CONSUMPTION_ORIGINS, SENTINEL_EXECUTION_JEV_FEATURES, SENTINEL_UPDATED_EVENT, TRIAGE_OUTCOME_LABELS, type SentinelExecution } from "../constants"
 import { forcedByOf, isPlanDecision } from "../decide"
 import { firstMatchingGlob } from "../globs"
 import { locateExcerpt, pathsIn } from "../plan-items"
@@ -10,7 +10,7 @@ import { cardsInstructions, cardsPrompt, decisionAnswerText, fallbackCard, parse
 import { SENTINEL_STEP_TITLES, type SentinelTextSink } from "../output"
 import { decisionCounts, triageCoverageNote } from "../progress"
 import { reuseDecisions, type PriorDecision } from "../reuse"
-import type { SentinelPolicy, SentinelSettings } from "../schemas"
+import type { SentinelRunPolicy, SentinelRunSettings } from "../schemas"
 import type { DecisionCounts, ModelSwitch, PlanDecision, PlanItem } from "../types"
 import { generateText, log, sentinelCalls, type SentinelCall, type SentinelUsage } from "./generate"
 import { runSentinelChain } from "./model-chain"
@@ -25,8 +25,8 @@ import { SentinelTriage, sentinelDb, type ISentinelTriage } from "./models"
  */
 
 export interface PlanEvaluationInput {
-    settings: SentinelSettings
-    policy: SentinelPolicy
+    settings: SentinelRunSettings
+    policy: SentinelRunPolicy
     taskTitle: string
     planText: string
     previous: readonly PriorDecision[]
@@ -71,9 +71,12 @@ function uncoveredPathLines(planText: string, paths: readonly string[], covered:
     return out
 }
 
-/** Corrente de uma parte (principal + fallbacks, D12) com o consumo desta avaliação. */
-export function chainOf(settings: SentinelSettings, part: "writer" | "scorer", input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal" | "onText">): SentinelCall[] {
-    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_CONSUMPTION_ORIGIN, jevFeature: input.jevFeature ?? SENTINEL_SCORE_JEV_FEATURE, subject: input.subject, signal: input.signal, ...(input.onText ? { onText: input.onText } : {}) })
+/**
+ * Corrente de uma parte (principal + fallbacks, D12) com o consumo desta avaliação: a origem e a feature do JEV são
+ * as da execução (OPE-248, D4), salvo quando a calibração passa as dela.
+ */
+export function chainOf(settings: SentinelRunSettings, part: "writer" | "scorer", execution: SentinelExecution, input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal" | "onText">): SentinelCall[] {
+    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_EXECUTION_CONSUMPTION_ORIGINS[execution], jevFeature: input.jevFeature ?? SENTINEL_EXECUTION_JEV_FEATURES[execution], subject: input.subject, signal: input.signal, ...(input.onText ? { onText: input.onText } : {}) })
     if (!chain.length) throw new Error(`O ${part === "writer" ? "redator" : "modelo que dá a nota"} do Agente Sentinela não está configurado`)
     return chain
 }
@@ -82,7 +85,10 @@ export function chainOf(settings: SentinelSettings, part: "writer" | "scorer", i
 export const writerText = (chain: readonly SentinelCall[], request: { instructions: string; prompt: string; step: string }, usage: SentinelUsage, signal?: AbortSignal) =>
     runSentinelChain("writer", chain, usage, (call) => generateText(call, request, usage), signal).then((result) => result.value)
 
-export const scorerLabel = (settings: SentinelSettings) => (settings.scorer.provider && settings.scorer.model ? `${settings.scorer.provider}/${settings.scorer.model}` : null)
+export const scorerLabel = (settings: Pick<SentinelRunSettings, "scorer">) => (settings.scorer.provider && settings.scorer.model ? `${settings.scorer.provider}/${settings.scorer.model}` : null)
+
+/** Redator principal da execução (`provedor/modelo`), gravado na avaliação para a aba da mesa (OPE-248). */
+export const writerLabel = (settings: Pick<SentinelRunSettings, "writer">) => (settings.writer.provider && settings.writer.model ? `${settings.writer.provider}/${settings.writer.model}` : null)
 
 /** Decisão inicial: a recomendada pré-selecionada já conta como resposta (D8, dono em 01/12/2026). */
 function initialDecision(card: Omit<PlanDecision, "answer" | "status" | "reusedFrom">): PlanDecision {
@@ -97,8 +103,8 @@ function initialDecision(card: Omit<PlanDecision, "answer" | "status" | "reusedF
 
 export async function evaluatePlan(input: PlanEvaluationInput, usage: SentinelUsage): Promise<PlanItem[]> {
     const { settings, policy } = input
-    const writer = chainOf(settings, "writer", input)
-    const scorer = chainOf(settings, "scorer", input)
+    const writer = chainOf(settings, "writer", "triage", input)
+    const scorer = chainOf(settings, "scorer", "triage", input)
     const previousForWriter = input.previous.filter((entry) => entry.decision.answer).map((entry) => ({ id: entry.decision.id, question: entry.decision.question, answer: decisionAnswerText(entry.decision) }))
     const splitText = await writerText(writer, { instructions: splitInstructions(settings.instructions), prompt: splitPrompt({ taskTitle: input.taskTitle, plan: input.planText, previous: previousForWriter }), step: SENTINEL_STEP_TITLES.split }, usage, input.signal)
     const parsedSplit = parseSplit(splitText)
@@ -220,7 +226,7 @@ export async function clearPendingDecisions(workbenchId: string): Promise<void> 
     await setSentinelCounters(workbenchId, { pendingDecisions: 0 })
 }
 
-export async function runPlanTriage(input: { workbench: TriageWorkbench; settings: SentinelSettings; policy: SentinelPolicy; planVersion: number; planText: string; autoImplement: boolean; signal?: AbortSignal; onText?: SentinelTextSink }): Promise<TriageOutcomeResult> {
+export async function runPlanTriage(input: { workbench: TriageWorkbench; settings: SentinelRunSettings; policy: SentinelRunPolicy; planVersion: number; planText: string; autoImplement: boolean; signal?: AbortSignal; onText?: SentinelTextSink }): Promise<TriageOutcomeResult> {
     const { workbench, settings, policy } = input
     const startedAt = new Date()
     let doc: ISentinelTriage | null = null
@@ -240,6 +246,7 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
                 items: [],
                 threshold: policy.threshold,
                 scorer: scorerLabel(settings),
+                writer: writerLabel(settings),
                 startedAt,
             })
         ).toObject()

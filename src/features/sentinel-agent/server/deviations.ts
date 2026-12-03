@@ -7,7 +7,7 @@ import { diffCommand, hunkLines, parseUnifiedDiff, type DiffHunk } from "../diff
 import { firstMatchingGlob } from "../globs"
 import { diffReadLine, type SentinelTextSink } from "../output"
 import { deviationCounts, explanationMissingNote, joinNotes, reviewCoverageNote } from "../progress"
-import type { SentinelPolicy, SentinelSettings } from "../schemas"
+import type { SentinelRunPolicy, SentinelRunSettings } from "../schemas"
 import type { DeviationCounts, ModelSwitch, ReviewHunk } from "../types"
 import { explainDeviations } from "./explain"
 import { log, type SentinelUsage } from "./generate"
@@ -15,7 +15,8 @@ import { setSentinelCounters } from "./counters"
 import { SentinelReview, sentinelDb, type ISentinelReview } from "./models"
 import { scoreEntries } from "./scorer"
 import { runHostCommandFull } from "./host-shell"
-import { chainOf, scorerLabel, type TriageWorkbench } from "./triage"
+import { chainOf, scorerLabel, writerLabel, type TriageWorkbench } from "./triage"
+import { decidedReference } from "./decisions"
 
 /**
  * Conferência de desvios (OPE-232): ao fim de cada implementação, cada trecho do diff recebe a nota e a
@@ -30,10 +31,15 @@ const PLAN_STATE_MAX = 30_000
 const cutPlan = (planText: string) => (planText.length > PLAN_STATE_MAX ? `${planText.slice(0, PLAN_STATE_MAX)}\n… (plano cortado)` : planText)
 
 export interface HunkEvaluationInput {
-    settings: SentinelSettings
-    policy: SentinelPolicy
+    settings: SentinelRunSettings
+    policy: SentinelRunPolicy
     taskTitle: string
     planText: string
+    /**
+     * Decisões do dono na triagem da versão aprovada, em texto (OPE-248, regra 1): a referência da conferência é o
+     * plano aprovado MAIS as decisões. Vazio sem triagem (execução desligada ou mesa antiga).
+     */
+    decisions?: string
     hunks: readonly DiffHunk[]
     /** Hashes de trechos já aprovados nesta mesa (não voltam a parar). */
     approved: ReadonlySet<string>
@@ -50,14 +56,15 @@ export async function evaluateHunks(input: HunkEvaluationInput, usage: SentinelU
     if (!input.hunks.length) return []
     const plan = cutPlan(input.planText)
     const ids = input.hunks.map((_, index) => `H${index + 1}`)
+    const decisions = input.decisions?.trim() || "(nenhuma)"
     const scores = await scoreEntries(
-        chainOf(input.settings, "scorer", input),
+        chainOf(input.settings, "scorer", "review", input),
         input.hunks.map((hunk, index) => ({
             id: ids[index]!,
-            state: { tarefa: input.taskTitle, planoAprovado: plan, arquivo: hunk.file, linhas: hunkLines(hunk), trecho: hunk.text },
+            state: { tarefa: input.taskTitle, planoAprovado: plan, decisoesDoDono: decisions, arquivo: hunk.file, linhas: hunkLines(hunk), trecho: hunk.text },
             text: `Arquivo: ${hunk.file} (${hunkLines(hunk)})\n\`\`\`diff\n${hunk.text}\n\`\`\``,
         })),
-        { topics: input.policy.alwaysOwner.topics, deviation: true, context: `# Tarefa\n${input.taskTitle}\n\n# Plano aprovado\n${plan}`, extra: input.settings.instructions },
+        { topics: input.policy.alwaysOwner.topics, deviation: true, context: `# Tarefa\n${input.taskTitle}\n\n# Plano aprovado\n${plan}\n\n# Decisões do dono\n${decisions}`, extra: input.settings.instructions },
         usage,
         input.signal,
     )
@@ -75,7 +82,7 @@ export async function evaluateHunks(input: HunkEvaluationInput, usage: SentinelU
             inPlan: score?.inPlan ?? null,
             reason: forcedBy === "path" ? `Caminho que sempre exige o dono (${pathMatch})${score?.reason ? ` · ${score.reason}` : ""}` : (score?.reason ?? null),
             forcedBy,
-            cls: classifyHunk({ score: score?.score ?? null, inPlan: score?.inPlan ?? null, forcedBy, approved }, input.policy.threshold),
+            cls: classifyHunk({ score: score?.score ?? null, inPlan: score?.inPlan ?? null, forcedBy, approved, categories: score?.categories ?? [] }, input.policy.threshold),
             answer: null,
         }
     })
@@ -102,8 +109,8 @@ const publish = (workbenchId: string, id: string) => publishAppEvent(SENTINEL_UP
 
 export interface DeviationReviewInput {
     workbench: TriageWorkbench
-    settings: SentinelSettings
-    policy: SentinelPolicy
+    settings: SentinelRunSettings
+    policy: SentinelRunPolicy
     worktree: string
     /** `origin/<base>` (ou a base do plugin). */
     baseRef: string
@@ -137,6 +144,7 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
                 state: "running",
                 threshold: policy.threshold,
                 scorer: scorerLabel(settings),
+                writer: writerLabel(settings),
                 startedAt: new Date(),
             })
         ).toObject()
@@ -154,9 +162,11 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         const parsed = parseUnifiedDiff(diff.output)
         if (parsed.unreadable) throw new Error("a saída do git diff não pôde ser lida")
         input.onText?.(diffReadLine(parsed.hunks.length, new Set(parsed.hunks.map((hunk) => hunk.file)).size))
-        const scored = await evaluateHunks({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, hunks: parsed.hunks, approved: await approvedHashes(workbench.id), subject: workbench.taskId, signal: input.signal, onText: input.onText }, usage)
+        // Referência: o plano aprovado mais as decisões do dono na triagem dessa versão (OPE-248, regra 1).
+        const decisions = input.planVersion !== null ? await decidedReference(workbench.id, input.planVersion) : ""
+        const scored = await evaluateHunks({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, decisions, hunks: parsed.hunks, approved: await approvedHashes(workbench.id), subject: workbench.taskId, signal: input.signal, onText: input.onText }, usage)
         // Cada desvio ganha a explicação do redator (OPE-238); a falha só deixa o card com o código, com aviso.
-        const { hunks, missing } = await explainDeviations({ settings, taskTitle: workbench.taskTitle, planText: cutPlan(input.planText), hunks: scored, subject: workbench.taskId, signal: input.signal, onText: input.onText }, usage)
+        const { hunks, missing } = await explainDeviations({ settings, taskTitle: workbench.taskTitle, planText: cutPlan(input.planText), decisions, hunks: scored, subject: workbench.taskId, signal: input.signal, onText: input.onText }, usage)
         const counts = deviationCounts(hunks)
         const blocked = counts.deviations > 0 && policy.deviationMode === "pause"
         const outcome: ReviewOutcome = blocked ? "blocked" : counts.deviations + counts.flagged > 0 ? "flagged" : "clear"

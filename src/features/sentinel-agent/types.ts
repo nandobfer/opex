@@ -1,5 +1,5 @@
 import type { AiFeatureAvailability } from "@/features/ai/types"
-import type { CalibrationState, DecisionKind, DeviationAnswerKind, DeviationMode, EvaluationKind, EvaluationState, HunkClass, ReviewOutcome, SentinelCategory, TriageOutcome } from "./constants"
+import type { CalibrationState, DecisionKind, DeviationAnswerKind, DeviationMode, EvaluationKind, EvaluationState, HunkClass, ReviewOutcome, SentinelCategory, SentinelExecution, TriageOutcome } from "./constants"
 import type { CalibrationStartInput, SentinelSettings } from "./schemas"
 
 /** Tipos do Agente Sentinela compartilhados entre o banco, a API e a tela (OPE-232). */
@@ -169,6 +169,8 @@ export interface SentinelTriageDto {
     error: string | null
     threshold: number
     scorer: string | null
+    /** Redator principal que rodou (OPE-248); `null` nas triagens antigas. */
+    writer: string | null
     items: PlanItem[]
     counts: DecisionCounts
     coverage: TriageCoverage
@@ -196,6 +198,8 @@ export interface SentinelReviewDto {
     error: string | null
     threshold: number
     scorer: string | null
+    /** Redator principal que rodou (OPE-248); `null` nas conferências antigas. */
+    writer: string | null
     hunks: ReviewHunk[]
     counts: DeviationCounts
     coverage: ReviewCoverage
@@ -209,7 +213,10 @@ export interface SentinelReviewDto {
 
 /** Resumo do Sentinela na mesa (`WorkbenchDto.sentinel`). */
 export interface WorkbenchSentinelDto {
+    /** Alguma execução se aplica à central. */
     applies: boolean
+    /** Execuções que se aplicam à central (OPE-248). */
+    executions: Record<SentinelExecution, boolean>
     triage: { id: string; planVersion: number; state: EvaluationState; outcome: TriageOutcome | null; total: number; pending: number; differs: number } | null
     review: { id: string; state: EvaluationState; outcome: ReviewOutcome | null; deviations: number; pending: number; changed: number } | null
 }
@@ -233,6 +240,8 @@ export interface SentinelSettingsDto {
     settings: SentinelSettings
     isDefault: boolean
     availability: AiFeatureAvailability
+    /** Disponibilidade de cada execução (OPE-248), no topo da seção dela. */
+    executions: Record<SentinelExecution, AiFeatureAvailability>
     updatedAt: string | null
 }
 
@@ -253,9 +262,17 @@ export interface CalibrationReport {
     plans: { evaluated: number; revised: number; approved: number; failed: number }
     deviations: { mesas: number; hunks: number; withFindings: number; failed: number }
     rows: CalibrationThresholdRow[]
+    /** Sugestão única de antes da OPE-248 (planos + desvios somados). */
     suggestedThreshold: number | null
     reason: string
+    /** Sugestão por execução (OPE-248): a triagem pelos planos, a conferência pelos trechos. */
+    suggested: Record<SentinelExecution, ThresholdSuggestion>
     notes: string[]
+}
+
+export interface ThresholdSuggestion {
+    threshold: number | null
+    reason: string
 }
 
 export interface CalibrationDto {
@@ -266,7 +283,8 @@ export interface CalibrationDto {
     report: CalibrationReport | null
     error: string | null
     costUsd: number
-    appliedThreshold: number | null
+    /** Limiar aplicado por execução (o `appliedThreshold` antigo é lido como o da triagem). */
+    appliedThresholds: Record<SentinelExecution, number | null>
     createdAt: string
     finishedAt: string | null
 }

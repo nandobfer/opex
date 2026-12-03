@@ -5,7 +5,7 @@ import { setSentinelCounters } from "./counters"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { DEVIATION_ANSWER_LABELS, SENTINEL_AUDIT_ENTITY, SENTINEL_UPDATED_EVENT } from "../constants"
-import { decisionAnswerText, decisionsFeedback, deviationsFeedback, humanReviewItems } from "../prompt"
+import { decidedEntries, decisionAnswerText, decisionsFeedback, decisionsReferenceText, deviationsFeedback, humanReviewItems } from "../prompt"
 import { canApply, canApproveDeviations, canReplanDeviations, decisionCounts, deviationCounts, implementBlock } from "../progress"
 import type { DecisionAnswerInput, DeviationAnswerInput } from "../schemas"
 import type { HumanReviewItem, PlanItem, ReviewHunk, SentinelReviewDto, SentinelTriageDto, SentinelWorkbenchDto, WorkbenchSentinelDto } from "../types"
@@ -43,6 +43,7 @@ export function toTriageDto(doc: ISentinelTriage): SentinelTriageDto {
         error: doc.error ?? null,
         threshold: doc.threshold,
         scorer: doc.scorer ?? null,
+        writer: doc.writer ?? null,
         items: doc.items ?? [],
         counts: decisionCounts(doc.items ?? []),
         coverage: { proposed: 0, discarded: 0, cut: 0, pathItems: 0, ...(doc.coverage ?? {}), unscored: (doc.items ?? []).filter((item) => item.score === null).length },
@@ -72,6 +73,7 @@ export function toReviewDto(doc: ISentinelReview): SentinelReviewDto {
         error: doc.error ?? null,
         threshold: doc.threshold,
         scorer: doc.scorer ?? null,
+        writer: doc.writer ?? null,
         hunks: doc.hunks ?? [],
         counts: deviationCounts(doc.hunks ?? []),
         coverage: { unscored: (doc.hunks ?? []).filter((hunk) => hunk.score === null).length, excludedFiles: doc.excludedFiles?.length ?? 0, unreadableFiles: doc.unreadableFiles ?? [] },
@@ -125,8 +127,24 @@ export async function getWorkbenchSentinel(workbenchId: string): Promise<Sentine
     return { triages: triages.map(toTriageDto), reviews: reviews.map(toReviewDto), humanReview }
 }
 
-/** Resumo para o `WorkbenchDto` (a mesa mostra a aba e os botões a partir dele). */
-export async function workbenchSentinelSummary(workbenchId: string, applies: boolean): Promise<WorkbenchSentinelDto> {
+/**
+ * Referência da conferência de desvios (OPE-248, regra 1): as decisões do dono na triagem concluída mais recente da
+ * versão aprovada (respondidas, recomendadas, reaproveitadas e "decididas em vN"), em texto. Vazio sem triagem ou na
+ * falha da leitura (a conferência segue só com o plano).
+ */
+export async function decidedReference(workbenchId: string, planVersion: number): Promise<string> {
+    try {
+        await sentinelDb()
+        const triage = await SentinelTriage.findOne({ workbenchId, planVersion, state: "done" }).sort({ createdAt: -1 }).select({ items: 1 }).lean()
+        return triage ? decisionsReferenceText(decidedEntries(triage.items ?? [])) : ""
+    } catch {
+        return ""
+    }
+}
+
+/** Resumo para o `WorkbenchDto` (a mesa mostra a aba e os botões a partir dele); `executions`: o que se aplica à central (OPE-248). */
+export async function workbenchSentinelSummary(workbenchId: string, executions: WorkbenchSentinelDto["executions"]): Promise<WorkbenchSentinelDto> {
+    const applies = executions.triage || executions.review
     try {
         await sentinelDb()
         const [triage, review] = await Promise.all([latestTriage(workbenchId), latestReview(workbenchId)])
@@ -134,11 +152,12 @@ export async function workbenchSentinelSummary(workbenchId: string, applies: boo
         const reviewCounts = review ? deviationCounts(review.hunks ?? []) : null
         return {
             applies,
+            executions,
             triage: triage ? { id: String(triage._id), planVersion: triage.planVersion, state: triage.state, outcome: triage.outcome ?? null, total: triageCounts!.total, pending: triageCounts!.pending, differs: triageCounts!.differs } : null,
             review: review ? { id: String(review._id), state: review.state, outcome: review.outcome ?? null, deviations: reviewCounts!.deviations, pending: reviewCounts!.pending, changed: reviewCounts!.changed } : null,
         }
     } catch {
-        return { applies, triage: null, review: null }
+        return { applies, executions, triage: null, review: null }
     }
 }
 

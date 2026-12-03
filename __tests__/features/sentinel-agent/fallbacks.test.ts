@@ -21,18 +21,22 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
   },
 }))
 
-import { DEFAULT_SENTINEL_SETTINGS, sentinelModelChain, sentinelSettingsSchema, splitModelRef, withSentinelDefaults, type SentinelSettings } from '@/features/sentinel-agent/schemas'
+import { DEFAULT_EXECUTION_SETTINGS, DEFAULT_SENTINEL_SETTINGS, sentinelModelChain, sentinelSettingsSchema, splitModelRef, withSentinelDefaults, type SentinelSettings } from '@/features/sentinel-agent/schemas'
 import { centralSentinelSchema } from '@/features/sentinel-agent/schemas'
 import { CHAIN_EXHAUSTED_MESSAGE, modelSwitchNotice, runSentinelChain } from '@/features/sentinel-agent/server/model-chain'
 import { scoreEntries } from '@/features/sentinel-agent/server/scorer'
 import type { SentinelCall, SentinelUsage } from '@/features/sentinel-agent/server/generate'
 
-const settings = (overrides: Partial<Pick<SentinelSettings, 'writer' | 'scorer'>> = {}): SentinelSettings => ({
-  ...DEFAULT_SENTINEL_SETTINGS,
-  enabled: true,
+// OPE-248: os fallbacks são de cada execução; aqui a triagem recebe as listas e a conferência fica com os principais.
+const models: Pick<SentinelSettings['triage'], 'writer' | 'scorer'> = {
   writer: { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [] },
   scorer: { provider: 'jev', model: 'jev-latest', variant: null, fallbacks: [] },
-  ...overrides,
+}
+const settings = (overrides: Partial<Pick<SentinelSettings['triage'], 'writer' | 'scorer'>> = {}): SentinelSettings => ({
+  ...DEFAULT_SENTINEL_SETTINGS,
+  enabled: true,
+  triage: { ...DEFAULT_EXECUTION_SETTINGS, ...models, ...overrides },
+  review: { ...DEFAULT_EXECUTION_SETTINGS, ...models },
 })
 const issues = (value: SentinelSettings) => {
   const parsed = sentinelSettingsSchema.safeParse(value)
@@ -53,12 +57,13 @@ describe('configuração dos fallbacks (D12)', () => {
   it('igual ao principal e repetido são recusados', () => {
     const value = settings({ writer: { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [{ model: 'anthropic/claude-haiku', variant: null }, { model: 'openai/gpt-5', variant: null }, { model: 'openai/gpt-5', variant: null }] } })
     const found = issues(value)
-    expect(found.some((issue) => issue.startsWith('writer.fallbacks.0'))).toBe(true)
-    expect(found.some((issue) => issue.startsWith('writer.fallbacks.2'))).toBe(true)
+    expect(found.some((issue) => issue.startsWith('triage.writer.fallbacks.0'))).toBe(true)
+    expect(found.some((issue) => issue.startsWith('triage.writer.fallbacks.2'))).toBe(true)
+    expect(found.some((issue) => issue.startsWith('review.'))).toBe(false)
   })
 
   it('JEV é recusado no redator e aceito na nota (D12c); texto é aceito nas duas', () => {
-    expect(issues(settings({ writer: { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [{ model: 'jev/jev-latest', variant: null }] } }))).toEqual(['writer.fallbacks.0.model: Provedor não permitido para este modelo'])
+    expect(issues(settings({ writer: { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [{ model: 'jev/jev-latest', variant: null }] } }))).toEqual(['triage.writer.fallbacks.0.model: Provedor não permitido para este modelo'])
     expect(issues(settings({ scorer: { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [{ model: 'jev/jev-latest', variant: null }] } }))).toEqual([])
     expect(issues(settings({ scorer: { provider: 'jev', model: 'jev-latest', variant: null, fallbacks: [{ model: 'openai/gpt-5', variant: null }] } }))).toEqual([])
   })
@@ -69,15 +74,17 @@ describe('configuração dos fallbacks (D12)', () => {
   })
 
   it('configuração salva antes dos fallbacks recebe listas vazias', () => {
-    const old = { ...settings(), writer: { provider: 'anthropic', model: 'claude-haiku', variant: null }, scorer: { provider: 'jev', model: 'jev-latest', variant: null } }
+    const old = { enabled: true, instructions: '', defaults: DEFAULT_SENTINEL_SETTINGS.defaults, timeoutSeconds: 120, writer: { provider: 'anthropic', model: 'claude-haiku', variant: null }, scorer: { provider: 'jev', model: 'jev-latest', variant: null } }
     const parsed = sentinelSettingsSchema.parse(withSentinelDefaults(old))
-    expect(parsed.writer.fallbacks).toEqual([])
-    expect(parsed.scorer.fallbacks).toEqual([])
+    for (const execution of ['triage', 'review'] as const) {
+      expect(parsed[execution].writer.fallbacks).toEqual([])
+      expect(parsed[execution].scorer.fallbacks).toEqual([])
+    }
   })
 
   it('a corrente separa o provedor no primeiro "/" (ids do Vercel AI Gateway)', () => {
     expect(splitModelRef('vercel-gateway/anthropic/claude-sonnet')).toEqual({ provider: 'vercel-gateway', model: 'anthropic/claude-sonnet' })
-    const chain = sentinelModelChain(settings({ scorer: { provider: 'jev', model: 'jev-latest', variant: null, fallbacks: [{ model: 'vercel-gateway/anthropic/claude-sonnet', variant: 'high' }] } }), 'scorer')
+    const chain = sentinelModelChain(settings({ scorer: { provider: 'jev', model: 'jev-latest', variant: null, fallbacks: [{ model: 'vercel-gateway/anthropic/claude-sonnet', variant: 'high' }] } }).triage, 'scorer')
     expect(chain).toEqual([
       { provider: 'jev', model: 'jev-latest', variant: null },
       { provider: 'vercel-gateway', model: 'anthropic/claude-sonnet', variant: 'high' },
