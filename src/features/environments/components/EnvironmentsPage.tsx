@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { AnimatePresence, motion } from "framer-motion"
@@ -12,16 +12,20 @@ import { ErrorState } from "@/components/feedback/ErrorState"
 import { apiErrorMessage } from "@/lib/api"
 import { useUrlFilters } from "@/hooks/useUrlFilters"
 import { DEFAULT_ENVIRONMENT_FILTERS, ENVIRONMENT_FILTER_SCHEMA, filterEnvironmentList, hasActiveEnvironmentFilters } from "../filters"
-import { deployPath, ENVIRONMENT_NEW_PATH, ENVIRONMENT_SERVERS_PATH, environmentServerPath } from "../constants"
+import { ENVIRONMENT_NEW_PATH, ENVIRONMENT_SERVERS_PATH, environmentServerPath } from "../constants"
+import { listSkewMs } from "../started-deploy"
+import { useDeployQueryParam } from "../hooks/useDeployQueryParam"
 import { useEnvironments, useEnvironmentsRealtime } from "../hooks/useEnvironments"
 import type { Machine } from "../schemas"
 import type { EnvironmentDto, UnmanagedProjectDto } from "../types"
-import { groupByMachine } from "../view"
+import { environmentLogsReason, groupByMachine } from "../view"
 import { AdoptDialog } from "./AdoptDialog"
 import { ComposeDialog } from "./ComposeDialog"
 import { BuilderCard } from "./builder/BuilderCard"
 import { DeleteEnvironmentDialog } from "./DeleteEnvironmentDialog"
+import { DeployDialog } from "./DeployDialog"
 import { DeployHistoryDialog } from "./DeployHistoryDialog"
+import { EnvironmentLogsLauncher } from "./EnvironmentLogsLauncher"
 import { EnvironmentCard, type CardIntent } from "./EnvironmentCard"
 import { EnvironmentCardSkeleton } from "./card/EnvironmentCardSkeleton"
 import { EnvironmentsFiltersBar } from "./EnvironmentsFiltersBar"
@@ -42,9 +46,43 @@ function EnvironmentsContent() {
     const query = useEnvironments()
     const router = useRouter()
     const [dialog, setDialog] = useState<Dialog>(null)
-    // Deploy (ou mudança de máquina) iniciado: abre a página do log, como a gaveta abria antes (OPE-208).
-    const openDeploy = (id: string) => router.push(deployPath(id))
+    // Modal do deploy (OPE-247): todo gatilho (deploy iniciado, Mover, Último deploy, Ver log, Histórico, `?deploy=`)
+    // passa por aqui; os outros diálogos fecham para o modal não ficar por baixo de nenhum.
+    const [deployId, setDeployId] = useState<string | null>(null)
+    // Logs pedidos pelo modal: presos à abertura do modal que pediu (`opening`). Fechar ou abrir o modal (até o mesmo
+    // deploy de novo) descarta o pedido pendente: uma resposta antiga nunca fecha um modal aberto depois.
+    const [logsFor, setLogsFor] = useState<{ id: string; name: string; opening: number } | null>(null)
+    const [opening, setOpening] = useState(0)
+    const openDeploy = useCallback((id: string) => {
+        setDialog(null)
+        setLogsFor(null)
+        setOpening((value) => value + 1)
+        setDeployId(id)
+    }, [])
+    const closeDeploy = () => {
+        setLogsFor(null)
+        setOpening((value) => value + 1)
+        setDeployId(null)
+    }
+    useDeployQueryParam(openDeploy)
     const data = query.data
+    // Relógio pela resposta real do servidor (`checkedAt` × chegada), preservado nas escritas otimistas.
+    const clock = useMemo(() => (data ? { serverNow: data.checkedAt, skewMs: listSkewMs(data) } : null), [data])
+    // "Logs do ambiente" do modal: a mesma regra do botão Logs do card; o modal só fecha quando os logs chegam.
+    const serverReason = data && !data.serverAvailable ? (data.serverReason ?? "O Servidor do Opex não está pronto") : null
+    const canOpenEnvironmentLogs = (environmentId: string) => {
+        const env = data?.items.find((item) => item.id === environmentId)
+        return Boolean(env && environmentLogsReason(env, data?.pcAvailable ?? false, serverReason) === null)
+    }
+    const openEnvironmentLogs = (environmentId: string) => {
+        const env = data?.items.find((item) => item.id === environmentId)
+        if (env && deployId && canOpenEnvironmentLogs(environmentId)) setLogsFor({ id: env.id, name: env.name, opening })
+    }
+    const onEnvironmentLogsLoaded = () => {
+        if (!logsFor || logsFor.opening !== opening || deployId === null) return false
+        setDeployId(null)
+        return true
+    }
     const [filters, setFilters, resetFilters] = useUrlFilters(DEFAULT_ENVIRONMENT_FILTERS, ENVIRONMENT_FILTER_SCHEMA)
     const filtered = useMemo(() => filterEnvironmentList({ items: data?.items ?? [], unmanaged: data?.unmanaged ?? [] }, filters), [data, filters])
     const groups = groupByMachine(filtered.items)
@@ -52,7 +90,7 @@ function EnvironmentsContent() {
     const nothingFound = Boolean(data && filtering && (data.items.length || data.unmanaged.length) && !filtered.items.length && !filtered.unmanaged.length)
     const linkHost = usePortLinkHost(data?.portLinkHost)
     const onIntent = (env: EnvironmentDto, intent: CardIntent) => {
-        if (intent.kind === "deploy-started") openDeploy(intent.deployId)
+        if (intent.kind === "deploy-started" || intent.kind === "open-deploy") openDeploy(intent.deployId)
         else setDialog({ kind: intent.kind, env })
     }
 
@@ -100,7 +138,7 @@ function EnvironmentsContent() {
                                 <AnimatePresence initial={false}>
                                     {groups[machine].map((env) => (
                                         <motion.li key={env.id} layout="position" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }}>
-                                            <EnvironmentCard env={env} pcAvailable={data.pcAvailable} serverReason={data.serverAvailable === false ? (data.serverReason ?? "O Servidor do Opex não está pronto") : null} linkHost={linkHost} capacity={data.hosts?.[machine] ?? null} onIntent={(intent) => onIntent(env, intent)} />
+                                            <EnvironmentCard env={env} pcAvailable={data.pcAvailable} serverReason={data.serverAvailable === false ? (data.serverReason ?? "O Servidor do Opex não está pronto") : null} linkHost={linkHost} capacity={data.hosts?.[machine] ?? null} clock={clock} onIntent={(intent) => onIntent(env, intent)} />
                                         </motion.li>
                                     ))}
                                 </AnimatePresence>
@@ -112,7 +150,9 @@ function EnvironmentsContent() {
             )}
             <DeleteEnvironmentDialog env={dialog?.kind === "delete" ? dialog.env : null} onClose={() => setDialog(null)} />
             <MoveDialog env={dialog?.kind === "move" ? dialog.env : null} pcAvailable={data?.pcAvailable ?? false} pcReason={data?.pcReason ?? null} onClose={() => setDialog(null)} onStarted={openDeploy} />
-            <DeployHistoryDialog env={dialog?.kind === "history" ? dialog.env : null} onClose={() => setDialog(null)} />
+            <DeployHistoryDialog env={dialog?.kind === "history" ? dialog.env : null} onClose={() => setDialog(null)} onOpenDeploy={openDeploy} />
+            <DeployDialog deployId={deployId} onClose={closeDeploy} onEnvironmentLogs={openEnvironmentLogs} canOpenEnvironmentLogs={canOpenEnvironmentLogs} />
+            {logsFor && <EnvironmentLogsLauncher key={`${logsFor.opening}:${logsFor.id}`} environmentId={logsFor.id} name={logsFor.name} onLoaded={onEnvironmentLogsLoaded} onClose={() => setLogsFor(null)} />}
             <ComposeDialog env={dialog?.kind === "compose" ? (data?.items.find((item) => item.id === dialog.env.id) ?? dialog.env) : null} onClose={() => setDialog(null)} />
             <AdoptDialog project={dialog?.kind === "adopt" ? dialog.project : null} onClose={() => setDialog(null)} />
         </div>

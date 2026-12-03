@@ -29,6 +29,24 @@ export function healthOf(env: Pick<EnvironmentDto, "services" | "deployedOn">): 
     return running === env.services.length ? "running" : "partial"
 }
 
+export const PC_UNAVAILABLE_REASON = "PC indisponível (túnel do Builder Machine fechado)"
+
+/** Motivo de o ambiente não poder rodar comandos agora: o Servidor do Opex não está pronto ou o PC está fechado. */
+export function environmentBlockedReason(env: Pick<EnvironmentDto, "deployedOn" | "runOn" | "buildOn">, pcAvailable: boolean, serverReason: string | null): string | null {
+    const runOn = env.deployedOn?.runOn ?? env.runOn
+    const onPc = runOn === "pc" || env.buildOn === "pc"
+    return serverReason ?? (onPc && !pcAvailable ? PC_UNAVAILABLE_REASON : null)
+}
+
+/**
+ * Motivo de a ação Logs estar indisponível (`null` = pode ler): a mesma regra do botão Logs do card, usada também pelo
+ * atalho "Logs do ambiente" do modal do deploy (OPE-247). O servidor recusa os logs durante um deploy do ambiente.
+ */
+export function environmentLogsReason(env: Pick<EnvironmentDto, "deployedOn" | "runOn" | "buildOn" | "lastDeploy">, pcAvailable: boolean, serverReason: string | null): string | null {
+    if (env.lastDeploy?.status === "running") return "Há um deploy em andamento"
+    return environmentBlockedReason(env, pcAvailable, serverReason) ?? (!env.deployedOn ? "O ambiente ainda não foi implantado" : null)
+}
+
 export const HEALTH_LABELS: Record<EnvironmentHealth, string> = { running: "No ar", partial: "Parcial", stopped: "Parado", never: "Nunca implantado" }
 
 /** Um item salvo e ainda não implantado (faixa de aviso do card): o texto e o detalhe do que está salvo. */

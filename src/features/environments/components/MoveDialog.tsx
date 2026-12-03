@@ -18,7 +18,7 @@ interface MoveDialogProps {
     pcAvailable: boolean
     pcReason: string | null
     onClose: () => void
-    /** Mudança iniciada: quem usa abre a página do log do deploy. */
+    /** Mudança iniciada: quem usa abre o modal do deploy (OPE-247). */
     onStarted: (deployId: string) => void
 }
 
