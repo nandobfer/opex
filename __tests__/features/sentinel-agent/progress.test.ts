@@ -198,6 +198,12 @@ describe('OPE-249: resumo da conferência para o card curto da Saída da IA', ()
     // O nome solto de um arquivo sem extensão em minúsculas ("template", "gitignore") não some de frases comuns.
     expect(ownerFacingReason('Muda o template do e-mail', ['plugin-sdk/template'])).toBe('Muda o template do e-mail')
   })
+  it('F10 (rodada 5): nome minúsculo sem extensão de um arquivo da rodada sai com a linha anexada; a palavra solta fica', () => {
+    const files = ['plugin-sdk/template/gitignore', 'plugin-sdk/template']
+    expect(ownerFacingReason('Remove a exclusão prevista em gitignore:3', files)).toBe('Remove a exclusão prevista em um arquivo')
+    expect(ownerFacingReason('Muda template#L4 e o gitignore do e-mail', files)).toBe('Muda um arquivo e o gitignore do e-mail')
+    expect(ownerFacingReason('Muda o template do e-mail', files)).toBe('Muda o template do e-mail')
+  })
   it('F4: Revisão humana só marca como aprovado o desvio mantido pelo dono ou reaproveitado', () => {
     const items = humanReviewItems([
       hunk({ id: 'H1', cls: 'deviation', score: 99, answer: { answer: 'keep', text: null, answeredAt: 'x' } }),

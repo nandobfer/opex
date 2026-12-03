@@ -170,6 +170,17 @@ describe('OPE-238/OPE-249: explicação do desvio no card, sem arquivo/linha/có
     }
   })
 
+  it('F10 (rodada 5): "gitignore:3" (arquivo da rodada, nome minúsculo sem extensão) não aparece; "template" solto fica', () => {
+    const cited = { ...withCode, reason: 'Remove a exclusão prevista em gitignore:3 e muda o template do e-mail' }
+    for (const value of [explanation, null]) {
+      const view = render(<Harness><DeviationCard hunk={{ ...cited, explanation: value }} files={['plugin-sdk/template/gitignore', 'plugin-sdk/template']} threshold={70} interactive pending={false} onAnswer={vi.fn()} /></Harness>)
+      const text = view.container.textContent ?? ''
+      expect(text).not.toContain('gitignore')
+      expect(text).toContain('Remove a exclusão prevista em um arquivo e muda o template do e-mail')
+      view.unmount()
+    }
+  })
+
   it('F3: desvio forçado por caminho literal não mostra o caminho da regra, com e sem explicação', () => {
     const forced = { ...withCode, forcedBy: 'path' as const, reason: 'Caminho que sempre exige o dono (src/features/x/dedupe.ts) · Muda a deduplicação' }
     for (const value of [explanation, null]) {

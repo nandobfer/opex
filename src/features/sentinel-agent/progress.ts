@@ -137,17 +137,23 @@ const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /**
  * Os arquivos da rodada (inclusive sem extensão, ex.: "Dockerfile"), pelo caminho e pelo nome. O nome solto só entra
- * quando parece nome de arquivo (tem ponto ou começa com maiúscula): "template" ou "index" não viram "um arquivo".
+ * quando parece nome de arquivo (tem ponto ou começa com maiúscula); o nome minúsculo sem extensão ("gitignore") só
+ * com a linha anexada ("gitignore:3"): "Muda o template do e-mail" não vira "um arquivo" (revisão adversária, rodada 5).
  */
 function literalFileRes(files: readonly string[]): RegExp[] {
-    const names = new Set<string>()
+    const names = new Map<string, boolean>()
     for (const file of files) {
         if (!file) continue
-        names.add(file)
+        names.set(file, false)
         const base = file.split("/").at(-1)!
-        if (base.includes(".") || /^[A-Z]/.test(base)) names.add(base)
+        if (names.has(base)) continue
+        // `true`: só vale com a linha anexada.
+        names.set(base, !(base.includes(".") || /^[A-Z]/.test(base)))
     }
-    return [...names].sort((a, b) => b.length - a.length).map((name) => new RegExp(`(?<![\\w/.-])(?:\\.{0,2}\\/)?${escapeRe(name)}${LINE_SUFFIX}(?![\\w-])`, "g"))
+    const lineRequired = LINE_SUFFIX.slice(0, -1)
+    return [...names]
+        .sort(([a], [b]) => b.length - a.length)
+        .map(([name, needsLine]) => new RegExp(`(?<![\\w/.-])(?:\\.{0,2}\\/)?${escapeRe(name)}${needsLine ? lineRequired : LINE_SUFFIX}(?![\\w-])`, "g"))
 }
 
 /**

@@ -513,7 +513,8 @@ revisa por arquivo/linha. Só apresentação: notas, limiares, quais trechos pau
 - **Motivo sem arquivo nem linha:** `ownerFacingReason` tira o caminho de "Caminho que sempre exige o dono (<glob>)",
   as referências a linhas ("linha 42", "linhas 10 a 20", "L399–464") e troca por "um arquivo", junto com a linha
   anexada (":42", ":42:5", "#L10-L20"): os arquivos da rodada (pelo caminho, ou pelo nome quando tem ponto ou começa com
-  maiúscula, mesmo sem extensão), qualquer arquivo com extensão e o caminho relativo sem extensão com linha anexada
+  maiúscula, mesmo sem extensão; o nome minúsculo sem extensão, como "gitignore", só com a linha anexada — "o
+  template do e-mail" fica), qualquer arquivo com extensão e o caminho relativo sem extensão com linha anexada
   ("plugin-sdk/template/gitignore:3"); a rota HTTP ("GET /api/v1/whoami") fica, nos cards de desvio, em "Previstos no plano" e na Revisão humana da mesa; o motivo gravado não muda (a
   tabela do PR e o planejador continuam com ele).
 - **P1 — Revisão humana na mesa:** vira o card curto (`HumanReviewSummaryCard`: Trechos para ler, Desvios aprovados,
