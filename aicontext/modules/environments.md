@@ -52,7 +52,9 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     os dois carimbos, então reiniciar outro ambiente não faz a barra voltar. Deploy recém-iniciado (Deploy/Redeploy,
     Fazer deploy, Mover): o POST da ação devolve o id e o estado do deploy (`loadStartedDeploy`, `server/deploy-page.ts`):
     em andamento, o `progress` (o mesmo início e a mesma estimativa do `meta` do stream); já encerrado (ex.: falhou na
-    hora), o `finished` com o resumo final, e o card mostra o resultado no rodapé, nunca "Implantando") e o `useEnvironmentAction` grava na hora no item o `lastDeploy` em andamento e
+    hora), o `finished` com o resumo final, e o card mostra o resultado no rodapé, nunca "Implantando" — inclusive
+    quando a lista já tinha lido esse mesmo deploy em andamento; um resultado final já conhecido ou um deploy mais novo
+    na lista ficam como estão) e o `useEnvironmentAction` grava na hora no item o `lastDeploy` em andamento e
     essa barra com o Ver log desse deploy (`withStartedDeploy`, `started-deploy.ts`; sem `progress`, início pelo relógio
     do servidor e sem estimativa), cancelando uma leitura em voo; a leitura seguinte do servidor reconcilia. A falha de
     Levantar/Derrubar/Reiniciar volta só os serviços daquele ambiente (um deploy iniciado noutro card fica). Ao

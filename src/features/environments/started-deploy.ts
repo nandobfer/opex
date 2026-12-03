@@ -40,8 +40,18 @@ export function withStartedDeploy(list: EnvironmentsListData, started: StartedDe
     return {
         ...list,
         items: list.items.map((env) => {
-            if (env.id !== started.environmentId || env.lastDeploy?.id === started.deployId) return env
-            if (started.finished?.id === started.deployId) return { ...env, lastDeploy: started.finished, deployProgress: null }
+            if (env.id !== started.environmentId) return env
+            const known = env.lastDeploy
+            const finished = started.finished?.id === started.deployId ? started.finished : null
+            // Um deploy mais novo que este já na lista vale mais (a lista andou na frente da resposta).
+            const ownStart = finished?.startedAt ?? server?.startedAt ?? null
+            if (known && known.id !== started.deployId && ownStart && Date.parse(known.startedAt) > Date.parse(ownStart)) return env
+            if (finished) {
+                // O mesmo deploy já encerrado na lista fica como está; ainda "em andamento" (a lista o leu antes do fim) recebe o resumo final.
+                if (known?.id === started.deployId && known.status !== "running") return env
+                return { ...env, lastDeploy: finished, deployProgress: null }
+            }
+            if (known?.id === started.deployId) return env
             return {
                 ...env,
                 lastDeploy: {
