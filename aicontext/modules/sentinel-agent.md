@@ -177,7 +177,10 @@ Regras:
 
 1. **Referência** = plano aprovado **mais** as decisões do dono na triagem concluída mais recente da versão aprovada
    (`decidedReference` em `server/decisions.ts`: respondidas, recomendadas pré-selecionadas, reaproveitadas e itens
-   "decididos em vN"), em texto `- pergunta → resposta (trecho: "…")` cortado em `DECISIONS_REFERENCE_MAX = 8.000`
+   "decididos em vN"). A resposta vem sempre da **decisão de origem**: a reaproveitada guarda a pergunta e as opções da
+   origem (os ids da resposta numeram aquelas opções, mesmo que o card novo viesse em outra ordem), e o item "decidido em
+   vN" guarda `decidedFrom { triageId, decisionId }` e leva à referência a pergunta e a resposta da origem; item antigo
+   sem o vínculo fica como "decidido no plano vN" (revisão adversária, F1), em texto `- pergunta → resposta (trecho: "…")` cortado em `DECISIONS_REFERENCE_MAX = 8.000`
    (`decidedEntries`/`decisionsReferenceText`). Sem triagem da versão, a referência é só o plano ("(nenhuma)"). Vai ao
    estado do JEV (`decisoesDoDono`), ao contexto do modelo de texto (`# Decisões do dono`) e ao pedido da explicação.
 2. **Nota da conferência** com escala própria (`REVIEW_SCORE_LEVELS`): sem julgamento; **decorre do que foi aprovado**
@@ -422,6 +425,12 @@ comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre v
   linha `EvaluationMeta` ("Conferência de desvios · redator X · nota Y · limiar N%"), e as abas internas se chamam
   "Triagem do plano (n)" e "Conferência de desvios (n)".
 - `sentinel_calibrations` ganha `appliedThresholds: { triage, review }` (OPE-248).
+- Nas duas avaliações, `modelsUsed: { writer: string[]; scorer: string[] }` registra os modelos que **de fato**
+  responderam (F6). A aba da mesa e a Visão geral mostram o usado: "Y (configurado X)" quando o fallback concluiu,
+  "X → Y (configurado X)" quando os dois responderam, "X (sem chamada)" quando a parte não foi chamada (ex.: redator
+  sem desvios) e o configurado nas avaliações anteriores ao registro (`usedModelLabel`/`effectiveModels`).
+- Replanejamento pelos desvios (D10) com a triagem desligada: a aprovação automática armada (`autoImplementNext`) é
+  consumida quando a versão nova vai a Plano pronto sem triagem; uma triagem religada depois não implementa sozinha (F2).
 - `sentinel_reviews`: uma por implementação — versão aprovada, `scope: full|fix`, `baseRef`, `headSha`,
   modo, trechos (nota, categorias, `inPlan`, motivo, `cls`, resposta e, nos desvios, `explanation: { planned,
   changed, effect } | null` — OPE-238; campo opcional, as conferências antigas não o têm e mostram só o diff),
@@ -516,10 +525,17 @@ em nenhuma mesa**, e compara com o que aconteceu:
   cobertura − ruído dos planos, a conferência pela dos trechos (empate: o maior limiar). Relatórios anteriores ganham as
   duas sugestões recalculadas das `rows` gravadas na leitura (`normalizeCalibrationReport`).
 - Os planos são avaliados com a configuração da triagem; os trechos, com a da conferência e as decisões da triagem da
-  mesa (quando existem). Rodar exige os modelos só da execução calibrada (planos → triagem; desvios → conferência).
+  mesa (quando existem). Cada avaliação da calibração tem a própria corrente de modelos (um fallback acionado num plano
+  não faz a avaliação seguinte pular o principal); só custo, trocas e modelos usados somam no relatório (`mergeUsage`).
+- Na conferência, um trecho conta como "marcado" num limiar quando **pararia a mesa** pela mesma tabela da conferência
+  (`hunkStops` → `classifyHunk`: nota, cobertura pelo decidido, categoria sensível e tema/caminho obrigatório), e não só
+  pela nota. Rodar exige os modelos só da execução calibrada (planos → triagem; desvios → conferência).
 - Uma calibração por vez, cancelável, com progresso, custo e batimento (a interrompida pelo reinício
   vira falha). **"Usar como limiar da triagem"** e **"Usar como limiar da conferência"** gravam só o limiar daquela
-  execução no padrão global (`POST …/apply-threshold { threshold, execution }`), com auditoria
+  execução no padrão global por compara-e-grava (`writeExecutionThreshold`, pelo `updatedAt` do documento, com
+  repetição; conflito persistente responde 409 `SENTINEL_SETTINGS_CONFLICT`), e o histórico só o campo daquela execução;
+  se o histórico falhar, o limiar volta ao anterior (se ninguém o trocou depois). Duas aplicações simultâneas em
+  execuções distintas ficam as duas gravadas (`POST …/apply-threshold { threshold, execution }`), com auditoria
   (`{ execucao, limiar }` antes e depois). O histórico mostra as sugestões e o aplicado de cada execução
   (`appliedThresholds`; o `appliedThreshold` antigo é lido como o da triagem).
 

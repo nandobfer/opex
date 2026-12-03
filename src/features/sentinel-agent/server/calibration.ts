@@ -5,7 +5,8 @@ import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agenti
 import { AgentMetricEvent } from "@/lib/db/models/AgentMetrics"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
-import { CALIBRATION_THRESHOLDS, SENTINEL_AUDIT_ENTITY, SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN, SENTINEL_CALIBRATION_JEV_FEATURE, SENTINEL_CALIBRATION_UPDATED_EVENT, SENTINEL_EXECUTION_LABELS, type SentinelExecution } from "../constants"
+import { AI_FEATURE_UPDATED_EVENT } from "@/features/ai/constants"
+import { CALIBRATION_THRESHOLDS, SENTINEL_AUDIT_ENTITY, SENTINEL_FEATURE, SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN, SENTINEL_CALIBRATION_JEV_FEATURE, SENTINEL_CALIBRATION_UPDATED_EVENT, SENTINEL_EXECUTION_LABELS, type SentinelExecution } from "../constants"
 import { buildCalibrationReport, hunkHasFinding, normalizeCalibrationReport, type HunkSample, type PlanSample } from "../calibration"
 import { executionRunSettings, runPolicy } from "../policy"
 import { decidedReference } from "./decisions"
@@ -15,9 +16,9 @@ import type { CalibrationDto, CalibrationEstimateDto } from "../types"
 import { evaluateHunks } from "./deviations"
 import { log, type SentinelUsage } from "./generate"
 import { SentinelCalibration, sentinelDb, type ISentinelCalibration } from "./models"
-import { loadSentinelSettings, saveSentinelSettings, sentinelModelsAvailability } from "./settings"
+import { loadSentinelSettings, sentinelModelsAvailability, writeExecutionThreshold } from "./settings"
 import { evaluatePlan } from "./triage"
-import { modelSwitchNotice } from "./model-chain"
+import { mergeUsage, modelSwitchNotice } from "./model-chain"
 
 /**
  * Calibração (backtest, OPE-232, D4): roda a triagem e a conferência de desvios SEM EFEITO nas mesas sobre
@@ -148,10 +149,20 @@ async function runCalibration(id: string): Promise<void> {
         const planSamples: PlanSample[] = []
         let planFailures = 0
         const common = { origin: SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN, jevFeature: SENTINEL_CALIBRATION_JEV_FEATURE }
+        // Cada avaliação com a própria corrente (F3): o fallback de um plano ou da triagem não faz a avaliação
+        // seguinte (nem a conferência) pular o modelo principal. Só custo e trocas somam no relatório.
+        const evaluation = async <T>(run: (own: SentinelUsage) => Promise<T>): Promise<T> => {
+            const own: SentinelUsage = { costUsd: 0 }
+            try {
+                return await run(own)
+            } finally {
+                mergeUsage(usage, own)
+            }
+        }
         for (const mesa of planDocs) {
             for (const plan of await planLabels(mesa)) {
                 try {
-                    const items = await evaluatePlan({ settings: triageRun, policy: triagePolicy, taskTitle: mesa.taskTitle, planText: plan.text, previous: [], cards: false, subject: mesa.taskId, ...common }, usage)
+                    const items = await evaluation((own) => evaluatePlan({ settings: triageRun, policy: triagePolicy, taskTitle: mesa.taskTitle, planText: plan.text, previous: [], cards: false, subject: mesa.taskId, ...common }, own))
                     planSamples.push({ revised: plan.revised, items: items.map((item) => ({ score: item.score, forced: Boolean(item.forcedBy) })) })
                 } catch (error) {
                     planFailures++
@@ -169,8 +180,9 @@ async function runCalibration(id: string): Promise<void> {
                 const findings = await blockingFindings(String(mesa._id))
                 const plan = (mesa.plans ?? []).find((entry) => entry.version === mesa.approvedPlanVersion) ?? (mesa.plans ?? []).at(-1)
                 const decisions = plan ? await decidedReference(String(mesa._id), plan.version) : ""
-                const hunks = await evaluateHunks({ settings: reviewRun, policy: reviewPolicy, taskTitle: mesa.taskTitle, planText: plan?.text ?? "", decisions, hunks: parsed.hunks, approved: new Set(), subject: mesa.taskId, ...common }, usage)
-                for (const hunk of hunks) hunkSamples.push({ score: hunk.score, finding: hunkHasFinding(hunk, findings) })
+                const hunks = await evaluation((own) => evaluateHunks({ settings: reviewRun, policy: reviewPolicy, taskTitle: mesa.taskTitle, planText: plan?.text ?? "", decisions, hunks: parsed.hunks, approved: new Set(), subject: mesa.taskId, ...common }, own))
+                // F5: a amostra leva o que a tabela da conferência usa para decidir se para (cobertura, categorias, obrigatório).
+                for (const hunk of hunks) hunkSamples.push({ score: hunk.score, finding: hunkHasFinding(hunk, findings), inPlan: hunk.inPlan, categories: hunk.categories, forcedBy: hunk.forcedBy })
             } catch (error) {
                 hunkFailures++
                 log.warn({ calibrationId: id, task: mesa.taskCode, reason: error instanceof Error ? error.message : String(error) }, "[sentinela] calibração: PR não avaliado")
@@ -187,7 +199,7 @@ async function runCalibration(id: string): Promise<void> {
             notes: [
                 `Limiares avaliados: ${CALIBRATION_THRESHOLDS.join(", ")}%.`,
                 'Plano "revisado" = houve pedido de correção do plano antes da versão seguinte (eventos de métrica); nas mesas anteriores às métricas, versão seguinte com pedido e esta não aprovada.',
-                "Desvios: diff dos PRs mergeados (GitHub) contra o plano aprovado; achado = arquivo/linha de achado bloqueante do Adversário (±3 linhas).",
+                "Desvios: diff dos PRs mergeados (GitHub) contra o plano aprovado; achado = arquivo/linha de achado bloqueante do Adversário (±3 linhas); \"marcado\" = o trecho pararia a mesa pela tabela da conferência (nota, cobertura pelo decidido, categoria sensível e tema/caminho obrigatório).",
                 "Nenhuma mesa foi alterada; só houve consumo de IA (origem sentinel-agent-calibration).",
                 // Trocas de modelo pela corrente de fallback (D12).
                 ...(usage.switches ?? []).map((change) => modelSwitchNotice(change)),
@@ -239,11 +251,18 @@ export async function applyCalibrationThreshold(id: string, threshold: number, e
     await sentinelDb()
     const doc = await SentinelCalibration.findById(id).lean()
     if (!doc || doc.state !== "done") throw new DomainError(409, "Use o limiar de uma calibração concluída", "SENTINEL_CALIBRATION_NOT_DONE")
-    const { settings } = await loadSentinelSettings()
-    const before = settings.defaults[execution].threshold
-    await saveSentinelSettings({ ...settings, defaults: { ...settings.defaults, [execution]: { ...settings.defaults[execution], threshold } } }, actorId)
-    const applied = toCalibrationDto(doc).appliedThresholds
-    await SentinelCalibration.updateOne({ _id: id }, { $set: { appliedThresholds: { ...applied, [execution]: threshold } } })
+    // F4: só o limiar desta execução, gravado por compara-e-grava (uma aplicação simultânea na outra execução não se perde).
+    const { before } = await writeExecutionThreshold(execution, threshold, actorId)
+    try {
+        // Histórico por campo: semeia o objeto uma vez (só se ainda não existe) e grava só a execução aplicada.
+        await SentinelCalibration.updateOne({ _id: id, appliedThresholds: null }, { $set: { appliedThresholds: toCalibrationDto(doc).appliedThresholds } })
+        await SentinelCalibration.updateOne({ _id: id }, { $set: { [`appliedThresholds.${execution}`]: threshold } })
+    } catch (error) {
+        // Falha parcial: desfaz o limiar (se ninguém o trocou depois), para a configuração não divergir do histórico.
+        await writeExecutionThreshold(execution, before, actorId, threshold).catch(() => undefined)
+        throw error
+    }
+    await publishAppEvent(AI_FEATURE_UPDATED_EVENT, { feature: SENTINEL_FEATURE }).catch(() => undefined)
     await recordAudit({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: before }, depois: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: threshold, origem: "calibração" } })
     await publish(id)
     return getCalibration(id)

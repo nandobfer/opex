@@ -44,6 +44,7 @@ export function toTriageDto(doc: ISentinelTriage): SentinelTriageDto {
         threshold: doc.threshold,
         scorer: doc.scorer ?? null,
         writer: doc.writer ?? null,
+        modelsUsed: doc.modelsUsed ?? null,
         items: doc.items ?? [],
         counts: decisionCounts(doc.items ?? []),
         coverage: { proposed: 0, discarded: 0, cut: 0, pathItems: 0, ...(doc.coverage ?? {}), unscored: (doc.items ?? []).filter((item) => item.score === null).length },
@@ -74,6 +75,7 @@ export function toReviewDto(doc: ISentinelReview): SentinelReviewDto {
         threshold: doc.threshold,
         scorer: doc.scorer ?? null,
         writer: doc.writer ?? null,
+        modelsUsed: doc.modelsUsed ?? null,
         hunks: doc.hunks ?? [],
         counts: deviationCounts(doc.hunks ?? []),
         coverage: { unscored: (doc.hunks ?? []).filter((hunk) => hunk.score === null).length, excludedFiles: doc.excludedFiles?.length ?? 0, unreadableFiles: doc.unreadableFiles ?? [] },
@@ -136,7 +138,11 @@ export async function decidedReference(workbenchId: string, planVersion: number)
     try {
         await sentinelDb()
         const triage = await SentinelTriage.findOne({ workbenchId, planVersion, state: "done" }).sort({ createdAt: -1 }).select({ items: 1 }).lean()
-        return triage ? decisionsReferenceText(decidedEntries(triage.items ?? [])) : ""
+        if (!triage) return ""
+        // As triagens anteriores da mesa: a resposta reaproveitada ou aplicada vem da decisão de origem (F1).
+        const earlier = await SentinelTriage.find({ workbenchId }).select({ items: 1 }).lean()
+        const origins = new Map(earlier.map((entry) => [String(entry._id), entry.items ?? []]))
+        return decisionsReferenceText(decidedEntries(triage.items ?? [], origins))
     } catch {
         return ""
     }

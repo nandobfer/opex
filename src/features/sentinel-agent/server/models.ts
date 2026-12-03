@@ -26,6 +26,8 @@ interface EvaluationBase {
     costUsd: number
     /** Trocas de modelo pela corrente de fallback (D12). */
     modelSwitches: ModelSwitch[]
+    /** Modelos que de fato responderam, por parte (OPE-248, F6); ausente nas avaliações anteriores. */
+    modelsUsed?: { writer: string[]; scorer: string[] } | null
     startedAt: Date
     finishedAt: Date | null
     createdAt: Date
@@ -90,6 +92,7 @@ const base = {
     writer: { type: String, default: null },
     costUsd: { type: Number, default: 0 },
     modelSwitches: { type: Schema.Types.Mixed, default: [] },
+    modelsUsed: { type: Schema.Types.Mixed, default: null },
     startedAt: { type: Date, required: true },
     finishedAt: { type: Date, default: null },
 }

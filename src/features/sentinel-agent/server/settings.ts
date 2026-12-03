@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { DomainError } from "@/lib/api/route"
+import { AiFeatureSetting } from "@/lib/db/models/Ai"
 import { assertCatalog, availability, loadFeature, persistFeature } from "@/features/ai/server/settings"
 import type { AiFeatureAvailability } from "@/features/ai/types"
 import { SENTINEL_EXECUTION_LABELS, SENTINEL_EXECUTIONS, SENTINEL_FEATURE, type SentinelExecution } from "../constants"
@@ -7,7 +9,7 @@ import { DEFAULT_SENTINEL_SETTINGS, legacySentinelFields, sentinelSettingsSchema
 import type { SentinelSettingsDto } from "../types"
 
 export async function loadSentinelSettings(): Promise<{ settings: SentinelSettings; isDefault: boolean; updatedAt: Date | null }> {
-    return loadFeature<SentinelSettings>(SENTINEL_FEATURE, z.preprocess(withSentinelDefaults, sentinelSettingsSchema), DEFAULT_SENTINEL_SETTINGS)
+    return loadFeature<SentinelSettings>(SENTINEL_FEATURE, settingsSchema, DEFAULT_SENTINEL_SETTINGS)
 }
 
 /** Pode rodar a execução? Agente ativo e os dois modelos dela (redator e quem dá a nota) conectados (OPE-248). */
@@ -68,6 +70,37 @@ export async function saveSentinelSettings(input: SentinelSettings, actorId: str
     const before = await loadSentinelSettings()
     await persistFeature<SentinelSettings>(SENTINEL_FEATURE, { ...next, ...legacySentinelFields(next) }, actorId, before)
     return getSentinelSettings()
+}
+
+const settingsSchema = z.preprocess(withSentinelDefaults, sentinelSettingsSchema)
+const THRESHOLD_WRITE_ATTEMPTS = 5
+
+/**
+ * Grava só o limiar de uma execução no padrão global (OPE-248, F4: "Usar como limiar" da calibração), sem perder
+ * uma gravação concorrente da outra execução: compara-e-grava pelo `updatedAt` lido (avançado sempre), repetindo
+ * no conflito. Devolve o limiar anterior e a revisão gravada (para a reversão condicionada). Não audita.
+ */
+export async function writeExecutionThreshold(execution: SentinelExecution, threshold: number, actorId: string, expected?: number): Promise<{ before: number; revision: Date }> {
+    for (let attempt = 0; attempt < THRESHOLD_WRITE_ATTEMPTS; attempt++) {
+        const raw = (await AiFeatureSetting.findOne({ feature: SENTINEL_FEATURE }).lean()) as { settings?: unknown; updatedAt?: Date | null } | null
+        const parsed = settingsSchema.safeParse({ ...DEFAULT_SENTINEL_SETTINGS, ...((raw?.settings as object | undefined) ?? {}) })
+        const settings = parsed.success ? parsed.data : DEFAULT_SENTINEL_SETTINGS
+        const before = settings.defaults[execution].threshold
+        // Reversão condicionada: só desfaz se o limiar ainda é o que esta operação gravou.
+        if (expected !== undefined && before !== expected) return { before, revision: raw?.updatedAt ?? new Date() }
+        const next: SentinelSettings = { ...settings, defaults: { ...settings.defaults, [execution]: { ...settings.defaults[execution], threshold } } }
+        const previous = raw?.updatedAt ? new Date(raw.updatedAt) : null
+        const revision = new Date(Math.max(Date.now(), (previous?.getTime() ?? 0) + 1))
+        const set = { $set: { settings: { ...next, ...legacySentinelFields(next) }, updatedAt: revision, updatedBy: actorId } }
+        try {
+            const result = raw ? await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: previous }, set) : await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE }, set, { upsert: true })
+            if (result.matchedCount > 0 || result.upsertedCount > 0) return { before, revision }
+        } catch (error) {
+            // Duas inserções do primeiro documento ao mesmo tempo: a perdedora relê e tenta de novo.
+            if ((error as { code?: number }).code !== 11000) throw error
+        }
+    }
+    throw new DomainError(409, "A configuração do Agente Sentinela mudou ao mesmo tempo; tente aplicar o limiar de novo", "SENTINEL_SETTINGS_CONFLICT")
 }
 
 /** Execução pronta na central: os modelos e a política (com o limiar da execução). */

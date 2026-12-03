@@ -23,9 +23,9 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
 
 import { DEFAULT_EXECUTION_SETTINGS, DEFAULT_SENTINEL_SETTINGS, sentinelModelChain, sentinelSettingsSchema, splitModelRef, withSentinelDefaults, type SentinelSettings } from '@/features/sentinel-agent/schemas'
 import { centralSentinelSchema } from '@/features/sentinel-agent/schemas'
-import { CHAIN_EXHAUSTED_MESSAGE, modelSwitchNotice, runSentinelChain } from '@/features/sentinel-agent/server/model-chain'
+import { CHAIN_EXHAUSTED_MESSAGE, mergeUsage, modelSwitchNotice, runSentinelChain } from '@/features/sentinel-agent/server/model-chain'
 import { scoreEntries } from '@/features/sentinel-agent/server/scorer'
-import type { SentinelCall, SentinelUsage } from '@/features/sentinel-agent/server/generate'
+import { modelsUsedOf, type SentinelCall, type SentinelUsage } from '@/features/sentinel-agent/server/generate'
 
 // OPE-248: os fallbacks são de cada execução; aqui a triagem recebe as listas e a conferência fica com os principais.
 const models: Pick<SentinelSettings['triage'], 'writer' | 'scorer'> = {
@@ -127,6 +127,34 @@ describe('corrente de modelos (D12d)', () => {
     })
     await expect(runSentinelChain('writer', [call('anthropic', 'a'), call('openai', 'b')], { costUsd: 0 }, attempt, controller.signal)).rejects.toThrow()
     expect(attempt).toHaveBeenCalledTimes(1)
+  })
+
+  it('OPE-248 (F6): registra os modelos que de fato responderam, por parte', async () => {
+    const usage: SentinelUsage = { costUsd: 0 }
+    await runSentinelChain('scorer', [call('anthropic', 'a'), call('openai', 'b')], usage, async (entry) => {
+      if (entry.provider === 'anthropic') throw new Error('fora do ar')
+      return 'ok'
+    })
+    expect(modelsUsedOf(usage)).toEqual({ writer: [], scorer: ['openai/b'] })
+  })
+
+  it('OPE-248 (F3): avaliações isoladas — o fallback da triagem não faz a conferência pular o principal; só custo e trocas somam', async () => {
+    const total: SentinelUsage = { costUsd: 0 }
+    const triage: SentinelUsage = { costUsd: 0.1 }
+    await runSentinelChain('scorer', [call('anthropic', 't1'), call('openai', 't2')], triage, async (entry) => {
+      if (entry.model === 't1') throw new Error('429')
+      return 'ok'
+    })
+    mergeUsage(total, triage)
+    const review: SentinelUsage = { costUsd: 0.2 }
+    const attempt = vi.fn<(entry: SentinelCall) => Promise<string>>(async () => 'ok')
+    await runSentinelChain('scorer', [call('jev', 'r1'), call('openai', 'r2')], review, attempt)
+    mergeUsage(total, review)
+    expect(attempt.mock.calls.map(([entry]) => entry.model)).toEqual(['r1'])
+    expect(total.costUsd).toBeCloseTo(0.3)
+    expect(total.switches).toHaveLength(1)
+    expect(total.chainStart).toBeUndefined()
+    expect(total.used).toEqual({ scorer: ['openai/t2', 'jev/r1'] })
   })
 })
 

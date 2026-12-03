@@ -11,7 +11,12 @@ export interface SentinelUsage {
     costUsd: number
     switches?: ModelSwitch[]
     chainStart?: Partial<Record<SentinelModelPart, number>>
+    /** Modelos (`provedor/modelo`) que responderam sem falha nesta avaliação, por parte (OPE-248, F6). */
+    used?: Partial<Record<SentinelModelPart, string[]>>
 }
+
+/** O que gravar em `modelsUsed` ao fechar a avaliação (lista vazia = a parte não foi chamada). */
+export const modelsUsedOf = (usage: SentinelUsage) => ({ writer: usage.used?.writer ?? [], scorer: usage.used?.scorer ?? [] })
 
 /** Chamada de modelo do Sentinela: provedor, consumo (origem) e prazo. */
 export interface SentinelCall {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildCalibrationReport, calibrationRows, hunkHasFinding, normalizeCalibrationReport, suggestThreshold, thresholdRow } from '@/features/sentinel-agent/calibration'
-import { runInfoLabel, summarizeSentinel } from '@/features/sentinel-agent/metrics'
+import { buildCalibrationReport, calibrationRows, hunkHasFinding, hunkStops, normalizeCalibrationReport, suggestThreshold, thresholdRow } from '@/features/sentinel-agent/calibration'
+import { effectiveModels, runInfoLabel, summarizeSentinel, usedModelLabel } from '@/features/sentinel-agent/metrics'
 import type { CalibrationReport } from '@/features/sentinel-agent/types'
 
 /** Calibração do limiar (backtest) e o resumo da Visão geral do Agente Sentinela (OPE-232). */
@@ -81,5 +81,31 @@ describe('Visão geral', () => {
     expect(summary.latestTriage).toEqual({ writer: 'anthropic/b', scorer: 'jev/j', threshold: 70 })
     expect(runInfoLabel(summary.latestReview)).toBe('nota openai/gpt-5 · limiar 90%')
     expect(runInfoLabel(null)).toBe('sem avaliações no período')
+  })
+})
+
+describe('revis\u00e3o advers\u00e1ria da OPE-248 (rodada 1)', () => {
+  it('F5: a confer\u00eancia na calibra\u00e7\u00e3o conta s\u00f3 o que pararia a mesa pela tabela de decis\u00e3o', () => {
+    const covered = { score: 100, finding: false, inPlan: 0.9, categories: [], forcedBy: null }
+    const uncertain = { score: 100, finding: false, inPlan: 0.5, categories: [], forcedBy: null }
+    const uncertainSensitive = { score: 100, finding: true, inPlan: 0.5, categories: ['businessRule' as const], forcedBy: null }
+    const forcedLow = { score: 25, finding: true, inPlan: 0.9, categories: [], forcedBy: 'path' as const }
+    expect(hunkStops(covered, 70)).toBe(false)
+    expect(hunkStops(uncertain, 70)).toBe(false)
+    expect(hunkStops(uncertainSensitive, 70)).toBe(true)
+    expect(hunkStops(forcedLow, 70)).toBe(true)
+    expect(thresholdRow(70, [], [covered, uncertain, uncertainSensitive, forcedLow])).toMatchObject({ deviationRecall: 1, deviationNoise: 0 })
+    // Amostra antiga (s\u00f3 nota): continua pela nota \u2265 limiar.
+    expect(hunkStops({ score: 80, finding: false }, 70)).toBe(true)
+  })
+
+  it('F6: modelo configurado, usado e sem chamada', () => {
+    expect(usedModelLabel('anthropic/a', undefined)).toBe('anthropic/a')
+    expect(usedModelLabel('anthropic/a', null)).toBe('anthropic/a')
+    expect(usedModelLabel('anthropic/a', [])).toBe('anthropic/a (sem chamada)')
+    expect(usedModelLabel('anthropic/a', ['anthropic/a'])).toBe('anthropic/a')
+    expect(usedModelLabel('anthropic/a', ['openai/b'])).toBe('openai/b (configurado anthropic/a)')
+    expect(usedModelLabel('anthropic/a', ['anthropic/a', 'openai/b'])).toBe('anthropic/a \u2192 openai/b (configurado anthropic/a)')
+    expect(effectiveModels({ writer: 'anthropic/a', scorer: 'jev/j', modelsUsed: { writer: [], scorer: ['openai/b'] } })).toEqual({ writer: 'anthropic/a (sem chamada)', scorer: 'openai/b (configurado jev/j)' })
   })
 })

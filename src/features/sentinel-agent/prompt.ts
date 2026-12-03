@@ -178,12 +178,39 @@ export interface DecidedEntry {
     excerpt: string
 }
 
+type ReferenceItem = Pick<PlanItem, "excerpt" | "summary" | "decision" | "decidedIn"> & Partial<Pick<PlanItem, "hash" | "decidedFrom">>
+
+/** Itens das triagens anteriores da mesa, por id da triagem: de onde vêm as decisões reaproveitadas ou aplicadas. */
+export type DecisionOrigins = ReadonlyMap<string, readonly ReferenceItem[]>
+
+/**
+ * A decisão que o dono respondeu de fato (OPE-248): a reaproveitada vem do item de mesmo trecho na triagem de
+ * origem, e a aplicada ("decidida em vN") vem da decisão apontada por `decidedFrom` — a pergunta e as opções da
+ * origem, que são as que os ids da resposta numeram. Sem a origem, a decisão do próprio item (ou nenhuma).
+ */
+function originDecision(item: ReferenceItem, origins: DecisionOrigins, depth = 0): PlanDecision | null {
+    if (depth > 10) return item.decision?.answer ? item.decision : null
+    const decision = item.decision
+    if (decision?.answer && decision.status === "reused" && decision.reusedFrom && item.hash) {
+        const source = origins.get(decision.reusedFrom.triageId)?.find((entry) => entry.hash === item.hash && entry.decision?.answer)
+        if (source) return originDecision(source, origins, depth + 1) ?? decision
+    }
+    if (decision?.answer) return decision
+    if (item.decidedFrom) {
+        const source = origins.get(item.decidedFrom.triageId)?.find((entry) => entry.decision?.id === item.decidedFrom!.decisionId)
+        if (source) return originDecision(source, origins, depth + 1)
+    }
+    return null
+}
+
 /** Decisões respondidas da triagem (itens com resposta e itens "decididos em vN") → entradas da referência. */
-export function decidedEntries(items: readonly Pick<PlanItem, "excerpt" | "summary" | "decision" | "decidedIn">[]): DecidedEntry[] {
+export function decidedEntries(items: readonly ReferenceItem[], origins: DecisionOrigins = new Map()): DecidedEntry[] {
     const out: DecidedEntry[] = []
     for (const item of items) {
         const excerpt = item.excerpt.replace(/\s+/g, " ").trim().slice(0, 300)
-        if (item.decision?.answer) out.push({ question: item.decision.question, answer: answerText(item.decision), excerpt })
+        const decision = originDecision(item, origins)
+        if (decision) out.push({ question: decision.question, answer: answerText(decision), excerpt })
+        // Item antigo sem o vínculo (ou origem não encontrada): só a versão.
         else if (item.decidedIn) out.push({ question: item.summary || "Item do plano", answer: `decidido no plano v${item.decidedIn}`, excerpt })
     }
     return out

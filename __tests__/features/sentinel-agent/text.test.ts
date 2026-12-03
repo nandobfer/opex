@@ -236,3 +236,28 @@ describe('OPE-248: a confer\u00eancia julga contra o que o dono decidiu', () => 
     expect(instructions).toContain('S\u00f3 quando nem o plano nem as decis\u00f5es falam disso')
   })
 })
+
+describe('OPE-248 (F1): a refer\u00eancia usa a decis\u00e3o que o dono respondeu na origem', () => {
+  const options = [{ id: 'o1', label: 'A', description: null }, { id: 'o2', label: 'B', description: null }]
+  const origin = { id: 'd-v1', question: 'Qual formato?', context: null, kind: 'single', options, recommendedIds: ['o1'], answer: { optionIds: ['o1'], otherText: null, freeText: null, source: 'owner', answeredAt: null }, status: 'answered', reusedFrom: null } as const
+  const v1 = { excerpt: 'Exportar em A', summary: 'Formato', hash: 'h1', decision: origin, decidedIn: null }
+  const origins = new Map([['tr1', [v1]]])
+
+  it('reaproveitada num card com op\u00e7\u00f5es em outra ordem: vale a resposta da origem (A), n\u00e3o a op\u00e7\u00e3o de mesmo id no card novo', () => {
+    // Triagem antiga (antes da corre\u00e7\u00e3o): o card novo inverteu as op\u00e7\u00f5es e copiou o id `o1`.
+    const reused = { ...origin, id: 'd-v2', options: [{ id: 'o1', label: 'B', description: null }, { id: 'o2', label: 'A', description: null }], answer: { ...origin.answer, source: 'reused' }, status: 'reused', reusedFrom: { triageId: 'tr1', planVersion: 1 } }
+    const entries = decidedEntries([{ excerpt: 'Exportar em A', summary: 'Formato', hash: 'h1', decision: reused, decidedIn: null }] as never, origins as never)
+    expect(entries).toEqual([{ question: 'Qual formato?', answer: 'A', excerpt: 'Exportar em A' }])
+  })
+
+  it('item "decidido em v1" com o v\u00ednculo leva a pergunta e a resposta da decis\u00e3o de origem', () => {
+    const applied = { excerpt: 'Bot\u00e3o Exportar', summary: 'Bot\u00e3o', hash: 'h9', decision: null, decidedIn: 1, decidedFrom: { triageId: 'tr1', decisionId: 'd-v1' } }
+    expect(decidedEntries([applied] as never, origins as never)).toEqual([{ question: 'Qual formato?', answer: 'A', excerpt: 'Bot\u00e3o Exportar' }])
+  })
+
+  it('item antigo sem o v\u00ednculo (ou origem ausente) continua s\u00f3 com a vers\u00e3o', () => {
+    const legacy = { excerpt: 'x', summary: 'Bot\u00e3o', decision: null, decidedIn: 1 }
+    expect(decidedEntries([legacy] as never, origins as never)).toEqual([{ question: 'Bot\u00e3o', answer: 'decidido no plano v1', excerpt: 'x' }])
+    expect(decidedEntries([{ ...legacy, decidedFrom: { triageId: 'sumiu', decisionId: 'd' } }] as never, origins as never)[0]!.answer).toBe('decidido no plano v1')
+  })
+})

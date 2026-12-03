@@ -1,5 +1,6 @@
-import { CALIBRATION_THRESHOLDS, type SentinelExecution } from "./constants"
-import type { CalibrationReport, CalibrationThresholdRow, ThresholdSuggestion } from "./types"
+import { CALIBRATION_THRESHOLDS, type SentinelCategory, type SentinelExecution } from "./constants"
+import { classifyHunk } from "./decide"
+import type { CalibrationReport, CalibrationThresholdRow, ForcedBy, ThresholdSuggestion } from "./types"
 
 /**
  * Métricas da calibração (backtest, OPE-232): compara as notas do Sentinela com o que aconteceu de fato nas
@@ -17,6 +18,19 @@ export interface HunkSample {
     score: number | null
     /** O trecho coincide com arquivo/linha de um achado bloqueante do Adversário. */
     finding: boolean
+    /**
+     * O que a tabela de decisão da conferência usa além da nota (OPE-248, F5): cobertura pelo decidido, categorias e
+     * tema/caminho obrigatório. Sem eles (amostras antigas), conta só a nota ≥ limiar.
+     */
+    inPlan?: number | null
+    categories?: readonly SentinelCategory[]
+    forcedBy?: ForcedBy
+}
+
+/** O trecho pararia a mesa neste limiar? A mesma tabela da conferência (`classifyHunk`): só `deviation` para. */
+export function hunkStops(hunk: HunkSample, threshold: number): boolean {
+    if (hunk.inPlan === undefined && hunk.categories === undefined && hunk.forcedBy === undefined) return hunk.score !== null && hunk.score >= threshold
+    return classifyHunk({ score: hunk.score, inPlan: hunk.inPlan ?? null, forcedBy: hunk.forcedBy ?? null, approved: false, categories: hunk.categories ?? [] }, threshold) === "deviation"
 }
 
 const ratio = (part: number, total: number) => (total ? part / total : null)
@@ -28,7 +42,7 @@ export function thresholdRow(threshold: number, plans: readonly PlanSample[], hu
     const approved = plans.filter((plan) => !plan.revised)
     const withFinding = hunks.filter((hunk) => hunk.finding)
     const without = hunks.filter((hunk) => !hunk.finding)
-    const high = (hunk: HunkSample) => hunk.score !== null && hunk.score >= threshold
+    const high = (hunk: HunkSample) => hunkStops(hunk, threshold)
     return {
         threshold,
         planRecall: round(ratio(revised.filter((plan) => decisionsOf(plan) > 0).length, revised.length)),

@@ -1,7 +1,7 @@
 import type { AgentMetricsPart } from "@/features/agent-metrics/types"
 import { eachBucketLabel, mergeLineSeries, percentSeries } from "@/features/agent-metrics/logic/common"
 import { kpi, loadTasks, matchesFilters, type MetricsContext } from "@/features/agent-metrics/server/context"
-import { runInfoLabel, summarizeSentinel } from "../metrics"
+import { effectiveModels, runInfoLabel, summarizeSentinel, type ModelsUsed } from "../metrics"
 import { decisionCounts, deviationCounts } from "../progress"
 import { SentinelReview, SentinelTriage, sentinelDb } from "./models"
 
@@ -12,15 +12,16 @@ export async function sentinelMetrics(ctx: MetricsContext): Promise<AgentMetrics
     await sentinelDb()
     const range = { $gte: ctx.range.from, $lte: ctx.range.to }
     const [triageDocs, reviewDocs] = await Promise.all([
-        SentinelTriage.find({ state: { $ne: "running" }, finishedAt: range }).select({ taskId: 1, state: 1, outcome: 1, items: 1, finishedAt: 1, writer: 1, scorer: 1, threshold: 1, costUsd: 1 }).lean(),
-        SentinelReview.find({ state: { $ne: "running" }, finishedAt: range }).select({ taskId: 1, state: 1, outcome: 1, hunks: 1, finishedAt: 1, writer: 1, scorer: 1, threshold: 1, costUsd: 1 }).lean(),
+        SentinelTriage.find({ state: { $ne: "running" }, finishedAt: range }).select({ taskId: 1, state: 1, outcome: 1, items: 1, finishedAt: 1, writer: 1, scorer: 1, modelsUsed: 1, threshold: 1, costUsd: 1 }).lean(),
+        SentinelReview.find({ state: { $ne: "running" }, finishedAt: range }).select({ taskId: 1, state: 1, outcome: 1, hunks: 1, finishedAt: 1, writer: 1, scorer: 1, modelsUsed: 1, threshold: 1, costUsd: 1 }).lean(),
     ])
     const tasks = await loadTasks([...triageDocs, ...reviewDocs].map((doc) => doc.taskId))
     const visible = (taskId: string) => {
         const task = tasks.get(taskId)
         return Boolean(task && !task.archived && matchesFilters(ctx, task))
     }
-    const runInfo = (doc: { writer?: string | null; scorer: string | null; threshold: number; costUsd: number }) => ({ writer: doc.writer ?? null, scorer: doc.scorer ?? null, threshold: doc.threshold ?? null, costUsd: doc.costUsd ?? 0 })
+    // Os modelos que de fato responderam (F6), e não só os configurados na abertura da avaliação.
+    const runInfo = (doc: { writer?: string | null; scorer: string | null; modelsUsed?: ModelsUsed; threshold: number; costUsd: number }) => ({ ...effectiveModels(doc), threshold: doc.threshold ?? null, costUsd: doc.costUsd ?? 0 })
     const triages = triageDocs.filter((doc) => visible(doc.taskId)).map((doc) => ({ at: new Date(doc.finishedAt!).getTime(), ok: doc.state === "done", autoApproved: doc.outcome === "auto-approved", items: doc.items ?? [], ...runInfo(doc) }))
     const reviews = reviewDocs.filter((doc) => visible(doc.taskId)).map((doc) => ({ at: new Date(doc.finishedAt!).getTime(), ok: doc.state === "done", blocked: ["blocked", "approved", "replanned"].includes(doc.outcome ?? ""), hunks: doc.hunks ?? [], ...runInfo(doc) }))
     const summary = summarizeSentinel(triages, reviews)

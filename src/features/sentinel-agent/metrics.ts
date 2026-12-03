@@ -28,6 +28,28 @@ export interface ReviewFact extends EvaluationRunInfo {
     hunks: readonly ReviewHunk[]
 }
 
+/** Modelos que responderam numa avaliação, por parte (OPE-248, F6); `null` nas avaliações anteriores ao registro. */
+export type ModelsUsed = { writer: string[]; scorer: string[] } | null
+
+/**
+ * Modelo de uma parte para exibição (F6): o usado de fato, distinguindo do configurado e da ausência de chamada.
+ * - sem registro (avaliação antiga): o configurado;
+ * - nenhuma chamada da parte: "X (sem chamada)";
+ * - só o configurado respondeu: "X";
+ * - outro modelo respondeu (fallback): "Y (configurado X)", ou "X → Y (configurado X)" quando os dois responderam.
+ */
+export function usedModelLabel(configured: string | null, used: readonly string[] | null | undefined): string | null {
+    if (!used) return configured
+    if (!used.length) return configured ? `${configured} (sem chamada)` : null
+    if (used.length === 1 && used[0] === configured) return configured
+    return `${used.join(" → ")} (configurado ${configured ?? "—"})`
+}
+
+/** Redator e nota efetivos de uma avaliação gravada (configurado + usados). */
+export function effectiveModels(doc: { writer?: string | null; scorer?: string | null; modelsUsed?: ModelsUsed }): { writer: string | null; scorer: string | null } {
+    return { writer: usedModelLabel(doc.writer ?? null, doc.modelsUsed?.writer), scorer: usedModelLabel(doc.scorer ?? null, doc.modelsUsed?.scorer) }
+}
+
 const sumCost = (facts: readonly EvaluationRunInfo[]) => Math.round(facts.reduce((sum, fact) => sum + (fact.costUsd ?? 0), 0) * 10_000) / 10_000
 
 /** A avaliação mais recente do período: os modelos e o limiar em uso naquela execução. */

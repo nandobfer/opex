@@ -12,7 +12,7 @@ import { decisionCounts, triageCoverageNote } from "../progress"
 import { reuseDecisions, type PriorDecision } from "../reuse"
 import type { SentinelRunPolicy, SentinelRunSettings } from "../schemas"
 import type { DecisionCounts, ModelSwitch, PlanDecision, PlanItem } from "../types"
-import { generateText, log, sentinelCalls, type SentinelCall, type SentinelUsage } from "./generate"
+import { generateText, log, modelsUsedOf, sentinelCalls, type SentinelCall, type SentinelUsage } from "./generate"
 import { runSentinelChain } from "./model-chain"
 import { scoreEntries } from "./scorer"
 import { setSentinelCounters } from "./counters"
@@ -259,7 +259,7 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
         const implement = counts.total === 0 && (policy.autoApprove || input.autoImplement)
         const outcome = counts.total === 0 ? (implement ? "auto-approved" : "no-decisions") : "review"
         const note = triageCoverageNote({ ...stats, unscored: items.filter((item) => item.score === null).length })
-        await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, items, coverage: stats, modelSwitches: usage.switches ?? [], costUsd: usage.costUsd, finishedAt: new Date() } })
+        await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, items, coverage: stats, modelSwitches: usage.switches ?? [], modelsUsed: modelsUsedOf(usage), costUsd: usage.costUsd, finishedAt: new Date() } })
         // Motivo da espera na lista de "Trabalhos em andamento", sem consultar esta coleção.
         await setSentinelCounters(workbench.id, { pendingDecisions: counts.pending })
         await recordAudit({
@@ -281,7 +281,7 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
         const message = error instanceof Error ? error.message : String(error)
         log.warn({ workbenchId: workbench.id, reason: message }, "[sentinela] triagem do plano falhou")
         if (doc) {
-            await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "failed", outcome: "failed", error: message, modelSwitches: usage.switches ?? [], costUsd: usage.costUsd, finishedAt: new Date() } }).catch(() => undefined)
+            await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "failed", outcome: "failed", error: message, modelSwitches: usage.switches ?? [], modelsUsed: modelsUsedOf(usage), costUsd: usage.costUsd, finishedAt: new Date() } }).catch(() => undefined)
             await publish(workbench.id, String(doc._id))
         }
         return { kind: "failed", triageId: doc ? String(doc._id) : null, switches: usage.switches ?? [], costUsd: usage.costUsd, message: `O Agente Sentinela não conseguiu fazer a triagem do plano (${message}); a mesa seguiu sem ela.` }

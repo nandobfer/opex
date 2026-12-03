@@ -118,7 +118,7 @@ import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 import { DEFAULT_SENTINEL_POLICY, DEFAULT_SENTINEL_SETTINGS, type SentinelSettings } from '@/features/sentinel-agent/schemas'
 import { executionRunSettings, runPolicy } from '@/features/sentinel-agent/policy'
-import { cancelWait, generatePlan, getWorkbench, implement, retry, sentinelApply, sentinelApprove, sentinelReplan, sentinelRetriage, sentinelSkip, setWorkbenchStage } from '@/features/agentic/server/workflow'
+import { cancelWait, generatePlan, revisePlan, getWorkbench, implement, retry, sentinelApply, sentinelApprove, sentinelReplan, sentinelRetriage, sentinelSkip, setWorkbenchStage } from '@/features/agentic/server/workflow'
 import { workbenchActions } from '@/features/agentic/logic'
 
 const model = AgenticWorkbench as unknown as { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
@@ -631,5 +631,25 @@ describe('OPE-248: ativação e disponibilidade por execução', () => {
     mocks.implementBlock.mockResolvedValue({ code: 'SENTINEL_DECISIONS_PENDING', message: 'O Agente Sentinela pede 1 decis\u00e3o(\u00f5es) no plano' })
     const wb = await workbench()
     await expect(implement(wb._id)).rejects.toMatchObject({ status: 409, code: 'SENTINEL_DECISIONS_PENDING' })
+  })
+})
+
+describe('revisão adversária da OPE-248 (rodada 1)', () => {
+  it('F2: replanejar com a triagem desligada consome a aprovação automática; religada, a triagem da versão seguinte não implementa sozinha', async () => {
+    mocks.applies.mockImplementation(async (execution?: string) => execution !== 'triage')
+    mocks.prepareReplan.mockResolvedValue({ reviewId: 'r1', feedback: 'decisões' })
+    const wb = await workbench({ stage: 'sentinel_blocked', approvedPlanVersion: 1, sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: 'abc' } })
+    await sentinelReplan(wb._id)
+    await waitFor('plan_review')
+    expect(mocks.triage).not.toHaveBeenCalled()
+    expect(doc().sentinel).toMatchObject({ autoImplementNext: false })
+
+    // O dono religa a triagem e pede outra revisão do plano.
+    mocks.applies.mockResolvedValue(true)
+    mocks.triage.mockResolvedValue({ kind: 'review', triageId: 'tr3', counts: counts(0), message: 'nada a decidir' })
+    await revisePlan(wb._id, 'Ajuste o texto do plano')
+    await vi.waitFor(() => expect(mocks.triage).toHaveBeenCalledTimes(1))
+    await waitFor('plan_review')
+    expect(mocks.triage).toHaveBeenCalledWith(expect.objectContaining({ autoImplement: false }))
   })
 })

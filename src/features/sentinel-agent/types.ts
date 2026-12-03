@@ -59,6 +59,11 @@ export interface PlanItem {
     decision: PlanDecision | null
     /** O item aplica uma decisão de versão anterior (não é perguntado de novo). */
     decidedIn: number | null
+    /**
+     * Qual decisão o item aplica (OPE-248): a triagem e o id da decisão de origem, para a conferência receber a
+     * resposta que o dono deu. Ausente nas triagens anteriores.
+     */
+    decidedFrom?: { triageId: string; decisionId: string } | null
 }
 
 export interface DeviationAnswer {
@@ -169,8 +174,10 @@ export interface SentinelTriageDto {
     error: string | null
     threshold: number
     scorer: string | null
-    /** Redator principal que rodou (OPE-248); `null` nas triagens antigas. */
+    /** Redator principal configurado na abertura (OPE-248); `null` nas triagens antigas. */
     writer: string | null
+    /** Modelos que de fato responderam, por parte (F6); `null` nas avaliações anteriores ao registro. */
+    modelsUsed?: { writer: string[]; scorer: string[] } | null
     items: PlanItem[]
     counts: DecisionCounts
     coverage: TriageCoverage
@@ -198,8 +205,10 @@ export interface SentinelReviewDto {
     error: string | null
     threshold: number
     scorer: string | null
-    /** Redator principal que rodou (OPE-248); `null` nas conferências antigas. */
+    /** Redator principal configurado na abertura (OPE-248); `null` nas conferências antigas. */
     writer: string | null
+    /** Modelos que de fato responderam, por parte (F6); `null` nas avaliações anteriores ao registro. */
+    modelsUsed?: { writer: string[]; scorer: string[] } | null
     hunks: ReviewHunk[]
     counts: DeviationCounts
     coverage: ReviewCoverage
@@ -252,9 +261,9 @@ export interface CalibrationThresholdRow {
     /** Planos aprovados sem revisão que teriam ≥ 1 decisão (0–1). */
     planNoise: number | null
     decisionsPerPlan: number | null
-    /** Trechos com achado bloqueante do Adversário marcados com nota alta (0–1). */
+    /** Trechos com achado bloqueante do Adversário que parariam a mesa pela tabela da conferência (0–1; F5). */
     deviationRecall: number | null
-    /** Trechos sem achado marcados com nota alta (0–1). */
+    /** Trechos sem achado que parariam a mesa (0–1). */
     deviationNoise: number | null
 }
 

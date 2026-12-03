@@ -10,7 +10,7 @@ import { deviationCounts, explanationMissingNote, joinNotes, reviewCoverageNote 
 import type { SentinelRunPolicy, SentinelRunSettings } from "../schemas"
 import type { DeviationCounts, ModelSwitch, ReviewHunk } from "../types"
 import { explainDeviations } from "./explain"
-import { log, type SentinelUsage } from "./generate"
+import { log, modelsUsedOf, type SentinelUsage } from "./generate"
 import { setSentinelCounters } from "./counters"
 import { SentinelReview, sentinelDb, type ISentinelReview } from "./models"
 import { scoreEntries } from "./scorer"
@@ -173,7 +173,7 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         const truncated = parsed.truncated || diff.truncated
         // Trechos sem nota, arquivos não lidos e o diff cortado ficam contados e avisados, nunca em silêncio (F4).
         const note = joinNotes(reviewCoverageNote({ unscored: hunks.filter((hunk) => hunk.score === null).length, unreadableFiles: parsed.unreadableFiles }, truncated), explanationMissingNote(missing))
-        await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, headSha, hunks, truncated, excludedFiles: parsed.excludedFiles, unreadableFiles: parsed.unreadableFiles, modelSwitches: usage.switches ?? [], costUsd: usage.costUsd, finishedAt: new Date() } })
+        await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, headSha, hunks, truncated, excludedFiles: parsed.excludedFiles, unreadableFiles: parsed.unreadableFiles, modelSwitches: usage.switches ?? [], modelsUsed: modelsUsedOf(usage), costUsd: usage.costUsd, finishedAt: new Date() } })
         // Motivo da espera na lista de "Trabalhos em andamento", sem consultar esta coleção.
         await setSentinelCounters(workbench.id, { pendingDeviations: counts.pending })
         await recordAudit({
@@ -196,7 +196,7 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         const message = error instanceof Error ? error.message : String(error)
         log.warn({ workbenchId: workbench.id, reason: message }, "[sentinela] conferência de desvios falhou")
         if (doc) {
-            await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "failed", outcome: "failed", error: message, headSha, modelSwitches: usage.switches ?? [], costUsd: usage.costUsd, finishedAt: new Date() } }).catch(() => undefined)
+            await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "failed", outcome: "failed", error: message, headSha, modelSwitches: usage.switches ?? [], modelsUsed: modelsUsedOf(usage), costUsd: usage.costUsd, finishedAt: new Date() } }).catch(() => undefined)
             await publish(workbench.id, String(doc._id))
         }
         return { kind: "failed", reviewId: doc ? String(doc._id) : null, headSha, switches: usage.switches ?? [], costUsd: usage.costUsd, message: `O Agente Sentinela não conseguiu conferir os desvios (${message}); a mesa seguiu sem a conferência.` }

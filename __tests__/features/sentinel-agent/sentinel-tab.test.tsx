@@ -161,6 +161,12 @@ describe('aba Sentinela', () => {
     expect(screen.getByTestId('sentinel-evaluation-meta').textContent).toBe('Conferência de desvios · redator openai/gpt-5 · nota openai/gpt-5-mini · limiar 85%')
   })
 
+  it('OPE-248 (F6): a linha mostra o modelo que concluiu pelo fallback e a parte sem chamada', () => {
+    query.current = { isPending: false, isError: false, data: { triages: [{ ...triage, writer: 'anthropic/claude-haiku', modelsUsed: { writer: [], scorer: ['openai/gpt-5'] } }], reviews: [], humanReview: [] } }
+    render(<SentinelTab workbench={workbench()} />)
+    expect(screen.getByTestId('sentinel-evaluation-meta').textContent).toBe('Triagem do plano · redator anthropic/claude-haiku (sem chamada) · nota openai/gpt-5 (configurado jev/jev-latest) · limiar 70%')
+  })
+
   it('OPE-248: avaliação antiga (sem o redator gravado) mostra só a nota e o limiar', () => {
     query.current = { isPending: false, isError: false, data: { triages: [{ ...triage, writer: null }], reviews: [], humanReview: [] } }
     render(<SentinelTab workbench={workbench()} />)

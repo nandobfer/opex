@@ -87,7 +87,15 @@ describe('reaproveitamento entre versões do plano', () => {
   })
   it('item que aplica uma decisão anterior (previousDecisionId) não ganha card', () => {
     const [next] = reuseDecisions([item({ hash: 'novo' })], [{ triageId: 'tr1', planVersion: 1, itemHash: 'h1', decision: decision() }], new Map([['I1', 'd-I1']]))
-    expect(next).toMatchObject({ decision: null, decidedIn: 1 })
+    expect(next).toMatchObject({ decision: null, decidedIn: 1, decidedFrom: { triageId: 'tr1', decisionId: 'd-I1' } })
+  })
+  it('OPE-248 (F1): o card novo com as opções em outra ordem reaproveita a pergunta e as opções da origem (a resposta continua sendo a mesma opção)', () => {
+    const previous = decision()
+    const chosen = previous.options.find((option) => option.id === previous.answer!.optionIds[0])!
+    const reordered = decision({ answer: null, status: 'pending', options: [...previous.options].reverse().map((option, index) => ({ ...option, id: `o${index + 1}` })) })
+    const [next] = reuseDecisions([item({ decision: reordered })], [{ triageId: 'tr1', planVersion: 1, itemHash: 'h1', decision: previous }])
+    expect(next!.decision!.status).toBe('reused')
+    expect(next!.decision!.options.find((option) => option.id === next!.decision!.answer!.optionIds[0])!.label).toBe(chosen.label)
   })
 })
 
