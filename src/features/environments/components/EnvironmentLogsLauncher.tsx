@@ -6,10 +6,10 @@ import { LogsDialog } from "./LogsDialog"
 
 /**
  * "Logs do ambiente" aberto pelo modal do deploy (OPE-247): pede as últimas linhas ao montar e, só quando elas chegam,
- * avisa `onLoaded` (quem usa fecha o modal do deploy) e mostra o `LogsDialog` de sempre. Recusa vira o toast da ação e o
- * modal do deploy continua aberto.
+ * pergunta a `onLoaded` se ainda valem (o modal que pediu continua aberto; quem usa o fecha e devolve `true`) e mostra o
+ * `LogsDialog` de sempre. Resposta que não vale mais é descartada; recusa vira o toast da ação e o modal continua aberto.
  */
-export function EnvironmentLogsLauncher({ environmentId, name, onLoaded, onClose }: { environmentId: string; name: string; onLoaded: () => void; onClose: () => void }) {
+export function EnvironmentLogsLauncher({ environmentId, name, onLoaded, onClose }: { environmentId: string; name: string; onLoaded: () => boolean; onClose: () => void }) {
     const action = useEnvironmentAction(environmentId)
     const [output, setOutput] = useState<string | null>(null)
     const started = useRef(false)
@@ -25,8 +25,8 @@ export function EnvironmentLogsLauncher({ environmentId, name, onLoaded, onClose
             { action: "logs" },
             {
                 onSuccess: (result) => {
-                    callbacks.current.onLoaded()
-                    setOutput(result.output ?? "")
+                    if (callbacks.current.onLoaded()) setOutput(result.output ?? "")
+                    else callbacks.current.onClose()
                 },
                 onError: () => callbacks.current.onClose(),
             },

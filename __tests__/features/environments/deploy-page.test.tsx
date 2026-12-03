@@ -239,6 +239,39 @@ describe('Ambientes abre o modal do deploy (sem navegar)', () => {
       expect(screen.queryByTestId('deploy-dialog')).toBeNull()
       expect(screen.getByTestId('logs-dialog').textContent).toBe('linha 1')
     })
+
+    describe('regressão F7: resposta tardia dos logs', () => {
+      let pending: Options = {}
+      beforeEach(() => {
+        mocks.list.data = list([env({ lastDeploy: { ...running, status: 'success' } })])
+        mocks.action.mockImplementation((_input: unknown, options: Options) => {
+          pending = options
+        })
+      })
+
+      it('trocar do deploy A para o B com os logs de A pendentes: B continua aberto e os logs de A são descartados', async () => {
+        await openModalFromFooter()
+        expect(screen.getByTestId('deploy-dialog').textContent).toContain('d9')
+        fireEvent.click(screen.getByRole('button', { name: 'Logs do ambiente' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Fechar modal' }))
+        openMenu()
+        fireEvent.click(screen.getByRole('menuitem', { name: /^Histórico de deploys/ }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Linha do histórico' }))
+        expect(screen.getByTestId('deploy-dialog').textContent).toContain('dh')
+        await act(async () => pending.onSuccess?.({ deployId: null, output: 'logs de A' }))
+        expect(screen.getByTestId('deploy-dialog').textContent).toContain('dh')
+        expect(screen.queryByTestId('logs-dialog')).toBeNull()
+      })
+
+      it('modal fechado antes da resposta: os logs não abrem sozinhos depois', async () => {
+        await openModalFromFooter()
+        fireEvent.click(screen.getByRole('button', { name: 'Logs do ambiente' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Fechar modal' }))
+        await act(async () => pending.onSuccess?.({ deployId: null, output: 'logs de A' }))
+        expect(screen.queryByTestId('logs-dialog')).toBeNull()
+        expect(screen.queryByTestId('deploy-dialog')).toBeNull()
+      })
+    })
   })
 
   it('Mover e implantar abre o modal do deploy da mudança', async () => {

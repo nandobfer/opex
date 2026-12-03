@@ -4,7 +4,7 @@
  * a leitura seguinte do servidor substitui tudo (reconcilia).
  */
 import { clockSkewMs } from "./deploy-progress"
-import type { DeployKind, EnvironmentsListDto } from "./types"
+import type { DeployKind, EnvironmentDeployProgressDto, EnvironmentsListDto } from "./types"
 
 /** Lista no cache do cliente: a resposta do servidor e o instante (do navegador) em que ela chegou. */
 export type EnvironmentsListData = EnvironmentsListDto & { receivedAt?: number }
@@ -24,11 +24,17 @@ export interface StartedDeploy {
     ref: string | null
     buildOn?: "server" | "pc"
     runOn?: "server" | "pc"
+    /** Início e estimativa do servidor (a mesma fonte do `meta` do modal), devolvidos pela ação. */
+    progress?: EnvironmentDeployProgressDto | null
 }
 
-/** O item do ambiente com o deploy devolvido pelo POST em andamento (início no relógio do servidor, sem estimativa). */
+/**
+ * O item do ambiente com o deploy devolvido pelo POST em andamento. Com o `progress` do servidor, a barra do card usa o
+ * mesmo início e a mesma estimativa do modal; sem ele (leitura falhou), início pelo relógio do servidor e sem estimativa.
+ */
 export function withStartedDeploy(list: EnvironmentsListData, started: StartedDeploy, clientNow: number): EnvironmentsListData {
-    const startedAt = new Date(clientNow - listSkewMs(list)).toISOString()
+    const server = started.progress?.deployId === started.deployId ? started.progress : null
+    const startedAt = server?.startedAt ?? new Date(clientNow - listSkewMs(list)).toISOString()
     return {
         ...list,
         items: list.items.map((env) => {
@@ -52,7 +58,7 @@ export function withStartedDeploy(list: EnvironmentsListData, started: StartedDe
                     resumed: false,
                     composeVersion: null,
                 },
-                deployProgress: { deployId: started.deployId, startedAt, estimateMs: null, sampleSize: 0, initial: false },
+                deployProgress: server ?? { deployId: started.deployId, startedAt, estimateMs: null, sampleSize: 0, initial: false },
             }
         }),
     }

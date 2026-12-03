@@ -3,11 +3,15 @@ import type { EnvironmentDeploySummaryDto, EnvironmentDto } from '@/features/env
 
 /** Barra "Implantando" do card (OPE-247): a lista leva o início e a mesma estimativa do `meta` do stream. */
 
-const mocks = vi.hoisted(() => ({ estimate: vi.fn() }))
-vi.mock('@/features/environments/server/estimate', () => ({ loadDeployEstimate: mocks.estimate }))
+const mocks = vi.hoisted(() => ({ estimate: vi.fn(), progress: vi.fn(), action: vi.fn() }))
+vi.mock('@/features/environments/server/estimate', () => ({ loadDeployEstimate: mocks.estimate, loadDeployProgress: mocks.progress }))
+vi.mock('@/features/environments/server/deploy', () => ({ runEnvironmentAction: mocks.action }))
+vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'owner' }) }))
 
 import { withDeployProgress } from '@/features/environments/server/service'
 import { toPortalEnvironment } from '@/features/environments/server/portal'
+import { NextRequest } from 'next/server'
+import { POST } from '@/app/api/environments/[id]/actions/route'
 
 const DEPLOY_ID = '6aff3402386f0b26bb31047b'
 
@@ -56,6 +60,28 @@ const env = (overrides: Partial<EnvironmentDto> = {}): EnvironmentDto => ({
 })
 
 beforeEach(() => vi.clearAllMocks())
+
+describe('POST /api/environments/[id]/actions (F5)', () => {
+  const post = (body: unknown) => POST(new NextRequest('http://localhost/api/environments/e1/actions', { method: 'POST', body: JSON.stringify(body) }), { params: Promise.resolve({ id: 'e1' }) })
+
+  it('deploy iniciado devolve o progresso do servidor (o mesmo do meta do modal) e o serverNow', async () => {
+    const progress = { deployId: DEPLOY_ID, startedAt: '2026-12-03T10:00:00.000Z', estimateMs: 240_000, sampleSize: 5, initial: false }
+    mocks.action.mockResolvedValue({ deployId: DEPLOY_ID, output: null })
+    mocks.progress.mockResolvedValue(progress)
+    const res = await post({ action: 'deploy', ref: '' })
+    const json = await res.json()
+    expect(json.data).toMatchObject({ deployId: DEPLOY_ID, output: null, progress })
+    expect(typeof json.data.serverNow).toBe('string')
+    expect(mocks.progress).toHaveBeenCalledWith(DEPLOY_ID)
+  })
+
+  it('ação sem deploy (logs): sem progresso', async () => {
+    mocks.action.mockResolvedValue({ deployId: null, output: 'linhas' })
+    const json = await (await post({ action: 'logs' })).json()
+    expect(json.data).toMatchObject({ deployId: null, output: 'linhas', progress: null })
+    expect(mocks.progress).not.toHaveBeenCalled()
+  })
+})
 
 describe('withDeployProgress', () => {
   it('deploy em andamento: início e a estimativa do próprio ambiente', async () => {

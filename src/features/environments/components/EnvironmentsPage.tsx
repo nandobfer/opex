@@ -49,7 +49,8 @@ function EnvironmentsContent() {
     // Modal do deploy (OPE-247): todo gatilho (deploy iniciado, Mover, Último deploy, Ver log, Histórico, `?deploy=`)
     // passa por aqui; os outros diálogos fecham para o modal não ficar por baixo de nenhum.
     const [deployId, setDeployId] = useState<string | null>(null)
-    const [logsFor, setLogsFor] = useState<{ id: string; name: string } | null>(null)
+    // Logs pedidos pelo modal: guardam o deploy que pediu; resposta que chega com o modal fechado ou trocado é descartada.
+    const [logsFor, setLogsFor] = useState<{ id: string; name: string; deployId: string } | null>(null)
     const openDeploy = useCallback((id: string) => {
         setDialog(null)
         setDeployId(id)
@@ -66,7 +67,12 @@ function EnvironmentsContent() {
     }
     const openEnvironmentLogs = (environmentId: string) => {
         const env = data?.items.find((item) => item.id === environmentId)
-        if (env && canOpenEnvironmentLogs(environmentId)) setLogsFor({ id: env.id, name: env.name })
+        if (env && deployId && canOpenEnvironmentLogs(environmentId)) setLogsFor({ id: env.id, name: env.name, deployId })
+    }
+    const onEnvironmentLogsLoaded = () => {
+        if (!logsFor || logsFor.deployId !== deployId) return false
+        setDeployId(null)
+        return true
     }
     const [filters, setFilters, resetFilters] = useUrlFilters(DEFAULT_ENVIRONMENT_FILTERS, ENVIRONMENT_FILTER_SCHEMA)
     const filtered = useMemo(() => filterEnvironmentList({ items: data?.items ?? [], unmanaged: data?.unmanaged ?? [] }, filters), [data, filters])
@@ -137,7 +143,7 @@ function EnvironmentsContent() {
             <MoveDialog env={dialog?.kind === "move" ? dialog.env : null} pcAvailable={data?.pcAvailable ?? false} pcReason={data?.pcReason ?? null} onClose={() => setDialog(null)} onStarted={openDeploy} />
             <DeployHistoryDialog env={dialog?.kind === "history" ? dialog.env : null} onClose={() => setDialog(null)} onOpenDeploy={openDeploy} />
             <DeployDialog deployId={deployId} onClose={() => setDeployId(null)} onEnvironmentLogs={openEnvironmentLogs} canOpenEnvironmentLogs={canOpenEnvironmentLogs} />
-            {logsFor && <EnvironmentLogsLauncher key={logsFor.id} environmentId={logsFor.id} name={logsFor.name} onLoaded={() => setDeployId(null)} onClose={() => setLogsFor(null)} />}
+            {logsFor && <EnvironmentLogsLauncher key={`${logsFor.deployId}:${logsFor.id}`} environmentId={logsFor.id} name={logsFor.name} onLoaded={onEnvironmentLogsLoaded} onClose={() => setLogsFor(null)} />}
             <ComposeDialog env={dialog?.kind === "compose" ? (data?.items.find((item) => item.id === dialog.env.id) ?? dialog.env) : null} onClose={() => setDialog(null)} />
             <AdoptDialog project={dialog?.kind === "adopt" ? dialog.project : null} onClose={() => setDialog(null)} />
         </div>

@@ -10,7 +10,7 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import { ENVIRONMENTS_EVENT, ENVIRONMENTS_QUERY_KEY } from "../constants"
 import type { AdoptInput, ComposeServicesInput, EnvironmentActionInput, EnvironmentInput } from "../schemas"
 import { withStartedDeploy, type EnvironmentsListData, type StartedDeploy } from "../started-deploy"
-import type { ComposeServicesDto, EnvironmentDeployInfoDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
+import type { ComposeServicesDto, EnvironmentDeployInfoDto, EnvironmentDeployProgressDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
 
 const base = "/environments"
 export const environmentsKey = [ENVIRONMENTS_QUERY_KEY, "list"] as const
@@ -28,10 +28,17 @@ export const useEnvironments = () =>
     })
 
 /** Deploy iniciado pela ação: entra na lista na hora (com o Ver log), até a próxima leitura do servidor reconciliar. */
-function startedDeployOf(id: string, input: EnvironmentActionInput, deployId: string): StartedDeploy | null {
-    if (input.action === "deploy") return { environmentId: id, deployId, kind: "deploy", ref: input.ref || null }
-    if (input.action === "move") return { environmentId: id, deployId, kind: "move", ref: null, buildOn: input.buildOn, runOn: input.runOn }
+function startedDeployOf(id: string, input: EnvironmentActionInput, deployId: string, progress: EnvironmentDeployProgressDto | null): StartedDeploy | null {
+    if (input.action === "deploy") return { environmentId: id, deployId, kind: "deploy", ref: input.ref || null, progress }
+    if (input.action === "move") return { environmentId: id, deployId, kind: "move", ref: null, buildOn: input.buildOn, runOn: input.runOn, progress }
     return null
+}
+
+/** Resposta da ação: deploy iniciado vem com o progresso do servidor (início e estimativa, OPE-247). */
+export interface EnvironmentActionResult {
+    deployId: string | null
+    output: string | null
+    progress?: EnvironmentDeployProgressDto | null
 }
 
 /** Histórico de deploys de um ambiente (os 30 últimos, sem o log); o tempo real invalida pelo prefixo. */
@@ -125,21 +132,22 @@ const PENDING_STATE: Partial<Record<EnvironmentActionInput["action"], string>> =
 export function useEnvironmentAction(id: string) {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (input: EnvironmentActionInput) => unwrapApi((await api.post<ApiResponse<{ deployId: string | null; output: string | null }>>(`${base}/${id}/actions`, input)).data),
+        mutationFn: async (input: EnvironmentActionInput) => unwrapApi((await api.post<ApiResponse<EnvironmentActionResult>>(`${base}/${id}/actions`, input)).data),
         onMutate: async (input) => {
             const state = PENDING_STATE[input.action]
-            if (!state) return { previous: undefined }
+            if (!state) return { previousServices: undefined }
             await queryClient.cancelQueries({ queryKey: environmentsKey })
             const previous = queryClient.getQueryData<EnvironmentsListDto>(environmentsKey)
+            const previousServices = previous?.items.find((env) => env.id === id)?.services
             if (previous)
                 queryClient.setQueryData<EnvironmentsListDto>(environmentsKey, {
                     ...previous,
                     items: previous.items.map((env) => (env.id === id ? { ...env, services: env.services.map((service) => ({ ...service, state })) } : env)),
                 })
-            return { previous }
+            return { previousServices }
         },
         onSuccess: (result, input) => {
-            const started = result.deployId ? startedDeployOf(id, input, result.deployId) : null
+            const started = result.deployId ? startedDeployOf(id, input, result.deployId, result.progress ?? null) : null
             if (!started) return
             // Uma leitura em voo (de antes do deploy) não pode apagar o deploy recém-iniciado; a do `onSettled` reconcilia.
             void queryClient.cancelQueries({ queryKey: environmentsKey })
@@ -147,7 +155,10 @@ export function useEnvironmentAction(id: string) {
             if (current) queryClient.setQueryData<EnvironmentsListData>(environmentsKey, withStartedDeploy(current, started, Date.now()))
         },
         onError: (error, _input, context) => {
-            if (context?.previous) queryClient.setQueryData(environmentsKey, context.previous)
+            // Volta só os serviços deste ambiente: o resto do cache (ex.: um deploy iniciado noutro card) fica.
+            const previousServices = context?.previousServices
+            const current = queryClient.getQueryData<EnvironmentsListDto>(environmentsKey)
+            if (previousServices && current) queryClient.setQueryData<EnvironmentsListDto>(environmentsKey, { ...current, items: current.items.map((env) => (env.id === id ? { ...env, services: previousServices } : env)) })
             toast.error(apiErrorMessage(error, "Não foi possível executar a ação"))
         },
         onSettled: () => void queryClient.invalidateQueries({ queryKey: environmentsKey }),
