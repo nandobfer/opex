@@ -1,6 +1,5 @@
 "use client"
 
-import Link from "next/link"
 import { AnimatePresence, motion } from "framer-motion"
 import { format, formatDistanceToNow } from "date-fns"
 import { ptBR } from "date-fns/locale"
@@ -12,7 +11,6 @@ import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { deployPath } from "../constants"
 import { useEnvironmentDeploys } from "../hooks/useEnvironments"
 import type { EnvironmentDeploySummaryDto, EnvironmentDto } from "../types"
 import { DEPLOY_KIND_LABELS, formatDuration, placementLabel } from "../view"
@@ -23,13 +21,13 @@ const STATUS = {
     running: { label: "Em andamento", icon: Loader2, className: "text-muted-foreground" },
 } as const
 
-/** Uma linha do histórico (link para a página do log): quando, quanto durou, onde (build → execução), resultado, ref/commit e versão. */
-export function DeployHistoryRow({ deploy }: { deploy: EnvironmentDeploySummaryDto }) {
+/** Uma linha do histórico (abre o modal do deploy, OPE-247): quando, quanto durou, onde (build → execução), resultado, ref/commit e versão. */
+export function DeployHistoryRow({ deploy, onOpen }: { deploy: EnvironmentDeploySummaryDto; onOpen: (deployId: string) => void }) {
     const status = STATUS[deploy.status]
     const Icon = status.icon
     const started = new Date(deploy.startedAt)
     return (
-        <Link href={deployPath(deploy.id)} className="flex w-full flex-col gap-1 rounded-md px-2 py-2 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button type="button" onClick={() => onOpen(deploy.id)} className="flex w-full flex-col gap-1 rounded-md px-2 py-2 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <div className="flex flex-wrap items-center gap-2 text-sm">
                 <Badge variant="outline" className={cn("gap-1", status.className)}>
                     <Icon className={cn("h-3 w-3", deploy.status === "running" && "animate-spin")} aria-hidden />
@@ -59,11 +57,11 @@ export function DeployHistoryRow({ deploy }: { deploy: EnvironmentDeploySummaryD
                     {deploy.error}
                 </p>
             )}
-        </Link>
+        </button>
     )
 }
 
-function HistoryList({ env }: { env: EnvironmentDto }) {
+function HistoryList({ env, onOpen }: { env: EnvironmentDto; onOpen: (deployId: string) => void }) {
     const query = useEnvironmentDeploys(env.id)
     if (query.isLoading)
         return (
@@ -80,7 +78,7 @@ function HistoryList({ env }: { env: EnvironmentDto }) {
             <AnimatePresence initial={false}>
                 {query.data.map((deploy) => (
                     <motion.li key={deploy.id} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
-                        <DeployHistoryRow deploy={deploy} />
+                        <DeployHistoryRow deploy={deploy} onOpen={onOpen} />
                     </motion.li>
                 ))}
             </AnimatePresence>
@@ -88,8 +86,8 @@ function HistoryList({ env }: { env: EnvironmentDto }) {
     )
 }
 
-/** Histórico de deploys de um ambiente (os 30 últimos, guardados por 90 dias); a linha leva à página do log. */
-export function DeployHistoryDialog({ env, onClose }: { env: EnvironmentDto | null; onClose: () => void }) {
+/** Histórico de deploys de um ambiente (os 30 últimos, guardados por 90 dias); a linha abre o modal do deploy. */
+export function DeployHistoryDialog({ env, onClose, onOpenDeploy }: { env: EnvironmentDto | null; onClose: () => void; onOpenDeploy: (deployId: string) => void }) {
     return (
         <Dialog open={env !== null} onOpenChange={(open) => !open && onClose()}>
             <DialogContent className="max-w-3xl">
@@ -97,7 +95,7 @@ export function DeployHistoryDialog({ env, onClose }: { env: EnvironmentDto | nu
                     <DialogTitle>Histórico de deploys{env ? ` de ${env.name}` : ""}</DialogTitle>
                     <DialogDescription>Os 30 últimos deploys (guardados por 90 dias). Clique num deploy para ver o log.</DialogDescription>
                 </DialogHeader>
-                {env && <HistoryList env={env} />}
+                {env && <HistoryList env={env} onOpen={onOpenDeploy} />}
             </DialogContent>
         </Dialog>
     )

@@ -1,19 +1,18 @@
 "use client"
 
-import { useRouter } from "next/navigation"
+import { useState } from "react"
 import { AnimatePresence } from "framer-motion"
 import { AlertTriangle, CheckCircle2, Loader2, Rocket, X } from "lucide-react"
 import { ChangedElsewhereActions, FormNotice } from "@/components/form-page/FormNotice"
 import { Button } from "@/components/ui/button"
-import { deployPath } from "../../constants"
 import { useEnvironmentAction } from "../../hooks/useEnvironments"
 import type { EnvironmentDto } from "../../types"
+import { DeployDialog } from "../DeployDialog"
 
-/** "Salvo": as mudanças valem no próximo deploy, com o atalho Fazer deploy (abre a página do log). */
-function SavedNotice({ env, onDismiss }: { env: EnvironmentDto; onDismiss: () => void }) {
-    const router = useRouter()
+/** "Salvo": as mudanças valem no próximo deploy, com o atalho Fazer deploy (abre o modal do deploy na página, OPE-247). */
+function SavedNotice({ env, onDismiss, onDeployStarted }: { env: EnvironmentDto; onDismiss: () => void; onDeployStarted: (deployId: string) => void }) {
     const action = useEnvironmentAction(env.id)
-    const deploy = () => action.mutate({ action: "deploy" }, { onSuccess: (result) => result.deployId && router.push(deployPath(result.deployId)) })
+    const deploy = () => action.mutate({ action: "deploy" }, { onSuccess: (result) => result.deployId && onDeployStarted(result.deployId) })
     return (
         <FormNotice
             tone="success"
@@ -50,14 +49,19 @@ export function EditorNotices({
     savedAt: number | null
     onDismissSaved: () => void
 }) {
+    // Fica aqui (e não no aviso): fechar o aviso "Salvo" não fecha o modal do deploy.
+    const [deployId, setDeployId] = useState<string | null>(null)
     return (
-        <AnimatePresence initial={false}>
-            {env && changedElsewhere && (
-                <FormNotice key="elsewhere" tone="warning" icon={AlertTriangle} actions={<ChangedElsewhereActions onReload={onReload} onKeep={onKeep} />}>
-                    Este ambiente foi alterado em outro lugar enquanto você editava.
-                </FormNotice>
-            )}
-            {env && savedAt !== null && !changedElsewhere && <SavedNotice key={`saved-${savedAt}`} env={env} onDismiss={onDismissSaved} />}
-        </AnimatePresence>
+        <>
+            <AnimatePresence initial={false}>
+                {env && changedElsewhere && (
+                    <FormNotice key="elsewhere" tone="warning" icon={AlertTriangle} actions={<ChangedElsewhereActions onReload={onReload} onKeep={onKeep} />}>
+                        Este ambiente foi alterado em outro lugar enquanto você editava.
+                    </FormNotice>
+                )}
+                {env && savedAt !== null && !changedElsewhere && <SavedNotice key={`saved-${savedAt}`} env={env} onDismiss={onDismissSaved} onDeployStarted={setDeployId} />}
+            </AnimatePresence>
+            <DeployDialog deployId={deployId} onClose={() => setDeployId(null)} />
+        </>
     )
 }

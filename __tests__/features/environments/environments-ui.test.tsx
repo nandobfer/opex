@@ -113,9 +113,10 @@ describe('versão e histórico de deploys', () => {
   })
 
 
-  it('histórico: data, duração, build → execução, resultado, ref@commit, versão, marcas e erro; a linha é o link para a página do log', () => {
+  it('histórico: data, duração, build → execução, resultado, ref@commit, versão, marcas e erro; a linha abre o modal do deploy (OPE-247)', () => {
     mocks.deploys.data = [deploy(), deploy({ id: 'd2', kind: 'move', status: 'failed', durationMs: 45_000, ref: 'feature', commit: null, error: 'Sobe no servidor falhou (código 1)', skipBuild: false, resumed: false, version: null })]
-    render(<DeployHistoryDialog env={env()} onClose={vi.fn()} />)
+    const onOpenDeploy = vi.fn()
+    render(<DeployHistoryDialog env={env()} onClose={vi.fn()} onOpenDeploy={onOpenDeploy} />)
     expect(screen.getAllByText(/28\/10\/2026/, { selector: 'span' })).toHaveLength(2)
     expect(screen.getByText('· 3 min 12 s')).toBeTruthy()
     expect(screen.getByText('· 45 s')).toBeTruthy()
@@ -126,12 +127,14 @@ describe('versão e histórico de deploys', () => {
     expect(screen.getByText('Recuperado após reinício')).toBeTruthy()
     expect(screen.getByText('Mover')).toBeTruthy()
     expect(screen.getByText('Sobe no servidor falhou (código 1)')).toBeTruthy()
-    expect(screen.getByText('Mover').closest('a')!.getAttribute('href')).toBe('/ambientes/deploys/d2')
+    expect(screen.getByText('Mover').closest('a')).toBeNull()
+    fireEvent.click(screen.getByText('Mover').closest('button')!)
+    expect(onOpenDeploy).toHaveBeenCalledWith('d2')
   })
 
   it('histórico vazio', () => {
     mocks.deploys.data = []
-    render(<DeployHistoryDialog env={env()} onClose={vi.fn()} />)
+    render(<DeployHistoryDialog env={env()} onClose={vi.fn()} onOpenDeploy={vi.fn()} />)
     expect(screen.getByText('Nenhum deploy ainda')).toBeTruthy()
   })
 })
@@ -200,7 +203,20 @@ describe('log do deploy ao vivo', () => {
       await vi.advanceTimersByTimeAsync(190_000)
     })
     expect(await screen.findByText(/Sem conexão com o servidor/)).toBeTruthy()
+    expect(screen.getByText(/Feche e abra o deploy de novo para tentar/)).toBeTruthy()
     mocks.readNdjson.mockReset()
+  })
+
+  it('onFinished avisa o status final uma vez (o modal relê o resumo)', async () => {
+    mocks.readNdjson.mockImplementationOnce(async (_path: string, onEvent: (event: DeployEvent) => void) => {
+      onEvent({ type: 'log', text: 'tudo\n' })
+      onEvent({ type: 'status', status: 'success', error: null })
+    })
+    const onFinished = vi.fn()
+    render(<DeployLog deployId="d1" onFinished={onFinished} />)
+    expect(await screen.findByText('Concluído')).toBeTruthy()
+    expect(onFinished).toHaveBeenCalledTimes(1)
+    expect(onFinished).toHaveBeenCalledWith('success')
   })
 
   it('stream que fecha sem status (outro processo cuida do deploy) também reconecta', async () => {

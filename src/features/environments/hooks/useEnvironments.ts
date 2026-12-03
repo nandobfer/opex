@@ -9,7 +9,7 @@ import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import { ENVIRONMENTS_EVENT, ENVIRONMENTS_QUERY_KEY } from "../constants"
 import type { AdoptInput, ComposeServicesInput, EnvironmentActionInput, EnvironmentInput } from "../schemas"
-import type { ComposeServicesDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
+import type { ComposeServicesDto, EnvironmentDeployInfoDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
 
 const base = "/environments"
 export const environmentsKey = [ENVIRONMENTS_QUERY_KEY, "list"] as const
@@ -26,6 +26,20 @@ export const useEnvironmentDeploys = (id: string | null) =>
         enabled: id !== null,
         queryFn: async () => unwrapApi((await api.get<ApiResponse<EnvironmentDeploySummaryDto[]>>(`${base}/${id}/deploys`)).data),
         refetchInterval: 10_000,
+    })
+
+export const environmentDeployKey = (id: string | null) => [ENVIRONMENTS_QUERY_KEY, "deploy", id] as const
+
+/**
+ * Cabeçalho do modal do deploy (OPE-247): resumo e nome do ambiente. Fica no prefixo do módulo, então o tempo real
+ * (`change: "deploy"` no fim) relê e traz versão e commit; 404 não tenta de novo.
+ */
+export const useEnvironmentDeploy = (id: string | null) =>
+    useQuery({
+        queryKey: environmentDeployKey(id),
+        enabled: id !== null,
+        retry: false,
+        queryFn: async () => unwrapApi((await api.get<ApiResponse<EnvironmentDeployInfoDto>>(`${base}/deploys/${encodeURIComponent(id ?? "")}`)).data),
     })
 
 /**

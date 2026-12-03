@@ -42,7 +42,15 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     encontrado…".
   - **Uso do ambiente** (`EnvironmentUsageSummary`, só no dono e só com containers): faixa acima dos containers com as
     mesmas quatro barras, somando os containers (`environmentUsage`).
-  - **Rodapé**: o último deploy (ícone por status, "há 2 horas", ref @ commit; link para a página do log), "2/3 no ar"
+  - **Barra "Implantando"** (OPE-247, `EnvironmentDeployProgress`, slot `progress` do `EnvironmentCardFrame`, logo abaixo
+    do cabeçalho): só enquanto o último deploy está em andamento, a mesma barra do modal do deploy (`DeployProgress`
+    com o rótulo "Implantando") e o botão **Ver log**, que abre o modal. A fonte é a mesma do `meta` do stream: a lista
+    (`listEnvironments` → `withDeployProgress`) leva `EnvironmentDto.deployProgress` (`deployId`, `startedAt`, `estimateMs`,
+    `sampleSize`, `initial`, pela `loadDeployEstimate`) só nos ambientes com deploy `running` (`null` nos outros; o
+    portal não recebe). A diferença de relógio usa o `checkedAt` da lista contra o `dataUpdatedAt` da consulta. Ao
+    terminar, o evento `environments` (`change: "deploy"`) relê a lista, a barra sai com fade e recolhe a altura e o
+    rodapé mostra o novo último deploy. O skeleton não muda (a barra nunca existe no carregamento).
+  - **Rodapé**: o último deploy (ícone por status, "há 2 horas", ref @ commit; botão que abre o modal do deploy), "2/3 no ar"
     e, executando no PC, "Portas liberadas: 4100" (as repassadas ao servidor).
   - Skeleton `EnvironmentCardSkeleton` com as mesmas classes (`environment-card-layout.ts`), inclusive a faixa de uso e as
     4 barras compactas por container no dono (mesma grade `CONTAINER_USAGE_CLASS` e classes de `usage-bar-layout.ts`).
@@ -104,8 +112,8 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   deploy): diálogo com os 30 últimos (`GET /api/environments/[id]/deploys`, guardados 90 dias), cada
   um com data/hora e "há X", duração (`formatDuration`; "em andamento" sem fim), tipo (Deploy/Mover),
   build → execução (PC ou servidor), resultado, ref @ commit, versão implantada, as marcas **Build
-  reaproveitado** e **Recuperado após reinício** e o erro resumido. Cada linha é o link para a página do log
-  (`/ambientes/deploys/<id>`, ver "Página do log do deploy").
+  reaproveitado** e **Recuperado após reinício** e o erro resumido. Cada linha é um botão que fecha o Histórico e abre o
+  modal do deploy (ver "Modal do deploy").
   Skeleton, vazio e erro com "Tentar novamente"; atualiza pelo tempo real e a cada 10 s.
 - **Não gerenciados**: projetos do compose descobertos pelos labels
   (`com.docker.compose.project`, `…project.working_dir`, `…project.config_files`) nos dois Dockers,
@@ -140,7 +148,8 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     compose" ou "Erro em …"/"N seções com erro" (clicável: leva à seção). Salvar com erro rola até a primeira seção com
     erro e põe o foco no campo.
   - **Salvar**: Novo volta para `/ambientes` (toast "Ambiente criado"). Editar fica na página ("Tudo salvo") com o aviso
-    "Salvo. As mudanças valem no próximo deploy" e o botão **Fazer deploy** (a mesma ação da linha; abre a página do log).
+    "Salvo. As mudanças valem no próximo deploy" e o botão **Fazer deploy** (a mesma ação da linha; abre o modal do deploy na própria
+    página do Editar, e fechar o aviso não fecha o modal).
   - **Sair com alterações** (`useUnsavedChangesGuard`): Cancelar, o voltar e qualquer link interno do app pedem
     "Descartar alterações?"; fechar/recarregar a aba usa o `beforeunload`. O **voltar do navegador** também pergunta:
     com alterações, o guarda empilha uma entrada sentinela de mesma URL; o voltar a consome, o guarda a empilha de novo e
@@ -175,32 +184,46 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     aviso "Nenhuma variável encontrada" e a lista intacta. Nada é gravado antes de **Salvar**; **Cancelar**
     descarta o importado.
   - Portal do cliente e ferramentas do Agente Opex não mudam: sem valores (ver "Agente Opex").
-- **Página do log do deploy** (OPE-208, no lugar da gaveta lateral, decisão do dono): `/ambientes/deploys/[deployId]`
-  (`deployPath`). Server Component que lê `loadDeployPage` (`server/deploy-page.ts`: o resumo do deploy, sem o log, e o
-  nome do ambiente; ambiente apagado aparece como "Ambiente removido"; id inválido ou deploy inexistente → 404) e
-  renderiza a `DeployLogPage`: cabeçalho `AgentPageHeader` com a seta **Voltar para os ambientes**, o título "Deploy de
-  <ambiente>" ("Mudança de máquina de" / "Remoção de" nos outros tipos) e a linha build → execução · ref @ commit ·
-  início; abaixo, o cartão do log (`DeployLog`) com o status animado, a barra de progresso e o terminal ocupando o resto
-  da tela (`useFillViewportHeight`, mínimo 320 px). Skeleton com as mesmas classes (`deploy-page-layout.ts`,
-  `loading.tsx`). Quem abre a página: o Deploy/Redeploy e o Mover iniciados (`router.push`, como a gaveta abria
-  sozinha), o "Último deploy …" da linha e as linhas do Histórico (links). O Voltar do navegador volta para Ambientes;
-  sair no meio não interrompe o deploy e reabrir o link mostra o log inteiro de novo (o stream reenvia tudo a cada conexão).
-  Regra geral de qual padrão usar: `use-para-atualizar-tema-e-componentes-ui.md`, "Qual padrão usar para cada tipo de
-  conteúdo".
-- **Log do deploy ao vivo** na página acima, com o xterm (NDJSON, pedaços da saída via
+- **Modal do deploy** (OPE-247, no lugar da página do log da OPE-208, decisão do dono: não sair de `/ambientes`):
+  `DeployDialog`, o mesmo `Dialog` do `LogsDialog` (`max-w-4xl`).
+  - **Cabeçalho**: título "Deploy de <ambiente>" ("Mudança de máquina de" / "Remoção de" nos outros tipos) e a linha
+    build → execução · ref @ commit · início (`deploy-view.ts`, puro). Vêm de `GET /api/environments/deploys/[deployId]`
+    (só o dono; `loadDeployPage` em `server/deploy-page.ts`: o resumo sem o log e o nome do ambiente, "Ambiente removido"
+    se apagado; id inválido ou inexistente → 404 `DEPLOY_NOT_FOUND`, e o modal mostra "Deploy não encontrado"), hook
+    `useEnvironmentDeploy` na chave `[environments, "deploy", id]`: o tempo real do módulo relê. Carregando, skeleton na
+    descrição; erro, `ErrorState` com "Tentar novamente".
+  - **Corpo**: o `DeployLog` (status animado, barra de progresso e terminal) numa caixa de altura fixa responsiva
+    (`h-[min(32rem,65vh)]`, `DEPLOY_DIALOG_LOG_CLASS`). No sucesso, a linha "Implantado · v1.2.3 · main @ abc12345"
+    (`deployResultText`; "Movido e implantado" no Mover) entra animada; na falha, o `DeployLog` mostra "Falhou: <erro>".
+    O `onFinished` do `DeployLog` relê o resumo assim que chega o status final (versão e commit sem esperar o evento).
+  - **Rodapé**: **Logs do ambiente** (só em `/ambientes`, com o servidor pronto e o ambiente já implantado; fecha o
+    modal e abre o `LogsDialog` de sempre pelo `EnvironmentLogsLauncher`) e **Fechar**.
+  - **Quem abre**: Deploy/Redeploy e "Fazer deploy" da faixa de aviso, Mover e implantar, o "Último deploy …" do rodapé,
+    o **Ver log** da barra "Implantando" e as linhas do Histórico — todos pelo mesmo `openDeploy` da
+    `EnvironmentsPage` (um único `deployId` em estado, que fecha os outros diálogos). No Editar, o "Fazer deploy" do
+    aviso "Salvo" abre o mesmo modal ali.
+  - **Não fica na URL**: recarregar fecha o modal, e ele é reaberto pelo card. `/ambientes?deploy=<id>` (`deployPath`)
+    é só entrada: abre o modal uma vez e sai da URL por `replaceState` com estado `null` (`useDeployQueryParam` +
+    `replaceInPage`; os filtros da URL ficam). A rota antiga `/ambientes/deploys/[deployId]` redireciona para lá (links
+    salvos e o do Bootstrap de projeto continuam valendo).
+  - Fechar só para de ler o stream (o deploy segue no servidor); reabrir lê o log inteiro de novo e nunca inicia nem
+    duplica um deploy. Regra geral de qual padrão usar: `use-para-atualizar-tema-e-componentes-ui.md`, "Qual padrão
+    usar para cada tipo de conteúdo".
+- **Log do deploy ao vivo** no modal acima, com o xterm (NDJSON, pedaços da saída via
   `HostRunOptions.onOutput`), guardado em `environment_deploys`. Os passos, levantar/derrubar/
   reiniciar, o derrubar de Apagar e o `garbage-collect` rodam pelo **executor desacoplado** do
   Builder Machine (`detached: true`): o OpenCode descartar o shell no meio (diretório reciclado) não
   derruba o deploy. Logs e as leituras da descoberta usam `retryOnLost`. Se a conexão do log cair
-  (o servidor reiniciou) ou o stream fechar sem o status final, a página mostra "Reconectando ao
+  (o servidor reiniciou) ou o stream fechar sem o status final, o modal mostra "Reconectando ao
   servidor…" e tenta de novo a cada 3 s por até 3 min **contados desde a queda** (uma conexão que
   volta a entregar eventos zera a contagem), redesenhando o log inteiro ao reconectar. Desistindo, o status vira
-  "Falhou: Sem conexão com o servidor … Recarregue a página para tentar de novo."
-  A cada conexão a página também pede o retrato em JSON (`POST …/events?snapshot=1`, `deploySnapshot`: `meta` em
+  "Falhou: Sem conexão com o servidor … Feche e abra o deploy de novo para tentar."
+  A cada conexão o modal também pede o retrato em JSON (`POST …/events?snapshot=1`, `deploySnapshot`: `meta` em
   andamento, o log até agora e o status final quando já encerrou; só lê, não retoma) e desenha o terminal com ele
   enquanto o stream não entregou nada — inspeções de rede (FortiGate, VPN) seguram o NDJSON por segundos; a
   primeira linha do stream redesenha tudo (OPE-188).
-- **Barra de progresso do deploy** (OPE-202), entre o status e o terminal da página do log, só enquanto o deploy está
+- **Barra de progresso do deploy** (OPE-202), entre o status e o terminal do modal do deploy (e no card, ver "Barra
+  'Implantando'"), só enquanto o deploy está
   em andamento:
   - Vem do evento `meta` (`DeployMetaEvent`: `startedAt`, `serverNow`, `estimateMs`, `sampleSize`, `initial`), a primeira linha
     do NDJSON de um deploy `running` (inclusive quando outro processo conduz o deploy e o stream fecha sem status).
@@ -243,7 +266,7 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   - A retomada roda no tick do agendador (`runEnvironmentsTick`), na lista (no máximo a cada 10 s por
     processo, em segundo plano) e ao abrir o log de um deploy órfão (o stream passa a seguir o
     deploy retomado). Deploy com o sinal de vida recente (outro processo vivo) não é tocado: o stream
-    manda o log gravado e fecha sem status, e a página do log reconecta.
+    manda o log gravado e fecha sem status, e o modal do deploy reconecta.
   - Se a pasta do job sumiu entre o fim do passo e a gravação do índice seguinte, o passo roda de novo
     (`up -d`, saúde e repasses são idempotentes; um build repetido só custa tempo).
 - **Lendo o compose**: a saída do `docker compose config` traz as variáveis já resolvidas (segredos)

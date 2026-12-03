@@ -103,10 +103,31 @@ export interface EnvironmentDto {
     /** Compose gerenciado: revisão implantada (`null` = nunca, ou outra origem). */
     deployedComposeVersion: number | null
     lastDeploy: EnvironmentDeploySummaryDto | null
+    /**
+     * Deploy em andamento (OPE-247, só na lista do dono): início e a mesma estimativa do `meta` do stream, para a barra
+     * "Implantando" do card. `null` sem deploy em andamento.
+     */
+    deployProgress?: EnvironmentDeployProgressDto | null
     /** Serviços em execução (snapshot na hora da consulta). */
     services: ServiceStatusDto[]
     createdAt: string
     updatedAt: string
+}
+
+/** Cabeçalho do modal do deploy (OPE-247): o resumo (sem o log) e o nome do ambiente ("Ambiente removido" se apagado). */
+export interface EnvironmentDeployInfoDto {
+    deploy: EnvironmentDeploySummaryDto
+    environmentId: string
+    environmentName: string
+}
+
+/** Progresso do deploy em andamento na lista (OPE-247): o `serverNow` é o `checkedAt` da lista. */
+export interface EnvironmentDeployProgressDto {
+    deployId: string
+    startedAt: string
+    estimateMs: number | null
+    sampleSize: number
+    initial: boolean
 }
 
 export interface UnmanagedProjectDto {

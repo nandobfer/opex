@@ -1,4 +1,4 @@
-import { isValidObjectId } from "mongoose"
+import { isValidObjectId, Types } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { decryptSecret, encryptSecret } from "@/lib/crypto/secretBox"
@@ -13,8 +13,9 @@ import { type AdoptInput, type EnvironmentInput, type EnvironmentsSettings, type
 import { environmentLimitsOf, environmentLimitsText } from "../resource-limits"
 import { memoryUsedBytes, parsePercent, type ContainerUsageDto } from "../resource-usage"
 import { diskUsageFor } from "./disk-usage"
+import { loadDeployEstimate } from "./estimate"
 import { composeOverridesText } from "../service-overrides"
-import type { EnvironmentDeployDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, HostCapacityDto, ServiceStatusDto, UnmanagedProjectDto } from "../types"
+import type { EnvironmentDeployDto, EnvironmentDeployProgressDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, HostCapacityDto, ServiceStatusDto, UnmanagedProjectDto } from "../types"
 import { deployLogSoFar } from "./hub"
 import { Environment, EnvironmentComposeVersion, EnvironmentDeploy, environmentsDb, type IEnvironment, type IEnvironmentDeploy } from "./models"
 import { envLog, loadEnvironmentsSettings, machineAccess, publishEnvironment, runEnvHost } from "./settings"
@@ -226,7 +227,7 @@ export async function listEnvironments(run: HostRunner = runEnvHost): Promise<En
         unmanaged.push(...groupUnmanaged(machine, containers, excluded, git))
     }
     return {
-        items,
+        items: await withDeployProgress(items),
         unmanaged,
         pcAvailable: access.pcAvailable,
         pcReason: access.pcReason,
@@ -240,6 +241,22 @@ export async function listEnvironments(run: HostRunner = runEnvHost): Promise<En
 }
 
 export const composeProjectOf = (env: Pick<IEnvironment, "source">) => env.source.projectName
+
+/**
+ * Barra "Implantando" do card (OPE-247): início e a mesma estimativa do `meta` do stream (`loadDeployEstimate`), só
+ * para os ambientes com o último deploy em andamento. Falha na estimativa vira `estimateMs: null` (barra indeterminada).
+ */
+export async function withDeployProgress(items: EnvironmentDto[]): Promise<EnvironmentDto[]> {
+    return Promise.all(
+        items.map(async (item): Promise<EnvironmentDto> => {
+            const last = item.lastDeploy
+            if (last?.status !== "running" || !isValidObjectId(last.id)) return { ...item, deployProgress: null }
+            const estimate = await loadDeployEstimate({ _id: new Types.ObjectId(last.id), environmentId: item.id, kind: last.kind })
+            const progress: EnvironmentDeployProgressDto = { deployId: last.id, startedAt: last.startedAt, estimateMs: estimate.estimateMs, sampleSize: estimate.sampleSize, initial: estimate.initial }
+            return { ...item, deployProgress: progress }
+        }),
+    )
+}
 
 export async function getEnvironment(id: string, run: HostRunner = runEnvHost): Promise<EnvironmentDto> {
     const list = await listEnvironments(run)

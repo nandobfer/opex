@@ -20,14 +20,18 @@ export const RECONNECT_MAX_MS = 180_000
 type LogState = { value: DeployStatus; error: string | null; reconnecting: boolean }
 
 /**
- * Log do deploy ao vivo (NDJSON) com o status, a barra de progresso e o terminal (OPE-208: saiu da gaveta para a
- * página `/ambientes/deploys/[id]`). O stream manda o log inteiro a cada conexão: reabrir a página, voltar a ela
- * ou reconectar redesenha o terminal do zero, sem perder nada. OPE-188: o retrato (`meta`, log até agora e status
+ * Log do deploy ao vivo (NDJSON) com o status, a barra de progresso e o terminal (OPE-247: no modal do deploy em
+ * `/ambientes`). O stream manda o log inteiro a cada conexão: reabrir o modal ou reconectar redesenha o terminal do
+ * zero, sem perder nada. `onFinished` avisa o status final (para o modal reler o resumo com versão e commit). OPE-188: o retrato (`meta`, log até agora e status
  * final) também é pedido em JSON (`?snapshot=1`), em paralelo, e desenha o terminal enquanto o stream não entregou
  * nada (inspeções de rede seguram o stream por segundos); a primeira linha do stream redesenha tudo de novo.
  */
-export function DeployLog({ deployId, className }: { deployId: string; className?: string }) {
+export function DeployLog({ deployId, className, onFinished }: { deployId: string; className?: string; onFinished?: (status: DeployStatus) => void }) {
     const consoleRef = useRef<IntegrationConsoleHandle>(null)
+    const onFinishedRef = useRef(onFinished)
+    useEffect(() => {
+        onFinishedRef.current = onFinished
+    }, [onFinished])
     const [status, setStatus] = useState<LogState>({ value: "running", error: null, reconnecting: false })
     // Início e estimativa do deploy em andamento (o `meta` chega de novo a cada conexão; o relógio segue o `startedAt`,
     // corrigido pela diferença para o relógio do servidor, medida de novo a cada `meta`).
@@ -93,7 +97,7 @@ export function DeployLog({ deployId, className }: { deployId: string; className
             // Conexão caiu (ou fechou sem o fim) antes do status final: o servidor pode estar reiniciando.
             failingSince ??= Date.now()
             if (Date.now() - failingSince > RECONNECT_MAX_MS) {
-                setStatus({ value: "failed", error: `Sem conexão com o servidor para acompanhar o deploy${failure ? ` (${failure})` : ""}. Recarregue a página para tentar de novo.`, reconnecting: false })
+                setStatus({ value: "failed", error: `Sem conexão com o servidor para acompanhar o deploy${failure ? ` (${failure})` : ""}. Feche e abra o deploy de novo para tentar.`, reconnecting: false })
                 return
             }
             setStatus((current) => ({ ...current, reconnecting: true }))
@@ -105,6 +109,11 @@ export function DeployLog({ deployId, className }: { deployId: string; className
             if (timer) clearTimeout(timer)
         }
     }, [deployId])
+
+    // Status final (inclusive a desistência por falta de conexão): avisa uma vez por valor.
+    useEffect(() => {
+        if (status.value !== "running" && !status.reconnecting) onFinishedRef.current?.(status.value)
+    }, [status.value, status.reconnecting])
 
     const Icon = status.reconnecting ? Loader2 : status.value === "success" ? CheckCircle2 : status.value === "failed" ? XCircle : Loader2
     const spinning = status.reconnecting || status.value === "running"

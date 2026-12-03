@@ -3,6 +3,7 @@
 import { AnimatePresence, motion } from "framer-motion"
 import { SkipForward } from "lucide-react"
 import { DeployLog } from "@/features/environments/components/DeployLog"
+import { deployPath } from "@/features/environments/constants"
 import { useProjectBootstrapAction } from "../../hooks/useProjectBootstrap"
 import type { ProjectBootstrapDto } from "../../types"
 import { createdRows, stepNoticeView } from "../../view"
@@ -34,7 +35,7 @@ export function DeployPanel({ bootstrap }: { bootstrap: ProjectBootstrapDto }) {
                     state={rows.environment}
                     href={bootstrap.created.environmentId ? `/ambientes/${bootstrap.created.environmentId}/editar` : null}
                 />
-                <ProgressRow label="Deploy" description={bootstrap.deploys.length > 1 ? `${bootstrap.deploys.length} tentativas` : undefined} state={rows.deploy} href={deployId ? `/ambientes/deploys/${deployId}` : null} />
+                <ProgressRow label="Deploy" description={bootstrap.deploys.length > 1 ? `${bootstrap.deploys.length} tentativas` : undefined} state={rows.deploy} href={deployId ? deployPath(deployId) : null} />
             </ul>
             <AnimatePresence initial={false}>
                 {bootstrap.deploys.length > 1 && (

@@ -6,8 +6,13 @@
 
 export const ENVIRONMENTS_FEATURE = "environments" as const
 export const ENVIRONMENTS_PATH = "/ambientes"
-/** Página do log de um deploy (OPE-208: substituiu a gaveta), com link próprio e o Voltar do navegador. */
-export const deployPath = (deployId: string) => `${ENVIRONMENTS_PATH}/deploys/${encodeURIComponent(deployId)}`
+/** Parâmetro de entrada que abre o modal de um deploy em `/ambientes` (OPE-247; sai da URL ao abrir). */
+export const DEPLOY_QUERY_PARAM = "deploy"
+/**
+ * Link para o log de um deploy (OPE-247): `/ambientes?deploy=<id>` abre o modal do deploy na lista. A rota antiga
+ * `/ambientes/deploys/<id>` (OPE-208) redireciona para cá, então links já enviados continuam valendo.
+ */
+export const deployPath = (deployId: string) => `${ENVIRONMENTS_PATH}?${DEPLOY_QUERY_PARAM}=${encodeURIComponent(deployId)}`
 /** Páginas Novo/Editar ambiente (OPE-211: substituíram o modal). */
 export const ENVIRONMENT_NEW_PATH = `${ENVIRONMENTS_PATH}/novo`
 export const environmentEditPath = (id: string) => `${ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/editar`

@@ -97,8 +97,51 @@ describe('card do ambiente (dono)', () => {
     expect(screen.getByRole('link', { name: 'Loja' }).getAttribute('href')).toBe('/ambientes/e1/editar')
     expect(screen.getByText('Central')).toBeTruthy()
     expect(screen.getByText('v1.44.0')).toBeTruthy()
-    expect(screen.getByRole('link', { name: /Último deploy ok/ }).getAttribute('href')).toBe('/ambientes/deploys/d1')
+    expect(screen.queryByRole('link', { name: /Último deploy ok/ })).toBeNull()
     expect(screen.getByText('2/2 no ar')).toBeTruthy()
+  })
+
+  it('Último deploy abre o modal do deploy (OPE-247), sem navegar', () => {
+    const onIntent = vi.fn()
+    render(<EnvironmentCard env={env()} pcAvailable linkHost="h" onIntent={onIntent} />)
+    fireEvent.click(screen.getByRole('button', { name: /Último deploy ok/ }))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'open-deploy', deployId: 'd1' })
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  describe('barra "Implantando" (OPE-247)', () => {
+    const running = deploy({ id: 'd7', status: 'running', finishedAt: null, durationMs: null, startedAt: new Date(Date.now() - 60_000).toISOString() })
+    const progress = { deployId: 'd7', startedAt: running.startedAt, estimateMs: 240_000, sampleSize: 4, initial: false }
+
+    it('deploy em andamento: a mesma barra do modal com "Implantando" e Ver log abre o modal', () => {
+      const onIntent = vi.fn()
+      render(<EnvironmentCard env={env({ lastDeploy: running, deployProgress: progress })} pcAvailable linkHost="h" clock={{ serverNow: new Date().toISOString(), skewMs: 0 }} onIntent={onIntent} />)
+      const strip = screen.getByTestId('environment-deploy-progress')
+      const bar = within(strip).getByRole('progressbar')
+      expect(bar.closest('[data-deploy-progress]')!.getAttribute('data-deploy-progress')).toBe('estimated')
+      expect(strip.textContent).toContain('Implantando')
+      expect(strip.textContent).toMatch(/há 01:0\d · restam ~0[23]:\d\d/)
+      fireEvent.click(within(strip).getByRole('button', { name: /Ver log/ }))
+      expect(onIntent).toHaveBeenCalledWith({ kind: 'open-deploy', deployId: 'd7' })
+    })
+
+    it('sem estimativa: barra indeterminada, só o tempo decorrido', () => {
+      render(<EnvironmentCard env={env({ lastDeploy: running, deployProgress: { ...progress, estimateMs: null, sampleSize: 0 } })} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+      const strip = screen.getByTestId('environment-deploy-progress')
+      expect(within(strip).getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false)
+      expect(strip.textContent).toContain('há 01:0')
+    })
+
+    it('sem deploy em andamento nada muda; ao terminar a barra sai', () => {
+      const { rerender } = render(<EnvironmentCard env={env({ lastDeploy: running, deployProgress: progress })} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+      expect(screen.getByTestId('environment-deploy-progress')).toBeTruthy()
+      rerender(<EnvironmentCard env={env({ lastDeploy: { ...running, status: 'success', finishedAt: new Date().toISOString(), durationMs: 60_000 }, deployProgress: null })} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+      expect(screen.queryByTestId('environment-deploy-progress')).toBeNull()
+      expect(screen.getByRole('button', { name: /Último deploy ok/ })).toBeTruthy()
+      cleanup()
+      render(<EnvironmentCard env={env()} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+      expect(screen.queryByTestId('environment-deploy-progress')).toBeNull()
+    })
   })
 
   it('cada container com as portas: a publicada é link em aba nova e o copiar copia a URL', async () => {

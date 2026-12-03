@@ -1,13 +1,13 @@
-import { notFound } from "next/navigation"
-import { DeployLogPage } from "@/features/environments/components/DeployLogPage"
-import { loadDeployPage } from "@/features/environments/server/deploy-page"
+import { redirect } from "next/navigation"
+import { deployPath } from "@/features/environments/constants"
 
 export const dynamic = "force-dynamic"
 
-/** `/ambientes/deploys/[deployId]`: log ao vivo de um deploy (OPE-208). Ver aicontext/modules/environments.md. */
+/**
+ * `/ambientes/deploys/[deployId]` (OPE-208) virou o modal do deploy em `/ambientes` (OPE-247): links antigos redirecionam
+ * para `/ambientes?deploy=<id>`, que abre o modal. Ver aicontext/modules/environments.md.
+ */
 export default async function DeployPage({ params }: { params: Promise<{ deployId: string }> }) {
     const { deployId } = await params
-    const data = await loadDeployPage(deployId)
-    if (!data) notFound()
-    return <DeployLogPage deploy={data.deploy} environmentName={data.environmentName} />
+    redirect(deployPath(deployId))
 }
