@@ -135,7 +135,7 @@ describe('servidor remoto', () => {
     await startDeploy(String(env._id), 'local', { kind: 'deploy', run: runners(), wait: true })
     expect(opex.commands().some((command) => command.includes('fetch origin') && command.includes('/home/u/loja'))).toBe(true)
     expect(mocks.transfer).toHaveBeenCalledWith(expect.objectContaining({ serverId: REMOTE, sha: SHA }))
-    expect(remote.commands().some((command) => command.includes('environments-code') && command.includes('comm -23'))).toBe(true)
+    expect(remote.commands().some((command) => command.includes('environments-code') && command.includes('comm -z -23'))).toBe(true)
     const log = String(deploys.docs[0]!.log)
     expect(log).toContain('Código: transferido pelo Opex')
     expect(log).toContain('Código transferido: 2048 B')
@@ -321,9 +321,46 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     await settle()
     expect(deploys.docs[0]).toMatchObject({ status: 'failed' })
     expect(String(deploys.docs[0]!.error)).toMatch(/outro projeto do Compose chamado loja \(\/srv\/loja\)/)
-    expect(remote.commands().some((command) => command.includes('up -d') || command.includes('environments-code'))).toBe(false)
+    expect(remote.commands().filter((command) => !command.includes('@@opex-want')).some((command) => command.includes('up -d') || command.includes('environments-code'))).toBe(false)
     expect(opex.commands().some((command) => command.includes(' down'))).toBe(false)
     expect(mocks.transfer).not.toHaveBeenCalled()
+  })
+
+  it('F2 (rodada 2): A \u2192 B com a sa\u00fade falhando e depois B \u2192 C: recusado (o ambiente roda em A e em B), nada se perde', async () => {
+    remote = host('produ\u00e7\u00e3o', { fail: 'localhost:4100/saude' })
+    const id = await deployedOnOpex({ healthUrl: HEALTH })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    expect(envs.docs[0]!.pendingOrigin).toEqual({ serverId: null, runOn: 'server' })
+    await expect(runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: OTHER, ...confirm('keep', OTHER, REMOTE) }, 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_PENDING_ORIGIN' })
+    expect(deploys.docs).toHaveLength(1)
+    expect(other.calls).toHaveLength(0)
+    expect(envs.docs[0]).toMatchObject({ deployedOn: { serverId: REMOTE }, pendingOrigin: { serverId: null } })
+    // Voltar para A (a origem pendente) derruba em B, onde est\u00e1 implantado.
+    remote = host('produ\u00e7\u00e3o')
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs.at(-1)!.status).toBe('success')
+    expect(remote.commands().some((command) => command.includes(' down --remove-orphans'))).toBe(true)
+    expect(envs.docs[0]).toMatchObject({ deployedOn: { serverId: null }, pendingOrigin: null })
+  })
+
+  it('F4 (rodada 2): sem container, mas com um volume do projeto hom\u00f4nimo no destino: recusa', async () => {
+    remote = host('produ\u00e7\u00e3o', { owners: ['@@opex-volume loja_db'] })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs[0]).toMatchObject({ status: 'failed' })
+    expect(String(deploys.docs[0]!.error)).toMatch(/volume loja_db/)
+    expect(remote.commands().some((command) => command.includes('up -d'))).toBe(false)
+  })
+
+  it('F4 (rodada 2): o volume \u00e9 do pr\u00f3prio ambiente (ele j\u00e1 esteve neste servidor, "Manter"): segue', async () => {
+    remote = host('produ\u00e7\u00e3o', { owners: ['@@opex-mine', '@@opex-volume loja_db'] })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs[0]!.status).toBe('success')
   })
 
   it('F4: o pr\u00f3prio projeto (mesma pasta) n\u00e3o \u00e9 colis\u00e3o', async () => {

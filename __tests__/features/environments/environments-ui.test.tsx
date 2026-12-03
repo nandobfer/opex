@@ -20,6 +20,7 @@ const srv = vi.hoisted(() => {
     list: [
       { ...base, id: 'srv-opex', kind: 'opex', isDefault: true, name: 'Servidor do Opex', host: '10.0.0.1' },
       { ...base, id: 'a'.repeat(24), kind: 'custom', isDefault: false, name: 'Produção', host: 'prod.example' },
+      { ...base, id: 'c'.repeat(24), kind: 'custom', isDefault: false, name: 'Homologação', host: 'hml.example' },
     ],
   }
 })
@@ -370,6 +371,21 @@ describe('OPE-242: mover entre servidores e o deploy da troca', () => {
     expect(mocks.action).toHaveBeenCalledWith({ action: 'move', buildOn: 'server', runOn: 'server', serverId: 'a'.repeat(24), codeDelivery: 'transfer', originCleanup: 'delete', expectedOriginServerId: 'srv-opex', expectedServerId: 'a'.repeat(24) }, expect.anything())
   })
 
+  it('F2 (rodada 2): com uma origem pendente, um terceiro servidor é bloqueado com o motivo; voltar para a origem pergunta por onde está', async () => {
+    // Implantado em Produção e ainda rodando no Servidor do Opex (o mover anterior não o derrubou).
+    const env = { ...deployed(), serverId: 'a'.repeat(24), deployedOn: { buildOn: 'server' as const, runOn: 'server' as const, serverId: 'a'.repeat(24) }, pendingOriginServerId: 'srv-opex', originServerId: 'srv-opex', serverChangePending: true }
+    render(<MoveDialog env={env} pcAvailable pcReason={null} onClose={vi.fn()} onStarted={vi.fn()} />)
+    fireEvent.click(document.getElementById('move-server')!)
+    fireEvent.click((await screen.findAllByText('Homologação')).at(-1)!)
+    expect((await screen.findByRole('alert')).textContent).toMatch(/ainda roda em Servidor do Opex .* e em Produção/)
+    expect(screen.queryByTestId('origin-cleanup')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Mover e implantar' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(document.getElementById('move-server')!)
+    fireEvent.click((await screen.findAllByText('Servidor do Opex')).at(-1)!)
+    expect(screen.queryByText(/ainda roda em Servidor do Opex/)).toBeNull()
+    expect(screen.getByText(/os dados em Produção não vão para Servidor do Opex/)).toBeTruthy()
+  })
+
   it('no mesmo servidor não há pergunta', () => {
     render(<MoveDialog env={deployed()} pcAvailable pcReason={null} onClose={vi.fn()} onStarted={vi.fn()} />)
     fireEvent.click(screen.getAllByRole('radio', { name: 'PC' })[0]!)
@@ -386,5 +402,24 @@ describe('OPE-242: mover entre servidores e o deploy da troca', () => {
     fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
     fireEvent.click(screen.getByRole('button', { name: /Implantar em Produção/ }))
     expect(onConfirm).toHaveBeenCalledWith({ ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: null })
+  })
+
+  it('F3 (rodada 2): com o diálogo aberto, o destino muda pelo tempo real: a escolha some e a confirmação volta a ficar desabilitada', async () => {
+    const { DeployServerChangeDialog } = await import('@/features/environments/components/DeployServerChangeDialog')
+    const onConfirm = vi.fn()
+    const base = { ...deployed(), serverChangePending: true, originServerId: null }
+    const view = render(<DeployServerChangeDialog env={{ ...base, serverId: 'b'.repeat(24), serverName: 'Produção' }} fromName="Servidor do Opex" onClose={vi.fn()} onConfirm={onConfirm} />)
+    fireEvent.click(screen.getByRole('radio', { name: /Apagar em Servidor do Opex/ }))
+    expect(screen.getByRole('button', { name: /Mover e apagar a origem/ }).hasAttribute('disabled')).toBe(false)
+    // Outra aba salvou C como destino; o mesmo card recebe o DTO novo.
+    view.rerender(<DeployServerChangeDialog env={{ ...base, serverId: 'c'.repeat(24), serverName: 'Homologação' }} fromName="Servidor do Opex" onClose={vi.fn()} onConfirm={onConfirm} />)
+    const button = screen.getByRole('button', { name: /Implantar em Homologação/ })
+    expect(button.hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('radio', { name: /Apagar em Servidor do Opex/ }).getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(button)
+    expect(onConfirm).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Implantar em Homologação/ }))
+    expect(onConfirm).toHaveBeenCalledWith({ ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: 'c'.repeat(24) })
   })
 })

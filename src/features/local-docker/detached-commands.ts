@@ -69,6 +69,15 @@ export function detachedCancelCommand(id: string): string {
     ].join("; ")
 }
 
+/**
+ * O job ainda roda no host? Imprime `alive` (pasta presente, sem `exit` gravado e o processo vivo) ou `gone`. Usado pela
+ * reserva da fila do build entre processos (OPE-242): uma reserva vencida só é retomada por outro job com este fora.
+ */
+export function detachedAliveCommand(id: string): string {
+    const dir = jobDir(id)
+    return `if [ -d ${dir} ] && [ ! -f ${dir}/exit ] && kill -0 "$(cat ${dir}/pid 2>/dev/null)" 2>/dev/null; then echo alive; else echo gone; fi`
+}
+
 /** Apaga a pasta do job. */
 export const detachedCleanupCommand = (id: string) => `rm -rf ${jobDir(id)}`
 

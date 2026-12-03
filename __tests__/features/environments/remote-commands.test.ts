@@ -49,8 +49,8 @@ describe('transferir pelo Opex', () => {
     expect(transferReceiveCommand('env1')).toContain('tar -xzf - -C "$s/incoming"')
     const apply = transferApplyCommand(settings, 'loja', 'env1', SHA)
     expect(apply).toContain('s="$HOME/.opex/environments-code/env1"')
-    expect(apply).toContain('comm -23 "$s/files" "$s/files.new"')
-    expect(apply).toContain('rm -f "$d/$f"')
+    expect(apply).toContain('comm -z -23 "$s/files0" "$s/files0.new"')
+    expect(apply).toContain('rm -f -- "$d/$f"')
     expect(apply).toContain('cp -a "$s/incoming/." "$d/"')
     expect(apply).toContain(`printf %s ${SHA} > "$s/commit"`)
     expect(apply).not.toContain('rm -rf "$d"')
@@ -59,12 +59,17 @@ describe('transferir pelo Opex', () => {
 
 describe('projeto do Compose homônimo (F4)', () => {
   it('imprime a pasta esperada e as dos containers de mesmo nome; só outra pasta é colisão', () => {
-    const command = composeOwnersCommand({ projectName: 'loja', dir: '"$HOME/opex-envs/loja"' })
+    const command = composeOwnersCommand({ projectName: 'loja', dir: '"$HOME/opex-envs/loja"' }, 'env1')
     expect(command).toContain("'label=com.docker.compose.project=loja'")
     expect(command).toContain('{{.Label "com.docker.compose.project.working_dir"}}')
     expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n/home/u/opex-envs/loja\n')).toEqual([])
     expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n/srv/loja\n/srv/loja/\n')).toEqual(['/srv/loja'])
     expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n')).toEqual([])
+    // Volumes sem container (um down sem -v): só são do ambiente com prova (pastas do Opex dele aqui ou um container dele).
+    expect(command).toContain("docker volume ls -q --filter 'label=com.docker.compose.project=loja'")
+    expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n@@opex-volume loja_db\n')).toEqual(['volume loja_db'])
+    expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n@@opex-mine\n@@opex-volume loja_db\n')).toEqual([])
+    expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n/home/u/opex-envs/loja\n@@opex-volume loja_db\n')).toEqual([])
   })
 })
 
@@ -161,7 +166,26 @@ describe('no shell', () => {
     expect(existsSync(join(dir(), 'old.txt'))).toBe(true)
     expect(clone('v2').code).toBe(0)
     expect(existsSync(join(dir(), 'old.txt'))).toBe(false)
-    expect(readFileSync(join(home, '.opex', 'environments-code', 'env1', 'files'), 'utf8').trim()).toBe('a.txt')
+    expect(readFileSync(join(home, '.opex', 'environments-code', 'env1', 'files0'), 'utf8')).toBe('a.txt\0')
+  })
+
+  it('F5 (rodada 2): nomes com aspas e quebra de linha saem da pasta ao trocar de modo (inventário por NUL)', () => {
+    const repo = join(home, 'repo')
+    const odd = ['com "aspas".txt', 'quebra\nde linha.txt', 'acento ção.txt']
+    for (const name of odd) writeFileSync(join(repo, name), 'x')
+    sh(`set -e; cd ${repo}; git checkout -q v2; git add -A; git commit -qm v3; git branch v3; git rm -q -- *.txt; echo a > a.txt; git add a.txt; git commit -qm v4; git branch v4`)
+    expect(clone('v3').code).toBe(0)
+    for (const name of odd) expect(existsSync(join(dir(), name))).toBe(true)
+    expect(transfer('v4').code).toBe(0)
+    for (const name of odd) expect(existsSync(join(dir(), name))).toBe(false)
+    expect(existsSync(join(dir(), 'a.txt'))).toBe(true)
+    // E no sentido contrário: Transferir v3, Clonar v4.
+    rmSync(join(home, 'opex-envs'), { recursive: true, force: true })
+    rmSync(join(home, '.opex'), { recursive: true, force: true })
+    expect(transfer('v3').code).toBe(0)
+    for (const name of odd) expect(existsSync(join(dir(), name))).toBe(true)
+    expect(clone('v4').code).toBe(0)
+    for (const name of odd) expect(existsSync(join(dir(), name))).toBe(false)
   })
 
   it('F9: a pasta n\u00e3o sai com o down ok: falha, diz o que ficou e guarda as pastas do Opex para repetir', () => {

@@ -9,10 +9,10 @@ import { Label } from "@/components/ui/label"
 import { OptionTabs, type OptionTabsOption } from "@/components/ui/option-tabs"
 import { useEnvironmentAction } from "../hooks/useEnvironments"
 import { useEnvironmentServers } from "../hooks/useEnvironmentServers"
-import { DEFAULT_CODE_DELIVERY, REMOTE_PLACEMENT_PROBLEM, type CodeDelivery, type Machine, type OriginCleanup } from "../schemas"
+import { DEFAULT_CODE_DELIVERY, REMOTE_PLACEMENT_PROBLEM, type CodeDelivery, type Machine } from "../schemas"
 import type { EnvironmentDto, EnvironmentServerDto } from "../types"
 import { machineOptions, moveWarning } from "../view"
-import { OriginCleanupChoice, originConfirmLabel } from "./OriginCleanupChoice"
+import { OriginCleanupChoice, originConfirmLabel, useOriginChoice } from "./OriginCleanupChoice"
 import { ServerPicker } from "./servers/ServerPicker"
 
 /** Mover: troca a máquina de build e/ou de execução e, desde a OPE-242, o servidor; implanta de novo. */
@@ -46,7 +46,6 @@ function MoveDialogContent({ env, pcAvailable, pcReason, onClose, onStarted }: M
     const [runOn, setRunOn] = useState<Machine>(env?.runOn ?? "server")
     const [serverId, setServerId] = useState<string | null>(env?.serverId ?? null)
     const [delivery, setDelivery] = useState<CodeDelivery>(env?.codeDelivery ?? DEFAULT_CODE_DELIVERY)
-    const [originCleanup, setOriginCleanup] = useState<OriginCleanup | null>(null)
     const action = useEnvironmentAction(env?.id ?? "")
     const target = resolvedId(serverId, items)
     const selected = items.find((server) => server.id === target) ?? null
@@ -58,6 +57,11 @@ function MoveDialogContent({ env, pcAvailable, pcReason, onClose, onStarted }: M
     const originId = pendingId && pendingId !== target ? pendingId : deployedId && deployedId !== target ? deployedId : null
     const from = items.find((server) => server.id === originId) ?? null
     const serverChange = Boolean(originId && target)
+    const [originCleanup, setOriginCleanup] = useOriginChoice(originId, target)
+    // Com uma origem pendente, só o servidor onde está ou a própria origem (F2; o servidor também recusa).
+    const pendingBlocked = Boolean(pendingId && deployedId && target && target !== pendingId && target !== deployedId)
+    const pendingName = items.find((server) => server.id === pendingId)?.name
+    const deployedName = items.find((server) => server.id === deployedId)?.name
     const adopted = env?.source.kind === "adopted"
     // Entre servidores, o aviso dos volumes fica na pergunta da origem (uma vez só).
     const warning = env ? moveWarning(env, runOn, { change: serverChange, from: from?.name, to: selected?.name, omitVolumes: serverChange }) : null
@@ -69,7 +73,6 @@ function MoveDialogContent({ env, pcAvailable, pcReason, onClose, onStarted }: M
 
     const pickServer = (server: EnvironmentServerDto) => {
         setServerId(server.isDefault ? null : server.id)
-        setOriginCleanup(null)
         // Num servidor remoto, o build e a execução ficam nele (OPE-242).
         if (!server.isDefault) {
             setBuildOn("server")
@@ -130,7 +133,11 @@ function MoveDialogContent({ env, pcAvailable, pcReason, onClose, onStarted }: M
                                 <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> {warning}
                             </motion.p>
                         ) : null}
-                        {serverChange && from && selected ? (
+                        {pendingBlocked ? (
+                            <motion.p key="pending" {...fade} role="alert" className="flex gap-2 overflow-hidden text-sm text-warning">
+                                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> O ambiente ainda roda em {pendingName ?? "outro servidor"} (um mover anterior não o derrubou lá) e em {deployedName ?? "outro servidor"}. Antes de ir para outro servidor, implante em {deployedName ?? "onde está"} ou volte para {pendingName ?? "a origem"}.
+                            </motion.p>
+                        ) : serverChange && from && selected ? (
                             <motion.div key="origin" {...fade} className="space-y-2 overflow-hidden">
                                 {warning ? (
                                     <p className="flex gap-2 text-sm text-warning">
@@ -146,7 +153,7 @@ function MoveDialogContent({ env, pcAvailable, pcReason, onClose, onStarted }: M
                     <Button type="button" variant="outline" onClick={onClose}>
                         Cancelar
                     </Button>
-                    <Button type="button" variant={originCleanup === "delete" && serverChange ? "destructive" : "default"} disabled={!env || unchanged || placementInvalid || missingChoice || action.isPending} onClick={submit}>
+                    <Button type="button" variant={originCleanup === "delete" && serverChange ? "destructive" : "default"} disabled={!env || unchanged || placementInvalid || pendingBlocked || missingChoice || action.isPending} onClick={submit}>
                         {originConfirmLabel(serverChange ? originCleanup : null, "Mover e implantar")}
                     </Button>
                 </DialogFooter>

@@ -1,7 +1,7 @@
 import { dbConnect } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { logger } from "@/lib/logger"
-import { acquireBuildLease, BUILD_LEASE_TTL_MS, isBuildLeased, newLeaseOwner, releaseBuildLease, renewBuildLease } from "./build-lease"
+import { acquireBuildLease, BUILD_LEASE_TTL_MS, isBuildLeased, newLeaseOwner, releaseBuildLease, renewBuildLease, type LeaseJob } from "./build-lease"
 import { isWorkbenchActive } from "./hub"
 
 /**
@@ -39,7 +39,7 @@ const serverQueue = (queue: string) => {
  * Build em outra fila (servidor remoto dos Ambientes): FIFO entre os builds dela neste processo, sem olhar as mesas, e
  * uma reserva no banco (`build-lease`) para os outros processos no mesmo servidor (produção e prévias) esperarem a vez.
  */
-async function runInServerQueue<T>(queue: string, run: () => Promise<T>, options: { pollMs?: number; signal?: AbortSignal }): Promise<T> {
+async function runInServerQueue<T>(queue: string, run: () => Promise<T>, options: { pollMs?: number; signal?: AbortSignal } & LeaseJob): Promise<T> {
     const state = serverQueue(queue)
     const previous = state.turn
     let done!: () => void
@@ -47,7 +47,7 @@ async function runInServerQueue<T>(queue: string, run: () => Promise<T>, options
     try {
         await previous
         const owner = newLeaseOwner()
-        while (!(await acquireBuildLease(queue, owner))) {
+        while (!(await acquireBuildLease(queue, owner, { jobId: options.jobId, isJobAlive: options.isJobAlive }))) {
             if (options.signal?.aborted) throw new Error("Build cancelado na fila")
             await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 2_000))
         }
@@ -74,7 +74,7 @@ async function runInServerQueue<T>(queue: string, run: () => Promise<T>, options
  * mesa estar em andamento; ocupa a vez durante `run` e, ao terminar, aciona a fila das mesas. Com `queue`
  * (outro servidor dos Ambientes, OPE-242), a vez é a da fila daquele servidor: servidores diferentes buildam em paralelo.
  */
-export async function runExclusiveBuild<T>(run: () => Promise<T>, options: { pollMs?: number; signal?: AbortSignal; queue?: string } = {}): Promise<T> {
+export async function runExclusiveBuild<T>(run: () => Promise<T>, options: { pollMs?: number; signal?: AbortSignal; queue?: string } & LeaseJob = {}): Promise<T> {
     if (options.queue && options.queue !== OPEX_BUILD_QUEUE) return runInServerQueue(options.queue, run, options)
     const pollMs = options.pollMs ?? 5_000
     const state = external()

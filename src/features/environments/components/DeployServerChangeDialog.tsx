@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { refSchema, type OriginCleanup } from "../schemas"
 import type { EnvironmentDto } from "../types"
-import { OriginCleanupChoice, originConfirmLabel } from "./OriginCleanupChoice"
+import { OriginCleanupChoice, originConfirmLabel, useOriginChoice } from "./OriginCleanupChoice"
 
 type RefChoice = "latest" | "ref"
 
@@ -33,7 +33,9 @@ export function DeployServerChangeDialog(props: Props) {
 }
 
 function DialogInner({ env, fromName, pending = false, onClose, onConfirm }: Props) {
-    const [choice, setChoice] = useState<OriginCleanup | null>(null)
+    // A escolha vale só para a origem e o destino mostrados quando foi feita (F3): mudou uma ponta, escolhe de novo.
+    const originId = env ? (env.originServerId ?? env.deployedOn?.serverId ?? null) : null
+    const [choice, setChoice] = useOriginChoice(originId, env?.serverId ?? null)
     const [refChoice, setRefChoice] = useState<RefChoice>("latest")
     const [ref, setRef] = useState("")
     const central = env?.source.kind === "central" ? env.source : null
@@ -69,7 +71,7 @@ function DialogInner({ env, fromName, pending = false, onClose, onConfirm }: Pro
                         variant={choice === "delete" ? "destructive" : "default"}
                         className="gap-1.5"
                         disabled={!choice || invalidRef || pending}
-                        onClick={() => choice && env && onConfirm({ ref: refChoice === "ref" ? ref.trim() : "", originCleanup: choice, expectedOriginServerId: env.originServerId ?? env.deployedOn?.serverId ?? null, expectedServerId: env.serverId })}
+                        onClick={() => choice && env && onConfirm({ ref: refChoice === "ref" ? ref.trim() : "", originCleanup: choice, expectedOriginServerId: originId, expectedServerId: env.serverId })}
                     >
                         <Rocket className="h-4 w-4" aria-hidden /> {originConfirmLabel(choice, `Implantar em ${to}`)}
                     </Button>

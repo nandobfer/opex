@@ -26,7 +26,8 @@ import { environmentsBuilderSchema, type BuilderAction, type BuilderActionInput,
 import type { BuilderLastActionDto, BuilderResultDto, BuilderStatus, EnvironmentsBuilderDto } from "../types"
 import { EnvironmentServer, environmentsDb, type IEnvironmentServer } from "./models"
 import { envLog, publishEnvironment, runEnvHost } from "./settings"
-import { toRunners } from "./access"
+import { remoteJobAlive, toRunners } from "./access"
+import { newJobId } from "@/features/local-docker/server/detached"
 
 /**
  * Builder do buildx do **servidor** (linha "Builder do servidor" em Ambientes): estado, configuração e
@@ -135,8 +136,8 @@ export async function getBuilderStatus(run: HostRunner = runEnvHost, serverId: s
 }
 
 /** Roda um comando do builder; a falha vira erro com a última linha da saída (e fica na linha). */
-async function exec(serverId: string | null, action: BuilderLastActionDto["action"], command: string, timeoutMs: number, run: HostRunner, label: string): Promise<void> {
-    const result = await run(command, timeoutMs, { detached: true })
+async function exec(serverId: string | null, action: BuilderLastActionDto["action"], command: string, timeoutMs: number, run: HostRunner, label: string, jobId?: string): Promise<void> {
+    const result = await run(command, timeoutMs, { detached: true, ...(jobId ? { jobId } : {}) })
     if (result.exitCode === 0) return
     const message = `Não foi possível ${label}${lastLine(result.output) ? `: ${lastLine(result.output)}` : ""}`
     await lastAction(serverId, action, false, message)
@@ -147,7 +148,10 @@ async function exec(serverId: string | null, action: BuilderLastActionDto["actio
 
 /** Recria na vez da fila do build do servidor (nenhum build começa no meio). */
 async function recreateInTurn(serverId: string | null, config: EnvironmentsBuilder, run: HostRunner, action: BuilderLastActionDto["action"]): Promise<void> {
-    await runExclusiveBuild(() => exec(serverId, action, builderRecreateCommand(config), RECREATE_TIMEOUT, run, `recriar o builder ${config.name}`), { queue: builderQueueOf(serverId) })
+    // Num remoto, a reserva da fila leva o job da recriação (F8): vencida, só passa adiante com ele terminado.
+    const jobId = newJobId("builder-recreate")
+    const lease = serverId ? { jobId, isJobAlive: (id: string) => remoteJobAlive(run, id) } : {}
+    await runExclusiveBuild(() => exec(serverId, action, builderRecreateCommand(config), RECREATE_TIMEOUT, run, `recriar o builder ${config.name}`, jobId), { queue: builderQueueOf(serverId), ...lease })
 }
 
 /** Recria agora (salvar/Recriar) e tira a pendência, que perdeu o sentido. */

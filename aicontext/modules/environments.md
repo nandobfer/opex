@@ -373,7 +373,8 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
     archive` lá e `tar -x` no remoto, passando os bytes de um canal SSH ao outro com controle de fluxo
     (`server/code-transfer.ts`, `streamBetween`), com o progresso no log a cada ~2 s e o total no fim. O passo "Aplicando
     o código" usa o manifesto `$HOME/.opex/environments-code/<id>/files`: remove só os arquivos que saíram da ref; os
-    gerados pelo Opex (`.env.opex`, override, arquivos de variáveis) ficam. O manifesto é o inventário do código nos
+    gerados pelo Opex (`.env.opex`, override, arquivos de variáveis) ficam. O manifesto (`files0`, nomes separados por
+    NUL, sem aspas nem escapes: aspas e quebra de linha no nome funcionam) é o inventário do código nos
     dois modos: o Clonar o grava (arquivos rastreados do commit) e, antes do checkout, tira os do manifesto que não estão
     no commit novo; o Transferir, sem manifesto e com um clone na pasta, usa os rastreados por ele e tira o `.git`. Trocar
     de modo nunca deixa arquivos de uma ref anterior na pasta do build. As duas pontas SSH (Servidor do Opex e destino)
@@ -400,20 +401,26 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   (saúde do destino ou o próprio derrubar), o destino passa a ser o implantado e a origem fica pendente (o log avisa "…
   continua rodando em X"). O próximo deploy a retira (`originToRetire`: a pendente, se não for o destino, senão onde está
   implantado), com a mesma pergunta; concluído, a pendência sai. `EnvironmentDto.originServerId` (o que o próximo deploy
-  retira) e `pendingOriginServerId`; `serverChangePending` também vale para a origem pendente.
+  retira) e `pendingOriginServerId`; `serverChangePending` também vale para a origem pendente. Com uma origem pendente, o
+  ambiente roda em dois servidores: só se implanta onde está ou se volta para a origem; um terceiro servidor é recusado
+  (409 `ENVIRONMENT_PENDING_ORIGIN`, e o Mover mostra o motivo com o botão desligado).
 - **Servidor em uso** (remover em Servidores): o salvo, onde está implantado, a origem pendente e os deploys em
   andamento (destino ou origem) seguram a remoção (409 `ENV_SERVER_IN_USE`): sem o cadastro, o Opex não derrubaria o
   que roda lá.
 - **Projeto do Compose homônimo**: num servidor novo para o ambiente (mover entre servidores ou primeiro deploy num
   remoto), o deploy confere antes de mexer no destino se já existe lá um projeto do Compose com o nome do ambiente noutra
-  pasta (`working_dir` do Compose, `composeOwnersCommand`); se existir, falha sem tocar no destino nem na origem. A
+  pasta (`working_dir` do Compose, `composeOwnersCommand`) ou volumes com o label do projeto (sobram de um `down` sem
+  `-v`) sem prova de que são do ambiente (as pastas do Opex dele naquele servidor ou um container dele); se existir, falha
+  sem tocar no destino nem na origem. A
   descoberta esconde um gerenciado só no servidor e na máquina onde ele está (o homônimo de outro servidor aparece para
   adotar).
 - **Pergunta da origem a cada mover entre servidores** (decisão do dono, D5): `originCleanup: "keep" | "delete"`
   obrigatório, junto com a origem e o destino que a pessoa viu (`expectedOriginServerId`, `expectedServerId`; sem eles,
   422 `ENVIRONMENT_ORIGIN_CHOICE_REQUIRED`, e a tela abre a pergunta). O deploy só aceita se a origem e o destino ainda
   forem esses e o ambiente não tiver sido gravado desde a leitura (gravação condicionada ao `updatedAt`); senão, 409
-  `ENVIRONMENT_ORIGIN_CHANGED` e a pessoa confirma de novo. As ferramentas do agente mandam `originServer` (e, no deploy,
+  `ENVIRONMENT_ORIGIN_CHANGED` e a pessoa confirma de novo. Na tela, a escolha fica presa ao par origem → destino mostrado
+  (`useOriginChoice`): se uma ponta muda com o diálogo aberto (tempo real), a escolha some e a confirmação volta a ficar
+  desligada. As ferramentas do agente mandam `originServer` (e, no deploy,
   `server`). `OriginCleanupChoice`
   (`FormNotice` com origem e destino + `OptionTabs` **sem opção marcada**): **Manter em X** (nada é apagado) ou **Apagar
   em X** (os volumes do projeto e a pasta do ambiente). O botão fica desabilitado até a escolha e vira destrutivo "Mover
@@ -430,6 +437,9 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   tem a própria fila FIFO (`runExclusiveBuild(run, { queue: "server:<id>" })`) e uma reserva no banco (`build_leases`,
   `agentic/server/build-lease.ts`: prazo de 60 s renovado enquanto builda) que vale entre processos (produção e prévias
   no mesmo banco); `isBuildActive("server:<id>")` conta a reserva de outro processo (o builder não é recriado no meio).
+  A reserva leva o id do job remoto do build (ou da recriação do builder): vencida (o dono reiniciou), só passa para outro
+  job depois de o job dela terminar no servidor (`detachedAliveCommand`; sem saber, espera); o mesmo job (a retomada do
+  deploy) a retoma na hora.
   Servidores diferentes buildam em paralelo.
 - **Builder por servidor**: configuração, pendência e última ação em `environment_servers.builder*` (antes em
   `environments_state`; a migração `copy-builder-to-opex-server` copia uma vez para o Servidor do Opex, sem apagar a

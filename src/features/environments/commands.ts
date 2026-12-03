@@ -78,22 +78,40 @@ export const OWNER_WANT = "@@opex-want"
 
 /**
  * Dono do projeto do Compose com o nome do ambiente no Docker do destino (OPE-242, F4): imprime a pasta esperada (a do
- * ambiente) e a pasta (`working_dir` do Compose) de cada container que já usa esse nome. Só Docker do servidor.
+ * ambiente), a pasta (`working_dir` do Compose) de cada container que já usa esse nome, os volumes com o label do projeto
+ * (sobrevivem a um `down` sem `-v`, sem container nenhum) e, se o próprio ambiente já esteve neste servidor (as pastas
+ * só do Opex dele existem), a marca `@@opex-mine`. Só Docker do servidor.
  */
-export function composeOwnersCommand(plan: Pick<ComposePlan, "projectName" | "dir">): string {
-    return [`printf '%s %s\\n' ${OWNER_WANT} ${plan.dir}`, `docker ps -a --filter ${quote(`label=${COMPOSE_LABELS.project}=${plan.projectName}`)} --format ${quote(`{{.Label "${COMPOSE_LABELS.workingDir}"}}`)} | LC_ALL=C sort -u`].join("; ")
+export function composeOwnersCommand(plan: Pick<ComposePlan, "projectName" | "dir">, environmentId: string): string {
+    const label = quote(`label=${COMPOSE_LABELS.project}=${plan.projectName}`)
+    // Falha do Docker (ps ou volumes) = saída não zero: o deploy não segue sem saber se o nome está livre.
+    return [
+        "set -o pipefail",
+        `printf '%s %s\\n' ${OWNER_WANT} ${plan.dir}`,
+        `{ { [ -d ${deployedStore(environmentId)} ] || [ -d ${codeStore(environmentId)} ]; } && echo ${OWNER_MINE} || :; }`,
+        `docker ps -a --filter ${label} --format ${quote(`{{.Label "${COMPOSE_LABELS.workingDir}"}}`)} | LC_ALL=C sort -u && docker volume ls -q --filter ${label} | sed 's/^/${OWNER_VOLUME} /'`,
+    ].join("; ")
 }
 
-/** Pastas de projetos de mesmo nome que não são a do ambiente (`[]` = livre ou já dele). */
+/** Marcas da saída de `composeOwnersCommand`: o ambiente já esteve aqui; um volume do projeto. */
+export const OWNER_MINE = "@@opex-mine"
+export const OWNER_VOLUME = "@@opex-volume"
+
+/**
+ * Recursos de mesmo nome que não são do ambiente (`[]` = livre ou já dele): pastas de containers de outra pasta e, sem
+ * prova de que são dele (as pastas do Opex do ambiente neste servidor ou um container dele), os volumes do projeto.
+ */
 export function foreignComposeOwners(output: string): string[] {
     const lines = output.split("\n").map((line) => line.replace(/\r$/, ""))
     const want = lines.find((line) => line.startsWith(`${OWNER_WANT} `))?.slice(OWNER_WANT.length + 1).replace(/\/+$/, "") ?? null
-    return lines
-        .filter((line) => !line.startsWith(OWNER_WANT) && line.trim() !== "")
-        .map((line) => line.trim().replace(/\/+$/, ""))
+    const dirs = lines.filter((line) => !line.startsWith("@@opex-") && line.trim() !== "").map((line) => line.trim().replace(/\/+$/, ""))
+    const foreign = dirs
         .filter((dir) => dir !== want)
         .map((dir) => (dir === "<no value>" ? "pasta desconhecida" : dir))
         .filter((dir, index, all) => all.indexOf(dir) === index)
+    const mine = lines.includes(OWNER_MINE) || dirs.some((dir) => dir === want)
+    const volumes = mine ? [] : lines.filter((line) => line.startsWith(`${OWNER_VOLUME} `)).map((line) => `volume ${line.slice(OWNER_VOLUME.length + 1).trim()}`)
+    return [...foreign, ...volumes]
 }
 /** Imprime `present` quando todas as imagens existem no Docker da máquina (`missing` senão). */
 export function imagesExistCommand(plan: Pick<ComposePlan, "filesOn">, target: DockerTarget, images: string[]): string {
@@ -297,9 +315,9 @@ export function remoteCentralCloneCommand(settings: EnvironmentsSettings, slug: 
         `if [ -d ${dir}/.git ]; then git -C ${dir} remote set-url origin ${quote(repoUrl)} 2>/dev/null || git -C ${dir} remote add origin ${quote(repoUrl)}; else git -C ${dir} init -q && git -C ${dir} remote add origin ${quote(repoUrl)}; fi`,
         `GIT_TERMINAL_PROMPT=0 git -C ${dir} ${GIT_CREDENTIAL} fetch origin --prune --tags`,
         resolveRefIn(dir, ref),
-        `{ if [ -f "$s/files" ]; then git -C ${dir} -c core.quotePath=false ls-tree -r --name-only "$sha" | LC_ALL=C sort > "$s/files.new" && LC_ALL=C comm -23 "$s/files" "$s/files.new" | while IFS= read -r f; do rm -f "$d/$f"; done; rm -f "$s/files.new"; fi; }`,
+        `{ if [ -f "$s/files0" ]; then git -C ${dir} ls-tree -r -z --name-only "$sha" | LC_ALL=C sort -z > "$s/files0.new" && ${REMOVE_LEFT_FILES}; rm -f "$s/files0.new"; fi; }`,
         `git -C ${dir} checkout -q --detach -f "$sha"`,
-        `git -C ${dir} -c core.quotePath=false ls-files | LC_ALL=C sort > "$s/files"`,
+        `git -C ${dir} ls-files -z | LC_ALL=C sort -z > "$s/files0"`,
         `printf %s "$sha" > "$s/commit"`,
         `git -C ${dir} rev-parse --short=12 HEAD`,
     ].join(" && ")
@@ -323,6 +341,13 @@ export function archiveCommand(repo: string, sha: string): string {
     return `git -C ${quote(repo)} archive --format=tar.gz ${sha}`
 }
 
+/**
+ * Inventário do código (manifesto) delimitado por NUL (OPE-242, F5): os nomes vão crus, sem aspas nem escapes (aspas,
+ * quebra de linha), nos dois modos e na comparação. Remove da pasta (`$d`) o que estava em `$s/files0` e não está em
+ * `$s/files0.new`.
+ */
+const REMOVE_LEFT_FILES = `LC_ALL=C comm -z -23 "$s/files0" "$s/files0.new" | while IFS= read -r -d '' f; do rm -f -- "$d/$f"; done`
+
 /** Recebe o `tar.gz` pela entrada padrão numa pasta de preparo (no servidor remoto). */
 export function transferReceiveCommand(environmentId: string): string {
     return `umask 022 && s=${codeStore(environmentId)} && rm -rf "$s/incoming" && mkdir -p "$s/incoming" && tar -xzf - -C "$s/incoming"`
@@ -341,14 +366,14 @@ export function transferApplyCommand(settings: EnvironmentsSettings, slug: strin
         `d=${dir}`,
         `[ -d "$s/incoming" ]`,
         `mkdir -p "$d"`,
-        `(cd "$s/incoming" && find . \\( -type f -o -type l \\) -print | sed 's|^\\./||' | LC_ALL=C sort) > "$s/files.new"`,
+        `(cd "$s/incoming" && find . \\( -type f -o -type l \\) -print0 | sed -z 's|^\\./||' | LC_ALL=C sort -z) > "$s/files0.new"`,
         // Sem manifesto mas com o código de um clone (troca de modo): o inventário são os arquivos rastreados por ele.
-        `{ if [ ! -f "$s/files" ] && [ -d "$d/.git" ]; then git -C "$d" -c core.quotePath=false ls-files | LC_ALL=C sort > "$s/files"; fi; }`,
-        `if [ -f "$s/files" ]; then LC_ALL=C comm -23 "$s/files" "$s/files.new" | while IFS= read -r f; do rm -f "$d/$f"; done; fi`,
+        `{ if [ ! -f "$s/files0" ] && [ -d "$d/.git" ]; then git -C "$d" ls-files -z | LC_ALL=C sort -z > "$s/files0"; fi; }`,
+        `{ if [ -f "$s/files0" ]; then ${REMOVE_LEFT_FILES}; fi; }`,
         // O código agora é o transferido: o `.git` de um clone antigo (outro commit) não fica na pasta do build.
         `rm -rf "$d/.git"`,
         `cp -a "$s/incoming/." "$d/"`,
-        `mv "$s/files.new" "$s/files"`,
+        `mv "$s/files0.new" "$s/files0"`,
         `printf %s ${sha} > "$s/commit"`,
         `rm -rf "$s/incoming"`,
         `echo ${sha.slice(0, 12)}`,

@@ -1,10 +1,21 @@
 "use client"
 
+import { useState } from "react"
 import { ArrowRightLeft } from "lucide-react"
 import { FormNotice } from "@/components/form-page/FormNotice"
 import { Label } from "@/components/ui/label"
 import { OptionTabs, type OptionTabsOption } from "@/components/ui/option-tabs"
 import type { OriginCleanup } from "../schemas"
+
+/**
+ * A escolha sobre a origem presa ao par origem → destino mostrado quando ela foi feita (OPE-242, F3): se qualquer ponta
+ * mudar (outra aba, tempo real), a escolha some e a confirmação volta a ficar desabilitada até escolher de novo.
+ */
+export function useOriginChoice(origin: string | null | undefined, destination: string | null | undefined): [OriginCleanup | null, (choice: OriginCleanup) => void] {
+    const pair = `${origin ?? "opex"}→${destination ?? "opex"}`
+    const [state, setState] = useState<{ pair: string; choice: OriginCleanup } | null>(null)
+    return [state && state.pair === pair ? state.choice : null, (choice) => setState({ pair, choice })]
+}
 
 /** Texto do botão que confirma um mover entre servidores, pela escolha sobre a origem (OPE-242, D5). */
 export const originConfirmLabel = (choice: OriginCleanup | null, base: string) => (choice === "delete" ? "Mover e apagar a origem" : base)

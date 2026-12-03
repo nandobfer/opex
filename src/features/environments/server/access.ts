@@ -2,6 +2,7 @@ import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import { runExclusiveBuild } from "@/features/agentic/server/build-queue"
+import { detachedAliveCommand } from "@/features/local-docker/detached-commands"
 import { OPEX_SERVER_NAME, PC_REMOTE_REASON } from "../constants"
 import { DEFAULT_ENVIRONMENTS_SETTINGS, environmentsBuilderSchema, environmentsSettingsSchema, type EnvironmentsBuilder, type EnvironmentsSettings, type Machine } from "../schemas"
 import { serverReadiness } from "../server-view"
@@ -144,8 +145,16 @@ export async function pinServerRunner(server: Pick<EnvServerAccess, "remote" | "
 }
 
 /** Fila do build do servidor (OPE-242): a global (com as mesas) no Servidor do Opex; uma própria em cada remoto. */
-export function runServerBuild<T>(server: Pick<EnvServer, "remote" | "id">, run: () => Promise<T>): Promise<T> {
-    return server.remote ? runExclusiveBuild(run, { queue: `server:${server.id}` }) : runExclusiveBuild(run)
+export function runServerBuild<T>(server: Pick<EnvServer, "remote" | "id">, run: () => Promise<T>, job: { jobId?: string | null; host?: HostRunner } = {}): Promise<T> {
+    if (!server.remote) return runExclusiveBuild(run)
+    // A reserva entre processos leva o job remoto do build: vencida, só passa para outro job com este terminado (F8).
+    return runExclusiveBuild(run, { queue: `server:${server.id}`, jobId: job.jobId ?? null, ...(job.host ? { isJobAlive: (id: string) => remoteJobAlive(job.host!, id) } : {}) })
+}
+
+/** O job desacoplado ainda roda no servidor? (falha de leitura = não dá para saber: vivo). */
+export async function remoteJobAlive(run: HostRunner, jobId: string): Promise<boolean> {
+    const result = await run(detachedAliveCommand(jobId), 30_000, { retryOnLost: true })
+    return result.exitCode !== 0 || !result.output.includes("gone")
 }
 
 /** Mensagem do servidor sem prontidão (409), com o nome dele. */

@@ -152,8 +152,10 @@ async function runSteps(ctx: DeployContext, steps: DeployStep[], options: RunSte
         await options.onStep?.(index, failure ? messageOf(failure) : null)
         if (step.note) ctx.write(`\n${step.note}\n`)
         try {
-            const exec = () => runStep(ctx, step, { jobId: options.jobIds?.(index) })
-            if (step.lock === "server") await runServerBuild(ctx.server ?? OPEX_SERVER, exec)
+            const jobId = options.jobIds?.(index)
+            const exec = () => runStep(ctx, step, { jobId })
+            // A reserva da fila do servidor leva o job deste passo (F8): só outro job a toma, e só com este terminado.
+            if (step.lock === "server") await runServerBuild(ctx.server ?? OPEX_SERVER, exec, { jobId, host: ctx.run })
             else if (step.lock === "pc") await withPcLock(exec)
             else await exec()
         } catch (error) {
@@ -370,13 +372,13 @@ type PendingOrigin = NonNullable<IEnvironment["pendingOrigin"]>
  * --remove-orphans` derrubaria serviços dele ou reaproveitaria os volumes. Confere antes de mexer no destino (só num
  * servidor novo para o ambiente).
  */
-async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, serverName: string): Promise<void> {
-    const result = await ctx.run(composeOwnersCommand(plan), 30_000, { retryOnLost: true })
+async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, serverName: string, environmentId: string): Promise<void> {
+    const result = await ctx.run(composeOwnersCommand(plan, environmentId), 30_000, { retryOnLost: true })
     if (result.exitCode !== 0) throw new StepError(`Não foi possível conferir os projetos do Compose em ${serverName} (código ${result.exitCode ?? "?"}): ${lastLine(result.output)}`)
     const foreign = foreignComposeOwners(result.output)
     if (foreign.length) {
         throw new StepError(
-            `Já existe em ${serverName} outro projeto do Compose chamado ${plan.projectName} (${foreign.join(", ")}), fora deste ambiente: o deploy derrubaria serviços dele ou usaria os volumes dele. Troque o nome do projeto do ambiente ou remova/adote o projeto de lá; nada foi alterado em ${serverName}.`,
+            `Já existe em ${serverName} outro projeto do Compose chamado ${plan.projectName} (${foreign.join(", ")}), fora deste ambiente: o deploy derrubaria serviços dele ou montaria os volumes dele (volumes sem container também contam: sobram de um down sem -v). Troque o nome do projeto do ambiente ou remova/adote o projeto de lá; nada foi alterado em ${serverName}.`,
         )
     }
 }
@@ -537,7 +539,19 @@ export const ORIGIN_CHOICE_STALE = "O ambiente mudou de servidor desde a sua con
 /** O que este deploy retira (OPE-242): a origem pendente de um mover que falhou ou onde está implantado, se não for o destino. */
 async function originToRetire(env: Pick<IEnvironment, "deployedOn" | "pendingOrigin">, destKey: string): Promise<{ serverId: string | null; runOn: Machine } | null> {
     const pending = env.pendingOrigin ?? null
-    if (pending && (await resolveEnvServer(pending.serverId)).key !== destKey) return pending
+    if (pending) {
+        const [pendingServer, deployedServer] = await Promise.all([resolveEnvServer(pending.serverId), resolveEnvServer(env.deployedOn?.serverId ?? null)])
+        // Com uma origem pendente, o ambiente roda em dois servidores: um terceiro deixaria um deles sem registro (F2).
+        if (env.deployedOn && pendingServer.key !== destKey && deployedServer.key !== destKey) {
+            throw new DomainError(
+                409,
+                `O ambiente ainda roda em ${pendingServer.name} (um mover anterior não o derrubou lá) e em ${deployedServer.name}. Antes de ir para outro servidor, implante em ${deployedServer.name} (derruba em ${pendingServer.name}) ou volte para ${pendingServer.name}.`,
+                "ENVIRONMENT_PENDING_ORIGIN",
+                { pendingOriginServerId: pending.serverId, deployedServerId: env.deployedOn.serverId ?? null },
+            )
+        }
+        if (pendingServer.key !== destKey) return pending
+    }
     if (env.deployedOn && (await resolveEnvServer(env.deployedOn.serverId ?? null)).key !== destKey) return { serverId: env.deployedOn.serverId ?? null, runOn: env.deployedOn.runOn }
     return null
 }
@@ -696,7 +710,7 @@ async function executeDeploy(env: IEnvironment, deployId: string, ref: string | 
         if (origin) ctx.write(`Mudança de servidor: de ${origin.name} para ${dest.name}. Volumes e pasta em ${origin.name}: ${originCleanup === "delete" ? "apagados depois de o deploy no destino concluir" : "mantidos (nada é apagado lá)"}.\n`)
         // Servidor novo para o ambiente (mover entre servidores ou primeiro deploy num remoto): o nome do projeto do Compose
         // precisa estar livre lá.
-        if ((origin || (dest.remote && !env.deployedOn)) && env.source.kind !== "adopted" && target.runOn === "server") await assertComposeProjectFree(ctx, plan, dest.name)
+        if ((origin || (dest.remote && !env.deployedOn)) && env.source.kind !== "adopted" && target.runOn === "server") await assertComposeProjectFree(ctx, plan, dest.name, String(env._id))
         commit = await prepareSource(ctx, env, settings, plan, ref, kind)
         tag = commit ?? `t${Date.now()}`
         const version = await readVersion(ctx, plan)

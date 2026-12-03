@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   isActive: vi.fn(),
   pendingBuilder: vi.fn(async () => false),
   /** Reservas no "banco" (OPE-242, F8): compartilhadas entre os processos simulados. */
-  leases: new Map<string, { owner: string; expiresAt: number }>(),
+  leases: new Map<string, { owner: string; expiresAt: number; jobId?: string | null }>(),
   models: {} as Record<string, { docs: unknown[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }>,
 }))
 
@@ -24,10 +24,11 @@ vi.mock('@/features/agentic/server/build-lease', () => {
   return {
     BUILD_LEASE_TTL_MS: 60_000,
     newLeaseOwner: () => `p-${++seq}`,
-    acquireBuildLease: async (key: string, owner: string) => {
+    acquireBuildLease: async (key: string, owner: string, job: { jobId?: string | null; isJobAlive?: (id: string) => Promise<boolean> } = {}) => {
       const held = mocks.leases.get(key)
       if (held && held.owner !== owner && held.expiresAt > Date.now()) return false
-      mocks.leases.set(key, { owner, expiresAt: Date.now() + 60_000 })
+      if (held && held.owner !== owner && held.jobId && held.jobId !== job.jobId && job.isJobAlive && (await job.isJobAlive(held.jobId))) return false
+      mocks.leases.set(key, { owner, expiresAt: Date.now() + 60_000, jobId: job.jobId ?? null })
       return true
     },
     renewBuildLease: async () => true,
@@ -236,5 +237,21 @@ describe('OPE-242 (F8): reserva da fila de um servidor entre processos', () => {
     expect(order).toEqual(['b', 'a'])
     // Terminado, a reserva sai.
     expect(mocks.leases.has('server:a')).toBe(false)
+  })
+})
+
+describe('OPE-242 (F8): reserva vencida presa ao job remoto', () => {
+  it('a produção reiniciou com o build ainda rodando: a reserva venceu, mas outro processo espera o job terminar', async () => {
+    mocks.leases.set('server:a', { owner: 'producao', expiresAt: Date.now() - 1_000, jobId: 'envdeploy-d1-3' })
+    let alive = true
+    const isJobAlive = vi.fn(async () => alive)
+    const order: string[] = []
+    const waiting = runExclusiveBuild(async () => order.push('previa'), { queue: 'server:a', pollMs: 5, jobId: 'envdeploy-d2-3', isJobAlive })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(order).toEqual([])
+    expect(isJobAlive).toHaveBeenCalledWith('envdeploy-d1-3')
+    alive = false
+    await waiting
+    expect(order).toEqual(['previa'])
   })
 })

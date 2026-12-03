@@ -9,6 +9,8 @@ export interface IBuildLease {
     key: string
     owner: string
     expiresAt: Date
+    /** Job remoto do build que segura a fila (a reserva vencida só passa adiante com ele terminado). */
+    jobId?: string | null
     createdAt: Date
     updatedAt: Date
 }
@@ -18,6 +20,7 @@ const BuildLeaseSchema = new Schema<IBuildLease>(
         key: { type: String, required: true, unique: true },
         owner: { type: String, required: true },
         expiresAt: { type: Date, required: true },
+        jobId: { type: String, default: null },
     },
     { collection: "build_leases", versionKey: false, timestamps: true },
 )
