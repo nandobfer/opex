@@ -73,8 +73,10 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
   `/integracoes/ia/custom-<slug>` redireciona). O link da linha na lista de Provedores de IA vem do `path` que o servidor
   calcula pelo registro ativo (com os filhos dinâmicos), não do registro do navegador, que não conhece os customizados
   (OPE-250, lib `v0.24.1`). O id na raiz, `/integracoes/ai_custom_<slug>[/<aba>]`, redireciona para a página do provedor
-  (mantendo o resto do caminho e a query) quando ele existe; provedor inexistente continua 404 (página catch-all, pelo
-  `getDefinition` da central, que só consulta o banco para ids `ai_custom_*`). Configuração (URL, Chaves de API com
+  quando ele existe, mantendo a query; a aba do caminho (`configuracao`, `modelos` ou `consumo`) vira `?aba=` (a padrão
+  é omitida), porque o Opex não passa o roteador de abas à central e ela não acha a integração com a aba no caminho.
+  Provedor inexistente, aba desconhecida ou subcaminho mais longo continuam 404 (página catch-all, pelo `getDefinition`
+  da central, que só consulta o banco para ids `ai_custom_*`). Configuração (URL, Chaves de API com
   rodízio e principal), Modelos (os de `GET {baseUrl}/models` mais os manuais; manual com o mesmo id
   sobrepõe rótulo e preço), Consumo (custo pelo preço do modelo manual; sem preço, só os tokens), teste,
   debug e auditoria (entidade `ProvedorIACustomizado`). Editar e excluir pedem confirmação; a exclusão lista onde o
