@@ -1,7 +1,6 @@
 "use client"
 
 import { useState } from "react"
-import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { formatDistanceToNow } from "date-fns"
 import { ptBR } from "date-fns/locale"
@@ -9,13 +8,14 @@ import { ArrowRightLeft, CheckCircle2, FileCode, FileText, History, Loader2, Pen
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ItemNameLink } from "@/components/list/ItemNameLink"
-import { deployPath, environmentEditPath } from "../constants"
+import { environmentEditPath } from "../constants"
 import { useEnvironmentAction } from "../hooks/useEnvironments"
 import type { EnvironmentDto, HostCapacityDto } from "../types"
-import { healthOf, pendingDeployItems, placementLabel, runningText, versionLabel } from "../view"
+import { environmentBlockedReason, healthOf, pendingDeployItems, placementLabel, runningText, versionLabel } from "../view"
 import { ContainerList } from "./card/ContainerList"
 import { EnvironmentActionsMenu, type EnvironmentMenuAction } from "./card/EnvironmentActionsMenu"
 import { EnvironmentCardFrame } from "./card/EnvironmentCardFrame"
+import { EnvironmentDeployProgress, listDeployMeta } from "./card/EnvironmentDeployProgress"
 import { EnvironmentStateDot } from "./card/EnvironmentStateDot"
 import { EnvironmentUsageSummary } from "./card/EnvironmentUsageSummary"
 import { PendingDeployNotice } from "./card/PendingDeployNotice"
@@ -25,7 +25,14 @@ import { DeployServerChangeDialog } from "./DeployServerChangeDialog"
 import { EnvironmentVersionBadge } from "./EnvironmentStatus"
 import { LogsDialog } from "./LogsDialog"
 
-export type CardIntent = { kind: "delete" | "move" | "history" | "compose" } | { kind: "deploy-started"; deployId: string }
+/** `deploy-started` (deploy iniciado no card) e `open-deploy` (Último deploy, Ver log) abrem o modal do deploy (OPE-247). */
+export type CardIntent = { kind: "delete" | "move" | "history" | "compose" } | { kind: "deploy-started" | "open-deploy"; deployId: string }
+
+/** Relógio do servidor na lista (`checkedAt`) e a diferença para o do navegador, para a barra do deploy. */
+export interface ListClock {
+    serverNow: string
+    skewMs: number
+}
 
 const SOURCE_LABEL = (env: EnvironmentDto) => (env.source.kind === "central" ? "Central" : env.source.kind === "managed" ? `Gerenciado v${env.source.composeVersion}` : env.source.git ? "Adotado" : "Adotado (sem git)")
 
@@ -35,20 +42,20 @@ const LAST_DEPLOY = {
     running: { icon: Loader2, text: "em andamento", className: "animate-spin text-primary" },
 } as const
 
-function LastDeploy({ env }: { env: EnvironmentDto }) {
+function LastDeploy({ env, onOpen }: { env: EnvironmentDto; onOpen: (deployId: string) => void }) {
     const last = env.lastDeploy
     if (!last) return <span>Nenhum deploy ainda</span>
     const status = LAST_DEPLOY[last.status]
     const Icon = status.icon
     return (
-        <Link href={deployPath(last.id)} className="inline-flex min-w-0 items-center gap-1.5 rounded-sm underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button type="button" onClick={() => onOpen(last.id)} className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-left underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <Icon className={`h-3.5 w-3.5 shrink-0 ${status.className}`} aria-hidden />
             <span className="truncate">
                 Último deploy {status.text} {formatDistanceToNow(new Date(last.startedAt), { addSuffix: true, locale: ptBR })}
                 {last.ref ? ` · ${last.ref}` : ""}
                 {last.commit ? ` @ ${last.commit.slice(0, 8)}` : ""}
             </span>
-        </Link>
+        </button>
     )
 }
 
@@ -61,6 +68,7 @@ export function EnvironmentCard({
     capacity = null,
     remoteServerName = null,
     deployedServerName = null,
+    clock = null,
     onIntent,
 }: {
     env: EnvironmentDto
@@ -73,6 +81,8 @@ export function EnvironmentCard({
     remoteServerName?: string | null
     /** Servidor onde o ambiente está implantado (a origem quando o servidor foi trocado). */
     deployedServerName?: string | null
+    /** Relógio da lista para a barra "Implantando" (sem ele, a barra usa o relógio do navegador). */
+    clock?: ListClock | null
     onIntent: (intent: CardIntent) => void
 }) {
     const router = useRouter()
@@ -81,8 +91,7 @@ export function EnvironmentCard({
     const [logs, setLogs] = useState<string | null>(null)
     const health = healthOf(env)
     const runOn = env.deployedOn?.runOn ?? env.runOn
-    const onPc = runOn === "pc" || env.buildOn === "pc"
-    const blocked = serverReason ?? (onPc && !pcAvailable ? "PC indisponível (túnel do Builder Machine fechado)" : null)
+    const blocked = environmentBlockedReason(env, pcAvailable, serverReason)
     const deploying = env.lastDeploy?.status === "running"
     const busy = action.isPending || deploying
     const notDeployed = !env.deployedOn ? "O ambiente ainda não foi implantado" : null
@@ -111,6 +120,8 @@ export function EnvironmentCard({
     ]
     const version = versionLabel(env)
     const running = runningText(env.services)
+    const progress = deploying && env.deployProgress ? env.deployProgress : null
+    const openDeploy = (deployId: string) => onIntent({ kind: "open-deploy", deployId })
 
     return (
         <>
@@ -141,6 +152,7 @@ export function EnvironmentCard({
                         <EnvironmentActionsMenu name={env.name} actions={actions} />
                     </>
                 }
+                progress={progress ? <EnvironmentDeployProgress meta={listDeployMeta(progress, clock?.serverNow ?? progress.startedAt, clock?.skewMs ?? 0)} onOpen={() => openDeploy(progress.deployId)} /> : null}
                 notice={
                     env.lastDeploy?.unclaimedVolumes?.volumes.length ? (
                         <UnclaimedVolumesNotice environmentId={env.id} target={{ deployId: env.lastDeploy.id, ...env.lastDeploy.unclaimedVolumes }} disabled={busy || Boolean(serverReason)} />
@@ -156,7 +168,7 @@ export function EnvironmentCard({
                 }
                 footer={
                     <>
-                        <LastDeploy env={env} />
+                        <LastDeploy env={env} onOpen={openDeploy} />
                         <span className="flex flex-wrap gap-x-3">
                             {runOn === "pc" && env.ports.length ? <span title="Repassadas do PC para o servidor">Portas liberadas: {env.ports.join(", ")}</span> : null}
                             {running ? <span>{running}</span> : null}

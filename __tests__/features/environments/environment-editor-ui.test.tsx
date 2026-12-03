@@ -47,6 +47,18 @@ vi.mock('@/features/environments/hooks/useEnvironmentServers', () => ({
   useInspectPrivateKey: () => ({ mutateAsync: vi.fn(async () => ({ type: 'ed25519', fingerprint: 'SHA256:abc', encrypted: false, comment: null })) }),
   useRevealServerSecret: () => ({ mutate: vi.fn(), isPending: false }),
 }))
+// O modal do deploy tem os próprios testes: aqui basta saber qual deploy ele abriu (OPE-247).
+vi.mock('@/features/environments/components/DeployDialog', () => ({
+  DeployDialog: ({ deployId, onClose }: { deployId: string | null; onClose: () => void }) =>
+    deployId ? (
+      <div data-testid="deploy-dialog">
+        {deployId}
+        <button type="button" onClick={onClose}>
+          Fechar modal
+        </button>
+      </div>
+    ) : null,
+}))
 vi.mock('@/features/environments/hooks/useEnvironmentCompose', () => ({
   useEnvironmentCompose: () => ({ isLoading: false, isError: false, data: undefined, refetch: vi.fn() }),
   useComposeRevision: () => ({ isLoading: false, isError: false, data: undefined }),
@@ -194,7 +206,7 @@ describe('página e seções', () => {
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
   })
 
-  it('Editar salvo fica na página: "Tudo salvo" e o aviso com Fazer deploy (abre a página do log)', async () => {
+  it('Editar salvo fica na página: "Tudo salvo" e o aviso com Fazer deploy (abre o modal do deploy na página, OPE-247)', async () => {
     mocks.save.mockImplementation((_values: unknown, options: { onSuccess: (saved: EnvironmentDto) => void }) => options.onSuccess(env({ updatedAt: '2026-11-27T12:00:00.000Z' })))
     mocks.action.mockImplementation((_input: unknown, options: { onSuccess: (result: { deployId: string }) => void }) => options.onSuccess({ deployId: 'd9' }))
     open()
@@ -206,7 +218,11 @@ describe('página e seções', () => {
     expect(mocks.push).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: /Fazer deploy/ }))
     expect(mocks.action).toHaveBeenCalledWith({ action: 'deploy' }, expect.anything())
-    expect(mocks.push).toHaveBeenCalledWith('/ambientes/deploys/d9')
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(screen.getByTestId('deploy-dialog').textContent).toContain('d9')
+    // Fechar o aviso "Salvo" não fecha o modal.
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar o aviso' }))
+    expect(screen.getByTestId('deploy-dialog').textContent).toContain('d9')
   })
 
   it('Cancelar com alterações pede para descartar; sem alterações volta direto', async () => {

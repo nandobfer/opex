@@ -79,6 +79,21 @@ export function navigateInPage(href: string): boolean {
     return true
 }
 
+/**
+ * Troca a query da página atual sem nova entrada no histórico (`replaceState` com estado `null`, como o
+ * `navigateInPage`) e avisa quem lê a URL. Ex.: tirar o `?deploy=` de entrada de `/ambientes` (OPE-247).
+ */
+export function replaceInPage(href: string): void {
+    const target = new URL(href, window.location.href)
+    window.history.replaceState(null, "", `${target.pathname}${target.search}${target.hash}`)
+    window.dispatchEvent(new Event(URL_FILTERS_CHANGE_EVENT))
+}
+
+/** A query atual (`?a=b` ou `""`), atualizada no Voltar e nas trocas feitas por `navigateInPage`/`replaceInPage`/filtros. */
+export function useLocationSearch(): string {
+    return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
+}
+
 function subscribe(onStoreChange: () => void): () => void {
     window.addEventListener("popstate", onStoreChange)
     window.addEventListener(URL_FILTERS_CHANGE_EVENT, onStoreChange)

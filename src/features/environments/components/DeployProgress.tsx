@@ -11,15 +11,18 @@ const DEPLOY_PROGRESS_TICK_MS = 250
 /** `meta` recebido com a diferença do relógio local para o do servidor, medida na chegada (`clockSkewMs`). */
 export type DeployProgressMeta = DeployMetaEvent & { skewMs: number }
 
-/** Barra da gaveta de deploy: tempo decorrido (do `startedAt` absoluto) sobre a duração estimada. */
-export function DeployProgress({ meta }: { meta: DeployProgressMeta }) {
+/**
+ * Barra do deploy: tempo decorrido (do `startedAt` absoluto) sobre a duração estimada. Usada no modal do deploy
+ * (rótulo "Deploy") e no card do ambiente ("Implantando", OPE-247), com o mesmo cálculo.
+ */
+export function DeployProgress({ meta, label = "Deploy" }: { meta: DeployProgressMeta; label?: string }) {
     const clientNow = useTickingNow(DEPLOY_PROGRESS_TICK_MS)
     const now = clientNow === null ? null : clientNow - meta.skewMs
-    if (now === null) return <UsageBar label="Deploy" percent={null} ariaLabel={DEPLOY_PROGRESS_ARIA_LABEL} tone="primary" />
+    if (now === null) return <UsageBar label={label} percent={null} ariaLabel={DEPLOY_PROGRESS_ARIA_LABEL} tone="primary" />
     const view = deployProgress({ startedAt: meta.startedAt, estimateMs: meta.estimateMs, initial: meta.initial, now })
     return (
         <UsageBar
-            label="Deploy"
+            label={label}
             percent={view.percent}
             ariaLabel={DEPLOY_PROGRESS_ARIA_LABEL}
             ariaValueText={view.ariaValueText}
