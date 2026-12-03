@@ -106,6 +106,11 @@ configureIaServer({
         const { customProviderUsages } = await import("@/features/ai/server/custom-provider-usages")
         return customProviderUsages(providerId)
     },
+    // OPE-251: no Opex o usuário final é o dono, então o identificador dos provedores customizados é o da instância.
+    async endUserId() {
+        const { instanceEndUserId } = await import("@/lib/instance-identity")
+        return instanceEndUserId()
+    },
 })
 
 export type ResolvedIntegration<Id extends IntegrationId = IntegrationId> = LibResolvedIntegration<IntegrationConfigMap[Id]> & { id: Id }

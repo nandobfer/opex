@@ -84,6 +84,25 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
 - **Teste**: `GET {baseUrl}/models` com cada chave em uso. 404 avisa (amarelo) e segue com a lista manual.
 - **Geração**: `@ai-sdk/openai-compatible`, pelo `prepareModel` (o provedor `custom-<slug>`), com failover
   entre as chaves em uso como os demais.
+- **Corpo da requisição (OPE-251, lib `v0.25.0`)**: seção "Corpo da requisição" no diálogo Adicionar/Editar, gravada no
+  cadastro (`ai_custom_providers`):
+  - **Parâmetros extras**: objeto JSON (até 8 KB, guardado como texto em `extraBodyJson`) mesclado no corpo de toda
+    geração; `model`, `messages`, `stream`, `stream_options`, `tools`, `tool_choice` e o campo do identificador ligado são
+    recusados. Os campos que o SDK monta com valor vencem; o extra vale onde o SDK não pôs valor. Não é lugar de segredo
+    (aparece no diálogo). Serve para valores fixos como `metadata.user_ip` ou região.
+  - **Identificador do usuário final** (`endUserId: { enabled, field }`, padrão `safety_identifier`): ligado, toda geração
+    leva `[field]: sha256(id)` em hex (64 caracteres), nunca o id cru. Exemplo: o **Kado** (`https://api.kado.so/v1`),
+    que recusa chaves comerciais sem um `safety_identifier` estável.
+  - **Quem é o usuário final no Opex**: o dono, então o id é o **da instância**. O runtime registra
+    `configureIaServer({ endUserId })` (`src/lib/integrations/runtime.ts`), que devolve `instanceEndUserId()`
+    (`src/lib/instance-identity.ts`): um UUID gravado uma vez na coleção `instance_identity` (`{ _id: "instance", endUserId }`,
+    upsert com `$setOnInsert`, E11000 relê) e guardado em memória. É o mesmo em qualquer agente ou feature (chat do Agente
+    Opex, motor Opex dos rotineiros, Secretário, `streamAi`), sobrevive a reinícios e trocas de chave e é diferente entre
+    instâncias (cada uma tem o seu banco, ex.: `opex` e `opex-alfredo`); a prévia usa o mesmo banco, então envia o mesmo
+    valor da instância dona. Sem o gancho, a lib usaria o id de reserva do provedor (UUID no cadastro).
+  - Os extras e o identificador não vão para log, auditoria (só `parametrosExtras: boolean` e o nome do campo), evento de
+    tempo real nem mensagem de erro. O "Testar conexão" continua só com `GET /models`. Desligado e sem extras, a
+    requisição é a de antes. Num 429 o rodízio troca de chave e não espera o `Retry-After`.
 - **Seletores**: o `AiProviderId` é a união dos fixos com `` `custom-${string}` `` (`aiProviderIdSchema`,
   `aiTextProviderIdSchema`, `aiProviderIdIn(lista)`, enum + padrão, que vira `pattern` no JSON Schema das
   ferramentas). **Lista compartilhada** (OPE-250): os seletores dos agentes e das features não montam lista fixa;
