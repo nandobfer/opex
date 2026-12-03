@@ -5,7 +5,7 @@ import { setSentinelCounters } from "./counters"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { DEVIATION_ANSWER_LABELS, SENTINEL_AUDIT_ENTITY, SENTINEL_UPDATED_EVENT } from "../constants"
-import { decisionAnswerText, decisionsFeedback, deviationsFeedback, humanReviewItems } from "../prompt"
+import { decidedEntries, decisionAnswerText, decisionsFeedback, decisionsReferenceText, deviationsFeedback, humanReviewItems } from "../prompt"
 import { canApply, canApproveDeviations, canReplanDeviations, decisionCounts, deviationCounts, implementBlock } from "../progress"
 import type { DecisionAnswerInput, DeviationAnswerInput } from "../schemas"
 import type { HumanReviewItem, PlanItem, ReviewHunk, SentinelReviewDto, SentinelTriageDto, SentinelWorkbenchDto, WorkbenchSentinelDto } from "../types"
@@ -22,11 +22,15 @@ const duration = (doc: { startedAt: Date; finishedAt: Date | null }) => (doc.fin
 const actorId = () => getLocalUser().id
 
 /** Contadores no próprio documento da mesa (motivo da espera em "Trabalhos em andamento"). */
-async function syncPending(workbenchId: string, pending: { decisions?: number; deviations?: number }): Promise<void> {
-    await setSentinelCounters(workbenchId, {
-        ...(pending.decisions !== undefined ? { pendingDecisions: pending.decisions } : {}),
-        ...(pending.deviations !== undefined ? { pendingDeviations: pending.deviations } : {}),
-    })
+async function syncPending(workbenchId: string, pending: { decisions?: number; deviations?: number }, planVersion?: number): Promise<void> {
+    await setSentinelCounters(
+        workbenchId,
+        {
+            ...(pending.decisions !== undefined ? { pendingDecisions: pending.decisions } : {}),
+            ...(pending.deviations !== undefined ? { pendingDeviations: pending.deviations } : {}),
+        },
+        planVersion,
+    )
 }
 
 export function toTriageDto(doc: ISentinelTriage): SentinelTriageDto {
@@ -43,6 +47,8 @@ export function toTriageDto(doc: ISentinelTriage): SentinelTriageDto {
         error: doc.error ?? null,
         threshold: doc.threshold,
         scorer: doc.scorer ?? null,
+        writer: doc.writer ?? null,
+        modelsUsed: doc.modelsUsed ?? null,
         items: doc.items ?? [],
         counts: decisionCounts(doc.items ?? []),
         coverage: { proposed: 0, discarded: 0, cut: 0, pathItems: 0, ...(doc.coverage ?? {}), unscored: (doc.items ?? []).filter((item) => item.score === null).length },
@@ -72,6 +78,8 @@ export function toReviewDto(doc: ISentinelReview): SentinelReviewDto {
         error: doc.error ?? null,
         threshold: doc.threshold,
         scorer: doc.scorer ?? null,
+        writer: doc.writer ?? null,
+        modelsUsed: doc.modelsUsed ?? null,
         hunks: doc.hunks ?? [],
         counts: deviationCounts(doc.hunks ?? []),
         coverage: { unscored: (doc.hunks ?? []).filter((hunk) => hunk.score === null).length, excludedFiles: doc.excludedFiles?.length ?? 0, unreadableFiles: doc.unreadableFiles ?? [] },
@@ -125,8 +133,28 @@ export async function getWorkbenchSentinel(workbenchId: string): Promise<Sentine
     return { triages: triages.map(toTriageDto), reviews: reviews.map(toReviewDto), humanReview }
 }
 
-/** Resumo para o `WorkbenchDto` (a mesa mostra a aba e os botões a partir dele). */
-export async function workbenchSentinelSummary(workbenchId: string, applies: boolean): Promise<WorkbenchSentinelDto> {
+/**
+ * Referência da conferência de desvios (OPE-248, regra 1): as decisões do dono na triagem concluída mais recente da
+ * versão aprovada (respondidas, recomendadas, reaproveitadas e "decididas em vN"), em texto. Vazio sem triagem ou na
+ * falha da leitura (a conferência segue só com o plano).
+ */
+export async function decidedReference(workbenchId: string, planVersion: number): Promise<string> {
+    try {
+        await sentinelDb()
+        const triage = await SentinelTriage.findOne({ workbenchId, planVersion, state: "done" }).sort({ createdAt: -1 }).select({ items: 1 }).lean()
+        if (!triage) return ""
+        // As triagens anteriores da mesa: a resposta reaproveitada ou aplicada vem da decisão de origem (F1).
+        const earlier = await SentinelTriage.find({ workbenchId }).select({ items: 1 }).lean()
+        const origins = new Map(earlier.map((entry) => [String(entry._id), entry.items ?? []]))
+        return decisionsReferenceText(decidedEntries(triage.items ?? [], origins))
+    } catch {
+        return ""
+    }
+}
+
+/** Resumo para o `WorkbenchDto` (a mesa mostra a aba e os botões a partir dele); `executions`: o que se aplica à central (OPE-248). */
+export async function workbenchSentinelSummary(workbenchId: string, executions: WorkbenchSentinelDto["executions"]): Promise<WorkbenchSentinelDto> {
+    const applies = executions.triage || executions.review
     try {
         await sentinelDb()
         const [triage, review] = await Promise.all([latestTriage(workbenchId), latestReview(workbenchId)])
@@ -134,11 +162,12 @@ export async function workbenchSentinelSummary(workbenchId: string, applies: boo
         const reviewCounts = review ? deviationCounts(review.hunks ?? []) : null
         return {
             applies,
+            executions,
             triage: triage ? { id: String(triage._id), planVersion: triage.planVersion, state: triage.state, outcome: triage.outcome ?? null, total: triageCounts!.total, pending: triageCounts!.pending, differs: triageCounts!.differs } : null,
             review: review ? { id: String(review._id), state: review.state, outcome: review.outcome ?? null, deviations: reviewCounts!.deviations, pending: reviewCounts!.pending, changed: reviewCounts!.changed } : null,
         }
     } catch {
-        return { applies, triage: null, review: null }
+        return { applies, executions, triage: null, review: null }
     }
 }
 
@@ -150,11 +179,13 @@ export async function implementBlockFor(workbenchId: string, planVersion: number
     return implementBlock(decisionCounts(triage.items ?? []))
 }
 
-async function assertStage(workbenchId: string, stage: "plan_review" | "sentinel_blocked"): Promise<{ taskCode: string }> {
-    const workbench = await AgenticWorkbench.findById(workbenchId).select({ stage: 1, taskCode: 1, pendingTurn: 1 }).lean()
+async function assertStage(workbenchId: string, stage: "plan_review" | "sentinel_blocked"): Promise<{ taskCode: string; planVersion: number }> {
+    const workbench = await AgenticWorkbench.findById(workbenchId).select({ stage: 1, taskCode: 1, pendingTurn: 1, "plans.version": 1 }).lean()
     if (!workbench) throw new DomainError(404, "Mesa de trabalho não encontrada", "WORKBENCH_NOT_FOUND")
     if (workbench.stage !== stage || workbench.pendingTurn) throw new DomainError(409, stage === "plan_review" ? "As decisões só podem ser respondidas com o plano pronto" : "Os desvios só podem ser respondidos com a mesa aguardando a decisão", "SENTINEL_NOT_AWAITING")
-    return { taskCode: workbench.taskCode }
+    // A versão vigente é a do último plano gravado (há mesas com versões repetidas, D11).
+    const planVersion = workbench.plans?.at(-1)?.version ?? 0
+    return { taskCode: workbench.taskCode, planVersion }
 }
 
 /** Responde uma decisão do plano (só a triagem mais recente, com a mesa em "Plano pronto"). */
@@ -164,7 +195,9 @@ export async function answerDecision(triageId: string, decisionId: string, input
     if (!triage) throw new DomainError(404, "Triagem não encontrada", "SENTINEL_TRIAGE_NOT_FOUND")
     const latest = await latestTriage(triage.workbenchId)
     if (!latest || String(latest._id) !== triageId || triage.state !== "done" || triage.outcome === "applied") throw new DomainError(409, "Esta triagem não é mais a vigente: atualize a mesa", "SENTINEL_TRIAGE_STALE")
-    const { taskCode } = await assertStage(triage.workbenchId, "plan_review")
+    const { taskCode, planVersion } = await assertStage(triage.workbenchId, "plan_review")
+    // F18: a triagem precisa ser da versão vigente — uma versão nova sem triagem deixa a anterior só para leitura.
+    if (triage.planVersion !== planVersion) throw new DomainError(409, "Esta triagem é de uma versão anterior do plano: atualize a mesa", "SENTINEL_TRIAGE_STALE")
     const items: PlanItem[] = triage.items ?? []
     const item = items.find((entry) => entry.decision?.id === decisionId)
     const decision = item?.decision
@@ -177,7 +210,8 @@ export async function answerDecision(triageId: string, decisionId: string, input
     const answer = { optionIds: decision.kind === "free" ? [] : input.optionIds, otherText: decision.kind === "free" ? null : input.otherText, freeText: decision.kind === "free" ? input.freeText : null, source: "owner" as const, answeredAt: new Date().toISOString() }
     const next = items.map((entry) => (entry.id === item.id ? { ...entry, decision: { ...decision, answer, status: "answered" as const } } : entry))
     await SentinelTriage.updateOne({ _id: triage._id }, { $set: { items: next } })
-    await syncPending(triage.workbenchId, { decisions: decisionCounts(next).pending })
+    // O contador só é gravado se a versão ainda é a da triagem (uma versão nova pode chegar no meio).
+    await syncPending(triage.workbenchId, { decisions: decisionCounts(next).pending }, triage.planVersion)
     await recordAudit({ userId: actorId(), entidade: SENTINEL_AUDIT_ENTITY, entidadeId: triageId, acao: AcaoAuditoria.ATUALIZAR, antes: { tarefa: taskCode, decisao: decision.question, resposta: before }, depois: { tarefa: taskCode, decisao: decision.question, resposta: decisionAnswerText({ ...decision, answer }) } })
     await publish(triage.workbenchId, "triage", triageId)
     return toTriageDto({ ...triage, items: next })

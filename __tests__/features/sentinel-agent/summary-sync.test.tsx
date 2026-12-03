@@ -16,7 +16,7 @@ vi.mock('@/lib/pusher/client', () => ({ acquireChannel: vi.fn(), releaseChannel:
 import { sentinelWorkbenchKey, useSentinelSummarySync } from '@/features/sentinel-agent/hooks/useSentinel'
 import type { WorkbenchSentinelDto } from '@/features/sentinel-agent/types'
 
-const summary = (pending: number): WorkbenchSentinelDto => ({ applies: true, triage: { id: 't1', planVersion: 1, state: 'done', outcome: 'review', total: 2, pending, differs: 0 }, review: null })
+const summary = (pending: number): WorkbenchSentinelDto => ({ applies: true, executions: { triage: true, review: true }, triage: { id: 't1', planVersion: 1, state: 'done', outcome: 'review', total: 2, pending, differs: 0 }, review: null })
 
 describe('useSentinelSummarySync', () => {
   it('invalida as avaliações da mesa quando o resumo muda, e só então', () => {

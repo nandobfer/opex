@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { diffCommand, hunkLines, parseUnifiedDiff } from '@/features/sentinel-agent/diff'
 import { headingBefore, itemHash, locateExcerpt, pathsIn } from '@/features/sentinel-agent/plan-items'
-import { buildJevScoreQuestions, levelToPercent, parseJevScore, parseTextScores } from '@/features/sentinel-agent/score'
-import { explainInstructions, explainPrompt, parseExplanations } from '@/features/sentinel-agent/prompt'
-import { EXPLAIN_HUNK_MAX } from '@/features/sentinel-agent/constants'
+import { buildJevScoreQuestions, levelToPercent, parseJevScore, parseTextScores, reasonOf } from '@/features/sentinel-agent/score'
+import { decidedEntries, decisionsReferenceText, explainInstructions, explainPrompt, parseExplanations, scoreInstructions } from '@/features/sentinel-agent/prompt'
+import { EXPLAIN_HUNK_MAX, REVIEW_SCORE_LEVELS, SCORE_LEVELS } from '@/features/sentinel-agent/constants'
 
 /** Itens do plano, trechos do diff e notas do Agente Sentinela (OPE-232). */
 
@@ -176,5 +176,88 @@ describe('OPE-238: explicação dos desvios pelo redator', () => {
     expect([...explanations.keys()]).toEqual(['H1'])
     expect(explanations.get('H1')!.changed).toBe('Passou a usar API_KEY=[segredo] na chamada.')
     expect(parseExplanations('não é json').explanations.size).toBe(0)
+  })
+})
+
+describe('OPE-248: a confer\u00eancia julga contra o que o dono decidiu', () => {
+  it('a nota da confer\u00eancia usa a escala pr\u00f3pria e diz que n\u00e3o estar no plano n\u00e3o \u00e9 motivo para nota alta (JEV)', () => {
+    const review = buildJevScoreQuestions({ topics: [], deviation: true })
+    expect(review.level).toMatchObject({ type: 'score', criteria: [...REVIEW_SCORE_LEVELS] })
+    expect((review.level as { instructions: string }).instructions).toContain('N\u00e3o estar escrito no plano N\u00c3O \u00e9 motivo para nota alta')
+    expect((review.inPlan as { instructions: string }).instructions).toContain('decorre do plano aprovado ou de uma decis\u00e3o do dono')
+  })
+
+  it('crit\u00e9rio 8: a triagem continua com a escala e a pergunta de antes', () => {
+    const triage = buildJevScoreQuestions({ topics: [], deviation: false })
+    expect(triage.level).toMatchObject({ criteria: [...SCORE_LEVELS], instructions: 'Quanto esta mudan\u00e7a precisa de uma decis\u00e3o humana do dono do produto antes de seguir? Escolha a situa\u00e7\u00e3o que melhor descreve o trecho.' })
+    expect(triage).not.toHaveProperty('inPlan')
+    expect(scoreInstructions({ topics: [], deviation: false, extra: '' })).not.toContain('DECIDIU')
+  })
+
+  it('a nota por modelo de texto da confer\u00eancia recebe o mesmo crit\u00e9rio e a escala pr\u00f3pria', () => {
+    const text = scoreInstructions({ topics: [], deviation: true, extra: '' })
+    expect(text).toContain('N\u00e3o estar escrito no plano N\u00c3O \u00e9 motivo para nota alta')
+    expect(text).toContain(REVIEW_SCORE_LEVELS[1])
+    expect(text).toContain('Decis\u00f5es do dono')
+  })
+
+  it('o motivo da nota da confer\u00eancia vem da escala da confer\u00eancia', () => {
+    expect(reasonOf(25, [], [], true)).toBe(REVIEW_SCORE_LEVELS[1])
+    expect(reasonOf(25, [])).toBe(SCORE_LEVELS[1])
+    expect(reasonOf(100, ['businessRule'], [], true)).toBe('Decisão nova cara de errar · Regra de negócio')
+  })
+
+  const item = (overrides: Record<string, unknown>) => ({ excerpt: 'Trecho  do\nplano', summary: 'Resumo', decision: null, decidedIn: null, ...overrides }) as Parameters<typeof decidedEntries>[0][number]
+
+  it('as decis\u00f5es da triagem viram a refer\u00eancia (respondidas, recomendadas, reaproveitadas e decididas em vN)', () => {
+    const answered = { id: 'd1', question: 'Qual escopo?', context: null, kind: 'single', options: [{ id: 'o1', label: 'api:v1:x', description: null }], recommendedIds: ['o1'], answer: { optionIds: ['o1'], otherText: null, freeText: null, source: 'owner', answeredAt: null }, status: 'answered', reusedFrom: null }
+    const entries = decidedEntries([item({ decision: answered }), item({ decidedIn: 1, summary: 'Bot\u00e3o na tela' }), item({ decision: { ...answered, answer: null, status: 'pending' } }), item({})])
+    expect(entries).toEqual([
+      { question: 'Qual escopo?', answer: 'api:v1:x', excerpt: 'Trecho do plano' },
+      { question: 'Bot\u00e3o na tela', answer: 'decidido no plano v1', excerpt: 'Trecho do plano' },
+    ])
+    expect(decisionsReferenceText(entries)).toBe('- Qual escopo? \u2192 api:v1:x (trecho: "Trecho do plano")\n- Bot\u00e3o na tela \u2192 decidido no plano v1 (trecho: "Trecho do plano")')
+    expect(decisionsReferenceText([])).toBe('')
+  })
+
+  it('a refer\u00eancia \u00e9 cortada no teto, com a contagem do que ficou de fora', () => {
+    const many = Array.from({ length: 10 }, (_, index) => ({ question: `Pergunta ${index}`, answer: 'x'.repeat(40), excerpt: '' }))
+    const text = decisionsReferenceText(many, 200)
+    expect(text.length).toBeLessThan(260)
+    expect(text).toMatch(/\u2026 \(\d+ decis\u00e3o\(\u00f5es\) cortada\(s\)\)$/)
+  })
+
+  it('a explica\u00e7\u00e3o recebe as decis\u00f5es e s\u00f3 diz "O plano n\u00e3o falava disso." quando nada cobre a mudan\u00e7a', () => {
+    const prompt = explainPrompt({ taskTitle: 'T', plan: 'P', decisions: '- Qual escopo? \u2192 api:v1:x', hunks: [] })
+    expect(prompt).toContain('# Decis\u00f5es do dono\n- Qual escopo? \u2192 api:v1:x')
+    expect(explainPrompt({ taskTitle: 'T', plan: 'P', hunks: [] })).toContain('# Decis\u00f5es do dono\n(nenhuma)')
+    const instructions = explainInstructions('')
+    expect(instructions).toContain('Decorre da decis\u00e3o')
+    expect(instructions).toContain('S\u00f3 quando nem o plano nem as decis\u00f5es falam disso')
+  })
+})
+
+describe('OPE-248 (F1): a refer\u00eancia usa a decis\u00e3o que o dono respondeu na origem', () => {
+  const options = [{ id: 'o1', label: 'A', description: null }, { id: 'o2', label: 'B', description: null }]
+  const origin = { id: 'd-v1', question: 'Qual formato?', context: null, kind: 'single', options, recommendedIds: ['o1'], answer: { optionIds: ['o1'], otherText: null, freeText: null, source: 'owner', answeredAt: null }, status: 'answered', reusedFrom: null } as const
+  const v1 = { excerpt: 'Exportar em A', summary: 'Formato', hash: 'h1', decision: origin, decidedIn: null }
+  const origins = new Map([['tr1', [v1]]])
+
+  it('reaproveitada num card com op\u00e7\u00f5es em outra ordem: vale a resposta da origem (A), n\u00e3o a op\u00e7\u00e3o de mesmo id no card novo', () => {
+    // Triagem antiga (antes da corre\u00e7\u00e3o): o card novo inverteu as op\u00e7\u00f5es e copiou o id `o1`.
+    const reused = { ...origin, id: 'd-v2', options: [{ id: 'o1', label: 'B', description: null }, { id: 'o2', label: 'A', description: null }], answer: { ...origin.answer, source: 'reused' }, status: 'reused', reusedFrom: { triageId: 'tr1', planVersion: 1 } }
+    const entries = decidedEntries([{ excerpt: 'Exportar em A', summary: 'Formato', hash: 'h1', decision: reused, decidedIn: null }] as never, origins as never)
+    expect(entries).toEqual([{ question: 'Qual formato?', answer: 'A', excerpt: 'Exportar em A' }])
+  })
+
+  it('item "decidido em v1" com o v\u00ednculo leva a pergunta e a resposta da decis\u00e3o de origem', () => {
+    const applied = { excerpt: 'Bot\u00e3o Exportar', summary: 'Bot\u00e3o', hash: 'h9', decision: null, decidedIn: 1, decidedFrom: { triageId: 'tr1', decisionId: 'd-v1' } }
+    expect(decidedEntries([applied] as never, origins as never)).toEqual([{ question: 'Qual formato?', answer: 'A', excerpt: 'Bot\u00e3o Exportar' }])
+  })
+
+  it('item antigo sem o v\u00ednculo (ou origem ausente) continua s\u00f3 com a vers\u00e3o', () => {
+    const legacy = { excerpt: 'x', summary: 'Bot\u00e3o', decision: null, decidedIn: 1 }
+    expect(decidedEntries([legacy] as never, origins as never)).toEqual([{ question: 'Bot\u00e3o', answer: 'decidido no plano v1', excerpt: 'x' }])
+    expect(decidedEntries([{ ...legacy, decidedFrom: { triageId: 'sumiu', decisionId: 'd' } }] as never, origins as never)[0]!.answer).toBe('decidido no plano v1')
   })
 })

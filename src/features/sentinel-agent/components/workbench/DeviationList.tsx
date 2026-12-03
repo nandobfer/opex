@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils"
 import { CoverageNotice, ModelSwitchesNote, SentinelProgress } from "./DecisionList"
 import { DEVIATION_CARD_CLASS, DeviationCard } from "./DeviationCard"
 import { DEVIATION_EXPLANATION_CLASS } from "./DeviationExplanation"
+import { EvaluationMeta } from "./EvaluationMeta"
 import { scoreTone } from "./SentinelBadges"
 
 /** Skeleton com a estrutura da lista de desvios: topo e cards com a explicação e as opções (OPE-238; sem código desde a OPE-249). */
@@ -19,6 +20,7 @@ export function DeviationListSkeleton() {
         <div className="space-y-3" data-testid="sentinel-deviations-skeleton">
             <div className="space-y-2 rounded-lg border p-3">
                 <Skeleton className="h-4 w-56" />
+                <Skeleton className="h-3 w-64" />
                 <Skeleton className="h-1.5 w-full" />
             </div>
             {[0, 1].map((index) => (
@@ -65,17 +67,18 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
     // Todos os arquivos da rodada: o motivo de um trecho pode citar outro arquivo do diff (OPE-249).
     const files = [...new Set([...review.hunks.map((hunk) => hunk.file), ...review.coverage.unreadableFiles])]
     return (
-        <section className="space-y-3" aria-label="Desvios do plano aprovado">
+        <section className="space-y-3" aria-label="Desvios do que o dono decidiu">
             <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
                 <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
                     <ShieldCheck className="h-4 w-4 text-primary" aria-hidden /> Agente Sentinela · {review.scope === "fix" ? "correção" : "implementação"}
                     {review.outcome && <span className="text-xs font-normal text-muted-foreground">· {REVIEW_OUTCOME_LABELS[review.outcome]}</span>}
                     <span className="text-xs font-normal text-muted-foreground">· modo {DEVIATION_MODE_LABELS[review.mode].label}</span>
                 </p>
+                <EvaluationMeta execution="review" evaluation={review} />
                 {counts.deviations > 0 ? (
                     <SentinelProgress done={counts.deviations - counts.pending} total={counts.deviations} label="decididos" />
                 ) : (
-                    <p className="text-xs text-muted-foreground">Nenhum desvio do plano aprovado ({counts.hunks} trecho(s) avaliado(s){review.truncated ? ", diff grande agrupado por arquivo" : ""}).</p>
+                    <p className="text-xs text-muted-foreground">Nenhum desvio do que você decidiu ({counts.hunks} trecho(s) avaliado(s){review.truncated ? ", diff grande agrupado por arquivo" : ""}).</p>
                 )}
                 <CoverageNotice note={reviewCoverageNote(review.coverage, review.truncated)} />
                 <ModelSwitchesNote switches={review.modelSwitches ?? []} />

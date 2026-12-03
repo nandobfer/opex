@@ -57,10 +57,31 @@ export async function runSentinelChain<R>(part: SentinelModelPart, chain: readon
     )
     if (run.result.ok) {
         usage.chainStart = { ...(usage.chainStart ?? {}), [part]: start + run.index }
+        // Modelos que de fato responderam nesta avaliação (F6), na ordem em que entraram.
+        const label = modelRefLabel(run.choice)
+        const used = (usage.used ??= {})
+        const list = (used[part] ??= [])
+        if (!list.includes(label)) list.push(label)
         return { value: run.result.value, call: run.choice }
     }
     if (chain.length > 1) throw new Error(`${CHAIN_EXHAUSTED_MESSAGE} (${reasonOf(run.result.error)})`)
     throw run.result.error
+}
+
+/**
+ * Soma o custo, as trocas e os modelos usados de uma avaliação noutra (a calibração, F3), sem levar o ponto de
+ * partida da corrente: cada avaliação recomeça pelo modelo principal.
+ */
+export function mergeUsage(into: SentinelUsage, from: SentinelUsage): void {
+    into.costUsd += from.costUsd
+    for (const change of from.switches ?? []) {
+        const switches = (into.switches ??= [])
+        if (!switches.some((known) => known.part === change.part && known.from === change.from && known.to === change.to)) switches.push(change)
+    }
+    for (const [part, labels] of Object.entries(from.used ?? {}) as [SentinelModelPart, string[]][]) {
+        const list = ((into.used ??= {})[part] ??= [])
+        for (const label of labels) if (!list.includes(label)) list.push(label)
+    }
 }
 
 /** Aviso da troca na Saída da IA (o mesmo texto dos outros agentes). */

@@ -4,7 +4,7 @@
  * dentro de ```json) e as linhas de situação do diff e da nota pelo JEV.
  */
 
-import { modelRefLabel, sentinelModelChain, type SentinelModelPart, type SentinelSettings } from "./schemas"
+import { modelRefLabel, sentinelModelChain, type SentinelModelPart, type SentinelRunSettings } from "./schemas"
 
 /** Destino do texto ao vivo (a mesa liga ao barramento; calibração e testes não passam nada). */
 export type SentinelTextSink = (text: string) => void
@@ -56,10 +56,19 @@ export function sentinelTurnTitle(input: { kind: "triage"; planVersion: number |
     return `${SENTINEL_AGENT_LABEL} · conferência de desvios${input.fix ? " (correção)" : ""}`
 }
 
-/** Modelo principal da parte (cabeçalho do turno); sem configuração, `null`. */
-export function sentinelTurnModel(settings: SentinelSettings | null | undefined, part: SentinelModelPart): string | null {
+/** Modelo principal da parte da execução (cabeçalho do turno); sem configuração, `null`. */
+export function sentinelTurnModel(settings: Pick<SentinelRunSettings, SentinelModelPart> | null | undefined, part: SentinelModelPart): string | null {
     const first = settings ? sentinelModelChain(settings, part)[0] : undefined
     return first ? modelRefLabel(first) : null
+}
+
+/**
+ * Execução ligada na central mas indisponível (modelos sem configuração ou desconectados; OPE-248): a mesa segue sem
+ * ela e avisa o dono na Saída da IA.
+ */
+export function sentinelUnavailableNotice(execution: "triage" | "review", reason: string): string {
+    const label = execution === "triage" ? "a triagem do plano" : "a conferência de desvios"
+    return `${SENTINEL_AGENT_LABEL}: ${label} está ligada, mas indisponível (${reason.replace(/\.$/, "")}); a mesa seguiu sem ela.`
 }
 
 /** Desfecho do fim do turno a partir do resultado da avaliação (interrompida quando a mesa abortou). */

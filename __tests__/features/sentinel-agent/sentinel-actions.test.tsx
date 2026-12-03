@@ -21,8 +21,8 @@ import type { WorkbenchSentinelDto } from '@/features/sentinel-agent/types'
 const workbench = (sentinel: WorkbenchSentinelDto | null, stage = 'plan_review'): WorkbenchDto =>
   ({ id: 'w1', taskId: 't1', stage, runState: 'idle', plans: [{ version: 1 }, { version: 2 }], sentinel }) as unknown as WorkbenchDto
 
-const triage = (pending: number, differs: number): WorkbenchSentinelDto => ({ applies: true, triage: { id: 'tr2', planVersion: 2, state: 'done', outcome: 'review', total: 3, pending, differs }, review: null })
-const review = (changed: number, pending = 0): WorkbenchSentinelDto => ({ applies: true, triage: null, review: { id: 'r1', state: 'done', outcome: 'blocked', deviations: 2, pending, changed } })
+const triage = (pending: number, differs: number): WorkbenchSentinelDto => ({ applies: true, executions: { triage: true, review: true }, triage: { id: 'tr2', planVersion: 2, state: 'done', outcome: 'review', total: 3, pending, differs }, review: null })
+const review = (changed: number, pending = 0): WorkbenchSentinelDto => ({ applies: true, executions: { triage: true, review: true }, triage: null, review: { id: 'r1', state: 'done', outcome: 'blocked', deviations: 2, pending, changed } })
 
 describe('ações do Sentinela em "Plano pronto"', () => {
   it('com pendência: o progresso aparece e "Aplicar" (ícone) fica bloqueado com o motivo', () => {
@@ -55,7 +55,7 @@ describe('ações do Sentinela em "Plano pronto"', () => {
   })
 
   it('triagem de versão anterior não governa a barra', () => {
-    const stale = { applies: true, triage: { ...triage(1, 0).triage!, planVersion: 1 }, review: null }
+    const stale = { applies: true, executions: { triage: true, review: true }, triage: { ...triage(1, 0).triage!, planVersion: 1 }, review: null }
     render(<SentinelActions workbench={workbench(stale)} actions={['sentinel-apply']} />)
     expect(screen.queryByTestId('sentinel-actions')).toBeNull()
   })
@@ -92,7 +92,7 @@ describe('ações do Sentinela em "Desvios para decidir"', () => {
 })
 
 describe('OPE-235: triagem que falhou em "Plano pronto"', () => {
-  const failed = (planVersion = 2): WorkbenchSentinelDto => ({ applies: true, triage: { id: 'tr2', planVersion, state: 'failed', outcome: 'failed', total: 0, pending: 0, differs: 0 }, review: null })
+  const failed = (planVersion = 2): WorkbenchSentinelDto => ({ applies: true, executions: { triage: true, review: true }, triage: { id: 'tr2', planVersion, state: 'failed', outcome: 'failed', total: 0, pending: 0, differs: 0 }, review: null })
   const planActions = ['implement', 'revise-plan', 'sentinel-apply', 'sentinel-retriage'] as const
 
   it('mostra "Tentar a triagem novamente" e o clique pede a ação sem confirmação', () => {

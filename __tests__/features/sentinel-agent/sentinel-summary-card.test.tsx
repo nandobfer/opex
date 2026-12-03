@@ -61,6 +61,7 @@ const review = (hunks: ReviewHunk[], patch: Partial<SentinelReviewDto> = {}): Se
   error: null,
   threshold: 70,
   scorer: 'jev/jev-latest',
+  writer: null,
   hunks,
   counts: { hunks: hunks.length, deviations: hunks.length, flagged: 0, pending: 0, kept: hunks.length, changed: 0 },
   coverage: { unscored: 0, excludedFiles: 0, unreadableFiles: [] },

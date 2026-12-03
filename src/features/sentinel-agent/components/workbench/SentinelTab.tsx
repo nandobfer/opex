@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import type { WorkbenchDto } from "@/features/agentic/types"
+import { SENTINEL_EXECUTION_LABELS } from "../../constants"
 import { useWorkbenchSentinel } from "../../hooks/useSentinel"
 import { decisionsInteractive, deviationsInteractive } from "../../workbench-gate"
 import { DecisionList, DecisionListSkeleton } from "./DecisionList"
@@ -64,8 +65,9 @@ export function SentinelTab({ workbench }: { workbench: WorkbenchDto }) {
             <OptionTabs<Section>
                 aria-label="O que o Agente Sentinela avaliou"
                 options={[
-                    { value: "plan", label: `Decisões do plano (${triages.length})`, disabled: !triages.length },
-                    { value: "deviations", label: `Desvios (${reviews.length})`, disabled: !reviews.length },
+                    // OPE-248: cada aba identifica a execução; o modelo e o limiar ficam no topo da avaliação (EvaluationMeta).
+                    { value: "plan", label: `${SENTINEL_EXECUTION_LABELS.triage} (${triages.length})`, disabled: !triages.length },
+                    { value: "deviations", label: `${SENTINEL_EXECUTION_LABELS.review} (${reviews.length})`, disabled: !reviews.length },
                 ]}
                 value={section === "plan" && !triages.length ? "deviations" : section === "deviations" && !reviews.length ? "plan" : section}
                 onChange={setSection}

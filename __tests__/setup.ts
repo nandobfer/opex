@@ -53,7 +53,8 @@ vi.mock('@/features/architect-agent/server/workflow-hook', () => ({
 // segue idêntico ao anterior); os testes do Sentinela redefinem este mock.
 vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
   sentinelApplies: vi.fn(async () => false),
-  sentinelPolicyFor: vi.fn(async () => null),
+  sentinelExecutionFor: vi.fn(async () => ({ status: 'off' })),
+  sentinelExecutionsFor: vi.fn(async () => ({ triage: false, review: false })),
   runPlanTriage: vi.fn(),
   runDeviationReview: vi.fn(),
   approveDeviations: vi.fn(),
@@ -68,7 +69,7 @@ vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
   restoreTriage: vi.fn(async () => undefined),
   restoreForCancelledWait: vi.fn(async () => undefined),
   clearPendingDecisions: vi.fn(async () => undefined),
-  workbenchSentinelSummary: vi.fn(async (_id: string, applies: boolean) => ({ applies, triage: null, review: null })),
+  workbenchSentinelSummary: vi.fn(async (_id: string, executions: { triage: boolean; review: boolean }) => ({ applies: executions.triage || executions.review, executions, triage: null, review: null })),
 }))
 
 // O Framer Motion usa as animações nativas do happy-dom: quando um componente desmonta no meio

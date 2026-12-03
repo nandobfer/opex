@@ -29,7 +29,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
 
 import { generateText, sentinelTimeoutMessage, UNFINISHED_RESPONSE_MESSAGE, type SentinelCall } from '@/features/sentinel-agent/server/generate'
 import { scoreEntries } from '@/features/sentinel-agent/server/scorer'
-import { hideModelBlocks, sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, stepClosing, stepOpening, stepProgress, statusLine } from '@/features/sentinel-agent/output'
+import { hideModelBlocks, sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, sentinelUnavailableNotice, stepClosing, stepOpening, stepProgress, statusLine } from '@/features/sentinel-agent/output'
 import { DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
 
 const call = (provider: string, model: string, onText?: (text: string) => void): SentinelCall => ({ provider: provider as SentinelCall['provider'], model, variant: null, timeoutSeconds: 30, origin: 'sentinel-agent', jevFeature: 'sentinel-agent-score', subject: 't1', ...(onText ? { onText } : {}) })
@@ -156,8 +156,13 @@ describe('cabeçalho e fim do turno', () => {
   it('títulos, modelo principal e desfecho', () => {
     expect(sentinelTurnTitle({ kind: 'triage', planVersion: 3 })).toBe('Agente Sentinela · triagem do plano v3')
     expect(sentinelTurnTitle({ kind: 'review', fix: true })).toBe('Agente Sentinela · conferência de desvios (correção)')
-    const settings = { ...DEFAULT_SENTINEL_SETTINGS, writer: { provider: 'anthropic' as const, model: 'claude-haiku', variant: null, fallbacks: [] } }
+    const settings = { ...DEFAULT_SENTINEL_SETTINGS.triage, writer: { provider: 'anthropic' as const, model: 'claude-haiku', variant: null, fallbacks: [] } }
     expect(sentinelTurnModel(settings, 'writer')).toBe('anthropic/claude-haiku')
+    expect(sentinelTurnModel(settings, 'scorer')).toBeNull()
+  })
+
+  it('OPE-248: aviso da execução ligada mas indisponível', () => {
+    expect(sentinelUnavailableNotice('review', 'Conecte o provedor.')).toBe('Agente Sentinela: a conferência de desvios está ligada, mas indisponível (Conecte o provedor); a mesa seguiu sem ela.')
     expect(sentinelTurnModel(null, 'writer')).toBeNull()
     expect(sentinelTurnOutcome('review', false)).toBe('succeeded')
     expect(sentinelTurnOutcome('failed', false)).toBe('failed')

@@ -21,8 +21,8 @@ Sentinela desligado (padrão) o fluxo da mesa é idêntico ao anterior.
 | Id no catálogo de agentes | `sentinela` (`AgentId`) |
 | Aba de `/integracoes/ia` | `agente-sentinela` |
 | Feature em `ai_feature_settings` | `sentinel-agent` |
-| Origens de consumo | `sentinel-agent`, `sentinel-agent-calibration` |
-| Feature do JEV (`ai_usage_logs`) | `sentinel-agent-score`, `sentinel-agent-calibration` |
+| Origens de consumo | `sentinel-agent-triage`, `sentinel-agent-review` (por execução, OPE-248), `sentinel-agent-calibration`; `sentinel-agent` = histórico de antes da separação |
+| Feature do JEV (`ai_usage_logs`) | `sentinel-agent-triage-score`, `sentinel-agent-review-score`, `sentinel-agent-calibration`; `sentinel-agent-score` = histórico |
 | Entidade de auditoria | `AgenteSentinela` |
 | Memórias / identidade Engramind | nenhuma |
 | Eventos | `sentinel-updated`, `sentinel-calibration-updated` |
@@ -124,6 +124,81 @@ card de reserva (`fallbackCard`). A tela (`DecisionCard`, `AgentQuestionOptions`
   não o altera. O critério de conferir o botão em 360/390/≥ 1024 px vai junto para a OPE-245.
 - **Dado já gravado:** a triagem do OPE-241 continua com os cards de resposta livre (sem correção de dados); uma
   nova versão do plano gera triagem nova.
+
+## Execuções separadas (OPE-248, dono em 03/12/2026)
+
+O Sentinela continua **um agente só** (mesma página, aba da mesa, métricas, coleções e eventos), mas as duas execuções —
+**triagem do plano** (`triage`, pós planejamento) e **conferência de desvios** (`review`, pós implementação) — têm
+configuração própria, e a conferência passou a julgar o diff contra **o que o dono decidiu**. Pedido: "está parando muito e
+muita coisa vindo com 100% só porque inicialmente não estava no plano (mas eu já aprovei, então deveria entender como
+decisão tomada)". A triagem não mudou de comportamento (escala `SCORE_LEVELS`, cards, recomendações, `isPlanDecision`,
+reaproveitamento).
+
+- **D1 — seções.** A aba de `/integracoes/ia?aba=agente-sentinela` tem **Geral | Triagem do plano | Conferência de
+  desvios | Padrão das centrais | Calibração**. Geral: ativação do agente, instruções gerais e disponibilidade. Cada
+  execução (`SentinelExecutionSection`): liga/desliga e limiar (que **são** o padrão global das centrais daquela execução,
+  `defaults.triage`/`defaults.review`), redator + fallbacks, nota + fallbacks, tempo máximo (20–900 s), instruções próprias
+  e a disponibilidade da execução. Padrão das centrais: modo dos desvios, "Aprovar sozinho" e temas/caminhos obrigatórios.
+  O erro ao salvar leva à seção com problema (`sectionWithErrors`).
+- **D2 — instruções por execução**: texto opcional somado depois das gerais (`executionRunSettings`).
+- **D3 — central.** Padrão global / Personalizar continua; dentro de Personalizar, cada execução tem o próprio Padrão
+  global / Personalizar (`ExecutionPolicyFields`, `centralSentinelSchema.triage|review.inherit`). Personalizar a triagem
+  não obriga a personalizar a conferência.
+- **D6 — limiar da conferência em slider** (pedido na prévia): na seção Conferência de desvios e no Personalizar da
+  conferência na central, o limiar é o `Slider` do app (o mesmo do rigor do Agente Mentor), de 0 a 100% em degraus de 5,
+  com as marcas 0/25/50/75/100% clicáveis e o valor ao lado do título (`SentinelThresholdSlider`). O limiar da triagem
+  continua campo de número. O schema não muda (inteiro de 0 a 100): um limiar salvo fora do degrau (ex.: 73%) aparece como
+  está e, ao mexer, vai para o degrau seguinte (75%).
+- **D4 — consumo por execução**: origens `sentinel-agent-triage`/`sentinel-agent-review` e features do JEV
+  `sentinel-agent-triage-score`/`sentinel-agent-review-score` (`SENTINEL_EXECUTION_CONSUMPTION_ORIGINS`/`_JEV_FEATURES`). A
+  explicação dos desvios consome como conferência. `sentinel-agent`/`sentinel-agent-score` ficam como histórico ("antes da
+  separação"); a Visão geral mostra o custo de texto de cada execução.
+- **D5 — tabela da conferência**: nota ≥ limiar com cobertura **incerta** (0,3–0,7) e **sem categoria sensível**
+  (`SENSITIVE_CATEGORIES`, hoje as 7) vira `flag` (Revisão humana, não para). Continuam `deviation`: não coberto (< 0,3),
+  incerto com categoria sensível, tema/caminho obrigatório (D9) e nota sem previsão (`null`).
+
+Regras:
+
+- **Nada de herança escondida**: o motor recebe só `SentinelRunSettings` (modelos, prazo e instruções da execução) e
+  `SentinelRunPolicy` (com o limiar da execução). Trocar o modelo, o limiar ou desligar uma execução não muda a outra.
+- **Ativação** (`sentinelExecutionFor`, `server/settings.ts`, nunca lança): `off` (agente desligado, política da central
+  desligada ou execução desligada), `unavailable` (ligada, mas redator ou nota sem modelo/desconectado) ou `ready`. Triagem
+  fora de `ready`: o plano vai a Plano pronto sem cards. Conferência fora de `ready`: segue para o Adversário/prévia/PR. Com
+  `unavailable`, a Saída da IA recebe o aviso `warn` "Agente Sentinela: a triagem do plano está ligada, mas indisponível
+  (motivo); a mesa seguiu sem ela." (ou "a conferência de desvios", `sentinelUnavailableNotice`). As duas desligadas
+  equivalem ao Sentinela desligado na central (a aba da mesa some se nada foi avaliado).
+- **Avaliação gravada continua valendo**: desligar uma execução não descarta a triagem ou a conferência já gravada; a
+  trava D7 olha o registro da triagem, e "Tentar a triagem novamente" só aparece com a triagem ativa
+  (`WorkbenchSentinelDto.executions.triage`).
+- **Compatibilidade (critério 7)**, na leitura, sem migração: a configuração única antiga (`writer`, `scorer`,
+  `timeoutSeconds`, `defaults.threshold`) vale para as duas execuções, ligadas e com o mesmo limiar (`withSentinelDefaults`);
+  a central que personalizava o limiar único personaliza as duas com ele, e a que herdava herda (`withCentralSentinelDefaults`).
+  Ao salvar, os campos antigos são gravados junto, espelhando a triagem (`legacySentinelFields`), para uma instância sem a
+  OPE-248 no mesmo banco (prévia) continuar lendo a configuração. **Limite**: uma central salva com a OPE-248 não tem
+  mais o `threshold` único; a versão anterior a lê como "Padrão global".
+- **Limiares**: a triagem mantém o limiar atual; a conferência nasce com o mesmo valor. Trocar um limiar não recalcula
+  avaliações gravadas (cada uma guarda o `threshold` com que foi julgada).
+
+### Conferência contra o que foi decidido
+
+1. **Referência** = plano aprovado **mais** as decisões do dono na triagem concluída mais recente da versão aprovada
+   (`decidedReference` em `server/decisions.ts`: respondidas, recomendadas pré-selecionadas, reaproveitadas e itens
+   "decididos em vN"). A resposta vem sempre da **decisão de origem**: a reaproveitada guarda a pergunta e as opções da
+   origem (os ids da resposta numeram aquelas opções, mesmo que o card novo viesse em outra ordem), e o item "decidido em
+   vN" guarda `decidedFrom { triageId, decisionId }` e leva à referência a pergunta e a resposta da origem; item antigo
+   sem o vínculo fica como "decidido no plano vN" (revisão adversária, F1), em texto `- pergunta → resposta (trecho: "…")` cortado em `DECISIONS_REFERENCE_MAX = 8.000`
+   (`decidedEntries`/`decisionsReferenceText`). Sem triagem da versão, a referência é só o plano ("(nenhuma)"). Vai ao
+   estado do JEV (`decisoesDoDono`), ao contexto do modelo de texto (`# Decisões do dono`) e ao pedido da explicação.
+2. **Nota da conferência** com escala própria (`REVIEW_SCORE_LEVELS`): sem julgamento; **decorre do que foi aprovado**
+   (nomes, código auxiliar, testes do pedido, ajustes de tela, validações e mensagens); mudança local não descrita que segue
+   um padrão e não muda o aprovado; **decisão nova** que muda o comportamento aprovado; **decisão nova cara** (regra de
+   negócio, contrato público, permissão, cobrança, modelo de dados ou teste enfraquecido). A pergunta diz que **não estar
+   escrito no plano não é motivo para nota alta**. `inPlan` (mesmo campo, 0–1) passou a ser "decorre do plano aprovado ou de
+   uma decisão do dono, mesmo sem estar escrita literalmente?". Rótulos: "Coberto pelo plano ou pelas decisões", "Não
+   decidido pelo dono", "Cobertura incerta", "Cobertura desconhecida".
+3. **Explicação** (regra 4): o redator recebe as decisões; quando a mudança decorre de decisão respondida, `planned` diz
+   "Decorre da decisão: …"; "O plano não falava disso." só quando nem o plano nem as decisões cobrem a mudança.
+4. Sem mudança: o escopo da correção do Adversário (`sinceSha`) e os trechos já aprovados (`carried`, por hash).
 
 ## Fluxo
 
@@ -272,14 +347,16 @@ Revisão adversária da OPE-232 (rodada 1):
 
 **Plano:** nota ≥ limiar **ou** tema/caminho obrigatório ⇒ virou card de decisão.
 
-**Desvio** (por trecho do diff):
+**Desvio** (por trecho do diff; limiar da conferência, OPE-248):
 
 | Situação | Classificação |
 |---|---|
 | Nota < limiar | `ok` — segue |
-| Nota ≥ limiar e "previsto no plano" > 0,7 | `flag` — só sinaliza (Revisão humana) |
-| Nota ≥ limiar e previsto < 0,3 | `deviation` |
-| Nota ≥ limiar e previsão incerta (0,3–0,7) | `deviation` |
+| Nota ≥ limiar e "coberto pelo decidido" > 0,7 | `flag` — só sinaliza (Revisão humana) |
+| Nota ≥ limiar e cobertura < 0,3 | `deviation` |
+| Nota ≥ limiar, cobertura incerta (0,3–0,7) e sem categoria sensível (D5) | `flag` |
+| Nota ≥ limiar, cobertura incerta e categoria sensível | `deviation` |
+| Nota ≥ limiar e sem resposta à cobertura (`null`) | `deviation` |
 | Tema/caminho obrigatório (D9) | `deviation`, mesmo previsto e com nota baixa |
 | Hash já aprovado nesta mesa | `carried` — não para |
 
@@ -296,9 +373,10 @@ Duas opções, escolhidas na configuração:
   0/25/50/75/100% pelo **valor esperado** das probabilidades; `noul` atômicas por categoria
   (`permission`, `dataModel`, `publicContract`, `weakenedTest`, `billing`, `newDependency`,
   `businessRule`); uma `noul` por tema obrigatório; e, no desvio, a `noul` **"o plano aprovado descreve
-  esta mudança?"** (a previsão).
-- **Modelo de texto**: um JSON por lote de 15 itens, validado (`parseTextScores`); o custo entra como
-  origem `sentinel-agent`.
+  esta mudança?"** (a previsão; desde a OPE-248, "decorre do plano aprovado ou de uma decisão do dono?" e a escala da
+  conferência é `REVIEW_SCORE_LEVELS` — ver "Execuções separadas").
+- **Modelo de texto**: um JSON por lote de 15 itens, validado (`parseTextScores`); o custo entra na
+  origem da execução (`sentinel-agent-triage` ou `sentinel-agent-review`).
 
 Item/trecho sem nota fica `null` (não vira decisão nem desvio); **todos** sem nota = falha da avaliação.
 Nota `null` num trecho segue como `ok`, mas **nunca em silêncio** (F4): a triagem guarda em `coverage` os
@@ -331,8 +409,8 @@ Na conferência, depois da nota e antes de gravar o desfecho, `explainDeviations
   do foco das memórias: tokens do Engramind/Opex, Bearer, chaves `sk-`/`ghp_`/AWS/Slack, JWT e `NOME_KEY=valor`). A
   instrução também proíbe repetir valores. Um valor sem padrão conhecido (texto arbitrário fora de `KEY=`) depende
   só da instrução ao modelo.
-- **Modelos e consumo**: a mesma corrente do redator (principal + fallbacks D12, `runSentinelChain("writer")`), com o
-  custo na origem `sentinel-agent` e as trocas em `modelSwitches`.
+- **Modelos e consumo**: a mesma corrente do redator da conferência (principal + fallbacks D12, `runSentinelChain("writer")`),
+  com o custo na origem `sentinel-agent-review` (OPE-248) e as trocas em `modelSwitches`.
 - **Prazo**: cada lote pode levar até (1 + nº de fallbacks do redator) × `timeoutSeconds`. A conferência continua
   `running` (skeleton na aba) até a explicação terminar.
 - **Falha** (ver "Falha nunca trava a mesa"): o desvio fica sem explicação e o card mostra o código, como antes.
@@ -349,6 +427,27 @@ comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre v
   temas, caminhos, motivo, `forcedBy`, decisão perguntada/respondida, `status: pending|answered|reused`,
   `reusedFrom`, `decidedIn`), `coverage` (`proposed`, `discarded`, `cut`, `pathItems`), `state`, `outcome`,
   `threshold`, `scorer`, custo e duração.
+- Nas duas, desde a OPE-248: `writer` (redator principal que rodou, `provedor/modelo`; `null` nas antigas), ao lado de
+  `scorer` e `threshold` (o limiar da execução com que a avaliação foi julgada). A aba Sentinela da mesa mostra isso na
+  linha `EvaluationMeta` ("Conferência de desvios · redator X · nota Y · limiar N%"), e as abas internas se chamam
+  "Triagem do plano (n)" e "Conferência de desvios (n)".
+- `sentinel_calibrations` ganha `appliedThresholds: { triage, review }` (OPE-248).
+- Nas duas avaliações, `modelsUsed: { writer: string[]; scorer: string[] }` registra os modelos que **de fato**
+  responderam (F6). A aba da mesa e a Visão geral mostram o usado: "Y (configurado X)" quando o fallback concluiu,
+  "X → Y (configurado X)" quando os dois responderam, "X (sem chamada)" quando a parte não foi chamada (ex.: redator
+  sem desvios) e o configurado nas avaliações anteriores ao registro (`usedModelLabel`/`effectiveModels`).
+- Replanejamento pelos desvios (D10) com a triagem desligada: a aprovação automática armada (`autoImplementNext`) é
+  consumida na mesma gravação que leva a versão nova a Plano pronto sem triagem; uma triagem religada depois não
+  implementa sozinha (F2). Na mesma gravação, o contador de decisões pendentes (`sentinel.pendingDecisions`) zera: as
+  decisões eram da versão anterior (só leitura), e Trabalhos em andamento não anuncia decisão pendente na versão nova;
+  a avaliação anterior fica no histórico (F18). Uma resposta a um card só é aceita se a triagem for da versão vigente do
+  plano (senão 409 `SENTINEL_TRIAGE_STALE`), e o contador gravado pela resposta é condicionado à mesma versão
+  (`setSentinelCounters` com `planVersion`): uma aba antiga não devolve as pendências da v1 à v2. A versão vigente é a do
+  **último plano gravado** (o número, não a posição — há mesas com versões repetidas, D11), e a gravação do contador só
+  vale se nenhum plano entrou depois da leitura (F19).
+- **Leitura da configuração** (`loadSentinelSettings`): o documento salvo vai direto para `withSentinelDefaults`, sem
+  antes receber os blocos `triage`/`review` vazios dos valores iniciais — é isso que faz a configuração única antiga
+  valer para as duas execuções (critério 7, F7).
 - `sentinel_reviews`: uma por implementação — versão aprovada, `scope: full|fix`, `baseRef`, `headSha`,
   modo, trechos (nota, categorias, `inPlan`, motivo, `cls`, resposta e, nos desvios, `explanation: { planned,
   changed, effect } | null` — OPE-238; campo opcional, as conferências antigas não o têm e mostram só o diff),
@@ -369,19 +468,23 @@ Reaproveitamento (`reuse.ts`): mesmo hash de trecho reaproveita a resposta; se a
 plano**, o card continua aberto (pré-preenchido, `source: "reused"`); o redator pode apontar
 `previousDecisionId` e o item fica "decidido em vN", sem card novo.
 
-## Configuração (`/integracoes/ia?aba=agente-sentinela`, D6)
+## Configuração (`/integracoes/ia?aba=agente-sentinela`, D6; seções da OPE-248)
 
-- **Geral**: ativação, **redator** (provedor/modelo/variante pelo `ProviderModelCard`), **quem dá a
-  nota** (JEV ou modelo de texto), cada um seguido do bloco **"Modelos de fallback"** (D12), instruções e
-  tempo máximo por chamada (20–900 s, padrão 120).
-- **Padrão das centrais** (`SentinelPolicyFields`): ativação por central, limiar (0–100, padrão **70**),
-  modo dos desvios (Pausar/Só sinalizar), **aprovar sozinho o plano sem decisões**, temas e caminhos
-  obrigatórios.
+- **Geral**: ativação do agente, disponibilidade e instruções gerais (valem nas duas execuções).
+- **Triagem do plano** e **Conferência de desvios** (`settings.triage` / `settings.review` + `defaults.triage` /
+  `defaults.review`): liga/desliga e limiar da execução (0–100, padrão **70**), **redator** (provedor/modelo/variante pelo
+  `ProviderModelCard`), **quem dá a nota** (JEV ou modelo de texto), cada um seguido do bloco **"Modelos de fallback"** (D12),
+  tempo máximo por chamada (20–900 s, padrão 120) e instruções próprias. Os modelos só são obrigatórios na execução ligada
+  (com o agente ligado); o erro fica no caminho da execução (`triage.writer.provider`, `review.scorer.fallbacks.0.model`…).
+- **Padrão das centrais** (`SentinelPolicyFields`): ativação por central, modo dos desvios (Pausar/Só sinalizar),
+  **aprovar sozinho o plano sem decisões**, temas e caminhos obrigatórios.
 - **Calibração** (D4).
 
 Cada central escolhe **Padrão global** ou **Personalizar** na aba "Sentinela" da página dela
 (`SentinelCentralSection`), que faz parte do formulário da central (`centralConfigSchema.sentinel`,
-`inherit: true` por padrão — inclusive nas centrais antigas, por `parseCentralConfig`).
+`inherit: true` por padrão — inclusive nas centrais antigas, por `parseCentralConfig`). Em Personalizar, cada execução
+tem o bloco `ExecutionPolicyFields` (Padrão global mostra "Ligada · limiar N%"/"Desligada"; Personalizar mostra o
+interruptor e o limiar); no Padrão global, o resumo lista as duas execuções.
 
 ## Modelos de fallback (D12, dono em 01/12/2026)
 
@@ -417,8 +520,9 @@ Cada central escolhe **Padrão global** ou **Personalizar** na aba "Sentinela" d
   começam pelo modelo que funcionou (com o JEV fora, os lotes seguintes não tentam o JEV de novo).
 - **Registro**: `modelSwitches` na avaliação, aviso `warn` na Saída da IA com o texto dos outros agentes
   ("Agente Sentinela (redator): X falhou (motivo): continuando com Y — fallback 1 de 2.") e as trocas nas notas
-  do relatório da calibração. Custo e consumo seguem a origem de cada chamada (`sentinel-agent`,
-  `sentinel-agent-score` no JEV, `sentinel-agent-calibration` na calibração).
+  do relatório da calibração. Custo e consumo seguem a origem de cada chamada (`sentinel-agent-triage`/`-review`,
+  `sentinel-agent-triage-score`/`-review-score` no JEV, `sentinel-agent-calibration` na calibração). Os fallbacks são
+  de cada execução (`triage.writer.fallbacks`, `review.scorer.fallbacks`…, OPE-248).
 - **Corrente esgotada**: a avaliação falha com "Todos os modelos de fallback também falharam (motivo)" e a mesa
   segue sem o Sentinela. A disponibilidade continua exigindo o modelo principal; os fallbacks só entram em falha.
 - **Prazo**: no pior caso, uma chamada pode levar até (1 + nº de fallbacks) × `timeoutSeconds`.
@@ -434,10 +538,53 @@ em nenhuma mesa**, e compara com o que aconteceu:
 - **Desvios**: PRs **mergeados** das `sampleSize` mesas mais recentes, diff lido do GitHub; "achado" =
   trecho que coincide (arquivo e linha ±3) com um achado **bloqueante** do Adversário.
 - Limiares avaliados: 50–90%, de 5 em 5. Métricas por limiar: cobertura e ruído dos planos, decisões por
-  plano e cobertura/ruído dos trechos. **Limiar sugerido** = maior cobertura − ruído (empate: o maior
-  limiar).
+  plano e cobertura/ruído dos trechos. **Um limiar sugerido por execução** (OPE-248, `report.suggested`): a triagem pela
+  cobertura − ruído dos planos, a conferência pela dos trechos (empate: o maior limiar). Relatórios anteriores ganham as
+  duas sugestões recalculadas das `rows` gravadas na leitura (`normalizeCalibrationReport`).
+- Os planos são avaliados com a configuração da triagem; os trechos, com a da conferência e as decisões da triagem da
+  mesa (quando existem). Cada avaliação da calibração tem a própria corrente de modelos (um fallback acionado num plano
+  não faz a avaliação seguinte pular o principal); só custo, trocas e modelos usados somam no relatório (`mergeUsage`).
+- Na conferência, um trecho conta como "marcado" num limiar quando **pararia a mesa** pela mesma tabela da conferência
+  (`hunkStops` → `classifyHunk`: nota, cobertura pelo decidido, categoria sensível e tema/caminho obrigatório), e não só
+  pela nota. Rodar exige os modelos só da execução calibrada (planos → triagem; desvios → conferência).
 - Uma calibração por vez, cancelável, com progresso, custo e batimento (a interrompida pelo reinício
-  vira falha). **"Usar como limiar padrão"** grava no padrão global, com auditoria.
+  vira falha). **"Usar como limiar da triagem"** e **"Usar como limiar da conferência"** (`POST …/apply-threshold
+  { threshold, execution }`) gravam, numa **única gravação compara-e-grava** da configuração
+  (`applyExecutionThreshold`, pelo `updatedAt`, com repetição; conflito persistente responde 409
+  `SENTINEL_SETTINGS_CONFLICT`):
+  - o limiar daquela execução no padrão global (o da outra fica como está);
+  - o histórico daquela calibração (`settings.calibrationApplied[calibração][execução]`, com a data de criação da
+    calibração); só saem dele calibrações **criadas antes** da mais antiga que a lista mostra (as 20 mais recentes) —
+    nunca pela ordem das aplicações nem pela ausência numa lista lida antes da gravação. Aplicar num relatório
+    antigo não apaga o aplicado de um relatório visível, e uma calibração criada e aplicada no meio de outra
+    aplicação continua com o aplicado (F13/F15). Entradas antigas sem a data não saem;
+  - o registro de auditoria a gravar (`settings.auditOutbox`: `{ execucao, limiar }` antes e depois, `origem:
+    "calibração"`), com o "antes" lido nessa mesma revisão, um id próprio (ObjectId) e o instante em que a mudança
+    valeu (a revisão da gravação, estritamente crescente).
+
+  Ou tudo vale, ou nada foi gravado: não há aplicação pela metade, reversão nem trava. Aplicações concorrentes (na
+  mesma execução ou em execuções distintas) ficam em série, e o histórico mostra sempre o que vale. A auditoria sai
+  da fila em seguida (`flushSentinelAuditOutbox`, com `recordAuditStrict`): cada registro é reservado antes de gravar
+  (envios simultâneos não o duplicam) e só sai da fila depois de gravado; se o `AuditLog` falhar, ele continua na
+  fila, gravado com o limiar, e é reenviado na próxima leitura das calibrações, no próximo salvar ou na próxima
+  aplicação. A entrega é idempotente: o id do evento é o `_id` do registro em `audit_logs` (`recordAuditStrict` com
+  `id`), e uma segunda entrega do mesmo evento (reserva vencida com o envio original em andamento) cai na chave
+  duplicada e conta como entregue — o evento aparece uma vez só. O `timestamp` do registro é o instante da
+  efetivação (`recordAuditStrict` com `timestamp`), então a trilha mantém a ordem das mudanças mesmo com a entrega da
+  primeira atrasada. O salvar do formulário
+  também é compara-e-grava e preserva o histórico e a fila (com a auditoria `FeatureIA` e o evento `ai-feature-updated`
+  de antes). O salvar envia a revisão da configuração que o formulário carregou (`revision` no corpo do PUT e no DTO;
+  `settings.settingsRevision`, que só avança quando a configuração muda — salvar ou aplicar um limiar — e não quando a
+  fila de auditoria anda): se a configuração mudou desde então (outra aba ou "Usar como limiar"), responde 409
+  `SENTINEL_SETTINGS_STALE` e não desfaz a mudança; o dono recarrega e refaz (F17). A primeira gravação, sem documento,
+  só insere, com um `_id` determinístico (`SENTINEL_SETTINGS_ID`, derivado do nome da feature), cuja unicidade o Mongo
+  garante mesmo antes de o índice único de `feature` existir: duas primeiras gravações simultâneas não se sobrescrevem
+  nem duplicam o documento — a perdedora relê e refaz sobre o inserido (F16). A gravação parte da mesma leitura do carregamento (`readSentinelDocument`): a configuração única antiga
+  continua com o redator, a nota e os fallbacks, e um documento salvo que não pôde ser interpretado não é regravado
+  (409 `SENTINEL_SETTINGS_UNREADABLE`; a fila espera). A tela mostra as sugestões e o aplicado de cada execução
+  (`appliedThresholds` do DTO: o histórico da configuração e, antes dele, os campos `appliedThresholds`/
+  `appliedThreshold` antigos da calibração — o `appliedThreshold` é lido como o da triagem). Limite: uma instância sem
+  esta versão no mesmo banco que salve a configuração descarta o histórico e a fila guardados nela.
 
 ### Estado da primeira execução (pendência registrada)
 
@@ -559,13 +706,17 @@ revisa por arquivo/linha. Só apresentação: notas, limiares, quais trechos pau
   novamente" com `agenteSentinela: "triagem refeita"` (OPE-235).
 - Saída da IA (barramento da mesa, NDJSON, não Pusher): `turn`, `text` e `turn-end` (com `stage`) dos turnos do
   Sentinela (OPE-235).
-- Consumo: redator e nota por modelo de texto em `sentinel-agent`; JEV em `sentinel-agent-score`;
-  calibração em `sentinel-agent-calibration`.
+- Consumo (OPE-248, D4): redator e nota por modelo de texto em `sentinel-agent-triage` / `sentinel-agent-review`; JEV em
+  `sentinel-agent-triage-score` / `sentinel-agent-review-score`; calibração em `sentinel-agent-calibration`. As origens
+  `sentinel-agent`/`sentinel-agent-score` guardam o consumo de antes da separação.
 
 ## Visão geral do agente (`/agente-sentinela`, D3)
 
-KPIs: triagens, decisões por plano, % de planos com decisão, aprovações automáticas, desvios encontrados,
-% de desvios mantidos, falhas (e o custo comum das execuções). Gráfico por data: % de planos com decisão,
+KPIs em dois grupos (OPE-248): **triagem** — triagens, decisões por plano, % de planos com decisão, aprovações
+automáticas, falhas e custo da triagem; **conferência** — conferências, desvios encontrados, % de implementações paradas,
+% de desvios mantidos, falhas e custo da conferência (custo = soma do `costUsd` de texto das avaliações). A dica de
+"Triagens de plano" e de "Conferências de desvios" mostra o redator, a nota e o limiar da avaliação mais recente do período
+(`runInfoLabel`). O custo comum das execuções continua. Gráfico por data: % de planos com decisão,
 % aprovados sozinhos e % de implementações paradas por desvio (séries em `SERIES_STYLE`: `withDecisions`,
 `autoApproved`, `withDeviations`). Execuções em `agent_runs` vêm de `sentinelRuns` (`sync.ts`).
 
@@ -593,7 +744,21 @@ fallback redige os cards com opções; corrente esgotada → card livre de reser
 `progress` (`deviationSummary`, `unreviewedSentence`, tabela do PR intacta — P3), `engine` (aviso "Decida na aba
 Sentinela."), `WorkbenchView` (Revisão humana curta só na Saída — P1) e `workbench-mobile-logic` (`revealScrollLeft`).
 
+OPE-248: `rules` (migração da configuração e da central, D3, execução desligada não exige modelos, erros no bloco certo,
+D5, rótulos da cobertura, instruções somadas, limiar por execução), `fallbacks` (listas por execução), `engine` (origens
+por execução, `writer`/limiar gravados, decisões da triagem na nota da conferência, D5 não para e categoria sensível
+para, explicação com as decisões), `text` (escala e perguntas da conferência, triagem inalterada, referência com
+corte), `workflow` (triagem desligada, conferência desligada, modelos e limiar por execução, aviso de indisponível, D7 com
+a execução desligada), `calibration` (sugestão por execução, relatório antigo, KPIs separados), `routes`
+(`apply-threshold` com `execution`), `gate`, `settings-tab`/`settings-tab-save` (seções, listas da triagem sem mexer na
+conferência), `central-section` (D3) e `sentinel-tab` (`EvaluationMeta`).
+
 ## Pendências de conferência visual
+
+- OPE-248: as seções Triagem do plano e Conferência de desvios, os blocos por execução da aba da central, as duas
+  sugestões da calibração e a linha `EvaluationMeta` não foram conferidos na página renderizada (sem prévia desta
+  branch no ambiente da implementação); conferir em 360 px, 390 px e ≥ 1024 px. A qualidade da nova pergunta da
+  conferência só se confirma com execuções reais: ajuste pelas instruções da conferência e pela calibração do limiar dela.
 
 Os testes de DOM provam papéis e estados, não leiaute. **Falta conferir na prévia**, em 360 px, 390 px e
 ≥ 1024 px: altura e rolagem da aba Sentinela, dos cards de decisão/desvio, do card curto da Saída da IA (OPE-249:
