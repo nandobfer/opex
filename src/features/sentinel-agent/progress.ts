@@ -125,18 +125,27 @@ const LINE_SUFFIX = "(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?"
  * arquivo: rotas como "/api/v1/whoami" e "e/ou" ficam (revisão adversária, rodada 3).
  */
 const PATH_RE = new RegExp(`(?:\\.{0,2}\\/)?(?:${PATH_CHAR}+\\/)*[\\w@\\[\\]*-]${PATH_CHAR}*?\\.${FILE_EXT}\\b${LINE_SUFFIX}`, "g")
+/**
+ * Caminho relativo SEM extensão com a linha anexada ("plugin-sdk/template/gitignore:3") também é arquivo: rota HTTP não
+ * leva ":3" nem "#L3" e costuma começar com "/" ("GET /api/v1/whoami"), que fica (revisão adversária, rodada 4).
+ */
+const NOEXT_LINE_RE = new RegExp(`(?<![\\w/.-])(?:\\.{1,2}\\/)?(?:${PATH_CHAR}+\\/)+${PATH_CHAR}+(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)`, "g")
 /** Referências a linhas: "linha 42", "linhas 10–20", "L399–464". */
 const LINE_RE = [/,?\s*\blinhas?\s+\d+(?:\s*(?:[–-]|a|até|e)\s*\d+)?/gi, /,?\s*\bL\d+(?:\s*[–-]\s*L?\d+)?\b/g]
 
 const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-/** O próprio arquivo do trecho (inclusive sem extensão, ex.: "Dockerfile"), pelo caminho e pelo nome. */
+/**
+ * Os arquivos da rodada (inclusive sem extensão, ex.: "Dockerfile"), pelo caminho e pelo nome. O nome solto só entra
+ * quando parece nome de arquivo (tem ponto ou começa com maiúscula): "template" ou "index" não viram "um arquivo".
+ */
 function literalFileRes(files: readonly string[]): RegExp[] {
     const names = new Set<string>()
     for (const file of files) {
         if (!file) continue
         names.add(file)
-        names.add(file.split("/").at(-1)!)
+        const base = file.split("/").at(-1)!
+        if (base.includes(".") || /^[A-Z]/.test(base)) names.add(base)
     }
     return [...names].sort((a, b) => b.length - a.length).map((name) => new RegExp(`(?<![\\w/.-])(?:\\.{0,2}\\/)?${escapeRe(name)}${LINE_SUFFIX}(?![\\w-])`, "g"))
 }
@@ -144,8 +153,8 @@ function literalFileRes(files: readonly string[]): RegExp[] {
 /**
  * Motivo da nota como o dono lê na mesa (OPE-249: o dono não revisa por arquivo/linha). O motivo gravado de um trecho
  * forçado por caminho cita a regra ("Caminho que sempre exige o dono (<glob>)", `evaluateHunks`) e o do modelo pode
- * citar o arquivo e as linhas que recebeu: a tela tira a regra, as linhas e troca os arquivos (o do trecho, `files`, e
- * os com extensão, com a linha anexada) por "um arquivo". Rotas HTTP ficam. O gravado não muda (a tabela do PR e o
+ * citar o arquivo e as linhas que recebeu: a tela tira a regra, as linhas e troca os arquivos (os da rodada, `files`;
+ * os com extensão; e os sem extensão com a linha anexada) por "um arquivo". Rotas HTTP ficam. O gravado não muda (a tabela do PR e o
  * planejador continuam com ele).
  */
 export function ownerFacingReason(reason: string | null, files: readonly string[] = []): string | null {
@@ -155,6 +164,7 @@ export function ownerFacingReason(reason: string | null, files: readonly string[
     // Nomes de tecnologia ("Next.js", "Node.js") não são arquivos. Os arquivos saem antes das linhas soltas, para a
     // linha anexada ("#L10-L20", ":42") sair junto com o arquivo.
     text = text.replace(PATH_RE, (match) => (/^[A-Z][a-z]+\.js$/.test(match) ? match : "um arquivo"))
+    text = text.replace(NOEXT_LINE_RE, "um arquivo")
     for (const re of LINE_RE) text = text.replace(re, "")
     return text
         .replace(/\(\s*\)/g, "")

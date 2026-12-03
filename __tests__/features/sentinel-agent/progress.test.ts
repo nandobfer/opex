@@ -192,6 +192,12 @@ describe('OPE-249: resumo da conferência para o card curto da Saída da IA', ()
     expect(ownerFacingReason('Retira a validação do token em GET /api/v1/whoami, mexendo em src/app/api/v1/whoami/route.ts:12')).toBe('Retira a validação do token em GET /api/v1/whoami, mexendo em um arquivo')
     expect(ownerFacingReason('Troca a imagem base no docker/Dockerfile:3', ['docker/Dockerfile'])).toBe('Troca a imagem base no um arquivo')
   })
+  it('F9 (rodada 4): outro arquivo SEM extensão com linha sai; a rota HTTP na mesma frase fica; arquivos da rodada saem mesmo sem linha', () => {
+    expect(ownerFacingReason('Remove a exclusão prevista em plugin-sdk/template/gitignore:3 e libera GET /api/v1/whoami')).toBe('Remove a exclusão prevista em um arquivo e libera GET /api/v1/whoami')
+    expect(ownerFacingReason('Remove a exclusão em plugin-sdk/template/gitignore e libera GET /api/v1/whoami', ['src/a.ts', 'plugin-sdk/template/gitignore'])).toBe('Remove a exclusão em um arquivo e libera GET /api/v1/whoami')
+    // O nome solto de um arquivo sem extensão em minúsculas ("template", "gitignore") não some de frases comuns.
+    expect(ownerFacingReason('Muda o template do e-mail', ['plugin-sdk/template'])).toBe('Muda o template do e-mail')
+  })
   it('F4: Revisão humana só marca como aprovado o desvio mantido pelo dono ou reaproveitado', () => {
     const items = humanReviewItems([
       hunk({ id: 'H1', cls: 'deviation', score: 99, answer: { answer: 'keep', text: null, answeredAt: 'x' } }),

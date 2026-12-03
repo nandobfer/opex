@@ -25,7 +25,7 @@ export const DEVIATION_CARD_CLASS = "space-y-3 rounded-xl border bg-card p-4 sha
  * OPE-249 (dono em 03/12/2026): só linguagem natural — sem arquivo, sem linhas e sem o código (P4: nem recolhido).
  * Sem explicação, o motivo da nota fica no lugar dela.
  */
-export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer, position }: { hunk: ReviewHunk; threshold: number; interactive: boolean; pending: boolean; onAnswer: (answer: DeviationAnswerInput) => void; position?: { index: number; total: number } }) {
+export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer, position, files }: { hunk: ReviewHunk; threshold: number; interactive: boolean; pending: boolean; onAnswer: (answer: DeviationAnswerInput) => void; position?: { index: number; total: number }; files?: readonly string[] }) {
     const answer = hunk.answer
     const [choice, setChoice] = useState<DeviationAnswerKind | null>(answer?.answer ?? null)
     const [text, setText] = useState(answer?.text ?? "")
@@ -43,7 +43,8 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer,
     }
     const id = `deviation-${hunk.id}`
     // Sem o caminho da regra "sempre exige o dono" (OPE-249).
-    const reason = ownerFacingReason(hunk.reason, [hunk.file])
+    // `files`: os arquivos da rodada (o motivo pode citar outro arquivo do diff, inclusive sem extensão).
+    const reason = ownerFacingReason(hunk.reason, files ?? [hunk.file])
     const disabled = !interactive || pending
     // Escolha ou texto diferente do que está salvo no servidor (F7): selo "Não salvo" e as saídas da barra bloqueadas.
     const unsaved = interactive && choice !== null && (choice !== (answer?.answer ?? null) || (choice !== "keep" && text.trim() !== (answer?.text ?? "")))

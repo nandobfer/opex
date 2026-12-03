@@ -159,6 +159,17 @@ describe('OPE-238/OPE-249: explicação do desvio no card, sem arquivo/linha/có
     }
   })
 
+  it('F9 (rodada 4): motivo que cita outro arquivo sem extensão (com linha ou da rodada) não o mostra; a rota fica', () => {
+    const cited = { ...withCode, reason: 'Remove a exclusão prevista em plugin-sdk/template/gitignore:3 e em docker/Dockerfile; libera GET /api/v1/whoami' }
+    for (const value of [explanation, null]) {
+      const view = render(<Harness><DeviationCard hunk={{ ...cited, explanation: value }} files={['src/features/x/dedupe.ts', 'docker/Dockerfile']} threshold={70} interactive pending={false} onAnswer={vi.fn()} /></Harness>)
+      const text = view.container.textContent ?? ''
+      for (const hidden of ['gitignore', 'Dockerfile', ':3']) expect(text).not.toContain(hidden)
+      expect(text).toContain('Remove a exclusão prevista em um arquivo e em um arquivo; libera GET /api/v1/whoami')
+      view.unmount()
+    }
+  })
+
   it('F3: desvio forçado por caminho literal não mostra o caminho da regra, com e sem explicação', () => {
     const forced = { ...withCode, forcedBy: 'path' as const, reason: 'Caminho que sempre exige o dono (src/features/x/dedupe.ts) · Muda a deduplicação' }
     for (const value of [explanation, null]) {

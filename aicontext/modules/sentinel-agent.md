@@ -511,9 +511,10 @@ revisa por arquivo/linha. Só apresentação: notas, limiares, quais trechos pau
   (marcado `sentinelReview` na timeline) é exibido com `hideModelBlocks`, que tira os blocos de 4 crases com a resposta
   bruta. A triagem do plano continua mostrando o texto ao vivo (P2).
 - **Motivo sem arquivo nem linha:** `ownerFacingReason` tira o caminho de "Caminho que sempre exige o dono (<glob>)",
-  as referências a linhas ("linha 42", "linhas 10 a 20", "L399–464") e troca por "um arquivo" o arquivo do próprio
-  trecho (pelo caminho ou pelo nome, mesmo sem extensão) e qualquer arquivo com extensão citado pelo modelo, junto com a
-  linha anexada (":42", ":42:5", "#L10-L20"); caminho sem extensão, como a rota "/api/v1/whoami", fica, nos cards de desvio, em "Previstos no plano" e na Revisão humana da mesa; o motivo gravado não muda (a
+  as referências a linhas ("linha 42", "linhas 10 a 20", "L399–464") e troca por "um arquivo", junto com a linha
+  anexada (":42", ":42:5", "#L10-L20"): os arquivos da rodada (pelo caminho, ou pelo nome quando tem ponto ou começa com
+  maiúscula, mesmo sem extensão), qualquer arquivo com extensão e o caminho relativo sem extensão com linha anexada
+  ("plugin-sdk/template/gitignore:3"); a rota HTTP ("GET /api/v1/whoami") fica, nos cards de desvio, em "Previstos no plano" e na Revisão humana da mesa; o motivo gravado não muda (a
   tabela do PR e o planejador continuam com ele).
 - **P1 — Revisão humana na mesa:** vira o card curto (`HumanReviewSummaryCard`: Trechos para ler, Desvios aprovados,
   Desvios sinalizados, Maior nota e "Ver no Sentinela"), num invólucro `shrink-0`, **só com a aba Saída da IA

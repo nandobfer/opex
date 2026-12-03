@@ -62,6 +62,8 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
     const flagged = review.hunks.filter((hunk) => hunk.cls === "flag")
     const unscored = review.hunks.filter((hunk) => hunk.score === null && hunk.cls !== "deviation")
     const unreviewed = unreviewedSentence(unscored.length, review.coverage.unreadableFiles.length)
+    // Todos os arquivos da rodada: o motivo de um trecho pode citar outro arquivo do diff (OPE-249).
+    const files = [...new Set([...review.hunks.map((hunk) => hunk.file), ...review.coverage.unreadableFiles])]
     return (
         <section className="space-y-3" aria-label="Desvios do plano aprovado">
             <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
@@ -84,6 +86,7 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                         key={hunk.id}
                         hunk={hunk}
                         position={{ index: index + 1, total: deviations.length }}
+                        files={files}
                         threshold={review.threshold}
                         interactive={interactive}
                         pending={answer.isPending}
@@ -104,7 +107,7 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                         {flagged.map((hunk) => (
                             <li key={hunk.id} className="flex items-start gap-2">
                                 <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 font-medium", scoreTone(hunk.score, review.threshold))}>{hunk.score}%</span>
-                                <span>{ownerFacingReason(hunk.reason, [hunk.file]) ?? "O Agente Sentinela não registrou o motivo."}</span>
+                                <span>{ownerFacingReason(hunk.reason, files) ?? "O Agente Sentinela não registrou o motivo."}</span>
                             </li>
                         ))}
                     </ul>
