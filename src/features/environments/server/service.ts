@@ -17,6 +17,7 @@ import { composeOverridesText } from "../service-overrides"
 import type { EnvironmentDeployDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentListServerDto, EnvironmentsListDto, HostCapacityDto, ServiceStatusDto, UnmanagedProjectDto } from "../types"
 import { deployLogSoFar } from "./hub"
 import { Environment, EnvironmentComposeVersion, EnvironmentDeploy, EnvironmentServer, environmentsDb, type IEnvironment, type IEnvironmentDeploy, type IEnvironmentServer } from "./models"
+import { pendingIdOf } from "./unclaimed-volumes"
 import { envLog, publishEnvironment, runEnvHost, type MachineAccess } from "./settings"
 import { assertEnvServerReady, envServerAccessOf, envServerOfDoc, OPEX_KEY, resolveEnvServer, serverDocStatus, toRunners, type EnvServerAccess, type ServerRunners } from "./access"
 import type { HostRunner } from "@/features/local-docker/server/shell"
@@ -51,7 +52,7 @@ export function deploySummary(deploy: IEnvironmentDeploy): EnvironmentDeploySumm
         originCleanup: deploy.originCleanup ?? null,
         unclaimedVolumes:
             deploy.status === "failed" && deploy.unclaimedVolumes?.volumes.length
-                ? { id: deploy.unclaimedVolumes.id ?? "", serverId: deploy.unclaimedVolumes.serverId ?? null, serverName: deploy.unclaimedVolumes.serverName ?? "o servidor de destino", volumes: deploy.unclaimedVolumes.volumes.map((volume) => volume.name) }
+                ? { id: pendingIdOf(String(deploy._id), deploy.unclaimedVolumes), serverId: deploy.unclaimedVolumes.serverId ?? null, serverName: deploy.unclaimedVolumes.serverName ?? "o servidor de destino", volumes: deploy.unclaimedVolumes.volumes.map((volume) => volume.name) }
                 : null,
     }
 }

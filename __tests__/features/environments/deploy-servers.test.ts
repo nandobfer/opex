@@ -51,7 +51,9 @@ vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchDeployFinishe
 
 import { Environment, EnvironmentDeploy, EnvironmentServer } from '@/features/environments/server/models'
 import { GITHUB_TOKEN_MISSING, linkEnvironmentVolumes, runEnvironmentAction, startDeploy } from '@/features/environments/server/deploy'
-import { createEnvironment, updateEnvironment } from '@/features/environments/server/service'
+import { createEnvironment, deploySummary, updateEnvironment } from '@/features/environments/server/service'
+import { pendingIdOf } from '@/features/environments/server/unclaimed-volumes'
+import type { IEnvironmentDeploy } from '@/features/environments/server/models'
 import { linkVolumesSchema, type EnvironmentInput } from '@/features/environments/schemas'
 
 const envs = Environment as unknown as { docs: Record<string, unknown>[] }
@@ -510,6 +512,25 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     expect(envs.docs[0]!.ownedVolumes).toHaveLength(101)
     // Um id de outra pendência não vale.
     await expect(linkEnvironmentVolumes(id, deployId, 'local', runners(), { serverId: REMOTE, pendingId: '00000000-0000-4000-8000-000000000000' })).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('F20: pendência gravada antes do id (sem `id`): o DTO dá um id estável e o payload do card passa pelo schema e pelo serviço', async () => {
+    const id = await deployedOnOpex()
+    remote = host('produção', { owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    const stopped = deploys.docs.at(-1)!
+    // Como ficou gravada pela versão anterior: sem o id.
+    delete (stopped.unclaimedVolumes as { id?: string }).id
+    const dto = deploySummary(stopped as unknown as IEnvironmentDeploy).unclaimedVolumes!
+    expect(dto.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    // Estável: a mesma pendência dá o mesmo id.
+    expect(deploySummary(stopped as unknown as IEnvironmentDeploy).unclaimedVolumes!.id).toBe(dto.id)
+    const payload = linkVolumesSchema.parse({ deployId: String(stopped._id), serverId: dto.serverId, pendingId: dto.id, confirm: true })
+    // Outro servidor ou outro conjunto de volumes: outro id, recusado.
+    await expect(linkEnvironmentVolumes(id, payload.deployId, 'local', runners(), { serverId: payload.serverId, pendingId: pendingIdOf(payload.deployId, { serverId: OTHER, volumes: (stopped.unclaimedVolumes as { volumes: { name: string; createdAt: string }[] }).volumes }) })).rejects.toMatchObject({ status: 409 })
+    await linkEnvironmentVolumes(id, payload.deployId, 'local', runners(), { serverId: payload.serverId, pendingId: payload.pendingId })
+    expect(envs.docs[0]!.ownedVolumes).toEqual([{ server: REMOTE, name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }])
   })
 
   it('F18: a gravação dos volumes falha no meio do Derrubar: o vínculo anterior continua e nada é derrubado', async () => {

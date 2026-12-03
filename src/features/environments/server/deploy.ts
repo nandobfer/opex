@@ -62,6 +62,7 @@ import { DEFAULT_CODE_DELIVERY, REMOTE_PLACEMENT_PROBLEM, type CodeDelivery, typ
 import type { DeployKind } from "../types"
 import { emitDeploy, openDeployChannel } from "./hub"
 import { Environment, EnvironmentDeploy, type DeployCheckpoint, type IEnvironment, type IEnvironmentDeploy } from "./models"
+import { pendingIdOf } from "./unclaimed-volumes"
 import { currentComposeRevision, deleteComposeRevisions, markComposeDeployed } from "./compose-revisions"
 import { ensureComposeEnvFiles } from "./env-files"
 import { composePlanOf, envVarsOf, loadEnvironment } from "./service"
@@ -1075,8 +1076,7 @@ export async function linkEnvironmentVolumes(id: string, deployId: string, actor
     const stale =
         String(env.lastDeployId ?? "") !== String(deployId) ||
         !expected ||
-        !pending.id ||
-        expected.pendingId !== pending.id ||
+        expected.pendingId !== pendingIdOf(String(deployId), pending) ||
         (expected.serverId ?? null) !== (pending.serverId ?? null)
     if (stale) throw new DomainError(409, "A pendência de volumes mudou desde que você abriu a confirmação (outro deploy, servidor ou volumes): confira de novo no card.", "ENVIRONMENT_VOLUMES_CHANGED")
     const server = await envServerAccess(pending.serverId, toRunners(run))

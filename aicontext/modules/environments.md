@@ -424,7 +424,8 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   volumes mostrados ao abrir e fecha sem vincular se a pendência mudar) e, com a confirmação do dono,
   `POST /api/environments/[id]/volumes/link` `{ deployId, serverId, pendingId, confirm: true }` recusa (409
   `ENVIRONMENT_VOLUMES_CHANGED`) o que não for a pendência vigente (o último deploy do ambiente, no mesmo servidor e com
-  o mesmo id de pendência, gerado ao parar o deploy e que representa o conjunto inteiro de volumes, de qualquer tamanho), confere de novo no servidor (mesmo nome e criação, ainda sem dono, sem containers de outra pasta nem volumes de outro
+  o mesmo id de pendência, gerado ao parar o deploy e que representa o conjunto inteiro de volumes, de qualquer tamanho;
+  uma pendência gravada antes do id ganha um id estável derivado do deploy, do servidor e dos volumes, `pendingIdOf`), confere de novo no servidor (mesmo nome e criação, ainda sem dono, sem containers de outra pasta nem volumes de outro
   ambiente; senão 409 `ENVIRONMENT_VOLUMES_CHANGED`), grava em `ownedVolumes` (independente do histórico dos deploys, que
   expira) e audita. Vincular e Derrubar mesclam numa gravação só, condicionada à revisão lida
   (`ownedVolumesRev`): se outra gravação mudou a lista no meio, a mescla é refeita sobre a lista nova (um não apaga o
