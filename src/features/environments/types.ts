@@ -349,6 +349,11 @@ export interface EnvironmentsBuilderDto {
     pending: { requestedAt: string; reason: string } | null
     lastAction: BuilderLastActionDto | null
     buildRunning: boolean
+    /**
+     * Reserva vencida da fila do build de um servidor remoto (OPE-242): um build anterior que o Opex não conseguiu conferir
+     * (ex.: a conta SSH mudou). "Liberar a fila" tira a reserva depois de o dono conferir que o job terminou.
+     */
+    staleQueue?: { jobId: string; account: string | null; expiredAt: string } | null
     /** Falha ao ler o Docker do servidor. */
     error: string | null
     checkedAt: string

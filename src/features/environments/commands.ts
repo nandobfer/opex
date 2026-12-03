@@ -76,28 +76,75 @@ export const restartCommand = (plan: ComposePlan, target: DockerTarget) => compo
 /** Linha com a pasta esperada do projeto na saída de `composeOwnersCommand`. */
 export const OWNER_WANT = "@@opex-want"
 export const OWNER_VOLUME = "@@opex-volume"
+/** Linha de `mountedVolumesCommand`: um volume montado pelos containers do ambiente (nome e criação). */
+export const MOUNTED_VOLUME = "@@opex-mounted"
+
+/** Volume do ambiente reconhecido num servidor: o nome e o instante de criação no Docker (recriado = outro volume). */
+export interface KnownVolume {
+    name: string
+    createdAt: string
+}
+
+/**
+ * Volumes montados pelos containers do ambiente (os do projeto com a pasta dele) na máquina de origem (OPE-242, F10):
+ * registrados antes de derrubar a origem, para o retorno reconhecer os volumes legados (sem o label do Opex) que ficaram
+ * lá com "Manter". Imprime `@@opex-mounted <nome> <criação>`; falha do Docker = saída não zero.
+ */
+export function mountedVolumesCommand(plan: Pick<ComposePlan, "projectName" | "dir">, target: Pick<DockerTarget, "machine" | "context">): string {
+    const label = quote(`label=${COMPOSE_LABELS.project}=${plan.projectName}`)
+    const workingDir = quote(`{{index .Config.Labels "${COMPOSE_LABELS.workingDir}"}}`)
+    const mounts = quote(`{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}`)
+    return [
+        "set -o pipefail",
+        ...(target.machine === "pc" ? [`export DOCKER_CONTEXT=${target.context}`] : []),
+        `want=${plan.dir}`,
+        `ids=$(docker ps -a -q --filter ${label}) || exit 1`,
+        `for id in $ids; do wd=$(docker inspect --format ${workingDir} "$id") || exit 1; [ "\${wd%/}" = "\${want%/}" ] || continue; docker inspect --format ${mounts} "$id" || exit 1; done | LC_ALL=C sort -u | while IFS= read -r volume; do
+            [ -n "$volume" ] || continue
+            created=$(docker volume inspect --format '{{.CreatedAt}}' "$volume") || exit 1
+            printf '%s %s %s\\n' ${MOUNTED_VOLUME} "$volume" "$created"
+        done`,
+    ].join("; ")
+}
+
+/** Os volumes de `mountedVolumesCommand`. */
+export function parseMountedVolumes(output: string): KnownVolume[] {
+    return output
+        .split("\n")
+        .filter((line) => line.startsWith(`${MOUNTED_VOLUME} `))
+        .map((line) => line.slice(MOUNTED_VOLUME.length + 1).trim().split(/\s+/))
+        .filter((parts): parts is [string, string] => parts.length === 2 && Boolean(parts[0]) && Boolean(parts[1]))
+        .map(([name, createdAt]) => ({ name, createdAt }))
+}
 
 /**
  * Dono do projeto do Compose com o nome do ambiente no Docker do destino (OPE-242, F4): imprime a pasta esperada (a do
- * ambiente), as pastas (`working_dir`) dos containers e cada volume do projeto sem o label deste ambiente.
+ * ambiente), as pastas (`working_dir`) dos containers e cada volume do projeto sem o label deste ambiente, com o instante
+ * de criação quando ele não tem dono nenhum (`-` quando é de outro ambiente).
  */
 export function composeOwnersCommand(plan: Pick<ComposePlan, "projectName" | "dir">, environmentId: string): string {
     const label = quote(`label=${COMPOSE_LABELS.project}=${plan.projectName}`)
-    const ownerFormat = quote(`{{index .Labels "${ENVIRONMENT_VOLUME_LABEL}"}}`)
+    const ownerFormat = quote(`{{index .Labels "${ENVIRONMENT_VOLUME_LABEL}"}}|{{.CreatedAt}}`)
     // Falha do Docker (ps ou volumes) = saída não zero: o deploy não segue sem saber se o nome está livre.
     return [
         "set -o pipefail",
         `printf '%s %s\\n' ${OWNER_WANT} ${plan.dir}`,
         `docker ps -a --filter ${label} --format ${quote(`{{.Label "${COMPOSE_LABELS.workingDir}"}}`)} | LC_ALL=C sort -u && volumes=$(docker volume ls -q --filter ${label}) && while IFS= read -r volume; do
             [ -n "$volume" ] || continue
-            owner=$(docker volume inspect --format ${ownerFormat} "$volume") || exit 1
-            [ "$owner" = ${quote(environmentId)} ] || printf '%s %s\\n' ${OWNER_VOLUME} "$volume"
+            info=$(docker volume inspect --format ${ownerFormat} "$volume") || exit 1
+            owner="\${info%%|*}"; created="\${info#*|}"
+            [ "$owner" = ${quote(environmentId)} ] && continue
+            [ -z "$owner" ] || created=-
+            printf '%s %s %s\\n' ${OWNER_VOLUME} "$volume" "$created"
         done <<< "$volumes"`,
     ].join("; ")
 }
 
-/** Pastas de containers alheios e volumes que não foram associados a este ambiente. */
-export function foreignComposeOwners(output: string): string[] {
+/**
+ * Pastas de containers alheios e volumes que não foram associados a este ambiente. Um volume sem label vale como do
+ * ambiente só se foi registrado montado pelos containers dele naquele servidor (`known`: mesmo nome e mesma criação).
+ */
+export function foreignComposeOwners(output: string, known: readonly KnownVolume[] = []): string[] {
     const lines = output.split("\n").map((line) => line.replace(/\r$/, ""))
     const want = lines.find((line) => line.startsWith(`${OWNER_WANT} `))?.slice(OWNER_WANT.length + 1).replace(/\/+$/, "") ?? null
     const dirs = lines.filter((line) => !line.startsWith("@@opex-") && line.trim() !== "").map((line) => line.trim().replace(/\/+$/, ""))
@@ -105,7 +152,11 @@ export function foreignComposeOwners(output: string): string[] {
         .filter((dir) => dir !== want)
         .map((dir) => (dir === "<no value>" ? "pasta desconhecida" : dir))
         .filter((dir, index, all) => all.indexOf(dir) === index)
-    const volumes = lines.filter((line) => line.startsWith(`${OWNER_VOLUME} `)).map((line) => `volume ${line.slice(OWNER_VOLUME.length + 1).trim()}`)
+    const volumes = lines
+        .filter((line) => line.startsWith(`${OWNER_VOLUME} `))
+        .map((line) => line.slice(OWNER_VOLUME.length + 1).trim().split(/\s+/))
+        .filter(([name, created]) => !(created && created !== "-" && known.some((volume) => volume.name === name && volume.createdAt === created)))
+        .map(([name]) => `volume ${name}`)
     return [...foreign, ...volumes]
 }
 /** Imprime `present` quando todas as imagens existem no Docker da máquina (`missing` senão). */

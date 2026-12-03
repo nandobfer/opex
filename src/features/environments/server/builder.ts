@@ -2,6 +2,7 @@ import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { isPreviewInstance } from "@/lib/instance"
 import { isBuildActive, runExclusiveBuild } from "@/features/agentic/server/build-queue"
+import { releaseStaleBuildLease, staleBuildLease } from "@/features/agentic/server/build-lease"
 import { lastLine, type HostRunner } from "@/features/local-docker/server/shell"
 import {
     builderContainer,
@@ -131,8 +132,29 @@ const buildRunningNow = (serverId: string | null) => isBuildActive(builderQueueO
 /** Estado da linha: configuração, o que o host tem (existe, rodando, limites, uso) e pendências. */
 export async function getBuilderStatus(run: HostRunner = runEnvHost, serverId: string | null = null): Promise<EnvironmentsBuilderDto> {
     const { config, state } = await loadState(serverId)
-    const [{ parsed, error }, buildRunning] = await Promise.all([readHost(config?.name ?? null, hostFor(run, serverId)), buildRunningNow(serverId)])
-    return toDto(config, state, parsed, error, buildRunning)
+    const [{ parsed, error }, buildRunning, stale] = await Promise.all([readHost(config?.name ?? null, hostFor(run, serverId)), buildRunningNow(serverId), staleQueueOf(serverId)])
+    return { ...toDto(config, state, parsed, error, buildRunning), staleQueue: stale }
+}
+
+/** Reserva vencida da fila do build de um remoto ("Liberar a fila"); o Servidor do Opex usa a fila global das mesas. */
+async function staleQueueOf(serverId: string | null): Promise<EnvironmentsBuilderDto["staleQueue"]> {
+    if (!serverId) return null
+    const stale = await staleBuildLease(builderQueueOf(serverId)!).catch(() => null)
+    return stale ? { jobId: stale.jobId, account: stale.jobAccount, expiredAt: stale.expiredAt } : null
+}
+
+/**
+ * Libera a fila do build presa a um job que o Opex não consegue conferir (OPE-242, F11): ação explícita do dono, depois
+ * de conferir no servidor que o job terminou. Só tira a reserva vencida daquele job (renovada no meio = 409).
+ */
+export async function releaseBuildQueue(serverId: string, jobId: string, actorId: string, run: HostRunner = runEnvHost): Promise<BuilderResultDto> {
+    const released = await releaseStaleBuildLease(builderQueueOf(serverId)!, jobId)
+    if (!released) throw new DomainError(409, "A fila do build não está mais presa a este job (ele foi retomado, terminou ou a fila já foi liberada): atualize e confira de novo.", "BUILD_QUEUE_NOT_STALE")
+    const message = `Fila do build liberada (job ${jobId}).`
+    await audit(serverId, actorId, AcaoAuditoria.ATUALIZAR, { acao: "liberar a fila do build", job: jobId })
+    envLog.info({ serverId, jobId }, "[environments] Fila do build do servidor liberada pelo dono")
+    await publishBuilder(serverId)
+    return { builder: await getBuilderStatus(run, serverId), message }
 }
 
 /** Roda um comando do builder; a falha vira erro com a última linha da saída (e fica na linha). */

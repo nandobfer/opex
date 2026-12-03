@@ -34,6 +34,11 @@ export interface IEnvironment {
      * de derrubar a origem. O próximo deploy a derruba (e pergunta o que fazer com os dados de lá); `null` = nenhuma.
      */
     pendingOrigin?: { serverId: string | null; runOn: Machine } | null
+    /**
+     * Volumes do ambiente registrados num servidor antes de derrubá-lo num mover (OPE-242, F10): `server` é a chave do
+     * servidor (`opex` = o Servidor do Opex). O retorno reconhece esses volumes legados (sem o label do Opex).
+     */
+    ownedVolumes?: { server: string; name: string; createdAt: string }[]
     deployedRef: string | null
     deployedCommit: string | null
     /** Versão do `package.json` do código do último deploy com sucesso. */
@@ -207,6 +212,7 @@ const environmentSchema = new Schema<IEnvironment>(
         deployedComposeOverrides: { type: Schema.Types.Mixed, default: null },
         deployedOn: { type: Schema.Types.Mixed, default: null },
         pendingOrigin: { type: Schema.Types.Mixed, default: null },
+        ownedVolumes: { type: Schema.Types.Mixed, default: [] },
         deployedRef: { type: String, default: null },
         deployedCommit: { type: String, default: null },
         deployedVersion: { type: String, default: null },

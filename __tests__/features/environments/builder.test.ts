@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   exclusive: vi.fn(async <T,>(run: () => Promise<T>) => run()),
   audit: vi.fn(async () => undefined),
   publish: vi.fn(async () => undefined),
+  /** Reserva vencida da fila de cada remoto (OPE-242, F11), por fila. */
+  stale: {} as Record<string, { jobId: string; jobAccount: string | null; expiredAt: string }>,
 }))
 
 vi.mock('@/lib/db', () => ({ recordAudit: mocks.audit, AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', CRIAR: 'CRIAR' } }))
@@ -23,6 +25,14 @@ vi.mock('@/features/agentic/server/build-queue', () => ({
   runExclusiveBuild: async <T,>(run: () => Promise<T>, options?: { queue?: string }) => {
     mocks.queues.push(options?.queue)
     return mocks.exclusive(run)
+  },
+}))
+vi.mock('@/features/agentic/server/build-lease', () => ({
+  staleBuildLease: async (key: string) => mocks.stale[key] ?? null,
+  releaseStaleBuildLease: async (key: string, jobId: string) => {
+    if (mocks.stale[key]?.jobId !== jobId) return false
+    delete mocks.stale[key]
+    return true
   },
 }))
 vi.mock('@/features/environments/server/models', () => {
@@ -54,7 +64,7 @@ vi.mock('@/features/environments/server/models', () => {
 })
 vi.mock('@/features/environments/server/settings', () => ({ envLog: { info: vi.fn(), warn: vi.fn() }, publishEnvironment: mocks.publish, runEnvHost: vi.fn() }))
 
-import { getBuilderStatus, runBuilderAction, runPendingBuilderRecreate, saveBuilderConfig } from '@/features/environments/server/builder'
+import { getBuilderStatus, releaseBuildQueue, runBuilderAction, runPendingBuilderRecreate, saveBuilderConfig } from '@/features/environments/server/builder'
 
 const config = (overrides: Partial<EnvironmentsBuilder> = {}): EnvironmentsBuilder => ({ name: 'limited-builder', memoryGb: 24, cpus: 6, swapGb: 16, useAsDefault: true, allowNetworkHost: true, ...overrides })
 
@@ -93,6 +103,7 @@ beforeEach(() => {
   mocks.queues = []
   mocks.building = false
   mocks.preview = false
+  mocks.stale = {}
 })
 
 describe('estado', () => {
@@ -295,6 +306,23 @@ describe('OPE-242: builder por servidor', () => {
     expect(mocks.queues).toEqual([`server:${REMOTE}`])
     expect(mocks.publish).toHaveBeenCalledWith(null, 'builder', { serverId: REMOTE })
     expect(result.builder.managed).toBe(true)
+  })
+
+  it('F11: a reserva vencida da fila aparece no estado; "Liberar a fila" é explícito, auditado e só vale para aquele job', async () => {
+    mocks.remote[REMOTE] = { builder: config() }
+    mocks.stale[`server:${REMOTE}`] = { jobId: 'envdeploy-d1-3', jobAccount: 'deploy-a', expiredAt: '2026-12-03T10:00:00.000Z' }
+    const { run } = host()
+    expect((await getBuilderStatus(run, REMOTE)).staleQueue).toEqual({ jobId: 'envdeploy-d1-3', account: 'deploy-a', expiredAt: '2026-12-03T10:00:00.000Z' })
+    // O Servidor do Opex usa a fila das mesas: nunca mostra reserva.
+    mocks.doc = { builder: config() }
+    expect((await getBuilderStatus(run)).staleQueue).toBeNull()
+    await expect(releaseBuildQueue(REMOTE, 'outro-job', 'local', run)).rejects.toMatchObject({ status: 409, code: 'BUILD_QUEUE_NOT_STALE' })
+    expect(mocks.audit).not.toHaveBeenCalled()
+    const result = await releaseBuildQueue(REMOTE, 'envdeploy-d1-3', 'local', run)
+    expect(result.message).toContain('Fila do build liberada')
+    expect(result.builder.staleQueue).toBeNull()
+    expect(mocks.audit).toHaveBeenCalledTimes(1)
+    expect(mocks.publish).toHaveBeenCalledWith(null, 'builder', { serverId: REMOTE })
   })
 
   it('o builder do Servidor do Opex continua na fila global e no documento do Opex', async () => {

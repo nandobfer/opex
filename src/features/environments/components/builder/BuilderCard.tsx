@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import { AnimatePresence } from "framer-motion"
 import { Hammer } from "lucide-react"
 import { CadastroTableCard } from "@/components/list/CadastroTableCard"
 import { ErrorState } from "@/components/feedback/ErrorState"
@@ -11,6 +12,7 @@ import { useEnvironmentsBuilder, useEnvironmentsBuilderAction } from "../../hook
 import { BuilderConfirmDialog } from "./BuilderConfirmDialog"
 import { BuilderFormDialog } from "./BuilderFormDialog"
 import { BuilderRow } from "./BuilderRow"
+import { StaleQueueNotice } from "./StaleQueueNotice"
 
 /** Skeleton com a estrutura da linha: nome e selos, a linha de limites/uso, o link e os botões. */
 function BuilderRowSkeleton() {
@@ -54,6 +56,7 @@ export function BuilderCard({ serverId = null }: { serverId?: string | null } = 
                 <ErrorState title="Não foi possível ler o builder do servidor" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />
             ) : (
                 <>
+                    <AnimatePresence initial={false}>{serverId && builder.staleQueue ? <div key="stale" className="mb-3"><StaleQueueNotice serverId={serverId} stale={builder.staleQueue} /></div> : null}</AnimatePresence>
                     <BuilderRow builder={builder} pending={action.isPending} onAction={(input) => action.mutate(input)} onConfirm={setConfirm} onEdit={() => setEditing(true)} />
                     <BuilderFormDialog open={editing} builder={builder} serverId={serverId} onClose={() => setEditing(false)} />
                     <BuilderConfirmDialog kind={confirm} builder={builder} onClose={() => setConfirm(null)} onConfirm={(input) => action.mutate(input)} />

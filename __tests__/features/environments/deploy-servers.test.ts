@@ -61,12 +61,14 @@ const servers = EnvironmentServer as unknown as { docs: Record<string, unknown>[
 const CONFIG = JSON.stringify({ services: { app: { build: { context: '.' } }, db: { image: 'mongo:7' } }, volumes: { db: { name: 'loja_db' } } })
 
 /** Um servidor (Docker) simulado: os comandos que rodaram nele e as opções de cada um. */
-function host(name: string, options: { fail?: string; owners?: string[] } = {}) {
+function host(name: string, options: { fail?: string; owners?: string[]; mounted?: string[] } = {}) {
   const calls: { command: string; options?: HostRunOptions }[] = []
   const run = vi.fn(async (command: string, _timeout?: number, opts?: HostRunOptions): Promise<HostResult> => {
     calls.push({ command, options: opts })
     if (options.fail && command.includes(options.fail)) return { exitCode: 1, output: `erro em ${name}` }
     // Dono do projeto do Compose de mesmo nome (F4): a pasta esperada e a de cada container.
+    // Volumes montados pelos containers do ambiente na origem (F10).
+    if (command.includes('@@opex-mounted')) return { exitCode: 0, output: (options.mounted ?? []).map((line) => `@@opex-mounted ${line}`).join('\n') }
     if (command.includes('@@opex-want')) return { exitCode: 0, output: ['@@opex-want $HOME/opex-envs/loja', ...(options.owners ?? [])].join('\n') }
     if (command.includes('config --no-env-resolution --no-interpolate')) return { exitCode: 0, output: JSON.stringify({ services: { app: {} } }) }
     if (command.includes('rev-parse --verify')) return { exitCode: 0, output: SHA }
@@ -352,6 +354,43 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     await settle()
     expect(deploys.docs[0]).toMatchObject({ status: 'failed' })
     expect(String(deploys.docs[0]!.error)).toMatch(/volume loja_db/)
+    expect(remote.commands().some((command) => command.includes('up -d'))).toBe(false)
+  })
+
+  it('F10: ida com "Manter" e volta: o volume legado que o ambiente montava na origem é reconhecido no retorno', async () => {
+    // Antes da OPE-242 no Servidor do Opex, com loja_db sem o label do Opex.
+    opex = host('opex', { mounted: ['loja_db 2025-01-01T00:00:00Z'], owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs[0]!.status).toBe('success')
+    expect(envs.docs[0]!.ownedVolumes).toEqual([{ server: 'opex', name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }])
+    // A volta para o Servidor do Opex (a origem de antes), onde loja_db ficou.
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs.at(-1)!.status).toBe('success')
+    expect(envs.docs[0]!.deployedOn).toMatchObject({ serverId: null })
+  })
+
+  it('F10: sem o registro (ou com o volume recriado), o mesmo nome continua recusado no retorno', async () => {
+    opex = host('opex', { owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    envs.docs[0]!.ownedVolumes = [{ server: 'opex', name: 'loja_db', createdAt: '2024-06-01T00:00:00Z' }]
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs.at(-1)).toMatchObject({ status: 'failed' })
+    expect(String(deploys.docs.at(-1)!.error)).toMatch(/volume loja_db/)
+  })
+
+  it('F10: o Docker da origem não lista os volumes: o mover para antes de mexer em qualquer servidor', async () => {
+    opex = host('opex', { fail: '@@opex-mounted' })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs[0]).toMatchObject({ status: 'failed' })
+    expect(String(deploys.docs[0]!.error)).toMatch(/registrar os volumes do ambiente em Servidor do Opex/)
     expect(remote.commands().some((command) => command.includes('up -d'))).toBe(false)
   })
 

@@ -12,6 +12,8 @@ export interface IBuildLease {
     /** Job remoto do build que segura a fila (a reserva vencida só passa adiante com ele terminado). */
     jobId?: string | null
     jobLocation?: string | null
+    /** Conta SSH que iniciou o job (diagnóstico de uma fila presa). */
+    jobAccount?: string | null
     createdAt: Date
     updatedAt: Date
 }
@@ -23,6 +25,7 @@ const BuildLeaseSchema = new Schema<IBuildLease>(
         expiresAt: { type: Date, required: true },
         jobId: { type: String, default: null },
         jobLocation: { type: String, default: null },
+        jobAccount: { type: String, default: null },
     },
     { collection: "build_leases", versionKey: false, timestamps: true },
 )

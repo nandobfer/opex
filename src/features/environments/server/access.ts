@@ -156,11 +156,15 @@ export async function runServerBuild<T>(server: Pick<EnvServer, "remote" | "id">
 const JOB_LOCATION = `machine=$(cat /etc/machine-id) && uid=$(id -u) && [ -n "$machine" ] && [ -n "$HOME" ] && printf '%s\\0' "$machine" "$uid" "$HOME" | sha256sum`
 
 export async function remoteBuildJob(run: HostRunner, jobId: string): Promise<LeaseJob> {
-    const identity = await run(JOB_LOCATION, 30_000, { quiet: true, retryOnLost: true })
-    const jobLocation = identity.exitCode === 0 ? /^([a-f0-9]{64})\s+-\s*$/.exec(identity.output)?.[1] ?? null : null
+    // A conta (`id -un`) só vai para o diagnóstico de uma fila presa: diz com qual conta conferir o job.
+    const identity = await run(`${JOB_LOCATION} && id -un`, 30_000, { quiet: true, retryOnLost: true })
+    const [hash, account] = identity.exitCode === 0 ? identity.output.trim().split("\n").map((line) => line.trim()) : []
+    const jobLocation = /^([a-f0-9]{64})\s+-$/.exec(hash ?? "")?.[1] ?? null
+    const jobAccount = account && /^[A-Za-z0-9._-]{1,64}$/.test(account) ? account : null
     return {
         jobId,
         jobLocation,
+        jobAccount,
         isJobAlive: async (id) => {
             // Confere no mesmo shell que consulta o job, inclusive se o HOME mudou desde a entrada na fila.
             const probe = `location=$(${JOB_LOCATION}) && [ "\${location%% *}" = '${jobLocation}' ] && { ${detachedAliveCommand(id)}; }`

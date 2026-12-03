@@ -8,6 +8,9 @@ import {
     cancelPorts,
     composeOwnersCommand,
     foreignComposeOwners,
+    mountedVolumesCommand,
+    parseMountedVolumes,
+    type KnownVolume,
     centralCheckoutCommand,
     centralResolveCommand,
     GIT_TOKEN_ENV,
@@ -368,15 +371,38 @@ const pendingOriginAfterFailure = (origin: Pick<EnvServer, "id"> | null, from: M
 
 type PendingOrigin = NonNullable<IEnvironment["pendingOrigin"]>
 
+/** Volumes do ambiente registrados no servidor (`key` de `resolveEnvServer`). */
+const knownVolumesOn = (env: Pick<IEnvironment, "ownedVolumes">, server: string): KnownVolume[] => (env.ownedVolumes ?? []).filter((volume) => volume.server === server).map(({ name, createdAt }) => ({ name, createdAt }))
+
+/**
+ * Mover entre servidores (OPE-242, F10): antes de mexer em qualquer servidor, registra os volumes que os containers do
+ * ambiente montam na origem. Volumes de antes do label do Opex não têm como provar o dono; com "Manter", eles ficam lá e
+ * o retorno os reconhece por este registro (mesmo nome e mesma criação). Nada montado (origem já derrubada) = mantém o
+ * que já estava registrado.
+ */
+async function recordOriginVolumes(ctx: DeployContext, env: IEnvironment, origin: EnvServerAccess, from: Machine): Promise<void> {
+    if (!ctx.originRun || env.source.kind === "adopted") return
+    const plan = composePlanOf(env, origin.settings)
+    const result = await ctx.originRun(mountedVolumesCommand(plan, origin.access.targets[from]), 60_000, { retryOnLost: true })
+    if (result.exitCode !== 0) throw new StepError(`Não foi possível registrar os volumes do ambiente em ${origin.name} antes de mover (código ${result.exitCode ?? "?"}): ${lastLine(result.output)}. Nada foi alterado.`)
+    const mounted = parseMountedVolumes(result.output)
+    if (!mounted.length) return
+    const names = new Set(mounted.map((volume) => volume.name))
+    const ownedVolumes = [...(env.ownedVolumes ?? []).filter((volume) => volume.server !== origin.key || !names.has(volume.name)), ...mounted.map((volume) => ({ server: origin.key, ...volume }))]
+    await Environment.updateOne({ _id: env._id }, { $set: { ownedVolumes } })
+    env.ownedVolumes = ownedVolumes
+    ctx.write(`Volumes do ambiente em ${origin.name} registrados (${mounted.map((volume) => volume.name).join(", ")}): voltar para lá os reconhece.\n`)
+}
+
 /**
  * O projeto do Compose com o nome do ambiente no Docker do destino não pode ser de outra pasta (OPE-242, F4): o `up
  * --remove-orphans` derrubaria serviços dele ou reaproveitaria os volumes. Confere antes de mexer no destino (só num
  * servidor novo para o ambiente).
  */
-async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, serverName: string, environmentId: string): Promise<void> {
+async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, serverName: string, environmentId: string, known: readonly KnownVolume[] = []): Promise<void> {
     const result = await ctx.run(composeOwnersCommand(plan, environmentId), 30_000, { retryOnLost: true })
     if (result.exitCode !== 0) throw new StepError(`Não foi possível conferir os projetos do Compose em ${serverName} (código ${result.exitCode ?? "?"}): ${lastLine(result.output)}`)
-    const foreign = foreignComposeOwners(result.output)
+    const foreign = foreignComposeOwners(result.output, known)
     if (foreign.length) {
         throw new StepError(
             `Já existe em ${serverName} outro projeto do Compose chamado ${plan.projectName} (${foreign.join(", ")}), fora deste ambiente: o deploy derrubaria serviços dele ou montaria os volumes dele (volumes sem container também contam: sobram de um down sem -v). Troque o nome do projeto do ambiente ou remova/adote o projeto de lá; nada foi alterado em ${serverName}.`,
@@ -711,7 +737,8 @@ async function executeDeploy(env: IEnvironment, deployId: string, ref: string | 
         if (origin) ctx.write(`Mudança de servidor: de ${origin.name} para ${dest.name}. Volumes e pasta em ${origin.name}: ${originCleanup === "delete" ? "apagados depois de o deploy no destino concluir" : "mantidos (nada é apagado lá)"}.\n`)
         // Servidor novo para o ambiente (mover entre servidores ou primeiro deploy num remoto): o nome do projeto do Compose
         // precisa estar livre lá.
-        if ((origin || (dest.remote && !env.deployedOn)) && env.source.kind !== "adopted" && target.runOn === "server") await assertComposeProjectFree(ctx, plan, dest.name, String(env._id))
+        if (origin && servers.originFrom) await recordOriginVolumes(ctx, env, origin, servers.originFrom)
+        if ((origin || (dest.remote && !env.deployedOn)) && env.source.kind !== "adopted" && target.runOn === "server") await assertComposeProjectFree(ctx, plan, dest.name, String(env._id), knownVolumesOn(env, dest.key))
         commit = await prepareSource(ctx, env, settings, plan, ref, kind)
         tag = commit ?? `t${Date.now()}`
         const version = await readVersion(ctx, plan)

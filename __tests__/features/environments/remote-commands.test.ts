@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { archiveCommand, centralResolveCommand, composeOwnersCommand, foreignComposeOwners, originCleanupCommand, parseFullCommit, remoteCentralCloneCommand, removeEnvDirCommand, removeRemoteCentralCommand, repoUrlProblem, snapshotCommand, snapshotFailure, transferApplyCommand, transferReceiveCommand } from '@/features/environments/commands'
+import { archiveCommand, centralResolveCommand, composeOwnersCommand, foreignComposeOwners, mountedVolumesCommand, parseMountedVolumes, originCleanupCommand, parseFullCommit, remoteCentralCloneCommand, removeEnvDirCommand, removeRemoteCentralCommand, repoUrlProblem, snapshotCommand, snapshotFailure, transferApplyCommand, transferReceiveCommand } from '@/features/environments/commands'
 import { DEFAULT_ENVIRONMENTS_SETTINGS } from '@/features/environments/schemas'
 import { composeVolumeDefinitions, overrideYaml } from '@/features/environments/compose-config'
 import { executionSteps, moveOrder, type OriginServerPlan } from '@/features/environments/pipeline'
@@ -158,13 +158,57 @@ case "$1:$2" in
   volume:ls) printf 'loja_db\nloja_cache\n' ;;
   volume:inspect)
     [[ "$3" = --format && "$4" = *dev.opex.environment.id* ]] || exit 1
-    if [[ "$5" = loja_cache ]]; then echo env1; else echo env2; fi ;;
+    if [[ "$5" = loja_cache ]]; then echo 'env1|2026-01-01T00:00:00Z'; else echo 'env2|2026-01-01T00:00:00Z'; fi ;;
   *) exit 1 ;;
 esac`, { mode: 0o755 })
     const command = composeOwnersCommand({ projectName: 'loja', dir: '"$HOME/opex-envs/loja"' }, 'env1')
     const result = sh(`PATH=${bin}:$PATH; ${command}`)
     expect(result.code).toBe(0)
     expect(foreignComposeOwners(result.output)).toEqual(['volume loja_db'])
+    // O volume de outro ambiente não vira do ambiente nem com o mesmo nome registrado.
+    expect(foreignComposeOwners(result.output, [{ name: 'loja_db', createdAt: '2026-01-01T00:00:00Z' }])).toEqual(['volume loja_db'])
+  })
+
+  it('F10: ida com "Manter" registra o volume legado montado pelo ambiente; na volta ele é reconhecido (e só ele)', () => {
+    const bin = join(home, 'bin')
+    mkdirSync(bin)
+    // Origem: o container do ambiente (c1, a pasta dele) monta loja_db, sem o label do Opex (de antes da OPE-242); c2 é de
+    // outra pasta com o mesmo nome de projeto e não conta.
+    writeFileSync(join(bin, 'docker'), `#!/bin/bash
+case "$1" in
+  ps)
+    if [[ "$3" = -q ]]; then printf 'c1\\nc2\\n'; else printf '%s\\n' "$HOME/opex-envs/loja"; fi ;;
+  inspect)
+    if [[ "$3" = *working_dir* ]]; then if [[ "$4" = c1 ]]; then echo "$HOME/opex-envs/loja"; else echo /srv/loja; fi
+    elif [[ "$4" = c1 ]]; then printf 'loja_db\\n'; else printf 'alheio_db\\n'; fi ;;
+  volume)
+    case "$2" in
+      ls) printf 'loja_db\\nloja_novo\\n' ;;
+      inspect)
+        if [[ "$4" = *dev.opex.environment.id* ]]; then
+          if [[ "$5" = loja_db ]]; then echo '|2025-01-01T00:00:00Z'; else echo '|2027-01-01T00:00:00Z'; fi
+        else echo 2025-01-01T00:00:00Z; fi ;;
+    esac ;;
+  *) exit 1 ;;
+esac`, { mode: 0o755 })
+    const plan = { projectName: 'loja', dir: '"$HOME/opex-envs/loja"' }
+    const mounted = sh(`PATH=${bin}:$PATH; ${mountedVolumesCommand(plan, { machine: 'server', context: '' })}`)
+    expect(mounted.code).toBe(0)
+    const known = parseMountedVolumes(mounted.output)
+    expect(known).toEqual([{ name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }])
+    // A volta: loja_db é o mesmo volume (mesmo nome e criação); loja_novo não foi registrado.
+    const owners = sh(`PATH=${bin}:$PATH; ${composeOwnersCommand(plan, 'env1')}`)
+    expect(owners.code).toBe(0)
+    expect(foreignComposeOwners(owners.output, known)).toEqual(['volume loja_novo'])
+    // Recriado por outro projeto depois (outra criação): não vale.
+    expect(foreignComposeOwners(owners.output, [{ name: 'loja_db', createdAt: '2024-01-01T00:00:00Z' }])).toEqual(['volume loja_db', 'volume loja_novo'])
+  })
+
+  it('F10: o Docker da origem falhando ao listar os volumes: saída não zero', () => {
+    const bin = join(home, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'docker'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    expect(sh(`PATH=${bin}:$PATH; ${mountedVolumesCommand({ projectName: 'loja', dir: '"$HOME/opex-envs/loja"' }, { machine: 'server', context: '' })}`).code).not.toBe(0)
   })
 
   const clone = (ref: string) => sh(remoteCentralCloneCommand(settings, 'loja', join(home, 'repo'), ref, 'env1'))

@@ -412,8 +412,12 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   pasta (`working_dir` do Compose, `composeOwnersCommand`) ou volumes com o label do projeto (sobram de um `down` sem
   `-v`). Cada volume precisa do label `dev.opex.environment.id` com o ID do ambiente, aplicado pelo override do Opex
   na criação de volumes gerenciados pelo Compose. Pastas de preparação, containers e volumes legados sem o label não
-  comprovam a propriedade de um volume. Havendo colisão, o deploy falha sem tocar no destino nem na origem. Volumes
-  externos não recebem o label. A
+  comprovam a propriedade de um volume. A exceção são os volumes registrados (`environments.ownedVolumes`, por servidor:
+  nome e instante de criação): antes de mexer em qualquer servidor, todo mover registra os volumes que os containers do
+  ambiente (os do projeto com a pasta dele) montam na origem (`mountedVolumesCommand`); voltar depois para aquele
+  servidor reconhece os volumes legados mantidos lá com "Manter" (mesmo nome e mesma criação; recriado por outro
+  projeto não vale). Se a origem não lista os volumes, o mover para antes de mexer em nada. Havendo colisão, o deploy
+  falha sem tocar no destino nem na origem. Volumes externos não recebem o label. A
   descoberta esconde um gerenciado só no servidor e na máquina onde ele está (o homônimo de outro servidor aparece para
   adotar).
 - **Pergunta da origem a cada mover entre servidores** (decisão do dono, D5): `originCleanup: "keep" | "delete"`
@@ -440,8 +444,12 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   `agentic/server/build-lease.ts`: prazo de 60 s renovado enquanto builda) que vale entre processos (produção e prévias
   no mesmo banco); `isBuildActive("server:<id>")` conta a reserva de outro processo (o builder não é recriado no meio).
   A reserva leva o id do job remoto do build (ou da recriação do builder) e a identidade do local do job (host, UID e HOME).
-  Vencida, só passa para outro job depois de confirmar o término no local original (`detachedAliveCommand`); outra conta
-  ou uma reserva antiga sem identidade não permite inferir término. O mesmo job pode retomar a reserva no local original.
+  Vencida, só passa para outro job depois de confirmar o término no local original (`detachedAliveCommand`). Outra conta
+  SSH ou uma reserva antiga sem identidade não permite inferir término: em vez de esperar para sempre, o build para com
+  `BuildQueueBlockedError` (o job e a conta que o iniciou, `jobAccount`) e o Builder do servidor mostra a reserva vencida
+  (`staleQueue`) com **Liberar a fila**, que pede a confirmação de que o job terminou no servidor e só tira a reserva
+  vencida daquele job (`POST /api/environments/servers/[id]/builder/queue` `{ jobId, confirm: true }`, auditado; 409
+  `BUILD_QUEUE_NOT_STALE` se ela foi retomada ou renovada). O mesmo job pode retomar a reserva no local original.
   Se a reserva foi renovada durante a consulta, a tomada é recusada e a fila tenta de novo.
   Servidores diferentes buildam em paralelo.
 - **Builder por servidor**: configuração, pendência e última ação em `environment_servers.builder*` (antes em

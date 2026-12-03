@@ -5,7 +5,7 @@ import { toast } from "sonner"
 import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import { ENVIRONMENTS_QUERY_KEY } from "../constants"
-import type { BuilderActionInput, EnvironmentsBuilder } from "../schemas"
+import type { BuilderActionInput, BuildQueueReleaseInput, EnvironmentsBuilder } from "../schemas"
 import type { BuilderResultDto, BuilderStatus, EnvironmentsBuilderDto } from "../types"
 
 /**
@@ -31,6 +31,21 @@ export function useSaveEnvironmentsBuilder(serverId?: string | null) {
             toast.success(result.message)
         },
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível salvar o builder")),
+        onSettled: () => void queryClient.invalidateQueries({ queryKey: key }),
+    })
+}
+
+/** "Liberar a fila" do build de um servidor remoto (OPE-242): só depois da confirmação do dono. */
+export function useReleaseBuildQueue(serverId: string) {
+    const queryClient = useQueryClient()
+    const key = builderKeyOf(serverId)
+    return useMutation({
+        mutationFn: async (input: BuildQueueReleaseInput) => unwrapApi((await api.post<ApiResponse<BuilderResultDto>>(`${baseOf(serverId)}/queue`, input)).data),
+        onSuccess: (result) => {
+            queryClient.setQueryData(key, result.builder)
+            toast.success(result.message)
+        },
+        onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível liberar a fila do build")),
         onSettled: () => void queryClient.invalidateQueries({ queryKey: key }),
     })
 }

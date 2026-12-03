@@ -9,7 +9,7 @@ vi.mock('@/lib/db/models/BuildLease', async () => {
 })
 
 import { BuildLease } from '@/lib/db/models/BuildLease'
-import { acquireBuildLease, isBuildLeased, releaseBuildLease, renewBuildLease } from '@/features/agentic/server/build-lease'
+import { acquireBuildLease, BuildQueueBlockedError, isBuildLeased, releaseBuildLease, releaseStaleBuildLease, renewBuildLease, staleBuildLease } from '@/features/agentic/server/build-lease'
 import { remoteBuildJob } from '@/features/environments/server/access'
 
 const leases = BuildLease as unknown as { docs: Record<string, unknown>[] }
@@ -59,18 +59,43 @@ describe('acquireBuildLease', () => {
     expect(isJobAlive).not.toHaveBeenCalled()
   })
 
-  it('F8: após trocar a conta SSH, não procura o job vivo no HOME da conta nova', async () => {
-    expired('job-1')
-    const newAccount = vi.fn(async (command: string) => ({ exitCode: 0, output: command.includes('/pid') ? 'gone' : `${'b'.repeat(64)}  -` }))
+  it('F8/F11: após trocar a conta SSH, não procura o job no HOME da conta nova nem espera para sempre: para com o diagnóstico', async () => {
+    leases.docs.push({ _id: 'l1', key: KEY, owner: 'producao', jobId: 'job-1', jobLocation, jobAccount: 'deploy-a', expiresAt: new Date(Date.now() - 1_000) })
+    const newAccount = vi.fn(async (command: string) => ({ exitCode: 0, output: command.includes('/pid') ? 'gone' : `${'b'.repeat(64)}  -\ndeploy-b` }))
     for (const id of ['job-2', 'job-1']) {
       const job = await remoteBuildJob(newAccount, id)
-      expect(await acquireBuildLease(KEY, 'previa', job)).toBe(false)
+      expect(job.jobAccount).toBe('deploy-b')
+      const blocked = await acquireBuildLease(KEY, 'previa', job).catch((error: unknown) => error)
+      expect(blocked).toBeInstanceOf(BuildQueueBlockedError)
+      expect((blocked as BuildQueueBlockedError).message).toMatch(/job job-1, iniciado pela conta SSH deploy-a.*Liberar a fila/)
     }
     expect(newAccount.mock.calls.every(([command]) => !command.includes('/pid'))).toBe(true)
     expect(leases.docs[0]).toMatchObject({ owner: 'producao', jobId: 'job-1' })
     const originalAccount = vi.fn(async (command: string) => ({ exitCode: 0, output: command.includes('/pid') ? 'alive' : `${jobLocation}  -` }))
     expect(await acquireBuildLease(KEY, 'previa', await remoteBuildJob(originalAccount, 'job-2'))).toBe(false)
     expect(originalAccount).toHaveBeenCalledTimes(2)
+  })
+
+  it('F11: reserva antiga sem a identidade do local também para com o diagnóstico (sem espera infinita)', async () => {
+    leases.docs.push({ _id: 'l1', key: KEY, owner: 'producao', jobId: 'job-1', expiresAt: new Date(Date.now() - 1_000) })
+    await expect(acquireBuildLease(KEY, 'previa', { jobId: 'job-2', jobLocation, isJobAlive: async () => false })).rejects.toBeInstanceOf(BuildQueueBlockedError)
+  })
+
+  it('F11: liberar a fila é explícito, só tira a reserva vencida daquele job e, depois, o próximo build segue', async () => {
+    leases.docs.push({ _id: 'l1', key: KEY, owner: 'producao', jobId: 'job-1', jobLocation, jobAccount: 'deploy-a', expiresAt: new Date(Date.now() - 1_000) })
+    expect(await staleBuildLease(KEY)).toMatchObject({ jobId: 'job-1', jobAccount: 'deploy-a' })
+    const next = { jobId: 'job-2', jobLocation: 'b'.repeat(64), jobAccount: 'deploy-b' }
+    await expect(acquireBuildLease(KEY, 'previa', next)).rejects.toBeInstanceOf(BuildQueueBlockedError)
+    // Outro job ou a reserva renovada no meio: nada muda.
+    expect(await releaseStaleBuildLease(KEY, 'job-9')).toBe(false)
+    leases.docs[0]!.expiresAt = new Date(Date.now() + 30_000)
+    expect(await releaseStaleBuildLease(KEY, 'job-1')).toBe(false)
+    expect(await staleBuildLease(KEY)).toBeNull()
+    leases.docs[0]!.expiresAt = new Date(Date.now() - 1_000)
+    // O dono conferiu no servidor que o job terminou e liberou.
+    expect(await releaseStaleBuildLease(KEY, 'job-1')).toBe(true)
+    expect(await acquireBuildLease(KEY, 'previa', next)).toBe(true)
+    expect(leases.docs[0]).toMatchObject({ owner: 'previa', jobId: 'job-2', jobAccount: 'deploy-b' })
   })
 
   it('F9: não toma a reserva renovada enquanto a consulta SSH estava em andamento', async () => {

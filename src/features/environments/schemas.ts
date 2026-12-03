@@ -377,6 +377,13 @@ export type EnvironmentsBuilder = z.infer<typeof environmentsBuilderSchema>
 export const BUILDER_ACTIONS = ["create", "start", "stop", "recreate", "delete"] as const
 export type BuilderAction = (typeof BUILDER_ACTIONS)[number]
 /** `confirm`: Apagar (perde o cache). `force`: derrubar/apagar com um build em andamento (ele falha). */
+/** "Liberar a fila" do build de um servidor remoto (OPE-242): o job da reserva vencida, confirmado pelo dono. */
+export const buildQueueReleaseSchema = z.object({
+    jobId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/, "Job inválido"),
+    confirm: z.literal(true, { message: "Confirme que o job terminou no servidor" }),
+})
+export type BuildQueueReleaseInput = z.infer<typeof buildQueueReleaseSchema>
+
 export const builderActionSchema = z.object({ action: z.enum(BUILDER_ACTIONS, { message: "Ação inválida" }), confirm: z.boolean().optional(), force: z.boolean().optional() })
 export type BuilderActionInput = z.infer<typeof builderActionSchema>
 
