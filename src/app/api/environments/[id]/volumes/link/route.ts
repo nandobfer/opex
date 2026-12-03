@@ -11,5 +11,5 @@ export const dynamic = "force-dynamic"
 export const POST = withRoute<{ id: string }>(async ({ req, params }) => {
     const body = await parseBody(req, linkVolumesSchema)
     if (!body.ok) return body.response
-    return ok(await linkEnvironmentVolumes(params.id, body.data.deployId, getLocalUser().id, undefined, { serverId: body.data.serverId, volumes: body.data.volumes }))
+    return ok(await linkEnvironmentVolumes(params.id, body.data.deployId, getLocalUser().id, undefined, { serverId: body.data.serverId, pendingId: body.data.pendingId }))
 })

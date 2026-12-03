@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { loadCentral, repoForProject } from "@/features/agentic/server/centrals"
@@ -409,12 +409,25 @@ async function recordMountedVolumes(env: IEnvironment, server: EnvServerAccess, 
  * (Derrubar, Vincular volumes em outra aba) ficam.
  */
 async function mergeOwnedVolumes(env: IEnvironment, serverKey: string, volumes: readonly KnownVolume[]): Promise<void> {
-    const names = volumes.map((volume) => volume.name)
+    const names = new Set(volumes.map((volume) => volume.name))
     const entries = volumes.map((volume) => ({ server: serverKey, name: volume.name, createdAt: volume.createdAt }))
-    await Environment.updateOne({ _id: env._id }, { $pull: { ownedVolumes: { server: serverKey, name: { $in: names } } } })
-    await Environment.updateOne({ _id: env._id }, { $push: { ownedVolumes: { $each: entries } } })
-    env.ownedVolumes = [...(env.ownedVolumes ?? []).filter((volume) => volume.server !== serverKey || !names.includes(volume.name)), ...entries]
+    // Uma gravação só (F18): a lista nova sai da atual no banco e vai inteira, condicionada à revisão lida; outra gravação
+    // no meio muda a revisão e a mescla é refeita sobre a lista nova. Uma falha deixa a lista anterior intacta.
+    for (let attempt = 0; attempt < MERGE_ATTEMPTS; attempt += 1) {
+        const current = await Environment.findOne({ _id: env._id }).select({ ownedVolumes: 1, ownedVolumesRev: 1 }).lean<Pick<IEnvironment, "ownedVolumes" | "ownedVolumesRev">>()
+        if (!current) throw new DomainError(404, "Ambiente não encontrado", "ENVIRONMENT_NOT_FOUND")
+        const rev = current.ownedVolumesRev ?? null
+        const next = [...(current.ownedVolumes ?? []).filter((volume) => volume.server !== serverKey || !names.has(volume.name)), ...entries]
+        const result = await Environment.updateOne({ _id: env._id, ownedVolumesRev: rev }, { $set: { ownedVolumes: next, ownedVolumesRev: (rev ?? 0) + 1 } })
+        if (result.matchedCount > 0) {
+            env.ownedVolumes = next
+            return
+        }
+    }
+    throw new Error("os volumes do ambiente foram alterados ao mesmo tempo por outra ação; tente de novo")
 }
+
+const MERGE_ATTEMPTS = 5
 
 /**
  * O projeto do Compose com o nome do ambiente no Docker do destino não pode ser de outra pasta (OPE-242, F4): o `up
@@ -430,7 +443,7 @@ async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, s
     // ambiente nunca são vinculáveis.
     if (!collisions.dirs.length && !collisions.labeled.length && collisions.unclaimed.length) {
         const names = collisions.unclaimed.map((volume) => volume.name).join(", ")
-        await EnvironmentDeploy.updateOne({ _id: ctx.deployId }, { $set: { unclaimedVolumes: { serverId: ctx.server?.id ?? null, server: ctx.server?.key ?? OPEX_KEY, serverName, volumes: collisions.unclaimed } } })
+        await EnvironmentDeploy.updateOne({ _id: ctx.deployId }, { $set: { unclaimedVolumes: { id: randomUUID(), serverId: ctx.server?.id ?? null, server: ctx.server?.key ?? OPEX_KEY, serverName, volumes: collisions.unclaimed } } })
         throw new StepError(
             `Em ${serverName} há volume(s) do projeto ${plan.projectName} sem dono (${names}): o Opex não tem como provar que são deste ambiente. Se são dele (ex.: ficaram de quando ele rodava aqui), use "Vincular volumes" no card do ambiente e implante de novo; se não são, troque o nome do projeto ou remova-os. Nada foi alterado em ${serverName}.`,
         )
@@ -1051,20 +1064,20 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
  * mesmo (nome e criação), continua sem dono e que não há containers de outra pasta nem volumes de outro ambiente; só
  * então grava o vínculo em `ownedVolumes` (por servidor, fora do histórico dos deploys). O próximo deploy segue.
  */
-export async function linkEnvironmentVolumes(id: string, deployId: string, actorId: string, run: HostRunner | ServerRunners = runEnvHost, expected?: { serverId: string | null; volumes: string[] }): Promise<{ volumes: string[] }> {
+export async function linkEnvironmentVolumes(id: string, deployId: string, actorId: string, run: HostRunner | ServerRunners = runEnvHost, expected?: { serverId: string | null; pendingId: string }): Promise<{ volumes: string[] }> {
     const env = await loadEnvironment(id)
     if (busy().has(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     const deploy = await EnvironmentDeploy.findOne({ _id: deployId, environmentId: id }).lean<IEnvironmentDeploy>()
     const pending = deploy?.status === "failed" ? deploy.unclaimedVolumes : null
     if (!pending?.volumes.length) throw new DomainError(409, "Este deploy não parou por volumes sem dono: não há o que vincular", "ENVIRONMENT_NO_UNCLAIMED_VOLUMES")
     // A confirmação vale só para a pendência que o dono viu (OPE-242, F16): o último deploy do ambiente, no mesmo servidor
-    // e com os mesmos volumes. Outro deploy parado depois (outro servidor) exige confirmar de novo.
-    const sameNames = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().every((name, index) => name === [...b].sort()[index])
+    // e com o mesmo conjunto de volumes (o id da pendência representa o conjunto inteiro, de qualquer tamanho; F19).
     const stale =
         String(env.lastDeployId ?? "") !== String(deployId) ||
         !expected ||
-        (expected.serverId ?? null) !== (pending.serverId ?? null) ||
-        !sameNames(expected.volumes, pending.volumes.map((volume) => volume.name))
+        !pending.id ||
+        expected.pendingId !== pending.id ||
+        (expected.serverId ?? null) !== (pending.serverId ?? null)
     if (stale) throw new DomainError(409, "A pendência de volumes mudou desde que você abriu a confirmação (outro deploy, servidor ou volumes): confira de novo no card.", "ENVIRONMENT_VOLUMES_CHANGED")
     const server = await envServerAccess(pending.serverId, toRunners(run))
     assertEnvServerReady(server)

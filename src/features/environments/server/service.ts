@@ -51,7 +51,7 @@ export function deploySummary(deploy: IEnvironmentDeploy): EnvironmentDeploySumm
         originCleanup: deploy.originCleanup ?? null,
         unclaimedVolumes:
             deploy.status === "failed" && deploy.unclaimedVolumes?.volumes.length
-                ? { serverId: deploy.unclaimedVolumes.serverId ?? null, serverName: deploy.unclaimedVolumes.serverName ?? "o servidor de destino", volumes: deploy.unclaimedVolumes.volumes.map((volume) => volume.name) }
+                ? { id: deploy.unclaimedVolumes.id ?? "", serverId: deploy.unclaimedVolumes.serverId ?? null, serverName: deploy.unclaimedVolumes.serverName ?? "o servidor de destino", volumes: deploy.unclaimedVolumes.volumes.map((volume) => volume.name) }
                 : null,
     }
 }

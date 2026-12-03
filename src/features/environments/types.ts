@@ -49,7 +49,7 @@ export interface EnvironmentDeploySummaryDto {
     fromServerId: string | null
     originCleanup: OriginCleanup | null
     /** Deploy parado por volumes sem dono no destino: os nomes que "Vincular volumes" pode ligar ao ambiente (OPE-242). */
-    unclaimedVolumes?: { serverId: string | null; serverName: string; volumes: string[] } | null
+    unclaimedVolumes?: { id: string; serverId: string | null; serverName: string; volumes: string[] } | null
 }
 
 /** Uma revisão do compose gerenciado na lista (sem o conteúdo). */

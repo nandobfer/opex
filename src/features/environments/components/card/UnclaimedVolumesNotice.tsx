@@ -10,13 +10,15 @@ import { useLinkEnvironmentVolumes } from "../../hooks/useEnvironments"
 /** Pendência de volumes sem dono de um deploy: o deploy, o servidor e os volumes. */
 export interface UnclaimedVolumesTarget {
     deployId: string
+    /** Id da pendência (o conjunto inteiro de volumes). */
+    id: string
     serverId: string | null
     serverName: string
     volumes: string[]
 }
 
 const sameTarget = (a: UnclaimedVolumesTarget, b: UnclaimedVolumesTarget) =>
-    a.deployId === b.deployId && a.serverId === b.serverId && a.volumes.length === b.volumes.length && a.volumes.every((name, index) => name === b.volumes[index])
+    a.deployId === b.deployId && a.id === b.id && a.serverId === b.serverId && a.volumes.length === b.volumes.length && a.volumes.every((name, index) => name === b.volumes[index])
 
 /**
  * Deploy parado por volumes do projeto sem dono no destino (OPE-242): o Opex não prova que são do ambiente, e o dono pode
@@ -57,7 +59,7 @@ export function UnclaimedVolumesNotice({ environmentId, target, disabled }: { en
                         <AlertDialogAction
                             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                             onClick={() => {
-                                if (open) link.mutate({ deployId: shown.deployId, serverId: shown.serverId, volumes: shown.volumes, confirm: true })
+                                if (open) link.mutate({ deployId: shown.deployId, serverId: shown.serverId, pendingId: shown.id, confirm: true })
                                 setConfirming(null)
                             }}
                         >

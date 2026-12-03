@@ -350,7 +350,7 @@ describe('OPE-242: servidor no card', () => {
 
   const B = 'b'.repeat(24)
   const C = 'c'.repeat(24)
-  const stopped = (id: string, serverId: string, serverName: string) => env({ lastDeploy: deploy({ id, status: 'failed', unclaimedVolumes: { serverId, serverName, volumes: ['loja_db'] } }) })
+  const stopped = (id: string, serverId: string, serverName: string) => env({ lastDeploy: deploy({ id, status: 'failed', unclaimedVolumes: { id: `p-${id}`, serverId, serverName, volumes: ['loja_db'] } }) })
 
   it('F10/F16: deploy parado por volumes sem dono: o aviso e a confirmação dizem o servidor, e o vínculo leva o alvo mostrado', async () => {
     render(<EnvironmentCard env={stopped('d9', B, 'Homologação')} pcAvailable linkHost="h" onIntent={vi.fn()} />)
@@ -360,7 +360,7 @@ describe('OPE-242: servidor no card', () => {
     expect(await screen.findByRole('heading', { name: 'Vincular os volumes em Homologação a este ambiente?' })).toBeTruthy()
     expect(screen.getByText(/se forem de outro projeto, o ambiente passa a usar e alterar os dados de lá/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'São deste ambiente: vincular' }))
-    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd9', serverId: B, volumes: ['loja_db'], confirm: true })
+    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd9', serverId: B, pendingId: 'p-d9', confirm: true })
   })
 
   it('F16: a pendência muda com a confirmação aberta (outro deploy em outro servidor): ela fecha sem vincular', async () => {
@@ -374,7 +374,7 @@ describe('OPE-242: servidor no card', () => {
     // Uma nova abertura vale para o alvo novo.
     fireEvent.click(screen.getByRole('button', { name: 'Vincular volumes' }))
     fireEvent.click(await screen.findByRole('button', { name: 'São deste ambiente: vincular' }))
-    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd10', serverId: C, volumes: ['loja_db'], confirm: true })
+    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd10', serverId: C, pendingId: 'p-d10', confirm: true })
   })
 
   it('selo de onde está com o nome do servidor remoto', () => {
