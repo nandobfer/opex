@@ -24,7 +24,14 @@ interface SentinelDocument {
     auditOutbox: SentinelAuditEntry[]
 }
 
-export type CalibrationApplied = Record<string, Partial<Record<SentinelExecution, number>>>
+/** Por calibração: o limiar aplicado em cada execução e quando a calibração foi criada (ms; ordena a retenção, F15). */
+export type CalibrationApplied = Record<string, Partial<Record<SentinelExecution, number>> & { createdAt?: number }>
+
+/** Retenção do histórico: a calibração aplicada e o corte (criação da mais antiga que a lista mostra). */
+export interface AppliedRetention {
+    createdAt: number
+    cutoff: number | null
+}
 
 export interface SentinelAuditEntry {
     id: string
@@ -173,17 +180,21 @@ export async function loadCalibrationApplied(): Promise<CalibrationApplied> {
  * ou tudo vale, ou nada foi gravado. O "antes" é o limiar lido nessa mesma revisão. A auditoria sai da fila logo em
  * seguida (`flushSentinelAuditOutbox`) e, se falhar, continua gravada na fila e é reenviada na próxima leitura ou gravação.
  */
-export async function applyExecutionThreshold(calibrationId: string, execution: SentinelExecution, threshold: number, actorId: string, visibleCalibrationIds: readonly string[] = []): Promise<SentinelAuditEntry> {
+export async function applyExecutionThreshold(calibrationId: string, execution: SentinelExecution, threshold: number, actorId: string, retention?: AppliedRetention): Promise<SentinelAuditEntry> {
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
         const doc = await readSentinelDocument()
         assertReadable(doc, "aplicar o limiar")
         const before = doc.settings.defaults[execution].threshold
         const next: SentinelSettings = { ...doc.settings, defaults: { ...doc.settings.defaults, [execution]: { ...doc.settings.defaults[execution], threshold } } }
-        // F13: o histórico só descarta as calibrações que saíram da lista (as mais recentes por criação), nunca pela
-        // ordem das aplicações — uma aplicação num relatório antigo não apaga o aplicado de um relatório visível.
-        const visible = new Set([...visibleCalibrationIds, calibrationId])
-        const kept = visibleCalibrationIds.length ? Object.entries(doc.calibrationApplied).filter(([id]) => visible.has(id)) : Object.entries(doc.calibrationApplied)
-        const calibrationApplied = { ...Object.fromEntries(kept), [calibrationId]: { ...doc.calibrationApplied[calibrationId], [execution]: threshold } }
+        // F13/F15: o histórico só descarta calibrações CRIADAS antes da mais antiga que a lista mostrava — pela data de
+        // criação gravada em cada entrada, nunca pela ordem das aplicações nem pela ausência numa lista lida antes: uma
+        // calibração criada depois dessa leitura é mais nova que o corte e nunca sai. Entradas sem a data ficam.
+        const cutoff = retention?.cutoff ?? null
+        const kept = Object.entries(doc.calibrationApplied).filter(([id, entry]) => id === calibrationId || cutoff === null || entry.createdAt === undefined || entry.createdAt >= cutoff)
+        const calibrationApplied: CalibrationApplied = {
+            ...Object.fromEntries(kept),
+            [calibrationId]: { ...doc.calibrationApplied[calibrationId], [execution]: threshold, ...(retention ? { createdAt: retention.createdAt } : {}) },
+        }
         // F12/F14: id do registro de auditoria (entrega idempotente) e o instante de efetivação = a revisão desta
         // gravação (estritamente crescente), que a auditoria usa como `timestamp`.
         const revision = nextRevision(doc)

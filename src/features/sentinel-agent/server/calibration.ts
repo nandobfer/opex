@@ -267,9 +267,11 @@ export async function applyCalibrationThreshold(id: string, threshold: number, e
     await sentinelDb()
     const doc = await SentinelCalibration.findById(id).lean()
     if (!doc || doc.state !== "done") throw new DomainError(409, "Use o limiar de uma calibração concluída", "SENTINEL_CALIBRATION_NOT_DONE")
-    // As calibrações que a lista mostra (as 20 mais recentes por criação): o histórico guarda o aplicado de todas (F13).
-    const visible = await SentinelCalibration.find().sort({ createdAt: -1 }).limit(CALIBRATION_LIST_LIMIT).select({ _id: 1 }).lean()
-    await applyExecutionThreshold(id, execution, threshold, actorId, visible.map((entry) => String(entry._id)))
+    // Retenção do histórico (F13/F15): o corte é a criação da mais antiga que a lista mostra (as 20 mais recentes);
+    // só saem calibrações criadas antes dele, então uma calibração nova aplicada no meio nunca perde o aplicado.
+    const visible = await SentinelCalibration.find().sort({ createdAt: -1 }).limit(CALIBRATION_LIST_LIMIT).select({ createdAt: 1 }).lean()
+    const oldest = visible.length >= CALIBRATION_LIST_LIMIT ? visible.at(-1) : undefined
+    await applyExecutionThreshold(id, execution, threshold, actorId, { createdAt: new Date(doc.createdAt).getTime(), cutoff: oldest ? new Date(oldest.createdAt).getTime() : null })
     await publishAppEvent(AI_FEATURE_UPDATED_EVENT, { feature: SENTINEL_FEATURE }).catch(() => undefined)
     await publish(id)
     return getCalibration(id)

@@ -130,7 +130,7 @@ describe('"Usar como limiar": limiar, histórico e auditoria numa gravação só
     state.audit.mockRejectedValue(new Error('auditoria fora do ar'))
     await saveSentinelSettings({ ...settings, instructions: 'Seja breve.' }, 'local')
     expect(stored().instructions).toBe('Seja breve.')
-    expect(stored().calibrationApplied).toEqual({ c1: { review: 60 }, c2: { triage: 80, review: 85 } })
+    expect(stored().calibrationApplied).toMatchObject({ c1: { review: 60 }, c2: { triage: 80, review: 85 } })
     expect(stored().auditOutbox).toHaveLength(1)
   })
 
@@ -187,11 +187,46 @@ describe('"Usar como limiar": limiar, histórico e auditoria numa gravação só
     const base = Date.now()
     for (let index = 0; index <= 20; index++) state.calibrations.docs.push({ ...calibrationDoc(`k${index}`), createdAt: new Date(base + index * 1000) })
     // k1..k20 são os 20 mais recentes; k0 é o 21º (fora da lista).
-    for (let index = 1; index <= 20; index++) await applyExecutionThreshold(`k${index}`, 'review', 50 + index, 'local', Array.from({ length: 20 }, (_, i) => `k${i + 1}`))
+    for (let index = 1; index <= 20; index++) await applyCalibrationThreshold(`k${index}`, 50 + index, 'review', 'local')
     await applyCalibrationThreshold('k0', 90, 'review', 'local')
     const list = await listCalibrations()
     expect(list.map((entry) => entry.id)).not.toContain('k0')
     for (const entry of list) expect(entry.appliedThresholds.review).toBe(50 + Number(entry.id.slice(1)))
+  })
+
+  it('F15: a lista lida antes da gravação não apaga a aplicação concorrente de uma calibração criada depois', async () => {
+    state.calibrations = memoryModel()
+    const base = Date.now() - 60_000
+    for (let index = 1; index <= 20; index++) state.calibrations.docs.push({ ...calibrationDoc(`k${index}`), createdAt: new Date(base + index * 1000) })
+    // A primeira requisição (k5) fica suspensa logo depois de ler a lista visível.
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const find = state.calibrations.find
+    let suspended = false
+    state.calibrations.find = ((filter?: Record<string, unknown>) => {
+      const chain = find(filter)
+      if (!suspended) {
+        suspended = true
+        const lean = chain.lean
+        chain.lean = async () => {
+          const result = await lean()
+          await gate
+          return result
+        }
+      }
+      return chain
+    }) as typeof find
+    const first = applyCalibrationThreshold('k5', 60, 'review', 'local')
+    await vi.waitFor(() => expect(suspended).toBe(true))
+    // Outra aba: uma calibração nova conclui e tem o limiar aplicado.
+    state.calibrations.docs.push({ ...calibrationDoc('k21'), createdAt: new Date(base + 21_000) })
+    await applyCalibrationThreshold('k21', 85, 'review', 'local')
+    release()
+    await first
+    state.calibrations.find = find
+    const list = await listCalibrations()
+    expect(list.find((entry) => entry.id === 'k21')!.appliedThresholds.review).toBe(85)
+    expect(list.find((entry) => entry.id === 'k5')!.appliedThresholds.review).toBe(60)
   })
 
   it('envios simultâneos da fila não gravam a mesma auditoria duas vezes', async () => {

@@ -540,9 +540,11 @@ em nenhuma mesa**, e compara com o que aconteceu:
   (`applyExecutionThreshold`, pelo `updatedAt`, com repetição; conflito persistente responde 409
   `SENTINEL_SETTINGS_CONFLICT`):
   - o limiar daquela execução no padrão global (o da outra fica como está);
-  - o histórico daquela calibração (`settings.calibrationApplied[calibração][execução]`); só saem dele as
-    calibrações que não estão mais na lista (as 20 mais recentes por criação), nunca pela ordem das aplicações —
-    aplicar num relatório antigo não apaga o aplicado de um relatório visível;
+  - o histórico daquela calibração (`settings.calibrationApplied[calibração][execução]`, com a data de criação da
+    calibração); só saem dele calibrações **criadas antes** da mais antiga que a lista mostra (as 20 mais recentes) —
+    nunca pela ordem das aplicações nem pela ausência numa lista lida antes da gravação. Aplicar num relatório
+    antigo não apaga o aplicado de um relatório visível, e uma calibração criada e aplicada no meio de outra
+    aplicação continua com o aplicado (F13/F15). Entradas antigas sem a data não saem;
   - o registro de auditoria a gravar (`settings.auditOutbox`: `{ execucao, limiar }` antes e depois, `origem:
     "calibração"`), com o "antes" lido nessa mesma revisão, um id próprio (ObjectId) e o instante em que a mudança
     valeu (a revisão da gravação, estritamente crescente).
