@@ -404,7 +404,7 @@ describe('OPE-242: mover entre servidores e o deploy da troca', () => {
     expect(onConfirm).toHaveBeenCalledWith({ ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: null })
   })
 
-  it('F3 (rodada 2): com o diálogo aberto, o destino muda pelo tempo real: a escolha some e a confirmação volta a ficar desabilitada', async () => {
+  it('F3: a escolha é descartada quando o destino muda, mesmo que volte ao primeiro destino com o diálogo aberto', async () => {
     const { DeployServerChangeDialog } = await import('@/features/environments/components/DeployServerChangeDialog')
     const onConfirm = vi.fn()
     const base = { ...deployed(), serverChangePending: true, originServerId: null }
@@ -418,8 +418,11 @@ describe('OPE-242: mover entre servidores e o deploy da troca', () => {
     expect(screen.getByRole('radio', { name: /Apagar em Servidor do Opex/ }).getAttribute('aria-checked')).toBe('false')
     fireEvent.click(button)
     expect(onConfirm).not.toHaveBeenCalled()
+    view.rerender(<DeployServerChangeDialog env={{ ...base, serverId: 'b'.repeat(24), serverName: 'Produção' }} fromName="Servidor do Opex" onClose={vi.fn()} onConfirm={onConfirm} />)
+    expect(screen.getByRole('button', { name: /Implantar em Produção/ }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('radio', { name: /Apagar em Servidor do Opex/ }).getAttribute('aria-checked')).toBe('false')
     fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
-    fireEvent.click(screen.getByRole('button', { name: /Implantar em Homologação/ }))
-    expect(onConfirm).toHaveBeenCalledWith({ ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: 'c'.repeat(24) })
+    fireEvent.click(screen.getByRole('button', { name: /Implantar em Produção/ }))
+    expect(onConfirm).toHaveBeenCalledWith({ ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: 'b'.repeat(24) })
   })
 })

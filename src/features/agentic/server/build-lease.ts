@@ -20,6 +20,8 @@ const isDuplicate = (error: unknown) => (error as { code?: number })?.code === 1
 export interface LeaseJob {
     /** Job remoto deste build (o detached do passo). */
     jobId?: string | null
+    /** Identidade do host, conta e HOME que guardam o job. */
+    jobLocation?: string | null
     /** O job da reserva vencida ainda roda no servidor? (erro = não dá para saber: trata como vivo e espera). */
     isJobAlive?: (jobId: string) => Promise<boolean>
 }
@@ -31,22 +33,26 @@ export interface LeaseJob {
 export async function acquireBuildLease(key: string, owner: string, job: LeaseJob = {}, ttlMs = BUILD_LEASE_TTL_MS): Promise<boolean> {
     await dbConnect()
     const now = new Date()
-    const expiresAt = new Date(now.getTime() + ttlMs)
     const jobId = job.jobId ?? null
-    const renewed = await BuildLease.updateOne({ key, owner }, { $set: { expiresAt, jobId } })
-    if (renewed.matchedCount > 0) return true
+    const jobLocation = job.jobLocation ?? null
+    const reservation = () => ({ owner, jobId, jobLocation, expiresAt: new Date(Date.now() + ttlMs) })
     const current = await BuildLease.findOne({ key }).lean()
     if (current) {
-        if (new Date(current.expiresAt).getTime() > now.getTime()) return false
-        if (current.jobId && current.jobId !== jobId && job.isJobAlive) {
-            const alive = await job.isJobAlive(current.jobId).catch(() => true)
-            if (alive) return false
+        const { expiresAt } = current
+        if (current.owner !== owner) {
+            if (expiresAt > now) return false
+            if (current.jobId) {
+                // Ausência em outro HOME (ou uma reserva antiga sem identidade) não prova término.
+                if (!jobLocation || current.jobLocation !== jobLocation) return false
+                if (current.jobId !== jobId && (!job.isJobAlive || await job.isJobAlive(current.jobId).catch(() => true))) return false
+            }
         }
-        // Vencida e sem job vivo (ou o próprio job): sai, e quem criar primeiro fica com a fila.
-        await BuildLease.deleteOne({ key, owner: current.owner })
+        // A consulta SSH pode demorar: só toma a versão lida. Se foi renovada, a fila tenta de novo.
+        const claimed = await BuildLease.updateOne({ _id: current._id, owner: current.owner, expiresAt }, { $set: reservation() })
+        return claimed.matchedCount > 0
     }
     try {
-        await BuildLease.create({ key, owner, expiresAt, jobId })
+        await BuildLease.create({ key, ...reservation() })
         return true
     } catch (error) {
         if (isDuplicate(error)) return false

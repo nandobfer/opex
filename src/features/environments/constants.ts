@@ -90,3 +90,4 @@ export const COMPOSE_LABELS = {
     workingDir: "com.docker.compose.project.working_dir",
     configFiles: "com.docker.compose.project.config_files",
 } as const
+export const ENVIRONMENT_VOLUME_LABEL = "dev.opex.environment.id"

@@ -1,6 +1,6 @@
 import { posix } from "node:path"
 import { cancelForwardCommand, cancelReverseForwardCommand, forwardPortCommand, muxCommand, quote, reverseForwardCommand } from "@/features/local-docker/commands"
-import { CODE_STORE, COMPOSE_LABELS, DEPLOYED_STORE, ENV_FILE, OVERRIDE_FILE, REGISTRY_CONTAINER, REGISTRY_IMAGE, REGISTRY_NAMESPACE } from "./constants"
+import { CODE_STORE, COMPOSE_LABELS, DEPLOYED_STORE, ENV_FILE, ENVIRONMENT_VOLUME_LABEL, OVERRIDE_FILE, REGISTRY_CONTAINER, REGISTRY_IMAGE, REGISTRY_NAMESPACE } from "./constants"
 import { parseContainerPorts, type ContainerPort } from "./container-ports"
 import { appliedLimits, round2, type ResourceLimits } from "./resource-limits"
 import { parseDockerBytes } from "./resource-usage"
@@ -75,32 +75,28 @@ export const restartCommand = (plan: ComposePlan, target: DockerTarget) => compo
 
 /** Linha com a pasta esperada do projeto na saída de `composeOwnersCommand`. */
 export const OWNER_WANT = "@@opex-want"
+export const OWNER_VOLUME = "@@opex-volume"
 
 /**
  * Dono do projeto do Compose com o nome do ambiente no Docker do destino (OPE-242, F4): imprime a pasta esperada (a do
- * ambiente), a pasta (`working_dir` do Compose) de cada container que já usa esse nome, os volumes com o label do projeto
- * (sobrevivem a um `down` sem `-v`, sem container nenhum) e, se o próprio ambiente já esteve neste servidor (as pastas
- * só do Opex dele existem), a marca `@@opex-mine`. Só Docker do servidor.
+ * ambiente), as pastas (`working_dir`) dos containers e cada volume do projeto sem o label deste ambiente.
  */
 export function composeOwnersCommand(plan: Pick<ComposePlan, "projectName" | "dir">, environmentId: string): string {
     const label = quote(`label=${COMPOSE_LABELS.project}=${plan.projectName}`)
+    const ownerFormat = quote(`{{index .Labels "${ENVIRONMENT_VOLUME_LABEL}"}}`)
     // Falha do Docker (ps ou volumes) = saída não zero: o deploy não segue sem saber se o nome está livre.
     return [
         "set -o pipefail",
         `printf '%s %s\\n' ${OWNER_WANT} ${plan.dir}`,
-        `{ { [ -d ${deployedStore(environmentId)} ] || [ -d ${codeStore(environmentId)} ]; } && echo ${OWNER_MINE} || :; }`,
-        `docker ps -a --filter ${label} --format ${quote(`{{.Label "${COMPOSE_LABELS.workingDir}"}}`)} | LC_ALL=C sort -u && docker volume ls -q --filter ${label} | sed 's/^/${OWNER_VOLUME} /'`,
+        `docker ps -a --filter ${label} --format ${quote(`{{.Label "${COMPOSE_LABELS.workingDir}"}}`)} | LC_ALL=C sort -u && volumes=$(docker volume ls -q --filter ${label}) && while IFS= read -r volume; do
+            [ -n "$volume" ] || continue
+            owner=$(docker volume inspect --format ${ownerFormat} "$volume") || exit 1
+            [ "$owner" = ${quote(environmentId)} ] || printf '%s %s\\n' ${OWNER_VOLUME} "$volume"
+        done <<< "$volumes"`,
     ].join("; ")
 }
 
-/** Marcas da saída de `composeOwnersCommand`: o ambiente já esteve aqui; um volume do projeto. */
-export const OWNER_MINE = "@@opex-mine"
-export const OWNER_VOLUME = "@@opex-volume"
-
-/**
- * Recursos de mesmo nome que não são do ambiente (`[]` = livre ou já dele): pastas de containers de outra pasta e, sem
- * prova de que são dele (as pastas do Opex do ambiente neste servidor ou um container dele), os volumes do projeto.
- */
+/** Pastas de containers alheios e volumes que não foram associados a este ambiente. */
 export function foreignComposeOwners(output: string): string[] {
     const lines = output.split("\n").map((line) => line.replace(/\r$/, ""))
     const want = lines.find((line) => line.startsWith(`${OWNER_WANT} `))?.slice(OWNER_WANT.length + 1).replace(/\/+$/, "") ?? null
@@ -109,8 +105,7 @@ export function foreignComposeOwners(output: string): string[] {
         .filter((dir) => dir !== want)
         .map((dir) => (dir === "<no value>" ? "pasta desconhecida" : dir))
         .filter((dir, index, all) => all.indexOf(dir) === index)
-    const mine = lines.includes(OWNER_MINE) || dirs.some((dir) => dir === want)
-    const volumes = mine ? [] : lines.filter((line) => line.startsWith(`${OWNER_VOLUME} `)).map((line) => `volume ${line.slice(OWNER_VOLUME.length + 1).trim()}`)
+    const volumes = lines.filter((line) => line.startsWith(`${OWNER_VOLUME} `)).map((line) => `volume ${line.slice(OWNER_VOLUME.length + 1).trim()}`)
     return [...foreign, ...volumes]
 }
 /** Imprime `present` quando todas as imagens existem no Docker da máquina (`missing` senão). */

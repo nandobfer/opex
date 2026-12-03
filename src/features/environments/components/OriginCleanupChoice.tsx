@@ -14,6 +14,7 @@ import type { OriginCleanup } from "../schemas"
 export function useOriginChoice(origin: string | null | undefined, destination: string | null | undefined): [OriginCleanup | null, (choice: OriginCleanup) => void] {
     const pair = `${origin ?? "opex"}→${destination ?? "opex"}`
     const [state, setState] = useState<{ pair: string; choice: OriginCleanup } | null>(null)
+    if (state && state.pair !== pair) setState(null)
     return [state && state.pair === pair ? state.choice : null, (choice) => setState({ pair, choice })]
 }
 

@@ -26,7 +26,7 @@ import { environmentsBuilderSchema, type BuilderAction, type BuilderActionInput,
 import type { BuilderLastActionDto, BuilderResultDto, BuilderStatus, EnvironmentsBuilderDto } from "../types"
 import { EnvironmentServer, environmentsDb, type IEnvironmentServer } from "./models"
 import { envLog, publishEnvironment, runEnvHost } from "./settings"
-import { remoteJobAlive, toRunners } from "./access"
+import { pinServerRunner, remoteBuildJob, toRunners } from "./access"
 import { newJobId } from "@/features/local-docker/server/detached"
 
 /**
@@ -150,8 +150,9 @@ async function exec(serverId: string | null, action: BuilderLastActionDto["actio
 async function recreateInTurn(serverId: string | null, config: EnvironmentsBuilder, run: HostRunner, action: BuilderLastActionDto["action"]): Promise<void> {
     // Num remoto, a reserva da fila leva o job da recriação (F8): vencida, só passa adiante com ele terminado.
     const jobId = newJobId("builder-recreate")
-    const lease = serverId ? { jobId, isJobAlive: (id: string) => remoteJobAlive(run, id) } : {}
-    await runExclusiveBuild(() => exec(serverId, action, builderRecreateCommand(config), RECREATE_TIMEOUT, run, `recriar o builder ${config.name}`, jobId), { queue: builderQueueOf(serverId), ...lease })
+    const host = serverId ? (await pinServerRunner({ remote: true, id: serverId, run })).run : run
+    const lease = serverId ? await remoteBuildJob(host, jobId) : {}
+    await runExclusiveBuild(() => exec(serverId, action, builderRecreateCommand(config), RECREATE_TIMEOUT, host, `recriar o builder ${config.name}`, jobId), { queue: builderQueueOf(serverId), ...lease })
 }
 
 /** Recria agora (salvar/Recriar) e tira a pendência, que perdeu o sentido. */

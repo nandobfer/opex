@@ -1,5 +1,5 @@
 import { parse } from "yaml"
-import { ENV_FILE } from "./constants"
+import { ENV_FILE, ENVIRONMENT_VOLUME_LABEL } from "./constants"
 import { overrideYamlServices } from "./override-yaml"
 import { round2, type ResourceLimits } from "./resource-limits"
 import type { ComposeOverrides, ServiceValues } from "./schemas"
@@ -68,17 +68,25 @@ function declaredLimits(service: Omit<RawService, "volumes">): Pick<ComposeServi
     }
 }
 
-/** Lê a saída do `config --format json` (pode ter avisos antes do JSON). */
-export function parseComposeConfig(output: string): ComposeService[] | null {
+function composeConfigJson(output: string): { services?: Record<string, RawService>; volumes?: Record<string, { external?: boolean } | null> } | null {
     const start = output.indexOf("{")
     if (start < 0) return null
-    let parsed: { services?: Record<string, RawService> }
     try {
-        parsed = JSON.parse(output.slice(start)) as { services?: Record<string, RawService> }
+        return JSON.parse(output.slice(start))
     } catch {
         return null
     }
-    if (!parsed.services || typeof parsed.services !== "object") return null
+}
+
+/** Declarações normalizadas pelo Compose, para marcar só volumes gerenciados. */
+export function composeVolumeDefinitions(output: string): Record<string, { external?: boolean } | null> {
+    return composeConfigJson(output)?.volumes ?? {}
+}
+
+/** Lê a saída do `config --format json` (pode ter avisos antes do JSON). */
+export function parseComposeConfig(output: string): ComposeService[] | null {
+    const parsed = composeConfigJson(output)
+    if (!parsed?.services || typeof parsed.services !== "object") return null
     return Object.entries(parsed.services).map(([name, service]) => ({
         name,
         hasBuild: Boolean(service.build),
@@ -190,7 +198,7 @@ const OVERRIDE_HEADER = "# Gerado pelo opex (Ambientes). Não edite: é regravad
  * extras, os limites e os ajustes dos serviços (OPE-211: bloco guiado e YAML avançado). Serviço com
  * imagem própria não recebe a imagem do registry e ganha `build: !reset null`.
  */
-export function overrideYaml(input: { services: ComposeService[]; images: Record<string, string>; withEnvFile: boolean; envFilePath?: string; limits?: Record<string, ResourceLimits | null>; overrides?: ComposeOverrides | null }): string {
+export function overrideYaml(input: { services: ComposeService[]; images: Record<string, string>; withEnvFile: boolean; envFilePath?: string; limits?: Record<string, ResourceLimits | null>; overrides?: ComposeOverrides | null; volumeOwner?: { id: string; definitions: ReturnType<typeof composeVolumeDefinitions> } }): string {
     const overrides = composeOverridesOf(input.overrides)
     const ownImages = ownImageServices(overrides)
     const yamlServices = overrideYamlServices(overrides.yaml)
@@ -207,7 +215,14 @@ export function overrideYaml(input: { services: ComposeService[]; images: Record
             return lines.length ? [`  ${JSON.stringify(service.name)}:`, ...lines].join("\n") : null
         })
         .filter((block): block is string => block !== null)
-    const volumes = namedVolumes(overrides, input.services.map((service) => service.name))
-    const volumesBlock = volumes.length ? `volumes:\n${volumes.map((name) => `  ${JSON.stringify(name)}: {}`).join("\n")}\n` : ""
-    return blocks.length ? `${OVERRIDE_HEADER}\nservices:\n${blocks.join("\n")}\n${volumesBlock}` : `${OVERRIDE_HEADER}\nservices: {}\n`
+    const declared = namedVolumes(overrides, input.services.map((service) => service.name))
+    const definitions = input.volumeOwner?.definitions ?? {}
+    const managed = Object.keys(definitions).filter((name) => !definitions[name]?.external)
+    const volumes = new Set([...declared, ...managed])
+    const entries = [...volumes].map((name) => {
+        const volume = `  ${JSON.stringify(name)}:`
+        return input.volumeOwner && !definitions[name]?.external ? `${volume}\n    labels:\n      ${ENVIRONMENT_VOLUME_LABEL}: ${JSON.stringify(input.volumeOwner.id)}` : `${volume} {}`
+    })
+    const servicesBlock = blocks.length ? `services:\n${blocks.join("\n")}\n` : "services: {}\n"
+    return `${OVERRIDE_HEADER}\n${servicesBlock}${entries.length ? `volumes:\n${entries.join("\n")}\n` : ""}`
 }

@@ -47,7 +47,7 @@ async function runInServerQueue<T>(queue: string, run: () => Promise<T>, options
     try {
         await previous
         const owner = newLeaseOwner()
-        while (!(await acquireBuildLease(queue, owner, { jobId: options.jobId, isJobAlive: options.isJobAlive }))) {
+        while (!(await acquireBuildLease(queue, owner, options))) {
             if (options.signal?.aborted) throw new Error("Build cancelado na fila")
             await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 2_000))
         }

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { archiveCommand, centralResolveCommand, composeOwnersCommand, foreignComposeOwners, originCleanupCommand, parseFullCommit, remoteCentralCloneCommand, removeEnvDirCommand, removeRemoteCentralCommand, repoUrlProblem, snapshotCommand, snapshotFailure, transferApplyCommand, transferReceiveCommand } from '@/features/environments/commands'
 import { DEFAULT_ENVIRONMENTS_SETTINGS } from '@/features/environments/schemas'
+import { composeVolumeDefinitions, overrideYaml } from '@/features/environments/compose-config'
 import { executionSteps, moveOrder, type OriginServerPlan } from '@/features/environments/pipeline'
 import { wrapCommand } from '@/features/environments/server/ssh-runner'
 
@@ -58,6 +59,12 @@ describe('transferir pelo Opex', () => {
 })
 
 describe('projeto do Compose homônimo (F4)', () => {
+  it('marca os volumes gerenciados na criação, inclusive sem ajustes de serviços, e preserva os externos', () => {
+    const definitions = composeVolumeDefinitions('aviso\n{"services":{},"volumes":{"db":{},"shared":{"external":true}}}')
+    const yaml = overrideYaml({ services: [], images: {}, withEnvFile: false, volumeOwner: { id: 'env1', definitions } })
+    expect(yaml).toContain('volumes:\n  "db":\n    labels:\n      dev.opex.environment.id: "env1"')
+    expect(yaml).not.toContain('shared')
+  })
   it('imprime a pasta esperada e as dos containers de mesmo nome; só outra pasta é colisão', () => {
     const command = composeOwnersCommand({ projectName: 'loja', dir: '"$HOME/opex-envs/loja"' }, 'env1')
     expect(command).toContain("'label=com.docker.compose.project=loja'")
@@ -65,11 +72,10 @@ describe('projeto do Compose homônimo (F4)', () => {
     expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n/home/u/opex-envs/loja\n')).toEqual([])
     expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n/srv/loja\n/srv/loja/\n')).toEqual(['/srv/loja'])
     expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n')).toEqual([])
-    // Volumes sem container (um down sem -v): só são do ambiente com prova (pastas do Opex dele aqui ou um container dele).
+    // Mesmo um container do ambiente não comprova a propriedade dos volumes homônimos.
     expect(command).toContain("docker volume ls -q --filter 'label=com.docker.compose.project=loja'")
     expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n@@opex-volume loja_db\n')).toEqual(['volume loja_db'])
-    expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n@@opex-mine\n@@opex-volume loja_db\n')).toEqual([])
-    expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n/home/u/opex-envs/loja\n@@opex-volume loja_db\n')).toEqual([])
+    expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n/home/u/opex-envs/loja\n@@opex-volume loja_db\n')).toEqual(['volume loja_db'])
   })
 })
 
@@ -141,6 +147,25 @@ describe('no shell', () => {
     sh(`set -e; git init -q -b main ${repo}; cd ${repo}; echo a > a.txt; echo old > old.txt; git add .; git commit -qm v1; git branch v1; git rm -q old.txt; git commit -qm v2; git branch v2`)
   })
   afterEach(() => rmSync(home, { recursive: true, force: true }))
+
+  it('F4: preparação de transferência abandonada não dá posse de um volume homônimo sem container', () => {
+    mkdirSync(join(home, '.opex', 'environments-code', 'env1', 'incoming'), { recursive: true })
+    const bin = join(home, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'docker'), `#!/bin/bash
+case "$1:$2" in
+  ps:-a) exit 0 ;;
+  volume:ls) printf 'loja_db\nloja_cache\n' ;;
+  volume:inspect)
+    [[ "$3" = --format && "$4" = *dev.opex.environment.id* ]] || exit 1
+    if [[ "$5" = loja_cache ]]; then echo env1; else echo env2; fi ;;
+  *) exit 1 ;;
+esac`, { mode: 0o755 })
+    const command = composeOwnersCommand({ projectName: 'loja', dir: '"$HOME/opex-envs/loja"' }, 'env1')
+    const result = sh(`PATH=${bin}:$PATH; ${command}`)
+    expect(result.code).toBe(0)
+    expect(foreignComposeOwners(result.output)).toEqual(['volume loja_db'])
+  })
 
   const clone = (ref: string) => sh(remoteCentralCloneCommand(settings, 'loja', join(home, 'repo'), ref, 'env1'))
   const transfer = (ref: string) => {

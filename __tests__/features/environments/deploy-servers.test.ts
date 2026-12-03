@@ -58,7 +58,7 @@ const envs = Environment as unknown as { docs: Record<string, unknown>[] }
 const deploys = EnvironmentDeploy as unknown as { docs: Record<string, unknown>[] }
 const servers = EnvironmentServer as unknown as { docs: Record<string, unknown>[] }
 
-const CONFIG = JSON.stringify({ services: { app: { build: { context: '.' } }, db: { image: 'mongo:7' } } })
+const CONFIG = JSON.stringify({ services: { app: { build: { context: '.' } }, db: { image: 'mongo:7' } }, volumes: { db: { name: 'loja_db' } } })
 
 /** Um servidor (Docker) simulado: os comandos que rodaram nele e as opções de cada um. */
 function host(name: string, options: { fail?: string; owners?: string[] } = {}) {
@@ -355,19 +355,14 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     expect(remote.commands().some((command) => command.includes('up -d'))).toBe(false)
   })
 
-  it('F4 (rodada 2): o volume \u00e9 do pr\u00f3prio ambiente (ele j\u00e1 esteve neste servidor, "Manter"): segue', async () => {
-    remote = host('produ\u00e7\u00e3o', { owners: ['@@opex-mine', '@@opex-volume loja_db'] })
-    const id = await deployedOnOpex()
-    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
-    await settle()
-    expect(deploys.docs[0]!.status).toBe('success')
-  })
-
   it('F4: o pr\u00f3prio projeto (mesma pasta) n\u00e3o \u00e9 colis\u00e3o', async () => {
     remote = host('produ\u00e7\u00e3o', { owners: ['$HOME/opex-envs/loja'] })
     const id = await deployedOnOpex()
     await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
     await settle()
     expect(deploys.docs[0]!.status).toBe('success')
+    const overrideWrite = remote.commands().filter((command) => command.includes('docker-compose.opex.yml') && command.includes('base64 -d')).at(-1)!
+    const override = Buffer.from(/printf %s '([^']+)'/.exec(overrideWrite)![1]!, 'base64').toString('utf8')
+    expect(override).toContain(`volumes:\n  "db":\n    labels:\n      dev.opex.environment.id: "${id}"`)
   })
 })

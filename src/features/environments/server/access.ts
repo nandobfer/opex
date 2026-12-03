@@ -1,4 +1,5 @@
 import { isValidObjectId } from "mongoose"
+import type { LeaseJob } from "@/features/agentic/server/build-lease"
 import { DomainError } from "@/lib/api/route"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import { runExclusiveBuild } from "@/features/agentic/server/build-queue"
@@ -145,16 +146,28 @@ export async function pinServerRunner(server: Pick<EnvServerAccess, "remote" | "
 }
 
 /** Fila do build do servidor (OPE-242): a global (com as mesas) no Servidor do Opex; uma própria em cada remoto. */
-export function runServerBuild<T>(server: Pick<EnvServer, "remote" | "id">, run: () => Promise<T>, job: { jobId?: string | null; host?: HostRunner } = {}): Promise<T> {
+export async function runServerBuild<T>(server: Pick<EnvServer, "remote" | "id">, run: () => Promise<T>, job: { jobId?: string | null; host?: HostRunner } = {}): Promise<T> {
     if (!server.remote) return runExclusiveBuild(run)
-    // A reserva entre processos leva o job remoto do build: vencida, só passa para outro job com este terminado (F8).
-    return runExclusiveBuild(run, { queue: `server:${server.id}`, jobId: job.jobId ?? null, ...(job.host ? { isJobAlive: (id: string) => remoteJobAlive(job.host!, id) } : {}) })
+    const lease = job.host && job.jobId ? await remoteBuildJob(job.host, job.jobId) : {}
+    return runExclusiveBuild(run, { queue: `server:${server.id}`, ...lease })
 }
 
-/** O job desacoplado ainda roda no servidor? (falha de leitura = não dá para saber: vivo). */
-export async function remoteJobAlive(run: HostRunner, jobId: string): Promise<boolean> {
-    const result = await run(detachedAliveCommand(jobId), 30_000, { retryOnLost: true })
-    return result.exitCode !== 0 || !result.output.includes("gone")
+/** Identidade do local dos jobs, sem guardar usuário, HOME ou credenciais na reserva. */
+const JOB_LOCATION = `machine=$(cat /etc/machine-id) && uid=$(id -u) && [ -n "$machine" ] && [ -n "$HOME" ] && printf '%s\\0' "$machine" "$uid" "$HOME" | sha256sum`
+
+export async function remoteBuildJob(run: HostRunner, jobId: string): Promise<LeaseJob> {
+    const identity = await run(JOB_LOCATION, 30_000, { quiet: true, retryOnLost: true })
+    const jobLocation = identity.exitCode === 0 ? /^([a-f0-9]{64})\s+-\s*$/.exec(identity.output)?.[1] ?? null : null
+    return {
+        jobId,
+        jobLocation,
+        isJobAlive: async (id) => {
+            // Confere no mesmo shell que consulta o job, inclusive se o HOME mudou desde a entrada na fila.
+            const probe = `location=$(${JOB_LOCATION}) && [ "\${location%% *}" = '${jobLocation}' ] && { ${detachedAliveCommand(id)}; }`
+            const result = await run(probe, 30_000, { quiet: true, retryOnLost: true })
+            return result.exitCode !== 0 || result.output.trim() !== "gone"
+        },
+    }
 }
 
 /** Mensagem do servidor sem prontidão (409), com o nome dele. */

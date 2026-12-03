@@ -47,7 +47,7 @@ import {
     writeFileCommand,
     type ComposePlan,
 } from "../commands"
-import { overrideYaml, parseComposeConfig, runOnPcProblem, selectServices, withOverrideMounts, type ComposeService } from "../compose-config"
+import { composeVolumeDefinitions, overrideYaml, parseComposeConfig, runOnPcProblem, selectServices, withOverrideMounts, type ComposeService } from "../compose-config"
 import { HIDDEN_VALUE } from "../opex-format"
 import { overrideYamlKeys, overrideYamlServices } from "../override-yaml"
 import { composeOverridesOf, customizedFields, overrideServiceNames, ownImageServices, serviceOverrideText } from "../service-overrides"
@@ -338,7 +338,8 @@ async function prepareCompose(ctx: DeployContext, env: IEnvironment, settings: E
     const images = cross ? Object.fromEntries(services.filter((service) => service.hasBuild && !ownImages.includes(service.name)).map((service) => [service.name, registryImage(settings, env.slug, service.name, tag)])) : {}
     const limits = deployLimits(ctx, environmentLimitsOf(env.limits), services)
     deployOverrides(ctx, overrides, services)
-    const overrideInput = { services, images, withEnvFile: vars.length > 0, envFilePath: envFileFromProject(plan), limits }
+    const volumeOwner = env.source.kind === "adopted" ? undefined : { id: String(env._id), definitions: composeVolumeDefinitions(read.output) }
+    const overrideInput = { services, images, withEnvFile: vars.length > 0, envFilePath: envFileFromProject(plan), limits, volumeOwner }
     await runStep(ctx, { label: "Override do opex", command: writeFileCommand(plan, OVERRIDE_FILE, overrideYaml({ ...overrideInput, overrides })), timeoutMs: 30_000 }, { redactedAs: `gravar ${OVERRIDE_FILE} (conteúdo omitido)` })
     // Antes de qualquer build: YAML avançado ruim ou um Compose sem `!reset`/`!override` (< 2.24.4) falham aqui.
     if (overrideServiceNames(overrides).length) await checkOverride(ctx, plan, access, overrides, overrideYaml({ ...overrideInput, overrides: null }))
