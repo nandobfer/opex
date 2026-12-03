@@ -732,9 +732,11 @@ mesma validação, auditoria, Pusher e erros.
   com a mesma impressão digital confiada, gravados em `environment_deploys.serverDestination`); a retomada depois de o app
   reiniciar só acontece nesse destino — o mesmo endereço com outra impressão confiada (outra máquina) não conta — e,
   se o Servidor do Opex agora aponta para outro, o deploy falha sem rodar nenhum passo, dizendo onde o passo pode
-  continuar rodando. Uma divergência de identidade vista por um alvo só é gravada se o servidor ainda tem o host, a
-  porta e a impressão confiada daquele alvo: renomear ou mudar as pastas não a descarta, e um job preso a um destino
-  antigo não marca o servidor já salvo com outro destino. `retryOnLost` repete uma
+  continuar rodando. Uma divergência de identidade vista por um alvo só é gravada se o servidor ainda está na mesma
+  **revisão da identidade SSH** (`identityRevision`, que sobe a cada troca de host, porta ou impressão confiada — mesmo
+  voltando a valores antigos, como A → B → A — e não muda com nome ou pastas) e com a impressão daquele alvo: renomear
+  ou mudar as pastas não a descarta, e um aviso antigo não marca o servidor já salvo com outro destino nem uma
+  identidade confiada de novo depois. `retryOnLost` repete uma
   vez a leitura cuja conexão caiu. **Toda conexão confere a impressão digital** do host: diferente grava
   `hostKeyMismatch` e responde 409; sem identidade confiada, nem conecta. Erros viram mensagens acionáveis
   (`src/lib/ssh/errors.ts`: porta fechada, host inalcançável, chave fora do `authorized_keys`, senha recusada,

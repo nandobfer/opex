@@ -154,6 +154,7 @@ beforeEach(async () => {
     },
     hostFingerprint: TRUSTED,
     hostKeyMismatch: null,
+    identityRevision: 0,
     lastTest: null,
     settings: DEFAULT_ENVIRONMENTS_SETTINGS,
     createdAt: now,
@@ -612,7 +613,7 @@ describe('OPE-241 — correções da revisão (rodada 2)', () => {
   })
 
   it('F13: divergência vista por um alvo antigo (job preso a A) não marca o servidor já salvo com B', async () => {
-    const old = { host: '192.168.0.64', port: 22, expected: TRUSTED }
+    const old = { identityRevision: 0, expected: TRUSTED }
     await updateServer(opexId, input({ host: '192.168.0.65', username: 'burgos', hostFingerprint: OTHER }), 'local')
     await recordHostKeyMismatch(opexId, 'SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC', old)
     expect(servers.docs[0]!.hostKeyMismatch).toBeNull()
@@ -620,7 +621,7 @@ describe('OPE-241 — correções da revisão (rodada 2)', () => {
   })
 
   it('F13: divergência vista pelo alvo atual continua parando o servidor', async () => {
-    const current = { host: '192.168.0.64', port: 22, expected: TRUSTED }
+    const current = { identityRevision: 0, expected: TRUSTED }
     await recordHostKeyMismatch(opexId, OTHER, current)
     expect(await getServer(opexId)).toMatchObject({ readiness: 'host-key-mismatch' })
   })
@@ -628,14 +629,14 @@ describe('OPE-241 — correções da revisão (rodada 2)', () => {
 
 describe('OPE-241 — correções da revisão (rodada 3)', () => {
   it('F14: renomear (ou mudar as pastas) e depois o job ver outra chave no mesmo destino → a divergência é gravada', async () => {
-    const seen = { host: '192.168.0.64', port: 22, expected: TRUSTED }
+    const seen = { identityRevision: 0, expected: TRUSTED }
     await updateServer(opexId, input({ name: 'Opex renomeado', host: '192.168.0.64', username: 'burgos', settings: { ...DEFAULT_ENVIRONMENTS_SETTINGS, keepTags: 9 } }), 'local')
     await recordHostKeyMismatch(opexId, OTHER, seen)
     expect(await getServer(opexId)).toMatchObject({ name: 'Opex renomeado', readiness: 'host-key-mismatch', reason: expect.stringContaining(OTHER) })
   })
 
   it('F14: trocar a porta (mesmo host) e depois o job antigo ver outra chave → o servidor novo continua pronto', async () => {
-    const seen = { host: '192.168.0.64', port: 22, expected: TRUSTED }
+    const seen = { identityRevision: 0, expected: TRUSTED }
     await updateServer(opexId, input({ host: '192.168.0.64', port: 2222, username: 'burgos', hostFingerprint: OTHER }), 'local')
     await recordHostKeyMismatch(opexId, 'SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC', seen)
     expect(await getServer(opexId)).toMatchObject({ readiness: 'ready', port: 2222 })
@@ -648,5 +649,24 @@ describe('OPE-241 — correções da revisão (rodada 3)', () => {
     expect(a).toContain('burgos@opex.local:22')
     expect(a).toContain(TRUSTED)
     expect(a).not.toBe(b)
+  })
+})
+
+describe('OPE-241 — correções da revisão (rodada 4)', () => {
+  it('F15: aviso pendente de A, depois A → B → A confiados de novo: o aviso antigo não bloqueia a identidade restabelecida', async () => {
+    const pending = { identityRevision: 0, expected: TRUSTED }
+    await updateServer(opexId, input({ host: '192.168.0.64', username: 'burgos', hostFingerprint: OTHER }), 'local')
+    await updateServer(opexId, input({ host: '192.168.0.64', username: 'burgos', hostFingerprint: TRUSTED }), 'local')
+    expect(servers.docs[0]).toMatchObject({ host: '192.168.0.64', port: 22, hostFingerprint: TRUSTED, identityRevision: 2 })
+    await recordHostKeyMismatch(opexId, 'SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC', pending)
+    expect(servers.docs[0]!.hostKeyMismatch).toBeNull()
+    expect(await getServer(opexId)).toMatchObject({ readiness: 'ready' })
+  })
+
+  it('F15: a revisão não muda com nome ou pastas, e sobe com host, porta ou impressão', async () => {
+    await updateServer(opexId, input({ name: 'Outro nome', host: '192.168.0.64', username: 'burgos', settings: { ...DEFAULT_ENVIRONMENTS_SETTINGS, baseDir: 'envs' } }), 'local')
+    expect(servers.docs[0]!.identityRevision).toBe(0)
+    await updateServer(opexId, input({ host: '192.168.0.64', port: 2222, username: 'burgos', hostFingerprint: OTHER }), 'local')
+    expect(servers.docs[0]!.identityRevision).toBe(1)
   })
 })

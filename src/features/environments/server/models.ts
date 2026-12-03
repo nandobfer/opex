@@ -70,6 +70,11 @@ export interface IEnvironmentServer {
     hostFingerprint: string | null
     /** Uma conexão encontrou outra impressão digital: as ações param até o dono confiar de novo. */
     hostKeyMismatch: { fingerprint: string; detectedAt: Date } | null
+    /**
+     * Revisão da identidade SSH: sobe a cada mudança de host, porta ou impressão confiada (nunca com nome ou pastas). Um
+     * aviso de identidade mudada só vale para a revisão que o observou (ausente = 0, servidores antigos).
+     */
+    identityRevision?: number
     lastTest: { ok: boolean; at: Date; code: string | null; message: string; docker: string | null; compose: string | null } | null
     /** Pasta base, porta do registry, tags mantidas e endereço dos links (antes em Ambientes › Configurações). */
     settings: EnvironmentsSettings
@@ -206,6 +211,7 @@ const serverSchema = new Schema<IEnvironmentServer>(
         keyInfo: { type: Schema.Types.Mixed, default: null },
         hostFingerprint: { type: String, default: null },
         hostKeyMismatch: { type: Schema.Types.Mixed, default: null },
+        identityRevision: { type: Number, default: 0 },
         lastTest: { type: Schema.Types.Mixed, default: null },
         settings: { type: Schema.Types.Mixed, required: true },
         createdAt: { type: Date, default: () => new Date() },

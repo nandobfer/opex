@@ -73,6 +73,7 @@ export async function seedOpexEnvironmentServer(): Promise<"created" | "exists">
             keyInfo: key.keyInfo,
             hostFingerprint: fingerprint && FINGERPRINT.test(fingerprint) ? fingerprint : null,
             hostKeyMismatch: null,
+            identityRevision: 0,
             lastTest: null,
             settings: legacySettings(state?.settings),
             createdAt: now,
