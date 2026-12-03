@@ -78,8 +78,10 @@ for (const name of ['AdoptDialog', 'ComposeDialog', 'DeleteEnvironmentDialog']) 
   vi.doMock(`@/features/environments/components/${name}`, () => ({ [name]: () => null }))
 }
 vi.mock('@/features/environments/components/builder/BuilderCard', () => ({ BuilderCard: () => null }))
+vi.mock('@/features/environments/server/estimate', () => ({ loadDeployEstimate: async () => ({ estimateMs: 120_000, sampleSize: 4, initial: false }) }))
+vi.mock('@/features/environments/server/settings', () => ({ envLog: { warn: vi.fn() } }))
 
-import { loadDeployPage, REMOVED_ENVIRONMENT_NAME } from '@/features/environments/server/deploy-page'
+import { loadDeployPage, loadStartedDeploy, REMOVED_ENVIRONMENT_NAME } from '@/features/environments/server/deploy-page'
 import { GET } from '@/app/api/environments/deploys/[deployId]/route'
 import DeployRedirectPage from '@/app/(app)/ambientes/deploys/[deployId]/page'
 import { deployPath } from '@/features/environments/constants'
@@ -112,6 +114,15 @@ describe('dados do modal (servidor)', () => {
     expect(mocks.deployFind).not.toHaveBeenCalled()
     mocks.deployFind.mockResolvedValue(null)
     expect(await loadDeployPage(OID)).toBeNull()
+  })
+
+  it('deploy recém-iniciado: em andamento traz o progresso; já encerrado traz o resumo final (regressão F8); sem leitura, os dois null', async () => {
+    mocks.deployFind.mockResolvedValue({ _id: OID, status: 'running', environmentId: ENV_OID, kind: 'deploy', startedAt: '2026-12-03T10:00:00.000Z' })
+    expect(await loadStartedDeploy(OID)).toEqual({ progress: { deployId: OID, startedAt: '2026-12-03T10:00:00.000Z', estimateMs: 120_000, sampleSize: 4, initial: false }, finished: null })
+    mocks.deployFind.mockResolvedValue({ _id: OID, status: 'failed', environmentId: ENV_OID })
+    expect(await loadStartedDeploy(OID)).toEqual({ progress: null, finished: { id: OID, status: 'failed' } })
+    mocks.deployFind.mockRejectedValue(new Error('mongo caiu'))
+    expect(await loadStartedDeploy(OID)).toEqual({ progress: null, finished: null })
   })
 
   it('GET /api/environments/deploys/[id]: 200 com os dados; 404 DEPLOY_NOT_FOUND', async () => {
@@ -260,6 +271,17 @@ describe('Ambientes abre o modal do deploy (sem navegar)', () => {
         expect(screen.getByTestId('deploy-dialog').textContent).toContain('dh')
         await act(async () => pending.onSuccess?.({ deployId: null, output: 'logs de A' }))
         expect(screen.getByTestId('deploy-dialog').textContent).toContain('dh')
+        expect(screen.queryByTestId('logs-dialog')).toBeNull()
+      })
+
+      it('fechar e reabrir o MESMO deploy antes da resposta: a resposta antiga não fecha o modal reaberto', async () => {
+        await openModalFromFooter()
+        fireEvent.click(screen.getByRole('button', { name: 'Logs do ambiente' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Fechar modal' }))
+        fireEvent.click(screen.getByRole('button', { name: /Último deploy/ }))
+        expect(screen.getByTestId('deploy-dialog').textContent).toContain('d9')
+        await act(async () => pending.onSuccess?.({ deployId: null, output: 'logs antigos' }))
+        expect(screen.getByTestId('deploy-dialog').textContent).toContain('d9')
         expect(screen.queryByTestId('logs-dialog')).toBeNull()
       })
 

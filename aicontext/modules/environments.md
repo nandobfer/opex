@@ -50,8 +50,9 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     portal não recebe). A diferença de relógio usa o par da resposta real do servidor: o `checkedAt` da lista contra o
     instante em que ela chegou (`receivedAt`, gravado pelo `useEnvironments`; `listSkewMs`). As escritas otimistas copiam
     os dois carimbos, então reiniciar outro ambiente não faz a barra voltar. Deploy recém-iniciado (Deploy/Redeploy,
-    Fazer deploy, Mover): o POST da ação devolve o id e o `progress` do deploy (`loadDeployProgress`: o mesmo início e a
-    mesma estimativa do `meta` do stream) e o `useEnvironmentAction` grava na hora no item o `lastDeploy` em andamento e
+    Fazer deploy, Mover): o POST da ação devolve o id e o estado do deploy (`loadStartedDeploy`, `server/deploy-page.ts`):
+    em andamento, o `progress` (o mesmo início e a mesma estimativa do `meta` do stream); já encerrado (ex.: falhou na
+    hora), o `finished` com o resumo final, e o card mostra o resultado no rodapé, nunca "Implantando") e o `useEnvironmentAction` grava na hora no item o `lastDeploy` em andamento e
     essa barra com o Ver log desse deploy (`withStartedDeploy`, `started-deploy.ts`; sem `progress`, início pelo relógio
     do servidor e sem estimativa), cancelando uma leitura em voo; a leitura seguinte do servidor reconcilia. A falha de
     Levantar/Derrubar/Reiniciar volta só os serviços daquele ambiente (um deploy iniciado noutro card fica). Ao
@@ -206,8 +207,8 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   - **Rodapé**: **Logs do ambiente** (só em `/ambientes`, com a mesma regra do botão Logs do card,
     `environmentLogsReason`: servidor pronto, PC aberto quando o ambiente usa o PC, já implantado e **sem deploy em
     andamento**, que o servidor recusaria). O `EnvironmentLogsLauncher` pede os logs e só quando eles chegam fecha o
-    modal e abre o `LogsDialog` — desde que o modal que pediu ainda esteja aberto (fechado ou trocado por outro deploy, a
-    resposta é descartada); recusada, o toast da ação aparece e o modal do deploy continua aberto. **Fechar**.
+    modal e abre o `LogsDialog` — desde que a mesma abertura do modal que pediu ainda esteja de pé. Fechar ou abrir o modal
+    (até o mesmo deploy de novo) descarta o pedido pendente, e a resposta antiga não faz nada; recusada, o toast da ação aparece e o modal do deploy continua aberto. **Fechar**.
   - **Quem abre**: Deploy/Redeploy e "Fazer deploy" da faixa de aviso, Mover e implantar, o "Último deploy …" do rodapé,
     o **Ver log** da barra "Implantando" e as linhas do Histórico — todos pelo mesmo `openDeploy` da
     `EnvironmentsPage` (um único `deployId` em estado, que fecha os outros diálogos). No Editar, o "Fazer deploy" do

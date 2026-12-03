@@ -49,12 +49,21 @@ function EnvironmentsContent() {
     // Modal do deploy (OPE-247): todo gatilho (deploy iniciado, Mover, Último deploy, Ver log, Histórico, `?deploy=`)
     // passa por aqui; os outros diálogos fecham para o modal não ficar por baixo de nenhum.
     const [deployId, setDeployId] = useState<string | null>(null)
-    // Logs pedidos pelo modal: guardam o deploy que pediu; resposta que chega com o modal fechado ou trocado é descartada.
-    const [logsFor, setLogsFor] = useState<{ id: string; name: string; deployId: string } | null>(null)
+    // Logs pedidos pelo modal: presos à abertura do modal que pediu (`opening`). Fechar ou abrir o modal (até o mesmo
+    // deploy de novo) descarta o pedido pendente: uma resposta antiga nunca fecha um modal aberto depois.
+    const [logsFor, setLogsFor] = useState<{ id: string; name: string; opening: number } | null>(null)
+    const [opening, setOpening] = useState(0)
     const openDeploy = useCallback((id: string) => {
         setDialog(null)
+        setLogsFor(null)
+        setOpening((value) => value + 1)
         setDeployId(id)
     }, [])
+    const closeDeploy = () => {
+        setLogsFor(null)
+        setOpening((value) => value + 1)
+        setDeployId(null)
+    }
     useDeployQueryParam(openDeploy)
     const data = query.data
     // Relógio pela resposta real do servidor (`checkedAt` × chegada), preservado nas escritas otimistas.
@@ -67,10 +76,10 @@ function EnvironmentsContent() {
     }
     const openEnvironmentLogs = (environmentId: string) => {
         const env = data?.items.find((item) => item.id === environmentId)
-        if (env && deployId && canOpenEnvironmentLogs(environmentId)) setLogsFor({ id: env.id, name: env.name, deployId })
+        if (env && deployId && canOpenEnvironmentLogs(environmentId)) setLogsFor({ id: env.id, name: env.name, opening })
     }
     const onEnvironmentLogsLoaded = () => {
-        if (!logsFor || logsFor.deployId !== deployId) return false
+        if (!logsFor || logsFor.opening !== opening || deployId === null) return false
         setDeployId(null)
         return true
     }
@@ -142,8 +151,8 @@ function EnvironmentsContent() {
             <DeleteEnvironmentDialog env={dialog?.kind === "delete" ? dialog.env : null} onClose={() => setDialog(null)} />
             <MoveDialog env={dialog?.kind === "move" ? dialog.env : null} pcAvailable={data?.pcAvailable ?? false} pcReason={data?.pcReason ?? null} onClose={() => setDialog(null)} onStarted={openDeploy} />
             <DeployHistoryDialog env={dialog?.kind === "history" ? dialog.env : null} onClose={() => setDialog(null)} onOpenDeploy={openDeploy} />
-            <DeployDialog deployId={deployId} onClose={() => setDeployId(null)} onEnvironmentLogs={openEnvironmentLogs} canOpenEnvironmentLogs={canOpenEnvironmentLogs} />
-            {logsFor && <EnvironmentLogsLauncher key={`${logsFor.deployId}:${logsFor.id}`} environmentId={logsFor.id} name={logsFor.name} onLoaded={onEnvironmentLogsLoaded} onClose={() => setLogsFor(null)} />}
+            <DeployDialog deployId={deployId} onClose={closeDeploy} onEnvironmentLogs={openEnvironmentLogs} canOpenEnvironmentLogs={canOpenEnvironmentLogs} />
+            {logsFor && <EnvironmentLogsLauncher key={`${logsFor.opening}:${logsFor.id}`} environmentId={logsFor.id} name={logsFor.name} onLoaded={onEnvironmentLogsLoaded} onClose={() => setLogsFor(null)} />}
             <ComposeDialog env={dialog?.kind === "compose" ? (data?.items.find((item) => item.id === dialog.env.id) ?? dialog.env) : null} onClose={() => setDialog(null)} />
             <AdoptDialog project={dialog?.kind === "adopt" ? dialog.project : null} onClose={() => setDialog(null)} />
         </div>

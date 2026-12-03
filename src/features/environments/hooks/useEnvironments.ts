@@ -28,9 +28,10 @@ export const useEnvironments = () =>
     })
 
 /** Deploy iniciado pela ação: entra na lista na hora (com o Ver log), até a próxima leitura do servidor reconciliar. */
-function startedDeployOf(id: string, input: EnvironmentActionInput, deployId: string, progress: EnvironmentDeployProgressDto | null): StartedDeploy | null {
-    if (input.action === "deploy") return { environmentId: id, deployId, kind: "deploy", ref: input.ref || null, progress }
-    if (input.action === "move") return { environmentId: id, deployId, kind: "move", ref: null, buildOn: input.buildOn, runOn: input.runOn, progress }
+function startedDeployOf(id: string, input: EnvironmentActionInput, deployId: string, result: EnvironmentActionResult): StartedDeploy | null {
+    const state = { progress: result.progress ?? null, finished: result.finished ?? null }
+    if (input.action === "deploy") return { environmentId: id, deployId, kind: "deploy", ref: input.ref || null, ...state }
+    if (input.action === "move") return { environmentId: id, deployId, kind: "move", ref: null, buildOn: input.buildOn, runOn: input.runOn, ...state }
     return null
 }
 
@@ -39,6 +40,8 @@ export interface EnvironmentActionResult {
     deployId: string | null
     output: string | null
     progress?: EnvironmentDeployProgressDto | null
+    /** Deploy já encerrado quando a ação respondeu: o resumo final. */
+    finished?: EnvironmentDeploySummaryDto | null
 }
 
 /** Histórico de deploys de um ambiente (os 30 últimos, sem o log); o tempo real invalida pelo prefixo. */
@@ -147,7 +150,7 @@ export function useEnvironmentAction(id: string) {
             return { previousServices }
         },
         onSuccess: (result, input) => {
-            const started = result.deployId ? startedDeployOf(id, input, result.deployId, result.progress ?? null) : null
+            const started = result.deployId ? startedDeployOf(id, input, result.deployId, result) : null
             if (!started) return
             // Uma leitura em voo (de antes do deploy) não pode apagar o deploy recém-iniciado; a do `onSettled` reconcilia.
             void queryClient.cancelQueries({ queryKey: environmentsKey })

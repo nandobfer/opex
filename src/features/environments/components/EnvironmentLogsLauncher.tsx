@@ -18,6 +18,14 @@ export function EnvironmentLogsLauncher({ environmentId, name, onLoaded, onClose
     useEffect(() => {
         callbacks.current = { onLoaded, onClose }
     }, [onLoaded, onClose])
+    // Desmontado (o pedido foi descartado ao fechar ou trocar o modal): a resposta não faz mais nada.
+    const alive = useRef(true)
+    useEffect(() => {
+        alive.current = true
+        return () => {
+            alive.current = false
+        }
+    }, [])
     useEffect(() => {
         if (started.current) return
         started.current = true
@@ -25,10 +33,13 @@ export function EnvironmentLogsLauncher({ environmentId, name, onLoaded, onClose
             { action: "logs" },
             {
                 onSuccess: (result) => {
+                    if (!alive.current) return
                     if (callbacks.current.onLoaded()) setOutput(result.output ?? "")
                     else callbacks.current.onClose()
                 },
-                onError: () => callbacks.current.onClose(),
+                onError: () => {
+                    if (alive.current) callbacks.current.onClose()
+                },
             },
         )
     }, [mutate])

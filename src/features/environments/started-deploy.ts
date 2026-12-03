@@ -4,7 +4,7 @@
  * a leitura seguinte do servidor substitui tudo (reconcilia).
  */
 import { clockSkewMs } from "./deploy-progress"
-import type { DeployKind, EnvironmentDeployProgressDto, EnvironmentsListDto } from "./types"
+import type { DeployKind, EnvironmentDeployProgressDto, EnvironmentDeploySummaryDto, EnvironmentsListDto } from "./types"
 
 /** Lista no cache do cliente: a resposta do servidor e o instante (do navegador) em que ela chegou. */
 export type EnvironmentsListData = EnvironmentsListDto & { receivedAt?: number }
@@ -26,6 +26,8 @@ export interface StartedDeploy {
     runOn?: "server" | "pc"
     /** Início e estimativa do servidor (a mesma fonte do `meta` do modal), devolvidos pela ação. */
     progress?: EnvironmentDeployProgressDto | null
+    /** O servidor já encerrou o deploy (ex.: falhou na hora): o item mostra o resultado, nunca "Implantando". */
+    finished?: EnvironmentDeploySummaryDto | null
 }
 
 /**
@@ -39,6 +41,7 @@ export function withStartedDeploy(list: EnvironmentsListData, started: StartedDe
         ...list,
         items: list.items.map((env) => {
             if (env.id !== started.environmentId || env.lastDeploy?.id === started.deployId) return env
+            if (started.finished?.id === started.deployId) return { ...env, lastDeploy: started.finished, deployProgress: null }
             return {
                 ...env,
                 lastDeploy: {

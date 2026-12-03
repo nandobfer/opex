@@ -156,6 +156,21 @@ describe('F2: deploy recém-iniciado com a releitura da lista pendente', () => {
     expect(cached.items[1]!.services[0]!.state).toBe('running')
   })
 
+  it('regressão F8: deploy que já falhou quando a ação respondeu, com a lista pendente: o card mostra a falha, nunca "Implantando"', async () => {
+    client.setQueryData(environmentsKey, list([env({ deployedOn: { buildOn: 'server', runOn: 'server' } })], Date.now()))
+    const finished: EnvironmentDeploySummaryDto = { id: NEW_DEPLOY, kind: 'deploy', status: 'failed', ref: null, commit: null, buildOn: 'server', runOn: 'server', error: 'build falhou', startedAt: new Date(Date.now() - 2_000).toISOString(), finishedAt: new Date().toISOString(), durationMs: 2_000, version: null, skipBuild: false, resumed: false, composeVersion: null }
+    mocks.post.mockResolvedValue({ data: { success: true, data: { deployId: NEW_DEPLOY, output: null, progress: null, finished, serverNow: new Date().toISOString() } } })
+    const onIntent = vi.fn()
+    render(<Cards onIntent={onIntent} />, { wrapper })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Redeploy$/ })))
+    await waitFor(() => expect(onIntent).toHaveBeenCalledWith({ kind: 'deploy-started', deployId: NEW_DEPLOY }))
+    expect(screen.queryByTestId('environment-deploy-progress')).toBeNull()
+    expect(screen.queryByText('Implantando')).toBeNull()
+    expect(screen.getByRole('button', { name: /^Redeploy$/ }).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: /Último deploy com falha/ }))
+    expect(onIntent).toHaveBeenLastCalledWith({ kind: 'open-deploy', deployId: NEW_DEPLOY })
+  })
+
   it('redeploy: o rodapé deixa de abrir a execução anterior', () => {
     const previous: EnvironmentDeploySummaryDto = { id: 'old', kind: 'deploy', status: 'success', ref: 'main', commit: null, buildOn: 'server', runOn: 'server', error: null, startedAt: '2026-12-01T00:00:00.000Z', finishedAt: '2026-12-01T00:02:00.000Z', durationMs: 120_000, version: null, skipBuild: false, resumed: false, composeVersion: null }
     const next = withStartedDeploy(list([env({ lastDeploy: previous, deployedOn: { buildOn: 'server', runOn: 'server' } })], 1_000), { environmentId: 'e1', deployId: NEW_DEPLOY, kind: 'deploy', ref: null }, 5_000)
