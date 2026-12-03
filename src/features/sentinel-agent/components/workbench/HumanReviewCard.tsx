@@ -6,9 +6,16 @@ import { cn } from "@/lib/utils"
 import type { HumanReviewItem } from "../../types"
 import { scoreTone } from "./SentinelBadges"
 
+/** Texto do trecho em linguagem natural: o que a implementação fez e o efeito (explicação do redator) ou o motivo da nota. */
+export function humanReviewText(item: Pick<HumanReviewItem, "explanation" | "reason">): string {
+    if (item.explanation) return `${item.explanation.changed} Efeito: ${item.explanation.effect}`
+    return item.reason ?? "O Agente Sentinela não registrou o motivo."
+}
+
 /**
- * "Revisão humana" (OPE-232, D5): os trechos de nota alta da implementação para o dono ler — na aba Sentinela, em
- * "Prévia pronta" e com o PR aberto. A mesma lista vai para a descrição do PR.
+ * "Revisão humana" (OPE-232, D5): os trechos de nota alta da implementação para o dono ler, na aba Sentinela. Desde a
+ * OPE-249 (dono em 03/12/2026) sem arquivo nem linhas: a nota, o selo e a linguagem natural. Fora da aba, a mesa
+ * mostra só o card curto (`HumanReviewSummaryCard`); a descrição do PR continua com a tabela por arquivo (P3).
  */
 export function HumanReviewCard({ items, className }: { items: readonly HumanReviewItem[]; className?: string }) {
     if (!items.length) return null
@@ -18,14 +25,14 @@ export function HumanReviewCard({ items, className }: { items: readonly HumanRev
                 <Eye className="h-4 w-4 text-primary" aria-hidden /> Revisão humana
                 <span className="text-xs font-normal text-muted-foreground">· {items.length} trecho(s) que o Agente Sentinela marcou para você ler</span>
             </p>
-            <ul className="space-y-1">
+            <ul className="space-y-1.5">
                 {items.map((item, index) => (
-                    <li key={`${item.file}-${item.lines}-${index}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                        <span className={cn("rounded-full px-1.5 py-0.5 font-medium", scoreTone(item.score, 0))}>{item.score}%</span>
-                        <span className="font-mono text-foreground">{item.file}</span>
-                        <span className="text-muted-foreground">{item.lines}</span>
-                        {item.deviation && <span className="text-amber-300">desvio aprovado</span>}
-                        {item.reason && <span className="w-full text-muted-foreground sm:w-auto">{item.reason}</span>}
+                    <li key={index} className="flex items-start gap-2 text-xs">
+                        <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 font-medium", scoreTone(item.score, 0))}>{item.score}%</span>
+                        <span className="min-w-0 space-x-2">
+                            <span className={item.deviation ? "text-amber-300" : "text-muted-foreground"}>{item.deviation ? "desvio aprovado" : "previsto no plano"}</span>
+                            <span className="text-foreground">{humanReviewText(item)}</span>
+                        </span>
                     </li>
                 ))}
             </ul>

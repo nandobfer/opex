@@ -87,8 +87,41 @@ export function reviewCoverageNote(coverage: Pick<ReviewCoverage, "unscored"> & 
     return parts.length ? `Não avaliados: ${parts.join(", ")}.` : null
 }
 
-/** Desvios que o redator não explicou (OPE-238): o card desses mostra só o código. `null` quando todos foram explicados. */
-export const explanationMissingNote = (missing: number): string | null => (missing > 0 ? `O redator não explicou ${missing} desvio(s); esses cards mostram só o código.` : null)
+/**
+ * Desvios que o redator não explicou (OPE-238): o card desses mostra só o motivo da nota — o código saiu da mesa
+ * (OPE-249, P4). `null` quando todos foram explicados.
+ */
+export const explanationMissingNote = (missing: number): string | null => (missing > 0 ? `O redator não explicou ${missing} desvio(s); esses cards mostram só o motivo da nota.` : null)
+
+/** Resumo de uma conferência para o card curto da Saída da IA (OPE-249): só contagens, nunca os trechos. */
+export interface DeviationSummary {
+    /** Trechos com nota. */
+    evaluated: number
+    deviations: number
+    /** Desvios que o dono manteve ("Manter a mudança", inclusive pelo "Aprovar e seguir"). */
+    approved: number
+    /** Desvios com resposta que pede mudança (Reverter ou Outra resposta). */
+    changed: number
+    /** Desvios ainda sem resposta. */
+    pending: number
+    /** Maior nota entre os trechos (`null` sem nota). */
+    topScore: number | null
+}
+
+export function deviationSummary(hunks: readonly ReviewHunk[]): DeviationSummary {
+    const counts = deviationCounts(hunks)
+    const scores = hunks.flatMap((hunk) => (hunk.score === null ? [] : [hunk.score]))
+    return { evaluated: scores.length, deviations: counts.deviations, approved: counts.kept, changed: counts.changed, pending: counts.pending, topScore: scores.length ? Math.max(...scores) : null }
+}
+
+/**
+ * Trechos que ficaram sem avaliar, numa frase sem nome de arquivo (OPE-249: o dono não revisa por arquivo/linha).
+ * `null` quando nada ficou de fora.
+ */
+export function unreviewedSentence(unscored: number, unreadableFiles: number): string | null {
+    const parts = [unscored ? `${unscored} trecho(s) ficaram sem nota` : null, unreadableFiles ? `${unreadableFiles} arquivo(s) não puderam ser lidos` : null].filter(Boolean)
+    return parts.length ? `${parts.join(" e ")}; confira no PR.` : null
+}
 
 /** Junta os avisos da conferência (o que ficou sem avaliar e sem explicação) numa linha só. */
 export const joinNotes = (...notes: readonly (string | null)[]): string | null => notes.filter(Boolean).join(" ") || null

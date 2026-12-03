@@ -2,47 +2,29 @@
 
 import { useEffect, useState } from "react"
 import { motion } from "framer-motion"
-import { CheckCircle2, CircleDashed, FileDiff, Save } from "lucide-react"
+import { CheckCircle2, CircleDashed, GitCompareArrows, Save } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Disclosure } from "@/components/ui/disclosure"
 import { Textarea } from "@/components/ui/textarea"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { cn } from "@/lib/utils"
 import { DEVIATION_ANSWER_LABELS, DEVIATION_ANSWERS, type DeviationAnswerKind } from "../../constants"
 import { inPlanLabel } from "../../decide"
-import { hunkLines } from "../../diff"
 import type { DeviationAnswerInput } from "../../schemas"
 import type { ReviewHunk } from "../../types"
-import { DeviationExplanation } from "./DeviationExplanation"
+import { DEVIATION_EXPLANATION_CLASS, DeviationExplanation } from "./DeviationExplanation"
 import { SentinelBadges } from "./SentinelBadges"
 import { useSentinelNav } from "./SentinelNav"
-
-const DIFF_PREVIEW_LINES = 24
 
 /** Classes do card (o skeleton da lista de desvios usa as mesmas). */
 export const DEVIATION_CARD_CLASS = "space-y-3 rounded-xl border bg-card p-4 shadow-sm"
 
-function DiffPreview({ text }: { text: string }) {
-    const lines = text.split("\n")
-    const shown = lines.slice(0, DIFF_PREVIEW_LINES)
-    return (
-        <pre className="max-h-64 overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-[11px] leading-relaxed">
-            {shown.map((line, index) => (
-                <span key={index} className={cn("block", line.startsWith("+") ? "text-emerald-300" : line.startsWith("-") ? "text-destructive" : "text-muted-foreground")}>
-                    {line || " "}
-                </span>
-            ))}
-            {lines.length > shown.length && <span className="block text-muted-foreground">… mais {lines.length - shown.length} linha(s)</span>}
-        </pre>
-    )
-}
-
 /**
- * Card de um desvio (OPE-232, D10): arquivo, linhas, nota, motivo e previsão no plano; a explicação do redator em
- * destaque com o diff recolhido em "Ver código" (OPE-238) — sem explicação, o diff aparece aberto —; e Manter a
- * mudança, Reverter ao plano ou Outra resposta. Sem pré-seleção: o plano não adotou nada para ele.
+ * Card de um desvio (OPE-232, D10): nota, motivo e previsão no plano; a explicação do redator em destaque (OPE-238);
+ * e Manter a mudança, Reverter ao plano ou Outra resposta. Sem pré-seleção: o plano não adotou nada para ele.
+ * OPE-249 (dono em 03/12/2026): só linguagem natural — sem arquivo, sem linhas e sem o código (P4: nem recolhido).
+ * Sem explicação, o motivo da nota fica no lugar dela.
  */
-export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer }: { hunk: ReviewHunk; threshold: number; interactive: boolean; pending: boolean; onAnswer: (answer: DeviationAnswerInput) => void }) {
+export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer, position }: { hunk: ReviewHunk; threshold: number; interactive: boolean; pending: boolean; onAnswer: (answer: DeviationAnswerInput) => void; position?: { index: number; total: number } }) {
     const answer = hunk.answer
     const [choice, setChoice] = useState<DeviationAnswerKind | null>(answer?.answer ?? null)
     const [text, setText] = useState(answer?.text ?? "")
@@ -80,9 +62,8 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer 
             <header className="space-y-2">
                 <div className="flex items-start justify-between gap-2">
                     <h4 id={id} className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-foreground">
-                        <FileDiff className="h-4 w-4 shrink-0 text-amber-300" aria-hidden />
-                        <span className="truncate font-mono text-xs">{hunk.file}</span>
-                        <span className="shrink-0 text-xs font-normal text-muted-foreground">{hunkLines(hunk)}</span>
+                        <GitCompareArrows className="h-4 w-4 shrink-0 text-amber-300" aria-hidden />
+                        {position ? `Desvio ${position.index} de ${position.total}` : "Desvio do plano aprovado"}
                     </h4>
                     <span className={cn("inline-flex shrink-0 items-center gap-1 text-[11px]", unsaved ? "text-amber-300" : answer ? "text-emerald-300" : "text-muted-foreground")}>
                         {answer && !unsaved ? <CheckCircle2 className="h-3.5 w-3.5" aria-hidden /> : <CircleDashed className="h-3.5 w-3.5" aria-hidden />}
@@ -92,18 +73,16 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer 
                 <SentinelBadges score={hunk.score} threshold={threshold} categories={hunk.categories} forcedBy={hunk.forcedBy} topics={hunk.topics} />
                 <p className="text-xs text-muted-foreground">
                     {inPlanLabel(hunk.inPlan)}
-                    {hunk.reason ? ` · ${hunk.reason}` : ""}
+                    {hunk.reason && hunk.explanation ? ` · ${hunk.reason}` : ""}
                 </p>
             </header>
             {hunk.explanation ? (
-                <>
-                    <DeviationExplanation explanation={hunk.explanation} />
-                    <Disclosure label="Ver código" openLabel="Ocultar código">
-                        <DiffPreview text={hunk.text} />
-                    </Disclosure>
-                </>
+                <DeviationExplanation explanation={hunk.explanation} />
             ) : (
-                <DiffPreview text={hunk.text} />
+                <section aria-label="Motivo da nota" className={DEVIATION_EXPLANATION_CLASS}>
+                    <p className="text-xs font-medium text-muted-foreground">O redator não explicou este desvio. Motivo da nota:</p>
+                    <p className="text-sm text-foreground">{hunk.reason ?? "O Agente Sentinela não registrou o motivo."}</p>
+                </section>
             )}
             <OptionTabs
                 aria-label="Decisão sobre o desvio"

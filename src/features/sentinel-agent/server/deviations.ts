@@ -178,7 +178,7 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         const suffix = note ? ` ${note}` : ""
         const switches = usage.switches ?? []
         const costUsd = usage.costUsd
-        if (blocked) return { kind: "blocked", reviewId, counts, headSha, note, switches, costUsd, message: `O Agente Sentinela encontrou ${counts.deviations} desvio(s) do plano aprovado. Decida nos cards abaixo.${suffix}` }
+        if (blocked) return { kind: "blocked", reviewId, counts, headSha, note, switches, costUsd, message: `O Agente Sentinela encontrou ${counts.deviations} desvio(s) do plano aprovado. Decida na aba Sentinela.${suffix}` }
         if (counts.deviations) return { kind: "proceed", reviewId, counts, headSha, note, switches, costUsd, message: `Agente Sentinela: ${counts.deviations} desvio(s) sinalizado(s) (modo Só sinalizar); a mesa segue.${suffix}` }
         if (counts.flagged) return { kind: "proceed", reviewId, counts, headSha, note, switches, costUsd, message: `Agente Sentinela: sem desvios; ${counts.flagged} trecho(s) de nota alta na Revisão humana.${suffix}` }
         return { kind: "proceed", reviewId, counts, headSha, note, switches, costUsd, message: note ? `Agente Sentinela: sem desvios entre os trechos avaliados. ${note}` : null }

@@ -28,6 +28,16 @@ export function scrollEdges(scrollLeft: number, clientWidth: number, scrollWidth
 }
 
 /**
+ * `scrollLeft` que deixa a aba (`left`/`width` relativos ao conteúdo da faixa) inteira à vista, mexendo o mínimo;
+ * `null` quando ela já está visível.
+ */
+export function revealScrollLeft(left: number, width: number, scrollLeft: number, clientWidth: number): number | null {
+    if (left < scrollLeft) return left
+    if (left + width > scrollLeft + clientWidth) return left + width - clientWidth
+    return null
+}
+
+/**
  * Faixa de abas da mesa de trabalho (sublinhado primário animado): usada na mesa em andamento, na mesa
  * no refinamento e no bloco da tarefa da tela inicial (OPE-137). Quando não cabe (celular, OPE-166), rola
  * na horizontal: a aba ativa entra na área visível sozinha e, abaixo de `lg`, um esmaecido na borda (no
@@ -51,15 +61,19 @@ export function WorkbenchTabs<T extends string>({ tabs, value, onChange, label, 
         observer.observe(list)
         return () => observer.disconnect()
     }, [measure, tabs.length])
-    // A aba ativa sempre à vista (ex.: "Adversário" ou "Aprendizado" no fim da faixa do celular).
+    // A aba ativa sempre à vista (ex.: "Adversário" ou "Aprendizado" no fim da faixa do celular). Só na horizontal e só
+    // na própria faixa (OPE-249): o `scrollIntoView` também rolava a mesa e a página na vertical.
     useEffect(() => {
-        const active = listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')
-        active?.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: reduceMotion ? "auto" : "smooth" })
+        const list = listRef.current
+        const active = list?.querySelector<HTMLElement>('[aria-selected="true"]')
+        if (!list || !active) return
+        const left = revealScrollLeft(active.offsetLeft, active.offsetWidth, list.scrollLeft, list.clientWidth)
+        if (left !== null) list.scrollTo?.({ left, behavior: reduceMotion ? "auto" : "smooth" })
     }, [value, reduceMotion])
 
     return (
         <div className="relative border-b">
-            <div ref={listRef} role="tablist" aria-label={label} onScroll={measure} className={cn("flex gap-1 overflow-x-auto px-4 max-lg:[scrollbar-width:none] max-lg:[&::-webkit-scrollbar]:hidden", className)}>
+            <div ref={listRef} role="tablist" aria-label={label} onScroll={measure} className={cn("relative flex gap-1 overflow-x-auto px-4 max-lg:[scrollbar-width:none] max-lg:[&::-webkit-scrollbar]:hidden", className)}>
                 {tabs
                     .filter((tab) => !tab.hidden)
                     .map((tab) => (

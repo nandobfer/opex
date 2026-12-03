@@ -46,7 +46,7 @@ export async function explainDeviations(input: ExplainInput, usage: SentinelUsag
             for (const [id, explanation] of parsed.explanations) if (ids.has(id)) explanations.set(id, explanation)
         } catch (error) {
             if (input.signal?.aborted) throw error
-            log.warn({ subject: input.subject, reason: error instanceof Error ? error.message : String(error) }, "[sentinela] o redator não explicou os desvios: os cards mostram só o código")
+            log.warn({ subject: input.subject, reason: error instanceof Error ? error.message : String(error) }, "[sentinela] o redator não explicou os desvios: os cards mostram só o motivo da nota")
         }
     }
     const hunks = input.hunks.map((hunk) => (hunk.cls === "deviation" ? { ...hunk, explanation: explanations.get(hunk.id) ?? null } : hunk))

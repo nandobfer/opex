@@ -793,7 +793,8 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   ao fim de cada implementação, `sentinel_review` confere o diff contra o plano aprovado e para em
   `sentinel_blocked` quando há desvio (D10 — "Aprovar e seguir" ou "Enviar decisões ao planejador").
   Falha do Sentinela nunca trava a mesa. Campo `WorkbenchDto.sentinel` (`applies`, `triage`, `review`)
-  e eventos `sentinel-triage`/`sentinel-deviations` na Saída da IA. Ver `modules/sentinel-agent.md`.
+  e eventos `sentinel-triage`/`sentinel-deviations` na Saída da IA (desde a OPE-249, os desvios são só um card curto
+  de altura fixa com "Ver no Sentinela"; a lista fica na aba Sentinela). Ver `modules/sentinel-agent.md`.
 - **Plano sem duplicata (D11, dono em 01/12/2026, revisão da prévia da OPE-232)**: no fim do planejamento
   (`afterTurn`), o plano só é gravado se a mesa ainda tem a quantidade de planos lida no **início** do turno
   (`updateOne({ _id, "plans.<n>": { $exists: false } }, { $push })`). Um segundo fechamento do mesmo turno — outra

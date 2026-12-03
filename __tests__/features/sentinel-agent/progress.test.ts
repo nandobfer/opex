@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, explanationMissingNote, implementBlock, joinNotes } from '@/features/sentinel-agent/progress'
+import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, deviationSummary, explanationMissingNote, implementBlock, joinNotes, unreviewedSentence } from '@/features/sentinel-agent/progress'
 import { reuseDecisions } from '@/features/sentinel-agent/reuse'
 import { decisionsFeedback, deviationsFeedback, humanReviewItems, humanReviewPrSection, parseCards, parseSplit } from '@/features/sentinel-agent/prompt'
 import { sentinelCanApply, sentinelCanRetriage, sentinelImplementBlockReason } from '@/features/sentinel-agent/workbench-gate'
@@ -136,9 +136,9 @@ describe('textos do redator, do planejador e do PR', () => {
       expect(text).not.toContain('O plano previa:')
     }
   })
-  it('OPE-238: aviso dos desvios sem explicação junto do que ficou sem avaliar', () => {
+  it('OPE-238/OPE-249: aviso dos desvios sem explicação junto do que ficou sem avaliar (o card mostra o motivo, não o código)', () => {
     expect(explanationMissingNote(0)).toBeNull()
-    expect(joinNotes('Não avaliados: x.', explanationMissingNote(2))).toBe('Não avaliados: x. O redator não explicou 2 desvio(s); esses cards mostram só o código.')
+    expect(joinNotes('Não avaliados: x.', explanationMissingNote(2))).toBe('Não avaliados: x. O redator não explicou 2 desvio(s); esses cards mostram só o motivo da nota.')
     expect(joinNotes(null, null)).toBeNull()
   })
   it('Revisão humana: desvios e trechos de nota alta, da maior nota para a menor, e a seção do PR', () => {
@@ -146,5 +146,35 @@ describe('textos do redator, do planejador e do PR', () => {
     expect(items.map((entry) => [entry.file, entry.score, entry.deviation])).toEqual([['src/a.ts', 95, true], ['src/b.ts', 75, false]])
     expect(humanReviewPrSection(items)).toContain('## Revisão humana')
     expect(humanReviewPrSection([])).toBe('')
+  })
+  it('OPE-249 (P3, dono em 03/12/2026): a tabela do PR continua com arquivo e linhas; o item leva a explicação para a mesa', () => {
+    const explanation = { planned: 'Nada.', changed: 'Criou a rota.', effect: 'Grava a posse.' }
+    const items = humanReviewItems([hunk({ id: 'H1', cls: 'deviation', score: 100, explanation })], 70)
+    expect(items[0]!.explanation).toEqual(explanation)
+    const section = humanReviewPrSection(items)
+    expect(section).toContain('| Arquivo | Linhas | Nota | Motivo |')
+    expect(section).toContain('`src/a.ts`')
+    expect(section).toContain(items[0]!.lines)
+  })
+})
+
+describe('OPE-249: resumo da conferência para o card curto da Saída da IA', () => {
+  it('conta avaliados (com nota), aprovados, pedem mudança, para decidir e a maior nota', () => {
+    const summary = deviationSummary([
+      hunk({ id: 'H1', cls: 'deviation', score: 100, answer: { answer: 'keep', text: null, answeredAt: 'x' } }),
+      hunk({ id: 'H2', cls: 'deviation', score: 90, answer: { answer: 'revert', text: null, answeredAt: 'x' } }),
+      hunk({ id: 'H3', cls: 'deviation', score: 80, answer: null }),
+      hunk({ id: 'H4', cls: 'ok', score: 10 }),
+      hunk({ id: 'H5', cls: 'ok', score: null }),
+    ])
+    expect(summary).toEqual({ evaluated: 4, deviations: 3, approved: 1, changed: 1, pending: 1, topScore: 100 })
+  })
+  it('sem nenhum trecho com nota, a maior nota é nula', () => {
+    expect(deviationSummary([hunk({ score: null, cls: 'ok' })]).topScore).toBeNull()
+  })
+  it('o que ficou sem avaliar vira uma frase sem nome de arquivo', () => {
+    expect(unreviewedSentence(0, 0)).toBeNull()
+    expect(unreviewedSentence(3, 1)).toBe('3 trecho(s) ficaram sem nota e 1 arquivo(s) não puderam ser lidos; confira no PR.')
+    expect(unreviewedSentence(0, 2)).toBe('2 arquivo(s) não puderam ser lidos; confira no PR.')
   })
 })

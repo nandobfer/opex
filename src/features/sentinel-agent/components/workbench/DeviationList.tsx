@@ -3,16 +3,17 @@
 import { AnimatePresence } from "framer-motion"
 import { AlertTriangle, ShieldCheck } from "lucide-react"
 import { DEVIATION_MODE_LABELS, REVIEW_OUTCOME_LABELS } from "../../constants"
-import { hunkLines } from "../../diff"
-import { deviationCounts, deviationsOf, reviewCoverageNote } from "../../progress"
+import { deviationCounts, deviationsOf, reviewCoverageNote, unreviewedSentence } from "../../progress"
 import type { SentinelReviewDto } from "../../types"
 import { useAnswerDeviation } from "../../hooks/useSentinel"
 import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
 import { CoverageNotice, ModelSwitchesNote, SentinelProgress } from "./DecisionList"
 import { DEVIATION_CARD_CLASS, DeviationCard } from "./DeviationCard"
 import { DEVIATION_EXPLANATION_CLASS } from "./DeviationExplanation"
+import { scoreTone } from "./SentinelBadges"
 
-/** Skeleton com a estrutura da lista de desvios: topo e cards com a explicação, "Ver código" e as opções (OPE-238). */
+/** Skeleton com a estrutura da lista de desvios: topo e cards com a explicação e as opções (OPE-238; sem código desde a OPE-249). */
 export function DeviationListSkeleton() {
     return (
         <div className="space-y-3" data-testid="sentinel-deviations-skeleton">
@@ -35,7 +36,6 @@ export function DeviationListSkeleton() {
                             ))}
                         </div>
                     </div>
-                    <Skeleton className="h-3 w-20" />
                     <Skeleton className="h-9 w-full" />
                 </div>
             ))}
@@ -46,7 +46,7 @@ export function DeviationListSkeleton() {
 /**
  * Desvios de uma conferência (OPE-232): topo com "N de M decididos", os cards dos desvios e os trechos só
  * sinalizados (previstos no plano, de nota alta). Interativa só na conferência vigente com a mesa em "Desvios
- * para decidir".
+ * para decidir". Desde a OPE-249 vive só na aba Sentinela e sem arquivo/linha: o dono lê a linguagem natural.
  */
 export function DeviationList({ workbenchId, review, interactive }: { workbenchId: string; review: SentinelReviewDto; interactive: boolean }) {
     const answer = useAnswerDeviation(workbenchId)
@@ -61,6 +61,7 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
     const deviations = deviationsOf(review.hunks)
     const flagged = review.hunks.filter((hunk) => hunk.cls === "flag")
     const unscored = review.hunks.filter((hunk) => hunk.score === null && hunk.cls !== "deviation")
+    const unreviewed = unreviewedSentence(unscored.length, review.coverage.unreadableFiles.length)
     return (
         <section className="space-y-3" aria-label="Desvios do plano aprovado">
             <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
@@ -78,10 +79,11 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                 <ModelSwitchesNote switches={review.modelSwitches ?? []} />
             </div>
             <AnimatePresence initial={false}>
-                {deviations.map((hunk) => (
+                {deviations.map((hunk, index) => (
                     <DeviationCard
                         key={hunk.id}
                         hunk={hunk}
+                        position={{ index: index + 1, total: deviations.length }}
                         threshold={review.threshold}
                         interactive={interactive}
                         pending={answer.isPending}
@@ -89,30 +91,20 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                     />
                 ))}
             </AnimatePresence>
-            {(unscored.length > 0 || review.coverage.unreadableFiles.length > 0) && (
+            {unreviewed && (
                 <div className="space-y-1 rounded-lg border border-amber-500/40 p-3">
                     <p className="text-xs font-medium">Não avaliados: confira você mesmo</p>
-                    <ul className="space-y-0.5 text-xs text-muted-foreground">
-                        {unscored.map((hunk) => (
-                            <li key={hunk.id}>
-                                <span className="font-mono">{hunk.file}</span> · {hunkLines(hunk)} · sem nota
-                            </li>
-                        ))}
-                        {review.coverage.unreadableFiles.map((file) => (
-                            <li key={`unreadable-${file}`}>
-                                <span className="font-mono">{file}</span> · diff não lido
-                            </li>
-                        ))}
-                    </ul>
+                    <p className="text-xs text-muted-foreground">{unreviewed}</p>
                 </div>
             )}
             {flagged.length > 0 && (
                 <div className="space-y-1 rounded-lg border p-3">
                     <p className="text-xs font-medium">Previstos no plano, com nota alta (Revisão humana)</p>
-                    <ul className="space-y-0.5 text-xs text-muted-foreground">
+                    <ul className="space-y-1 text-xs text-muted-foreground">
                         {flagged.map((hunk) => (
-                            <li key={hunk.id}>
-                                <span className="font-mono">{hunk.file}</span> · {hunkLines(hunk)} · {hunk.score}%{hunk.reason ? ` · ${hunk.reason}` : ""}
+                            <li key={hunk.id} className="flex items-start gap-2">
+                                <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 font-medium", scoreTone(hunk.score, review.threshold))}>{hunk.score}%</span>
+                                <span>{hunk.reason ?? "O Agente Sentinela não registrou o motivo."}</span>
                             </li>
                         ))}
                     </ul>

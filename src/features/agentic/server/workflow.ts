@@ -1473,7 +1473,8 @@ async function sentinelTriageTurn(loaded: Loaded, controller: AbortController): 
     // Trocas de modelo pela corrente de fallback (D12): o mesmo aviso dos outros agentes.
     for (const change of ("switches" in outcome ? outcome.switches : undefined) ?? []) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: sentinel.modelSwitchNotice(change) })
     // Itens não avaliados (sem nota, descartados ou cortados) aparecem como aviso, nunca em silêncio (F4). O aviso vem
-    // ANTES dos cards e aponta para eles ("Decida nos cards abaixo"): o dono decide ali mesmo (revisão da prévia).
+    // ANTES dos cards e aponta para eles ("Decida nos cards abaixo" na triagem; nos desvios, "Decida na aba Sentinela",
+    // OPE-249: a Saída da IA mostra só o card curto de resumo).
     publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "failed" || outcome.note ? "warn" : "info", message: outcome.message })
     if (outcome.triageId && plan && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-triage", triageId: outcome.triageId, planVersion: plan.version, total: outcome.counts.total, pending: outcome.counts.pending })
     await flushWorkbenchEvents(id)

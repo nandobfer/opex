@@ -104,34 +104,34 @@ describe('F1: card de desvio acompanha a resposta do servidor', () => {
   })
 })
 
-/** OPE-238: a explicação do redator em destaque e o diff recolhido em "Ver código". */
-describe('OPE-238: explicação do desvio no card', () => {
+/**
+ * OPE-238: a explicação do redator em destaque. OPE-249 (dono em 03/12/2026): o card é só linguagem natural — sem
+ * arquivo, sem linhas e sem o código (P4: nem recolhido em "Ver código").
+ */
+describe('OPE-238/OPE-249: explicação do desvio no card, sem arquivo/linha/código', () => {
   const explanation = { planned: 'O plano previa comparar só o refresh.', changed: 'Passou a comparar o token de acesso.', effect: 'Contas sem refresh deixam de ser deduplicadas.' }
-  const withCode = { ...hunk, text: '+return a.access === b.access' }
+  const withCode = { ...hunk, file: 'src/features/x/dedupe.ts', newStart: 399, newLines: 66, text: '+return a.access === b.access', reason: 'Muda a deduplicação' }
 
-  it('com explicação: as três linhas rotuladas vêm antes das opções e o diff só aparece em "Ver código"', () => {
-    render(<Harness><DeviationCard hunk={{ ...withCode, explanation }} threshold={70} interactive pending={false} onAnswer={vi.fn()} /></Harness>)
+  it('com explicação: as três linhas rotuladas antes das opções, título "Desvio i de N" e nada de código', () => {
+    const { container } = render(<Harness><DeviationCard hunk={{ ...withCode, explanation }} position={{ index: 3, total: 19 }} threshold={70} interactive pending={false} onAnswer={vi.fn()} /></Harness>)
     const labels = ['O plano previa', 'A implementação fez', 'Efeito'].map((label) => screen.getByText(label))
     expect(screen.getByText(explanation.effect)).toBeTruthy()
     const options = screen.getByRole('radiogroup', { name: 'Decisão sobre o desvio' })
     for (const label of labels) expect(label.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.queryByText('+return a.access === b.access')).toBeNull()
-    const toggle = screen.getByRole('button', { name: 'Ver código' })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(toggle)
-    expect(screen.getByText('+return a.access === b.access')).toBeTruthy()
-    const open = screen.getByRole('button', { name: 'Ocultar código' })
-    expect(open.getAttribute('aria-expanded')).toBe('true')
-    fireEvent.click(open)
-    expect(screen.queryByText('+return a.access === b.access')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Desvio 3 de 19' })).toBeTruthy()
+    const text = container.textContent ?? ''
+    for (const forbidden of ['src/features/x/dedupe.ts', 'L399', '+return a.access === b.access']) expect(text).not.toContain(forbidden)
+    expect(screen.queryByRole('button', { name: 'Ver código' })).toBeNull()
   })
 
-  it('sem explicação (redator falhou ou conferência antiga): o diff aparece direto, como antes', () => {
+  it('sem explicação (redator falhou ou conferência antiga): o motivo da nota no lugar, sem o diff', () => {
     for (const value of [null, undefined]) {
       const view = render(<Harness><DeviationCard hunk={{ ...withCode, explanation: value }} threshold={70} interactive pending={false} onAnswer={vi.fn()} /></Harness>)
-      expect(screen.getByText('+return a.access === b.access')).toBeTruthy()
+      expect(screen.getByLabelText('Motivo da nota').textContent).toContain('Muda a deduplicação')
+      expect(screen.queryByText('+return a.access === b.access')).toBeNull()
       expect(screen.queryByRole('button', { name: 'Ver código' })).toBeNull()
       expect(screen.queryByText('O plano previa')).toBeNull()
+      expect(view.container.textContent).not.toContain('src/features/x/dedupe.ts')
       view.unmount()
     }
   })
