@@ -9,9 +9,12 @@ const mocks = vi.hoisted(() => ({
     redirect: vi.fn((to: string) => {
         throw new Error(`NEXT_REDIRECT ${to}`)
     }),
+    getDefinition: vi.fn<(id: string) => Promise<{ id: string; path?: string } | undefined>>(async () => undefined),
 }))
 
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: mocks.redirect }))
+vi.mock("@/lib/integrations/runtime", () => ({}))
+vi.mock("@nandobfer/integracoes/server", () => ({ getDefinition: mocks.getDefinition }))
 vi.mock("@/features/integrations/components/IntegrationsCentralPage", () => ({
     IntegrationsCentralPage: ({ slug }: { slug: string[] }) => <div data-testid="central">{slug.join("/") || "(lista)"}</div>,
 }))
@@ -88,5 +91,40 @@ describe("página catch-all das integrações", () => {
 
     it("caminho desconhecido cai no 404", async () => {
         await expect(open(["nao-existe"])).rejects.toThrow("NEXT_NOT_FOUND")
+    })
+})
+
+/**
+ * OPE-250: o provedor customizado (`ai_custom_<slug>`, filho dinâmico de `ai_providers`) fica em
+ * `/integracoes/provedores-ia/custom-<slug>`. O endereço certo é atendido pelo hub sem consultar o banco; o id na raiz
+ * (o link quebrado que a lista montava) redireciona quando o provedor existe e continua 404 quando não existe.
+ */
+describe("página catch-all: provedores de IA customizados (OPE-250)", () => {
+    const groq = { id: "ai_custom_groq", path: "provedores-ia/custom-groq" }
+
+    it.each([[["provedores-ia", "custom-groq"]], [["provedores-ia", "custom-groq", "modelos"]]])("%j é atendido pela central (hub ai_providers), sem consultar a central dinâmica", async (slug) => {
+        expect(integrationsRegistry.match(slug)).toEqual({ kind: "integration", id: "ai_providers", rest: slug.slice(1) })
+        await open(slug)
+        expect(screen.getByTestId("central").textContent).toBe(slug.join("/"))
+        expect(mocks.getDefinition).not.toHaveBeenCalled()
+    })
+
+    it("/integracoes/ai_custom_<slug> de um provedor existente redireciona para a página dele, com o resto do caminho e a query", async () => {
+        mocks.getDefinition.mockResolvedValue(groq)
+        await expect(open(["ai_custom_groq"])).rejects.toThrow("NEXT_REDIRECT /integracoes/provedores-ia/custom-groq")
+        await expect(open(["ai_custom_groq"], { aba: "consumo" })).rejects.toThrow("NEXT_REDIRECT /integracoes/provedores-ia/custom-groq?aba=consumo")
+        await expect(open(["ai_custom_groq", "modelos"])).rejects.toThrow("NEXT_REDIRECT /integracoes/provedores-ia/custom-groq/modelos")
+        expect(mocks.getDefinition).toHaveBeenCalledWith("ai_custom_groq")
+    })
+
+    it("provedor customizado inexistente continua 404", async () => {
+        mocks.getDefinition.mockResolvedValue(undefined)
+        await expect(open(["ai_custom_inexistente"])).rejects.toThrow("NEXT_NOT_FOUND")
+        expect(mocks.redirect).not.toHaveBeenCalled()
+    })
+
+    it("integração dinâmica sem caminho próprio não vira redirecionamento em laço", async () => {
+        mocks.getDefinition.mockResolvedValue({ id: "ai_custom_x" })
+        await expect(open(["ai_custom_x"])).rejects.toThrow("NEXT_NOT_FOUND")
     })
 })
