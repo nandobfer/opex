@@ -1,6 +1,6 @@
 import { DomainError } from "@/lib/api/route"
 import { runAfterResponse } from "@/lib/after-response"
-import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
+import { AcaoAuditoria, dbConnect, recordAudit, recordAuditStrict } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { AgentMetricEvent } from "@/lib/db/models/AgentMetrics"
 import { getLocalUser } from "@/lib/local-user"
@@ -265,11 +265,16 @@ export async function applyCalibrationThreshold(id: string, threshold: number, e
         previous = { threshold: fresh?.appliedThresholds?.[execution] ?? null, revision: fresh?.appliedRevisions?.[execution] ?? 0 }
         const written = await SentinelCalibration.updateOne({ _id: id, [revisionPath]: { $lt: revision.getTime() } }, { $set: { [thresholdPath]: threshold, [revisionPath]: revision.getTime() } })
         if (written.matchedCount === 0) previous = null
-        await recordAudit({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: before }, depois: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: threshold, origem: "calibração" } })
+        // Auditoria que propaga a falha (F8, rodada 3): sem o registro gravado, a aplicação é desfeita.
+        await recordAuditStrict({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: before }, depois: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: threshold, origem: "calibração" } })
     } catch (error) {
-        // Falha parcial (histórico ou auditoria): desfaz a configuração e o histórico SE ainda estão na revisão desta
-        // operação — uma gravação posterior vence. A falha da própria reversão vai para o log.
-        await revertExecutionThreshold(execution, before, revision, actorId).catch((revertError: unknown) => log.error({ calibrationId: id, execution, reason: revertError instanceof Error ? revertError.message : String(revertError) }, "[sentinela] não foi possível desfazer o limiar aplicado"))
+        // Falha parcial (histórico ou auditoria): desfaz a configuração e o histórico DESTA execução se ainda estão na
+        // revisão desta operação — uma gravação posterior da mesma execução vence; a da outra execução é preservada.
+        const reverted = await revertExecutionThreshold(execution, before, revision, actorId).catch((revertError: unknown) => {
+            log.error({ calibrationId: id, execution, reason: revertError instanceof Error ? revertError.message : String(revertError) }, "[sentinela] não foi possível desfazer o limiar aplicado")
+            return null
+        })
+        if (reverted === false) log.warn({ calibrationId: id, execution }, "[sentinela] limiar aplicado não desfeito: a execução já recebeu uma gravação mais nova")
         if (previous) {
             await SentinelCalibration.updateOne({ _id: id, [revisionPath]: revision.getTime() }, { $set: { [thresholdPath]: previous.threshold, [revisionPath]: previous.revision } }).catch((revertError: unknown) =>
                 log.error({ calibrationId: id, execution, reason: revertError instanceof Error ? revertError.message : String(revertError) }, "[sentinela] não foi possível desfazer o histórico do limiar"),

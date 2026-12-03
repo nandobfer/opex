@@ -540,8 +540,11 @@ em nenhuma mesa**, e compara com o que aconteceu:
   repetição; conflito persistente responde 409 `SENTINEL_SETTINGS_CONFLICT`), e o histórico só o campo daquela execução;
   o histórico só é gravado com a revisão da configuração (`appliedRevisions`, ms do `updatedAt`) mais nova que a
   gravada, então uma aplicação atrasada não sobrescreve a mais nova e o histórico acompanha a configuração. Se o
-  histórico ou a auditoria falhar, a configuração e o histórico voltam ao anterior só se ainda estão na revisão desta
-  operação (`revertExecutionThreshold`; a falha da reversão vai para o log). A gravação parte da mesma leitura do
+  histórico ou a auditoria falhar (a auditoria é gravada com `recordAuditStrict`, que propaga a falha), a configuração
+  e o histórico daquela execução voltam ao anterior só se o limiar dela ainda é o desta operação — a revisão por
+  execução fica em `settings.thresholdRevisions` (`revertExecutionThreshold`): uma gravação da outra execução no meio
+  não impede a reversão e é preservada; uma gravação posterior da mesma execução ou um salvar do formulário (que
+  não grava essas revisões) vence. A falha da reversão vai para o log. A gravação parte da mesma leitura do
   carregamento (`readSentinelDocument`): a configuração única antiga continua com o redator, a nota e os fallbacks, e um
   documento salvo que não pôde ser interpretado não é regravado (409 `SENTINEL_SETTINGS_UNREADABLE`). Duas aplicações
   simultâneas em execuções distintas ficam as duas gravadas (`POST …/apply-threshold { threshold, execution }`), com auditoria

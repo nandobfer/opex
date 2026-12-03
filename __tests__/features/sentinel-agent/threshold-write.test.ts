@@ -16,7 +16,12 @@ vi.mock('@/lib/db/models/Ai', () => ({
     return state.settings
   },
 }))
-vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined), recordAudit: state.audit, AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR', EXECUTAR: 'EXECUTAR', ABORTAR: 'ABORTAR' } }))
+// Auditoria real (`@/lib/audit/record`) sobre o armazenamento simulado: a falha é a do `AuditLog.create` (F8, rodada 3).
+vi.mock('@/lib/db/models/AuditLog', () => ({ AuditLog: { create: state.audit } }))
+vi.mock('@/lib/db', async () => {
+  const audit = await vi.importActual<typeof import('@/lib/audit/record')>('@/lib/audit/record')
+  return { dbConnect: vi.fn(async () => undefined), ...audit }
+})
 vi.mock('@/features/sentinel-agent/server/models', () => ({
   get SentinelCalibration() {
     return state.calibrations
@@ -118,7 +123,7 @@ describe('"Usar como limiar" completo: configuração, histórico e auditoria (F
     expect(state.audit).toHaveBeenCalledTimes(2)
   })
 
-  it('falha na auditoria: a configuração e o histórico voltam ao que eram', async () => {
+  it('F8 (rodada 3): falha ao gravar a auditoria no armazenamento (AuditLog.create): a configuração e o histórico voltam ao que eram', async () => {
     state.audit.mockRejectedValueOnce(new Error('auditoria fora do ar'))
     await expect(applyCalibrationThreshold('c1', 60, 'review', 'local')).rejects.toThrow('auditoria fora do ar')
     expect(stored().defaults.review.threshold).toBe(70)
@@ -135,6 +140,49 @@ describe('"Usar como limiar" completo: configuração, histórico e auditoria (F
     state.calibrations.updateOne = original
     expect(stored().defaults.review.threshold).toBe(70)
     expect(state.audit).not.toHaveBeenCalled()
+  })
+
+  it('F4 (rodada 3): o histórico da conferência falha depois de a triagem ser aplicada no meio — a conferência volta, a triagem fica', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const findById = state.calibrations.findById
+    let calls = 0
+    state.calibrations.findById = ((id: string) => {
+      const chain = findById(id)
+      calls++
+      if (calls === 2) {
+        const lean = chain.lean
+        chain.lean = async () => {
+          await gate
+          return lean()
+        }
+      }
+      return chain
+    }) as typeof findById
+    const updateOne = state.calibrations.updateOne
+    state.calibrations.updateOne = vi.fn(async (filter: Record<string, unknown>, update: Record<string, unknown>, options?: { upsert?: boolean }) => {
+      if ('appliedRevisions.review' in filter) throw new Error('histórico fora do ar')
+      return updateOne(filter, update, options)
+    })
+    const review = applyCalibrationThreshold('c1', 60, 'review', 'local')
+    await vi.waitFor(() => expect(calls).toBe(2))
+    // A triagem conclui normalmente enquanto a conferência espera para gravar o histórico.
+    await applyCalibrationThreshold('c1', 85, 'triage', 'local')
+    release()
+    await expect(review).rejects.toThrow('histórico fora do ar')
+    state.calibrations.updateOne = updateOne
+    expect(stored().defaults).toMatchObject({ triage: { threshold: 85 }, review: { threshold: 70 } })
+    expect(calibration().appliedThresholds).toMatchObject({ triage: 85, review: null })
+  })
+
+  it('F4 (rodada 3): o salvar do formulário depois da aplicação vence a reversão', async () => {
+    const applied = await writeExecutionThreshold('review', 60, 'local')
+    // Salvar do formulário (a biblioteca grava `settings` inteiro, sem as revisões dos limiares).
+    const { thresholdRevisions: _revisions, ...saved } = stored() as Stored & { thresholdRevisions?: unknown }
+    void _revisions
+    state.settings.docs[0]!.settings = { ...saved, defaults: { ...saved.defaults, review: { enabled: true, threshold: 60 } } }
+    expect(await revertExecutionThreshold('review', applied.before, applied.revision, 'local')).toBe(false)
+    expect(stored().defaults.review.threshold).toBe(60)
   })
 })
 
