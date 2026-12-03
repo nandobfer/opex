@@ -11,7 +11,7 @@ import { ItemNameLink } from "@/components/list/ItemNameLink"
 import { environmentEditPath } from "../constants"
 import { useEnvironmentAction } from "../hooks/useEnvironments"
 import type { EnvironmentDto, HostCapacityDto } from "../types"
-import { healthOf, pendingDeployItems, placementLabel, runningText, versionLabel } from "../view"
+import { environmentBlockedReason, healthOf, pendingDeployItems, placementLabel, runningText, versionLabel } from "../view"
 import { ContainerList } from "./card/ContainerList"
 import { EnvironmentActionsMenu, type EnvironmentMenuAction } from "./card/EnvironmentActionsMenu"
 import { EnvironmentCardFrame } from "./card/EnvironmentCardFrame"
@@ -82,8 +82,7 @@ export function EnvironmentCard({
     const [logs, setLogs] = useState<string | null>(null)
     const health = healthOf(env)
     const runOn = env.deployedOn?.runOn ?? env.runOn
-    const onPc = runOn === "pc" || env.buildOn === "pc"
-    const blocked = serverReason ?? (onPc && !pcAvailable ? "PC indisponível (túnel do Builder Machine fechado)" : null)
+    const blocked = environmentBlockedReason(env, pcAvailable, serverReason)
     const deploying = env.lastDeploy?.status === "running"
     const busy = action.isPending || deploying
     const notDeployed = !env.deployedOn ? "O ambiente ainda não foi implantado" : null

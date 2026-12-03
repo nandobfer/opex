@@ -9,15 +9,30 @@ import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import { ENVIRONMENTS_EVENT, ENVIRONMENTS_QUERY_KEY } from "../constants"
 import type { AdoptInput, ComposeServicesInput, EnvironmentActionInput, EnvironmentInput } from "../schemas"
+import { withStartedDeploy, type EnvironmentsListData, type StartedDeploy } from "../started-deploy"
 import type { ComposeServicesDto, EnvironmentDeployInfoDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
 
 const base = "/environments"
 export const environmentsKey = [ENVIRONMENTS_QUERY_KEY, "list"] as const
 const registryKey = [ENVIRONMENTS_QUERY_KEY, "registry"] as const
 
-/** Lista com o estado dos serviços (CPU/RAM atualizados a cada 10 s). */
+/**
+ * Lista com o estado dos serviços (CPU/RAM atualizados a cada 10 s). Guarda o instante de chegada (`receivedAt`) junto do
+ * `checkedAt` do servidor: o par calibra o relógio da barra "Implantando" e passa intacto pelas escritas otimistas.
+ */
 export const useEnvironments = () =>
-    useQuery({ queryKey: environmentsKey, queryFn: async () => unwrapApi((await api.get<ApiResponse<EnvironmentsListDto>>(base)).data), refetchInterval: 10_000 })
+    useQuery({
+        queryKey: environmentsKey,
+        queryFn: async (): Promise<EnvironmentsListData> => ({ ...unwrapApi((await api.get<ApiResponse<EnvironmentsListDto>>(base)).data), receivedAt: Date.now() }),
+        refetchInterval: 10_000,
+    })
+
+/** Deploy iniciado pela ação: entra na lista na hora (com o Ver log), até a próxima leitura do servidor reconciliar. */
+function startedDeployOf(id: string, input: EnvironmentActionInput, deployId: string): StartedDeploy | null {
+    if (input.action === "deploy") return { environmentId: id, deployId, kind: "deploy", ref: input.ref || null }
+    if (input.action === "move") return { environmentId: id, deployId, kind: "move", ref: null, buildOn: input.buildOn, runOn: input.runOn }
+    return null
+}
 
 /** Histórico de deploys de um ambiente (os 30 últimos, sem o log); o tempo real invalida pelo prefixo. */
 export const useEnvironmentDeploys = (id: string | null) =>
@@ -122,6 +137,14 @@ export function useEnvironmentAction(id: string) {
                     items: previous.items.map((env) => (env.id === id ? { ...env, services: env.services.map((service) => ({ ...service, state })) } : env)),
                 })
             return { previous }
+        },
+        onSuccess: (result, input) => {
+            const started = result.deployId ? startedDeployOf(id, input, result.deployId) : null
+            if (!started) return
+            // Uma leitura em voo (de antes do deploy) não pode apagar o deploy recém-iniciado; a do `onSettled` reconcilia.
+            void queryClient.cancelQueries({ queryKey: environmentsKey })
+            const current = queryClient.getQueryData<EnvironmentsListData>(environmentsKey)
+            if (current) queryClient.setQueryData<EnvironmentsListData>(environmentsKey, withStartedDeploy(current, started, Date.now()))
         },
         onError: (error, _input, context) => {
             if (context?.previous) queryClient.setQueryData(environmentsKey, context.previous)

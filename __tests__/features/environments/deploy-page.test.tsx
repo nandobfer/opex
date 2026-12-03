@@ -38,15 +38,23 @@ vi.mock('@/features/environments/hooks/useEnvironments', () => ({
 }))
 // O modal tem os próprios testes: aqui basta saber qual deploy ele recebeu e fechá-lo.
 vi.mock('@/features/environments/components/DeployDialog', () => ({
-  DeployDialog: ({ deployId, onClose }: { deployId: string | null; onClose: () => void }) =>
+  DeployDialog: ({ deployId, onClose, onEnvironmentLogs, canOpenEnvironmentLogs }: { deployId: string | null; onClose: () => void; onEnvironmentLogs?: (id: string) => void; canOpenEnvironmentLogs?: (id: string) => boolean }) =>
     deployId ? (
       <div data-testid="deploy-dialog">
         {deployId}
         <button type="button" onClick={onClose}>
           Fechar modal
         </button>
+        {onEnvironmentLogs && canOpenEnvironmentLogs?.('e1') && (
+          <button type="button" onClick={() => onEnvironmentLogs('e1')}>
+            Logs do ambiente
+          </button>
+        )}
       </div>
     ) : null,
+}))
+vi.mock('@/features/environments/components/LogsDialog', () => ({
+  LogsDialog: ({ output }: { output: string | null }) => (output === null ? null : <div data-testid="logs-dialog">{output}</div>),
 }))
 vi.mock('@/features/environments/components/DeployHistoryDialog', () => ({
   DeployHistoryDialog: ({ env, onOpenDeploy }: { env: EnvironmentDto | null; onOpenDeploy: (id: string) => void }) =>
@@ -191,6 +199,46 @@ describe('Ambientes abre o modal do deploy (sem navegar)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Ver log/ }))
     expect(screen.getByTestId('deploy-dialog').textContent).toContain('d9')
     expect(mocks.action).toHaveBeenCalledTimes(1)
+  })
+
+  describe('regressão F4: Logs do ambiente no modal', () => {
+    type Options = { onSuccess?: (result: { deployId: string | null; output: string | null }) => void; onError?: (error: Error) => void }
+    const openModalFromFooter = async () => {
+      await renderPage()
+      fireEvent.click(screen.getByRole('button', { name: /Último deploy/ }))
+    }
+
+    it('durante um deploy do ambiente o atalho não aparece (o servidor recusaria)', async () => {
+      mocks.list.data = list([env({ lastDeploy: running })])
+      await openModalFromFooter()
+      expect(screen.getByTestId('deploy-dialog')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Logs do ambiente' })).toBeNull()
+    })
+
+    it('PC fechado: o atalho segue a regra do botão Logs do card e não aparece', async () => {
+      mocks.list.data = { ...list([env({ runOn: 'pc', deployedOn: { buildOn: 'pc', runOn: 'pc' }, lastDeploy: { ...running, status: 'success' } })]), pcAvailable: false }
+      await openModalFromFooter()
+      expect(screen.queryByRole('button', { name: 'Logs do ambiente' })).toBeNull()
+    })
+
+    it('ação recusada: o modal do deploy continua aberto e nenhum log abre', async () => {
+      mocks.list.data = list([env({ lastDeploy: { ...running, status: 'success' } })])
+      mocks.action.mockImplementation((_input: unknown, options: Options) => options.onError?.(new Error('recusado')))
+      await openModalFromFooter()
+      fireEvent.click(screen.getByRole('button', { name: 'Logs do ambiente' }))
+      expect(mocks.action).toHaveBeenCalledWith({ action: 'logs' }, expect.anything())
+      expect(screen.getByTestId('deploy-dialog')).toBeTruthy()
+      expect(screen.queryByTestId('logs-dialog')).toBeNull()
+    })
+
+    it('logs lidos: só então o modal do deploy fecha e os logs aparecem', async () => {
+      mocks.list.data = list([env({ lastDeploy: { ...running, status: 'success' } })])
+      mocks.action.mockImplementation((_input: unknown, options: Options) => options.onSuccess?.({ deployId: null, output: 'linha 1' }))
+      await openModalFromFooter()
+      fireEvent.click(screen.getByRole('button', { name: 'Logs do ambiente' }))
+      expect(screen.queryByTestId('deploy-dialog')).toBeNull()
+      expect(screen.getByTestId('logs-dialog').textContent).toBe('linha 1')
+    })
   })
 
   it('Mover e implantar abre o modal do deploy da mudança', async () => {

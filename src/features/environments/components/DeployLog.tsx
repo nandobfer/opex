@@ -48,7 +48,7 @@ export function DeployLog({ deployId, className, onFinished }: { deployId: strin
             let first = true
             let ended = false
             let failure: string | null = null
-            const path = `/api/environments/deploys/${deployId}/events`
+            const path = `/api/environments/deploys/${encodeURIComponent(deployId)}/events`
             void fetchStreamJson<StreamSnapshot<DeployStreamEvent>>(snapshotUrl(withBasePath(path)), { signal: controller.signal, method: "POST" })
                 .then((snapshot) => {
                     if (controller.signal.aborted || !first) return

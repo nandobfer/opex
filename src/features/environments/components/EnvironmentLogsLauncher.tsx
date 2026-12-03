@@ -5,22 +5,32 @@ import { useEnvironmentAction } from "../hooks/useEnvironments"
 import { LogsDialog } from "./LogsDialog"
 
 /**
- * "Logs do ambiente" aberto pelo modal do deploy (OPE-247): pede as últimas linhas ao montar e mostra o `LogsDialog` de
- * sempre. Falha vira o toast da ação e fecha.
+ * "Logs do ambiente" aberto pelo modal do deploy (OPE-247): pede as últimas linhas ao montar e, só quando elas chegam,
+ * avisa `onLoaded` (quem usa fecha o modal do deploy) e mostra o `LogsDialog` de sempre. Recusa vira o toast da ação e o
+ * modal do deploy continua aberto.
  */
-export function EnvironmentLogsLauncher({ environmentId, name, onClose }: { environmentId: string; name: string; onClose: () => void }) {
+export function EnvironmentLogsLauncher({ environmentId, name, onLoaded, onClose }: { environmentId: string; name: string; onLoaded: () => void; onClose: () => void }) {
     const action = useEnvironmentAction(environmentId)
     const [output, setOutput] = useState<string | null>(null)
     const started = useRef(false)
     const { mutate } = action
-    const closeRef = useRef(onClose)
+    const callbacks = useRef({ onLoaded, onClose })
     useEffect(() => {
-        closeRef.current = onClose
-    }, [onClose])
+        callbacks.current = { onLoaded, onClose }
+    }, [onLoaded, onClose])
     useEffect(() => {
         if (started.current) return
         started.current = true
-        mutate({ action: "logs" }, { onSuccess: (result) => setOutput(result.output ?? ""), onError: () => closeRef.current() })
+        mutate(
+            { action: "logs" },
+            {
+                onSuccess: (result) => {
+                    callbacks.current.onLoaded()
+                    setOutput(result.output ?? "")
+                },
+                onError: () => callbacks.current.onClose(),
+            },
+        )
     }, [mutate])
     return <LogsDialog title={name} output={output} onClose={onClose} />
 }

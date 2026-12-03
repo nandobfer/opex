@@ -47,7 +47,12 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     com o rótulo "Implantando") e o botão **Ver log**, que abre o modal. A fonte é a mesma do `meta` do stream: a lista
     (`listEnvironments` → `withDeployProgress`) leva `EnvironmentDto.deployProgress` (`deployId`, `startedAt`, `estimateMs`,
     `sampleSize`, `initial`, pela `loadDeployEstimate`) só nos ambientes com deploy `running` (`null` nos outros; o
-    portal não recebe). A diferença de relógio usa o `checkedAt` da lista contra o `dataUpdatedAt` da consulta. Ao
+    portal não recebe). A diferença de relógio usa o par da resposta real do servidor: o `checkedAt` da lista contra o
+    instante em que ela chegou (`receivedAt`, gravado pelo `useEnvironments`; `listSkewMs`). As escritas otimistas copiam
+    os dois carimbos, então reiniciar outro ambiente não faz a barra voltar. Deploy recém-iniciado (Deploy/Redeploy,
+    Fazer deploy, Mover): o POST já devolveu o id, e o `useEnvironmentAction` grava na hora no item o `lastDeploy` em
+    andamento e a barra (sem estimativa; início no relógio do servidor) com o Ver log desse deploy (`withStartedDeploy`,
+    `started-deploy.ts`), cancelando uma leitura em voo; a leitura seguinte do servidor reconcilia. Ao
     terminar, o evento `environments` (`change: "deploy"`) relê a lista, a barra sai com fade e recolhe a altura e o
     rodapé mostra o novo último deploy. O skeleton não muda (a barra nunca existe no carregamento).
   - **Rodapé**: o último deploy (ícone por status, "há 2 horas", ref @ commit; botão que abre o modal do deploy), "2/3 no ar"
@@ -196,12 +201,17 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     (`h-[min(32rem,65vh)]`, `DEPLOY_DIALOG_LOG_CLASS`). No sucesso, a linha "Implantado · v1.2.3 · main @ abc12345"
     (`deployResultText`; "Movido e implantado" no Mover) entra animada; na falha, o `DeployLog` mostra "Falhou: <erro>".
     O `onFinished` do `DeployLog` relê o resumo assim que chega o status final (versão e commit sem esperar o evento).
-  - **Rodapé**: **Logs do ambiente** (só em `/ambientes`, com o servidor pronto e o ambiente já implantado; fecha o
-    modal e abre o `LogsDialog` de sempre pelo `EnvironmentLogsLauncher`) e **Fechar**.
+  - **Rodapé**: **Logs do ambiente** (só em `/ambientes`, com a mesma regra do botão Logs do card,
+    `environmentLogsReason`: servidor pronto, PC aberto quando o ambiente usa o PC, já implantado e **sem deploy em
+    andamento**, que o servidor recusaria). O `EnvironmentLogsLauncher` pede os logs e só quando eles chegam fecha o
+    modal e abre o `LogsDialog`; recusada, o toast da ação aparece e o modal do deploy continua aberto. **Fechar**.
   - **Quem abre**: Deploy/Redeploy e "Fazer deploy" da faixa de aviso, Mover e implantar, o "Último deploy …" do rodapé,
     o **Ver log** da barra "Implantando" e as linhas do Histórico — todos pelo mesmo `openDeploy` da
     `EnvironmentsPage` (um único `deployId` em estado, que fecha os outros diálogos). No Editar, o "Fazer deploy" do
     aviso "Salvo" abre o mesmo modal ali.
+  - **Id validado**: só um ObjectId (`isDeployId`) lê o resumo e monta o log; outro valor (ex.: um link adulterado no
+    `?deploy=`) mostra "Deploy não encontrado" sem nenhuma requisição. O `DeployLog` codifica o id no caminho dos dois
+    POSTs (retrato e stream).
   - **Não fica na URL**: recarregar fecha o modal, e ele é reaberto pelo card. `/ambientes?deploy=<id>` (`deployPath`)
     é só entrada: abre o modal uma vez e sai da URL por `replaceState` com estado `null` (`useDeployQueryParam` +
     `replaceInPage`; os filtros da URL ficam). A rota antiga `/ambientes/deploys/[deployId]` redireciona para lá (links

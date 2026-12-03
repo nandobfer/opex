@@ -207,6 +207,14 @@ describe('log do deploy ao vivo', () => {
     mocks.readNdjson.mockReset()
   })
 
+  it('regressão F1: o id vai codificado no caminho dos dois POSTs (retrato e stream)', async () => {
+    mocks.readNdjson.mockImplementationOnce(async () => undefined)
+    render(<DeployLog deployId="a/../b?c" />)
+    await act(async () => undefined)
+    expect(mocks.snapshot.mock.calls[0]![0]).toBe('/api/environments/deploys/a%2F..%2Fb%3Fc/events?snapshot=1')
+    expect(mocks.readNdjson.mock.calls[0]![0]).toBe('/api/environments/deploys/a%2F..%2Fb%3Fc/events')
+  })
+
   it('onFinished avisa o status final uma vez (o modal relê o resumo)', async () => {
     mocks.readNdjson.mockImplementationOnce(async (_path: string, onEvent: (event: DeployEvent) => void) => {
       onEvent({ type: 'log', text: 'tudo\n' })

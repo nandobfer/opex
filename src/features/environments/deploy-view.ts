@@ -6,6 +6,9 @@ import { ptBR } from "date-fns/locale"
 import type { DeployKind, EnvironmentDeploySummaryDto } from "./types"
 import { placementLabel } from "./view"
 
+/** Id de deploy aceito pelo modal (ObjectId): qualquer outra coisa vinda de um link vira "Deploy não encontrado" sem requisição. */
+export const isDeployId = (value: string): boolean => /^[a-f0-9]{24}$/i.test(value)
+
 export const DEPLOY_TITLE_PREFIX: Record<DeployKind, string> = { deploy: "Deploy de", move: "Mudança de máquina de", delete: "Remoção de" }
 
 /** "Deploy de Loja" / "Mudança de máquina de Loja" / "Remoção de Loja". */
