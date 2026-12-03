@@ -107,12 +107,12 @@ export function SentinelAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boo
                             <section aria-label="Redator" className="space-y-2">
                                 <p className="text-sm font-medium">Redator (divide o plano em itens, escreve os cards e explica os desvios)</p>
                                 <ProviderModelCard form={form} providers={providers.filter((provider) => provider.id !== "jev")} onProviderChange={changeProvider("writer")} names={names("writer")} hideAgent idPrefix="sentinel-writer" />
-                                <SentinelFallbacksField form={form} part="writer" />
+                                <SentinelFallbacksField form={form} part="writer" providers={providers} />
                             </section>
                             <section aria-label="Quem dá a nota" className="space-y-2">
                                 <p className="text-sm font-medium">Quem dá a nota (JEV com perguntas tipadas, ou um modelo de texto)</p>
                                 <ProviderModelCard form={form} providers={providers} onProviderChange={changeProvider("scorer")} names={names("scorer")} hideAgent idPrefix="sentinel-scorer" />
-                                <SentinelFallbacksField form={form} part="scorer" />
+                                <SentinelFallbacksField form={form} part="scorer" providers={providers} />
                             </section>
                             <Card>
                                 <CardHeader>

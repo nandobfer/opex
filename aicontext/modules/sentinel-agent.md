@@ -391,11 +391,21 @@ Cada central escolhe **Padrão global** ou **Personalizar** na aba "Sentinela" d
   prefixo precisa ser aceito na parte (`fallbackProviderAllowed`) — **redator**: provedores de texto;
   **nota**: `jev` ou provedores de texto; **nunca** o OpenCode de sessão. Mensagem: "Provedor não permitido para
   este modelo". Configuração salva antes dos fallbacks recebe listas vazias (`withSentinelDefaults`).
-- **Tela**: na seção Geral, abaixo do card do redator e do card da nota, o mesmo `FallbackModelsField` dos
-  outros agentes (`SentinelFallbacksField`). O catálogo (`useSentinelModelCatalog`) junta os modelos dos
-  provedores **conectados** e aceitos naquela parte (a nota inclui o JEV), cada opção com id `provedor/modelo` e
-  nome "Modelo · Provedor". Trocar o principal não apaga fallbacks: o igual ao principal fica apontado pela
-  validação. Só no padrão global: a aba Sentinela da central não tem fallbacks.
+- **Tela** (OPE-246): na seção Geral, abaixo do card do redator e do card da nota, o
+  `ProviderFallbackModelsField` (`src/features/ai/components/shared/`, via `SentinelFallbacksField`).
+  **Adicionar fallback** abre o mesmo fluxo do modelo principal: abas de **Provedor** (só os aceitos na parte,
+  `sentinelFallbackProviders` — redator: texto, inclusive Vercel AI Gateway e customizados; nota: também o JEV;
+  nunca o OpenCode; os não conectados ficam desabilitados) → **Modelo** do catálogo daquele provedor →
+  **Variante** quando houver → **Adicionar** (ou Cancelar). O rascunho não entra no formulário; "Adicionar" fica
+  desabilitado com o item igual ao principal ou repetido (mensagem no bloco). As abas põem os conectados primeiro e o
+  foco vai para a primeira habilitável ao abrir (teclado). Cada linha mostra o provedor, o modelo e a variante
+  editáveis no catálogo dele, arrastar, **Trocar** (o mesmo bloco, já com a escolha atual, para mudar também o
+  provedor; "Aplicar" grava na mesma posição e só com escolha válida, recusando igual ao principal ou repetido;
+  com o provedor salvo desconectado ou excluído, o bloco mostra "Atual: Provedor · modelo — provedor
+  indisponível" e as abas começam sem marcação, com o primeiro conectado na tabulação; um bloco em animação de
+  saída fica desabilitado e o campo recusa aplicar sobre uma lista que já mudou) e remover; com 5
+  itens o botão vira "Limite de 5 modelos de fallback.". Trocar o principal não apaga fallbacks: o igual ao
+  principal fica apontado pela validação. Só no padrão global: a aba Sentinela da central não tem fallbacks.
 - **Execução** (`server/model-chain.ts`, `runSentinelChain` sobre o `runModelChain` da lib): troca **só em falha
   do provedor** — erro do `streamAi`, erro do JEV, indisponível, 429, tempo esgotado (`timeoutSeconds`) e fim do
   stream sem `done` (OPE-244: o `streamAi` encerra o abort em silêncio, então o `generateText` confere o sinal de

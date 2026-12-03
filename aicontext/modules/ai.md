@@ -534,6 +534,15 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
   tentativas agendadas pelo OpenCode; a cota volta como erro imediato do SDK, com a mensagem do provedor
   (`describeAiError`) —; o Arquiteto com provedor direto; o subagente de título do Maddox; e o
   provisionamento dos rotineiros (configuração própria, chamada única).
+- **Fallbacks de vários provedores (OPE-246)**: o `FallbackModelsField` da lib edita só listas de **um**
+  catálogo (o do OpenCode). Lista em `provedor/modelo` (hoje o Agente Sentinela) usa o
+  `ProviderFallbackModelsField` (`src/features/ai/components/shared/`): "Adicionar fallback" abre provedor
+  (`AiProviderTabs`, só os `allowed`) → modelo (`ModelPickerField`) → variante → Adicionar (abas com os conectados
+  primeiro e foco na primeira habilitada); as linhas editam modelo/variante no catálogo do provedor delas e
+  "Trocar" reabre o fluxo para mudar também o provedor na mesma posição (`applyFallbackChoice`,
+  `src/features/ai/fallback-draft.ts`), com arrastar, remover, limite `MAX_MODEL_FALLBACKS` e o
+  aviso de igual ao principal/repetido (`fallbackIssue`). Separar/juntar `provedor/modelo` (primeiro `/`) fica em
+  `src/features/ai/model-ref.ts`.
 - **Fora do Engramind**: o Go não é fonte do Redator nem do Curador do Engramind — o Engramind chamaria
   a API sem o `x-opencode-session` e o Go recusaria.
 
@@ -597,7 +606,7 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
   | Refinador | `refinar-tarefa` | Refinar tarefa (texto ou skill) — `modules/refinement.md` |
   | Desenvolvedor | `desenvolvimento-agentico` | Ícone `</>` (`CodeXml`); abas internas **Agentes** (agentes padrão e colunas globais, OPE-79) e **Centrais de desenvolvimento** (`abaAgentic`; centrais em `/integracoes/ia/centrais/[id]`) — `modules/agentic-dev.md` |
   | Arquiteto | `agente-arquiteto` | Diagrama do plano aprovado (ícone `Network`) — `modules/architect-agent.md` |
-  | Sentinela | `agente-sentinela` | Agente Sentinela (ícone `ShieldCheck`, OPE-232): Geral (ativação, redator, quem dá a nota — JEV ou modelo de texto —, cada um com os "Modelos de fallback" do `FallbackModelsField` compartilhado, de qualquer provedor conectado em `provedor/modelo` (D12), instruções e tempo), Padrão das centrais e Calibração — `modules/sentinel-agent.md` |
+  | Sentinela | `agente-sentinela` | Agente Sentinela (ícone `ShieldCheck`, OPE-232): Geral (ativação, redator, quem dá a nota — JEV ou modelo de texto —, cada um com os "Modelos de fallback" do `ProviderFallbackModelsField` (provedor → modelo → variante, OPE-246), de qualquer provedor aceito na parte em `provedor/modelo` (D12), instruções e tempo), Padrão das centrais e Calibração — `modules/sentinel-agent.md` |
   | Adversário | `agente-adversario` | Revisor da implementação (ícone `Swords`) — `modules/adversarial-agent.md` |
   | Revisor | `revisao-pr` | Só a configuração; as revisões ficam em `/agente-revisor` — `modules/pr-review.md` |
   | Mentor | `agente-mentor` | Lições das mesas que viram memórias (ícone `GraduationCap`) — `modules/adversarial-agent.md`, "Agente Mentor" |

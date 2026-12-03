@@ -6,7 +6,7 @@ import { framerMotionMock } from '../../helpers/framer-motion'
 
 /**
  * Aba "Sentinela" de `/integracoes/ia` (D6) com os "Modelos de fallback" (D12, dono em 01/12/2026): um bloco abaixo
- * do redator e outro abaixo de quem dá a nota, com o `FallbackModelsField` compartilhado dos outros agentes.
+ * do redator e outro abaixo de quem dá a nota, com o `ProviderFallbackModelsField` (provedor → modelo → variante, OPE-246).
  */
 
 vi.mock('framer-motion', () => framerMotionMock())
@@ -25,12 +25,14 @@ vi.mock('@/features/sentinel-agent/hooks/useSentinel', async () => {
     useSaveSentinelSettings: () => ({ mutateAsync: vi.fn(), isPending: false }),
   }
 })
-vi.mock('@/features/sentinel-agent/hooks/useSentinelModelCatalog', () => ({ useSentinelModelCatalog: () => ({ data: [], isLoading: false }) }))
-vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi', () => ({ useAiProviderStatuses: () => ({ providers: [] }) }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi', () => {
+  const providers = ['opencode', 'jev', 'openai', 'vercel-gateway'].map((id) => ({ id, integrationId: id, name: id, configured: true, connected: true }))
+  return { useAiProviderStatuses: () => ({ providers }) }
+})
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard', () => ({ ProviderModelCard: ({ idPrefix }: { idPrefix: string }) => <div data-testid={`${idPrefix}-card`} /> }))
-vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/model-picker/FallbackModelsField', () => ({
-  FallbackModelsField: ({ id, value, primary }: { id: string; value: { model: string }[]; primary: { model: string | null } }) => (
-    <div data-testid={id} data-primary={primary.model ?? ''}>
+vi.mock('@/features/ai/components/shared/ProviderFallbackModelsField', () => ({
+  ProviderFallbackModelsField: ({ id, value, primary, allowed }: { id: string; value: { model: string }[]; primary: { model: string | null }; allowed: string[] }) => (
+    <div data-testid={id} data-primary={primary.model ?? ''} data-allowed={allowed.join(',')}>
       {value.map((item) => item.model).join(',')}
     </div>
   ),
@@ -47,6 +49,10 @@ describe('aba Sentinela de /integracoes/ia — fallbacks (D12)', () => {
     expect(writer.textContent).toBe('openai/gpt-5')
     expect(writer.getAttribute('data-primary')).toBe('anthropic/claude-haiku')
     expect(screen.getByTestId('sentinel-scorer-fallbacks').getAttribute('data-primary')).toBe('jev/jev-latest')
+    // OPE-246: o campo recebe os provedores (escolha provedor → modelo), e não um catálogo achatado de modelos.
+    // Redator: só texto (inclui o Vercel AI Gateway); nota: também o JEV; nunca o OpenCode de sessão.
+    expect(writer.getAttribute('data-allowed')).toBe('openai,vercel-gateway')
+    expect(screen.getByTestId('sentinel-scorer-fallbacks').getAttribute('data-allowed')).toBe('jev,openai,vercel-gateway')
     // Ordem: card do redator, fallbacks do redator, card da nota, fallbacks da nota.
     const order = ['sentinel-writer-card', 'sentinel-writer-fallbacks', 'sentinel-scorer-card', 'sentinel-scorer-fallbacks'].map((id) => screen.getByTestId(id))
     for (let index = 1; index < order.length; index++) expect(order[index - 1]!.compareDocumentPosition(order[index]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
