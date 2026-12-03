@@ -12,6 +12,7 @@ import { decisionsInteractive, deviationsInteractive } from "../../workbench-gat
 import { DecisionList, DecisionListSkeleton } from "./DecisionList"
 import { DeviationList } from "./DeviationList"
 import { HumanReviewCard } from "./HumanReviewCard"
+import { useSentinelNav } from "./SentinelNav"
 
 /**
  * A aba "Sentinela (N)" aparece quando o Sentinela se aplica à mesa ou já avaliou algo nela; N = execuções do
@@ -37,6 +38,19 @@ export function SentinelTab({ workbench }: { workbench: WorkbenchDto }) {
     const [section, setSection] = useState<Section>(workbench.stage === "sentinel_blocked" || workbench.stage === "sentinel_review" ? "deviations" : "plan")
     const [triageId, setTriageId] = useState<string | null>(null)
     const [reviewId, setReviewId] = useState<string | null>(null)
+    // "Ver no Sentinela" (OPE-249): cada clique novo (nonce) abre a seção e a rodada pedidas.
+    const target = useSentinelNav()?.sentinelTarget ?? null
+    const [seenNonce, setSeenNonce] = useState<number | null>(null)
+    if (target && target.nonce !== seenNonce) {
+        setSeenNonce(target.nonce)
+        if (target.kind === "review") {
+            setSection("deviations")
+            setReviewId(target.id)
+        } else {
+            setSection("plan")
+            setTriageId(target.id)
+        }
+    }
     if (query.isPending) return <div className="min-h-0 flex-1 overflow-y-auto p-4"><DecisionListSkeleton /></div>
     if (query.isError) return <ErrorState title="Não foi possível carregar o Agente Sentinela" onRetry={() => void query.refetch()} />
     const { triages, reviews, humanReview } = query.data

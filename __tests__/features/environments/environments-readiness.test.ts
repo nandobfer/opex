@@ -16,6 +16,7 @@ vi.mock("@/features/environments/server/models", async () => {
     Environment: memoryModel(),
     EnvironmentDeploy: memoryModel(),
     EnvironmentComposeVersion: memoryModel(),
+    EnvironmentServer: memoryModel(),
     environmentsDb: async () => {},
   };
 });

@@ -25,6 +25,7 @@ import { candidatadorCurriculoTools } from "./candidatador-curriculo-tools"
 import { seedProjectBootstrapCatalog } from "./project-bootstrap-catalog"
 import { ensureProjectBootstrapIndexes } from "./ensure-project-bootstrap-indexes"
 import { seedOpexEnvironmentServer } from "./seed-opex-environment-server"
+import { copyBuilderToOpexServer } from "./copy-builder-to-opex-server"
 
 registerMigrations(
     { name: "seed-integrations-from-env", run: () => seedIntegrationsFromEnv() },
@@ -61,4 +62,6 @@ registerMigrations(
     { name: "seed-integrations-ope-230", run: () => seedIntegrationsFromEnv() },
     // OPE-241: Servidor do Opex com o SSH da integração do OpenCode e as configurações de Ambientes (só cria; não altera nada).
     { name: "seed-opex-environment-server", run: async () => void (await seedOpexEnvironmentServer()) },
+    // OPE-242: builder por servidor (copia o de `environments_state` para o Servidor do Opex; não apaga a origem).
+    { name: "copy-builder-to-opex-server", run: async () => void (await copyBuilderToOpexServer()) },
 )

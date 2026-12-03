@@ -58,6 +58,12 @@ export const AI_PROVIDER_TAB_IDS: Record<AiProviderId, readonly AiProviderTab[]>
     "vercel-gateway": ["configuracao", "modelos", "consumo"],
 }
 
+/** Abas da página de um provedor customizado (OpenAI compatible): as da biblioteca, sem abas extras do app. */
+export const AI_CUSTOM_PROVIDER_TAB_IDS: readonly AiProviderTab[] = ["configuracao", "modelos", "consumo"]
+
+/** Parâmetro da URL com a aba ativa da página de uma integração (`?aba=`; a padrão é omitida). */
+export const INTEGRATION_TAB_PARAM = "aba"
+
 /** Features do app que usam IA (uma configuração salva por feature). */
 /** Origens do consumo de IA do Catalogador (`ai_consumption_logs`). */
 export const TASK_SUMMARY_CONSUMPTION_ORIGIN = "task-summary"

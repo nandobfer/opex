@@ -87,8 +87,107 @@ export function reviewCoverageNote(coverage: Pick<ReviewCoverage, "unscored"> & 
     return parts.length ? `Não avaliados: ${parts.join(", ")}.` : null
 }
 
-/** Desvios que o redator não explicou (OPE-238): o card desses mostra só o código. `null` quando todos foram explicados. */
-export const explanationMissingNote = (missing: number): string | null => (missing > 0 ? `O redator não explicou ${missing} desvio(s); esses cards mostram só o código.` : null)
+/**
+ * Desvios que o redator não explicou (OPE-238): o card desses mostra só o motivo da nota — o código saiu da mesa
+ * (OPE-249, P4). `null` quando todos foram explicados.
+ */
+export const explanationMissingNote = (missing: number): string | null => (missing > 0 ? `O redator não explicou ${missing} desvio(s); esses cards mostram só o motivo da nota.` : null)
+
+/** Resumo de uma conferência para o card curto da Saída da IA (OPE-249): só contagens, nunca os trechos. */
+export interface DeviationSummary {
+    /** Trechos com nota. */
+    evaluated: number
+    deviations: number
+    /** Desvios que o dono manteve ("Manter a mudança", inclusive pelo "Aprovar e seguir"). */
+    approved: number
+    /** Desvios com resposta que pede mudança (Reverter ou Outra resposta). */
+    changed: number
+    /** Desvios ainda sem resposta. */
+    pending: number
+    /** Maior nota entre os trechos (`null` sem nota). */
+    topScore: number | null
+}
+
+export function deviationSummary(hunks: readonly ReviewHunk[]): DeviationSummary {
+    const counts = deviationCounts(hunks)
+    const scores = hunks.flatMap((hunk) => (hunk.score === null ? [] : [hunk.score]))
+    return { evaluated: scores.length, deviations: counts.deviations, approved: counts.kept, changed: counts.changed, pending: counts.pending, topScore: scores.length ? Math.max(...scores) : null }
+}
+
+const PATH_REASON = /^Caminho que sempre exige o dono \(.*?\)(?= · |$)/
+
+const FILE_EXT = "(?:tsx?|jsx?|mjs|cjs|json|ya?ml|md|mdx|css|scss|html|py|go|rs|sh|sql|env|toml|lock|txt)"
+const PATH_CHAR = "[\\w.@\\[\\]*-]"
+/** Linha anexada ao arquivo: ":42", ":42:5", "#L42", "#L10-L20". */
+const LINE_SUFFIX = "(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?"
+/**
+ * Só arquivos (com extensão conhecida), com ou sem pastas e com a linha anexada. Sem extensão não é tratado como
+ * arquivo: rotas como "/api/v1/whoami" e "e/ou" ficam (revisão adversária, rodada 3).
+ */
+const PATH_RE = new RegExp(`(?:\\.{0,2}\\/)?(?:${PATH_CHAR}+\\/)*[\\w@\\[\\]*-]${PATH_CHAR}*?\\.${FILE_EXT}\\b${LINE_SUFFIX}`, "g")
+/**
+ * Caminho relativo SEM extensão com a linha anexada ("plugin-sdk/template/gitignore:3") também é arquivo: rota HTTP não
+ * leva ":3" nem "#L3" e costuma começar com "/" ("GET /api/v1/whoami"), que fica (revisão adversária, rodada 4).
+ */
+const NOEXT_LINE_RE = new RegExp(`(?<![\\w/.-])(?:\\.{1,2}\\/)?(?:${PATH_CHAR}+\\/)+${PATH_CHAR}+(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)`, "g")
+/** Referências a linhas: "linha 42", "linhas 10–20", "L399–464". */
+const LINE_RE = [/,?\s*\blinhas?\s+\d+(?:\s*(?:[–-]|a|até|e)\s*\d+)?/gi, /,?\s*\bL\d+(?:\s*[–-]\s*L?\d+)?\b/g]
+
+const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/**
+ * Os arquivos da rodada (inclusive sem extensão, ex.: "Dockerfile"), pelo caminho e pelo nome. O nome solto só entra
+ * quando parece nome de arquivo (tem ponto ou começa com maiúscula); o nome minúsculo sem extensão ("gitignore") só
+ * com a linha anexada ("gitignore:3"): "Muda o template do e-mail" não vira "um arquivo" (revisão adversária, rodada 5).
+ */
+function literalFileRes(files: readonly string[]): RegExp[] {
+    const names = new Map<string, boolean>()
+    for (const file of files) {
+        if (!file) continue
+        names.set(file, false)
+        const base = file.split("/").at(-1)!
+        if (names.has(base)) continue
+        // `true`: só vale com a linha anexada.
+        names.set(base, !(base.includes(".") || /^[A-Z]/.test(base)))
+    }
+    const lineRequired = LINE_SUFFIX.slice(0, -1)
+    return [...names]
+        .sort(([a], [b]) => b.length - a.length)
+        .map(([name, needsLine]) => new RegExp(`(?<![\\w/.-])(?:\\.{0,2}\\/)?${escapeRe(name)}${needsLine ? lineRequired : LINE_SUFFIX}(?![\\w-])`, "g"))
+}
+
+/**
+ * Motivo da nota como o dono lê na mesa (OPE-249: o dono não revisa por arquivo/linha). O motivo gravado de um trecho
+ * forçado por caminho cita a regra ("Caminho que sempre exige o dono (<glob>)", `evaluateHunks`) e o do modelo pode
+ * citar o arquivo e as linhas que recebeu: a tela tira a regra, as linhas e troca os arquivos (os da rodada, `files`;
+ * os com extensão; e os sem extensão com a linha anexada) por "um arquivo". Rotas HTTP ficam. O gravado não muda (a tabela do PR e o
+ * planejador continuam com ele).
+ */
+export function ownerFacingReason(reason: string | null, files: readonly string[] = []): string | null {
+    if (!reason) return reason
+    let text = reason.replace(PATH_REASON, "Caminho que sempre exige o dono")
+    for (const re of literalFileRes(files)) text = text.replace(re, "um arquivo")
+    // Nomes de tecnologia ("Next.js", "Node.js") não são arquivos. Os arquivos saem antes das linhas soltas, para a
+    // linha anexada ("#L10-L20", ":42") sair junto com o arquivo.
+    text = text.replace(PATH_RE, (match) => (/^[A-Z][a-z]+\.js$/.test(match) ? match : "um arquivo"))
+    text = text.replace(NOEXT_LINE_RE, "um arquivo")
+    for (const re of LINE_RE) text = text.replace(re, "")
+    return text
+        .replace(/\(\s*\)/g, "")
+        .replace(/\s+([,.;:)])/g, "$1")
+        .replace(/,\s*,/g, ",")
+        .replace(/\s{2,}/g, " ")
+        .trim()
+}
+
+/**
+ * Trechos que ficaram sem avaliar, numa frase sem nome de arquivo (OPE-249: o dono não revisa por arquivo/linha).
+ * `null` quando nada ficou de fora.
+ */
+export function unreviewedSentence(unscored: number, unreadableFiles: number): string | null {
+    const parts = [unscored ? `${unscored} trecho(s) ficaram sem nota` : null, unreadableFiles ? `${unreadableFiles} arquivo(s) não puderam ser lidos` : null].filter(Boolean)
+    return parts.length ? `${parts.join(" e ")}; confira no PR.` : null
+}
 
 /** Junta os avisos da conferência (o que ficou sem avaliar e sem explicação) numa linha só. */
 export const joinNotes = (...notes: readonly (string | null)[]): string | null => notes.filter(Boolean).join(" ") || null

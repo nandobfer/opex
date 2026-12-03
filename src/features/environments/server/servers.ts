@@ -14,7 +14,7 @@ import { DEFAULT_ENVIRONMENTS_SETTINGS, environmentsSettingsSchema, type Environ
 import { credentialProblem, serverTargetKey, type EnvironmentServerInput, type InspectKeyInput, type ServerSecretField, type ServerTestInput } from "../server-schemas"
 import { serverMismatchReason, serverReadiness } from "../server-view"
 import type { ConnectionTestDto, ConnectionTestStepDto, EnvironmentServerDto, KeyInspectDto } from "../types"
-import { Environment, EnvironmentServer, environmentsDb, type IEnvironment, type IEnvironmentServer } from "./models"
+import { Environment, EnvironmentDeploy, EnvironmentServer, environmentsDb, type IEnvironment, type IEnvironmentDeploy, type IEnvironmentServer } from "./models"
 import { connectSsh, execOnClient, HostConnectionLostError, HostKeyMismatchError, probeHostFingerprint, type SshCredentials } from "./ssh-client"
 import { createSshRunner, invalidateSshConnection, wrapCommand, type SshTarget } from "./ssh-runner"
 
@@ -105,6 +105,19 @@ export async function loadServerDoc(id: string): Promise<IEnvironmentServer> {
     const doc = await EnvironmentServer.findById(id).lean<IEnvironmentServer>()
     if (!doc) throw new DomainError(404, "Servidor não encontrado", "ENV_SERVER_NOT_FOUND")
     return doc
+}
+
+/**
+ * Ambientes que ainda dependem do servidor (OPE-242, F1): o salvo, onde está implantado, a origem pendente de um mover e
+ * os deploys em andamento (destino ou origem). Sem o cadastro, o Opex perderia o acesso para derrubar o que roda lá.
+ */
+async function environmentsReferencing(id: string): Promise<{ id: string; name: string }[]> {
+    const [envs, running] = await Promise.all([
+        Environment.find().select({ name: 1, serverId: 1, deployedOn: 1, pendingOrigin: 1 }).sort({ name: 1 }).lean<Pick<IEnvironment, "_id" | "name" | "serverId" | "deployedOn" | "pendingOrigin">[]>(),
+        EnvironmentDeploy.find({ status: "running" }).select({ environmentId: 1, serverId: 1, fromServerId: 1 }).lean<Pick<IEnvironmentDeploy, "environmentId" | "serverId" | "fromServerId">[]>(),
+    ])
+    const busy = new Set(running.filter((deploy) => deploy.serverId === id || deploy.fromServerId === id).map((deploy) => String(deploy.environmentId)))
+    return envs.filter((env) => env.serverId === id || env.deployedOn?.serverId === id || env.pendingOrigin?.serverId === id || busy.has(String(env._id))).map((env) => ({ id: String(env._id), name: env.name }))
 }
 
 /** Ambientes de cada servidor (sem `serverId` = Servidor do Opex). */
@@ -284,10 +297,9 @@ const serverConflict = () =>
 export async function deleteServer(id: string, actorId: string): Promise<void> {
     const doc = await loadServerDoc(id)
     if (doc.kind === "opex") throw new DomainError(422, "O Servidor do Opex não pode ser removido", "ENV_SERVER_DEFAULT")
-    const opex = await loadOpexServerDoc()
-    const environments = (await environmentsByServer(String(opex._id))).get(id) ?? []
+    const environments = await environmentsReferencing(id)
     if (environments.length) {
-        throw new DomainError(409, `O servidor é usado por ${environments.length === 1 ? "1 ambiente" : `${environments.length} ambientes`} (${environments.map((env) => env.name).join(", ")}): mova ou apague esses ambientes antes de remover o servidor`, "ENV_SERVER_IN_USE", { environments })
+        throw new DomainError(409, `O servidor ainda é usado por ${environments.length === 1 ? "1 ambiente" : `${environments.length} ambientes`} (${environments.map((env) => env.name).join(", ")}): mova, implante a troca de servidor ou apague esses ambientes antes de remover o servidor`, "ENV_SERVER_IN_USE", { environments })
     }
     await EnvironmentServer.deleteOne({ _id: id })
     await recordAudit({ userId: actorId, entidade: ENVIRONMENT_SERVERS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.EXCLUIR, antes: auditView(doc) })
@@ -475,10 +487,14 @@ export async function recordHostKeyMismatch(id: string, fingerprint: string, obs
 
 const TARGET_TTL_MS = 5_000
 let cachedTarget: { at: number; target: SshTarget } | null = null
+/** Alvos dos outros servidores (OPE-242), por id. */
+const cachedTargets = new Map<string, { at: number; target: SshTarget }>()
+const runners = new Map<string, HostRunner>()
 
 /** Esquece o alvo em cache (e, por padrão, a conexão) de um servidor salvo, removido ou com a identidade mudada. */
 export function forgetServer(id: string, options: { keepConnection?: boolean } = {}): void {
     if (cachedTarget?.target.id === id) cachedTarget = null
+    cachedTargets.delete(id)
     if (!options.keepConnection) invalidateSshConnection(id)
 }
 
@@ -506,9 +522,9 @@ export const targetDestination = (target: Pick<SshTarget, "creds" | "fingerprint
  * Executor preso ao Servidor do Opex como está agora (usado por um deploy inteiro): todos os passos, inclusive os
  * destacados, vão a este destino mesmo que o servidor seja salvo com outro no meio do deploy.
  */
-export async function pinnedOpexRunner(): Promise<{ run: HostRunner; destination: string }> {
+export async function pinnedOpexRunner(): Promise<{ run: HostRunner; destination: string; target: SshTarget }> {
     const target = await loadOpexTarget()
-    return { run: createSshRunner(async () => target), destination: targetDestination(target) }
+    return { run: createSshRunner(async () => target), destination: targetDestination(target), target }
 }
 
 /** Alvo SSH do Servidor do Opex (recusa com o motivo quando ele não está pronto). */
@@ -520,6 +536,87 @@ export async function loadOpexTarget(): Promise<SshTarget> {
     const target = targetOf(doc)
     cachedTarget = { at: Date.now(), target }
     return target
+}
+
+/** Alvo SSH de um servidor pelo id (recusa com o motivo quando ele não está pronto; OPE-242). */
+export async function loadServerTarget(id: string): Promise<SshTarget> {
+    const cached = cachedTargets.get(id)
+    if (cached && Date.now() - cached.at < TARGET_TTL_MS) return cached.target
+    const doc = await loadServerDoc(id)
+    const problem = readinessError(doc)
+    if (problem) throw problem
+    const target = targetOf(doc)
+    cachedTargets.set(id, { at: Date.now(), target })
+    return target
+}
+
+/** Executor SSH de um servidor (um por servidor, conexões reaproveitadas; OPE-242). */
+export function serverRunner(id: string): HostRunner {
+    let run = runners.get(id)
+    if (!run) {
+        run = createSshRunner(() => loadServerTarget(id))
+        runners.set(id, run)
+    }
+    return run
+}
+
+/** Executor preso ao destino atual de um servidor (um deploy inteiro, inclusive a retomada). */
+export async function pinnedServerRunner(id: string): Promise<{ run: HostRunner; destination: string; target: SshTarget }> {
+    const target = await loadServerTarget(id)
+    return { run: createSshRunner(async () => target), destination: targetDestination(target), target }
+}
+
+/** Teto da saída de `run_server_command` devolvida ao agente. */
+export const SERVER_COMMAND_OUTPUT_MAX = 20_000
+
+/**
+ * Comando num servidor para os agentes (OPE-242, `run_server_command`): roda pelo executor SSH do Opex (o agente nunca
+ * recebe a senha nem a chave), sem ANSI, cortado no fim e com a senha e a passphrase do servidor trocadas por
+ * `[valor oculto]` se aparecerem. A auditoria registra o servidor, o código, a duração e o começo do comando; nunca a saída.
+ */
+export async function runServerCommand(ref: string, command: string, timeoutSeconds: number, actorId: string): Promise<{ servidor: string; codigo: number | null; duracaoMs: number; saida: string; cortada: boolean }> {
+    const doc = await resolveServerRef(ref)
+    const problem = readinessError(doc)
+    if (problem) throw problem
+    const id = String(doc._id)
+    const run = doc.kind === "opex" ? opexServerRunner : serverRunner(id)
+    const startedAt = Date.now()
+    const result = await run(command, Math.max(1, Math.min(600, timeoutSeconds)) * 1000, { redactedAs: `run_server_command (${command.length} caracteres)` })
+    const duracaoMs = Date.now() - startedAt
+    const secrets = [decrypt(doc.password), decrypt(doc.passphrase)].filter((value): value is string => Boolean(value && value.length >= 3))
+    let output = result.output.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    for (const secret of secrets) output = output.split(secret).join("[valor oculto]")
+    const cortada = output.length > SERVER_COMMAND_OUTPUT_MAX || Boolean(result.truncated)
+    if (output.length > SERVER_COMMAND_OUTPUT_MAX) output = output.slice(-SERVER_COMMAND_OUTPUT_MAX)
+    await recordAudit({ userId: actorId, entidade: ENVIRONMENT_SERVERS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { acao: "comando", servidor: doc.name, codigo: result.exitCode, duracaoMs, comando: command.slice(0, 200) } })
+    return { servidor: doc.name, codigo: result.exitCode, duracaoMs, saida: output, cortada }
+}
+
+/** Todos os servidores (o do Opex primeiro), para a lista dos ambientes. */
+export async function loadServerDocs(): Promise<IEnvironmentServer[]> {
+    const opex = await loadOpexServerDoc()
+    const others = await EnvironmentServer.find({ kind: { $ne: "opex" } }).lean<IEnvironmentServer[]>()
+    return [opex, ...others.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))]
+}
+
+/**
+ * Servidor pela referência das ferramentas do agente (OPE-242): id, nome (sem diferenciar maiúsculas e acentos) ou
+ * `opex` (o Servidor do Opex).
+ */
+export async function resolveServerRef(ref: string): Promise<IEnvironmentServer> {
+    const value = ref.trim()
+    if (!value || value.toLowerCase() === "opex") return loadOpexServerDoc()
+    if (isValidObjectId(value)) {
+        await environmentsDb()
+        const byId = await EnvironmentServer.findById(value).lean<IEnvironmentServer>()
+        if (byId) return byId
+    }
+    const fold = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim()
+    const docs = await loadServerDocs()
+    const found = docs.filter((doc) => fold(doc.name) === fold(value))
+    if (found.length === 1) return found[0]!
+    if (found.length > 1) throw new DomainError(409, `Há mais de um servidor chamado "${value}": use o id (get_environments_settings)`, "ENV_SERVER_AMBIGUOUS")
+    throw new DomainError(404, `Servidor "${value}" não encontrado (use o id, o nome ou "opex"; veja get_environments_settings)`, "ENV_SERVER_NOT_FOUND")
 }
 
 /** Prontidão do Servidor do Opex para a lista e as ações dos ambientes. */

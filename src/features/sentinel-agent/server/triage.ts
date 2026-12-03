@@ -73,10 +73,10 @@ function uncoveredPathLines(planText: string, paths: readonly string[], covered:
 
 /**
  * Corrente de uma parte (principal + fallbacks, D12) com o consumo desta avaliação: a origem e a feature do JEV são
- * as da execução (OPE-248, D4), salvo quando a calibração passa as dela.
+ * as da execução (OPE-248, D4), salvo quando a calibração passa as dela. `progressOnly` (OPE-249): só o andamento na Saída da IA.
  */
-export function chainOf(settings: SentinelRunSettings, part: "writer" | "scorer", execution: SentinelExecution, input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal" | "onText">): SentinelCall[] {
-    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_EXECUTION_CONSUMPTION_ORIGINS[execution], jevFeature: input.jevFeature ?? SENTINEL_EXECUTION_JEV_FEATURES[execution], subject: input.subject, signal: input.signal, ...(input.onText ? { onText: input.onText } : {}) })
+export function chainOf(settings: SentinelRunSettings, part: "writer" | "scorer", execution: SentinelExecution, input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal" | "onText"> & { progressOnly?: boolean }): SentinelCall[] {
+    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_EXECUTION_CONSUMPTION_ORIGINS[execution], jevFeature: input.jevFeature ?? SENTINEL_EXECUTION_JEV_FEATURES[execution], subject: input.subject, signal: input.signal, ...(input.onText ? { onText: input.onText } : {}), ...(input.progressOnly ? { progressOnly: true } : {}) })
     if (!chain.length) throw new Error(`O ${part === "writer" ? "redator" : "modelo que dá a nota"} do Agente Sentinela não está configurado`)
     return chain
 }

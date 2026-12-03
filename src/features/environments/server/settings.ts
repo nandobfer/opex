@@ -8,7 +8,7 @@ import type { DockerTarget } from "../commands"
 import { ENVIRONMENTS_EVENT, ENVIRONMENTS_FEATURE } from "../constants"
 import { DEFAULT_ENVIRONMENTS_SETTINGS, environmentsBuilderSchema, environmentsSettingsSchema, type EnvironmentsBuilder, type EnvironmentsSettings, type Machine } from "../schemas"
 import type { EnvironmentsSettingsDto } from "../types"
-import { EnvironmentsState, environmentsDb, type IEnvironmentsState } from "./models"
+import { EnvironmentServer, environmentsDb, type IEnvironmentServer, type IEnvironmentsState } from "./models"
 
 export const envLog = loggerFor({ feature: ENVIRONMENTS_FEATURE })
 
@@ -24,7 +24,7 @@ export const runEnvHost: HostRunner = async (command, timeoutMs, options) => (aw
  * passos vão a ele, mesmo que o servidor seja salvo com outro no meio) e devolve o destino para gravar no deploy. Um
  * executor próprio (testes, outras features) segue como está, sem destino.
  */
-export async function deployRunner(run: HostRunner): Promise<{ run: HostRunner; destination: string | null }> {
+export async function deployRunner(run: HostRunner): Promise<{ run: HostRunner; destination: string | null; target?: import("./ssh-runner").SshTarget }> {
     if (run !== runEnvHost) return { run, destination: null }
     return (await import("./servers")).pinnedOpexRunner()
 }
@@ -35,8 +35,8 @@ export type EnvironmentChange = "created" | "updated" | "deleted" | "deploy" | "
  * `{ id, change }` no `private-app` (payload mínimo) e, para ambiente de central, nos canais dos clientes
  * vinculados ao repositório (portal; `centralId` informado quando o registro já foi apagado).
  */
-export async function publishEnvironment(id: string | null, change: EnvironmentChange, options: { centralId?: string | null } = {}): Promise<void> {
-    await publishAppEvent(ENVIRONMENTS_EVENT, { id, change })
+export async function publishEnvironment(id: string | null, change: EnvironmentChange, options: { centralId?: string | null; serverId?: string | null } = {}): Promise<void> {
+    await publishAppEvent(ENVIRONMENTS_EVENT, { id, change, ...(options.serverId ? { serverId: options.serverId } : {}) })
     if (!id || change === "settings" || change === "builder") return
     try {
         const { publishPortalEnvironment } = await import("./portal")
@@ -60,10 +60,10 @@ export async function loadEnvironmentsSettings(): Promise<EnvironmentsSettings> 
 }
 
 
-/** Builder do buildx do servidor configurado em Ambientes (`null` = não gerenciado: o padrão do host). */
+/** Builder do buildx do Servidor do Opex (OPE-242: no documento do servidor; `null` = não gerenciado: o padrão do host). */
 export async function loadBuilderConfig(): Promise<EnvironmentsBuilder | null> {
     await environmentsDb()
-    const state = await EnvironmentsState.findOne({ key: "default" }).select({ builder: 1 }).lean<Pick<IEnvironmentsState, "builder">>()
+    const state = await EnvironmentServer.findOne({ kind: "opex" }).select({ builder: 1 }).lean<Pick<IEnvironmentServer, "builder">>()
     if (!state?.builder) return null
     const parsed = environmentsBuilderSchema.safeParse(state.builder)
     return parsed.success ? parsed.data : null

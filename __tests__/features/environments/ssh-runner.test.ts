@@ -221,6 +221,14 @@ describe('executor SSH dos ambientes', () => {
     expect(h.stdins[0]).toBe(script)
   })
 
+  it('OPE-242: secretEnv vai pela entrada padrão antes do script (nunca na linha do sshd) e com modo destacado é recusado', async () => {
+    const run = createSshRunner(async () => target())
+    await run('git fetch', 30_000, { secretEnv: { OPEX_GIT_TOKEN: 'ghp_teste' }, redactedAs: 'git fetch (credencial pela entrada padrão)' })
+    expect(h.commands[0]).not.toContain('ghp_teste')
+    expect(h.stdins[0]).toBe('ghp_teste\ngit fetch')
+    await expect(run('git fetch', 30_000, { secretEnv: { OPEX_GIT_TOKEN: 'ghp_teste' }, detached: true, jobId: 'x' })).rejects.toThrow(/destacado/)
+  })
+
   it('F2: job destacado fica preso ao destino em que começou, mesmo com o servidor salvo com outro host no meio', async () => {
     let current = target()
     h.detached.mockImplementation(async (short: (cmd: string, timeout: number) => Promise<unknown>) => {

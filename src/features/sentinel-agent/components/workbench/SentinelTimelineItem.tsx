@@ -2,17 +2,17 @@
 
 import { ShieldCheck } from "lucide-react"
 import { useWorkbenchSentinel } from "../../hooks/useSentinel"
-import { deviationsInteractive } from "../../workbench-gate"
-import { DeviationList, DeviationListSkeleton } from "./DeviationList"
 import { PlanDecisions } from "./PlanDecisions"
 import { useSentinelNav } from "./SentinelNav"
+import { DeviationSummaryCard } from "./SentinelSummaryCard"
 
 /**
- * Cards do Agente Sentinela na Saída da IA (OPE-232, D2): as decisões depois do texto do plano e os desvios logo
- * após a implementação. Interativos enquanto a mesa aguarda (mesma regra da aba Sentinela); somente leitura depois. Fora da mesa (sem o
- * contexto), só o resumo.
+ * Agente Sentinela na Saída da IA (OPE-232, D2): as decisões depois do texto do plano, interativas enquanto a mesa
+ * aguarda (OPE-249, P2: não mudou). Os desvios viraram só o card curto de resumo com "Ver no Sentinela" (OPE-249,
+ * dono em 03/12/2026): a lista, em linguagem natural, fica só na aba Sentinela. Fora da mesa (sem o contexto), só a
+ * linha de resumo.
  */
-export function SentinelTimelineItem({ kind, id, planVersion, total, deviations }: { kind: "triage" | "review"; id: string; planVersion?: number; total?: number; deviations?: number }) {
+export function SentinelTimelineItem({ kind, id, planVersion, total, deviations, running = false }: { kind: "triage" | "review"; id: string; planVersion?: number; total?: number; deviations?: number; running?: boolean }) {
     const nav = useSentinelNav()
     const workbench = nav?.workbench ?? null
     const query = useWorkbenchSentinel(workbench?.id ?? "", kind === "review" && Boolean(workbench))
@@ -23,9 +23,11 @@ export function SentinelTimelineItem({ kind, id, planVersion, total, deviations 
             </p>
         )
     if (kind === "triage") return <PlanDecisions workbench={workbench} version={planVersion ?? 0} triageId={id} />
-    if (query.isPending) return <DeviationListSkeleton />
+    if (query.isPending) return <DeviationSummaryCard review={null} round={null} />
     const reviews = query.data?.reviews ?? []
-    const review = reviews.find((entry) => entry.id === id)
-    if (!review) return null
-    return <DeviationList workbenchId={workbench.id} review={review} interactive={deviationsInteractive(workbench, review, reviews.at(-1)?.id)} />
+    const index = reviews.findIndex((entry) => entry.id === id)
+    // Rodada em andamento que a consulta em cache ainda não tem (o evento ao vivo chega antes da releitura): card em
+    // carregamento, nunca vazio (OPE-249).
+    if (index < 0) return running ? <DeviationSummaryCard review={null} round={null} /> : null
+    return <DeviationSummaryCard review={reviews[index]!} round={index + 1} />
 }

@@ -6,10 +6,10 @@ import { parseComposeConfig, parseComposeYaml, selectServices, type ComposeServi
 import type { EnvironmentSource } from "../schemas"
 import type { ComposeServicesDto } from "../types"
 import { currentComposeRevision } from "./compose-revisions"
-import { configError } from "./deploy"
-import { composePlanOf } from "./service"
-import { envLog, loadEnvironmentsSettings, machineAccess, runEnvHost } from "./settings"
-import { assertServerReady } from "./readiness"
+import { configError, locatedServerId } from "./deploy"
+import { composePlanOf, loadEnvironment } from "./service"
+import { envLog, runEnvHost } from "./settings"
+import { assertEnvServerReady, envServerAccess, toRunners, type ServerRunners } from "./access"
 
 /**
  * "Ler compose" do formulário (OPE-193): os serviços do compose da origem, os limites declarados neles e
@@ -18,20 +18,23 @@ import { assertServerReady } from "./readiness"
  * arquivo só existe na pasta depois do deploy). A saída do `config` nunca vai para o log; na falha, só a
  * última linha do erro.
  */
-export async function readComposeServices(source: EnvironmentSource, options: { environmentId?: string } = {}, run: HostRunner = runEnvHost): Promise<ComposeServicesDto> {
+export async function readComposeServices(source: EnvironmentSource, options: { environmentId?: string } = {}, run: HostRunner | ServerRunners = runEnvHost): Promise<ComposeServicesDto> {
     if (source.kind === "managed") return readManagedServices(source, options.environmentId)
     let command: string
-    const access = await machineAccess(run)
-    assertServerReady(access)
+    // A central é lida no repositório do Servidor do Opex (qualquer servidor); o adotado, no servidor onde ele está (OPE-242).
+    const located = source.kind === "adopted" && options.environmentId ? locatedServerId(await loadEnvironment(options.environmentId)) : null
+    const server = await envServerAccess(located, toRunners(run))
+    assertEnvServerReady(server)
+    const access = server.access
     if (source.kind === "central") {
         const { config } = await loadCentral(source.centralId)
         command = centralComposeConfigCommand(config.sessionDirectory, source.ref, source.composeFile)
     } else {
         if (source.machine === "pc" && !access.pcAvailable) throw new DomainError(409, access.pcReason ?? "O PC não está disponível", "ENVIRONMENT_PC_UNAVAILABLE")
-        const plan = composePlanOf({ slug: "", source }, await loadEnvironmentsSettings())
+        const plan = composePlanOf({ slug: "", source }, server.settings)
         command = envFilesConfigCommand(plan, access.targets[source.machine])
     }
-    const result = await run(command, 120_000, { retryOnLost: true, redactedAs: "docker compose config (ler os serviços do formulário; saída omitida)" })
+    const result = await server.run(command, 120_000, { retryOnLost: true, redactedAs: "docker compose config (ler os serviços do formulário; saída omitida)" })
     const parsed = result.exitCode === 0 ? parseComposeConfig(result.output) : null
     if (!parsed) {
         envLog.warn({ kind: source.kind, exitCode: result.exitCode }, "[environments] Falha ao ler o compose para o formulário")

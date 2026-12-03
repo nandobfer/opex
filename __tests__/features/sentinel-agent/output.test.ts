@@ -29,7 +29,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
 
 import { generateText, sentinelTimeoutMessage, UNFINISHED_RESPONSE_MESSAGE, type SentinelCall } from '@/features/sentinel-agent/server/generate'
 import { scoreEntries } from '@/features/sentinel-agent/server/scorer'
-import { sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, sentinelUnavailableNotice, stepClosing, stepOpening } from '@/features/sentinel-agent/output'
+import { hideModelBlocks, sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, sentinelUnavailableNotice, stepClosing, stepOpening, stepProgress, statusLine } from '@/features/sentinel-agent/output'
 import { DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
 
 const call = (provider: string, model: string, onText?: (text: string) => void): SentinelCall => ({ provider: provider as SentinelCall['provider'], model, variant: null, timeoutSeconds: 30, origin: 'sentinel-agent', jevFeature: 'sentinel-agent-score', subject: 't1', ...(onText ? { onText } : {}) })
@@ -90,6 +90,39 @@ describe('generateText ao vivo', () => {
   it('sem destino (calibração), nada é publicado', async () => {
     mocks.stream.mockReturnValue({ chunks: ['ok'] })
     expect(await generateText(call('anthropic', 'claude-haiku'), { instructions: 'i', prompt: 'p' }, { costUsd: 0 })).toBe('ok')
+  })
+})
+
+/**
+ * OPE-249 (F2 da revisão adversária): a conferência de desvios não repete na Saída da IA as notas e explicações por
+ * trecho (ficam só na aba Sentinela): ao vivo só o andamento, e na reabertura de mesas antigas os blocos brutos somem.
+ */
+describe('OPE-249: conferência de desvios só com o andamento na Saída da IA', () => {
+  it('`progressOnly`: publica o título do passo e o modelo, sem o texto do modelo; o texto devolvido não muda', async () => {
+    const explanations = '{"items":[{"id":"H1","changed":"Criou a rota em src/app/api/x/route.ts"}]}'
+    mocks.stream.mockReturnValue({ chunks: [explanations] })
+    const chunks: string[] = []
+    const text = await generateText({ ...call('anthropic', 'claude-haiku', (chunk) => chunks.push(chunk)), progressOnly: true }, { instructions: 'i', prompt: 'p', step: 'Explicando os desvios — lote 1 de 1' }, { costUsd: 0 })
+    expect(text).toBe(explanations)
+    expect(chunks).toEqual([stepProgress('Explicando os desvios — lote 1 de 1', 'anthropic/claude-haiku')])
+    expect(chunks.join('')).not.toContain('route.ts')
+    expect(chunks.join('')).not.toContain('````')
+  })
+
+  it('mesa gravada antes: os blocos de resposta (inclusive um aberto) somem e o andamento fica', () => {
+    const raw = [
+      statusLine('_Diff lido: 19 trechos em 7 arquivos._'),
+      stepOpening('Nota dos trechos — lote 1 de 2', 'anthropic/claude-haiku'),
+      '{"items":[{"id":"H1","reason":"src/a.ts"}]}',
+      stepClosing(),
+      stepOpening('Explicando os desvios — lote 1 de 1', 'anthropic/claude-haiku'),
+      '{"items":[{"id":"H1","changed":"mexeu em src/b.ts',
+    ].join('')
+    const shown = hideModelBlocks(raw)
+    expect(shown).toContain('Diff lido: 19 trechos em 7 arquivos.')
+    expect(shown).toContain('**Nota dos trechos — lote 1 de 2**')
+    expect(shown).toContain('**Explicando os desvios — lote 1 de 1**')
+    for (const hidden of ['src/a.ts', 'src/b.ts', '````', '"items"']) expect(shown).not.toContain(hidden)
   })
 })
 

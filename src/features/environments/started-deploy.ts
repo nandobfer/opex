@@ -70,6 +70,9 @@ export function withStartedDeploy(list: EnvironmentsListData, started: StartedDe
                     skipBuild: false,
                     resumed: false,
                     composeVersion: null,
+                    serverId: null,
+                    fromServerId: null,
+                    originCleanup: null,
                 },
                 deployProgress: server ?? { deployId: started.deployId, startedAt, estimateMs: null, sampleSize: 0, initial: false },
             }

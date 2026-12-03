@@ -423,8 +423,11 @@ describe('OPE-238: o redator explica os desvios', () => {
     expect(result.kind).toBe('blocked')
     expect(reviewDocs()[0]).toMatchObject({ state: 'done', outcome: 'blocked' })
     expect((reviewDocs()[0]!.hunks as Record<string, unknown>[])[0]!.explanation).toBeNull()
-    expect(result.kind !== 'failed' && result.note).toBe('O redator não explicou 1 desvio(s); esses cards mostram só o código.')
+    expect(result.kind !== 'failed' && result.note).toBe('O redator não explicou 1 desvio(s); esses cards mostram só o motivo da nota.')
     expect(result.message).toContain('O redator não explicou 1 desvio(s)')
+    // OPE-249: a Saída da IA só tem o card curto; o aviso aponta para a aba Sentinela.
+    expect(result.message).toContain('Decida na aba Sentinela.')
+    expect(result.message).not.toContain('cards abaixo')
   })
 
   it('resposta fora do formato também conta como desvio sem explicação', async () => {

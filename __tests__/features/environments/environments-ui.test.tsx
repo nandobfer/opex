@@ -14,11 +14,22 @@ const mocks = vi.hoisted(() => ({
   snapshot: vi.fn(),
 }))
 
+const srv = vi.hoisted(() => {
+  const base = { port: 22, username: 'deploy', authKind: 'key', hasPassword: false, hasPrivateKey: true, hasPassphrase: false, keyInfo: null, hostFingerprint: 'SHA256:x', hostKeyMismatch: null, lastTest: null, settings: { baseDir: 'opex-envs', registryPort: 5050, keepTags: 5, portLinkHost: '' }, readiness: 'ready', reason: null, environmentCount: 0, environments: [], createdAt: '', updatedAt: '' }
+  return {
+    list: [
+      { ...base, id: 'srv-opex', kind: 'opex', isDefault: true, name: 'Servidor do Opex', host: '10.0.0.1' },
+      { ...base, id: 'a'.repeat(24), kind: 'custom', isDefault: false, name: 'Produção', host: 'prod.example' },
+      { ...base, id: 'c'.repeat(24), kind: 'custom', isDefault: false, name: 'Homologação', host: 'hml.example' },
+    ],
+  }
+})
 vi.mock('framer-motion', () => framerMotionMock())
 vi.mock('@/features/environments/hooks/useEnvironments', () => ({
   useEnvironmentAction: () => ({ mutate: mocks.action, isPending: false }),
   useEnvironmentDeploys: () => mocks.deploys,
 }))
+vi.mock('@/features/environments/hooks/useEnvironmentServers', () => ({ useEnvironmentServers: () => ({ data: srv.list, isLoading: false }) }))
 vi.mock('@/lib/ndjson-client', () => ({ readNdjson: mocks.readNdjson }))
 // OPE-188: o retrato em JSON (`?snapshot=1`) vai em paralelo ao stream; por padrão falha, e os casos olham só o stream.
 vi.mock('@/lib/stream-json', () => ({ fetchStreamJson: mocks.snapshot }))
@@ -350,7 +361,7 @@ describe('mover e não gerenciados', () => {
     fireEvent.click(screen.getAllByRole('radio', { name: 'PC' })[1]!)
     expect(screen.getByText(/derrubado na origem antes/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Mover e implantar' }))
-    expect(mocks.action).toHaveBeenCalledWith({ action: 'move', buildOn: 'server', runOn: 'pc' }, expect.anything())
+    expect(mocks.action).toHaveBeenCalledWith({ action: 'move', buildOn: 'server', runOn: 'pc', serverId: null }, expect.anything())
   })
 
   it('projetos não gerenciados com e sem git, com a ação Adotar', () => {
@@ -363,5 +374,79 @@ describe('mover e não gerenciados', () => {
     expect(screen.getByText('sem git')).toBeTruthy()
     fireEvent.click(screen.getAllByRole('button', { name: 'Adotar' })[1]!)
     expect(onAdopt).toHaveBeenCalledWith(projects[1])
+  })
+})
+
+describe('OPE-242: mover entre servidores e o deploy da troca', () => {
+  const deployed = () => env({ deployedOn: { buildOn: 'server', runOn: 'server', serverId: null }, serverId: null, serverName: 'Servidor do Opex', serverChangePending: false, codeDelivery: 'transfer' } as Partial<EnvironmentDto>)
+
+  it('trocar o servidor: aviso + pergunta da origem; "Mover e implantar" só com a escolha; Apagar vira destrutivo', async () => {
+    render(<MoveDialog env={deployed()} pcAvailable pcReason={null} onClose={vi.fn()} onStarted={vi.fn()} />)
+    fireEvent.click(document.getElementById('move-server')!)
+    fireEvent.click((await screen.findAllByText('Produção')).at(-1)!)
+    expect(await screen.findByTestId('origin-cleanup')).toBeTruthy()
+    expect(screen.getByText(/os dados em Servidor do Opex não vão para Produção/)).toBeTruthy()
+    const confirm = screen.getByRole('button', { name: 'Mover e implantar' })
+    expect(confirm.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('radio', { name: /Apagar em Servidor do Opex/ }))
+    const destructive = screen.getByRole('button', { name: 'Mover e apagar a origem' })
+    expect(destructive.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(destructive)
+    expect(mocks.action).toHaveBeenCalledWith({ action: 'move', buildOn: 'server', runOn: 'server', serverId: 'a'.repeat(24), codeDelivery: 'transfer', originCleanup: 'delete', expectedOriginServerId: 'srv-opex', expectedServerId: 'a'.repeat(24) }, expect.anything())
+  })
+
+  it('F2 (rodada 2): com uma origem pendente, um terceiro servidor é bloqueado com o motivo; voltar para a origem pergunta por onde está', async () => {
+    // Implantado em Produção e ainda rodando no Servidor do Opex (o mover anterior não o derrubou).
+    const env = { ...deployed(), serverId: 'a'.repeat(24), deployedOn: { buildOn: 'server' as const, runOn: 'server' as const, serverId: 'a'.repeat(24) }, pendingOriginServerId: 'srv-opex', originServerId: 'srv-opex', serverChangePending: true }
+    render(<MoveDialog env={env} pcAvailable pcReason={null} onClose={vi.fn()} onStarted={vi.fn()} />)
+    fireEvent.click(document.getElementById('move-server')!)
+    fireEvent.click((await screen.findAllByText('Homologação')).at(-1)!)
+    expect((await screen.findByRole('alert')).textContent).toMatch(/ainda roda em Servidor do Opex .* e em Produção/)
+    expect(screen.queryByTestId('origin-cleanup')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Mover e implantar' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(document.getElementById('move-server')!)
+    fireEvent.click((await screen.findAllByText('Servidor do Opex')).at(-1)!)
+    expect(screen.queryByText(/ainda roda em Servidor do Opex/)).toBeNull()
+    expect(screen.getByText(/os dados em Produção não vão para Servidor do Opex/)).toBeTruthy()
+  })
+
+  it('no mesmo servidor não há pergunta', () => {
+    render(<MoveDialog env={deployed()} pcAvailable pcReason={null} onClose={vi.fn()} onStarted={vi.fn()} />)
+    fireEvent.click(screen.getAllByRole('radio', { name: 'PC' })[0]!)
+    expect(screen.queryByTestId('origin-cleanup')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Mover e implantar' }).hasAttribute('disabled')).toBe(false)
+  })
+
+  it('deploy da troca salva no Editar: "Implantar em Y" só com a escolha, e leva a ref e a escolha', async () => {
+    const { DeployServerChangeDialog } = await import('@/features/environments/components/DeployServerChangeDialog')
+    const onConfirm = vi.fn()
+    render(<DeployServerChangeDialog env={{ ...deployed(), serverName: 'Produção', serverChangePending: true }} fromName="Servidor do Opex" onClose={vi.fn()} onConfirm={onConfirm} />)
+    const button = screen.getByRole('button', { name: /Implantar em Produção/ })
+    expect(button.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Implantar em Produção/ }))
+    expect(onConfirm).toHaveBeenCalledWith({ ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: null })
+  })
+
+  it('F3: a escolha é descartada quando o destino muda, mesmo que volte ao primeiro destino com o diálogo aberto', async () => {
+    const { DeployServerChangeDialog } = await import('@/features/environments/components/DeployServerChangeDialog')
+    const onConfirm = vi.fn()
+    const base = { ...deployed(), serverChangePending: true, originServerId: null }
+    const view = render(<DeployServerChangeDialog env={{ ...base, serverId: 'b'.repeat(24), serverName: 'Produção' }} fromName="Servidor do Opex" onClose={vi.fn()} onConfirm={onConfirm} />)
+    fireEvent.click(screen.getByRole('radio', { name: /Apagar em Servidor do Opex/ }))
+    expect(screen.getByRole('button', { name: /Mover e apagar a origem/ }).hasAttribute('disabled')).toBe(false)
+    // Outra aba salvou C como destino; o mesmo card recebe o DTO novo.
+    view.rerender(<DeployServerChangeDialog env={{ ...base, serverId: 'c'.repeat(24), serverName: 'Homologação' }} fromName="Servidor do Opex" onClose={vi.fn()} onConfirm={onConfirm} />)
+    const button = screen.getByRole('button', { name: /Implantar em Homologação/ })
+    expect(button.hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('radio', { name: /Apagar em Servidor do Opex/ }).getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(button)
+    expect(onConfirm).not.toHaveBeenCalled()
+    view.rerender(<DeployServerChangeDialog env={{ ...base, serverId: 'b'.repeat(24), serverName: 'Produção' }} fromName="Servidor do Opex" onClose={vi.fn()} onConfirm={onConfirm} />)
+    expect(screen.getByRole('button', { name: /Implantar em Produção/ }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('radio', { name: /Apagar em Servidor do Opex/ }).getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Implantar em Produção/ }))
+    expect(onConfirm).toHaveBeenCalledWith({ ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: 'b'.repeat(24) })
   })
 })

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { pluginTestEntry, pluginTestRuntime, resetPluginTestRuntime } from '../../helpers/plugins'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
-const mocks = vi.hoisted(() => ({ useTaskDetail: vi.fn(), forks: [] as { id: string }[], builds: [] as { id: string }[], refetch: vi.fn(), rounds: 0, diagrams: 0, learning: 0 }))
+const mocks = vi.hoisted(() => ({ useTaskDetail: vi.fn(), forks: [] as { id: string }[], builds: [] as { id: string }[], refetch: vi.fn(), rounds: 0, diagrams: 0, learning: 0, sentinel: undefined as unknown, sentinelTab: false }))
 
 // Slots de plugin (OPE-172).
 vi.mock('@/features/plugins/hooks/usePlugins', async () => (await import('../../helpers/plugins')).pluginHooksMock())
@@ -30,7 +30,11 @@ vi.mock('@/features/agentic/components/workbench/PendingRequests', () => ({ Pend
 vi.mock('@/features/agentic/components/workbench/ForksDonePrompt', () => ({ ForksDonePrompt: () => null }))
 vi.mock('@/features/agentic/components/workbench/ActionBar', () => ({ ActionBar: () => null }))
 // Agente Sentinela (OPE-232): o tempo real fica na mesa inteira (revisão da prévia); aqui sem Pusher nem consulta.
-vi.mock('@/features/sentinel-agent/hooks/useSentinel', () => ({ useSentinelRealtime: () => undefined, useSentinelSummarySync: () => undefined, useWorkbenchSentinel: () => ({ data: undefined }) }))
+vi.mock('@/features/sentinel-agent/hooks/useSentinel', () => ({ useSentinelRealtime: () => undefined, useSentinelSummarySync: () => undefined, useWorkbenchSentinel: () => ({ data: mocks.sentinel }) }))
+vi.mock('@/features/sentinel-agent/components/workbench/SentinelTab', () => ({
+  useSentinelTab: () => ({ visible: mocks.sentinelTab, count: 1 }),
+  SentinelTab: () => <p>aba sentinela</p>,
+}))
 vi.mock('@/features/adversarial-agent/components/workbench/AdversarialRoundsView', () => ({
   useAdversarialTab: () => ({ visible: mocks.rounds > 0, count: mocks.rounds }),
   AdversarialTabNavProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -73,6 +77,8 @@ beforeEach(() => {
   mocks.rounds = 0
   mocks.diagrams = 0
   mocks.learning = 0
+  mocks.sentinel = undefined
+  mocks.sentinelTab = false
   mocks.useTaskDetail.mockReturnValue(taskQuery())
 })
 
@@ -160,6 +166,44 @@ describe('WorkbenchView — aba Aprendizado (OPE-165)', () => {
     render(<WorkbenchView workbench={workbench({ stage: 'done' })} central={central} />)
     fireEvent.click(screen.getAllByRole('tab', { name: 'Aprendizado (2)' })[0]!)
     expect(screen.getByText('aprendizado do mentor')).toBeTruthy()
+  })
+})
+
+/**
+ * OPE-249 (P1, dono em 03/12/2026): a Revisão humana (Prévia pronta e PR aberto) virou o card curto de altura fixa,
+ * só na Saída da IA — antes a lista crescia fora das abas, espremia o Plano e a Saída e fazia a página rolar.
+ */
+describe('WorkbenchView — Revisão humana curta (OPE-249)', () => {
+  const items = Array.from({ length: 19 }, (_, index) => ({ file: `src/f${index}.ts`, lines: `L${index}–${index + 9}`, score: 100, reason: 'Muda a posse', deviation: true }))
+  const preview = () =>
+    workbench({
+      stage: 'preview',
+      plans: [{ version: 1, text: 'p', feedback: null, createdAt: '2026-01-01T00:00:00.000Z' }] as WorkbenchDto['plans'],
+      sentinel: { applies: true, triage: null, review: { id: 'r1', state: 'done', outcome: 'approved', deviations: 19, pending: 0, changed: 0 } },
+    } as Partial<WorkbenchDto>)
+
+  it('na Saída da IA: card curto de altura fixa, sem arquivo/linha; some na aba Plano', () => {
+    mocks.sentinel = { triages: [], reviews: [{ id: 'r1', state: 'done' }], humanReview: items }
+    mocks.sentinelTab = true
+    const { container } = render(<WorkbenchView workbench={preview()} central={central} />)
+    const card = screen.getByTestId('human-review-summary')
+    expect(card.className).toContain('h-32')
+    expect(card.className).toContain('overflow-hidden')
+    expect(card.closest('.shrink-0')).toBeTruthy()
+    expect(card.querySelector('[data-indicator="Trechos para ler"] dd')?.textContent).toBe('19')
+    expect(card.querySelectorAll('li')).toHaveLength(0)
+    expect(container.textContent).not.toContain('src/f0.ts')
+    fireEvent.click(tab('Plano v1'))
+    expect(screen.getByText('plano')).toBeTruthy()
+    expect(screen.queryByTestId('human-review-summary')).toBeNull()
+  })
+
+  it('"Ver no Sentinela" abre a aba Sentinela', () => {
+    mocks.sentinel = { triages: [], reviews: [{ id: 'r1', state: 'done' }], humanReview: items }
+    mocks.sentinelTab = true
+    render(<WorkbenchView workbench={preview()} central={central} />)
+    fireEvent.click(screen.getByRole('button', { name: /Ver no Sentinela/ }))
+    expect(screen.getByText('aba sentinela')).toBeTruthy()
   })
 })
 

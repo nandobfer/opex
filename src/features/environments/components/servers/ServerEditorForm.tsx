@@ -18,11 +18,8 @@ import { useServerEditor } from "../../hooks/useServerEditor"
 import { SERVER_FORM_SECTIONS, SERVER_SECTION_LABELS, serverDirtySections, serverEditorStatus, serverErrorSections, serverSectionAnchor, type ServerEditorSection } from "../../server-editor-sections"
 import { READINESS_LABELS, READINESS_VARIANTS } from "../../server-view"
 import type { EnvironmentServerDto } from "../../types"
-import { ServerAuthSection } from "./ServerAuthSection"
 import { ServerBuilderSection } from "./ServerBuilderSection"
-import { ServerConnectionSection } from "./ServerConnectionSection"
-import { ServerIdentitySection } from "./ServerIdentitySection"
-import { ServerSettingsSection } from "./ServerSettingsSection"
+import { ServerEditorBody } from "./ServerEditorBody"
 
 const SECTION_ICONS: Record<ServerEditorSection, LucideIcon> = { identificacao: Tag, conexao: Network, autenticacao: KeyRound, pastas: FolderTree, builder: Hammer }
 
@@ -46,8 +43,9 @@ function ReadinessNotice({ server, onGoTo }: { server: EnvironmentServerDto; onG
 
 /**
  * Formulário da página Novo/Editar servidor (OPE-241), na estrutura do editor de ambiente: índice das seções (no
- * `lg`), as seções em cards (Identificação, Conexão com o Testar conexão, Autenticação, Pastas e registry e, no
- * Servidor do Opex, o builder), Salvar e Cancelar no cabeçalho e no rodapé; sair com alterações pede confirmação.
+ * `lg`), as seções em cards (Identificação, Conexão com o Testar conexão, Autenticação, Pastas e registry e, em
+ * todo servidor salvo, o builder dele — OPE-242), Salvar e Cancelar no cabeçalho e no rodapé; sair com alterações pede
+ * confirmação. O miolo do formulário é o `ServerEditorBody`, o mesmo do painel "Novo servidor" do editor de ambiente.
  */
 export function ServerEditorForm({ server }: { server: EnvironmentServerDto | null }) {
     const router = useRouter()
@@ -74,7 +72,7 @@ export function ServerEditorForm({ server }: { server: EnvironmentServerDto | nu
             </Button>
         </>
     )
-    const sections: ServerEditorSection[] = [...SERVER_FORM_SECTIONS, ...(isDefault ? (["builder"] as const) : [])]
+    const sections: ServerEditorSection[] = [...SERVER_FORM_SECTIONS, ...(server ? (["builder"] as const) : [])]
     const navItems = sections.map((section) => ({ id: serverSectionAnchor(section), label: SERVER_SECTION_LABELS[section], icon: SECTION_ICONS[section], dirty: (dirty as ServerEditorSection[]).includes(section), error: (withErrors as ServerEditorSection[]).includes(section) }))
     const notReady = server && server.readiness !== "ready" && !editor.changedElsewhere
 
@@ -128,13 +126,8 @@ export function ServerEditorForm({ server }: { server: EnvironmentServerDto | nu
             <div className={FORM_PAGE_GRID}>
                 <FormSectionNav items={navItems} label="Seções do servidor" />
                 <div className={FORM_PAGE_SECTIONS}>
-                    <form id="server-editor" noValidate className={FORM_PAGE_SECTIONS} onSubmit={(event) => void editor.submit(event)}>
-                        <ServerIdentitySection form={form} isDefault={isDefault} />
-                        <ServerConnectionSection form={form} server={server} testSignal={testSignal} />
-                        <ServerAuthSection form={form} server={server} />
-                        <ServerSettingsSection form={form} isDefault={isDefault} />
-                    </form>
-                    {isDefault ? <ServerBuilderSection /> : null}
+                    <ServerEditorBody editor={editor} server={server} formId="server-editor" testSignal={testSignal} />
+                    {server ? <ServerBuilderSection serverId={isDefault ? null : server.id} /> : null}
                     <FormFooter>{actions}</FormFooter>
                 </div>
             </div>

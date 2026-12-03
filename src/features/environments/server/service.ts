@@ -5,21 +5,22 @@ import { decryptSecret, encryptSecret } from "@/lib/crypto/secretBox"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { quote } from "@/features/local-docker/commands"
 import { LocalDockerPreview } from "@/features/local-docker/server/models"
-import { containerVersionsCommand, envDir, gitDirsCommand, parseContainerVersions, parseGitDirs, parseSnapshot, parseSnapshotHost, snapshotCommand, type ComposeContainer, type ComposePlan } from "../commands"
-import { ENVIRONMENTS_AUDIT_ENTITY, MANAGED_COMPOSE_FILE, REGISTRY_CONTAINER } from "../constants"
+import { containerVersionsCommand, envDir, gitDirsCommand, parseContainerVersions, parseGitDirs, parseSnapshot, parseSnapshotHost, snapshotCommand, snapshotFailure, type ComposeContainer, type ComposePlan } from "../commands"
+import { ENVIRONMENTS_AUDIT_ENTITY, MANAGED_COMPOSE_FILE, OPEX_SERVER_NAME, REGISTRY_CONTAINER, SERVER_SNAPSHOT_TIMEOUT_MS } from "../constants"
 import { withReach } from "../container-ports"
 import { composeBytes, composeContentProblem } from "../managed-compose"
-import { type AdoptInput, type EnvironmentInput, type EnvironmentsSettings, type Machine } from "../schemas"
+import { DEFAULT_CODE_DELIVERY, MACHINES, placementProblem, type AdoptInput, type EnvironmentInput, type EnvironmentsSettings, type Machine } from "../schemas"
 import { environmentLimitsOf, environmentLimitsText } from "../resource-limits"
 import { memoryUsedBytes, parsePercent, type ContainerUsageDto } from "../resource-usage"
 import { diskUsageFor } from "./disk-usage"
 import { loadDeployEstimate } from "./estimate"
 import { composeOverridesText } from "../service-overrides"
-import type { EnvironmentDeployDto, EnvironmentDeployProgressDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, HostCapacityDto, ServiceStatusDto, UnmanagedProjectDto } from "../types"
+import type { EnvironmentDeployDto, EnvironmentDeployProgressDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentListServerDto, EnvironmentsListDto, HostCapacityDto, ServiceStatusDto, UnmanagedProjectDto } from "../types"
 import { deployLogSoFar } from "./hub"
-import { Environment, EnvironmentComposeVersion, EnvironmentDeploy, environmentsDb, type IEnvironment, type IEnvironmentDeploy } from "./models"
-import { envLog, loadEnvironmentsSettings, machineAccess, publishEnvironment, runEnvHost } from "./settings"
-import { assertServerReady } from "./readiness"
+import { Environment, EnvironmentComposeVersion, EnvironmentDeploy, EnvironmentServer, environmentsDb, type IEnvironment, type IEnvironmentDeploy, type IEnvironmentServer } from "./models"
+import { pendingIdOf } from "./unclaimed-volumes"
+import { envLog, publishEnvironment, runEnvHost, type MachineAccess } from "./settings"
+import { assertEnvServerReady, envServerAccessOf, envServerOfDoc, OPEX_KEY, resolveEnvServer, serverDocStatus, toRunners, type EnvServerAccess, type ServerRunners } from "./access"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 
 /** Pasta e arquivos do compose de um ambiente (puro). */
@@ -47,10 +48,30 @@ export function deploySummary(deploy: IEnvironmentDeploy): EnvironmentDeploySumm
         skipBuild: Boolean(deploy.skipBuild),
         resumed: Boolean(deploy.resumed),
         composeVersion: deploy.composeVersion ?? null,
+        serverId: deploy.serverId ?? null,
+        fromServerId: deploy.fromServerId ?? null,
+        originCleanup: deploy.originCleanup ?? null,
+        unclaimedVolumes:
+            deploy.status === "failed" && deploy.unclaimedVolumes?.volumes.length
+                ? { id: pendingIdOf(String(deploy._id), deploy.unclaimedVolumes), serverId: deploy.unclaimedVolumes.serverId ?? null, serverName: deploy.unclaimedVolumes.serverName ?? "o servidor de destino", volumes: deploy.unclaimedVolumes.volumes.map((volume) => volume.name) }
+                : null,
     }
 }
 
-export function toEnvironmentDto(env: IEnvironment, lastDeploy: IEnvironmentDeploy | null, services: ServiceStatusDto[]): EnvironmentDto {
+/** Servidor do ambiente já resolvido (a lista e o portal); sem ele, o Servidor do Opex. */
+export interface EnvironmentServerFields {
+    serverId: string | null
+    serverName: string
+    serverChangePending: boolean
+    /** Servidor onde está implantado (resolvido). */
+    deployedServerId: string | null
+    /** Servidor que o próximo deploy retira (resolvido). */
+    originServerId?: string | null
+    /** Origem pendente de um mover que falhou (resolvido). */
+    pendingOriginServerId?: string | null
+}
+
+export function toEnvironmentDto(env: IEnvironment, lastDeploy: IEnvironmentDeploy | null, services: ServiceStatusDto[], server: EnvironmentServerFields = { serverId: env.serverId ?? null, serverName: OPEX_SERVER_NAME, serverChangePending: false, deployedServerId: env.deployedOn?.serverId ?? null }): EnvironmentDto {
     return {
         id: String(env._id),
         name: env.name,
@@ -66,7 +87,13 @@ export function toEnvironmentDto(env: IEnvironment, lastDeploy: IEnvironmentDepl
         deployedLimits: env.deployedLimits ?? null,
         composeOverrides: env.composeOverrides ?? null,
         deployedComposeOverrides: env.deployedComposeOverrides ?? null,
-        deployedOn: env.deployedOn,
+        deployedOn: env.deployedOn ? { buildOn: env.deployedOn.buildOn, runOn: env.deployedOn.runOn, serverId: server.deployedServerId } : null,
+        serverId: server.serverId,
+        serverName: server.serverName,
+        serverChangePending: server.serverChangePending,
+        originServerId: server.originServerId ?? null,
+        pendingOriginServerId: server.pendingOriginServerId ?? null,
+        codeDelivery: env.codeDelivery ?? DEFAULT_CODE_DELIVERY,
         deployedVersion: env.deployedVersion ?? null,
         deployedComposeVersion: env.deployedComposeVersion ?? null,
         lastDeploy: lastDeploy ? deploySummary(lastDeploy) : null,
@@ -137,6 +164,7 @@ export function groupUnmanaged(machine: Machine, containers: ComposeContainer[],
             const first = items.find((item) => item.workingDir) ?? items[0]!
             return {
                 machine,
+                serverId: null as string | null,
                 projectName,
                 workingDir: first.workingDir || null,
                 configFiles: first.configFiles,
@@ -157,8 +185,13 @@ interface MachineSnapshot {
 
 const EMPTY_SNAPSHOT: MachineSnapshot = { containers: [], host: null }
 
-async function snapshot(machine: Machine, context: string, run: HostRunner): Promise<MachineSnapshot> {
+async function snapshot(machine: Machine, context: string, run: HostRunner, options: { strict?: string } = {}): Promise<MachineSnapshot> {
     const result = await run(snapshotCommand(machine, context), 30_000, { retryOnLost: true })
+    // Servidor remoto (OPE-242): o SSH responde mas o Docker não leu = servidor indisponível, nunca "sem containers".
+    if (options.strict) {
+        const failure = result.exitCode !== 0 ? result.output.trim().split("\n").pop() || `código ${result.exitCode}` : snapshotFailure(result.output)
+        if (failure) throw new Error(`O Docker de ${options.strict} não respondeu: ${failure}`)
+    }
     return result.exitCode === 0 ? { containers: parseSnapshot(result.output), host: parseSnapshotHost(result.output) } : EMPTY_SNAPSHOT
 }
 
@@ -168,75 +201,207 @@ async function previewProjects(): Promise<Set<string>> {
     return new Set([...workbenches.map((item) => item.composeProject).filter((name): name is string => Boolean(name)), ...pc.map((item) => item.composeProject)])
 }
 
+/** Um servidor na leitura da lista (OPE-242): o acesso, o estado mostrado e o Docker de cada máquina. */
+export interface ServerView {
+    server: EnvServerAccess
+    status: EnvironmentListServerDto
+    snap: Record<Machine, MachineSnapshot>
+}
+
+/** Prazo da leitura de um servidor: um lento ou fora do ar não segura a lista (vira indisponível com o motivo). */
+async function withDeadline<T>(work: Promise<T>, ms: number, name: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${name} não respondeu em ${Math.round(ms / 1000)} s`)), ms)
+        timer.unref?.()
+    })
+    try {
+        return await Promise.race([work, deadline])
+    } finally {
+        if (timer) clearTimeout(timer)
+    }
+}
+
+/** Chave do servidor de um id gravado (`opex` para ausente ou o id do Servidor do Opex). */
+const keyOfServer = (id: string | null | undefined, opexId: string | null) => (!id || id === opexId ? OPEX_KEY : id)
+/**
+ * O servidor que o próximo deploy precisa retirar (OPE-242): a origem pendente de um mover que falhou antes de derrubá-la
+ * (se não for o servidor salvo) ou onde está implantado (se difere do salvo). `null` = nenhuma troca pendente.
+ */
+export function originKeyOf(env: Pick<IEnvironment, "deployedOn" | "serverId" | "pendingOrigin">, opexId: string | null): string | null {
+    const saved = keyOfServer(env.serverId, opexId)
+    const pending = env.pendingOrigin ? keyOfServer(env.pendingOrigin.serverId, opexId) : null
+    if (pending && pending !== saved) return pending
+    const deployed = env.deployedOn ? keyOfServer(env.deployedOn.serverId ?? null, opexId) : null
+    return deployed && deployed !== saved ? deployed : null
+}
+
+/** Onde o ambiente está (implantado) ou vai estar (nunca implantado). */
+const locatedKey = (env: Pick<IEnvironment, "deployedOn" | "serverId">, opexId: string | null) => keyOfServer(env.deployedOn ? (env.deployedOn.serverId ?? null) : (env.serverId ?? null), opexId)
+
+/**
+ * Lê os servidores (OPE-242): o do Opex pelo caminho de sempre e os remotos com o executor de cada um, em paralelo e com
+ * prazo. `need` diz quais remotos ler (a lista lê todos os prontos para a descoberta; o portal, só os dos ambientes dele).
+ */
+async function readServers(envs: IEnvironment[], runners: ServerRunners, options: { all: boolean }): Promise<{ views: Map<string, ServerView>; opexId: string | null }> {
+    await environmentsDb()
+    const [opexDoc, remoteDocs] = await Promise.all([EnvironmentServer.findOne({ kind: "opex" }).lean<IEnvironmentServer>(), EnvironmentServer.find({ kind: { $ne: "opex" } }).lean<IEnvironmentServer[]>()])
+    const opex = await envServerAccessOf(opexDoc ? envServerOfDoc(opexDoc) : { key: OPEX_KEY, id: null, remote: false, name: OPEX_SERVER_NAME, doc: null }, runners)
+    const opexId = opexDoc ? String(opexDoc._id) : (opex.access.serverId ?? null)
+    const located = new Set(envs.map((env) => locatedKey(env, opexId)))
+    const uses = (key: string, machine: Machine) => envs.some((env) => locatedKey(env, opexId) === key && (env.deployedOn?.runOn ?? env.runOn) === machine)
+    // Servidor do Opex: como antes (o PC passa por ele).
+    const opexStatusBase = opexDoc ? serverDocStatus(opexDoc) : null
+    const opexSettings = opex.settings
+    const [server, pc] = await Promise.all([
+        opex.access.serverAvailable && (options.all || uses(OPEX_KEY, "server")) ? snapshot("server", opex.access.targets.server.context, opex.run) : Promise.resolve(EMPTY_SNAPSHOT),
+        opex.access.pcAvailable && (options.all || uses(OPEX_KEY, "pc")) ? snapshot("pc", opex.access.targets.pc.context, opex.run) : Promise.resolve(EMPTY_SNAPSHOT),
+    ])
+    const views = new Map<string, ServerView>()
+    views.set(OPEX_KEY, {
+        server: opex,
+        snap: { server, pc },
+        status: {
+            id: opexId ?? OPEX_KEY,
+            name: opex.name,
+            isDefault: true,
+            available: opex.access.serverAvailable,
+            reason: opex.access.serverReason,
+            readiness: opexStatusBase?.readiness ?? (opex.access.serverAvailable ? "ready" : "incomplete"),
+            address: opexStatusBase?.address ?? null,
+            host: server.host,
+            linkHost: opexSettings.portLinkHost || null,
+            lastTestOk: opexStatusBase?.lastTestOk ?? null,
+        },
+    })
+    const remotes = remoteDocs.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))
+    await Promise.all(
+        remotes.map(async (doc) => {
+            const status = serverDocStatus(doc)
+            const access = await envServerAccessOf(envServerOfDoc(doc), runners)
+            const view: ServerView = { server: access, snap: { server: EMPTY_SNAPSHOT, pc: EMPTY_SNAPSHOT }, status: { id: status.id, name: status.name, isDefault: false, available: status.available, reason: status.reason, readiness: status.readiness, address: status.address, host: null, linkHost: status.linkHost, lastTestOk: status.lastTestOk } }
+            views.set(access.key, view)
+            if (!status.available || (!options.all && !located.has(access.key))) return
+            try {
+                const snap = await withDeadline(snapshot("server", "", access.run, { strict: doc.name }), SERVER_SNAPSHOT_TIMEOUT_MS, doc.name)
+                view.snap.server = snap
+                view.status.host = snap.host
+            } catch (error) {
+                // Inalcançável: os ambientes dele aparecem sem containers e as ações ficam paradas com o motivo.
+                view.status.available = false
+                view.status.reason = error instanceof Error ? error.message : String(error)
+                view.server = { ...access, access: { ...access.access, serverAvailable: false, serverReason: view.status.reason } }
+            }
+        }),
+    )
+    return { views, opexId }
+}
+
 /**
  * Estado dos ambientes informados (snapshot dos Dockers onde eles rodam, versões e último deploy). Usado
  * pela lista do dono e pelo portal do cliente (que passa só os ambientes vinculados ao cliente).
  */
-export async function environmentItems(envs: IEnvironment[], run: HostRunner = runEnvHost): Promise<{ items: EnvironmentDto[]; byMachine: Record<Machine, ComposeContainer[]>; access: Awaited<ReturnType<typeof machineAccess>> }> {
-    const access = await machineAccess(run)
-    // Servidor do Opex sem prontidão (OPE-241): nenhum comando; os itens vêm sem containers e a tela mostra o motivo.
-    const needs = (machine: Machine) => access.serverAvailable && envs.some((env) => (env.deployedOn?.runOn ?? env.runOn) === machine)
-    const [server, pc] = await Promise.all([
-        needs("server") ? snapshot("server", access.targets.server.context, run) : Promise.resolve(EMPTY_SNAPSHOT),
-        access.pcAvailable && needs("pc") ? snapshot("pc", access.targets.pc.context, run) : Promise.resolve(EMPTY_SNAPSHOT),
-    ])
-    return { ...(await itemsOf(envs, { server: server.containers, pc: pc.containers }, access, run)), access }
+export async function environmentItems(
+    envs: IEnvironment[],
+    run: HostRunner | ServerRunners = runEnvHost,
+): Promise<{ items: EnvironmentDto[]; byMachine: Record<Machine, ComposeContainer[]>; access: MachineAccess; servers: Map<string, ServerView>; serverOf: (env: Pick<IEnvironment, "deployedOn" | "serverId">) => ServerView | null }> {
+    const runners = toRunners(run)
+    const { views, opexId } = await readServers(envs, runners, { all: false })
+    const { items } = await itemsOf(envs, views, opexId, runners)
+    const opex = views.get(OPEX_KEY)!
+    return { items, byMachine: { server: opex.snap.server.containers, pc: opex.snap.pc.containers }, access: opex.server.access, servers: views, serverOf: (env) => views.get(locatedKey(env, opexId)) ?? null }
 }
 
-async function itemsOf(envs: IEnvironment[], byMachine: Record<Machine, ComposeContainer[]>, access: Awaited<ReturnType<typeof machineAccess>>, run: HostRunner): Promise<{ items: EnvironmentDto[]; byMachine: Record<Machine, ComposeContainer[]> }> {
+async function itemsOf(envs: IEnvironment[], views: Map<string, ServerView>, opexId: string | null, runners: ServerRunners): Promise<{ items: EnvironmentDto[] }> {
     const deployIds = envs.map((env) => env.lastDeployId).filter((id): id is string => Boolean(id && isValidObjectId(id)))
     const deploys = new Map((await EnvironmentDeploy.find({ _id: { $in: deployIds } }).select({ log: 0 }).lean<IEnvironmentDeploy[]>()).map((item) => [String(item._id), item]))
     const projects = new Set(envs.map(composeProjectOf))
     await Promise.all(
-        (["server", "pc"] as const).map((machine) => loadContainerVersions(machine, access.targets[machine].context, byMachine[machine].filter((item) => projects.has(item.project)), run)),
+        [...views.values()].flatMap((view) => (MACHINES as readonly Machine[]).map((machine) => loadContainerVersions(machine, view.server.access.targets[machine].context, view.snap[machine].containers.filter((item) => projects.has(item.project)), view.server.run))),
     )
     // Deploy cujo processo morreu (ex.: o redeploy do próprio app): retomado em segundo plano (só com o servidor pronto).
-    if (access.serverAvailable) void import("./resume").then(({ scheduleDeployResume }) => scheduleDeployResume(run)).catch((error: unknown) => envLog.warn({ err: error }, "[environments] Falha ao retomar deploys interrompidos"))
+    if (views.get(OPEX_KEY)?.server.access.serverAvailable) void import("./resume").then(({ scheduleDeployResume }) => scheduleDeployResume(runners)).catch((error: unknown) => envLog.warn({ err: error }, "[environments] Falha ao retomar deploys interrompidos"))
     // Disco dos containers: a última leitura (no máximo a cada 5 min, em segundo plano; nunca espera aqui).
-    const disk: Record<Machine, DiskRead> = {
-        server: byMachine.server.some((item) => projects.has(item.project)) ? diskUsageFor("server", access.targets.server.context, run) : null,
-        pc: byMachine.pc.some((item) => projects.has(item.project)) ? diskUsageFor("pc", access.targets.pc.context, run) : null,
+    const disks = new Map<string, Record<Machine, DiskRead>>()
+    for (const [key, view] of views) {
+        const read = (machine: Machine) => (view.snap[machine].containers.some((item) => projects.has(item.project)) ? diskUsageFor(machine, view.server.access.targets[machine].context, view.server.run, Date.now(), key === OPEX_KEY ? machine : `server:${key}:${machine}`) : null)
+        disks.set(key, { server: read("server"), pc: read("pc") })
     }
     const items = envs.map((env) => {
+        const key = locatedKey(env, opexId)
+        const view = views.get(key) ?? null
         const on = env.deployedOn?.runOn ?? env.runOn
-        const services = byMachine[on].filter((item) => item.project === composeProjectOf(env)).map((item) => toService(item, { runOn: on, forwarded: env.ports }, disk[on]))
-        return toEnvironmentDto(env, (env.lastDeployId && deploys.get(env.lastDeployId)) || null, services)
+        const services = view ? view.snap[on].containers.filter((item) => item.project === composeProjectOf(env)).map((item) => toService(item, { runOn: on, forwarded: env.ports }, disks.get(key)?.[on] ?? null)) : []
+        const saved = views.get(keyOfServer(env.serverId, opexId)) ?? null
+        // A troca pendente: o salvo difere de onde está, ou um mover que falhou deixou a origem no ar (`pendingOrigin`).
+        const originKey = originKeyOf(env, opexId)
+        const serverChangePending = Boolean(originKey)
+        const idOfKey = (value: string) => views.get(value)?.status.id ?? (value === OPEX_KEY ? opexId : value)
+        return toEnvironmentDto(env, (env.lastDeployId && deploys.get(env.lastDeployId)) || null, services, {
+            serverId: saved?.status.id ?? env.serverId ?? null,
+            serverName: saved?.status.name ?? "Servidor removido",
+            serverChangePending,
+            originServerId: originKey ? idOfKey(originKey) : null,
+            pendingOriginServerId: env.pendingOrigin ? idOfKey(keyOfServer(env.pendingOrigin.serverId, opexId)) : null,
+            deployedServerId: env.deployedOn ? (views.get(keyOfServer(env.deployedOn.serverId ?? null, opexId))?.status.id ?? env.deployedOn.serverId ?? null) : null,
+        })
     })
-    return { items, byMachine }
+    return { items }
 }
 
-/** Lista com o estado dos serviços (snapshot dos dois Dockers) e os projetos não gerenciados. */
-export async function listEnvironments(run: HostRunner = runEnvHost): Promise<EnvironmentsListDto> {
+/** Lista com o estado dos serviços (snapshot dos Dockers de cada servidor e do PC) e os projetos não gerenciados. */
+export async function listEnvironments(run: HostRunner | ServerRunners = runEnvHost): Promise<EnvironmentsListDto> {
     await environmentsDb()
-    const access = await machineAccess(run)
-    const [envs, server, pc, previews, settings] = await Promise.all([
-        Environment.find().sort({ name: 1 }).lean<IEnvironment[]>(),
-        access.serverAvailable ? snapshot("server", access.targets.server.context, run) : Promise.resolve(EMPTY_SNAPSHOT),
-        access.pcAvailable ? snapshot("pc", access.targets.pc.context, run) : Promise.resolve(EMPTY_SNAPSHOT),
-        previewProjects(),
-        loadEnvironmentsSettings(),
-    ])
-    const { items, byMachine } = await itemsOf(envs, { server: server.containers, pc: pc.containers }, access, run)
-    const managed = new Set(envs.map(composeProjectOf))
-    const excluded = new Set([...managed, ...previews])
-    const unmanaged: UnmanagedProjectDto[] = []
-    for (const machine of ["server", "pc"] as const) {
-        const containers = byMachine[machine].filter((item) => !excluded.has(item.project))
-        const dirs = [...new Set(containers.map((item) => item.workingDir).filter(Boolean))]
-        const git = dirs.length ? parseGitDirs((await run(gitDirsCommand(machine, dirs), 20_000, { retryOnLost: true })).output) : new Set<string>()
-        unmanaged.push(...groupUnmanaged(machine, containers, excluded, git))
+    const runners = toRunners(run)
+    const envs = await Environment.find().sort({ name: 1 }).lean<IEnvironment[]>()
+    const [{ views, opexId }, previews] = await Promise.all([readServers(envs, runners, { all: true }), previewProjects()])
+    // Só o modo Clonar (servidor remoto) precisa do token: sem remotos, nem consulta.
+    const githubTokenConfigured = views.size > 1 ? await withDeadline(githubTokenReady(), 5_000, "GitHub").catch(() => false) : false
+    const { items } = await itemsOf(envs, views, opexId, runners)
+    // Gerenciados por servidor e máquina (F4): um projeto homônimo noutro servidor não é do ambiente e aparece para adotar.
+    const managedAt = new Map<string, Set<string>>()
+    const mark = (key: string, machine: Machine, project: string) => managedAt.set(`${key}:${machine}`, (managedAt.get(`${key}:${machine}`) ?? new Set()).add(project))
+    for (const env of envs) {
+        mark(locatedKey(env, opexId), env.deployedOn?.runOn ?? env.runOn, composeProjectOf(env))
+        if (env.pendingOrigin) mark(keyOfServer(env.pendingOrigin.serverId, opexId), env.pendingOrigin.runOn, composeProjectOf(env))
     }
+    const unmanaged: UnmanagedProjectDto[] = []
+    for (const [key, view] of views) {
+        for (const machine of MACHINES) {
+            // As prévias das mesas só rodam no Servidor do Opex (e no PC).
+            const managed = managedAt.get(`${key}:${machine}`) ?? new Set<string>()
+            const excluded = key === OPEX_KEY ? new Set([...managed, ...previews]) : managed
+            const containers = view.snap[machine].containers.filter((item) => !excluded.has(item.project))
+            if (!containers.length) continue
+            const dirs = [...new Set(containers.map((item) => item.workingDir).filter(Boolean))]
+            const git = dirs.length ? parseGitDirs((await view.server.run(gitDirsCommand(machine, dirs), 20_000, { retryOnLost: true }).catch(() => ({ exitCode: 1, output: "" }))).output) : new Set<string>()
+            unmanaged.push(...groupUnmanaged(machine, containers, excluded, git).map((item) => ({ ...item, serverId: key === OPEX_KEY ? (opexId ?? null) : key })))
+        }
+    }
+    const opex = views.get(OPEX_KEY)!
     return {
         items: await withDeployProgress(items),
         unmanaged,
-        pcAvailable: access.pcAvailable,
-        pcReason: access.pcReason,
-        hosts: { server: server.host, pc: pc.host },
-        portLinkHost: settings.portLinkHost || null,
-        serverAvailable: access.serverAvailable,
-        serverReason: access.serverReason,
-        serverId: access.serverId,
+        pcAvailable: opex.server.access.pcAvailable,
+        pcReason: opex.server.access.pcReason,
+        hosts: { server: opex.snap.server.host, pc: opex.snap.pc.host },
+        portLinkHost: opex.server.settings.portLinkHost || null,
+        serverAvailable: opex.server.access.serverAvailable,
+        serverReason: opex.server.access.serverReason,
+        serverId: opex.server.access.serverId,
+        servers: [...views.values()].map((view) => view.status),
+        githubTokenConfigured,
         checkedAt: new Date().toISOString(),
+    }
+}
+
+/** Há token em Integrações › GitHub (o modo Clonar precisa dele; o token nunca sai do servidor). */
+async function githubTokenReady(): Promise<boolean> {
+    try {
+        const { getIntegrationConfig } = await import("@/lib/integrations/runtime")
+        return Boolean((await getIntegrationConfig("github"))?.token)
+    } catch {
+        return false
     }
 }
 
@@ -332,15 +497,31 @@ function storedFields(input: EnvironmentInput): Omit<EnvironmentInput, "compose"
     return rest
 }
 
+/**
+ * Servidor do ambiente na gravação (OPE-242): existe, aceita a combinação de máquinas (remoto = tudo no servidor) e, num
+ * adotado, não muda. Devolve o id a gravar (`null` = o Servidor do Opex) e o nome (auditoria).
+ */
+async function serverForInput(input: Pick<EnvironmentInput, "serverId" | "source" | "buildOn" | "runOn">, before: IEnvironment | null): Promise<{ serverId: string | null; name: string; changed: boolean }> {
+    const requested = input.serverId !== undefined ? input.serverId : (before?.serverId ?? null)
+    const server = await resolveEnvServer(requested)
+    const problem = placementProblem(input.source, input.buildOn, input.runOn, { remote: server.remote })
+    if (problem) throw new DomainError(422, problem, "ENVIRONMENT_INVALID_PLACEMENT")
+    const previous = before ? await resolveEnvServer(before.serverId ?? null).catch(() => null) : null
+    const changed = Boolean(before) && previous?.key !== server.key
+    if (before?.source.kind === "adopted" && changed) throw new DomainError(422, "Projeto adotado: os arquivos estão no servidor onde ele foi adotado, então ele não troca de servidor.", "ENVIRONMENT_ADOPTED_SERVER_LOCKED")
+    return { serverId: server.id, name: server.name, changed }
+}
+
 export async function createEnvironment(input: EnvironmentInput, actorId: string): Promise<IEnvironment> {
     await environmentsDb()
     // Decisão do dono (OPE-191): o ambiente gerenciado sempre nasce com o compose (v1).
     if (input.source.kind === "managed") assertComposeContent(input.compose ?? "")
     await assertUnique(input, null)
+    const server = await serverForInput(input, null)
     const now = new Date()
     const fields = storedFields(input)
     const source = fields.source.kind === "managed" ? { ...fields.source, composeVersion: 1, composeUpdatedAt: now.toISOString() } : fields.source
-    const doc = await Environment.create({ ...fields, source, healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, []), createdAt: now, updatedAt: now })
+    const doc = await Environment.create({ ...fields, source, serverId: server.serverId, healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, []), createdAt: now, updatedAt: now })
     const env = doc.toObject() as IEnvironment
     if (source.kind === "managed") {
         try {
@@ -350,7 +531,7 @@ export async function createEnvironment(input: EnvironmentInput, actorId: string
             throw error
         }
     }
-    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: String(env._id), acao: AcaoAuditoria.CRIAR, depois: { ...auditView(env), ...(source.kind === "managed" ? { composeBytes: composeBytes(input.compose ?? "") } : {}) } })
+    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: String(env._id), acao: AcaoAuditoria.CRIAR, depois: { ...auditView(env), ...(server.serverId ? { servidor: server.name, codigo: env.codeDelivery ?? DEFAULT_CODE_DELIVERY } : {}), ...(source.kind === "managed" ? { composeBytes: composeBytes(input.compose ?? "") } : {}) } })
     envLog.info({ id: String(env._id), slug: env.slug }, "[environments] Ambiente criado")
     await publishEnvironment(String(env._id), "created")
     return env
@@ -362,27 +543,33 @@ export async function updateEnvironment(id: string, input: EnvironmentInput, act
     if (before.slug !== input.slug && before.deployedOn) throw new DomainError(409, "Derrube o ambiente antes de trocar o slug", "ENVIRONMENT_DEPLOYED")
     if (before.source.projectName !== input.source.projectName && before.deployedOn) throw new DomainError(409, "Derrube o ambiente antes de trocar o projeto do compose", "ENVIRONMENT_DEPLOYED")
     await assertUnique(input, id)
+    const server = await serverForInput(input, before)
     const fields = storedFields(input)
     // A revisão vigente é do serviço de revisões: um formulário aberto há tempo não volta a versão.
     const source = fields.source.kind === "managed" && before.source.kind === "managed" ? { ...fields.source, composeVersion: before.source.composeVersion, composeUpdatedAt: before.source.composeUpdatedAt } : fields.source
-    const set = { ...fields, source, healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, before.env, options), updatedAt: new Date() }
+    const set = { ...fields, source, ...(input.serverId !== undefined ? { serverId: server.serverId } : {}), healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, before.env, options), updatedAt: new Date() }
     await Environment.updateOne({ _id: id }, { $set: set })
-    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: auditView(before), depois: auditView({ ...before, ...set }) })
+    const serverAudit = server.changed ? { antes: { servidor: (await resolveEnvServer(before.serverId ?? null).catch(() => null))?.name ?? null }, depois: { servidor: server.name } } : null
+    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { ...auditView(before), ...(serverAudit?.antes ?? {}) }, depois: { ...auditView({ ...before, ...set }), ...(serverAudit?.depois ?? {}) } })
     await publishEnvironment(id, "updated")
     return loadEnvironment(id)
 }
 
-/** Adota um projeto do compose já em execução (com ou sem git). */
-export async function adoptProject(input: AdoptInput, actorId: string, run: HostRunner = runEnvHost): Promise<IEnvironment> {
+/** Adota um projeto do compose já em execução (com ou sem git), no servidor onde ele foi descoberto (OPE-242). */
+export async function adoptProject(input: AdoptInput, actorId: string, run: HostRunner | ServerRunners = runEnvHost): Promise<IEnvironment> {
+    const server = await resolveEnvServer(input.serverId ?? null)
+    const access = await envServerAccessOf(server, toRunners(run))
+    assertEnvServerReady(access)
     const list = await listEnvironments(run)
-    assertServerReady(list)
-    const project = list.unmanaged.find((item) => item.machine === input.machine && item.projectName === input.projectName)
+    const serverKey = (serverId: string | null) => (!serverId || serverId === list.serverId ? OPEX_KEY : serverId)
+    const project = list.unmanaged.find((item) => item.machine === input.machine && item.projectName === input.projectName && serverKey(item.serverId) === server.key)
     if (!project) throw new DomainError(404, "Projeto não encontrado entre os não gerenciados (ele ainda está em execução?)", "ENVIRONMENT_PROJECT_NOT_FOUND")
     if (!project.workingDir || !project.configFiles.length) throw new DomainError(422, "O projeto não informa a pasta nem os arquivos do compose (labels do Docker Compose ausentes)", "ENVIRONMENT_PROJECT_INCOMPLETE")
     const source = { kind: "adopted" as const, machine: project.machine, workingDir: project.workingDir, configFiles: project.configFiles, projectName: project.projectName, git: project.git, pullOnRedeploy: false }
-    const env = await createEnvironment({ name: input.name, slug: input.slug, source, env: [], ports: [], healthUrl: "", buildOn: project.machine, runOn: project.machine, limits: null, composeOverrides: null }, actorId)
-    await Environment.updateOne({ _id: env._id }, { $set: { deployedOn: { buildOn: project.machine, runOn: project.machine } } })
-    return { ...env, deployedOn: { buildOn: project.machine, runOn: project.machine } }
+    const env = await createEnvironment({ name: input.name, slug: input.slug, source, env: [], ports: [], healthUrl: "", buildOn: project.machine, runOn: project.machine, limits: null, composeOverrides: null, serverId: server.id }, actorId)
+    const deployedOn = { buildOn: project.machine, runOn: project.machine, serverId: server.id }
+    await Environment.updateOne({ _id: env._id }, { $set: { deployedOn } })
+    return { ...env, deployedOn }
 }
 
 /** Ambiente pelo id ou pelo slug (ferramentas do Agente Opex). */

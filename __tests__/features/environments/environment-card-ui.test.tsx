@@ -8,12 +8,12 @@ import type { EnvironmentDeploySummaryDto, EnvironmentDto, PortalEnvironmentDto 
 
 /** Ambientes (OPE-211): card do dono e do portal, containers com as portas, menu de ações e faixa de aviso. */
 
-const mocks = vi.hoisted(() => ({ action: vi.fn(), push: vi.fn(), toast: { success: vi.fn(), error: vi.fn() } }))
+const mocks = vi.hoisted(() => ({ action: vi.fn(), link: vi.fn(), push: vi.fn(), toast: { success: vi.fn(), error: vi.fn() } }))
 
 vi.mock('framer-motion', () => framerMotionMock())
 vi.mock('sonner', () => ({ toast: mocks.toast }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }))
-vi.mock('@/features/environments/hooks/useEnvironments', () => ({ useEnvironmentAction: () => ({ mutate: mocks.action, isPending: false }) }))
+vi.mock('@/features/environments/hooks/useEnvironments', () => ({ useEnvironmentAction: () => ({ mutate: mocks.action, isPending: false }), useLinkEnvironmentVolumes: () => ({ mutate: mocks.link, isPending: false }) }))
 
 import { EnvironmentCard } from '@/features/environments/components/EnvironmentCard'
 import { EnvironmentCardSkeleton } from '@/features/environments/components/card/EnvironmentCardSkeleton'
@@ -376,5 +376,52 @@ describe('card do ambiente (portal)', () => {
     expect(screen.getByText('Nunca implantado.')).toBeTruthy()
     openMenu()
     expect(menuItem('Levantar').getAttribute('aria-disabled')).toBe('true')
+  })
+})
+
+describe('OPE-242: servidor no card', () => {
+  it('servidor trocado no Editar: faixa de aviso e Redeploy abre "Implantar em Y" com a pergunta da origem', async () => {
+    render(<EnvironmentCard env={env({ serverChangePending: true, serverName: 'Produção', serverId: 'a'.repeat(24) } as Partial<EnvironmentDto>)} pcAvailable linkHost="h" deployedServerName="Servidor do Opex" onIntent={vi.fn()} />)
+    expect(screen.getAllByText(/servidor trocado para Produção/).length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: /Redeploy/ }))
+    expect(await screen.findByRole('heading', { name: 'Implantar em Produção' })).toBeTruthy()
+    expect(mocks.action).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Implantar em Produção/ }))
+    expect(mocks.action).toHaveBeenCalledWith({ action: 'deploy', ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: 'a'.repeat(24) }, expect.anything())
+  })
+
+  const B = 'b'.repeat(24)
+  const C = 'c'.repeat(24)
+  const stopped = (id: string, serverId: string, serverName: string) => env({ lastDeploy: deploy({ id, status: 'failed', unclaimedVolumes: { id: `p-${id}`, serverId, serverName, volumes: ['loja_db'] } }) })
+
+  it('F10/F16: deploy parado por volumes sem dono: o aviso e a confirmação dizem o servidor, e o vínculo leva o alvo mostrado', async () => {
+    render(<EnvironmentCard env={stopped('d9', B, 'Homologação')} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+    expect(screen.getByRole('alert').textContent).toMatch(/volume\(s\) sem dono em Homologação \(loja_db\)/)
+    fireEvent.click(screen.getByRole('button', { name: 'Vincular volumes' }))
+    expect(mocks.link).not.toHaveBeenCalled()
+    expect(await screen.findByRole('heading', { name: 'Vincular os volumes em Homologação a este ambiente?' })).toBeTruthy()
+    expect(screen.getByText(/se forem de outro projeto, o ambiente passa a usar e alterar os dados de lá/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'São deste ambiente: vincular' }))
+    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd9', serverId: B, pendingId: 'p-d9', confirm: true })
+  })
+
+  it('F16: a pendência muda com a confirmação aberta (outro deploy em outro servidor): ela fecha sem vincular', async () => {
+    const view = render(<EnvironmentCard env={stopped('d9', B, 'Homologação')} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Vincular volumes' }))
+    expect(await screen.findByRole('heading', { name: /Homologação/ })).toBeTruthy()
+    view.rerender(<EnvironmentCard env={stopped('d10', C, 'Produção')} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'São deste ambiente: vincular' })).toBeNull())
+    expect(mocks.link).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert').textContent).toMatch(/sem dono em Produção/)
+    // Uma nova abertura vale para o alvo novo.
+    fireEvent.click(screen.getByRole('button', { name: 'Vincular volumes' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'São deste ambiente: vincular' }))
+    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd10', serverId: C, pendingId: 'p-d10', confirm: true })
+  })
+
+  it('selo de onde está com o nome do servidor remoto', () => {
+    render(<EnvironmentCard env={env()} pcAvailable linkHost="h" remoteServerName="Produção" onIntent={vi.fn()} />)
+    expect(screen.getByText('Build e execução em Produção')).toBeTruthy()
   })
 })

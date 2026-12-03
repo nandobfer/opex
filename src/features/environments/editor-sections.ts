@@ -8,12 +8,13 @@ import type { ComposeServicesDto } from "./types"
 
 /** Regras (puras) da página Novo/Editar ambiente (OPE-211): seções, alterações, erros e a prévia do deploy. */
 
-export const EDITOR_SECTIONS = ["identidade", "origem", "execucao", "variaveis", "recursos", "servicos"] as const
+export const EDITOR_SECTIONS = ["identidade", "origem", "servidor", "execucao", "variaveis", "recursos", "servicos"] as const
 export type EditorSection = (typeof EDITOR_SECTIONS)[number]
 
 export const EDITOR_SECTION_LABELS: Record<EditorSection, string> = {
     identidade: "Identificação",
     origem: "Origem",
+    servidor: "Servidor e SSH",
     execucao: "Execução",
     variaveis: "Variáveis extras",
     recursos: "Recursos",
@@ -33,6 +34,8 @@ const FIELD_SECTION: Record<keyof EnvironmentInput, EditorSection> = {
     env: "variaveis",
     limits: "recursos",
     composeOverrides: "servicos",
+    serverId: "servidor",
+    codeDelivery: "servidor",
 }
 
 /** Âncora da seção na página. */

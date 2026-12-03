@@ -17,8 +17,8 @@ import { ResourceLimitsFields } from "../ResourceLimitsFields"
  * Gerenciar/Editar o builder do servidor: nome, limites (vazio = sem limite) e opções. Abre com a
  * configuração salva ou, sem ela, com o que o host tem hoje.
  */
-export function BuilderFormDialog({ open, builder, onClose }: { open: boolean; builder: EnvironmentsBuilderDto; onClose: () => void }) {
-    const save = useSaveEnvironmentsBuilder()
+export function BuilderFormDialog({ open, builder, serverId = null, onClose }: { open: boolean; builder: EnvironmentsBuilderDto; serverId?: string | null; onClose: () => void }) {
+    const save = useSaveEnvironmentsBuilder(serverId)
     const form = useForm<EnvironmentsBuilder>({ resolver: zodResolver(environmentsBuilderSchema), mode: "onChange", defaultValues: builder.suggested })
     useEffect(() => {
         if (open) form.reset(builder.suggested)
@@ -52,7 +52,7 @@ export function BuilderFormDialog({ open, builder, onClose }: { open: boolean; b
                         control={form.control}
                         name="useAsDefault"
                         render={({ field }) => (
-                            <ToggleCard id="environments-builder-default" checked={field.value} onCheckedChange={field.onChange} label="Builder padrão do host" description="Marca como o builder atual do buildx (--use): as prévias das mesas também o usam" onLabel="Sim" offLabel="Não" />
+                            <ToggleCard id="environments-builder-default" checked={field.value} onCheckedChange={field.onChange} label="Builder padrão do host" description={serverId ? "Marca como o builder atual do buildx (--use) neste servidor" : "Marca como o builder atual do buildx (--use): as prévias das mesas também o usam"} onLabel="Sim" offLabel="Não" />
                         )}
                     />
                     <Controller

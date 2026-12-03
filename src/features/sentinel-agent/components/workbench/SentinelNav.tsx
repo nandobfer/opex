@@ -16,9 +16,21 @@ export interface PlanTarget {
     nonce: number
 }
 
+/**
+ * "Ver no Sentinela" (OPE-249): abre a aba Sentinela na avaliação pedida (triagem ou conferência). `nonce` muda a
+ * cada clique, para o mesmo alvo voltar a valer depois de o dono trocar a rodada na aba.
+ */
+export interface SentinelTarget {
+    kind: "triage" | "review"
+    id: string
+    nonce: number
+}
+
 export interface SentinelNavValue {
     openPlan: (target: Omit<PlanTarget, "nonce">) => void
     planTarget: PlanTarget | null
+    openSentinel?: (target: Omit<SentinelTarget, "nonce">) => void
+    sentinelTarget?: SentinelTarget | null
     /** A mesa aberta (os cards da Saída da IA decidem se são interativos pela etapa). */
     workbench: WorkbenchDto
     /**

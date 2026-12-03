@@ -25,7 +25,8 @@ export function useSaveEnvironmentServer(id: string | null) {
         onSuccess: (saved) => {
             queryClient.setQueryData<EnvironmentServerDto[]>(environmentServersKey, (list) => (list ? (list.some((item) => item.id === saved.id) ? list.map((item) => (item.id === saved.id ? saved : item)) : [...list, saved]) : list))
             void queryClient.invalidateQueries({ queryKey: [ENVIRONMENT_SERVERS_QUERY_KEY] })
-            if (saved.isDefault) void queryClient.invalidateQueries({ queryKey: [ENVIRONMENTS_QUERY_KEY] })
+            // A lista dos ambientes traz os servidores (OPE-242): todo servidor salvo ou criado a atualiza.
+            void queryClient.invalidateQueries({ queryKey: [ENVIRONMENTS_QUERY_KEY] })
             toast.success(id ? "Servidor salvo" : "Servidor criado")
         },
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível salvar o servidor")),

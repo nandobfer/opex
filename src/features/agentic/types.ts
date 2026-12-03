@@ -337,8 +337,12 @@ export type WorkbenchEventPayload =
     | { type: "adversarial-verdict"; reviewId: string; round: number; level: string; summary: string; outcome: string; findings: AdversarialVerdictFinding[] }
     /** Agente Sentinela (OPE-232): triagem do plano (depois do texto do plano) — os cards são lidos pelo id (gravado). */
     | { type: "sentinel-triage"; triageId: string; planVersion: number; total: number; pending: number }
-    /** Agente Sentinela: conferência de desvios (depois da implementação) — os cards são lidos pelo id (gravado). */
-    | { type: "sentinel-deviations"; reviewId: string; deviations: number; flagged: number }
+    /**
+     * Agente Sentinela: conferência de desvios — o card curto é lido pelo id (gravado). OPE-249: publicado no INÍCIO da
+     * rodada com `running: true` (card em carregamento) e de novo ao concluir ou falhar (`failed: true`, sem contagens);
+     * a saída mantém um item por rodada.
+     */
+    | { type: "sentinel-deviations"; reviewId: string; deviations: number; flagged: number; running?: boolean; failed?: boolean }
 
 export type WorkbenchEvent = WorkbenchEventPayload & { seq?: number; ts: string }
 

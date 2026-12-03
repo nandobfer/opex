@@ -185,7 +185,7 @@ describe('F2: deploy recém-iniciado com a releitura da lista pendente', () => {
     await act(async () => {
       client.setQueryData(environmentsKey, list([env({ deployedOn: { buildOn: 'server', runOn: 'server' }, lastDeploy: runningSame, deployProgress: { deployId: NEW_DEPLOY, startedAt, estimateMs: 60_000, sampleSize: 3, initial: false } })], Date.now()))
     })
-    expect(screen.getByTestId('environment-deploy-progress')).toBeTruthy()
+    await waitFor(() => expect(screen.getByTestId('environment-deploy-progress')).toBeTruthy())
     await act(async () => answer({ data: { success: true, data: { deployId: NEW_DEPLOY, output: null, progress: null, finished, serverNow: new Date().toISOString() } } }))
     await waitFor(() => expect(onIntent).toHaveBeenCalledWith({ kind: 'deploy-started', deployId: NEW_DEPLOY }))
     expect(screen.queryByTestId('environment-deploy-progress')).toBeNull()

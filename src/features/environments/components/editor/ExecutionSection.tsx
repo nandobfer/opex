@@ -8,7 +8,7 @@ import { FORM_GRID } from "@/components/ui/form-grid"
 import { Input } from "@/components/ui/input"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { sectionAnchor } from "../../editor-sections"
-import type { EnvironmentInput, Machine } from "../../schemas"
+import { REMOTE_PLACEMENT_PROBLEM, type EnvironmentInput, type Machine } from "../../schemas"
 import { machineOptions } from "../../view"
 
 /** Portas digitadas ou coladas ("4100, 4101"): só números de 1 a 65535, sem repetir. */
@@ -17,10 +17,10 @@ export function parsePorts(items: string[]): number[] {
     return [...new Set(ports)]
 }
 
-/** Execução: onde buildar e executar, as portas (repasse do PC) e a URL de saúde. */
-export function ExecutionSection({ form, pcAvailable, pcReason }: { form: UseFormReturn<EnvironmentInput>; pcAvailable: boolean; pcReason: string | null }) {
+/** Execução: onde buildar e executar, as portas (repasse do PC) e a URL de saúde. `remote` = outro servidor (OPE-242): só nele. */
+export function ExecutionSection({ form, pcAvailable, pcReason, remote = false }: { form: UseFormReturn<EnvironmentInput>; pcAvailable: boolean; pcReason: string | null; remote?: boolean }) {
     const errors = form.formState.errors
-    const options = machineOptions(pcAvailable, pcReason)
+    const options = machineOptions(pcAvailable, pcReason, { remote })
     const portsError = errors.ports?.message ?? errors.ports?.find?.((item) => item?.message)?.message
     return (
         <FormSection id={sectionAnchor("execucao")} title="Execução" description="Onde o build roda e onde os containers sobem. Em máquinas diferentes, a imagem passa pelo registry do servidor.">
@@ -35,7 +35,7 @@ export function ExecutionSection({ form, pcAvailable, pcReason }: { form: UseFor
                 <Field id="environment-run-on" label="Executar em" error={errors.runOn?.message}>
                     <Controller control={form.control} name="runOn" render={({ field }) => <OptionTabs<Machine> id="environment-run-on" aria-label="Executar em" options={options} value={field.value} onChange={field.onChange} className="w-full" />} />
                 </Field>
-                {!pcAvailable && <p className="text-xs text-muted-foreground sm:col-span-2">PC indisponível: {pcReason ?? "túnel fechado"}.</p>}
+                {remote ? <p className="text-xs text-muted-foreground sm:col-span-2">{REMOTE_PLACEMENT_PROBLEM}</p> : !pcAvailable && <p className="text-xs text-muted-foreground sm:col-span-2">PC indisponível: {pcReason ?? "túnel fechado"}.</p>}
                 <Field id="environment-ports" label="Portas" error={portsError}>
                     <Controller
                         control={form.control}

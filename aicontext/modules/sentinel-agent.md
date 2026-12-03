@@ -35,8 +35,8 @@ Cada decisão é requisito e está coberta por teste (o nome do teste cita a dec
 - **D1 — triagem como etapa própria.** `plan_triage` ("Triagem do Sentinela") entre Planejando e Plano
   pronto, encadeada no **mesmo turno** do planejamento.
 - **D2 — onde aparecem os cards.** Decisões: aba **"Sentinela (N)"** da mesa, fim do texto do plano na
-  **Saída da IA** e fim do texto do plano na **aba do plano**. Desvios: aba Sentinela e Saída da IA,
-  logo após a implementação. Interativos enquanto a mesa aguarda; somente leitura depois. **A mesma regra vale
+  **Saída da IA** e fim do texto do plano na **aba do plano**. Desvios: aba Sentinela; na Saída da IA, logo após a
+  implementação, só o card curto de resumo desde a OPE-249 (ver "Apresentação dos desvios"). Interativos enquanto a mesa aguarda; somente leitura depois. **A mesma regra vale
   nos três lugares** (revisão da prévia, 01/12/2026: o dono decide de qualquer lugar onde o card aparece), por
   uma única função pura (`decisionsInteractive`/`deviationsInteractive` em `workbench-gate.ts`).
 - **D3 — navegação.** Item "Sentinela" na categoria Agentes da sidebar e página `/agente-sentinela`
@@ -88,7 +88,8 @@ Cada decisão é requisito e está coberta por teste (o nome do teste cita a dec
 
 Cada trecho `deviation` da conferência passa pelo **redator**, que recebe o trecho do diff, o arquivo, as linhas,
 as categorias, os temas, o motivo e o **plano aprovado** e devolve em pt-BR, sem citar código, três partes. O
-card mostra essas partes em destaque, e o diff fica recolhido em "Ver código" (ver "Explicação dos desvios").
+card mostra essas partes em destaque (ver "Explicação dos desvios"). O diff ficava recolhido em "Ver código" até a
+OPE-249, que tirou o código da mesa (P4).
 
 - **R1 — só desvios.** Trechos `flag` (previstos no plano), `ok` e `carried` não passam pelo redator. Vale nos
   modos Pausar e **Só sinalizar** e na conferência de **correção** (`scope: fix`). A lista "Previstos no plano, com
@@ -243,7 +244,8 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
   do desenvolvedor nas métricas (o Sentinela tem `sentinelRuns`).
 - **Aviso antes dos cards.** Na triagem e na conferência, o aviso da Saída da IA é publicado **antes** do
   evento dos cards e aponta para eles: "Agente Sentinela: N decisão(ões) no plano vX. Decida nos cards abaixo."
-  e "O Agente Sentinela encontrou N desvio(s) do plano aprovado. Decida nos cards abaixo." As trocas de modelo
+  e "O Agente Sentinela encontrou N desvio(s) do plano aprovado. Decida na aba Sentinela." (OPE-249: a Saída da IA
+  só tem o card curto dos desvios). As trocas de modelo
   da corrente de fallback (D12) vêm antes, como `warn`.
 - **Tempo real na mesa inteira.** `useSentinelRealtime` fica no `WorkbenchView` (não só na aba Sentinela), e
   `useSentinelSummarySync` relê as avaliações da mesa quando o resumo `WorkbenchDto.sentinel` muda (vem por
@@ -606,26 +608,79 @@ rodar pela prévia (`http://189.24.7.73:7001/agente-sentinela?aba=calibracao`); 
 - **Aba do plano**: abaixo de cada versão, o bloco de decisões daquela versão (`PlanDecisions`); só a
   versão vigente em `plan_review` é interativa (`decisionsInteractive`, a mesma regra da aba e da Saída da IA). "Ver no plano" acende o trecho usando os
   `data-md-start`/`data-md-end` gravados pelo `rehypeSourceOffsets`.
-- **Saída da IA**: `sentinel-triage` depois do texto do plano e `sentinel-deviations` depois da
-  implementação (`SentinelTimelineItem`), interativos pela mesma regra — o dono decide ali, sem trocar de aba.
+- **Saída da IA**: `sentinel-triage` depois do texto do plano (cards de decisão interativos pela mesma regra — o
+  dono decide ali, sem trocar de aba) e `sentinel-deviations` depois da implementação, que desde a OPE-249 é só o
+  **card curto de resumo** (`DeviationSummaryCard`, ver "Apresentação dos desvios").
 - **Barra da mesa** (`SentinelActions`): em Plano pronto, o card "Decisões do Agente Sentinela" com o progresso e
   "Aplicar decisões e revisar o plano" como botão de ícone no canto superior direito, na linha do título (OPE-245,
   D6/D7, 02/12/2026, desktop e celular; bloqueado com o motivo na dica: "Aguarde a ação em andamento" ou
   "Disponível quando todas estão respondidas e alguma muda o plano"); "Aprovar e seguir" e "Enviar decisões ao planejador" (ambos com confirmação) em Desvios para
   decidir; "Seguir sem o Sentinela" quando a avaliação foi interrompida; "Tentar a triagem novamente" (sem
   confirmação, resposta otimista) quando a triagem da versão vigente falhou (OPE-235).
-- **Revisão humana** (`HumanReviewCard`, D5) em Prévia pronta e PR aberto.
+- **Revisão humana** (D5) em Prévia pronta e PR aberto: na mesa, o card curto `HumanReviewSummaryCard` (via
+  `HumanReviewGate`) só com a aba Saída da IA aberta; a lista completa (`HumanReviewCard`) só na aba Sentinela
+  (OPE-249, P1).
 - **Cards**: `DecisionCard` (pergunta, selos de nota/motivo, trecho, opções na variante `cards` do
   `AgentQuestionOptions` com o selo "Recomendada", "Outra resposta" e resposta livre) e `DeviationCard`
-  (arquivo, linhas, nota, previsão no plano; a explicação do redator em destaque, `DeviationExplanation`, com as
-  três linhas "O plano previa", "A implementação fez" e "Efeito"; o diff recolhido em **"Ver código"** /
-  "Ocultar código" pelo `Disclosure` compartilhado de `src/components/ui/disclosure.tsx`, fechado ao abrir o card;
-  Manter/Reverter/Outra resposta, sem pré-seleção). Sem explicação (o redator falhou ou a conferência é antiga),
-  o diff aparece aberto, como antes da OPE-238.
-- **Skeleton dos desvios** (`DeviationListSkeleton`, `DeviationList.tsx`): topo e dois cards com a explicação, a
-  linha "Ver código" e a faixa de opções, com as mesmas classes do card (`DEVIATION_CARD_CLASS`,
-  `DEVIATION_EXPLANATION_CLASS`). Aparece na conferência em andamento e nos cards de desvio da Saída da IA enquanto
-  carregam.
+  (título "Desvio i de N", nota, previsão no plano; a explicação do redator em destaque, `DeviationExplanation`, com
+  as três linhas "O plano previa", "A implementação fez" e "Efeito"; Manter/Reverter/Outra resposta, sem
+  pré-seleção). Sem arquivo, linhas nem código (OPE-249). Sem explicação (o redator falhou ou a conferência é
+  antiga), o bloco "Motivo da nota" fica no lugar dela.
+- **Skeleton dos desvios** (`DeviationListSkeleton`, `DeviationList.tsx`): topo e dois cards com a explicação e a
+  faixa de opções, com as mesmas classes do card (`DEVIATION_CARD_CLASS`, `DEVIATION_EXPLANATION_CLASS`). Aparece na
+  conferência em andamento, na aba Sentinela. Na Saída da IA, o carregamento é o `SentinelSummarySkeleton`, na
+  mesma altura do card curto.
+
+### Apresentação dos desvios (OPE-249, dono em 03/12/2026)
+
+Pedido do dono: o Sentinela "poluía" a mesa — a Revisão humana listava 19 trechos com arquivo e linhas fora das
+abas, sem limite de altura, e espremia a Saída da IA e o Plano a zero (a página rolava no lugar da aba). O dono não
+revisa por arquivo/linha. Só apresentação: notas, limiares, quais trechos pausam e o formato gravado não mudaram.
+
+- **Card curto na Saída da IA** (`SentinelSummaryCard.tsx`): altura fixa (`SENTINEL_SUMMARY_CARD_CLASS`, `h-32`,
+  `overflow-hidden`) com 1 ou 19 desvios. Os indicadores ficam em células de uma grade de contêiner
+  (`SENTINEL_SUMMARY_GRID_CLASS`: 2 colunas no card estreito, 3 a partir de 28rem, 5 a partir de 42rem), sempre todas
+  presentes e sem reticências — nada fica cortado no celular. A conferência (`DeviationSummaryCard`) mostra Avaliados,
+  Aprovados, Pedem mudança, Para decidir e Maior nota (conta pura `deviationSummary` em `progress.ts`: avaliados =
+  trechos com nota; aprovados = `kept`), a barra dos desvios decididos e **"Ver no Sentinela"**, que abre a aba
+  Sentinela em Desvios na rodada do card (`openSentinel` / `sentinelTarget` com `nonce` no `SentinelNav`; um clique
+  novo volta à rodada pedida). Em falha: o aviso.
+- **Card desde o início da rodada:** `runDeviationReview` chama `onStart(reviewId)` logo depois de criar a
+  conferência, e a mesa publica `sentinel-deviations` com `running: true` — o card entra na Saída da IA em
+  carregamento (skeleton na mesma classe) durante toda a conferência — também quando a consulta em cache ainda não
+  tem a rodada nova (o `running` do evento chega ao `SentinelTimelineItem`). Ao concluir (ou falhar, com
+  `failed: true` e sem contagens), o evento final move o mesmo item (mesma chave `sentinel-review-<id>`) para depois
+  do aviso; nunca há dois cards da mesma rodada. A transcrição do Agente Mentor ignora os eventos `running` e
+  `failed` (a falha já está no aviso).
+- **Saída ao vivo só com o andamento:** na conferência de desvios, as chamadas de modelo (nota e explicação) usam
+  `progressOnly` (`SentinelCall`): a Saída da IA recebe só o título do passo e o modelo (`stepProgress`), sem as
+  respostas por trecho, que ficam só na aba Sentinela. Mesas gravadas antes: o texto dos turnos `sentinel_review`
+  (marcado `sentinelReview` na timeline) é exibido com `hideModelBlocks`, que tira os blocos de 4 crases com a resposta
+  bruta. A triagem do plano continua mostrando o texto ao vivo (P2).
+- **Motivo sem arquivo nem linha:** `ownerFacingReason` tira o caminho de "Caminho que sempre exige o dono (<glob>)",
+  as referências a linhas ("linha 42", "linhas 10 a 20", "L399–464") e troca por "um arquivo", junto com a linha
+  anexada (":42", ":42:5", "#L10-L20"): os arquivos da rodada (pelo caminho, ou pelo nome quando tem ponto ou começa com
+  maiúscula, mesmo sem extensão; o nome minúsculo sem extensão, como "gitignore", só com a linha anexada — "o
+  template do e-mail" fica), qualquer arquivo com extensão e o caminho relativo sem extensão com linha anexada
+  ("plugin-sdk/template/gitignore:3"); a rota HTTP ("GET /api/v1/whoami") fica, nos cards de desvio, em "Previstos no plano" e na Revisão humana da mesa; o motivo gravado não muda (a
+  tabela do PR e o planejador continuam com ele).
+- **P1 — Revisão humana na mesa:** vira o card curto (`HumanReviewSummaryCard`: Trechos para ler, Desvios aprovados,
+  Desvios sinalizados, Maior nota e "Ver no Sentinela"), num invólucro `shrink-0`, **só com a aba Saída da IA
+  aberta**; a lista completa fica só na aba Sentinela. Aprovado (`HumanReviewItem.approved`) é só o desvio que o dono
+  manteve ou que veio de uma aprovação anterior (`carried`); o resto aparece como **"desvio sinalizado"** (ex.: modo
+  Só sinalizar). O atalho leva à conferência **concluída** mais recente (`humanReviewSourceId`), de onde vem a lista —
+  nunca a uma tentativa posterior que falhou.
+- **P2 — decisões do plano** na Saída da IA continuam como antes (cards interativos).
+- **P3 — a tabela "Revisão humana" da descrição do PR** continua com Arquivo, Linhas, Nota e Motivo
+  (`humanReviewPrSection`); `HumanReviewItem` guarda `file`/`lines` só para ela e leva `explanation` para a mesa.
+- **P4 — sem código na mesa:** o card de desvio não tem mais "Ver código" nem diff, nem recolhido.
+- **Aba Sentinela em linguagem natural:** cards "Desvio i de N"; "Previstos no plano, com nota alta" com a nota e o
+  motivo; "Não avaliados" numa frase com contagens (`unreviewedSentence`: "N trecho(s) ficaram sem nota e M
+  arquivo(s) não puderam ser lidos; confira no PR."); Revisão humana com a nota, o selo ("desvio aprovado" /
+  "desvio sinalizado" / "previsto no plano") e "A implementação fez… Efeito: …" (ou o motivo, sem explicação).
+- **Rolagem:** sem o bloco sem limite fora das abas, Plano e Saída da IA rolam dentro do próprio painel. A faixa de
+  abas (`WorkbenchTabs`) passou a trazer a aba ativa à vista só na horizontal (`revealScrollLeft` + `scrollTo` na
+  própria faixa): o `scrollIntoView` também rolava a mesa e a página na vertical.
 
 ## APIs (só o dono; sem OpenAPI)
 
@@ -680,10 +735,14 @@ aba fechada), `host-shell` (paginação, teto, sem `trim`), `text` (diff > 20.00
 e `settings-tab` (blocos "Modelos de fallback"). OPE-238: `engine` (desvio explicado e gravado, só desvios ao
 redator, diff sem segredo, falha e JSON inválido sem derrubar a conferência, fallback do redator, Só sinalizar e
 correção, calibração sem redator, cancelamento), `text` (pedido, corte, instruções e leitura com segredos removidos),
-`progress` (R2 sem diff, reserva com diff, aviso), `deviation-card` (destaque antes das opções, "Ver código"),
+`progress` (R2 sem diff, reserva com diff, aviso), `deviation-card` (destaque antes das opções),
 `sentinel-tab` (skeleton dos desvios) e `__tests__/components/disclosure.test.tsx`. OPE-244: `output` (fim sem `done`,
 tempo esgotado, cancelamento da mesa e `done` vazio no `generateText`) e `engine` (redator dos cards sem concluir →
-fallback redige os cards com opções; corrente esgotada → card livre de reserva).
+fallback redige os cards com opções; corrente esgotada → card livre de reserva). OPE-249: `sentinel-summary-card`
+(altura fixa com 1 e 19 desvios, contagens, "Ver no Sentinela", skeleton e falha, item da Saída da IA sem cards),
+`deviation-card` e `sentinel-tab` (sem arquivo/linha/código, "Ver no Sentinela" abre a rodada), `human-review-card`,
+`progress` (`deviationSummary`, `unreviewedSentence`, tabela do PR intacta — P3), `engine` (aviso "Decida na aba
+Sentinela."), `WorkbenchView` (Revisão humana curta só na Saída — P1) e `workbench-mobile-logic` (`revealScrollLeft`).
 
 OPE-248: `rules` (migração da configuração e da central, D3, execução desligada não exige modelos, erros no bloco certo,
 D5, rótulos da cobertura, instruções somadas, limiar por execução), `fallbacks` (listas por execução), `engine` (origens
@@ -702,7 +761,6 @@ conferência), `central-section` (D3) e `sentinel-tab` (`EvaluationMeta`).
   conferência só se confirma com execuções reais: ajuste pelas instruções da conferência e pela calibração do limiar dela.
 
 Os testes de DOM provam papéis e estados, não leiaute. **Falta conferir na prévia**, em 360 px, 390 px e
-≥ 1024 px: altura e rolagem da aba Sentinela, dos cards de decisão/desvio (inclusive o diff longo e, desde a
-OPE-238, o bloco da explicação com o "Ver código" aberto e fechado), do
-card de Revisão humana junto da barra de ações e da seção Calibração (tabela do relatório com rolagem
-horizontal). Nada disso foi medido no ambiente da implementação (sem prévia desta branch).
+≥ 1024 px: altura e rolagem da aba Sentinela, dos cards de decisão/desvio, do card curto da Saída da IA (OPE-249:
+Plano e Saída da IA rolando por dentro na mesa da OPE-242, com 19 trechos) e da seção Calibração (tabela do
+relatório com rolagem horizontal). Nada disso foi medido no ambiente da implementação (sem prévia desta branch).

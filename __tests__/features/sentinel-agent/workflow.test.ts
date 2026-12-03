@@ -208,7 +208,8 @@ describe('OPE-235: saída ao vivo do Sentinela na Saída da IA', () => {
   })
 
   it('conferência: turno e fim do turno com stage, texto ao vivo e o card de desvios depois', async () => {
-    mocks.review.mockImplementation(async (input: { onText: (text: string) => void }) => {
+    mocks.review.mockImplementation(async (input: { onText: (text: string) => void; onStart?: (id: string) => void }) => {
+      input.onStart?.('r1')
       input.onText('Diff lido')
       return { kind: 'blocked', reviewId: 'r1', counts: devCounts, headSha: 'abc', message: 'desvios', costUsd: 0.01 }
     })
@@ -218,11 +219,29 @@ describe('OPE-235: saída ao vivo do Sentinela na Saída da IA', () => {
     const events = published()
     const turn = events.findIndex((event) => event.type === 'turn' && event.stage === 'sentinel_review')
     const end = events.findIndex((event) => event.type === 'turn-end' && event.stage === 'sentinel_review')
-    const cards = events.findIndex((event) => event.type === 'sentinel-deviations')
+    const text = events.findIndex((event) => event.type === 'text' && event.text === 'Diff lido')
+    const starts = events.flatMap((event, index) => (event.type === 'sentinel-deviations' && event.running ? [index] : []))
+    const cards = events.findIndex((event) => event.type === 'sentinel-deviations' && !event.running)
     expect(events[turn]).toMatchObject({ title: 'Agente Sentinela · conferência de desvios' })
-    expect(events.findIndex((event) => event.type === 'text' && event.text === 'Diff lido')).toBeGreaterThan(turn)
+    expect(text).toBeGreaterThan(turn)
     expect([turn < end, end < cards]).toEqual([true, true])
     expect(events[end]).toMatchObject({ outcome: 'succeeded', costUsd: 0.01 })
+    // OPE-249 (F1): o card curto entra no início da rodada (em carregamento, antes do texto) e fecha com a contagem.
+    expect(starts).toHaveLength(1)
+    expect(events[starts[0]!]).toMatchObject({ reviewId: 'r1', running: true })
+    expect(starts[0]!).toBeLessThan(text)
+    expect(events[cards]).toMatchObject({ reviewId: 'r1', deviations: devCounts.deviations })
+  })
+
+  it('OPE-249 (F1): conferência que falhou fecha o card aberto no início (não fica em carregamento)', async () => {
+    mocks.review.mockImplementation(async (input: { onStart?: (id: string) => void }) => {
+      input.onStart?.('r9')
+      return { kind: 'failed', reviewId: 'r9', headSha: null, message: 'O Agente Sentinela não conseguiu conferir os desvios' }
+    })
+    const wb = await workbench()
+    await implement(wb._id)
+    await vi.waitFor(() => expect(published().filter((event) => event.type === 'sentinel-deviations' && !event.running)).toHaveLength(1))
+    expect(published().find((event) => event.type === 'sentinel-deviations' && !event.running)).toMatchObject({ reviewId: 'r9', deviations: 0, failed: true })
   })
 })
 

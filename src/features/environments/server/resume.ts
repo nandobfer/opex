@@ -5,6 +5,7 @@ import { resumeDeploy, runnerId } from "./deploy"
 import { hasLiveDeploy } from "./hub"
 import { EnvironmentDeploy, environmentsDb, type IEnvironmentDeploy } from "./models"
 import { envLog, runEnvHost } from "./settings"
+import type { ServerRunners } from "./access"
 
 /**
  * Retomada dos deploys cujo processo morreu no meio — o caso típico é o redeploy do próprio opex:
@@ -24,7 +25,7 @@ const staleFilter = (now = Date.now()) => ({ status: "running" as const, $or: [{
  * Garante que o deploy não está órfão: conduzido por este processo (`live`), retomado agora
  * (`resumed`) ou não reivindicável (`other`: encerrado ou com outro processo vivo cuidando dele).
  */
-export async function ensureDeployResumed(deployId: string, run: HostRunner = runEnvHost): Promise<"resumed" | "live" | "other"> {
+export async function ensureDeployResumed(deployId: string, run: HostRunner | ServerRunners = runEnvHost): Promise<"resumed" | "live" | "other"> {
     if (!isValidObjectId(deployId)) return "other"
     if (hasLiveDeploy(deployId) || resuming().has(deployId)) return "live"
     await environmentsDb()
@@ -38,7 +39,7 @@ export async function ensureDeployResumed(deployId: string, run: HostRunner = ru
 }
 
 /** Procura e retoma os deploys órfãos (tick do agendador e a lista). Devolve quantos foram retomados. */
-export async function resumeInterruptedDeploys(run: HostRunner = runEnvHost): Promise<number> {
+export async function resumeInterruptedDeploys(run: HostRunner | ServerRunners = runEnvHost): Promise<number> {
     await environmentsDb()
     const stale = await EnvironmentDeploy.find(staleFilter()).select({ _id: 1 }).lean<Pick<IEnvironmentDeploy, "_id">[]>()
     let resumed = 0
@@ -55,7 +56,7 @@ const SCAN_KEY = Symbol.for("opex.environments.resume-scan")
 const scanStore = globalThis as unknown as Record<symbol, number | undefined>
 const SCAN_INTERVAL_MS = 10_000
 
-export async function scheduleDeployResume(run: HostRunner = runEnvHost): Promise<void> {
+export async function scheduleDeployResume(run: HostRunner | ServerRunners = runEnvHost): Promise<void> {
     const last = scanStore[SCAN_KEY] ?? 0
     if (Date.now() - last < SCAN_INTERVAL_MS) return
     scanStore[SCAN_KEY] = Date.now()

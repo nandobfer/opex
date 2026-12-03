@@ -79,7 +79,7 @@ export const OPEX_CRON_JOBS: readonly CronJobDeclaration[] = [
     internal(OPENCODE_ACCOUNTS_JOB_ID, "Atualizar a rotação das contas do OpenCode (opencode-multiaccount)", { type: "interval", seconds: 15 }, true),
     // Ligada ao ativar a integração Builder Machine; some de Crons com ela desativada.
     internal(BUILDER_MACHINE_CLEANUP_JOB_ID, "Limpar imagens órfãs e cache do builder do PC (Builder Machine)", { type: "daily", time: "03:00" }, false, {}, { integration: "builder_machine" }),
-    internal(ENVIRONMENTS_REGISTRY_CLEANUP_JOB_ID, "Limpar tags antigas do registry dos ambientes (Ambientes)", { type: "daily", time: "04:00" }, false),
+    internal(ENVIRONMENTS_REGISTRY_CLEANUP_JOB_ID, "Limpar tags antigas do registry dos ambientes (Ambientes, todos os servidores)", { type: "daily", time: "04:00" }, false),
     // Limpezas de sessões: nascem desligadas (ação destrutiva); o dono liga e ajusta os dias.
     internal(OPENCODE_SESSIONS_CLEANUP_JOB_ID, "Limpar sessões do OpenCode sem interação", { type: "daily", time: "05:00" }, false, { retentionDays: DEFAULT_SESSION_RETENTION_DAYS }, { retentionDays: { help: OPENCODE_RETENTION_HELP } }),
     internal(OPEX_AGENT_SESSIONS_CLEANUP_JOB_ID, "Limpar sessões do Agente Opex sem interação", { type: "daily", time: "05:00" }, false, { retentionDays: DEFAULT_SESSION_RETENTION_DAYS }, { retentionDays: { help: agentRetentionHelp("Agente Opex") } }),

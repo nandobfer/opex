@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   builder: { isLoading: false, isError: false, data: undefined as unknown, error: null, refetch: vi.fn() },
   action: vi.fn(),
   save: vi.fn(),
+  release: vi.fn(),
   get: vi.fn(),
   post: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn() },
@@ -61,6 +62,7 @@ describe('linha do builder (hooks simulados)', () => {
       useEnvironmentsBuilder: () => mocks.builder,
       useEnvironmentsBuilderAction: () => ({ mutate: mocks.action, isPending: false }),
       useSaveEnvironmentsBuilder: () => ({ mutate: mocks.save, isPending: false }),
+      useReleaseBuildQueue: () => ({ mutate: mocks.release, isPending: false }),
     }))
   })
   afterEach(() => vi.doUnmock('@/features/environments/hooks/useEnvironmentsBuilder'))
@@ -119,6 +121,23 @@ describe('linha do builder (hooks simulados)', () => {
     expect(screen.getByText(/diferem dos aplicados/)).toBeTruthy()
   })
 
+  it('F11: fila presa a um job de outra conta SSH: o aviso diz com qual conta conferir e "Liberar a fila" só vai com a confirmação', async () => {
+    mocks.builder.data = dto({ staleQueue: { jobId: 'envdeploy-d1-3', account: 'deploy-a', expiredAt: '2026-12-03T10:00:00.000Z' } })
+    const { BuilderCard } = await import('@/features/environments/components/builder/BuilderCard')
+    const view = render(<BuilderCard serverId={'a'.repeat(24)} />)
+    expect(screen.getByRole('alert').textContent).toMatch(/reserva vencida do job envdeploy-d1-3.*com a conta SSH deploy-a/)
+    fireEvent.click(screen.getByRole('button', { name: 'Liberar a fila' }))
+    expect(mocks.release).not.toHaveBeenCalled()
+    expect(screen.getByText(/Com ele ainda rodando, o próximo build roda ao mesmo tempo/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'O job terminou: liberar' }))
+    expect(mocks.release).toHaveBeenCalledWith({ jobId: 'envdeploy-d1-3', confirm: true })
+    view.unmount()
+    // Sem reserva vencida: sem aviso.
+    mocks.builder.data = dto({ staleQueue: null })
+    render(<BuilderCard serverId={'a'.repeat(24)} />)
+    expect(screen.queryByRole('button', { name: 'Liberar a fila' })).toBeNull()
+  })
+
   it('carregando: skeleton com a estrutura da linha; erro com tentar novamente', async () => {
     mocks.builder = { ...mocks.builder, isLoading: true, data: undefined }
     const view = await renderCard()
@@ -156,6 +175,7 @@ describe('página', () => {
       useEnvironmentsBuilder: () => mocks.builder,
       useEnvironmentsBuilderAction: () => ({ mutate: mocks.action, isPending: false }),
       useSaveEnvironmentsBuilder: () => ({ mutate: mocks.save, isPending: false }),
+      useReleaseBuildQueue: () => ({ mutate: mocks.release, isPending: false }),
     }))
     vi.doMock('@/features/environments/hooks/useEnvironments', () => ({
       useEnvironments: () => ({ ...stub(), data: { ...list, items: [{ id: 'e1', name: 'Loja', slug: 'loja', source: { kind: 'central', centralId: 'c1', ref: 'main', composeFile: 'docker-compose.yml', services: [], projectName: 'loja' }, envKeys: [], ports: [], healthUrl: null, buildOn: 'server', runOn: 'server', deployedOn: null, deployedVersion: null, lastDeploy: null, services: [], createdAt: '', updatedAt: '' }] } }),
@@ -169,15 +189,17 @@ describe('página', () => {
       useEnvironmentEnvValues: stub,
     }))
     vi.doMock('@/features/agentic/hooks/useAgentic', () => ({ useCentrals: () => ({ data: [], isLoading: false }) }))
+    vi.doMock('@/features/environments/hooks/useEnvironmentServers', () => ({ useEnvironmentServers: () => ({ data: [], isLoading: false }) }))
     vi.doMock('@/features/environments/hooks/useEnvironmentCompose', () => ({ useEnvironmentCompose: stub, useComposeRevision: stub, useSaveCompose: stub, useRestoreCompose: stub }))
     const { EnvironmentsPage } = await import('@/features/environments/components/EnvironmentsPage')
     render(<EnvironmentsPage />)
     const builder = screen.getByText('Builder do servidor')
-    const server = screen.getByText('Servidor', { selector: 'h2' })
+    const server = screen.getByText(/Servidor do Opex/, { selector: 'h2' })
     expect(builder.compareDocumentPosition(server) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     vi.doUnmock('@/features/environments/hooks/useEnvironments')
     vi.doUnmock('@/features/agentic/hooks/useAgentic')
     vi.doUnmock('@/features/environments/hooks/useEnvironmentCompose')
     vi.doUnmock('@/features/environments/hooks/useEnvironmentsBuilder')
+    vi.doUnmock('@/features/environments/hooks/useEnvironmentServers')
   })
 })

@@ -3,7 +3,7 @@ import { dockLayout, DELETING_REASON, PENDING_REASON, requestsLabel, workbenchAc
 import { workbenchActions } from '@/features/agentic/logic'
 import { workbenchNotices } from '@/features/agentic/workbench-notices'
 import { keyboardInset } from '@/features/agentic/hooks/useKeyboardInset'
-import { scrollEdges } from '@/features/agentic/components/workbench/WorkbenchTabs'
+import { revealScrollLeft, scrollEdges } from '@/features/agentic/components/workbench/WorkbenchTabs'
 import type { WorkbenchDto } from '@/features/agentic/types'
 
 const input = (patch: Partial<ActionItemsInput>): ActionItemsInput => ({ actions: [], failed: false, pending: false, prOpen: false, deleting: false, implementBlockReason: null, ...patch })
@@ -88,5 +88,11 @@ describe('utilitários do celular', () => {
     expect(scrollEdges(0, 300, 300)).toEqual({ start: false, end: false })
     expect(scrollEdges(0, 300, 600)).toEqual({ start: false, end: true })
     expect(scrollEdges(300, 300, 600)).toEqual({ start: true, end: false })
+  })
+
+  it('revealScrollLeft (OPE-249): só a rolagem horizontal da faixa, o mínimo para a aba ativa caber', () => {
+    expect(revealScrollLeft(100, 80, 0, 300)).toBeNull()
+    expect(revealScrollLeft(400, 80, 0, 300)).toBe(180)
+    expect(revealScrollLeft(50, 80, 200, 300)).toBe(50)
   })
 })

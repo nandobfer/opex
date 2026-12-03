@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest'
-import { render, renderHook, screen } from '@testing-library/react'
+import { fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
 /** Aba "Sentinela (N)" da mesa (OPE-232, D2): triagem, desvios e a Revisão humana, com skeleton, vazio e erro. */
@@ -19,6 +19,7 @@ vi.mock('@/features/sentinel-agent/hooks/useSentinel', () => ({
 vi.mock('framer-motion', () => framerMotionMock())
 
 import { SentinelTab, useSentinelTab } from '@/features/sentinel-agent/components/workbench/SentinelTab'
+import { SentinelNavProvider, type SentinelTarget } from '@/features/sentinel-agent/components/workbench/SentinelNav'
 import type { WorkbenchDto } from '@/features/agentic/types'
 import type { SentinelReviewDto, SentinelTriageDto } from '@/features/sentinel-agent/types'
 
@@ -139,7 +140,7 @@ describe('aba Sentinela', () => {
     expect(screen.getByText('Revisão humana')).toBeTruthy()
   })
 
-  it('OPE-238: conferência em andamento mostra o skeleton dos desvios (explicação, "Ver código" e opções)', () => {
+  it('OPE-238: conferência em andamento mostra o skeleton dos desvios (explicação e opções)', () => {
     query.current = { isPending: false, isError: false, data: { triages: [triage], reviews: [{ ...review, state: 'running', outcome: null, hunks: [] }], humanReview: [] } }
     render(<SentinelTab workbench={workbench('sentinel_review')} />)
     expect(screen.getByTestId('sentinel-deviations-skeleton')).toBeTruthy()
@@ -148,7 +149,9 @@ describe('aba Sentinela', () => {
   it('em "Desvios para decidir", abre a aba dos desvios com o card interativo', () => {
     query.current = { isPending: false, isError: false, data: { triages: [triage], reviews: [review], humanReview: [] } }
     render(<SentinelTab workbench={workbench('sentinel_blocked')} />)
-    expect(screen.getByText('src/a.ts')).toBeTruthy()
+    // OPE-249: o card não mostra arquivo nem linhas; o rótulo da previsão no plano é o da OPE-248 (D5).
+    expect(screen.getByText('Desvio 1 de 1')).toBeTruthy()
+    expect(screen.queryByText('src/a.ts')).toBeNull()
     expect(screen.getByText(/Não decidido pelo dono/)).toBeTruthy()
     expect(screen.getByText('Manter a mudança').closest('[role="radio"]')).toBeTruthy()
   })
@@ -171,5 +174,40 @@ describe('aba Sentinela', () => {
     query.current = { isPending: false, isError: false, data: { triages: [{ ...triage, writer: null }], reviews: [], humanReview: [] } }
     render(<SentinelTab workbench={workbench()} />)
     expect(screen.getByTestId('sentinel-evaluation-meta').textContent).toBe('Triagem do plano · nota jev/jev-latest · limiar 70%')
+  })
+})
+
+/** OPE-249 (dono em 03/12/2026): a aba Sentinela em linguagem natural, sem arquivo/linha, e aberta por "Ver no Sentinela". */
+describe('OPE-249: aba Sentinela sem arquivo/linha', () => {
+  const flagged = { ...review.hunks[0]!, id: 'H2', file: 'src/flag.ts', cls: 'flag' as const, score: 88, reason: 'Muda a regra de posse' }
+  const unscored = { ...review.hunks[0]!, id: 'H3', file: 'src/sem-nota.ts', cls: 'ok' as const, score: null }
+  const full: SentinelReviewDto = { ...review, hunks: [...review.hunks, flagged, unscored], coverage: { unscored: 1, excludedFiles: 0, unreadableFiles: ['src/ilegivel.ts'] } }
+
+  it('desvios, previstos no plano, não avaliados e Revisão humana não mostram arquivo nem linhas', () => {
+    const explanation = { planned: 'O plano não falava disso.', changed: 'Criou a rota de vínculo.', effect: 'Grava a posse dos volumes.' }
+    query.current = { isPending: false, isError: false, data: { triages: [triage], reviews: [full], humanReview: [{ file: 'src/a.ts', lines: 'L1–2', score: 90, reason: 'Muda acesso', deviation: true, explanation }] } }
+    const { container } = render(<SentinelTab workbench={workbench('sentinel_blocked')} />)
+    const text = container.textContent ?? ''
+    for (const forbidden of ['src/a.ts', 'src/flag.ts', 'src/sem-nota.ts', 'src/ilegivel.ts', 'L1–2', 'Ver código']) expect(text).not.toContain(forbidden)
+    expect(screen.getByText('Muda a regra de posse')).toBeTruthy()
+    expect(screen.getByText('1 trecho(s) ficaram sem nota e 1 arquivo(s) não puderam ser lidos; confira no PR.')).toBeTruthy()
+    expect(screen.getByText('Criou a rota de vínculo. Efeito: Grava a posse dos volumes.')).toBeTruthy()
+  })
+
+  it('"Ver no Sentinela" abre Desvios na rodada pedida, mesmo com a seção do plano aberta', () => {
+    const older: SentinelReviewDto = { ...review, id: 'r0', outcome: 'approved', hunks: [{ ...review.hunks[0]!, id: 'H0', answer: { answer: 'keep', text: null, answeredAt: 'x' } }] }
+    query.current = { isPending: false, isError: false, data: { triages: [triage], reviews: [older, review], humanReview: [] } }
+    const value = (target: SentinelTarget | null) => ({ workbench: workbench('plan_review'), planTarget: null, openPlan: vi.fn(), sentinelTarget: target })
+    const view = render(<SentinelNavProvider value={value(null)}><SentinelTab workbench={workbench('plan_review')} /></SentinelNavProvider>)
+    expect(screen.getByText('Qual escopo?')).toBeTruthy()
+    view.rerender(<SentinelNavProvider value={value({ kind: 'review', id: 'r0', nonce: 1 })}><SentinelTab workbench={workbench('plan_review')} /></SentinelNavProvider>)
+    expect(screen.queryByText('Qual escopo?')).toBeNull()
+    const round = screen.getByRole('radiogroup', { name: 'Rodada da conferência' })
+    expect(round.querySelector('[aria-checked="true"]')?.textContent).toBe('#1')
+    // O dono troca a rodada; um clique novo (outro nonce) volta à pedida.
+    fireEvent.click(screen.getByText('#2'))
+    expect(round.querySelector('[aria-checked="true"]')?.textContent).toBe('#2')
+    view.rerender(<SentinelNavProvider value={value({ kind: 'review', id: 'r0', nonce: 2 })}><SentinelTab workbench={workbench('plan_review')} /></SentinelNavProvider>)
+    expect(screen.getByRole('radiogroup', { name: 'Rodada da conferência' }).querySelector('[aria-checked="true"]')?.textContent).toBe('#1')
   })
 })

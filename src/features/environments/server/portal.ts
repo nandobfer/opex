@@ -5,7 +5,7 @@ import { clientChannel } from "@/lib/pusher/channel-names"
 import { publishToChannels } from "@/lib/pusher/channels"
 import { assertClientAdmin, type ClientActor } from "@/features/auth/server/context"
 import type { HostRunner } from "@/features/local-docker/server/shell"
-import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_SERVER_UNAVAILABLE, type PortalEnvironmentAction } from "../constants"
+import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_SERVER_CHANGE_PENDING, PORTAL_SERVER_UNAVAILABLE, type PortalEnvironmentAction } from "../constants"
 import type { EnvironmentDto, PortalEnvironmentDto } from "../types"
 import { healthOf } from "../view"
 import { runEnvironmentAction } from "./deploy"
@@ -42,17 +42,20 @@ async function clientEnvironments(client: PortalClient): Promise<IEnvironment[]>
 }
 
 /** Visão reduzida do ambiente para o portal (puro). */
-export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | null = null, blockedReason: string | null = null): PortalEnvironmentDto {
+export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | null = null, blockedReason: string | null = null, serverName: string = env.serverName, portLinks = true): PortalEnvironmentDto {
     const last = env.lastDeploy
     return {
         id: env.id,
         name: env.name,
         slug: env.slug,
         ref: env.source.kind === "central" ? env.source.ref : "",
+        // Só o nome do servidor (OPE-242): nunca host, usuário nem dados de conexão.
+        serverName,
         health: healthOf(env),
         deployedVersion: env.deployedVersion,
         services: env.services.map((service) => ({ service: service.service, state: service.state, status: service.status, version: service.version, listen: service.listen })),
         portLinkHost,
+        portLinks,
         lastDeploy: last && last.kind !== "delete" ? { status: last.status, startedAt: last.startedAt, finishedAt: last.finishedAt, durationMs: last.durationMs, version: last.version } : null,
         deploying: last?.status === "running",
         blockedReason,
@@ -62,10 +65,21 @@ export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | 
 export async function listPortalEnvironments(client: PortalClient, run: HostRunner = runEnvHost): Promise<PortalEnvironmentDto[]> {
     const envs = await clientEnvironments(client)
     if (!envs.length) return []
-    const [{ items, access }, settings] = await Promise.all([environmentItems(envs, run), loadEnvironmentsSettings()])
-    // O motivo vai como texto neutro (sem o nome nem o endereço do servidor): "servidor indisponível".
-    const blocked = access.serverAvailable ? null : PORTAL_SERVER_UNAVAILABLE
-    return items.map((item) => toPortalEnvironment(item, settings.portLinkHost || null, blocked))
+    const [{ items, access, serverOf }, settings] = await Promise.all([environmentItems(envs, run), loadEnvironmentsSettings()])
+    const byId = new Map(envs.map((env) => [String(env._id), env]))
+    return items.map((item) => {
+        // O servidor onde o ambiente está (OPE-242): o nome, o host dos links e se as ações valem.
+        const env = byId.get(item.id)
+        const view = env && serverOf ? serverOf(env) : null
+        const available = view ? view.status.available : access.serverAvailable
+        // O motivo vai como texto neutro (sem o nome nem o endereço do servidor): "servidor indisponível".
+        const blocked = !available ? PORTAL_SERVER_UNAVAILABLE : item.serverChangePending ? PORTAL_SERVER_CHANGE_PENDING : null
+        // Links (OPE-242, F7): só o endereço configurado explicitamente; o host SSH de um remoto nunca vai ao portal. Um
+        // remoto sem endereço dos links fica sem link (o host da página é o do Opex, não o dele).
+        const remote = Boolean(view && !view.status.isDefault)
+        const configured = view ? view.server.settings.portLinkHost || null : settings.portLinkHost || null
+        return toPortalEnvironment(item, configured, blocked, view?.status.name ?? item.serverName, !remote || Boolean(configured))
+    })
 }
 
 /** Ambiente do cliente ou 404 (ambiente de outro cliente, adotado ou inexistente: mesma resposta). */
@@ -88,6 +102,8 @@ export async function runPortalEnvironmentAction(actor: ClientActor, id: string,
     } catch (error) {
         // O motivo do dono (chave, identidade do servidor) não vai para o cliente.
         if (error instanceof DomainError && error.code?.startsWith("ENV_SERVER_")) throw new DomainError(409, PORTAL_SERVER_UNAVAILABLE, "ENVIRONMENT_SERVER_UNAVAILABLE")
+        // Troca de servidor salva pelo dono e não implantada: só ele decide o que fazer com os dados da origem.
+        if (error instanceof DomainError && error.code === "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED") throw new DomainError(409, PORTAL_SERVER_CHANGE_PENDING, "ENVIRONMENT_SERVER_CHANGE_PENDING")
         throw error
     }
 }

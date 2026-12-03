@@ -115,7 +115,7 @@ describe('filtros da lista de ambientes', () => {
     expect(screen.queryByRole('link', { name: 'Blog' })).toBeNull()
     expect(screen.queryByText('Não gerenciados')).toBeNull()
     expect(screen.queryByRole('region', { name: 'PC' })).toBeNull()
-    expect(within(screen.getByRole('region', { name: 'Servidor' })).getByText('1')).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: 'Servidor do Opex' })).getByText('1')).toBeTruthy()
   })
 
   it('a busca também acha os não gerenciados (serviço e porta)', async () => {

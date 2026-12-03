@@ -2,7 +2,7 @@
 
 import { formatDistanceToNow } from "date-fns"
 import { ptBR } from "date-fns/locale"
-import { Play, Rocket, RotateCcw } from "lucide-react"
+import { HardDrive, Play, Rocket, RotateCcw } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { PortalEnvironmentAction } from "../constants"
@@ -36,6 +36,11 @@ export function PortalEnvironmentCard({ env, isAdmin, pending, linkHost, onActio
                         <Badge variant="outline" className="font-mono">
                             {env.ref ? `ref ${env.ref}` : "ref padrão"}
                         </Badge>
+                        {env.serverName ? (
+                            <Badge variant="outline" className="gap-1" title="Servidor onde o ambiente roda">
+                                <HardDrive className="h-3 w-3" aria-hidden /> {env.serverName}
+                            </Badge>
+                        ) : null}
                         <EnvironmentVersionBadge version={versionLabel(env)} />
                     </div>
                 </div>
