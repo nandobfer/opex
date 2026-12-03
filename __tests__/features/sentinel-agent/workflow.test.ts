@@ -233,7 +233,7 @@ describe('OPE-235: saída ao vivo do Sentinela na Saída da IA', () => {
     const wb = await workbench()
     await implement(wb._id)
     await vi.waitFor(() => expect(published().filter((event) => event.type === 'sentinel-deviations' && !event.running)).toHaveLength(1))
-    expect(published().find((event) => event.type === 'sentinel-deviations' && !event.running)).toMatchObject({ reviewId: 'r9', deviations: 0 })
+    expect(published().find((event) => event.type === 'sentinel-deviations' && !event.running)).toMatchObject({ reviewId: 'r9', deviations: 0, failed: true })
   })
 })
 

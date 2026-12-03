@@ -19,7 +19,8 @@ export type TimelineItem =
     | { kind: "adversarial-verdict"; key: string; reviewId: string; round: number; level: string; summary: string; outcome: string; findings: AdversarialVerdictFinding[] }
     /** Agente Sentinela (OPE-232): cards de decisão do plano (depois do texto do plano) e de desvios (depois da implementação). */
     | { kind: "sentinel-triage"; key: string; triageId: string; planVersion: number; total: number; pending: number }
-    | { kind: "sentinel-deviations"; key: string; reviewId: string; deviations: number; flagged: number }
+    /** `running`: evento do início da rodada (OPE-249) — o card fica em carregamento até a consulta trazer a rodada. */
+    | { kind: "sentinel-deviations"; key: string; reviewId: string; deviations: number; flagged: number; running?: boolean }
 
 export interface TimelineState {
     items: TimelineItem[]
@@ -151,7 +152,7 @@ export function applyTimelineLine(state: TimelineState, line: WorkbenchStreamLin
             // aviso da conferência (mesma chave: o card continua o mesmo).
             const key = `sentinel-review-${line.reviewId}`
             const kept = items.filter((item) => item.key !== key)
-            return { ...state, items: [...kept, { kind: "sentinel-deviations", key, reviewId: line.reviewId, deviations: line.deviations, flagged: line.flagged }] }
+            return { ...state, items: [...kept, { kind: "sentinel-deviations", key, reviewId: line.reviewId, deviations: line.deviations, flagged: line.flagged, ...(line.running ? { running: true } : {}) }] }
         }
     }
 }

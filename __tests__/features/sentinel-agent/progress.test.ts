@@ -178,6 +178,13 @@ describe('OPE-249: resumo da conferência para o card curto da Saída da IA', ()
     expect(ownerFacingReason('Muda o acesso')).toBe('Muda o acesso')
     expect(ownerFacingReason(null)).toBeNull()
   })
+  it('F3 (rodada 2): o motivo do modelo também perde caminhos e linhas (com e sem o prefixo da regra)', () => {
+    expect(ownerFacingReason('Caminho que sempre exige o dono (src/lib/auth/session.ts) · Muda a validação em src/lib/auth/session.ts, linha 42')).toBe('Caminho que sempre exige o dono · Muda a validação em um arquivo')
+    expect(ownerFacingReason('Remove a regra em src/features/environments/commands.ts L140–161 e em deploy.ts (linhas 406 a 431).')).toBe('Remove a regra em um arquivo e em um arquivo.')
+    expect(ownerFacingReason('Cria UnclaimedVolumesNotice.tsx, que vincula volumes.')).toBe('Cria um arquivo, que vincula volumes.')
+    // Sem caminho nem linha, nada muda (inclusive "e/ou" e nomes como Next.js).
+    expect(ownerFacingReason('Muda e/ou remove a rota do Next.js.')).toBe('Muda e/ou remove a rota do Next.js.')
+  })
   it('F4: Revisão humana só marca como aprovado o desvio mantido pelo dono ou reaproveitado', () => {
     const items = humanReviewItems([
       hunk({ id: 'H1', cls: 'deviation', score: 99, answer: { answer: 'keep', text: null, answeredAt: 'x' } }),

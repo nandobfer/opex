@@ -339,9 +339,10 @@ export type WorkbenchEventPayload =
     | { type: "sentinel-triage"; triageId: string; planVersion: number; total: number; pending: number }
     /**
      * Agente Sentinela: conferência de desvios — o card curto é lido pelo id (gravado). OPE-249: publicado no INÍCIO da
-     * rodada com `running: true` (card em carregamento) e de novo ao concluir/falhar; a saída mantém um item por rodada.
+     * rodada com `running: true` (card em carregamento) e de novo ao concluir ou falhar (`failed: true`, sem contagens);
+     * a saída mantém um item por rodada.
      */
-    | { type: "sentinel-deviations"; reviewId: string; deviations: number; flagged: number; running?: boolean }
+    | { type: "sentinel-deviations"; reviewId: string; deviations: number; flagged: number; running?: boolean; failed?: boolean }
 
 export type WorkbenchEvent = WorkbenchEventPayload & { seq?: number; ts: string }
 

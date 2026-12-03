@@ -108,6 +108,8 @@ describe('OPE-249: conferência de desvios na saída', () => {
   it('o evento do início cria o card (em carregamento) e o do fim o atualiza depois do aviso, sem duplicar', () => {
     const started = run([{ type: 'reset' }, turn, { type: 'sentinel-deviations', reviewId: 'r1', deviations: 0, flagged: 0, running: true, seq: 2, ts }])
     expect(started.items.map((item) => item.kind)).toEqual(['turn', 'sentinel-deviations'])
+    // O estado do início chega ao card (em carregamento até a consulta trazer a rodada).
+    expect(started.items.at(-1)).toMatchObject({ running: true })
     const done = [
       { type: 'text', text: 'Diff lido', seq: 3, ts },
       { type: 'turn-end', outcome: 'succeeded', message: null, durationMs: 1, costUsd: 0, stage: 'sentinel_review', seq: 4, ts },
@@ -117,6 +119,7 @@ describe('OPE-249: conferência de desvios na saída', () => {
     const cards = done.items.filter((item) => item.kind === 'sentinel-deviations')
     expect(cards).toHaveLength(1)
     expect(cards[0]).toMatchObject({ key: 'sentinel-review-r1', deviations: 19 })
+    expect(cards[0]).not.toHaveProperty('running')
     expect(done.items.map((item) => item.kind)).toEqual(['turn', 'text', 'notice', 'sentinel-deviations'])
   })
 

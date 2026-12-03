@@ -500,17 +500,20 @@ revisa por arquivo/linha. Só apresentação: notas, limiares, quais trechos pau
   novo volta à rodada pedida). Em falha: o aviso.
 - **Card desde o início da rodada:** `runDeviationReview` chama `onStart(reviewId)` logo depois de criar a
   conferência, e a mesa publica `sentinel-deviations` com `running: true` — o card entra na Saída da IA em
-  carregamento (skeleton na mesma classe) durante toda a conferência. Ao concluir (ou falhar), o evento final move o
-  mesmo item (mesma chave `sentinel-review-<id>`) para depois do aviso; nunca há dois cards da mesma rodada. A
-  transcrição do Agente Mentor ignora o evento `running`.
+  carregamento (skeleton na mesma classe) durante toda a conferência — também quando a consulta em cache ainda não
+  tem a rodada nova (o `running` do evento chega ao `SentinelTimelineItem`). Ao concluir (ou falhar, com
+  `failed: true` e sem contagens), o evento final move o mesmo item (mesma chave `sentinel-review-<id>`) para depois
+  do aviso; nunca há dois cards da mesma rodada. A transcrição do Agente Mentor ignora os eventos `running` e
+  `failed` (a falha já está no aviso).
 - **Saída ao vivo só com o andamento:** na conferência de desvios, as chamadas de modelo (nota e explicação) usam
   `progressOnly` (`SentinelCall`): a Saída da IA recebe só o título do passo e o modelo (`stepProgress`), sem as
   respostas por trecho, que ficam só na aba Sentinela. Mesas gravadas antes: o texto dos turnos `sentinel_review`
   (marcado `sentinelReview` na timeline) é exibido com `hideModelBlocks`, que tira os blocos de 4 crases com a resposta
   bruta. A triagem do plano continua mostrando o texto ao vivo (P2).
-- **Motivo sem o caminho da regra:** `ownerFacingReason` tira o caminho de "Caminho que sempre exige o dono (<glob>)"
-  nos cards de desvio, em "Previstos no plano" e na Revisão humana da mesa; o motivo gravado não muda (a tabela do PR
-  e o planejador continuam com ele).
+- **Motivo sem arquivo nem linha:** `ownerFacingReason` tira o caminho de "Caminho que sempre exige o dono (<glob>)",
+  as referências a linhas ("linha 42", "linhas 10 a 20", "L399–464") e troca os caminhos citados pelo modelo por "um
+  arquivo", nos cards de desvio, em "Previstos no plano" e na Revisão humana da mesa; o motivo gravado não muda (a
+  tabela do PR e o planejador continuam com ele).
 - **P1 — Revisão humana na mesa:** vira o card curto (`HumanReviewSummaryCard`: Trechos para ler, Desvios aprovados,
   Desvios sinalizados, Maior nota e "Ver no Sentinela"), num invólucro `shrink-0`, **só com a aba Saída da IA
   aberta**; a lista completa fica só na aba Sentinela. Aprovado (`HumanReviewItem.approved`) é só o desvio que o dono

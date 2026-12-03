@@ -160,6 +160,16 @@ describe('OPE-249: item da Saída da IA', () => {
     expect(screen.getByTestId('sentinel-summary').querySelector('[data-indicator="Para decidir"] dd')?.textContent).toBe('19')
   })
 
+  it('F1 (rodada 2): avaliações antigas em cache e o evento de início chegando antes da releitura → card em carregamento', () => {
+    mocks.query = { isPending: false, isError: false, data: { triages: [], reviews: [review([hunk(1)], { id: 'r0' })], humanReview: [] } }
+    const live = render(<SentinelNavProvider value={nav()}><SentinelTimelineItem kind="review" id="r-novo" deviations={0} running /></SentinelNavProvider>)
+    expect(screen.getByTestId('sentinel-summary-skeleton')).toBeTruthy()
+    live.unmount()
+    // Sem o evento de início (rodada desconhecida e encerrada), nada aparece.
+    const { container } = render(<SentinelNavProvider value={nav()}><SentinelTimelineItem kind="review" id="r-novo" deviations={0} /></SentinelNavProvider>)
+    expect(container.innerHTML).toBe('')
+  })
+
   it('carregando: o card em skeleton, não a lista', () => {
     mocks.query = { isPending: true }
     render(<SentinelNavProvider value={nav()}><SentinelTimelineItem kind="review" id="r1" deviations={19} /></SentinelNavProvider>)

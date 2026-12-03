@@ -105,6 +105,6 @@ function TimelineItemContent({ item, latestPrWatch = false }: { item: TimelineIt
         case "sentinel-triage":
             return <SentinelTimelineItem kind="triage" id={item.triageId} planVersion={item.planVersion} total={item.total} />
         case "sentinel-deviations":
-            return <SentinelTimelineItem kind="review" id={item.reviewId} deviations={item.deviations} />
+            return <SentinelTimelineItem kind="review" id={item.reviewId} deviations={item.deviations} running={item.running ?? false} />
     }
 }

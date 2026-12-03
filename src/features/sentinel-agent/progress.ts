@@ -116,13 +116,31 @@ export function deviationSummary(hunks: readonly ReviewHunk[]): DeviationSummary
 
 const PATH_REASON = /^Caminho que sempre exige o dono \(.*?\)(?= · |$)/
 
+const FILE_EXT = "(?:tsx?|jsx?|mjs|cjs|json|ya?ml|md|mdx|css|scss|html|py|go|rs|sh|sql|env|toml|lock|txt)"
+const PATH_CHAR = "[\\w.@\\[\\]*-]"
+/** Caminhos: com 2+ barras, com barra e extensão, ou só o nome com extensão conhecida (não pega "e/ou"). */
+const PATH_RE = new RegExp(`(?:${PATH_CHAR}+\\/){2,}${PATH_CHAR}+|(?:${PATH_CHAR}+\\/)+${PATH_CHAR}*\\.${FILE_EXT}\\b|\\b[\\w-]+\\.${FILE_EXT}\\b`, "g")
+/** Referências a linhas: "linha 42", "linhas 10–20", "L399–464". */
+const LINE_RE = [/,?\s*\blinhas?\s+\d+(?:\s*(?:[–-]|a|até|e)\s*\d+)?/gi, /,?\s*\bL\d+(?:\s*[–-]\s*L?\d+)?\b/g]
+
 /**
- * Motivo da nota como o dono lê na mesa (OPE-249): o motivo gravado de um trecho forçado por caminho cita a regra
- * ("Caminho que sempre exige o dono (<glob>)", `evaluateHunks`); a tela tira o caminho e mantém o resto. O gravado
- * não muda (a tabela do PR e o planejador continuam com ele).
+ * Motivo da nota como o dono lê na mesa (OPE-249: o dono não revisa por arquivo/linha). O motivo gravado de um trecho
+ * forçado por caminho cita a regra ("Caminho que sempre exige o dono (<glob>)", `evaluateHunks`) e o do modelo pode
+ * citar o arquivo e as linhas que recebeu: a tela tira a regra, as linhas e troca os caminhos por "um arquivo". O
+ * gravado não muda (a tabela do PR e o planejador continuam com ele).
  */
 export function ownerFacingReason(reason: string | null): string | null {
-    return reason ? reason.replace(PATH_REASON, "Caminho que sempre exige o dono") : reason
+    if (!reason) return reason
+    let text = reason.replace(PATH_REASON, "Caminho que sempre exige o dono")
+    for (const re of LINE_RE) text = text.replace(re, "")
+    // Nomes de tecnologia ("Next.js", "Node.js") não são arquivos.
+    text = text.replace(PATH_RE, (match) => (/^[A-Z][a-z]+\.js$/.test(match) ? match : match.endsWith(".") ? "um arquivo." : "um arquivo"))
+    return text
+        .replace(/\(\s*\)/g, "")
+        .replace(/\s+([,.;:)])/g, "$1")
+        .replace(/,\s*,/g, ",")
+        .replace(/\s{2,}/g, " ")
+        .trim()
 }
 
 /**

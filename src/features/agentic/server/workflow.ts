@@ -1541,7 +1541,8 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
     // Aviso antes dos cards de desvio (revisão da prévia).
     if (outcome.message) publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "proceed" && !outcome.note ? "info" : "warn", message: outcome.message })
     // Fecha o card aberto no início (também na falha: o card mostra o aviso em vez de ficar em carregamento).
-    if (outcome.reviewId) publishWorkbenchEvent(id, { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: outcome.kind === "failed" ? 0 : outcome.counts.deviations, flagged: outcome.kind === "failed" ? 0 : outcome.counts.flagged })
+    if (outcome.reviewId)
+        publishWorkbenchEvent(id, outcome.kind === "failed" ? { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: 0, flagged: 0, failed: true } : { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: outcome.counts.deviations, flagged: outcome.counts.flagged })
     await flushWorkbenchEvents(id)
     log[outcome.kind === "failed" ? "warn" : "info"](`${WORKBENCH_STAGE_LABELS.sentinel_review}: ${outcome.kind}`, { workbenchId: id })
     const fresh = await loadAll(id)
