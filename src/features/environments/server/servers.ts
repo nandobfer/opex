@@ -475,10 +475,14 @@ export async function recordHostKeyMismatch(id: string, fingerprint: string, obs
 
 const TARGET_TTL_MS = 5_000
 let cachedTarget: { at: number; target: SshTarget } | null = null
+/** Alvos dos outros servidores (OPE-242), por id. */
+const cachedTargets = new Map<string, { at: number; target: SshTarget }>()
+const runners = new Map<string, HostRunner>()
 
 /** Esquece o alvo em cache (e, por padrão, a conexão) de um servidor salvo, removido ou com a identidade mudada. */
 export function forgetServer(id: string, options: { keepConnection?: boolean } = {}): void {
     if (cachedTarget?.target.id === id) cachedTarget = null
+    cachedTargets.delete(id)
     if (!options.keepConnection) invalidateSshConnection(id)
 }
 
@@ -520,6 +524,88 @@ export async function loadOpexTarget(): Promise<SshTarget> {
     const target = targetOf(doc)
     cachedTarget = { at: Date.now(), target }
     return target
+}
+
+/** Alvo SSH de um servidor pelo id (recusa com o motivo quando ele não está pronto; OPE-242). */
+export async function loadServerTarget(id: string): Promise<SshTarget> {
+    const cached = cachedTargets.get(id)
+    if (cached && Date.now() - cached.at < TARGET_TTL_MS) return cached.target
+    const doc = await loadServerDoc(id)
+    const problem = readinessError(doc)
+    if (problem) throw problem
+    const target = targetOf(doc)
+    cachedTargets.set(id, { at: Date.now(), target })
+    return target
+}
+
+/** Executor SSH de um servidor (um por servidor, conexões reaproveitadas; OPE-242). */
+export function serverRunner(id: string): HostRunner {
+    let run = runners.get(id)
+    if (!run) {
+        run = createSshRunner(() => loadServerTarget(id))
+        runners.set(id, run)
+    }
+    return run
+}
+
+/** Executor preso ao destino atual de um servidor (um deploy inteiro, inclusive a retomada). */
+export async function pinnedServerRunner(id: string): Promise<{ run: HostRunner; destination: string }> {
+    const target = await loadServerTarget(id)
+    return { run: createSshRunner(async () => target), destination: targetDestination(target) }
+}
+
+/** Teto da saída de `run_server_command` devolvida ao agente. */
+export const SERVER_COMMAND_OUTPUT_MAX = 20_000
+
+/**
+ * Comando num servidor para os agentes (OPE-242, `run_server_command`): roda pelo executor SSH do Opex (o agente nunca
+ * recebe a senha nem a chave), sem ANSI, cortado no fim e com a senha e a passphrase do servidor trocadas por
+ * `[valor oculto]` se aparecerem. A auditoria registra o servidor, o código, a duração e o começo do comando; nunca a saída.
+ */
+export async function runServerCommand(ref: string, command: string, timeoutSeconds: number, actorId: string): Promise<{ servidor: string; codigo: number | null; duracaoMs: number; saida: string; cortada: boolean }> {
+    const doc = await resolveServerRef(ref)
+    const problem = readinessError(doc)
+    if (problem) throw problem
+    const id = String(doc._id)
+    const run = doc.kind === "opex" ? opexServerRunner : serverRunner(id)
+    const startedAt = Date.now()
+    const result = await run(command, Math.max(1, Math.min(600, timeoutSeconds)) * 1000, { redactedAs: `run_server_command (${command.length} caracteres)` })
+    const duracaoMs = Date.now() - startedAt
+    const secrets = [decrypt(doc.password), decrypt(doc.passphrase)].filter((value): value is string => Boolean(value && value.length >= 3))
+    // eslint-disable-next-line no-control-regex
+    let output = result.output.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    for (const secret of secrets) output = output.split(secret).join("[valor oculto]")
+    const cortada = output.length > SERVER_COMMAND_OUTPUT_MAX || Boolean(result.truncated)
+    if (output.length > SERVER_COMMAND_OUTPUT_MAX) output = output.slice(-SERVER_COMMAND_OUTPUT_MAX)
+    await recordAudit({ userId: actorId, entidade: ENVIRONMENT_SERVERS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { acao: "comando", servidor: doc.name, codigo: result.exitCode, duracaoMs, comando: command.slice(0, 200) } })
+    return { servidor: doc.name, codigo: result.exitCode, duracaoMs, saida: output, cortada }
+}
+
+/** Todos os servidores (o do Opex primeiro), para a lista dos ambientes. */
+export async function loadServerDocs(): Promise<IEnvironmentServer[]> {
+    const opex = await loadOpexServerDoc()
+    const others = await EnvironmentServer.find({ kind: { $ne: "opex" } }).lean<IEnvironmentServer[]>()
+    return [opex, ...others.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))]
+}
+
+/**
+ * Servidor pela referência das ferramentas do agente (OPE-242): id, nome (sem diferenciar maiúsculas e acentos) ou
+ * `opex` (o Servidor do Opex).
+ */
+export async function resolveServerRef(ref: string): Promise<IEnvironmentServer> {
+    const value = ref.trim()
+    if (!value || value.toLowerCase() === "opex") return loadOpexServerDoc()
+    if (isValidObjectId(value)) {
+        await environmentsDb()
+        const byId = await EnvironmentServer.findById(value).lean<IEnvironmentServer>()
+        if (byId) return byId
+    }
+    const fold = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim()
+    const docs = await loadServerDocs()
+    const found = docs.filter((doc) => fold(doc.name) === fold(value))
+    if (found.length === 1) return found[0]!
+    if (found.length > 1) throw new DomainError(409, `Há mais de um servidor chamado "${value}": use o id (get_environments_settings)`, "ENV_SERVER_AMBIGUOUS")
+    throw new DomainError(404, `Servidor "${value}" não encontrado (use o id, o nome ou "opex"; veja get_environments_settings)`, "ENV_SERVER_NOT_FOUND")
 }
 
 /** Prontidão do Servidor do Opex para a lista e as ações dos ambientes. */

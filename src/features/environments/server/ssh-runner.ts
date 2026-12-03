@@ -156,17 +156,25 @@ export interface WrappedCommand {
  * único argumento do Linux, que um compose gerenciado em base64 passaria) e roda em bash (a semântica que os comandos
  * esperam) sob `timeout`, que mata o processo no host. O arquivo sai no fim, inclusive quando o canal cai.
  */
-export function wrapCommand(command: string, timeoutMs: number): WrappedCommand {
+export function wrapCommand(command: string, timeoutMs: number, secretEnv: Record<string, string> = {}): WrappedCommand {
     const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
+    const secrets = Object.entries(secretEnv)
+    for (const [key, value] of secrets) {
+        if (!/^[A-Z_][A-Z0-9_]{0,63}$/.test(key)) throw new Error(`Nome de variável secreta inválido: ${key}`)
+        if (/[\r\n]/.test(value)) throw new Error(`A variável secreta ${key} não pode ter quebra de linha`)
+    }
+    // As secretas vêm antes do script, uma por linha, direto para variáveis exportadas (nunca no arquivo nem no comando).
+    const reads = secrets.map(([key]) => `IFS= read -r ${key} || exit 125; export ${key}`)
     const line = [
         'f=$(mktemp "${TMPDIR:-/tmp}/opex-cmd.XXXXXX") || exit 125',
         `trap 'rm -f "$f"' EXIT`,
         "trap 'exit 129' HUP",
         "trap 'exit 143' TERM",
+        ...reads,
         'cat > "$f" || exit 125',
         `timeout -k 5 ${seconds} bash "$f" < /dev/null`,
     ].join("; ")
-    return { command: line, stdin: command }
+    return { command: line, stdin: `${secrets.map(([, value]) => `${value}\n`).join("")}${command}` }
 }
 
 type Debug = Pick<typeof builderDebug, "request" | "response" | "warn" | "error">
@@ -187,7 +195,7 @@ async function runOnce(load: SshTargetLoader, debug: Debug, command: string, tim
             if (!options.quiet) debug.warn(`ssh ${who}: ${error instanceof Error ? error.message : String(error)}`)
             throw error
         }
-        const wrapped = wrapCommand(command, timeoutMs)
+        const wrapped = wrapCommand(command, timeoutMs, options.secretEnv)
         const result = await execOnClient(client, wrapped.command, { deadlineMs: timeoutMs + 10_000, maxOutput: options.maxOutput ?? HOST_OUTPUT_MAX, onOutput: options.onOutput, signal: options.signal, stdin: wrapped.stdin })
         const host: HostResult = { exitCode: result.exitCode, output: result.output, ...(result.truncated ? { truncated: true } : {}) }
         if (!options.quiet) {
@@ -208,6 +216,7 @@ async function runOnce(load: SshTargetLoader, debug: Debug, command: string, tim
  */
 export function createSshRunner(load: SshTargetLoader, debug: Debug = builderDebug): HostRunner {
     const run: HostRunner = async (command, timeoutMs = 30_000, options = {}) => {
+        if (options.detached && options.secretEnv && Object.keys(options.secretEnv).length) throw new Error("Variáveis secretas não podem ir num comando destacado (o job grava o script em disco)")
         if (options.detached) {
             const { onOutput, signal, redactedAs, jobId, pollMs } = options
             const pinned = await load()

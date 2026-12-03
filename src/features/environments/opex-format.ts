@@ -5,11 +5,11 @@ import { formatUsageBytes } from "./resource-usage"
 import { isScalar, visit } from "yaml"
 import { parseOverrideYaml } from "./override-yaml"
 import { MACHINE_LABELS, type ComposeOverrides, type EnvironmentInput, type EnvironmentsBuilder, type EnvironmentsSettings } from "./schemas"
-import type { EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentsBuilderDto, EnvironmentServerDto, UnmanagedProjectDto } from "./types"
+import type { EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentListServerDto, EnvironmentsBuilderDto, EnvironmentServerDto, UnmanagedProjectDto } from "./types"
 import type { EnvironmentServerInput, ServerAuthKind } from "./server-schemas"
 import { composeNotDeployed } from "./managed-compose"
 import { composeOverridesPendingDeploy, composeOverridesText } from "./service-overrides"
-import { DEPLOY_KIND_LABELS, formatDuration, groupByMachine, healthOf, HEALTH_LABELS, placementLabel, versionLabel } from "./view"
+import { DEPLOY_KIND_LABELS, formatDuration, groupByMachine, groupByPlacement, healthOf, HEALTH_LABELS, placementLabel, versionLabel } from "./view"
 
 /** Formatação das respostas das ferramentas do Agente Opex para os ambientes (módulo puro). */
 
@@ -45,6 +45,7 @@ export function deployView(deploy: EnvironmentDeploySummaryDto) {
         duracao: deploy.durationMs === null ? "em andamento" : formatDuration(deploy.durationMs),
         ...(deploy.skipBuild ? { buildReaproveitado: true } : {}),
         ...(deploy.resumed ? { recuperadoAposReinicio: true } : {}),
+        ...(deploy.fromServerId ? { mudouDeServidor: true, dadosDaOrigem: deploy.originCleanup === "delete" ? "apagados" : "mantidos" } : {}),
         ...(deploy.error ? { erro: deploy.error.slice(0, 500) } : {}),
     }
 }
@@ -73,9 +74,13 @@ export function environmentRow(env: EnvironmentDto) {
         servicosNoAr: `${running}/${env.services.length}`,
         versao: version ? `${version.text}${version.live ? "" : " (implantada)"}` : null,
         origem: sourceLabel(env.source),
+        // Servidor do ambiente (OPE-242): o nome e o id (nunca host nem credenciais).
+        servidor: { id: env.serverId, nome: env.serverName },
+        ...(env.serverChangePending ? { trocaDeServidorPendente: true } : {}),
+        ...(env.source.kind === "central" ? { codigo: env.codeDelivery === "clone" ? "clonado" : "transferido" } : {}),
         ...(env.source.kind === "managed" && env.deployedOn ? { composeImplantado: env.deployedComposeVersion ? `v${env.deployedComposeVersion}` : null } : {}),
         ...(composeNotDeployed(env) ? { composeNaoImplantado: true } : {}),
-        build: placementLabel(env.deployedOn?.buildOn ?? env.buildOn, env.deployedOn?.runOn ?? env.runOn),
+        build: placementLabel(env.deployedOn?.buildOn ?? env.buildOn, env.deployedOn?.runOn ?? env.runOn, env.serverName),
         limites: appliedLimitsText(env.services),
         ...(composeOverridesText(env.deployedComposeOverrides) ? { ajustesImplantados: composeOverridesText(env.deployedComposeOverrides) } : {}),
         ...(composeOverridesPendingDeploy(env) ? { ajustesNaoImplantados: true } : {}),
@@ -84,11 +89,23 @@ export function environmentRow(env: EnvironmentDto) {
 }
 
 /** Lista agrupada por onde o ambiente executa (Servidor e PC), como na tela. */
-export function environmentsListView(list: { items: EnvironmentDto[]; unmanaged: UnmanagedProjectDto[]; pcAvailable: boolean; pcReason: string | null; checkedAt: string }) {
+export function environmentsListView(list: { items: EnvironmentDto[]; unmanaged: UnmanagedProjectDto[]; pcAvailable: boolean; pcReason: string | null; checkedAt: string; servers?: EnvironmentListServerDto[] }) {
     const groups = groupByMachine(list.items)
+    const servers = list.servers ?? []
     return {
         servidor: groups.server.map(environmentRow),
         pc: groups.pc.map(environmentRow),
+        // OPE-242: um grupo por servidor (nome, prontidão e os ambientes dele).
+        ...(servers.length > 1
+            ? {
+                  porServidor: groupByPlacement(list.items, servers)
+                      .filter((group) => group.kind === "server")
+                      .map((group) => {
+                          const server = servers.find((item) => item.id === group.serverId)
+                          return { servidor: group.name, id: group.serverId, padrao: group.isDefault, disponivel: server?.available ?? false, ...(server?.reason ? { motivo: server.reason } : {}), ambientes: group.items.map((env) => env.slug) }
+                      }),
+              }
+            : {}),
         pcDisponivel: list.pcAvailable,
         ...(list.pcReason ? { motivoPcIndisponivel: list.pcReason } : {}),
         naoGerenciados: list.unmanaged.length,
@@ -104,6 +121,7 @@ export function environmentDetailView(env: EnvironmentDto) {
         buildEm: env.buildOn,
         executarEm: env.runOn,
         noArEm: env.deployedOn ? placementLabel(env.deployedOn.buildOn, env.deployedOn.runOn) : null,
+        servidorImplantado: env.deployedOn ? (env.deployedOn.serverId ?? null) : null,
         variaveis: env.envKeys,
         urlSaude: env.healthUrl,
         limites: { salvos: environmentLimitsText(env.limits), configuracao: env.limits, aplicados: appliedLimitsText(env.services), diferem: limitsPendingDeploy(env) },

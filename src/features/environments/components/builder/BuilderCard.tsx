@@ -33,10 +33,13 @@ function BuilderRowSkeleton() {
     )
 }
 
-/** Card "Builder do servidor", acima dos grupos Servidor/PC da tela Ambientes. */
-export function BuilderCard() {
-    const query = useEnvironmentsBuilder()
-    const action = useEnvironmentsBuilderAction()
+/**
+ * Card "Builder do servidor": em `/ambientes`, o do Servidor do Opex; no formulário de cada servidor (OPE-242), o daquele
+ * servidor (`serverId`).
+ */
+export function BuilderCard({ serverId = null }: { serverId?: string | null } = {}) {
+    const query = useEnvironmentsBuilder(serverId)
+    const action = useEnvironmentsBuilderAction(serverId)
     const [editing, setEditing] = useState(false)
     const [confirm, setConfirm] = useState<BuilderConfirmKind | null>(null)
     const builder = query.data
@@ -52,7 +55,7 @@ export function BuilderCard() {
             ) : (
                 <>
                     <BuilderRow builder={builder} pending={action.isPending} onAction={(input) => action.mutate(input)} onConfirm={setConfirm} onEdit={() => setEditing(true)} />
-                    <BuilderFormDialog open={editing} builder={builder} onClose={() => setEditing(false)} />
+                    <BuilderFormDialog open={editing} builder={builder} serverId={serverId} onClose={() => setEditing(false)} />
                     <BuilderConfirmDialog kind={confirm} builder={builder} onClose={() => setConfirm(null)} onConfirm={(input) => action.mutate(input)} />
                 </>
             )}

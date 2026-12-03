@@ -4,7 +4,7 @@ import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { useWatch } from "react-hook-form"
 import { motion, useReducedMotion } from "framer-motion"
-import { Boxes, Gauge, GitBranch, KeyRound, Loader2, Server, Tag, type LucideIcon } from "lucide-react"
+import { Boxes, Gauge, GitBranch, HardDrive, KeyRound, Loader2, Server, Tag, type LucideIcon } from "lucide-react"
 import { FormPageHeader } from "@/components/form-page/FormPageHeader"
 import { FormStatusText } from "@/components/form-page/FormStatusText"
 import { FormSectionNav, scrollToSection } from "@/components/form-page/FormSectionNav"
@@ -17,32 +17,39 @@ import { EDITOR_GRID, EDITOR_SECTIONS } from "../../environment-editor-layout"
 import { ComposeReadProvider } from "../../hooks/useFormComposeRead"
 import { useEnvironmentEditor } from "../../hooks/useEnvironmentEditor"
 import type { Machine } from "../../schemas"
-import type { EnvironmentDto, HostCapacityDto } from "../../types"
+import { useEnvironmentServers } from "../../hooks/useEnvironmentServers"
+import type { EnvironmentDto, EnvironmentListServerDto, EnvironmentServerDto, HostCapacityDto } from "../../types"
 import { MACHINE_SUBJECT } from "../../view"
 import { ComposeDialog } from "../ComposeDialog"
 import { EditorNotices } from "./EditorNotices"
+import { ServerFormDialog } from "../servers/ServerFormDialog"
 import { ExecutionSection } from "./ExecutionSection"
+import { ServerSection } from "./ServerSection"
 import { IdentitySection } from "./IdentitySection"
 import { ResourcesSection } from "./ResourcesSection"
 import { ServicesSection } from "./ServicesSection"
 import { SourceSection } from "./SourceSection"
 import { VariablesSection } from "./VariablesSection"
 
-const SECTION_ICONS: Record<EditorSection, LucideIcon> = { identidade: Tag, origem: GitBranch, execucao: Server, variaveis: KeyRound, recursos: Gauge, servicos: Boxes }
+const SECTION_ICONS: Record<EditorSection, LucideIcon> = { identidade: Tag, origem: GitBranch, servidor: HardDrive, execucao: Server, variaveis: KeyRound, recursos: Gauge, servicos: Boxes }
 
 interface Props {
     env: EnvironmentDto | null
     pcAvailable: boolean
     pcReason: string | null
     hosts: Record<Machine, HostCapacityDto | null>
+    /** Servidores da lista (OPE-242): a capacidade de cada um para Recursos e Serviços. */
+    listServers?: EnvironmentListServerDto[]
+    githubTokenConfigured?: boolean
 }
 
 /**
  * Formulário da página Novo/Editar ambiente (OPE-211): índice das seções à esquerda (no `lg`) e as seções em
- * cards (Identificação, Origem, Execução, Variáveis extras, Recursos e Serviços do compose). Salvar e Cancelar
- * no cabeçalho e no rodapé; sair com alterações pede confirmação.
+ * cards (Identificação, Origem, Servidor e SSH, Execução, Variáveis extras, Recursos e Serviços do compose). Salvar e
+ * Cancelar no cabeçalho e no rodapé; sair com alterações pede confirmação. O painel do servidor (Novo, Editar,
+ * Resolver) fica fora do `<form>` do ambiente (OPE-242).
  */
-export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts }: Props) {
+export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts, listServers = [], githubTokenConfigured = false }: Props) {
     const router = useRouter()
     const reduced = useReducedMotion()
     const editor = useEnvironmentEditor(env)
@@ -50,6 +57,19 @@ export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts }: Pro
     const { dirtyFields, errors } = form.formState
     const runOn = useWatch({ control: form.control, name: "runOn" }) ?? "server"
     const [composeOpen, setComposeOpen] = useState(false)
+    const servers = useEnvironmentServers()
+    const [sheet, setSheet] = useState<{ open: boolean; server: EnvironmentServerDto | null }>({ open: false, server: null })
+    const serverId = useWatch({ control: form.control, name: "serverId" }) ?? null
+    const serverItems = servers.data ?? []
+    const chosen = serverId ? serverItems.find((item) => item.id === serverId) : serverItems.find((item) => item.isDefault)
+    const remote = Boolean(serverId && chosen && !chosen.isDefault)
+    const chooseCreated = (server: EnvironmentServerDto) => {
+        form.setValue("serverId", server.isDefault ? null : server.id, { shouldDirty: true, shouldValidate: true })
+        if (!server.isDefault) {
+            form.setValue("buildOn", "server", { shouldDirty: true, shouldValidate: true })
+            form.setValue("runOn", "server", { shouldDirty: true, shouldValidate: true })
+        }
+    }
     const dirty = dirtySections(dirtyFields)
     const withErrors = errorSections(errors)
     const status = editorStatus({ dirty, errors: withErrors, creating: !env })
@@ -69,7 +89,9 @@ export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts }: Pro
         </>
     )
     const navItems = SECTIONS.map((section) => ({ id: sectionAnchor(section), label: EDITOR_SECTION_LABELS[section], icon: SECTION_ICONS[section], dirty: dirty.includes(section), error: withErrors.includes(section) }))
-    const host = hosts[runOn]
+    // Capacidade do servidor escolhido (OPE-242); no PC, a do PC.
+    const listServer = serverId ? listServers.find((item) => item.id === serverId) : null
+    const host = runOn === "pc" ? hosts.pc : listServer ? listServer.host : hosts.server
     const machine = MACHINE_SUBJECT[runOn]
 
     return (
@@ -90,7 +112,16 @@ export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts }: Pro
                         <div className={EDITOR_SECTIONS}>
                             <IdentitySection form={form} editing={Boolean(env)} />
                             <SourceSection form={form} env={env} onOpenCompose={() => setComposeOpen(true)} />
-                            <ExecutionSection form={form} pcAvailable={pcAvailable} pcReason={pcReason} />
+                            <ServerSection
+                                form={form}
+                                env={env}
+                                servers={serverItems}
+                                loading={servers.isLoading}
+                                githubTokenConfigured={githubTokenConfigured}
+                                onCreate={() => setSheet({ open: true, server: null })}
+                                onEdit={(server) => setSheet({ open: true, server })}
+                            />
+                            <ExecutionSection form={form} pcAvailable={pcAvailable} pcReason={pcReason} remote={remote} />
                             <VariablesSection form={form} status={editor.envStatus} onRetry={() => void editor.envValues.refetch()} />
                             <ResourcesSection form={form} env={env} host={host} machine={machine} />
                             <ServicesSection form={form} env={env} host={host} machine={machine} />
@@ -100,6 +131,7 @@ export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts }: Pro
                 </ComposeReadProvider>
             </form>
             {env?.source.kind === "managed" && <ComposeDialog env={composeOpen ? env : null} onClose={() => setComposeOpen(false)} />}
+            <ServerFormDialog open={sheet.open} server={sheet.server} onClose={() => setSheet((current) => ({ ...current, open: false }))} onCreated={chooseCreated} />
             {dialog}
         </motion.div>
     )

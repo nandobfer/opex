@@ -1,7 +1,7 @@
 import type { ContainerPortDto } from "./container-ports"
 import type { ResourceLimits } from "./resource-limits"
 import type { ContainerUsageDto } from "./resource-usage"
-import type { BuilderAction, ComposeOverrides, EnvironmentLimits, ServiceValues, EnvironmentSource, EnvironmentsBuilder, EnvironmentsSettings, Machine } from "./schemas"
+import type { BuilderAction, CodeDelivery, ComposeOverrides, EnvironmentLimits, ServiceValues, EnvironmentSource, EnvironmentsBuilder, EnvironmentsSettings, Machine, OriginCleanup } from "./schemas"
 import type { ServerAuthKind, ServerKind } from "./server-schemas"
 
 export type DeployStatus = "running" | "success" | "failed"
@@ -44,6 +44,10 @@ export interface EnvironmentDeploySummaryDto {
     resumed: boolean
     /** Compose gerenciado: revisão gravada por este deploy. */
     composeVersion: number | null
+    /** Servidor de destino (OPE-242; `null` = Servidor do Opex) e, no mover entre servidores, a origem e a escolha sobre ela. */
+    serverId: string | null
+    fromServerId: string | null
+    originCleanup: OriginCleanup | null
 }
 
 /** Uma revisão do compose gerenciado na lista (sem o conteúdo). */
@@ -96,8 +100,15 @@ export interface EnvironmentDto {
     composeOverrides: ComposeOverrides | null
     /** Ajustes do último deploy com sucesso (`null` = nenhum deploy desde a OPE-211 ou sem ajustes). */
     deployedComposeOverrides: ComposeOverrides | null
-    /** Onde está no ar (último deploy com sucesso); `null` = nunca implantado. */
-    deployedOn: { buildOn: Machine; runOn: Machine } | null
+    /** Onde está no ar (último deploy com sucesso); `null` = nunca implantado. `serverId` = o servidor (resolvido). */
+    deployedOn: { buildOn: Machine; runOn: Machine; serverId?: string | null } | null
+    /** Servidor do ambiente (OPE-242; sempre resolvido: sem configuração = o id do Servidor do Opex). */
+    serverId: string | null
+    serverName: string
+    /** O servidor salvo difere do implantado: o próximo deploy move (e pergunta o que fazer na origem). */
+    serverChangePending: boolean
+    /** Central em servidor remoto: como o código chega lá. */
+    codeDelivery: CodeDelivery
     /** Versão do código do último deploy com sucesso. */
     deployedVersion: string | null
     /** Compose gerenciado: revisão implantada (`null` = nunca, ou outra origem). */
@@ -111,6 +122,8 @@ export interface EnvironmentDto {
 
 export interface UnmanagedProjectDto {
     machine: Machine
+    /** Servidor onde o projeto roda (OPE-242; no PC, o Servidor do Opex). */
+    serverId: string | null
     projectName: string
     workingDir: string | null
     configFiles: string[]
@@ -138,7 +151,28 @@ export interface EnvironmentsListDto {
     serverReason: string | null
     /** Id do Servidor do Opex (link da página dele). */
     serverId: string | null
+    /** Todos os servidores (OPE-242): o do Opex primeiro, com a prontidão, a capacidade e o host dos links. */
+    servers: EnvironmentListServerDto[]
+    /** Há token em Integrações › GitHub (o modo Clonar precisa dele). */
+    githubTokenConfigured: boolean
     checkedAt: string
+}
+
+/** Um servidor na lista de ambientes (sem dados de conexão além do host dos links). */
+export interface EnvironmentListServerDto {
+    id: string
+    name: string
+    isDefault: boolean
+    /** Pronto e respondendo (lido nesta consulta). */
+    available: boolean
+    reason: string | null
+    readiness: ServerReadiness
+    /** `usuário@host` (só no dono; para o resumo do seletor). */
+    address: string | null
+    host: HostCapacityDto | null
+    /** Host dos links das portas: `portLinkHost` ou, num remoto, o host SSH (`null` = o endereço da tela). */
+    linkHost: string | null
+    lastTestOk: boolean | null
 }
 
 /** "Ler compose" do formulário: os serviços e os limites declarados no compose (sem o override do app). */
@@ -330,6 +364,8 @@ export interface PortalEnvironmentDto {
     slug: string
     /** Ref (branch/tag) que o ambiente implanta. */
     ref: string
+    /** Nome do servidor onde o ambiente roda (OPE-242; sem host, usuário nem dados de conexão). */
+    serverName: string
     health: "running" | "partial" | "stopped" | "never"
     /** Versão do código no ar (último deploy com sucesso). */
     deployedVersion: string | null

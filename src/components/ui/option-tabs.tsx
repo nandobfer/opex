@@ -19,12 +19,15 @@ export interface OptionTabsOption<T extends string> {
     title?: string
     /** Dica rica (tooltip) explicando quando escolher a opção; mostra um ícone de informação no botão. */
     tooltip?: ReactNode
+    /** Uma linha de explicação sob o rótulo (opções que pedem contexto para escolher). */
+    description?: string
     disabled?: boolean
 }
 
 interface OptionTabsProps<T extends string> {
     options: readonly OptionTabsOption<T>[]
-    value: T
+    /** `null` = nenhuma marcada (escolha obrigatória, sem padrão). */
+    value: T | null
     onChange: (value: T) => void
     /** Rótulo acessível do grupo (quando não há `<Label>` associado por `aria-labelledby`). */
     "aria-label"?: string
@@ -102,11 +105,13 @@ export function OptionTabs<T extends string>({
                         className={cn(
                             "flex-1 whitespace-nowrap rounded-md font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed",
                             option.tooltip && "inline-flex items-center justify-center gap-1.5",
+                            option.description && "flex flex-col items-start gap-0.5 whitespace-normal text-left",
                             size === "xs" ? "px-2 py-1 text-[11px]" : size === "sm" ? "px-3 py-1.5 text-xs" : "px-4 py-2 text-sm",
                             isActive ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
                         )}
                     >
-                        {option.label}
+                        {option.description ? <span>{option.label}</span> : option.label}
+                        {option.description && <span className={cn("text-[11px] font-normal leading-snug", isActive ? "text-primary-foreground/85" : "text-muted-foreground")}>{option.description}</span>}
                         {option.tooltip && <Info className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />}
                     </button>
                 )

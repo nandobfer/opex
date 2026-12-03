@@ -13,6 +13,21 @@ export const MACHINES = ["server", "pc"] as const
 export type Machine = (typeof MACHINES)[number]
 export const MACHINE_LABELS: Record<Machine, string> = { server: "Servidor", pc: "PC" }
 
+/** Como o código da Central chega a um servidor remoto (OPE-242): transferido pelo Opex (padrão) ou clonado lá. */
+export const CODE_DELIVERIES = ["transfer", "clone"] as const
+export type CodeDelivery = (typeof CODE_DELIVERIES)[number]
+export const DEFAULT_CODE_DELIVERY: CodeDelivery = "transfer"
+
+/** Mover entre servidores (OPE-242): o que fazer com os volumes e a pasta do ambiente na origem (perguntado a cada mover). */
+export const ORIGIN_CLEANUPS = ["keep", "delete"] as const
+export type OriginCleanup = (typeof ORIGIN_CLEANUPS)[number]
+
+/** Id de servidor (ObjectId) na entrada; `null`/ausente = o Servidor do Opex. */
+export const serverIdSchema = z
+    .string()
+    .trim()
+    .regex(/^[a-f0-9]{24}$/, "Servidor inválido")
+
 export const slugSchema = z
     .string()
     .trim()
@@ -238,6 +253,10 @@ export const environmentInputSchema = z
         limits: environmentLimitsSchema.nullable(),
         /** Ajustes dos serviços do compose (OPE-211); `null` = nunca configurado. */
         composeOverrides: composeOverridesSchema.nullable(),
+        /** Servidor do ambiente (OPE-242); `null`/ausente = o Servidor do Opex. */
+        serverId: serverIdSchema.nullable().optional(),
+        /** Central em servidor remoto: como o código chega lá (padrão: transferido pelo Opex). */
+        codeDelivery: z.enum(CODE_DELIVERIES).optional(),
     })
     .superRefine((value, ctx) => {
         const keys = value.env.map((item) => item.key)
@@ -275,9 +294,13 @@ export const composeRestoreSchema = z.object({ version: z.number().int().min(1) 
 export const composeServicesInputSchema = z.object({ source: environmentSourceSchema, environmentId: z.string().trim().min(1).optional() })
 export type ComposeServicesInput = z.infer<typeof composeServicesInputSchema>
 
-/** Combinação de máquinas impossível para a origem (puro; `null` = ok). */
-export function placementProblem(source: Pick<EnvironmentSource, "kind"> & { machine?: Machine }, buildOn: Machine, runOn: Machine): string | null {
+/** Servidor remoto (OPE-242): build e execução ficam nele; o PC com outros servidores chega na OPE-243. */
+export const REMOTE_PLACEMENT_PROBLEM = "Com outro servidor, o build e a execução ficam nele. O PC com outros servidores chega na OPE-243."
+
+/** Combinação de máquinas impossível para a origem (puro; `null` = ok). `remote` = o servidor não é o do Opex. */
+export function placementProblem(source: Pick<EnvironmentSource, "kind"> & { machine?: Machine }, buildOn: Machine, runOn: Machine, options: { remote?: boolean } = {}): string | null {
     if (source.kind === "adopted" && source.machine === "pc" && (buildOn !== "pc" || runOn !== "pc")) return "Projeto adotado do PC: os arquivos estão no PC, então o build e a execução ficam no PC."
+    if (options.remote && (buildOn !== "server" || runOn !== "server")) return REMOTE_PLACEMENT_PROBLEM
     return null
 }
 
@@ -285,12 +308,21 @@ export const ENVIRONMENT_ACTIONS = ["deploy", "up", "down", "restart", "logs", "
 export type EnvironmentAction = (typeof ENVIRONMENT_ACTIONS)[number]
 export const environmentActionSchema = z.discriminatedUnion("action", [
     /** `ref` vazio = a ref salva (última da branch). */
-    z.object({ action: z.literal("deploy"), ref: z.union([refSchema, z.literal("")]).optional() }),
+    z.object({ action: z.literal("deploy"), ref: z.union([refSchema, z.literal("")]).optional(), originCleanup: z.enum(ORIGIN_CLEANUPS).optional() }),
     z.object({ action: z.literal("up") }),
     z.object({ action: z.literal("down") }),
     z.object({ action: z.literal("restart") }),
     z.object({ action: z.literal("logs") }),
-    z.object({ action: z.literal("move"), buildOn: z.enum(MACHINES), runOn: z.enum(MACHINES) }),
+    z.object({
+        action: z.literal("move"),
+        buildOn: z.enum(MACHINES),
+        runOn: z.enum(MACHINES),
+        /** Servidor de destino (OPE-242); ausente = o mesmo servidor. `null` = o Servidor do Opex. */
+        serverId: serverIdSchema.nullable().optional(),
+        codeDelivery: z.enum(CODE_DELIVERIES).optional(),
+        /** Obrigatório quando o servidor muda: os volumes e a pasta na origem ficam ou são apagados. */
+        originCleanup: z.enum(ORIGIN_CLEANUPS).optional(),
+    }),
 ])
 export type EnvironmentActionInput = z.infer<typeof environmentActionSchema>
 
@@ -340,6 +372,8 @@ export type BuilderActionInput = z.infer<typeof builderActionSchema>
 
 export const adoptInputSchema = z.object({
     machine: z.enum(MACHINES),
+    /** Servidor onde o projeto foi descoberto (OPE-242); ausente/`null` = o Servidor do Opex. */
+    serverId: serverIdSchema.nullable().optional(),
     projectName: projectNameSchema,
     name: z.string().trim().min(2).max(80),
     slug: slugSchema,

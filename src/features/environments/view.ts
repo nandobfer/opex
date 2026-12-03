@@ -3,8 +3,9 @@ import { initialLimits, limitsPendingDeploy } from "./limits-form"
 import { composeNotDeployed } from "./managed-compose"
 import { environmentLimitsText } from "./resource-limits"
 import { composeOverridesPendingDeploy, composeOverridesText } from "./service-overrides"
-import { EMPTY_COMPOSE_OVERRIDES, MACHINE_LABELS, MACHINES, type EnvironmentInput, type Machine } from "./schemas"
-import type { DeployKind, EnvironmentDto, EnvironmentEnvValuesDto, HostCapacityDto } from "./types"
+import { PC_REMOTE_REASON } from "./constants"
+import { DEFAULT_CODE_DELIVERY, EMPTY_COMPOSE_OVERRIDES, MACHINE_LABELS, MACHINES, type EnvironmentInput, type Machine, type OriginCleanup } from "./schemas"
+import type { DeployKind, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentListServerDto, HostCapacityDto } from "./types"
 
 /** Capacidade das máquinas ainda desconhecida (lista não carregada). */
 export const NO_HOSTS: Record<Machine, HostCapacityDto | null> = { server: null, pc: null }
@@ -33,7 +34,7 @@ export const HEALTH_LABELS: Record<EnvironmentHealth, string> = { running: "No a
 
 /** Um item salvo e ainda não implantado (faixa de aviso do card): o texto e o detalhe do que está salvo. */
 export interface PendingDeployItem {
-    key: "limits" | "overrides" | "compose"
+    key: "limits" | "overrides" | "compose" | "server"
     label: string
     detail: string
 }
@@ -41,6 +42,7 @@ export interface PendingDeployItem {
 /** Mudanças salvas que só valem no próximo deploy (limites, ajustes dos serviços, compose gerenciado novo). */
 export function pendingDeployItems(env: EnvironmentDto): PendingDeployItem[] {
     const items: PendingDeployItem[] = []
+    if (env.serverChangePending) items.push({ key: "server", label: `servidor ${env.serverName}`, detail: `Servidor trocado para ${env.serverName}: o próximo deploy sobe lá e pergunta o que fazer com os volumes e a pasta na origem` })
     if (limitsPendingDeploy(env)) items.push({ key: "limits", label: "limites", detail: `Limites salvos: ${environmentLimitsText(env.limits)}` })
     if (composeOverridesPendingDeploy(env)) items.push({ key: "overrides", label: "ajustes dos serviços", detail: `Ajustes salvos: ${composeOverridesText(env.composeOverrides) || "sem ajustes"}` })
     if (composeNotDeployed(env) && env.source.kind === "managed") {
@@ -62,9 +64,14 @@ export function runningText(services: readonly { state: string }[]): string {
     return `${services.filter((service) => service.state === "running").length}/${services.length} no ar`
 }
 
-/** Opções de máquina com o PC desabilitado (e o motivo) quando o túnel está fechado. */
-export function machineOptions(pcAvailable: boolean, pcReason: string | null): OptionTabsOption<Machine>[] {
-    return MACHINES.map((machine) => ({ value: machine, label: MACHINE_LABELS[machine], disabled: machine === "pc" && !pcAvailable, title: machine === "pc" && !pcAvailable ? (pcReason ?? "PC indisponível") : MACHINE_LABELS[machine] }))
+/**
+ * Opções de máquina com o PC desabilitado (e o motivo) quando o túnel está fechado ou o servidor é outro (OPE-242: o PC
+ * só vale com o Servidor do Opex por enquanto).
+ */
+export function machineOptions(pcAvailable: boolean, pcReason: string | null, options: { remote?: boolean } = {}): OptionTabsOption<Machine>[] {
+    const pcOff = options.remote || !pcAvailable
+    const reason = options.remote ? PC_REMOTE_REASON : (pcReason ?? "PC indisponível")
+    return MACHINES.map((machine) => ({ value: machine, label: MACHINE_LABELS[machine], disabled: machine === "pc" && pcOff, title: machine === "pc" && pcOff ? reason : MACHINE_LABELS[machine] }))
 }
 
 /**
@@ -95,6 +102,8 @@ export function formValuesOf(env: EnvironmentDto | null, defaults: { centralId: 
             runOn: "server",
             limits: initialLimits(null),
             composeOverrides: EMPTY_COMPOSE_OVERRIDES,
+            serverId: null,
+            codeDelivery: DEFAULT_CODE_DELIVERY,
         }
     return {
         name: env.name,
@@ -107,6 +116,8 @@ export function formValuesOf(env: EnvironmentDto | null, defaults: { centralId: 
         runOn: env.runOn,
         limits: initialLimits(env),
         composeOverrides: env.composeOverrides ?? EMPTY_COMPOSE_OVERRIDES,
+        serverId: env.serverId ?? null,
+        codeDelivery: env.codeDelivery ?? DEFAULT_CODE_DELIVERY,
     }
 }
 
@@ -121,9 +132,10 @@ export function slugify(name: string): string {
         .slice(0, 40)
 }
 
-/** "Build no PC → execução no servidor". */
-export function placementLabel(buildOn: Machine, runOn: Machine): string {
-    return buildOn === runOn ? `Build e execução no ${MACHINE_LABELS[runOn].toLowerCase()}` : `Build no ${MACHINE_LABELS[buildOn].toLowerCase()} → execução no ${MACHINE_LABELS[runOn].toLowerCase()}`
+/** "Build no PC → execução no servidor"; com o nome do servidor (OPE-242), "Build e execução em Produção". */
+export function placementLabel(buildOn: Machine, runOn: Machine, serverName?: string | null): string {
+    const where = (machine: Machine) => (machine === "server" && serverName ? `em ${serverName}` : `no ${MACHINE_LABELS[machine].toLowerCase()}`)
+    return buildOn === runOn ? `Build e execução ${where(runOn)}` : `Build ${where(buildOn)} → execução ${where(runOn)}`
 }
 
 /** "45 s", "3 min 12 s", "1 h 05 min". */
@@ -150,9 +162,69 @@ export function versionLabel(env: { services: readonly { service: string; state:
 
 export const DEPLOY_KIND_LABELS: Record<DeployKind, string> = { deploy: "Deploy", move: "Mover", delete: "Apagar" }
 
-/** Aviso do mover: volumes não migram; a mesma porta derruba antes (tempo fora do ar). */
-export function moveWarning(env: Pick<EnvironmentDto, "deployedOn" | "ports">, runOn: Machine): string | null {
-    if (!env.deployedOn || env.deployedOn.runOn === runOn) return null
-    const volumes = "Os volumes não migram: os dados do destino começam vazios."
+/**
+ * Aviso do mover: volumes não migram; a mesma porta derruba antes (tempo fora do ar). Entre servidores (OPE-242), cita a
+ * origem e o destino pelos nomes.
+ */
+export function moveWarning(env: Pick<EnvironmentDto, "deployedOn" | "ports">, runOn: Machine, servers: { change?: boolean; from?: string; to?: string } = {}): string | null {
+    if (!env.deployedOn) return null
+    if (env.deployedOn.runOn === runOn && !servers.change) return null
+    const volumes = servers.change && servers.from && servers.to ? `Os volumes não migram: os dados em ${servers.from} não vão para ${servers.to}, que começa vazio.` : "Os volumes não migram: os dados do destino começam vazios."
     return env.ports.length ? `Com as mesmas portas, o ambiente é derrubado na origem antes de subir no destino (fica fora do ar durante o deploy). ${volumes}` : `Sobe no destino, espera a saúde e só então derruba a origem. ${volumes}`
+}
+
+/** O que acontece na origem de um mover entre servidores, pela escolha (OPE-242, D5). */
+export function originCleanupText(choice: OriginCleanup, serverName: string): string {
+    return choice === "delete" ? `Os volumes do projeto e a pasta do ambiente em ${serverName} são apagados depois de o deploy no destino concluir.` : `Os volumes e a pasta do ambiente continuam em ${serverName}: nada é apagado lá.`
+}
+
+/** Um servidor como a lista o conhece (o bastante para agrupar e rotular). */
+export type PlacementServer = Pick<EnvironmentListServerDto, "id" | "name" | "isDefault">
+
+/** Um grupo da lista (OPE-242): um por servidor (o do Opex primeiro, os outros por nome) e o PC no fim. */
+export interface PlacementGroup {
+    key: string
+    kind: Machine
+    serverId: string | null
+    name: string
+    isDefault: boolean
+    items: EnvironmentDto[]
+}
+
+/** Servidor onde o ambiente está (implantado) ou vai estar (nunca implantado). */
+export const locatedServerIdOf = (env: Pick<EnvironmentDto, "deployedOn" | "serverId">): string | null => (env.deployedOn ? (env.deployedOn.serverId ?? null) : env.serverId)
+
+/**
+ * Grupos por onde o ambiente executa: um por servidor (nome e itens) e o PC. Servidor desconhecido (removido) vira um
+ * grupo próprio. Só grupos com itens.
+ */
+export function groupByPlacement(items: EnvironmentDto[], servers: readonly PlacementServer[]): PlacementGroup[] {
+    const defaultServer = servers.find((server) => server.isDefault) ?? null
+    const groups = new Map<string, PlacementGroup>()
+    for (const server of servers) groups.set(`server:${server.id}`, { key: `server:${server.id}`, kind: "server", serverId: server.id, name: server.name, isDefault: server.isDefault, items: [] })
+    const pc: PlacementGroup = { key: "pc", kind: "pc", serverId: null, name: MACHINE_LABELS.pc, isDefault: false, items: [] }
+    for (const env of items) {
+        if ((env.deployedOn?.runOn ?? env.runOn) === "pc") {
+            pc.items.push(env)
+            continue
+        }
+        const id = locatedServerIdOf(env) ?? defaultServer?.id ?? null
+        const key = `server:${id ?? "opex"}`
+        if (!groups.has(key)) groups.set(key, { key, kind: "server", serverId: id, name: id ? "Servidor removido" : (defaultServer?.name ?? MACHINE_LABELS.server), isDefault: !id, items: [] })
+        groups.get(key)!.items.push(env)
+    }
+    return [...groups.values(), pc].filter((group) => group.items.length)
+}
+
+/** Nome do servidor pelo id (`null` = o padrão). */
+export function serverNameOf(servers: readonly PlacementServer[], id: string | null | undefined): string {
+    const found = id ? servers.find((server) => server.id === id) : servers.find((server) => server.isDefault)
+    return found?.name ?? (id ? "Servidor removido" : "Servidor do Opex")
+}
+
+/** O servidor é outro que não o do Opex (`null` = o do Opex). */
+export function isRemoteServer(servers: readonly PlacementServer[], id: string | null | undefined): boolean {
+    if (!id) return false
+    const found = servers.find((server) => server.id === id)
+    return found ? !found.isDefault : true
 }

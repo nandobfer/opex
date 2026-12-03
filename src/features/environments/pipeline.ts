@@ -14,6 +14,19 @@ export interface DeployStep {
     always?: boolean
     /** Explicação escrita no log antes do passo. */
     note?: string
+    /** Roda no servidor de origem (mover entre servidores, OPE-242); ausente = no servidor do ambiente. */
+    host?: "origin"
+    /** A falha do passo vira aviso no log e não derruba o deploy (a limpeza da origem). */
+    tolerant?: boolean
+}
+
+/** Origem de um mover entre servidores (OPE-242): o plano e o Docker de lá e a escolha sobre os volumes e a pasta. */
+export interface OriginServerPlan {
+    name: string
+    plan: ComposePlan
+    target: DockerTarget
+    /** Comando que apaga os volumes e a pasta lá (`null` = manter: nada é apagado na origem). */
+    cleanup: string | null
 }
 
 export interface DeployPlanInput {
@@ -97,18 +110,29 @@ const MACHINE_NAME: Record<Machine, string> = { pc: "PC", server: "servidor" }
  * derrubar a origem antes (mesma porta), os passos do deploy e derrubar a origem depois (sem portas).
  * Puro: o mesmo `input` sempre dá os mesmos passos, então o índice gravado aponta o mesmo passo.
  */
-export function executionSteps(input: DeployPlanInput & { from: Machine | null; down: (plan: ComposePlan, target: DockerTarget, volumes: boolean) => string }): DeployStep[] {
-    const order = moveOrder({ fromRun: input.from, toRun: input.runOn, ports: input.ports })
+export function executionSteps(input: DeployPlanInput & { from: Machine | null; down: (plan: ComposePlan, target: DockerTarget, volumes: boolean) => string; origin?: OriginServerPlan | null }): DeployStep[] {
+    const origin = input.origin ?? null
+    const order = moveOrder({ fromRun: input.from, toRun: input.runOn, ports: input.ports, serverChange: Boolean(origin) })
+    const where = (on: Machine) => (origin ? `no ${origin.name}${on === "pc" ? " (PC)" : ""}` : `no ${MACHINE_NAME[on]}`)
     const teardown = (on: Machine, note: string, afterDeploy: boolean) => {
-        const steps = teardownSteps({ plan: input.plan, on, target: input.targets[on], ports: input.ports, volumes: false, down: input.down })
+        const plan = origin ? origin.plan : input.plan
+        const target = origin ? origin.target : input.targets[on]
+        const steps = teardownSteps({ plan, on, target, ports: input.ports, volumes: false, down: input.down })
         // Depois do deploy, só com ele concluído: numa falha a origem segue no ar (com os repasses).
-        return steps.map((step, index) => ({ ...step, ...(index === 0 ? { note } : {}), ...(afterDeploy ? { always: false } : {}) }))
+        return steps.map((step, index) => ({ ...step, ...(origin ? { label: index === 0 ? `Derruba ${where(on)}` : step.label, host: "origin" as const } : {}), ...(index === 0 ? { note } : {}), ...(afterDeploy ? { always: false } : {}) }))
     }
     const from = input.from
+    const cleanup: DeployStep[] =
+        origin && from
+            ? origin.cleanup
+                ? [{ label: `Limpando a origem (${origin.name}): volumes e pasta`, command: origin.cleanup, timeoutMs: STEP_TIMEOUT, host: "origin", tolerant: true, note: `Deploy no destino concluído: apagando os volumes e a pasta do ambiente em ${origin.name}, como escolhido.` }]
+                : []
+            : []
     return [
-        ...(order === "down-first" && from ? teardown(from, `A porta é a mesma: derrubando no ${MACHINE_NAME[from]} antes (o ambiente fica fora do ar durante o deploy).`, false) : []),
+        ...(order === "down-first" && from ? teardown(from, `A porta é a mesma: derrubando ${where(from)} antes (o ambiente fica fora do ar durante o deploy).`, false) : []),
         ...deploySteps(input),
-        ...(order === "up-first" && from ? teardown(from, `No ar no destino: derrubando no ${MACHINE_NAME[from]} (volumes não migram).`, true) : []),
+        ...(order === "up-first" && from ? teardown(from, `No ar no destino: derrubando ${where(from)} (volumes não migram).`, true) : []),
+        ...cleanup,
     ]
 }
 
@@ -116,7 +140,8 @@ export function executionSteps(input: DeployPlanInput & { from: Machine | null; 
  * Mover (troca a máquina de execução): com portas, a origem sai antes (mesma porta no servidor) e há
  * tempo fora do ar; sem portas, implanta no destino, espera a saúde e só então derruba a origem.
  */
-export function moveOrder(input: { fromRun: Machine | null; toRun: Machine; ports: number[] }): "redeploy" | "down-first" | "up-first" {
-    if (!input.fromRun || input.fromRun === input.toRun) return "redeploy"
+export function moveOrder(input: { fromRun: Machine | null; toRun: Machine; ports: number[]; serverChange?: boolean }): "redeploy" | "down-first" | "up-first" {
+    if (!input.fromRun) return "redeploy"
+    if (input.fromRun === input.toRun && !input.serverChange) return "redeploy"
     return input.ports.length ? "down-first" : "up-first"
 }

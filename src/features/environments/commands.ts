@@ -1,6 +1,6 @@
 import { posix } from "node:path"
 import { cancelForwardCommand, cancelReverseForwardCommand, forwardPortCommand, muxCommand, quote, reverseForwardCommand } from "@/features/local-docker/commands"
-import { COMPOSE_LABELS, DEPLOYED_STORE, ENV_FILE, OVERRIDE_FILE, REGISTRY_CONTAINER, REGISTRY_IMAGE, REGISTRY_NAMESPACE } from "./constants"
+import { CODE_STORE, COMPOSE_LABELS, DEPLOYED_STORE, ENV_FILE, OVERRIDE_FILE, REGISTRY_CONTAINER, REGISTRY_IMAGE, REGISTRY_NAMESPACE } from "./constants"
 import { parseContainerPorts, type ContainerPort } from "./container-ports"
 import { appliedLimits, round2, type ResourceLimits } from "./resource-limits"
 import { parseDockerBytes } from "./resource-usage"
@@ -226,6 +226,109 @@ export const registryCatalogCommand = (settings: EnvironmentsSettings) => `curl 
 export function removeWorktreeCommand(settings: EnvironmentsSettings, repo: string, slug: string): string {
     return `git -C ${quote(repo)} worktree remove --force ${envDir(settings, slug)} 2>/dev/null || rm -rf ${envDir(settings, slug)}; git -C ${quote(repo)} worktree prune; true`
 }
+
+// --- Central em servidor remoto (OPE-242) ------------------------------------------------------------------------
+
+const safeId = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, "")
+
+/** Pasta só do Opex com o manifesto e o commit do código transferido de um ambiente (no servidor remoto). */
+export const codeStore = (environmentId: string) => `"$HOME/${CODE_STORE}/${safeId(environmentId)}"`
+
+/** URL do repositório aceita para clonar (https, sem credencial embutida). */
+export function repoUrlProblem(url: string): string | null {
+    if (!/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[A-Za-z0-9._~/-]+$/.test(url)) return "O repositório da central não tem uma URL https válida (confira o projeto vinculado)"
+    return null
+}
+
+/**
+ * Credencial do git lida da variável `OPEX_GIT_TOKEN` (chega pela entrada padrão do executor, nunca no texto do comando,
+ * no arquivo temporário nem no `.git/config`). O helper vazio antes zera os helpers do servidor.
+ */
+const GIT_CREDENTIAL = `-c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$OPEX_GIT_TOKEN"; }; f'`
+
+/** Variável que o modo Clonar recebe pela entrada padrão (`HostRunOptions.secretEnv`). */
+export const GIT_TOKEN_ENV = "OPEX_GIT_TOKEN"
+
+/** Commit da ref na pasta `dir` (já pronta para o shell): branch remota, tag ou commit, nessa ordem. */
+function resolveRefIn(dir: string, ref: string): string {
+    const git = `git -C ${dir} rev-parse --verify --quiet`
+    return `sha=$(${git} ${quote(`origin/${ref}^{commit}`)} || ${git} ${quote(`refs/tags/${ref}^{commit}`)} || ${git} ${quote(`${ref}^{commit}`)}) || { echo "Ref não encontrada: ${ref.replace(/"/g, "")}" >&2; exit 1; }`
+}
+
+/**
+ * Clonar no servidor: a pasta do ambiente vira um repositório do GitHub (a primeira vez com `init` + `remote add`, inclusive
+ * quando a pasta veio de uma transferência), busca a ref com a credencial do Opex e faz `checkout --detach -f` (os arquivos
+ * não rastreados que o Opex gera ficam). Imprime o commit.
+ */
+export function remoteCentralCloneCommand(settings: EnvironmentsSettings, slug: string, repoUrl: string, ref: string): string {
+    const dir = envDir(settings, slug)
+    return [
+        `mkdir -p ${dir}`,
+        `if [ -d ${dir}/.git ]; then git -C ${dir} remote set-url origin ${quote(repoUrl)} 2>/dev/null || git -C ${dir} remote add origin ${quote(repoUrl)}; else git -C ${dir} init -q && git -C ${dir} remote add origin ${quote(repoUrl)}; fi`,
+        `GIT_TERMINAL_PROMPT=0 git -C ${dir} ${GIT_CREDENTIAL} fetch origin --prune --tags`,
+        resolveRefIn(dir, ref),
+        `git -C ${dir} checkout -q --detach -f "$sha"`,
+        `git -C ${dir} rev-parse --short=12 HEAD`,
+    ].join(" && ")
+}
+
+/** Transferir pelo Opex, no Servidor do Opex: busca e resolve a ref no repositório da central e imprime o commit inteiro. */
+export function centralResolveCommand(repo: string, ref: string): string {
+    const resolve = `sha=$(git -C ${quote(repo)} rev-parse --verify --quiet ${quote(`origin/${ref}^{commit}`)} || git -C ${quote(repo)} rev-parse --verify --quiet ${quote(`refs/tags/${ref}^{commit}`)} || git -C ${quote(repo)} rev-parse --verify --quiet ${quote(`${ref}^{commit}`)}) || { echo "Ref não encontrada: ${ref.replace(/"/g, "")}" >&2; exit 1; }`
+    return [`git -C ${quote(repo)} fetch origin --prune --tags`, resolve, `echo "$sha"`].join(" && ")
+}
+
+/** Commit inteiro (40 hex) na saída (`null` sem ele). */
+export function parseFullCommit(output: string): string | null {
+    const match = /\b([0-9a-f]{40})\b/.exec(output)
+    return match ? match[1]! : null
+}
+
+/** O código da ref em `tar.gz` na saída padrão (só os arquivos rastreados, sem `.git`). */
+export function archiveCommand(repo: string, sha: string): string {
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("Commit inválido para o git archive")
+    return `git -C ${quote(repo)} archive --format=tar.gz ${sha}`
+}
+
+/** Recebe o `tar.gz` pela entrada padrão numa pasta de preparo (no servidor remoto). */
+export function transferReceiveCommand(environmentId: string): string {
+    return `umask 022 && s=${codeStore(environmentId)} && rm -rf "$s/incoming" && mkdir -p "$s/incoming" && tar -xzf - -C "$s/incoming"`
+}
+
+/**
+ * Aplica o código recebido na pasta do ambiente: remove os arquivos que estavam no manifesto anterior e saíram da ref,
+ * copia os novos por cima (os arquivos gerados pelo Opex, fora do manifesto, ficam), troca o manifesto e grava o
+ * commit. Imprime o commit curto.
+ */
+export function transferApplyCommand(settings: EnvironmentsSettings, slug: string, environmentId: string, sha: string): string {
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("Commit inválido")
+    const dir = envDir(settings, slug)
+    return [
+        `s=${codeStore(environmentId)}`,
+        `d=${dir}`,
+        `[ -d "$s/incoming" ]`,
+        `mkdir -p "$d"`,
+        `(cd "$s/incoming" && find . \\( -type f -o -type l \\) -print | sed 's|^\\./||' | LC_ALL=C sort) > "$s/files.new"`,
+        `if [ -f "$s/files" ]; then LC_ALL=C comm -23 "$s/files" "$s/files.new" | while IFS= read -r f; do rm -f "$d/$f"; done; fi`,
+        `cp -a "$s/incoming/." "$d/"`,
+        `mv "$s/files.new" "$s/files"`,
+        `printf %s ${sha} > "$s/commit"`,
+        `rm -rf "$s/incoming"`,
+        `echo ${sha.slice(0, 12)}`,
+    ].join(" && ")
+}
+
+/**
+ * Limpa a origem depois de um mover entre servidores com "Apagar na origem" (OPE-242): `down -v` (idempotente, mesmo com
+ * a origem já derrubada), a pasta do ambiente (`removeFiles`) e as pastas só do Opex (cópias do último deploy e o
+ * manifesto do código). Sai com o código do `down`.
+ */
+export function originCleanupCommand(input: { down: string; removeFiles: string; environmentId: string }): string {
+    return `${input.down}; rc=$?; ${input.removeFiles}; rm -rf ${deployedStore(input.environmentId)} ${codeStore(input.environmentId)}; exit $rc`
+}
+
+/** Apaga a pasta do ambiente e o manifesto do código (Central num servidor remoto). */
+export const removeRemoteCentralCommand = (settings: EnvironmentsSettings, slug: string, environmentId: string) => `rm -rf ${envDir(settings, slug)} ${codeStore(environmentId)}`
 
 /** Cria (se faltar) a pasta do ambiente no servidor (compose gerenciado). */
 export const ensureEnvDirCommand = (settings: EnvironmentsSettings, slug: string) => `mkdir -p ${envDir(settings, slug)}`
