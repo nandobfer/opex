@@ -7,7 +7,8 @@ import type { AdversarialVerdictFinding, OpencodeFormDto, OpencodePermissionDto,
 export type TimelineItem =
     | { kind: "turn"; key: string; stage: string; title: string; agent: string | null; model: string | null; ts: string; end: { outcome: "succeeded" | "failed" | "interrupted"; message: string | null; durationMs: number; costUsd: number } | null }
     | { kind: "user"; key: string; text: string; ts: string; files: ChatFileDto[] }
-    | { kind: "text"; key: string; text: string }
+    /** `sentinelReview`: texto do turno da conferência de desvios (OPE-249) — a tela não mostra as respostas brutas dos modelos. */
+    | { kind: "text"; key: string; text: string; sentinelReview?: boolean }
     | { kind: "tool"; key: string; id: string; name: string; state: "running" | "done" | "error"; input: string | null; output: string | null; error: string | null }
     | { kind: "notice"; key: string; level: "info" | "warn" | "error" | "success"; message: string; memories?: WorkbenchNoticeMemoryRef[] }
     | { kind: "permission"; key: string; permission: OpencodePermissionDto; decision: string | null }
@@ -60,7 +61,9 @@ export function applyTimelineLine(state: TimelineState, line: WorkbenchStreamLin
         case "text": {
             const last = items.at(-1)
             if (last?.kind === "text") return { ...state, reasoning: false, items: replaceLast(items, items.length - 1, { ...last, text: last.text + line.text }) }
-            return { ...state, reasoning: false, items: [...items, { kind: "text", key: keyOf("text", line.seq, items.length), text: line.text }] }
+            const turn = items[findLastIndex(items, (item) => item.kind === "turn")] as Extract<TimelineItem, { kind: "turn" }> | undefined
+            const sentinelReview = turn?.stage === "sentinel_review" && !turn.end
+            return { ...state, reasoning: false, items: [...items, { kind: "text", key: keyOf("text", line.seq, items.length), text: line.text, ...(sentinelReview ? { sentinelReview } : {}) }] }
         }
         case "tool": {
             const index = findLastIndex(items, (item) => item.kind === "tool" && item.id === line.id)
@@ -143,8 +146,13 @@ export function applyTimelineLine(state: TimelineState, line: WorkbenchStreamLin
             return { ...state, items: [...items, { kind: "adversarial-verdict", key: `adv-${line.reviewId}`, reviewId: line.reviewId, round: line.round, level: line.level, summary: line.summary, outcome: line.outcome, findings: line.findings }] }
         case "sentinel-triage":
             return { ...state, items: [...items, { kind: "sentinel-triage", key: `sentinel-triage-${line.triageId}`, triageId: line.triageId, planVersion: line.planVersion, total: line.total, pending: line.pending }] }
-        case "sentinel-deviations":
-            return { ...state, items: [...items, { kind: "sentinel-deviations", key: `sentinel-review-${line.reviewId}`, reviewId: line.reviewId, deviations: line.deviations, flagged: line.flagged }] }
+        case "sentinel-deviations": {
+            // OPE-249: um item por rodada. O evento do início cria o card (em carregamento); o do fim o move para depois do
+            // aviso da conferência (mesma chave: o card continua o mesmo).
+            const key = `sentinel-review-${line.reviewId}`
+            const kept = items.filter((item) => item.key !== key)
+            return { ...state, items: [...kept, { kind: "sentinel-deviations", key, reviewId: line.reviewId, deviations: line.deviations, flagged: line.flagged }] }
+        }
     }
 }
 

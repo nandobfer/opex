@@ -72,8 +72,8 @@ function uncoveredPathLines(planText: string, paths: readonly string[], covered:
 }
 
 /** Corrente de uma parte (principal + fallbacks, D12) com o consumo desta avaliação. */
-export function chainOf(settings: SentinelSettings, part: "writer" | "scorer", input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal" | "onText">): SentinelCall[] {
-    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_CONSUMPTION_ORIGIN, jevFeature: input.jevFeature ?? SENTINEL_SCORE_JEV_FEATURE, subject: input.subject, signal: input.signal, ...(input.onText ? { onText: input.onText } : {}) })
+export function chainOf(settings: SentinelSettings, part: "writer" | "scorer", input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal" | "onText"> & { progressOnly?: boolean }): SentinelCall[] {
+    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_CONSUMPTION_ORIGIN, jevFeature: input.jevFeature ?? SENTINEL_SCORE_JEV_FEATURE, subject: input.subject, signal: input.signal, ...(input.onText ? { onText: input.onText } : {}), ...(input.progressOnly ? { progressOnly: true } : {}) })
     if (!chain.length) throw new Error(`O ${part === "writer" ? "redator" : "modelo que dá a nota"} do Agente Sentinela não está configurado`)
     return chain
 }

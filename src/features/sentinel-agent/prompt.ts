@@ -245,7 +245,7 @@ export function deviationsFeedback(hunks: readonly ReviewHunk[]): string {
 export function humanReviewItems(hunks: readonly ReviewHunk[], threshold: number): HumanReviewItem[] {
     return hunks
         .filter((hunk) => hunk.cls !== "ok" && (hunk.cls === "deviation" || (hunk.score ?? 0) >= threshold))
-        .map((hunk) => ({ file: hunk.file, lines: hunkLines(hunk), score: hunk.score ?? 0, reason: hunk.reason, deviation: hunk.cls === "deviation" || hunk.cls === "carried", explanation: hunk.explanation ?? null }))
+        .map((hunk) => ({ file: hunk.file, lines: hunkLines(hunk), score: hunk.score ?? 0, reason: hunk.reason, deviation: hunk.cls === "deviation" || hunk.cls === "carried", approved: hunk.cls === "carried" || hunk.answer?.answer === "keep", explanation: hunk.explanation ?? null }))
         .sort((a, b) => b.score - a.score)
 }
 

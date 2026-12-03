@@ -9,6 +9,7 @@ import { OptionTabs } from "@/components/ui/option-tabs"
 import { cn } from "@/lib/utils"
 import { DEVIATION_ANSWER_LABELS, DEVIATION_ANSWERS, type DeviationAnswerKind } from "../../constants"
 import { inPlanLabel } from "../../decide"
+import { ownerFacingReason } from "../../progress"
 import type { DeviationAnswerInput } from "../../schemas"
 import type { ReviewHunk } from "../../types"
 import { DEVIATION_EXPLANATION_CLASS, DeviationExplanation } from "./DeviationExplanation"
@@ -41,6 +42,8 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer,
         }
     }
     const id = `deviation-${hunk.id}`
+    // Sem o caminho da regra "sempre exige o dono" (OPE-249).
+    const reason = ownerFacingReason(hunk.reason)
     const disabled = !interactive || pending
     // Escolha ou texto diferente do que está salvo no servidor (F7): selo "Não salvo" e as saídas da barra bloqueadas.
     const unsaved = interactive && choice !== null && (choice !== (answer?.answer ?? null) || (choice !== "keep" && text.trim() !== (answer?.text ?? "")))
@@ -73,7 +76,7 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer,
                 <SentinelBadges score={hunk.score} threshold={threshold} categories={hunk.categories} forcedBy={hunk.forcedBy} topics={hunk.topics} />
                 <p className="text-xs text-muted-foreground">
                     {inPlanLabel(hunk.inPlan)}
-                    {hunk.reason && hunk.explanation ? ` · ${hunk.reason}` : ""}
+                    {reason && hunk.explanation ? ` · ${reason}` : ""}
                 </p>
             </header>
             {hunk.explanation ? (
@@ -81,7 +84,7 @@ export function DeviationCard({ hunk, threshold, interactive, pending, onAnswer,
             ) : (
                 <section aria-label="Motivo da nota" className={DEVIATION_EXPLANATION_CLASS}>
                     <p className="text-xs font-medium text-muted-foreground">O redator não explicou este desvio. Motivo da nota:</p>
-                    <p className="text-sm text-foreground">{hunk.reason ?? "O Agente Sentinela não registrou o motivo."}</p>
+                    <p className="text-sm text-foreground">{reason ?? "O Agente Sentinela não registrou o motivo."}</p>
                 </section>
             )}
             <OptionTabs

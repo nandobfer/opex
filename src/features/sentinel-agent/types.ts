@@ -230,6 +230,11 @@ export interface HumanReviewItem {
     score: number
     reason: string | null
     deviation: boolean
+    /**
+     * O dono aprovou o desvio ("Manter a mudança", inclusive pelo "Aprovar e seguir") ou ele foi reaproveitado de uma
+     * aprovação anterior (`carried`). Desvio sem isso só foi sinalizado (ex.: modo Só sinalizar). OPE-249.
+     */
+    approved?: boolean
     explanation?: DeviationExplanation | null
 }
 

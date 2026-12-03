@@ -17,7 +17,8 @@ vi.mock('@/features/sentinel-agent/hooks/useSentinel', () => ({
 }))
 vi.mock('framer-motion', () => framerMotionMock())
 
-import { DeviationSummaryCard, SENTINEL_SUMMARY_CARD_CLASS } from '@/features/sentinel-agent/components/workbench/SentinelSummaryCard'
+import { DeviationSummaryCard, HumanReviewSummaryCard, SENTINEL_SUMMARY_CARD_CLASS, SENTINEL_SUMMARY_GRID_CLASS } from '@/features/sentinel-agent/components/workbench/SentinelSummaryCard'
+import { humanReviewSourceId } from '@/features/sentinel-agent/components/workbench/HumanReviewGate'
 import { SentinelNavProvider } from '@/features/sentinel-agent/components/workbench/SentinelNav'
 import { SentinelTimelineItem } from '@/features/sentinel-agent/components/workbench/SentinelTimelineItem'
 import type { WorkbenchDto } from '@/features/agentic/types'
@@ -82,7 +83,7 @@ describe('OPE-249: card curto da conferência na Saída da IA', () => {
       const { container, unmount } = render(<SentinelNavProvider value={nav()}><DeviationSummaryCard review={review(hunks)} round={1} /></SentinelNavProvider>)
       const card = screen.getByTestId('sentinel-summary')
       expect(card.className).toBe(SENTINEL_SUMMARY_CARD_CLASS)
-      expect(SENTINEL_SUMMARY_CARD_CLASS).toContain('h-28')
+      expect(SENTINEL_SUMMARY_CARD_CLASS).toContain('h-32')
       expect(SENTINEL_SUMMARY_CARD_CLASS).toContain('overflow-hidden')
       expect(container.querySelectorAll('article')).toHaveLength(0)
       expect(container.textContent).not.toContain('arquivo-0.ts')
@@ -92,13 +93,26 @@ describe('OPE-249: card curto da conferência na Saída da IA', () => {
     }
   })
 
-  it('mostra avaliados, aprovados, para decidir e a maior nota', () => {
+  const indicators = (card: HTMLElement) => Object.fromEntries([...card.querySelectorAll('[data-indicator]')].map((cell) => [cell.getAttribute('data-indicator'), cell.querySelector('dd')?.textContent]))
+
+  it('mostra avaliados, aprovados, pedem mudança, para decidir e a maior nota, e o progresso dos decididos', () => {
     const hunks = [hunk(1), hunk(2, { score: 80, answer: null }), hunk(3, { cls: 'ok', score: 12, answer: null })]
     render(<SentinelNavProvider value={nav()}><DeviationSummaryCard review={review(hunks)} round={2} /></SentinelNavProvider>)
     const card = screen.getByTestId('sentinel-summary')
     expect(card.textContent).toContain('Agente Sentinela · conferência #2')
-    expect(card.textContent).toContain('3 trechos avaliados · 1 aprovado · 1 para decidir · maior nota 100%')
-    expect(card.textContent).toContain('1 de 2 desvios decididos')
+    expect(indicators(card)).toEqual({ Avaliados: '3', Aprovados: '1', 'Pedem mudança': '0', 'Para decidir': '1', 'Maior nota': '100%' })
+    expect(screen.getByRole('progressbar', { name: '1 de 2 desvios decididos' })).toBeTruthy()
+  })
+
+  it('F6: os indicadores ficam em células de uma grade que muda de colunas pela largura do card (nada cortado por reticências)', () => {
+    render(<SentinelNavProvider value={nav()}><DeviationSummaryCard review={review([hunk(1)])} round={1} /></SentinelNavProvider>)
+    const card = screen.getByTestId('sentinel-summary')
+    expect(card.className).toContain('@container')
+    const grid = card.querySelector('dl')!
+    expect(grid.className).toBe(SENTINEL_SUMMARY_GRID_CLASS)
+    expect(SENTINEL_SUMMARY_GRID_CLASS).toContain('grid-cols-2')
+    expect(grid.querySelectorAll('[data-indicator]')).toHaveLength(5)
+    for (const cell of grid.querySelectorAll('[data-indicator], [data-indicator] *')) expect(cell.className).not.toContain('truncate')
   })
 
   it('"Ver no Sentinela" pede a aba Sentinela na rodada do card', () => {
@@ -118,6 +132,23 @@ describe('OPE-249: card curto da conferência na Saída da IA', () => {
   })
 })
 
+describe('OPE-249: Revisão humana curta', () => {
+  const item = (patch: Record<string, unknown>) => ({ file: 'src/a.ts', lines: 'L1–2', score: 90, reason: null, deviation: true, ...patch })
+
+  it('F4: só conta como aprovado o desvio que o dono aprovou (ou reaproveitado); o resto foi só sinalizado', () => {
+    render(<SentinelNavProvider value={nav()}><HumanReviewSummaryCard items={[item({ approved: true }), item({ approved: false }), item({}), item({ deviation: false, score: 100 })]} reviewId="r1" /></SentinelNavProvider>)
+    const card = screen.getByTestId('human-review-summary')
+    const cells = Object.fromEntries([...card.querySelectorAll('[data-indicator]')].map((cell) => [cell.getAttribute('data-indicator'), cell.querySelector('dd')?.textContent]))
+    expect(cells).toEqual({ 'Trechos para ler': '4', 'Desvios aprovados': '1', 'Desvios sinalizados': '2', 'Maior nota': '100%' })
+  })
+
+  it('F5: o atalho aponta para a conferência CONCLUÍDA mais recente, não para uma tentativa que falhou depois', () => {
+    expect(humanReviewSourceId([{ id: 'r1', state: 'done' }, { id: 'r2', state: 'done' }, { id: 'r3', state: 'failed' }])).toBe('r2')
+    expect(humanReviewSourceId([{ id: 'r1', state: 'done' }, { id: 'r2', state: 'running' }])).toBe('r1')
+    expect(humanReviewSourceId([{ id: 'r1', state: 'failed' }])).toBeNull()
+  })
+})
+
 describe('OPE-249: item da Saída da IA', () => {
   it('a conferência mostra só o card curto (sem cards de desvio nem opções)', () => {
     const hunks = Array.from({ length: 19 }, (_, index) => hunk(index, { answer: null }))
@@ -126,7 +157,7 @@ describe('OPE-249: item da Saída da IA', () => {
     expect(screen.getByTestId('sentinel-summary')).toBeTruthy()
     expect(screen.queryByRole('radiogroup', { name: 'Decisão sobre o desvio' })).toBeNull()
     expect(container.textContent).not.toContain('arquivo-')
-    expect(container.textContent).toContain('19 para decidir')
+    expect(screen.getByTestId('sentinel-summary').querySelector('[data-indicator="Para decidir"] dd')?.textContent).toBe('19')
   })
 
   it('carregando: o card em skeleton, não a lista', () => {

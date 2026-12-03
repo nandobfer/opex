@@ -183,14 +183,14 @@ describe('WorkbenchView — Revisão humana curta (OPE-249)', () => {
     } as Partial<WorkbenchDto>)
 
   it('na Saída da IA: card curto de altura fixa, sem arquivo/linha; some na aba Plano', () => {
-    mocks.sentinel = { triages: [], reviews: [], humanReview: items }
+    mocks.sentinel = { triages: [], reviews: [{ id: 'r1', state: 'done' }], humanReview: items }
     mocks.sentinelTab = true
     const { container } = render(<WorkbenchView workbench={preview()} central={central} />)
     const card = screen.getByTestId('human-review-summary')
-    expect(card.className).toContain('h-28')
+    expect(card.className).toContain('h-32')
     expect(card.className).toContain('overflow-hidden')
     expect(card.closest('.shrink-0')).toBeTruthy()
-    expect(card.textContent).toContain('19 trechos marcados para você ler')
+    expect(card.querySelector('[data-indicator="Trechos para ler"] dd')?.textContent).toBe('19')
     expect(card.querySelectorAll('li')).toHaveLength(0)
     expect(container.textContent).not.toContain('src/f0.ts')
     fireEvent.click(tab('Plano v1'))
@@ -199,7 +199,7 @@ describe('WorkbenchView — Revisão humana curta (OPE-249)', () => {
   })
 
   it('"Ver no Sentinela" abre a aba Sentinela', () => {
-    mocks.sentinel = { triages: [], reviews: [], humanReview: items }
+    mocks.sentinel = { triages: [], reviews: [{ id: 'r1', state: 'done' }], humanReview: items }
     mocks.sentinelTab = true
     render(<WorkbenchView workbench={preview()} central={central} />)
     fireEvent.click(screen.getByRole('button', { name: /Ver no Sentinela/ }))

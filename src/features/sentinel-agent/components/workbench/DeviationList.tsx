@@ -3,7 +3,7 @@
 import { AnimatePresence } from "framer-motion"
 import { AlertTriangle, ShieldCheck } from "lucide-react"
 import { DEVIATION_MODE_LABELS, REVIEW_OUTCOME_LABELS } from "../../constants"
-import { deviationCounts, deviationsOf, reviewCoverageNote, unreviewedSentence } from "../../progress"
+import { deviationCounts, deviationsOf, ownerFacingReason, reviewCoverageNote, unreviewedSentence } from "../../progress"
 import type { SentinelReviewDto } from "../../types"
 import { useAnswerDeviation } from "../../hooks/useSentinel"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -104,7 +104,7 @@ export function DeviationList({ workbenchId, review, interactive }: { workbenchI
                         {flagged.map((hunk) => (
                             <li key={hunk.id} className="flex items-start gap-2">
                                 <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 font-medium", scoreTone(hunk.score, review.threshold))}>{hunk.score}%</span>
-                                <span>{hunk.reason ?? "O Agente Sentinela não registrou o motivo."}</span>
+                                <span>{ownerFacingReason(hunk.reason) ?? "O Agente Sentinela não registrou o motivo."}</span>
                             </li>
                         ))}
                     </ul>

@@ -135,4 +135,14 @@ describe('OPE-238/OPE-249: explicação do desvio no card, sem arquivo/linha/có
       view.unmount()
     }
   })
+
+  it('F3: desvio forçado por caminho literal não mostra o caminho da regra, com e sem explicação', () => {
+    const forced = { ...withCode, forcedBy: 'path' as const, reason: 'Caminho que sempre exige o dono (src/features/x/dedupe.ts) · Muda a deduplicação' }
+    for (const value of [explanation, null]) {
+      const view = render(<Harness><DeviationCard hunk={{ ...forced, explanation: value }} threshold={70} interactive pending={false} onAnswer={vi.fn()} /></Harness>)
+      expect(view.container.textContent).not.toContain('src/features/x/dedupe.ts')
+      expect(view.container.textContent).toContain('Caminho que sempre exige o dono · Muda a deduplicação')
+      view.unmount()
+    }
+  })
 })

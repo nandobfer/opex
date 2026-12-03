@@ -1,6 +1,6 @@
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { loggerFor } from "@/lib/logger"
-import { SENTINEL_AGENT_LABEL, stepClosing, stepOpening, type SentinelTextSink } from "../output"
+import { SENTINEL_AGENT_LABEL, stepClosing, stepOpening, stepProgress, type SentinelTextSink } from "../output"
 import { modelRefLabel, sentinelModelChain, type SentinelModelPart, type SentinelSettings } from "../schemas"
 import type { ModelSwitch } from "../types"
 
@@ -26,10 +26,15 @@ export interface SentinelCall {
     signal?: AbortSignal
     /** Saída ao vivo na mesa (OPE-235); sem ela (calibração), nada é publicado. */
     onText?: SentinelTextSink
+    /**
+     * Só o andamento (título do passo e modelo), sem o texto do modelo: a conferência de desvios (OPE-249) não repete na
+     * Saída da IA as notas e explicações por trecho, que ficam só na aba Sentinela.
+     */
+    progressOnly?: boolean
 }
 
 /** Chamadas da corrente de uma parte (principal + fallbacks, D12) com o consumo e o prazo da avaliação. */
-export function sentinelCalls(settings: SentinelSettings, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal" | "onText">): SentinelCall[] {
+export function sentinelCalls(settings: SentinelSettings, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal" | "onText" | "progressOnly">): SentinelCall[] {
     return sentinelModelChain(settings, part).map((ref) => ({ ...ref, timeoutSeconds: settings.timeoutSeconds, ...base }))
 }
 
@@ -54,7 +59,9 @@ export const UNFINISHED_RESPONSE_MESSAGE = "o provedor encerrou a resposta sem c
  */
 export async function generateText(call: SentinelCall, request: { instructions: string; prompt: string; step?: string }, usage: SentinelUsage): Promise<string> {
     const { streamAi } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/stream")
-    const emit = call.onText
+    const progress = Boolean(call.onText && call.progressOnly)
+    const emit = progress ? undefined : call.onText
+    if (progress) call.onText!(stepProgress(request.step ?? SENTINEL_AGENT_LABEL, modelRefLabel(call)))
     const timeout = AbortSignal.timeout(call.timeoutSeconds * 1000)
     const signal = call.signal ? AbortSignal.any([call.signal, timeout]) : timeout
     let text = ""

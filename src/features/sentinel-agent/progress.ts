@@ -114,6 +114,17 @@ export function deviationSummary(hunks: readonly ReviewHunk[]): DeviationSummary
     return { evaluated: scores.length, deviations: counts.deviations, approved: counts.kept, changed: counts.changed, pending: counts.pending, topScore: scores.length ? Math.max(...scores) : null }
 }
 
+const PATH_REASON = /^Caminho que sempre exige o dono \(.*?\)(?= · |$)/
+
+/**
+ * Motivo da nota como o dono lê na mesa (OPE-249): o motivo gravado de um trecho forçado por caminho cita a regra
+ * ("Caminho que sempre exige o dono (<glob>)", `evaluateHunks`); a tela tira o caminho e mantém o resto. O gravado
+ * não muda (a tabela do PR e o planejador continuam com ele).
+ */
+export function ownerFacingReason(reason: string | null): string | null {
+    return reason ? reason.replace(PATH_REASON, "Caminho que sempre exige o dono") : reason
+}
+
 /**
  * Trechos que ficaram sem avaliar, numa frase sem nome de arquivo (OPE-249: o dono não revisa por arquivo/linha).
  * `null` quando nada ficou de fora.

@@ -12,6 +12,7 @@ import { PrWatchItem } from "./PrWatchItem"
 import { ToolItem } from "./ToolItem"
 import { AdversarialVerdictItem } from "@/features/adversarial-agent/components/workbench/AdversarialVerdictItem"
 import { SentinelTimelineItem } from "@/features/sentinel-agent/components/workbench/SentinelTimelineItem"
+import { hideModelBlocks } from "@/features/sentinel-agent/output"
 
 const usd = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "USD", maximumFractionDigits: 3 })
 
@@ -62,7 +63,8 @@ function TimelineItemContent({ item, latestPrWatch = false }: { item: TimelineIt
                 </div>
             )
         case "text":
-            return <Markdown className="text-sm">{item.text}</Markdown>
+            // Conferência de desvios (OPE-249): só o andamento; as notas e explicações por trecho ficam na aba Sentinela.
+            return <Markdown className="text-sm">{item.sentinelReview ? hideModelBlocks(item.text) : item.text}</Markdown>
         case "tool":
             return <ToolItem item={item} />
         case "notice": {

@@ -1528,6 +1528,8 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
               planText: plan.text,
               signal: controller.signal,
               onText: turnOut.onText,
+              // OPE-249: o card curto entra na Saída da IA já no início da rodada (em carregamento) e é o mesmo ao concluir.
+              onStart: (reviewId: string) => void publishWorkbenchEvent(id, { type: "sentinel-deviations", reviewId, deviations: 0, flagged: 0, running: true }),
           })
         : ({ kind: "failed", reviewId: null, headSha: null, message: "O Agente Sentinela não está disponível para esta central; a mesa seguiu sem a conferência." } as const)
     // O head só avança com a conferência concluída (F6): depois de uma falha, a próxima correção ainda é conferida
@@ -1538,7 +1540,8 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
     for (const change of ("switches" in outcome ? outcome.switches : undefined) ?? []) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: sentinel.modelSwitchNotice(change) })
     // Aviso antes dos cards de desvio (revisão da prévia).
     if (outcome.message) publishWorkbenchEvent(id, { type: "notice", level: outcome.kind === "proceed" && !outcome.note ? "info" : "warn", message: outcome.message })
-    if (outcome.reviewId && outcome.kind !== "failed") publishWorkbenchEvent(id, { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: outcome.counts.deviations, flagged: outcome.counts.flagged })
+    // Fecha o card aberto no início (também na falha: o card mostra o aviso em vez de ficar em carregamento).
+    if (outcome.reviewId) publishWorkbenchEvent(id, { type: "sentinel-deviations", reviewId: outcome.reviewId, deviations: outcome.kind === "failed" ? 0 : outcome.counts.deviations, flagged: outcome.kind === "failed" ? 0 : outcome.counts.flagged })
     await flushWorkbenchEvents(id)
     log[outcome.kind === "failed" ? "warn" : "info"](`${WORKBENCH_STAGE_LABELS.sentinel_review}: ${outcome.kind}`, { workbenchId: id })
     const fresh = await loadAll(id)

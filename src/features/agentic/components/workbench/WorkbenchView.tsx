@@ -168,7 +168,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
             </AnimatePresence>
             {/* Celular (`< lg`, OPE-166): os pedidos ficam na folha "Pedidos do agente" do dock (ActionBar). */}
             {/* Revisão humana (OPE-249, P1): card curto de altura fixa, só na Saída da IA; a lista fica na aba Sentinela. */}
-            {view === "output" && showHumanReview && <HumanReviewGate workbenchId={workbench.id} reviewId={workbench.sentinel?.review?.id ?? null} className="mx-3 mb-2" />}
+            {view === "output" && showHumanReview && <HumanReviewGate workbenchId={workbench.id} className="mx-3 mb-2" />}
             {view !== "forks" && !compact && <PendingRequests workbench={workbench} />}
             <ForksDonePrompt workbench={workbench} />
             {view !== "forks" && (

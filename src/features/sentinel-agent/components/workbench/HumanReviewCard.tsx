@@ -3,13 +3,20 @@
 import { motion } from "framer-motion"
 import { Eye } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { ownerFacingReason } from "../../progress"
 import type { HumanReviewItem } from "../../types"
 import { scoreTone } from "./SentinelBadges"
 
 /** Texto do trecho em linguagem natural: o que a implementação fez e o efeito (explicação do redator) ou o motivo da nota. */
 export function humanReviewText(item: Pick<HumanReviewItem, "explanation" | "reason">): string {
     if (item.explanation) return `${item.explanation.changed} Efeito: ${item.explanation.effect}`
-    return item.reason ?? "O Agente Sentinela não registrou o motivo."
+    return ownerFacingReason(item.reason) ?? "O Agente Sentinela não registrou o motivo."
+}
+
+/** Selo do trecho (OPE-249): só "desvio aprovado" quando o dono aprovou; desvio sem resposta foi só sinalizado. */
+export function humanReviewTag(item: Pick<HumanReviewItem, "deviation" | "approved">): { label: string; tone: string } {
+    if (!item.deviation) return { label: "previsto no plano", tone: "text-muted-foreground" }
+    return item.approved ? { label: "desvio aprovado", tone: "text-emerald-300" } : { label: "desvio sinalizado", tone: "text-amber-300" }
 }
 
 /**
@@ -26,15 +33,18 @@ export function HumanReviewCard({ items, className }: { items: readonly HumanRev
                 <span className="text-xs font-normal text-muted-foreground">· {items.length} trecho(s) que o Agente Sentinela marcou para você ler</span>
             </p>
             <ul className="space-y-1.5">
-                {items.map((item, index) => (
-                    <li key={index} className="flex items-start gap-2 text-xs">
-                        <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 font-medium", scoreTone(item.score, 0))}>{item.score}%</span>
-                        <span className="min-w-0 space-x-2">
-                            <span className={item.deviation ? "text-amber-300" : "text-muted-foreground"}>{item.deviation ? "desvio aprovado" : "previsto no plano"}</span>
-                            <span className="text-foreground">{humanReviewText(item)}</span>
-                        </span>
-                    </li>
-                ))}
+                {items.map((item, index) => {
+                    const tag = humanReviewTag(item)
+                    return (
+                        <li key={index} className="flex items-start gap-2 text-xs">
+                            <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 font-medium", scoreTone(item.score, 0))}>{item.score}%</span>
+                            <span className="min-w-0 space-x-2">
+                                <span className={tag.tone}>{tag.label}</span>
+                                <span className="text-foreground">{humanReviewText(item)}</span>
+                            </span>
+                        </li>
+                    )
+                })}
             </ul>
         </motion.section>
     )

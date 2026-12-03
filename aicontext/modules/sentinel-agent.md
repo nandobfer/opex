@@ -490,16 +490,33 @@ Pedido do dono: o Sentinela "poluía" a mesa — a Revisão humana listava 19 tr
 abas, sem limite de altura, e espremia a Saída da IA e o Plano a zero (a página rolava no lugar da aba). O dono não
 revisa por arquivo/linha. Só apresentação: notas, limiares, quais trechos pausam e o formato gravado não mudaram.
 
-- **Card curto na Saída da IA** (`SentinelSummaryCard.tsx`): altura fixa (`SENTINEL_SUMMARY_CARD_CLASS`, `h-28`,
-  `overflow-hidden`, linhas com `truncate`) com 1 ou 19 desvios. A conferência (`DeviationSummaryCard`) mostra "X
-  trechos avaliados · Y aprovados · [W pedem mudança ·] Z para decidir · maior nota N%" (conta pura
-  `deviationSummary` em `progress.ts`: avaliados = trechos com nota; aprovados = `kept`), o progresso dos desvios
-  decididos e **"Ver no Sentinela"**, que abre a aba Sentinela em Desvios na rodada do card (`openSentinel` /
-  `sentinelTarget` com `nonce` no `SentinelNav`; um clique novo volta à rodada pedida). Em andamento: o skeleton na
-  mesma classe; em falha: o aviso numa linha.
-- **P1 — Revisão humana na mesa:** vira o card curto (`HumanReviewSummaryCard`: quantos trechos marcados, quantos
-  desvios aprovados, maior nota e "Ver no Sentinela"), num invólucro `shrink-0`, **só com a aba Saída da IA aberta**;
-  a lista completa fica só na aba Sentinela.
+- **Card curto na Saída da IA** (`SentinelSummaryCard.tsx`): altura fixa (`SENTINEL_SUMMARY_CARD_CLASS`, `h-32`,
+  `overflow-hidden`) com 1 ou 19 desvios. Os indicadores ficam em células de uma grade de contêiner
+  (`SENTINEL_SUMMARY_GRID_CLASS`: 2 colunas no card estreito, 3 a partir de 28rem, 5 a partir de 42rem), sempre todas
+  presentes e sem reticências — nada fica cortado no celular. A conferência (`DeviationSummaryCard`) mostra Avaliados,
+  Aprovados, Pedem mudança, Para decidir e Maior nota (conta pura `deviationSummary` em `progress.ts`: avaliados =
+  trechos com nota; aprovados = `kept`), a barra dos desvios decididos e **"Ver no Sentinela"**, que abre a aba
+  Sentinela em Desvios na rodada do card (`openSentinel` / `sentinelTarget` com `nonce` no `SentinelNav`; um clique
+  novo volta à rodada pedida). Em falha: o aviso.
+- **Card desde o início da rodada:** `runDeviationReview` chama `onStart(reviewId)` logo depois de criar a
+  conferência, e a mesa publica `sentinel-deviations` com `running: true` — o card entra na Saída da IA em
+  carregamento (skeleton na mesma classe) durante toda a conferência. Ao concluir (ou falhar), o evento final move o
+  mesmo item (mesma chave `sentinel-review-<id>`) para depois do aviso; nunca há dois cards da mesma rodada. A
+  transcrição do Agente Mentor ignora o evento `running`.
+- **Saída ao vivo só com o andamento:** na conferência de desvios, as chamadas de modelo (nota e explicação) usam
+  `progressOnly` (`SentinelCall`): a Saída da IA recebe só o título do passo e o modelo (`stepProgress`), sem as
+  respostas por trecho, que ficam só na aba Sentinela. Mesas gravadas antes: o texto dos turnos `sentinel_review`
+  (marcado `sentinelReview` na timeline) é exibido com `hideModelBlocks`, que tira os blocos de 4 crases com a resposta
+  bruta. A triagem do plano continua mostrando o texto ao vivo (P2).
+- **Motivo sem o caminho da regra:** `ownerFacingReason` tira o caminho de "Caminho que sempre exige o dono (<glob>)"
+  nos cards de desvio, em "Previstos no plano" e na Revisão humana da mesa; o motivo gravado não muda (a tabela do PR
+  e o planejador continuam com ele).
+- **P1 — Revisão humana na mesa:** vira o card curto (`HumanReviewSummaryCard`: Trechos para ler, Desvios aprovados,
+  Desvios sinalizados, Maior nota e "Ver no Sentinela"), num invólucro `shrink-0`, **só com a aba Saída da IA
+  aberta**; a lista completa fica só na aba Sentinela. Aprovado (`HumanReviewItem.approved`) é só o desvio que o dono
+  manteve ou que veio de uma aprovação anterior (`carried`); o resto aparece como **"desvio sinalizado"** (ex.: modo
+  Só sinalizar). O atalho leva à conferência **concluída** mais recente (`humanReviewSourceId`), de onde vem a lista —
+  nunca a uma tentativa posterior que falhou.
 - **P2 — decisões do plano** na Saída da IA continuam como antes (cards interativos).
 - **P3 — a tabela "Revisão humana" da descrição do PR** continua com Arquivo, Linhas, Nota e Motivo
   (`humanReviewPrSection`); `HumanReviewItem` guarda `file`/`lines` só para ela e leva `explanation` para a mesa.
@@ -507,7 +524,7 @@ revisa por arquivo/linha. Só apresentação: notas, limiares, quais trechos pau
 - **Aba Sentinela em linguagem natural:** cards "Desvio i de N"; "Previstos no plano, com nota alta" com a nota e o
   motivo; "Não avaliados" numa frase com contagens (`unreviewedSentence`: "N trecho(s) ficaram sem nota e M
   arquivo(s) não puderam ser lidos; confira no PR."); Revisão humana com a nota, o selo ("desvio aprovado" /
-  "previsto no plano") e "A implementação fez… Efeito: …" (ou o motivo, sem explicação).
+  "desvio sinalizado" / "previsto no plano") e "A implementação fez… Efeito: …" (ou o motivo, sem explicação).
 - **Rolagem:** sem o bloco sem limite fora das abas, Plano e Saída da IA rolam dentro do próprio painel. A faixa de
   abas (`WorkbenchTabs`) passou a trazer a aba ativa à vista só na horizontal (`revealScrollLeft` + `scrollTo` na
   própria faixa): o `scrollIntoView` também rolava a mesa e a página na vertical.

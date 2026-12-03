@@ -188,6 +188,8 @@ function blocksOf(events: readonly TranscriptEvent[]): Block[] {
                 blocks.push({ kind: "verdict", keep: true, text: `[Agente Sentinela · triagem do plano v${str(event.planVersion)}: ${str(event.total)} decisão(ões) do dono, ${str(event.pending)} sem resposta]` })
                 break
             case "sentinel-deviations":
+                // O evento do início da rodada (OPE-249) só abre o card na tela: a lição usa o do fim.
+                if (event.running) break
                 blocks.push({ kind: "verdict", keep: true, text: `[Agente Sentinela · conferência de desvios: ${str(event.deviations)} desvio(s), ${str(event.flagged)} trecho(s) sinalizado(s)]` })
                 break
             default:

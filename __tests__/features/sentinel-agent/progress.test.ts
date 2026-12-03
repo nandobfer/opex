@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, deviationSummary, explanationMissingNote, implementBlock, joinNotes, unreviewedSentence } from '@/features/sentinel-agent/progress'
+import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, deviationSummary, explanationMissingNote, implementBlock, joinNotes, ownerFacingReason, unreviewedSentence } from '@/features/sentinel-agent/progress'
 import { reuseDecisions } from '@/features/sentinel-agent/reuse'
 import { decisionsFeedback, deviationsFeedback, humanReviewItems, humanReviewPrSection, parseCards, parseSplit } from '@/features/sentinel-agent/prompt'
 import { sentinelCanApply, sentinelCanRetriage, sentinelImplementBlockReason } from '@/features/sentinel-agent/workbench-gate'
@@ -171,6 +171,20 @@ describe('OPE-249: resumo da conferência para o card curto da Saída da IA', ()
   })
   it('sem nenhum trecho com nota, a maior nota é nula', () => {
     expect(deviationSummary([hunk({ score: null, cls: 'ok' })]).topScore).toBeNull()
+  })
+  it('F3: o motivo de um trecho forçado por caminho perde o caminho da regra na tela; os outros motivos não mudam', () => {
+    expect(ownerFacingReason('Caminho que sempre exige o dono (src/lib/auth/**)')).toBe('Caminho que sempre exige o dono')
+    expect(ownerFacingReason('Caminho que sempre exige o dono (src/a (b).ts) · Muda o acesso')).toBe('Caminho que sempre exige o dono · Muda o acesso')
+    expect(ownerFacingReason('Muda o acesso')).toBe('Muda o acesso')
+    expect(ownerFacingReason(null)).toBeNull()
+  })
+  it('F4: Revisão humana só marca como aprovado o desvio mantido pelo dono ou reaproveitado', () => {
+    const items = humanReviewItems([
+      hunk({ id: 'H1', cls: 'deviation', score: 99, answer: { answer: 'keep', text: null, answeredAt: 'x' } }),
+      hunk({ id: 'H2', cls: 'deviation', score: 98, answer: null }),
+      hunk({ id: 'H3', cls: 'carried', score: 97 }),
+    ], 70)
+    expect(items.map((entry) => [entry.score, entry.deviation, entry.approved])).toEqual([[99, true, true], [98, true, false], [97, true, true]])
   })
   it('o que ficou sem avaliar vira uma frase sem nome de arquivo', () => {
     expect(unreviewedSentence(0, 0)).toBeNull()
