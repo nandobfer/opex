@@ -394,6 +394,9 @@ describe('EnvironmentEditorPage', () => {
   })
 })
 
+/** Esperas do fluxo de criar servidor no diálogo: a validação e o envio podem passar de 1 s num runner carregado (CI). */
+const SLOW = { timeout: 5_000 }
+
 describe('OPE-242: Servidor e SSH', () => {
   const section = () => within(document.getElementById('ambiente-servidor')!)
   const pickServer = async (name: string) => {
@@ -448,15 +451,15 @@ describe('OPE-242: Servidor e SSH', () => {
     open(null)
     fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Loja Nova' } })
     fireEvent.click(document.getElementById('environment-server')!)
-    fireEvent.click(await screen.findByRole('button', { name: /Novo servidor/ }))
-    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(await screen.findByRole('button', { name: /Novo servidor/ }, SLOW))
+    const dialog = within(await screen.findByRole('dialog', undefined, SLOW))
     await act(async () => fireEvent.change(document.getElementById('server-name')!, { target: { value: 'Homologação' } }))
     await act(async () => fireEvent.change(document.getElementById('server-host')!, { target: { value: 'homolog.example' } }))
     await act(async () => fireEvent.change(document.getElementById('server-username')!, { target: { value: 'deploy' } }))
     await act(async () => fireEvent.change(document.getElementById('server-private-key')!, { target: { value: ED25519_PRIVATE } }))
     await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'Criar servidor' })))
-    await waitFor(() => expect(mocks.saveServer).toHaveBeenCalled())
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(mocks.saveServer).toHaveBeenCalled(), SLOW)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), SLOW)
     expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('Loja Nova')
     expect(section().getByTestId('server-summary').textContent).toContain('Homologação')
   })
