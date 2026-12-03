@@ -30,8 +30,8 @@ Feature `secretary-agent` em `ai_feature_settings` (`loadFeature`/`persistFeatur
 `withSecretaryDefaults`). O mesmo schema (`secretarySettingsSchema`) valida a tela e a rota.
 
 1. **Provedor e modelo** (`SecretaryModelCard`, que envolve o `ProviderModelCard` e grava o provedor escolhido,
-   limpando o modelo e a variante): só `OPEX_PROVIDER_IDS` (inferência por API com ferramentas, sem o OpenCode de
-   sessão). O mesmo cartão serve ao Modelo de mídia, ao Modelo da análise e a quem decide o assunto.
+   limpando o modelo e a variante): só `OPEX_PROVIDER_IDS` e os provedores customizados (inferência por API com
+   ferramentas, sem o OpenCode de sessão; lista compartilhada `provider-choices.ts`, papel `apiText`, OPE-250). O mesmo cartão serve ao Modelo de mídia, ao Modelo da análise e a quem decide o assunto.
 2. **Ligar/desligar**. Ligado exige provedor, modelo e instância.
 3. **Instância** do WhatsApp (da integração Evolution API).
 4. **Modo** (`OptionTabs`): **Responder** (envia sozinho) ou **Só observar** (aprende e registra, sem enviar nem
@@ -79,7 +79,8 @@ Validação: "Só os escolhidos" exige ao menos uma conversa e "Só os assuntos 
   responder a"; tipos de conversa e menção são mantidos; o assunto "nunca" vira o assunto bloqueado "Assunto
   bloqueado" e o "sempre" vira o assunto liberado "Assunto liberado" **mantendo "Qualquer assunto"** (o agente não
   fica mudo). O efeito antigo de o assunto "sempre" responder quem estava fora deixou de existir.
-- **Quem decide o assunto** (`decision.model`): "Mesmo do agente", outro modelo de texto (`OPEX_PROVIDER_IDS`) ou o
+- **Quem decide o assunto** (`decision.model`): "Mesmo do agente", outro modelo de texto (`OPEX_PROVIDER_IDS` ou um provedor
+  customizado, papel `decision` da lista compartilhada, aceito também no schema e nas ferramentas, OPE-250) ou o
   **JEV** (`decideSubject`). Só é chamado quando há assunto bloqueado ou "Só os assuntos liberados" e quem enviou
   passou na etapa 1. Com modelo de texto: saída estruturada com os ids que bateram, o tópico e o motivo. Com o JEV:
   uma pergunta `noul` por assunto (estado: a mensagem e as 5 anteriores), faixas sim ≥ 70%, não ≤ 30%, incerto no

@@ -10,7 +10,8 @@ import { getAiProvider, type AiProviderStatusDto } from "@nandobfer/integracoes/
 import { useAiModels } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
 import { AiProviderTabs } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/AiProviderTabs"
 import { ModelPickerField, VariantSelectField } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/ModelFields"
-import { isOpexProviderId, OPEX_PROVIDER_IDS, type OpexProviderId } from "../../constants"
+import { apiTextProviderChoices, statusesFor } from "@/features/ai/provider-choices"
+import type { OpexProviderId } from "../../constants"
 import type { OpexAgentSettings } from "../../schemas"
 import { TemperatureInput } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/TemperatureInput"
 
@@ -33,7 +34,7 @@ export function OpexModelCard({ form, target, providers, title, description }: O
     const models = useAiModels(provider)
     const model = models.data?.find((item) => item.id === modelId)
     const def = provider ? getAiProvider(provider) : null
-    const options = providers.filter((item) => isOpexProviderId(item.id))
+    const options = statusesFor("apiText", providers)
     const id = (field: string) => `opex-${target}-${field}`
 
     const changeProvider = (next: string) => {
@@ -55,11 +56,11 @@ export function OpexModelCard({ form, target, providers, title, description }: O
                     <AiProviderTabs
                         id={id("provider")}
                         providers={options}
-                        allowed={OPEX_PROVIDER_IDS}
+                        allowed={apiTextProviderChoices(options)}
                         extraOptions={target === "title" ? [{ value: SAME_AS_MAIN, label: "Mesmo do agente" }] : []}
                         value={provider ?? (target === "title" ? SAME_AS_MAIN : "")}
                         onChange={changeProvider}
-                        emptyText="Nenhum provedor conectado: configure e teste Gemini, Anthropic, OpenAI, DeepSeek, OpenCode Go ou Command Code na aba Provedores."
+                        emptyText="Nenhum provedor conectado: configure e teste Gemini, Anthropic, OpenAI, DeepSeek, OpenCode Go, Command Code, Vercel AI Gateway ou um provedor customizado em Provedores de IA."
                     />
                     <p className="text-xs text-muted-foreground">O OpenCode não aparece: ele não aceita as ferramentas do app.</p>
                 </Field>

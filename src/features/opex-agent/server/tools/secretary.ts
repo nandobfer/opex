@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { DomainError } from "@/lib/api/route"
-import { getAiProvider } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { getAiProvider, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { SECRETARY_MODE_LABELS, SECRETARY_MODES } from "@/features/secretary-agent/constants"
 import { DECISION_PROVIDER_IDS, noticeAnswerSchema } from "@/features/secretary-agent/schemas"
 import { applyAudiencePatch, applyGeneralPatch, removeSubject, SUBJECT_LIST_LABELS, upsertSubject, type GeneralPatch, type SecondaryModelInput } from "@/features/secretary-agent/settings-patch"
@@ -39,11 +39,11 @@ const NAMES_RULE = "Fale com o dono sempre pelos nomes (provedor, modelo, instâ
 const conversation = z.string().trim().min(1).max(120).describe("Conversa pelo nome do contato/grupo ou pelo número (veja find_secretary_conversations)")
 const conversations = z.array(conversation).max(50).optional()
 const providerName = (id: string) => getAiProvider(id as (typeof OPEX_PROVIDER_IDS)[number]).name
-const secondaryModel = (providers: readonly [string, ...string[]], label: string) =>
+const secondaryModel = (providers: readonly [AiProviderId, ...AiProviderId[]], label: string) =>
     z
         .object({
             sameAsAgent: z.boolean().describe('true = "Mesmo do agente"'),
-            provider: z.enum(providers).optional().describe("Provedor (obrigatório com sameAsAgent=false)"),
+            provider: aiProviderIdIn(providers).optional().describe("Provedor, fixo ou customizado `custom-<slug>` (obrigatório com sameAsAgent=false)"),
             model: z.string().trim().min(1).max(200).optional().describe("Modelo: identificador ou nome do catálogo (list_secretary_model_options)"),
             variant: z.string().trim().min(1).max(60).nullish(),
         })
@@ -79,7 +79,7 @@ export const secretaryTools = [
         description: "Provedores aceitos num papel do Secretário (com configurado/conectado) e, informando o provedor, os modelos do catálogo (identificador, nome e variantes). O JEV só vale em quem decide o assunto.",
         input: z.object({
             role: z.enum(["main", "media", "analysis", "decision"]).default("main").describe("main = agente; media = mídia; analysis = análise; decision = quem decide o assunto"),
-            provider: z.enum(DECISION_PROVIDER_IDS).optional(),
+            provider: aiProviderIdIn(DECISION_PROVIDER_IDS).optional(),
         }),
         execute: async (input) => secretaryModelOptions(input.role, input.provider),
     }),

@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { OPEX_PROVIDER_IDS } from "@/features/opex-agent/constants"
+import { DECISION_FIXED_PROVIDER_IDS } from "@/features/ai/provider-choices"
 import { csvList, isoDate, pageQuery } from "@/lib/list/query"
 import { SECRETARY_DECISIONS, SECRETARY_DEFAULTS, SECRETARY_MODES } from "./constants"
 import { needsPrice, priceKey } from "./cost"
@@ -33,9 +34,10 @@ export const secondaryModelSchema = z.object({
 export type SecretarySecondaryModel = z.infer<typeof secondaryModelSchema>
 
 /** Provedores de quem decide o assunto: os de texto do Agente Opex e o JEV (decisão tipada, sem gerar texto). */
-export const DECISION_PROVIDER_IDS = [...OPEX_PROVIDER_IDS, "jev"] as const
-export type SecretaryDecisionProvider = (typeof DECISION_PROVIDER_IDS)[number]
-export const decisionModelSchema = secondaryModelSchema.extend({ provider: z.enum(DECISION_PROVIDER_IDS).nullable() })
+export const DECISION_PROVIDER_IDS = DECISION_FIXED_PROVIDER_IDS
+export type SecretaryDecisionProvider = (typeof DECISION_PROVIDER_IDS)[number] | `custom-${string}`
+/** Os provedores customizados (`custom-<slug>`) também decidem, como modelo de texto (OPE-250). */
+export const decisionModelSchema = secondaryModelSchema.extend({ provider: aiProviderIdIn(DECISION_PROVIDER_IDS).nullable() })
 export type SecretaryDecisionModel = z.infer<typeof decisionModelSchema>
 
 export const tokenPriceSchema = z.object({

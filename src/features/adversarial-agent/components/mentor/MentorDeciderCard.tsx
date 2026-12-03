@@ -5,7 +5,8 @@ import { Controller, type UseFormReturn } from "react-hook-form"
 import { BookmarkCheck, BookmarkX } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Slider } from "@/components/ui/slider"
-import { AI_PROVIDER_IDS, type AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import type { AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { anyProviderChoices } from "@/features/ai/provider-choices"
 import { MENTOR_LEVEL_DEFS, MENTOR_LEVELS } from "../../mentor/constants"
 import type { MentorSettings } from "../../mentor/schemas"
 import { MentorModelFields } from "./MentorModelFields"
@@ -22,7 +23,7 @@ export function MentorDeciderCard({ form, providers }: { form: UseFormReturn<Men
                 <CardDescription>O decisor dá uma nota de 0 a 100% para &ldquo;este caso deve virar regra permanente do revisor ou do desenvolvedor?&rdquo;. Com o JEV, é a probabilidade da resposta estruturada; com um provedor de texto, a nota que ele devolve. Só segue para o Triador e o redator a partir do limiar do nível.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
-                <MentorModelFields form={form} part="decider" providerIds={AI_PROVIDER_IDS} providers={providers} />
+                <MentorModelFields form={form} part="decider" providerIds={anyProviderChoices(providers)} providers={providers} />
                 <Controller
                     control={form.control}
                     name="level"

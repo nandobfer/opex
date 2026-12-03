@@ -278,6 +278,29 @@ describe('consulta e alteração', () => {
     await expect(run('list_secretary_model_options', { role: 'media', provider: 'jev' })).rejects.toThrow('não é aceito para a mídia')
   })
 
+  it('regressão OPE-250: o provedor customizado vale no agente, na mídia e em quem decide; o OpenCode continua recusado', async () => {
+    mocks.statuses.mockResolvedValue([
+      { id: 'opencode-go', name: 'OpenCode Go', configured: true, connected: true },
+      { id: 'opencode', name: 'OpenCode', configured: true, connected: true },
+      { id: 'jev', name: 'JEV', configured: true, connected: true },
+      { id: 'custom-groq', name: 'Groq', configured: true, connected: true },
+    ])
+    const main = (await run('list_secretary_model_options', {})) as { providers: { provider: string }[] }
+    expect(main.providers.map((item) => item.provider)).toEqual(['opencode-go', 'custom-groq'])
+    const decision = (await run('list_secretary_model_options', { role: 'decision' })) as { providers: { provider: string }[] }
+    expect(decision.providers.map((item) => item.provider)).toEqual(['opencode-go', 'jev', 'custom-groq'])
+    mocks.store = configured
+    await run('update_secretary_settings', {
+      mediaModel: { sameAsAgent: false, provider: 'custom-groq', model: 'Kimi K2' },
+      decisionModel: { sameAsAgent: false, provider: 'custom-groq', model: 'kimi-k2' },
+    })
+    const saved = mocks.store as typeof configured
+    expect(saved.media.model).toMatchObject({ sameAsAgent: false, provider: 'custom-groq', model: 'kimi-k2' })
+    expect(saved.decision.model).toMatchObject({ sameAsAgent: false, provider: 'custom-groq', model: 'kimi-k2' })
+    expect(() => run('list_secretary_model_options', { role: 'main', provider: 'opencode' })).toThrow('Provedor de IA inválido')
+    await expect(run('list_secretary_model_options', { role: 'media', provider: 'jev' })).rejects.toThrow('não é aceito para a mídia')
+  })
+
   it('find_secretary_conversations: busca pelo nome com estado e listas, sem JID', async () => {
     mocks.store = { ...configured, criteria: { ...configured.criteria, audience: { ...configured.criteria.audience, blocked: [grupo] } } }
     const all = (await run('find_secretary_conversations', {})) as { total: number }

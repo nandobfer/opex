@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ProviderModelCard } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard"
 import { useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
-import { AI_TEXT_PROVIDER_IDS, type AiTextProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import type { AiTextProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { statusesFor } from "@/features/ai/provider-choices"
 import { DEFAULT_ROUTINE_AGENT_SETTINGS, routineAgentSettingsSchema, type RoutineAgentSettingsInput } from "../../schemas"
 import { useRoutineAgentSettings, useSaveRoutineAgentSettings } from "../../hooks/useRoutineAgents"
 
@@ -25,7 +26,7 @@ export function RoutineProvisioningModelCard() {
     const query = useRoutineAgentSettings()
     const save = useSaveRoutineAgentSettings()
     const { providers: all } = useAiProviderStatuses()
-    const providers = all.filter((item) => (AI_TEXT_PROVIDER_IDS as readonly string[]).includes(item.id))
+    const providers = statusesFor("text", all)
     const form = useForm<RoutineAgentSettingsInput>({ resolver: zodResolver(routineAgentSettingsSchema), mode: "onChange", defaultValues: DEFAULT_ROUTINE_AGENT_SETTINGS })
     useEffect(() => {
         if (query.data) form.reset(query.data)

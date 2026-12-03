@@ -115,7 +115,8 @@ sair com um diagrama da prévia: o último plano era só a rodada "ChunkLoadErro
 ## Provedor (`settings.provider`)
 
 O arquiteto aceita qualquer provedor de texto do app (`AI_TEXT_PROVIDER_IDS`: OpenCode, Gemini,
-Anthropic, OpenAI e DeepSeek; o JEV fica de fora). O padrão é o **OpenCode**, e toda configuração
+Anthropic, OpenAI, DeepSeek, OpenCode Go, Command Code e Vercel AI Gateway, mais os provedores customizados pela lista
+compartilhada `provider-choices.ts`, OPE-250; o JEV fica de fora). O padrão é o **OpenCode**, e toda configuração
 salva antes da escolha carrega como OpenCode (`withDefaults`). Provedor fora da lista é recusado
 pelo schema com a lista dos válidos.
 

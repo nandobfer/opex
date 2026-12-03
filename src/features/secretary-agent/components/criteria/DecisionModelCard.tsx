@@ -3,7 +3,7 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
-import { DECISION_PROVIDER_IDS } from "../../schemas"
+import { statusesFor } from "@/features/ai/provider-choices"
 import type { SecretaryForm } from "../SecretaryAgentTab"
 import { SecretaryModelCard } from "../SecretaryModelCard"
 
@@ -12,7 +12,7 @@ import { SecretaryModelCard } from "../SecretaryModelCard"
  * Só é chamado quando há assunto bloqueado ou "Só os assuntos liberados", e quem enviou passou na etapa 1.
  */
 export function DecisionModelCard({ form }: { form: SecretaryForm }) {
-    const providers = useAiProviderStatuses(true).providers.filter((item) => (DECISION_PROVIDER_IDS as readonly string[]).includes(item.id))
+    const providers = statusesFor("decision", useAiProviderStatuses(true).providers)
     const same = form.watch("decision.model.sameAsAgent")
     const provider = form.watch("decision.model.provider")
     return <Card>
