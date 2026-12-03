@@ -34,7 +34,7 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   - `config-map.ts`: `IntegrationConfigMap` (valores resolvidos tipados por id).
 - **Comuns da biblioteca**: Pusher, API interna, Crons, GitHub, Provedores de IA (`ai_providers`: 9 provedores com o
   Vercel AI Gateway, provedores customizados, PTAX e models.dev) e Agentes (`ai`, só as abas dos agentes do app; OPE-230),
-  SMTP, Storage S3 e Gotenberg (PDF) (OPE-217; lib `v0.24.0` desde a OPE-240, ver "Versão da biblioteca"). **Do Opex**
+  SMTP, Storage S3 e Gotenberg (PDF) (OPE-217; lib `v0.24.1` desde a OPE-250, ver "Versão da biblioteca"). **Do Opex**
   (`src/features/integrations/adapters/`): Clientes (`orcamentos`), Builder Machine, Engramind, Evolution API e Google Drive (em
   desenvolvimento); e as **extensões** das comuns: rotas do GitHub (vínculos, mapeamento, sincronização),
   tokens e escopos da API interna, todas as rotinas do Opex nos Crons (abas **Jobs** e **Observações** do
@@ -61,6 +61,9 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   customizado), que descem as ações para baixo do título quando o card é estreito (container query `@md`, gerada pelo
   `@source` do `dist` no `globals.css`). A lib passou a depender de `sanitize-html` (Node ≥ 22.12; a imagem
   `node:22-alpine` e o CI atendem). Pacote por tag Git não passa pela idade mínima de release do pnpm.
+  - OPE-250: `v0.24.0` → `v0.24.1` (commit `3e44a38e`, publicado direto na `main` da lib com autorização do dono): só a
+    correção do link dos provedores customizados na lista de Provedores de IA (`AiProvidersTab` usa o `path` do
+    servidor; ver `ai.md`, "Provedor customizado"). Sem migração e sem mudança de API.
 - **Módulos da biblioteca não adotados** (avaliados na OPE-240 com o dono; adoção é tarefa própria):
 
   | Módulo | Motivo |

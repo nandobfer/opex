@@ -9,9 +9,12 @@ const mocks = vi.hoisted(() => ({
     redirect: vi.fn((to: string) => {
         throw new Error(`NEXT_REDIRECT ${to}`)
     }),
+    getDefinition: vi.fn<(id: string) => Promise<{ id: string; path?: string } | undefined>>(async () => undefined),
 }))
 
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: mocks.redirect }))
+vi.mock("@/lib/integrations/runtime", () => ({}))
+vi.mock("@nandobfer/integracoes/server", () => ({ getDefinition: mocks.getDefinition }))
 vi.mock("@/features/integrations/components/IntegrationsCentralPage", () => ({
     IntegrationsCentralPage: ({ slug }: { slug: string[] }) => <div data-testid="central">{slug.join("/") || "(lista)"}</div>,
 }))
@@ -88,5 +91,19 @@ describe("página catch-all das integrações", () => {
 
     it("caminho desconhecido cai no 404", async () => {
         await expect(open(["nao-existe"])).rejects.toThrow("NEXT_NOT_FOUND")
+    })
+})
+
+/**
+ * OPE-250: o provedor customizado (`ai_custom_<slug>`, filho dinâmico de `ai_providers`) fica em
+ * `/integracoes/provedores-ia/custom-<slug>`, atendido pelo hub sem consultar o banco. O redirecionamento do id na raiz
+ * (`/integracoes/ai_custom_<slug>`) é coberto com o runtime real em `custom-provider-page-redirect.test.ts`.
+ */
+describe("página catch-all: provedores de IA customizados (OPE-250)", () => {
+    it("/integracoes/provedores-ia/custom-<slug> é atendido pela central (hub ai_providers), sem consultar a central dinâmica", async () => {
+        expect(integrationsRegistry.match(["provedores-ia", "custom-groq"])).toEqual({ kind: "integration", id: "ai_providers", rest: ["custom-groq"] })
+        await open(["provedores-ia", "custom-groq"], { aba: "modelos" })
+        expect(screen.getByTestId("central").textContent).toBe("provedores-ia/custom-groq")
+        expect(mocks.getDefinition).not.toHaveBeenCalled()
     })
 })
