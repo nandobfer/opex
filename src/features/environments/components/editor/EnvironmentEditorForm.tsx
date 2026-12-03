@@ -63,7 +63,7 @@ export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts, listS
     const serverItems = servers.data ?? []
     const chosen = serverId ? serverItems.find((item) => item.id === serverId) : serverItems.find((item) => item.isDefault)
     const remote = Boolean(serverId && chosen && !chosen.isDefault)
-    const deployedServerId = env?.deployedOn ? (env.deployedOn.serverId ?? null) : null
+    const deployedServerId = env?.originServerId ?? (env?.deployedOn ? (env.deployedOn.serverId ?? null) : null)
     const deployedServerName = env?.deployedOn ? ((deployedServerId ? serverItems.find((item) => item.id === deployedServerId) : serverItems.find((item) => item.isDefault))?.name ?? null) : null
     const chooseCreated = (server: EnvironmentServerDto) => {
         form.setValue("serverId", server.isDefault ? null : server.id, { shouldDirty: true, shouldValidate: true })

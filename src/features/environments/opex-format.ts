@@ -76,7 +76,7 @@ export function environmentRow(env: EnvironmentDto) {
         origem: sourceLabel(env.source),
         // Servidor do ambiente (OPE-242): o nome e o id (nunca host nem credenciais).
         servidor: { id: env.serverId, nome: env.serverName },
-        ...(env.serverChangePending ? { trocaDeServidorPendente: true } : {}),
+        ...(env.serverChangePending ? { trocaDeServidorPendente: true, servidorDeOrigem: env.originServerId ?? null } : {}),
         ...(env.source.kind === "central" ? { codigo: env.codeDelivery === "clone" ? "clonado" : "transferido" } : {}),
         ...(env.source.kind === "managed" && env.deployedOn ? { composeImplantado: env.deployedComposeVersion ? `v${env.deployedComposeVersion}` : null } : {}),
         ...(composeNotDeployed(env) ? { composeNaoImplantado: true } : {}),

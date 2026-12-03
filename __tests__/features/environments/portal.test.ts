@@ -91,6 +91,7 @@ describe('ambientes no portal do cliente', () => {
       deployedVersion: '1.2.0',
       services: [{ service: 'app', state: 'running', status: 'Up 2 hours', version: '1.2.0', listen: [{ container: 3000, protocol: 'tcp', published: 8080, hostIp: null, reach: 'link' }] }],
       portLinkHost: '189.24.7.73',
+      portLinks: true,
       lastDeploy: { status: 'success', startedAt: '2026-10-01T10:00:00.000Z', finishedAt: '2026-10-01T10:02:00.000Z', durationMs: 120000, version: '1.2.0' },
       deploying: false,
       blockedReason: null,
@@ -182,20 +183,37 @@ describe('menu do portal', () => {
 })
 
 describe('OPE-242: servidor no portal', () => {
-  const remoteView = (available: boolean) => ({ status: { id: 'a'.repeat(24), name: 'Produção', available, linkHost: 'prod.example' } })
+  /** A visão do servidor como a lista monta (serverDocStatus/settingsOfDoc reais) a partir de um cadastro realista. */
+  const serverDoc = (portLinkHost: string) => ({ _id: 'a'.repeat(24), kind: 'custom', name: 'Produção', host: '10.20.30.40', port: 2222, username: 'deploy', authKind: 'key', privateKey: { v: 1, c: 'k' }, hostFingerprint: 'SHA256:segredo-da-identidade', hostKeyMismatch: null, settings: { baseDir: 'opex-envs', registryPort: 5050, keepTags: 5, portLinkHost } })
+  const remoteView = async (available: boolean, portLinkHost = '') => {
+    const { serverDocStatus, settingsOfDoc } = await import('@/features/environments/server/access')
+    const doc = serverDoc(portLinkHost) as unknown as Parameters<typeof serverDocStatus>[0]
+    return { status: { ...serverDocStatus(doc), available }, server: { settings: settingsOfDoc(doc) } }
+  }
 
-  it('o card mostra só o nome do servidor; o host vai apenas no link das portas; nada de conexão nem serverId', async () => {
-    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção', serverId: 'a'.repeat(24) })), access: { serverAvailable: true }, serverOf: () => remoteView(true) }))
+  it('F7: remoto sem endereço dos links: sem link e o host SSH nunca vai ao portal; só o nome do servidor', async () => {
+    const view = await remoteView(true)
+    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção', serverId: 'a'.repeat(24) })), access: { serverAvailable: true }, serverOf: () => view }))
     const [item] = await listPortalEnvironments(client)
-    expect(item).toMatchObject({ serverName: 'Produção', portLinkHost: 'prod.example', blockedReason: null })
+    expect(item).toMatchObject({ serverName: 'Produção', portLinkHost: null, portLinks: false, blockedReason: null })
     const json = JSON.stringify(item)
-    for (const leak of ['serverId', 'username', 'deploy@', 'fingerprint', '"port"']) expect(json).not.toContain(leak)
+    for (const leak of ['10.20.30.40', 'serverId', 'username', 'deploy@', 'SHA256', '2222', '"port"']) expect(json).not.toContain(leak)
+  })
+
+  it('F7: remoto com endereço dos links configurado: o link usa só ele', async () => {
+    const view = await remoteView(true, 'loja.example.com')
+    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção' })), access: { serverAvailable: true }, serverOf: () => view }))
+    const [item] = await listPortalEnvironments(client)
+    expect(item).toMatchObject({ portLinkHost: 'loja.example.com', portLinks: true })
+    expect(JSON.stringify(item)).not.toContain('10.20.30.40')
   })
 
   it('servidor do ambiente fora do ar ou troca de servidor pendente: motivo neutro', async () => {
-    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção' })), access: { serverAvailable: true }, serverOf: () => remoteView(false) }))
+    const offline = await remoteView(false)
+    const online = await remoteView(true)
+    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção' })), access: { serverAvailable: true }, serverOf: () => offline }))
     expect((await listPortalEnvironments(client))[0]!.blockedReason).toBe(PORTAL_SERVER_UNAVAILABLE)
-    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção', serverChangePending: true })), access: { serverAvailable: true }, serverOf: () => remoteView(true) }))
+    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção', serverChangePending: true })), access: { serverAvailable: true }, serverOf: () => online }))
     expect((await listPortalEnvironments(client))[0]!.blockedReason).toMatch(/mudança de servidor pendente/)
   })
 

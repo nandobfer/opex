@@ -163,9 +163,9 @@ export function EnvironmentCard({
                 fromName={deployedServerName ?? "o servidor atual"}
                 pending={action.isPending}
                 onClose={() => setServerChange(false)}
-                onConfirm={({ ref, originCleanup }) => {
+                onConfirm={(confirmation) => {
                     setServerChange(false)
-                    run({ action: "deploy", ref, originCleanup })
+                    run({ action: "deploy", ...confirmation })
                 }}
             />
         </>

@@ -72,6 +72,29 @@ export const overrideCheckCommand = (plan: ComposePlan, target: DockerTarget) =>
 export const startCommand = (plan: ComposePlan, target: DockerTarget) => composeCommand(plan, target, `up -d --no-build ${servicesArg(plan)}`.trim())
 export const downCommand = (plan: ComposePlan, target: DockerTarget, volumes = false) => composeCommand(plan, target, `down --remove-orphans${volumes ? " -v" : ""}`)
 export const restartCommand = (plan: ComposePlan, target: DockerTarget) => composeCommand(plan, target, `restart ${servicesArg(plan)}`.trim())
+
+/** Linha com a pasta esperada do projeto na saída de `composeOwnersCommand`. */
+export const OWNER_WANT = "@@opex-want"
+
+/**
+ * Dono do projeto do Compose com o nome do ambiente no Docker do destino (OPE-242, F4): imprime a pasta esperada (a do
+ * ambiente) e a pasta (`working_dir` do Compose) de cada container que já usa esse nome. Só Docker do servidor.
+ */
+export function composeOwnersCommand(plan: Pick<ComposePlan, "projectName" | "dir">): string {
+    return [`printf '%s %s\\n' ${OWNER_WANT} ${plan.dir}`, `docker ps -a --filter ${quote(`label=${COMPOSE_LABELS.project}=${plan.projectName}`)} --format ${quote(`{{.Label "${COMPOSE_LABELS.workingDir}"}}`)} | LC_ALL=C sort -u`].join("; ")
+}
+
+/** Pastas de projetos de mesmo nome que não são a do ambiente (`[]` = livre ou já dele). */
+export function foreignComposeOwners(output: string): string[] {
+    const lines = output.split("\n").map((line) => line.replace(/\r$/, ""))
+    const want = lines.find((line) => line.startsWith(`${OWNER_WANT} `))?.slice(OWNER_WANT.length + 1).replace(/\/+$/, "") ?? null
+    return lines
+        .filter((line) => !line.startsWith(OWNER_WANT) && line.trim() !== "")
+        .map((line) => line.trim().replace(/\/+$/, ""))
+        .filter((dir) => dir !== want)
+        .map((dir) => (dir === "<no value>" ? "pasta desconhecida" : dir))
+        .filter((dir, index, all) => all.indexOf(dir) === index)
+}
 /** Imprime `present` quando todas as imagens existem no Docker da máquina (`missing` senão). */
 export function imagesExistCommand(plan: Pick<ComposePlan, "filesOn">, target: DockerTarget, images: string[]): string {
     const inspect = `docker image inspect ${images.map(quote).join(" ")} > /dev/null 2>&1 && echo present || echo missing`
@@ -259,15 +282,25 @@ function resolveRefIn(dir: string, ref: string): string {
  * Clonar no servidor: a pasta do ambiente vira um repositório do GitHub (a primeira vez com `init` + `remote add`, inclusive
  * quando a pasta veio de uma transferência), busca a ref com a credencial do Opex e faz `checkout --detach -f` (os arquivos
  * não rastreados que o Opex gera ficam). Imprime o commit.
+ *
+ * Inventário do código instalado (o mesmo manifesto do Transferir): antes do checkout, os arquivos do manifesto anterior
+ * que não estão no commit novo saem (vindos de uma transferência, o git não os conhece); depois, o manifesto passa a ser
+ * os arquivos rastreados do commit. Assim trocar de modo nunca deixa arquivos de uma ref anterior na pasta.
  */
-export function remoteCentralCloneCommand(settings: EnvironmentsSettings, slug: string, repoUrl: string, ref: string): string {
+export function remoteCentralCloneCommand(settings: EnvironmentsSettings, slug: string, repoUrl: string, ref: string, environmentId: string): string {
     const dir = envDir(settings, slug)
     return [
         `mkdir -p ${dir}`,
+        `s=${codeStore(environmentId)}`,
+        `d=${dir}`,
+        `mkdir -p "$s"`,
         `if [ -d ${dir}/.git ]; then git -C ${dir} remote set-url origin ${quote(repoUrl)} 2>/dev/null || git -C ${dir} remote add origin ${quote(repoUrl)}; else git -C ${dir} init -q && git -C ${dir} remote add origin ${quote(repoUrl)}; fi`,
         `GIT_TERMINAL_PROMPT=0 git -C ${dir} ${GIT_CREDENTIAL} fetch origin --prune --tags`,
         resolveRefIn(dir, ref),
+        `{ if [ -f "$s/files" ]; then git -C ${dir} -c core.quotePath=false ls-tree -r --name-only "$sha" | LC_ALL=C sort > "$s/files.new" && LC_ALL=C comm -23 "$s/files" "$s/files.new" | while IFS= read -r f; do rm -f "$d/$f"; done; rm -f "$s/files.new"; fi; }`,
         `git -C ${dir} checkout -q --detach -f "$sha"`,
+        `git -C ${dir} -c core.quotePath=false ls-files | LC_ALL=C sort > "$s/files"`,
+        `printf %s "$sha" > "$s/commit"`,
         `git -C ${dir} rev-parse --short=12 HEAD`,
     ].join(" && ")
 }
@@ -309,7 +342,11 @@ export function transferApplyCommand(settings: EnvironmentsSettings, slug: strin
         `[ -d "$s/incoming" ]`,
         `mkdir -p "$d"`,
         `(cd "$s/incoming" && find . \\( -type f -o -type l \\) -print | sed 's|^\\./||' | LC_ALL=C sort) > "$s/files.new"`,
+        // Sem manifesto mas com o código de um clone (troca de modo): o inventário são os arquivos rastreados por ele.
+        `{ if [ ! -f "$s/files" ] && [ -d "$d/.git" ]; then git -C "$d" -c core.quotePath=false ls-files | LC_ALL=C sort > "$s/files"; fi; }`,
         `if [ -f "$s/files" ]; then LC_ALL=C comm -23 "$s/files" "$s/files.new" | while IFS= read -r f; do rm -f "$d/$f"; done; fi`,
+        // O código agora é o transferido: o `.git` de um clone antigo (outro commit) não fica na pasta do build.
+        `rm -rf "$d/.git"`,
         `cp -a "$s/incoming/." "$d/"`,
         `mv "$s/files.new" "$s/files"`,
         `printf %s ${sha} > "$s/commit"`,
@@ -321,10 +358,19 @@ export function transferApplyCommand(settings: EnvironmentsSettings, slug: strin
 /**
  * Limpa a origem depois de um mover entre servidores com "Apagar na origem" (OPE-242): `down -v` (idempotente, mesmo com
  * a origem já derrubada), a pasta do ambiente (`removeFiles`) e as pastas só do Opex (cópias do último deploy e o
- * manifesto do código). Sai com o código do `down`.
+ * manifesto do código). Cada fase é conferida e o que ficou na origem é impresso; com a pasta não removida, as pastas
+ * auxiliares ficam (para repetir a limpeza). Sai com falha se qualquer fase falhar.
  */
-export function originCleanupCommand(input: { down: string; removeFiles: string; environmentId: string }): string {
-    return `${input.down}; rc=$?; ${input.removeFiles}; rm -rf ${deployedStore(input.environmentId)} ${codeStore(input.environmentId)}; exit $rc`
+export function originCleanupCommand(input: { down: string; removeFiles: string; environmentId: string; dir?: string }): string {
+    const aux = `${deployedStore(input.environmentId)} ${codeStore(input.environmentId)}`
+    // A remoção da pasta pode "passar" sem apagar (ex.: worktree com `|| rm -rf ...; true`): confere que ela sumiu.
+    const removed = input.dir ? `{ ${input.removeFiles}; } && [ ! -e ${input.dir} ]` : `{ ${input.removeFiles}; }`
+    return [
+        "rc=0",
+        `{ ${input.down}; } || { rc=1; echo "Ficou na origem: os containers e os volumes do projeto (o down -v falhou)."; }`,
+        `if ${removed}; then rm -rf ${aux} || { rc=1; echo "Ficou na origem: as cópias do último deploy e o manifesto do código (.opex)."; }; else rc=1; echo "Ficou na origem: a pasta do ambiente (sem permissão ou em uso); as cópias do Opex ficam para repetir a limpeza."; fi`,
+        "exit $rc",
+    ].join("; ")
 }
 
 /** Apaga a pasta do ambiente e o manifesto do código (Central num servidor remoto). */
@@ -540,7 +586,8 @@ const hostReads = (machine: Machine) => (machine === "pc" ? muxCommand(HOST_READ
 export function snapshotCommand(machine: Machine, context: string): string {
     const cli = docker(machine, context)
     return [
-        `${cli} ps -a --filter label=${COMPOSE_LABELS.project} --format ${quote(PS_FORMAT)}`,
+        // A leitura principal: se o `docker ps` falha (daemon parado, sem acesso ao socket), uma linha marcada diz por quê.
+        `{ ${cli} ps -a --filter label=${COMPOSE_LABELS.project} --format ${quote(PS_FORMAT)} 2>/tmp/.opex-ps-err.$$ || echo "${SNAPSHOT_PS_FAILED} $(tail -n 1 /tmp/.opex-ps-err.$$ 2>/dev/null)"; rm -f /tmp/.opex-ps-err.$$; }`,
         "echo ---",
         `${cli} stats --no-stream --format ${quote(`{{.Name}}${SEP}{{.CPUPerc}}${SEP}{{.MemUsage}}`)} 2>/dev/null`,
         "echo ---",
@@ -551,6 +598,16 @@ export function snapshotCommand(machine: Machine, context: string): string {
         `{ ${hostReads(machine)}; } 2>/dev/null`,
         "true",
     ].join("; ")
+}
+
+/** Marca da saída do snapshot quando o `docker ps` falhou (OPE-242). */
+export const SNAPSHOT_PS_FAILED = "@@opex-docker-ps-failed"
+
+/** O motivo da falha da leitura principal do Docker (`null` = leu). */
+export function snapshotFailure(output: string): string | null {
+    const line = output.split("\n").find((item) => item.startsWith(SNAPSHOT_PS_FAILED))
+    if (line === undefined) return null
+    return line.slice(SNAPSHOT_PS_FAILED.length).trim() || "o docker ps falhou"
 }
 
 export interface ComposeContainer {

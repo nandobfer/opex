@@ -53,8 +53,11 @@ function MoveDialogContent({ env, pcAvailable, pcReason, onClose, onStarted }: M
     const remote = Boolean(selected && !selected.isDefault)
     const options = machineOptions(pcAvailable, pcReason, { remote })
     const deployedId = env?.deployedOn ? resolvedId(env.deployedOn.serverId, items) : null
-    const from = items.find((server) => server.id === deployedId) ?? null
-    const serverChange = Boolean(env?.deployedOn && deployedId && target && deployedId !== target)
+    // A origem que o deploy retira (a mesma regra do servidor): a pendente de um mover que falhou ou onde está implantado.
+    const pendingId = env?.pendingOriginServerId ?? null
+    const originId = pendingId && pendingId !== target ? pendingId : deployedId && deployedId !== target ? deployedId : null
+    const from = items.find((server) => server.id === originId) ?? null
+    const serverChange = Boolean(originId && target)
     const adopted = env?.source.kind === "adopted"
     // Entre servidores, o aviso dos volumes fica na pergunta da origem (uma vez só).
     const warning = env ? moveWarning(env, runOn, { change: serverChange, from: from?.name, to: selected?.name, omitVolumes: serverChange }) : null
@@ -82,7 +85,8 @@ function MoveDialogContent({ env, pcAvailable, pcReason, onClose, onStarted }: M
                 runOn,
                 serverId: serverId ?? null,
                 ...(env.source.kind === "central" && remote ? { codeDelivery: delivery } : {}),
-                ...(serverChange && originCleanup ? { originCleanup } : {}),
+                // A escolha vale para a origem e o destino mostrados: o servidor confere antes de aceitar (F3).
+                ...(serverChange && originCleanup ? { originCleanup, expectedOriginServerId: originId, expectedServerId: target } : {}),
             },
             {
                 onSuccess: (result) => {

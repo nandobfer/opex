@@ -1,6 +1,7 @@
 import { dbConnect } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { logger } from "@/lib/logger"
+import { acquireBuildLease, BUILD_LEASE_TTL_MS, isBuildLeased, newLeaseOwner, releaseBuildLease, renewBuildLease } from "./build-lease"
 import { isWorkbenchActive } from "./hub"
 
 /**
@@ -34,19 +35,34 @@ const serverQueue = (queue: string) => {
     return state
 }
 
-/** Build em outra fila (servidor remoto dos Ambientes): FIFO só entre os builds dela, sem olhar as mesas. */
-async function runInServerQueue<T>(queue: string, run: () => Promise<T>): Promise<T> {
+/**
+ * Build em outra fila (servidor remoto dos Ambientes): FIFO entre os builds dela neste processo, sem olhar as mesas, e
+ * uma reserva no banco (`build-lease`) para os outros processos no mesmo servidor (produção e prévias) esperarem a vez.
+ */
+async function runInServerQueue<T>(queue: string, run: () => Promise<T>, options: { pollMs?: number; signal?: AbortSignal }): Promise<T> {
     const state = serverQueue(queue)
     const previous = state.turn
     let done!: () => void
     state.turn = new Promise<void>((resolve) => (done = resolve))
     try {
         await previous
+        const owner = newLeaseOwner()
+        while (!(await acquireBuildLease(queue, owner))) {
+            if (options.signal?.aborted) throw new Error("Build cancelado na fila")
+            await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 2_000))
+        }
+        // A reserva segue viva enquanto o build roda (renovada a cada terço do prazo).
+        const renew = setInterval(() => {
+            void renewBuildLease(queue, owner).then((ok) => ok || logger.warn({ queue }, "[agentic-build-queue] A reserva da fila venceu durante o build"), (error: unknown) => logger.warn({ err: error, queue }, "[agentic-build-queue] Falha ao renovar a reserva da fila"))
+        }, BUILD_LEASE_TTL_MS / 3)
+        renew.unref?.()
         state.active += 1
         try {
             return await run()
         } finally {
             state.active -= 1
+            clearInterval(renew)
+            await releaseBuildLease(queue, owner).catch((error: unknown) => logger.warn({ err: error, queue }, "[agentic-build-queue] Falha ao liberar a reserva da fila"))
         }
     } finally {
         done()
@@ -59,7 +75,7 @@ async function runInServerQueue<T>(queue: string, run: () => Promise<T>): Promis
  * (outro servidor dos Ambientes, OPE-242), a vez é a da fila daquele servidor: servidores diferentes buildam em paralelo.
  */
 export async function runExclusiveBuild<T>(run: () => Promise<T>, options: { pollMs?: number; signal?: AbortSignal; queue?: string } = {}): Promise<T> {
-    if (options.queue && options.queue !== OPEX_BUILD_QUEUE) return runInServerQueue(options.queue, run)
+    if (options.queue && options.queue !== OPEX_BUILD_QUEUE) return runInServerQueue(options.queue, run, options)
     const pollMs = options.pollMs ?? 5_000
     const state = external()
     const previous = state.turn
@@ -85,10 +101,10 @@ export async function runExclusiveBuild<T>(run: () => Promise<T>, options: { pol
 
 /**
  * Um build está em andamento? Na fila global, conta a mesa `building`/`running` com turno vivo neste processo e os
- * builds externos; em outra fila (servidor dos Ambientes), só os builds dela.
+ * builds externos; em outra fila (servidor dos Ambientes), os builds dela neste processo e a reserva de outro processo.
  */
 export async function isBuildActive(queue: string = OPEX_BUILD_QUEUE): Promise<boolean> {
-    if (queue !== OPEX_BUILD_QUEUE) return serverQueue(queue).active > 0
+    if (queue !== OPEX_BUILD_QUEUE) return serverQueue(queue).active > 0 || isBuildLeased(queue)
     if (external().active > 0) return true
     const building = await AgenticWorkbench.find({ stage: "building", runState: "running" }).select({ _id: 1, previewBuild: 1 }).lean()
     return building.some((item) => item.previewBuild?.method !== "github" && isWorkbenchActive(String(item._id)))

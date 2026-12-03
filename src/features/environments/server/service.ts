@@ -5,7 +5,7 @@ import { decryptSecret, encryptSecret } from "@/lib/crypto/secretBox"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { quote } from "@/features/local-docker/commands"
 import { LocalDockerPreview } from "@/features/local-docker/server/models"
-import { containerVersionsCommand, envDir, gitDirsCommand, parseContainerVersions, parseGitDirs, parseSnapshot, parseSnapshotHost, snapshotCommand, type ComposeContainer, type ComposePlan } from "../commands"
+import { containerVersionsCommand, envDir, gitDirsCommand, parseContainerVersions, parseGitDirs, parseSnapshot, parseSnapshotHost, snapshotCommand, snapshotFailure, type ComposeContainer, type ComposePlan } from "../commands"
 import { ENVIRONMENTS_AUDIT_ENTITY, MANAGED_COMPOSE_FILE, OPEX_SERVER_NAME, REGISTRY_CONTAINER, SERVER_SNAPSHOT_TIMEOUT_MS } from "../constants"
 import { withReach } from "../container-ports"
 import { composeBytes, composeContentProblem } from "../managed-compose"
@@ -59,6 +59,10 @@ export interface EnvironmentServerFields {
     serverChangePending: boolean
     /** Servidor onde está implantado (resolvido). */
     deployedServerId: string | null
+    /** Servidor que o próximo deploy retira (resolvido). */
+    originServerId?: string | null
+    /** Origem pendente de um mover que falhou (resolvido). */
+    pendingOriginServerId?: string | null
 }
 
 export function toEnvironmentDto(env: IEnvironment, lastDeploy: IEnvironmentDeploy | null, services: ServiceStatusDto[], server: EnvironmentServerFields = { serverId: env.serverId ?? null, serverName: OPEX_SERVER_NAME, serverChangePending: false, deployedServerId: env.deployedOn?.serverId ?? null }): EnvironmentDto {
@@ -81,6 +85,8 @@ export function toEnvironmentDto(env: IEnvironment, lastDeploy: IEnvironmentDepl
         serverId: server.serverId,
         serverName: server.serverName,
         serverChangePending: server.serverChangePending,
+        originServerId: server.originServerId ?? null,
+        pendingOriginServerId: server.pendingOriginServerId ?? null,
         codeDelivery: env.codeDelivery ?? DEFAULT_CODE_DELIVERY,
         deployedVersion: env.deployedVersion ?? null,
         deployedComposeVersion: env.deployedComposeVersion ?? null,
@@ -173,8 +179,13 @@ interface MachineSnapshot {
 
 const EMPTY_SNAPSHOT: MachineSnapshot = { containers: [], host: null }
 
-async function snapshot(machine: Machine, context: string, run: HostRunner): Promise<MachineSnapshot> {
+async function snapshot(machine: Machine, context: string, run: HostRunner, options: { strict?: string } = {}): Promise<MachineSnapshot> {
     const result = await run(snapshotCommand(machine, context), 30_000, { retryOnLost: true })
+    // Servidor remoto (OPE-242): o SSH responde mas o Docker não leu = servidor indisponível, nunca "sem containers".
+    if (options.strict) {
+        const failure = result.exitCode !== 0 ? result.output.trim().split("\n").pop() || `código ${result.exitCode}` : snapshotFailure(result.output)
+        if (failure) throw new Error(`O Docker de ${options.strict} não respondeu: ${failure}`)
+    }
     return result.exitCode === 0 ? { containers: parseSnapshot(result.output), host: parseSnapshotHost(result.output) } : EMPTY_SNAPSHOT
 }
 
@@ -207,6 +218,18 @@ async function withDeadline<T>(work: Promise<T>, ms: number, name: string): Prom
 
 /** Chave do servidor de um id gravado (`opex` para ausente ou o id do Servidor do Opex). */
 const keyOfServer = (id: string | null | undefined, opexId: string | null) => (!id || id === opexId ? OPEX_KEY : id)
+/**
+ * O servidor que o próximo deploy precisa retirar (OPE-242): a origem pendente de um mover que falhou antes de derrubá-la
+ * (se não for o servidor salvo) ou onde está implantado (se difere do salvo). `null` = nenhuma troca pendente.
+ */
+export function originKeyOf(env: Pick<IEnvironment, "deployedOn" | "serverId" | "pendingOrigin">, opexId: string | null): string | null {
+    const saved = keyOfServer(env.serverId, opexId)
+    const pending = env.pendingOrigin ? keyOfServer(env.pendingOrigin.serverId, opexId) : null
+    if (pending && pending !== saved) return pending
+    const deployed = env.deployedOn ? keyOfServer(env.deployedOn.serverId ?? null, opexId) : null
+    return deployed && deployed !== saved ? deployed : null
+}
+
 /** Onde o ambiente está (implantado) ou vai estar (nunca implantado). */
 const locatedKey = (env: Pick<IEnvironment, "deployedOn" | "serverId">, opexId: string | null) => keyOfServer(env.deployedOn ? (env.deployedOn.serverId ?? null) : (env.serverId ?? null), opexId)
 
@@ -254,7 +277,7 @@ async function readServers(envs: IEnvironment[], runners: ServerRunners, options
             views.set(access.key, view)
             if (!status.available || (!options.all && !located.has(access.key))) return
             try {
-                const snap = await withDeadline(snapshot("server", "", access.run), SERVER_SNAPSHOT_TIMEOUT_MS, doc.name)
+                const snap = await withDeadline(snapshot("server", "", access.run, { strict: doc.name }), SERVER_SNAPSHOT_TIMEOUT_MS, doc.name)
                 view.snap.server = snap
                 view.status.host = snap.host
             } catch (error) {
@@ -304,11 +327,16 @@ async function itemsOf(envs: IEnvironment[], views: Map<string, ServerView>, ope
         const on = env.deployedOn?.runOn ?? env.runOn
         const services = view ? view.snap[on].containers.filter((item) => item.project === composeProjectOf(env)).map((item) => toService(item, { runOn: on, forwarded: env.ports }, disks.get(key)?.[on] ?? null)) : []
         const saved = views.get(keyOfServer(env.serverId, opexId)) ?? null
-        const serverChangePending = Boolean(env.deployedOn) && keyOfServer(env.deployedOn?.serverId ?? null, opexId) !== keyOfServer(env.serverId, opexId)
+        // A troca pendente: o salvo difere de onde está, ou um mover que falhou deixou a origem no ar (`pendingOrigin`).
+        const originKey = originKeyOf(env, opexId)
+        const serverChangePending = Boolean(originKey)
+        const idOfKey = (value: string) => views.get(value)?.status.id ?? (value === OPEX_KEY ? opexId : value)
         return toEnvironmentDto(env, (env.lastDeployId && deploys.get(env.lastDeployId)) || null, services, {
             serverId: saved?.status.id ?? env.serverId ?? null,
             serverName: saved?.status.name ?? "Servidor removido",
             serverChangePending,
+            originServerId: originKey ? idOfKey(originKey) : null,
+            pendingOriginServerId: env.pendingOrigin ? idOfKey(keyOfServer(env.pendingOrigin.serverId, opexId)) : null,
             deployedServerId: env.deployedOn ? (views.get(keyOfServer(env.deployedOn.serverId ?? null, opexId))?.status.id ?? env.deployedOn.serverId ?? null) : null,
         })
     })
@@ -324,12 +352,19 @@ export async function listEnvironments(run: HostRunner | ServerRunners = runEnvH
     // Só o modo Clonar (servidor remoto) precisa do token: sem remotos, nem consulta.
     const githubTokenConfigured = views.size > 1 ? await withDeadline(githubTokenReady(), 5_000, "GitHub").catch(() => false) : false
     const { items } = await itemsOf(envs, views, opexId, runners)
-    const managed = new Set(envs.map(composeProjectOf))
+    // Gerenciados por servidor e máquina (F4): um projeto homônimo noutro servidor não é do ambiente e aparece para adotar.
+    const managedAt = new Map<string, Set<string>>()
+    const mark = (key: string, machine: Machine, project: string) => managedAt.set(`${key}:${machine}`, (managedAt.get(`${key}:${machine}`) ?? new Set()).add(project))
+    for (const env of envs) {
+        mark(locatedKey(env, opexId), env.deployedOn?.runOn ?? env.runOn, composeProjectOf(env))
+        if (env.pendingOrigin) mark(keyOfServer(env.pendingOrigin.serverId, opexId), env.pendingOrigin.runOn, composeProjectOf(env))
+    }
     const unmanaged: UnmanagedProjectDto[] = []
     for (const [key, view] of views) {
-        // As prévias das mesas só rodam no Servidor do Opex (e no PC).
-        const excluded = key === OPEX_KEY ? new Set([...managed, ...previews]) : managed
         for (const machine of MACHINES) {
+            // As prévias das mesas só rodam no Servidor do Opex (e no PC).
+            const managed = managedAt.get(`${key}:${machine}`) ?? new Set<string>()
+            const excluded = key === OPEX_KEY ? new Set([...managed, ...previews]) : managed
             const containers = view.snap[machine].containers.filter((item) => !excluded.has(item.project))
             if (!containers.length) continue
             const dirs = [...new Set(containers.map((item) => item.workingDir).filter(Boolean))]

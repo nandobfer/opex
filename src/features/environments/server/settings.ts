@@ -24,7 +24,7 @@ export const runEnvHost: HostRunner = async (command, timeoutMs, options) => (aw
  * passos vão a ele, mesmo que o servidor seja salvo com outro no meio) e devolve o destino para gravar no deploy. Um
  * executor próprio (testes, outras features) segue como está, sem destino.
  */
-export async function deployRunner(run: HostRunner): Promise<{ run: HostRunner; destination: string | null }> {
+export async function deployRunner(run: HostRunner): Promise<{ run: HostRunner; destination: string | null; target?: import("./ssh-runner").SshTarget }> {
     if (run !== runEnvHost) return { run, destination: null }
     return (await import("./servers")).pinnedOpexRunner()
 }

@@ -156,12 +156,15 @@ const TRANSFER_TIMEOUT_MS = 15 * 60_000
 /**
  * Transfere o código do commit `sha` do repositório da central (no Servidor do Opex) para a pasta de preparo do ambiente
  * no servidor `serverId`. O passo seguinte do deploy aplica o código (`transferApplyCommand`).
+ *
+ * As duas pontas vêm presas pelo deploy (`source`/`dest`): os mesmos alvos SSH que resolveram a ref e que aplicam o
+ * código, mesmo que o cadastro mude no meio. Sem elas (fora de um deploy), lê os alvos atuais.
  */
-export async function transferCentralCode(input: { repo: string; sha: string; environmentId: string; serverId: string; onProgress?: (bytes: number) => void; signal?: AbortSignal }): Promise<{ bytes: number }> {
+export async function transferCentralCode(input: { repo: string; sha: string; environmentId: string; serverId: string; serverName: string; source?: SshTarget | null; dest?: SshTarget | null; onProgress?: (bytes: number) => void; signal?: AbortSignal }): Promise<{ bytes: number }> {
     const { archiveCommand, transferReceiveCommand } = await import("../commands")
-    const { loadOpexTarget, loadServerTarget, loadServerDoc } = await import("./servers")
-    const [opex, target, doc] = await Promise.all([loadOpexTarget(), loadServerTarget(input.serverId), loadServerDoc(input.serverId)])
-    return streamBetween(sshEndpoint("O Servidor do Opex", opex), archiveCommand(input.repo, input.sha), sshEndpoint(doc.name, target), transferReceiveCommand(input.environmentId), {
+    const { loadOpexTarget, loadServerTarget } = await import("./servers")
+    const [opex, target] = await Promise.all([input.source ?? loadOpexTarget(), input.dest ?? loadServerTarget(input.serverId)])
+    return streamBetween(sshEndpoint("O Servidor do Opex", opex), archiveCommand(input.repo, input.sha), sshEndpoint(input.serverName, target), transferReceiveCommand(input.environmentId), {
         onProgress: input.onProgress,
         signal: input.signal,
         timeoutMs: TRANSFER_TIMEOUT_MS,

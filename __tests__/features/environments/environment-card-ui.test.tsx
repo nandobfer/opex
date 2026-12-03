@@ -345,7 +345,7 @@ describe('OPE-242: servidor no card', () => {
     expect(mocks.action).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
     fireEvent.click(screen.getByRole('button', { name: /Implantar em Produção/ }))
-    expect(mocks.action).toHaveBeenCalledWith({ action: 'deploy', ref: '', originCleanup: 'keep' }, expect.anything())
+    expect(mocks.action).toHaveBeenCalledWith({ action: 'deploy', ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: 'a'.repeat(24) }, expect.anything())
   })
 
   it('selo de onde está com o nome do servidor remoto', () => {

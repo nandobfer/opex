@@ -1,6 +1,40 @@
 import { PassThrough, Writable } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import { streamBetween, TransferError, type StreamChannel, type StreamEndpoint } from '@/features/environments/server/code-transfer'
+
+const h = vi.hoisted(() => ({ connected: [] as string[], loadOpex: vi.fn(), loadServer: vi.fn() }))
+vi.mock('@/features/environments/server/servers', () => ({ loadOpexTarget: h.loadOpex, loadServerTarget: h.loadServer }))
+vi.mock('@/features/environments/server/ssh-client', async () => {
+  const { PassThrough } = await import('node:stream')
+  return {
+    // Um cliente SSH falso: o `git archive` termina na hora; o `tar` termina quando a entrada acaba.
+    connectSsh: async (creds: { host: string }) => {
+      h.connected.push(creds.host)
+      return {
+        on: () => undefined,
+        end: () => undefined,
+        exec: (command: string, done: (error: Error | null, channel: unknown) => void) => {
+          const channel = Object.assign(new PassThrough(), { stderr: new PassThrough(), close: () => undefined })
+          if (command.includes('archive')) {
+            setImmediate(() => {
+              channel.end(Buffer.from('codigo'))
+              channel.emit('exit', 0)
+              setImmediate(() => channel.emit('close'))
+            })
+          } else {
+            channel.resume()
+            channel.on('finish', () => {
+              channel.emit('exit', 0)
+              channel.emit('close')
+            })
+          }
+          done(null, channel)
+        },
+      }
+    },
+  }
+})
+
+import { streamBetween, transferCentralCode, TransferError, type StreamChannel, type StreamEndpoint } from '@/features/environments/server/code-transfer'
 
 /** OPE-242: transferência do código pelo Opex — os bytes de um canal ao outro, progresso, erros dos dois lados e cancelamento. */
 
@@ -77,5 +111,20 @@ describe('streamBetween', () => {
     await expect(job).rejects.toBeInstanceOf(TransferError)
     expect(source.closed).toHaveBeenCalled()
     expect(dest.closed).toHaveBeenCalled()
+  })
+})
+
+describe('transferCentralCode (F6)', () => {
+  const target = (host: string) => ({ creds: { host, port: 22, username: 'u' }, fingerprint: `SHA256:${host}` }) as never
+
+  it('usa as duas pontas presas pelo deploy, mesmo com o cadastro mudado no meio (n\u00e3o rel\u00ea os alvos)', async () => {
+    h.connected.length = 0
+    // O cadastro agora aponta para outro host: a transfer\u00eancia n\u00e3o pode ir para l\u00e1.
+    h.loadServer.mockResolvedValue(target('host-novo'))
+    h.loadOpex.mockResolvedValue(target('opex-novo'))
+    await transferCentralCode({ repo: '/r', sha: 'f'.repeat(40), environmentId: 'e1', serverId: 'a'.repeat(24), serverName: 'Produ\u00e7\u00e3o', source: target('opex-preso'), dest: target('host-preso') })
+    expect(h.loadServer).not.toHaveBeenCalled()
+    expect(h.loadOpex).not.toHaveBeenCalled()
+    expect(h.connected.sort()).toEqual(['host-preso', 'opex-preso'])
   })
 })

@@ -392,8 +392,8 @@ describe('OPE-242: servidores pelas ferramentas dos ambientes', () => {
     const summary = (find('move_environment').summarize as (input: unknown) => string)({ environment: 'loja', buildOn: 'server', runOn: 'server', server: 'Produção', originCleanup: 'delete' })
     expect(summary).toContain('para o servidor Produção')
     expect(summary).toContain('apagar os volumes e a pasta no servidor de origem')
-    await run('move_environment', { environment: 'loja', buildOn: 'server', runOn: 'server', server: 'Produção', originCleanup: 'keep' })
-    expect(mocks.runEnvironmentAction).toHaveBeenCalledWith('e1', { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'keep' }, 'local', 'host-runner', expect.anything())
+    await run('move_environment', { environment: 'loja', buildOn: 'server', runOn: 'server', server: 'Produção', originCleanup: 'keep', originServer: 'opex' })
+    expect(mocks.runEnvironmentAction).toHaveBeenCalledWith('e1', { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: REMOTE }, 'local', 'host-runner', expect.anything())
     expect(find('move_environment').input.parse({ environment: 'loja', buildOn: 'server', runOn: 'server' })).toBeTruthy()
   })
 
@@ -402,8 +402,12 @@ describe('OPE-242: servidores pelas ferramentas dos ambientes', () => {
   })
 
   it('deploy repassa a escolha da origem (troca de servidor salva no Editar)', async () => {
-    await run('deploy_environment', { environment: 'loja', originCleanup: 'delete' })
-    expect(mocks.runEnvironmentAction).toHaveBeenCalledWith('e1', { action: 'deploy', ref: '', originCleanup: 'delete' }, 'local', 'host-runner', expect.anything())
+    await run('deploy_environment', { environment: 'loja', originCleanup: 'delete', originServer: 'opex', server: 'Produção' })
+    expect(mocks.runEnvironmentAction).toHaveBeenCalledWith('e1', { action: 'deploy', ref: '', originCleanup: 'delete', expectedOriginServerId: null, expectedServerId: REMOTE }, 'local', 'host-runner', expect.anything())
+    // F3: a escolha sem a origem que o dono viu não vale.
+    mocks.runEnvironmentAction.mockClear()
+    await expect(run('deploy_environment', { environment: 'loja', originCleanup: 'delete' })).rejects.toMatchObject({ code: 'ENVIRONMENT_ORIGIN_CHOICE_REQUIRED' })
+    expect(mocks.runEnvironmentAction).not.toHaveBeenCalled()
   })
 
   it('criar num servidor pelo nome; "opex" grava sem servidor (o padrão)', async () => {

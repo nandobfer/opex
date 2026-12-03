@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   startBuildTurn: vi.fn(),
   isActive: vi.fn(),
   pendingBuilder: vi.fn(async () => false),
+  /** Reservas no "banco" (OPE-242, F8): compartilhadas entre os processos simulados. */
+  leases: new Map<string, { owner: string; expiresAt: number }>(),
   models: {} as Record<string, { docs: unknown[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }>,
 }))
 
@@ -17,6 +19,24 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 vi.mock('@/features/agentic/server/hub', () => ({ isWorkbenchActive: mocks.isActive }))
 vi.mock('@/features/agentic/server/workflow', () => ({ startBuildTurn: mocks.startBuildTurn }))
 vi.mock('@/features/environments/server/builder', () => ({ runPendingBuilderRecreate: mocks.pendingBuilder }))
+vi.mock('@/features/agentic/server/build-lease', () => {
+  let seq = 0
+  return {
+    BUILD_LEASE_TTL_MS: 60_000,
+    newLeaseOwner: () => `p-${++seq}`,
+    acquireBuildLease: async (key: string, owner: string) => {
+      const held = mocks.leases.get(key)
+      if (held && held.owner !== owner && held.expiresAt > Date.now()) return false
+      mocks.leases.set(key, { owner, expiresAt: Date.now() + 60_000 })
+      return true
+    },
+    renewBuildLease: async () => true,
+    releaseBuildLease: async (key: string, owner: string) => {
+      if (mocks.leases.get(key)?.owner === owner) mocks.leases.delete(key)
+    },
+    isBuildLeased: async (key: string) => (mocks.leases.get(key)?.expiresAt ?? 0) > Date.now(),
+  }
+})
 
 import { buildQueuePosition, buildQueuePositions, pumpBuildQueue, runExclusiveBuild, waitingBuilds } from '@/features/agentic/server/build-queue'
 
@@ -27,6 +47,7 @@ const queued = async (at: Date, overrides: Record<string, unknown> = {}) =>
 beforeEach(() => {
   vi.clearAllMocks()
   for (const model of Object.values(mocks.models)) model.docs.length = 0
+  mocks.leases.clear()
 })
 
 describe('fila do build — posições', () => {
@@ -196,5 +217,24 @@ describe('OPE-242: fila por servidor dos Ambientes', () => {
     gate.resolve()
     await job
     expect(await isBuildActive('server:c')).toBe(false)
+  })
+})
+
+describe('OPE-242 (F8): reserva da fila de um servidor entre processos', () => {
+  it('outro processo (pr\u00e9via no mesmo banco) segurando a fila: este espera; ao liberar, builda; servidores diferentes seguem em paralelo', async () => {
+    // A reserva de outro processo no servidor A (a fila em mem\u00f3ria deste processo est\u00e1 livre).
+    mocks.leases.set('server:a', { owner: 'outro-processo', expiresAt: Date.now() + 60_000 })
+    const { isBuildActive } = await import('@/features/agentic/server/build-queue')
+    expect(await isBuildActive('server:a')).toBe(true)
+    const order: string[] = []
+    const waiting = runExclusiveBuild(async () => order.push('a'), { queue: 'server:a', pollMs: 5 })
+    await runExclusiveBuild(async () => order.push('b'), { queue: 'server:b', pollMs: 5 })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(order).toEqual(['b'])
+    mocks.leases.delete('server:a')
+    await waiting
+    expect(order).toEqual(['b', 'a'])
+    // Terminado, a reserva sai.
+    expect(mocks.leases.has('server:a')).toBe(false)
   })
 })

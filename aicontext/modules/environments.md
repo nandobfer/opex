@@ -373,7 +373,12 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
     archive` lá e `tar -x` no remoto, passando os bytes de um canal SSH ao outro com controle de fluxo
     (`server/code-transfer.ts`, `streamBetween`), com o progresso no log a cada ~2 s e o total no fim. O passo "Aplicando
     o código" usa o manifesto `$HOME/.opex/environments-code/<id>/files`: remove só os arquivos que saíram da ref; os
-    gerados pelo Opex (`.env.opex`, override, arquivos de variáveis) ficam.
+    gerados pelo Opex (`.env.opex`, override, arquivos de variáveis) ficam. O manifesto é o inventário do código nos
+    dois modos: o Clonar o grava (arquivos rastreados do commit) e, antes do checkout, tira os do manifesto que não estão
+    no commit novo; o Transferir, sem manifesto e com um clone na pasta, usa os rastreados por ele e tira o `.git`. Trocar
+    de modo nunca deixa arquivos de uma ref anterior na pasta do build. As duas pontas SSH (Servidor do Opex e destino)
+    ficam presas no início do deploy: resolver a ref, transmitir e aplicar usam os mesmos alvos, mesmo que o cadastro mude
+    no meio.
   - **Clonar** (`clone`): o servidor busca do GitHub (`Project.repoUrl` da central) com o token de Integrações › GitHub
     entregue por `secretEnv` do executor (lido da entrada padrão para `OPEX_GIT_TOKEN` antes de o script ir ao arquivo
     temporário; nunca no comando, no debug, no log nem no `.git/config`; `credential.helper` inline). Roda sem modo
@@ -391,20 +396,41 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   trocado para Y"). A ordem segue o mover de sempre (`moveOrder` compara máquina **e** servidor): sem portas sobe no
   destino e depois derruba a origem; com portas derruba antes. O derrubar roda no executor da origem (`DeployStep.host:
   "origin"`), sempre sem `-v`.
+- **Origem pendente** (`environments.pendingOrigin`): se o destino subiu e o deploy falhou antes de derrubar a origem
+  (saúde do destino ou o próprio derrubar), o destino passa a ser o implantado e a origem fica pendente (o log avisa "…
+  continua rodando em X"). O próximo deploy a retira (`originToRetire`: a pendente, se não for o destino, senão onde está
+  implantado), com a mesma pergunta; concluído, a pendência sai. `EnvironmentDto.originServerId` (o que o próximo deploy
+  retira) e `pendingOriginServerId`; `serverChangePending` também vale para a origem pendente.
+- **Servidor em uso** (remover em Servidores): o salvo, onde está implantado, a origem pendente e os deploys em
+  andamento (destino ou origem) seguram a remoção (409 `ENV_SERVER_IN_USE`): sem o cadastro, o Opex não derrubaria o
+  que roda lá.
+- **Projeto do Compose homônimo**: num servidor novo para o ambiente (mover entre servidores ou primeiro deploy num
+  remoto), o deploy confere antes de mexer no destino se já existe lá um projeto do Compose com o nome do ambiente noutra
+  pasta (`working_dir` do Compose, `composeOwnersCommand`); se existir, falha sem tocar no destino nem na origem. A
+  descoberta esconde um gerenciado só no servidor e na máquina onde ele está (o homônimo de outro servidor aparece para
+  adotar).
 - **Pergunta da origem a cada mover entre servidores** (decisão do dono, D5): `originCleanup: "keep" | "delete"`
-  obrigatório (sem ele, 422 `ENVIRONMENT_ORIGIN_CHOICE_REQUIRED`, e a tela abre a pergunta). `OriginCleanupChoice`
+  obrigatório, junto com a origem e o destino que a pessoa viu (`expectedOriginServerId`, `expectedServerId`; sem eles,
+  422 `ENVIRONMENT_ORIGIN_CHOICE_REQUIRED`, e a tela abre a pergunta). O deploy só aceita se a origem e o destino ainda
+  forem esses e o ambiente não tiver sido gravado desde a leitura (gravação condicionada ao `updatedAt`); senão, 409
+  `ENVIRONMENT_ORIGIN_CHANGED` e a pessoa confirma de novo. As ferramentas do agente mandam `originServer` (e, no deploy,
+  `server`). `OriginCleanupChoice`
   (`FormNotice` com origem e destino + `OptionTabs` **sem opção marcada**): **Manter em X** (nada é apagado) ou **Apagar
   em X** (os volumes do projeto e a pasta do ambiente). O botão fica desabilitado até a escolha e vira destrutivo "Mover
   e apagar a origem". O apagar é o último passo ("Limpando a origem (X): volumes e pasta": `down -v`, a pasta — worktree
   no Servidor do Opex —, o manifesto e as cópias do último deploy lá) e roda **só depois de o deploy no destino
-  concluir**; deploy falho não apaga nada (o log diz); a falha do apagar não derruba o deploy (aviso no log). Com Manter,
+  concluir**; deploy falho não apaga nada (o log diz); a falha do apagar não derruba o deploy (aviso no log). Cada fase
+  é conferida (a pasta tem de sumir) e o log diz o que ficou na origem; sem a pasta apagada, o manifesto e as cópias do
+  Opex ficam para repetir a limpeza. Com Manter,
   o log diz "Volumes e pasta mantidos em X". A escolha fica no deploy (`originCleanup`, `fromServerId`), no ponto de
   retomada e na auditoria (`dadosDaOrigem`). Vale no **Mover** (`MoveDialog`, com o campo Servidor) e no **Deploy** que
   conclui uma troca salva (`DeployServerChangeDialog` "Implantar em Y", aberto pelo Deploy do card, pela faixa e pelo
   "Fazer deploy" do editor). Trocar só de máquina no mesmo servidor não pergunta nada.
 - **Fila do build por servidor** (`runServerBuild`): o Servidor do Opex usa a fila global (com as mesas); cada remoto
-  tem a própria fila FIFO (`runExclusiveBuild(run, { queue: "server:<id>" })`, em memória, por processo); servidores
-  diferentes buildam em paralelo.
+  tem a própria fila FIFO (`runExclusiveBuild(run, { queue: "server:<id>" })`) e uma reserva no banco (`build_leases`,
+  `agentic/server/build-lease.ts`: prazo de 60 s renovado enquanto builda) que vale entre processos (produção e prévias
+  no mesmo banco); `isBuildActive("server:<id>")` conta a reserva de outro processo (o builder não é recriado no meio).
+  Servidores diferentes buildam em paralelo.
 - **Builder por servidor**: configuração, pendência e última ação em `environment_servers.builder*` (antes em
   `environments_state`; a migração `copy-builder-to-opex-server` copia uma vez para o Servidor do Opex, sem apagar a
   origem). Rotas `GET/PUT /api/environments/servers/[id]/builder` e `POST .../builder/actions` (as antigas
@@ -414,7 +440,8 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   falhou (…)"), tags protegidas só dos ambientes daquele servidor; um servidor inalcançável não interrompe os outros e a
   rotina só falha se todos falharem.
 - **Lista** (`listEnvironments`): lê cada servidor pronto em paralelo com prazo de 15 s (`SERVER_SNAPSHOT_TIMEOUT_MS`); um
-  lento ou fora do ar vira `available: false` com o motivo e não segura a lista. `EnvironmentsListDto.servers` (id, nome,
+  lento ou fora do ar vira `available: false` com o motivo e não segura a lista; com o SSH no ar e o `docker ps` falhando
+  (daemon parado, sem acesso ao socket), também ("O Docker de X não respondeu: …"), nunca "sem containers". `EnvironmentsListDto.servers` (id, nome,
   padrão, prontidão, capacidade, `linkHost`) e `githubTokenConfigured`; `UnmanagedProjectDto.serverId` (descoberta e
   **Adotar** em todos os servidores; as prévias das mesas só saem do Servidor do Opex). `/ambientes` agrupa por servidor
   (`groupByPlacement`: o do Opex primeiro com **Padrão**, os outros por nome, o PC por último; a contagem e o motivo do
@@ -422,7 +449,8 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   servidor e o filtro **Máquina** lista os servidores e o PC (o valor antigo `server` da URL vale como o Servidor do Opex).
   Ações de um ambiente num servidor indisponível ficam desligadas com o motivo.
 - **Links das portas** (D9): `portLinkHost` do servidor do ambiente; vazio num remoto, o host SSH dele; no Servidor do
-  Opex, o de sempre. No portal o host aparece só dentro do link.
+  Opex, o de sempre. No portal só o endereço configurado explicitamente: num remoto sem ele, as portas aparecem sem link
+  (`PortalEnvironmentDto.portLinks: false`) e o host SSH nunca vai ao portal.
 - **Tempo real**: `environments` `{ id, change }` como antes; a lista também relê em `environment-servers-updated`.
   Nenhum payload leva dados de conexão.
 
@@ -950,8 +978,8 @@ mesma validação, auditoria, Pusher e erros.
   (`ClienteAmbientesPage`) lista os ambientes **no mesmo card do dono** (OPE-211, `PortalEnvironmentCard` com as peças de
   `components/card/`): estado ("No ar", "Parcial", "Parado", "Nunca implantado", "Implantando"), nome (sem link), slug,
   ref e versão em execução (ou a implantada); os containers com serviço, situação e **portas** (link e copiar, com o
-  host do servidor do ambiente, `PortalEnvironmentDto.portLinkHost` — num remoto sem endereço dos links, o host SSH dele
-  (OPE-242) —, ou o da página) e o selo com o **nome do servidor** (`serverName`, sem host, usuário nem dados de conexão),
+  endereço dos links configurado no servidor do ambiente, `PortalEnvironmentDto.portLinkHost`, ou o da página; num remoto
+  sem endereço configurado as portas ficam sem link, `portLinks: false`, e o host SSH nunca vai ao portal — OPE-242) e o selo com o **nome do servidor** (`serverName`, sem host, usuário nem dados de conexão),
   sem CPU/RAM nem limites; no
   rodapé, o último deploy (texto) e "N/M no ar". Admin: **Implantar** visível e Levantar/Reiniciar no menu ⋯. Skeleton
   `EnvironmentCardSkeleton variant="portal"`. Atualiza a cada 15 s e em tempo real.
@@ -1024,7 +1052,8 @@ mesma validação, auditoria, Pusher e erros.
   `compose-revisions`, `compose-ui`, `service-overrides`, `editor-sections`, `environment-editor-ui`,
   `opex-tools`, `portal`, `portal-ui`, `builder-commands`, `builder`, `builder-ui`, `ssh-runner`, `servers`,
   `seed-opex-server`, `environments-readiness`, `servers-ui`; OPE-242: `deploy-servers`, `remote-commands`,
-  `code-transfer`, `environment-placement`, `list-servers`, `run-server-command`, `registry-cleanup`), `__tests__/lib/db/migrations/copy-builder-to-opex-server.test.ts`, `__tests__/lib/ssh/` (`private-key`, `ssh-errors`),
+  `code-transfer`, `environment-placement`, `list-servers`, `run-server-command`, `registry-cleanup`; reserva da fila em
+  `__tests__/features/agentic/build-queue.test.ts`), `__tests__/lib/db/migrations/copy-builder-to-opex-server.test.ts`, `__tests__/lib/ssh/` (`private-key`, `ssh-errors`),
   `__tests__/components/ssh-key-field-ui.test.tsx` e `__tests__/helpers/ssh-keys.ts` (chaves geradas só para os testes),
   `__tests__/features/agentic/build-queue.test.ts` (`runExclusiveBuild` e a recriação pendente antes da
   próxima mesa), `__tests__/features/opex-agent/client-tools.test.ts` (grupo do portal).

@@ -19,7 +19,9 @@ import {
     serviceSchema,
     slugSchema,
     type EnvironmentInput,
+    type OriginCleanup,
 } from "@/features/environments/schemas"
+import { DomainError } from "@/lib/api/route"
 import type { IEnvironment } from "@/features/environments/server/models"
 import { environmentLimitsOf, environmentLimitsText } from "@/features/environments/resource-limits"
 import { composeOverridesText } from "@/features/environments/service-overrides"
@@ -95,7 +97,16 @@ const codeDelivery = z.enum(CODE_DELIVERIES).describe("Só origem central num se
 const originCleanup = z
     .enum(ORIGIN_CLEANUPS)
     .describe("Só quando o ambiente troca de servidor: keep = os volumes e a pasta ficam no servidor de origem; delete = são apagados lá depois de o deploy no destino concluir. PERGUNTE AO DONO antes de escolher; não há padrão.")
-const originText = (choice: string | undefined) => (choice === "delete" ? " e apagar os volumes e a pasta no servidor de origem" : choice === "keep" ? " (volumes e pasta mantidos na origem)" : "")
+/** Origem confirmada pelo dono (OPE-242, F3): vai junto com `originCleanup`; o deploy só aceita se a origem ainda for ela. */
+const originServer = z.string().trim().min(1).max(100).describe('Servidor de origem que o dono confirmou (id, nome ou "opex"; o `servidor` de get_environment antes da troca, ou o de onde está no ar). Obrigatório com originCleanup: se o ambiente mudar de lugar antes, a escolha é recusada e você pergunta de novo.')
+const originText = (choice: string | undefined, from?: string) => (choice === "delete" ? ` e apagar os volumes e a pasta no servidor de origem${from ? ` (${from})` : ""}` : choice === "keep" ? ` (volumes e pasta mantidos na origem${from ? `, ${from}` : ""})` : "")
+
+/** A confirmação da origem para a ação: a escolha com a origem e o destino que o dono viu (o servidor confere). */
+async function originConfirmationOf(input: { originCleanup?: OriginCleanup; originServer?: string }, destServerId: string | null | undefined, envServerId: string | null): Promise<Record<string, unknown>> {
+    if (!input.originCleanup) return {}
+    if (!input.originServer) throw new DomainError(422, "Informe também originServer: o servidor de origem que o dono confirmou ao escolher o que fazer com os volumes e a pasta.", "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED")
+    return { originCleanup: input.originCleanup, expectedOriginServerId: (await serverIdOf(input.originServer)) ?? null, expectedServerId: destServerId === undefined ? envServerId : destServerId }
+}
 
 const BUILDER_TOOLS: Record<BuilderAction, { name: string; label: string; risk: "write" | "destructive"; description: string; summary: string }> = {
     create: { name: "create_environments_builder", label: "Criar builder", risk: "write", description: "Cria o builder do buildx do servidor com a configuração salva (quando já existe, só o levanta).", summary: "Criar o builder do servidor" },
@@ -325,14 +336,15 @@ export const environmentTools = [
         risk: "destructive",
         description:
             "Implanta (ou reimplanta) o ambiente em segundo plano. Sem `ref`, usa a ref salva da central (\"Última de <ref>\"); com `ref`, outra branch, tag ou commit (só origem central; adotado refaz o build da pasta; compose gerenciado implanta a revisão vigente do compose). Com o servidor trocado (trocaDeServidorPendente em get_environment), o deploy move o ambiente e exige `originCleanup`: pergunte ao dono se os volumes e a pasta ficam no servidor de origem ou são apagados lá. Volta na hora com o deployId: o resultado chega sozinho nesta conversa quando terminar — não fique consultando; use get_environment_deploy só se o usuário pedir o andamento.",
-        input: z.object({ environment, ref: refSchema.optional().describe("Outra ref (omitido = a ref salva)"), originCleanup: originCleanup.optional() }),
-        summarize: (input) => `${input.ref ? `Implantar ${input.ref} no` : "Redeploy do"} ambiente ${input.environment}${originText(input.originCleanup)}`,
+        input: z.object({ environment, ref: refSchema.optional().describe("Outra ref (omitido = a ref salva)"), originCleanup: originCleanup.optional(), originServer: originServer.optional(), server: serverOption.optional().describe("Com originCleanup: o servidor de destino que o dono confirmou (o salvo no ambiente)") }),
+        summarize: (input) => `${input.ref ? `Implantar ${input.ref} no` : "Redeploy do"} ambiente ${input.environment}${input.server ? ` em ${input.server}` : ""}${originText(input.originCleanup, input.originServer)}`,
         execute: async (input, context) => {
             const env = await resolve(input.environment)
             if (input.ref && env.source.kind !== "central") throw new Error("Só a origem central aceita outra ref: o adotado refaz o build da pasta do projeto (com git pull, se ligado) e o compose gerenciado implanta a revisão vigente. Chame sem `ref`.")
             const { runEnvironmentAction } = await deploys()
             const { runEnvHost } = await settingsModule()
-            const result = await runEnvironmentAction(String(env._id), { action: "deploy", ref: input.ref ?? "", ...(input.originCleanup ? { originCleanup: input.originCleanup } : {}) }, context.actorId, runEnvHost, { notifyOpexSessionId: contextSessionId(context) })
+            const confirmation = await originConfirmationOf(input, await serverIdOf(input.server), env.serverId ?? null)
+            const result = await runEnvironmentAction(String(env._id), { action: "deploy", ref: input.ref ?? "", ...confirmation }, context.actorId, runEnvHost, { notifyOpexSessionId: contextSessionId(context) })
             const ref = input.ref ?? (env.source.kind === "central" ? env.source.ref : null)
             return { deployId: result.deployId, status: "running", ref, nota: "Deploy em andamento: o resultado chega automaticamente nesta conversa quando terminar." }
         },
@@ -343,14 +355,14 @@ export const environmentTools = [
         risk: "destructive",
         description:
             "Troca as máquinas de build e execução e/ou o servidor (`server`) e reimplanta no destino (segundo plano; o resultado chega sozinho nesta conversa). ANTES de chamar, avise o usuário: os volumes não migram (os dados do destino começam vazios) e, com portas, o ambiente fica fora do ar durante o deploy. Trocando de servidor, PERGUNTE ao dono se os volumes e a pasta ficam no servidor de origem (originCleanup: keep) ou são apagados lá depois do deploy (delete): é obrigatório. Num servidor remoto, build e execução ficam no servidor. Adotado do PC fica no PC; adotado não troca de servidor.",
-        input: z.object({ environment, buildOn: machine, runOn: machine, server: serverOption.optional().describe("Servidor de destino (omitido = o mesmo)"), codeDelivery: codeDelivery.optional(), originCleanup: originCleanup.optional() }),
-        summarize: (input) => `Mover o ambiente ${input.environment}${input.server ? ` para o servidor ${input.server}` : ""}: build no ${MACHINE_LABELS[input.buildOn].toLowerCase()}, execução no ${MACHINE_LABELS[input.runOn].toLowerCase()}${originText(input.originCleanup)}`,
+        input: z.object({ environment, buildOn: machine, runOn: machine, server: serverOption.optional().describe("Servidor de destino (omitido = o mesmo)"), codeDelivery: codeDelivery.optional(), originCleanup: originCleanup.optional(), originServer: originServer.optional() }),
+        summarize: (input) => `Mover o ambiente ${input.environment}${input.server ? ` para o servidor ${input.server}` : ""}: build no ${MACHINE_LABELS[input.buildOn].toLowerCase()}, execução no ${MACHINE_LABELS[input.runOn].toLowerCase()}${originText(input.originCleanup, input.originServer)}`,
         execute: async (input, context) => {
             const env = await resolve(input.environment)
             const { runEnvironmentAction } = await deploys()
             const { runEnvHost } = await settingsModule()
             const serverId = await serverIdOf(input.server)
-            const action = { action: "move" as const, buildOn: input.buildOn, runOn: input.runOn, ...(serverId !== undefined ? { serverId } : {}), ...(input.codeDelivery ? { codeDelivery: input.codeDelivery } : {}), ...(input.originCleanup ? { originCleanup: input.originCleanup } : {}) }
+            const action = { action: "move" as const, buildOn: input.buildOn, runOn: input.runOn, ...(serverId !== undefined ? { serverId } : {}), ...(input.codeDelivery ? { codeDelivery: input.codeDelivery } : {}), ...(await originConfirmationOf(input, serverId, env.serverId ?? null)) }
             const result = await runEnvironmentAction(String(env._id), action, context.actorId, runEnvHost, { notifyOpexSessionId: contextSessionId(context) })
             const change = serverId !== undefined && (serverId ?? null) !== (env.deployedOn ? (env.deployedOn.serverId ?? null) : (env.serverId ?? null))
             return { deployId: result.deployId, status: "running", aviso: moveWarning(env, input.runOn, { change }), ...(change ? { dadosDaOrigem: input.originCleanup === "delete" ? "apagados depois do deploy" : "mantidos" } : {}), nota: "Mudança em andamento: o resultado chega automaticamente nesta conversa quando terminar." }

@@ -29,6 +29,11 @@ export interface IEnvironment {
     deployedComposeOverrides?: ComposeOverrides | null
     /** Onde o ambiente está de fato (`serverId` ausente/`null` = Servidor do Opex; OPE-242). */
     deployedOn: { buildOn: Machine; runOn: Machine; serverId?: string | null } | null
+    /**
+     * Origem de um mover entre servidores que ainda não foi retirada (OPE-242): o destino subiu, mas o deploy falhou antes
+     * de derrubar a origem. O próximo deploy a derruba (e pergunta o que fazer com os dados de lá); `null` = nenhuma.
+     */
+    pendingOrigin?: { serverId: string | null; runOn: Machine } | null
     deployedRef: string | null
     deployedCommit: string | null
     /** Versão do `package.json` do código do último deploy com sucesso. */
@@ -201,6 +206,7 @@ const environmentSchema = new Schema<IEnvironment>(
         composeOverrides: { type: Schema.Types.Mixed, default: null },
         deployedComposeOverrides: { type: Schema.Types.Mixed, default: null },
         deployedOn: { type: Schema.Types.Mixed, default: null },
+        pendingOrigin: { type: Schema.Types.Mixed, default: null },
         deployedRef: { type: String, default: null },
         deployedCommit: { type: String, default: null },
         deployedVersion: { type: String, default: null },

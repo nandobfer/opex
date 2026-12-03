@@ -306,9 +306,19 @@ export function placementProblem(source: Pick<EnvironmentSource, "kind"> & { mac
 
 export const ENVIRONMENT_ACTIONS = ["deploy", "up", "down", "restart", "logs", "move"] as const
 export type EnvironmentAction = (typeof ENVIRONMENT_ACTIONS)[number]
+/**
+ * Os servidores que a pessoa viu ao escolher o que fazer com a origem (OPE-242): o deploy só aceita a escolha se a origem e
+ * o destino ainda forem estes (`null` = o Servidor do Opex). Obrigatórios junto com `originCleanup`.
+ */
+const originConfirmation = {
+    originCleanup: z.enum(ORIGIN_CLEANUPS).optional(),
+    expectedOriginServerId: serverIdSchema.nullable().optional(),
+    expectedServerId: serverIdSchema.nullable().optional(),
+}
+
 export const environmentActionSchema = z.discriminatedUnion("action", [
     /** `ref` vazio = a ref salva (última da branch). */
-    z.object({ action: z.literal("deploy"), ref: z.union([refSchema, z.literal("")]).optional(), originCleanup: z.enum(ORIGIN_CLEANUPS).optional() }),
+    z.object({ action: z.literal("deploy"), ref: z.union([refSchema, z.literal("")]).optional(), ...originConfirmation }),
     z.object({ action: z.literal("up") }),
     z.object({ action: z.literal("down") }),
     z.object({ action: z.literal("restart") }),
@@ -320,8 +330,8 @@ export const environmentActionSchema = z.discriminatedUnion("action", [
         /** Servidor de destino (OPE-242); ausente = o mesmo servidor. `null` = o Servidor do Opex. */
         serverId: serverIdSchema.nullable().optional(),
         codeDelivery: z.enum(CODE_DELIVERIES).optional(),
-        /** Obrigatório quando o servidor muda: os volumes e a pasta na origem ficam ou são apagados. */
-        originCleanup: z.enum(ORIGIN_CLEANUPS).optional(),
+        /** Obrigatório quando o servidor muda: os volumes e a pasta na origem ficam ou são apagados (com a origem e o destino vistos). */
+        ...originConfirmation,
     }),
 ])
 export type EnvironmentActionInput = z.infer<typeof environmentActionSchema>

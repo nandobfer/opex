@@ -36,6 +36,7 @@ vi.mock("@/features/environments/server/models", async () => {
   const { memoryModel } = await import("../../helpers/memory-model");
   return {
     Environment: memoryModel(),
+    EnvironmentDeploy: memoryModel(),
     EnvironmentServer: memoryModel(),
     environmentsDb: async () => {},
   };
@@ -81,6 +82,7 @@ vi.mock("@/features/environments/server/ssh-runner", () => ({
 
 import {
   Environment,
+  EnvironmentDeploy,
   EnvironmentServer,
 } from "@/features/environments/server/models";
 import {
@@ -101,6 +103,7 @@ type Store = {
 };
 const servers = EnvironmentServer as unknown as Store;
 const envs = Environment as unknown as Store;
+const deploys = EnvironmentDeploy as unknown as Store;
 const seal = (plain: string) => ({
   v: 1,
   sealed: Buffer.from(plain).toString("hex"),
@@ -134,6 +137,7 @@ const input = (
 beforeEach(async () => {
   servers.docs.length = 0;
   envs.docs.length = 0;
+  deploys.docs.length = 0;
   vi.clearAllMocks();
   const now = new Date("2026-12-01T00:00:00Z");
   const opex = await servers.create({
@@ -223,6 +227,25 @@ describe("servidores dos ambientes", () => {
       action: "deleted",
     });
     expect(h.invalidate).toHaveBeenCalledWith(vps.id);
+  });
+
+  it("OPE-242 (F1): troca salva e ainda não implantada, origem pendente ou deploy em andamento seguram a remoção", async () => {
+    const vps = await createServer(input({ privateKey: ED25519_PRIVATE }), "local");
+    // Salvo em outro servidor (B), mas ainda no ar neste (A = vps).
+    const loja = (await envs.create({ name: "Loja", slug: "loja", serverId: "b".repeat(24), deployedOn: { buildOn: "server", runOn: "server", serverId: vps.id } })) as unknown as Record<string, unknown>;
+    const saved = () => envs.docs.find((doc) => String(doc._id) === String(loja._id))!;
+    await expect(deleteServer(vps.id, "local")).rejects.toMatchObject({ status: 409, code: "ENV_SERVER_IN_USE", details: { environments: [expect.objectContaining({ name: "Loja" })] } });
+    // Já implantado em B, mas o mover falhou antes de derrubar A.
+    saved().deployedOn = { buildOn: "server", runOn: "server", serverId: "b".repeat(24) };
+    saved().pendingOrigin = { serverId: vps.id, runOn: "server" };
+    await expect(deleteServer(vps.id, "local")).rejects.toMatchObject({ code: "ENV_SERVER_IN_USE" });
+    // Um deploy em andamento com A como origem.
+    saved().pendingOrigin = null;
+    await deploys.create({ environmentId: String(saved()._id), status: "running", serverId: "b".repeat(24), fromServerId: vps.id });
+    await expect(deleteServer(vps.id, "local")).rejects.toMatchObject({ code: "ENV_SERVER_IN_USE" });
+    deploys.docs[0]!.status = "success";
+    await deleteServer(vps.id, "local");
+    expect(servers.docs.map((doc) => doc.kind)).toEqual(["opex"]);
   });
 
   it("criar exige a credencial; a chave pública é recusada", async () => {

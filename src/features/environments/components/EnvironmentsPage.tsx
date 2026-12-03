@@ -68,7 +68,8 @@ function EnvironmentsContent() {
             linkHost: remote ? portLinkHost(remote.linkHost, pageHost) : linkHost,
             capacity: group.kind === "pc" ? (data?.hosts?.pc ?? null) : (located?.host ?? data?.hosts?.server ?? null),
             remoteServerName: remote?.name ?? null,
-            deployedServerName: env.deployedOn ? serverNameOf(servers, env.deployedOn.serverId ?? opexId) : null,
+            // A origem que o próximo deploy retira (a pendente de um mover que falhou, ou onde está implantado).
+            deployedServerName: env.originServerId ? serverNameOf(servers, env.originServerId) : env.deployedOn ? serverNameOf(servers, env.deployedOn.serverId ?? opexId) : null,
         }
     }
     const onIntent = (env: EnvironmentDto, intent: CardIntent) => {

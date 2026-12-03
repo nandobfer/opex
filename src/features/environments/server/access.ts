@@ -137,7 +137,7 @@ export async function envServerAccessOf(server: EnvServer & { doc: IEnvironmentS
  * Executor preso ao destino atual do servidor (um deploy inteiro): no Servidor do Opex, o `deployRunner` de sempre; num
  * remoto com o executor padrão, o destino SSH dele; um executor próprio (testes) segue como está, sem destino.
  */
-export async function pinServerRunner(server: Pick<EnvServerAccess, "remote" | "id" | "run">): Promise<{ run: HostRunner; destination: string | null }> {
+export async function pinServerRunner(server: Pick<EnvServerAccess, "remote" | "id" | "run">): Promise<{ run: HostRunner; destination: string | null; target?: import("./ssh-runner").SshTarget }> {
     if (!server.remote) return deployRunner(server.run)
     if (!DEFAULT_REMOTE.has(server.run)) return { run: server.run, destination: null }
     return (await import("./servers")).pinnedServerRunner(server.id!)

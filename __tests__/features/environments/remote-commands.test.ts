@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest'
-import { archiveCommand, centralResolveCommand, originCleanupCommand, parseFullCommit, remoteCentralCloneCommand, removeRemoteCentralCommand, repoUrlProblem, transferApplyCommand, transferReceiveCommand } from '@/features/environments/commands'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { archiveCommand, centralResolveCommand, composeOwnersCommand, foreignComposeOwners, originCleanupCommand, parseFullCommit, remoteCentralCloneCommand, removeEnvDirCommand, removeRemoteCentralCommand, repoUrlProblem, snapshotCommand, snapshotFailure, transferApplyCommand, transferReceiveCommand } from '@/features/environments/commands'
 import { DEFAULT_ENVIRONMENTS_SETTINGS } from '@/features/environments/schemas'
 import { executionSteps, moveOrder, type OriginServerPlan } from '@/features/environments/pipeline'
 import { wrapCommand } from '@/features/environments/server/ssh-runner'
@@ -11,7 +15,7 @@ const settings = DEFAULT_ENVIRONMENTS_SETTINGS
 
 describe('clonar no servidor', () => {
   it('init/remote add na primeira vez (inclusive pasta vinda de transferência), fetch com a credencial pela variável e checkout da ref', () => {
-    const command = remoteCentralCloneCommand(settings, 'loja', 'https://github.com/acme/loja.git', 'main')
+    const command = remoteCentralCloneCommand(settings, 'loja', 'https://github.com/acme/loja.git', 'main', 'env1')
     expect(command).toContain('git -C "$HOME/opex-envs/loja" init -q')
     expect(command).toContain("remote add origin 'https://github.com/acme/loja.git'")
     expect(command).toContain('GIT_TERMINAL_PROMPT=0')
@@ -53,10 +57,21 @@ describe('transferir pelo Opex', () => {
   })
 })
 
+describe('projeto do Compose homônimo (F4)', () => {
+  it('imprime a pasta esperada e as dos containers de mesmo nome; só outra pasta é colisão', () => {
+    const command = composeOwnersCommand({ projectName: 'loja', dir: '"$HOME/opex-envs/loja"' })
+    expect(command).toContain("'label=com.docker.compose.project=loja'")
+    expect(command).toContain('{{.Label "com.docker.compose.project.working_dir"}}')
+    expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n/home/u/opex-envs/loja\n')).toEqual([])
+    expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n/srv/loja\n/srv/loja/\n')).toEqual(['/srv/loja'])
+    expect(foreignComposeOwners('@@opex-want /home/u/opex-envs/loja\n')).toEqual([])
+  })
+})
+
 describe('limpeza da origem', () => {
   it('down -v, a pasta do ambiente e as pastas só do Opex daquele ambiente (nenhuma outra)', () => {
-    const command = originCleanupCommand({ down: 'docker compose -p loja down --remove-orphans -v', removeFiles: removeRemoteCentralCommand(settings, 'loja', 'env1'), environmentId: 'env1' })
-    expect(command.startsWith('docker compose -p loja down --remove-orphans -v; rc=$?;')).toBe(true)
+    const command = originCleanupCommand({ down: 'docker compose -p loja down --remove-orphans -v', removeFiles: removeRemoteCentralCommand(settings, 'loja', 'env1'), environmentId: 'env1', dir: '"$HOME/opex-envs/loja"' })
+    expect(command).toContain('{ docker compose -p loja down --remove-orphans -v; } || { rc=1;')
     expect(command).toContain('rm -rf "$HOME/opex-envs/loja" "$HOME/.opex/environments-code/env1"')
     expect(command).toContain('"$HOME/.opex/environments-deployed/env1"')
     expect(command).not.toMatch(/rm -rf "\$HOME\/opex-envs"( |;|$)/)
@@ -95,5 +110,92 @@ describe('secretEnv do executor', () => {
   it('valor com quebra de linha ou nome inválido é recusado', () => {
     expect(() => wrapCommand('x', 1000, { OPEX_GIT_TOKEN: 'a\nb' })).toThrow()
     expect(() => wrapCommand('x', 1000, { 'bad-name': 'a' })).toThrow()
+  })
+})
+
+/**
+ * Os comandos de verdade num `bash` com `$HOME` tempor\u00e1rio (OPE-242, revis\u00e3o F5/F9): o invent\u00e1rio do c\u00f3digo entre os
+ * modos Clonar e Transferir e a limpeza da origem que n\u00e3o consegue apagar a pasta.
+ */
+describe('no shell', () => {
+  let home: string
+  const sh = (command: string, input?: Buffer) => {
+    try {
+      return { code: 0, output: execFileSync('bash', ['-c', command], { env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }) }
+    } catch (error) {
+      const failed = error as { status?: number; stdout?: string; stderr?: string }
+      return { code: failed.status ?? 1, output: `${failed.stdout ?? ''}${failed.stderr ?? ''}` }
+    }
+  }
+  const dir = () => join(home, 'opex-envs', 'loja')
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'opex-ope242-'))
+    // Reposit\u00f3rio de origem: v1 tem old.txt; v2 n\u00e3o.
+    const repo = join(home, 'repo')
+    sh(`set -e; git init -q -b main ${repo}; cd ${repo}; echo a > a.txt; echo old > old.txt; git add .; git commit -qm v1; git branch v1; git rm -q old.txt; git commit -qm v2; git branch v2`)
+  })
+  afterEach(() => rmSync(home, { recursive: true, force: true }))
+
+  const clone = (ref: string) => sh(remoteCentralCloneCommand(settings, 'loja', join(home, 'repo'), ref, 'env1'))
+  const transfer = (ref: string) => {
+    const archive = execFileSync('git', ['-C', join(home, 'repo'), 'archive', '--format=tar.gz', ref])
+    expect(sh(transferReceiveCommand('env1'), archive).code).toBe(0)
+    const sha = execFileSync('git', ['-C', join(home, 'repo'), 'rev-parse', ref], { encoding: 'utf8' }).trim()
+    return sh(transferApplyCommand(settings, 'loja', 'env1', sha))
+  }
+
+  it('F5: Clonar e depois Transferir uma ref sem o arquivo: ele sai da pasta (e o gerado pelo Opex fica)', () => {
+    expect(clone('v1').code).toBe(0)
+    expect(existsSync(join(dir(), 'old.txt'))).toBe(true)
+    writeFileSync(join(dir(), '.env.opex'), 'X=1')
+    expect(transfer('v2').code).toBe(0)
+    expect(existsSync(join(dir(), 'old.txt'))).toBe(false)
+    expect(existsSync(join(dir(), 'a.txt'))).toBe(true)
+    expect(existsSync(join(dir(), '.env.opex'))).toBe(true)
+    expect(existsSync(join(dir(), '.git'))).toBe(false)
+  })
+
+  it('F5: Transferir e depois Clonar uma ref sem o arquivo: ele tamb\u00e9m sai', () => {
+    expect(transfer('v1').code).toBe(0)
+    expect(existsSync(join(dir(), 'old.txt'))).toBe(true)
+    expect(clone('v2').code).toBe(0)
+    expect(existsSync(join(dir(), 'old.txt'))).toBe(false)
+    expect(readFileSync(join(home, '.opex', 'environments-code', 'env1', 'files'), 'utf8').trim()).toBe('a.txt')
+  })
+
+  it('F9: a pasta n\u00e3o sai com o down ok: falha, diz o que ficou e guarda as pastas do Opex para repetir', () => {
+    mkdirSync(dir(), { recursive: true })
+    mkdirSync(join(home, '.opex', 'environments-code', 'env1'), { recursive: true })
+    mkdirSync(join(home, '.opex', 'environments-deployed', 'env1'), { recursive: true })
+    // A remo\u00e7\u00e3o "passa" sem apagar (como o worktree com `|| rm -rf ...; true`) ou falha de vez.
+    for (const removeFiles of ['true', 'false']) {
+      const result = sh(originCleanupCommand({ down: 'true', removeFiles, environmentId: 'env1', dir: '"$HOME/opex-envs/loja"' }))
+      expect(result.code).not.toBe(0)
+      expect(result.output).toContain('Ficou na origem: a pasta do ambiente')
+      expect(existsSync(join(home, '.opex', 'environments-code', 'env1'))).toBe(true)
+      expect(existsSync(join(home, '.opex', 'environments-deployed', 'env1'))).toBe(true)
+    }
+    const ok = sh(originCleanupCommand({ down: 'true', removeFiles: removeEnvDirCommand(settings, 'loja'), environmentId: 'env1', dir: '"$HOME/opex-envs/loja"' }))
+    expect(ok.code).toBe(0)
+    expect(existsSync(dir())).toBe(false)
+    expect(existsSync(join(home, '.opex', 'environments-code', 'env1'))).toBe(false)
+  })
+
+  it('F10: o docker ps falha (daemon parado ou sem acesso ao socket): o snapshot marca a falha com o motivo', () => {
+    const bin = join(home, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'docker'), '#!/bin/sh\nif [ "$1" = ps ]; then echo "permission denied while trying to connect to the Docker daemon socket" >&2; exit 1; fi\nexit 0\n', { mode: 0o755 })
+    const failed = sh(`PATH=${bin}:$PATH; ${snapshotCommand('server', '')}`)
+    expect(failed.code).toBe(0)
+    expect(snapshotFailure(failed.output)).toContain('permission denied')
+    writeFileSync(join(bin, 'docker'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    expect(snapshotFailure(sh(`PATH=${bin}:$PATH; ${snapshotCommand('server', '')}`).output)).toBeNull()
+  })
+
+  it('F9: o down -v falha: sai com falha e diz que os containers e os volumes ficaram', () => {
+    const result = sh(originCleanupCommand({ down: 'false', removeFiles: 'true', environmentId: 'env1' }))
+    expect(result.code).not.toBe(0)
+    expect(result.output).toContain('os containers e os volumes do projeto')
   })
 })

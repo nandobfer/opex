@@ -88,6 +88,21 @@ describe('lista com outros servidores', () => {
     expect(list.servers.find((server) => server.id === PROD)).toMatchObject({ available: false, readiness: 'untrusted' })
   })
 
+  it('F10: SSH ok mas o Docker do remoto não leu: servidor indisponível com o motivo (nunca "sem containers")', async () => {
+    prodRun = vi.fn(async (command: string): Promise<HostResult> => (command.includes('git') ? { exitCode: 0, output: '' } : { exitCode: 0, output: '@@opex-docker-ps-failed permission denied on /var/run/docker.sock\n---\n---\n---\n---\n' }))
+    const list = await listEnvironments(runners())
+    expect(list.servers.find((server) => server.id === PROD)).toMatchObject({ available: false, reason: 'O Docker de Produção não respondeu: permission denied on /var/run/docker.sock' })
+  })
+
+  it('F4: um gerenciado só esconde o homônimo no servidor e na máquina onde ele está', async () => {
+    const envs = (await import('@/features/environments/server/models')).Environment as unknown as { docs: Record<string, unknown>[] }
+    envs.docs.push({ _id: 'e'.repeat(24), name: 'Grafana', slug: 'grafana', source: { kind: 'central', centralId: 'c', ref: 'main', composeFile: 'docker-compose.yml', services: [], projectName: 'grafana' }, env: [], ports: [], buildOn: 'server', runOn: 'server', deployedOn: { buildOn: 'server', runOn: 'server', serverId: null }, createdAt: new Date(), updatedAt: new Date() })
+    prodRun = docker([row('grafana', '/srv/grafana')])
+    const list = await listEnvironments(runners())
+    envs.docs.length = 0
+    expect(list.unmanaged.map((item) => [item.serverId, item.projectName])).toEqual([[PROD, 'grafana']])
+  })
+
   it('adotar um projeto de outro servidor: o ambiente fica preso a ele (servidor gravado e implantado lá)', async () => {
     const env = await adoptProject({ machine: 'server', serverId: PROD, projectName: 'loki', name: 'Loki', slug: 'loki' }, 'local', runners())
     expect(env.serverId).toBe(PROD)

@@ -19,7 +19,8 @@ interface Props {
     fromName: string
     pending?: boolean
     onClose: () => void
-    onConfirm: (input: { ref: string; originCleanup: OriginCleanup }) => void
+    /** A escolha leva a origem e o destino mostrados, que o servidor confere antes de aceitar (OPE-242, F3). */
+    onConfirm: (input: { ref: string; originCleanup: OriginCleanup; expectedOriginServerId: string | null; expectedServerId: string | null }) => void
 }
 
 /**
@@ -68,7 +69,7 @@ function DialogInner({ env, fromName, pending = false, onClose, onConfirm }: Pro
                         variant={choice === "delete" ? "destructive" : "default"}
                         className="gap-1.5"
                         disabled={!choice || invalidRef || pending}
-                        onClick={() => choice && onConfirm({ ref: refChoice === "ref" ? ref.trim() : "", originCleanup: choice })}
+                        onClick={() => choice && env && onConfirm({ ref: refChoice === "ref" ? ref.trim() : "", originCleanup: choice, expectedOriginServerId: env.originServerId ?? env.deployedOn?.serverId ?? null, expectedServerId: env.serverId })}
                     >
                         <Rocket className="h-4 w-4" aria-hidden /> {originConfirmLabel(choice, `Implantar em ${to}`)}
                     </Button>

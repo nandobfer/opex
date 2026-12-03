@@ -42,7 +42,7 @@ async function clientEnvironments(client: PortalClient): Promise<IEnvironment[]>
 }
 
 /** Visão reduzida do ambiente para o portal (puro). */
-export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | null = null, blockedReason: string | null = null, serverName: string = env.serverName): PortalEnvironmentDto {
+export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | null = null, blockedReason: string | null = null, serverName: string = env.serverName, portLinks = true): PortalEnvironmentDto {
     const last = env.lastDeploy
     return {
         id: env.id,
@@ -55,6 +55,7 @@ export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | 
         deployedVersion: env.deployedVersion,
         services: env.services.map((service) => ({ service: service.service, state: service.state, status: service.status, version: service.version, listen: service.listen })),
         portLinkHost,
+        portLinks,
         lastDeploy: last && last.kind !== "delete" ? { status: last.status, startedAt: last.startedAt, finishedAt: last.finishedAt, durationMs: last.durationMs, version: last.version } : null,
         deploying: last?.status === "running",
         blockedReason,
@@ -73,8 +74,11 @@ export async function listPortalEnvironments(client: PortalClient, run: HostRunn
         const available = view ? view.status.available : access.serverAvailable
         // O motivo vai como texto neutro (sem o nome nem o endereço do servidor): "servidor indisponível".
         const blocked = !available ? PORTAL_SERVER_UNAVAILABLE : item.serverChangePending ? PORTAL_SERVER_CHANGE_PENDING : null
-        const linkHost = view ? view.status.linkHost : settings.portLinkHost || null
-        return toPortalEnvironment(item, linkHost, blocked, view?.status.name ?? item.serverName)
+        // Links (OPE-242, F7): só o endereço configurado explicitamente; o host SSH de um remoto nunca vai ao portal. Um
+        // remoto sem endereço dos links fica sem link (o host da página é o do Opex, não o dele).
+        const remote = Boolean(view && !view.status.isDefault)
+        const configured = view ? view.server.settings.portLinkHost || null : settings.portLinkHost || null
+        return toPortalEnvironment(item, configured, blocked, view?.status.name ?? item.serverName, !remote || Boolean(configured))
     })
 }
 

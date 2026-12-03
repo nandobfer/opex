@@ -6,6 +6,8 @@ import { lastLine, type HostRunner } from "@/features/local-docker/server/shell"
 import {
     adoptedRevisionCommand,
     cancelPorts,
+    composeOwnersCommand,
+    foreignComposeOwners,
     centralCheckoutCommand,
     centralResolveCommand,
     GIT_TOKEN_ENV,
@@ -18,6 +20,7 @@ import {
     cleanTreeCommand,
     configCommand,
     downCommand,
+    envDir,
     ensureEnvDirCommand,
     envFileContent,
     envFileFromProject,
@@ -61,6 +64,7 @@ import { composePlanOf, envVarsOf, loadEnvironment } from "./service"
 import { envLog, publishEnvironment, runEnvHost, type MachineAccess } from "./settings"
 import { assertEnvServerReady, envServerAccess, OPEX_KEY, pinServerRunner, resolveEnvServer, runServerBuild, toRunners, type EnvServer, type EnvServerAccess, type ServerRunners } from "./access"
 import type { OriginServerPlan } from "../pipeline"
+import type { SshTarget } from "./ssh-runner"
 
 /** Trava do build no PC (um por vez), por processo. */
 const PC_LOCK_KEY = Symbol.for("opex.environments.pc-build")
@@ -107,6 +111,8 @@ interface DeployContext {
     originRun?: HostRunner | null
     /** Executor do Servidor do Opex (resolver a ref da central no modo Transferir). */
     opexRun?: HostRunner
+    /** Alvos SSH presos no início do deploy para a transferência do código (as mesmas pontas que resolvem e aplicam). */
+    transfer?: { source: SshTarget | null; dest: SshTarget | null }
 }
 
 const OPEX_SERVER: EnvServer = { key: OPEX_KEY, id: null, remote: false, name: "Servidor do Opex" }
@@ -227,7 +233,7 @@ async function prepareRemoteCentral(ctx: DeployContext, env: IEnvironment, setti
         const label = `Clonando a ref ${ref} no servidor`
         ctx.write(`\n\u001b[36m▸ ${label}\u001b[0m\n`)
         // Sem modo destacado: o job destacado gravaria o script (e o token) em disco.
-        const result = await ctx.run(remoteCentralCloneCommand(settings, env.slug, url, ref), 600_000, { onOutput: ctx.write, secretEnv: { [GIT_TOKEN_ENV]: String(token) }, redactedAs: `git fetch ${url} (${ref}; credencial pela entrada padrão)` })
+        const result = await ctx.run(remoteCentralCloneCommand(settings, env.slug, url, ref, String(env._id)), 600_000, { onOutput: ctx.write, secretEnv: { [GIT_TOKEN_ENV]: String(token) }, redactedAs: `git fetch ${url} (${ref}; credencial pela entrada padrão)` })
         if (result.exitCode !== 0) throw new StepError(`${label} falhou (código ${result.exitCode ?? "?"})`)
         return parseCommit(result.output)
     }
@@ -245,6 +251,9 @@ async function prepareRemoteCentral(ctx: DeployContext, env: IEnvironment, setti
             sha,
             environmentId: String(env._id),
             serverId: server.id!,
+            serverName: server.name,
+            source: ctx.transfer?.source ?? null,
+            dest: ctx.transfer?.dest ?? null,
             onProgress: (count) => {
                 if (Date.now() - lastReport < 2_000) return
                 lastReport = Date.now()
@@ -341,9 +350,36 @@ async function prepareCompose(ctx: DeployContext, env: IEnvironment, settings: E
 interface ExecutionProgress {
     upStarted: boolean
     upDone: boolean
+    /** Mover entre servidores: o passo que derruba a origem terminou sem erro (OPE-242, F2). */
+    originDown: boolean
 }
 
-const newProgress = (): ExecutionProgress => ({ upStarted: false, upDone: false })
+const newProgress = (): ExecutionProgress => ({ upStarted: false, upDone: false, originDown: false })
+
+/**
+ * Depois de um mover entre servidores que falhou com o destino já no ar (OPE-242, F2): o destino passa a ser o implantado e,
+ * se a origem não foi derrubada, ela fica pendente (o próximo deploy a retira). Origem derrubada = nada pendente.
+ */
+const pendingOriginAfterFailure = (origin: Pick<EnvServer, "id"> | null, from: Machine | null, progress: ExecutionProgress): PendingOrigin | null | undefined =>
+    origin && from ? (progress.originDown ? null : { serverId: origin.id, runOn: from }) : undefined
+
+type PendingOrigin = NonNullable<IEnvironment["pendingOrigin"]>
+
+/**
+ * O projeto do Compose com o nome do ambiente no Docker do destino não pode ser de outra pasta (OPE-242, F4): o `up
+ * --remove-orphans` derrubaria serviços dele ou reaproveitaria os volumes. Confere antes de mexer no destino (só num
+ * servidor novo para o ambiente).
+ */
+async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, serverName: string): Promise<void> {
+    const result = await ctx.run(composeOwnersCommand(plan), 30_000, { retryOnLost: true })
+    if (result.exitCode !== 0) throw new StepError(`Não foi possível conferir os projetos do Compose em ${serverName} (código ${result.exitCode ?? "?"}): ${lastLine(result.output)}`)
+    const foreign = foreignComposeOwners(result.output)
+    if (foreign.length) {
+        throw new StepError(
+            `Já existe em ${serverName} outro projeto do Compose chamado ${plan.projectName} (${foreign.join(", ")}), fora deste ambiente: o deploy derrubaria serviços dele ou usaria os volumes dele. Troque o nome do projeto do ambiente ou remova/adote o projeto de lá; nada foi alterado em ${serverName}.`,
+        )
+    }
+}
 
 /** Arquivos que o deploy regrava além do override e do `.env.opex`: o compose gerenciado (a revisão deste deploy). */
 const deployedExtras = (env: Pick<IEnvironment, "source">): string[] => (env.source.kind === "managed" ? [MANAGED_COMPOSE_FILE] : [])
@@ -482,6 +518,9 @@ interface StartDeployInput {
     codeDelivery?: CodeDelivery
     /** Mover entre servidores: os volumes e a pasta na origem ficam ou são apagados (obrigatório; OPE-242, D5). */
     originCleanup?: OriginCleanup
+    /** A origem e o destino que a pessoa viu ao escolher (`null` = Servidor do Opex); conferidos ao aceitar (F3). */
+    expectedOriginServerId?: string | null
+    expectedServerId?: string | null
     run?: HostRunner | ServerRunners
     /** Espera o fim (testes); padrão: roda em segundo plano. */
     wait?: boolean
@@ -492,6 +531,17 @@ interface StartDeployInput {
 /** Mover entre servidores sem a escolha sobre os volumes e a pasta da origem (OPE-242, D5). */
 export const ORIGIN_CHOICE_REQUIRED = "O ambiente vai trocar de servidor: escolha se os volumes e a pasta ficam no servidor de origem ou são apagados lá depois do deploy"
 
+/** A escolha sobre a origem foi feita vendo outra origem ou outro destino (OPE-242, F3). */
+export const ORIGIN_CHOICE_STALE = "O ambiente mudou de servidor desde a sua confirmação: confira a origem e o destino e escolha de novo o que fazer com os volumes e a pasta"
+
+/** O que este deploy retira (OPE-242): a origem pendente de um mover que falhou ou onde está implantado, se não for o destino. */
+async function originToRetire(env: Pick<IEnvironment, "deployedOn" | "pendingOrigin">, destKey: string): Promise<{ serverId: string | null; runOn: Machine } | null> {
+    const pending = env.pendingOrigin ?? null
+    if (pending && (await resolveEnvServer(pending.serverId)).key !== destKey) return pending
+    if (env.deployedOn && (await resolveEnvServer(env.deployedOn.serverId ?? null)).key !== destKey) return { serverId: env.deployedOn.serverId ?? null, runOn: env.deployedOn.runOn }
+    return null
+}
+
 /** Onde o ambiente está implantado: o servidor (`null` = Servidor do Opex) ou, nunca implantado, o salvo. */
 export const locatedServerId = (env: Pick<IEnvironment, "deployedOn" | "serverId">): string | null => (env.deployedOn ? (env.deployedOn.serverId ?? null) : (env.serverId ?? null))
 
@@ -500,7 +550,12 @@ interface DeployServers {
     dest: EnvServerAccess
     origin: EnvServerAccess | null
     originCleanup: OriginCleanup | null
+    /** Máquina onde a origem roda (no servidor de origem). */
+    originFrom: Machine | null
     runners: ServerRunners
+    /** Servidor do Opex preso (resolver a ref e gerar o código no modo Transferir) e os alvos das duas pontas. */
+    opexRun?: HostRunner
+    transfer?: { source: SshTarget | null; dest: SshTarget | null }
 }
 
 /** Começa um deploy (ou mover) em segundo plano e devolve o id do registro (log ao vivo nas events). */
@@ -519,33 +574,42 @@ export async function startDeploy(id: string, actorId: string, input: StartDeplo
     assertEnvServerReady(dest)
     if (dest.remote && (env.buildOn !== "server" || env.runOn !== "server")) throw new DomainError(422, REMOTE_PLACEMENT_PROBLEM, "ENVIRONMENT_INVALID_PLACEMENT")
     if ((env.buildOn === "pc" || env.runOn === "pc") && !dest.access.pcAvailable) throw new DomainError(409, dest.access.pcReason ?? "O PC não está disponível", "ENVIRONMENT_PC_UNAVAILABLE")
-    // Mover entre servidores (OPE-242): a origem precisa estar pronta (derrubar lá) e a escolha sobre os dados de lá é obrigatória.
-    const fromKey = env.deployedOn ? (await resolveEnvServer(env.deployedOn.serverId ?? null)).key : null
-    const serverChange = Boolean(fromKey && fromKey !== dest.key)
+    // Mover entre servidores (OPE-242): a origem precisa estar pronta (derrubar lá) e a escolha sobre os dados de lá é
+    // obrigatória, feita vendo esta origem e este destino. A origem pode ser a de um mover anterior que não a derrubou.
+    const retire = await originToRetire(env, dest.key)
+    const serverChange = Boolean(retire)
     let origin: EnvServerAccess | null = null
-    if (serverChange) {
+    if (retire) {
         if (env.source.kind === "adopted") throw new DomainError(422, "Projeto adotado: os arquivos estão no servidor onde ele foi adotado, então ele não troca de servidor.", "ENVIRONMENT_ADOPTED_SERVER_LOCKED")
-        if (!input.originCleanup) throw new DomainError(422, ORIGIN_CHOICE_REQUIRED, "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED")
-        origin = await envServerAccess(env.deployedOn!.serverId ?? null, runners)
+        if (!input.originCleanup || input.expectedOriginServerId === undefined || input.expectedServerId === undefined) throw new DomainError(422, ORIGIN_CHOICE_REQUIRED, "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED")
+        origin = await envServerAccess(retire.serverId, runners)
+        const [seenOrigin, seenDest] = await Promise.all([resolveEnvServer(input.expectedOriginServerId), resolveEnvServer(input.expectedServerId)])
+        if (seenOrigin.key !== origin.key || seenDest.key !== dest.key) throw new DomainError(409, ORIGIN_CHOICE_STALE, "ENVIRONMENT_ORIGIN_CHANGED", { originServerId: origin.id, serverId: dest.id })
         assertEnvServerReady(origin)
-        if (env.deployedOn!.runOn === "pc" && !origin.access.pcAvailable) throw new DomainError(409, `${origin.access.pcReason ?? "O PC não está disponível"} (o ambiente está no PC)`, "ENVIRONMENT_PC_UNAVAILABLE")
+        if (retire.runOn === "pc" && !origin.access.pcAvailable) throw new DomainError(409, `${origin.access.pcReason ?? "O PC não está disponível"} (o ambiente está no PC)`, "ENVIRONMENT_PC_UNAVAILABLE")
     }
     const originCleanup = serverChange ? (input.originCleanup ?? null) : null
     // O deploy inteiro (e a retomada) fica no destino em que começou (OPE-241), e a origem também (OPE-242).
     const pinned = await pinServerRunner(dest)
     const originPinned = origin ? await pinServerRunner(origin) : null
+    // Transferir (OPE-242): o Servidor do Opex também fica preso, e a transferência usa os mesmos alvos das duas pontas.
+    const transfers = dest.remote && env.source.kind === "central" && (env.codeDelivery ?? DEFAULT_CODE_DELIVERY) === "transfer"
+    const opexPinned = transfers ? await pinServerRunner({ remote: false, id: null, run: runners.forServer(null) }) : null
     if (busy().has(id)) throw new DomainError(409, "Já há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     busy().add(id)
     // Só a central implanta outra ref (adotado refaz o build da pasta; gerenciado grava a revisão vigente).
     const ref = env.source.kind === "central" ? input.ref || null : null
     let deployId: string
     try {
-        if (placement || input.codeDelivery) {
+        if (placement || input.codeDelivery || serverChange) {
             const set: Record<string, unknown> = { updatedAt: new Date() }
             if (placement) Object.assign(set, { buildOn: placement.buildOn, runOn: placement.runOn })
             if (placement && placement.serverId !== undefined) set.serverId = placement.serverId
             if (input.codeDelivery) set.codeDelivery = input.codeDelivery
-            await Environment.updateOne({ _id: id }, { $set: set })
+            // Mudando de servidor, a escolha só vale sobre o ambiente que foi lido: outra gravação no meio = confirmar de novo.
+            const filter = serverChange ? { _id: id, updatedAt: saved.updatedAt } : { _id: id }
+            const claimed = await Environment.updateOne(filter, { $set: set })
+            if (serverChange && claimed.matchedCount === 0) throw new DomainError(409, ORIGIN_CHOICE_STALE, "ENVIRONMENT_ORIGIN_CHANGED")
         }
         const deploy = await EnvironmentDeploy.create({
             environmentId: id,
@@ -574,7 +638,7 @@ export async function startDeploy(id: string, actorId: string, input: StartDeplo
         busy().delete(id)
         throw error
     }
-    const servers: DeployServers = { dest: { ...dest, run: pinned.run }, origin: origin && originPinned ? { ...origin, run: originPinned.run } : null, originCleanup, runners }
+    const servers: DeployServers = { dest: { ...dest, run: pinned.run }, origin: origin && originPinned ? { ...origin, run: originPinned.run } : null, originCleanup, originFrom: retire?.runOn ?? null, runners, ...(opexPinned ? { opexRun: opexPinned.run, transfer: { source: opexPinned.target ?? null, dest: pinned.target ?? null } } : {}) }
     const job = executeDeploy(env, deployId, ref, input.kind, servers).finally(() => busy().delete(id))
     if (input.wait) await job
     else void job
@@ -586,7 +650,7 @@ const machineName = (machine: Machine, server?: EnvServer) => (machine === "pc" 
 
 /** Contexto de um deploy com os executores de cada servidor. */
 function deployContext(deployId: string, write: (text: string) => void, servers: DeployServers): DeployContext {
-    return { deployId, run: servers.dest.run, write, server: servers.dest, originRun: servers.origin?.run ?? null, opexRun: servers.runners.forServer(null) }
+    return { deployId, run: servers.dest.run, write, server: servers.dest, originRun: servers.origin?.run ?? null, opexRun: servers.opexRun ?? servers.runners.forServer(null), transfer: servers.transfer }
 }
 
 /**
@@ -598,15 +662,20 @@ async function originPlanOf(env: IEnvironment, origin: EnvServerAccess, from: Ma
     const target = origin.access.targets[from]
     if (cleanup !== "delete") return { name: origin.name, plan, target, cleanup: null }
     let removeFiles: string
+    let dir: string | undefined = envDir(origin.settings, env.slug)
     if (env.source.kind === "central") {
-        if (origin.remote) removeFiles = removeRemoteCentralCommand(origin.settings, env.slug, String(env._id))
+        // Só a pasta: o manifesto do código sai depois, e só se a pasta saiu (para repetir uma limpeza incompleta).
+        if (origin.remote) removeFiles = removeEnvDirCommand(origin.settings, env.slug)
         else {
             const { config } = await loadCentral(env.source.centralId).catch(() => ({ config: null }))
             removeFiles = config ? removeWorktreeCommand(origin.settings, config.sessionDirectory, env.slug) : removeEnvDirCommand(origin.settings, env.slug)
         }
     } else if (env.source.kind === "managed") removeFiles = removeEnvDirCommand(origin.settings, env.slug)
-    else removeFiles = removeGeneratedCommand(plan)
-    return { name: origin.name, plan, target, cleanup: originCleanupCommand({ down: downCommand(plan, target, true), removeFiles, environmentId: String(env._id) }) }
+    else {
+        removeFiles = removeGeneratedCommand(plan)
+        dir = undefined
+    }
+    return { name: origin.name, plan, target, cleanup: originCleanupCommand({ down: downCommand(plan, target, true), removeFiles, environmentId: String(env._id), dir }) }
 }
 
 async function executeDeploy(env: IEnvironment, deployId: string, ref: string | null, kind: DeployKind, servers: DeployServers): Promise<void> {
@@ -625,6 +694,9 @@ async function executeDeploy(env: IEnvironment, deployId: string, ref: string | 
         plan = composePlanOf(env, settings)
         ctx.write(`Deploy de ${env.name}: build no ${machineName(target.buildOn, dest)}, execução no ${machineName(target.runOn, dest)}.\n`)
         if (origin) ctx.write(`Mudança de servidor: de ${origin.name} para ${dest.name}. Volumes e pasta em ${origin.name}: ${originCleanup === "delete" ? "apagados depois de o deploy no destino concluir" : "mantidos (nada é apagado lá)"}.\n`)
+        // Servidor novo para o ambiente (mover entre servidores ou primeiro deploy num remoto): o nome do projeto do Compose
+        // precisa estar livre lá.
+        if ((origin || (dest.remote && !env.deployedOn)) && env.source.kind !== "adopted" && target.runOn === "server") await assertComposeProjectFree(ctx, plan, dest.name)
         commit = await prepareSource(ctx, env, settings, plan, ref, kind)
         tag = commit ?? `t${Date.now()}`
         const version = await readVersion(ctx, plan)
@@ -648,7 +720,7 @@ async function executeDeploy(env: IEnvironment, deployId: string, ref: string | 
             version,
             buildServices,
             skipBuild,
-            from: env.deployedOn?.runOn ?? null,
+            from: origin ? servers.originFrom : (env.deployedOn?.runOn ?? null),
             limits: environmentLimitsOf(env.limits),
             composeVersion,
             overrides: env.composeOverrides ?? null,
@@ -656,15 +728,17 @@ async function executeDeploy(env: IEnvironment, deployId: string, ref: string | 
             ...(origin ? { fromServerId: origin.id, fromServerChange: true, originCleanup } : {}),
         }
         await EnvironmentDeploy.updateOne({ _id: deployId }, { $set: { checkpoint, version, skipBuild } })
-        const originPlan = origin && env.deployedOn ? await originPlanOf(env, origin, env.deployedOn.runOn, originCleanup) : null
+        const originPlan = origin && servers.originFrom ? await originPlanOf(env, origin, servers.originFrom, originCleanup) : null
         await runExecution(ctx, env, settings, plan, access, checkpoint, progress, originPlan)
         if (originPlan && originCleanup !== "delete") ctx.write(`\nVolumes e pasta mantidos em ${originPlan.name}.\n`)
         await promoteDeployedFiles(ctx, plan, String(env._id))
         await completeDeploy(env, deployId, recorder, checkpoint, dest)
     } catch (error) {
         if (plan) await settleFailedFiles(ctx, plan, String(env._id), { extras: deployedExtras(env), progress })
-        if (progress.upDone && checkpoint) await recordApplied(env, checkpoint, dest)
+        const pending = pendingOriginAfterFailure(origin, servers.originFrom, progress)
+        if (progress.upDone && checkpoint) await recordApplied(env, checkpoint, dest, pending)
         if (origin && originCleanup === "delete") ctx.write(`\nO deploy não concluiu: nada foi apagado em ${origin.name}.\n`)
+        if (progress.upDone && pending) ctx.write(`\n\u001b[33m${dest.name} já está com o ambiente no ar, mas ele continua rodando em ${origin!.name}: o próximo deploy derruba lá (e pergunta de novo o que fazer com os volumes e a pasta).\u001b[0m\n`)
         await failDeploy(String(env._id), deployId, recorder, error, commit, tag)
     } finally {
         await recorder.stop()
@@ -702,6 +776,9 @@ async function runExecution(ctx: DeployContext, env: IEnvironment, settings: Env
     // Retomada: no passo que sobe, o estado é indeterminado; depois dele (sem falha gravada), os containers já subiram.
     if (checkpoint.step > 0 && upIndex >= 0 && checkpoint.step >= upIndex) progress.upStarted = true
     if (checkpoint.step > 0 && upIndex >= 0 && checkpoint.step > upIndex && !checkpoint.failure) progress.upDone = true
+    // Mover entre servidores (F2): o passo que derruba a origem (no executor dela, sem ser a limpeza tolerante).
+    const originDownIndex = steps.findIndex((step) => step.host === "origin" && !step.tolerant)
+    if (originDownIndex >= 0 && checkpoint.step > originDownIndex && !checkpoint.failure) progress.originDown = true
     await runSteps(ctx, steps, {
         start: checkpoint.step,
         failure: checkpoint.failure,
@@ -709,9 +786,11 @@ async function runExecution(ctx: DeployContext, env: IEnvironment, settings: Env
         onStep: async (index, failure) => {
             if (index === upIndex && !failure) progress.upStarted = true
             if (index > upIndex && progress.upStarted && !failure) progress.upDone = true
+            if (originDownIndex >= 0 && index > originDownIndex && !failure) progress.originDown = true
             await EnvironmentDeploy.updateOne({ _id: ctx.deployId }, { $set: { "checkpoint.step": index, "checkpoint.failure": failure } })
         },
     })
+    if (originDownIndex >= 0) progress.originDown = true
 }
 
 type Recorder = ReturnType<typeof deployRecorder>
@@ -720,15 +799,16 @@ type Recorder = ReturnType<typeof deployRecorder>
  * Grava o que está aplicado nos containers (máquinas, ref, commit, versão, limites, ajustes e revisão do compose):
  * no sucesso e quando o passo que sobe terminou mas um passo seguinte falhou.
  */
-async function recordApplied(env: IEnvironment, checkpoint: DeployCheckpoint, server: Pick<EnvServer, "id"> | null = null): Promise<void> {
+async function recordApplied(env: IEnvironment, checkpoint: DeployCheckpoint, server: Pick<EnvServer, "id"> | null = null, pendingOrigin?: PendingOrigin | null): Promise<void> {
     const target = { buildOn: env.buildOn, runOn: env.runOn, serverId: server?.id ?? null }
-    await Environment.updateOne({ _id: env._id }, { $set: { deployedOn: target, deployedRef: checkpoint.ref ?? (env.source.kind === "central" ? env.source.ref : null), deployedCommit: checkpoint.commit, deployedVersion: checkpoint.version, deployedLimits: checkpoint.limits ?? environmentLimitsOf(env.limits), deployedComposeOverrides: checkpoint.overrides !== undefined ? checkpoint.overrides : (env.composeOverrides ?? null), ...(typeof checkpoint.composeVersion === "number" ? { deployedComposeVersion: checkpoint.composeVersion } : {}), updatedAt: new Date() } })
+    await Environment.updateOne({ _id: env._id }, { $set: { deployedOn: target, ...(pendingOrigin !== undefined ? { pendingOrigin } : {}), deployedRef: checkpoint.ref ?? (env.source.kind === "central" ? env.source.ref : null), deployedCommit: checkpoint.commit, deployedVersion: checkpoint.version, deployedLimits: checkpoint.limits ?? environmentLimitsOf(env.limits), deployedComposeOverrides: checkpoint.overrides !== undefined ? checkpoint.overrides : (env.composeOverrides ?? null), ...(typeof checkpoint.composeVersion === "number" ? { deployedComposeVersion: checkpoint.composeVersion } : {}), updatedAt: new Date() } })
     if (typeof checkpoint.composeVersion === "number") await markComposeDeployed(String(env._id), checkpoint.composeVersion)
 }
 
 async function completeDeploy(env: IEnvironment, deployId: string, recorder: Recorder, checkpoint: DeployCheckpoint, server: Pick<EnvServer, "id"> | null = null): Promise<void> {
     const target = { buildOn: env.buildOn, runOn: env.runOn }
-    await recordApplied(env, checkpoint, server)
+    // Concluído: a origem (inclusive a pendente de um mover anterior) foi derrubada ou é o próprio destino.
+    await recordApplied(env, checkpoint, server, null)
     await finishDeploy(deployId, "success", null, recorder.log(), checkpoint.commit, checkpoint.tag)
     envLog.info({ id: String(env._id), deployId, ...target }, "[environments] Deploy concluído")
 }
@@ -832,7 +912,8 @@ export async function resumeDeploy(deploy: IEnvironmentDeploy, run: HostRunner |
         await completeDeploy(env, deployId, recorder, checkpoint, dest)
     } catch (error) {
         if (plan) await settleFailedFiles(ctx, plan, envId, { extras, progress })
-        if (progress.upDone && checkpoint && resumedEnv) await recordApplied(resumedEnv, checkpoint, destServer)
+        const pending = checkpoint?.fromServerChange ? pendingOriginAfterFailure({ id: checkpoint.fromServerId ?? null }, checkpoint.from ?? null, progress) : undefined
+        if (progress.upDone && checkpoint && resumedEnv) await recordApplied(resumedEnv, checkpoint, destServer, pending)
         await failDeploy(envId, deployId, recorder, error, checkpoint?.commit ?? deploy.commit, checkpoint?.tag ?? deploy.imageTag)
     } finally {
         busy().delete(envId)
@@ -844,7 +925,8 @@ export async function resumeDeploy(deploy: IEnvironmentDeploy, run: HostRunner |
 /** Ações de efeito imediato (levantar/derrubar/reiniciar/logs) e o mover. */
 export async function runEnvironmentAction(id: string, input: EnvironmentActionInput, actorId: string, run: HostRunner | ServerRunners = runEnvHost, options: { notifyOpexSessionId?: string | null } = {}): Promise<{ deployId: string | null; output: string | null }> {
     const notifyOpexSessionId = options.notifyOpexSessionId ?? null
-    if (input.action === "deploy") return { deployId: await startDeploy(id, actorId, { kind: "deploy", ref: input.ref ?? null, run, notifyOpexSessionId, originCleanup: input.originCleanup }), output: null }
+    const confirmation = { originCleanup: input.action === "deploy" || input.action === "move" ? input.originCleanup : undefined, expectedOriginServerId: "expectedOriginServerId" in input ? input.expectedOriginServerId : undefined, expectedServerId: "expectedServerId" in input ? input.expectedServerId : undefined }
+    if (input.action === "deploy") return { deployId: await startDeploy(id, actorId, { kind: "deploy", ref: input.ref ?? null, run, notifyOpexSessionId, ...confirmation }), output: null }
     if (input.action === "move") {
         const env = await loadEnvironment(id)
         if (env.source.kind === "adopted" && env.source.machine === "pc" && (input.buildOn !== "pc" || input.runOn !== "pc")) throw new DomainError(422, "Projeto adotado do PC: os arquivos estão no PC, então o build e a execução ficam no PC.", "ENVIRONMENT_INVALID_PLACEMENT")
@@ -852,7 +934,7 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
             throw new DomainError(422, "Projeto adotado: os arquivos estão no servidor onde ele foi adotado, então ele não troca de servidor.", "ENVIRONMENT_ADOPTED_SERVER_LOCKED")
         }
         const placement = { buildOn: input.buildOn, runOn: input.runOn, ...(input.serverId !== undefined ? { serverId: input.serverId } : {}) }
-        return { deployId: await startDeploy(id, actorId, { kind: "move", placement, codeDelivery: input.codeDelivery, originCleanup: input.originCleanup, run, notifyOpexSessionId }), output: null }
+        return { deployId: await startDeploy(id, actorId, { kind: "move", placement, codeDelivery: input.codeDelivery, ...confirmation, run, notifyOpexSessionId }), output: null }
     }
     const env = await loadEnvironment(id)
     if (busy().has(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")

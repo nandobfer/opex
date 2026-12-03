@@ -367,7 +367,7 @@ describe('OPE-242: mover entre servidores e o deploy da troca', () => {
     const destructive = screen.getByRole('button', { name: 'Mover e apagar a origem' })
     expect(destructive.hasAttribute('disabled')).toBe(false)
     fireEvent.click(destructive)
-    expect(mocks.action).toHaveBeenCalledWith({ action: 'move', buildOn: 'server', runOn: 'server', serverId: 'a'.repeat(24), codeDelivery: 'transfer', originCleanup: 'delete' }, expect.anything())
+    expect(mocks.action).toHaveBeenCalledWith({ action: 'move', buildOn: 'server', runOn: 'server', serverId: 'a'.repeat(24), codeDelivery: 'transfer', originCleanup: 'delete', expectedOriginServerId: 'srv-opex', expectedServerId: 'a'.repeat(24) }, expect.anything())
   })
 
   it('no mesmo servidor não há pergunta', () => {
@@ -385,6 +385,6 @@ describe('OPE-242: mover entre servidores e o deploy da troca', () => {
     expect(button.hasAttribute('disabled')).toBe(true)
     fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
     fireEvent.click(screen.getByRole('button', { name: /Implantar em Produção/ }))
-    expect(onConfirm).toHaveBeenCalledWith({ ref: '', originCleanup: 'keep' })
+    expect(onConfirm).toHaveBeenCalledWith({ ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: null })
   })
 })

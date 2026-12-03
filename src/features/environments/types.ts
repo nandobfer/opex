@@ -107,6 +107,13 @@ export interface EnvironmentDto {
     serverName: string
     /** O servidor salvo difere do implantado: o próximo deploy move (e pergunta o que fazer na origem). */
     serverChangePending: boolean
+    /**
+     * Servidor que o próximo deploy retira (resolvido; com `serverChangePending`): onde está implantado ou a origem de um
+     * mover que falhou antes de derrubá-la. A confirmação da origem manda este id (e o destino) para o servidor conferir.
+     */
+    originServerId?: string | null
+    /** Origem de um mover que falhou antes de derrubá-la e ainda roda lá (resolvido; `null` = nenhuma). */
+    pendingOriginServerId?: string | null
     /** Central em servidor remoto: como o código chega lá. */
     codeDelivery: CodeDelivery
     /** Versão do código do último deploy com sucesso. */
@@ -372,6 +379,8 @@ export interface PortalEnvironmentDto {
     services: { service: string; state: string; status: string; version: string | null; listen: ContainerPortDto[] }[]
     /** Host dos links das portas (`null` = o endereço com que a tela foi aberta). */
     portLinkHost: string | null
+    /** As portas viram link (OPE-242: `false` num servidor remoto sem endereço dos links configurado). */
+    portLinks: boolean
     lastDeploy: { status: DeployStatus; startedAt: string; finishedAt: string | null; durationMs: number | null; version: string | null } | null
     /** Há um deploy em andamento (as ações ficam bloqueadas). */
     deploying: boolean

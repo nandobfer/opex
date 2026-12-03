@@ -61,11 +61,13 @@ const servers = EnvironmentServer as unknown as { docs: Record<string, unknown>[
 const CONFIG = JSON.stringify({ services: { app: { build: { context: '.' } }, db: { image: 'mongo:7' } } })
 
 /** Um servidor (Docker) simulado: os comandos que rodaram nele e as opções de cada um. */
-function host(name: string, options: { fail?: string } = {}) {
+function host(name: string, options: { fail?: string; owners?: string[] } = {}) {
   const calls: { command: string; options?: HostRunOptions }[] = []
   const run = vi.fn(async (command: string, _timeout?: number, opts?: HostRunOptions): Promise<HostResult> => {
     calls.push({ command, options: opts })
     if (options.fail && command.includes(options.fail)) return { exitCode: 1, output: `erro em ${name}` }
+    // Dono do projeto do Compose de mesmo nome (F4): a pasta esperada e a de cada container.
+    if (command.includes('@@opex-want')) return { exitCode: 0, output: ['@@opex-want $HOME/opex-envs/loja', ...(options.owners ?? [])].join('\n') }
     if (command.includes('config --no-env-resolution --no-interpolate')) return { exitCode: 0, output: JSON.stringify({ services: { app: {} } }) }
     if (command.includes('rev-parse --verify')) return { exitCode: 0, output: SHA }
     if (command.includes('rev-parse --short=12')) return { exitCode: 0, output: 'abc123def456' }
@@ -96,6 +98,8 @@ const input = (overrides: Partial<EnvironmentInput> = {}): EnvironmentInput => (
 let opex: ReturnType<typeof host>
 let remote: ReturnType<typeof host>
 let other: ReturnType<typeof host>
+/** A escolha da origem com a origem (o Servidor do Opex) e o destino que a pessoa viu (OPE-242, F3). */
+const confirm = (originCleanup: 'keep' | 'delete', to: string | null, from: string | null = null) => ({ originCleanup, expectedOriginServerId: from, expectedServerId: to })
 const runners = () => ({ forServer: (id: string | null) => (id === REMOTE ? remote.run : id === OTHER ? other.run : opex.run) })
 
 beforeEach(() => {
@@ -175,7 +179,7 @@ describe('mover entre servidores: a pergunta da origem (D5)', () => {
 
   it('Manter: sobe no destino, derruba a origem sem -v e nada é apagado lá', async () => {
     const id = await deployedOnOpex()
-    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'keep' }, 'local', runners())
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
     await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
     expect(deploys.docs[0]).toMatchObject({ status: 'success', serverId: REMOTE, fromServerId: null, originCleanup: 'keep' })
     const down = opex.commands().filter((command) => command.includes(' down --remove-orphans'))
@@ -189,7 +193,7 @@ describe('mover entre servidores: a pergunta da origem (D5)', () => {
 
   it('Apagar: a limpeza (down -v e a pasta) roda na origem só depois do sucesso no destino', async () => {
     const id = await deployedOnOpex()
-    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'delete' }, 'local', runners())
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('delete', REMOTE) }, 'local', runners())
     await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
     expect(deploys.docs[0]).toMatchObject({ status: 'success', originCleanup: 'delete' })
     const cleanup = opex.commands().find((command) => command.includes('down --remove-orphans -v'))!
@@ -203,7 +207,7 @@ describe('mover entre servidores: a pergunta da origem (D5)', () => {
   it('Apagar com o deploy falho: nada é apagado na origem e o log diz isso', async () => {
     remote = host('produção', { fail: 'up -d' })
     const id = await deployedOnOpex()
-    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'delete' }, 'local', runners())
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('delete', REMOTE) }, 'local', runners())
     await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
     expect(deploys.docs[0]!.status).toBe('failed')
     expect(opex.commands().some((command) => command.includes(' -v'))).toBe(false)
@@ -213,7 +217,7 @@ describe('mover entre servidores: a pergunta da origem (D5)', () => {
   it('Apagar com a limpeza falha: o deploy conclui assim mesmo, com o aviso', async () => {
     opex = host('opex', { fail: 'down --remove-orphans -v' })
     const id = await deployedOnOpex()
-    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'delete' }, 'local', runners())
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('delete', REMOTE) }, 'local', runners())
     await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
     expect(deploys.docs[0]!.status).toBe('success')
     expect(String(deploys.docs[0]!.log)).toContain('o que não foi apagado continua na origem')
@@ -221,7 +225,7 @@ describe('mover entre servidores: a pergunta da origem (D5)', () => {
 
   it('com portas: derruba na origem (no executor da origem) antes de subir no destino', async () => {
     const id = await deployedOnOpex({ ports: [4100] })
-    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'keep' }, 'local', runners())
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
     await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
     expect(opex.commands().some((command) => command.includes(' down --remove-orphans'))).toBe(true)
     expect(String(deploys.docs[0]!.log)).toMatch(/derrubando no Servidor do Opex antes/)
@@ -231,7 +235,7 @@ describe('mover entre servidores: a pergunta da origem (D5)', () => {
     const id = await deployedOnOpex()
     await updateEnvironment(id, input({ serverId: OTHER }), 'local')
     await expect(startDeploy(id, 'local', { kind: 'deploy', run: runners(), wait: true })).rejects.toMatchObject({ code: 'ENVIRONMENT_ORIGIN_CHOICE_REQUIRED' })
-    await startDeploy(id, 'local', { kind: 'deploy', run: runners(), wait: true, originCleanup: 'keep' })
+    await startDeploy(id, 'local', { kind: 'deploy', run: runners(), wait: true, ...confirm('keep', OTHER) })
     expect(deploys.docs[0]).toMatchObject({ status: 'success', serverId: OTHER })
     expect(other.commands().some((command) => command.includes('up -d'))).toBe(true)
   })
@@ -246,5 +250,87 @@ describe('mover entre servidores: a pergunta da origem (D5)', () => {
   it('adotado não troca de servidor', async () => {
     const env = await createEnvironment(input({ source: { kind: 'adopted', machine: 'server', workingDir: '/srv/x', configFiles: ['/srv/x/docker-compose.yml'], projectName: 'x', git: false, pullOnRedeploy: false } }), 'local')
     await expect(updateEnvironment(String(env._id), input({ serverId: REMOTE, source: { kind: 'adopted', machine: 'server', workingDir: '/srv/x', configFiles: ['/srv/x/docker-compose.yml'], projectName: 'x', git: false, pullOnRedeploy: false } }), 'local')).rejects.toMatchObject({ code: 'ENVIRONMENT_ADOPTED_SERVER_LOCKED' })
+  })
+})
+
+describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo', () => {
+  const HEALTH = 'http://localhost:4100/saude'
+  async function deployedOnOpex(overrides: Partial<EnvironmentInput> = {}) {
+    const env = await createEnvironment(input(overrides), 'local')
+    envs.docs[0]!.deployedOn = { buildOn: 'server', runOn: 'server', serverId: null }
+    return String(env._id)
+  }
+  const settle = async () => vi.waitFor(() => expect(deploys.docs.at(-1)!.status).not.toBe('running'))
+
+  it('F2: a saúde do destino falha depois de subir: o destino vira o implantado e a origem fica pendente; o próximo deploy a derruba', async () => {
+    remote = host('produção', { fail: 'localhost:4100/saude' })
+    const id = await deployedOnOpex({ healthUrl: HEALTH })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('delete', REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs[0]!.status).toBe('failed')
+    expect(opex.commands().some((command) => command.includes(' down --remove-orphans'))).toBe(false)
+    expect(envs.docs[0]!.deployedOn).toMatchObject({ serverId: REMOTE })
+    expect(envs.docs[0]!.pendingOrigin).toEqual({ serverId: null, runOn: 'server' })
+    expect(String(deploys.docs[0]!.log)).toMatch(/continua rodando em Servidor do Opex/)
+    // O próximo deploy (servidor salvo = o destino) ainda pergunta pela origem e a derruba.
+    remote = host('produção')
+    await expect(startDeploy(id, 'local', { kind: 'deploy', run: runners(), wait: true })).rejects.toMatchObject({ code: 'ENVIRONMENT_ORIGIN_CHOICE_REQUIRED' })
+    await startDeploy(id, 'local', { kind: 'deploy', run: runners(), wait: true, ...confirm('keep', REMOTE) })
+    expect(deploys.docs.at(-1)!.status).toBe('success')
+    expect(opex.commands().some((command) => command.includes(' down --remove-orphans'))).toBe(true)
+    expect(envs.docs[0]!.pendingOrigin).toBeNull()
+  })
+
+  it('F2: derrubar a origem falha: a origem fica pendente (nada se perde)', async () => {
+    opex = host('opex', { fail: ' down --remove-orphans' })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs[0]!.status).toBe('failed')
+    expect(envs.docs[0]!.deployedOn).toMatchObject({ serverId: REMOTE })
+    expect(envs.docs[0]!.pendingOrigin).toEqual({ serverId: null, runOn: 'server' })
+  })
+
+  it('F3: a escolha feita vendo outra origem ou outro destino \u00e9 recusada (409), sem deploy', async () => {
+    const id = await deployedOnOpex()
+    await expect(runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('delete', REMOTE, OTHER) }, 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_ORIGIN_CHANGED' })
+    await expect(runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('delete', OTHER) }, 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_ORIGIN_CHANGED' })
+    // Sem a origem e o destino vistos, a escolha sozinha n\u00e3o vale.
+    await expect(runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'delete' }, 'local', runners())).rejects.toMatchObject({ code: 'ENVIRONMENT_ORIGIN_CHOICE_REQUIRED' })
+    expect(deploys.docs).toHaveLength(0)
+    expect(envs.docs[0]!.serverId ?? null).toBeNull()
+  })
+
+  it('F3: o ambiente gravado no meio (outra aba) invalida a confirma\u00e7\u00e3o: 409 na aceita\u00e7\u00e3o', async () => {
+    const id = await deployedOnOpex()
+    const original = (Environment as unknown as { updateOne: (...args: unknown[]) => Promise<{ matchedCount: number }> }).updateOne
+    const spy = vi.spyOn(Environment as unknown as { updateOne: (...args: unknown[]) => Promise<{ matchedCount: number }> }, 'updateOne').mockImplementationOnce(async (filter: unknown, ...rest: unknown[]) => {
+      // Outra aba grava antes da aceita\u00e7\u00e3o: o filtro pelo `updatedAt` lido n\u00e3o casa mais.
+      envs.docs[0]!.updatedAt = new Date(Date.now() + 60_000)
+      return original(filter, ...rest)
+    })
+    await expect(runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('delete', REMOTE) }, 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_ORIGIN_CHANGED' })
+    spy.mockRestore()
+    expect(deploys.docs).toHaveLength(0)
+  })
+
+  it('F4: projeto do Compose hom\u00f4nimo de outra pasta no destino: o deploy para antes de mexer l\u00e1', async () => {
+    remote = host('produ\u00e7\u00e3o', { owners: ['/srv/loja'] })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs[0]).toMatchObject({ status: 'failed' })
+    expect(String(deploys.docs[0]!.error)).toMatch(/outro projeto do Compose chamado loja \(\/srv\/loja\)/)
+    expect(remote.commands().some((command) => command.includes('up -d') || command.includes('environments-code'))).toBe(false)
+    expect(opex.commands().some((command) => command.includes(' down'))).toBe(false)
+    expect(mocks.transfer).not.toHaveBeenCalled()
+  })
+
+  it('F4: o pr\u00f3prio projeto (mesma pasta) n\u00e3o \u00e9 colis\u00e3o', async () => {
+    remote = host('produ\u00e7\u00e3o', { owners: ['$HOME/opex-envs/loja'] })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs[0]!.status).toBe('success')
   })
 })

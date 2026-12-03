@@ -27,9 +27,9 @@ function SavedNotice({ env, onDismiss, deployedServerName }: { env: EnvironmentD
             fromName={deployedServerName ?? "o servidor atual"}
             pending={action.isPending}
             onClose={() => setServerChange(false)}
-            onConfirm={({ ref, originCleanup }) => {
+            onConfirm={(confirmation) => {
                 setServerChange(false)
-                open({ action: "deploy", ref, originCleanup })
+                open({ action: "deploy", ...confirmation })
             }}
         />
         <FormNotice
