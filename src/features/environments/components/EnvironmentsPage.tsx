@@ -35,7 +35,8 @@ import { UnmanagedList } from "./UnmanagedList"
 function listServers(data: EnvironmentsListDto): EnvironmentListServerDto[] {
     if (data.servers?.length) return data.servers
     const id = data.serverId ?? "opex"
-    return [{ id, name: "Servidor do Opex", isDefault: true, available: data.serverAvailable, reason: data.serverReason, readiness: data.serverAvailable ? "ready" : "incomplete", address: null, host: data.hosts?.server ?? null, linkHost: data.portLinkHost, lastTestOk: null }]
+    const available = data.serverAvailable !== false
+    return [{ id, name: "Servidor do Opex", isDefault: true, available, reason: data.serverReason ?? null, readiness: available ? "ready" : "incomplete", address: null, host: data.hosts?.server ?? null, linkHost: data.portLinkHost, lastTestOk: null }]
 }
 
 type Dialog = { kind: "delete" | "move" | "history" | "compose"; env: EnvironmentDto } | { kind: "adopt"; project: UnmanagedProjectDto } | null

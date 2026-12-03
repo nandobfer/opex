@@ -335,3 +335,21 @@ describe('card do ambiente (portal)', () => {
     expect(menuItem('Levantar').getAttribute('aria-disabled')).toBe('true')
   })
 })
+
+describe('OPE-242: servidor no card', () => {
+  it('servidor trocado no Editar: faixa de aviso e Redeploy abre "Implantar em Y" com a pergunta da origem', async () => {
+    render(<EnvironmentCard env={env({ serverChangePending: true, serverName: 'Produção', serverId: 'a'.repeat(24) } as Partial<EnvironmentDto>)} pcAvailable linkHost="h" deployedServerName="Servidor do Opex" onIntent={vi.fn()} />)
+    expect(screen.getAllByText(/servidor trocado para Produção/).length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: /Redeploy/ }))
+    expect(await screen.findByRole('heading', { name: 'Implantar em Produção' })).toBeTruthy()
+    expect(mocks.action).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Implantar em Produção/ }))
+    expect(mocks.action).toHaveBeenCalledWith({ action: 'deploy', ref: '', originCleanup: 'keep' }, expect.anything())
+  })
+
+  it('selo de onde está com o nome do servidor remoto', () => {
+    render(<EnvironmentCard env={env()} pcAvailable linkHost="h" remoteServerName="Produção" onIntent={vi.fn()} />)
+    expect(screen.getByText('Build e execução em Produção')).toBeTruthy()
+  })
+})

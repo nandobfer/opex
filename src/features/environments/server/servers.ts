@@ -572,7 +572,6 @@ export async function runServerCommand(ref: string, command: string, timeoutSeco
     const result = await run(command, Math.max(1, Math.min(600, timeoutSeconds)) * 1000, { redactedAs: `run_server_command (${command.length} caracteres)` })
     const duracaoMs = Date.now() - startedAt
     const secrets = [decrypt(doc.password), decrypt(doc.passphrase)].filter((value): value is string => Boolean(value && value.length >= 3))
-    // eslint-disable-next-line no-control-regex
     let output = result.output.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
     for (const secret of secrets) output = output.split(secret).join("[valor oculto]")
     const cortada = output.length > SERVER_COMMAND_OUTPUT_MAX || Boolean(result.truncated)

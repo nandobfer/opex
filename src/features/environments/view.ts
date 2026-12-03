@@ -42,7 +42,7 @@ export interface PendingDeployItem {
 /** Mudanças salvas que só valem no próximo deploy (limites, ajustes dos serviços, compose gerenciado novo). */
 export function pendingDeployItems(env: EnvironmentDto): PendingDeployItem[] {
     const items: PendingDeployItem[] = []
-    if (env.serverChangePending) items.push({ key: "server", label: `servidor ${env.serverName}`, detail: `Servidor trocado para ${env.serverName}: o próximo deploy sobe lá e pergunta o que fazer com os volumes e a pasta na origem` })
+    if (env.serverChangePending) items.push({ key: "server", label: `servidor trocado para ${env.serverName}`, detail: `Servidor trocado para ${env.serverName}: o próximo deploy sobe lá e pergunta o que fazer com os volumes e a pasta na origem` })
     if (limitsPendingDeploy(env)) items.push({ key: "limits", label: "limites", detail: `Limites salvos: ${environmentLimitsText(env.limits)}` })
     if (composeOverridesPendingDeploy(env)) items.push({ key: "overrides", label: "ajustes dos serviços", detail: `Ajustes salvos: ${composeOverridesText(env.composeOverrides) || "sem ajustes"}` })
     if (composeNotDeployed(env) && env.source.kind === "managed") {
@@ -166,11 +166,11 @@ export const DEPLOY_KIND_LABELS: Record<DeployKind, string> = { deploy: "Deploy"
  * Aviso do mover: volumes não migram; a mesma porta derruba antes (tempo fora do ar). Entre servidores (OPE-242), cita a
  * origem e o destino pelos nomes.
  */
-export function moveWarning(env: Pick<EnvironmentDto, "deployedOn" | "ports">, runOn: Machine, servers: { change?: boolean; from?: string; to?: string } = {}): string | null {
+export function moveWarning(env: Pick<EnvironmentDto, "deployedOn" | "ports">, runOn: Machine, servers: { change?: boolean; from?: string; to?: string; omitVolumes?: boolean } = {}): string | null {
     if (!env.deployedOn) return null
     if (env.deployedOn.runOn === runOn && !servers.change) return null
-    const volumes = servers.change && servers.from && servers.to ? `Os volumes não migram: os dados em ${servers.from} não vão para ${servers.to}, que começa vazio.` : "Os volumes não migram: os dados do destino começam vazios."
-    return env.ports.length ? `Com as mesmas portas, o ambiente é derrubado na origem antes de subir no destino (fica fora do ar durante o deploy). ${volumes}` : `Sobe no destino, espera a saúde e só então derruba a origem. ${volumes}`
+    const volumes = servers.omitVolumes ? "" : servers.change && servers.from && servers.to ? ` Os volumes não migram: os dados em ${servers.from} não vão para ${servers.to}, que começa vazio.` : " Os volumes não migram: os dados do destino começam vazios."
+    return env.ports.length ? `Com as mesmas portas, o ambiente é derrubado na origem antes de subir no destino (fica fora do ar durante o deploy).${volumes}` : `Sobe no destino, espera a saúde e só então derruba a origem.${volumes}`
 }
 
 /** O que acontece na origem de um mover entre servidores, pela escolha (OPE-242, D5). */

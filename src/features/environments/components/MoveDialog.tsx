@@ -56,7 +56,8 @@ function MoveDialogContent({ env, pcAvailable, pcReason, onClose, onStarted }: M
     const from = items.find((server) => server.id === deployedId) ?? null
     const serverChange = Boolean(env?.deployedOn && deployedId && target && deployedId !== target)
     const adopted = env?.source.kind === "adopted"
-    const warning = env ? moveWarning(env, runOn, { change: serverChange, from: from?.name, to: selected?.name }) : null
+    // Entre servidores, o aviso dos volumes fica na pergunta da origem (uma vez só).
+    const warning = env ? moveWarning(env, runOn, { change: serverChange, from: from?.name, to: selected?.name, omitVolumes: serverChange }) : null
     const savedServer = resolvedId(env?.serverId, items)
     const unchanged = env ? env.buildOn === buildOn && env.runOn === runOn && (env.deployedOn?.runOn ?? runOn) === runOn && savedServer === target && !serverChange && (env.codeDelivery ?? DEFAULT_CODE_DELIVERY) === delivery : true
     const placementInvalid = remote && (buildOn !== "server" || runOn !== "server")

@@ -24,6 +24,7 @@ vi.mock('framer-motion', () => framerMotionMock())
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/ambientes/novo', useSearchParams: () => new URLSearchParams() }))
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), warning: vi.fn(), error: vi.fn() }) }))
 vi.mock('@/features/agentic/hooks/useAgentic', () => ({ useCentrals: () => ({ data: [], isLoading: false }) }))
+vi.mock('@/features/environments/hooks/useEnvironmentServers', () => ({ useEnvironmentServers: () => ({ data: [], isLoading: false }) }))
 vi.mock('@/features/environments/hooks/useEnvironments', () => ({
   useSaveEnvironment: () => ({ mutate: mocks.save, isPending: false }),
   useEnvironmentEnvValues: () => ({ data: { items: [] }, isError: false, isFetching: false, refetch: vi.fn() }),

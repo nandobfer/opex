@@ -62,7 +62,11 @@ vi.mock("@/features/environments/hooks/useEnvironments", () => ({
   }),
 }));
 vi.mock("@/features/environments/components/builder/BuilderCard", () => ({
-  BuilderCard: () => <div>Builder do servidor</div>,
+  BuilderCard: ({ serverId }: { serverId?: string | null }) => (
+    <div data-testid="builder-card" data-server={serverId ?? "opex"}>
+      Builder do servidor
+    </div>
+  ),
 }));
 
 import { ServersPage } from "@/features/environments/components/servers/ServersPage";
@@ -334,13 +338,13 @@ describe("formulário do servidor", () => {
     expect(screen.getByText("Tudo salvo")).toBeTruthy();
   });
 
-  it("Servidor do Opex mostra a seção do builder; outro servidor, não", () => {
+  it("OPE-242: todo servidor salvo tem a seção do builder dele; o Novo, não", () => {
     const { unmount } = render(<ServerEditorForm server={server()} />);
-    expect(screen.getAllByText("Builder do servidor").length).toBeGreaterThan(
-      0,
+    expect(screen.getByTestId("builder-card").getAttribute("data-server")).toBe(
+      "opex",
     );
     unmount();
-    render(
+    const second = render(
       <ServerEditorForm
         server={server({
           id: "s2",
@@ -350,6 +354,11 @@ describe("formulário do servidor", () => {
         })}
       />,
     );
-    expect(screen.queryByText("Builder do servidor")).toBeNull();
+    expect(screen.getByTestId("builder-card").getAttribute("data-server")).toBe(
+      "s2",
+    );
+    second.unmount();
+    render(<ServerEditorForm server={null} />);
+    expect(screen.queryByTestId("builder-card")).toBeNull();
   });
 });

@@ -9,7 +9,7 @@ const SHA = 'c'.repeat(40)
 
 const mocks = vi.hoisted(() => ({
   token: 'ghp_segredo' as string | null,
-  transfer: vi.fn(async (_input: { serverId: string; sha: string; onProgress?: (bytes: number) => void }) => ({ bytes: 2048 })),
+  transfer: vi.fn<(input: { serverId: string; sha: string; onProgress?: (bytes: number) => void }) => Promise<{ bytes: number }>>(async () => ({ bytes: 2048 })),
   audit: vi.fn<(entry: { depois?: Record<string, unknown> }) => Promise<undefined>>(async () => undefined),
   queues: [] as (string | undefined)[],
 }))

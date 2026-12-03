@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { framerMotionMock } from '../../helpers/framer-motion'
 import type { ComposeServicesDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto } from '@/features/environments/types'
 import { EMPTY_SERVICE_VALUES } from '@/features/environments/service-overrides'
+import { ED25519_PRIVATE } from '../../helpers/ssh-keys'
 
 /** Página Novo/Editar ambiente (OPE-211): seções, variáveis, leitura do compose, serviços, salvar e sair. */
 
@@ -19,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   readState: { isPending: false, isError: false },
   list: { isLoading: false, isError: false, data: undefined as EnvironmentsListDto | undefined, error: null, refetch: vi.fn() },
   toast: Object.assign(vi.fn(), { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }),
+  servers: { data: [] as unknown[], isLoading: false },
+  saveServer: vi.fn(),
 }))
 
 vi.mock('framer-motion', () => framerMotionMock())
@@ -35,6 +38,14 @@ vi.mock('@/features/environments/hooks/useEnvironments', () => ({
   },
   useReadComposeServices: () => ({ mutate: mocks.read, ...mocks.readState }),
   useEnvironmentAction: () => ({ mutate: mocks.action, isPending: false }),
+  useRegistryStatus: () => ({ data: { running: true, port: 5050, detail: 'No ar' }, isError: false }),
+}))
+vi.mock('@/features/environments/hooks/useEnvironmentServers', () => ({
+  useEnvironmentServers: () => mocks.servers,
+  useSaveEnvironmentServer: () => ({ mutate: mocks.saveServer, isPending: false }),
+  useTestServerConnection: () => ({ mutate: vi.fn(), isPending: false }),
+  useInspectPrivateKey: () => ({ mutateAsync: vi.fn(async () => ({ type: 'ed25519', fingerprint: 'SHA256:abc', encrypted: false, comment: null })) }),
+  useRevealServerSecret: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 vi.mock('@/features/environments/hooks/useEnvironmentCompose', () => ({
   useEnvironmentCompose: () => ({ isLoading: false, isError: false, data: undefined, refetch: vi.fn() }),
@@ -79,6 +90,35 @@ const COMPOSE: ComposeServicesDto = {
 }
 
 const HOSTS = { server: { cpus: 8, memoryGb: 31 }, pc: null }
+
+/** Servidores (OPE-242): o do Opex e um remoto pronto. */
+const serverDto = (overrides: Record<string, unknown>) => ({
+  id: 'srv-opex',
+  kind: 'opex',
+  isDefault: true,
+  name: 'Servidor do Opex',
+  host: '10.0.0.1',
+  port: 22,
+  username: 'burgos',
+  authKind: 'key',
+  hasPassword: false,
+  hasPrivateKey: true,
+  hasPassphrase: false,
+  keyInfo: null,
+  hostFingerprint: 'SHA256:x',
+  hostKeyMismatch: null,
+  lastTest: { ok: true, at: '2026-11-27T10:00:00.000Z', steps: [] },
+  settings: { baseDir: 'opex-envs', registryPort: 5050, keepTags: 5, portLinkHost: '' },
+  readiness: 'ready',
+  reason: null,
+  environmentCount: 0,
+  environments: [],
+  createdAt: '',
+  updatedAt: '2026-11-27T10:00:00.000Z',
+  ...overrides,
+})
+const SERVER_OPEX = serverDto({})
+const SERVER_PROD = serverDto({ id: 'a'.repeat(24), kind: 'custom', isDefault: false, name: 'Produção', host: 'prod.example', username: 'deploy' })
 const open = (value: EnvironmentDto | null = env()) => render(<EnvironmentEditorForm env={value} pcAvailable pcReason={null} hosts={HOSTS} />)
 const respond = () => mocks.read.mockImplementation((_input: unknown, options: { onSuccess: (result: ComposeServicesDto) => void }) => options.onSuccess(COMPOSE))
 const saveButton = () => screen.getAllByRole('button', { name: 'Salvar' })[0]!
@@ -90,6 +130,7 @@ const panel = () => within(screen.getByLabelText(/^Serviço (app|db)$/))
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.envValuesOpen = []
+  mocks.servers = { data: [SERVER_OPEX, SERVER_PROD], isLoading: false }
   mocks.readState = { isPending: false, isError: false }
   mocks.values = { data: { items: [{ key: 'TOKEN', value: 'segredo' }] }, isError: false, isFetching: false }
   window.history.replaceState(null, '', '/ambientes/e1/editar')
@@ -103,7 +144,7 @@ describe('página e seções', () => {
     const view = open()
     expect(screen.getByRole('heading', { name: 'Editar Loja' })).toBeTruthy()
     const nav = screen.getByRole('navigation', { name: 'Seções do ambiente' })
-    expect(within(nav).getAllByRole('link').map((link) => link.textContent)).toEqual(['Identificação', 'Origem', 'Execução', 'Variáveis extras', 'Recursos', 'Serviços do compose'])
+    expect(within(nav).getAllByRole('link').map((link) => link.textContent)).toEqual(['Identificação', 'Origem', 'Servidor e SSH', 'Execução', 'Variáveis extras', 'Recursos', 'Serviços do compose'])
     expect(screen.getByLabelText('Carregando as variáveis')).toBeTruthy()
     expect(saveButton().hasAttribute('disabled')).toBe(true)
     expect(mocks.envValuesOpen.every(Boolean)).toBe(true)
@@ -334,5 +375,73 @@ describe('EnvironmentEditorPage', () => {
     mocks.list = { ...mocks.list, isError: false, data: list([env()]) }
     view.rerender(<EnvironmentEditorPage id="e1" />)
     expect(screen.getByRole('heading', { name: 'Editar Loja' })).toBeTruthy()
+  })
+})
+
+describe('OPE-242: Servidor e SSH', () => {
+  const section = () => within(document.getElementById('ambiente-servidor')!)
+  const pickServer = async (name: string) => {
+    fireEvent.click(document.getElementById('environment-server')!)
+    const options = await screen.findAllByText(name)
+    fireEvent.click(options.at(-1)!)
+  }
+
+  it('padrão: o Servidor do Opex, com o resumo; sem o modo do código', () => {
+    open(null)
+    expect(section().getByTestId('server-summary').textContent).toContain('Servidor do Opex')
+    expect(section().queryByRole('radiogroup', { name: 'Como o código chega ao servidor' })).toBeNull()
+  })
+
+  it('escolher um servidor remoto: grava o id, deixa build e execução no servidor e mostra o modo do código (imagem desabilitada)', async () => {
+    respond()
+    mocks.save.mockImplementation((_values: unknown, options: { onSuccess: (saved: EnvironmentDto) => void }) => options.onSuccess(env()))
+    open(env({ buildOn: 'pc', runOn: 'server' }))
+    await pickServer('Produção')
+    const group = await section().findByRole('radiogroup', { name: 'Como o código chega ao servidor' })
+    const image = within(group).getByRole('radio', { name: /Disponível em breve/ })
+    expect(image.hasAttribute('disabled')).toBe(true)
+    expect(within(group).getByRole('radio', { name: /Transferir o código pelo Opex/ }).getAttribute('aria-checked')).toBe('true')
+    // O PC fica desligado com o motivo.
+    const pc = within(screen.getByRole('radiogroup', { name: 'Build em' })).getByRole('radio', { name: /OPE-243/ })
+    expect(pc.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(within(group).getByRole('radio', { name: /Clonar no servidor/ }))
+    await act(async () => fireEvent.click(saveButton()))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalled())
+    expect(savedInput()).toMatchObject({ serverId: 'a'.repeat(24), codeDelivery: 'clone', buildOn: 'server', runOn: 'server' })
+  })
+
+  it('implantado com o servidor trocado: avisa que o próximo deploy move e pergunta sobre a origem', async () => {
+    open(env({ deployedOn: { buildOn: 'server', runOn: 'server', serverId: null } }))
+    await pickServer('Produção')
+    expect((await section().findByText(/O próximo deploy sobe em Produção e derruba em Servidor do Opex/)).textContent).toContain('volumes e a pasta')
+  })
+
+  it('servidor sem prontidão: o motivo com "Resolver em <nome>", que abre o servidor no diálogo', async () => {
+    mocks.servers = { data: [SERVER_OPEX, serverDto({ id: 'a'.repeat(24), kind: 'custom', isDefault: false, name: 'Produção', readiness: 'untrusted', reason: 'Confie na identidade do servidor' })], isLoading: false }
+    open(env({ serverId: 'a'.repeat(24) }))
+    fireEvent.click(section().getByRole('button', { name: 'Resolver em Produção' }))
+    expect(await screen.findByRole('heading', { name: 'Editar Produção' })).toBeTruthy()
+  })
+
+  it('Novo servidor sem sair do editor: cria, fecha o diálogo e escolhe o criado, sem perder o que foi digitado', async () => {
+    const created = serverDto({ id: 'c'.repeat(24), kind: 'custom', isDefault: false, name: 'Homologação' })
+    mocks.saveServer.mockImplementation((_values: unknown, options: { onSuccess: (saved: unknown) => void }) => {
+      mocks.servers = { data: [SERVER_OPEX, SERVER_PROD, created], isLoading: false }
+      options.onSuccess(created)
+    })
+    open(null)
+    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Loja Nova' } })
+    fireEvent.click(document.getElementById('environment-server')!)
+    fireEvent.click(await screen.findByRole('button', { name: /Novo servidor/ }))
+    const dialog = within(await screen.findByRole('dialog'))
+    await act(async () => fireEvent.change(document.getElementById('server-name')!, { target: { value: 'Homologação' } }))
+    await act(async () => fireEvent.change(document.getElementById('server-host')!, { target: { value: 'homolog.example' } }))
+    await act(async () => fireEvent.change(document.getElementById('server-username')!, { target: { value: 'deploy' } }))
+    await act(async () => fireEvent.change(document.getElementById('server-private-key')!, { target: { value: ED25519_PRIVATE } }))
+    await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'Criar servidor' })))
+    await waitFor(() => expect(mocks.saveServer).toHaveBeenCalled())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('Loja Nova')
+    expect(section().getByTestId('server-summary').textContent).toContain('Homologação')
   })
 })
