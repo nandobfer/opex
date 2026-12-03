@@ -16,7 +16,7 @@ import type { CalibrationDto, CalibrationEstimateDto } from "../types"
 import { evaluateHunks } from "./deviations"
 import { log, type SentinelUsage } from "./generate"
 import { SentinelCalibration, sentinelDb, type ISentinelCalibration } from "./models"
-import { loadSentinelSettings, revertExecutionThreshold, sentinelModelsAvailability, writeExecutionThreshold } from "./settings"
+import { loadSentinelSettings, releaseExecutionThreshold, revertExecutionThreshold, sentinelModelsAvailability, writeExecutionThreshold } from "./settings"
 import { evaluatePlan } from "./triage"
 import { mergeUsage, modelSwitchNotice } from "./model-chain"
 
@@ -282,6 +282,9 @@ export async function applyCalibrationThreshold(id: string, threshold: number, e
         }
         throw error
     }
+    // Histórico e auditoria gravados: solta a trava da execução (F9). Sem soltar, ela vence sozinha no prazo.
+    const released = await releaseExecutionThreshold(execution, revision, actorId).catch(() => false)
+    if (!released) log.warn({ calibrationId: id, execution }, "[sentinela] trava do limiar aplicado não foi solta; ela vence sozinha no prazo")
     await publishAppEvent(AI_FEATURE_UPDATED_EVENT, { feature: SENTINEL_FEATURE }).catch(() => undefined)
     await publish(id)
     return getCalibration(id)

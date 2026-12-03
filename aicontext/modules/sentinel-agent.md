@@ -544,7 +544,12 @@ em nenhuma mesa**, e compara com o que aconteceu:
   e o histórico daquela execução voltam ao anterior só se o limiar dela ainda é o desta operação — a revisão por
   execução fica em `settings.thresholdRevisions` (`revertExecutionThreshold`): uma gravação da outra execução no meio
   não impede a reversão e é preservada; uma gravação posterior da mesma execução ou um salvar do formulário (que
-  não grava essas revisões) vence. A falha da reversão vai para o log. A gravação parte da mesma leitura do
+  não grava essas revisões) vence. A falha da reversão vai para o log.
+- **Trava por execução** (F9): a gravação do limiar trava a execução (`settings.thresholdPending[execução]`, com a
+  revisão e o prazo de 2 min) até o histórico e a auditoria concluírem (`releaseExecutionThreshold`) ou a reversão
+  desfazer. Enquanto a trava vale, outra aplicação na MESMA execução responde 409 `SENTINEL_THRESHOLD_PENDING` — nenhuma
+  usa como valor anterior um limiar ainda sem auditoria, e o que fica ativo é sempre o último limiar auditado. A outra
+  execução não é afetada. A trava vencida (processo caiu no meio) não bloqueia; o salvar do formulário a descarta. A gravação parte da mesma leitura do
   carregamento (`readSentinelDocument`): a configuração única antiga continua com o redator, a nota e os fallbacks, e um
   documento salvo que não pôde ser interpretado não é regravado (409 `SENTINEL_SETTINGS_UNREADABLE`). Duas aplicações
   simultâneas em execuções distintas ficam as duas gravadas (`POST …/apply-threshold { threshold, execution }`), com auditoria
