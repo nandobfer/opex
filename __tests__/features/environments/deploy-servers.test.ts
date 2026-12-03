@@ -411,7 +411,7 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     expect(stopped).toMatchObject({ status: 'failed', unclaimedVolumes: { server: 'opex', volumes: [{ name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }] } })
     expect(String(stopped.error)).toMatch(/Vincular volumes/)
     expect(opex.commands().some((command) => command.includes('up -d'))).toBe(false)
-    await linkEnvironmentVolumes(id, String(stopped._id), 'local', runners())
+    await linkEnvironmentVolumes(id, String(stopped._id), 'local', runners(), { serverId: null, volumes: ['loja_db'] })
     expect(envs.docs[0]!.ownedVolumes).toEqual([{ server: 'opex', name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }])
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ acao: 'vincular volumes', volumes: ['loja_db'] }) }))
     await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
@@ -426,12 +426,73 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     await settle()
     const deployId = String(deploys.docs.at(-1)!._id)
     remote = host('produção', { owners: ['@@opex-volume loja_db 2026-05-01T00:00:00Z'] })
-    await expect(linkEnvironmentVolumes(id, deployId, 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_VOLUMES_CHANGED' })
+    await expect(linkEnvironmentVolumes(id, deployId, 'local', runners(), { serverId: REMOTE, volumes: ['loja_db'] })).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_VOLUMES_CHANGED', message: expect.stringContaining('mudaram desde o deploy') })
     remote = host('produção', { owners: ['/srv/loja', '@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
-    await expect(linkEnvironmentVolumes(id, deployId, 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_VOLUMES_CHANGED' })
+    await expect(linkEnvironmentVolumes(id, deployId, 'local', runners(), { serverId: REMOTE, volumes: ['loja_db'] })).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_VOLUMES_CHANGED', message: expect.stringContaining('outro projeto') })
     expect(envs.docs[0]!.ownedVolumes ?? []).toEqual([])
     // Um deploy que não parou por volumes sem dono não tem o que vincular.
     await expect(linkEnvironmentVolumes(id, String(deploys.docs[0]!._id === deployId ? 'f'.repeat(24) : deploys.docs[0]!._id), 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_NO_UNCLAIMED_VOLUMES' })
+  })
+
+  it('F16: a confirmação vale só para a pendência vigente (o último deploy, no servidor e com os volumes mostrados)', async () => {
+    const id = await deployedOnOpex()
+    remote = host('produção', { owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    const onB = String(deploys.docs.at(-1)!._id)
+    // Outra aba: mover para C também para por um loja_db sem dono, lá.
+    other = host('homologação', { owners: ['@@opex-volume loja_db 2025-02-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: OTHER, ...confirm('keep', OTHER) }, 'local', runners())
+    await settle()
+    const onC = String(deploys.docs.at(-1)!._id)
+    expect(deploys.docs.at(-1)).toMatchObject({ unclaimedVolumes: { serverId: OTHER, serverName: 'Homologação' } })
+    // A confirmação aberta para B não vincula nada, nem em B nem em C.
+    await expect(linkEnvironmentVolumes(id, onB, 'local', runners(), { serverId: REMOTE, volumes: ['loja_db'] })).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_VOLUMES_CHANGED', message: expect.stringContaining('pendência de volumes mudou') })
+    await expect(linkEnvironmentVolumes(id, onC, 'local', runners(), { serverId: REMOTE, volumes: ['loja_db'] })).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_VOLUMES_CHANGED' })
+    await expect(linkEnvironmentVolumes(id, onC, 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_VOLUMES_CHANGED' })
+    expect(envs.docs[0]!.ownedVolumes ?? []).toEqual([])
+    // Confirmada de novo para C (o que o dono viu agora): vincula em C.
+    await linkEnvironmentVolumes(id, onC, 'local', runners(), { serverId: OTHER, volumes: ['loja_db'] })
+    expect(envs.docs[0]!.ownedVolumes).toEqual([{ server: OTHER, name: 'loja_db', createdAt: '2025-02-01T00:00:00Z' }])
+  })
+
+  /** Executor que roda `during` no meio do comando que casa com `match` (a espera pelo SSH). */
+  const pauseOn = (target: ReturnType<typeof host>, match: string, during: () => Promise<unknown>) => {
+    const impl = target.run.getMockImplementation()!
+    let done = false
+    target.run.mockImplementation(async (command: string, timeout?: number, options?: HostRunOptions) => {
+      if (!done && command.includes(match)) {
+        done = true
+        await during()
+      }
+      return impl(command, timeout, options)
+    })
+  }
+
+  it('F17: Derrubar em A grava no meio do Vincular em B: os registros de A e de B ficam', async () => {
+    const id = await deployedOnOpex()
+    remote = host('produção', { owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    const onB = String(deploys.docs.at(-1)!._id)
+    opex = host('opex', { mounted: ['loja_antigo 2024-01-01T00:00:00Z'] })
+    pauseOn(remote, '@@opex-want', () => runEnvironmentAction(id, { action: 'down' }, 'local', runners()))
+    await linkEnvironmentVolumes(id, onB, 'local', runners(), { serverId: REMOTE, volumes: ['loja_db'] })
+    expect(envs.docs[0]!.ownedVolumes).toEqual(expect.arrayContaining([{ server: 'opex', name: 'loja_antigo', createdAt: '2024-01-01T00:00:00Z' }, { server: REMOTE, name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }]))
+    expect(envs.docs[0]!.ownedVolumes).toHaveLength(2)
+  })
+
+  it('F17: Vincular em B grava no meio do Derrubar em A: os registros de A e de B ficam', async () => {
+    const id = await deployedOnOpex()
+    remote = host('produção', { owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    const onB = String(deploys.docs.at(-1)!._id)
+    opex = host('opex', { mounted: ['loja_antigo 2024-01-01T00:00:00Z'] })
+    pauseOn(opex, '@@opex-mounted', () => linkEnvironmentVolumes(id, onB, 'local', runners(), { serverId: REMOTE, volumes: ['loja_db'] }))
+    await runEnvironmentAction(id, { action: 'down' }, 'local', runners())
+    expect(envs.docs[0]!.ownedVolumes).toEqual(expect.arrayContaining([{ server: 'opex', name: 'loja_antigo', createdAt: '2024-01-01T00:00:00Z' }, { server: REMOTE, name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }]))
+    expect(envs.docs[0]!.ownedVolumes).toHaveLength(2)
   })
 
   it('F13: um volume alheio mais antigo que um deploy bem-sucedido do ambiente no servidor continua recusado', async () => {

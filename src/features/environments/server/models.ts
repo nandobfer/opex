@@ -150,7 +150,7 @@ export interface IEnvironmentDeploy {
      * Deploy parado por volumes do projeto sem dono no destino (OPE-242, F10): o servidor e os volumes (nome e criação) que
      * o dono pode vincular ao ambiente ("Vincular volumes").
      */
-    unclaimedVolumes?: { serverId: string | null; server: string; volumes: { name: string; createdAt: string }[] } | null
+    unclaimedVolumes?: { serverId: string | null; server: string; serverName?: string; volumes: { name: string; createdAt: string }[] } | null
 }
 
 /** Revisão do compose gerenciado (OPE-191): nunca é sobrescrita; a vigente é a de maior `version`. */

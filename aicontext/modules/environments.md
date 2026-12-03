@@ -420,10 +420,14 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   os volumes montados antes do `down` (que mantém os volumes); sem conseguir listar, não derruba. A idade de um volume
   nunca prova o dono. Volume sem label nem registro (ex.: legado de um ambiente derrubado antes do registro) para o deploy
   com o pedido de vínculo: o deploy guarda os volumes (`unclaimedVolumes`: servidor, nome e criação), o card mostra
-  **Vincular volumes** e, com a confirmação do dono, `POST /api/environments/[id]/volumes/link` `{ deployId, confirm: true }`
-  confere de novo no servidor (mesmo nome e criação, ainda sem dono, sem containers de outra pasta nem volumes de outro
+  **Vincular volumes** (o aviso e a confirmação dizem o servidor; a confirmação fica presa ao deploy, ao servidor e aos
+  volumes mostrados ao abrir e fecha sem vincular se a pendência mudar) e, com a confirmação do dono,
+  `POST /api/environments/[id]/volumes/link` `{ deployId, serverId, volumes, confirm: true }` recusa (409
+  `ENVIRONMENT_VOLUMES_CHANGED`) o que não for a pendência vigente (o último deploy do ambiente, no mesmo servidor e com
+  os mesmos volumes), confere de novo no servidor (mesmo nome e criação, ainda sem dono, sem containers de outra pasta nem volumes de outro
   ambiente; senão 409 `ENVIRONMENT_VOLUMES_CHANGED`), grava em `ownedVolumes` (independente do histórico dos deploys, que
-  expira) e audita. Containers de outra pasta e volumes de outro ambiente nunca são vinculáveis. Havendo colisão, o deploy
+  expira) e audita. Vincular e Derrubar mesclam no banco (`$pull` das entradas daquele servidor com os mesmos nomes e
+  `$push`), sem reescrever o array lido antes: um não apaga o registro gravado pelo outro no meio. Containers de outra pasta e volumes de outro ambiente nunca são vinculáveis. Havendo colisão, o deploy
   falha sem tocar no destino nem na origem. Volumes externos não recebem o label. A
   descoberta esconde um gerenciado só no servidor e na máquina onde ele está (o homônimo de outro servidor aparece para
   adotar).

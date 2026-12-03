@@ -142,8 +142,8 @@ export function EnvironmentCard({
                     </>
                 }
                 notice={
-                    env.lastDeploy?.unclaimedVolumes?.length ? (
-                        <UnclaimedVolumesNotice environmentId={env.id} deployId={env.lastDeploy.id} volumes={env.lastDeploy.unclaimedVolumes} disabled={busy || Boolean(serverReason)} />
+                    env.lastDeploy?.unclaimedVolumes?.volumes.length ? (
+                        <UnclaimedVolumesNotice environmentId={env.id} target={{ deployId: env.lastDeploy.id, ...env.lastDeploy.unclaimedVolumes }} disabled={busy || Boolean(serverReason)} />
                     ) : pending.length ? (
                         <PendingDeployNotice items={pending} disabled={busy || Boolean(blocked)} reason={blocked} onDeploy={() => deploy("")} />
                     ) : null

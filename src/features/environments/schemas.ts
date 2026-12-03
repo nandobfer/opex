@@ -380,6 +380,9 @@ export type BuilderAction = (typeof BUILDER_ACTIONS)[number]
 /** "Vincular volumes" (OPE-242): os volumes sem dono que pararam aquele deploy, confirmados pelo dono como do ambiente. */
 export const linkVolumesSchema = z.object({
     deployId: z.string().regex(/^[a-f0-9]{24}$/, "Deploy inválido"),
+    /** O servidor e os volumes que a confirmação mostrou: outra pendência vigente = 409. */
+    serverId: z.string().regex(/^[a-f0-9]{24}$/, "Servidor inválido").nullable(),
+    volumes: z.array(z.string().min(1).max(255)).min(1).max(100),
     confirm: z.literal(true, { message: "Confirme que os volumes são deste ambiente" }),
 })
 export type LinkVolumesInput = z.infer<typeof linkVolumesSchema>

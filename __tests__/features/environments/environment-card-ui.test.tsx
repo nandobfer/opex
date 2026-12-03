@@ -348,14 +348,33 @@ describe('OPE-242: servidor no card', () => {
     expect(mocks.action).toHaveBeenCalledWith({ action: 'deploy', ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: 'a'.repeat(24) }, expect.anything())
   })
 
-  it('F10: deploy parado por volumes sem dono: "Vincular volumes" só vai com a confirmação', async () => {
-    render(<EnvironmentCard env={env({ lastDeploy: deploy({ id: 'd9', status: 'failed', unclaimedVolumes: ['loja_db'] }) })} pcAvailable linkHost="h" onIntent={vi.fn()} />)
-    expect(screen.getByRole('alert').textContent).toMatch(/volume\(s\) sem dono no servidor \(loja_db\)/)
+  const B = 'b'.repeat(24)
+  const C = 'c'.repeat(24)
+  const stopped = (id: string, serverId: string, serverName: string) => env({ lastDeploy: deploy({ id, status: 'failed', unclaimedVolumes: { serverId, serverName, volumes: ['loja_db'] } }) })
+
+  it('F10/F16: deploy parado por volumes sem dono: o aviso e a confirmação dizem o servidor, e o vínculo leva o alvo mostrado', async () => {
+    render(<EnvironmentCard env={stopped('d9', B, 'Homologação')} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+    expect(screen.getByRole('alert').textContent).toMatch(/volume\(s\) sem dono em Homologação \(loja_db\)/)
     fireEvent.click(screen.getByRole('button', { name: 'Vincular volumes' }))
     expect(mocks.link).not.toHaveBeenCalled()
-    expect(await screen.findByText(/se forem de outro projeto, o ambiente passa a usar e alterar os dados de lá/)).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Vincular os volumes em Homologação a este ambiente?' })).toBeTruthy()
+    expect(screen.getByText(/se forem de outro projeto, o ambiente passa a usar e alterar os dados de lá/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'São deste ambiente: vincular' }))
-    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd9', confirm: true })
+    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd9', serverId: B, volumes: ['loja_db'], confirm: true })
+  })
+
+  it('F16: a pendência muda com a confirmação aberta (outro deploy em outro servidor): ela fecha sem vincular', async () => {
+    const view = render(<EnvironmentCard env={stopped('d9', B, 'Homologação')} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Vincular volumes' }))
+    expect(await screen.findByRole('heading', { name: /Homologação/ })).toBeTruthy()
+    view.rerender(<EnvironmentCard env={stopped('d10', C, 'Produção')} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'São deste ambiente: vincular' })).toBeNull())
+    expect(mocks.link).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert').textContent).toMatch(/sem dono em Produção/)
+    // Uma nova abertura vale para o alvo novo.
+    fireEvent.click(screen.getByRole('button', { name: 'Vincular volumes' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'São deste ambiente: vincular' }))
+    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd10', serverId: C, volumes: ['loja_db'], confirm: true })
   })
 
   it('selo de onde está com o nome do servidor remoto', () => {

@@ -49,7 +49,10 @@ export function deploySummary(deploy: IEnvironmentDeploy): EnvironmentDeploySumm
         serverId: deploy.serverId ?? null,
         fromServerId: deploy.fromServerId ?? null,
         originCleanup: deploy.originCleanup ?? null,
-        unclaimedVolumes: deploy.status === "failed" && deploy.unclaimedVolumes?.volumes.length ? deploy.unclaimedVolumes.volumes.map((volume) => volume.name) : null,
+        unclaimedVolumes:
+            deploy.status === "failed" && deploy.unclaimedVolumes?.volumes.length
+                ? { serverId: deploy.unclaimedVolumes.serverId ?? null, serverName: deploy.unclaimedVolumes.serverName ?? "o servidor de destino", volumes: deploy.unclaimedVolumes.volumes.map((volume) => volume.name) }
+                : null,
     }
 }
 

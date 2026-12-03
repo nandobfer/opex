@@ -399,11 +399,21 @@ async function recordMountedVolumes(env: IEnvironment, server: EnvServerAccess, 
     if (result.exitCode !== 0) throw new Error(`código ${result.exitCode ?? "?"}: ${lastLine(result.output)}`)
     const mounted = parseMountedVolumes(result.output)
     if (!mounted.length) return []
-    const names = new Set(mounted.map((volume) => volume.name))
-    const ownedVolumes = [...(env.ownedVolumes ?? []).filter((volume) => volume.server !== server.key || !names.has(volume.name)), ...mounted.map((volume) => ({ server: server.key, ...volume }))]
-    await Environment.updateOne({ _id: env._id }, { $set: { ownedVolumes } })
-    env.ownedVolumes = ownedVolumes
-    return [...names]
+    await mergeOwnedVolumes(env, server.key, mounted)
+    return mounted.map((volume) => volume.name)
+}
+
+/**
+ * Mescla em `ownedVolumes` os volumes de um servidor sem reescrever o array lido antes (OPE-242, F17): tira só as entradas
+ * daquele servidor com os mesmos nomes e acrescenta as novas, no banco. Registros de outros servidores gravados no meio
+ * (Derrubar, Vincular volumes em outra aba) ficam.
+ */
+async function mergeOwnedVolumes(env: IEnvironment, serverKey: string, volumes: readonly KnownVolume[]): Promise<void> {
+    const names = volumes.map((volume) => volume.name)
+    const entries = volumes.map((volume) => ({ server: serverKey, name: volume.name, createdAt: volume.createdAt }))
+    await Environment.updateOne({ _id: env._id }, { $pull: { ownedVolumes: { server: serverKey, name: { $in: names } } } })
+    await Environment.updateOne({ _id: env._id }, { $push: { ownedVolumes: { $each: entries } } })
+    env.ownedVolumes = [...(env.ownedVolumes ?? []).filter((volume) => volume.server !== serverKey || !names.includes(volume.name)), ...entries]
 }
 
 /**
@@ -420,7 +430,7 @@ async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, s
     // ambiente nunca são vinculáveis.
     if (!collisions.dirs.length && !collisions.labeled.length && collisions.unclaimed.length) {
         const names = collisions.unclaimed.map((volume) => volume.name).join(", ")
-        await EnvironmentDeploy.updateOne({ _id: ctx.deployId }, { $set: { unclaimedVolumes: { serverId: ctx.server?.id ?? null, server: ctx.server?.key ?? OPEX_KEY, volumes: collisions.unclaimed } } })
+        await EnvironmentDeploy.updateOne({ _id: ctx.deployId }, { $set: { unclaimedVolumes: { serverId: ctx.server?.id ?? null, server: ctx.server?.key ?? OPEX_KEY, serverName, volumes: collisions.unclaimed } } })
         throw new StepError(
             `Em ${serverName} há volume(s) do projeto ${plan.projectName} sem dono (${names}): o Opex não tem como provar que são deste ambiente. Se são dele (ex.: ficaram de quando ele rodava aqui), use "Vincular volumes" no card do ambiente e implante de novo; se não são, troque o nome do projeto ou remova-os. Nada foi alterado em ${serverName}.`,
         )
@@ -1041,12 +1051,21 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
  * mesmo (nome e criação), continua sem dono e que não há containers de outra pasta nem volumes de outro ambiente; só
  * então grava o vínculo em `ownedVolumes` (por servidor, fora do histórico dos deploys). O próximo deploy segue.
  */
-export async function linkEnvironmentVolumes(id: string, deployId: string, actorId: string, run: HostRunner | ServerRunners = runEnvHost): Promise<{ volumes: string[] }> {
+export async function linkEnvironmentVolumes(id: string, deployId: string, actorId: string, run: HostRunner | ServerRunners = runEnvHost, expected?: { serverId: string | null; volumes: string[] }): Promise<{ volumes: string[] }> {
     const env = await loadEnvironment(id)
     if (busy().has(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     const deploy = await EnvironmentDeploy.findOne({ _id: deployId, environmentId: id }).lean<IEnvironmentDeploy>()
     const pending = deploy?.status === "failed" ? deploy.unclaimedVolumes : null
     if (!pending?.volumes.length) throw new DomainError(409, "Este deploy não parou por volumes sem dono: não há o que vincular", "ENVIRONMENT_NO_UNCLAIMED_VOLUMES")
+    // A confirmação vale só para a pendência que o dono viu (OPE-242, F16): o último deploy do ambiente, no mesmo servidor
+    // e com os mesmos volumes. Outro deploy parado depois (outro servidor) exige confirmar de novo.
+    const sameNames = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().every((name, index) => name === [...b].sort()[index])
+    const stale =
+        String(env.lastDeployId ?? "") !== String(deployId) ||
+        !expected ||
+        (expected.serverId ?? null) !== (pending.serverId ?? null) ||
+        !sameNames(expected.volumes, pending.volumes.map((volume) => volume.name))
+    if (stale) throw new DomainError(409, "A pendência de volumes mudou desde que você abriu a confirmação (outro deploy, servidor ou volumes): confira de novo no card.", "ENVIRONMENT_VOLUMES_CHANGED")
     const server = await envServerAccess(pending.serverId, toRunners(run))
     assertEnvServerReady(server)
     const plan = composePlanOf(env, server.settings)
@@ -1061,8 +1080,7 @@ export async function linkEnvironmentVolumes(id: string, deployId: string, actor
         throw new DomainError(409, `Os volumes em ${server.name} mudaram desde o deploy (removidos ou recriados): implante de novo para conferir quais são.`, "ENVIRONMENT_VOLUMES_CHANGED")
     }
     const names = new Set(pending.volumes.map((volume) => volume.name))
-    const ownedVolumes = [...(env.ownedVolumes ?? []).filter((volume) => volume.server !== server.key || !names.has(volume.name)), ...pending.volumes.map((volume) => ({ server: server.key, name: volume.name, createdAt: volume.createdAt }))]
-    await Environment.updateOne({ _id: id }, { $set: { ownedVolumes } })
+    await mergeOwnedVolumes(env, server.key, pending.volumes)
     await EnvironmentDeploy.updateOne({ _id: deployId }, { $set: { unclaimedVolumes: null } })
     await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { acao: "vincular volumes", servidor: server.name, volumes: [...names] } })
     envLog.info({ id, server: server.key, volumes: [...names] }, "[environments] Volumes vinculados ao ambiente pelo dono")

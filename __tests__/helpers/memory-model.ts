@@ -95,7 +95,11 @@ function applyUpdate(doc: Doc, update: Doc, inserting: boolean): void {
     // Caminho com pontos (`usage.inputTokens`) como o Mongo: soma no campo aninhado.
     for (const [key, value] of Object.entries(ops.$inc ?? {})) setPath(doc, key, ((getPath(doc, key) as number | null | undefined) ?? 0) + value)
     for (const key of Object.keys(ops.$unset ?? {})) unsetPath(doc, key)
-    for (const [key, value] of Object.entries(ops.$push ?? {})) doc[key] = [...(Array.isArray(doc[key]) ? (doc[key] as unknown[]) : []), value]
+    for (const [key, value] of Object.entries(ops.$push ?? {})) {
+        // `{ $each: [...] }` acrescenta todos, como no Mongo.
+        const each = value !== null && typeof value === "object" && "$each" in (value as Doc) ? ((value as { $each: unknown[] }).$each ?? []) : [value]
+        doc[key] = [...(Array.isArray(doc[key]) ? (doc[key] as unknown[]) : []), ...each]
+    }
     for (const [key, value] of Object.entries(ops.$addToSet ?? {})) {
         const list = Array.isArray(doc[key]) ? (doc[key] as unknown[]) : []
         if (!list.includes(value)) list.push(value)
