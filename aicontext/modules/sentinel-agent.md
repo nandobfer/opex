@@ -549,7 +549,11 @@ em nenhuma mesa**, e compara com o que aconteceu:
   revisão e o prazo de 2 min) até o histórico e a auditoria concluírem (`releaseExecutionThreshold`) ou a reversão
   desfazer. Enquanto a trava vale, outra aplicação na MESMA execução responde 409 `SENTINEL_THRESHOLD_PENDING` — nenhuma
   usa como valor anterior um limiar ainda sem auditoria, e o que fica ativo é sempre o último limiar auditado. A outra
-  execução não é afetada. A trava vencida (processo caiu no meio) não bloqueia; o salvar do formulário a descarta. A gravação parte da mesma leitura do
+  execução não é afetada. A trava guarda o **último limiar confirmado** (`before`): vencida (processo caiu ou a
+  auditoria demorou), ela não bloqueia, e a aplicação seguinte parte desse confirmado — nunca do limiar pendente, que
+  não foi auditado. A aplicação só é efetivada se, depois do histórico e da auditoria, a trava ainda for dela; tomada
+  por outra aplicação, ela responde 409 `SENTINEL_THRESHOLD_EXPIRED`, desfaz o histórico (e a configuração, se ainda
+  for dela) e registra na auditoria o desfazer (`origem: "calibração desfeita"`). O salvar do formulário descarta a trava. A gravação parte da mesma leitura do
   carregamento (`readSentinelDocument`): a configuração única antiga continua com o redator, a nota e os fallbacks, e um
   documento salvo que não pôde ser interpretado não é regravado (409 `SENTINEL_SETTINGS_UNREADABLE`). Duas aplicações
   simultâneas em execuções distintas ficam as duas gravadas (`POST …/apply-threshold { threshold, execution }`), com auditoria

@@ -26,7 +26,7 @@ interface SentinelDocument {
      * revisão que o gravou e até quando vale (o processo pode cair no meio). Enquanto vale, outra aplicação na mesma
      * execução é recusada, então nenhuma usa como "valor anterior" um limiar ainda pendente de auditoria.
      */
-    thresholdPending: Partial<Record<SentinelExecution, { revision: number; until: number }>>
+    thresholdPending: Partial<Record<SentinelExecution, { revision: number; until: number; before?: number }>>
 }
 
 /**
@@ -132,13 +132,14 @@ const pendingActive = (doc: SentinelDocument, execution: SentinelExecution, now 
  * lida. `lock`: grava o limiar e trava a execução até a auditoria; `release`: solta a trava (com ou sem trocar o
  * limiar — a reversão grava o anterior; a conclusão mantém o aplicado e a revisão dele).
  */
-async function compareAndSetThreshold(doc: SentinelDocument, execution: SentinelExecution, threshold: number, actorId: string, pending: "lock" | "release" = "lock", keepRevision = false): Promise<Date | null> {
+async function compareAndSetThreshold(doc: SentinelDocument, execution: SentinelExecution, threshold: number, actorId: string, pending: { lock: number } | "release", keepRevision = false): Promise<Date | null> {
     const next: SentinelSettings = { ...doc.settings, defaults: { ...doc.settings.defaults, [execution]: { ...doc.settings.defaults[execution], threshold } } }
     const revision = new Date(Math.max(Date.now(), (doc.updatedAt?.getTime() ?? 0) + 1))
     const thresholdRevisions = keepRevision ? doc.thresholdRevisions : { ...doc.thresholdRevisions, [execution]: revision.getTime() }
     const { [execution]: _released, ...otherPending } = doc.thresholdPending
     void _released
-    const thresholdPending = pending === "lock" ? { ...otherPending, [execution]: { revision: revision.getTime(), until: Date.now() + THRESHOLD_PENDING_MS } } : otherPending
+    // A trava guarda o último limiar confirmado (`before`): a aplicação pendente nunca vira o "valor anterior" (F9).
+    const thresholdPending = pending === "release" ? otherPending : { ...otherPending, [execution]: { revision: revision.getTime(), until: Date.now() + THRESHOLD_PENDING_MS, before: pending.lock } }
     const set = { $set: { settings: { ...next, ...legacySentinelFields(next), thresholdRevisions, thresholdPending }, updatedAt: revision, updatedBy: actorId } }
     try {
         const result = doc.exists ? await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: doc.updatedAt }, set) : await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE }, set, { upsert: true })
@@ -167,8 +168,11 @@ export async function writeExecutionThreshold(execution: SentinelExecution, thre
         assertReadable(doc)
         // F9: o "valor anterior" nunca é um limiar ainda sem auditoria — outra aplicação na mesma execução espera.
         if (pendingActive(doc, execution)) throw new DomainError(409, "Outro limiar desta execução ainda está sendo aplicado; tente de novo em instantes", "SENTINEL_THRESHOLD_PENDING")
-        const revision = await compareAndSetThreshold(doc, execution, threshold, actorId)
-        if (revision) return { before: doc.settings.defaults[execution].threshold, revision }
+        // Trava vencida (a aplicação anterior não concluiu): o anterior é o último confirmado que ela guardou, não o
+        // limiar dela, que nunca foi auditado (F9, rodada 5).
+        const before = doc.thresholdPending[execution]?.before ?? doc.settings.defaults[execution].threshold
+        const revision = await compareAndSetThreshold(doc, execution, threshold, actorId, { lock: before })
+        if (revision) return { before, revision }
     }
     throw new DomainError(409, "A configuração do Agente Sentinela mudou ao mesmo tempo; tente aplicar o limiar de novo", "SENTINEL_SETTINGS_CONFLICT")
 }

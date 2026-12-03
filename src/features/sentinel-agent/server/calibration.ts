@@ -256,6 +256,7 @@ export async function applyCalibrationThreshold(id: string, threshold: number, e
     const thresholdPath = `appliedThresholds.${execution}`
     const revisionPath = `appliedRevisions.${execution}`
     let previous: { threshold: number | null; revision: number } | null = null
+    let audited = false
     try {
         // Histórico pela mesma revisão da configuração: uma aplicação mais antiga que chega atrasada não sobrescreve
         // a mais nova, e o histórico sempre mostra o limiar da última configuração gravada a partir deste relatório.
@@ -267,6 +268,12 @@ export async function applyCalibrationThreshold(id: string, threshold: number, e
         if (written.matchedCount === 0) previous = null
         // Auditoria que propaga a falha (F8, rodada 3): sem o registro gravado, a aplicação é desfeita.
         await recordAuditStrict({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: before }, depois: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: threshold, origem: "calibração" } })
+        audited = true
+        // Confirmação (F9, rodada 5): só vale se a trava ainda é desta operação. Vencida e tomada por outra aplicação
+        // (que partiu do último confirmado, e não deste limiar), esta aplicação não é efetivada e é desfeita.
+        if (!(await releaseExecutionThreshold(execution, revision, actorId))) {
+            throw new DomainError(409, "A aplicação do limiar demorou demais e foi substituída; aplique de novo", "SENTINEL_THRESHOLD_EXPIRED")
+        }
     } catch (error) {
         // Falha parcial (histórico ou auditoria): desfaz a configuração e o histórico DESTA execução se ainda estão na
         // revisão desta operação — uma gravação posterior da mesma execução vence; a da outra execução é preservada.
@@ -280,11 +287,12 @@ export async function applyCalibrationThreshold(id: string, threshold: number, e
                 log.error({ calibrationId: id, execution, reason: revertError instanceof Error ? revertError.message : String(revertError) }, "[sentinela] não foi possível desfazer o histórico do limiar"),
             )
         }
+        // A auditoria já registrou a aplicação que não foi efetivada: registra o desfazer.
+        if (audited) {
+            await recordAudit({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: threshold }, depois: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: before, origem: "calibração desfeita" } })
+        }
         throw error
     }
-    // Histórico e auditoria gravados: solta a trava da execução (F9). Sem soltar, ela vence sozinha no prazo.
-    const released = await releaseExecutionThreshold(execution, revision, actorId).catch(() => false)
-    if (!released) log.warn({ calibrationId: id, execution }, "[sentinela] trava do limiar aplicado não foi solta; ela vence sozinha no prazo")
     await publishAppEvent(AI_FEATURE_UPDATED_EVENT, { feature: SENTINEL_FEATURE }).catch(() => undefined)
     await publish(id)
     return getCalibration(id)

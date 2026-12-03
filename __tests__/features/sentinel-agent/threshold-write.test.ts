@@ -91,8 +91,12 @@ describe('limiar por execução gravado por compara-e-grava (F4)', () => {
     await writeExecutionThreshold('review', 60, 'local')
     const settings = stored() as Stored & { thresholdPending: Record<string, { revision: number; until: number }> }
     settings.thresholdPending.review!.until = Date.now() - 1
-    await writeExecutionThreshold('review', 85, 'local')
+    // O anterior da nova aplicação é o último confirmado (70), não o 60 que nunca foi auditado (rodada 5).
+    const next = await writeExecutionThreshold('review', 85, 'local')
+    expect(next.before).toBe(70)
     expect(stored().defaults.review.threshold).toBe(85)
+    expect(await revertExecutionThreshold('review', next.before, next.revision, 'local')).toBe(true)
+    expect(stored().defaults.review.threshold).toBe(70)
   })
 
   it('conflito persistente responde 409 sem gravar', async () => {
@@ -135,6 +139,48 @@ describe('"Usar como limiar" completo: configuração, histórico e auditoria (F
     await applyCalibrationThreshold('c1', 85, 'review', 'local')
     expect(stored().defaults.review.threshold).toBe(85)
     expect(state.audit.mock.calls.at(-1)![0]).toMatchObject({ dadosAnteriores: { limiar: 60 }, dadosNovos: { limiar: 85 } })
+  })
+
+  const expirePending = () => {
+    const settings = stored() as Stored & { thresholdPending: Record<string, { until: number }> }
+    settings.thresholdPending.review!.until = Date.now() - 1
+  }
+
+  it('F9 (rodada 5): a trava da primeira vence e as duas auditorias falham — fica o último limiar auditado', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    state.audit.mockImplementationOnce(async () => {
+      await gate
+      throw new Error('auditoria fora do ar')
+    })
+    const first = applyCalibrationThreshold('c1', 60, 'review', 'local')
+    await vi.waitFor(() => expect(state.audit).toHaveBeenCalledTimes(1))
+    expirePending()
+    state.audit.mockRejectedValueOnce(new Error('auditoria fora do ar'))
+    await expect(applyCalibrationThreshold('c1', 85, 'review', 'local')).rejects.toThrow('auditoria fora do ar')
+    expect(stored().defaults.review.threshold).toBe(70)
+    release()
+    await expect(first).rejects.toThrow('auditoria fora do ar')
+    expect(stored().defaults.review.threshold).toBe(70)
+    expect(calibration().appliedThresholds).toMatchObject({ review: null })
+  })
+
+  it('F9 (rodada 5): trava vencida e tomada — a auditoria atrasada da primeira não a efetiva e registra o desfazer', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    state.audit.mockImplementationOnce(async () => {
+      await gate
+    })
+    const first = applyCalibrationThreshold('c1', 60, 'review', 'local')
+    await vi.waitFor(() => expect(state.audit).toHaveBeenCalledTimes(1))
+    expirePending()
+    state.audit.mockRejectedValueOnce(new Error('auditoria fora do ar'))
+    await expect(applyCalibrationThreshold('c1', 85, 'review', 'local')).rejects.toThrow('auditoria fora do ar')
+    release()
+    await expect(first).rejects.toMatchObject({ code: 'SENTINEL_THRESHOLD_EXPIRED' })
+    expect(stored().defaults.review.threshold).toBe(70)
+    expect(calibration().appliedThresholds).toMatchObject({ review: null })
+    expect(state.audit.mock.calls.at(-1)![0]).toMatchObject({ dadosNovos: { limiar: 70, origem: 'calibração desfeita' } })
   })
 
   it('F9 (rodada 4): duas aplicações concorrentes com falha de auditoria — fica o último limiar auditado', async () => {
