@@ -83,6 +83,7 @@ describe('filterEnvironmentList', () => {
 
   it('URL: valores inválidos voltam ao padrão', () => {
     const parsed = parseUrlFilters('?machines=pc,lua&healths=running,xpto&origins=unmanaged&q=loja', DEFAULT_ENVIRONMENT_FILTERS, ENVIRONMENT_FILTER_SCHEMA)
-    expect(parsed).toEqual({ q: 'loja', machines: ['pc'], healths: ['running'], origins: ['unmanaged'] })
+    // Máquina (OPE-242): ids de servidor são dinâmicos; um id que não existe simplesmente não casa com nada.
+    expect(parsed).toEqual({ q: 'loja', machines: ['pc', 'lua'], healths: ['running'], origins: ['unmanaged'] })
   })
 })

@@ -180,3 +180,27 @@ describe('menu do portal', () => {
     expect(labels(true)).toEqual(['Dashboard', 'Tarefas', 'Ambientes', 'Financeiro', 'Usuários', 'Plugins'])
   })
 })
+
+describe('OPE-242: servidor no portal', () => {
+  const remoteView = (available: boolean) => ({ status: { id: 'a'.repeat(24), name: 'Produção', available, linkHost: 'prod.example' } })
+
+  it('o card mostra só o nome do servidor; o host vai apenas no link das portas; nada de conexão nem serverId', async () => {
+    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção', serverId: 'a'.repeat(24) })), access: { serverAvailable: true }, serverOf: () => remoteView(true) }))
+    const [item] = await listPortalEnvironments(client)
+    expect(item).toMatchObject({ serverName: 'Produção', portLinkHost: 'prod.example', blockedReason: null })
+    const json = JSON.stringify(item)
+    for (const leak of ['serverId', 'username', 'deploy@', 'fingerprint', '"port"']) expect(json).not.toContain(leak)
+  })
+
+  it('servidor do ambiente fora do ar ou troca de servidor pendente: motivo neutro', async () => {
+    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção' })), access: { serverAvailable: true }, serverOf: () => remoteView(false) }))
+    expect((await listPortalEnvironments(client))[0]!.blockedReason).toBe(PORTAL_SERVER_UNAVAILABLE)
+    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env, { serverName: 'Produção', serverChangePending: true })), access: { serverAvailable: true }, serverOf: () => remoteView(true) }))
+    expect((await listPortalEnvironments(client))[0]!.blockedReason).toMatch(/mudança de servidor pendente/)
+  })
+
+  it('implantar com a troca de servidor pendente: 409 neutro (só o dono decide sobre a origem)', async () => {
+    mocks.runAction.mockRejectedValueOnce(new DomainError(422, 'escolha', 'ENVIRONMENT_ORIGIN_CHOICE_REQUIRED'))
+    await expect(runPortalEnvironmentAction(actor(true), String(loja._id), 'deploy')).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_SERVER_CHANGE_PENDING' })
+  })
+})

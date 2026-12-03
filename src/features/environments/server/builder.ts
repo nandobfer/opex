@@ -54,6 +54,9 @@ export const builderQueueOf = (serverId: string | null) => (serverId ? `server:$
 /** Executor do servidor: o informado (Servidor do Opex ou o de um teste) ou o padrão do remoto. */
 const hostFor = (run: HostRunner, serverId: string | null) => (serverId ? toRunners(run).forServer(serverId) : run)
 
+/** Evento do builder: `{ id: null, change: "builder" }` e, num remoto, o `serverId`. */
+const publishBuilder = (serverId: string | null) => (serverId ? publishEnvironment(null, "builder", { serverId }) : publishEnvironment(null, "builder"))
+
 async function loadState(serverId: string | null): Promise<{ config: EnvironmentsBuilder | null; state: BuilderState | null }> {
     await environmentsDb()
     const state = await EnvironmentServer.findOne(filterOf(serverId)).select({ builder: 1, builderPending: 1, builderLastAction: 1 }).lean<BuilderState>()
@@ -138,7 +141,7 @@ async function exec(serverId: string | null, action: BuilderLastActionDto["actio
     const message = `Não foi possível ${label}${lastLine(result.output) ? `: ${lastLine(result.output)}` : ""}`
     await lastAction(serverId, action, false, message)
     envLog.warn({ action, exitCode: result.exitCode, serverId }, "[environments] Falha no builder do servidor")
-    await publishEnvironment(null, "builder", { serverId })
+    await publishBuilder(serverId)
     throw new DomainError(502, message, "BUILDER_FAILED")
 }
 
@@ -202,7 +205,7 @@ export async function saveBuilderConfig(input: EnvironmentsBuilder, actorId: str
         message = `Builder ${config.name} recriado com os novos limites (cache mantido).`
     }
     await lastAction(serverId, "configure", true, message)
-    await publishEnvironment(null, "builder", { serverId })
+    await publishBuilder(serverId)
     return { builder: await getBuilderStatus(run, serverId), message }
 }
 
@@ -247,7 +250,7 @@ export async function runBuilderAction(input: BuilderActionInput, actorId: strin
     await lastAction(serverId, action, true, message)
     await audit(serverId, actorId, action === "delete" ? AcaoAuditoria.EXCLUIR : action === "create" ? AcaoAuditoria.CRIAR : AcaoAuditoria.ATUALIZAR, { acao: action, nome: config.name, ...(input.force ? { forcado: true } : {}) })
     envLog.info({ action, name: config.name, serverId }, "[environments] Ação no builder do servidor")
-    await publishEnvironment(null, "builder", { serverId })
+    await publishBuilder(serverId)
     return { builder: await getBuilderStatus(run, serverId), message }
 }
 
@@ -272,7 +275,7 @@ async function runPendingFor(serverId: string | null, run: HostRunner): Promise<
     await lastAction(serverId, "pending", true, message)
     await audit(serverId, "system", AcaoAuditoria.ATUALIZAR, { acao: "recriar (pendente)", nome: config.name })
     envLog.info({ name: config.name, serverId }, "[environments] Recriação pendente do builder concluída")
-    await publishEnvironment(null, "builder", { serverId })
+    await publishBuilder(serverId)
     return true
 }
 

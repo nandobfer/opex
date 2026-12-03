@@ -4,7 +4,11 @@ import type { EnvironmentsBuilder } from '@/features/environments/schemas'
 /** Builder do servidor: salvar (recriar, pendente ou nada), ações com confirmação, pendência, auditoria e tempo real. */
 
 const mocks = vi.hoisted(() => ({
+  /** Documento do Servidor do Opex (o builder fica nele desde a OPE-242). */
   doc: null as Record<string, unknown> | null,
+  /** Servidores remotos (OPE-242), por id. */
+  remote: {} as Record<string, Record<string, unknown>>,
+  queues: [] as (string | undefined)[],
   building: false,
   preview: false,
   exclusive: vi.fn(async <T,>(run: () => Promise<T>) => run()),
@@ -14,23 +18,40 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/db', () => ({ recordAudit: mocks.audit, AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', CRIAR: 'CRIAR' } }))
 vi.mock('@/lib/instance', () => ({ isPreviewInstance: () => mocks.preview }))
-vi.mock('@/features/agentic/server/build-queue', () => ({ isBuildActive: async () => mocks.building, runExclusiveBuild: mocks.exclusive }))
-vi.mock('@/features/environments/server/models', () => ({
-  environmentsDb: async () => {},
-  EnvironmentsState: {
-    findOne: () => ({ select: () => ({ lean: async () => mocks.doc }) }),
-    updateOne: async (_query: unknown, update: { $set: Record<string, unknown> }) => {
-      mocks.doc = { ...(mocks.doc ?? {}), ...update.$set }
-    },
-    // Atômico como no Mongo: confere e grava no mesmo passo (sem `await` no meio).
-    findOneAndUpdate: (query: { builderPending?: unknown }, update: { $set: Record<string, unknown> }) => {
-      const before = mocks.doc
-      const matches = Boolean(before) && (!('builderPending' in query) || (before!.builderPending !== null && before!.builderPending !== undefined))
-      if (matches) mocks.doc = { ...before, ...update.$set }
-      return { lean: async () => (matches ? before : null) }
-    },
+vi.mock('@/features/agentic/server/build-queue', () => ({
+  isBuildActive: async (queue?: string) => (queue ? Boolean(mocks.remote[queue.replace('server:', '')]?.building) : mocks.building),
+  runExclusiveBuild: async <T,>(run: () => Promise<T>, options?: { queue?: string }) => {
+    mocks.queues.push(options?.queue)
+    return mocks.exclusive(run)
   },
 }))
+vi.mock('@/features/environments/server/models', () => {
+  type Query = { _id?: string; kind?: string; builderPending?: unknown }
+  const read = (query: Query) => (query._id ? (mocks.remote[query._id] ?? null) : mocks.doc)
+  const write = (query: Query, next: Record<string, unknown>) => {
+    if (query._id) mocks.remote[query._id] = next
+    else mocks.doc = next
+  }
+  return {
+    environmentsDb: async () => {},
+    EnvironmentServer: {
+      findOne: (query: Query) => ({ select: () => ({ lean: async () => read(query) }) }),
+      find: (query: { builderPending?: unknown }) => ({
+        select: () => ({ lean: async () => Object.entries(mocks.remote).filter(([, doc]) => !('builderPending' in query) || (doc.builderPending ?? null) !== null).map(([id]) => ({ _id: id })) }),
+      }),
+      updateOne: async (query: Query, update: { $set: Record<string, unknown> }) => {
+        write(query, { ...(read(query) ?? {}), ...update.$set })
+      },
+      // Atômico como no Mongo: confere e grava no mesmo passo (sem `await` no meio).
+      findOneAndUpdate: (query: Query, update: { $set: Record<string, unknown> }) => {
+        const before = read(query)
+        const matches = Boolean(before) && (!('builderPending' in query) || (before!.builderPending !== null && before!.builderPending !== undefined))
+        if (matches) write(query, { ...before, ...update.$set })
+        return { lean: async () => (matches ? before : null) }
+      },
+    },
+  }
+})
 vi.mock('@/features/environments/server/settings', () => ({ envLog: { info: vi.fn(), warn: vi.fn() }, publishEnvironment: mocks.publish, runEnvHost: vi.fn() }))
 
 import { getBuilderStatus, runBuilderAction, runPendingBuilderRecreate, saveBuilderConfig } from '@/features/environments/server/builder'
@@ -68,6 +89,8 @@ function host(options: { exists?: boolean; driver?: string; state?: string; fail
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.doc = null
+  mocks.remote = {}
+  mocks.queues = []
   mocks.building = false
   mocks.preview = false
 })
@@ -256,5 +279,42 @@ describe('recriação pendente', () => {
     mocks.preview = true
     expect(await runPendingBuilderRecreate(run)).toBe(false)
     expect(commands).toEqual([])
+  })
+})
+
+describe('OPE-242: builder por servidor', () => {
+  const REMOTE = 'a'.repeat(24)
+
+  it('estado e configuração ficam no documento do servidor; a recriação vai na fila dele (não na global)', async () => {
+    mocks.remote[REMOTE] = { builder: config({ memoryGb: 8 }) }
+    const { run, commands } = host()
+    const result = await saveBuilderConfig(config({ memoryGb: 12 }), 'local', run, REMOTE)
+    expect(mocks.remote[REMOTE]!.builder).toMatchObject({ memoryGb: 12 })
+    expect(mocks.doc).toBeNull()
+    expect(commands.some((command) => command.includes('--keep-state'))).toBe(true)
+    expect(mocks.queues).toEqual([`server:${REMOTE}`])
+    expect(mocks.publish).toHaveBeenCalledWith(null, 'builder', { serverId: REMOTE })
+    expect(result.builder.managed).toBe(true)
+  })
+
+  it('o builder do Servidor do Opex continua na fila global e no documento do Opex', async () => {
+    mocks.doc = { builder: config({ memoryGb: 8 }) }
+    const { run } = host()
+    await saveBuilderConfig(config({ memoryGb: 12 }), 'local', run)
+    expect(mocks.doc?.builder).toMatchObject({ memoryGb: 12 })
+    expect(mocks.queues).toEqual([undefined])
+  })
+
+  it('pendência por servidor: o build de outro servidor não segura a recriação; cada um consome a sua', async () => {
+    mocks.doc = { builder: config(), builderPending: { requestedAt: new Date(), reason: 'x' } }
+    mocks.building = true
+    mocks.remote[REMOTE] = { builder: config(), builderPending: { requestedAt: new Date(), reason: 'y' } }
+    const { run, commands } = host()
+    expect(await runPendingBuilderRecreate(run)).toBe(true)
+    // O Opex tem build em andamento: a pendência dele fica; a do remoto roda.
+    expect(mocks.doc?.builderPending).not.toBeNull()
+    expect(mocks.remote[REMOTE]!.builderPending).toBeNull()
+    expect(commands.filter((command) => command.includes('--keep-state'))).toHaveLength(1)
+    expect(mocks.queues).toEqual([`server:${REMOTE}`])
   })
 })

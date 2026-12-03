@@ -63,6 +63,8 @@ export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts, listS
     const serverItems = servers.data ?? []
     const chosen = serverId ? serverItems.find((item) => item.id === serverId) : serverItems.find((item) => item.isDefault)
     const remote = Boolean(serverId && chosen && !chosen.isDefault)
+    const deployedServerId = env?.deployedOn ? (env.deployedOn.serverId ?? null) : null
+    const deployedServerName = env?.deployedOn ? ((deployedServerId ? serverItems.find((item) => item.id === deployedServerId) : serverItems.find((item) => item.isDefault))?.name ?? null) : null
     const chooseCreated = (server: EnvironmentServerDto) => {
         form.setValue("serverId", server.isDefault ? null : server.id, { shouldDirty: true, shouldValidate: true })
         if (!server.isDefault) {
@@ -104,7 +106,7 @@ export function EnvironmentEditorForm({ env, pcAvailable, pcReason, hosts, listS
                 status={<FormStatusText status={status} onGoTo={goTo} />}
                 actions={actions}
             />
-            <EditorNotices env={env} changedElsewhere={editor.changedElsewhere} onReload={editor.reload} onKeep={editor.keepEditing} savedAt={editor.savedAt} onDismissSaved={editor.dismissSaved} />
+            <EditorNotices env={env} changedElsewhere={editor.changedElsewhere} onReload={editor.reload} onKeep={editor.keepEditing} savedAt={editor.savedAt} onDismissSaved={editor.dismissSaved} deployedServerName={deployedServerName} />
             <form id="environment-editor" noValidate onSubmit={(event) => void editor.submit(event)}>
                 <ComposeReadProvider form={form} env={env}>
                     <div className={EDITOR_GRID}>

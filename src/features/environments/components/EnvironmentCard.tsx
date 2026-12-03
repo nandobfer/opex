@@ -20,6 +20,7 @@ import { EnvironmentStateDot } from "./card/EnvironmentStateDot"
 import { EnvironmentUsageSummary } from "./card/EnvironmentUsageSummary"
 import { PendingDeployNotice } from "./card/PendingDeployNotice"
 import { DeployMenu } from "./DeployMenu"
+import { DeployServerChangeDialog } from "./DeployServerChangeDialog"
 import { EnvironmentVersionBadge } from "./EnvironmentStatus"
 import { LogsDialog } from "./LogsDialog"
 
@@ -57,18 +58,25 @@ export function EnvironmentCard({
     serverReason = null,
     linkHost,
     capacity = null,
+    remoteServerName = null,
+    deployedServerName = null,
     onIntent,
 }: {
     env: EnvironmentDto
     pcAvailable: boolean
-    /** O Servidor do Opex não está pronto (OPE-241): as ações que rodam comandos param com este motivo. */
+    /** O servidor do ambiente não está pronto (OPE-241/242): as ações que rodam comandos param com este motivo. */
     serverReason?: string | null
     linkHost: string
     capacity?: HostCapacityDto | null
+    /** Nome do servidor quando não é o do Opex (selo de onde está; OPE-242). */
+    remoteServerName?: string | null
+    /** Servidor onde o ambiente está implantado (a origem quando o servidor foi trocado). */
+    deployedServerName?: string | null
     onIntent: (intent: CardIntent) => void
 }) {
     const router = useRouter()
-    const action = useEnvironmentAction(env.id)
+    const [serverChange, setServerChange] = useState(false)
+    const action = useEnvironmentAction(env.id, { onOriginChoiceRequired: () => setServerChange(true) })
     const [logs, setLogs] = useState<string | null>(null)
     const health = healthOf(env)
     const runOn = env.deployedOn?.runOn ?? env.runOn
@@ -85,6 +93,8 @@ export function EnvironmentCard({
                 if (result.output !== null) setLogs(result.output)
             },
         })
+    // Troca de servidor salva no Editar (OPE-242): o deploy pergunta o que fazer com os volumes e a pasta na origem.
+    const deploy = (ref: string) => (env.serverChangePending ? setServerChange(true) : run({ action: "deploy", ref }))
     const hostReason = blocked ?? notDeployed
     const hostAction = (key: string, label: string, icon: EnvironmentMenuAction["icon"], input: Parameters<typeof action.mutate>[0], group?: boolean): EnvironmentMenuAction => ({ key, label, icon, group, onSelect: () => run(input), disabled: busy || Boolean(hostReason), reason: busy ? "Há uma ação em andamento" : hostReason })
     const movePcAdopted = env.source.kind === "adopted" && env.source.machine === "pc"
@@ -115,7 +125,7 @@ export function EnvironmentCard({
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
                             <Badge variant="secondary">{SOURCE_LABEL(env)}</Badge>
-                            <Badge variant="outline">{placementLabel(env.deployedOn?.buildOn ?? env.buildOn, runOn)}</Badge>
+                            <Badge variant="outline">{placementLabel(env.deployedOn?.buildOn ?? env.buildOn, runOn, remoteServerName)}</Badge>
                             <EnvironmentVersionBadge version={version} />
                         </div>
                     </div>
@@ -123,14 +133,14 @@ export function EnvironmentCard({
                 actions={
                     <>
                         {action.isPending && <RefreshCw className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Executando" />}
-                        <DeployMenu env={env} disabled={busy || Boolean(blocked)} reason={blocked} onDeploy={(ref) => run({ action: "deploy", ref })} />
+                        <DeployMenu env={env} disabled={busy || Boolean(blocked)} reason={blocked} onDeploy={deploy} />
                         <Button type="button" variant="outline" size="sm" className="gap-1.5" disabled={busy || Boolean(hostReason)} title={hostReason ?? "Últimas linhas dos logs"} onClick={() => run({ action: "logs" })}>
                             <FileText className="h-4 w-4" aria-hidden /> Logs
                         </Button>
                         <EnvironmentActionsMenu name={env.name} actions={actions} />
                     </>
                 }
-                notice={pending.length ? <PendingDeployNotice items={pending} disabled={busy || Boolean(blocked)} reason={blocked} onDeploy={() => run({ action: "deploy", ref: "" })} /> : null}
+                notice={pending.length ? <PendingDeployNotice items={pending} disabled={busy || Boolean(blocked)} reason={blocked} onDeploy={() => deploy("")} /> : null}
                 containers={
                     <>
                         <EnvironmentUsageSummary services={env.services} context={{ machine: runOn, capacity }} />
@@ -148,6 +158,16 @@ export function EnvironmentCard({
                 }
             />
             <LogsDialog title={env.name} output={logs} onClose={() => setLogs(null)} />
+            <DeployServerChangeDialog
+                env={serverChange ? env : null}
+                fromName={deployedServerName ?? "o servidor atual"}
+                pending={action.isPending}
+                onClose={() => setServerChange(false)}
+                onConfirm={({ ref, originCleanup }) => {
+                    setServerChange(false)
+                    run({ action: "deploy", ref, originCleanup })
+                }}
+            />
         </>
     )
 }

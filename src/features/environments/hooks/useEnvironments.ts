@@ -3,11 +3,11 @@
 import { useEffect } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
+import { api, apiErrorCode, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
-import { ENVIRONMENTS_EVENT, ENVIRONMENTS_QUERY_KEY } from "../constants"
+import { ENVIRONMENT_SERVERS_EVENT, ENVIRONMENT_SERVERS_QUERY_KEY, ENVIRONMENTS_EVENT, ENVIRONMENTS_QUERY_KEY } from "../constants"
 import type { AdoptInput, ComposeServicesInput, EnvironmentActionInput, EnvironmentInput } from "../schemas"
 import type { ComposeServicesDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
 
@@ -93,7 +93,7 @@ const PENDING_STATE: Partial<Record<EnvironmentActionInput["action"], string>> =
  * Ações do ambiente. Levantar/derrubar/reiniciar são otimistas (os serviços mostram o estado
  * pretendido) e voltam ao anterior com toast na falha; deploy/mover devolvem o id do deploy.
  */
-export function useEnvironmentAction(id: string) {
+export function useEnvironmentAction(id: string, options: { onOriginChoiceRequired?: () => void } = {}) {
     const queryClient = useQueryClient()
     return useMutation({
         mutationFn: async (input: EnvironmentActionInput) => unwrapApi((await api.post<ApiResponse<{ deployId: string | null; output: string | null }>>(`${base}/${id}/actions`, input)).data),
@@ -111,11 +111,18 @@ export function useEnvironmentAction(id: string) {
         },
         onError: (error, _input, context) => {
             if (context?.previous) queryClient.setQueryData(environmentsKey, context.previous)
+            // Mover entre servidores sem a escolha sobre a origem (OPE-242): a tela abre a pergunta em vez do toast.
+            if (options.onOriginChoiceRequired && apiErrorCode(error) === ORIGIN_CHOICE_REQUIRED_CODE) {
+                options.onOriginChoiceRequired()
+                return
+            }
             toast.error(apiErrorMessage(error, "Não foi possível executar a ação"))
         },
         onSettled: () => void queryClient.invalidateQueries({ queryKey: environmentsKey }),
     })
 }
+
+export const ORIGIN_CHOICE_REQUIRED_CODE = "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED"
 
 /** Apagar: some da lista na hora; volta (animado) se o servidor recusar. */
 export function useDeleteEnvironment() {
@@ -148,9 +155,16 @@ export function useEnvironmentsRealtime(): void {
         const name = appChannel()
         const channel = acquireChannel(name)
         const handler = () => void queryClient.invalidateQueries({ queryKey: [ENVIRONMENTS_QUERY_KEY] })
+        // Os servidores entram na lista (OPE-242): criar, salvar ou testar um servidor também relê a lista.
+        const servers = () => {
+            void queryClient.invalidateQueries({ queryKey: [ENVIRONMENTS_QUERY_KEY] })
+            void queryClient.invalidateQueries({ queryKey: [ENVIRONMENT_SERVERS_QUERY_KEY] })
+        }
         channel.bind(ENVIRONMENTS_EVENT, handler)
+        channel.bind(ENVIRONMENT_SERVERS_EVENT, servers)
         return () => {
             channel.unbind(ENVIRONMENTS_EVENT, handler)
+            channel.unbind(ENVIRONMENT_SERVERS_EVENT, servers)
             releaseChannel(name)
         }
     }, [queryClient])

@@ -157,3 +157,44 @@ describe('runExclusiveBuild — build de fora das mesas (Ambientes) na vez da fi
     expect(order).toEqual(['a:início', 'a:fim', 'b:início', 'b:fim'])
   })
 })
+
+describe('OPE-242: fila por servidor dos Ambientes', () => {
+  const deferred = () => {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => (resolve = done))
+    return { promise, resolve }
+  }
+
+  it('servidores diferentes buildam em paralelo; no mesmo servidor, um por vez (FIFO); as mesas não seguram', async () => {
+    // Uma mesa buildando na fila global não segura os servidores remotos.
+    await mocks.models.workbench.create({ stage: 'building', runState: 'running' })
+    mocks.isActive.mockReturnValue(true)
+    const order: string[] = []
+    const a1 = deferred()
+    const first = runExclusiveBuild(async () => {
+      order.push('a1:start')
+      await a1.promise
+      order.push('a1:end')
+    }, { queue: 'server:a' })
+    const second = runExclusiveBuild(async () => order.push('a2'), { queue: 'server:a' })
+    const other = runExclusiveBuild(async () => order.push('b1'), { queue: 'server:b' })
+    await other
+    expect(order).toEqual(['a1:start', 'b1'])
+    a1.resolve()
+    await Promise.all([first, second])
+    expect(order).toEqual(['a1:start', 'b1', 'a1:end', 'a2'])
+  })
+
+  it('isBuildActive por fila: o build de um servidor não conta como o da fila global', async () => {
+    const { isBuildActive } = await import('@/features/agentic/server/build-queue')
+    const gate = deferred()
+    const job = runExclusiveBuild(() => gate.promise, { queue: 'server:c' })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(await isBuildActive('server:c')).toBe(true)
+    expect(await isBuildActive('server:d')).toBe(false)
+    expect(await isBuildActive()).toBe(false)
+    gate.resolve()
+    await job
+    expect(await isBuildActive('server:c')).toBe(false)
+  })
+})

@@ -126,8 +126,8 @@ describe('descoberta e adoção', () => {
     expect(containers[0]).toMatchObject({ project: 'loja', cpu: '1.50%', memory: '120MiB / 8GiB', configFiles: ['/home/u/loja/docker-compose.yml'] })
     const git = parseGitDirs('yes\t/home/u/loja\n')
     expect(groupUnmanaged('server', containers, new Set(['app-go-1']), git)).toEqual([
-      { machine: 'server', projectName: 'loja', workingDir: '/home/u/loja', configFiles: ['/home/u/loja/docker-compose.yml'], git: true, containers: 2, running: 1, services: ['app', 'db'], ports: [3000, 4100] },
-      { machine: 'server', projectName: 'scratch', workingDir: '/tmp/scratch', configFiles: ['/tmp/scratch/compose.yml'], git: false, containers: 1, running: 1, services: ['web'], ports: [] },
+      { machine: 'server', serverId: null, projectName: 'loja', workingDir: '/home/u/loja', configFiles: ['/home/u/loja/docker-compose.yml'], git: true, containers: 2, running: 1, services: ['app', 'db'], ports: [3000, 4100] },
+      { machine: 'server', serverId: null, projectName: 'scratch', workingDir: '/tmp/scratch', configFiles: ['/tmp/scratch/compose.yml'], git: false, containers: 1, running: 1, services: ['web'], ports: [] },
     ])
   })
 

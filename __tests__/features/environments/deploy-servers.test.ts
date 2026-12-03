@@ -1,0 +1,250 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { HostResult, HostRunOptions } from '@/features/local-docker/server/shell'
+
+/** OPE-242: ambientes em outros servidores — executor do servidor, modos do código e mover entre servidores (pergunta da origem). */
+
+const REMOTE = 'a'.repeat(24)
+const OTHER = 'b'.repeat(24)
+const SHA = 'c'.repeat(40)
+
+const mocks = vi.hoisted(() => ({
+  token: 'ghp_segredo' as string | null,
+  transfer: vi.fn(async (_input: { serverId: string; sha: string; onProgress?: (bytes: number) => void }) => ({ bytes: 2048 })),
+  audit: vi.fn<(entry: { depois?: Record<string, unknown> }) => Promise<undefined>>(async () => undefined),
+  queues: [] as (string | undefined)[],
+}))
+
+vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', CRIAR: 'CRIAR' } }))
+vi.mock('@/lib/crypto/secretBox', () => ({ encryptSecret: (plain: string) => ({ v: 1, c: plain }), decryptSecret: (box: { c: string }) => box.c }))
+vi.mock('@/features/environments/server/models', async () => {
+  const { memoryModel } = await import('../../helpers/memory-model')
+  return { Environment: memoryModel(), EnvironmentDeploy: memoryModel(), EnvironmentComposeVersion: memoryModel(), EnvironmentsState: memoryModel(), EnvironmentServer: memoryModel(), environmentsDb: async () => {} }
+})
+vi.mock('@/features/environments/server/settings', async () => {
+  const { DEFAULT_ENVIRONMENTS_SETTINGS } = await import('@/features/environments/schemas')
+  const targets = { server: { machine: 'server', context: 'ctx', builder: 'bld' }, pc: { machine: 'pc', context: 'ctx', builder: 'bld' } }
+  return {
+    envLog: { info: vi.fn(), warn: vi.fn() },
+    runEnvHost: vi.fn(),
+    publishEnvironment: vi.fn(async () => {}),
+    loadEnvironmentsSettings: async () => DEFAULT_ENVIRONMENTS_SETTINGS,
+    deployRunner: async (run: unknown) => ({ run, destination: null }),
+    machineAccess: async () => ({ targets, pcAvailable: true, pcReason: null, serverAvailable: true, serverReason: null, serverId: 'opex-id' }),
+  }
+})
+vi.mock('@/features/agentic/server/centrals', () => ({
+  loadCentral: async () => ({ doc: { projectId: 'p1' }, config: { sessionDirectory: '/home/u/loja' } }),
+  repoForProject: async () => ({ repo: 'acme/loja', repoUrl: 'https://github.com/acme/loja', sigla: 'LOJ' }),
+}))
+vi.mock('@/features/agentic/server/build-queue', () => ({
+  runExclusiveBuild: async <T,>(run: () => Promise<T>, options?: { queue?: string }) => {
+    mocks.queues.push(options?.queue)
+    return run()
+  },
+}))
+vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ token: mocks.token }) }))
+vi.mock('@/features/environments/server/code-transfer', () => ({ transferCentralCode: mocks.transfer, formatBytes: (bytes: number) => `${bytes} B` }))
+vi.mock('@/lib/db/models/Agentic', () => ({ AgenticWorkbench: {} }))
+vi.mock('@/features/local-docker/server/models', () => ({ LocalDockerPreview: {} }))
+vi.mock('@/features/opex-agent/server/runner', () => ({ queueFollowUp: vi.fn() }))
+vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchDeployFinished: vi.fn(async () => {}) }))
+
+import { Environment, EnvironmentDeploy, EnvironmentServer } from '@/features/environments/server/models'
+import { GITHUB_TOKEN_MISSING, runEnvironmentAction, startDeploy } from '@/features/environments/server/deploy'
+import { createEnvironment, updateEnvironment } from '@/features/environments/server/service'
+import type { EnvironmentInput } from '@/features/environments/schemas'
+
+const envs = Environment as unknown as { docs: Record<string, unknown>[] }
+const deploys = EnvironmentDeploy as unknown as { docs: Record<string, unknown>[] }
+const servers = EnvironmentServer as unknown as { docs: Record<string, unknown>[] }
+
+const CONFIG = JSON.stringify({ services: { app: { build: { context: '.' } }, db: { image: 'mongo:7' } } })
+
+/** Um servidor (Docker) simulado: os comandos que rodaram nele e as opções de cada um. */
+function host(name: string, options: { fail?: string } = {}) {
+  const calls: { command: string; options?: HostRunOptions }[] = []
+  const run = vi.fn(async (command: string, _timeout?: number, opts?: HostRunOptions): Promise<HostResult> => {
+    calls.push({ command, options: opts })
+    if (options.fail && command.includes(options.fail)) return { exitCode: 1, output: `erro em ${name}` }
+    if (command.includes('config --no-env-resolution --no-interpolate')) return { exitCode: 0, output: JSON.stringify({ services: { app: {} } }) }
+    if (command.includes('rev-parse --verify')) return { exitCode: 0, output: SHA }
+    if (command.includes('rev-parse --short=12')) return { exitCode: 0, output: 'abc123def456' }
+    if (command.includes('config --format json')) return { exitCode: 0, output: CONFIG }
+    if (command.includes('docker image inspect')) return { exitCode: 0, output: 'missing' }
+    if (command.includes('package.json')) return { exitCode: 0, output: '{"version":"1.0.0"}' }
+    return { exitCode: 0, output: '' }
+  })
+  return { run, calls, commands: () => calls.map((call) => call.command) }
+}
+
+const remoteServer = (id: string, name: string) => ({ _id: id, kind: 'custom', name, host: `${name.toLowerCase()}.example`, port: 22, username: 'deploy', authKind: 'key', privateKey: { v: 1, c: 'k' }, password: null, passphrase: null, hostFingerprint: 'SHA256:x', hostKeyMismatch: null, settings: { baseDir: 'opex-envs', registryPort: 5050, keepTags: 5, portLinkHost: '' } })
+
+const input = (overrides: Partial<EnvironmentInput> = {}): EnvironmentInput => ({
+  name: 'Loja',
+  slug: 'loja',
+  source: { kind: 'central', centralId: 'c1', ref: 'main', composeFile: 'docker-compose.yml', services: [], projectName: 'loja' },
+  env: [],
+  ports: [],
+  healthUrl: '',
+  buildOn: 'server',
+  runOn: 'server',
+  limits: { mode: 'shared', memoryGb: null, cpus: null, swapGb: null },
+  composeOverrides: null,
+  ...overrides,
+})
+
+let opex: ReturnType<typeof host>
+let remote: ReturnType<typeof host>
+let other: ReturnType<typeof host>
+const runners = () => ({ forServer: (id: string | null) => (id === REMOTE ? remote.run : id === OTHER ? other.run : opex.run) })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  envs.docs.length = 0
+  deploys.docs.length = 0
+  servers.docs.length = 0
+  servers.docs.push(remoteServer(REMOTE, 'Produção'), remoteServer(OTHER, 'Homologação'))
+  mocks.token = 'ghp_segredo'
+  mocks.queues = []
+  opex = host('opex')
+  remote = host('produção')
+  other = host('homologação')
+})
+
+describe('servidor remoto', () => {
+  it('build e execução rodam no executor do servidor, na fila dele; deployedOn grava o servidor', async () => {
+    const env = await createEnvironment(input({ serverId: REMOTE }), 'local')
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', run: runners(), wait: true })
+    expect(deploys.docs[0]).toMatchObject({ status: 'success', serverId: REMOTE })
+    expect(remote.commands().some((command) => command.includes('up -d'))).toBe(true)
+    expect(opex.commands().some((command) => command.includes('up -d'))).toBe(false)
+    expect(mocks.queues).toContain(`server:${REMOTE}`)
+    expect(envs.docs[0]!.deployedOn).toEqual({ buildOn: 'server', runOn: 'server', serverId: REMOTE })
+  })
+
+  it('o PC num servidor remoto é recusado com o motivo (chega na OPE-243)', async () => {
+    await expect(createEnvironment(input({ serverId: REMOTE, runOn: 'pc' }), 'local')).rejects.toMatchObject({ status: 422, code: 'ENVIRONMENT_INVALID_PLACEMENT' })
+  })
+
+  it('Transferir: resolve a ref no Opex, transfere e aplica no servidor; o log diz o modo e o tamanho', async () => {
+    const env = await createEnvironment(input({ serverId: REMOTE }), 'local')
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', run: runners(), wait: true })
+    expect(opex.commands().some((command) => command.includes('fetch origin') && command.includes('/home/u/loja'))).toBe(true)
+    expect(mocks.transfer).toHaveBeenCalledWith(expect.objectContaining({ serverId: REMOTE, sha: SHA }))
+    expect(remote.commands().some((command) => command.includes('environments-code') && command.includes('comm -23'))).toBe(true)
+    const log = String(deploys.docs[0]!.log)
+    expect(log).toContain('Código: transferido pelo Opex')
+    expect(log).toContain('Código transferido: 2048 B')
+  })
+
+  it('Clonar: o token vai só pela entrada padrão (secretEnv), nunca no comando nem no log, e sem modo destacado', async () => {
+    const env = await createEnvironment(input({ serverId: REMOTE, codeDelivery: 'clone' }), 'local')
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', run: runners(), wait: true })
+    const clone = remote.calls.find((call) => call.command.includes('fetch origin --prune'))!
+    expect(clone.options?.secretEnv).toEqual({ OPEX_GIT_TOKEN: 'ghp_segredo' })
+    expect(clone.options?.detached).toBeUndefined()
+    expect(clone.command).not.toContain('ghp_segredo')
+    expect(clone.command).toContain('https://github.com/acme/loja.git')
+    expect(String(deploys.docs[0]!.log)).toContain('Código: clonado no servidor Produção')
+    expect(String(deploys.docs[0]!.log)).not.toContain('ghp_segredo')
+    expect(mocks.transfer).not.toHaveBeenCalled()
+  })
+
+  it('Clonar sem token do GitHub: falha com o que fazer', async () => {
+    mocks.token = null
+    const env = await createEnvironment(input({ serverId: REMOTE, codeDelivery: 'clone' }), 'local')
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', run: runners(), wait: true })
+    expect(deploys.docs[0]).toMatchObject({ status: 'failed', error: GITHUB_TOKEN_MISSING })
+  })
+})
+
+describe('mover entre servidores: a pergunta da origem (D5)', () => {
+  /** Ambiente implantado no Servidor do Opex (sem portas = sobe no destino e depois derruba a origem). */
+  async function deployedOnOpex(overrides: Partial<EnvironmentInput> = {}) {
+    const env = await createEnvironment(input(overrides), 'local')
+    envs.docs[0]!.deployedOn = { buildOn: 'server', runOn: 'server', serverId: null }
+    return String(env._id)
+  }
+
+  it('sem a escolha: 422 ENVIRONMENT_ORIGIN_CHOICE_REQUIRED, sem criar o deploy nem mexer no ambiente', async () => {
+    const id = await deployedOnOpex()
+    await expect(runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE }, 'local', runners())).rejects.toMatchObject({ status: 422, code: 'ENVIRONMENT_ORIGIN_CHOICE_REQUIRED' })
+    expect(deploys.docs).toHaveLength(0)
+    expect(envs.docs[0]!.serverId ?? null).toBeNull()
+  })
+
+  it('Manter: sobe no destino, derruba a origem sem -v e nada é apagado lá', async () => {
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'keep' }, 'local', runners())
+    await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
+    expect(deploys.docs[0]).toMatchObject({ status: 'success', serverId: REMOTE, fromServerId: null, originCleanup: 'keep' })
+    const down = opex.commands().filter((command) => command.includes(' down --remove-orphans'))
+    expect(down).toHaveLength(1)
+    expect(down[0]).not.toContain(' -v')
+    expect(opex.commands().some((command) => command.includes('rm -rf') && command.includes('opex-envs'))).toBe(false)
+    expect(String(deploys.docs[0]!.log)).toContain('Volumes e pasta mantidos em Servidor do Opex')
+    expect(envs.docs[0]!.deployedOn).toEqual({ buildOn: 'server', runOn: 'server', serverId: REMOTE })
+    expect(mocks.audit.mock.calls.some(([entry]) => entry.depois?.dadosDaOrigem === 'manter')).toBe(true)
+  })
+
+  it('Apagar: a limpeza (down -v e a pasta) roda na origem só depois do sucesso no destino', async () => {
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'delete' }, 'local', runners())
+    await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
+    expect(deploys.docs[0]).toMatchObject({ status: 'success', originCleanup: 'delete' })
+    const cleanup = opex.commands().find((command) => command.includes('down --remove-orphans -v'))!
+    expect(cleanup).toContain('environments-deployed')
+    expect(cleanup).toContain('environments-code')
+    // Nenhuma limpeza no destino.
+    expect(remote.commands().some((command) => command.includes('down --remove-orphans -v'))).toBe(false)
+    expect(String(deploys.docs[0]!.log)).toContain('Limpando a origem (Servidor do Opex)')
+  })
+
+  it('Apagar com o deploy falho: nada é apagado na origem e o log diz isso', async () => {
+    remote = host('produção', { fail: 'up -d' })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'delete' }, 'local', runners())
+    await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
+    expect(deploys.docs[0]!.status).toBe('failed')
+    expect(opex.commands().some((command) => command.includes(' -v'))).toBe(false)
+    expect(String(deploys.docs[0]!.log)).toContain('nada foi apagado em Servidor do Opex')
+  })
+
+  it('Apagar com a limpeza falha: o deploy conclui assim mesmo, com o aviso', async () => {
+    opex = host('opex', { fail: 'down --remove-orphans -v' })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'delete' }, 'local', runners())
+    await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
+    expect(deploys.docs[0]!.status).toBe('success')
+    expect(String(deploys.docs[0]!.log)).toContain('o que não foi apagado continua na origem')
+  })
+
+  it('com portas: derruba na origem (no executor da origem) antes de subir no destino', async () => {
+    const id = await deployedOnOpex({ ports: [4100] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, originCleanup: 'keep' }, 'local', runners())
+    await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
+    expect(opex.commands().some((command) => command.includes(' down --remove-orphans'))).toBe(true)
+    expect(String(deploys.docs[0]!.log)).toMatch(/derrubando no Servidor do Opex antes/)
+  })
+
+  it('troca salva no Editar: o próximo Deploy exige a escolha e então move', async () => {
+    const id = await deployedOnOpex()
+    await updateEnvironment(id, input({ serverId: OTHER }), 'local')
+    await expect(startDeploy(id, 'local', { kind: 'deploy', run: runners(), wait: true })).rejects.toMatchObject({ code: 'ENVIRONMENT_ORIGIN_CHOICE_REQUIRED' })
+    await startDeploy(id, 'local', { kind: 'deploy', run: runners(), wait: true, originCleanup: 'keep' })
+    expect(deploys.docs[0]).toMatchObject({ status: 'success', serverId: OTHER })
+    expect(other.commands().some((command) => command.includes('up -d'))).toBe(true)
+  })
+
+  it('trocar só de máquina no mesmo servidor não pergunta nada', async () => {
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'pc', runOn: 'server' }, 'local', runners())
+    await vi.waitFor(() => expect(deploys.docs[0]!.status).not.toBe('running'))
+    expect(deploys.docs[0]!.originCleanup ?? null).toBeNull()
+  })
+
+  it('adotado não troca de servidor', async () => {
+    const env = await createEnvironment(input({ source: { kind: 'adopted', machine: 'server', workingDir: '/srv/x', configFiles: ['/srv/x/docker-compose.yml'], projectName: 'x', git: false, pullOnRedeploy: false } }), 'local')
+    await expect(updateEnvironment(String(env._id), input({ serverId: REMOTE, source: { kind: 'adopted', machine: 'server', workingDir: '/srv/x', configFiles: ['/srv/x/docker-compose.yml'], projectName: 'x', git: false, pullOnRedeploy: false } }), 'local')).rejects.toMatchObject({ code: 'ENVIRONMENT_ADOPTED_SERVER_LOCKED' })
+  })
+})

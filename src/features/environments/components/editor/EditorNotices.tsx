@@ -1,5 +1,6 @@
 "use client"
 
+import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { AnimatePresence } from "framer-motion"
 import { AlertTriangle, CheckCircle2, Loader2, Rocket, X } from "lucide-react"
@@ -7,14 +8,30 @@ import { ChangedElsewhereActions, FormNotice } from "@/components/form-page/Form
 import { Button } from "@/components/ui/button"
 import { deployPath } from "../../constants"
 import { useEnvironmentAction } from "../../hooks/useEnvironments"
+import type { EnvironmentActionInput } from "../../schemas"
 import type { EnvironmentDto } from "../../types"
+import { DeployServerChangeDialog } from "../DeployServerChangeDialog"
 
 /** "Salvo": as mudanças valem no próximo deploy, com o atalho Fazer deploy (abre a página do log). */
-function SavedNotice({ env, onDismiss }: { env: EnvironmentDto; onDismiss: () => void }) {
+function SavedNotice({ env, onDismiss, deployedServerName }: { env: EnvironmentDto; onDismiss: () => void; deployedServerName: string | null }) {
     const router = useRouter()
-    const action = useEnvironmentAction(env.id)
-    const deploy = () => action.mutate({ action: "deploy" }, { onSuccess: (result) => result.deployId && router.push(deployPath(result.deployId)) })
+    const [serverChange, setServerChange] = useState(false)
+    const action = useEnvironmentAction(env.id, { onOriginChoiceRequired: () => setServerChange(true) })
+    const open = (input: EnvironmentActionInput) => action.mutate(input, { onSuccess: (result) => result.deployId && router.push(deployPath(result.deployId)) })
+    // Servidor trocado (OPE-242): o deploy pergunta o que fazer com os volumes e a pasta na origem.
+    const deploy = () => (env.serverChangePending ? setServerChange(true) : open({ action: "deploy" }))
     return (
+        <>
+        <DeployServerChangeDialog
+            env={serverChange ? env : null}
+            fromName={deployedServerName ?? "o servidor atual"}
+            pending={action.isPending}
+            onClose={() => setServerChange(false)}
+            onConfirm={({ ref, originCleanup }) => {
+                setServerChange(false)
+                open({ action: "deploy", ref, originCleanup })
+            }}
+        />
         <FormNotice
             tone="success"
             icon={CheckCircle2}
@@ -31,6 +48,7 @@ function SavedNotice({ env, onDismiss }: { env: EnvironmentDto; onDismiss: () =>
         >
             Salvo. As mudanças valem no próximo deploy.
         </FormNotice>
+        </>
     )
 }
 
@@ -42,6 +60,7 @@ export function EditorNotices({
     onKeep,
     savedAt,
     onDismissSaved,
+    deployedServerName = null,
 }: {
     env: EnvironmentDto | null
     changedElsewhere: boolean
@@ -49,6 +68,8 @@ export function EditorNotices({
     onKeep: () => void
     savedAt: number | null
     onDismissSaved: () => void
+    /** Servidor onde o ambiente está implantado (origem de uma troca de servidor; OPE-242). */
+    deployedServerName?: string | null
 }) {
     return (
         <AnimatePresence initial={false}>
@@ -57,7 +78,7 @@ export function EditorNotices({
                     Este ambiente foi alterado em outro lugar enquanto você editava.
                 </FormNotice>
             )}
-            {env && savedAt !== null && !changedElsewhere && <SavedNotice key={`saved-${savedAt}`} env={env} onDismiss={onDismissSaved} />}
+            {env && savedAt !== null && !changedElsewhere && <SavedNotice key={`saved-${savedAt}`} env={env} onDismiss={onDismissSaved} deployedServerName={deployedServerName} />}
         </AnimatePresence>
     )
 }
