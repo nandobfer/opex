@@ -15,6 +15,7 @@ import { ProviderModelCard } from "@nandobfer/integracoes/modules/integrations/i
 import { SENTINEL_EXECUTION_LABELS, SENTINEL_TIMEOUT_MAX, SENTINEL_TIMEOUT_MIN, type SentinelExecution } from "../../constants"
 import type { SentinelModelPart, SentinelSettings } from "../../schemas"
 import { SentinelFallbacksField } from "./SentinelFallbacksField"
+import { SentinelThresholdSlider } from "./SentinelThresholdSlider"
 
 const noticeMotion = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: { duration: 0.2 } }
 
@@ -40,6 +41,7 @@ export function SentinelExecutionSection({ form, execution, providers, availabil
     const ownErrors = errors[execution]
     const policyErrors = errors.defaults?.[execution]
     const idPrefix = `sentinel-${execution}`
+    const thresholdLabel = `Limiar da ${SENTINEL_EXECUTION_LABELS[execution].toLowerCase()} (%)`
     const changeProvider = (part: SentinelModelPart) => (next: AiProviderId) => {
         if (next === form.getValues(`${execution}.${part}.provider`)) return
         form.setValue(`${execution}.${part}.provider`, next as never, { shouldDirty: true, shouldValidate: true })
@@ -52,15 +54,24 @@ export function SentinelExecutionSection({ form, execution, providers, availabil
             <Card>
                 <CardContent className="space-y-3 pt-6">
                     <FormToggleCard<SentinelSettings> control={form.control} name={`defaults.${execution}.enabled`} id={`${idPrefix}-enabled`} label={SENTINEL_EXECUTION_LABELS[execution]} description={COPY[execution].toggle} />
-                    <Field id={`${idPrefix}-threshold`} label={`Limiar da ${SENTINEL_EXECUTION_LABELS[execution].toLowerCase()} (%)`} error={policyErrors?.threshold?.message}>
+                    {execution === "review" ? (
+                        // D6: o limiar da conferência é um slider de 5 em 5.
                         <Controller
                             control={form.control}
-                            name={`defaults.${execution}.threshold`}
-                            render={({ field }) => (
-                                <Input id={`${idPrefix}-threshold`} type="number" min={0} max={100} step={5} value={field.value} onChange={(event) => field.onChange(event.target.value === "" ? 0 : Number(event.target.value))} aria-invalid={policyErrors?.threshold ? true : undefined} />
-                            )}
+                            name="defaults.review.threshold"
+                            render={({ field }) => <SentinelThresholdSlider id={`${idPrefix}-threshold`} label={thresholdLabel} value={field.value} onChange={field.onChange} onBlur={field.onBlur} error={policyErrors?.threshold?.message} />}
                         />
-                    </Field>
+                    ) : (
+                        <Field id={`${idPrefix}-threshold`} label={thresholdLabel} error={policyErrors?.threshold?.message}>
+                            <Controller
+                                control={form.control}
+                                name={`defaults.${execution}.threshold`}
+                                render={({ field }) => (
+                                    <Input id={`${idPrefix}-threshold`} type="number" min={0} max={100} step={5} value={field.value} onChange={(event) => field.onChange(event.target.value === "" ? 0 : Number(event.target.value))} aria-invalid={policyErrors?.threshold ? true : undefined} />
+                                )}
+                            />
+                        </Field>
+                    )}
                     <p className="text-xs text-muted-foreground">{COPY[execution].threshold} Vale para as centrais que seguem o padrão global; cada central pode personalizar na aba Sentinela dela.</p>
                     <AnimatePresence initial={false}>
                         {!dirty && availability && !availability.available && availability.reason && (

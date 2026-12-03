@@ -53,12 +53,36 @@ describe('aba Sentinela da central (OPE-248, D3)', () => {
     expect(current!.triage).toMatchObject({ inherit: false, threshold: 55 })
     expect(current!.review).toMatchObject({ inherit: true })
     expect(within(review).queryByLabelText('Limiar da conferência de desvios (%)')).toBeNull()
+    // D6: com Padrão global não há slider; a triagem personalizada continua com o campo de número.
+    expect(within(review).queryByRole('slider')).toBeNull()
+    expect(within(triage).queryByRole('slider')).toBeNull()
+    expect((within(triage).getByLabelText('Limiar da triagem do plano (%)') as HTMLInputElement).type).toBe('number')
+  })
+
+  it('D6: a conferência personalizada usa o slider de 5 em 5 e muda só o limiar dela', () => {
+    render(<Harness initial={{ ...DEFAULT_CENTRAL_SENTINEL, inherit: false, review: { inherit: false, enabled: true, threshold: 80 } }} />)
+    const review = screen.getByTestId('central-sentinel-review-policy')
+    const slider = within(review).getByRole('slider', { name: 'Limiar da conferência de desvios (%)' })
+    expect(slider.getAttribute('aria-valuetext')).toBe('80%')
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    expect(current!.review).toMatchObject({ inherit: false, threshold: 85 })
+    expect(current!.triage).toMatchObject({ inherit: true })
+  })
+
+  it('D6: limiar salvo fora do degrau (73%) aparece como está e, ao mexer, vai para o degrau seguinte', () => {
+    render(<Harness initial={{ ...DEFAULT_CENTRAL_SENTINEL, inherit: false, review: { inherit: false, enabled: true, threshold: 73 } }} />)
+    const slider = within(screen.getByTestId('central-sentinel-review-policy')).getByRole('slider')
+    expect(slider.getAttribute('aria-valuetext')).toBe('73%')
+    expect(current!.review.threshold).toBe(73)
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    // O degrau de 5 seguinte (75), e não 73 + 5.
+    expect(current!.review.threshold).toBe(75)
   })
 
   it('a conferência personalizada pode ser desligada sem mudar a triagem', () => {
     render(<Harness initial={{ ...DEFAULT_CENTRAL_SENTINEL, inherit: false, review: { inherit: false, enabled: true, threshold: 90 } }} />)
     const review = screen.getByTestId('central-sentinel-review-policy')
-    expect((within(review).getByLabelText('Limiar da conferência de desvios (%)') as HTMLInputElement).value).toBe('90')
+    expect(within(review).getByRole('slider', { name: 'Limiar da conferência de desvios (%)' }).getAttribute('aria-valuenow')).toBe('90')
     fireEvent.click(within(review).getByRole('switch'))
     expect(current!.review).toMatchObject({ inherit: false, enabled: false, threshold: 90 })
     expect(current!.triage).toMatchObject({ inherit: true })

@@ -143,6 +143,11 @@ reaproveitamento).
 - **D3 — central.** Padrão global / Personalizar continua; dentro de Personalizar, cada execução tem o próprio Padrão
   global / Personalizar (`ExecutionPolicyFields`, `centralSentinelSchema.triage|review.inherit`). Personalizar a triagem
   não obriga a personalizar a conferência.
+- **D6 — limiar da conferência em slider** (pedido na prévia): na seção Conferência de desvios e no Personalizar da
+  conferência na central, o limiar é o `Slider` do app (o mesmo do rigor do Agente Mentor), de 0 a 100% em degraus de 5,
+  com as marcas 0/25/50/75/100% clicáveis e o valor ao lado do título (`SentinelThresholdSlider`). O limiar da triagem
+  continua campo de número. O schema não muda (inteiro de 0 a 100): um limiar salvo fora do degrau (ex.: 73%) aparece como
+  está e, ao mexer, vai para o degrau seguinte (75%).
 - **D4 — consumo por execução**: origens `sentinel-agent-triage`/`sentinel-agent-review` e features do JEV
   `sentinel-agent-triage-score`/`sentinel-agent-review-score` (`SENTINEL_EXECUTION_CONSUMPTION_ORIGINS`/`_JEV_FEATURES`). A
   explicação dos desvios consome como conferência. `sentinel-agent`/`sentinel-agent-score` ficam como histórico ("antes da
