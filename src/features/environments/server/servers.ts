@@ -385,7 +385,7 @@ export async function testServerConnection(input: ServerTestInput): Promise<Conn
         return done(failure({ code: "ENV_SERVER_UNTRUSTED", message: "Confira a impressão digital do servidor e confie nela para continuar", fingerprint: observed, needsTrust: true, steps: [{ label: "Identidade do servidor", ok: false, detail: `O servidor apresentou ${observed}: confira e confie para continuar` }] }))
     }
     if (expected !== observed) {
-        if (recordable && saved) await recordHostKeyMismatch(String(saved._id), observed, { updatedAt: saved.updatedAt, expected: saved.hostFingerprint })
+        if (recordable && saved) await recordHostKeyMismatch(String(saved._id), observed, { host: saved.host, port: saved.port, expected: saved.hostFingerprint })
         return done(failure({ code: "ENV_SERVER_HOST_KEY_MISMATCH", message: serverMismatchReason(observed), fingerprint: observed, needsTrust: true, mismatch: true, steps: [{ label: "Identidade do servidor", ok: false, detail: `Esperado ${expected}, recebido ${observed}` }] }))
     }
     const steps: ConnectionTestStepDto[] = []
@@ -454,13 +454,13 @@ async function recordTest(saved: IEnvironmentServer, result: ConnectionTestDto):
 /** Uma conexão achou outra impressão digital: as ações param até o dono confiar de novo. */
 /**
  * Uma conexão achou outra impressão digital: as ações param até o dono confiar de novo. Só vale para a configuração
- * que observou a divergência (`observed`: a versão salva e a impressão confiada do alvo): um job preso a um destino
+ * que observou a divergência (`observed`: host, porta e impressão confiada do alvo; editar só o nome ou as pastas não muda a identidade): um job preso a um destino
  * antigo falha sozinho, sem marcar o servidor já salvo com outro destino e outra identidade.
  */
-export async function recordHostKeyMismatch(id: string, fingerprint: string, observed: { updatedAt: Date | string; expected: string | null }): Promise<void> {
+export async function recordHostKeyMismatch(id: string, fingerprint: string, observed: { host: string | null; port: number; expected: string | null }): Promise<void> {
     const doc = await EnvironmentServer.findById(id).lean<IEnvironmentServer>()
     if (!doc || doc.hostKeyMismatch?.fingerprint === fingerprint) return
-    const written = await EnvironmentServer.updateOne({ _id: id, updatedAt: new Date(observed.updatedAt), hostFingerprint: observed.expected }, { $set: { hostKeyMismatch: { fingerprint, detectedAt: new Date() } } })
+    const written = await EnvironmentServer.updateOne({ _id: id, host: observed.host, port: observed.port, hostFingerprint: observed.expected }, { $set: { hostKeyMismatch: { fingerprint, detectedAt: new Date() } } })
     if (written.matchedCount === 0) return
     ;(await serverLog()).warn({ id, host: doc.host }, "[environments] A impressão digital do servidor mudou: ações paradas até confiar de novo")
     forgetServer(id)
@@ -489,11 +489,14 @@ function targetOf(doc: IEnvironmentServer): SshTarget {
     const id = String(doc._id)
     const base = { host: doc.host!, port: doc.port, username: doc.username! }
     const creds: SshCredentials = doc.authKind === "password" ? { ...base, auth: "password", password: decrypt(doc.password) } : { ...base, auth: "key", privateKey: decrypt(doc.privateKey), passphrase: decrypt(doc.passphrase) }
-    return { id, version: iso(doc.updatedAt), creds, fingerprint: doc.hostFingerprint!, onMismatch: (fingerprint) => recordHostKeyMismatch(id, fingerprint, { updatedAt: doc.updatedAt, expected: doc.hostFingerprint }) }
+    return { id, version: iso(doc.updatedAt), creds, fingerprint: doc.hostFingerprint!, onMismatch: (fingerprint) => recordHostKeyMismatch(id, fingerprint, { host: doc.host, port: doc.port, expected: doc.hostFingerprint }) }
 }
 
-/** Destino de um alvo (`usuário@host:porta`): o que um deploy grava para só ser retomado no mesmo lugar. */
-export const targetDestination = (target: Pick<SshTarget, "creds">) => `${target.creds.username}@${target.creds.host}:${target.creds.port}`
+/**
+ * Destino de um alvo (`usuário@host:porta` e a impressão digital confiada): o que um deploy grava para só ser retomado na
+ * mesma máquina (o mesmo endereço apontando para outra máquina, com outra chave confiada, não é o mesmo destino).
+ */
+export const targetDestination = (target: Pick<SshTarget, "creds" | "fingerprint">) => `${target.creds.username}@${target.creds.host}:${target.creds.port} (${target.fingerprint})`
 
 /**
  * Executor preso ao Servidor do Opex como está agora (usado por um deploy inteiro): todos os passos, inclusive os

@@ -89,6 +89,7 @@ import {
   getServer,
   listServers,
   recordHostKeyMismatch,
+  targetDestination,
   revealServerSecret,
   testServerConnection,
   updateServer,
@@ -611,7 +612,7 @@ describe('OPE-241 — correções da revisão (rodada 2)', () => {
   })
 
   it('F13: divergência vista por um alvo antigo (job preso a A) não marca o servidor já salvo com B', async () => {
-    const old = { updatedAt: servers.docs[0]!.updatedAt as Date, expected: TRUSTED }
+    const old = { host: '192.168.0.64', port: 22, expected: TRUSTED }
     await updateServer(opexId, input({ host: '192.168.0.65', username: 'burgos', hostFingerprint: OTHER }), 'local')
     await recordHostKeyMismatch(opexId, 'SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC', old)
     expect(servers.docs[0]!.hostKeyMismatch).toBeNull()
@@ -619,8 +620,33 @@ describe('OPE-241 — correções da revisão (rodada 2)', () => {
   })
 
   it('F13: divergência vista pelo alvo atual continua parando o servidor', async () => {
-    const current = { updatedAt: servers.docs[0]!.updatedAt as Date, expected: TRUSTED }
+    const current = { host: '192.168.0.64', port: 22, expected: TRUSTED }
     await recordHostKeyMismatch(opexId, OTHER, current)
     expect(await getServer(opexId)).toMatchObject({ readiness: 'host-key-mismatch' })
+  })
+})
+
+describe('OPE-241 — correções da revisão (rodada 3)', () => {
+  it('F14: renomear (ou mudar as pastas) e depois o job ver outra chave no mesmo destino → a divergência é gravada', async () => {
+    const seen = { host: '192.168.0.64', port: 22, expected: TRUSTED }
+    await updateServer(opexId, input({ name: 'Opex renomeado', host: '192.168.0.64', username: 'burgos', settings: { ...DEFAULT_ENVIRONMENTS_SETTINGS, keepTags: 9 } }), 'local')
+    await recordHostKeyMismatch(opexId, OTHER, seen)
+    expect(await getServer(opexId)).toMatchObject({ name: 'Opex renomeado', readiness: 'host-key-mismatch', reason: expect.stringContaining(OTHER) })
+  })
+
+  it('F14: trocar a porta (mesmo host) e depois o job antigo ver outra chave → o servidor novo continua pronto', async () => {
+    const seen = { host: '192.168.0.64', port: 22, expected: TRUSTED }
+    await updateServer(opexId, input({ host: '192.168.0.64', port: 2222, username: 'burgos', hostFingerprint: OTHER }), 'local')
+    await recordHostKeyMismatch(opexId, 'SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC', seen)
+    expect(await getServer(opexId)).toMatchObject({ readiness: 'ready', port: 2222 })
+  })
+
+  it('F2: o destino gravado no deploy inclui a impressão digital confiada (mesmo endereço com outra chave é outro destino)', () => {
+    const creds = { host: 'opex.local', port: 22, username: 'burgos', auth: 'key' as const }
+    const a = targetDestination({ creds, fingerprint: TRUSTED })
+    const b = targetDestination({ creds, fingerprint: OTHER })
+    expect(a).toContain('burgos@opex.local:22')
+    expect(a).toContain(TRUSTED)
+    expect(a).not.toBe(b)
   })
 })

@@ -132,6 +132,17 @@ describe('OPE-241 (F2): a retomada só acontece no destino em que o deploy come�
     expect(String(deploys.docs[0]!.error)).toContain('deploy@10.9.9.9:22')
   })
 
+  it('mesmo usuário, host e porta, mas outra máquina (outra impressão confiada): recusa sem rodar nenhum passo', async () => {
+    orphan(await adopted(), { serverDestination: 'burgos@opex.local:22 (SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA)' })
+    mocks.destination = 'burgos@opex.local:22 (SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB)'
+    const calls = host()
+    await resumeInterruptedDeploys()
+    await settleResumes()
+    expect(calls).toEqual([])
+    expect(deploys.docs[0]).toMatchObject({ status: 'failed', resumed: true })
+    expect(String(deploys.docs[0]!.error)).toContain('SHA256:AAAA')
+  })
+
   it('mesmo destino: retoma normalmente', async () => {
     orphan(await adopted(), { serverDestination: 'burgos@10.0.0.5:22' })
     mocks.destination = 'burgos@10.0.0.5:22'

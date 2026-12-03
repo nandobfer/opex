@@ -728,11 +728,13 @@ mesma validação, auditoria, Pusher e erros.
   (jobs em `$HOME/.cache/opex/jobs`, inclusive a retomada de um deploy iniciado antes da troca), com o job **preso ao
   destino em que começou** (iniciar, consultar, cancelar e limpar vão ao mesmo host e usuário mesmo que o servidor seja
   salvo com outra configuração no meio; a conexão antiga fecha quando o job termina). O **deploy inteiro** também fica
-  preso ao destino em que começou (`deployRunner`/`pinnedOpexRunner`: todos os passos vão ao mesmo `usuário@host:porta`,
-  gravado em `environment_deploys.serverDestination`); a retomada depois de o app reiniciar só acontece nesse destino e,
-  se o Servidor do Opex agora aponta para outro, o deploy falha dizendo onde o passo pode continuar rodando. Uma
-  divergência de identidade vista por um alvo antigo só é gravada se o servidor ainda está na versão e na identidade
-  daquele alvo (não para o servidor já salvo com outro destino). `retryOnLost` repete uma
+  preso ao destino em que começou (`deployRunner`/`pinnedOpexRunner`: todos os passos vão ao mesmo `usuário@host:porta`
+  com a mesma impressão digital confiada, gravados em `environment_deploys.serverDestination`); a retomada depois de o app
+  reiniciar só acontece nesse destino — o mesmo endereço com outra impressão confiada (outra máquina) não conta — e,
+  se o Servidor do Opex agora aponta para outro, o deploy falha sem rodar nenhum passo, dizendo onde o passo pode
+  continuar rodando. Uma divergência de identidade vista por um alvo só é gravada se o servidor ainda tem o host, a
+  porta e a impressão confiada daquele alvo: renomear ou mudar as pastas não a descarta, e um job preso a um destino
+  antigo não marca o servidor já salvo com outro destino. `retryOnLost` repete uma
   vez a leitura cuja conexão caiu. **Toda conexão confere a impressão digital** do host: diferente grava
   `hostKeyMismatch` e responde 409; sem identidade confiada, nem conecta. Erros viram mensagens acionáveis
   (`src/lib/ssh/errors.ts`: porta fechada, host inalcançável, chave fora do `authorized_keys`, senha recusada,
