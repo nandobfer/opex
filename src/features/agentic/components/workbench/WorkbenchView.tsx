@@ -30,7 +30,7 @@ import { ArchitectTab, useArchitectTab } from "@/features/architect-agent/compon
 import { MentorLearningTab, useMentorLearningTab } from "@/features/adversarial-agent/components/workbench/MentorLearningTab"
 import { PluginContribution } from "@/features/plugins/client/PluginContribution"
 import { SentinelTab, useSentinelTab } from "@/features/sentinel-agent/components/workbench/SentinelTab"
-import { SentinelNavProvider, type PlanTarget } from "@/features/sentinel-agent/components/workbench/SentinelNav"
+import { SentinelNavProvider, type PlanTarget, type SentinelTarget } from "@/features/sentinel-agent/components/workbench/SentinelNav"
 import { HumanReviewGate } from "@/features/sentinel-agent/components/workbench/HumanReviewGate"
 import { useSentinelRealtime, useSentinelSummarySync } from "@/features/sentinel-agent/hooks/useSentinel"
 import { isPluginTabId, usePluginSlotTabs, type PluginTabId } from "@/features/plugins/client/usePluginSlotTabs"
@@ -72,6 +72,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
     useSentinelRealtime(sentinelTab.visible)
     useSentinelSummarySync(workbench)
     const [planTarget, setPlanTarget] = useState<PlanTarget | null>(null)
+    const [sentinelTarget, setSentinelTarget] = useState<SentinelTarget | null>(null)
     const [unsavedDeviations, setUnsavedDeviations] = useState<ReadonlySet<string>>(() => new Set())
     const setUnsavedDeviation = useCallback((hunkId: string, unsaved: boolean) => {
         setUnsavedDeviations((current) => {
@@ -92,8 +93,14 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
                 setPlanTarget({ ...target, nonce: Date.now() })
                 setView("plan")
             },
+            // "Ver no Sentinela" dos cards curtos da Saída da IA (OPE-249).
+            sentinelTarget,
+            openSentinel: (target: Omit<SentinelTarget, "nonce">) => {
+                setSentinelTarget({ ...target, nonce: Date.now() })
+                setView("sentinel")
+            },
         }),
-        [workbench, planTarget, unsavedDeviations, setUnsavedDeviation],
+        [workbench, planTarget, sentinelTarget, unsavedDeviations, setUnsavedDeviation],
     )
     const showHumanReview = (workbench.stage === "preview" || workbench.stage === "pr_open") && Boolean(workbench.sentinel?.review)
     const openAdversarialRound = (reviewId: string) => {
@@ -160,7 +167,8 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
                 </motion.div>
             </AnimatePresence>
             {/* Celular (`< lg`, OPE-166): os pedidos ficam na folha "Pedidos do agente" do dock (ActionBar). */}
-            {view !== "forks" && view !== "sentinel" && showHumanReview && <HumanReviewGate workbenchId={workbench.id} className="mx-3 mb-2" />}
+            {/* Revisão humana (OPE-249, P1): card curto de altura fixa, só na Saída da IA; a lista fica na aba Sentinela. */}
+            {view === "output" && showHumanReview && <HumanReviewGate workbenchId={workbench.id} className="mx-3 mb-2" />}
             {view !== "forks" && !compact && <PendingRequests workbench={workbench} />}
             <ForksDonePrompt workbench={workbench} />
             {view !== "forks" && (

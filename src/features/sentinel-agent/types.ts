@@ -220,13 +220,22 @@ export interface SentinelWorkbenchDto {
     humanReview: HumanReviewItem[]
 }
 
-/** Trecho de nota alta para a "Revisão humana" (mesa e PR). */
+/**
+ * Trecho de nota alta para a "Revisão humana" (mesa e PR). `file`/`lines` só vão para a tabela do PR (OPE-249, P3);
+ * a mesa mostra a explicação ou o motivo, em linguagem natural.
+ */
 export interface HumanReviewItem {
     file: string
     lines: string
     score: number
     reason: string | null
     deviation: boolean
+    /**
+     * O dono aprovou o desvio ("Manter a mudança", inclusive pelo "Aprovar e seguir") ou ele foi reaproveitado de uma
+     * aprovação anterior (`carried`). Desvio sem isso só foi sinalizado (ex.: modo Só sinalizar). OPE-249.
+     */
+    approved?: boolean
+    explanation?: DeviationExplanation | null
 }
 
 export interface SentinelSettingsDto {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, explanationMissingNote, implementBlock, joinNotes } from '@/features/sentinel-agent/progress'
+import { answerDiffers, canApply, canApproveDeviations, canImplement, canReplanDeviations, decisionCounts, deviationCounts, deviationSummary, explanationMissingNote, implementBlock, joinNotes, ownerFacingReason, unreviewedSentence } from '@/features/sentinel-agent/progress'
 import { reuseDecisions } from '@/features/sentinel-agent/reuse'
 import { decisionsFeedback, deviationsFeedback, humanReviewItems, humanReviewPrSection, parseCards, parseSplit } from '@/features/sentinel-agent/prompt'
 import { sentinelCanApply, sentinelCanRetriage, sentinelImplementBlockReason } from '@/features/sentinel-agent/workbench-gate'
@@ -136,9 +136,9 @@ describe('textos do redator, do planejador e do PR', () => {
       expect(text).not.toContain('O plano previa:')
     }
   })
-  it('OPE-238: aviso dos desvios sem explicação junto do que ficou sem avaliar', () => {
+  it('OPE-238/OPE-249: aviso dos desvios sem explicação junto do que ficou sem avaliar (o card mostra o motivo, não o código)', () => {
     expect(explanationMissingNote(0)).toBeNull()
-    expect(joinNotes('Não avaliados: x.', explanationMissingNote(2))).toBe('Não avaliados: x. O redator não explicou 2 desvio(s); esses cards mostram só o código.')
+    expect(joinNotes('Não avaliados: x.', explanationMissingNote(2))).toBe('Não avaliados: x. O redator não explicou 2 desvio(s); esses cards mostram só o motivo da nota.')
     expect(joinNotes(null, null)).toBeNull()
   })
   it('Revisão humana: desvios e trechos de nota alta, da maior nota para a menor, e a seção do PR', () => {
@@ -146,5 +146,75 @@ describe('textos do redator, do planejador e do PR', () => {
     expect(items.map((entry) => [entry.file, entry.score, entry.deviation])).toEqual([['src/a.ts', 95, true], ['src/b.ts', 75, false]])
     expect(humanReviewPrSection(items)).toContain('## Revisão humana')
     expect(humanReviewPrSection([])).toBe('')
+  })
+  it('OPE-249 (P3, dono em 03/12/2026): a tabela do PR continua com arquivo e linhas; o item leva a explicação para a mesa', () => {
+    const explanation = { planned: 'Nada.', changed: 'Criou a rota.', effect: 'Grava a posse.' }
+    const items = humanReviewItems([hunk({ id: 'H1', cls: 'deviation', score: 100, explanation })], 70)
+    expect(items[0]!.explanation).toEqual(explanation)
+    const section = humanReviewPrSection(items)
+    expect(section).toContain('| Arquivo | Linhas | Nota | Motivo |')
+    expect(section).toContain('`src/a.ts`')
+    expect(section).toContain(items[0]!.lines)
+  })
+})
+
+describe('OPE-249: resumo da conferência para o card curto da Saída da IA', () => {
+  it('conta avaliados (com nota), aprovados, pedem mudança, para decidir e a maior nota', () => {
+    const summary = deviationSummary([
+      hunk({ id: 'H1', cls: 'deviation', score: 100, answer: { answer: 'keep', text: null, answeredAt: 'x' } }),
+      hunk({ id: 'H2', cls: 'deviation', score: 90, answer: { answer: 'revert', text: null, answeredAt: 'x' } }),
+      hunk({ id: 'H3', cls: 'deviation', score: 80, answer: null }),
+      hunk({ id: 'H4', cls: 'ok', score: 10 }),
+      hunk({ id: 'H5', cls: 'ok', score: null }),
+    ])
+    expect(summary).toEqual({ evaluated: 4, deviations: 3, approved: 1, changed: 1, pending: 1, topScore: 100 })
+  })
+  it('sem nenhum trecho com nota, a maior nota é nula', () => {
+    expect(deviationSummary([hunk({ score: null, cls: 'ok' })]).topScore).toBeNull()
+  })
+  it('F3: o motivo de um trecho forçado por caminho perde o caminho da regra na tela; os outros motivos não mudam', () => {
+    expect(ownerFacingReason('Caminho que sempre exige o dono (src/lib/auth/**)')).toBe('Caminho que sempre exige o dono')
+    expect(ownerFacingReason('Caminho que sempre exige o dono (src/a (b).ts) · Muda o acesso')).toBe('Caminho que sempre exige o dono · Muda o acesso')
+    expect(ownerFacingReason('Muda o acesso')).toBe('Muda o acesso')
+    expect(ownerFacingReason(null)).toBeNull()
+  })
+  it('F3 (rodada 2): o motivo do modelo também perde caminhos e linhas (com e sem o prefixo da regra)', () => {
+    expect(ownerFacingReason('Caminho que sempre exige o dono (src/lib/auth/session.ts) · Muda a validação em src/lib/auth/session.ts, linha 42')).toBe('Caminho que sempre exige o dono · Muda a validação em um arquivo')
+    expect(ownerFacingReason('Remove a regra em src/features/environments/commands.ts L140–161 e em deploy.ts (linhas 406 a 431).')).toBe('Remove a regra em um arquivo e em um arquivo.')
+    expect(ownerFacingReason('Cria UnclaimedVolumesNotice.tsx, que vincula volumes.')).toBe('Cria um arquivo, que vincula volumes.')
+    // Sem caminho nem linha, nada muda (inclusive "e/ou" e nomes como Next.js).
+    expect(ownerFacingReason('Muda e/ou remove a rota do Next.js.')).toBe('Muda e/ou remove a rota do Next.js.')
+  })
+  it('F3/F8 (rodada 3): "arquivo:linha" some por inteiro; rota HTTP fica; o arquivo do trecho sai mesmo sem extensão', () => {
+    expect(ownerFacingReason('Muda a validação em src/lib/auth/session.ts:42')).toBe('Muda a validação em um arquivo')
+    expect(ownerFacingReason('Muda a validação em ./src/a.ts:42:5 e em b.tsx#L10-L20.')).toBe('Muda a validação em um arquivo e em um arquivo.')
+    expect(ownerFacingReason('Retira a validação do token em GET /api/v1/whoami')).toBe('Retira a validação do token em GET /api/v1/whoami')
+    expect(ownerFacingReason('Retira a validação do token em GET /api/v1/whoami, mexendo em src/app/api/v1/whoami/route.ts:12')).toBe('Retira a validação do token em GET /api/v1/whoami, mexendo em um arquivo')
+    expect(ownerFacingReason('Troca a imagem base no docker/Dockerfile:3', ['docker/Dockerfile'])).toBe('Troca a imagem base no um arquivo')
+  })
+  it('F9 (rodada 4): outro arquivo SEM extensão com linha sai; a rota HTTP na mesma frase fica; arquivos da rodada saem mesmo sem linha', () => {
+    expect(ownerFacingReason('Remove a exclusão prevista em plugin-sdk/template/gitignore:3 e libera GET /api/v1/whoami')).toBe('Remove a exclusão prevista em um arquivo e libera GET /api/v1/whoami')
+    expect(ownerFacingReason('Remove a exclusão em plugin-sdk/template/gitignore e libera GET /api/v1/whoami', ['src/a.ts', 'plugin-sdk/template/gitignore'])).toBe('Remove a exclusão em um arquivo e libera GET /api/v1/whoami')
+    // O nome solto de um arquivo sem extensão em minúsculas ("template", "gitignore") não some de frases comuns.
+    expect(ownerFacingReason('Muda o template do e-mail', ['plugin-sdk/template'])).toBe('Muda o template do e-mail')
+  })
+  it('F10 (rodada 5): nome minúsculo sem extensão de um arquivo da rodada sai com a linha anexada; a palavra solta fica', () => {
+    const files = ['plugin-sdk/template/gitignore', 'plugin-sdk/template']
+    expect(ownerFacingReason('Remove a exclusão prevista em gitignore:3', files)).toBe('Remove a exclusão prevista em um arquivo')
+    expect(ownerFacingReason('Muda template#L4 e o gitignore do e-mail', files)).toBe('Muda um arquivo e o gitignore do e-mail')
+    expect(ownerFacingReason('Muda o template do e-mail', files)).toBe('Muda o template do e-mail')
+  })
+  it('F4: Revisão humana só marca como aprovado o desvio mantido pelo dono ou reaproveitado', () => {
+    const items = humanReviewItems([
+      hunk({ id: 'H1', cls: 'deviation', score: 99, answer: { answer: 'keep', text: null, answeredAt: 'x' } }),
+      hunk({ id: 'H2', cls: 'deviation', score: 98, answer: null }),
+      hunk({ id: 'H3', cls: 'carried', score: 97 }),
+    ], 70)
+    expect(items.map((entry) => [entry.score, entry.deviation, entry.approved])).toEqual([[99, true, true], [98, true, false], [97, true, true]])
+  })
+  it('o que ficou sem avaliar vira uma frase sem nome de arquivo', () => {
+    expect(unreviewedSentence(0, 0)).toBeNull()
+    expect(unreviewedSentence(3, 1)).toBe('3 trecho(s) ficaram sem nota e 1 arquivo(s) não puderam ser lidos; confira no PR.')
+    expect(unreviewedSentence(0, 2)).toBe('2 arquivo(s) não puderam ser lidos; confira no PR.')
   })
 })

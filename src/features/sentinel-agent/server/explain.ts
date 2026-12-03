@@ -10,7 +10,7 @@ import { chainOf, writerText } from "./triage"
  * Explicação dos desvios pelo redator (OPE-238): cada trecho `deviation` da conferência ganha, em linguagem
  * natural, o que o plano aprovado previa, o que a implementação fez e o efeito. Trechos `flag`/`ok`/`carried` não
  * passam pelo redator (R1). Falha nunca derruba a conferência: o desvio fica sem explicação (o card mostra o
- * código) e conta em `missing`; só o cancelamento da mesa é relançado.
+ * motivo da nota, OPE-249) e conta em `missing`; só o cancelamento da mesa é relançado.
  */
 
 export interface ExplainInput {
@@ -22,6 +22,8 @@ export interface ExplainInput {
     subject: string
     signal?: AbortSignal
     onText?: SentinelTextSink
+    /** Só o andamento na saída ao vivo, sem as explicações (OPE-249: elas ficam na aba Sentinela). */
+    progressOnly?: boolean
 }
 
 export async function explainDeviations(input: ExplainInput, usage: SentinelUsage): Promise<{ hunks: ReviewHunk[]; missing: number }> {
@@ -46,7 +48,7 @@ export async function explainDeviations(input: ExplainInput, usage: SentinelUsag
             for (const [id, explanation] of parsed.explanations) if (ids.has(id)) explanations.set(id, explanation)
         } catch (error) {
             if (input.signal?.aborted) throw error
-            log.warn({ subject: input.subject, reason: error instanceof Error ? error.message : String(error) }, "[sentinela] o redator não explicou os desvios: os cards mostram só o código")
+            log.warn({ subject: input.subject, reason: error instanceof Error ? error.message : String(error) }, "[sentinela] o redator não explicou os desvios: os cards mostram só o motivo da nota")
         }
     }
     const hunks = input.hunks.map((hunk) => (hunk.cls === "deviation" ? { ...hunk, explanation: explanations.get(hunk.id) ?? null } : hunk))

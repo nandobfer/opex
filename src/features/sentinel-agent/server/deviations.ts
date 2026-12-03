@@ -43,6 +43,8 @@ export interface HunkEvaluationInput {
     signal?: AbortSignal
     /** Saída ao vivo na mesa (OPE-235). */
     onText?: SentinelTextSink
+    /** Só o andamento na saída ao vivo, sem as respostas dos modelos (conferência de desvios, OPE-249). */
+    progressOnly?: boolean
 }
 
 /** Avalia os trechos (sem gravar nada; também usada pela calibração). */
@@ -114,6 +116,8 @@ export interface DeviationReviewInput {
     signal?: AbortSignal
     /** Saída ao vivo na mesa (OPE-235). */
     onText?: SentinelTextSink
+    /** Rodada criada (OPE-249): a mesa abre o card curto em carregamento na Saída da IA. */
+    onStart?: (reviewId: string) => void
 }
 
 export async function runDeviationReview(input: DeviationReviewInput): Promise<DeviationOutcomeResult> {
@@ -141,6 +145,7 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
             })
         ).toObject()
         await publish(workbench.id, String(doc._id))
+        input.onStart?.(String(doc._id))
         const { getOpencodeClient, runOpencodeShell } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client")
         const client = await getOpencodeClient()
         const head = await runOpencodeShell(client, input.worktree, "git rev-parse HEAD", { timeoutMs: 15_000, signal: input.signal })
@@ -154,9 +159,9 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         const parsed = parseUnifiedDiff(diff.output)
         if (parsed.unreadable) throw new Error("a saída do git diff não pôde ser lida")
         input.onText?.(diffReadLine(parsed.hunks.length, new Set(parsed.hunks.map((hunk) => hunk.file)).size))
-        const scored = await evaluateHunks({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, hunks: parsed.hunks, approved: await approvedHashes(workbench.id), subject: workbench.taskId, signal: input.signal, onText: input.onText }, usage)
+        const scored = await evaluateHunks({ settings, policy, taskTitle: workbench.taskTitle, planText: input.planText, hunks: parsed.hunks, approved: await approvedHashes(workbench.id), subject: workbench.taskId, signal: input.signal, onText: input.onText, progressOnly: true }, usage)
         // Cada desvio ganha a explicação do redator (OPE-238); a falha só deixa o card com o código, com aviso.
-        const { hunks, missing } = await explainDeviations({ settings, taskTitle: workbench.taskTitle, planText: cutPlan(input.planText), hunks: scored, subject: workbench.taskId, signal: input.signal, onText: input.onText }, usage)
+        const { hunks, missing } = await explainDeviations({ settings, taskTitle: workbench.taskTitle, planText: cutPlan(input.planText), hunks: scored, subject: workbench.taskId, signal: input.signal, onText: input.onText, progressOnly: true }, usage)
         const counts = deviationCounts(hunks)
         const blocked = counts.deviations > 0 && policy.deviationMode === "pause"
         const outcome: ReviewOutcome = blocked ? "blocked" : counts.deviations + counts.flagged > 0 ? "flagged" : "clear"
@@ -178,7 +183,7 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         const suffix = note ? ` ${note}` : ""
         const switches = usage.switches ?? []
         const costUsd = usage.costUsd
-        if (blocked) return { kind: "blocked", reviewId, counts, headSha, note, switches, costUsd, message: `O Agente Sentinela encontrou ${counts.deviations} desvio(s) do plano aprovado. Decida nos cards abaixo.${suffix}` }
+        if (blocked) return { kind: "blocked", reviewId, counts, headSha, note, switches, costUsd, message: `O Agente Sentinela encontrou ${counts.deviations} desvio(s) do plano aprovado. Decida na aba Sentinela.${suffix}` }
         if (counts.deviations) return { kind: "proceed", reviewId, counts, headSha, note, switches, costUsd, message: `Agente Sentinela: ${counts.deviations} desvio(s) sinalizado(s) (modo Só sinalizar); a mesa segue.${suffix}` }
         if (counts.flagged) return { kind: "proceed", reviewId, counts, headSha, note, switches, costUsd, message: `Agente Sentinela: sem desvios; ${counts.flagged} trecho(s) de nota alta na Revisão humana.${suffix}` }
         return { kind: "proceed", reviewId, counts, headSha, note, switches, costUsd, message: note ? `Agente Sentinela: sem desvios entre os trechos avaliados. ${note}` : null }

@@ -20,6 +20,17 @@ export const stepClosing = () => `\n${FENCE}\n`
 /** Linha de situação fora de bloco de código (diff lido, nota pelo JEV). */
 export const statusLine = (text: string) => `\n\n${text}\n`
 
+/** Passo só com o andamento (OPE-249, conferência de desvios): título e modelo, sem a resposta do modelo. */
+export const stepProgress = (title: string, model: string) => statusLine(`**${title}** · \`${model}\`…`)
+
+/**
+ * Tira da saída da conferência de desvios os blocos com a resposta bruta dos modelos (4 crases, `stepOpening`), inclusive
+ * um bloco ainda aberto, e deixa o andamento (títulos e linhas de situação). Vale para mesas gravadas antes da OPE-249.
+ */
+export function hideModelBlocks(text: string): string {
+    return text.replace(new RegExp(`\\n?${FENCE}json\\n[\\s\\S]*?(?:\\n${FENCE}\\n?|$)`, "g"), "\n")
+}
+
 export const SENTINEL_STEP_TITLES = {
     split: "Dividindo o plano em itens",
     cards: "Redigindo os cards de decisão",

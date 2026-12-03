@@ -100,3 +100,33 @@ describe('splitNdjson', () => {
     expect(rest).toBe('{"type":"te')
   })
 })
+
+/** OPE-249 (F1/F2 da revisão adversária): o card curto da conferência nasce no início da rodada e é o mesmo no fim. */
+describe('OPE-249: conferência de desvios na saída', () => {
+  const turn: WorkbenchStreamLine = { type: 'turn', stage: 'sentinel_review', title: 'Agente Sentinela · conferência de desvios', agent: 'Agente Sentinela', model: null, seq: 1, ts }
+
+  it('o evento do início cria o card (em carregamento) e o do fim o atualiza depois do aviso, sem duplicar', () => {
+    const started = run([{ type: 'reset' }, turn, { type: 'sentinel-deviations', reviewId: 'r1', deviations: 0, flagged: 0, running: true, seq: 2, ts }])
+    expect(started.items.map((item) => item.kind)).toEqual(['turn', 'sentinel-deviations'])
+    // O estado do início chega ao card (em carregamento até a consulta trazer a rodada).
+    expect(started.items.at(-1)).toMatchObject({ running: true })
+    const done = [
+      { type: 'text', text: 'Diff lido', seq: 3, ts },
+      { type: 'turn-end', outcome: 'succeeded', message: null, durationMs: 1, costUsd: 0, stage: 'sentinel_review', seq: 4, ts },
+      { type: 'notice', level: 'warn', message: 'Decida na aba Sentinela.', seq: 5, ts },
+      { type: 'sentinel-deviations', reviewId: 'r1', deviations: 19, flagged: 0, seq: 6, ts },
+    ].reduce((state, line) => applyTimelineLine(state, line as WorkbenchStreamLine), started)
+    const cards = done.items.filter((item) => item.kind === 'sentinel-deviations')
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toMatchObject({ key: 'sentinel-review-r1', deviations: 19 })
+    expect(cards[0]).not.toHaveProperty('running')
+    expect(done.items.map((item) => item.kind)).toEqual(['turn', 'text', 'notice', 'sentinel-deviations'])
+  })
+
+  it('o texto do turno da conferência fica marcado (a tela tira as respostas brutas dos modelos); o dos outros turnos não', () => {
+    const review = run([{ type: 'reset' }, turn, { type: 'text', text: 'a', seq: 2, ts }, { type: 'text', text: 'b', seq: 3, ts }])
+    expect(review.items.at(-1)).toMatchObject({ kind: 'text', text: 'ab', sentinelReview: true })
+    const other = run([{ type: 'reset' }, { ...turn, stage: 'implementing' } as WorkbenchStreamLine, { type: 'text', text: 'a', seq: 2, ts }])
+    expect(other.items.at(-1)).not.toHaveProperty('sentinelReview')
+  })
+})

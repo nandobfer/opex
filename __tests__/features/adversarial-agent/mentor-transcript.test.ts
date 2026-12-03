@@ -109,3 +109,24 @@ describe('transcrição da mesa', () => {
     expect(clipMiddle('curto', 100, 50)).toBe('curto')
   })
 })
+
+describe('OPE-249: card do Sentinela aberto no início da conferência', () => {
+  it('o evento do início (`running`) não entra na transcrição; o do fim entra uma vez', () => {
+    const text = buildTranscript(input([
+      { type: 'sentinel-deviations', reviewId: 'r1', deviations: 0, flagged: 0, running: true },
+      { type: 'sentinel-deviations', reviewId: 'r1', deviations: 3, flagged: 1 },
+    ]), 10_000_000).text
+    expect(text.match(/Agente Sentinela · conferência de desvios/g)).toHaveLength(1)
+    expect(text).toContain('3 desvio(s), 1 trecho(s) sinalizado(s)')
+  })
+
+  it('F7: conferência que falhou não vira "0 desvio(s)" (o aviso da falha já está na transcrição)', () => {
+    const text = buildTranscript(input([
+      { type: 'sentinel-deviations', reviewId: 'r1', deviations: 0, flagged: 0, running: true },
+      { type: 'notice', level: 'warn', message: 'O Agente Sentinela não conseguiu conferir os desvios' },
+      { type: 'sentinel-deviations', reviewId: 'r1', deviations: 0, flagged: 0, failed: true },
+    ]), 10_000_000).text
+    expect(text).toContain('O Agente Sentinela não conseguiu conferir os desvios')
+    expect(text).not.toContain('Agente Sentinela · conferência de desvios')
+  })
+})
