@@ -372,6 +372,53 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     expect(envs.docs[0]!.deployedOn).toMatchObject({ serverId: null })
   })
 
+  it('F10: Derrubar registra os volumes antes; Mover com "Manter" (sem containers) e a volta reconhece o volume', async () => {
+    opex = host('opex', { mounted: ['loja_db 2025-01-01T00:00:00Z'] })
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'down' }, 'local', runners())
+    expect(envs.docs[0]!.ownedVolumes).toEqual([{ server: 'opex', name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }])
+    const mountedAt = opex.commands().findIndex((command) => command.includes('@@opex-mounted'))
+    const downAt = opex.commands().findIndex((command) => command.includes(' down --remove-orphans'))
+    expect(mountedAt).toBeGreaterThanOrEqual(0)
+    expect(mountedAt).toBeLessThan(downAt)
+    // Derrubado: nenhum container monta mais nada; o volume continua lá, sem o label do Opex.
+    opex = host('opex', { owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs[0]!.status).toBe('success')
+    expect(envs.docs[0]!.ownedVolumes).toEqual([{ server: 'opex', name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }])
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs.at(-1)!.status).toBe('success')
+  })
+
+  it('F10: Derrubar com o Docker sem listar os volumes não derruba nada', async () => {
+    opex = host('opex', { fail: '@@opex-mounted' })
+    const id = await deployedOnOpex()
+    await expect(runEnvironmentAction(id, { action: 'down' }, 'local', runners())).rejects.toMatchObject({ status: 502, message: expect.stringContaining('registrar os volumes') })
+    expect(opex.commands().some((command) => command.includes(' down --remove-orphans'))).toBe(false)
+  })
+
+  it('F10: legado já derrubado antes do registro: vale o volume criado até o último deploy concluído do ambiente naquele servidor', async () => {
+    const id = await deployedOnOpex()
+    await deploys.create({ environmentId: id, kind: 'deploy', status: 'success', serverId: null, startedAt: new Date('2026-01-01T00:00:00Z'), finishedAt: new Date('2026-01-01T00:10:00Z') })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    // De volta: loja_db existia quando o ambiente rodava no Servidor do Opex; loja_novo foi criado depois (outro projeto).
+    opex = host('opex', { owners: ['@@opex-volume loja_db 2025-06-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs.at(-1)!.status).toBe('success')
+    // Criado depois do último deploy concluído do ambiente ali (a volta de agora).
+    opex = host('opex', { owners: ['@@opex-volume loja_novo 2099-06-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs.at(-1)).toMatchObject({ status: 'failed' })
+    expect(String(deploys.docs.at(-1)!.error)).toMatch(/volume loja_novo/)
+  })
+
   it('F10: sem o registro (ou com o volume recriado), o mesmo nome continua recusado no retorno', async () => {
     opex = host('opex', { owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
     const id = await deployedOnOpex()

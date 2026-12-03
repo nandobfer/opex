@@ -382,16 +382,44 @@ const knownVolumesOn = (env: Pick<IEnvironment, "ownedVolumes">, server: string)
  */
 async function recordOriginVolumes(ctx: DeployContext, env: IEnvironment, origin: EnvServerAccess, from: Machine): Promise<void> {
     if (!ctx.originRun || env.source.kind === "adopted") return
-    const plan = composePlanOf(env, origin.settings)
-    const result = await ctx.originRun(mountedVolumesCommand(plan, origin.access.targets[from]), 60_000, { retryOnLost: true })
-    if (result.exitCode !== 0) throw new StepError(`Não foi possível registrar os volumes do ambiente em ${origin.name} antes de mover (código ${result.exitCode ?? "?"}): ${lastLine(result.output)}. Nada foi alterado.`)
+    const recorded = await recordMountedVolumes(env, origin, from, ctx.originRun).catch((error: unknown) => {
+        throw new StepError(`Não foi possível registrar os volumes do ambiente em ${origin.name} antes de mover: ${messageOf(error)}. Nada foi alterado.`)
+    })
+    if (recorded.length) ctx.write(`Volumes do ambiente em ${origin.name} registrados (${recorded.join(", ")}): voltar para lá os reconhece.\n`)
+}
+
+/**
+ * Registra em `ownedVolumes` os volumes que os containers do ambiente montam agora no servidor (antes de um mover ou de
+ * Derrubar, que remove os containers e mantém os volumes). Devolve os nomes registrados; falha do Docker = erro.
+ */
+async function recordMountedVolumes(env: IEnvironment, server: EnvServerAccess, on: Machine, run: HostRunner): Promise<string[]> {
+    const plan = composePlanOf(env, server.settings)
+    const result = await run(mountedVolumesCommand(plan, server.access.targets[on]), 60_000, { retryOnLost: true })
+    if (result.exitCode !== 0) throw new Error(`código ${result.exitCode ?? "?"}: ${lastLine(result.output)}`)
     const mounted = parseMountedVolumes(result.output)
-    if (!mounted.length) return
+    if (!mounted.length) return []
     const names = new Set(mounted.map((volume) => volume.name))
-    const ownedVolumes = [...(env.ownedVolumes ?? []).filter((volume) => volume.server !== origin.key || !names.has(volume.name)), ...mounted.map((volume) => ({ server: origin.key, ...volume }))]
+    const ownedVolumes = [...(env.ownedVolumes ?? []).filter((volume) => volume.server !== server.key || !names.has(volume.name)), ...mounted.map((volume) => ({ server: server.key, ...volume }))]
     await Environment.updateOne({ _id: env._id }, { $set: { ownedVolumes } })
     env.ownedVolumes = ownedVolumes
-    ctx.write(`Volumes do ambiente em ${origin.name} registrados (${mounted.map((volume) => volume.name).join(", ")}): voltar para lá os reconhece.\n`)
+    return [...names]
+}
+
+/**
+ * Volumes legados de um ambiente que já estava derrubado antes de existir o registro (OPE-242, F10): o último deploy
+ * concluído do ambiente naquele servidor. Um volume do projeto (sem dono) criado até ali existia enquanto o ambiente rodava
+ * lá com o mesmo projeto do Compose, que o usa como seu; um criado depois (outro projeto, ou uma preparação que falhou
+ * antes de subir) não vale. `null` = o ambiente nunca concluiu um deploy no servidor.
+ */
+async function lastSuccessOn(environmentId: string, serverKey: string): Promise<Date | null> {
+    const deploys = await EnvironmentDeploy.find({ environmentId, status: "success" }).select({ serverId: 1, finishedAt: 1 }).lean<Pick<IEnvironmentDeploy, "serverId" | "finishedAt">[]>()
+    let latest: Date | null = null
+    for (const deploy of deploys ?? []) {
+        if (!deploy.finishedAt || (await resolveEnvServer(deploy.serverId ?? null)).key !== serverKey) continue
+        const at = new Date(deploy.finishedAt)
+        if (!latest || at > latest) latest = at
+    }
+    return latest
 }
 
 /**
@@ -399,10 +427,10 @@ async function recordOriginVolumes(ctx: DeployContext, env: IEnvironment, origin
  * --remove-orphans` derrubaria serviços dele ou reaproveitaria os volumes. Confere antes de mexer no destino (só num
  * servidor novo para o ambiente).
  */
-async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, serverName: string, environmentId: string, known: readonly KnownVolume[] = []): Promise<void> {
+async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, serverName: string, environmentId: string, known: readonly KnownVolume[] = [], ranUntil: Date | null = null): Promise<void> {
     const result = await ctx.run(composeOwnersCommand(plan, environmentId), 30_000, { retryOnLost: true })
     if (result.exitCode !== 0) throw new StepError(`Não foi possível conferir os projetos do Compose em ${serverName} (código ${result.exitCode ?? "?"}): ${lastLine(result.output)}`)
-    const foreign = foreignComposeOwners(result.output, known)
+    const foreign = foreignComposeOwners(result.output, known, ranUntil)
     if (foreign.length) {
         throw new StepError(
             `Já existe em ${serverName} outro projeto do Compose chamado ${plan.projectName} (${foreign.join(", ")}), fora deste ambiente: o deploy derrubaria serviços dele ou montaria os volumes dele (volumes sem container também contam: sobram de um down sem -v). Troque o nome do projeto do ambiente ou remova/adote o projeto de lá; nada foi alterado em ${serverName}.`,
@@ -738,7 +766,7 @@ async function executeDeploy(env: IEnvironment, deployId: string, ref: string | 
         // Servidor novo para o ambiente (mover entre servidores ou primeiro deploy num remoto): o nome do projeto do Compose
         // precisa estar livre lá.
         if (origin && servers.originFrom) await recordOriginVolumes(ctx, env, origin, servers.originFrom)
-        if ((origin || (dest.remote && !env.deployedOn)) && env.source.kind !== "adopted" && target.runOn === "server") await assertComposeProjectFree(ctx, plan, dest.name, String(env._id), knownVolumesOn(env, dest.key))
+        if ((origin || (dest.remote && !env.deployedOn)) && env.source.kind !== "adopted" && target.runOn === "server") await assertComposeProjectFree(ctx, plan, dest.name, String(env._id), knownVolumesOn(env, dest.key), await lastSuccessOn(String(env._id), dest.key))
         commit = await prepareSource(ctx, env, settings, plan, ref, kind)
         tag = commit ?? `t${Date.now()}`
         const version = await readVersion(ctx, plan)
@@ -990,6 +1018,13 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
     const target = access.targets[on]
     // Logs também rodam o compose: sem o arquivo de variáveis declarado, ele falharia.
     await ensureComposeEnvFiles(plan, target, server.run)
+    // Derrubar remove os containers e mantém os volumes (OPE-242, F10): antes, registra os que eles montam, para um mover
+    // de volta reconhecer os volumes legados (sem o label do Opex) deste ambiente.
+    if (input.action === "down" && env.source.kind !== "adopted") {
+        await recordMountedVolumes(env, server, on, server.run).catch((error: unknown) => {
+            throw new DomainError(502, `Não foi possível registrar os volumes do ambiente antes de derrubar (${messageOf(error)}): nada foi derrubado.`, "ENVIRONMENT_ACTION_FAILED")
+        })
+    }
     const commands: Record<Exclude<EnvironmentActionInput["action"], "deploy" | "move">, string> = {
         up: on === "pc" && env.ports.length ? `${startCommand(plan, target)} && ${forwardPorts(env.ports)}` : startCommand(plan, target),
         down: on === "pc" && env.ports.length ? `${downCommand(plan, target)}; ${cancelPorts(env.ports)}` : downCommand(plan, target),

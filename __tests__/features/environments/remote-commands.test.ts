@@ -200,6 +200,9 @@ esac`, { mode: 0o755 })
     const owners = sh(`PATH=${bin}:$PATH; ${composeOwnersCommand(plan, 'env1')}`)
     expect(owners.code).toBe(0)
     expect(foreignComposeOwners(owners.output, known)).toEqual(['volume loja_novo'])
+    // Legado sem registro: vale o criado até o último deploy concluído do ambiente ali (loja_db, 2025), não o de depois.
+    expect(foreignComposeOwners(owners.output, [], new Date('2026-01-01T00:00:00Z'))).toEqual(['volume loja_novo'])
+    expect(foreignComposeOwners(owners.output, [], new Date('2024-01-01T00:00:00Z'))).toEqual(['volume loja_db', 'volume loja_novo'])
     // Recriado por outro projeto depois (outra criação): não vale.
     expect(foreignComposeOwners(owners.output, [{ name: 'loja_db', createdAt: '2024-01-01T00:00:00Z' }])).toEqual(['volume loja_db', 'volume loja_novo'])
   })

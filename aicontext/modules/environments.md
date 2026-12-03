@@ -416,7 +416,11 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   nome e instante de criação): antes de mexer em qualquer servidor, todo mover registra os volumes que os containers do
   ambiente (os do projeto com a pasta dele) montam na origem (`mountedVolumesCommand`); voltar depois para aquele
   servidor reconhece os volumes legados mantidos lá com "Manter" (mesmo nome e mesma criação; recriado por outro
-  projeto não vale). Se a origem não lista os volumes, o mover para antes de mexer em nada. Havendo colisão, o deploy
+  projeto não vale). Se a origem não lista os volumes, o mover para antes de mexer em nada. **Derrubar** também registra
+  os volumes montados antes do `down` (que mantém os volumes); sem conseguir listar, não derruba. Para um ambiente que
+  já estava derrubado antes do registro, vale ainda o volume do projeto sem dono criado até o último deploy concluído do
+  ambiente naquele servidor (`lastSuccessOn`: existia enquanto ele rodava lá com o mesmo projeto do Compose); um criado
+  depois, ou num servidor onde o ambiente nunca concluiu um deploy, não vale. Havendo colisão, o deploy
   falha sem tocar no destino nem na origem. Volumes externos não recebem o label. A
   descoberta esconde um gerenciado só no servidor e na máquina onde ele está (o homônimo de outro servidor aparece para
   adotar).
@@ -449,7 +453,10 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   `BuildQueueBlockedError` (o job e a conta que o iniciou, `jobAccount`) e o Builder do servidor mostra a reserva vencida
   (`staleQueue`) com **Liberar a fila**, que pede a confirmação de que o job terminou no servidor e só tira a reserva
   vencida daquele job (`POST /api/environments/servers/[id]/builder/queue` `{ jobId, confirm: true }`, auditado; 409
-  `BUILD_QUEUE_NOT_STALE` se ela foi retomada ou renovada). O mesmo job pode retomar a reserva no local original.
+  `BUILD_QUEUE_NOT_STALE` se ela foi retomada ou renovada). Recriar ou salvar o builder com a fila presa responde 409
+  `BUILD_QUEUE_BLOCKED` com a mesma instrução; a recriação pendente que encontra a fila presa volta a ficar pendente
+  (sem sobrescrever um pedido mais novo), a linha do builder diz por quê e o próximo tick a roda depois de liberar. O
+  mesmo job pode retomar a reserva no local original.
   Se a reserva foi renovada durante a consulta, a tomada é recusada e a fila tenta de novo.
   Servidores diferentes buildam em paralelo.
 - **Builder por servidor**: configuração, pendência e última ação em `environment_servers.builder*` (antes em

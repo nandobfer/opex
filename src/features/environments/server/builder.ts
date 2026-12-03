@@ -2,7 +2,7 @@ import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { isPreviewInstance } from "@/lib/instance"
 import { isBuildActive, runExclusiveBuild } from "@/features/agentic/server/build-queue"
-import { releaseStaleBuildLease, staleBuildLease } from "@/features/agentic/server/build-lease"
+import { BuildQueueBlockedError, releaseStaleBuildLease, staleBuildLease } from "@/features/agentic/server/build-lease"
 import { lastLine, type HostRunner } from "@/features/local-docker/server/shell"
 import {
     builderContainer,
@@ -174,8 +174,17 @@ async function recreateInTurn(serverId: string | null, config: EnvironmentsBuild
     const jobId = newJobId("builder-recreate")
     const host = serverId ? (await pinServerRunner({ remote: true, id: serverId, run })).run : run
     const lease = serverId ? await remoteBuildJob(host, jobId) : {}
-    await runExclusiveBuild(() => exec(serverId, action, builderRecreateCommand(config), RECREATE_TIMEOUT, host, `recriar o builder ${config.name}`, jobId), { queue: builderQueueOf(serverId), ...lease })
+    try {
+        await runExclusiveBuild(() => exec(serverId, action, builderRecreateCommand(config), RECREATE_TIMEOUT, host, `recriar o builder ${config.name}`, jobId), { queue: builderQueueOf(serverId), ...lease })
+    } catch (error) {
+        // Fila presa a um job que a conta atual não confere (OPE-242, F11): 409 com o que fazer, nunca o 500 genérico.
+        if (error instanceof BuildQueueBlockedError) throw new DomainError(409, error.message, BUILD_QUEUE_BLOCKED, { jobId: error.jobId, account: error.jobAccount })
+        throw error
+    }
 }
+
+const BUILD_QUEUE_BLOCKED = "BUILD_QUEUE_BLOCKED"
+const isQueueBlocked = (error: unknown) => error instanceof DomainError && error.code === BUILD_QUEUE_BLOCKED
 
 /** Recria agora (salvar/Recriar) e tira a pendência, que perdeu o sentido. */
 async function recreateNow(serverId: string | null, config: EnvironmentsBuilder, run: HostRunner, action: BuilderLastActionDto["action"]): Promise<void> {
@@ -183,10 +192,15 @@ async function recreateNow(serverId: string | null, config: EnvironmentsBuilder,
     await setState(serverId, { builderPending: null })
 }
 
-/** Reivindica a pendência de forma atômica: só um chamador (tick, motor da fila) a recebe. */
-async function claimPending(serverId: string | null): Promise<boolean> {
-    const claimed = await EnvironmentServer.findOneAndUpdate({ ...filterOf(serverId), builderPending: { $ne: null } }, { $set: { builderPending: null } }).lean()
-    return Boolean(claimed)
+/** Reivindica a pendência de forma atômica: só um chamador (tick, motor da fila) a recebe. Devolve a pendência tomada. */
+async function claimPending(serverId: string | null): Promise<BuilderState["builderPending"] | null> {
+    const claimed = await EnvironmentServer.findOneAndUpdate({ ...filterOf(serverId), builderPending: { $ne: null } }, { $set: { builderPending: null } }).lean<BuilderState>()
+    return claimed?.builderPending ?? null
+}
+
+/** Devolve a pendência tomada, só se nenhuma outra foi pedida no meio (a mais nova fica). */
+async function restorePending(serverId: string | null, pending: NonNullable<BuilderState["builderPending"]>): Promise<void> {
+    await EnvironmentServer.updateOne({ ...filterOf(serverId), builderPending: null }, { $set: { builderPending: pending } })
 }
 
 async function markPending(serverId: string | null, reason: string): Promise<void> {
@@ -290,10 +304,20 @@ async function runPendingFor(serverId: string | null, run: HostRunner): Promise<
         return false
     }
     if (await buildRunningNow(serverId)) return false
-    if (!(await claimPending(serverId))) return false
+    const claimed = await claimPending(serverId)
+    if (!claimed) return false
     try {
         await recreateInTurn(serverId, config, hostFor(run, serverId), "pending")
     } catch (error) {
+        if (isQueueBlocked(error)) {
+            // A recriação não rodou (OPE-242, F12): a pendência volta (sem sobrescrever um pedido mais novo) e a linha diz
+            // por quê; depois de "Liberar a fila", o próximo tick a roda.
+            await restorePending(serverId, claimed)
+            await lastAction(serverId, "pending", false, `Recriação pendente aguardando a fila do build: ${(error as Error).message}`)
+            await publishBuilder(serverId)
+            envLog.warn({ serverId }, "[environments] Recriação pendente do builder aguardando a fila do build presa")
+            return false
+        }
         // A falha fica na linha (`builderLastAction`); a pendência já foi consumida e não volta.
         envLog.warn({ err: error, serverId }, "[environments] Falha na recriação pendente do builder do servidor")
         return false

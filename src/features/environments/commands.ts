@@ -142,9 +142,15 @@ export function composeOwnersCommand(plan: Pick<ComposePlan, "projectName" | "di
 
 /**
  * Pastas de containers alheios e volumes que não foram associados a este ambiente. Um volume sem label vale como do
- * ambiente só se foi registrado montado pelos containers dele naquele servidor (`known`: mesmo nome e mesma criação).
+ * ambiente só se foi registrado montado pelos containers dele naquele servidor (`known`: mesmo nome e mesma criação) ou
+ * se foi criado até o último deploy concluído do ambiente ali (`ranUntil`: existia enquanto ele rodava lá com o mesmo
+ * projeto do Compose; legado de um ambiente que já estava derrubado antes do registro).
  */
-export function foreignComposeOwners(output: string, known: readonly KnownVolume[] = []): string[] {
+export function foreignComposeOwners(output: string, known: readonly KnownVolume[] = [], ranUntil: Date | null = null): string[] {
+    const createdBy = (created: string) => {
+        const at = Date.parse(created)
+        return ranUntil !== null && Number.isFinite(at) && at <= ranUntil.getTime()
+    }
     const lines = output.split("\n").map((line) => line.replace(/\r$/, ""))
     const want = lines.find((line) => line.startsWith(`${OWNER_WANT} `))?.slice(OWNER_WANT.length + 1).replace(/\/+$/, "") ?? null
     const dirs = lines.filter((line) => !line.startsWith("@@opex-") && line.trim() !== "").map((line) => line.trim().replace(/\/+$/, ""))
@@ -155,7 +161,7 @@ export function foreignComposeOwners(output: string, known: readonly KnownVolume
     const volumes = lines
         .filter((line) => line.startsWith(`${OWNER_VOLUME} `))
         .map((line) => line.slice(OWNER_VOLUME.length + 1).trim().split(/\s+/))
-        .filter(([name, created]) => !(created && created !== "-" && known.some((volume) => volume.name === name && volume.createdAt === created)))
+        .filter(([name, created]) => !(created && created !== "-" && (createdBy(created) || known.some((volume) => volume.name === name && volume.createdAt === created))))
         .map(([name]) => `volume ${name}`)
     return [...foreign, ...volumes]
 }
