@@ -10,6 +10,13 @@ export interface RecordAuditInput {
     depois?: Record<string, unknown>
     ipAddress?: string
     userAgent?: string
+    /**
+     * Id do registro (ObjectId em hexadecimal), para entregas idempotentes: o mesmo evento gravado de novo cai na chave
+     * duplicada (11000) em vez de criar outro registro. Sem ele, o Mongo gera um.
+     */
+    id?: string
+    /** Quando a ação aconteceu, se a gravação for posterior (ex.: auditoria entregue de uma fila). Sem ele, agora. */
+    timestamp?: Date
 }
 
 /**
@@ -43,11 +50,12 @@ export async function recordAudit(input: RecordAuditInput): Promise<void> {
  */
 export async function recordAuditStrict(input: RecordAuditInput): Promise<void> {
     await AuditLog.create({
+        ...(input.id ? { _id: input.id } : {}),
         userId: input.userId,
         entidade: input.entidade,
         entidadeId: input.entidadeId,
         acao: input.acao,
-        timestamp: new Date(),
+        timestamp: input.timestamp ?? new Date(),
         dadosAnteriores: input.antes,
         dadosNovos: input.depois,
         ipAddress: input.ipAddress,

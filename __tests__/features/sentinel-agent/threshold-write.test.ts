@@ -39,7 +39,7 @@ vi.mock('@/features/sentinel-agent/server/decisions', () => ({ decidedReference:
 vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
 import { applyExecutionThreshold, flushSentinelAuditOutbox, loadSentinelSettings, saveSentinelSettings } from '@/features/sentinel-agent/server/settings'
-import { applyCalibrationThreshold, getCalibration } from '@/features/sentinel-agent/server/calibration'
+import { applyCalibrationThreshold, getCalibration, listCalibrations } from '@/features/sentinel-agent/server/calibration'
 import { DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
 
 type Stored = typeof DEFAULT_SENTINEL_SETTINGS & { defaults: { threshold?: number }; auditOutbox?: unknown[]; calibrationApplied?: Record<string, Record<string, number>> }
@@ -49,11 +49,20 @@ const audits = () => state.audit.mock.calls.map(([entry]) => entry as { dadosAnt
 const seed = (settings: unknown) => state.settings.docs.push({ _id: 'f1', feature: 'sentinel-agent', settings, updatedAt: new Date('2026-01-01T00:00:00Z'), updatedBy: 'local' })
 const calibrationDoc = (id: string) => ({ _id: id, state: 'done', params: { sampleSize: 10, plans: true, deviations: true }, progress: { done: 1, total: 1, step: null }, report: null, appliedThreshold: null, appliedThresholds: null, createdAt: new Date(), finishedAt: new Date() })
 
+/** `audit_logs` simulado: `_id` único (chave duplicada = 11000), como no Mongo. */
+const auditLog = new Map<string, { timestamp: Date; dadosNovos: { limiar: number } }>()
+const storeAudit = async (doc: { _id?: string; timestamp: Date; dadosNovos: { limiar: number } }) => {
+  const id = doc._id ?? `auto-${auditLog.size}`
+  if (auditLog.has(id)) throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 })
+  auditLog.set(id, doc)
+}
+
 beforeEach(() => {
   state.settings = memoryModel()
   state.calibrations = memoryModel()
   state.audit.mockReset()
-  state.audit.mockResolvedValue(undefined)
+  auditLog.clear()
+  state.audit.mockImplementation(storeAudit)
   seed({ ...DEFAULT_SENTINEL_SETTINGS, defaults: { ...DEFAULT_SENTINEL_SETTINGS.defaults, triage: { enabled: true, threshold: 70 }, review: { enabled: true, threshold: 70 } } })
   state.calibrations.docs.push(calibrationDoc('c1'), calibrationDoc('c2'))
 })
@@ -104,7 +113,7 @@ describe('"Usar como limiar": limiar, histórico e auditoria numa gravação só
     await applyCalibrationThreshold('c2', 85, 'review', 'local')
     expect(stored().auditOutbox).toHaveLength(2)
     state.audit.mockReset()
-    state.audit.mockResolvedValue(undefined)
+    state.audit.mockImplementation(storeAudit)
     expect(await flushSentinelAuditOutbox()).toBe(0)
     expect(audits().map((entry) => [entry.dadosAnteriores.limiar, entry.dadosNovos.limiar])).toEqual([[70, 60], [60, 85]])
   })
@@ -132,6 +141,57 @@ describe('"Usar como limiar": limiar, histórico e auditoria numa gravação só
     state.settings.updateOne = original
     expect(stored().defaults.triage.threshold).toBe(70)
     expect(state.audit).not.toHaveBeenCalled()
+  })
+
+  it('F12: a reserva vence com o primeiro envio em andamento — o mesmo evento fica UMA vez em audit_logs', async () => {
+    state.audit.mockRejectedValueOnce(new Error('auditoria fora do ar'))
+    await applyExecutionThreshold('c1', 'review', 60, 'local')
+    await flushSentinelAuditOutbox().catch(() => undefined)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    state.audit.mockImplementationOnce(async (doc) => {
+      await gate
+      return storeAudit(doc)
+    })
+    const slow = flushSentinelAuditOutbox()
+    await vi.waitFor(() => expect(state.audit).toHaveBeenCalledTimes(2))
+    // A reserva do primeiro envio vence; outro envio assume e entrega.
+    const outbox = stored().auditOutbox as { claimedUntil: number }[]
+    outbox[0]!.claimedUntil = Date.now() - 1
+    await flushSentinelAuditOutbox()
+    release()
+    await slow
+    expect(auditLog.size).toBe(1)
+    expect(stored().auditOutbox).toEqual([])
+  })
+
+  it('F14: a entrega atrasada da primeira não aparece como a mais recente — o instante é o da efetivação', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    state.audit.mockImplementationOnce(async (doc) => {
+      await gate
+      return storeAudit(doc)
+    })
+    const first = applyCalibrationThreshold('c1', 60, 'review', 'local')
+    await vi.waitFor(() => expect(state.audit).toHaveBeenCalledTimes(1))
+    await applyCalibrationThreshold('c2', 85, 'review', 'local')
+    release()
+    await first
+    const trail = [...auditLog.values()].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()).map((entry) => entry.dadosNovos.limiar)
+    expect(trail).toEqual([60, 85])
+    expect(stored().defaults.review.threshold).toBe(85)
+  })
+
+  it('F13: aplicar num relatório antigo depois dos 20 visíveis não apaga o aplicado de nenhum deles', async () => {
+    state.calibrations = memoryModel()
+    const base = Date.now()
+    for (let index = 0; index <= 20; index++) state.calibrations.docs.push({ ...calibrationDoc(`k${index}`), createdAt: new Date(base + index * 1000) })
+    // k1..k20 são os 20 mais recentes; k0 é o 21º (fora da lista).
+    for (let index = 1; index <= 20; index++) await applyExecutionThreshold(`k${index}`, 'review', 50 + index, 'local', Array.from({ length: 20 }, (_, i) => `k${i + 1}`))
+    await applyCalibrationThreshold('k0', 90, 'review', 'local')
+    const list = await listCalibrations()
+    expect(list.map((entry) => entry.id)).not.toContain('k0')
+    for (const entry of list) expect(entry.appliedThresholds.review).toBe(50 + Number(entry.id.slice(1)))
   })
 
   it('envios simultâneos da fila não gravam a mesma auditoria duas vezes', async () => {

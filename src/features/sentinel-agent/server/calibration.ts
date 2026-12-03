@@ -29,6 +29,8 @@ import { mergeUsage, modelSwitchNotice } from "./model-chain"
 
 const HEARTBEAT_STALE_MS = 3 * 60_000
 const MAX_VERSIONS_PER_MESA = 4
+/** Calibrações mostradas na lista (as mais recentes por criação). */
+const CALIBRATION_LIST_LIMIT = 20
 
 const iso = (value: Date | null | undefined) => (value ? new Date(value).toISOString() : null)
 const publish = (id: string) => publishAppEvent(SENTINEL_CALIBRATION_UPDATED_EVENT, { id }).catch(() => undefined)
@@ -65,7 +67,7 @@ async function failStale(): Promise<void> {
 export async function listCalibrations(): Promise<CalibrationDto[]> {
     await sentinelDb()
     await failStale()
-    const [docs, applied] = await Promise.all([SentinelCalibration.find().sort({ createdAt: -1 }).limit(20).lean(), appliedHistory()])
+    const [docs, applied] = await Promise.all([SentinelCalibration.find().sort({ createdAt: -1 }).limit(CALIBRATION_LIST_LIMIT).lean(), appliedHistory()])
     return docs.map((doc) => toCalibrationDto(doc, applied[String(doc._id)]))
 }
 
@@ -265,7 +267,9 @@ export async function applyCalibrationThreshold(id: string, threshold: number, e
     await sentinelDb()
     const doc = await SentinelCalibration.findById(id).lean()
     if (!doc || doc.state !== "done") throw new DomainError(409, "Use o limiar de uma calibração concluída", "SENTINEL_CALIBRATION_NOT_DONE")
-    await applyExecutionThreshold(id, execution, threshold, actorId)
+    // As calibrações que a lista mostra (as 20 mais recentes por criação): o histórico guarda o aplicado de todas (F13).
+    const visible = await SentinelCalibration.find().sort({ createdAt: -1 }).limit(CALIBRATION_LIST_LIMIT).select({ _id: 1 }).lean()
+    await applyExecutionThreshold(id, execution, threshold, actorId, visible.map((entry) => String(entry._id)))
     await publishAppEvent(AI_FEATURE_UPDATED_EVENT, { feature: SENTINEL_FEATURE }).catch(() => undefined)
     await publish(id)
     return getCalibration(id)

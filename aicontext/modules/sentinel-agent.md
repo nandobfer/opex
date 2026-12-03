@@ -540,16 +540,23 @@ em nenhuma mesa**, e compara com o que aconteceu:
   (`applyExecutionThreshold`, pelo `updatedAt`, com repetição; conflito persistente responde 409
   `SENTINEL_SETTINGS_CONFLICT`):
   - o limiar daquela execução no padrão global (o da outra fica como está);
-  - o histórico daquela calibração (`settings.calibrationApplied[calibração][execução]`, as 20 mais recentes);
+  - o histórico daquela calibração (`settings.calibrationApplied[calibração][execução]`); só saem dele as
+    calibrações que não estão mais na lista (as 20 mais recentes por criação), nunca pela ordem das aplicações —
+    aplicar num relatório antigo não apaga o aplicado de um relatório visível;
   - o registro de auditoria a gravar (`settings.auditOutbox`: `{ execucao, limiar }` antes e depois, `origem:
-    "calibração"`), com o "antes" lido nessa mesma revisão.
+    "calibração"`), com o "antes" lido nessa mesma revisão, um id próprio (ObjectId) e o instante em que a mudança
+    valeu (a revisão da gravação, estritamente crescente).
 
   Ou tudo vale, ou nada foi gravado: não há aplicação pela metade, reversão nem trava. Aplicações concorrentes (na
   mesma execução ou em execuções distintas) ficam em série, e o histórico mostra sempre o que vale. A auditoria sai
   da fila em seguida (`flushSentinelAuditOutbox`, com `recordAuditStrict`): cada registro é reservado antes de gravar
   (envios simultâneos não o duplicam) e só sai da fila depois de gravado; se o `AuditLog` falhar, ele continua na
   fila, gravado com o limiar, e é reenviado na próxima leitura das calibrações, no próximo salvar ou na próxima
-  aplicação (pelo menos uma vez: só duplica se o processo cair entre gravar e tirar da fila). O salvar do formulário
+  aplicação. A entrega é idempotente: o id do evento é o `_id` do registro em `audit_logs` (`recordAuditStrict` com
+  `id`), e uma segunda entrega do mesmo evento (reserva vencida com o envio original em andamento) cai na chave
+  duplicada e conta como entregue — o evento aparece uma vez só. O `timestamp` do registro é o instante da
+  efetivação (`recordAuditStrict` com `timestamp`), então a trilha mantém a ordem das mudanças mesmo com a entrega da
+  primeira atrasada. O salvar do formulário
   também é compara-e-grava e preserva o histórico e a fila (com a auditoria `FeatureIA` e o evento `ai-feature-updated`
   de antes). A gravação parte da mesma leitura do carregamento (`readSentinelDocument`): a configuração única antiga
   continua com o redator, a nota e os fallbacks, e um documento salvo que não pôde ser interpretado não é regravado

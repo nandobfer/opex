@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { Types } from "mongoose"
 import { z } from "zod"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit, recordAuditStrict } from "@/lib/db"
@@ -33,6 +33,7 @@ export interface SentinelAuditEntry {
     before: number
     threshold: number
     actorId: string
+    /** Instante em que a mudança valeu (a revisão da gravação, ms; estritamente crescente) — o `timestamp` da auditoria. */
     at: number
     /** Reservada por um envio até este instante (ms). */
     claimedUntil?: number | null
@@ -110,15 +111,15 @@ export function normalizeSentinelSettings(input: SentinelSettings): SentinelSett
 
 const settingsSchema = z.preprocess(withSentinelDefaults, sentinelSettingsSchema)
 const WRITE_ATTEMPTS = 5
-/** Histórico do "Usar como limiar" guardado no documento: as calibrações mais recentes (a lista mostra 20). */
-const APPLIED_HISTORY_MAX = 20
 
 /**
  * Grava o documento só se ele ainda está na revisão lida (`updatedAt`, avançado sempre). O histórico das calibrações e
  * as auditorias a gravar seguem junto em TODA gravação (inclusive o salvar do formulário), para nenhuma se perder.
  */
-async function compareAndSet(doc: SentinelDocument, next: SentinelSettings, extras: Pick<SentinelDocument, "calibrationApplied" | "auditOutbox">, actorId: string): Promise<boolean> {
-    const revision = new Date(Math.max(Date.now(), (doc.updatedAt?.getTime() ?? 0) + 1))
+/** Revisão da próxima gravação: agora, sempre depois da lida (estritamente crescente entre gravações). */
+const nextRevision = (doc: SentinelDocument) => new Date(Math.max(Date.now(), (doc.updatedAt?.getTime() ?? 0) + 1))
+
+async function compareAndSet(doc: SentinelDocument, next: SentinelSettings, extras: Pick<SentinelDocument, "calibrationApplied" | "auditOutbox">, actorId: string, revision = nextRevision(doc)): Promise<boolean> {
     const set = { $set: { settings: { ...next, ...legacySentinelFields(next), calibrationApplied: extras.calibrationApplied, auditOutbox: extras.auditOutbox }, updatedAt: revision, updatedBy: actorId } }
     try {
         const result = doc.exists ? await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: doc.updatedAt }, set) : await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE }, set, { upsert: true })
@@ -172,17 +173,22 @@ export async function loadCalibrationApplied(): Promise<CalibrationApplied> {
  * ou tudo vale, ou nada foi gravado. O "antes" é o limiar lido nessa mesma revisão. A auditoria sai da fila logo em
  * seguida (`flushSentinelAuditOutbox`) e, se falhar, continua gravada na fila e é reenviada na próxima leitura ou gravação.
  */
-export async function applyExecutionThreshold(calibrationId: string, execution: SentinelExecution, threshold: number, actorId: string): Promise<SentinelAuditEntry> {
+export async function applyExecutionThreshold(calibrationId: string, execution: SentinelExecution, threshold: number, actorId: string, visibleCalibrationIds: readonly string[] = []): Promise<SentinelAuditEntry> {
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
         const doc = await readSentinelDocument()
         assertReadable(doc, "aplicar o limiar")
         const before = doc.settings.defaults[execution].threshold
         const next: SentinelSettings = { ...doc.settings, defaults: { ...doc.settings.defaults, [execution]: { ...doc.settings.defaults[execution], threshold } } }
-        const { [calibrationId]: current, ...others } = doc.calibrationApplied
-        const keep = Object.entries(others).slice(-(APPLIED_HISTORY_MAX - 1))
-        const calibrationApplied = { ...Object.fromEntries(keep), [calibrationId]: { ...current, [execution]: threshold } }
-        const entry: SentinelAuditEntry = { id: randomUUID(), calibrationId, execution, before, threshold, actorId, at: Date.now() }
-        if (await compareAndSet(doc, next, { calibrationApplied, auditOutbox: [...doc.auditOutbox, entry] }, actorId)) return entry
+        // F13: o histórico só descarta as calibrações que saíram da lista (as mais recentes por criação), nunca pela
+        // ordem das aplicações — uma aplicação num relatório antigo não apaga o aplicado de um relatório visível.
+        const visible = new Set([...visibleCalibrationIds, calibrationId])
+        const kept = visibleCalibrationIds.length ? Object.entries(doc.calibrationApplied).filter(([id]) => visible.has(id)) : Object.entries(doc.calibrationApplied)
+        const calibrationApplied = { ...Object.fromEntries(kept), [calibrationId]: { ...doc.calibrationApplied[calibrationId], [execution]: threshold } }
+        // F12/F14: id do registro de auditoria (entrega idempotente) e o instante de efetivação = a revisão desta
+        // gravação (estritamente crescente), que a auditoria usa como `timestamp`.
+        const revision = nextRevision(doc)
+        const entry: SentinelAuditEntry = { id: new Types.ObjectId().toHexString(), calibrationId, execution, before, threshold, actorId, at: revision.getTime() }
+        if (await compareAndSet(doc, next, { calibrationApplied, auditOutbox: [...doc.auditOutbox, entry] }, actorId, revision)) return entry
     }
     throw conflict()
 }
@@ -223,7 +229,21 @@ export async function flushSentinelAuditOutbox(): Promise<number> {
         const entry: SentinelAuditEntry = claimed
         const label = SENTINEL_EXECUTION_LABELS[entry.execution]
         try {
-            await recordAuditStrict({ userId: entry.actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: entry.calibrationId, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: label, limiar: entry.before }, depois: { execucao: label, limiar: entry.threshold, origem: "calibração" } })
+            await recordAuditStrict({
+                // Idempotente (F12): o id do evento é o do registro; uma segunda entrega do mesmo evento cai na chave duplicada.
+                id: Types.ObjectId.isValid(entry.id) ? entry.id : undefined,
+                // F14: o instante em que a mudança valeu, não o da entrega.
+                timestamp: new Date(entry.at),
+                userId: entry.actorId,
+                entidade: SENTINEL_AUDIT_ENTITY,
+                entidadeId: entry.calibrationId,
+                acao: AcaoAuditoria.ATUALIZAR,
+                antes: { execucao: label, limiar: entry.before },
+                depois: { execucao: label, limiar: entry.threshold, origem: "calibração" },
+            }).catch((error: unknown) => {
+                // Já entregue por outro envio (reserva vencida com este em andamento): conta como entregue.
+                if ((error as { code?: number }).code !== 11000) throw error
+            })
         } catch (error) {
             // Falhou: solta a reserva para o próximo envio tentar de novo.
             await updateOutbox((outbox) => outbox.map((item) => (item.id === id ? { ...item, claimedUntil: null } : item))).catch(() => false)
