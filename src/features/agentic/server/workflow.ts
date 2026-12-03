@@ -1615,10 +1615,10 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
                 return null
             }
             if (triage) await update(doc, { pendingFeedback: null })
-            else await update(doc, { stage: "plan_review", runState: "idle", pendingFeedback: null })
             // A aprovação automática armada pelo replanejamento (D10) vale só para ESTA versão: sem triagem, ela é
-            // consumida aqui e não sobra para uma triagem de versão posterior (OPE-248, F2).
-            if (!triage && doc.sentinel?.autoImplementNext) await patchSentinel(doc._id, { autoImplementNext: false })
+            // consumida na MESMA gravação que leva a mesa a Plano pronto (OPE-248, F2) — um reinício entre as duas não
+            // deixa a autorização para uma triagem de versão posterior.
+            else await update(doc, { stage: "plan_review", runState: "idle", pendingFeedback: null, ...(doc.sentinel ? { "sentinel.autoImplementNext": false } : {}) })
             // Plano pronto não ocupa vaga: a próxima mesa da central pode executar.
             if (!triage) pumpQueue(doc.centralId)
             // Agente Arquiteto: diagrama do plano pronto, para a análise do plano (em paralelo; nunca atrasa a mesa).

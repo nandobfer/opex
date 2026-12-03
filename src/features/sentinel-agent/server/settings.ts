@@ -1,15 +1,38 @@
 import { z } from "zod"
 import { DomainError } from "@/lib/api/route"
+import { dbConnect } from "@/lib/db"
 import { AiFeatureSetting } from "@/lib/db/models/Ai"
-import { assertCatalog, availability, loadFeature, persistFeature } from "@/features/ai/server/settings"
+import { assertCatalog, availability, persistFeature } from "@/features/ai/server/settings"
 import type { AiFeatureAvailability } from "@/features/ai/types"
 import { SENTINEL_EXECUTION_LABELS, SENTINEL_EXECUTIONS, SENTINEL_FEATURE, type SentinelExecution } from "../constants"
 import { executionPolicy, executionRunSettings, resolveCentralSentinel, runPolicy } from "../policy"
 import { DEFAULT_SENTINEL_SETTINGS, legacySentinelFields, sentinelSettingsSchema, withSentinelDefaults, type SentinelPolicy, type SentinelRunPolicy, type SentinelRunSettings, type SentinelSettings } from "../schemas"
 import type { SentinelSettingsDto } from "../types"
 
+/** Documento da configuração como está no banco: existe? foi interpretado? e a revisão (`updatedAt`) lida. */
+interface SentinelDocument {
+    exists: boolean
+    valid: boolean
+    settings: SentinelSettings
+    updatedAt: Date | null
+}
+
+/**
+ * Leitura única da configuração (carregamento e "Usar como limiar"; OPE-248, F7). O documento salvo vai DIRETO para
+ * `withSentinelDefaults`, sem antes ganhar os blocos `triage`/`review` vazios dos valores iniciais: é isso que deixa a
+ * configuração única antiga (redator, nota, fallbacks, tempo e limiar) valer para as duas execuções.
+ */
+async function readSentinelDocument(): Promise<SentinelDocument> {
+    await dbConnect()
+    const raw = (await AiFeatureSetting.findOne({ feature: SENTINEL_FEATURE }).lean()) as { settings?: unknown; updatedAt?: Date | null } | null
+    if (!raw) return { exists: false, valid: true, settings: DEFAULT_SENTINEL_SETTINGS, updatedAt: null }
+    const parsed = settingsSchema.safeParse(raw.settings ?? {})
+    return { exists: true, valid: parsed.success, settings: parsed.success ? parsed.data : DEFAULT_SENTINEL_SETTINGS, updatedAt: raw.updatedAt ? new Date(raw.updatedAt) : null }
+}
+
 export async function loadSentinelSettings(): Promise<{ settings: SentinelSettings; isDefault: boolean; updatedAt: Date | null }> {
-    return loadFeature<SentinelSettings>(SENTINEL_FEATURE, settingsSchema, DEFAULT_SENTINEL_SETTINGS)
+    const doc = await readSentinelDocument()
+    return { settings: doc.settings, isDefault: !doc.exists || !doc.valid, updatedAt: doc.updatedAt }
 }
 
 /** Pode rodar a execução? Agente ativo e os dois modelos dela (redator e quem dá a nota) conectados (OPE-248). */
@@ -75,32 +98,50 @@ export async function saveSentinelSettings(input: SentinelSettings, actorId: str
 const settingsSchema = z.preprocess(withSentinelDefaults, sentinelSettingsSchema)
 const THRESHOLD_WRITE_ATTEMPTS = 5
 
+/** Grava a configuração com o limiar da execução trocado, só se o documento ainda está na revisão lida. */
+async function compareAndSetThreshold(doc: SentinelDocument, execution: SentinelExecution, threshold: number, actorId: string): Promise<Date | null> {
+    const next: SentinelSettings = { ...doc.settings, defaults: { ...doc.settings.defaults, [execution]: { ...doc.settings.defaults[execution], threshold } } }
+    const revision = new Date(Math.max(Date.now(), (doc.updatedAt?.getTime() ?? 0) + 1))
+    const set = { $set: { settings: { ...next, ...legacySentinelFields(next) }, updatedAt: revision, updatedBy: actorId } }
+    try {
+        const result = doc.exists ? await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: doc.updatedAt }, set) : await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE }, set, { upsert: true })
+        return result.matchedCount > 0 || result.upsertedCount > 0 ? revision : null
+    } catch (error) {
+        // Duas inserções do primeiro documento ao mesmo tempo: a perdedora relê e tenta de novo.
+        if ((error as { code?: number }).code !== 11000) throw error
+        return null
+    }
+}
+
+/** Um documento salvo que não pôde ser interpretado nunca é regravado (perderia os modelos e os fallbacks). */
+function assertReadable(doc: SentinelDocument): void {
+    if (doc.exists && !doc.valid) throw new DomainError(409, "A configuração salva do Agente Sentinela não pôde ser lida; revise-a em Integrações › IA › Agente Sentinela e salve antes de aplicar o limiar", "SENTINEL_SETTINGS_UNREADABLE")
+}
+
 /**
  * Grava só o limiar de uma execução no padrão global (OPE-248, F4: "Usar como limiar" da calibração), sem perder
- * uma gravação concorrente da outra execução: compara-e-grava pelo `updatedAt` lido (avançado sempre), repetindo
- * no conflito. Devolve o limiar anterior e a revisão gravada (para a reversão condicionada). Não audita.
+ * uma gravação concorrente: compara-e-grava pelo `updatedAt` lido (avançado sempre), repetindo no conflito. O resto do
+ * documento (inclusive a configuração antiga, F7) segue como foi lido. Devolve o limiar anterior e a revisão gravada
+ * (para a reversão condicionada). Não audita.
  */
-export async function writeExecutionThreshold(execution: SentinelExecution, threshold: number, actorId: string, expected?: number): Promise<{ before: number; revision: Date }> {
+export async function writeExecutionThreshold(execution: SentinelExecution, threshold: number, actorId: string): Promise<{ before: number; revision: Date }> {
     for (let attempt = 0; attempt < THRESHOLD_WRITE_ATTEMPTS; attempt++) {
-        const raw = (await AiFeatureSetting.findOne({ feature: SENTINEL_FEATURE }).lean()) as { settings?: unknown; updatedAt?: Date | null } | null
-        const parsed = settingsSchema.safeParse({ ...DEFAULT_SENTINEL_SETTINGS, ...((raw?.settings as object | undefined) ?? {}) })
-        const settings = parsed.success ? parsed.data : DEFAULT_SENTINEL_SETTINGS
-        const before = settings.defaults[execution].threshold
-        // Reversão condicionada: só desfaz se o limiar ainda é o que esta operação gravou.
-        if (expected !== undefined && before !== expected) return { before, revision: raw?.updatedAt ?? new Date() }
-        const next: SentinelSettings = { ...settings, defaults: { ...settings.defaults, [execution]: { ...settings.defaults[execution], threshold } } }
-        const previous = raw?.updatedAt ? new Date(raw.updatedAt) : null
-        const revision = new Date(Math.max(Date.now(), (previous?.getTime() ?? 0) + 1))
-        const set = { $set: { settings: { ...next, ...legacySentinelFields(next) }, updatedAt: revision, updatedBy: actorId } }
-        try {
-            const result = raw ? await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: previous }, set) : await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE }, set, { upsert: true })
-            if (result.matchedCount > 0 || result.upsertedCount > 0) return { before, revision }
-        } catch (error) {
-            // Duas inserções do primeiro documento ao mesmo tempo: a perdedora relê e tenta de novo.
-            if ((error as { code?: number }).code !== 11000) throw error
-        }
+        const doc = await readSentinelDocument()
+        assertReadable(doc)
+        const revision = await compareAndSetThreshold(doc, execution, threshold, actorId)
+        if (revision) return { before: doc.settings.defaults[execution].threshold, revision }
     }
     throw new DomainError(409, "A configuração do Agente Sentinela mudou ao mesmo tempo; tente aplicar o limiar de novo", "SENTINEL_SETTINGS_CONFLICT")
+}
+
+/**
+ * Desfaz uma gravação de `writeExecutionThreshold` (falha parcial): só se o documento ainda está na revisão que ela
+ * gravou — qualquer gravação posterior vence. Devolve se desfez.
+ */
+export async function revertExecutionThreshold(execution: SentinelExecution, before: number, revision: Date, actorId: string): Promise<boolean> {
+    const doc = await readSentinelDocument()
+    if (!doc.exists || !doc.valid || doc.updatedAt?.getTime() !== revision.getTime()) return false
+    return Boolean(await compareAndSetThreshold(doc, execution, before, actorId))
 }
 
 /** Execução pronta na central: os modelos e a política (com o limiar da execução). */

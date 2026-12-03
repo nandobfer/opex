@@ -430,7 +430,11 @@ comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre v
   "X → Y (configurado X)" quando os dois responderam, "X (sem chamada)" quando a parte não foi chamada (ex.: redator
   sem desvios) e o configurado nas avaliações anteriores ao registro (`usedModelLabel`/`effectiveModels`).
 - Replanejamento pelos desvios (D10) com a triagem desligada: a aprovação automática armada (`autoImplementNext`) é
-  consumida quando a versão nova vai a Plano pronto sem triagem; uma triagem religada depois não implementa sozinha (F2).
+  consumida na mesma gravação que leva a versão nova a Plano pronto sem triagem; uma triagem religada depois não
+  implementa sozinha (F2).
+- **Leitura da configuração** (`loadSentinelSettings`): o documento salvo vai direto para `withSentinelDefaults`, sem
+  antes receber os blocos `triage`/`review` vazios dos valores iniciais — é isso que faz a configuração única antiga
+  valer para as duas execuções (critério 7, F7).
 - `sentinel_reviews`: uma por implementação — versão aprovada, `scope: full|fix`, `baseRef`, `headSha`,
   modo, trechos (nota, categorias, `inPlan`, motivo, `cls`, resposta e, nos desvios, `explanation: { planned,
   changed, effect } | null` — OPE-238; campo opcional, as conferências antigas não o têm e mostram só o diff),
@@ -534,8 +538,13 @@ em nenhuma mesa**, e compara com o que aconteceu:
   vira falha). **"Usar como limiar da triagem"** e **"Usar como limiar da conferência"** gravam só o limiar daquela
   execução no padrão global por compara-e-grava (`writeExecutionThreshold`, pelo `updatedAt` do documento, com
   repetição; conflito persistente responde 409 `SENTINEL_SETTINGS_CONFLICT`), e o histórico só o campo daquela execução;
-  se o histórico falhar, o limiar volta ao anterior (se ninguém o trocou depois). Duas aplicações simultâneas em
-  execuções distintas ficam as duas gravadas (`POST …/apply-threshold { threshold, execution }`), com auditoria
+  o histórico só é gravado com a revisão da configuração (`appliedRevisions`, ms do `updatedAt`) mais nova que a
+  gravada, então uma aplicação atrasada não sobrescreve a mais nova e o histórico acompanha a configuração. Se o
+  histórico ou a auditoria falhar, a configuração e o histórico voltam ao anterior só se ainda estão na revisão desta
+  operação (`revertExecutionThreshold`; a falha da reversão vai para o log). A gravação parte da mesma leitura do
+  carregamento (`readSentinelDocument`): a configuração única antiga continua com o redator, a nota e os fallbacks, e um
+  documento salvo que não pôde ser interpretado não é regravado (409 `SENTINEL_SETTINGS_UNREADABLE`). Duas aplicações
+  simultâneas em execuções distintas ficam as duas gravadas (`POST …/apply-threshold { threshold, execution }`), com auditoria
   (`{ execucao, limiar }` antes e depois). O histórico mostra as sugestões e o aplicado de cada execução
   (`appliedThresholds`; o `appliedThreshold` antigo é lido como o da triagem).
 

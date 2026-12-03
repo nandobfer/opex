@@ -118,6 +118,7 @@ import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 import { DEFAULT_SENTINEL_POLICY, DEFAULT_SENTINEL_SETTINGS, type SentinelSettings } from '@/features/sentinel-agent/schemas'
 import { executionRunSettings, runPolicy } from '@/features/sentinel-agent/policy'
+import { syncWorkbenchTimer } from '@/features/agentic/server/timer-sync'
 import { cancelWait, generatePlan, revisePlan, getWorkbench, implement, retry, sentinelApply, sentinelApprove, sentinelReplan, sentinelRetriage, sentinelSkip, setWorkbenchStage } from '@/features/agentic/server/workflow'
 import { workbenchActions } from '@/features/agentic/logic'
 
@@ -639,9 +640,17 @@ describe('revisão adversária da OPE-248 (rodada 1)', () => {
     mocks.applies.mockImplementation(async (execution?: string) => execution !== 'triage')
     mocks.prepareReplan.mockResolvedValue({ reviewId: 'r1', feedback: 'decisões' })
     const wb = await workbench({ stage: 'sentinel_blocked', approvedPlanVersion: 1, sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: 'abc' } })
+    // Rodada 2: o primeiro efeito depois da gravação (sincronizar o timer) simula o reinício — nesse instante, a
+    // mesa já em Plano pronto não pode ter a aprovação automática gravada.
+    const atPlanReview: unknown[] = []
+    vi.mocked(syncWorkbenchTimer).mockImplementation(async () => {
+      if (doc().stage === 'plan_review') atPlanReview.push((doc().sentinel as { autoImplementNext?: boolean } | null | undefined)?.autoImplementNext)
+    })
     await sentinelReplan(wb._id)
     await waitFor('plan_review')
     expect(mocks.triage).not.toHaveBeenCalled()
+    expect(atPlanReview[0]).toBe(false)
+    vi.mocked(syncWorkbenchTimer).mockImplementation(async () => undefined)
     expect(doc().sentinel).toMatchObject({ autoImplementNext: false })
 
     // O dono religa a triagem e pede outra revisão do plano.

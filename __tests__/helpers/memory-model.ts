@@ -30,6 +30,8 @@ function matchValue(actual: unknown, expected: unknown): boolean {
         if ("$gt" in ops && !(actualTime !== null && actualTime > asTime(ops.$gt))) return false
         if ("$in" in ops || "$nin" in ops || "$ne" in ops || "$exists" in ops || "$lte" in ops || "$gte" in ops || "$lt" in ops || "$gt" in ops) return true
     }
+    // Data: igualdade exata (como o Mongo), não pelo texto (que só tem segundos).
+    if (expected instanceof Date) return actual != null && new Date(actual as string | Date).getTime() === expected.getTime()
     if (Array.isArray(actual) && !Array.isArray(expected)) return actual.includes(expected)
     return (actual ?? null) === (expected ?? null) || String(actual) === String(expected)
 }

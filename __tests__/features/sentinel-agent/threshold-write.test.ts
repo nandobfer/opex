@@ -2,28 +2,53 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { memoryModel, type MemoryModel } from '../../helpers/memory-model'
 
 /**
- * Revisão adversária da OPE-248 (F4): "Usar como limiar" grava só o limiar de uma execução por compara-e-grava; duas
- * aplicações simultâneas (triagem e conferência) não perdem nenhum dos dois, e a reversão de falha parcial só desfaz o
- * limiar que ainda é o gravado.
+ * Revisão adversária da OPE-248:
+ * - F4 (rodadas 1 e 2): "Usar como limiar" grava só o limiar de uma execução por compara-e-grava; o histórico da
+ *   calibração segue a mesma revisão (a aplicação atrasada não sobrescreve a mais nova) e a falha do histórico ou da
+ *   auditoria desfaz o que esta operação gravou, se ninguém gravou depois.
+ * - F7 (rodada 2): aplicar o limiar sobre a configuração única antiga preserva o redator, a nota e os fallbacks.
  */
 
-const state = vi.hoisted(() => ({ model: null as unknown as MemoryModel }))
+const state = vi.hoisted(() => ({ settings: null as unknown as MemoryModel, calibrations: null as unknown as MemoryModel, audit: vi.fn() }))
 
 vi.mock('@/lib/db/models/Ai', () => ({
   get AiFeatureSetting() {
-    return state.model
+    return state.settings
   },
 }))
-vi.mock('@/features/ai/server/settings', () => ({ assertCatalog: vi.fn(), availability: vi.fn(), loadFeature: vi.fn(), persistFeature: vi.fn() }))
+vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined), recordAudit: state.audit, AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR', EXECUTAR: 'EXECUTAR', ABORTAR: 'ABORTAR' } }))
+vi.mock('@/features/sentinel-agent/server/models', () => ({
+  get SentinelCalibration() {
+    return state.calibrations
+  },
+  sentinelDb: vi.fn(async () => undefined),
+}))
+vi.mock('@/features/ai/server/settings', () => ({ assertCatalog: vi.fn(), availability: vi.fn(), persistFeature: vi.fn() }))
+vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: vi.fn(async () => undefined) }))
+vi.mock('@/lib/db/models/Agentic', () => ({ AgenticWorkbench: {} }))
+vi.mock('@/lib/db/models/AgentMetrics', () => ({ AgentMetricEvent: {} }))
+vi.mock('@/features/sentinel-agent/server/deviations', () => ({ evaluateHunks: vi.fn() }))
+vi.mock('@/features/sentinel-agent/server/triage', () => ({ evaluatePlan: vi.fn() }))
+vi.mock('@/features/sentinel-agent/server/decisions', () => ({ decidedReference: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
-import { writeExecutionThreshold } from '@/features/sentinel-agent/server/settings'
+import { loadSentinelSettings, revertExecutionThreshold, writeExecutionThreshold } from '@/features/sentinel-agent/server/settings'
+import { applyCalibrationThreshold } from '@/features/sentinel-agent/server/calibration'
 import { DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
 
-const stored = () => state.model.docs[0]!.settings as typeof DEFAULT_SENTINEL_SETTINGS & { defaults: { threshold?: number } }
+type Stored = typeof DEFAULT_SENTINEL_SETTINGS & { defaults: { threshold?: number } }
+const stored = () => state.settings.docs[0]!.settings as Stored
+const calibration = () => state.calibrations.docs[0]!
+
+const seed = (settings: unknown) => state.settings.docs.push({ _id: 'f1', feature: 'sentinel-agent', settings, updatedAt: new Date('2026-01-01T00:00:00Z'), updatedBy: 'local' })
 
 beforeEach(() => {
-  state.model = memoryModel()
-  state.model.docs.push({ _id: 'f1', feature: 'sentinel-agent', settings: { ...DEFAULT_SENTINEL_SETTINGS, defaults: { ...DEFAULT_SENTINEL_SETTINGS.defaults, triage: { enabled: true, threshold: 70 }, review: { enabled: true, threshold: 70 } } }, updatedAt: new Date('2026-01-01T00:00:00Z'), updatedBy: 'local' })
+  state.settings = memoryModel()
+  state.calibrations = memoryModel()
+  state.audit.mockReset()
+  state.audit.mockResolvedValue(undefined)
+  seed({ ...DEFAULT_SENTINEL_SETTINGS, defaults: { ...DEFAULT_SENTINEL_SETTINGS.defaults, triage: { enabled: true, threshold: 70 }, review: { enabled: true, threshold: 70 } } })
+  state.calibrations.docs.push({ _id: 'c1', state: 'done', params: { sampleSize: 10, plans: true, deviations: true }, progress: { done: 1, total: 1, step: null }, report: null, appliedThreshold: null, appliedThresholds: null, createdAt: new Date(), finishedAt: new Date() })
 })
 
 describe('limiar por execução gravado por compara-e-grava (F4)', () => {
@@ -37,21 +62,115 @@ describe('limiar por execução gravado por compara-e-grava (F4)', () => {
     expect(stored().defaults.threshold).toBe(60)
   })
 
-  it('a reversão da falha parcial só desfaz o limiar que ainda é o desta operação', async () => {
+  it('a reversão só desfaz se o documento ainda está na revisão desta operação', async () => {
+    const first = await writeExecutionThreshold('review', 85, 'local')
     await writeExecutionThreshold('review', 85, 'local')
-    await writeExecutionThreshold('review', 90, 'local')
-    // Reverter "85 → 70" não desfaz o 90 gravado depois por outra aplicação.
-    await writeExecutionThreshold('review', 70, 'local', 85)
-    expect(stored().defaults.review.threshold).toBe(90)
-    await writeExecutionThreshold('review', 70, 'local', 90)
-    expect(stored().defaults.review.threshold).toBe(70)
+    // Mesmo valor (85), mas outra revisão gravou depois: não desfaz.
+    expect(await revertExecutionThreshold('review', first.before, first.revision, 'local')).toBe(false)
+    expect(stored().defaults.review.threshold).toBe(85)
+    const last = await writeExecutionThreshold('review', 90, 'local')
+    expect(await revertExecutionThreshold('review', last.before, last.revision, 'local')).toBe(true)
+    expect(stored().defaults.review.threshold).toBe(85)
   })
 
   it('conflito persistente responde 409 sem gravar', async () => {
-    const original = state.model.updateOne
-    state.model.updateOne = vi.fn(async () => ({ matchedCount: 0, upsertedCount: 0, modifiedCount: 0 }))
+    const original = state.settings.updateOne
+    state.settings.updateOne = vi.fn(async () => ({ matchedCount: 0, upsertedCount: 0, modifiedCount: 0 }))
     await expect(writeExecutionThreshold('triage', 60, 'local')).rejects.toMatchObject({ status: 409, code: 'SENTINEL_SETTINGS_CONFLICT' })
-    state.model.updateOne = original
+    state.settings.updateOne = original
     expect(stored().defaults.triage.threshold).toBe(70)
+  })
+})
+
+describe('"Usar como limiar" completo: configuração, histórico e auditoria (F4, rodada 2)', () => {
+  it('mesma execução, aplicação atrasada: o histórico fica com o limiar da configuração (a mais nova vence)', async () => {
+    // A primeira grava a configuração e atrasa antes do histórico; a segunda grava tudo; a primeira termina depois.
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const original = state.calibrations.findById
+    let calls = 0
+    state.calibrations.findById = ((id: string) => {
+      const chain = original(id)
+      calls++
+      // 2ª leitura = a da primeira aplicação antes de gravar o histórico.
+      if (calls === 2) {
+        const lean = chain.lean
+        chain.lean = async () => {
+          await gate
+          return lean()
+        }
+      }
+      return chain
+    }) as typeof original
+    const first = applyCalibrationThreshold('c1', 60, 'review', 'local')
+    await vi.waitFor(() => expect(calls).toBe(2))
+    await applyCalibrationThreshold('c1', 85, 'review', 'local')
+    release()
+    await first
+    expect(stored().defaults.review.threshold).toBe(85)
+    expect(calibration().appliedThresholds).toMatchObject({ review: 85 })
+  })
+
+  it('execuções distintas ao mesmo tempo: configuração e histórico com os dois limiares, duas auditorias', async () => {
+    await Promise.all([applyCalibrationThreshold('c1', 60, 'triage', 'local'), applyCalibrationThreshold('c1', 85, 'review', 'local')])
+    expect(stored().defaults).toMatchObject({ triage: { threshold: 60 }, review: { threshold: 85 } })
+    expect(calibration().appliedThresholds).toEqual({ triage: 60, review: 85 })
+    expect(state.audit).toHaveBeenCalledTimes(2)
+  })
+
+  it('falha na auditoria: a configuração e o histórico voltam ao que eram', async () => {
+    state.audit.mockRejectedValueOnce(new Error('auditoria fora do ar'))
+    await expect(applyCalibrationThreshold('c1', 60, 'review', 'local')).rejects.toThrow('auditoria fora do ar')
+    expect(stored().defaults.review.threshold).toBe(70)
+    expect(calibration().appliedThresholds).toMatchObject({ review: null })
+  })
+
+  it('falha no histórico: a configuração volta ao que era e nada é auditado', async () => {
+    const original = state.calibrations.updateOne
+    state.calibrations.updateOne = vi.fn(async (filter: Record<string, unknown>, update: Record<string, unknown>, options?: { upsert?: boolean }) => {
+      if ('appliedRevisions.review' in filter) throw new Error('histórico fora do ar')
+      return original(filter, update, options)
+    })
+    await expect(applyCalibrationThreshold('c1', 60, 'review', 'local')).rejects.toThrow('histórico fora do ar')
+    state.calibrations.updateOne = original
+    expect(stored().defaults.review.threshold).toBe(70)
+    expect(state.audit).not.toHaveBeenCalled()
+  })
+})
+
+describe('configuração antiga ativa (F7)', () => {
+  const legacyWriter = { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [{ model: 'openai/gpt-5', variant: null }] }
+  const legacyScorer = { provider: 'jev', model: 'jev-latest', variant: null, fallbacks: [{ model: 'openai/gpt-5-mini', variant: null }] }
+
+  beforeEach(() => {
+    state.settings = memoryModel()
+    seed({ enabled: true, instructions: 'Seja breve.', writer: legacyWriter, scorer: legacyScorer, timeoutSeconds: 300, defaults: { ...DEFAULT_SENTINEL_SETTINGS.defaults, threshold: 75, triage: undefined, review: undefined } })
+  })
+
+  it('a leitura usa o redator, a nota, os fallbacks, o tempo e o limiar antigos nas duas execuções', async () => {
+    const { settings, isDefault } = await loadSentinelSettings()
+    expect(isDefault).toBe(false)
+    for (const execution of ['triage', 'review'] as const) {
+      expect(settings[execution]).toMatchObject({ writer: legacyWriter, scorer: legacyScorer, timeoutSeconds: 300 })
+      expect(settings.defaults[execution]).toEqual({ enabled: true, threshold: 75 })
+    }
+  })
+
+  it('aplicar o limiar só muda o limiar escolhido (releitura)', async () => {
+    await writeExecutionThreshold('review', 90, 'local')
+    const { settings } = await loadSentinelSettings()
+    expect(settings.enabled).toBe(true)
+    expect(settings.instructions).toBe('Seja breve.')
+    for (const execution of ['triage', 'review'] as const) expect(settings[execution]).toMatchObject({ writer: legacyWriter, scorer: legacyScorer, timeoutSeconds: 300 })
+    expect(settings.defaults.triage).toEqual({ enabled: true, threshold: 75 })
+    expect(settings.defaults.review).toEqual({ enabled: true, threshold: 90 })
+  })
+
+  it('documento salvo que não pode ser lido: recusa e não regrava', async () => {
+    state.settings = memoryModel()
+    seed({ enabled: 'sim', writer: 42 })
+    const before = structuredClone(state.settings.docs[0]!.settings)
+    await expect(writeExecutionThreshold('triage', 60, 'local')).rejects.toMatchObject({ status: 409, code: 'SENTINEL_SETTINGS_UNREADABLE' })
+    expect(state.settings.docs[0]!.settings).toEqual(before)
   })
 })
