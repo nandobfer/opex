@@ -1,7 +1,8 @@
 "use client"
 
 import { useState } from "react"
-import { AnimatePresence, motion } from "framer-motion"
+import { AnimatePresence } from "framer-motion"
+import { HostKeyTrustPrompt } from "@/components/ssh/HostKeyTrustPrompt"
 import { Fingerprint, KeySquare, Loader2, ShieldCheck } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -36,17 +37,7 @@ export function SshAccessCard({ ssh }: { ssh: OpencodeServiceStatusDto["ssh"] })
                     </p>
                 ) : null}
                 <AnimatePresence initial={false}>
-                    {seen && seen !== ssh.fingerprint ? (
-                        <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="space-y-2 rounded-md border bg-muted/40 p-3">
-                            <p>O host apresentou a chave:</p>
-                            <p className="font-mono text-xs text-foreground">{seen}</p>
-                            <p className="text-xs text-muted-foreground">Confira na máquina com: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</p>
-                            <Button type="button" size="sm" className="gap-1.5" disabled={trust.isPending} onClick={() => trust.mutate(seen, { onSuccess: () => setSeen(null) })}>
-                                {trust.isPending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <ShieldCheck className="h-4 w-4" aria-hidden />}
-                                Confiar
-                            </Button>
-                        </motion.div>
-                    ) : null}
+                    {seen && seen !== ssh.fingerprint ? <HostKeyTrustPrompt fingerprint={seen} pending={trust.isPending} onTrust={() => trust.mutate(seen, { onSuccess: () => setSeen(null) })} /> : null}
                 </AnimatePresence>
                 {!ssh.fingerprint && ssh.configured ? (
                     <Button type="button" variant="outline" size="sm" className="gap-1.5" disabled={read.isPending} onClick={() => read.mutate(undefined, { onSuccess: (result) => setSeen(result.fingerprint) })}>

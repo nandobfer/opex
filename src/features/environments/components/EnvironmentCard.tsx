@@ -51,14 +51,29 @@ function LastDeploy({ env }: { env: EnvironmentDto }) {
 }
 
 /** Card de um ambiente na lista do dono: estado, containers com as portas, último deploy e as ações (OPE-211). */
-export function EnvironmentCard({ env, pcAvailable, linkHost, capacity = null, onIntent }: { env: EnvironmentDto; pcAvailable: boolean; linkHost: string; capacity?: HostCapacityDto | null; onIntent: (intent: CardIntent) => void }) {
+export function EnvironmentCard({
+    env,
+    pcAvailable,
+    serverReason = null,
+    linkHost,
+    capacity = null,
+    onIntent,
+}: {
+    env: EnvironmentDto
+    pcAvailable: boolean
+    /** O Servidor do Opex não está pronto (OPE-241): as ações que rodam comandos param com este motivo. */
+    serverReason?: string | null
+    linkHost: string
+    capacity?: HostCapacityDto | null
+    onIntent: (intent: CardIntent) => void
+}) {
     const router = useRouter()
     const action = useEnvironmentAction(env.id)
     const [logs, setLogs] = useState<string | null>(null)
     const health = healthOf(env)
     const runOn = env.deployedOn?.runOn ?? env.runOn
     const onPc = runOn === "pc" || env.buildOn === "pc"
-    const blocked = onPc && !pcAvailable ? "PC indisponível (túnel do Builder Machine fechado)" : null
+    const blocked = serverReason ?? (onPc && !pcAvailable ? "PC indisponível (túnel do Builder Machine fechado)" : null)
     const deploying = env.lastDeploy?.status === "running"
     const busy = action.isPending || deploying
     const notDeployed = !env.deployedOn ? "O ambiente ainda não foi implantado" : null
@@ -80,8 +95,8 @@ export function EnvironmentCard({ env, pcAvailable, linkHost, capacity = null, o
         ...(env.source.kind === "managed" ? [{ key: "compose", label: "Compose", icon: FileCode, group: true, onSelect: () => onIntent({ kind: "compose" }) }] : []),
         { key: "history", label: "Histórico de deploys", icon: History, group: env.source.kind !== "managed", onSelect: () => onIntent({ kind: "history" }) },
         { key: "edit", label: "Editar", icon: Pencil, onSelect: () => router.push(environmentEditPath(env.id)), disabled: deploying, reason: deploying ? "Há um deploy em andamento" : null },
-        { key: "move", label: "Mover", icon: ArrowRightLeft, onSelect: () => onIntent({ kind: "move" }), disabled: busy || movePcAdopted, reason: movePcAdopted ? "Projeto adotado do PC: os arquivos estão no PC" : busy ? "Há uma ação em andamento" : null },
-        { key: "delete", label: "Apagar", icon: Trash2, destructive: true, onSelect: () => onIntent({ kind: "delete" }), disabled: busy, reason: busy ? "Há uma ação em andamento" : null },
+        { key: "move", label: "Mover", icon: ArrowRightLeft, onSelect: () => onIntent({ kind: "move" }), disabled: busy || movePcAdopted || Boolean(serverReason), reason: movePcAdopted ? "Projeto adotado do PC: os arquivos estão no PC" : busy ? "Há uma ação em andamento" : serverReason },
+        { key: "delete", label: "Apagar", icon: Trash2, destructive: true, onSelect: () => onIntent({ kind: "delete" }), disabled: busy || Boolean(serverReason), reason: busy ? "Há uma ação em andamento" : serverReason },
     ]
     const version = versionLabel(env)
     const running = runningText(env.services)

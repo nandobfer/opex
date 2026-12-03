@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto"
 import { Client } from "ssh2"
+import { fingerprintOf, hostOfUrl } from "@/lib/ssh/fingerprint"
 import { DomainError } from "@/lib/api/route"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { integrationDebug } from "@/lib/integrations/server"
@@ -22,14 +22,7 @@ export interface SshSettings {
     bin: string | null
 }
 
-export function hostOfUrl(url: string | undefined): string | null {
-    if (!url) return null
-    try {
-        return new URL(url).hostname || null
-    } catch {
-        return null
-    }
-}
+export { fingerprintOf, hostOfUrl }
 
 export async function getSshSettings(): Promise<SshSettings> {
     const config = await getIntegrationConfig("ai_opencode")
@@ -44,10 +37,6 @@ export async function getSshSettings(): Promise<SshSettings> {
 }
 
 export const isSshConfigured = (settings: SshSettings) => Boolean(settings.host && settings.username && settings.privateKey)
-
-export function fingerprintOf(key: Buffer): string {
-    return `SHA256:${createHash("sha256").update(key).digest("base64").replace(/=+$/, "")}`
-}
 
 function requireConfigured(settings: SshSettings): asserts settings is SshSettings & { host: string; username: string; privateKey: string } {
     if (!isSshConfigured(settings))

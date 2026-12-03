@@ -8,12 +8,11 @@ import type { ApiResponse } from "@/lib/types/api"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import { ENVIRONMENTS_EVENT, ENVIRONMENTS_QUERY_KEY } from "../constants"
-import type { AdoptInput, ComposeServicesInput, EnvironmentActionInput, EnvironmentInput, EnvironmentsSettings } from "../schemas"
-import type { ComposeServicesDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, EnvironmentsSettingsDto, RegistryStatusDto } from "../types"
+import type { AdoptInput, ComposeServicesInput, EnvironmentActionInput, EnvironmentInput } from "../schemas"
+import type { ComposeServicesDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
 
 const base = "/environments"
 export const environmentsKey = [ENVIRONMENTS_QUERY_KEY, "list"] as const
-const settingsKey = [ENVIRONMENTS_QUERY_KEY, "settings"] as const
 const registryKey = [ENVIRONMENTS_QUERY_KEY, "registry"] as const
 
 /** Lista com o estado dos serviços (CPU/RAM atualizados a cada 10 s). */
@@ -135,21 +134,6 @@ export function useDeleteEnvironment() {
             toast.error(apiErrorMessage(error, "Não foi possível apagar o ambiente"))
         },
         onSettled: () => void queryClient.invalidateQueries({ queryKey: environmentsKey }),
-    })
-}
-
-export const useEnvironmentsSettings = (enabled: boolean) =>
-    useQuery({ queryKey: settingsKey, enabled, queryFn: async () => unwrapApi((await api.get<ApiResponse<EnvironmentsSettingsDto>>(`${base}/settings`)).data) })
-
-export function useSaveEnvironmentsSettings() {
-    const queryClient = useQueryClient()
-    return useMutation({
-        mutationFn: async (input: EnvironmentsSettings) => unwrapApi((await api.put<ApiResponse<EnvironmentsSettingsDto>>(`${base}/settings`, input)).data),
-        onSuccess: (saved) => {
-            queryClient.setQueryData(settingsKey, saved)
-            toast.success("Configurações dos ambientes salvas")
-        },
-        onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível salvar as configurações")),
     })
 }
 

@@ -24,5 +24,5 @@ export async function dbConnect() {
     return conn
 }
 
-export { AcaoAuditoria, recordAudit } from "@/lib/audit/record"
+export { AcaoAuditoria, recordAudit, recordAuditStrict } from "@/lib/audit/record"
 export { createAuditContext, auditPlugin } from "./plugins/audit.plugin"

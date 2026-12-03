@@ -37,6 +37,24 @@ export async function recordAudit(input: RecordAuditInput): Promise<void> {
     }
 }
 
+/**
+ * Registra um evento de auditoria e **lança** se a gravação falhar. Para operações que só podem acontecer com o
+ * registro persistido (ex.: revelar um segredo: o valor só sai depois de a auditoria estar gravada).
+ */
+export async function recordAuditStrict(input: RecordAuditInput): Promise<void> {
+    await AuditLog.create({
+        userId: input.userId,
+        entidade: input.entidade,
+        entidadeId: input.entidadeId,
+        acao: input.acao,
+        timestamp: new Date(),
+        dadosAnteriores: input.antes,
+        dadosNovos: input.depois,
+        ipAddress: input.ipAddress,
+        userAgent: input.userAgent,
+    })
+}
+
 /** Ações de auditoria como objeto (compatível com o código copiado do Smart Desk). */
 export const AcaoAuditoria = {
     LOGIN: "LOGIN",

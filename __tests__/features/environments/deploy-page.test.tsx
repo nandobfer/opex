@@ -33,7 +33,7 @@ vi.mock('@/features/environments/hooks/useEnvironments', () => ({
   useEnvironmentAction: () => ({ mutate: mocks.action, isPending: false }),
 }))
 // Diálogos e o cartão do Builder não entram nestes casos (cada um tem os próprios testes).
-for (const name of ['AdoptDialog', 'ComposeDialog', 'DeleteEnvironmentDialog', 'DeployHistoryDialog', 'MoveDialog', 'SettingsDialog']) {
+for (const name of ['AdoptDialog', 'ComposeDialog', 'DeleteEnvironmentDialog', 'DeployHistoryDialog', 'MoveDialog']) {
   vi.doMock(`@/features/environments/components/${name}`, () => ({ [name]: () => null }))
 }
 vi.mock('@/features/environments/components/builder/BuilderCard', () => ({ BuilderCard: () => null }))

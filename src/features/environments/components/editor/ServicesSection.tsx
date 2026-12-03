@@ -17,7 +17,7 @@ import { DEFAULT_ENVIRONMENT_LIMITS, EMPTY_COMPOSE_OVERRIDES, type ComposeOverri
 import { serviceListItems } from "../../services-form"
 import type { EnvironmentDto, HostCapacityDto } from "../../types"
 import { ComposeOverridesYamlField } from "../services/ComposeOverridesYamlField"
-import { CollapsibleBlock } from "./CollapsibleBlock"
+import { CollapsibleBlock } from "@/components/ui/collapsible-block"
 import { DeployPreview } from "./DeployPreview"
 import { ServiceList, ServiceListSkeleton } from "./ServiceList"
 import { ServicePanel } from "./ServicePanel"

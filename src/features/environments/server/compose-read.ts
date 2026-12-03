@@ -9,6 +9,7 @@ import { currentComposeRevision } from "./compose-revisions"
 import { configError } from "./deploy"
 import { composePlanOf } from "./service"
 import { envLog, loadEnvironmentsSettings, machineAccess, runEnvHost } from "./settings"
+import { assertServerReady } from "./readiness"
 
 /**
  * "Ler compose" do formulário (OPE-193): os serviços do compose da origem, os limites declarados neles e
@@ -20,11 +21,12 @@ import { envLog, loadEnvironmentsSettings, machineAccess, runEnvHost } from "./s
 export async function readComposeServices(source: EnvironmentSource, options: { environmentId?: string } = {}, run: HostRunner = runEnvHost): Promise<ComposeServicesDto> {
     if (source.kind === "managed") return readManagedServices(source, options.environmentId)
     let command: string
+    const access = await machineAccess(run)
+    assertServerReady(access)
     if (source.kind === "central") {
         const { config } = await loadCentral(source.centralId)
         command = centralComposeConfigCommand(config.sessionDirectory, source.ref, source.composeFile)
     } else {
-        const access = await machineAccess(run)
         if (source.machine === "pc" && !access.pcAvailable) throw new DomainError(409, access.pcReason ?? "O PC não está disponível", "ENVIRONMENT_PC_UNAVAILABLE")
         const plan = composePlanOf({ slug: "", source }, await loadEnvironmentsSettings())
         command = envFilesConfigCommand(plan, access.targets[source.machine])

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   runAction: vi.fn(async () => ({ deployId: 'd1', output: null })),
   publish: vi.fn(async () => {}),
   items: vi.fn(),
+  serverAvailable: true,
 }))
 
 vi.mock('@/lib/db/models/Agentic', async () => {
@@ -30,6 +31,8 @@ import { OrcamentoClient } from '@/lib/db/models/Orcamento'
 import { Environment } from '@/features/environments/server/models'
 import { listPortalEnvironments, publishPortalEnvironment, resolvePortalEnvironment, runPortalEnvironmentAction, toPortalEnvironment } from '@/features/environments/server/portal'
 import type { EnvironmentDto } from '@/features/environments/types'
+import { PORTAL_SERVER_UNAVAILABLE } from '@/features/environments/constants'
+import { DomainError } from '@/lib/api/route'
 import type { ClientActor } from '@/features/auth/server/context'
 
 type Store = { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
@@ -71,7 +74,8 @@ beforeEach(async () => {
   await envs.create({ name: 'Outro', slug: 'outro', source: { kind: 'central', centralId: String(other._id), ref: 'main', composeFile: 'docker-compose.yml', services: [], projectName: 'outro' } })
   await envs.create({ name: 'CRM', slug: 'crm', source: { kind: 'adopted', machine: 'server', workingDir: '/srv/crm', configFiles: [], projectName: 'crm', git: true, pullOnRedeploy: false } })
   await envs.create({ name: 'MinIO', slug: 'minio', source: { kind: 'managed', projectName: 'minio', services: [], composeVersion: 2 } })
-  mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env)) }))
+  mocks.serverAvailable = true
+  mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env)), access: { serverAvailable: mocks.serverAvailable } }))
 })
 
 describe('ambientes no portal do cliente', () => {
@@ -89,6 +93,7 @@ describe('ambientes no portal do cliente', () => {
       portLinkHost: '189.24.7.73',
       lastDeploy: { status: 'success', startedAt: '2026-10-01T10:00:00.000Z', finishedAt: '2026-10-01T10:02:00.000Z', durationMs: 120000, version: '1.2.0' },
       deploying: false,
+      blockedReason: null,
     })
     // Variáveis, máquinas, caminhos, nome do container, CPU/RAM/limites, portas liberadas do ambiente e erro com
     // caminho nunca saem para o portal; as portas de cada serviço, sim (OPE-211, decisão do dono).
@@ -97,6 +102,15 @@ describe('ambientes no portal do cliente', () => {
     // O uso em números (OPE-211: swap, disco e volumes) também fica só no dono.
     expect(list[0]!.services[0]).not.toHaveProperty('usage')
     expect(JSON.stringify(list)).not.toMatch(/swapBytes|diskBytes|loja_dados/)
+  })
+
+  it('OPE-241: Servidor do Opex sem prontidão para as ações com um motivo neutro (sem o motivo do dono)', async () => {
+    mocks.serverAvailable = false
+    const [env] = await listPortalEnvironments(client)
+    expect(env!.blockedReason).toBe(PORTAL_SERVER_UNAVAILABLE)
+    expect(env!.blockedReason).not.toMatch(/chave|SSH|SHA256/)
+    mocks.runAction.mockRejectedValueOnce(new DomainError(409, 'Envie a chave SSH para gerenciar ambientes neste servidor', 'ENV_SERVER_NOT_READY'))
+    await expect(runPortalEnvironmentAction(actor(true), String(loja._id), 'up', 'host' as never)).rejects.toMatchObject({ status: 409, message: PORTAL_SERVER_UNAVAILABLE })
   })
 
   it('cliente sem repositórios vinculados não vê nada (nem consulta o Docker)', async () => {

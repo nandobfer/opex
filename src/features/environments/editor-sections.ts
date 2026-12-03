@@ -1,3 +1,4 @@
+import { flaggedSections, formStatus, type FormStatus } from "@/components/form-page/form-status"
 import { overrideYaml, type ComposeService } from "./compose-config"
 import { HIDDEN_VALUE } from "./opex-format"
 import { limitsForService } from "./resource-limits"
@@ -37,24 +38,7 @@ const FIELD_SECTION: Record<keyof EnvironmentInput, EditorSection> = {
 /** Âncora da seção na página. */
 export const sectionAnchor = (section: EditorSection) => `ambiente-${section}`
 
-/** Há algum valor marcado (alterado/com erro) dentro do objeto do react-hook-form? */
-function flagged(value: unknown): boolean {
-    if (value === true) return true
-    if (!value || typeof value !== "object") return false
-    if ("message" in value && typeof (value as { message?: unknown }).message === "string") return true
-    if ("type" in value && typeof (value as { type?: unknown }).type === "string") return true
-    return Object.values(value as Record<string, unknown>).some(flagged)
-}
-
-function sectionsOf(tree: unknown): EditorSection[] {
-    if (!tree || typeof tree !== "object") return []
-    const found = new Set<EditorSection>()
-    for (const [field, value] of Object.entries(tree as Record<string, unknown>)) {
-        const section = FIELD_SECTION[field as keyof EnvironmentInput]
-        if (section && flagged(value)) found.add(section)
-    }
-    return EDITOR_SECTIONS.filter((section) => found.has(section))
-}
+const sectionsOf = (tree: unknown): EditorSection[] => flaggedSections(tree, FIELD_SECTION, EDITOR_SECTIONS)
 
 /** Seções com alterações não salvas (a partir de `formState.dirtyFields`). */
 export const dirtySections = (dirtyFields: unknown): EditorSection[] => sectionsOf(dirtyFields)
@@ -63,18 +47,11 @@ export const errorSections = (errors: unknown): EditorSection[] => sectionsOf(er
 /** Primeira seção (na ordem da página) com erro. */
 export const firstErrorSection = (errors: unknown): EditorSection | null => errorSections(errors)[0] ?? null
 
-const joinLabels = (sections: EditorSection[]) => {
-    const labels = sections.map((section) => EDITOR_SECTION_LABELS[section])
-    return labels.length <= 1 ? (labels[0] ?? "") : `${labels.slice(0, -1).join(", ")} e ${labels.at(-1)}`
-}
-
-export type EditorStatus = { kind: "saved" } | { kind: "dirty"; text: string } | { kind: "error"; text: string; section: EditorSection }
+export type EditorStatus = FormStatus<EditorSection>
 
 /** Status ao lado do Salvar: erros primeiro, depois as alterações; sem nada, "Tudo salvo". */
 export function editorStatus(input: { dirty: EditorSection[]; errors: EditorSection[]; creating: boolean }): EditorStatus {
-    if (input.errors.length) return { kind: "error", text: input.errors.length === 1 ? `Erro em ${joinLabels(input.errors)}` : `${input.errors.length} seções com erro`, section: input.errors[0]! }
-    if (input.dirty.length) return { kind: "dirty", text: `Alterações não salvas em ${joinLabels(input.dirty)}` }
-    return input.creating ? { kind: "dirty", text: "Ambiente ainda não criado" } : { kind: "saved" }
+    return formStatus({ ...input, labels: EDITOR_SECTION_LABELS, creatingText: "Ambiente ainda não criado" })
 }
 
 /** Ajustes com os valores do environment trocados por `[valor oculto]` (a prévia não mostra segredo). */

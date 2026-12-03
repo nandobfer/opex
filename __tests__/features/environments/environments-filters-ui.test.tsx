@@ -16,7 +16,7 @@ vi.mock('@/features/environments/hooks/useEnvironments', () => ({
   useEnvironmentsRealtime: () => undefined,
   useEnvironmentAction: () => ({ mutate: vi.fn(), isPending: false }),
 }))
-for (const name of ['AdoptDialog', 'ComposeDialog', 'DeleteEnvironmentDialog', 'DeployHistoryDialog', 'MoveDialog', 'SettingsDialog']) {
+for (const name of ['AdoptDialog', 'ComposeDialog', 'DeleteEnvironmentDialog', 'DeployHistoryDialog', 'MoveDialog']) {
   vi.doMock(`@/features/environments/components/${name}`, () => ({ [name]: () => null }))
 }
 vi.mock('@/features/environments/components/builder/BuilderCard', () => ({ BuilderCard: () => null }))
@@ -58,6 +58,9 @@ beforeEach(() => {
     pcReason: null,
     hosts: { server: null, pc: null },
     portLinkHost: null,
+    serverAvailable: true,
+    serverReason: null,
+    serverId: 'srv-opex',
     checkedAt: new Date().toISOString(),
   }
 })
@@ -78,6 +81,24 @@ const search = async (text: string) => {
   })
   vi.useRealTimers()
 }
+
+describe('OPE-241: Servidores e a prontidão do Servidor do Opex', () => {
+  it('o cabeçalho leva a Servidores (no lugar de Configurações)', async () => {
+    await renderPage()
+    expect(screen.queryByRole('button', { name: /Configurações/ })).toBeNull()
+    expect(screen.getByRole('link', { name: /Servidores/ }).getAttribute('href')).toBe('/ambientes/servidores')
+  }, 15000)
+
+  it('servidor sem chave: o motivo no cabeçalho com o link para ele e as ações dos cards desligadas', async () => {
+    mocks.list.data = { ...mocks.list.data!, serverAvailable: false, serverReason: 'Envie a chave SSH para gerenciar ambientes neste servidor', pcAvailable: false }
+    await renderPage()
+    const alert = screen.getAllByRole('alert').find((item) => item.textContent?.includes('Envie a chave SSH'))!
+    expect(alert.querySelector('a')!.getAttribute('href')).toBe('/ambientes/servidores/srv-opex')
+    const logs = screen.getAllByRole('button', { name: /Logs/ })[0] as HTMLButtonElement
+    expect(logs.disabled).toBe(true)
+    expect(logs.getAttribute('title')).toBe('Envie a chave SSH para gerenciar ambientes neste servidor')
+  }, 15000)
+})
 
 describe('filtros da lista de ambientes', () => {
   it('mostram busca, Máquina, Situação e Origem e o total com os não gerenciados', async () => {

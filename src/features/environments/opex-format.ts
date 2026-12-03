@@ -5,7 +5,8 @@ import { formatUsageBytes } from "./resource-usage"
 import { isScalar, visit } from "yaml"
 import { parseOverrideYaml } from "./override-yaml"
 import { MACHINE_LABELS, type ComposeOverrides, type EnvironmentInput, type EnvironmentsBuilder, type EnvironmentsSettings } from "./schemas"
-import type { EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentsBuilderDto, UnmanagedProjectDto } from "./types"
+import type { EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentsBuilderDto, EnvironmentServerDto, UnmanagedProjectDto } from "./types"
+import type { EnvironmentServerInput, ServerAuthKind } from "./server-schemas"
 import { composeNotDeployed } from "./managed-compose"
 import { composeOverridesPendingDeploy, composeOverridesText } from "./service-overrides"
 import { DEPLOY_KIND_LABELS, formatDuration, groupByMachine, healthOf, HEALTH_LABELS, placementLabel, versionLabel } from "./view"
@@ -233,6 +234,64 @@ export function restoreHiddenOverrides(next: ComposeOverrides | null, saved: Com
 
 export function mergeSettingsPatch(current: EnvironmentsSettings, patch: Partial<EnvironmentsSettings>): EnvironmentsSettings {
     return { baseDir: patch.baseDir ?? current.baseDir, registryPort: patch.registryPort ?? current.registryPort, keepTags: patch.keepTags ?? current.keepTags, portLinkHost: patch.portLinkHost ?? current.portLinkHost }
+}
+
+/** Patch de um servidor pelas ferramentas (OPE-241): só os campos enviados mudam; segredo ausente mantém o salvo. */
+export interface ServerPatch extends Partial<EnvironmentsSettings> {
+    name?: string
+    host?: string
+    port?: number
+    username?: string
+    authKind?: ServerAuthKind
+    password?: string
+    privateKey?: string
+    passphrase?: string
+}
+
+export function mergeServerPatch(current: EnvironmentServerDto, patch: ServerPatch): EnvironmentServerInput {
+    return {
+        name: patch.name ?? current.name,
+        host: patch.host ?? current.host ?? "",
+        port: patch.port ?? current.port,
+        username: patch.username ?? current.username ?? "",
+        authKind: patch.authKind ?? current.authKind,
+        password: patch.password || undefined,
+        privateKey: patch.privateKey || undefined,
+        privateKeyFileName: null,
+        passphrase: patch.passphrase || undefined,
+        // A ferramenta não confia em identidade: mudar host ou porta limpa a confiada (o dono confia pela tela).
+        hostFingerprint: current.hostFingerprint,
+        settings: mergeSettingsPatch(current.settings, patch),
+    }
+}
+
+export const SERVER_PATCH_SECRETS = ["password", "privateKey", "passphrase"] as const
+
+/** Entrada da ferramenta sem os segredos (card, histórico e confirmação). */
+export function redactServerSecrets<T extends Partial<Record<(typeof SERVER_PATCH_SECRETS)[number], string | undefined>>>(input: T): T {
+    const copy: Record<string, unknown> = { ...input }
+    for (const key of SERVER_PATCH_SECRETS) if (typeof copy[key] === "string" && copy[key]) copy[key] = HIDDEN_VALUE
+    return copy as T
+}
+
+/** Servidor para as ferramentas: sem segredos, só se há senha/passphrase e a impressão digital da chave. */
+export function serverView(server: EnvironmentServerDto) {
+    return {
+        id: server.id,
+        nome: server.name,
+        padrao: server.isDefault,
+        host: server.host,
+        porta: server.port,
+        usuario: server.username,
+        credencial: { tipo: server.authKind === "key" ? "chave" : "senha", chave: server.keyInfo?.fingerprint ? `${server.keyInfo.type ?? "chave"} ${server.keyInfo.fingerprint}` : null, chaveDefinida: server.hasPrivateKey, senhaDefinida: server.hasPassword, passphraseDefinida: server.hasPassphrase },
+        identidade: server.hostFingerprint,
+        identidadeMudou: server.hostKeyMismatch?.fingerprint ?? null,
+        prontidao: server.readiness,
+        motivo: server.reason,
+        ultimoTeste: server.lastTest ? { ok: server.lastTest.ok, em: server.lastTest.at, mensagem: server.lastTest.message, docker: server.lastTest.docker, compose: server.lastTest.compose } : null,
+        configuracoes: server.settings,
+        ambientes: server.environments.map((env) => env.name),
+    }
 }
 
 /** Patch do builder: só os campos enviados mudam; `null` em um limite tira o limite. */

@@ -41,7 +41,8 @@ sem pedido explícito.
 - Credenciais de serviços externos (ex.: token do GitHub, chaves dos provedores de IA) ficam como
   **campo privado da integração** (cifrado no banco); nunca no código ou em `.env` versionado. No
   navegador, o valor só aparece pelo "Visualizar" explícito do dono no campo privado da central (buscado
-  na hora, fora de cache, auditado como `REVELAR_SEGREDO`; OPE-223).
+  na hora, fora de cache, auditado como `REVELAR_SEGREDO`; OPE-223). O mesmo vale para a senha, a chave privada e a
+  passphrase dos servidores dos ambientes (Ambientes › Servidores, OPE-241: cifradas no banco, "Visualizar" auditado).
 - **Configuração de integrações só pela tela `/integracoes`**: integração ou campo novo **não**
   declara `env` nem ganha variável no `.env`/`.env.example` (o `env` legado existe só nas
   integrações herdadas do CRM).
@@ -257,6 +258,10 @@ sem pedido explícito.
   pedidos pendentes ou do que foi criado, e `project-bootstrap-catalog-updated` (`{ kind: "group" | "technology" | "seed" }`)
   ao mudar o catálogo de tecnologias; a conversa do agente vai pelo NDJSON (`GET /api/project-bootstraps/[id]/events`) e o
   log do deploy pelo stream do ambiente (ver `aicontext/modules/project-bootstrap.md`).
+- Servidores dos ambientes (OPE-241): `environment-servers-updated` (`{ id, action: "created" | "updated" | "deleted" |
+  "tested" }`) em `private-app` ao criar, salvar, remover ou testar um servidor (mudanças no Servidor do Opex também
+  publicam `environments` `{ id: null, change: "settings" }`); revelar um segredo não publica nada (ver
+  `aicontext/modules/environments.md`, "Servidores").
 - Tokens de sistema da API interna: `api-tokens-updated` (`{ id }`) em `private-app` ao gerar, editar
   escopos ou revogar.
 - Contas dos providers do OpenCode: `opencode-accounts-updated` (`{ integrationId }`) em `private-app` a cada
@@ -412,8 +417,8 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
 - Build e execução: scripts de `package.json`; Docker (`Dockerfile` + `docker-compose.yml`)
 - Agendador interno (Crons): `instrumentation.ts` (`setInterval`); tick sob demanda em
   `/api/routines/scheduler-tick`
-- OpenCode (serviço e recursos, `aicontext/modules/opencode-resources.md`): `ssh2` (só o ciclo de vida
-  do serviço, exceção à regra de Ambientes), `jsonc-parser` (edição do `opencode.jsonc` preservando
+- OpenCode (serviço e recursos, `aicontext/modules/opencode-resources.md`): `ssh2` (o ciclo de vida do serviço e, desde
+  a OPE-241, os comandos determinísticos dos Ambientes no Servidor do Opex), `jsonc-parser` (edição do `opencode.jsonc` preservando
   comentários) e `yaml` (frontmatter de skills/agentes/comandos)
 - Plugins (OPE-172, `aicontext/modules/plugins.md`): kernel do servidor com `cordis` (4.0.0-rc.13, fixado e
   encapsulado em `src/features/plugins/server/kernel/cordis.ts`), compilação das versões com `rolldown` (1.3.3,

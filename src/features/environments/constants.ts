@@ -12,6 +12,25 @@ export const deployPath = (deployId: string) => `${ENVIRONMENTS_PATH}/deploys/${
 export const ENVIRONMENT_NEW_PATH = `${ENVIRONMENTS_PATH}/novo`
 export const environmentEditPath = (id: string) => `${ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/editar`
 
+/** Página Servidores (OPE-241) e o formulário de um servidor. */
+export const ENVIRONMENT_SERVERS_PATH = `${ENVIRONMENTS_PATH}/servidores`
+export const ENVIRONMENT_SERVER_NEW_PATH = `${ENVIRONMENT_SERVERS_PATH}/novo`
+export const environmentServerPath = (id: string) => `${ENVIRONMENT_SERVERS_PATH}/${encodeURIComponent(id)}`
+/** Evento em `private-app`: `{ id, action }` (um servidor foi criado, salvo, removido ou testado). */
+export const ENVIRONMENT_SERVERS_EVENT = "environment-servers-updated"
+export const ENVIRONMENT_SERVERS_AUDIT_ENTITY = "Servidor"
+export const ENVIRONMENT_SERVERS_QUERY_KEY = "environment-servers" as const
+/** Nome do Servidor do Opex criado pela migração. */
+export const OPEX_SERVER_NAME = "Servidor do Opex"
+/** Canais SSH simultâneos por conexão (o sshd aceita `MaxSessions 10` por padrão). */
+export const SSH_MAX_CHANNELS = 8
+/** Conexão SSH ociosa é fechada depois disto. */
+export const SSH_IDLE_MS = 60_000
+/** Motivo das ações paradas no portal do cliente quando o servidor não está pronto (sem detalhes do servidor). */
+export const PORTAL_SERVER_UNAVAILABLE = "O servidor dos ambientes está indisponível no momento: avise o responsável pelo projeto"
+/** Valor revelado some sozinho da tela depois disto. */
+export const REVEAL_TTL_MS = 60_000
+
 /** Evento em `private-app`: `{ id, change }` (um ambiente ou a lista mudou). */
 export const ENVIRONMENTS_EVENT = "environments"
 export const ENVIRONMENTS_AUDIT_ENTITY = "Ambiente"

@@ -51,7 +51,8 @@ import { Environment, EnvironmentDeploy, type DeployCheckpoint, type IEnvironmen
 import { currentComposeRevision, deleteComposeRevisions, markComposeDeployed } from "./compose-revisions"
 import { ensureComposeEnvFiles } from "./env-files"
 import { composePlanOf, envVarsOf, loadEnvironment } from "./service"
-import { envLog, loadEnvironmentsSettings, machineAccess, publishEnvironment, runEnvHost, type MachineAccess } from "./settings"
+import { deployRunner, envLog, loadEnvironmentsSettings, machineAccess, publishEnvironment, runEnvHost, type MachineAccess } from "./settings"
+import { assertServerReady } from "./readiness"
 
 /** Trava do build no PC (um por vez), por processo. */
 const PC_LOCK_KEY = Symbol.for("opex.environments.pc-build")
@@ -406,9 +407,11 @@ export async function startDeploy(id: string, actorId: string, input: StartDeplo
     const saved = await loadEnvironment(id)
     if (busy().has(id)) throw new DomainError(409, "Já há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     const env: IEnvironment = input.placement ? { ...saved, ...input.placement } : saved
-    const run = input.run ?? runEnvHost
-    const access = await machineAccess(run)
+    const access = await machineAccess(input.run ?? runEnvHost)
+    assertServerReady(access)
     if ((env.buildOn === "pc" || env.runOn === "pc") && !access.pcAvailable) throw new DomainError(409, access.pcReason ?? "O PC não está disponível", "ENVIRONMENT_PC_UNAVAILABLE")
+    // O deploy inteiro (e a retomada) fica no destino em que começou (OPE-241).
+    const { run, destination } = await deployRunner(input.run ?? runEnvHost)
     if (busy().has(id)) throw new DomainError(409, "Já há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     busy().add(id)
     // Só a central implanta outra ref (adotado refaz o build da pasta; gerenciado grava a revisão vigente).
@@ -416,7 +419,7 @@ export async function startDeploy(id: string, actorId: string, input: StartDeplo
     let deployId: string
     try {
         if (input.placement) await Environment.updateOne({ _id: id }, { $set: { ...input.placement, updatedAt: new Date() } })
-        const deploy = await EnvironmentDeploy.create({ environmentId: id, kind: input.kind, status: "running", ref: ref ?? (env.source.kind === "central" ? env.source.ref : null), buildOn: env.buildOn, runOn: env.runOn, startedAt: new Date(), heartbeatAt: new Date(), runnerId: runnerId(), notifyOpexSessionId: input.notifyOpexSessionId ?? null })
+        const deploy = await EnvironmentDeploy.create({ environmentId: id, kind: input.kind, status: "running", ref: ref ?? (env.source.kind === "central" ? env.source.ref : null), buildOn: env.buildOn, runOn: env.runOn, startedAt: new Date(), heartbeatAt: new Date(), runnerId: runnerId(), notifyOpexSessionId: input.notifyOpexSessionId ?? null, serverDestination: destination })
         deployId = String(deploy._id)
         await Environment.updateOne({ _id: id }, { $set: { lastDeployId: deployId } })
         await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { acao: input.kind, ref: deploy.ref, buildEm: env.buildOn, executarEm: env.runOn } })
@@ -601,6 +604,15 @@ export async function resumeDeploy(deploy: IEnvironmentDeploy, run: HostRunner =
         const env: IEnvironment = { ...saved, buildOn: deploy.buildOn, runOn: deploy.runOn }
         resumedEnv = env
         const access = await machineAccess(run)
+        if (!access.serverAvailable) throw new StepError(`Não foi possível retomar o deploy depois de o app reiniciar: ${access.serverReason ?? "o Servidor do Opex não está pronto"}`)
+        // Só retoma no destino em que o deploy começou: outro destino rodaria o passo de novo longe do processo original.
+        const pinned = await deployRunner(run)
+        if (deploy.serverDestination && pinned.destination && pinned.destination !== deploy.serverDestination) {
+            throw new StepError(
+                `Não foi possível retomar o deploy depois de o app reiniciar: ele começou em ${deploy.serverDestination} e o Servidor do Opex agora aponta para ${pinned.destination}. O passo em andamento pode continuar rodando em ${deploy.serverDestination}: confira lá e faça um novo deploy.`,
+            )
+        }
+        ctx.run = pinned.run
         if ((env.buildOn === "pc" || env.runOn === "pc") && !access.pcAvailable) throw new StepError(`Não foi possível retomar o deploy depois de o app reiniciar: ${access.pcReason ?? "o PC não está disponível"}`)
         const settings = await loadEnvironmentsSettings()
         ctx.write(`\n\u001b[33m↻ O app reiniciou durante o deploy: retomando no passo ${checkpoint.step + 1}.\u001b[0m\n`)
@@ -634,6 +646,7 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
     if (busy().has(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     const on = env.deployedOn?.runOn ?? env.runOn
     const access = await machineAccess(run)
+    assertServerReady(access)
     if (on === "pc" && !access.pcAvailable) throw new DomainError(409, access.pcReason ?? "O PC não está disponível", "ENVIRONMENT_PC_UNAVAILABLE")
     const plan = composePlanOf(env, await loadEnvironmentsSettings())
     const target = access.targets[on]
@@ -660,8 +673,9 @@ export async function deleteEnvironment(id: string, options: { volumes: boolean 
     if (busy().has(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     const settings = await loadEnvironmentsSettings()
     const plan = composePlanOf(env, settings)
+    const access = await machineAccess(run)
+    assertServerReady(access)
     if (env.deployedOn) {
-        const access = await machineAccess(run)
         const on = env.deployedOn.runOn
         if (on === "pc" && !access.pcAvailable) throw new DomainError(409, `${access.pcReason ?? "O PC não está disponível"} (o ambiente está no PC)`, "ENVIRONMENT_PC_UNAVAILABLE")
         await ensureComposeEnvFiles(plan, access.targets[on], run)

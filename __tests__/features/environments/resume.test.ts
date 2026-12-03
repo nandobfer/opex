@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   pcAvailable: true,
   publish: vi.fn(async () => {}),
   run: vi.fn(),
+  /** Destino atual do Servidor do Opex visto pelo `deployRunner` (`null` = executor próprio, sem destino). */
+  destination: null as string | null,
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: vi.fn(async () => undefined), AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', CRIAR: 'CRIAR' } }))
@@ -26,7 +28,8 @@ vi.mock('@/features/environments/server/settings', async () => {
     runEnvHost: (...args: unknown[]) => mocks.run(...args),
     publishEnvironment: mocks.publish,
     loadEnvironmentsSettings: async () => DEFAULT_ENVIRONMENTS_SETTINGS,
-    machineAccess: async () => ({ targets, pcAvailable: mocks.pcAvailable, pcReason: mocks.pcAvailable ? null : 'Túnel fechado' }),
+    deployRunner: async (run: unknown) => ({ run, destination: mocks.destination }),
+    machineAccess: async () => ({ targets, pcAvailable: mocks.pcAvailable, pcReason: mocks.pcAvailable ? null : 'Túnel fechado', serverAvailable: true, serverReason: null, serverId: 'srv' }),
   }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({ loadCentral: async () => ({ config: { sessionDirectory: '/home/u/loja' } }) }))
@@ -113,6 +116,41 @@ beforeEach(async () => {
   deploys.docs.length = 0
   revisions.docs.length = 0
   mocks.pcAvailable = true
+  mocks.destination = null
+})
+
+describe('OPE-241 (F2): a retomada só acontece no destino em que o deploy começou', () => {
+  it('Servidor do Opex agora aponta para outro destino: recusa a retomada, sem rodar nada no destino novo', async () => {
+    orphan(await adopted(), { serverDestination: 'burgos@10.0.0.5:22' })
+    mocks.destination = 'deploy@10.9.9.9:22'
+    const calls = host()
+    await resumeInterruptedDeploys()
+    await settleResumes()
+    expect(calls).toEqual([])
+    expect(deploys.docs[0]).toMatchObject({ status: 'failed', resumed: true })
+    expect(String(deploys.docs[0]!.error)).toContain('começou em burgos@10.0.0.5:22')
+    expect(String(deploys.docs[0]!.error)).toContain('deploy@10.9.9.9:22')
+  })
+
+  it('mesmo usuário, host e porta, mas outra máquina (outra impressão confiada): recusa sem rodar nenhum passo', async () => {
+    orphan(await adopted(), { serverDestination: 'burgos@opex.local:22 (SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA)' })
+    mocks.destination = 'burgos@opex.local:22 (SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB)'
+    const calls = host()
+    await resumeInterruptedDeploys()
+    await settleResumes()
+    expect(calls).toEqual([])
+    expect(deploys.docs[0]).toMatchObject({ status: 'failed', resumed: true })
+    expect(String(deploys.docs[0]!.error)).toContain('SHA256:AAAA')
+  })
+
+  it('mesmo destino: retoma normalmente', async () => {
+    orphan(await adopted(), { serverDestination: 'burgos@10.0.0.5:22' })
+    mocks.destination = 'burgos@10.0.0.5:22'
+    host()
+    await resumeInterruptedDeploys()
+    await settleResumes()
+    expect(deploys.docs[0]).toMatchObject({ status: 'success', resumed: true })
+  })
 })
 
 describe('retomada do deploy depois de o app reiniciar', () => {

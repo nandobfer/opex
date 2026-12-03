@@ -24,6 +24,7 @@ import { ensureAgentFileIndexes } from "./ensure-agent-file-indexes"
 import { candidatadorCurriculoTools } from "./candidatador-curriculo-tools"
 import { seedProjectBootstrapCatalog } from "./project-bootstrap-catalog"
 import { ensureProjectBootstrapIndexes } from "./ensure-project-bootstrap-indexes"
+import { seedOpexEnvironmentServer } from "./seed-opex-environment-server"
 
 registerMigrations(
     { name: "seed-integrations-from-env", run: () => seedIntegrationsFromEnv() },
@@ -58,4 +59,6 @@ registerMigrations(
     // OPE-230: cria os documentos dos hubs/provedores novos ("Provedores de IA" e Vercel AI Gateway) com `$setOnInsert`;
     // nenhum documento existente muda (os provedores mantêm os ids `ai_*`, só trocam de mãe no registro).
     { name: "seed-integrations-ope-230", run: () => seedIntegrationsFromEnv() },
+    // OPE-241: Servidor do Opex com o SSH da integração do OpenCode e as configurações de Ambientes (só cria; não altera nada).
+    { name: "seed-opex-environment-server", run: async () => void (await seedOpexEnvironmentServer()) },
 )
