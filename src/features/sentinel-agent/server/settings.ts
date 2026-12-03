@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { DomainError } from "@/lib/api/route"
-import { dbConnect } from "@/lib/db"
+import { AcaoAuditoria, dbConnect, recordAudit, recordAuditStrict } from "@/lib/db"
 import { AiFeatureSetting } from "@/lib/db/models/Ai"
-import { assertCatalog, availability, persistFeature } from "@/features/ai/server/settings"
+import { publishAppEvent } from "@/lib/pusher/channels"
+import { AI_AUDIT_ENTITY, AI_FEATURE_UPDATED_EVENT } from "@/features/ai/constants"
+import { assertCatalog, availability } from "@/features/ai/server/settings"
 import type { AiFeatureAvailability } from "@/features/ai/types"
-import { SENTINEL_EXECUTION_LABELS, SENTINEL_EXECUTIONS, SENTINEL_FEATURE, type SentinelExecution } from "../constants"
+import { SENTINEL_AUDIT_ENTITY, SENTINEL_EXECUTION_LABELS, SENTINEL_EXECUTIONS, SENTINEL_FEATURE, type SentinelExecution } from "../constants"
 import { executionPolicy, executionRunSettings, resolveCentralSentinel, runPolicy } from "../policy"
 import { DEFAULT_SENTINEL_SETTINGS, legacySentinelFields, sentinelSettingsSchema, withSentinelDefaults, type SentinelPolicy, type SentinelRunPolicy, type SentinelRunSettings, type SentinelSettings } from "../schemas"
 import type { SentinelSettingsDto } from "../types"
@@ -15,18 +18,24 @@ interface SentinelDocument {
     valid: boolean
     settings: SentinelSettings
     updatedAt: Date | null
-    /**
-     * Revisão (ms) que gravou o limiar de cada execução por "Usar como limiar" (F4, rodada 3): a reversão de uma
-     * execução olha só a dela, e uma gravação da outra execução não a impede. O salvar do formulário não a grava (a
-     * revisão some e a reversão não desfaz o que o dono salvou depois).
-     */
-    thresholdRevisions: Partial<Record<SentinelExecution, number>>
-    /**
-     * Trava persistida por execução (F9, rodada 4): limiar aplicado e ainda sem histórico/auditoria concluídos — a
-     * revisão que o gravou e até quando vale (o processo pode cair no meio). Enquanto vale, outra aplicação na mesma
-     * execução é recusada, então nenhuma usa como "valor anterior" um limiar ainda pendente de auditoria.
-     */
-    thresholdPending: Partial<Record<SentinelExecution, { revision: number; until: number; before?: number }>>
+    /** Histórico do "Usar como limiar": limiar aplicado por calibração e execução, gravado junto com o limiar (F10). */
+    calibrationApplied: CalibrationApplied
+    /** Auditorias do "Usar como limiar" gravadas junto com o limiar e ainda não enviadas ao `AuditLog` (F11). */
+    auditOutbox: SentinelAuditEntry[]
+}
+
+export type CalibrationApplied = Record<string, Partial<Record<SentinelExecution, number>>>
+
+export interface SentinelAuditEntry {
+    id: string
+    calibrationId: string
+    execution: SentinelExecution
+    before: number
+    threshold: number
+    actorId: string
+    at: number
+    /** Reservada por um envio até este instante (ms). */
+    claimedUntil?: number | null
 }
 
 /**
@@ -37,17 +46,16 @@ interface SentinelDocument {
 async function readSentinelDocument(): Promise<SentinelDocument> {
     await dbConnect()
     const raw = (await AiFeatureSetting.findOne({ feature: SENTINEL_FEATURE }).lean()) as { settings?: unknown; updatedAt?: Date | null } | null
-    if (!raw) return { exists: false, valid: true, settings: DEFAULT_SENTINEL_SETTINGS, updatedAt: null, thresholdRevisions: {}, thresholdPending: {} }
+    if (!raw) return { exists: false, valid: true, settings: DEFAULT_SENTINEL_SETTINGS, updatedAt: null, calibrationApplied: {}, auditOutbox: [] }
     const parsed = settingsSchema.safeParse(raw.settings ?? {})
-    const saved = (raw.settings ?? {}) as { thresholdRevisions?: unknown; thresholdPending?: unknown }
-    const objectOr = <T>(value: unknown): T => (value && typeof value === "object" ? (value as T) : ({} as T))
+    const saved = (raw.settings ?? {}) as { calibrationApplied?: unknown; auditOutbox?: unknown }
     return {
         exists: true,
         valid: parsed.success,
         settings: parsed.success ? parsed.data : DEFAULT_SENTINEL_SETTINGS,
         updatedAt: raw.updatedAt ? new Date(raw.updatedAt) : null,
-        thresholdRevisions: objectOr(saved.thresholdRevisions),
-        thresholdPending: objectOr(saved.thresholdPending),
+        calibrationApplied: saved.calibrationApplied && typeof saved.calibrationApplied === "object" && !Array.isArray(saved.calibrationApplied) ? (saved.calibrationApplied as CalibrationApplied) : {},
+        auditOutbox: Array.isArray(saved.auditOutbox) ? (saved.auditOutbox as SentinelAuditEntry[]) : [],
     }
 }
 
@@ -100,9 +108,39 @@ export function normalizeSentinelSettings(input: SentinelSettings): SentinelSett
     }
 }
 
+const settingsSchema = z.preprocess(withSentinelDefaults, sentinelSettingsSchema)
+const WRITE_ATTEMPTS = 5
+/** Histórico do "Usar como limiar" guardado no documento: as calibrações mais recentes (a lista mostra 20). */
+const APPLIED_HISTORY_MAX = 20
+
 /**
- * Salva conferindo no catálogo os modelos do redator e de quem dá a nota das duas execuções (auditoria `FeatureIA`
- * pela biblioteca). Grava junto os campos da configuração única antiga, espelhando a triagem (`legacySentinelFields`).
+ * Grava o documento só se ele ainda está na revisão lida (`updatedAt`, avançado sempre). O histórico das calibrações e
+ * as auditorias a gravar seguem junto em TODA gravação (inclusive o salvar do formulário), para nenhuma se perder.
+ */
+async function compareAndSet(doc: SentinelDocument, next: SentinelSettings, extras: Pick<SentinelDocument, "calibrationApplied" | "auditOutbox">, actorId: string): Promise<boolean> {
+    const revision = new Date(Math.max(Date.now(), (doc.updatedAt?.getTime() ?? 0) + 1))
+    const set = { $set: { settings: { ...next, ...legacySentinelFields(next), calibrationApplied: extras.calibrationApplied, auditOutbox: extras.auditOutbox }, updatedAt: revision, updatedBy: actorId } }
+    try {
+        const result = doc.exists ? await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: doc.updatedAt }, set) : await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE }, set, { upsert: true })
+        return result.matchedCount > 0 || result.upsertedCount > 0
+    } catch (error) {
+        // Duas inserções do primeiro documento ao mesmo tempo: a perdedora relê e tenta de novo.
+        if ((error as { code?: number }).code !== 11000) throw error
+        return false
+    }
+}
+
+/** Um documento salvo que não pôde ser interpretado nunca é regravado (perderia os modelos e os fallbacks). */
+function assertReadable(doc: SentinelDocument, action: string): void {
+    if (doc.exists && !doc.valid) throw new DomainError(409, `A configuração salva do Agente Sentinela não pôde ser lida; revise-a em Integrações › IA › Agente Sentinela antes de ${action}`, "SENTINEL_SETTINGS_UNREADABLE")
+}
+
+const conflict = () => new DomainError(409, "A configuração do Agente Sentinela mudou ao mesmo tempo; tente de novo", "SENTINEL_SETTINGS_CONFLICT")
+
+/**
+ * Salva conferindo no catálogo os modelos do redator e de quem dá a nota das duas execuções, com a auditoria `FeatureIA`
+ * e o evento `ai-feature-updated` (os mesmos da biblioteca). Grava junto os campos da configuração única antiga,
+ * espelhando a triagem (`legacySentinelFields`), e preserva o histórico e as auditorias pendentes do "Usar como limiar".
  */
 export async function saveSentinelSettings(input: SentinelSettings, actorId: string): Promise<SentinelSettingsDto> {
     const next = normalizeSentinelSettings(input)
@@ -111,98 +149,89 @@ export async function saveSentinelSettings(input: SentinelSettings, actorId: str
             if (part.provider) await assertCatalog({ enabled: next.enabled, provider: part.provider, model: part.model, agent: null, variant: part.variant, temperature: null, maxOutputTokens: null })
         }
     }
-    const before = await loadSentinelSettings()
-    await persistFeature<SentinelSettings>(SENTINEL_FEATURE, { ...next, ...legacySentinelFields(next) }, actorId, before)
-    return getSentinelSettings()
-}
-
-const settingsSchema = z.preprocess(withSentinelDefaults, sentinelSettingsSchema)
-const THRESHOLD_WRITE_ATTEMPTS = 5
-
-/** Quanto vale a trava de um limiar pendente (o processo pode cair entre a gravação e a auditoria). */
-export const THRESHOLD_PENDING_MS = 2 * 60_000
-
-const pendingActive = (doc: SentinelDocument, execution: SentinelExecution, now = Date.now()) => {
-    const pending = doc.thresholdPending[execution]
-    return Boolean(pending && pending.until > now)
-}
-
-/**
- * Grava a configuração com o limiar da execução (e a trava dela) trocados, só se o documento ainda está na revisão
- * lida. `lock`: grava o limiar e trava a execução até a auditoria; `release`: solta a trava (com ou sem trocar o
- * limiar — a reversão grava o anterior; a conclusão mantém o aplicado e a revisão dele).
- */
-async function compareAndSetThreshold(doc: SentinelDocument, execution: SentinelExecution, threshold: number, actorId: string, pending: { lock: number } | "release", keepRevision = false): Promise<Date | null> {
-    const next: SentinelSettings = { ...doc.settings, defaults: { ...doc.settings.defaults, [execution]: { ...doc.settings.defaults[execution], threshold } } }
-    const revision = new Date(Math.max(Date.now(), (doc.updatedAt?.getTime() ?? 0) + 1))
-    const thresholdRevisions = keepRevision ? doc.thresholdRevisions : { ...doc.thresholdRevisions, [execution]: revision.getTime() }
-    const { [execution]: _released, ...otherPending } = doc.thresholdPending
-    void _released
-    // A trava guarda o último limiar confirmado (`before`): a aplicação pendente nunca vira o "valor anterior" (F9).
-    const thresholdPending = pending === "release" ? otherPending : { ...otherPending, [execution]: { revision: revision.getTime(), until: Date.now() + THRESHOLD_PENDING_MS, before: pending.lock } }
-    const set = { $set: { settings: { ...next, ...legacySentinelFields(next), thresholdRevisions, thresholdPending }, updatedAt: revision, updatedBy: actorId } }
-    try {
-        const result = doc.exists ? await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: doc.updatedAt }, set) : await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE }, set, { upsert: true })
-        return result.matchedCount > 0 || result.upsertedCount > 0 ? revision : null
-    } catch (error) {
-        // Duas inserções do primeiro documento ao mesmo tempo: a perdedora relê e tenta de novo.
-        if ((error as { code?: number }).code !== 11000) throw error
-        return null
-    }
-}
-
-/** Um documento salvo que não pôde ser interpretado nunca é regravado (perderia os modelos e os fallbacks). */
-function assertReadable(doc: SentinelDocument): void {
-    if (doc.exists && !doc.valid) throw new DomainError(409, "A configuração salva do Agente Sentinela não pôde ser lida; revise-a em Integrações › IA › Agente Sentinela e salve antes de aplicar o limiar", "SENTINEL_SETTINGS_UNREADABLE")
-}
-
-/**
- * Grava só o limiar de uma execução no padrão global (OPE-248, F4: "Usar como limiar" da calibração), sem perder
- * uma gravação concorrente: compara-e-grava pelo `updatedAt` lido (avançado sempre), repetindo no conflito. O resto do
- * documento (inclusive a configuração antiga, F7) segue como foi lido. Devolve o limiar anterior e a revisão gravada
- * (para a reversão condicionada). Não audita.
- */
-export async function writeExecutionThreshold(execution: SentinelExecution, threshold: number, actorId: string): Promise<{ before: number; revision: Date }> {
-    for (let attempt = 0; attempt < THRESHOLD_WRITE_ATTEMPTS; attempt++) {
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
         const doc = await readSentinelDocument()
-        assertReadable(doc)
-        // F9: o "valor anterior" nunca é um limiar ainda sem auditoria — outra aplicação na mesma execução espera.
-        if (pendingActive(doc, execution)) throw new DomainError(409, "Outro limiar desta execução ainda está sendo aplicado; tente de novo em instantes", "SENTINEL_THRESHOLD_PENDING")
-        // Trava vencida (a aplicação anterior não concluiu): o anterior é o último confirmado que ela guardou, não o
-        // limiar dela, que nunca foi auditado (F9, rodada 5).
-        const before = doc.thresholdPending[execution]?.before ?? doc.settings.defaults[execution].threshold
-        const revision = await compareAndSetThreshold(doc, execution, threshold, actorId, { lock: before })
-        if (revision) return { before, revision }
+        if (!(await compareAndSet(doc, next, doc, actorId))) continue
+        const created = !doc.exists || !doc.valid
+        await recordAudit({ userId: actorId, entidade: AI_AUDIT_ENTITY, entidadeId: SENTINEL_FEATURE, acao: created ? AcaoAuditoria.CRIAR : AcaoAuditoria.ATUALIZAR, antes: created ? undefined : doc.settings, depois: next })
+        await publishAppEvent(AI_FEATURE_UPDATED_EVENT, { feature: SENTINEL_FEATURE }).catch(() => undefined)
+        await flushSentinelAuditOutbox().catch(() => undefined)
+        return getSentinelSettings()
     }
-    throw new DomainError(409, "A configuração do Agente Sentinela mudou ao mesmo tempo; tente aplicar o limiar de novo", "SENTINEL_SETTINGS_CONFLICT")
+    throw conflict()
+}
+
+/** Limiares aplicados por calibração (o histórico do "Usar como limiar", gravado junto com o limiar). */
+export async function loadCalibrationApplied(): Promise<CalibrationApplied> {
+    return (await readSentinelDocument()).calibrationApplied
 }
 
 /**
- * Desfaz uma gravação de `writeExecutionThreshold` (falha parcial): só se o limiar DESTA execução ainda é o que ela
- * gravou (a revisão da execução, F4 rodada 3) — uma gravação posterior da mesma execução, ou um salvar do formulário,
- * vence; uma gravação da outra execução não impede e é preservada (compara-e-grava com repetição). Devolve se desfez.
+ * "Usar como limiar" (OPE-248; F4, F9, F10, F11 da revisão): UMA gravação compara-e-grava leva juntos o limiar da
+ * execução, o histórico da calibração e o registro de auditoria a gravar (`auditOutbox`). Não há estado intermediário:
+ * ou tudo vale, ou nada foi gravado. O "antes" é o limiar lido nessa mesma revisão. A auditoria sai da fila logo em
+ * seguida (`flushSentinelAuditOutbox`) e, se falhar, continua gravada na fila e é reenviada na próxima leitura ou gravação.
  */
-export async function revertExecutionThreshold(execution: SentinelExecution, before: number, revision: Date, actorId: string): Promise<boolean> {
-    for (let attempt = 0; attempt < THRESHOLD_WRITE_ATTEMPTS; attempt++) {
+export async function applyExecutionThreshold(calibrationId: string, execution: SentinelExecution, threshold: number, actorId: string): Promise<SentinelAuditEntry> {
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
         const doc = await readSentinelDocument()
-        if (!doc.exists || !doc.valid || doc.thresholdRevisions[execution] !== revision.getTime()) return false
-        // Volta ao anterior e solta a trava desta execução.
-        if (await compareAndSetThreshold(doc, execution, before, actorId, "release")) return true
+        assertReadable(doc, "aplicar o limiar")
+        const before = doc.settings.defaults[execution].threshold
+        const next: SentinelSettings = { ...doc.settings, defaults: { ...doc.settings.defaults, [execution]: { ...doc.settings.defaults[execution], threshold } } }
+        const { [calibrationId]: current, ...others } = doc.calibrationApplied
+        const keep = Object.entries(others).slice(-(APPLIED_HISTORY_MAX - 1))
+        const calibrationApplied = { ...Object.fromEntries(keep), [calibrationId]: { ...current, [execution]: threshold } }
+        const entry: SentinelAuditEntry = { id: randomUUID(), calibrationId, execution, before, threshold, actorId, at: Date.now() }
+        if (await compareAndSet(doc, next, { calibrationApplied, auditOutbox: [...doc.auditOutbox, entry] }, actorId)) return entry
     }
-    throw new DomainError(409, "A configuração do Agente Sentinela mudou ao mesmo tempo; o limiar aplicado não pôde ser desfeito", "SENTINEL_SETTINGS_CONFLICT")
+    throw conflict()
+}
+
+/** Quanto vale a reserva de uma auditoria da fila por um envio (outro envio só a pega depois, se este caiu). */
+const AUDIT_CLAIM_MS = 60_000
+
+/** Troca a fila por compara-e-grava, relendo no conflito. `false` quando `change` não tem o que fazer. */
+async function updateOutbox(change: (outbox: SentinelAuditEntry[]) => SentinelAuditEntry[] | null): Promise<boolean> {
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+        const doc = await readSentinelDocument()
+        if (doc.exists && !doc.valid) return false
+        const outbox = change(doc.auditOutbox)
+        if (!outbox) return false
+        if (await compareAndSet(doc, doc.settings, { calibrationApplied: doc.calibrationApplied, auditOutbox: outbox }, doc.auditOutbox[0]?.actorId ?? "local")) return true
+    }
+    throw conflict()
 }
 
 /**
- * Conclui a aplicação (histórico e auditoria gravados): solta a trava da execução, mantendo o limiar e a revisão
- * aplicados. Só se a trava ainda é desta operação. Devolve se soltou (sem soltar, a trava vence sozinha no prazo).
+ * Grava as auditorias pendentes do "Usar como limiar" e as tira da fila. Cada uma é reservada antes (compara-e-grava),
+ * então envios simultâneos não a gravam duas vezes; se o envio cair depois de gravar e antes de tirar da fila, a reserva
+ * vence e ela é gravada de novo (pelo menos uma vez — nunca se perde). Documento ilegível nunca é regravado: a fila
+ * espera o dono salvar a configuração. Devolve quantas ficaram na fila.
  */
-export async function releaseExecutionThreshold(execution: SentinelExecution, revision: Date, actorId: string): Promise<boolean> {
-    for (let attempt = 0; attempt < THRESHOLD_WRITE_ATTEMPTS; attempt++) {
-        const doc = await readSentinelDocument()
-        if (!doc.exists || !doc.valid || doc.thresholdPending[execution]?.revision !== revision.getTime()) return false
-        if (await compareAndSetThreshold(doc, execution, doc.settings.defaults[execution].threshold, actorId, "release", true)) return true
+export async function flushSentinelAuditOutbox(): Promise<number> {
+    const pending = (await readSentinelDocument()).auditOutbox
+    for (const { id } of pending) {
+        const now = Date.now()
+        let claimed: SentinelAuditEntry | null = null
+        const reserved = await updateOutbox((outbox) => {
+            const entry = outbox.find((item) => item.id === id)
+            if (!entry || (entry.claimedUntil ?? 0) > now) return null
+            claimed = { ...entry, claimedUntil: now + AUDIT_CLAIM_MS }
+            return outbox.map((item) => (item.id === id ? claimed! : item))
+        })
+        if (!reserved || !claimed) continue
+        const entry: SentinelAuditEntry = claimed
+        const label = SENTINEL_EXECUTION_LABELS[entry.execution]
+        try {
+            await recordAuditStrict({ userId: entry.actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: entry.calibrationId, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: label, limiar: entry.before }, depois: { execucao: label, limiar: entry.threshold, origem: "calibração" } })
+        } catch (error) {
+            // Falhou: solta a reserva para o próximo envio tentar de novo.
+            await updateOutbox((outbox) => outbox.map((item) => (item.id === id ? { ...item, claimedUntil: null } : item))).catch(() => false)
+            throw error
+        }
+        await updateOutbox((outbox) => (outbox.some((item) => item.id === id) ? outbox.filter((item) => item.id !== id) : null))
     }
-    return false
+    return (await readSentinelDocument()).auditOutbox.length
 }
 
 /** Execução pronta na central: os modelos e a política (com o limiar da execução). */

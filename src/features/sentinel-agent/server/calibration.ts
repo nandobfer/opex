@@ -1,6 +1,6 @@
 import { DomainError } from "@/lib/api/route"
 import { runAfterResponse } from "@/lib/after-response"
-import { AcaoAuditoria, dbConnect, recordAudit, recordAuditStrict } from "@/lib/db"
+import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { AgentMetricEvent } from "@/lib/db/models/AgentMetrics"
 import { getLocalUser } from "@/lib/local-user"
@@ -16,7 +16,7 @@ import type { CalibrationDto, CalibrationEstimateDto } from "../types"
 import { evaluateHunks } from "./deviations"
 import { log, type SentinelUsage } from "./generate"
 import { SentinelCalibration, sentinelDb, type ISentinelCalibration } from "./models"
-import { loadSentinelSettings, releaseExecutionThreshold, revertExecutionThreshold, sentinelModelsAvailability, writeExecutionThreshold } from "./settings"
+import { applyExecutionThreshold, flushSentinelAuditOutbox, loadCalibrationApplied, loadSentinelSettings, sentinelModelsAvailability, type CalibrationApplied } from "./settings"
 import { evaluatePlan } from "./triage"
 import { mergeUsage, modelSwitchNotice } from "./model-chain"
 
@@ -33,7 +33,11 @@ const MAX_VERSIONS_PER_MESA = 4
 const iso = (value: Date | null | undefined) => (value ? new Date(value).toISOString() : null)
 const publish = (id: string) => publishAppEvent(SENTINEL_CALIBRATION_UPDATED_EVENT, { id }).catch(() => undefined)
 
-export function toCalibrationDto(doc: ISentinelCalibration): CalibrationDto {
+/**
+ * `applied`: o histórico do "Usar como limiar" desta calibração, gravado junto com o limiar na configuração (F10). Os
+ * campos `appliedThresholds`/`appliedThreshold` do documento ficam como leitura do que foi aplicado antes.
+ */
+export function toCalibrationDto(doc: ISentinelCalibration, applied: Partial<Record<SentinelExecution, number>> = {}): CalibrationDto {
     return {
         id: String(doc._id),
         state: doc.state,
@@ -43,7 +47,7 @@ export function toCalibrationDto(doc: ISentinelCalibration): CalibrationDto {
         error: doc.error ?? null,
         costUsd: doc.costUsd ?? 0,
         // O limiar aplicado antes da OPE-248 era o padrão único, que virou o da triagem.
-        appliedThresholds: { triage: doc.appliedThresholds?.triage ?? doc.appliedThreshold ?? null, review: doc.appliedThresholds?.review ?? null },
+        appliedThresholds: { triage: applied.triage ?? doc.appliedThresholds?.triage ?? doc.appliedThreshold ?? null, review: applied.review ?? doc.appliedThresholds?.review ?? null },
         createdAt: iso(doc.createdAt)!,
         finishedAt: iso(doc.finishedAt),
     }
@@ -61,14 +65,21 @@ async function failStale(): Promise<void> {
 export async function listCalibrations(): Promise<CalibrationDto[]> {
     await sentinelDb()
     await failStale()
-    return (await SentinelCalibration.find().sort({ createdAt: -1 }).limit(20).lean()).map(toCalibrationDto)
+    const [docs, applied] = await Promise.all([SentinelCalibration.find().sort({ createdAt: -1 }).limit(20).lean(), appliedHistory()])
+    return docs.map((doc) => toCalibrationDto(doc, applied[String(doc._id)]))
+}
+
+/** Histórico do "Usar como limiar"; reenvia antes as auditorias que ficaram na fila (F11). Nunca derruba a leitura. */
+async function appliedHistory(): Promise<CalibrationApplied> {
+    await flushSentinelAuditOutbox().catch((error: unknown) => log.warn({ reason: error instanceof Error ? error.message : String(error) }, "[sentinela] auditoria do limiar aplicado ainda na fila"))
+    return loadCalibrationApplied().catch(() => ({}))
 }
 
 export async function getCalibration(id: string): Promise<CalibrationDto> {
     await sentinelDb()
     const doc = await SentinelCalibration.findById(id).lean().catch(() => null)
     if (!doc) throw new DomainError(404, "Calibração não encontrada", "SENTINEL_CALIBRATION_NOT_FOUND")
-    return toCalibrationDto(doc)
+    return toCalibrationDto(doc, (await appliedHistory())[id])
 }
 
 /** Amostras: os planos das mesas mais recentes e as mesas com PR mergeado. */
@@ -245,54 +256,16 @@ export async function cancelCalibration(id: string, actorId: string): Promise<Ca
 
 /**
  * "Usar como limiar da triagem" / "… da conferência" (OPE-248): grava só o limiar daquela execução no padrão global
- * das centrais (auditado); o da outra execução fica como está.
+ * das centrais; o da outra execução fica como está. Limiar, histórico desta calibração e o registro de auditoria
+ * entram numa gravação só (`applyExecutionThreshold`, F10/F11): não há aplicação pela metade nem reversão. A
+ * auditoria sai da fila em seguida; se o `AuditLog` falhar, ela continua gravada na fila e é reenviada na próxima
+ * leitura ou gravação — a aplicação já valeu e nunca fica sem o registro dela.
  */
 export async function applyCalibrationThreshold(id: string, threshold: number, execution: SentinelExecution, actorId: string): Promise<CalibrationDto> {
     await sentinelDb()
     const doc = await SentinelCalibration.findById(id).lean()
     if (!doc || doc.state !== "done") throw new DomainError(409, "Use o limiar de uma calibração concluída", "SENTINEL_CALIBRATION_NOT_DONE")
-    // F4: só o limiar desta execução, por compara-e-grava; a revisão gravada ordena as aplicações.
-    const { before, revision } = await writeExecutionThreshold(execution, threshold, actorId)
-    const thresholdPath = `appliedThresholds.${execution}`
-    const revisionPath = `appliedRevisions.${execution}`
-    let previous: { threshold: number | null; revision: number } | null = null
-    let audited = false
-    try {
-        // Histórico pela mesma revisão da configuração: uma aplicação mais antiga que chega atrasada não sobrescreve
-        // a mais nova, e o histórico sempre mostra o limiar da última configuração gravada a partir deste relatório.
-        await SentinelCalibration.updateOne({ _id: id, appliedThresholds: null }, { $set: { appliedThresholds: toCalibrationDto(doc).appliedThresholds } })
-        await SentinelCalibration.updateOne({ _id: id, appliedRevisions: null }, { $set: { appliedRevisions: { triage: 0, review: 0 } } })
-        const fresh = await SentinelCalibration.findById(id).select({ appliedThresholds: 1, appliedRevisions: 1 }).lean()
-        previous = { threshold: fresh?.appliedThresholds?.[execution] ?? null, revision: fresh?.appliedRevisions?.[execution] ?? 0 }
-        const written = await SentinelCalibration.updateOne({ _id: id, [revisionPath]: { $lt: revision.getTime() } }, { $set: { [thresholdPath]: threshold, [revisionPath]: revision.getTime() } })
-        if (written.matchedCount === 0) previous = null
-        // Auditoria que propaga a falha (F8, rodada 3): sem o registro gravado, a aplicação é desfeita.
-        await recordAuditStrict({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: before }, depois: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: threshold, origem: "calibração" } })
-        audited = true
-        // Confirmação (F9, rodada 5): só vale se a trava ainda é desta operação. Vencida e tomada por outra aplicação
-        // (que partiu do último confirmado, e não deste limiar), esta aplicação não é efetivada e é desfeita.
-        if (!(await releaseExecutionThreshold(execution, revision, actorId))) {
-            throw new DomainError(409, "A aplicação do limiar demorou demais e foi substituída; aplique de novo", "SENTINEL_THRESHOLD_EXPIRED")
-        }
-    } catch (error) {
-        // Falha parcial (histórico ou auditoria): desfaz a configuração e o histórico DESTA execução se ainda estão na
-        // revisão desta operação — uma gravação posterior da mesma execução vence; a da outra execução é preservada.
-        const reverted = await revertExecutionThreshold(execution, before, revision, actorId).catch((revertError: unknown) => {
-            log.error({ calibrationId: id, execution, reason: revertError instanceof Error ? revertError.message : String(revertError) }, "[sentinela] não foi possível desfazer o limiar aplicado")
-            return null
-        })
-        if (reverted === false) log.warn({ calibrationId: id, execution }, "[sentinela] limiar aplicado não desfeito: a execução já recebeu uma gravação mais nova")
-        if (previous) {
-            await SentinelCalibration.updateOne({ _id: id, [revisionPath]: revision.getTime() }, { $set: { [thresholdPath]: previous.threshold, [revisionPath]: previous.revision } }).catch((revertError: unknown) =>
-                log.error({ calibrationId: id, execution, reason: revertError instanceof Error ? revertError.message : String(revertError) }, "[sentinela] não foi possível desfazer o histórico do limiar"),
-            )
-        }
-        // A auditoria já registrou a aplicação que não foi efetivada: registra o desfazer.
-        if (audited) {
-            await recordAudit({ userId: actorId, entidade: SENTINEL_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: threshold }, depois: { execucao: SENTINEL_EXECUTION_LABELS[execution], limiar: before, origem: "calibração desfeita" } })
-        }
-        throw error
-    }
+    await applyExecutionThreshold(id, execution, threshold, actorId)
     await publishAppEvent(AI_FEATURE_UPDATED_EVENT, { feature: SENTINEL_FEATURE }).catch(() => undefined)
     await publish(id)
     return getCalibration(id)

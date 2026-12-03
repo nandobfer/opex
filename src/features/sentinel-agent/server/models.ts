@@ -70,10 +70,11 @@ export interface ISentinelCalibration {
     costUsd: number
     /** Limiar aplicado antes da OPE-248 (lido como o da triagem). */
     appliedThreshold: number | null
-    /** Limiar aplicado por execução (OPE-248). */
+    /**
+     * Limiar aplicado por execução, só leitura: desde a revisão da OPE-248 (F10) o histórico do "Usar como limiar" é
+     * gravado na configuração, junto com o limiar (`settings.calibrationApplied`).
+     */
     appliedThresholds?: { triage: number | null; review: number | null } | null
-    /** Revisão da configuração (ms do `updatedAt`) que gravou cada limiar aplicado: ordena aplicações concorrentes (F4). */
-    appliedRevisions?: { triage: number; review: number } | null
     cancelRequested: boolean
     heartbeatAt: Date | null
     finishedAt: Date | null
@@ -135,7 +136,6 @@ const SentinelCalibrationSchema = new Schema<ISentinelCalibration>(
         costUsd: { type: Number, default: 0 },
         appliedThreshold: { type: Number, default: null },
         appliedThresholds: { type: Schema.Types.Mixed, default: null },
-        appliedRevisions: { type: Schema.Types.Mixed, default: null },
         cancelRequested: { type: Boolean, default: false },
         heartbeatAt: { type: Date, default: null },
         finishedAt: { type: Date, default: null },

@@ -535,30 +535,28 @@ em nenhuma mesa**, e compara com o que aconteceu:
   (`hunkStops` → `classifyHunk`: nota, cobertura pelo decidido, categoria sensível e tema/caminho obrigatório), e não só
   pela nota. Rodar exige os modelos só da execução calibrada (planos → triagem; desvios → conferência).
 - Uma calibração por vez, cancelável, com progresso, custo e batimento (a interrompida pelo reinício
-  vira falha). **"Usar como limiar da triagem"** e **"Usar como limiar da conferência"** gravam só o limiar daquela
-  execução no padrão global por compara-e-grava (`writeExecutionThreshold`, pelo `updatedAt` do documento, com
-  repetição; conflito persistente responde 409 `SENTINEL_SETTINGS_CONFLICT`), e o histórico só o campo daquela execução;
-  o histórico só é gravado com a revisão da configuração (`appliedRevisions`, ms do `updatedAt`) mais nova que a
-  gravada, então uma aplicação atrasada não sobrescreve a mais nova e o histórico acompanha a configuração. Se o
-  histórico ou a auditoria falhar (a auditoria é gravada com `recordAuditStrict`, que propaga a falha), a configuração
-  e o histórico daquela execução voltam ao anterior só se o limiar dela ainda é o desta operação — a revisão por
-  execução fica em `settings.thresholdRevisions` (`revertExecutionThreshold`): uma gravação da outra execução no meio
-  não impede a reversão e é preservada; uma gravação posterior da mesma execução ou um salvar do formulário (que
-  não grava essas revisões) vence. A falha da reversão vai para o log.
-- **Trava por execução** (F9): a gravação do limiar trava a execução (`settings.thresholdPending[execução]`, com a
-  revisão e o prazo de 2 min) até o histórico e a auditoria concluírem (`releaseExecutionThreshold`) ou a reversão
-  desfazer. Enquanto a trava vale, outra aplicação na MESMA execução responde 409 `SENTINEL_THRESHOLD_PENDING` — nenhuma
-  usa como valor anterior um limiar ainda sem auditoria, e o que fica ativo é sempre o último limiar auditado. A outra
-  execução não é afetada. A trava guarda o **último limiar confirmado** (`before`): vencida (processo caiu ou a
-  auditoria demorou), ela não bloqueia, e a aplicação seguinte parte desse confirmado — nunca do limiar pendente, que
-  não foi auditado. A aplicação só é efetivada se, depois do histórico e da auditoria, a trava ainda for dela; tomada
-  por outra aplicação, ela responde 409 `SENTINEL_THRESHOLD_EXPIRED`, desfaz o histórico (e a configuração, se ainda
-  for dela) e registra na auditoria o desfazer (`origem: "calibração desfeita"`). O salvar do formulário descarta a trava. A gravação parte da mesma leitura do
-  carregamento (`readSentinelDocument`): a configuração única antiga continua com o redator, a nota e os fallbacks, e um
-  documento salvo que não pôde ser interpretado não é regravado (409 `SENTINEL_SETTINGS_UNREADABLE`). Duas aplicações
-  simultâneas em execuções distintas ficam as duas gravadas (`POST …/apply-threshold { threshold, execution }`), com auditoria
-  (`{ execucao, limiar }` antes e depois). O histórico mostra as sugestões e o aplicado de cada execução
-  (`appliedThresholds`; o `appliedThreshold` antigo é lido como o da triagem).
+  vira falha). **"Usar como limiar da triagem"** e **"Usar como limiar da conferência"** (`POST …/apply-threshold
+  { threshold, execution }`) gravam, numa **única gravação compara-e-grava** da configuração
+  (`applyExecutionThreshold`, pelo `updatedAt`, com repetição; conflito persistente responde 409
+  `SENTINEL_SETTINGS_CONFLICT`):
+  - o limiar daquela execução no padrão global (o da outra fica como está);
+  - o histórico daquela calibração (`settings.calibrationApplied[calibração][execução]`, as 20 mais recentes);
+  - o registro de auditoria a gravar (`settings.auditOutbox`: `{ execucao, limiar }` antes e depois, `origem:
+    "calibração"`), com o "antes" lido nessa mesma revisão.
+
+  Ou tudo vale, ou nada foi gravado: não há aplicação pela metade, reversão nem trava. Aplicações concorrentes (na
+  mesma execução ou em execuções distintas) ficam em série, e o histórico mostra sempre o que vale. A auditoria sai
+  da fila em seguida (`flushSentinelAuditOutbox`, com `recordAuditStrict`): cada registro é reservado antes de gravar
+  (envios simultâneos não o duplicam) e só sai da fila depois de gravado; se o `AuditLog` falhar, ele continua na
+  fila, gravado com o limiar, e é reenviado na próxima leitura das calibrações, no próximo salvar ou na próxima
+  aplicação (pelo menos uma vez: só duplica se o processo cair entre gravar e tirar da fila). O salvar do formulário
+  também é compara-e-grava e preserva o histórico e a fila (com a auditoria `FeatureIA` e o evento `ai-feature-updated`
+  de antes). A gravação parte da mesma leitura do carregamento (`readSentinelDocument`): a configuração única antiga
+  continua com o redator, a nota e os fallbacks, e um documento salvo que não pôde ser interpretado não é regravado
+  (409 `SENTINEL_SETTINGS_UNREADABLE`; a fila espera). A tela mostra as sugestões e o aplicado de cada execução
+  (`appliedThresholds` do DTO: o histórico da configuração e, antes dele, os campos `appliedThresholds`/
+  `appliedThreshold` antigos da calibração — o `appliedThreshold` é lido como o da triagem). Limite: uma instância sem
+  esta versão no mesmo banco que salve a configuração descarta o histórico e a fila guardados nela.
 
 ### Estado da primeira execução (pendência registrada)
 
