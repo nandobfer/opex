@@ -31,7 +31,8 @@ export const useSentinelSettings = () => useQuery({ queryKey: settingsKey(), que
 export function useSaveSentinelSettings() {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (input: SentinelSettings) => unwrapApi((await api.put<ApiResponse<SentinelSettingsDto>>(`/ai/features/${SENTINEL_FEATURE}`, input)).data),
+        // A revisão que o formulário carregou vai junto: configuração mudada desde então é recusada (409).
+        mutationFn: async ({ settings, revision }: { settings: SentinelSettings; revision: number | null }) => unwrapApi((await api.put<ApiResponse<SentinelSettingsDto>>(`/ai/features/${SENTINEL_FEATURE}`, { ...settings, revision })).data),
         onSuccess: (saved) => {
             queryClient.setQueryData(settingsKey(), saved)
             toast.success('Configuração do "Agente Sentinela" salva')

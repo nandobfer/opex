@@ -34,7 +34,7 @@ vi.mock('@/features/sentinel-agent/hooks/useSentinel', async () => {
   }
   // Objeto estável (o formulário reinicia quando `data` muda).
   const available = { available: true, reason: null }
-  const query = { isLoading: false, isError: false, data: { settings, isDefault: false, availability: available, executions: { triage: available, review: { available: false, reason: 'Conecte o provedor da nota da conferência.' } }, updatedAt: null } }
+  const query = { isLoading: false, isError: false, data: { settings, isDefault: false, availability: available, executions: { triage: available, review: { available: false, reason: 'Conecte o provedor da nota da conferência.' } }, updatedAt: null, revision: 42 } }
   return {
     useSentinelSettings: () => query,
     useSaveSentinelSettings: () => ({ mutateAsync: save, isPending: false }),
@@ -131,7 +131,9 @@ describe('aba Sentinela de /integracoes/ia — seções por execução (OPE-248)
       fireEvent.click(button)
     })
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    const values = save.mock.calls[0]![0] as { defaults: { triage: unknown; review: unknown }; triage: { instructions: string }; review: { instructions: string } }
+    // F17: o salvar leva a revisão que o formulário carregou.
+    expect(save.mock.calls[0]![0].revision).toBe(42)
+    const values = save.mock.calls[0]![0].settings as { defaults: { triage: unknown; review: unknown }; triage: { instructions: string }; review: { instructions: string } }
     expect(values.defaults.triage).toEqual({ enabled: true, threshold: 70 })
     expect(values.defaults.review).toEqual({ enabled: true, threshold: 95 })
     expect(values.review.instructions).toBe('Testes do pedido não precisam de mim.')

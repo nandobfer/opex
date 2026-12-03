@@ -57,8 +57,18 @@ const storeAudit = async (doc: { _id?: string; timestamp: Date; dadosNovos: { li
   auditLog.set(id, doc)
 }
 
+/** `ai_feature_settings` com `feature` único, como na biblioteca: inserir de novo dá chave duplicada (11000). */
+const uniqueFeature = (model: MemoryModel) => {
+  const create = model.create
+  model.create = async (doc: Record<string, unknown>) => {
+    if (model.docs.some((item) => item.feature === doc.feature)) throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 })
+    return create(doc)
+  }
+  return model
+}
+
 beforeEach(() => {
-  state.settings = memoryModel()
+  state.settings = uniqueFeature(memoryModel())
   state.calibrations = memoryModel()
   state.audit.mockReset()
   auditLog.clear()
@@ -125,13 +135,46 @@ describe('"Usar como limiar": limiar, histórico e auditoria numa gravação só
     expect(stored().auditOutbox).toHaveLength(0)
     state.audit.mockRejectedValueOnce(new Error('auditoria fora do ar'))
     await applyCalibrationThreshold('c2', 85, 'review', 'local')
-    const { settings } = await loadSentinelSettings()
+    const { settings, revision } = await loadSentinelSettings()
     // Com o `AuditLog` fora do ar durante o salvar, a auditoria pendente continua na fila.
     state.audit.mockRejectedValue(new Error('auditoria fora do ar'))
-    await saveSentinelSettings({ ...settings, instructions: 'Seja breve.' }, 'local')
+    await saveSentinelSettings({ ...settings, instructions: 'Seja breve.' }, 'local', revision)
     expect(stored().instructions).toBe('Seja breve.')
     expect(stored().calibrationApplied).toMatchObject({ c1: { review: 60 }, c2: { triage: 80, review: 85 } })
     expect(stored().auditOutbox).toHaveLength(1)
+  })
+
+  it('F16: duas primeiras aplicações concorrentes sem documento salvo — nenhuma sobrescreve a outra', async () => {
+    state.settings = uniqueFeature(memoryModel())
+    await Promise.all([applyCalibrationThreshold('c1', 60, 'triage', 'local'), applyCalibrationThreshold('c2', 85, 'review', 'local')])
+    expect(state.settings.docs).toHaveLength(1)
+    expect(stored().defaults).toMatchObject({ triage: { threshold: 60 }, review: { threshold: 85 } })
+    expect(stored().calibrationApplied).toMatchObject({ c1: { triage: 60 }, c2: { review: 85 } })
+    expect(audits().map((entry) => [entry.dadosNovos.execucao, entry.dadosNovos.limiar]).sort()).toEqual([['Conferência de desvios', 85], ['Triagem do plano', 60]])
+    expect(stored().auditOutbox).toEqual([])
+  })
+
+  it('F17: salvar a triagem a partir de um formulário anterior ao limiar aplicado na conferência é recusado (409) e não desfaz o limiar', async () => {
+    const loaded = await loadSentinelSettings()
+    await applyCalibrationThreshold('c1', 85, 'review', 'local')
+    const form = { ...loaded.settings, triage: { ...loaded.settings.triage, timeoutSeconds: 300 } }
+    await expect(saveSentinelSettings(form, 'local', loaded.revision)).rejects.toMatchObject({ status: 409, code: 'SENTINEL_SETTINGS_STALE' })
+    expect(stored().defaults.review.threshold).toBe(85)
+    expect(stored().triage.timeoutSeconds).not.toBe(300)
+    // Recarregado, o mesmo salvar passa e mantém os 85% da conferência.
+    const fresh = await loadSentinelSettings()
+    await saveSentinelSettings({ ...fresh.settings, triage: { ...fresh.settings.triage, timeoutSeconds: 300 } }, 'local', fresh.revision)
+    expect(stored().triage.timeoutSeconds).toBe(300)
+    expect(stored().defaults.review.threshold).toBe(85)
+  })
+
+  it('F17: a entrega da fila de auditoria não torna o formulário desatualizado', async () => {
+    state.audit.mockRejectedValueOnce(new Error('auditoria fora do ar'))
+    await applyCalibrationThreshold('c1', 85, 'review', 'local')
+    const loaded = await loadSentinelSettings()
+    expect(await flushSentinelAuditOutbox()).toBe(0)
+    await saveSentinelSettings({ ...loaded.settings, instructions: 'Seja breve.' }, 'local', loaded.revision)
+    expect(stored().instructions).toBe('Seja breve.')
   })
 
   it('conflito persistente responde 409 sem gravar', async () => {

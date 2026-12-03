@@ -22,6 +22,8 @@ interface SentinelDocument {
     calibrationApplied: CalibrationApplied
     /** Auditorias do "Usar como limiar" gravadas junto com o limiar e ainda não enviadas ao `AuditLog` (F11). */
     auditOutbox: SentinelAuditEntry[]
+    /** Revisão da configuração (ms), avançada só quando ela muda; `null` num documento anterior (F17). */
+    settingsRevision: number | null
 }
 
 /** Por calibração: o limiar aplicado em cada execução e quando a calibração foi criada (ms; ordena a retenção, F15). */
@@ -54,9 +56,9 @@ export interface SentinelAuditEntry {
 async function readSentinelDocument(): Promise<SentinelDocument> {
     await dbConnect()
     const raw = (await AiFeatureSetting.findOne({ feature: SENTINEL_FEATURE }).lean()) as { settings?: unknown; updatedAt?: Date | null } | null
-    if (!raw) return { exists: false, valid: true, settings: DEFAULT_SENTINEL_SETTINGS, updatedAt: null, calibrationApplied: {}, auditOutbox: [] }
+    if (!raw) return { exists: false, valid: true, settings: DEFAULT_SENTINEL_SETTINGS, updatedAt: null, calibrationApplied: {}, auditOutbox: [], settingsRevision: null }
     const parsed = settingsSchema.safeParse(raw.settings ?? {})
-    const saved = (raw.settings ?? {}) as { calibrationApplied?: unknown; auditOutbox?: unknown }
+    const saved = (raw.settings ?? {}) as { calibrationApplied?: unknown; auditOutbox?: unknown; settingsRevision?: unknown }
     return {
         exists: true,
         valid: parsed.success,
@@ -64,12 +66,13 @@ async function readSentinelDocument(): Promise<SentinelDocument> {
         updatedAt: raw.updatedAt ? new Date(raw.updatedAt) : null,
         calibrationApplied: saved.calibrationApplied && typeof saved.calibrationApplied === "object" && !Array.isArray(saved.calibrationApplied) ? (saved.calibrationApplied as CalibrationApplied) : {},
         auditOutbox: Array.isArray(saved.auditOutbox) ? (saved.auditOutbox as SentinelAuditEntry[]) : [],
+        settingsRevision: typeof saved.settingsRevision === "number" ? saved.settingsRevision : null,
     }
 }
 
-export async function loadSentinelSettings(): Promise<{ settings: SentinelSettings; isDefault: boolean; updatedAt: Date | null }> {
+export async function loadSentinelSettings(): Promise<{ settings: SentinelSettings; isDefault: boolean; updatedAt: Date | null; revision: number | null }> {
     const doc = await readSentinelDocument()
-    return { settings: doc.settings, isDefault: !doc.exists || !doc.valid, updatedAt: doc.updatedAt }
+    return { settings: doc.settings, isDefault: !doc.exists || !doc.valid, updatedAt: doc.updatedAt, revision: doc.settingsRevision }
 }
 
 /** Pode rodar a execução? Agente ativo e os dois modelos dela (redator e quem dá a nota) conectados (OPE-248). */
@@ -101,8 +104,8 @@ export async function sentinelModelsAvailability(settings: SentinelSettings, exe
 }
 
 export async function getSentinelSettings(): Promise<SentinelSettingsDto> {
-    const { settings, isDefault, updatedAt } = await loadSentinelSettings()
-    return { settings, isDefault, availability: await sentinelAvailability(settings), executions: await sentinelExecutionsAvailability(settings), updatedAt: updatedAt ? updatedAt.toISOString() : null }
+    const { settings, isDefault, updatedAt, revision } = await loadSentinelSettings()
+    return { settings, isDefault, availability: await sentinelAvailability(settings), executions: await sentinelExecutionsAvailability(settings), updatedAt: updatedAt ? updatedAt.toISOString() : null, revision }
 }
 
 export function normalizeSentinelSettings(input: SentinelSettings): SentinelSettings {
@@ -126,11 +129,20 @@ const WRITE_ATTEMPTS = 5
 /** Revisão da próxima gravação: agora, sempre depois da lida (estritamente crescente entre gravações). */
 const nextRevision = (doc: SentinelDocument) => new Date(Math.max(Date.now(), (doc.updatedAt?.getTime() ?? 0) + 1))
 
-async function compareAndSet(doc: SentinelDocument, next: SentinelSettings, extras: Pick<SentinelDocument, "calibrationApplied" | "auditOutbox">, actorId: string, revision = nextRevision(doc)): Promise<boolean> {
-    const set = { $set: { settings: { ...next, ...legacySentinelFields(next), calibrationApplied: extras.calibrationApplied, auditOutbox: extras.auditOutbox }, updatedAt: revision, updatedBy: actorId } }
+async function compareAndSet(doc: SentinelDocument, next: SentinelSettings, extras: Pick<SentinelDocument, "calibrationApplied" | "auditOutbox">, actorId: string, revision = nextRevision(doc), settingsChanged = false): Promise<boolean> {
+    // A revisão da configuração (F17) só avança quando a configuração muda (salvar ou aplicar um limiar), não quando
+    // só a fila de auditoria anda: o formulário carregado antes de uma entrega da fila continua podendo salvar.
+    const settingsRevision = settingsChanged ? revision.getTime() : doc.settingsRevision
+    const settings = { ...next, ...legacySentinelFields(next), calibrationApplied: extras.calibrationApplied, auditOutbox: extras.auditOutbox, settingsRevision }
     try {
-        const result = doc.exists ? await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: doc.updatedAt }, set) : await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE }, set, { upsert: true })
-        return result.matchedCount > 0 || result.upsertedCount > 0
+        if (!doc.exists) {
+            // Primeira gravação (F16): só insere, nunca atualiza um documento inserido por outra requisição no meio — a
+            // chave única de `feature` recusa (11000) e a perdedora relê e refaz sobre ele.
+            await AiFeatureSetting.create({ feature: SENTINEL_FEATURE, settings, updatedAt: revision, updatedBy: actorId })
+            return true
+        }
+        const result = await AiFeatureSetting.updateOne({ feature: SENTINEL_FEATURE, updatedAt: doc.updatedAt }, { $set: { settings, updatedAt: revision, updatedBy: actorId } })
+        return result.matchedCount > 0
     } catch (error) {
         // Duas inserções do primeiro documento ao mesmo tempo: a perdedora relê e tenta de novo.
         if ((error as { code?: number }).code !== 11000) throw error
@@ -150,7 +162,7 @@ const conflict = () => new DomainError(409, "A configuração do Agente Sentinel
  * e o evento `ai-feature-updated` (os mesmos da biblioteca). Grava junto os campos da configuração única antiga,
  * espelhando a triagem (`legacySentinelFields`), e preserva o histórico e as auditorias pendentes do "Usar como limiar".
  */
-export async function saveSentinelSettings(input: SentinelSettings, actorId: string): Promise<SentinelSettingsDto> {
+export async function saveSentinelSettings(input: SentinelSettings, actorId: string, loadedRevision: number | null): Promise<SentinelSettingsDto> {
     const next = normalizeSentinelSettings(input)
     for (const execution of SENTINEL_EXECUTIONS) {
         for (const part of [next[execution].writer, next[execution].scorer]) {
@@ -159,7 +171,10 @@ export async function saveSentinelSettings(input: SentinelSettings, actorId: str
     }
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
         const doc = await readSentinelDocument()
-        if (!(await compareAndSet(doc, next, doc, actorId))) continue
+        // F17: o formulário envia a configuração inteira; se ela mudou desde que ele carregou (outra aba ou "Usar como
+        // limiar"), salvar desfaria essa mudança — recusa, e o dono recarrega antes.
+        if (doc.settingsRevision !== loadedRevision) throw new DomainError(409, "A configuração do Agente Sentinela mudou desde que você abriu a tela (em outra aba ou pela calibração); recarregue e refaça a alteração", "SENTINEL_SETTINGS_STALE")
+        if (!(await compareAndSet(doc, next, doc, actorId, nextRevision(doc), true))) continue
         const created = !doc.exists || !doc.valid
         await recordAudit({ userId: actorId, entidade: AI_AUDIT_ENTITY, entidadeId: SENTINEL_FEATURE, acao: created ? AcaoAuditoria.CRIAR : AcaoAuditoria.ATUALIZAR, antes: created ? undefined : doc.settings, depois: next })
         await publishAppEvent(AI_FEATURE_UPDATED_EVENT, { feature: SENTINEL_FEATURE }).catch(() => undefined)
@@ -199,7 +214,7 @@ export async function applyExecutionThreshold(calibrationId: string, execution: 
         // gravação (estritamente crescente), que a auditoria usa como `timestamp`.
         const revision = nextRevision(doc)
         const entry: SentinelAuditEntry = { id: new Types.ObjectId().toHexString(), calibrationId, execution, before, threshold, actorId, at: revision.getTime() }
-        if (await compareAndSet(doc, next, { calibrationApplied, auditOutbox: [...doc.auditOutbox, entry] }, actorId, revision)) return entry
+        if (await compareAndSet(doc, next, { calibrationApplied, auditOutbox: [...doc.auditOutbox, entry] }, actorId, revision, true)) return entry
     }
     throw conflict()
 }

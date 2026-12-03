@@ -184,6 +184,9 @@ export const sentinelSettingsSchema = z
     })
 export type SentinelSettings = z.infer<typeof sentinelSettingsSchema>
 
+/** Revisão da configuração que o formulário carregou, enviada junto no salvar (`null`: documento sem revisão). */
+export const sentinelSaveRevisionSchema = z.object({ revision: z.number().int().nullable() })
+
 const emptyModel = { provider: null, model: null, variant: null, fallbacks: [] }
 
 export const DEFAULT_EXECUTION_SETTINGS: SentinelExecutionSettings = { writer: { ...emptyModel }, scorer: { ...emptyModel }, timeoutSeconds: SENTINEL_TIMEOUT_DEFAULT, instructions: "" }

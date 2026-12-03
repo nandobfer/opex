@@ -69,9 +69,11 @@ export function SentinelAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boo
     if (query.isError || !query.data) return <ErrorState title="Não foi possível carregar a configuração" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />
 
     const availability = query.data.availability
+    // Revisão da configuração que está no formulário (F17): o formulário é reiniciado a cada `query.data`, então é a dele.
+    const loadedRevision = query.data.revision ?? null
     const submit = form.handleSubmit(
         async (values) => {
-            const saved = await save.mutateAsync(values).catch(() => null)
+            const saved = await save.mutateAsync({ settings: values, revision: loadedRevision }).catch(() => null)
             if (saved) form.reset(saved.settings)
         },
         (formErrors) => {

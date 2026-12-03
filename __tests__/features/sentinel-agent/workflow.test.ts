@@ -662,3 +662,15 @@ describe('revisão adversária da OPE-248 (rodada 1)', () => {
     expect(mocks.triage).toHaveBeenCalledWith(expect.objectContaining({ autoImplement: false }))
   })
 })
+
+describe('revisão adversária da OPE-248 (versão 2, rodada 1)', () => {
+  it('F18: v1 com decisão pendente e a triagem desligada — a v2 vai a Plano pronto sem anunciar decisões pendentes', async () => {
+    mocks.applies.mockImplementation(async (execution?: string) => execution !== 'triage')
+    const wb = await workbench({ sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: null, pendingDecisions: 1 } })
+    await revisePlan(wb._id, 'Ajuste o texto do plano')
+    await vi.waitFor(() => expect((doc().plans as unknown[]).length).toBe(2))
+    await waitFor('plan_review')
+    expect(mocks.triage).not.toHaveBeenCalled()
+    expect(doc().sentinel).toMatchObject({ pendingDecisions: 0, autoImplementNext: false })
+  })
+})

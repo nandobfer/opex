@@ -69,11 +69,14 @@ describe('GET/PUT /api/ai/features/sentinel-agent', () => {
     expect(get.status).toBe(200)
     expect(await get.json()).toMatchObject({ data: { settings: { enabled: false } } })
     mocks.save.mockResolvedValue({ settings: DEFAULT_SENTINEL_SETTINGS })
-    const put = await putFeature(request('/api/ai/features/sentinel-agent', 'PUT', DEFAULT_SENTINEL_SETTINGS), { params: Promise.resolve({}) })
+    // F17: o corpo leva a revisão que o formulário carregou; a configuração segue sem ela para o serviço.
+    const put = await putFeature(request('/api/ai/features/sentinel-agent', 'PUT', { ...DEFAULT_SENTINEL_SETTINGS, revision: 1234 }), { params: Promise.resolve({}) })
     expect(put.status).toBe(200)
-    expect(mocks.save).toHaveBeenCalledWith(DEFAULT_SENTINEL_SETTINGS, 'local')
+    expect(mocks.save).toHaveBeenCalledWith(DEFAULT_SENTINEL_SETTINGS, 'local', 1234)
+    // Sem a revisão, 400 (o salvar não pode sobrescrever às cegas).
+    expect((await putFeature(request('/api/ai/features/sentinel-agent', 'PUT', DEFAULT_SENTINEL_SETTINGS), { params: Promise.resolve({}) })).status).toBe(400)
     // Configuração inválida (limiar da conferência fora de 0–100, OPE-248) responde 400.
-    const invalid = await putFeature(request('/api/ai/features/sentinel-agent', 'PUT', { ...DEFAULT_SENTINEL_SETTINGS, defaults: { ...DEFAULT_SENTINEL_SETTINGS.defaults, review: { enabled: true, threshold: 150 } } }), { params: Promise.resolve({}) })
+    const invalid = await putFeature(request('/api/ai/features/sentinel-agent', 'PUT', { ...DEFAULT_SENTINEL_SETTINGS, revision: null, defaults: { ...DEFAULT_SENTINEL_SETTINGS.defaults, review: { enabled: true, threshold: 150 } } }), { params: Promise.resolve({}) })
     expect(invalid.status).toBe(400)
   })
 })

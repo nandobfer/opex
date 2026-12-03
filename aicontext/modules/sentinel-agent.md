@@ -436,7 +436,9 @@ comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre v
   sem desvios) e o configurado nas avaliações anteriores ao registro (`usedModelLabel`/`effectiveModels`).
 - Replanejamento pelos desvios (D10) com a triagem desligada: a aprovação automática armada (`autoImplementNext`) é
   consumida na mesma gravação que leva a versão nova a Plano pronto sem triagem; uma triagem religada depois não
-  implementa sozinha (F2).
+  implementa sozinha (F2). Na mesma gravação, o contador de decisões pendentes (`sentinel.pendingDecisions`) zera: as
+  decisões eram da versão anterior (só leitura), e Trabalhos em andamento não anuncia decisão pendente na versão nova;
+  a avaliação anterior fica no histórico (F18).
 - **Leitura da configuração** (`loadSentinelSettings`): o documento salvo vai direto para `withSentinelDefaults`, sem
   antes receber os blocos `triage`/`review` vazios dos valores iniciais — é isso que faz a configuração única antiga
   valer para as duas execuções (critério 7, F7).
@@ -565,7 +567,12 @@ em nenhuma mesa**, e compara com o que aconteceu:
   efetivação (`recordAuditStrict` com `timestamp`), então a trilha mantém a ordem das mudanças mesmo com a entrega da
   primeira atrasada. O salvar do formulário
   também é compara-e-grava e preserva o histórico e a fila (com a auditoria `FeatureIA` e o evento `ai-feature-updated`
-  de antes). A gravação parte da mesma leitura do carregamento (`readSentinelDocument`): a configuração única antiga
+  de antes). O salvar envia a revisão da configuração que o formulário carregou (`revision` no corpo do PUT e no DTO;
+  `settings.settingsRevision`, que só avança quando a configuração muda — salvar ou aplicar um limiar — e não quando a
+  fila de auditoria anda): se a configuração mudou desde então (outra aba ou "Usar como limiar"), responde 409
+  `SENTINEL_SETTINGS_STALE` e não desfaz a mudança; o dono recarrega e refaz (F17). A primeira gravação, sem documento,
+  só insere (chave única de `feature`): duas primeiras gravações simultâneas não se sobrescrevem — a perdedora relê e
+  refaz sobre o documento inserido (F16). A gravação parte da mesma leitura do carregamento (`readSentinelDocument`): a configuração única antiga
   continua com o redator, a nota e os fallbacks, e um documento salvo que não pôde ser interpretado não é regravado
   (409 `SENTINEL_SETTINGS_UNREADABLE`; a fila espera). A tela mostra as sugestões e o aplicado de cada execução
   (`appliedThresholds` do DTO: o histórico da configuração e, antes dele, os campos `appliedThresholds`/

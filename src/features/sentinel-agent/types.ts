@@ -252,6 +252,8 @@ export interface SentinelSettingsDto {
     /** Disponibilidade de cada execução (OPE-248), no topo da seção dela. */
     executions: Record<SentinelExecution, AiFeatureAvailability>
     updatedAt: string | null
+    /** Revisão da configuração carregada: o salvar a devolve, e uma configuração mudada desde então é recusada (409). */
+    revision: number | null
 }
 
 export interface CalibrationThresholdRow {

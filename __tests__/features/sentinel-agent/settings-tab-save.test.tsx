@@ -32,7 +32,7 @@ vi.mock('@/features/sentinel-agent/hooks/useSentinel', async () => {
     },
   }
   const available = { available: true, reason: null }
-  const query = { isLoading: false, isError: false, data: { settings, isDefault: false, availability: available, executions: { triage: available, review: available }, updatedAt: null } }
+  const query = { isLoading: false, isError: false, data: { settings, isDefault: false, availability: available, executions: { triage: available, review: available }, updatedAt: null, revision: 42 } }
   return {
     useSentinelSettings: () => query,
     useSaveSentinelSettings: () => ({ mutateAsync: save, isPending: false }),
@@ -156,7 +156,9 @@ describe('aba Sentinela — gravar os fallbacks (OPE-246)', () => {
       })
       expect(save).toHaveBeenCalledTimes(1)
       type Execution = { writer: { model: string; fallbacks: unknown[] }; scorer: { fallbacks: unknown[] } }
-      const values = save.mock.calls[0]![0] as { triage: Execution; review: Execution }
+      // F17: o salvar leva a revisão que o formulário carregou.
+      expect(save.mock.calls[0]![0].revision).toBe(42)
+      const values = save.mock.calls[0]![0].settings as { triage: Execution; review: Execution }
       expect(values.triage.writer.fallbacks).toEqual([
         { model: 'openai/gpt-5', variant: 'high' },
         { model: 'vercel-gateway/openai/gpt-5', variant: null },
