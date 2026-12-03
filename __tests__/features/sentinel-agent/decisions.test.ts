@@ -140,6 +140,14 @@ describe('OPE-248 (versão 2, rodada 2) — F18: resposta à triagem de uma vers
     expect(mocks.workbench!.docs[0]!.sentinel).toMatchObject({ pendingDecisions: 1 })
   })
 
+  it('F19: mesa com dois planos v1 (D11) — responder a última decisão da triagem vigente leva o contador a zero', async () => {
+    const duplicated = [...plans(1), { ...plans(1)[0]!, text: 'plano v1 (duplicado)' }]
+    const wb = await create<{ _id: string }>(AgenticWorkbench, { stage: 'plan_review', taskCode: 'OPX-1', pendingTurn: null, plans: duplicated, sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: null, pendingDecisions: 1 } })
+    const triage = await create<{ _id: string }>(SentinelTriage, { ...base, workbenchId: String(wb._id), planVersion: 1, outcome: 'review', items: [pending()] })
+    await answerDecision(String(triage._id), 'd-I1', { optionIds: ['o1'], otherText: null, freeText: null })
+    expect(mocks.workbench!.docs[0]!.sentinel).toMatchObject({ pendingDecisions: 0 })
+  })
+
   it('o contador com a versão da triagem não é gravado quando já há uma versão nova', async () => {
     const wb = await create<{ _id: string }>(AgenticWorkbench, { plans: plans(2), sentinel: { nextScope: null, autoImplementNext: false, lastHeadSha: null, pendingDecisions: 0 } })
     await setSentinelCounters(String(wb._id), { pendingDecisions: 2 }, 1)

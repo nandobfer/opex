@@ -440,7 +440,9 @@ comparados com `alwaysOwner.paths`; o caminho que nenhum item do redator cobre v
   decisões eram da versão anterior (só leitura), e Trabalhos em andamento não anuncia decisão pendente na versão nova;
   a avaliação anterior fica no histórico (F18). Uma resposta a um card só é aceita se a triagem for da versão vigente do
   plano (senão 409 `SENTINEL_TRIAGE_STALE`), e o contador gravado pela resposta é condicionado à mesma versão
-  (`setSentinelCounters` com `planVersion`): uma aba antiga não devolve as pendências da v1 à v2.
+  (`setSentinelCounters` com `planVersion`): uma aba antiga não devolve as pendências da v1 à v2. A versão vigente é a do
+  **último plano gravado** (o número, não a posição — há mesas com versões repetidas, D11), e a gravação do contador só
+  vale se nenhum plano entrou depois da leitura (F19).
 - **Leitura da configuração** (`loadSentinelSettings`): o documento salvo vai direto para `withSentinelDefaults`, sem
   antes receber os blocos `triage`/`review` vazios dos valores iniciais — é isso que faz a configuração única antiga
   valer para as duas execuções (critério 7, F7).

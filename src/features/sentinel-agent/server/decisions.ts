@@ -183,7 +183,8 @@ async function assertStage(workbenchId: string, stage: "plan_review" | "sentinel
     const workbench = await AgenticWorkbench.findById(workbenchId).select({ stage: 1, taskCode: 1, pendingTurn: 1, "plans.version": 1 }).lean()
     if (!workbench) throw new DomainError(404, "Mesa de trabalho não encontrada", "WORKBENCH_NOT_FOUND")
     if (workbench.stage !== stage || workbench.pendingTurn) throw new DomainError(409, stage === "plan_review" ? "As decisões só podem ser respondidas com o plano pronto" : "Os desvios só podem ser respondidos com a mesa aguardando a decisão", "SENTINEL_NOT_AWAITING")
-    const planVersion = Math.max(0, ...(workbench.plans ?? []).map((plan) => plan.version))
+    // A versão vigente é a do último plano gravado (há mesas com versões repetidas, D11).
+    const planVersion = workbench.plans?.at(-1)?.version ?? 0
     return { taskCode: workbench.taskCode, planVersion }
 }
 
