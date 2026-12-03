@@ -377,6 +377,13 @@ export type EnvironmentsBuilder = z.infer<typeof environmentsBuilderSchema>
 export const BUILDER_ACTIONS = ["create", "start", "stop", "recreate", "delete"] as const
 export type BuilderAction = (typeof BUILDER_ACTIONS)[number]
 /** `confirm`: Apagar (perde o cache). `force`: derrubar/apagar com um build em andamento (ele falha). */
+/** "Vincular volumes" (OPE-242): os volumes sem dono que pararam aquele deploy, confirmados pelo dono como do ambiente. */
+export const linkVolumesSchema = z.object({
+    deployId: z.string().regex(/^[a-f0-9]{24}$/, "Deploy inválido"),
+    confirm: z.literal(true, { message: "Confirme que os volumes são deste ambiente" }),
+})
+export type LinkVolumesInput = z.infer<typeof linkVolumesSchema>
+
 /** "Liberar a fila" do build de um servidor remoto (OPE-242): o job da reserva vencida, confirmado pelo dono. */
 export const buildQueueReleaseSchema = z.object({
     jobId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/, "Job inválido"),

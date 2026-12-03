@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { archiveCommand, centralResolveCommand, composeOwnersCommand, foreignComposeOwners, mountedVolumesCommand, parseMountedVolumes, originCleanupCommand, parseFullCommit, remoteCentralCloneCommand, removeEnvDirCommand, removeRemoteCentralCommand, repoUrlProblem, snapshotCommand, snapshotFailure, transferApplyCommand, transferReceiveCommand } from '@/features/environments/commands'
+import { archiveCommand, centralResolveCommand, composeCollisions, composeOwnersCommand, foreignComposeOwners, mountedVolumesCommand, parseMountedVolumes, originCleanupCommand, parseFullCommit, remoteCentralCloneCommand, removeEnvDirCommand, removeRemoteCentralCommand, repoUrlProblem, snapshotCommand, snapshotFailure, transferApplyCommand, transferReceiveCommand } from '@/features/environments/commands'
 import { DEFAULT_ENVIRONMENTS_SETTINGS } from '@/features/environments/schemas'
 import { composeVolumeDefinitions, overrideYaml } from '@/features/environments/compose-config'
 import { executionSteps, moveOrder, type OriginServerPlan } from '@/features/environments/pipeline'
@@ -200,9 +200,9 @@ esac`, { mode: 0o755 })
     const owners = sh(`PATH=${bin}:$PATH; ${composeOwnersCommand(plan, 'env1')}`)
     expect(owners.code).toBe(0)
     expect(foreignComposeOwners(owners.output, known)).toEqual(['volume loja_novo'])
-    // Legado sem registro: vale o criado até o último deploy concluído do ambiente ali (loja_db, 2025), não o de depois.
-    expect(foreignComposeOwners(owners.output, [], new Date('2026-01-01T00:00:00Z'))).toEqual(['volume loja_novo'])
-    expect(foreignComposeOwners(owners.output, [], new Date('2024-01-01T00:00:00Z'))).toEqual(['volume loja_db', 'volume loja_novo'])
+    // Sem registro, a idade não prova nada (F13): os dois ficam como volumes sem dono, que só o vínculo do dono resolve.
+    expect(foreignComposeOwners(owners.output)).toEqual(['volume loja_db', 'volume loja_novo'])
+    expect(composeCollisions(owners.output)).toEqual({ dirs: [], labeled: [], unclaimed: [{ name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }, { name: 'loja_novo', createdAt: '2027-01-01T00:00:00Z' }] })
     // Recriado por outro projeto depois (outra criação): não vale.
     expect(foreignComposeOwners(owners.output, [{ name: 'loja_db', createdAt: '2024-01-01T00:00:00Z' }])).toEqual(['volume loja_db', 'volume loja_novo'])
   })

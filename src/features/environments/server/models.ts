@@ -92,6 +92,11 @@ export interface IEnvironmentServer {
     builder?: Record<string, unknown> | null
     /** Recriação com `--keep-state` adiada até o build em andamento neste servidor terminar. */
     builderPending?: { requestedAt: Date; reason: string } | null
+    /**
+     * Tentativa que tomou a pendência (OPE-242, F15): só ela pode devolvê-la. Apagar o builder ou um pedido novo a invalida
+     * (`null`), e a pendência cancelada não volta.
+     */
+    builderPendingClaim?: string | null
     /** Última ação no builder deste servidor. */
     builderLastAction?: { action: string; ok: boolean; message: string; at: Date } | null
     createdAt: Date
@@ -141,6 +146,11 @@ export interface IEnvironmentDeploy {
     originCleanup?: OriginCleanup | null
     /** Compose gerenciado: revisão gravada na pasta por este deploy. */
     composeVersion?: number | null
+    /**
+     * Deploy parado por volumes do projeto sem dono no destino (OPE-242, F10): o servidor e os volumes (nome e criação) que
+     * o dono pode vincular ao ambiente ("Vincular volumes").
+     */
+    unclaimedVolumes?: { serverId: string | null; server: string; volumes: { name: string; createdAt: string }[] } | null
 }
 
 /** Revisão do compose gerenciado (OPE-191): nunca é sobrescrita; a vigente é a de maior `version`. */
@@ -245,6 +255,7 @@ const serverSchema = new Schema<IEnvironmentServer>(
         settings: { type: Schema.Types.Mixed, required: true },
         builder: { type: Schema.Types.Mixed, default: null },
         builderPending: { type: Schema.Types.Mixed, default: null },
+        builderPendingClaim: { type: String, default: null },
         builderLastAction: { type: Schema.Types.Mixed, default: null },
         createdAt: { type: Date, default: () => new Date() },
         updatedAt: { type: Date, default: () => new Date() },
@@ -282,6 +293,7 @@ const deploySchema = new Schema<IEnvironmentDeploy>(
         fromServerDestination: { type: String, default: null },
         originCleanup: { type: String, default: null },
         composeVersion: { type: Number, default: null },
+        unclaimedVolumes: { type: Schema.Types.Mixed, default: null },
     },
     { collection: "environment_deploys", versionKey: false },
 )

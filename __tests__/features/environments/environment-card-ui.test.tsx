@@ -8,12 +8,12 @@ import type { EnvironmentDeploySummaryDto, EnvironmentDto, PortalEnvironmentDto 
 
 /** Ambientes (OPE-211): card do dono e do portal, containers com as portas, menu de ações e faixa de aviso. */
 
-const mocks = vi.hoisted(() => ({ action: vi.fn(), push: vi.fn(), toast: { success: vi.fn(), error: vi.fn() } }))
+const mocks = vi.hoisted(() => ({ action: vi.fn(), link: vi.fn(), push: vi.fn(), toast: { success: vi.fn(), error: vi.fn() } }))
 
 vi.mock('framer-motion', () => framerMotionMock())
 vi.mock('sonner', () => ({ toast: mocks.toast }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }))
-vi.mock('@/features/environments/hooks/useEnvironments', () => ({ useEnvironmentAction: () => ({ mutate: mocks.action, isPending: false }) }))
+vi.mock('@/features/environments/hooks/useEnvironments', () => ({ useEnvironmentAction: () => ({ mutate: mocks.action, isPending: false }), useLinkEnvironmentVolumes: () => ({ mutate: mocks.link, isPending: false }) }))
 
 import { EnvironmentCard } from '@/features/environments/components/EnvironmentCard'
 import { EnvironmentCardSkeleton } from '@/features/environments/components/card/EnvironmentCardSkeleton'
@@ -346,6 +346,16 @@ describe('OPE-242: servidor no card', () => {
     fireEvent.click(screen.getByRole('radio', { name: /Manter em Servidor do Opex/ }))
     fireEvent.click(screen.getByRole('button', { name: /Implantar em Produção/ }))
     expect(mocks.action).toHaveBeenCalledWith({ action: 'deploy', ref: '', originCleanup: 'keep', expectedOriginServerId: null, expectedServerId: 'a'.repeat(24) }, expect.anything())
+  })
+
+  it('F10: deploy parado por volumes sem dono: "Vincular volumes" só vai com a confirmação', async () => {
+    render(<EnvironmentCard env={env({ lastDeploy: deploy({ id: 'd9', status: 'failed', unclaimedVolumes: ['loja_db'] }) })} pcAvailable linkHost="h" onIntent={vi.fn()} />)
+    expect(screen.getByRole('alert').textContent).toMatch(/volume\(s\) sem dono no servidor \(loja_db\)/)
+    fireEvent.click(screen.getByRole('button', { name: 'Vincular volumes' }))
+    expect(mocks.link).not.toHaveBeenCalled()
+    expect(await screen.findByText(/se forem de outro projeto, o ambiente passa a usar e alterar os dados de lá/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'São deste ambiente: vincular' }))
+    expect(mocks.link).toHaveBeenCalledWith({ deployId: 'd9', confirm: true })
   })
 
   it('selo de onde está com o nome do servidor remoto', () => {

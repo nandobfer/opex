@@ -50,7 +50,7 @@ vi.mock('@/features/opex-agent/server/runner', () => ({ queueFollowUp: vi.fn() }
 vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchDeployFinished: vi.fn(async () => {}) }))
 
 import { Environment, EnvironmentDeploy, EnvironmentServer } from '@/features/environments/server/models'
-import { GITHUB_TOKEN_MISSING, runEnvironmentAction, startDeploy } from '@/features/environments/server/deploy'
+import { GITHUB_TOKEN_MISSING, linkEnvironmentVolumes, runEnvironmentAction, startDeploy } from '@/features/environments/server/deploy'
 import { createEnvironment, updateEnvironment } from '@/features/environments/server/service'
 import type { EnvironmentInput } from '@/features/environments/schemas'
 
@@ -399,24 +399,66 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     expect(opex.commands().some((command) => command.includes(' down --remove-orphans'))).toBe(false)
   })
 
-  it('F10: legado já derrubado antes do registro: vale o volume criado até o último deploy concluído do ambiente naquele servidor', async () => {
+  it('F10: legado sem registro nem histórico (expirado): o deploy para, o dono vincula com confirmação e o próximo segue', async () => {
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    // Nenhum deploy antigo retido: só o volume legado no Servidor do Opex, sem label.
+    opex = host('opex', { owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
+    await settle()
+    const stopped = deploys.docs.at(-1)!
+    expect(stopped).toMatchObject({ status: 'failed', unclaimedVolumes: { server: 'opex', volumes: [{ name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }] } })
+    expect(String(stopped.error)).toMatch(/Vincular volumes/)
+    expect(opex.commands().some((command) => command.includes('up -d'))).toBe(false)
+    await linkEnvironmentVolumes(id, String(stopped._id), 'local', runners())
+    expect(envs.docs[0]!.ownedVolumes).toEqual([{ server: 'opex', name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }])
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ acao: 'vincular volumes', volumes: ['loja_db'] }) }))
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs.at(-1)!.status).toBe('success')
+  })
+
+  it('F10: vincular recusa volume recriado, containers ou volumes de outro projeto que apareceram depois', async () => {
+    const id = await deployedOnOpex()
+    remote = host('produção', { owners: ['@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    const deployId = String(deploys.docs.at(-1)!._id)
+    remote = host('produção', { owners: ['@@opex-volume loja_db 2026-05-01T00:00:00Z'] })
+    await expect(linkEnvironmentVolumes(id, deployId, 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_VOLUMES_CHANGED' })
+    remote = host('produção', { owners: ['/srv/loja', '@@opex-volume loja_db 2025-01-01T00:00:00Z'] })
+    await expect(linkEnvironmentVolumes(id, deployId, 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_VOLUMES_CHANGED' })
+    expect(envs.docs[0]!.ownedVolumes ?? []).toEqual([])
+    // Um deploy que não parou por volumes sem dono não tem o que vincular.
+    await expect(linkEnvironmentVolumes(id, String(deploys.docs[0]!._id === deployId ? 'f'.repeat(24) : deploys.docs[0]!._id), 'local', runners())).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_NO_UNCLAIMED_VOLUMES' })
+  })
+
+  it('F13: um volume alheio mais antigo que um deploy bem-sucedido do ambiente no servidor continua recusado', async () => {
     const id = await deployedOnOpex()
     await deploys.create({ environmentId: id, kind: 'deploy', status: 'success', serverId: null, startedAt: new Date('2026-01-01T00:00:00Z'), finishedAt: new Date('2026-01-01T00:10:00Z') })
     await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
     await settle()
-    // De volta: loja_db existia quando o ambiente rodava no Servidor do Opex; loja_novo foi criado depois (outro projeto).
-    opex = host('opex', { owners: ['@@opex-volume loja_db 2025-06-01T00:00:00Z'] })
-    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
-    await settle()
-    expect(deploys.docs.at(-1)!.status).toBe('success')
-    // Criado depois do último deploy concluído do ambiente ali (a volta de agora).
-    opex = host('opex', { owners: ['@@opex-volume loja_novo 2099-06-01T00:00:00Z'] })
-    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
-    await settle()
+    opex = host('opex', { owners: ['@@opex-volume loja_db 2020-01-01T00:00:00Z'] })
     await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
     await settle()
     expect(deploys.docs.at(-1)).toMatchObject({ status: 'failed' })
-    expect(String(deploys.docs.at(-1)!.error)).toMatch(/volume loja_novo/)
+    expect(String(deploys.docs.at(-1)!.error)).toMatch(/sem dono \(loja_db\)/)
+    expect(opex.commands().some((command) => command.includes('up -d'))).toBe(false)
+  })
+
+  it('F14: A → B, remover A e B → C: o histórico com o servidor removido não trava o mover', async () => {
+    const id = await deployedOnOpex()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: REMOTE, ...confirm('keep', REMOTE) }, 'local', runners())
+    await settle()
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: OTHER, ...confirm('keep', OTHER, REMOTE) }, 'local', runners())
+    await settle()
+    expect(deploys.docs.at(-1)!.status).toBe('success')
+    // REMOTE (A) sai do cadastro, sem vínculo; o histórico ainda tem o deploy bem-sucedido nele.
+    servers.docs.splice(servers.docs.findIndex((doc) => String(doc._id) === REMOTE), 1)
+    await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, OTHER) }, 'local', runners())
+    await settle()
+    expect(deploys.docs.at(-1)!.status).toBe('success')
   })
 
   it('F10: sem o registro (ou com o volume recriado), o mesmo nome continua recusado no retorno', async () => {
@@ -428,7 +470,7 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     await runEnvironmentAction(id, { action: 'move', buildOn: 'server', runOn: 'server', serverId: null, ...confirm('keep', null, REMOTE) }, 'local', runners())
     await settle()
     expect(deploys.docs.at(-1)).toMatchObject({ status: 'failed' })
-    expect(String(deploys.docs.at(-1)!.error)).toMatch(/volume loja_db/)
+    expect(String(deploys.docs.at(-1)!.error)).toMatch(/sem dono \(loja_db\)/)
   })
 
   it('F10: o Docker da origem não lista os volumes: o mover para antes de mexer em qualquer servidor', async () => {

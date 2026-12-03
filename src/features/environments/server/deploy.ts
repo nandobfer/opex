@@ -6,6 +6,7 @@ import { lastLine, type HostRunner } from "@/features/local-docker/server/shell"
 import {
     adoptedRevisionCommand,
     cancelPorts,
+    composeCollisions,
     composeOwnersCommand,
     foreignComposeOwners,
     mountedVolumesCommand,
@@ -406,31 +407,25 @@ async function recordMountedVolumes(env: IEnvironment, server: EnvServerAccess, 
 }
 
 /**
- * Volumes legados de um ambiente que já estava derrubado antes de existir o registro (OPE-242, F10): o último deploy
- * concluído do ambiente naquele servidor. Um volume do projeto (sem dono) criado até ali existia enquanto o ambiente rodava
- * lá com o mesmo projeto do Compose, que o usa como seu; um criado depois (outro projeto, ou uma preparação que falhou
- * antes de subir) não vale. `null` = o ambiente nunca concluiu um deploy no servidor.
- */
-async function lastSuccessOn(environmentId: string, serverKey: string): Promise<Date | null> {
-    const deploys = await EnvironmentDeploy.find({ environmentId, status: "success" }).select({ serverId: 1, finishedAt: 1 }).lean<Pick<IEnvironmentDeploy, "serverId" | "finishedAt">[]>()
-    let latest: Date | null = null
-    for (const deploy of deploys ?? []) {
-        if (!deploy.finishedAt || (await resolveEnvServer(deploy.serverId ?? null)).key !== serverKey) continue
-        const at = new Date(deploy.finishedAt)
-        if (!latest || at > latest) latest = at
-    }
-    return latest
-}
-
-/**
  * O projeto do Compose com o nome do ambiente no Docker do destino não pode ser de outra pasta (OPE-242, F4): o `up
  * --remove-orphans` derrubaria serviços dele ou reaproveitaria os volumes. Confere antes de mexer no destino (só num
  * servidor novo para o ambiente).
  */
-async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, serverName: string, environmentId: string, known: readonly KnownVolume[] = [], ranUntil: Date | null = null): Promise<void> {
+async function assertComposeProjectFree(ctx: DeployContext, plan: ComposePlan, serverName: string, environmentId: string, known: readonly KnownVolume[] = []): Promise<void> {
     const result = await ctx.run(composeOwnersCommand(plan, environmentId), 30_000, { retryOnLost: true })
     if (result.exitCode !== 0) throw new StepError(`Não foi possível conferir os projetos do Compose em ${serverName} (código ${result.exitCode ?? "?"}): ${lastLine(result.output)}`)
-    const foreign = foreignComposeOwners(result.output, known, ranUntil)
+    const collisions = composeCollisions(result.output, known)
+    // Só volumes sem dono nem registro (ex.: legado de quando o ambiente rodava aqui, com o histórico já expirado): o dono
+    // pode vinculá-los explicitamente no card do ambiente (OPE-242, F10). Containers de outra pasta ou volumes de outro
+    // ambiente nunca são vinculáveis.
+    if (!collisions.dirs.length && !collisions.labeled.length && collisions.unclaimed.length) {
+        const names = collisions.unclaimed.map((volume) => volume.name).join(", ")
+        await EnvironmentDeploy.updateOne({ _id: ctx.deployId }, { $set: { unclaimedVolumes: { serverId: ctx.server?.id ?? null, server: ctx.server?.key ?? OPEX_KEY, volumes: collisions.unclaimed } } })
+        throw new StepError(
+            `Em ${serverName} há volume(s) do projeto ${plan.projectName} sem dono (${names}): o Opex não tem como provar que são deste ambiente. Se são dele (ex.: ficaram de quando ele rodava aqui), use "Vincular volumes" no card do ambiente e implante de novo; se não são, troque o nome do projeto ou remova-os. Nada foi alterado em ${serverName}.`,
+        )
+    }
+    const foreign = foreignComposeOwners(result.output, known)
     if (foreign.length) {
         throw new StepError(
             `Já existe em ${serverName} outro projeto do Compose chamado ${plan.projectName} (${foreign.join(", ")}), fora deste ambiente: o deploy derrubaria serviços dele ou montaria os volumes dele (volumes sem container também contam: sobram de um down sem -v). Troque o nome do projeto do ambiente ou remova/adote o projeto de lá; nada foi alterado em ${serverName}.`,
@@ -766,7 +761,7 @@ async function executeDeploy(env: IEnvironment, deployId: string, ref: string | 
         // Servidor novo para o ambiente (mover entre servidores ou primeiro deploy num remoto): o nome do projeto do Compose
         // precisa estar livre lá.
         if (origin && servers.originFrom) await recordOriginVolumes(ctx, env, origin, servers.originFrom)
-        if ((origin || (dest.remote && !env.deployedOn)) && env.source.kind !== "adopted" && target.runOn === "server") await assertComposeProjectFree(ctx, plan, dest.name, String(env._id), knownVolumesOn(env, dest.key), await lastSuccessOn(String(env._id), dest.key))
+        if ((origin || (dest.remote && !env.deployedOn)) && env.source.kind !== "adopted" && target.runOn === "server") await assertComposeProjectFree(ctx, plan, dest.name, String(env._id), knownVolumesOn(env, dest.key))
         commit = await prepareSource(ctx, env, settings, plan, ref, kind)
         tag = commit ?? `t${Date.now()}`
         const version = await readVersion(ctx, plan)
@@ -1038,6 +1033,41 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
         await publishEnvironment(id, "status")
     }
     return { deployId: null, output: input.action === "logs" ? result.output : null }
+}
+
+/**
+ * "Vincular volumes" (OPE-242, F10): o dono confirma que os volumes sem dono que pararam um deploy são deste ambiente (ex.:
+ * legado de quando ele rodava no servidor, sem registro nem histórico). Confere de novo no servidor que cada volume é o
+ * mesmo (nome e criação), continua sem dono e que não há containers de outra pasta nem volumes de outro ambiente; só
+ * então grava o vínculo em `ownedVolumes` (por servidor, fora do histórico dos deploys). O próximo deploy segue.
+ */
+export async function linkEnvironmentVolumes(id: string, deployId: string, actorId: string, run: HostRunner | ServerRunners = runEnvHost): Promise<{ volumes: string[] }> {
+    const env = await loadEnvironment(id)
+    if (busy().has(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
+    const deploy = await EnvironmentDeploy.findOne({ _id: deployId, environmentId: id }).lean<IEnvironmentDeploy>()
+    const pending = deploy?.status === "failed" ? deploy.unclaimedVolumes : null
+    if (!pending?.volumes.length) throw new DomainError(409, "Este deploy não parou por volumes sem dono: não há o que vincular", "ENVIRONMENT_NO_UNCLAIMED_VOLUMES")
+    const server = await envServerAccess(pending.serverId, toRunners(run))
+    assertEnvServerReady(server)
+    const plan = composePlanOf(env, server.settings)
+    const result = await server.run(composeOwnersCommand(plan, id), 30_000, { retryOnLost: true })
+    if (result.exitCode !== 0) throw new DomainError(502, `Não foi possível conferir os volumes em ${server.name}: ${lastLine(result.output)}`, "ENVIRONMENT_ACTION_FAILED")
+    const now = composeCollisions(result.output, knownVolumesOn(env, server.key))
+    if (now.dirs.length || now.labeled.length) {
+        throw new DomainError(409, `Agora há em ${server.name} containers ou volumes de outro projeto chamado ${plan.projectName}: os volumes não podem ser vinculados a este ambiente.`, "ENVIRONMENT_VOLUMES_CHANGED")
+    }
+    const same = (volume: KnownVolume) => now.unclaimed.some((item) => item.name === volume.name && item.createdAt === volume.createdAt)
+    if (!pending.volumes.every(same)) {
+        throw new DomainError(409, `Os volumes em ${server.name} mudaram desde o deploy (removidos ou recriados): implante de novo para conferir quais são.`, "ENVIRONMENT_VOLUMES_CHANGED")
+    }
+    const names = new Set(pending.volumes.map((volume) => volume.name))
+    const ownedVolumes = [...(env.ownedVolumes ?? []).filter((volume) => volume.server !== server.key || !names.has(volume.name)), ...pending.volumes.map((volume) => ({ server: server.key, name: volume.name, createdAt: volume.createdAt }))]
+    await Environment.updateOne({ _id: id }, { $set: { ownedVolumes } })
+    await EnvironmentDeploy.updateOne({ _id: deployId }, { $set: { unclaimedVolumes: null } })
+    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { acao: "vincular volumes", servidor: server.name, volumes: [...names] } })
+    envLog.info({ id, server: server.key, volumes: [...names] }, "[environments] Volumes vinculados ao ambiente pelo dono")
+    await publishEnvironment(id, "updated")
+    return { volumes: [...names] }
 }
 
 /** Apaga: derruba onde estiver (volumes opcionais), limpa a pasta gerada e o registro. */

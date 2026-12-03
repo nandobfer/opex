@@ -19,6 +19,7 @@ import { EnvironmentCardFrame } from "./card/EnvironmentCardFrame"
 import { EnvironmentStateDot } from "./card/EnvironmentStateDot"
 import { EnvironmentUsageSummary } from "./card/EnvironmentUsageSummary"
 import { PendingDeployNotice } from "./card/PendingDeployNotice"
+import { UnclaimedVolumesNotice } from "./card/UnclaimedVolumesNotice"
 import { DeployMenu } from "./DeployMenu"
 import { DeployServerChangeDialog } from "./DeployServerChangeDialog"
 import { EnvironmentVersionBadge } from "./EnvironmentStatus"
@@ -140,7 +141,13 @@ export function EnvironmentCard({
                         <EnvironmentActionsMenu name={env.name} actions={actions} />
                     </>
                 }
-                notice={pending.length ? <PendingDeployNotice items={pending} disabled={busy || Boolean(blocked)} reason={blocked} onDeploy={() => deploy("")} /> : null}
+                notice={
+                    env.lastDeploy?.unclaimedVolumes?.length ? (
+                        <UnclaimedVolumesNotice environmentId={env.id} deployId={env.lastDeploy.id} volumes={env.lastDeploy.unclaimedVolumes} disabled={busy || Boolean(serverReason)} />
+                    ) : pending.length ? (
+                        <PendingDeployNotice items={pending} disabled={busy || Boolean(blocked)} reason={blocked} onDeploy={() => deploy("")} />
+                    ) : null
+                }
                 containers={
                     <>
                         <EnvironmentUsageSummary services={env.services} context={{ machine: runOn, capacity }} />

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { isPreviewInstance } from "@/lib/instance"
@@ -66,7 +67,11 @@ async function loadState(serverId: string | null): Promise<{ config: Environment
     return { config: parsed?.success ? parsed.data : null, state }
 }
 
-const setState = (serverId: string | null, set: Record<string, unknown>) => EnvironmentServer.updateOne(filterOf(serverId), { $set: set })
+/**
+ * Toda gravação da pendência (pedido novo, Apagar, recriação feita) invalida a reivindicação de um tick em andamento
+ * (OPE-242, F15): a tentativa dele não devolve mais a pendência.
+ */
+const setState = (serverId: string | null, set: Record<string, unknown>) => EnvironmentServer.updateOne(filterOf(serverId), { $set: "builderPending" in set ? { ...set, builderPendingClaim: null } : set })
 
 async function lastAction(serverId: string | null, action: BuilderLastActionDto["action"], ok: boolean, message: string): Promise<void> {
     await setState(serverId, { builderLastAction: { action, ok, message, at: new Date() } })
@@ -192,15 +197,28 @@ async function recreateNow(serverId: string | null, config: EnvironmentsBuilder,
     await setState(serverId, { builderPending: null })
 }
 
-/** Reivindica a pendência de forma atômica: só um chamador (tick, motor da fila) a recebe. Devolve a pendência tomada. */
-async function claimPending(serverId: string | null): Promise<BuilderState["builderPending"] | null> {
-    const claimed = await EnvironmentServer.findOneAndUpdate({ ...filterOf(serverId), builderPending: { $ne: null } }, { $set: { builderPending: null } }).lean<BuilderState>()
-    return claimed?.builderPending ?? null
+/**
+ * Reivindica a pendência de forma atômica: só um chamador (tick, motor da fila) a recebe. Devolve a pendência tomada e
+ * o id desta tentativa (`builderPendingClaim`), sem o qual ela não pode ser devolvida.
+ */
+async function claimPending(serverId: string | null): Promise<{ pending: NonNullable<BuilderState["builderPending"]>; claim: string } | null> {
+    const claim = randomUUID()
+    const claimed = await EnvironmentServer.findOneAndUpdate({ ...filterOf(serverId), builderPending: { $ne: null } }, { $set: { builderPending: null, builderPendingClaim: claim } }).lean<BuilderState>()
+    return claimed?.builderPending ? { pending: claimed.builderPending, claim } : null
 }
 
-/** Devolve a pendência tomada, só se nenhuma outra foi pedida no meio (a mais nova fica). */
-async function restorePending(serverId: string | null, pending: NonNullable<BuilderState["builderPending"]>): Promise<void> {
-    await EnvironmentServer.updateOne({ ...filterOf(serverId), builderPending: null }, { $set: { builderPending: pending } })
+/**
+ * Devolve a pendência tomada só se ela ainda é desta tentativa: um pedido novo ou Apagar no meio invalidaram a
+ * reivindicação, e a pendência cancelada não volta. `true` = devolvida.
+ */
+async function restorePending(serverId: string | null, taken: { pending: NonNullable<BuilderState["builderPending"]>; claim: string }): Promise<boolean> {
+    const result = await EnvironmentServer.updateOne({ ...filterOf(serverId), builderPending: null, builderPendingClaim: taken.claim }, { $set: { builderPending: taken.pending, builderPendingClaim: null } })
+    return result.modifiedCount > 0
+}
+
+/** A tentativa terminou (recriou ou falhou de vez): a reivindicação dela sai, se ainda for a vigente. */
+async function dropClaim(serverId: string | null, claim: string): Promise<void> {
+    await EnvironmentServer.updateOne({ ...filterOf(serverId), builderPendingClaim: claim }, { $set: { builderPendingClaim: null } })
 }
 
 async function markPending(serverId: string | null, reason: string): Promise<void> {
@@ -310,18 +328,21 @@ async function runPendingFor(serverId: string | null, run: HostRunner): Promise<
         await recreateInTurn(serverId, config, hostFor(run, serverId), "pending")
     } catch (error) {
         if (isQueueBlocked(error)) {
-            // A recriação não rodou (OPE-242, F12): a pendência volta (sem sobrescrever um pedido mais novo) e a linha diz
-            // por quê; depois de "Liberar a fila", o próximo tick a roda.
-            await restorePending(serverId, claimed)
-            await lastAction(serverId, "pending", false, `Recriação pendente aguardando a fila do build: ${(error as Error).message}`)
-            await publishBuilder(serverId)
-            envLog.warn({ serverId }, "[environments] Recriação pendente do builder aguardando a fila do build presa")
+            // A recriação não rodou (OPE-242, F12): a pendência volta, só se ainda for desta tentativa (F15: um pedido
+            // novo ou Apagar no meio a invalidaram), e a linha diz por quê; depois de "Liberar a fila", o próximo tick a roda.
+            if (await restorePending(serverId, claimed)) {
+                await lastAction(serverId, "pending", false, `Recriação pendente aguardando a fila do build: ${(error as Error).message}`)
+                await publishBuilder(serverId)
+                envLog.warn({ serverId }, "[environments] Recriação pendente do builder aguardando a fila do build presa")
+            }
             return false
         }
+        await dropClaim(serverId, claimed.claim)
         // A falha fica na linha (`builderLastAction`); a pendência já foi consumida e não volta.
         envLog.warn({ err: error, serverId }, "[environments] Falha na recriação pendente do builder do servidor")
         return false
     }
+    await dropClaim(serverId, claimed.claim)
     const message = `Builder ${config.name} recriado depois do build (cache mantido).`
     await lastAction(serverId, "pending", true, message)
     await audit(serverId, "system", AcaoAuditoria.ATUALIZAR, { acao: "recriar (pendente)", nome: config.name })

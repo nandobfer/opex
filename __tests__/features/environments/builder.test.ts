@@ -47,7 +47,7 @@ vi.mock('@/features/agentic/server/build-lease', () => ({
   },
 }))
 vi.mock('@/features/environments/server/models', () => {
-  type Query = { _id?: string; kind?: string; builderPending?: unknown }
+  type Query = { _id?: string; kind?: string; builderPending?: unknown; builderPendingClaim?: unknown }
   const read = (query: Query) => (query._id ? (mocks.remote[query._id] ?? null) : mocks.doc)
   const write = (query: Query, next: Record<string, unknown>) => {
     if (query._id) mocks.remote[query._id] = next
@@ -61,9 +61,12 @@ vi.mock('@/features/environments/server/models', () => {
         select: () => ({ lean: async () => Object.entries(mocks.remote).filter(([, doc]) => !('builderPending' in query) || (doc.builderPending ?? null) !== null).map(([id]) => ({ _id: id })) }),
       }),
       updateOne: async (query: Query, update: { $set: Record<string, unknown> }) => {
-        // Gravação condicionada a `builderPending: null` (devolver a pendência só sem outro pedido no meio).
-        if ('builderPending' in query && query.builderPending === null && (read(query)?.builderPending ?? null) !== null) return
-        write(query, { ...(read(query) ?? {}), ...update.$set })
+        // Gravações condicionadas: `builderPending: null` e a reivindicação da tentativa (`builderPendingClaim`).
+        const doc = read(query)
+        if ('builderPending' in query && query.builderPending === null && (doc?.builderPending ?? null) !== null) return { modifiedCount: 0 }
+        if ('builderPendingClaim' in query && (doc?.builderPendingClaim ?? null) !== query.builderPendingClaim) return { modifiedCount: 0 }
+        write(query, { ...(doc ?? {}), ...update.$set })
+        return { modifiedCount: 1 }
       },
       // Atômico como no Mongo: confere e grava no mesmo passo (sem `await` no meio).
       findOneAndUpdate: (query: Query, update: { $set: Record<string, unknown> }) => {
@@ -381,11 +384,27 @@ describe('OPE-242: builder por servidor', () => {
     expect(commands.filter((command) => command.includes('--keep-state'))).toHaveLength(1)
   })
 
+  it('F15: reivindicar, Apagar no meio, fila presa e liberar: a pendência cancelada não volta nem recria o builder', async () => {
+    mocks.remote[REMOTE] = { builder: config(), builderPending: { requestedAt: new Date('2026-12-03T09:00:00Z'), reason: 'antigo' } }
+    const { run, commands } = host()
+    mocks.exclusive.mockImplementationOnce(async () => {
+      // Enquanto o tick esperava a fila, o dono apagou o builder (a pendência é cancelada).
+      await runBuilderAction({ action: 'delete', confirm: true }, 'local', run, REMOTE)
+      throw new mocks.Blocked('envdeploy-d1-3', 'deploy-a')
+    })
+    expect(await runPendingBuilderRecreate(run)).toBe(false)
+    expect(mocks.remote[REMOTE]!.builderPending).toBeNull()
+    // A fila foi liberada: o próximo tick não tem nada a recriar.
+    expect(await runPendingBuilderRecreate(run)).toBe(false)
+    expect(commands.filter((command) => command.includes('--keep-state'))).toHaveLength(0)
+  })
+
   it('F12: um pedido mais novo feito durante a tentativa não é sobrescrito pela pendência antiga', async () => {
     mocks.remote[REMOTE] = { builder: config(), builderPending: { requestedAt: new Date('2026-12-03T09:00:00Z'), reason: 'antigo' } }
     const newer = { requestedAt: new Date('2026-12-03T09:05:00Z'), reason: 'novo' }
     mocks.exclusive.mockImplementationOnce(async () => {
       mocks.remote[REMOTE]!.builderPending = newer
+      mocks.remote[REMOTE]!.builderPendingClaim = null
       throw new mocks.Blocked('envdeploy-d1-3', 'deploy-a')
     })
     expect(await runPendingBuilderRecreate(host().run)).toBe(false)

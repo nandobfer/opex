@@ -140,17 +140,22 @@ export function composeOwnersCommand(plan: Pick<ComposePlan, "projectName" | "di
     ].join("; ")
 }
 
+/** Colisões do projeto do Compose no destino, separadas pelo que o dono pode resolver (OPE-242). */
+export interface ComposeCollisions {
+    /** Pastas de containers de outro projeto com o mesmo nome. */
+    dirs: string[]
+    /** Volumes com o label de outro ambiente (nunca vinculáveis). */
+    labeled: string[]
+    /** Volumes sem dono nem registro: só um vínculo confirmado pelo dono os torna do ambiente. */
+    unclaimed: KnownVolume[]
+}
+
 /**
- * Pastas de containers alheios e volumes que não foram associados a este ambiente. Um volume sem label vale como do
- * ambiente só se foi registrado montado pelos containers dele naquele servidor (`known`: mesmo nome e mesma criação) ou
- * se foi criado até o último deploy concluído do ambiente ali (`ranUntil`: existia enquanto ele rodava lá com o mesmo
- * projeto do Compose; legado de um ambiente que já estava derrubado antes do registro).
+ * As colisões de `composeOwnersCommand`. Um volume sem label vale como do ambiente só se foi registrado montado pelos
+ * containers dele naquele servidor ou vinculado pelo dono (`known`: mesmo nome e mesma criação). A idade do volume não
+ * prova nada.
  */
-export function foreignComposeOwners(output: string, known: readonly KnownVolume[] = [], ranUntil: Date | null = null): string[] {
-    const createdBy = (created: string) => {
-        const at = Date.parse(created)
-        return ranUntil !== null && Number.isFinite(at) && at <= ranUntil.getTime()
-    }
+export function composeCollisions(output: string, known: readonly KnownVolume[] = []): ComposeCollisions {
     const lines = output.split("\n").map((line) => line.replace(/\r$/, ""))
     const want = lines.find((line) => line.startsWith(`${OWNER_WANT} `))?.slice(OWNER_WANT.length + 1).replace(/\/+$/, "") ?? null
     const dirs = lines.filter((line) => !line.startsWith("@@opex-") && line.trim() !== "").map((line) => line.trim().replace(/\/+$/, ""))
@@ -158,12 +163,19 @@ export function foreignComposeOwners(output: string, known: readonly KnownVolume
         .filter((dir) => dir !== want)
         .map((dir) => (dir === "<no value>" ? "pasta desconhecida" : dir))
         .filter((dir, index, all) => all.indexOf(dir) === index)
-    const volumes = lines
-        .filter((line) => line.startsWith(`${OWNER_VOLUME} `))
-        .map((line) => line.slice(OWNER_VOLUME.length + 1).trim().split(/\s+/))
-        .filter(([name, created]) => !(created && created !== "-" && (createdBy(created) || known.some((volume) => volume.name === name && volume.createdAt === created))))
-        .map(([name]) => `volume ${name}`)
-    return [...foreign, ...volumes]
+    const volumes = lines.filter((line) => line.startsWith(`${OWNER_VOLUME} `)).map((line) => line.slice(OWNER_VOLUME.length + 1).trim().split(/\s+/))
+    const labeled = volumes.filter(([, created]) => !created || created === "-").map(([name]) => name!)
+    const unclaimed = volumes
+        .filter(([, created]) => created && created !== "-")
+        .filter(([name, created]) => !known.some((volume) => volume.name === name && volume.createdAt === created))
+        .map(([name, created]) => ({ name: name!, createdAt: created! }))
+    return { dirs: foreign, labeled, unclaimed }
+}
+
+/** Pastas de containers alheios e volumes que não são deste ambiente (ver `composeCollisions`). */
+export function foreignComposeOwners(output: string, known: readonly KnownVolume[] = []): string[] {
+    const { dirs, labeled, unclaimed } = composeCollisions(output, known)
+    return [...dirs, ...[...labeled, ...unclaimed.map((volume) => volume.name)].sort().map((name) => `volume ${name}`)]
 }
 /** Imprime `present` quando todas as imagens existem no Docker da máquina (`missing` senão). */
 export function imagesExistCommand(plan: Pick<ComposePlan, "filesOn">, target: DockerTarget, images: string[]): string {

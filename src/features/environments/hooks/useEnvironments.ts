@@ -8,7 +8,7 @@ import type { ApiResponse } from "@/lib/types/api"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import { ENVIRONMENT_SERVERS_EVENT, ENVIRONMENT_SERVERS_QUERY_KEY, ENVIRONMENTS_EVENT, ENVIRONMENTS_QUERY_KEY } from "../constants"
-import type { AdoptInput, ComposeServicesInput, EnvironmentActionInput, EnvironmentInput } from "../schemas"
+import type { AdoptInput, ComposeServicesInput, EnvironmentActionInput, EnvironmentInput, LinkVolumesInput } from "../schemas"
 import type { ComposeServicesDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
 
 const base = "/environments"
@@ -84,6 +84,17 @@ export function useAdoptProject() {
             toast.success(`Projeto adotado como "${env.name}"`)
         },
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível adotar o projeto")),
+    })
+}
+
+/** "Vincular volumes" (OPE-242): só depois da confirmação explícita do dono. */
+export function useLinkEnvironmentVolumes(id: string) {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async (input: LinkVolumesInput) => unwrapApi((await api.post<ApiResponse<{ volumes: string[] }>>(`${base}/${id}/volumes/link`, input)).data),
+        onSuccess: (result) => toast.success(`Volume(s) vinculado(s) ao ambiente: ${result.volumes.join(", ")}. Implante de novo.`),
+        onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível vincular os volumes")),
+        onSettled: () => void queryClient.invalidateQueries({ queryKey: [ENVIRONMENTS_QUERY_KEY] }),
     })
 }
 

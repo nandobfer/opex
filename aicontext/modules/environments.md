@@ -417,10 +417,13 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   ambiente (os do projeto com a pasta dele) montam na origem (`mountedVolumesCommand`); voltar depois para aquele
   servidor reconhece os volumes legados mantidos lá com "Manter" (mesmo nome e mesma criação; recriado por outro
   projeto não vale). Se a origem não lista os volumes, o mover para antes de mexer em nada. **Derrubar** também registra
-  os volumes montados antes do `down` (que mantém os volumes); sem conseguir listar, não derruba. Para um ambiente que
-  já estava derrubado antes do registro, vale ainda o volume do projeto sem dono criado até o último deploy concluído do
-  ambiente naquele servidor (`lastSuccessOn`: existia enquanto ele rodava lá com o mesmo projeto do Compose); um criado
-  depois, ou num servidor onde o ambiente nunca concluiu um deploy, não vale. Havendo colisão, o deploy
+  os volumes montados antes do `down` (que mantém os volumes); sem conseguir listar, não derruba. A idade de um volume
+  nunca prova o dono. Volume sem label nem registro (ex.: legado de um ambiente derrubado antes do registro) para o deploy
+  com o pedido de vínculo: o deploy guarda os volumes (`unclaimedVolumes`: servidor, nome e criação), o card mostra
+  **Vincular volumes** e, com a confirmação do dono, `POST /api/environments/[id]/volumes/link` `{ deployId, confirm: true }`
+  confere de novo no servidor (mesmo nome e criação, ainda sem dono, sem containers de outra pasta nem volumes de outro
+  ambiente; senão 409 `ENVIRONMENT_VOLUMES_CHANGED`), grava em `ownedVolumes` (independente do histórico dos deploys, que
+  expira) e audita. Containers de outra pasta e volumes de outro ambiente nunca são vinculáveis. Havendo colisão, o deploy
   falha sem tocar no destino nem na origem. Volumes externos não recebem o label. A
   descoberta esconde um gerenciado só no servidor e na máquina onde ele está (o homônimo de outro servidor aparece para
   adotar).
@@ -455,7 +458,8 @@ migração). `Machine` continua `server | pc`: "server" é o servidor do ambient
   vencida daquele job (`POST /api/environments/servers/[id]/builder/queue` `{ jobId, confirm: true }`, auditado; 409
   `BUILD_QUEUE_NOT_STALE` se ela foi retomada ou renovada). Recriar ou salvar o builder com a fila presa responde 409
   `BUILD_QUEUE_BLOCKED` com a mesma instrução; a recriação pendente que encontra a fila presa volta a ficar pendente
-  (sem sobrescrever um pedido mais novo), a linha do builder diz por quê e o próximo tick a roda depois de liberar. O
+  só se ainda for daquela tentativa (`builderPendingClaim`: um pedido novo ou Apagar no meio invalidam a reivindicação, e a
+  pendência cancelada não volta), a linha do builder diz por quê e o próximo tick a roda depois de liberar. O
   mesmo job pode retomar a reserva no local original.
   Se a reserva foi renovada durante a consulta, a tomada é recusada e a fila tenta de novo.
   Servidores diferentes buildam em paralelo.
