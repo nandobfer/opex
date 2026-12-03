@@ -8,7 +8,7 @@ import { AgentSettingsTabs } from "@/features/ai/components/AgentSettingsTabs"
 import { SecretaryModelCard } from "./SecretaryModelCard"
 import { SecretaryMemories } from "./SecretaryMemories"
 import { useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
-import { isOpexProviderId } from "@/features/opex-agent/constants"
+import { statusesFor } from "@/features/ai/provider-choices"
 import { useEvolution, useEvolutionAction } from "@/features/evolution-api/hooks/useEvolution"
 import type { EvolutionContactDto, EvolutionInstancesDto } from "@/features/evolution-api/types"
 import { Button } from "@/components/ui/button"
@@ -71,14 +71,14 @@ export function SecretaryAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: bo
 }
 
 export function SecondaryModel({ form, field, label }: { form: SecretaryForm; field: "media.model" | "analysis.model"; label: string }) {
-    const providers = useAiProviderStatuses().providers.filter((item) => isOpexProviderId(item.id))
+    const providers = statusesFor("apiText", useAiProviderStatuses().providers)
     const same = form.watch(`${field}.sameAsAgent`)
     return <div className="space-y-3"><OptionTabs aria-label={label} value={same ? "same" : "own"} options={[{ value: "same", label: "Mesmo do agente" }, { value: "own", label: "Outro modelo" }]} onChange={(value) => form.setValue(`${field}.sameAsAgent`, value === "same", { shouldDirty: true, shouldValidate: true })} />
         {!same && <SecretaryModelCard form={form} providers={providers} prefix={field} idPrefix={field} />}</div>
 }
 
 function GeneralSettings({ form }: { form: SecretaryForm }) {
-    const providers = useAiProviderStatuses().providers.filter((item) => isOpexProviderId(item.id))
+    const providers = statusesFor("apiText", useAiProviderStatuses().providers)
     const instances = useEvolution<EvolutionInstancesDto>("/evolution/instances")
     const settings = form.watch()
     const set = <K extends "enabled" | "instance" | "mode" | "media.readImages" | "media.transcribeAudio" | "human.typing" | "human.splitMessages" | "human.markRead">(key: K, value: Parameters<SecretaryForm["setValue"]>[1]) => {

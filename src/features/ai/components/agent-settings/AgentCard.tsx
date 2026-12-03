@@ -7,7 +7,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Field } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
 import { useAiAgents, useAiModels, useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
-import { AI_TEXT_PROVIDER_IDS, type AiTextProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import type { AiTextProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { textProviderChoices } from "@/features/ai/provider-choices"
 import { AiProviderTabs } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/AiProviderTabs"
 import { DirectModelFields } from "./DirectModelFields"
 import { AgentConfigFields } from "@/features/agentic/components/settings/AgentConfigFields"
@@ -64,7 +65,7 @@ export function AgentCard<T extends AgentFormShape>({ form: source, copy, provid
                         <AiProviderTabs
                             id={`${copy.id}-provider`}
                             providers={providers}
-                            allowed={AI_TEXT_PROVIDER_IDS}
+                            allowed={textProviderChoices(providers)}
                             value={provider}
                             onChange={(next) => {
                                 if (next === provider) return

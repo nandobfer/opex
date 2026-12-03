@@ -3,7 +3,8 @@
 import type { UseFormReturn } from "react-hook-form"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { FORM_GRID } from "@/components/ui/form-grid"
-import { AI_TEXT_PROVIDER_IDS, type AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import type { AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { textProviderChoices } from "@/features/ai/provider-choices"
 import { NumberField } from "@/features/pr-review/components/NumberField"
 import { MENTOR_BUDGET_MAX, MENTOR_BUDGET_MIN, MENTOR_COMPACT_MAX, MENTOR_COMPACT_MIN, MENTOR_DIGEST_TIMEOUT_MAX, MENTOR_DIGEST_TIMEOUT_MIN } from "../../mentor/constants"
 import type { MentorSettings } from "../../mentor/schemas"
@@ -21,7 +22,7 @@ export function MentorDigestCard({ form, providers }: { form: UseFormReturn<Ment
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
-                <MentorModelFields form={form} part="digest" providerIds={AI_TEXT_PROVIDER_IDS} providers={providers} />
+                <MentorModelFields form={form} part="digest" providerIds={textProviderChoices(providers)} providers={providers} />
                 <div className={FORM_GRID}>
                     <NumberField<MentorSettings>
                         control={form.control}

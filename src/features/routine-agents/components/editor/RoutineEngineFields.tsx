@@ -5,8 +5,8 @@ import { Field } from "@/components/ui/field"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { ProviderModelCard } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard"
 import { useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
-import { AI_TEXT_PROVIDER_IDS } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
-import { isOpexProviderId, type OpexProviderId } from "@/features/opex-agent/constants"
+import { statusesFor } from "@/features/ai/provider-choices"
+import type { OpexProviderId } from "@/features/opex-agent/constants"
 import { ROUTINE_ENGINES, ROUTINE_ENGINE_LABELS, type RoutineAgentInput, type RoutineEngine } from "../../schemas"
 
 const ENGINE_OPTIONS = ROUTINE_ENGINES.map((value) => ({ value, label: ROUTINE_ENGINE_LABELS[value] }))
@@ -20,9 +20,9 @@ const OPENCODE_NAMES = { provider: "opencode.provider", model: "opencode.model",
 export function RoutineEngineFields({ form, editing }: { form: UseFormReturn<RoutineAgentInput>; editing: boolean }) {
     const engine = useWatch({ control: form.control, name: "engine" })
     const { providers: all } = useAiProviderStatuses()
-    const providers = all.filter((item) => (AI_TEXT_PROVIDER_IDS as readonly string[]).includes(item.id))
-    // D9: o motor Opex usa só os provedores do Agente Opex; o OpenCode é o próprio motor "OpenCode no host".
-    const opexProviders = providers.filter((item) => isOpexProviderId(item.id))
+    const providers = statusesFor("text", all)
+    // D9: o motor Opex usa só os provedores do Agente Opex (com os customizados); o OpenCode é o próprio motor "OpenCode no host".
+    const opexProviders = statusesFor("apiText", all)
     return (
         <div className="space-y-4">
             <Field id="routine-engine" label="Motor">

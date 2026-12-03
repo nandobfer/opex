@@ -5,7 +5,8 @@ import { useWatch, type UseFormReturn } from "react-hook-form"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
-import { AI_PROVIDER_IDS, type AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import type { AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { anyProviderChoices } from "@/features/ai/provider-choices"
 import { MENTOR_TARGET_LABELS, MENTOR_TARGETS } from "../../mentor/constants"
 import { enabledTargets, type MentorSettings } from "../../mentor/schemas"
 import { MentorCheckbox } from "./MentorCheckbox"
@@ -38,7 +39,7 @@ export function MentorRouterCard({ form, providers }: { form: UseFormReturn<Ment
                 <AnimatePresence initial={false} mode="wait">
                     {enabled.length > 1 ? (
                         <motion.div key="router" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }} className="space-y-5 overflow-hidden">
-                            <MentorModelFields form={form} part="router" providerIds={AI_PROVIDER_IDS} providers={providers} />
+                            <MentorModelFields form={form} part="router" providerIds={anyProviderChoices(providers)} providers={providers} />
                             <Field id="mentor-router-instructions" label="Instruções adicionais do Triador (opcional)" error={errors.router?.instructions?.message}>
                                 <Textarea id="mentor-router-instructions" rows={3} className="font-mono text-xs" {...form.register("router.instructions")} />
                             </Field>

@@ -86,8 +86,27 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
   entre as chaves em uso como os demais.
 - **Seletores**: o `AiProviderId` é a união dos fixos com `` `custom-${string}` `` (`aiProviderIdSchema`,
   `aiTextProviderIdSchema`, `aiProviderIdIn(lista)`, enum + padrão, que vira `pattern` no JSON Schema das
-  ferramentas). Os customizados aparecem em todos os seletores de provedor de texto, inclusive no Agente
-  Opex (`OPEX_PROVIDER_IDS` + customizados), no motor Opex dos rotineiros, no Secretário e no Arquiteto.
+  ferramentas). **Lista compartilhada** (OPE-250): os seletores dos agentes e das features não montam lista fixa;
+  usam `src/features/ai/provider-choices.ts` (puro), que devolve, por papel, os fixos permitidos e depois os customizados
+  que vierem na situação dos provedores (`useAiProviderStatuses`/`getAiProviderStatuses`), na ordem de criação:
+  `providerChoices(papel, statuses)` (o `allowed` do `AiProviderTabs`), `statusesFor(papel, statuses)` (a situação filtrada
+  que vai ao `ProviderModelCard`) e `isProviderForRole(papel, id)` (servidor). Provedor customizado novo aparece em todos
+  os seletores de uma vez.
+
+  | Papel | Fixos | Onde |
+  |---|---|---|
+  | `text` | `AI_TEXT_PROVIDER_IDS` (com o OpenCode) | Arquiteto (provedor direto), digestor e redator do Mentor, subagente de provisionamento dos rotineiros |
+  | `apiText` | `OPEX_PROVIDER_IDS` (sem o OpenCode) | Agente Opex (principal e títulos), motor Opex dos rotineiros, modelos do Secretário (agente, mídia, análise) |
+  | `any` | `AI_PROVIDER_IDS` (com o JEV) | Decisor e Triador do Mentor |
+  | `decision` | `OPEX_PROVIDER_IDS` + JEV | Secretário, "Quem decide o assunto" (tela, `decisionModelSchema` e ferramentas do Agente Opex) |
+
+  As features de texto (Resumos, Tags, Estimativa, Orçamentos, Resumo de versão de plugin) e o Sentinela passam toda a
+  situação ao `ProviderModelCard`, então também recebem os customizados. Ficam de fora os agentes só do OpenCode
+  (Desenvolvedor, Refinador, Revisor, Adversário, Maddox e Bootstrap) e as fontes do Engramind (redator, embeddings e
+  curador): nelas a inferência é do servidor do Engramind, que recebe a chave e a URL por um mapeamento fixo de provedor
+  (`REDATOR_ENGRAMIND`/`EMBEDDING_ENGRAMIND`), sem lugar para um customizado. Como os fixos, o customizado só pode ser
+  escolhido **conectado** (configurado e com o último teste verde ou amarelo); antes do teste, aparece desabilitado
+  ("Nome: não conectado"). O rótulo da aba é o nome da situação (o nome cadastrado), não o slug (lib `v0.24.2`).
 - **API**: `GET/POST /api/ai/custom-providers`, `PATCH/DELETE /api/ai/custom-providers/[slug]` (catch-all
   `src/app/api/ai/[...path]`); o resto (`keys`, `models`, `consumption`, teste) pelas rotas de sempre do
   provedor e da integração `ai_custom_<slug>`.

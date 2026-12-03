@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
-import { AI_TEXT_PROVIDER_IDS, type AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import type { AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { textProviderChoices } from "@/features/ai/provider-choices"
 import { NumberField } from "@/features/pr-review/components/NumberField"
 import { DEFAULT_MENTOR_WRITER_INSTRUCTIONS, MENTOR_TIMEOUT_MAX, MENTOR_TIMEOUT_MIN } from "../../mentor/constants"
 import type { MentorSettings } from "../../mentor/schemas"
@@ -24,7 +25,7 @@ export function MentorWriterCard({ form, providers }: { form: UseFormReturn<Ment
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
-                <MentorModelFields form={form} part="writer" providerIds={AI_TEXT_PROVIDER_IDS} providers={providers} />
+                <MentorModelFields form={form} part="writer" providerIds={textProviderChoices(providers)} providers={providers} />
                 <Field id="mentor-writer-instructions" label="Instruções adicionais" error={errors.writer?.instructions?.message}>
                     <Textarea id="mentor-writer-instructions" rows={4} className="font-mono text-xs" {...form.register("writer.instructions")} />
                     <div className="flex justify-end">

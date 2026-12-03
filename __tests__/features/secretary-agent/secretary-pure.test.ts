@@ -5,7 +5,7 @@ import { checkLimits, dayKey, startOfDayIn } from "@/features/secretary-agent/li
 import { estimateCostUsd, needsPrice, stepCostUsd } from "@/features/secretary-agent/cost"
 import { resolveOwnerReply } from "@/features/secretary-agent/owner-reply"
 import { listOfChannel, memoryChannelOf } from "@/features/ai/agents"
-import { DEFAULT_SECRETARY_SETTINGS, secretarySettingsSchema } from "@/features/secretary-agent/schemas"
+import { DEFAULT_SECRETARY_SETTINGS, decisionModelSchema, secretarySettingsSchema } from "@/features/secretary-agent/schemas"
 
 describe("conversationIdOfJid", () => {
     it("deriva o id de contato, grupo e lid e volta ao JID", () => {
@@ -97,5 +97,16 @@ describe("resolveOwnerReply", () => {
     })
     it("sem pendentes, ignora", () => {
         expect(resolveOwnerReply({ quotedId: null, text: "nota pessoal" }, [])).toEqual({ kind: "none", reason: "no-pending" })
+    })
+})
+
+describe("decisionModelSchema", () => {
+    const model = (provider: string) => ({ sameAsAgent: false, provider, model: "m", agent: null, variant: null })
+    it("regressão OPE-250: aceita o provedor customizado e o JEV; recusa o OpenCode e o custom- inválido", () => {
+        expect(decisionModelSchema.safeParse(model("custom-groq")).success).toBe(true)
+        expect(decisionModelSchema.safeParse(model("jev")).success).toBe(true)
+        expect(decisionModelSchema.safeParse(model("opencode")).success).toBe(false)
+        expect(decisionModelSchema.safeParse(model("custom-")).success).toBe(false)
+        expect(decisionModelSchema.safeParse(model("custom-Groq")).success).toBe(false)
     })
 })

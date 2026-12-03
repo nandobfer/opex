@@ -12,8 +12,8 @@ import { contactsByJid, listContacts } from "@/features/evolution-api/server/con
 import { listInstances } from "@/features/evolution-api/server/instances"
 import type { EvolutionContactDto } from "@/features/evolution-api/types"
 import { blockKeyOf, isFixedBlock, normalizePersonality, type PersonalityBlock, type PersonalitySnapshot } from "../personality"
-import { DECISION_PROVIDER_IDS, personalitySchema, secretarySettingsSchema, variantSchema, type SecretarySettings } from "../schemas"
-import { OPEX_PROVIDER_IDS } from "@/features/opex-agent/constants"
+import { personalitySchema, secretarySettingsSchema, variantSchema, type SecretarySettings } from "../schemas"
+import { isProviderForRole, statusesFor, type AiProviderRole } from "@/features/ai/provider-choices"
 import { formatSettingsIssues, normalizeName } from "../settings-patch"
 import { buildPersonalityView, buildSecretaryView, summarizePersonality, type PendingQuestionView } from "../settings-view"
 import { listSecretaryConversations } from "./conversations"
@@ -103,13 +103,16 @@ export async function getSecretaryOverview() {
     }
 }
 
+/** Papel na lista compartilhada de provedores: quem decide aceita o JEV; os outros, os do Agente Opex (com os customizados). */
+const providerRoleOf = (role: SecretaryModelRole): AiProviderRole => (role === "decision" ? "decision" : "apiText")
+
 /** Provedores e, com um provedor, os modelos do catálogo aceitos no papel. */
 export async function secretaryModelOptions(role: SecretaryModelRole, provider?: string) {
-    const allowed: readonly string[] = role === "decision" ? DECISION_PROVIDER_IDS : OPEX_PROVIDER_IDS
+    const providerRole = providerRoleOf(role)
     const statuses = await getAiProviderStatuses()
-    const providers = statuses.filter((item) => allowed.includes(item.id)).map((item) => ({ provider: item.id, name: item.name, configured: item.configured, connected: item.connected }))
+    const providers = statusesFor(providerRole, statuses).map((item) => ({ provider: item.id, name: item.name, configured: item.configured, connected: item.connected }))
     if (!provider) return { role: ROLE_LABELS[role], providers }
-    if (!allowed.includes(provider) || !isAiProviderId(provider)) throw new DomainError(400, `Provedor ${provider} não é aceito para ${ROLE_LABELS[role]}. Aceitos: ${providers.map((item) => item.name).join(", ")}.`, "SECRETARY_PROVIDER_INVALID")
+    if (!isProviderForRole(providerRole, provider) || !isAiProviderId(provider)) throw new DomainError(400, `Provedor ${provider} não é aceito para ${ROLE_LABELS[role]}. Aceitos: ${providers.map((item) => item.name).join(", ")}.`, "SECRETARY_PROVIDER_INVALID")
     const models = await loadCatalog(provider)
     return { role: ROLE_LABELS[role], provider: getAiProvider(provider).name, models: models.map((item) => ({ id: item.id, name: item.name, ...(item.variants.length ? { variants: item.variants } : {}) })) }
 }
@@ -132,8 +135,7 @@ async function loadCatalog(provider: AiProviderId): Promise<AiModelDto[]> {
  * recusados com o motivo.
  */
 export async function resolveSecretaryModel(role: SecretaryModelRole, input: { provider: string; model: string; variant?: string | null }) {
-    const allowed: readonly string[] = role === "decision" ? DECISION_PROVIDER_IDS : OPEX_PROVIDER_IDS
-    if (!allowed.includes(input.provider) || !isAiProviderId(input.provider)) {
+    if (!isProviderForRole(providerRoleOf(role), input.provider) || !isAiProviderId(input.provider)) {
         throw new DomainError(400, `Provedor ${input.provider} não é aceito para ${ROLE_LABELS[role]}. Use list_secretary_model_options para ver os aceitos.`, "SECRETARY_PROVIDER_INVALID")
     }
     const provider = input.provider
