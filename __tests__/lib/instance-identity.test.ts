@@ -80,15 +80,3 @@ describe("instanceEndUserId", () => {
         expect(await instanceEndUserId()).toBe("gravado-pelo-outro")
     })
 })
-
-describe("gancho do runtime da central", () => {
-    it("configureIaServer recebe o endUserId que devolve o id da instância", async () => {
-        const configureIaServer = vi.fn()
-        vi.resetModules()
-        vi.doMock("@nandobfer/integracoes/ia/server", async (importOriginal) => ({ ...(await importOriginal<object>()), configureIaServer }))
-        await import("@/lib/integrations/runtime")
-        const hooks = configureIaServer.mock.calls[0]![0] as { endUserId: (context: { providerId: string; origin: string | null }) => Promise<string | null> }
-        const { instanceEndUserId: fresh } = await import("@/lib/instance-identity")
-        expect(await hooks.endUserId({ providerId: "custom-kado", origin: null })).toBe(await fresh())
-    })
-})

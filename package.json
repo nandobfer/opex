@@ -30,7 +30,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@engramind/client": "^0.13.1",
     "@hookform/resolvers": "^5.2.2",
-    "@nandobfer/integracoes": "github:nandobfer/integracoes#v0.24.2",
+    "@nandobfer/integracoes": "github:nandobfer/integracoes#v0.25.0",
     "@opencode/client": "2.4.2",
     "@replit/codemirror-vim": "^6.4.0",
     "@tanstack/react-query": "^5.90.21",
