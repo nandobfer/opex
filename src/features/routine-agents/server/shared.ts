@@ -114,6 +114,7 @@ export function toAgentDto(raw: RoutineAgentDoc, ns: ChannelNamespace, extra: { 
         nextFireAt: doc.status === "active" ? (upcoming ?? null) : null,
         activeRuns: extra.activeRuns ?? 0,
         clonedFrom: doc.clonedFrom ? { id: String(doc.clonedFrom.agentId), name: doc.clonedFrom.name, manualWhilePaused: doc.clonedFrom.manualWhilePaused === true } : null,
+        importedFrom: doc.importedFrom ? { name: doc.importedFrom.name, manualWhilePaused: doc.importedFrom.manualWhilePaused === true } : null,
         missingSecrets: extra.missingSecrets ?? [],
         createdAt: new Date(doc.createdAt).toISOString(),
         updatedAt: new Date(doc.updatedAt).toISOString(),

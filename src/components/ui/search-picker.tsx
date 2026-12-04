@@ -86,6 +86,8 @@ export interface SearchPickerProps<T> {
      * teclado. Só aparece com termo e quando `visible` (padrão: sempre) aceita o termo.
      */
     createOption?: { label: (term: string) => ReactNode; onCreate: (term: string) => void; visible?: (term: string) => boolean }
+    /** Abre a lista ao montar (ex.: o diálogo cuja primeira ação é escolher, OPE-257). */
+    defaultOpen?: boolean
 }
 
 /**
@@ -153,9 +155,10 @@ export function SearchPicker<T>({
     getParentKey,
     getDepth,
     createOption,
+    defaultOpen = false,
 }: SearchPickerProps<T>) {
     const listId = useId()
-    const [open, setOpen] = useState(false)
+    const [open, setOpen] = useState(defaultOpen)
     const [term, setTerm] = useState("")
     const [active, setActive] = useState(-1)
     const ordered = useMemo(() => (orderItems ? orderItems(items) : items), [items, orderItems])

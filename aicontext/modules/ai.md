@@ -889,8 +889,8 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     (`JsonExportDialog`) mostra o JSON com **Copiar** e o aviso de que contém chaves e tokens; carregando = skeleton do
     bloco; falha = mensagem em pt-BR com Tentar novamente e nenhum JSON. Sem contas: 409 `OPENCODE_EXPORT_EMPTY`.
     Auditoria `ContaOpenCode` EXECUTAR `{ operacao: "exportar", quantidade, providers }`, sem evento.
-  - **Importar**: `OptionTabs` **Arquivo** (`FileDropzone`, um `.json`, lido na hora) ou **Colar texto** (**Ler
-    contas**). JSON inválido lista os erros em pt-BR (linha/coluna do erro de sintaxe; caminho do campo, ex.
+  - **Importar** (montado com os componentes compartilhados de `src/components/ui/json-import/`, OPE-257):
+    `OptionTabs` **Arquivo** (`FileDropzone`, um `.json`, lido na hora) ou **Colar texto** (**Ler contas**). JSON inválido lista os erros em pt-BR (linha/coluna do erro de sintaxe; caminho do campo, ex.
     `[1].value.key`) e não consulta o servidor; lista vazia mostra "Nenhuma conta no arquivo". Válido →
     `POST .../import/preview { entries }` (não grava) → revisão (**D4**): **todas as contas começam desmarcadas** e
     **clicar no card marca** a conta para importar (clicar de novo desmarca). O card é o `ActiveItemRow` no modo de

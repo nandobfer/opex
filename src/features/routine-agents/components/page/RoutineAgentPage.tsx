@@ -23,7 +23,9 @@ import { ChatWithAgentButton } from "../chat/ChatWithAgentButton"
 import { RoutineChatColumn, useRoutineChatCollapsed } from "../chat/RoutineChatColumn"
 import { RoutineAgentEditor } from "../editor/RoutineAgentEditor"
 import { RoutineCloneButton } from "../clone/RoutineCloneButton"
-import { RoutineMissingSecretsNotice } from "../clone/RoutineMissingSecretsNotice"
+import { RoutineMissingSecretsNotice, routineSecretsOrigin } from "../clone/RoutineMissingSecretsNotice"
+import { RoutineExportButton } from "../transfer/RoutineTransferButtons"
+import { RoutineExportDialog } from "../transfer/RoutineExportDialog"
 import { RoutineRunsTab } from "../runs/RoutineRunsTab"
 import { RoutinePauseToggle, useRoutinePauseAction } from "../schedule/RoutinePauseToggle"
 import { routineHeaderMenuItems } from "../../header-menu"
@@ -89,6 +91,13 @@ export function RoutineAgentPage({ id }: { id: string }) {
     // Diálogos abertos pelo botão da linha ou pelo menu "⋯" do cabeçalho (OPE-254): o mesmo estado.
     const [cloneOpen, setCloneOpen] = useState(false)
     const [runOpen, setRunOpen] = useState(false)
+    // Exportar (OPE-257): o diálogo abre pelo botão e pelo menu "⋯"; cada abertura começa do zero (nova sessão = nova key).
+    const [exportOpen, setExportOpen] = useState(false)
+    const [exportSession, setExportSession] = useState(0)
+    const showExport = () => {
+        setExportSession((value) => value + 1)
+        setExportOpen(true)
+    }
     const pause = useRoutinePauseAction(query.data)
     if (query.isLoading) return <RoutineAgentPageSkeleton />
     if (query.isError || !query.data) return <ErrorState title="Não foi possível carregar o agente rotineiro" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />
@@ -115,6 +124,8 @@ export function RoutineAgentPage({ id }: { id: string }) {
                     <>
                         {/* OPE-252: Clonar logo depois de Configurar; "Abrir" do toast leva ao agente novo. */}
                         <RoutineCloneButton agent={agent} open={cloneOpen} onOpenChange={setCloneOpen} onOpen={(clone) => router.push(routineAgentHref(clone.id))} />
+                        {/* OPE-257: exporta só este agente (o mesmo diálogo da aba Rotineiros, com ele já marcado); também pelo menu "⋯". */}
+                        <RoutineExportButton agent={agent} onClick={showExport} />
                         <RoutinePauseToggle agent={agent} action={pause} />
                         <ChatWithAgentButton disabledReason={chatDisabledReason(agent)} onOpen={openChat} />
                         <RunNowDialog agentId={agent.id} disabledReason={runDisabledReason(agent)} open={runOpen} onOpenChange={setRunOpen} />
@@ -127,6 +138,7 @@ export function RoutineAgentPage({ id }: { id: string }) {
                     chatDisabledReason: chatDisabledReason(agent),
                     runDisabledReason: runDisabledReason(agent),
                     onClone: () => setCloneOpen(true),
+                    onExport: showExport,
                     onTogglePause: () => pause?.toggle(),
                     onChat: openChat,
                     onRun: () => setRunOpen(true),
@@ -136,10 +148,10 @@ export function RoutineAgentPage({ id }: { id: string }) {
                         {/* OPE-213: gatilhos ligados e a próxima execução, acima das abas (visíveis em todas). */}
                         <RoutineScheduleIndicators agent={agent} />
                         <AvailabilityNotice reason={provisioningNotice} />
-                        {/* OPE-252: segredos do original que faltam no clone (na aba Segredos o aviso fica na própria aba). */}
+                        {/* OPE-252/OPE-257: segredos que faltam no clone ou no importado (na aba Segredos o aviso fica na própria aba). */}
                         <RoutineMissingSecretsNotice
                             names={aba === "segredos" ? [] : agent.missingSecrets}
-                            source={agent.clonedFrom?.name}
+                            origin={routineSecretsOrigin(agent)}
                             fillLabel="Ir para Segredos"
                             onFill={() => setPage((current) => ({ ...current, aba: "segredos" }))}
                         />
@@ -160,7 +172,7 @@ export function RoutineAgentPage({ id }: { id: string }) {
                 {aba === "execucoes" && <RoutineRunsTab agentId={agent.id} />}
                 {aba === "entradas" && <RoutineEntriesTab agentId={agent.id} />}
                 {aba === "memorias" && <RoutineMemoriesTab agent={agent} />}
-                {aba === "segredos" && <RoutineSecretsTab agentId={agent.id} missingSecrets={agent.missingSecrets} clonedFrom={agent.clonedFrom?.name ?? null} />}
+                {aba === "segredos" && <RoutineSecretsTab agentId={agent.id} missingSecrets={agent.missingSecrets} origin={routineSecretsOrigin(agent)} />}
                 {isMuralTab(aba) && (
                     <RoutineMuralTab
                         agentId={agent.id}
@@ -172,6 +184,7 @@ export function RoutineAgentPage({ id }: { id: string }) {
                     />
                 )}
             </AgentPageFrame>
+            {exportSession > 0 ? <RoutineExportDialog key={`export-${exportSession}`} open={exportOpen} onOpenChange={setExportOpen} initialIds={[agent.id]} /> : null}
             <RoutineAgentEditor agentId={agent.id} open={configurar === "1"} onClose={() => setPage((current) => ({ ...current, configurar: "" }))} />
         </>
     )

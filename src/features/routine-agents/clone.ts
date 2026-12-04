@@ -38,11 +38,12 @@ export function nextCloneName(name: string, takenKeys: ReadonlySet<string> | rea
 }
 
 /**
- * Clone recém-criado (F1, OPE-252): nasce pausado, mas aceita o disparo **manual** até o dono mudar o status dele pela
- * primeira vez (Retomar/Pausar/Arquivar zeram a marca). Agendados e webhook continuam recusados pela pausa.
+ * Clone (F1, OPE-252) ou importado em JSON (OPE-257) recém-criado: nasce pausado, mas aceita o disparo **manual** até o
+ * dono mudar o status dele pela primeira vez (Retomar/Pausar/Arquivar zeram a marca). Agendados e webhook continuam
+ * recusados pela pausa.
  */
-export const isCloneManualHold = (agent: { status: string; clonedFrom?: { manualWhilePaused?: boolean } | null }): boolean =>
-    agent.status === "paused" && agent.clonedFrom?.manualWhilePaused === true
+export const isCloneManualHold = (agent: { status: string; clonedFrom?: { manualWhilePaused?: boolean } | null; importedFrom?: { manualWhilePaused?: boolean } | null }): boolean =>
+    agent.status === "paused" && (agent.clonedFrom?.manualWhilePaused === true || agent.importedFrom?.manualWhilePaused === true)
 
 /** Gatilhos agendados (os que o agendador dispara sozinho); o webhook é externo e o manual não é gatilho. */
 export const isScheduledTrigger = (trigger: RoutineTrigger) => trigger.kind !== "webhook"
@@ -62,6 +63,18 @@ export function routineCloneInputSchema(takenKeys?: ReadonlySet<string>) {
     return z.object({ name: takenKeys ? name.refine((value) => !takenKeys.has(routineNameKey(value)), ROUTINE_NAME_TAKEN_MESSAGE) : name })
 }
 export type RoutineCloneInput = z.infer<ReturnType<typeof routineCloneInputSchema>>
+
+/** Nomes dos segredos esperados: os do original (clone, OPE-252) ou os listados no arquivo (importado, OPE-257). */
+export const expectedSecretsOf = (agent: { clonedFrom?: { secretNames?: string[] } | null; importedFrom?: { secretNames?: string[] } | null }): string[] => [
+    ...(agent.clonedFrom?.secretNames ?? []),
+    ...(agent.importedFrom?.secretNames ?? []),
+]
+
+/**
+ * Nomes de segredo a que o agente se refere: os cadastrados mais os esperados ainda pendentes, sem repetir (OPE-257). É o
+ * que o Exportar leva em `secretNames` (sem teto de quantidade: o arquivo representa todos os nomes já gravados).
+ */
+export const referencedSecretNames = (registered: readonly string[], expected: readonly string[]): string[] => [...new Set([...registered, ...expected])].sort()
 
 /** Segredos do original que ainda faltam no clone (só nomes; os valores nunca são copiados). */
 export function missingCloneSecrets(expected: readonly string[], current: readonly string[]): string[] {

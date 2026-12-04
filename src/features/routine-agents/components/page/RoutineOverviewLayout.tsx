@@ -34,9 +34,9 @@ export function RoutineAgentPageSkeleton() {
                 <div className={cn(AGENT_HEADER_TITLE_COLUMN, "space-y-2")}>
                     <div className="flex items-center justify-between gap-3">
                         <Skeleton className="h-7 w-1/3" />
-                        {/* Ações da linha do título: Configurar, Clonar (OPE-252), Pausar/Retomar (OPE-213), Conversar e Executar agora. */}
+                        {/* Ações da linha do título: Configurar, Clonar (OPE-252), Exportar (OPE-257), Pausar/Retomar (OPE-213), Conversar e Executar agora. */}
                         <div className={cn("shrink-0 gap-2", AGENT_HEADER_INLINE_ACTIONS)} data-testid="routine-page-actions-skeleton">
-                            {[0, 1, 2, 3, 4].map((index) => (
+                            {[0, 1, 2, 3, 4, 5].map((index) => (
                                 <Skeleton key={index} className="h-9 w-24" />
                             ))}
                         </div>

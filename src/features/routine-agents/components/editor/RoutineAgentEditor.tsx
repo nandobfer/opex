@@ -12,6 +12,7 @@ import { BASE_PATH } from "@/lib/base-path"
 import { DEFAULT_ROUTINE_AGENT_INPUT, routineAgentInputSchema, type RoutineAgentInput } from "../../schemas"
 import type { RoutineAgentDto } from "../../types"
 import { useRoutineAgent, useSaveRoutineAgent } from "../../hooks/useRoutineAgents"
+import { routineSecretsOrigin } from "../clone/RoutineMissingSecretsNotice"
 import { RoutineEngineFields } from "./RoutineEngineFields"
 import { RoutineGeneralFields } from "./RoutineGeneralFields"
 import { RoutineLimitsFields } from "./RoutineLimitsFields"
@@ -93,7 +94,7 @@ export function RoutineAgentEditor({ agentId, open, onClose }: { agentId: string
                                     <RoutineMuralsSection agent={loaded} />
                                 ) : (
                                     <form id="routine-agent-form" onSubmit={submit}>
-                                        {section === "geral" && <RoutineGeneralFields form={form} slug={loaded?.slug ?? null} generated={loaded?.generated} missingSecrets={loaded?.missingSecrets ?? []} clonedFrom={loaded?.clonedFrom?.name ?? null} />}
+                                        {section === "geral" && <RoutineGeneralFields form={form} slug={loaded?.slug ?? null} generated={loaded?.generated} missingSecrets={loaded?.missingSecrets ?? []} origin={routineSecretsOrigin(loaded)} />}
                                         {section === "motor" && <RoutineEngineFields form={form} editing={Boolean(agentId)} />}
                                         {section === "ferramentas" && <RoutineToolsFields form={form} />}
                                         {section === "limites" && <RoutineLimitsFields form={form} />}

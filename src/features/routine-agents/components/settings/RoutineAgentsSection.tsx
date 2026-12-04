@@ -15,6 +15,7 @@ import type { RoutineListFilter } from "../../schemas"
 import type { RoutineAgentDto } from "../../types"
 import { useRoutineAgents, useRoutineAgentStatus, useRoutineProvisioning } from "../../hooks/useRoutineAgents"
 import { RoutineAgentItem, type RoutineItemAction } from "./RoutineAgentItem"
+import { RoutineTransferButtons } from "../transfer/RoutineTransferButtons"
 
 const FILTERS: { value: RoutineListFilter; label: string }[] = [
     { value: "current", label: "Ativos e pausados" },
@@ -46,9 +47,13 @@ export function RoutineAgentsSection({ onEdit, onNew }: { onEdit: (id: string) =
                     <CardTitle className="text-base">Agentes rotineiros</CardTitle>
                     <CardDescription>Agentes autônomos que executam sozinhos, esperam, hibernam e pedem confirmação antes de ações irreversíveis. Não há exclusão: pause ou arquive.</CardDescription>
                 </div>
-                <Button type="button" className="gap-1.5" onClick={onNew}>
-                    <Plus className="h-4 w-4" aria-hidden /> Novo agente rotineiro
-                </Button>
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                    {/* OPE-257: Importar e Exportar em JSON; os importados nascem pausados (a lista volta para "Ativos e pausados"). */}
+                    <RoutineTransferButtons disabled={query.isLoading || query.isError} onImported={() => setFilter("current")} onOpen={onEdit} />
+                    <Button type="button" className="gap-1.5" onClick={onNew}>
+                        <Plus className="h-4 w-4" aria-hidden /> Novo agente rotineiro
+                    </Button>
+                </div>
             </CardHeader>
             <CardContent className="space-y-3">
                 <OptionTabs<RoutineListFilter> aria-label="Filtro dos agentes rotineiros" options={FILTERS} value={filter} onChange={setFilter} className="w-full" />

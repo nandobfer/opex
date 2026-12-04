@@ -3,6 +3,7 @@ import { DomainError } from "@/lib/api/route"
 import { decryptSecret, encryptSecret, isEncryptedSecret } from "@/lib/crypto/secretBox"
 import { RoutineAgentSecret, type IRoutineAgentSecret } from "@/lib/db/models/RoutineAgent"
 import type { HttpSecretVault } from "@/features/http-request/schemas"
+import { expectedSecretsOf } from "../clone"
 import { MAX_ROUTINE_SECRETS, type RoutineSecretCreateInput, type RoutineSecretUpdateInput } from "../schemas"
 import type { RoutineSecretDto } from "../types"
 import { AcaoAuditoria, loadAgentDoc, messageOf, publishAgentUpdated, routineDb, routineLog } from "./shared"
@@ -54,9 +55,17 @@ async function loadSecret(agentId: string, secretId: string): Promise<SecretDoc>
     return doc
 }
 
+/**
+ * Teto de `MAX_ROUTINE_SECRETS` cadastrados por agente (OPE-130). Um nome pendente do clone ou da importação (OPE-257)
+ * sempre pode ser preenchido, mesmo com o teto ocupado: o dono consegue cadastrar todos os nomes que o clone ou o arquivo
+ * trouxeram. O arquivo leva todos os nomes já gravados (sem teto), então o cadastro não precisa limitar o conjunto.
+ */
+const LIMIT = () => new DomainError(409, `No máximo ${MAX_ROUTINE_SECRETS} segredos por agente`, "ROUTINE_SECRET_LIMIT")
+
 export async function createRoutineSecret(agentId: string, input: RoutineSecretCreateInput, actorId: string): Promise<RoutineSecretDto> {
     const agent = await loadAgentDoc(agentId)
-    if ((await RoutineAgentSecret.countDocuments({ agentId: agent._id })) >= MAX_ROUTINE_SECRETS) throw new DomainError(409, `No máximo ${MAX_ROUTINE_SECRETS} segredos por agente`, "ROUTINE_SECRET_LIMIT")
+    const pending = expectedSecretsOf(agent).includes(input.name)
+    if (!pending && (await RoutineAgentSecret.countDocuments({ agentId: agent._id })) >= MAX_ROUTINE_SECRETS) throw LIMIT()
     if (await RoutineAgentSecret.findOne({ agentId: agent._id, name: input.name }).lean()) throw NAME_TAKEN()
     let doc: SecretDoc
     try {
@@ -75,15 +84,26 @@ export async function updateRoutineSecret(agentId: string, secretId: string, inp
     const agent = await loadAgentDoc(agentId)
     const before = await loadSecret(String(agent._id), secretId)
     if (input.name !== before.name && (await RoutineAgentSecret.findOne({ agentId: agent._id, name: input.name }).lean())) throw NAME_TAKEN()
+    // Renomear um pendente preenchido para um nome fora dos pendentes equivale a cadastrar esse nome (o pendente volta a
+    // faltar): vale o mesmo teto do cadastro, contando os outros segredos. Trocar o valor ou a descrição, ou renomear
+    // entre nomes que não são pendentes, segue livre como antes.
+    const expected = expectedSecretsOf(agent)
+    if (input.name !== before.name && expected.includes(before.name) && !expected.includes(input.name)) {
+        if ((await RoutineAgentSecret.countDocuments({ agentId: agent._id, _id: { $ne: before._id } })) >= MAX_ROUTINE_SECRETS) throw LIMIT()
+    }
     const set: Record<string, unknown> = { name: input.name, description: input.description, allowedHosts: input.allowedHosts }
     // Valor vazio mantém o atual.
     if (input.value) set.value = encryptSecret(input.value)
+    // A gravação só vale sobre o nome que fundamentou as checagens: se outra edição renomeou o segredo nesse meio-tempo,
+    // nada é gravado e o dono recarrega (uma renomeação concorrente não desfaz o preenchimento de um pendente).
+    let result: { matchedCount: number }
     try {
-        await RoutineAgentSecret.updateOne({ _id: before._id }, { $set: set })
+        result = await RoutineAgentSecret.updateOne({ _id: before._id, name: before.name }, { $set: set })
     } catch (error) {
         if (isDuplicateKey(error)) throw NAME_TAKEN()
         throw error
     }
+    if (result.matchedCount === 0) throw new DomainError(409, "O segredo foi alterado em outra edição: recarregue e tente de novo", "ROUTINE_SECRET_CHANGED")
     await audit(actorId, secretId, AcaoAuditoria.ATUALIZAR, { antes: auditView(before), depois: { ...auditView(input), valorTrocado: Boolean(input.value) } }, agentId)
     await publishAgentUpdated(agentId)
     return toSecretDto(await loadSecret(String(agent._id), secretId))

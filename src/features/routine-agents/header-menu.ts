@@ -1,4 +1,4 @@
-import { Copy, MessageSquare, Pause, Play } from "lucide-react"
+import { Copy, Download, MessageSquare, Pause, Play } from "lucide-react"
 import type { ActionsMenuItem } from "@/components/ui/actions-menu"
 import { CLONE_NAME_PENDING_REASON } from "./clone"
 
@@ -10,6 +10,7 @@ export interface RoutineHeaderMenuInput {
     chatDisabledReason: string | null
     runDisabledReason: string | null
     onClone: () => void
+    onExport: () => void
     onTogglePause: () => void
     onChat: () => void
     onRun: () => void
@@ -17,12 +18,13 @@ export interface RoutineHeaderMenuInput {
 
 /**
  * Itens do menu "⋯" da página do agente rotineiro (OPE-254), na ordem da linha de botões depois do Configurar:
- * Clonar, Pausar/Retomar, Conversar e Executar agora. A ação desligada leva o motivo, que aparece no menu.
+ * Clonar, Exportar (OPE-257), Pausar/Retomar, Conversar e Executar agora. A ação desligada leva o motivo, que aparece no menu.
  */
 export function routineHeaderMenuItems(input: RoutineHeaderMenuInput): ActionsMenuItem[] {
-    const cloneReason = input.name ? null : CLONE_NAME_PENDING_REASON
+    const nameReason = input.name ? null : CLONE_NAME_PENDING_REASON
     return [
-        { key: "clone", label: "Clonar", icon: Copy, onSelect: input.onClone, disabled: Boolean(cloneReason), reason: cloneReason },
+        { key: "clone", label: "Clonar", icon: Copy, onSelect: input.onClone, disabled: Boolean(nameReason), reason: nameReason },
+        { key: "export", label: "Exportar", icon: Download, onSelect: input.onExport, disabled: Boolean(nameReason), reason: nameReason },
         ...(input.pause
             ? [{ key: "pause", label: input.pause.paused ? "Retomar" : "Pausar", icon: input.pause.paused ? Play : Pause, onSelect: input.onTogglePause, disabled: input.pause.pending }]
             : []),

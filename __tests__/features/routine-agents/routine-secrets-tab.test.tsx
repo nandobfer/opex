@@ -31,7 +31,7 @@ afterEach(() => cleanup())
 
 describe('aba Segredos', () => {
   it('OPE-252: no clone, lista os segredos a preencher e "Preencher" abre o cadastro com o nome', async () => {
-    render(<RoutineSecretsTab agentId="a1" missingSecrets={['LINKEDIN_TOKEN']} clonedFrom="Garimpeiro" />)
+    render(<RoutineSecretsTab agentId="a1" missingSecrets={['LINKEDIN_TOKEN']} origin={{ kind: 'clone', name: 'Garimpeiro' }} />)
     expect(screen.getByTestId('routine-missing-secrets').textContent).toContain('LINKEDIN_TOKEN')
     fireEvent.click(screen.getByRole('button', { name: 'Preencher LINKEDIN_TOKEN' }))
     expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('LINKEDIN_TOKEN')
@@ -39,6 +39,22 @@ describe('aba Segredos', () => {
     fireEvent.click(screen.getByRole('button', { name: /Criar segredo/ }))
     await waitFor(() => expect(mocks.save).toHaveBeenCalled())
     expect(mocks.save.mock.calls[0]![0]).toMatchObject({ id: null, input: { name: 'LINKEDIN_TOKEN', value: 'segredo' } })
+  })
+
+  it('OPE-257: acima de 50 segredos (pendentes de um arquivo grande preenchidos), a lista é virtualizada', () => {
+    mocks.secrets = Array.from({ length: 101 }, (_, index) => ({ ...SECRET, id: `s${index}`, name: `TOKEN_${index}` }))
+    render(<RoutineSecretsTab agentId="a1" />)
+    const list = screen.getByRole('list', { name: 'Segredos do agente' })
+    expect(list.getAttribute('data-virtualized')).toBe('true')
+    expect(list.querySelectorAll('[role="listitem"]').length).toBeLessThan(101)
+  })
+
+  it('até 50 segredos, a lista anima as linhas sem virtualizar', () => {
+    mocks.secrets = Array.from({ length: 3 }, (_, index) => ({ ...SECRET, id: `s${index}`, name: `TOKEN_${index}` }))
+    render(<RoutineSecretsTab agentId="a1" />)
+    const list = screen.getByRole('list', { name: 'Segredos do agente' })
+    expect(list.hasAttribute('data-virtualized')).toBe(false)
+    expect(list.querySelectorAll('li')).toHaveLength(3)
   })
 
   it('OPE-252: sem segredos pendentes, nenhum aviso', () => {

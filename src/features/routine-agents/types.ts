@@ -62,7 +62,9 @@ export interface RoutineAgentDto {
     activeRuns: number
     /** Agente de origem quando este é um clone (OPE-252). */
     clonedFrom: { id: string; name: string; manualWhilePaused: boolean } | null
-    /** Nomes dos segredos do original que ainda faltam cadastrar neste clone (OPE-252; nunca valores). */
+    /** Origem quando este agente foi importado de um arquivo JSON (OPE-257): o nome no arquivo. */
+    importedFrom: { name: string; manualWhilePaused: boolean } | null
+    /** Nomes dos segredos do original (clone, OPE-252) ou do arquivo (importado, OPE-257) que ainda faltam cadastrar (nunca valores). */
     missingSecrets: string[]
     createdAt: string
     updatedAt: string

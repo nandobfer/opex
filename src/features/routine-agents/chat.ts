@@ -34,9 +34,10 @@ interface AvailabilityAgent {
     engine?: string
     opex?: { provider: string | null }
     clonedFrom?: { manualWhilePaused?: boolean } | null
+    importedFrom?: { manualWhilePaused?: boolean } | null
 }
 
-/** Por que "Executar agora" está desabilitado (`null` = pode executar). O clone recém-criado executa pausado (OPE-252). */
+/** Por que "Executar agora" está desabilitado (`null` = pode executar). O clone (OPE-252) e o importado (OPE-257) recém-criados executam pausados. */
 export function runDisabledReason(agent: AvailabilityAgent): string | null {
     if (agent.status !== "active" && !isCloneManualHold(agent)) return "Retome o agente para executar"
     if (agent.provisioning.status !== "ok") return ROUTINE_PROVISIONING_LABELS[agent.provisioning.status]

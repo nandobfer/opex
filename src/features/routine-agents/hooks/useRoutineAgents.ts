@@ -11,8 +11,9 @@ import { routineKeys } from "./keys"
 
 /** Cadastro dos agentes rotineiros no cliente (OPE-130). */
 
-export function useRoutineAgents(filter: RoutineListFilter = "current") {
+export function useRoutineAgents(filter: RoutineListFilter = "current", enabled = true) {
     return useQuery({
+        enabled,
         queryKey: routineKeys.list(filter),
         queryFn: async () => unwrapApi((await api.get<ApiResponse<RoutineAgentDto[]>>("/routine-agents", { params: filter === "archived" ? { filtro: "arquivados" } : {} })).data),
     })

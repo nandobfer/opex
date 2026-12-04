@@ -63,6 +63,11 @@ export interface IRoutineAgent {
      * nunca são lidos), para avisar o que falta preencher. Ausente/nulo = não é clone.
      */
     clonedFrom?: IRoutineClonedFrom | null
+    /**
+     * Origem da importação em JSON (OPE-257): o nome no arquivo e os NOMES dos segredos que ele lista, para avisar o que
+     * falta preencher. Ausente/nulo = não foi importado.
+     */
+    importedFrom?: IRoutineImportedFrom | null
     createdAt: Date
     updatedAt: Date
 }
@@ -73,6 +78,17 @@ export interface IRoutineClonedFrom {
     secretNames: string[]
     at: Date
     /** Nasce pausado aceitando o disparo manual (OPE-252); some na primeira mudança de status feita pelo dono. */
+    manualWhilePaused?: boolean
+}
+
+export interface IRoutineImportedFrom {
+    /** Nome do agente no arquivo (o criado pode ter ganhado um número). */
+    name: string
+    secretNames: string[]
+    /** `exportedAt` do arquivo, quando informado. */
+    exportedAt: Date | null
+    at: Date
+    /** Nasce pausado aceitando o disparo manual, como o clone; some na primeira mudança de status feita pelo dono. */
     manualWhilePaused?: boolean
 }
 
@@ -99,6 +115,7 @@ const RoutineAgentSchema = new Schema<IRoutineAgent>(
         provisioningInstance: { type: String, default: null },
         provisioningBeatAt: { type: Date, default: null },
         clonedFrom: { type: Schema.Types.Mixed, default: null },
+        importedFrom: { type: Schema.Types.Mixed, default: null },
     },
     { collection: "routine_agents", versionKey: false, timestamps: true, minimize: false },
 )

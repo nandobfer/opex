@@ -54,6 +54,9 @@ vi.mock('@/features/routine-agents/components/editor/RoutineAgentEditor', () => 
   RoutineAgentEditor: ({ open }: { open: boolean }) => (open ? <div role="dialog" aria-label="Editor do agente" /> : null),
 }))
 vi.mock('@/features/routine-agents/components/page/secrets/RoutineSecretsTab', () => ({ RoutineSecretsTab: () => <div>segredos</div> }))
+vi.mock('@/features/routine-agents/components/transfer/RoutineExportDialog', () => ({
+  RoutineExportDialog: ({ open, initialIds }: { open: boolean; initialIds: string[] }) => (open ? <div role="dialog" aria-label="Exportar agentes rotineiros">marcados: {initialIds.join(',')}</div> : null),
+}))
 vi.mock('@/features/routine-agents/components/page/RoutineOverviewTab', () => ({ RoutineOverviewTab: () => <div>visão geral</div> }))
 vi.mock('@/features/routine-agents/hooks/useRoutineMurals', () => ({ useRoutineMurals: () => ({ data: [], isLoading: false, isError: false }) }))
 
@@ -133,7 +136,14 @@ describe('OPE-254: cabeçalho do agente rotineiro com o menu de ações', () => 
   it('o menu traz Configurar e as mesmas ações, na ordem da linha', () => {
     renderPage()
     openMenu()
-    expect(menuItems().map((item) => item.textContent)).toEqual(['Configurar', 'Clonar', 'Pausar', 'Conversar', 'Executar agora'])
+    expect(menuItems().map((item) => item.textContent)).toEqual(['Configurar', 'Clonar', 'Exportar', 'Pausar', 'Conversar', 'Executar agora'])
+  })
+
+  it('OPE-257: Exportar do menu abre o diálogo com este agente já marcado', async () => {
+    renderPage()
+    openMenu()
+    fireEvent.click(menuItem(/Exportar/))
+    expect((await screen.findByRole('dialog', { name: 'Exportar agentes rotineiros' })).textContent).toContain('marcados: Indexador')
   })
 
   it('Configurar abre o editor na própria página (?configurar=1)', async () => {
@@ -232,10 +242,10 @@ describe('OPE-254: cabeçalho do agente rotineiro com o menu de ações', () => 
     expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: /Configurar/ }).getAttribute('href')).toBe('/integracoes/ia?aba=x')
   })
 
-  it('o skeleton tem as 5 ações em linha e o gatilho do menu, com as classes do cabeçalho', () => {
+  it('o skeleton tem as 6 ações em linha (inclui Exportar, OPE-257) e o gatilho do menu, com as classes do cabeçalho', () => {
     render(<RoutineAgentPageSkeleton />)
     const row = screen.getByTestId('routine-page-actions-skeleton')
-    expect(row.children).toHaveLength(5)
+    expect(row.children).toHaveLength(6)
     for (const name of classesOf(AGENT_HEADER_INLINE_ACTIONS)) expect(row.classList.contains(name)).toBe(true)
     const trigger = screen.getByTestId('routine-page-menu-skeleton')
     for (const name of classesOf(AGENT_HEADER_MENU_TRIGGER)) expect(trigger.classList.contains(name)).toBe(true)
@@ -243,16 +253,17 @@ describe('OPE-254: cabeçalho do agente rotineiro com o menu de ações', () => 
 })
 
 describe('OPE-254: itens do menu (função pura)', () => {
-  const base = { name: 'Indexador', pause: { paused: false, pending: false }, chatDisabledReason: null, runDisabledReason: null, onClone: vi.fn(), onTogglePause: vi.fn(), onChat: vi.fn(), onRun: vi.fn() }
+  const base = { name: 'Indexador', pause: { paused: false, pending: false }, chatDisabledReason: null, runDisabledReason: null, onClone: vi.fn(), onExport: vi.fn(), onTogglePause: vi.fn(), onChat: vi.fn(), onRun: vi.fn() }
 
   it('agente arquivado não tem Pausar/Retomar', () => {
-    expect(routineHeaderMenuItems({ ...base, pause: null }).map((item) => item.key)).toEqual(['clone', 'chat', 'run'])
+    expect(routineHeaderMenuItems({ ...base, pause: null }).map((item) => item.key)).toEqual(['clone', 'export', 'chat', 'run'])
   })
 
   it('motivos vêm de cada regra; pendente desliga Pausar sem motivo', () => {
     const items = routineHeaderMenuItems({ ...base, name: '', pause: { paused: true, pending: true }, chatDisabledReason: 'c', runDisabledReason: 'r' })
     expect(items.map((item) => [item.label, item.disabled, item.reason ?? null])).toEqual([
       ['Clonar', true, CLONE_NAME_PENDING_REASON],
+      ['Exportar', true, CLONE_NAME_PENDING_REASON],
       ['Retomar', true, null],
       ['Conversar', true, 'c'],
       ['Executar agora', true, 'r'],
