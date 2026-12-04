@@ -1,12 +1,12 @@
 "use client"
 
-import { useMemo, useRef, useState } from "react"
+import { useMemo, useState } from "react"
 import { toast } from "sonner"
 import { apiErrorMessage } from "@/lib/api"
 import { OPENCODE_RENEW_DEFERRED_MESSAGE } from "../constants"
-import { isSelectable, parseExportJson, summarizeImport, type ImportParseIssue } from "../import-logic"
+import { useJsonImportSource } from "@/components/ui/json-import/useJsonImportSource"
+import { isSelectable, parseExportJson, summarizeImport } from "../import-logic"
 import type { ExportedCredential, OpencodeImportItemDto, OpencodeImportResultDto } from "../types"
-import type { ImportSource } from "../components/ImportSourceStep"
 import { importFailureResult, useImportOpencodeAccounts, usePreviewOpencodeImport } from "./useOpencodeAccountsTransfer"
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
@@ -42,11 +42,6 @@ export function importSuccessMessage(result: OpencodeImportResultDto): { kind: "
 export function useImportAccountsFlow(onClose: () => void) {
     const preview = usePreviewOpencodeImport()
     const importing = useImportOpencodeAccounts()
-    const [source, setSource] = useState<ImportSource>("file")
-    const [text, setText] = useState("")
-    const [fileName, setFileName] = useState<string | null>(null)
-    const [errors, setErrors] = useState<ImportParseIssue[]>([])
-    const [empty, setEmpty] = useState(false)
     const [entries, setEntries] = useState<ExportedCredential[]>([])
     const [items, setItems] = useState<OpencodeImportItemDto[] | null>(null)
     const [selected, setSelected] = useState<ReadonlySet<number>>(new Set())
@@ -57,19 +52,33 @@ export function useImportAccountsFlow(onClose: () => void) {
     const summary = useMemo(() => summarizeImport(items ?? [], selected), [items, selected])
     const renewing = useMemo(() => (items ?? []).filter((item) => item.renewable && selected.has(item.key) && renew.has(item.key) && isSelectable(item.status)).length, [items, selected, renew])
 
-    // Geração da leitura: fechar, voltar ou ler de novo descarta a leitura de arquivo e a pré-visualização em andamento
-    // (o `reset()` do TanStack Query não cancela os callbacks passados ao `mutate`).
-    const generation = useRef(0)
-    const nextGeneration = () => ++generation.current
-    const isCurrent = (id: number) => generation.current === id
+    // Geração da leitura (no `useJsonImportSource`): fechar, voltar ou ler de novo descarta a leitura de arquivo e a
+    // pré-visualização em andamento (o `reset()` do TanStack Query não cancela os callbacks passados ao `mutate`).
+    const input = useJsonImportSource({
+        onRead: (raw, id) => {
+            const parsed = parseExportJson(raw)
+            if (!parsed.ok) return input.setErrors(parsed.errors)
+            input.setErrors([])
+            if (parsed.entries.length === 0) return input.setEmpty(true)
+            preview.mutate(parsed.entries, {
+                onSuccess: (result) => {
+                    if (!input.isCurrent(id)) return
+                    setEntries(parsed.entries)
+                    setItems(result)
+                    setSelected(new Set())
+                    setRenewKeys(new Set())
+                    setConfirmed(false)
+                    setFailure(null)
+                },
+                onError: (error) => {
+                    if (input.isCurrent(id)) input.setErrors([{ path: "", message: apiErrorMessage(error, "Não foi possível comparar as contas com o OpenCode") }])
+                },
+            })
+        },
+    })
 
     const resetAll = () => {
-        nextGeneration()
-        setSource("file")
-        setText("")
-        setFileName(null)
-        setErrors([])
-        setEmpty(false)
+        input.reset()
         setEntries([])
         setItems(null)
         setSelected(new Set())
@@ -78,49 +87,6 @@ export function useImportAccountsFlow(onClose: () => void) {
         setFailure(null)
         preview.reset()
         importing.reset()
-    }
-
-    const read = (raw: string) => {
-        setEmpty(false)
-        const parsed = parseExportJson(raw)
-        if (!parsed.ok) return setErrors(parsed.errors)
-        setErrors([])
-        if (parsed.entries.length === 0) return setEmpty(true)
-        const id = nextGeneration()
-        preview.mutate(parsed.entries, {
-            onSuccess: (result) => {
-                if (!isCurrent(id)) return
-                setEntries(parsed.entries)
-                setItems(result)
-                setSelected(new Set())
-                setRenewKeys(new Set())
-                setConfirmed(false)
-                setFailure(null)
-            },
-            onError: (error) => {
-                if (isCurrent(id)) setErrors([{ path: "", message: apiErrorMessage(error, "Não foi possível comparar as contas com o OpenCode") }])
-            },
-        })
-    }
-
-    const readFile = async (file: File) => {
-        const id = nextGeneration()
-        setFileName(file.name)
-        // O arquivo novo substitui o anterior: some o estado vazio, os erros e o texto lido antes.
-        setEmpty(false)
-        setErrors([])
-        setText("")
-        if (!/\.json$/i.test(file.name) && file.type !== "application/json") return setErrors([{ path: "", message: "Envie um arquivo .json, como o gerado pelo Exportar" }])
-        let content: string
-        try {
-            content = await file.text()
-        } catch {
-            if (isCurrent(id)) setErrors([{ path: "", message: "Não foi possível ler o arquivo" }])
-            return
-        }
-        if (!isCurrent(id)) return
-        setText(content)
-        read(content)
     }
 
     const selectableKeys = (items ?? []).filter((item) => isSelectable(item.status)).map((item) => item.key)
@@ -162,21 +128,13 @@ export function useImportAccountsFlow(onClose: () => void) {
 
     return {
         step: items ? ("review" as const) : ("source" as const),
-        source,
-        setSource: (next: ImportSource) => {
-            setSource(next)
-            setErrors([])
-            setEmpty(false)
-        },
-        text,
-        setText: (next: string) => {
-            setText(next)
-            setErrors([])
-            setEmpty(false)
-        },
-        fileName,
-        errors,
-        empty,
+        source: input.source,
+        setSource: input.setSource,
+        text: input.text,
+        setText: input.setText,
+        fileName: input.fileName,
+        errors: input.errors,
+        empty: input.empty,
         items: items ?? [],
         selected,
         renew,
@@ -187,14 +145,14 @@ export function useImportAccountsFlow(onClose: () => void) {
         failure,
         previewing: preview.isPending,
         importing: importing.isPending,
-        read: () => read(text),
-        readFile: (file: File) => void readFile(file),
+        read: input.read,
+        readFile: input.readFile,
         toggleSelected,
         setRenew,
         selectAll: () => setSelected(new Set(selectableKeys)),
         clearSelection: () => setSelected(new Set()),
         back: () => {
-            nextGeneration()
+            input.nextGeneration()
             setItems(null)
             setFailure(null)
             setConfirmed(false)

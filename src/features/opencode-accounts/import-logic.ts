@@ -1,57 +1,26 @@
 import type { CredentialEntry } from "@opencode/client"
 import { format, formatDistanceStrict } from "date-fns"
 import { ptBR } from "date-fns/locale"
+import { formatIssuePath, parseJsonText, type ImportParseIssue } from "@/lib/json-import"
 import { OPENCODE_METHOD_KIND_LABELS } from "./constants"
 import { exportFileSchema, type ExportedCredential, type OpencodeImportItemDto, type OpencodeImportStatus } from "./types"
 
 /**
  * Regras puras do Exportar / Importar das contas do OpenCode (OPE-237): leitura do JSON do `opencode auth export`,
  * comparação com o cofre atual e o resumo da importação. O valor das credenciais só é comparado aqui (no servidor);
- * o DTO da pré-visualização nunca o carrega.
+ * o DTO da pré-visualização nunca o carrega. A leitura do JSON (sintaxe e caminhos) é a compartilhada de
+ * `@/lib/json-import` (OPE-257), reexportada aqui para quem já importava daqui.
  */
 
-export interface ImportParseIssue {
-    path: string
-    message: string
-}
+export { describeJsonSyntaxError, formatIssuePath, type ImportParseIssue } from "@/lib/json-import"
 
 export type ParseExportResult = { ok: true; entries: ExportedCredential[] } | { ok: false; errors: ImportParseIssue[] }
 
-/** `[3].value.key` a partir do caminho do Zod. */
-export function formatIssuePath(path: readonly PropertyKey[]): string {
-    return path.map((part, index) => (typeof part === "number" ? `[${part}]` : `${index === 0 ? "" : "."}${String(part)}`)).join("")
-}
-
-/** Linha e coluna (1-based) de uma posição do texto. */
-function lineColumn(text: string, position: number): { line: number; column: number } {
-    const before = text.slice(0, position).split("\n")
-    return { line: before.length, column: (before.at(-1)?.length ?? 0) + 1 }
-}
-
-/** Mensagem em pt-BR para o `SyntaxError` do `JSON.parse`, com linha e coluna quando o motor informa. */
-export function describeJsonSyntaxError(text: string, error: unknown): string {
-    const message = error instanceof Error ? error.message : ""
-    const lineMatch = /line (\d+) column (\d+)/i.exec(message)
-    if (lineMatch) return `JSON inválido na linha ${lineMatch[1]}, coluna ${lineMatch[2]}`
-    const positionMatch = /position (\d+)/i.exec(message)
-    if (positionMatch) {
-        const { line, column } = lineColumn(text, Number(positionMatch[1]))
-        return `JSON inválido na linha ${line}, coluna ${column}`
-    }
-    if (/end of (JSON )?input|Unterminated/i.test(message)) return "JSON incompleto: o texto termina antes de fechar a lista ou um objeto"
-    return "JSON inválido: confira se o texto é o mesmo gerado pelo Exportar ou pelo opencode auth export"
-}
-
 /** Lê o texto (arquivo ou colado) como o JSON do `opencode auth export`. Array vazio é válido (lista vazia). */
 export function parseExportJson(text: string): ParseExportResult {
-    if (text.trim() === "") return { ok: false, errors: [{ path: "", message: "Cole o JSON ou envie um arquivo .json" }] }
-    let raw: unknown
-    try {
-        raw = JSON.parse(text)
-    } catch (error) {
-        return { ok: false, errors: [{ path: "", message: describeJsonSyntaxError(text, error) }] }
-    }
-    const parsed = exportFileSchema.safeParse(raw)
+    const read = parseJsonText(text)
+    if (!read.ok) return read
+    const parsed = exportFileSchema.safeParse(read.value)
     if (!parsed.success) return { ok: false, errors: parsed.error.issues.slice(0, 20).map((issue) => ({ path: formatIssuePath(issue.path), message: issue.message })) }
     return { ok: true, entries: parsed.data }
 }
