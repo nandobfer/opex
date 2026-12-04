@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MuralAccessError, diffAccess, reorderPositions, sortByTabOrder, tabOrderOf } from '@/features/routine-agents/murals/access'
+import { MuralAccessError, diffAccess, muralEditPatch, reorderPositions, sortByTabOrder, tabOrderOf } from '@/features/routine-agents/murals/access'
 import { appearedToast, goneToast, muralListChanges } from '@/features/routine-agents/murals/list-changes'
 import { muralAuthorPhrase } from '@/features/routine-agents/murals/author-label'
 import { muralAgentIdsSchema, muralOwnerFormSchema } from '@/features/routine-agents/murals/schemas'
@@ -25,6 +25,15 @@ describe('diffAccess', () => {
     expect(muralAgentIdsSchema.safeParse([]).success).toBe(false)
     expect(muralAgentIdsSchema.safeParse([A, A]).success).toBe(false)
     expect(muralOwnerFormSchema.safeParse({ nome: 'Candidaturas', descricao: '', agentIds: [A] }).success).toBe(true)
+  })
+})
+
+describe('muralEditPatch (só o que mudou desde a abertura)', () => {
+  const initial = { nome: 'Candidaturas', descricao: 'Kanban', agentIds: [A, B] }
+  it('nome só: sem agentes; acesso alterado leva o acesso visto; nada mudou: null', () => {
+    expect(muralEditPatch(initial, { ...initial, nome: 'Novo' })).toEqual({ nome: 'Novo' })
+    expect(muralEditPatch(initial, { ...initial, agentIds: [B, A] })).toBeNull()
+    expect(muralEditPatch(initial, { ...initial, agentIds: [A] })).toEqual({ agentIds: [A], agentIdsEsperados: [A, B] })
   })
 })
 

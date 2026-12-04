@@ -12,7 +12,8 @@ import type { MuralOwnerFormInput } from "../../../murals/schemas"
 import type { MuralSummaryDto } from "../../../murals/types"
 import type { RoutineAgentDto } from "../../../types"
 import { useRoutineAgents } from "../../../hooks/useRoutineAgents"
-import { useCreateRoutineMural, useDeleteRoutineMural, useReorderRoutineMurals, useRoutineMurals, useUpdateRoutineMural } from "../../../hooks/useRoutineMurals"
+import { isAccessChanged, useCreateRoutineMural, useDeleteRoutineMural, useReorderRoutineMurals, useRoutineMurals, useUpdateRoutineMural, type MuralOwnerPatch } from "../../../hooks/useRoutineMurals"
+import { muralEditPatch } from "../../../murals/access"
 import type { RoutineAgentOption } from "../../RoutineAgentPicker"
 import { MuralForm } from "./MuralForm"
 import { MuralRow, type MuralRowPanel } from "./MuralRow"
@@ -41,16 +42,22 @@ export function RoutineMuralsSection({ agent }: { agent: Pick<RoutineAgentDto, "
     const reorder = useReorderRoutineMurals(agent.id)
     const [creating, setCreating] = useState(false)
     const [panel, setPanel] = useState<{ id: string; panel: MuralRowPanel } | null>(null)
-    const [deleting, setDeleting] = useState<MuralSummaryDto | null>(null)
-    const [leaving, setLeaving] = useState<{ mural: MuralSummaryDto; values: MuralOwnerFormInput } | null>(null)
+    const [deletingId, setDeletingId] = useState<string | null>(null)
+    const [leaving, setLeaving] = useState<{ mural: MuralSummaryDto; patch: MuralOwnerPatch } | null>(null)
     const list = useMemo(() => murals.data ?? [], [murals.data])
+    // O diálogo de exclusão lê o mural da lista atual: se o acesso mudar, a contagem acompanha.
+    const deleting = deletingId ? (list.find((mural) => mural.id === deletingId) ?? null) : null
     const options = useMemo(() => muralAgentOptions(agents.data ?? [{ id: agent.id, title: agent.title, status: "active" }], list), [agents.data, agent.id, agent.title, list])
 
-    const save = (mural: MuralSummaryDto, values: MuralOwnerFormInput) => update.mutate({ muralId: mural.id, input: values }, { onSuccess: () => setPanel(null) })
-    const submitEdit = (mural: MuralSummaryDto, values: MuralOwnerFormInput) => {
+    // Só o que mudou desde a abertura do formulário; com acesso, o acesso visto (o servidor recusa se mudou em outra sessão,
+    // e o rascunho fica aberto para o dono conferir).
+    const save = (mural: MuralSummaryDto, patch: MuralOwnerPatch) => update.mutate({ muralId: mural.id, input: patch }, { onSuccess: () => setPanel(null) })
+    const submitEdit = (mural: MuralSummaryDto, values: MuralOwnerFormInput, initial: MuralOwnerFormInput) => {
+        const patch = muralEditPatch(initial, values)
+        if (!patch) return setPanel(null)
         // Tirar o próprio agente da tela: confirma antes (o mural sai daqui e continua nos outros).
-        if (!values.agentIds.includes(agent.id)) setLeaving({ mural, values })
-        else save(mural, values)
+        if (patch.agentIds && !patch.agentIds.includes(agent.id) && initial.agentIds.includes(agent.id)) setLeaving({ mural, patch })
+        else save(mural, patch)
     }
     const newForm = (
         <MuralForm idPrefix="mural-new" initial={{ nome: "", descricao: "", agentIds: [agent.id] }} agents={options} pending={create.isPending} submitLabel="Criar mural" onSubmit={(values) => create.mutate(values, { onSuccess: () => setCreating(false) })} onCancel={() => setCreating(false)} />
@@ -108,31 +115,38 @@ export function RoutineMuralsSection({ agent }: { agent: Pick<RoutineAgentDto, "
                             agents={options}
                             pending={update.isPending}
                             onPanel={(next) => setPanel(next ? { id: mural.id, panel: next } : null)}
-                            onSave={(values) => submitEdit(mural, values)}
-                            onDelete={() => setDeleting(mural)}
+                            onSave={(values, initial) => submitEdit(mural, values, initial)}
+                            onDelete={() => setDeletingId(mural.id)}
                         />
                     )}
                 />
             )}
             <ConfirmDialog
                 open={deleting !== null}
-                onOpenChange={(open) => !open && setDeleting(null)}
+                onOpenChange={(open) => !open && setDeletingId(null)}
                 title={`Excluir o mural "${deleting?.name ?? ""}"?`}
                 description={`Ele some ${deleting && deleting.access.length === 1 ? "de 1 agente" : `de ${deleting?.access.length ?? 0} agentes`}, e os dados, os erros e o histórico do layout são apagados. Não dá para desfazer.`}
                 items={deleting?.access.map((item) => item.name) ?? []}
                 confirmLabel="Excluir mural"
                 variant="destructive"
                 pending={remove.isPending}
-                onConfirm={() => deleting && remove.mutate(deleting.id, { onSettled: () => setDeleting(null) })}
+                onConfirm={() =>
+                    deleting &&
+                    remove.mutate(
+                        { muralId: deleting.id, agentIdsEsperados: deleting.access.map((item) => item.agentId) },
+                        // Acesso mudou: o diálogo continua aberto, com a contagem atualizada pela lista relida.
+                        { onSuccess: () => setDeletingId(null), onError: (error) => !isAccessChanged(error) && setDeletingId(null) },
+                    )
+                }
             />
             <ConfirmDialog
                 open={leaving !== null}
                 onOpenChange={(open) => !open && setLeaving(null)}
                 title={`Tirar o mural "${leaving?.mural.name ?? ""}" deste agente?`}
-                description={`O mural sai das abas de ${agent.title} e do catálogo dele a partir da próxima execução. Ele continua nos outros agentes com acesso${leaving ? ` (${leaving.values.agentIds.length})` : ""}.`}
+                description={`O mural sai das abas de ${agent.title} e do catálogo dele a partir da próxima execução. Ele continua nos outros agentes com acesso${leaving?.patch.agentIds ? ` (${leaving.patch.agentIds.length})` : ""}.`}
                 confirmLabel="Tirar deste agente"
                 pending={update.isPending}
-                onConfirm={() => leaving && update.mutate({ muralId: leaving.mural.id, input: leaving.values }, { onSettled: () => setLeaving(null), onSuccess: () => setPanel(null) })}
+                onConfirm={() => leaving && update.mutate({ muralId: leaving.mural.id, input: leaving.patch }, { onSettled: () => setLeaving(null), onSuccess: () => setPanel(null) })}
             />
         </div>
     )

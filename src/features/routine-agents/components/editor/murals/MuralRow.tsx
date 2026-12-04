@@ -40,7 +40,7 @@ export function MuralRow({
     agents: RoutineAgentOption[]
     pending: boolean
     onPanel: (panel: MuralRowPanel) => void
-    onSave: (values: MuralOwnerFormInput) => void
+    onSave: (values: MuralOwnerFormInput, initial: MuralOwnerFormInput) => void
     onDelete: () => void
 }) {
     const reduced = useReducedMotion()

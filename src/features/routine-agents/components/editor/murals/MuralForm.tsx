@@ -1,5 +1,6 @@
 "use client"
 
+import { useState } from "react"
 import { Controller, useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { Button } from "@/components/ui/button"
@@ -28,13 +29,16 @@ export function MuralForm({
     agents: RoutineAgentOption[]
     pending: boolean
     submitLabel: string
-    onSubmit: (values: MuralOwnerFormInput) => void
+    /** Recebe também os valores vistos ao abrir (para enviar só o que mudou). */
+    onSubmit: (values: MuralOwnerFormInput, initial: MuralOwnerFormInput) => void
     onCancel: () => void
 }) {
-    const form = useForm<MuralOwnerFormInput>({ resolver: zodResolver(muralOwnerFormSchema), mode: "onChange", defaultValues: initial })
+    // Retrato do momento em que o formulário abriu (o tempo real pode trocar `initial` depois).
+    const [opened] = useState(initial)
+    const form = useForm<MuralOwnerFormInput>({ resolver: zodResolver(muralOwnerFormSchema), mode: "onChange", defaultValues: opened })
     const errors = form.formState.errors
     return (
-        <form className="space-y-4" onSubmit={form.handleSubmit(onSubmit)} aria-label={submitLabel}>
+        <form className="space-y-4" onSubmit={form.handleSubmit((values) => onSubmit(values, opened))} aria-label={submitLabel}>
             <div className={FORM_GRID}>
                 <Field id={`${idPrefix}-name`} label="Nome (rótulo da aba)" error={errors.nome?.message}>
                     <Input id={`${idPrefix}-name`} placeholder="Ex.: Candidaturas" autoFocus {...form.register("nome")} />

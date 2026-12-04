@@ -35,6 +35,26 @@ export function sortByTabOrder<T extends { _id: unknown; order?: number | null; 
     return [...docs].sort((a, b) => tabOrderOf(a, agentId) - tabOrderOf(b, agentId) || (String(a._id) < String(b._id) ? -1 : 1))
 }
 
+/**
+ * O que mudou na edição de um mural pelo dono (OPE-256): só os campos alterados em relação ao que ele viu ao abrir; com
+ * acesso alterado, vai junto o acesso visto (`agentIdsEsperados`), para o servidor recusar se ele mudou em outra sessão.
+ * Sem mudança, `null`.
+ */
+export function muralEditPatch(
+    initial: { nome: string; descricao: string; agentIds: readonly string[] },
+    values: { nome: string; descricao: string; agentIds: readonly string[] },
+): { nome?: string; descricao?: string; agentIds?: string[]; agentIdsEsperados?: string[] } | null {
+    const patch: { nome?: string; descricao?: string; agentIds?: string[]; agentIdsEsperados?: string[] } = {}
+    if (values.nome.trim() !== initial.nome.trim()) patch.nome = values.nome
+    if (values.descricao.trim() !== initial.descricao.trim()) patch.descricao = values.descricao
+    const before = new Set(initial.agentIds)
+    if (values.agentIds.length !== before.size || values.agentIds.some((id) => !before.has(id))) {
+        patch.agentIds = [...values.agentIds]
+        patch.agentIdsEsperados = [...initial.agentIds]
+    }
+    return Object.keys(patch).length ? patch : null
+}
+
 /** Posições novas de um agente a partir da lista de ids na ordem nova (só os murais que o agente vê). */
 export function reorderPositions(visible: readonly string[], ids: readonly string[]): Record<string, number> | null {
     const set = new Set(visible)

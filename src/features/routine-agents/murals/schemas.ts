@@ -38,9 +38,19 @@ export type MuralOwnerFormInput = z.infer<typeof muralOwnerFormSchema>
 
 /** Editar pelo dono: nome, descrição e agentes com acesso (só os informados). */
 export const muralOwnerUpdateSchema = z
-    .object({ nome: muralNameSchema.optional(), descricao: muralDescriptionSchema.optional(), agentIds: muralAgentIdsSchema.optional(), revisaoEsperada: z.number().int().min(0).optional() })
+    .object({
+        nome: muralNameSchema.optional(),
+        descricao: muralDescriptionSchema.optional(),
+        agentIds: muralAgentIdsSchema.optional(),
+        /** Acesso visto ao abrir a edição: diferente do atual → 409 `MURAL_ACCESS_CHANGED` (não repõe uma lista antiga). */
+        agentIdsEsperados: z.array(objectId).max(MURAL_MAX_AGENTS).optional(),
+        revisaoEsperada: z.number().int().min(0).optional(),
+    })
     .refine((value) => value.nome !== undefined || value.descricao !== undefined || value.agentIds !== undefined, "Informe o nome, a descrição ou os agentes")
 export type MuralOwnerUpdateInput = z.infer<typeof muralOwnerUpdateSchema>
+
+/** Excluir pelo dono: o acesso que ele confirmou (diferente do atual → 409 `MURAL_ACCESS_CHANGED`, confirma de novo). */
+export const muralDeleteSchema = z.object({ agentIdsEsperados: z.array(objectId).max(MURAL_MAX_AGENTS).optional() })
 
 /** Ordem das abas de um agente (ids na ordem nova). */
 export const muralReorderSchema = z.object({ ids: z.array(objectId).min(1).max(MURAL_MAX_PER_AGENT) })

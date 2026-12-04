@@ -130,7 +130,16 @@ describe('lista', () => {
     await screen.findByText('Tirar o mural "Candidaturas" deste agente?')
     expect(mocks.update).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Tirar deste agente' }))
-    expect(mocks.update).toHaveBeenCalledWith({ muralId: M1, input: { nome: 'Candidaturas', descricao: 'Kanban das candidaturas', agentIds: [B] } }, expect.anything())
+    expect(mocks.update).toHaveBeenCalledWith({ muralId: M1, input: { agentIds: [B], agentIdsEsperados: [A, B] } }, expect.anything())
+  })
+
+  it('revisão adversarial F3: mudar só o nome envia só o nome (não repõe a lista de agentes vista ao abrir)', async () => {
+    mocks.murals.data = [mural()]
+    render(<RoutineMuralsSection agent={agent} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Editar o mural Candidaturas' }))
+    fireEvent.change(screen.getByLabelText('Nome (rótulo da aba)'), { target: { value: 'Kanban' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar mural' }))
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith({ muralId: M1, input: { nome: 'Kanban' } }, expect.anything()))
   })
 
   it('excluir pede confirmação dizendo quantos agentes perdem o mural', async () => {
@@ -139,7 +148,7 @@ describe('lista', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Excluir o mural Candidaturas' }))
     expect((await screen.findByText(/Ele some de 2 agentes/)).textContent).toContain('histórico do layout')
     fireEvent.click(screen.getByRole('button', { name: 'Excluir mural' }))
-    expect(mocks.remove).toHaveBeenCalledWith(M1, expect.anything())
+    expect(mocks.remove).toHaveBeenCalledWith({ muralId: M1, agentIdsEsperados: [A, B] }, expect.anything())
   })
 
   it('histórico: voltar a uma versão pede confirmação', async () => {

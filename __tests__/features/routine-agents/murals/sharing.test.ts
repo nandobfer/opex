@@ -16,6 +16,8 @@ const holder = vi.hoisted(() => ({
   slots: null as unknown as ReturnType<typeof import('../../../helpers/mural-slots').muralSlotModel>,
   audit: [] as { acao: string; entidade: string; entidadeId: string; userId: string; antes?: Record<string, unknown>; depois?: Record<string, unknown> }[],
   events: [] as { event: string; payload: Record<string, unknown> }[],
+  /** Versões do histórico já consultáveis no instante de cada evento de layout. */
+  revisionsAtLayoutEvent: [] as number[][],
 }))
 
 vi.mock('@/lib/db', () => ({
@@ -23,7 +25,12 @@ vi.mock('@/lib/db', () => ({
   recordAudit: async (input: (typeof holder.audit)[number]) => void holder.audit.push(input),
   AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR' },
 }))
-vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: async (event: string, payload: Record<string, unknown>) => void holder.events.push({ event, payload }) }))
+vi.mock('@/lib/pusher/channels', () => ({
+  publishAppEvent: async (event: string, payload: Record<string, unknown>) => {
+    if (payload.part === 'layout') holder.revisionsAtLayoutEvent.push(holder.revisions.docs.map((doc) => doc.layoutRevision as number))
+    holder.events.push({ event, payload })
+  },
+}))
 vi.mock('@/lib/db/models/RoutineMural', () => ({
   get RoutineMural() {
     return holder.murals
@@ -96,6 +103,7 @@ beforeEach(async () => {
   holder.slots = muralSlotModel()
   holder.audit = []
   holder.events = []
+  holder.revisionsAtLayoutEvent = []
   await holder.agents.create({ _id: A, name: 'Candidatador' })
   await holder.agents.create({ _id: B, name: 'Acompanhador' })
   await holder.agents.create({ _id: C, name: 'Antigo', status: 'archived' })
@@ -264,5 +272,94 @@ describe('histórico do layout', () => {
     const mural = await createMural(agent(A), { nome: 'Candidaturas', html: '<p>v1</p>' })
     await expect(restoreMuralRevision(owner(A), mural.id, 1)).rejects.toMatchObject({ code: 'MURAL_REVISION_CURRENT' })
     await expect(restoreMuralRevision(owner(A), mural.id, 99)).rejects.toMatchObject({ status: 404, code: 'MURAL_REVISION_NOT_FOUND' })
+  })
+})
+
+describe('concorrência (revisão adversarial)', () => {
+  it('F3: salvar com o acesso visto ao abrir diferente do atual \u00e9 recusado (n\u00e3o rep\u00f5e agente retirado em outra sess\u00e3o)', async () => {
+    const mural = await createMuralAsOwner(owner(), { nome: 'Candidaturas', agentIds: [A, B] })
+    await updateMuralAccess(viaOpex, mural.id, { agentIds: [A] })
+    await expect(updateMuralAccess(owner(A), mural.id, { agentIds: [A, B], expectedAgentIds: [A, B] })).rejects.toMatchObject({ status: 409, code: 'MURAL_ACCESS_CHANGED', details: { agentIds: [A] } })
+    expect(holder.murals.docs[0]!.agentIds).toEqual([A])
+    expect(holder.slots.docs.get(B)!.count).toBe(0)
+    // S\u00f3 o nome (sem acesso) continua passando.
+    await updateMuralAccess(owner(A), mural.id, { nome: 'Novo nome' })
+    expect(holder.murals.docs[0]!.agentIds).toEqual([A])
+  })
+
+  it('F4: atribui\u00e7\u00e3o entre a leitura e a exclus\u00e3o: devolve as vagas dos agentes do documento apagado de fato', async () => {
+    const mural = await createMural(agent(A), { nome: 'Candidaturas' })
+    const original = holder.murals.deleteOne
+    let interleaved = false
+    holder.murals.deleteOne = async (filter) => {
+      if (!interleaved) {
+        interleaved = true
+        await updateMuralAccess(owner(), mural.id, { agentIds: [A, B] })
+      }
+      return original(filter)
+    }
+    const result = await deleteMural(owner(A), mural.id)
+    expect(result.agentIds).toEqual([A, B])
+    expect(holder.murals.docs).toHaveLength(0)
+    expect(holder.slots.docs.get(A)!.count).toBe(0)
+    expect(holder.slots.docs.get(B)!.count).toBe(0)
+  })
+
+  it('F4: excluir com o acesso confirmado diferente do atual \u00e9 recusado e nada \u00e9 apagado', async () => {
+    const mural = await createMuralAsOwner(owner(), { nome: 'Candidaturas', agentIds: [A, B] })
+    await expect(deleteMural(owner(A), mural.id, { expectedAgentIds: [A] })).rejects.toMatchObject({ status: 409, code: 'MURAL_ACCESS_CHANGED' })
+    expect(holder.murals.docs).toHaveLength(1)
+    await deleteMural(owner(A), mural.id, { expectedAgentIds: [B, A] })
+    expect(holder.murals.docs).toHaveLength(0)
+  })
+
+  it('F5: o evento de layout s\u00f3 sai com a vers\u00e3o nova j\u00e1 no hist\u00f3rico', async () => {
+    const mural = await createMural(agent(A), { nome: 'Candidaturas', html: '<p>v1</p>' })
+    await writeMuralLayout(agent(A), mural.id, { html: '<p>v2</p>' })
+    await restoreMuralRevision(owner(A), mural.id, 1)
+    expect(holder.revisionsAtLayoutEvent).toEqual([
+      [1, 2],
+      [1, 2, 3],
+    ])
+  })
+
+  it('F5: a vers\u00e3o atual aparece mesmo sem a linha dela no hist\u00f3rico; exclus\u00e3o no meio n\u00e3o deixa revis\u00e3o \u00f3rf\u00e3', async () => {
+    const mural = await createMural(agent(A), { nome: 'Candidaturas', html: '<p>v1</p>' })
+    await writeMuralLayout(agent(A), mural.id, { html: '<p>v2</p>' })
+    holder.revisions.docs.splice(holder.revisions.docs.findIndex((doc) => doc.layoutRevision === 2), 1)
+    const revisions = await listMuralRevisions(A, mural.id)
+    expect(revisions.map((item) => [item.layoutRevision, item.current])).toEqual([
+      [2, true],
+      [1, false],
+    ])
+    expect(revisions[0]!.by).toMatchObject({ kind: 'agent', agentId: A })
+
+    const create = holder.revisions.create
+    holder.revisions.create = async (doc) => {
+      // A exclus\u00e3o roda entre a grava\u00e7\u00e3o do layout e a do hist\u00f3rico.
+      holder.murals.docs.splice(0)
+      holder.revisions.docs.splice(0)
+      return create(doc)
+    }
+    await writeMuralLayout(agent(A), mural.id, { html: '<p>v3</p>' })
+    expect(holder.revisions.docs).toHaveLength(0)
+  })
+
+  it('F6: mudar o acesso no meio de uma reordena\u00e7\u00e3o n\u00e3o desfaz a ordem do outro agente', async () => {
+    const first = await createMuralAsOwner(owner(), { nome: 'Um', agentIds: [A] })
+    const second = await createMuralAsOwner(owner(), { nome: 'Dois', agentIds: [A] })
+    const original = holder.murals.updateOne
+    let interleaved = false
+    holder.murals.updateOne = async (filter, update, options) => {
+      if (!interleaved && 'revision' in filter) {
+        interleaved = true
+        // O dono reordena as abas de A entre a leitura e a grava\u00e7\u00e3o do acesso.
+        await reorderMurals(owner(A), A, [second.id, first.id])
+      }
+      return original(filter, update, options)
+    }
+    await updateMuralAccess(owner(), first.id, { agentIds: [A, B] })
+    expect((await listMurals(A)).map((item) => item.name)).toEqual(['Dois', 'Um'])
+    expect((await listMurals(B)).map((item) => item.name)).toEqual(['Um'])
   })
 })

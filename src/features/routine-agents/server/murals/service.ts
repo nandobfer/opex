@@ -203,7 +203,15 @@ interface Change {
  * Compare-and-set: lê, monta a mudança sobre o estado lido e grava só se a revisão não mudou. Sem `expected`, repete
  * com o estado novo; com `expected`, o conflito é 409.
  */
-async function mutate(actor: MuralActor, muralId: string, part: MuralPart, build: (doc: MuralDoc) => Change, expected?: number): Promise<{ doc: MuralDoc; revision: number; set: Change["set"] }> {
+async function mutate(
+    actor: MuralActor,
+    muralId: string,
+    part: MuralPart,
+    build: (doc: MuralDoc) => Change,
+    expected?: number,
+    /** Roda depois da gravação e ANTES do evento (ex.: o histórico do layout, consultável quando o evento chega). */
+    afterWrite?: (doc: MuralDoc, revision: number) => Promise<void>,
+): Promise<{ doc: MuralDoc; revision: number; set: Change["set"] }> {
     for (let attempt = 0; attempt < MURAL_CAS_ATTEMPTS; attempt++) {
         const doc = await loadAccessible(scopeOf(actor), muralId)
         if (expected !== undefined && doc.revision !== expected) throw conflict(doc.revision)
@@ -213,6 +221,7 @@ async function mutate(actor: MuralActor, muralId: string, part: MuralPart, build
         const extra = part === "layout" ? { layoutRevision: revision } : {}
         const result = await RoutineMural.updateOne({ _id: doc._id, revision: doc.revision }, { $set: { ...change.set, ...extra, revision, lastChange: { part, by: authorOf(actor), at }, updatedAt: at } })
         if (result.modifiedCount === 1) {
+            if (afterWrite) await afterWrite(doc, revision)
             await audit(actor, String(doc._id), AcaoAuditoria.ATUALIZAR, { parte: part === "data" ? "dados" : part === "layout" ? "layout" : "informacoes", ...change.audit, revisao: revision })
             await publish(String(doc._id), revision, part)
             return { doc, revision, set: change.set }
@@ -342,6 +351,8 @@ async function recordLayoutRevision(before: MuralDoc | null, muralId: Types.Obje
         await insertRevision({ muralId, layoutRevision, layout, by, at: new Date(), restoredFrom })
         const old = await RoutineMuralLayoutRevision.find({ muralId }).sort({ layoutRevision: -1 }).skip(MURAL_LAYOUT_HISTORY).select({ _id: 1 }).lean<RevisionDoc[]>()
         if (old.length) await RoutineMuralLayoutRevision.deleteMany({ _id: { $in: old.map((row) => row._id) } })
+        // O mural pode ter sido excluído no meio (a limpeza da exclusão já rodou): não deixa revisão órfã.
+        if (!(await RoutineMural.findOne({ _id: muralId }).select({ _id: 1 }).lean())) await RoutineMuralLayoutRevision.deleteMany({ muralId })
     } catch (error) {
         routineLog.warn({ err: error instanceof Error ? error.message : String(error), muralId: String(muralId), layoutRevision }, "[routine-agents] histórico do layout do mural não gravado")
     }
@@ -514,8 +525,9 @@ async function writeLayout(actor: MuralActor, muralId: string, build: (current: 
             return { set: { layout }, audit: { ...built.audit, tamanhos: sizesOf(layout) } }
         },
         expected,
+        // O histórico entra antes do evento: a releitura disparada por ele já encontra a versão atual.
+        (doc, revision) => recordLayoutRevision(doc, doc._id, layout, revision, authorOf(actor), restoredFrom),
     )
-    await recordLayoutRevision(result.doc, result.doc._id, layout, result.revision, authorOf(actor), restoredFrom)
     return { revision: result.revision, layout }
 }
 
@@ -588,7 +600,17 @@ export interface UpdateMuralAccessInput {
     descricao?: string
     /** Lista completa dos agentes com acesso (ao menos um). */
     agentIds?: readonly string[]
+    /**
+     * Acesso que o dono viu ao abrir a edição: se o acesso atual for outro (mudou em outra sessão), a gravação é recusada
+     * com 409 `MURAL_ACCESS_CHANGED` em vez de repor uma lista antiga.
+     */
+    expectedAgentIds?: readonly string[]
 }
+
+const sameAgents = (a: readonly string[], b: readonly string[]) => a.length === b.length && new Set([...a.map(String), ...b.map(String)]).size === a.length && new Set(a.map(String)).size === a.length
+
+const accessChanged = (current: readonly string[], action: string) =>
+    new DomainError(409, `Os agentes com acesso a este mural mudaram (agora são ${current.length}): confira os acessos atuais antes de ${action}.`, "MURAL_ACCESS_CHANGED", { agentIds: [...current] })
 
 /**
  * O dono edita nome, descrição e agentes com acesso num único compare-and-set (OPE-256, D3). As vagas dos agentes
@@ -601,6 +623,7 @@ export async function updateMuralAccess(actor: MuralActor & { kind: "owner" }, m
         const doc = await loadAccessible(scopeOf(actor), muralId)
         if (expected !== undefined && doc.revision !== expected) throw conflict(doc.revision)
         const current = (doc.agentIds ?? []).map(String)
+        if (input.expectedAgentIds && !sameAgents(current, input.expectedAgentIds)) throw accessChanged(current, "salvar")
         let diff: { added: string[]; removed: string[]; next: string[] }
         try {
             diff = input.agentIds === undefined ? { added: [], removed: [], next: current } : diffAccess(current, input.agentIds)
@@ -617,11 +640,10 @@ export async function updateMuralAccess(actor: MuralActor & { kind: "owner" }, m
         const reserved = await reserveSlots(diff.added, names)
         let saved = false
         try {
-            const tabOrder: Record<string, number> = { ...(doc.tabOrder ?? {}) }
-            if (!doc.tabOrder) for (const id of current) tabOrder[id] = tabOrderOf(doc, id)
-            for (const id of diff.removed) delete tabOrder[id]
-            for (const [id, position] of reserved) tabOrder[id] = position
+            // Só as posições de quem entra ou sai (caminhos `tabOrder.<id>`): uma reordenação feita em outro agente no
+            // meio não é desfeita por um mapa lido antes.
             const set: Record<string, unknown> = {}
+            const unset: Record<string, ""> = {}
             if (input.nome !== undefined) {
                 set.name = input.nome.trim()
                 set.nameKey = nameKey
@@ -629,11 +651,15 @@ export async function updateMuralAccess(actor: MuralActor & { kind: "owner" }, m
             if (input.descricao !== undefined) set.description = input.descricao.trim()
             if (diff.added.length || diff.removed.length) {
                 set.agentIds = diff.next
-                set.tabOrder = tabOrder
+                for (const [id, position] of reserved) set[`tabOrder.${id}`] = position
+                for (const id of diff.removed) unset[`tabOrder.${id}`] = ""
             }
             const revision = doc.revision + 1
             const at = new Date()
-            const result = await RoutineMural.updateOne({ _id: doc._id, revision: doc.revision }, { $set: { ...set, revision, lastChange: { part: "meta", by: authorOf(actor), at }, updatedAt: at } })
+            const result = await RoutineMural.updateOne(
+                { _id: doc._id, revision: doc.revision },
+                { $set: { ...set, revision, lastChange: { part: "meta", by: authorOf(actor), at }, updatedAt: at }, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
+            )
             if (result.modifiedCount === 1) {
                 saved = true
                 for (const id of diff.removed) await releaseSlot(id)
@@ -653,7 +679,7 @@ export async function updateMuralAccess(actor: MuralActor & { kind: "owner" }, m
                 )
                 await publish(String(doc._id), revision, "meta")
                 const fresh = await RoutineMural.findOne({ _id: doc._id }).lean<MuralDoc | null>()
-                const final = fresh ?? ({ ...doc, ...set, revision } as MuralDoc)
+                const final = fresh ?? ({ ...doc, name: (set.name as string | undefined) ?? doc.name, description: (set.description as string | undefined) ?? doc.description, agentIds: diff.next, revision } as unknown as MuralDoc)
                 return toSummary(final, await agentNames([final]), scopeOf(actor))
             }
         } catch (error) {
@@ -687,7 +713,8 @@ export async function reorderMurals(actor: MuralActor & { kind: "owner" }, agent
     for (const doc of docs) {
         const position = positions[String(doc._id)]!
         if (tabOrderOf(doc, agentId) === position && doc.tabOrder?.[agentId] !== undefined) continue
-        await RoutineMural.updateOne({ _id: doc._id }, { $set: { [`tabOrder.${agentId}`]: position } })
+        // Só se o agente ainda tem acesso (o mural pode ter saído dele no meio).
+        await RoutineMural.updateOne({ _id: doc._id, agentIds: agentId }, { $set: { [`tabOrder.${agentId}`]: position } })
     }
     await audit(actor, agentId, AcaoAuditoria.ATUALIZAR, { parte: "ordem", rotineiroId: agentId, ordem: [...ids] })
     await publishAppEvent(ROUTINE_MURALS_REORDERED_EVENT, { agentId }).catch(() => undefined)
@@ -698,10 +725,19 @@ export async function reorderMurals(actor: MuralActor & { kind: "owner" }, agent
  * Exclusão pelo dono (D11): apaga o mural, os erros e o histórico do layout, devolve a vaga de cada agente com acesso,
  * audita sem o conteúdo (nome, agentes e tamanhos) e publica `routine-mural-deleted` (as abas somem de todos).
  */
-export async function deleteMural(actor: MuralActor & { kind: "owner" }, muralId: string): Promise<{ id: string; name: string; agentIds: string[] }> {
-    const doc = await loadAccessible(scopeOf(actor), muralId)
-    const result = await RoutineMural.deleteOne({ _id: doc._id })
-    if ((result as { deletedCount?: number } | undefined)?.deletedCount === 0) throw notFound()
+export async function deleteMural(actor: MuralActor & { kind: "owner" }, muralId: string, options: { expectedAgentIds?: readonly string[] } = {}): Promise<{ id: string; name: string; agentIds: string[] }> {
+    // Apaga só o estado lido (compare-and-set na revisão, que sobe a cada mudança de acesso): as vagas devolvidas são as
+    // dos agentes do documento que saiu de fato. Com o acesso que o dono confirmou, um acesso diferente é recusado.
+    let doc: MuralDoc | null = null
+    for (let attempt = 0; attempt < MURAL_CAS_ATTEMPTS && !doc; attempt++) {
+        const read = await loadAccessible(scopeOf(actor), muralId)
+        const current = (read.agentIds ?? []).map(String)
+        if (options.expectedAgentIds && !sameAgents(current, options.expectedAgentIds)) throw accessChanged(current, "excluir")
+        const result = await RoutineMural.deleteOne({ _id: read._id, revision: read.revision })
+        if ((result as { deletedCount?: number } | undefined)?.deletedCount === 1) doc = read
+        else await sleep(10 + Math.floor(Math.random() * 30))
+    }
+    if (!doc) throw busy()
     const agentIds = (doc.agentIds ?? []).map(String)
     await Promise.all([RoutineMuralError.deleteMany({ muralId: doc._id }), RoutineMuralLayoutRevision.deleteMany({ muralId: doc._id })]).catch((error: unknown) =>
         routineLog.warn({ err: error instanceof Error ? error.message : String(error), muralId }, "[routine-agents] limpeza do mural excluído incompleta"),
@@ -718,7 +754,11 @@ export async function listMuralRevisions(agentId: string | null, muralId: string
     const doc = await loadAccessible(agentId, muralId)
     const rows = await RoutineMuralLayoutRevision.find({ muralId: doc._id }).sort({ layoutRevision: -1 }).lean<RevisionDoc[]>()
     const current = doc.layoutRevision ?? 0
-    const list: RevisionDoc[] = rows.length || current === 0 ? rows : [{ _id: "current", muralId: doc._id as Types.ObjectId, layoutRevision: current, layout: doc.layout ?? emptyLayout(), by: null, at: doc.updatedAt, restoredFrom: null }]
+    // A versão atual sempre aparece: sem linha dela (mural anterior ao histórico, ou falha ao gravar o histórico), vem do
+    // próprio mural, com o autor da última gravação de layout quando houver.
+    const layoutAuthor = doc.lastChange?.part === "layout" ? doc.lastChange : null
+    const synthetic: RevisionDoc = { _id: "current", muralId: doc._id as Types.ObjectId, layoutRevision: current, layout: doc.layout ?? emptyLayout(), by: layoutAuthor?.by ?? null, at: layoutAuthor?.at ?? doc.updatedAt, restoredFrom: null }
+    const list: RevisionDoc[] = current === 0 || rows.some((row) => row.layoutRevision === current) ? rows : [synthetic, ...rows]
     const names = await agentInfo(authorAgentIds(list.map((row) => row.by)))
     return list.map((row) => ({
         layoutRevision: row.layoutRevision,

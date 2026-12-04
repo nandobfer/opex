@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
+import { api, apiErrorCode, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import type { MuralOwnerFormInput } from "../murals/schemas"
 import type { MuralDataDto, MuralDetailDto, MuralRevisionDto, MuralSummaryDto } from "../murals/types"
@@ -41,6 +41,11 @@ export async function postMuralError(agentId: string, muralId: string, report: {
 // ---------------------------------------------------------------------------------------------------------------
 // Gestão pelo dono (OPE-256): seção Murais do editor do agente. Cada ação salva na hora, com toast.
 
+/** Só os campos alterados; com `agentIds`, o acesso visto ao abrir a edição (`agentIdsEsperados`). */
+export type MuralOwnerPatch = Partial<MuralOwnerFormInput> & { agentIdsEsperados?: string[] }
+
+export const isAccessChanged = (error: unknown) => apiErrorCode(error) === "MURAL_ACCESS_CHANGED"
+
 const invalidateLists = (queryClient: ReturnType<typeof useQueryClient>) => queryClient.invalidateQueries({ queryKey: [routineKeys.all[0], "murals"] })
 
 export function useCreateRoutineMural(agentId: string) {
@@ -58,25 +63,33 @@ export function useCreateRoutineMural(agentId: string) {
 export function useUpdateRoutineMural(agentId: string) {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async ({ muralId, input }: { muralId: string; input: Partial<MuralOwnerFormInput> }) => unwrapApi((await api.patch<ApiResponse<MuralSummaryDto>>(`${base(agentId)}/${muralId}`, input)).data),
+        mutationFn: async ({ muralId, input }: { muralId: string; input: MuralOwnerPatch }) => unwrapApi((await api.patch<ApiResponse<MuralSummaryDto>>(`${base(agentId)}/${muralId}`, input)).data),
         onSuccess: (mural) => {
             toast.success(mural.access.some((agent) => agent.agentId === agentId) ? `Mural "${mural.name}" salvo` : `Mural "${mural.name}" saiu deste agente (continua nos outros)`)
             void invalidateLists(queryClient)
         },
-        onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível salvar o mural")),
+        onError: (error) => {
+            // Acesso mudou em outra sessão: o rascunho fica aberto e a lista é relida para o dono conferir.
+            if (isAccessChanged(error)) void invalidateLists(queryClient)
+            toast.error(apiErrorMessage(error, "Não foi possível salvar o mural"))
+        },
     })
 }
 
 export function useDeleteRoutineMural(agentId: string) {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (muralId: string) => unwrapApi((await api.delete<ApiResponse<{ id: string; name: string; agentIds: string[] }>>(`${base(agentId)}/${muralId}`)).data),
+        mutationFn: async ({ muralId, agentIdsEsperados }: { muralId: string; agentIdsEsperados: string[] }) =>
+            unwrapApi((await api.delete<ApiResponse<{ id: string; name: string; agentIds: string[] }>>(`${base(agentId)}/${muralId}`, { data: { agentIdsEsperados } })).data),
         onSuccess: (result) => {
             markMuralDeleted(result.id)
             toast.success(`Mural "${result.name}" excluído`)
             void invalidateLists(queryClient)
         },
-        onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível excluir o mural")),
+        onError: (error) => {
+            if (isAccessChanged(error)) void invalidateLists(queryClient)
+            toast.error(apiErrorMessage(error, "Não foi possível excluir o mural"))
+        },
     })
 }
 

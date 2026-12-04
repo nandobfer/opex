@@ -111,6 +111,14 @@ dono em `src/features/opex-agent/server/tools/routine-murals.ts`.
   devolvida, a aba some ao vivo e o mural sai do catálogo a partir da próxima execução (o mural não é excluído; uma
   ferramenta chamada depois recebe 404). Qualquer agente pode sair, **inclusive o criador**; o mural mantém ao menos um.
 - Agente inexistente → 404 `ROUTINE_AGENT_NOT_FOUND`; agente arquivado continua com acesso (marcado "(arquivado)").
+- **Concorrência** (revisão adversarial): a tela envia só os campos alterados desde a abertura do formulário
+  (`muralEditPatch`); com acesso alterado, vai junto o acesso visto (`agentIdsEsperados`) e, se ele mudou em outra sessão,
+  409 `MURAL_ACCESS_CHANGED` (o rascunho fica aberto e a lista é relida). Mudar o acesso grava só `tabOrder.<id>` de quem
+  entra ou sai (não desfaz uma reordenação feita no meio). A exclusão apaga só o estado lido (compare-and-set na revisão)
+  e devolve as vagas dos agentes do documento apagado de fato; com o acesso confirmado pelo dono diferente do atual, 409
+  `MURAL_ACCESS_CHANGED` e o diálogo continua aberto com a contagem atualizada. O histórico do layout é gravado antes do
+  evento `routine-mural-updated` (a releitura disparada por ele já encontra a versão atual), e uma revisão gravada depois
+  de uma exclusão é apagada (sem órfãs). A lista do histórico sempre mostra a versão atual, mesmo sem a linha dela.
 
 ## Gestão no editor (OPE-256)
 
@@ -268,7 +276,8 @@ turno da conversa; se a leitura falhar, a execução segue com um aviso.
 - `POST /api/routine-agents/[id]/murals/[muralId]/errors`: relato de erro do layout.
 - OPE-256: `POST /api/routine-agents/[id]/murals` (`{ nome, descricao, agentIds }`, cria vazio), `PUT .../murals/order`
   (`{ ids }`, ordem das abas deste agente; lista diferente dos murais dele → 400 `MURAL_ORDER_INVALID`),
-  `PATCH .../murals/[muralId]` (`{ nome?, descricao?, agentIds?, revisaoEsperada? }`), `DELETE .../murals/[muralId]`,
+  `PATCH .../murals/[muralId]` (`{ nome?, descricao?, agentIds?, agentIdsEsperados?, revisaoEsperada? }`),
+  `DELETE .../murals/[muralId]` (corpo opcional `{ agentIdsEsperados }`),
   `GET .../murals/[muralId]/revisions` e `POST .../murals/[muralId]/revisions/[revision]/restore` (versão atual → 400
   `MURAL_REVISION_CURRENT`; fora do histórico → 404 `MURAL_REVISION_NOT_FOUND`). As rotas com `[id]` só alcançam os
   murais daquele agente.

@@ -1,8 +1,8 @@
-import { ok } from "@/lib/api/responses"
+import { fail, ok, validationError } from "@/lib/api/responses"
 import { parseBody, withRoute } from "@/lib/api/route"
 import { getLocalUser } from "@/lib/local-user"
 import { requireAdminSession } from "@/features/auth/server/context"
-import { muralOwnerUpdateSchema } from "@/features/routine-agents/murals/schemas"
+import { muralDeleteSchema, muralOwnerUpdateSchema } from "@/features/routine-agents/murals/schemas"
 import { deleteMural, getMural, updateMuralAccess } from "@/features/routine-agents/server/murals/service"
 
 export const runtime = "nodejs"
@@ -23,12 +23,24 @@ export const PATCH = withRoute<Params>(async ({ req, params }) => {
     await requireAdminSession(req)
     const body = await parseBody(req, muralOwnerUpdateSchema)
     if (!body.ok) return body.response
-    const { revisaoEsperada, ...input } = body.data
-    return ok(await updateMuralAccess(ownerOf(params.id), params.muralId, input, revisaoEsperada))
+    const { revisaoEsperada, agentIdsEsperados, ...input } = body.data
+    return ok(await updateMuralAccess(ownerOf(params.id), params.muralId, { ...input, expectedAgentIds: agentIdsEsperados }, revisaoEsperada))
 })
 
-/** DELETE — exclui o mural de todos os agentes (dados, erros e histórico do layout; OPE-256). */
+/**
+ * DELETE — exclui o mural de todos os agentes (dados, erros e histórico do layout; OPE-256). Corpo opcional
+ * `{ agentIdsEsperados }`: o acesso que o dono confirmou; se mudou, 409 `MURAL_ACCESS_CHANGED` e nada é excluído.
+ */
 export const DELETE = withRoute<Params>(async ({ req, params }) => {
     await requireAdminSession(req)
-    return ok(await deleteMural(ownerOf(params.id), params.muralId))
+    const text = await req.text()
+    let raw: unknown = {}
+    try {
+        raw = text.trim() ? JSON.parse(text) : {}
+    } catch {
+        return fail(400, "Corpo da requisição inválido", "INVALID_JSON")
+    }
+    const parsed = muralDeleteSchema.safeParse(raw)
+    if (!parsed.success) return validationError(parsed.error)
+    return ok(await deleteMural(ownerOf(params.id), params.muralId, { expectedAgentIds: parsed.data.agentIdsEsperados }))
 })
