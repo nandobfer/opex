@@ -60,8 +60,19 @@ export interface RoutineAgentDto {
     lastRun: { id: string; status: RoutineRunStatus; at: string } | null
     nextFireAt: string | null
     activeRuns: number
+    /** Agente de origem quando este é um clone (OPE-252). */
+    clonedFrom: { id: string; name: string; manualWhilePaused: boolean } | null
+    /** Nomes dos segredos do original que ainda faltam cadastrar neste clone (OPE-252; nunca valores). */
+    missingSecrets: string[]
     createdAt: string
     updatedAt: string
+}
+
+/** Prévia do diálogo "Clonar" (OPE-252): nome sugerido, nomes já usados (chaves) e os nomes dos segredos do original. */
+export interface RoutineClonePreviewDto {
+    suggestedName: string
+    takenNameKeys: string[]
+    secretNames: string[]
 }
 
 export interface RoutinePendingActionDto {

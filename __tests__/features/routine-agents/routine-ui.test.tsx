@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 import { modelFavoritesMock } from '../../helpers/model-favorites'
 
@@ -9,6 +9,7 @@ import { modelFavoritesMock } from '../../helpers/model-favorites'
 
 const mocks = vi.hoisted(() => ({
   save: vi.fn(),
+  clone: vi.fn(),
   status: vi.fn(),
   provisioning: vi.fn(),
   addEntry: vi.fn(),
@@ -48,6 +49,8 @@ vi.mock('@/features/routine-agents/hooks/useRoutineAgents', () => ({
   useRoutineOpencodeOptions: () => ({ data: mocks.opencode, isLoading: false, refetch: mocks.refetchOpencode }),
   useRoutineProvisioning: () => ({ mutate: mocks.provisioning, isPending: false }),
   useRoutineAgentStatus: () => ({ mutate: mocks.status, isPending: false }),
+  useRoutineClonePreview: () => ({ data: { suggestedName: 'Vagas 2', takenNameKeys: ['vagas'], secretNames: [] }, isLoading: false, isError: false, refetch: vi.fn() }),
+  useCloneRoutineAgent: () => ({ mutate: mocks.clone, isPending: false }),
   useRoutineAgents: (filter: string) => {
     mocks.listFilter.push(filter)
     return { data: mocks.agents, isLoading: false, isError: false, refetch: vi.fn() }
@@ -102,6 +105,8 @@ const AGENT: RoutineAgentDto = {
   lastRun: null,
   nextFireAt: null,
   activeRuns: 0,
+  clonedFrom: null,
+  missingSecrets: [],
   createdAt: '2026-11-01T00:00:00.000Z',
   updatedAt: '2026-11-01T00:00:00.000Z',
 }
@@ -329,6 +334,64 @@ describe('aba Rotineiros', () => {
     expect(mocks.status).toHaveBeenCalledWith({ id: AGENT.id, action: 'pause' })
     fireEvent.click(screen.getByRole('button', { name: /Reprovisionar/ }))
     expect(mocks.provisioning).toHaveBeenCalledWith({ id: AGENT.id, mode: 'reprovision' })
+  })
+
+  it('OPE-252: "Clonar" aparece em cada agente, inclusive arquivado, e abre o diálogo com o nome enumerado', async () => {
+    mocks.agents = [{ ...AGENT, status: 'archived' }]
+    render(<RoutineAgentsSection onEdit={() => {}} onNew={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Clonar' }))
+    await waitFor(() => expect((screen.getByLabelText('Nome do agente novo') as HTMLInputElement).value).toBe('Vagas 2'))
+  })
+
+  it('OPE-252 (F2): clonar a partir de "Arquivados" volta a lista para "Ativos e pausados", mesmo com o diálogo fechado antes da resposta', async () => {
+    const CLONE = { ...AGENT, id: 'c'.repeat(24), name: 'Vagas 2', title: 'Agente Vagas 2', status: 'paused' }
+    mocks.agents = [{ ...AGENT, status: 'archived' }]
+    // Resposta atrasada: o hook só chama o `onCloned` da mutação quando o POST volta (o formulário já pode ter desmontado).
+    let pending: { onCloned?: (agent: unknown) => void } | null = null
+    mocks.clone.mockImplementation((input: { onCloned?: (agent: unknown) => void }) => {
+      pending = input
+    })
+    render(<RoutineAgentsSection onEdit={() => {}} onNew={() => {}} />)
+    fireEvent.click(screen.getByRole('radio', { name: 'Arquivados' }))
+    expect(mocks.listFilter.at(-1)).toBe('archived')
+    fireEvent.click(screen.getByRole('button', { name: 'Clonar' }))
+    // Com o diálogo aberto, o Radix esconde o resto da tela: o único "Clonar" acessível é o de confirmar.
+    await waitFor(() => expect((screen.getByLabelText('Nome do agente novo') as HTMLInputElement).value).toBe('Vagas 2'))
+    fireEvent.click(screen.getByRole('button', { name: 'Clonar' }))
+    await waitFor(() => expect(pending).not.toBeNull())
+    // O dono fecha o diálogo (Esc) antes da resposta.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await waitFor(() => expect(screen.queryByLabelText('Nome do agente novo')).toBeNull())
+    expect(mocks.listFilter.at(-1)).toBe('archived')
+    act(() => {
+      mocks.agents = [CLONE]
+      pending!.onCloned!(CLONE)
+    })
+    await waitFor(() => expect(mocks.listFilter.at(-1)).toBe('current'))
+    expect((screen.getByRole('radio', { name: 'Ativos e pausados' }) as HTMLInputElement).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('link', { name: 'Agente Vagas 2' })).toBeTruthy()
+  })
+
+  it('OPE-252 (D4): sem nome (ainda sendo gerado), "Clonar" fica desativado com o motivo', () => {
+    mocks.agents = [{ ...AGENT, name: '', title: 'Agente rotineiro (gerando nome…)' }]
+    render(<RoutineAgentsSection onEdit={() => {}} onNew={() => {}} />)
+    const button = screen.getByRole('button', { name: 'Clonar' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(button.getAttribute('title')).toBe('Aguarde o nome do agente ser gerado')
+  })
+})
+
+describe('segredos pendentes do clone no editor (OPE-252)', () => {
+  it('a seção Geral lista os nomes dos segredos que faltam; sem pendência, não mostra nada', async () => {
+    mocks.loaded = { ...AGENT, name: 'Vagas 2', title: 'Agente Vagas 2', clonedFrom: { id: 'b'.repeat(24), name: 'Vagas', manualWhilePaused: true }, missingSecrets: ['LINKEDIN_TOKEN'] }
+    const view = render(<RoutineAgentEditor open agentId={AGENT.id} onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByTestId('routine-missing-secrets').textContent).toContain('LINKEDIN_TOKEN'))
+    expect(screen.getByTestId('routine-missing-secrets').textContent).toContain('Clonado de "Vagas"')
+    view.unmount()
+    mocks.loaded = AGENT
+    render(<RoutineAgentEditor open agentId={AGENT.id} onClose={() => {}} />)
+    expect(screen.queryByTestId('routine-missing-secrets')).toBeNull()
+    mocks.loaded = undefined
   })
 })
 

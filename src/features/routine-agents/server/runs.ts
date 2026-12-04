@@ -15,6 +15,7 @@ import { LIVE_WAIT_OVERFLOW_HIBERNATE_MINUTES, ROUTINE_CONSUMPTION_ORIGIN } from
 import { ACTIVE_LIMIT_MESSAGE, ROUTINE_STOP_GRACE_MS, ROUTINE_TURN_TIMEOUT_MS, TOKEN_LIMIT_MESSAGE, TURN_TIMEOUT_MESSAGE, remainingActiveMs } from "../limits"
 import { activationMessage, routineInstructions } from "../run-prompt"
 import { freeSlots } from "../slots"
+import { isCloneManualHold } from "../clone"
 import { ROUTINE_SLOT_STATUSES, isFinalRunStatus, type RoutineRunStatus, type RoutineTriggerOrigin } from "../status"
 import { routineAgentTarget, routineMemoryChannels } from "./engramind"
 import { addUsage, beginActivation, endActivation, stopActivation, type Activation } from "./hub"
@@ -78,9 +79,12 @@ async function withAgentLock<T>(agentId: string, fn: () => Promise<T>): Promise<
 const PAUSED = () => new DomainError(409, "O agente rotineiro está pausado ou arquivado: retome-o para disparar execuções", "ROUTINE_AGENT_PAUSED")
 const NOT_PROVISIONED = () => new DomainError(409, "O agente rotineiro ainda não foi provisionado (ou o provisionamento falhou): use \"Tentar de novo\" na configuração", "ROUTINE_AGENT_NOT_PROVISIONED")
 
-/** Confere se o agente pode disparar (ativo e provisionado). */
-export function assertRunnable(agent: RoutineAgentDoc): void {
-    if (agent.status !== "active") throw PAUSED()
+/**
+ * Confere se o agente pode disparar (ativo e provisionado). Exceção (OPE-252): o clone recém-criado, ainda pausado,
+ * aceita só a origem `manual` (agendados, webhook e Agente Opex continuam recusados).
+ */
+export function assertRunnable(agent: RoutineAgentDoc, origin?: RoutineTriggerOrigin): void {
+    if (agent.status !== "active" && !(origin === "manual" && isCloneManualHold(agent))) throw PAUSED()
     if (agent.provisioning?.status !== "ok") throw NOT_PROVISIONED()
     if (isInvalidRoutineOpexProvider(agent.engine, agent.opex?.provider)) throw new DomainError(409, ROUTINE_ENGINE_PROVIDER_INVALID_MESSAGE, "ROUTINE_ENGINE_PROVIDER_INVALID")
 }
@@ -93,7 +97,7 @@ export function enginesOf(agent: Parameters<typeof withRoutineEngineDefaults>[0]
 
 export async function triggerRoutineRun(agentId: string, input: TriggerInput, actorId: string): Promise<{ runId: string; status: RoutineRunStatus }> {
     const agent = await loadAgentDoc(agentId)
-    assertRunnable(agent)
+    assertRunnable(agent, input.origin)
     const counter = await RoutineAgent.findOneAndUpdate({ _id: agent._id }, { $inc: { runSeq: 1 }, $set: { lastRunAt: new Date() } }, { new: true }).lean()
     const now = new Date()
     const created = await RoutineRun.create({

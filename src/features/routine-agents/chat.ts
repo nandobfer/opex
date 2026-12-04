@@ -1,5 +1,6 @@
 import { ROUTINE_ENGINE_PROVIDER_INVALID_MESSAGE } from "./schemas"
 import { ROUTINE_PROVISIONING_LABELS, type RoutineProvisioningStatus } from "./status"
+import { isCloneManualHold } from "./clone"
 
 /**
  * Conversa com um agente rotineiro (OPE-160, módulo PURO): regras de disponibilidade, o prompt de
@@ -31,11 +32,12 @@ interface AvailabilityAgent {
     provisioning: { status: RoutineProvisioningStatus }
     engine?: string
     opex?: { provider: string | null }
+    clonedFrom?: { manualWhilePaused?: boolean } | null
 }
 
-/** Por que "Executar agora" está desabilitado (`null` = pode executar). */
+/** Por que "Executar agora" está desabilitado (`null` = pode executar). O clone recém-criado executa pausado (OPE-252). */
 export function runDisabledReason(agent: AvailabilityAgent): string | null {
-    if (agent.status !== "active") return "Retome o agente para executar"
+    if (agent.status !== "active" && !isCloneManualHold(agent)) return "Retome o agente para executar"
     if (agent.provisioning.status !== "ok") return ROUTINE_PROVISIONING_LABELS[agent.provisioning.status]
     // D9: o DTO devolve o provedor vazio quando o gravado não vale no motor Opex.
     if (agent.engine === "opex" && agent.opex && !agent.opex.provider) return ROUTINE_ENGINE_PROVIDER_INVALID_MESSAGE

@@ -5,7 +5,8 @@ import { toast } from "sonner"
 import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import type { RoutineAgentInput, RoutineAgentSettingsInput, RoutineChannelAction, RoutineListFilter } from "../schemas"
-import type { RoutineAgentDto, RoutineOpencodeOptionsDto } from "../types"
+import type { RoutineAgentDto, RoutineClonePreviewDto, RoutineOpencodeOptionsDto } from "../types"
+import type { RoutineCloneInput } from "../clone"
 import { routineKeys } from "./keys"
 
 /** Cadastro dos agentes rotineiros no cliente (OPE-130). */
@@ -36,6 +37,32 @@ export function useSaveRoutineAgent() {
             void queryClient.invalidateQueries({ queryKey: routineKeys.all })
         },
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível salvar o agente rotineiro")),
+    })
+}
+
+/** Prévia do diálogo "Clonar" (OPE-252): lida ao abrir o diálogo, sem cache antigo. */
+export function useRoutineClonePreview(id: string, enabled: boolean) {
+    return useQuery({
+        queryKey: routineKeys.clonePreview(id),
+        queryFn: async () => unwrapApi((await api.get<ApiResponse<RoutineClonePreviewDto>>(`/routine-agents/${id}/clone`)).data),
+        enabled,
+        staleTime: 0,
+    })
+}
+
+/** Clonar (OPE-252): cria o agente novo; o toast leva ao agente com "Abrir" (destino escolhido por quem chama). */
+export function useCloneRoutineAgent() {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async ({ id, input }: { id: string; input: RoutineCloneInput; onOpen?: (agent: RoutineAgentDto) => void; onCloned?: (agent: RoutineAgentDto) => void }) =>
+            unwrapApi((await api.post<ApiResponse<RoutineAgentDto>>(`/routine-agents/${id}/clone`, input)).data),
+        // Callbacks no nível do hook: rodam mesmo se o diálogo fechar antes da resposta (o `mutate(..., { onSuccess })` não).
+        onSuccess: (agent, { onOpen, onCloned }) => {
+            toast.success(`${agent.title} criado: o provisionamento começou`, onOpen ? { action: { label: "Abrir", onClick: () => onOpen(agent) } } : undefined)
+            onCloned?.(agent)
+            queryClient.setQueryData(routineKeys.agent(agent.id), agent)
+            void queryClient.invalidateQueries({ queryKey: routineKeys.all })
+        },
     })
 }
 

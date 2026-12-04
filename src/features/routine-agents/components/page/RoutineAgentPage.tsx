@@ -12,12 +12,14 @@ import { agentDef } from "@/features/agent-metrics/catalog"
 import { AGENT_METRICS_FILTER_SCHEMA, DEFAULT_AGENT_METRICS_FILTERS } from "@/features/agent-metrics/filters"
 import { METRICS_PERIOD_LABELS, METRICS_PERIODS } from "@/features/agent-metrics/period"
 import { chatDisabledReason, runDisabledReason } from "../../chat"
-import { ROUTINE_AGENTS_PATH, routineRunPath } from "../../constants"
+import { ROUTINE_AGENTS_PATH, routineAgentHref, routineRunPath } from "../../constants"
 import { useRoutineAgent } from "../../hooks/useRoutineAgents"
 import { useRoutineRealtime } from "../../hooks/useRoutineRealtime"
 import { ChatWithAgentButton } from "../chat/ChatWithAgentButton"
 import { RoutineChatColumn, useRoutineChatCollapsed } from "../chat/RoutineChatColumn"
 import { RoutineAgentEditor } from "../editor/RoutineAgentEditor"
+import { RoutineCloneButton } from "../clone/RoutineCloneButton"
+import { RoutineMissingSecretsNotice } from "../clone/RoutineMissingSecretsNotice"
 import { RoutineRunsTab } from "../runs/RoutineRunsTab"
 import { RoutinePauseToggle } from "../schedule/RoutinePauseToggle"
 import { RoutineScheduleIndicators } from "../schedule/RoutineScheduleIndicators"
@@ -85,6 +87,8 @@ export function RoutineAgentPage({ id }: { id: string }) {
                 onSettings={() => setPage((current) => ({ ...current, configurar: "1" }))}
                 actions={
                     <>
+                        {/* OPE-252: Clonar logo depois de Configurar; "Abrir" do toast leva ao agente novo. */}
+                        <RoutineCloneButton agent={agent} onOpen={(clone) => router.push(routineAgentHref(clone.id))} />
                         <RoutinePauseToggle agent={agent} />
                         <ChatWithAgentButton disabledReason={chatDisabledReason(agent)} onOpen={openChat} />
                         <RunNowDialog agentId={agent.id} disabledReason={runDisabledReason(agent)} />
@@ -95,6 +99,13 @@ export function RoutineAgentPage({ id }: { id: string }) {
                         {/* OPE-213: gatilhos ligados e a próxima execução, acima das abas (visíveis em todas). */}
                         <RoutineScheduleIndicators agent={agent} />
                         <AvailabilityNotice reason={provisioningNotice} />
+                        {/* OPE-252: segredos do original que faltam no clone (na aba Segredos o aviso fica na própria aba). */}
+                        <RoutineMissingSecretsNotice
+                            names={aba === "segredos" ? [] : agent.missingSecrets}
+                            source={agent.clonedFrom?.name}
+                            fillLabel="Ir para Segredos"
+                            onFill={() => setPage((current) => ({ ...current, aba: "segredos" }))}
+                        />
                     </>
                 }
                 tabs={TABS}
@@ -112,7 +123,7 @@ export function RoutineAgentPage({ id }: { id: string }) {
                 {aba === "execucoes" && <RoutineRunsTab agentId={agent.id} />}
                 {aba === "entradas" && <RoutineEntriesTab agentId={agent.id} />}
                 {aba === "memorias" && <RoutineMemoriesTab agent={agent} />}
-                {aba === "segredos" && <RoutineSecretsTab agentId={agent.id} />}
+                {aba === "segredos" && <RoutineSecretsTab agentId={agent.id} missingSecrets={agent.missingSecrets} clonedFrom={agent.clonedFrom?.name ?? null} />}
             </AgentPageFrame>
             <RoutineAgentEditor agentId={agent.id} open={configurar === "1"} onClose={() => setPage((current) => ({ ...current, configurar: "" }))} />
         </>

@@ -206,6 +206,17 @@ export async function provisionRoutineAgent(agentId: string, mode: ProvisionMode
         state.steps.channels = true
         state.channels = baseRoutineChannels(doc.slug, ns)
 
+        if (!state.steps.extras && doc.clonedFrom && mode !== "reprovision") {
+            // Clone (OPE-252, D2): os extras do original, sem o subagente; os que sumiram do Engramind viram aviso.
+            const known = new Set((await listEngramindChannels(admin)).map((channel) => channel.slug))
+            const blocked = (state.blocked ?? []).map((item) => item.channel)
+            const kept = state.extras.filter((item) => !blocked.includes(item.channel) && known.has(item.channel))
+            for (const item of state.extras) if (!kept.includes(item)) state.warnings.push(blocked.includes(item.channel) ? `Canal extra do original está bloqueado neste agente: ${item.channel} — ignorado` : `Canal extra do original não existe mais: ${item.channel} — ignorado`)
+            state.extras = kept
+            await ensureRoutineSubscriptions(ns.app, doc.slug, kept.map((item) => item.channel), app)
+            state.steps.extras = true
+        }
+
         if (!state.steps.extras || mode === "reprovision") {
             const channels = await listEngramindChannels(admin)
             const known = new Set(channels.map((channel) => channel.slug))
