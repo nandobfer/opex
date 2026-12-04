@@ -48,6 +48,8 @@ vi.mock('@/features/routine-agents/server/secrets', () => ({ loadRoutineSecretVa
 vi.mock('@/features/engramind/server/client', () => ({ engramindCall: vi.fn() }))
 vi.mock('@/lib/audit/record', () => ({ AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR' }, recordAudit: vi.fn(async () => undefined) }))
 vi.mock('@/lib/pusher/channels', () => ({ integrationChannel: (name: string) => `private-integration-${name}`, publishToChannels: vi.fn(async () => undefined) }))
+const murals = vi.hoisted(() => ({ catalog: [] as { id: string; name: string; description: string }[] }))
+vi.mock('@/features/routine-agents/server/murals/service', () => ({ muralCatalog: async () => murals.catalog }))
 
 import { assertRoutineChatAvailable, assertRoutineChatToolAllowed, prepareRoutineChatTurn, routineChatScope, routineChatTurnModel } from '@/features/routine-agents/server/chat/turn'
 import type { RoutineAgentDoc } from '@/features/routine-agents/server/shared'
@@ -97,6 +99,17 @@ describe('turno da conversa (OPE-160)', () => {
     expect(h.triggerRoutineRun).not.toHaveBeenCalled()
     await turn.close()
     expect(h.mcpClose).toHaveBeenCalled()
+  })
+
+  it('OPE-255: a conversa tem as ferramentas de mural (internas, sem confirmação) e o catálogo dos murais nas instruções', async () => {
+    murals.catalog = [{ id: 'c'.repeat(24), name: 'Candidaturas', description: 'Kanban' }]
+    const turn = await prepareRoutineChatTurn(input())
+    const names = turn.tools.map((item) => item.name)
+    expect(names).toEqual(expect.arrayContaining(['list_murals', 'create_mural', 'update_mural_data', 'write_mural_layout', 'read_mural_errors']))
+    expect(turn.hooks?.shouldConfirm?.(turn.tools.find((item) => item.name === 'create_mural')!)).toBe(false)
+    expect(turn.instructions).toContain(`- Candidaturas (id ${'c'.repeat(24)}) — Kanban`)
+    expect(turn.instructions).toContain('window.opex')
+    murals.catalog = []
   })
 
   it('confirmação segue o switch do agente; internas nunca confirmam', async () => {

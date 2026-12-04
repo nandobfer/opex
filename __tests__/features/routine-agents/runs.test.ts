@@ -24,7 +24,10 @@ const holder = vi.hoisted(() => ({
   opexSkills: [] as { name: string; description: string }[],
   /** Fato das observações do Agente Opex (OPE-194) gravado pelo fim da execução. */
   watchSettled: vi.fn(async (...args: unknown[]) => void args),
+  /** Catálogo dos murais do agente (OPE-255). */
+  muralCatalog: [] as { id: string; name: string; description: string }[],
 }))
+vi.mock('@/features/routine-agents/server/murals/service', () => ({ muralCatalog: async () => holder.muralCatalog }))
 vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchRoutineRunSettled: holder.watchSettled }))
 vi.mock('@/features/opex-agent/server/skills/service', () => ({
   existingSkillNames: async (names: string[]) => new Set(names.filter((name) => holder.opexSkills.some((skill) => skill.name === name))),
@@ -892,6 +895,33 @@ describe('skills no motor Opex (OPE-153)', () => {
     expect(names).toContain('load_opex_skill')
     expect(run(runId).warnings).toContain('Skill indisponível (removida do Agente Opex), fora desta execução: apagada.')
     holder.opexSkills = []
+  })
+})
+
+describe('murais na execução (OPE-255)', () => {
+  it('as ferramentas de mural entram como internas e as instruções levam só o catálogo, com o prefixo do OpenCode', async () => {
+    holder.muralCatalog = [{ id: 'a'.repeat(24), name: 'Candidaturas', description: 'Kanban das candidaturas' }]
+    let opex = ''
+    let opencode = ''
+    let names: string[] = []
+    holder.engine = async (input) => {
+      const build = (input as unknown as { instructions: (prefix: string) => string }).instructions
+      opex = build('')
+      opencode = build('rotina_x_')
+      names = input.internalTools.map((tool) => tool.name)
+      await call(input, 'finish', { report: 'Feito' })
+      return { error: null, text: '' }
+    }
+    const agent = seedAgent({ slug: 'murais' })
+    await triggerRoutineRun(String(agent._id), { origin: 'manual' }, 'local')
+    await flush()
+    for (const name of ['list_murals', 'create_mural', 'read_mural_data', 'update_mural_data', 'read_mural_layout', 'write_mural_layout', 'edit_mural_layout', 'update_mural_info', 'read_mural_errors']) expect(names).toContain(name)
+    expect(names.some((name) => /mural/.test(name) && /(delete|remove|archive|excluir|apagar)/.test(name))).toBe(false)
+    expect(opex).toContain('## Murais')
+    expect(opex).toContain(`- Candidaturas (id ${'a'.repeat(24)}) — Kanban das candidaturas`)
+    expect(opex).toContain('update_mural_data')
+    expect(opencode).toContain('rotina_x_update_mural_data')
+    holder.muralCatalog = []
   })
 })
 

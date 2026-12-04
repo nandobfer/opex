@@ -1,0 +1,139 @@
+# Murais dos agentes rotineiros (OPE-255)
+
+Um **mural** é uma área visual que o agente rotineiro escreve e mantém para mostrar informações ao dono, com
+autonomia total de layout. Cada mural tem **dados** (JSON livre, estrutura definida pelo agente) e um **layout**
+(HTML, CSS e JS puros). A fonte dos dados é o estado do próprio mural, e não as memórias do Engramind. Cada mural é uma
+**aba** da página do agente (`/agentes-rotineiros/[id]`), depois de Segredos. O primeiro caso real é o kanban das
+candidaturas: os Candidatadores acrescentam cards e um acompanhador os move entre colunas.
+
+Série: esta é a parte 1. A parte 2 (OPE-256) traz a gestão na configuração do agente (adicionar, remover, editar,
+atribuir a outros agentes), o histórico com volta de versão do layout e as ferramentas do Agente Opex e do Maddox.
+Por enquanto o rotineiro **não exclui** mural, e só o criador tem acesso.
+
+Código: regras puras em `src/features/routine-agents/murals/`, serviço em `server/murals/` (`service.ts`, `css.ts`),
+ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em `src/lib/db/models/RoutineMural.ts`.
+
+## Decisões do plano aprovado
+
+| # | Decisão |
+|---|---|
+| D1 | O documento do mural é um **`srcdoc`** montado no cliente por `buildMuralDocument` (puro), com a CSP num `<meta>` como primeiro elemento do `<head>`. Não existe URL do mural: ninguém o abre fora do sandbox. |
+| D2 | Dados alterados por **JSON Patch** (RFC 6902: `add`, `remove`, `replace`, `move`, `copy`, `test`) com a extensão `[campo=valor]` no caminho, que acha o item de uma lista pelo campo (ex.: `/colunas/[id=enviada]/cards/-`). O lote é atômico. |
+| D3 | **Concorrência**: `revision` inteira por mural e compare-and-set no banco. Nos dados, o conflito reaplica as operações sobre o estado novo (até 8 tentativas com espera aleatória de 10–40 ms); com `revisaoEsperada`, volta 409 `MURAL_REVISION_CONFLICT`. Trava no banco (a prévia usa o mesmo banco). |
+| D4 | **Limites**: dados 512 KB; HTML 100 mil, CSS 50 mil e JS 100 mil caracteres; nome 2–60 (único por agente, sem diferenciar maiúsculas e acentos); descrição 500; 200 operações por chamada; 20 murais por agente. |
+| D5 | **Altura**: a maior entre a do conteúdo (informada pelo SDK) e a altura útil da tela (`useFillViewportHeight`, compartilhado com o inbox do Agente Secretário). Só a página rola. |
+| D6 | A **conversa** com o agente tem as mesmas ferramentas de mural; a auditoria registra `conversa` no lugar de `execucao`. |
+| D7 | O JS do layout tem a **sintaxe conferida** no servidor ao gravar (`new vm.Script`, só analisa): erro → 400 `MURAL_JS_SYNTAX` com a linha, nada gravado. |
+| D8 | Além de escrever, o agente **edita um trecho exato** do layout (`edit_mural_layout`). |
+| D9 | **Clonar** um agente não copia os murais (são estado, como execuções e memórias). |
+| D10 | As ferramentas de mural são **internas e sempre liberadas** (lista "Sempre liberadas" do editor), sem switch. |
+
+## Entidade
+
+- `routine_murals` (`RoutineMural`): `name`, `nameKey`, `description`, `createdBy` (`{ kind: "agent", agentId, runId,
+  sessionId }` ou `{ kind: "owner" }`), `agentIds` (acesso; hoje só o criador), `order` (máximo + 1 ao criar), `dataJson`
+  (os dados como texto: preserva a ordem e aceita chaves com `.` e `$`), `dataBytes`, `layout` (`{ html, css, js }`),
+  `layoutRevision` (a revisão em que o layout foi escrito), `revision` (começa em 1 e sobe a cada gravação),
+  `lastChange` (`{ part, by, at }`) e datas. Índices `{ agentIds, order }` e `{ agentIds, nameKey }`.
+- `routine_mural_errors` (`RoutineMuralError`): erros de JS do layout relatados pela aba. Um por
+  `{ muralId, layoutRevision, signature }` (o mesmo erro soma `count`), TTL de **7 dias** em `lastAt` e no máximo os
+  **50** mais recentes por mural. Relato de uma versão antiga do layout é ignorado.
+- Índices pela migração `ensure-routine-agent-indexes` (roda a cada boot).
+- Toda gravação: compare-and-set, `lastChange` com o autor, auditoria `MuralAgenteRotineiro` (`CRIAR`/`ATUALIZAR`)
+  **sem o conteúdo** — nos dados só `{ op, path, from }` e o tamanho, no layout só as partes e os tamanhos — com `ator`
+  (`dono` ou `agente:rotineiro`), `rotineiro` e `execucao`/`conversa`, e o evento `routine-mural-updated`.
+
+## Ferramentas internas (motores Opex e OpenCode, conversa)
+
+Montadas por `routineMuralTools` em `server/runs.ts` (internas do turno; no OpenCode, pelo MCP da execução, com o
+prefixo `rotina_<id>_`) e em `server/chat/turn.ts` (nunca pedem confirmação). Leem e gravam só os murais a que o
+agente tem acesso (outro agente → 404 `MURAL_NOT_FOUND`).
+
+| Ferramenta | Entrada | Saída |
+|---|---|---|
+| `list_murals` | — | id, nome, descrição, revisão, tamanhos, layout vazio |
+| `create_mural` | `nome`, `descricao?`, `dados?`, `html?`, `css?`, `js?` | id e revisão; nome repetido → 409 `MURAL_NAME_TAKEN` com o id do existente; 20 murais → 409 `MURAL_LIMIT` |
+| `read_mural_data` | `mural`, `caminho?` | `{ revisao, valor }`; acima de 25 mil caracteres, `{ revisao, resumo, aviso }` (estrutura com chaves e tamanhos das listas) |
+| `update_mural_data` | `mural`, `operacoes`, `revisaoEsperada?` | `{ revisao, aplicadas }`; operação inválida → 400 `MURAL_PATCH_INVALID` com o índice; `test` falho → 409 `MURAL_TEST_FAILED`; dados grandes → 413 `MURAL_DATA_TOO_LARGE`; muitas colisões → 409 `MURAL_BUSY` |
+| `read_mural_layout` | `mural`, `parte?`, `inicio?` | páginas de 20 mil caracteres por parte, com `proximoInicio` |
+| `write_mural_layout` | `mural`, `html?`, `css?`, `js?`, `revisaoEsperada?` | partes omitidas ficam; 413 `MURAL_LAYOUT_TOO_LARGE`; 400 `MURAL_JS_SYNTAX` |
+| `edit_mural_layout` | `mural`, `parte`, `procurar`, `substituir`, `todas?` | `MURAL_EDIT_NOT_FOUND` / `MURAL_EDIT_AMBIGUOUS` |
+| `update_mural_info` | `mural`, `nome?`, `descricao?` | revisão (evento `meta`) |
+| `read_mural_errors` | `mural`, `limite?` | erros da versão atual do layout e quantos são de versões anteriores |
+
+Não há exclusão, arquivamento nem atribuição (teste do catálogo em `__tests__/features/routine-agents/murals/tools.test.ts`).
+
+## Instruções (cache de prompt, OPE-204)
+
+`routineInstructions` e `routineChatInstructions` recebem `murals: { catalog }` e incluem a seção **"## Murais"**
+(`muralsSection`, puro), depois das skills e antes dos avisos: texto fixo com o catálogo (só id, nome e descrição, na
+ordem do mural — sem revisão, datas ou tamanhos) e o **contrato do layout** (SDK, tema, isolamento, limites, arrastar
+e soltar, erros). Dados e layout só entram quando o agente lê. O catálogo é lido por `muralCatalog` na ativação e no
+turno da conversa; se a leitura falhar, a execução segue com um aviso.
+
+## Renderização isolada
+
+- `<iframe sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox">`, **sem** `allow-same-origin` (origin
+  opaca: o JS do mural não lê cookie nem `localStorage` do app e não chama a API do Opex), `allow-top-navigation`,
+  `allow-forms` e `allow-modals`; `referrerpolicy="no-referrer"`.
+- CSP (`MURAL_CSP`): `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src * data: blob:;
+  media-src * data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none';
+  worker-src 'none'; object-src 'none'`. Imagens externas liberadas; sem rede de scripts, script ou fonte externa e
+  sem `eval`.
+- Documento (`buildMuralDocument`): CSP, referrer, `<html class="dark">`, tokens do tema em `:root`, as utilidades
+  Tailwind geradas, a base (na camada `base`), o CSS do agente, o SDK, o HTML e por fim o JS (com
+  `//# sourceURL=mural.js`, para a linha do erro ser a do JS do agente). `</script`, `</style` e `<!--` são escapados.
+- **Tema**: os valores dos tokens (`MURAL_THEME_TOKENS`, os do `:root` de `globals.css`) são lidos no contêiner do
+  mural (`readThemeVars`, respeita uma `--primary` sobrescrita) e injetados no `:root`. As utilidades vêm do mesmo
+  compilador dos plugins (`compileUtilityCss` de `src/features/plugins/server/compiler/tailwind.ts`, com `preflight`
+  para a base e as variáveis do Tailwind), geradas no servidor a partir do HTML e do JS (`muralUtilitiesCss`, em
+  memória por hash do layout, até 100). Se o Tailwind falhar, o mural aparece sem as utilidades, com o aviso
+  `cssWarning`.
+- Um segundo `load` do iframe sem troca do documento (o mural tentou sair da própria página) refaz o documento com um
+  token novo.
+
+## Ponte (`postMessage`) e SDK `window.opex`
+
+- O SDK (`muralSdkSource`) fala só com a página, sempre com o **token aleatório daquele carregamento**:
+  `opex.onChange(fn)` (chamado já com os dados e a cada mudança, `{ revision, source: "init" | "agent" | "owner" |
+  "rollback" }`), `opex.data`, `opex.revision`, `opex.update(ops)` (Promise `{ ok, revision }` ou `{ ok: false, error }`),
+  `opex.resize()` (também automático por `ResizeObserver`) e `opex.open(url)`; `<a href>` http(s) abrem em nova aba.
+  Erros (`error`, `unhandledrejection`, exceção num `onChange`) voltam sem repetir, no máximo 20 por carregamento.
+- A página (`useMuralBridge`) só aceita mensagens do `contentWindow` daquele iframe, com origin `"null"` e o token
+  certo, validadas pelo Zod (`parseBridgeMessage`, `muralBridgeMessageSchema`), e grava **como o dono, só naquele
+  mural** (o id vem da aba, nunca da mensagem).
+- **Interação do dono** (`update`): aplicada na hora no cache e no iframe (`source: "owner"`, resposta otimista) e
+  gravada por `POST .../data`. Sucesso: o cache fica com os dados do servidor (o iframe recebe de novo só se diferirem).
+  Falha: a página relê os dados, envia `rollback` e mostra o toast "Não foi possível salvar a alteração no mural: …".
+  Enquanto há gravação pendente, a revisão vinda do tempo real espera.
+- **Erros do layout**: aviso discreto na aba ("O layout deste mural teve um erro: … O agente vê esse erro na próxima
+  execução.") e relato em `POST .../errors` **só com a tela atual sendo a página deste agente e a aba aberta sendo a
+  deste mural** (`shouldReportMuralError`, regra de relato só na tela do recurso).
+
+## Tempo real
+
+- `routine-mural-updated` (`{ id, revision, part: "data" | "layout" | "meta" }`) em `private-app` a cada gravação
+  persistida (inclusive durante a execução do agente). `useRoutineRealtime` (`invalidateRoutineMural`) relê a lista
+  (abas e "Atualizado por") e, conforme a parte, os dados daquele mural (entregues ao iframe pelo `onChange`, sem
+  recarregar) ou o detalhe (o layout novo recarrega o iframe).
+
+## API do dono (`requireAdminSession`)
+
+- `GET /api/routine-agents/[id]/murals`: lista na ordem das abas (`MuralSummaryDto`, com quem alterou por último).
+- `GET /api/routine-agents/[id]/murals/[muralId]`: meta, layout, `css` gerado, `cssWarning` e `layoutRevision`.
+- `GET /api/routine-agents/[id]/murals/[muralId]/data`: `{ data, revision }`.
+- `POST /api/routine-agents/[id]/murals/[muralId]/data`: `{ ops, revisaoEsperada? }` → `{ data, revision }` (autor: o dono).
+- `POST /api/routine-agents/[id]/murals/[muralId]/errors`: relato de erro do layout.
+
+Rotas internas (sessão do dono): fora da OpenAPI.
+
+## Aba na página do agente
+
+- Uma aba por mural (`?aba=mural-<id>`), depois de Segredos, na ordem do mural, com o nome (cortado em 32
+  caracteres, o inteiro na dica). As abas rolam na horizontal quando não cabem (`overflow-x-auto` no `AgentPageFrame`).
+- Mural criado com a página aberta vira aba ao vivo, com o toast "<Agente> criou o mural "X"" e **Abrir**.
+- `RoutineMuralTab`: card com o cabeçalho (nome, descrição, "Atualizado por … há …") e o mural. Estados: skeleton
+  com a mesma estrutura e altura (`RoutineMuralTabSkeleton`, classes de `mural-layout.ts`), erro com Tentar novamente,
+  "Mural não encontrado" com "Ver a Visão geral" e, com o layout vazio, "O agente ainda não escreveu o layout deste
+  mural" com "Conversar com o agente" (ou "Executar agora" quando a conversa não está disponível). O iframe aparece
+  com fade (Framer Motion, movimento reduzido respeitado).

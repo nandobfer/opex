@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { compilePluginSources } from '@/features/plugins/server/compiler/rolldown'
-import { compilePluginCss, extractClassCandidates } from '@/features/plugins/server/compiler/tailwind'
+import { compilePluginCss, compileUtilityCss, extractClassCandidates, extractTextCandidates } from '@/features/plugins/server/compiler/tailwind'
 import { parsePluginManifest, type PluginSourceFile } from '@/features/plugins/manifest'
 
 /**
@@ -98,5 +98,19 @@ describe('compilePluginCss: uma compilação não vaza para a seguinte', () => {
     expect(cssB).toContain('underline')
     expect(cssB).not.toContain('text-red-500')
     expect(await compilePluginCss(b)).toBe(cssB)
+  })
+})
+
+describe('compileUtilityCss com preflight (murais, OPE-255)', () => {
+  it('o mesmo compilador gera as utilidades do tema com a base e as variáveis; sem preflight continua só utilidades', async () => {
+    const candidates = [...extractTextCandidates('<div class="bg-card p-4 rounded-lg text-muted-foreground"></div>')]
+    const withBase = await compileUtilityCss(candidates, { preflight: true })
+    expect(withBase).toContain('.bg-card')
+    expect(withBase).toContain('hsl(var(--card))')
+    expect(withBase).toContain('@layer base')
+    expect(withBase).toContain('--spacing')
+    const plugin = await compileUtilityCss(candidates)
+    expect(plugin).toContain('.bg-card')
+    expect(plugin).not.toContain('@layer base')
   })
 })
