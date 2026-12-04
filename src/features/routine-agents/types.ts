@@ -61,7 +61,7 @@ export interface RoutineAgentDto {
     nextFireAt: string | null
     activeRuns: number
     /** Agente de origem quando este é um clone (OPE-252). */
-    clonedFrom: { id: string; name: string } | null
+    clonedFrom: { id: string; name: string; manualWhilePaused: boolean } | null
     /** Nomes dos segredos do original que ainda faltam cadastrar neste clone (OPE-252; nunca valores). */
     missingSecrets: string[]
     createdAt: string

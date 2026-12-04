@@ -14,7 +14,19 @@ import { RoutineCloneButton } from "../clone/RoutineCloneButton"
 export type RoutineItemAction = "edit" | "pause" | "resume" | "archive" | "unarchive" | "reprovision"
 
 /** Linha de um agente rotineiro na aba de configuração (status, motor, última execução e ações). */
-export function RoutineAgentItem({ agent, onAction, pending, onOpenClone }: { agent: RoutineAgentDto; onAction: (action: RoutineItemAction) => void; pending: boolean; onOpenClone?: (clone: RoutineAgentDto) => void }) {
+export function RoutineAgentItem({
+    agent,
+    onAction,
+    pending,
+    onOpenClone,
+    onCloned,
+}: {
+    agent: RoutineAgentDto
+    onAction: (action: RoutineItemAction) => void
+    pending: boolean
+    onOpenClone?: (clone: RoutineAgentDto) => void
+    onCloned?: (clone: RoutineAgentDto) => void
+}) {
     const archived = agent.status === "archived"
     return (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-3" data-testid={`routine-agent-${agent.id}`}>
@@ -37,7 +49,7 @@ export function RoutineAgentItem({ agent, onAction, pending, onOpenClone }: { ag
             <div className="flex flex-wrap items-center gap-1">
                 <TableAction type="edit" onClick={() => onAction("edit")} />
                 {/* OPE-252: também nos arquivados (o clone nasce pausado, fora do arquivo). */}
-                <RoutineCloneButton agent={agent} variant="ghost" size="sm" onOpen={onOpenClone} />
+                <RoutineCloneButton agent={agent} variant="ghost" size="sm" onOpen={onOpenClone} onCloned={onCloned} />
                 {!archived && (
                     <Button type="button" variant="ghost" size="sm" className="gap-1.5" disabled={pending} onClick={() => onAction(agent.status === "paused" ? "resume" : "pause")}>
                         {agent.status === "paused" ? <Play className="h-4 w-4" aria-hidden /> : <Pause className="h-4 w-4" aria-hidden />}

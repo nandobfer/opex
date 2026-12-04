@@ -130,16 +130,21 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
 
 - **Onde**: botão **"Clonar"** em cada agente da lista da aba Rotineiros (inclusive arquivados) e no cabeçalho de
   `/agentes-rotineiros/[id]`, logo depois de "Configurar" (`RoutineCloneButton`). Desativado com a dica "Aguarde o nome
-  do agente ser gerado" enquanto o original não tem nome (D8).
+  do agente ser gerado" enquanto o original não tem nome (D8). A mesma regra vale no servidor: prévia e criação de uma
+  origem sem nome (inclusive a que perdeu o nome depois de o diálogo abrir) respondem 409 `ROUTINE_AGENT_NAME_PENDING`.
 - **Diálogo** (`RoutineCloneDialog`): lê `GET /api/routine-agents/[id]/clone` (`{ suggestedName, takenNameKeys,
   secretNames }`) e mostra o nome sugerido, o que é e o que não é copiado, o aviso "nasce pausado" e os segredos a
   preencher. O nome usa o MESMO schema da API (`routineCloneInputSchema`, 2 a 80 caracteres); na tela, com as chaves
   já usadas (inclusive arquivados), recusa na hora "Já existe um agente rotineiro com esse nome" e desativa "Clonar";
   o 409 `ROUTINE_AGENT_NAME_TAKEN` da API (corrida) vira erro no campo. Sucesso: toast "Agente X criado: o
   provisionamento começou" com **"Abrir"** (na aba Rotineiros abre o editor do clone; na página, a página do clone).
+  Na aba Rotineiros, clonar a partir do filtro "Arquivados" volta a lista para "Ativos e pausados", onde o clone aparece.
+  Reler a prévia com o diálogo aberto (reconexão, tempo real) não apaga o nome digitado: a sugestão nova só entra com o
+  campo intacto; editado, o valor do dono fica e é revalidado contra os nomes novos.
 - **Nome enumerado** (`nextCloneName`): o nome do original + o primeiro número livre ("Garimpeiro" → "Garimpeiro 2",
   "Garimpeiro 3"…); se o original termina em número, a contagem parte dele ("Garimpeiro 2" → "Garimpeiro 3"). Sem
-  diferenciar maiúsculas nem acentos (`routineNameKey`); a base é cortada para caber em 80 caracteres. O slug nasce do
+  diferenciar maiúsculas nem acentos (`routineNameKey`); a base é cortada para caber em 80 caracteres e o sufixo é
+  incrementado com inteiro exato (`BigInt`), mesmo acima de `Number.MAX_SAFE_INTEGER`. O slug nasce do
   nome novo pelas regras de sempre (colisão ganha sufixo) e não muda depois.
 - **Copiado** (`POST /api/routine-agents/[id]/clone`, pelo mesmo caminho de criação `insertRoutineAgent` do "Novo"):
   objetivo, instruções, motor, os blocos `opex`/`opencode` inteiros (provedor, modelo, variante, fallbacks,
@@ -147,8 +152,11 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
   dias). As skills são copiadas como estão, sem a conferência `ROUTINE_SKILL_NOT_FOUND`; um provedor inválido de antes
   de D9 também (o clone herda o mesmo aviso).
 - **Estado inicial**: **Pausado**, com os gatilhos agendados (intervalo, diário, semanal e único) desligados
-  (`enabled: false`, `cloneTriggers`); o webhook mantém o estado do original (a pausa já o recusa com 409). O manual
-  segue disponível. Clonar um arquivado gera um clone pausado (fora do arquivo).
+  (`enabled: false`, `cloneTriggers`); o webhook mantém o estado do original (a pausa já o recusa com 409). O **manual
+  segue disponível** no clone pausado (`clonedFrom.manualWhilePaused`, `isCloneManualHold`): "Executar agora" fica
+  liberado (`runDisabledReason`) e o POST manual passa por `assertRunnable(agent, "manual")`; agendados, webhook e Agente
+  Opex continuam recusados (409 `ROUTINE_AGENT_PAUSED`). A marca some na primeira mudança de status feita pelo dono
+  (Retomar, Pausar, Arquivar): dali em diante o clone segue a regra de qualquer agente. Clonar um arquivado gera um clone pausado (fora do arquivo).
 - **Não copiado**: execuções, entradas, memórias, token, pasta de trabalho e os **valores** dos segredos. O clone é
   um agente novo no Engramind, com agente, token e canal próprios (provisionamento normal, ver abaixo).
 - **Segredos**: o clone grava em `clonedFrom` (`{ agentId, name, secretNames, at }`) só os **nomes** dos segredos do

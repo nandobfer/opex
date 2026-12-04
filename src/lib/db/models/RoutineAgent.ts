@@ -72,6 +72,8 @@ export interface IRoutineClonedFrom {
     name: string
     secretNames: string[]
     at: Date
+    /** Nasce pausado aceitando o disparo manual (OPE-252); some na primeira mudança de status feita pelo dono. */
+    manualWhilePaused?: boolean
 }
 
 const RoutineAgentSchema = new Schema<IRoutineAgent>(

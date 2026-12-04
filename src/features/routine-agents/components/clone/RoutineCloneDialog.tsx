@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo } from "react"
+import { useEffect, useMemo } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { AnimatePresence, motion } from "framer-motion"
@@ -21,7 +21,20 @@ import { useCloneRoutineAgent, useRoutineClonePreview } from "../../hooks/useRou
  * Diálogo "Clonar" (OPE-252): nome pré-preenchido com a variação enumerada, validado na hora contra os nomes
  * já usados (o MESMO schema da API) e confirmado pelo dono. O clone nasce pausado com os agendados desligados.
  */
-export function RoutineCloneDialog({ agent, open, onClose, onOpen }: { agent: RoutineAgentDto; open: boolean; onClose: () => void; onOpen?: (clone: RoutineAgentDto) => void }) {
+export function RoutineCloneDialog({
+    agent,
+    open,
+    onClose,
+    onOpen,
+    onCloned,
+}: {
+    agent: RoutineAgentDto
+    open: boolean
+    onClose: () => void
+    onOpen?: (clone: RoutineAgentDto) => void
+    /** Chamado depois de criar (ex.: a lista volta para "Ativos e pausados", onde o clone aparece). */
+    onCloned?: (clone: RoutineAgentDto) => void
+}) {
     const preview = useRoutineClonePreview(agent.id, open)
     return (
         <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
@@ -41,7 +54,8 @@ export function RoutineCloneDialog({ agent, open, onClose, onOpen }: { agent: Ro
                         ) : preview.isError || !preview.data ? (
                             <ErrorState title="Não foi possível preparar o clone" description={apiErrorMessage(preview.error, "Tente novamente.")} onRetry={() => void preview.refetch()} />
                         ) : (
-                            <CloneForm key={preview.data.suggestedName} agentId={agent.id} preview={preview.data} onClose={onClose} onOpen={onOpen} />
+                            // A chave é a origem: reler a prévia (reconexão, tempo real) não remonta o formulário nem apaga o que o dono digitou.
+                            <CloneForm key={agent.id} agentId={agent.id} preview={preview.data} onClose={onClose} onOpen={onOpen} onCloned={onCloned} />
                         )}
                     </motion.div>
                 </AnimatePresence>
@@ -50,16 +64,38 @@ export function RoutineCloneDialog({ agent, open, onClose, onOpen }: { agent: Ro
     )
 }
 
-function CloneForm({ agentId, preview, onClose, onOpen }: { agentId: string; preview: RoutineClonePreviewDto; onClose: () => void; onOpen?: (clone: RoutineAgentDto) => void }) {
+function CloneForm({
+    agentId,
+    preview,
+    onClose,
+    onOpen,
+    onCloned,
+}: {
+    agentId: string
+    preview: RoutineClonePreviewDto
+    onClose: () => void
+    onOpen?: (clone: RoutineAgentDto) => void
+    onCloned?: (clone: RoutineAgentDto) => void
+}) {
     const clone = useCloneRoutineAgent()
     const schema = useMemo(() => routineCloneInputSchema(new Set(preview.takenNameKeys)), [preview.takenNameKeys])
     const form = useForm<RoutineCloneInput>({ resolver: zodResolver(schema), mode: "onChange", defaultValues: { name: preview.suggestedName } })
+    const edited = Boolean(form.formState.dirtyFields.name)
+    // Nova sugestão só entra com o campo intacto; editado, o valor do dono fica e só é revalidado contra os nomes novos.
+    useEffect(() => {
+        if (!edited) form.reset({ name: preview.suggestedName })
+        else void form.trigger("name")
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [preview.suggestedName, schema])
     const error = form.formState.errors.name?.message
     const submit = form.handleSubmit((values) =>
         clone.mutate(
             { id: agentId, input: values, onOpen },
             {
-                onSuccess: onClose,
+                onSuccess: (created) => {
+                    onClose()
+                    onCloned?.(created)
+                },
                 onError: (failure) => {
                     if (apiErrorCode(failure) === "ROUTINE_AGENT_NAME_TAKEN") form.setError("name", { message: ROUTINE_NAME_TAKEN_MESSAGE })
                     else toast.error(apiErrorMessage(failure, "Não foi possível clonar o agente rotineiro"))

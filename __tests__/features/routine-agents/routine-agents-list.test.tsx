@@ -315,8 +315,18 @@ describe('critério aprovado (OPE-130, D19/D20): cabeçalho e Configurar da pág
     expect(screen.getByTestId('routine-page-actions-skeleton').children).toHaveLength(5)
   })
 
+  it('OPE-252 (F1): "Executar agora" fica liberado no clone recém-criado pausado; pausado comum continua bloqueado', () => {
+    mocks.agents = [agent('Clone', { status: 'paused', clonedFrom: { id: 'orig', name: 'Indexador', manualWhilePaused: true } }), agent('Parado', { status: 'paused' })]
+    window.history.replaceState(null, '', '/agentes-rotineiros/Clone')
+    render(<RoutineAgentPage id="Clone" />)
+    expect(screen.getByRole('button', { name: /Executar agora/ }).hasAttribute('disabled')).toBe(false)
+    cleanup()
+    render(<RoutineAgentPage id="Parado" />)
+    expect(screen.getByRole('button', { name: /Executar agora/ }).hasAttribute('disabled')).toBe(true)
+  })
+
   it('OPE-252: o clone avisa os segredos a preencher acima das abas e leva à aba Segredos', () => {
-    mocks.agents = [agent('Indexador', { clonedFrom: { id: 'orig', name: 'Garimpeiro' }, missingSecrets: ['API_KEY'] })]
+    mocks.agents = [agent('Indexador', { clonedFrom: { id: 'orig', name: 'Garimpeiro', manualWhilePaused: false }, missingSecrets: ['API_KEY'] })]
     window.history.replaceState(null, '', '/agentes-rotineiros/Indexador')
     render(<RoutineAgentPage id="Indexador" />)
     const notice = screen.getByTestId('routine-missing-secrets')

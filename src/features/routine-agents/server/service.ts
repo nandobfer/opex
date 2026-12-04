@@ -1,6 +1,6 @@
 import { DomainError } from "@/lib/api/route"
 import { RoutineAgent, RoutineAgentSecret, RoutineRun, type IRoutineAgent, type IRoutineClonedFrom, type IRoutineProvisioning } from "@/lib/db/models/RoutineAgent"
-import { cloneTriggers, missingCloneSecrets, nextCloneName, type RoutineCloneInput } from "../clone"
+import { CLONE_NAME_PENDING_REASON, cloneTriggers, missingCloneSecrets, nextCloneName, type RoutineCloneInput } from "../clone"
 import { buildTriggerStates, nextFireAt } from "../recurrence"
 import { withRoutineEngineDefaults, type RoutineAgentInput, type RoutineListFilter } from "../schemas"
 import { pendingRoutineNameKey, pendingRoutineSlug, routineNameKey, uniqueRoutineSlug } from "../slug"
@@ -187,11 +187,17 @@ async function secretNamesOf(agentId: RoutineAgentDoc["_id"]): Promise<string[]>
     return rows.map((row) => row.name)
 }
 
+/** D4 (OPE-252): sem nome (gerando, D8), a origem não pode ser clonada — vale na prévia e na criação. */
+function assertCloneSourceNamed(source: RoutineAgentDoc): void {
+    if (!source.name?.trim()) throw new DomainError(409, `${CLONE_NAME_PENDING_REASON} para cloná-lo`, "ROUTINE_AGENT_NAME_PENDING")
+}
+
 /** Prévia do diálogo "Clonar" (OPE-252): nome sugerido, chaves de nome já usadas (inclusive arquivados) e os segredos do original. */
 export async function getRoutineClonePreview(sourceId: string): Promise<RoutineClonePreviewDto> {
     const source = await loadAgentDoc(sourceId)
+    assertCloneSourceNamed(source)
     const takenNameKeys = (await RoutineAgent.find({}).select({ nameKey: 1 }).lean<{ nameKey: string }[]>()).map((doc) => doc.nameKey)
-    return { suggestedName: source.name ? nextCloneName(source.name, new Set(takenNameKeys)) : "", takenNameKeys, secretNames: await secretNamesOf(source._id) }
+    return { suggestedName: nextCloneName(source.name, new Set(takenNameKeys)), takenNameKeys, secretNames: await secretNamesOf(source._id) }
 }
 
 /**
@@ -202,6 +208,7 @@ export async function getRoutineClonePreview(sourceId: string): Promise<RoutineC
  */
 export async function cloneRoutineAgent(sourceId: string, input: RoutineCloneInput, actorId: string): Promise<RoutineAgentDto> {
     const raw = await loadAgentDoc(sourceId)
+    assertCloneSourceNamed(raw)
     const source = withRoutineEngineDefaults(raw)
     const secretNames = await secretNamesOf(raw._id)
     const config: RoutineAgentInput = {
@@ -222,7 +229,7 @@ export async function cloneRoutineAgent(sourceId: string, input: RoutineCloneInp
     const doc = await insertRoutineAgent(config, actorId, {
         status: "paused",
         provisioning,
-        clonedFrom: { agentId: raw._id, name: raw.name ?? "", secretNames, at: new Date() },
+        clonedFrom: { agentId: raw._id, name: raw.name ?? "", secretNames, at: new Date(), manualWhilePaused: true },
         audit: { evento: "clonar", origem: { id: String(raw._id), nome: raw.name ?? "" }, segredosPendentes: secretNames },
     })
     return toAgentDto(doc, await channelNs(), { missingSecrets: secretNames })
@@ -284,6 +291,8 @@ export async function setRoutineAgentStatus(id: string, action: keyof typeof STA
     if (before.status === rule.to) return getRoutineAgent(id)
     if (!rule.from.includes(before.status)) throw new DomainError(409, `Não é possível ${rule.evento} um agente ${before.status === "archived" ? "arquivado" : before.status === "paused" ? "pausado" : "ativo"}`, "ROUTINE_AGENT_INVALID_STATUS")
     const set: Record<string, unknown> = { status: rule.to }
+    // OPE-252: a primeira mudança de status feita pelo dono encerra o disparo manual do clone pausado.
+    if (before.clonedFrom?.manualWhilePaused) set["clonedFrom.manualWhilePaused"] = false
     if (rule.to === "active") {
         const now = new Date()
         // O agendado único que venceu na pausa já foi descartado pelo tick (`nextAt` nulo); os recorrentes recomeçam de agora.

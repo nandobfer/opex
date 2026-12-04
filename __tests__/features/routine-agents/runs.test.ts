@@ -87,7 +87,7 @@ import { resetActivationsForTests } from '@/features/routine-agents/server/hub'
 import { EMPTY_ROUTINE_LIMITS } from '@/features/routine-agents/schemas'
 import { ROUTINE_STOP_GRACE_MS, ROUTINE_TURN_TIMEOUT_MS, TURN_TIMEOUT_MESSAGE } from '@/features/routine-agents/limits'
 import { inFlight, PROVISIONING_INTERRUPTED_MESSAGE } from '@/features/routine-agents/server/provisioning-registry'
-import { createRoutineAgent, reprovisionRoutineAgent, updateRoutineAgent } from '@/features/routine-agents/server/service'
+import { createRoutineAgent, reprovisionRoutineAgent, setRoutineAgentStatus, updateRoutineAgent } from '@/features/routine-agents/server/service'
 import { DEFAULT_ROUTINE_AGENT_INPUT } from '@/features/routine-agents/schemas'
 import { encryptSecret } from '@/lib/crypto/secretBox'
 import { ACTIVE_LIMIT_MESSAGE, TOKEN_LIMIT_MESSAGE } from '@/features/routine-agents/limits'
@@ -951,5 +951,36 @@ describe('métricas da lista (critério aprovado OPE-130, D18)', () => {
     expect(all[String(busy._id)]!.days).toEqual(single.days)
     expect(all[String(busy._id)]!.kpis).toMatchObject({ runs: 3, completed: 2, errors: 1, tokens: 1500 })
     expect(all[String(idle._id)]!.kpis).toMatchObject({ runs: 0, completed: 0, errors: 0, tokens: 0 })
+  })
+})
+
+describe('clone recém-criado pausado (OPE-252, F1)', () => {
+  const clonedFrom = { agentId: 'orig', name: 'Vagas', secretNames: [], at: new Date(), manualWhilePaused: true }
+
+  it('aceita o disparo manual; agendado, webhook e Agente Opex continuam recusados pela pausa', async () => {
+    const agent = seedAgent({ status: 'paused', clonedFrom })
+    await expect(triggerRoutineRun(String(agent._id), { origin: 'schedule', triggerId: 't' }, 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_AGENT_PAUSED' })
+    await expect(triggerRoutineRun(String(agent._id), { origin: 'webhook', triggerId: 'w' }, 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_AGENT_PAUSED' })
+    await expect(triggerRoutineRun(String(agent._id), { origin: 'opex-agent' }, 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_AGENT_PAUSED' })
+    expect(holder.runs.docs).toHaveLength(0)
+    const { runId } = await triggerRoutineRun(String(agent._id), { origin: 'manual' }, 'local')
+    await waitFor(() => run(runId).status === 'completed')
+    expect(run(runId).origin).toBe('manual')
+  })
+
+  it('a regra dos agentes existentes não muda: pausado sem a marca de clone recusa o manual', async () => {
+    const plain = seedAgent({ status: 'paused' })
+    await expect(triggerRoutineRun(String(plain._id), { origin: 'manual' }, 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_AGENT_PAUSED' })
+    const notProvisioned = seedAgent({ status: 'paused', clonedFrom, provisioning: { status: 'running', error: null, at: null, steps: {}, channels: [], extras: [], warnings: [] } })
+    await expect(triggerRoutineRun(String(notProvisioned._id), { origin: 'manual' }, 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_AGENT_NOT_PROVISIONED' })
+  })
+
+  it('a primeira mudança de status feita pelo dono encerra a exceção (retomar e pausar de novo recusa o manual)', async () => {
+    ;(holder.runs as unknown as { aggregate: () => Promise<unknown[]> }).aggregate = async () => []
+    const agent = seedAgent({ status: 'paused', clonedFrom })
+    await setRoutineAgentStatus(String(agent._id), 'resume', 'local')
+    await setRoutineAgentStatus(String(agent._id), 'pause', 'local')
+    expect((holder.agents.docs.find((doc) => String(doc._id) === String(agent._id))!.clonedFrom as { manualWhilePaused: boolean }).manualWhilePaused).toBe(false)
+    await expect(triggerRoutineRun(String(agent._id), { origin: 'manual' }, 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_AGENT_PAUSED' })
   })
 })

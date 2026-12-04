@@ -21,14 +21,22 @@ export function nextCloneName(name: string, takenKeys: ReadonlySet<string> | rea
     const trimmed = name.trim().replace(/\s+/g, " ")
     const match = /^(.*\S)\s+(\d+)$/.exec(trimmed)
     const base = match ? match[1]! : trimmed
-    let n = match ? Number(match[2]) + 1 : 2
-    for (let guard = 0; guard < 10_000; guard++, n++) {
+    // BigInt: o sufixo pode passar de Number.MAX_SAFE_INTEGER dentro dos 80 caracteres (F5).
+    let n = match ? BigInt(match[2]!) + BigInt(1) : BigInt(2)
+    for (let guard = 0; guard < 10_000; guard++, n += BigInt(1)) {
         const suffix = ` ${n}`
         const candidate = `${base.slice(0, MAX_ROUTINE_NAME_LENGTH - suffix.length).trimEnd()}${suffix}`
         if (!taken.has(routineNameKey(candidate))) return candidate
     }
     return `${base.slice(0, MAX_ROUTINE_NAME_LENGTH - 14).trimEnd()} ${Date.now()}`
 }
+
+/**
+ * Clone recém-criado (F1, OPE-252): nasce pausado, mas aceita o disparo **manual** até o dono mudar o status dele pela
+ * primeira vez (Retomar/Pausar/Arquivar zeram a marca). Agendados e webhook continuam recusados pela pausa.
+ */
+export const isCloneManualHold = (agent: { status: string; clonedFrom?: { manualWhilePaused?: boolean } | null }): boolean =>
+    agent.status === "paused" && agent.clonedFrom?.manualWhilePaused === true
 
 /** Gatilhos agendados (os que o agendador dispara sozinho); o webhook é externo e o manual não é gatilho. */
 export const isScheduledTrigger = (trigger: RoutineTrigger) => trigger.kind !== "webhook"

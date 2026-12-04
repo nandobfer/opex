@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { cloneTriggers, missingCloneSecrets, nextCloneName, ROUTINE_NAME_TAKEN_MESSAGE, routineCloneInputSchema } from '@/features/routine-agents/clone'
+import { runDisabledReason } from '@/features/routine-agents/chat'
+import { cloneTriggers, isCloneManualHold, missingCloneSecrets, nextCloneName, ROUTINE_NAME_TAKEN_MESSAGE, routineCloneInputSchema } from '@/features/routine-agents/clone'
 import type { RoutineTrigger } from '@/features/routine-agents/schemas'
 
 /** Regras puras do clone de agente rotineiro (OPE-252). */
@@ -19,6 +20,11 @@ describe('nextCloneName', () => {
 
   it('não diferencia maiúsculas nem acentos ao conferir os nomes usados', () => {
     expect(nextCloneName('Garimpéiro', keys('GARIMPEIRO 2'))).toBe('Garimpéiro 3')
+  })
+
+  it('F5: sufixo acima de Number.MAX_SAFE_INTEGER incrementa exato (sem timestamp)', () => {
+    expect(nextCloneName('Relatório 9007199254740992', keys('relatorio 9007199254740992'))).toBe('Relatório 9007199254740993')
+    expect(nextCloneName('X 99999999999999999999', keys('x 100000000000000000000'))).toBe('X 100000000000000000001')
   })
 
   it('corta a base para o nome caber em 80 caracteres', () => {
@@ -62,6 +68,20 @@ describe('routineCloneInputSchema', () => {
   it('sem os nomes (API), aceita e apara; nome curto é recusado', () => {
     expect(routineCloneInputSchema().parse({ name: '  Garimpeiro 2 ' })).toEqual({ name: 'Garimpeiro 2' })
     expect(routineCloneInputSchema().safeParse({ name: 'A' }).success).toBe(false)
+  })
+})
+
+describe('F1: Executar agora no clone pausado', () => {
+  const ready = { provisioning: { status: 'ok' as const }, engine: 'opex', opex: { provider: 'anthropic' } }
+  it('o clone recém-criado pausado executa; pausado comum continua pedindo para retomar', () => {
+    expect(isCloneManualHold({ status: 'paused', clonedFrom: { manualWhilePaused: true } })).toBe(true)
+    expect(runDisabledReason({ ...ready, status: 'paused', clonedFrom: { manualWhilePaused: true } })).toBeNull()
+    expect(runDisabledReason({ ...ready, status: 'paused', clonedFrom: { manualWhilePaused: false } })).toBe('Retome o agente para executar')
+    expect(runDisabledReason({ ...ready, status: 'paused', clonedFrom: null })).toBe('Retome o agente para executar')
+    expect(runDisabledReason({ ...ready, status: 'archived', clonedFrom: { manualWhilePaused: true } })).toBe('Retome o agente para executar')
+  })
+  it('sem provisionamento, o clone continua desativado', () => {
+    expect(runDisabledReason({ ...ready, provisioning: { status: 'running' }, status: 'paused', clonedFrom: { manualWhilePaused: true } })).not.toBeNull()
   })
 })
 

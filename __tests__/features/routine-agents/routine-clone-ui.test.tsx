@@ -42,6 +42,12 @@ describe('diálogo Clonar', () => {
     fireEvent.click(cloneButton())
     await waitFor(() => expect(mocks.clone).toHaveBeenCalled())
     expect(mocks.clone.mock.calls[0]![0]).toEqual({ id: AGENT.id, input: { name: 'Caçador' }, onOpen })
+    const onCloned = vi.fn()
+    cleanup()
+    mocks.clone.mockImplementation((_input: unknown, options: { onSuccess: (agent: unknown) => void }) => options.onSuccess({ id: 'novo' }))
+    render(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} onCloned={onCloned} />)
+    fireEvent.click(cloneButton())
+    await waitFor(() => expect(onCloned).toHaveBeenCalledWith({ id: 'novo' }))
   })
 
   it('nome já usado (sem diferenciar acentos e maiúsculas) mostra o erro na hora e não deixa seguir', async () => {
@@ -61,6 +67,22 @@ describe('diálogo Clonar', () => {
     render(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} />)
     fireEvent.click(cloneButton())
     await waitFor(() => expect(screen.getByText('Já existe um agente rotineiro com esse nome')).toBeTruthy())
+  })
+
+  it('F3: uma nova sugestão da prévia não apaga o nome digitado; com o campo intacto, a sugestão nova entra', async () => {
+    const view = render(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} />)
+    fireEvent.change(nameField(), { target: { value: 'Caçador' } })
+    mocks.preview = { data: { suggestedName: 'Garimpeiro 4', takenNameKeys: ['garimpeiro', 'garimpeiro 2', 'garimpeiro 3', 'cacador'], secretNames: [] }, isLoading: false, isError: false }
+    view.rerender(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} />)
+    expect(nameField().value).toBe('Caçador')
+    // O valor do dono é revalidado contra os nomes da prévia nova.
+    await waitFor(() => expect(screen.getByText('Já existe um agente rotineiro com esse nome')).toBeTruthy())
+    cleanup()
+    mocks.preview = { data: { suggestedName: 'Garimpeiro 2', takenNameKeys: ['garimpeiro'], secretNames: [] }, isLoading: false, isError: false }
+    const intact = render(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} />)
+    mocks.preview = { data: { suggestedName: 'Garimpeiro 3', takenNameKeys: ['garimpeiro', 'garimpeiro 2'], secretNames: [] }, isLoading: false, isError: false }
+    intact.rerender(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} />)
+    await waitFor(() => expect(nameField().value).toBe('Garimpeiro 3'))
   })
 
   it('falha ao preparar a prévia mostra o erro com "Tentar novamente"', () => {

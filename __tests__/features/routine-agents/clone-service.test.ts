@@ -142,7 +142,7 @@ describe('cloneRoutineAgent (OPE-252)', () => {
     holder.secrets.insert({ agentId: source._id, name: 'GUPY_KEY', description: '', value: { ciphertext: 'OUTRO-VALOR' }, allowedHosts: [] })
     const clone = await cloneRoutineAgent(String(source._id), { name: 'Garimpeiro 2' }, 'local')
     expect(clone.missingSecrets).toEqual(['GUPY_KEY', 'LINKEDIN_TOKEN'])
-    expect(clone.clonedFrom).toEqual({ id: String(source._id), name: 'Garimpeiro' })
+    expect(clone.clonedFrom).toEqual({ id: String(source._id), name: 'Garimpeiro', manualWhilePaused: true })
     const doc = holder.agents.docs.find((row) => String(row._id) === clone.id)!
     expect((doc.clonedFrom as { secretNames: string[] }).secretNames).toEqual(['GUPY_KEY', 'LINKEDIN_TOKEN'])
     expect(holder.secrets.docs).toHaveLength(2)
@@ -164,6 +164,22 @@ describe('cloneRoutineAgent (OPE-252)', () => {
     expect(preview.suggestedName).toBe('Garimpeiro 4')
     expect(preview.takenNameKeys).toEqual(expect.arrayContaining(['garimpeiro 2', 'garimpeiro 3']))
     expect(preview.secretNames).toEqual(['API_KEY'])
+  })
+
+  it('F4: origem que perdeu o nome entre a prévia e a confirmação é recusada (prévia e criação)', async () => {
+    const source = seedSource()
+    expect((await getRoutineClonePreview(String(source._id))).suggestedName).toBe('Garimpeiro 2')
+    await holder.agents.updateOne({ _id: source._id }, { $set: { name: '', nameKey: 'pendente:x' } })
+    await expect(cloneRoutineAgent(String(source._id), { name: 'Garimpeiro 2' }, 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_AGENT_NAME_PENDING' })
+    await expect(getRoutineClonePreview(String(source._id))).rejects.toMatchObject({ status: 409, code: 'ROUTINE_AGENT_NAME_PENDING' })
+    expect(holder.agents.docs).toHaveLength(1)
+    expect(holder.startProvisioning).not.toHaveBeenCalled()
+  })
+
+  it('F1: o clone nasce com a marca que libera só o disparo manual enquanto pausado', async () => {
+    const source = seedSource()
+    const clone = await cloneRoutineAgent(String(source._id), { name: 'Garimpeiro 2' }, 'local')
+    expect(clone.clonedFrom).toMatchObject({ manualWhilePaused: true })
   })
 
   it('regressão: criar continua nascendo ativo, sem origem de clone e sem segredos pendentes', async () => {
