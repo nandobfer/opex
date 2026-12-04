@@ -33,6 +33,7 @@ export function MuralRow({
     onSave,
     onDelete,
     accessConflict = false,
+    conflictAgentIds = null,
     onAccessReloaded,
 }: {
     mural: MuralSummaryDto
@@ -46,6 +47,8 @@ export function MuralRow({
     onDelete: () => void
     /** O último salvar recebeu 409 `MURAL_ACCESS_CHANGED`: o formulário pede para recarregar os acessos atuais. */
     accessConflict?: boolean
+    /** Acesso atual devolvido pelo 409 (vence a lista em cache, que pode ainda estar sendo relida). */
+    conflictAgentIds?: string[] | null
     onAccessReloaded?: () => void
 }) {
     const reduced = useReducedMotion()
@@ -101,7 +104,7 @@ export function MuralRow({
                                     submitLabel="Salvar mural"
                                     onSubmit={onSave}
                                     onCancel={() => onPanel(null)}
-                                    liveAgentIds={mural.access.map((agent) => agent.agentId)}
+                                    liveAgentIds={conflictAgentIds ?? mural.access.map((agent) => agent.agentId)}
                                     accessConflict={accessConflict}
                                     onAccessReloaded={onAccessReloaded}
                                 />

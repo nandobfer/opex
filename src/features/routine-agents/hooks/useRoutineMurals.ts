@@ -46,6 +46,13 @@ export type MuralOwnerPatch = Partial<MuralOwnerFormInput> & { agentIdsEsperados
 
 export const isAccessChanged = (error: unknown) => apiErrorCode(error) === "MURAL_ACCESS_CHANGED"
 
+/** Acesso atual devolvido pelo próprio 409 `MURAL_ACCESS_CHANGED` (`details.agentIds`): o estado do servidor naquele instante. */
+export function accessChangedAgentIds(error: unknown): string[] | null {
+    if (!isAccessChanged(error)) return null
+    const ids = ((error as { response?: { data?: { details?: { agentIds?: unknown } } } }).response?.data?.details?.agentIds ?? null) as unknown
+    return Array.isArray(ids) && ids.every((id) => typeof id === "string") ? (ids as string[]) : null
+}
+
 const invalidateLists = (queryClient: ReturnType<typeof useQueryClient>) => queryClient.invalidateQueries({ queryKey: [routineKeys.all[0], "murals"] })
 
 export function useCreateRoutineMural(agentId: string) {

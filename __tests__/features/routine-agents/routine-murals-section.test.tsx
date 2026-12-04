@@ -39,6 +39,7 @@ vi.mock('@/features/routine-agents/hooks/useRoutineMurals', () => ({
   useRoutineMuralRevisions: () => ({ data: mocks.revisions, isLoading: false, isError: false, refetch: vi.fn() }),
   useRestoreRoutineMuralRevision: () => ({ mutate: mocks.restore, isPending: false }),
   isAccessChanged: (error: unknown) => (error as { code?: string } | null)?.code === 'MURAL_ACCESS_CHANGED',
+  accessChangedAgentIds: (error: unknown) => (error as { details?: { agentIds?: string[] } } | null)?.details?.agentIds ?? null,
 }))
 
 import { RoutineMuralsSection } from '@/features/routine-agents/components/editor/murals/RoutineMuralsSection'
@@ -168,6 +169,26 @@ describe('lista', () => {
     fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
     fireEvent.click(screen.getByRole('button', { name: 'Salvar mural' }))
     await waitFor(() => expect(mocks.update).toHaveBeenLastCalledWith({ muralId: M1, input: { descricao: 'Descrição nova', agentIds: [A, B], agentIdsEsperados: [A] } }, expect.anything()))
+  })
+
+  it('revisão adversarial F8: recarregar logo após o 409, com a lista ainda antiga no cache, usa os acessos devolvidos pelo 409', async () => {
+    mocks.murals.data = [mural()]
+    mocks.update.mockImplementationOnce((_input: unknown, options: { onError?: (error: unknown) => void }) => options.onError?.({ code: 'MURAL_ACCESS_CHANGED', details: { agentIds: [A] } }))
+    render(<RoutineMuralsSection agent={agent} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Editar o mural Candidaturas' }))
+    fireEvent.change(screen.getByLabelText('Nome (rótulo da aba)'), { target: { value: 'Kanban' } })
+    fireEvent.click(screen.getByRole('button', { name: /Agentes com acesso/ }))
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Agente Acompanhador/ }))
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar mural' }))
+    // A releitura ainda não chegou: o cache continua com A e B, mas o aviso já mostra o estado do servidor.
+    expect((await screen.findByTestId('mural-access-conflict')).textContent).toContain('Agora: Agente Candidatador.')
+    fireEvent.click(screen.getByRole('button', { name: 'Recarregar acessos atuais' }))
+    fireEvent.click(screen.getByRole('button', { name: /Agentes com acesso/ }))
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Agente Acompanhador/ }))
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar mural' }))
+    await waitFor(() => expect(mocks.update).toHaveBeenLastCalledWith({ muralId: M1, input: { nome: 'Kanban', agentIds: [A, B], agentIdsEsperados: [A] } }, expect.anything()))
   })
 
   it('excluir pede confirmação dizendo quantos agentes perdem o mural', async () => {
