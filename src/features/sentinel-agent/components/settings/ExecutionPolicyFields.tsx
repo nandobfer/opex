@@ -1,8 +1,6 @@
 "use client"
 
 import { AnimatePresence, motion } from "framer-motion"
-import { Field } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { ToggleCard } from "@/components/ui/toggle-card"
 import { SENTINEL_EXECUTION_LABELS, type SentinelExecution } from "../../constants"
@@ -41,14 +39,8 @@ export function ExecutionPolicyFields({ idPrefix, execution, value, globalValue,
                 ) : (
                     <motion.div key="custom" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }} className="space-y-3">
                         <ToggleCard id={`${id}-enabled`} checked={value.enabled} onCheckedChange={(enabled) => onChange({ ...value, enabled })} label={`${label} nesta central`} description={execution === "triage" ? "Desligada, o plano vai direto para Plano pronto, sem cards de decisão." : "Desligada, a implementação segue direto para o Adversário ou a prévia/PR."} />
-                        {execution === "review" ? (
-                            // D6: o limiar da conferência é um slider de 5 em 5.
-                            <SentinelThresholdSlider id={`${id}-threshold`} label={`Limiar da ${label.toLowerCase()} (%)`} value={value.threshold} onChange={(threshold) => onChange({ ...value, threshold })} error={error} />
-                        ) : (
-                            <Field id={`${id}-threshold`} label={`Limiar da ${label.toLowerCase()} (%)`} error={error}>
-                                <Input id={`${id}-threshold`} type="number" min={0} max={100} step={5} value={value.threshold} onChange={(event) => onChange({ ...value, threshold: event.target.value === "" ? 0 : Number(event.target.value) })} aria-invalid={error ? true : undefined} />
-                            </Field>
-                        )}
+                        {/* D6: o limiar de cada execução é um slider de 5 em 5. */}
+                        <SentinelThresholdSlider id={`${id}-threshold`} label={`Limiar da ${label.toLowerCase()} (%)`} value={value.threshold} onChange={(threshold) => onChange({ ...value, threshold })} error={error} />
                     </motion.div>
                 )}
             </AnimatePresence>

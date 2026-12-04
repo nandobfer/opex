@@ -49,14 +49,14 @@ describe('aba Sentinela da central (OPE-248, D3)', () => {
     expect(within(triage).getByText('Ligada · limiar 70%')).toBeTruthy()
     expect(within(review).getByText('Desligada')).toBeTruthy()
     fireEvent.click(within(triage).getByRole('radio', { name: 'Personalizar' }))
-    fireEvent.change(within(triage).getByLabelText('Limiar da triagem do plano (%)'), { target: { value: '55' } })
-    expect(current!.triage).toMatchObject({ inherit: false, threshold: 55 })
+    // D6: a triagem personalizada também usa o slider de 5 em 5 (padrão 70 − uma seta = 65).
+    fireEvent.keyDown(within(triage).getByRole('slider', { name: 'Limiar da triagem do plano (%)' }), { key: 'ArrowLeft' })
+    expect(current!.triage).toMatchObject({ inherit: false, threshold: 65 })
     expect(current!.review).toMatchObject({ inherit: true })
     expect(within(review).queryByLabelText('Limiar da conferência de desvios (%)')).toBeNull()
-    // D6: com Padrão global não há slider; a triagem personalizada continua com o campo de número.
+    // D6: com Padrão global não há slider; a triagem personalizada mostra o dela.
     expect(within(review).queryByRole('slider')).toBeNull()
-    expect(within(triage).queryByRole('slider')).toBeNull()
-    expect((within(triage).getByLabelText('Limiar da triagem do plano (%)') as HTMLInputElement).type).toBe('number')
+    expect(within(triage).getByRole('slider', { name: 'Limiar da triagem do plano (%)' }).getAttribute('aria-valuetext')).toBe('65%')
   })
 
   it('D6: a conferência personalizada usa o slider de 5 em 5 e muda só o limiar dela', () => {
