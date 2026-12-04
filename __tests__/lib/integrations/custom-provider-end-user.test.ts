@@ -105,7 +105,7 @@ describe('provedor customizado no Opex: identificador do usuário final', () => 
     expect(bodyOf(fetchMock, 1).safety_identifier).toBe(sha256(bank().get('instance')!.endUserId))
   })
 
-  it('recusa que ecoa o hash (mensagem e cabeçalho), o IP e um extra numérico: o log do streamText e o erro entregue ao chat não os carregam', async () => {
+  it('recusa que ecoa o hash (mensagem e cabeçalho), o IP e um extra numérico (mensagem e Retry-After-Ms): o log do streamText e o erro entregue ao chat não os carregam', async () => {
     setProvider({ enabled: true, field: 'safety_identifier' })
     db.providers[0]!.extraBodyJson = JSON.stringify({ metadata: { user_ip: '203.0.113.9', tenant_id: 987654 } })
     invalidateCustomProviders()
@@ -114,7 +114,7 @@ describe('provedor customizado no Opex: identificador do usuário final', () => 
     await generate('sessao-1')
     const hash = bodyOf(fetchMock, 0).safety_identifier as string
     fetchMock.mockImplementation(async () =>
-      Response.json({ error: { message: `safety_identifier ${hash} inválido para user_ip 203.0.113.9 e tenant 987654` } }, { status: 400, headers: { 'x-debug-safety-identifier': hash } }),
+      Response.json({ error: { message: `safety_identifier ${hash} inválido para user_ip 203.0.113.9 e tenant 987654` } }, { status: 400, headers: { 'x-debug-safety-identifier': hash, 'retry-after-ms': '987654' } }),
     )
     const leaks = (value: unknown) => {
       const text = inspect(value, { depth: 10 })
