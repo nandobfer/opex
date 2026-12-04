@@ -27,6 +27,11 @@ export interface IRoutineMural {
     layoutRevision: number
     revision: number
     lastChange: { part: MuralPart; by: MuralAuthor; at: Date } | null
+    /**
+     * Renomeação feita pela migração (nome repetido) cuja auditoria e evento ainda não saíram: gravada na MESMA
+     * atualização do nome, entregue fora do boot e apagada depois de entregue (retomada no boot seguinte se falhar).
+     */
+    pendingRename?: { from: string; to: string; revision: number; claimedAt: Date | null } | null
     createdAt: Date
     updatedAt: Date
 }
@@ -45,6 +50,7 @@ const RoutineMuralSchema = new Schema<IRoutineMural>(
         layoutRevision: { type: Number, default: 0 },
         revision: { type: Number, default: 1 },
         lastChange: { type: Schema.Types.Mixed, default: null },
+        pendingRename: { type: Schema.Types.Mixed, default: undefined },
     },
     { collection: "routine_murals", versionKey: false, timestamps: true },
 )

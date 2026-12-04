@@ -27,6 +27,8 @@ function sharedDb(indexes: IndexInfo[]) {
 
 function process(db: ReturnType<typeof sharedDb>, hooks: { beforeCreate?: () => Promise<void> } = {}) {
   const announced: MuralRename[] = []
+  const scheduled: (() => Promise<void>)[] = []
+  const failing = { audit: false }
   const deps = {
     murals: {
       find: db.murals.find,
@@ -45,9 +47,17 @@ function process(db: ReturnType<typeof sharedDb>, hooks: { beforeCreate?: () => 
       },
     },
     errors: { createIndexes: async () => undefined },
-    announce: (renames: MuralRename[]) => void announced.push(...renames),
+    deliver: async (rename: MuralRename) => {
+      if (failing.audit) throw new Error('auditoria fora do ar')
+      announced.push(rename)
+    },
+    schedule: (task: () => Promise<void>) => void scheduled.push(task),
   }
-  return { deps: deps as unknown as MuralIndexDeps, announced }
+  /** Roda o que foi agendado para depois do boot. */
+  const flush = async () => {
+    for (const task of scheduled.splice(0)) await task()
+  }
+  return { deps: deps as unknown as MuralIndexDeps, announced, flush, failing }
 }
 
 const seed = (db: ReturnType<typeof sharedDb>, rows: [string, string, number, string][]) => {
@@ -57,7 +67,7 @@ const seed = (db: ReturnType<typeof sharedDb>, rows: [string, string, number, st
 }
 
 describe('ensureRoutineMuralIndexes', () => {
-  it('nomes repetidos: renomeia (o mais antigo fica) como altera\u00e7\u00e3o de metadados e cria o \u00edndice \u00fanico sem remover o antigo', async () => {
+  it('nomes repetidos: renomeia (o mais antigo fica) como alteração de metadados e cria o índice único sem remover o antigo', async () => {
     const db = sharedDb([{ name: '_id_' }, { name: 'agentIds_1_nameKey_1' }])
     seed(db, [
       [A, 'Candidaturas', 0, '2026-12-01'],
@@ -74,17 +84,21 @@ describe('ensureRoutineMuralIndexes', () => {
       ['Candidaturas', 'candidaturas', 3],
     ])
     expect(db.murals.docs[1]!.lastChange).toMatchObject({ part: 'meta', by: { kind: 'system', reason: 'nome repetido ajustado' } })
-    // Auditoria e evento: anunciados depois de persistir, com a revis\u00e3o nova.
+    // Auditoria e evento: só depois do boot (agendados), com a revisão nova; entregues, a pendência some.
+    expect(one.announced).toEqual([])
+    expect(db.murals.docs[1]!.pendingRename).toMatchObject({ from: 'candidaturas', to: 'candidaturas (2)', revision: 4 })
+    await one.flush()
+    expect(db.murals.docs[1]).not.toHaveProperty('pendingRename')
     expect(one.announced).toEqual([{ id: db.murals.docs[1]!._id, from: 'candidaturas', to: 'candidaturas (2)', revision: 4 }])
   })
 
-  it('dois processos migrando ao mesmo tempo: o segundo retoma depois de o primeiro instalar o \u00edndice \u00fanico e n\u00e3o o remove nem renomeia de novo', async () => {
+  it('dois processos migrando ao mesmo tempo: o segundo retoma depois de o primeiro instalar o índice único e não o remove nem renomeia de novo', async () => {
     const db = sharedDb([{ name: '_id_' }, { name: 'agentIds_1_nameKey_1' }])
     seed(db, [
       [A, 'Quadro', 0, '2026-12-01'],
       [A, 'quadro', 1, '2026-12-02'],
     ])
-    // Os dois leem os \u00edndices antes de qualquer um criar o \u00fanico.
+    // Os dois leem os índices antes de qualquer um criar o único.
     const first = process(db)
     let resumeSecond!: () => void
     const secondPaused = new Promise<void>((resolve) => (resumeSecond = resolve))
@@ -104,17 +118,18 @@ describe('ensureRoutineMuralIndexes', () => {
     expect(db.indexes.some((index) => index.name === 'mural_name_unique')).toBe(true)
     resumeSecond()
     await running
+    await Promise.all([first.flush(), second.flush()])
     expect(db.dropped).toEqual([])
     expect(db.indexes.filter((index) => index.name === 'mural_name_unique')).toHaveLength(1)
     expect(db.murals.docs.map((doc) => [doc.name, doc.revision])).toEqual([
       ['Quadro', 3],
       ['quadro (2)', 4],
     ])
-    expect(first.announced).toHaveLength(1)
-    expect(second.announced).toEqual([])
+    // A renomeação é anunciada uma vez só, por quem conseguir reservar a pendência.
+    expect([...first.announced, ...second.announced]).toHaveLength(1)
   })
 
-  it('um nome repetido que entra entre a limpeza e a cria\u00e7\u00e3o do \u00edndice (11000) faz a limpeza rodar de novo', async () => {
+  it('um nome repetido que entra entre a limpeza e a criação do índice (11000) faz a limpeza rodar de novo', async () => {
     const db = sharedDb([{ name: '_id_' }])
     seed(db, [[A, 'Quadro', 0, '2026-12-01']])
     let attempts = 0
@@ -133,7 +148,56 @@ describe('ensureRoutineMuralIndexes', () => {
     expect(db.murals.docs.map((doc) => doc.nameKey)).toEqual(['quadro', 'quadro (2)'])
   })
 
-  it('com o \u00edndice \u00fanico j\u00e1 criado n\u00e3o mexe em nomes; vagas nascem dos murais e nunca diminuem', async () => {
+  it('renomeação gravada e criação do índice falhando: a pendência fica no banco e é entregue no boot seguinte, uma vez só', async () => {
+    const db = sharedDb([{ name: '_id_' }])
+    seed(db, [
+      [A, 'Quadro', 0, '2026-12-01'],
+      [A, 'quadro', 1, '2026-12-02'],
+    ])
+    const crashed = process(db, {
+      beforeCreate: async () => {
+        throw new Error('MongoServerError: interrompido')
+      },
+    })
+    await expect(ensureRoutineMuralIndexes(crashed.deps)).rejects.toThrow('interrompido')
+    expect(db.murals.docs[1]).toMatchObject({ name: 'quadro (2)', revision: 4, pendingRename: { revision: 4 } })
+    // Este processo morreu antes de entregar (a tarefa agendada nunca rodou). No boot seguinte o nome já é único:
+    // nada é renomeado de novo, mas a pendência é entregue.
+    const next = process(db)
+    await ensureRoutineMuralIndexes(next.deps)
+    expect(db.murals.docs.map((doc) => [doc.name, doc.revision])).toEqual([
+      ['Quadro', 3],
+      ['quadro (2)', 4],
+    ])
+    await next.flush()
+    expect(next.announced).toEqual([{ id: db.murals.docs[1]!._id, from: 'quadro', to: 'quadro (2)', revision: 4 }])
+    expect(db.murals.docs[1]).not.toHaveProperty('pendingRename')
+    const third = process(db)
+    await ensureRoutineMuralIndexes(third.deps)
+    await third.flush()
+    expect(third.announced).toEqual([])
+  })
+
+  it('auditoria falhando na entrega: a pendência é liberada e volta a ser tentada', async () => {
+    const db = sharedDb([{ name: '_id_' }])
+    seed(db, [
+      [A, 'Quadro', 0, '2026-12-01'],
+      [A, 'quadro', 1, '2026-12-02'],
+    ])
+    const one = process(db)
+    one.failing.audit = true
+    await ensureRoutineMuralIndexes(one.deps)
+    await one.flush()
+    expect(one.announced).toEqual([])
+    expect(db.murals.docs[1]!.pendingRename).toMatchObject({ revision: 4, claimedAt: null })
+    const two = process(db)
+    await ensureRoutineMuralIndexes(two.deps)
+    await two.flush()
+    expect(two.announced).toHaveLength(1)
+    expect(db.murals.docs[1]).not.toHaveProperty('pendingRename')
+  })
+
+  it('com o índice único já criado não mexe em nomes; vagas nascem dos murais e nunca diminuem', async () => {
     const db = sharedDb([{ name: 'mural_name_unique', unique: true }])
     seed(db, Array.from({ length: 19 }, (_, index) => [A, `Mural ${index}`, index, `2026-12-${String(index + 1).padStart(2, '0')}`] as [string, string, number, string]))
     db.slots.docs.set(B, { count: 3, seq: 7 })

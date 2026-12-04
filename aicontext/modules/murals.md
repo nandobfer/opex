@@ -55,8 +55,11 @@ ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em
   repetido entrar no meio, a criação falha com 11000 e a limpeza roda de novo). A renomeação é uma alteração de
   metadados como as outras: compare-and-set na revisão (outro processo que já renomeou não é repetido), revisão + 1,
   `lastChange` com o autor `{ kind: "system" }` ("Atualizado por Opex (nome repetido ajustado)"), auditoria com o nome
-  antigo e o novo (`ator: "opex:migracao"`) e o evento `routine-mural-updated` `meta`, ambos depois de persistida e fora
-  do boot.
+  antigo e o novo (`ator: "opex:migracao"`) e o evento `routine-mural-updated` `meta`. A auditoria e o evento ficam
+  **pendentes no próprio mural** (`pendingRename`, gravado na mesma atualização do nome) e são entregues fora do boot
+  por `deliverPendingRenames`, agendado em todo boot (inclusive quando a criação do índice falha): cada pendência é
+  reservada por compare-and-set (`claimedAt`, abandonada após 5 min) para sair uma vez só, apagada depois de entregue e
+  liberada se a auditoria falhar. Uma migração interrompida depois da renomeação não perde o registro.
 - Toda gravação: compare-and-set, `lastChange` com o autor, auditoria `MuralAgenteRotineiro` (`CRIAR`/`ATUALIZAR`)
   **sem o conteúdo** — nos dados só `{ op, path, from }` e o tamanho, no layout só as partes e os tamanhos — com `ator`
   (`dono` ou `agente:rotineiro`), `rotineiro` e `execucao`/`conversa`, e o evento `routine-mural-updated`.
