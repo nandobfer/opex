@@ -10,8 +10,21 @@ import { MAX_RUN_REQUEST_CHARS } from "../../constants"
 import { useTriggerRoutineRun } from "../../hooks/useRoutineRuns"
 
 /** "Executar agora": diálogo com a "Solicitação desta execução" opcional. */
-export function RunNowDialog({ agentId, disabledReason }: { agentId: string; disabledReason: string | null }) {
-    const [open, setOpen] = useState(false)
+export function RunNowDialog({
+    agentId,
+    disabledReason,
+    open: controlledOpen,
+    onOpenChange,
+}: {
+    agentId: string
+    disabledReason: string | null
+    /** Diálogo controlado de fora (ex.: aberto também pelo menu do cabeçalho, OPE-254). */
+    open?: boolean
+    onOpenChange?: (open: boolean) => void
+}) {
+    const [innerOpen, setInnerOpen] = useState(false)
+    const open = controlledOpen ?? innerOpen
+    const setOpen = onOpenChange ?? setInnerOpen
     const [request, setRequest] = useState("")
     const trigger = useTriggerRoutineRun(agentId)
     return (
