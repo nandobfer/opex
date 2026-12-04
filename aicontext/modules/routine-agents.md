@@ -98,6 +98,10 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
   - **Gatilhos** (vários): a cada N minutos/horas, diário em horário fixo, dias da semana com
     horário, único (data e hora) — sempre no horário de Brasília (UTC−3 fixo) — e **Webhook
     externo** (liga/desliga). O manual está sempre disponível.
+    - **Horário digitado (OPE-253)**: todos os campos de horário dos gatilhos (Das/Às do intervalo e o
+      horário do diário, semanal e único) usam o `TimePicker` digitável: digita-se o `HH:mm` (máscara 24 h,
+      Brasília) ou escolhe-se na lista de 5 em 5 min. Qualquer minuto vale (ex.: 08:07); horário inválido
+      não é gravado e o campo volta ao anterior. Limpar a janela continua sendo pelo botão "Limpar".
     - **Intervalo com janela (OPE-1)**: o gatilho `kind: "interval"` aceita dois campos opcionais
       `from`/`to` (`HH:mm`, horário de Brasília), exibidos como **Das/Às** no editor, mesmo padrão do
       horário diário. **Sem janela** (ambos vazios): comportamento idêntico ao atual (a cada N
