@@ -172,6 +172,29 @@ describe('TimePicker — lista (OPE-253)', () => {
     expect(onChange).toHaveBeenCalledWith('14:37')
   })
 
+  it('sair pelo relógio para fora do controle grava o digitado; inválido volta ao anterior', () => {
+    const onChange = vi.fn()
+    render(
+      <>
+        <Harness onChange={onChange} />
+        <button type="button">Salvar</button>
+      </>,
+    )
+    const clock = screen.getByLabelText('Abrir lista de horários')
+    const save = screen.getByRole('button', { name: 'Salvar' })
+    type('14:37')
+    fireEvent.blur(field(), { relatedTarget: clock })
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.blur(clock, { relatedTarget: save })
+    expect(onChange).toHaveBeenCalledWith('14:37')
+    expect(screen.getByTestId('value').textContent).toBe('14:37')
+    type('25:00')
+    fireEvent.blur(field(), { relatedTarget: clock })
+    fireEvent.blur(clock, { relatedTarget: save })
+    expect(field().value).toBe('14:37')
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
   it('seta para baixo abre a lista', () => {
     render(<Harness />)
     fireEvent.keyDown(field(), { key: 'ArrowDown' })

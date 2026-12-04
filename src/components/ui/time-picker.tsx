@@ -89,6 +89,8 @@ export function TimePicker({ id, value, onChange, placeholder = "Selecionar hor�
             <PopoverAnchor asChild>
                 <div
                     ref={anchorRef}
+                    // No envoltório (campo + relógio): sair pelo relógio para fora do controle também grava.
+                    onBlur={commitOnLeave}
                     className={cn(
                         "flex h-10 w-full items-center rounded-md border border-input bg-background text-sm shadow-sm transition-colors focus-within:ring-1 focus-within:ring-ring",
                         disabled && "cursor-not-allowed opacity-50",
@@ -122,7 +124,6 @@ export function TimePicker({ id, value, onChange, placeholder = "Selecionar hor�
                             setOpen(true)
                         }}
                         onClick={() => setOpen(true)}
-                        onBlur={commitOnLeave}
                         onKeyDown={onKeyDown}
                         className="h-full min-w-0 flex-1 bg-transparent pr-3 font-normal tabular-nums text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
                     />

@@ -60,6 +60,12 @@ describe('nearestSlot (OPE-253)', () => {
     expect(nearestSlot(slots, '14:37')).toBe('14:40')
   })
 
+  it('hora de um dígito com o ":" não junta os dígitos (2:45 → 02:45, não o fim do dia)', () => {
+    expect(nearestSlot(slots, '2:45')).toBe('02:45')
+    expect(nearestSlot(slots, '2:4')).toBe('02:40')
+    expect(nearestSlot(slots, ':45')).toBe('00:45')
+  })
+
   it('sem dígitos não aponta nada; depois do fim fica no último', () => {
     expect(nearestSlot(slots, '')).toBeUndefined()
     expect(nearestSlot(buildTimeSlots('08:00', '10:00', 30), '23:00')).toBe('10:00')

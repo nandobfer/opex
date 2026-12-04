@@ -57,8 +57,20 @@ export function parseTypedTime(draft: string): string | null {
 export function nearestSlot(slots: readonly string[], draft: string): string | undefined {
     const digits = draft.replace(/\D/g, "").slice(0, 4)
     if (!digits || slots.length === 0) return undefined
-    const hours = Math.min(digits.length === 1 ? Number(digits) * 10 : Number(digits.slice(0, 2)), 23)
-    const minutes = Math.min(Number(digits.slice(2).padEnd(2, "0") || "0"), 59)
-    const target = hours * 60 + minutes
+    // Um dígito só ainda é o começo da hora ("1" → 10:00); a partir de dois, vale o horário normalizado.
+    const typed = digits.length > 1 ? parseTypedTime(draft) : null
+    let target: number
+    if (typed) target = toMinutes(typed)
+    else if (draft.includes(":")) {
+        // Parcial com o `:` (ex.: "2:4"): cada lado vale por si, sem juntar os dígitos.
+        const [left = "", right = ""] = draft.split(":")
+        const hours = Math.min(Number(left.replace(/\D/g, "") || "0"), 23)
+        const minutes = Math.min(Number(right.replace(/\D/g, "").padEnd(2, "0")), 59)
+        target = hours * 60 + minutes
+    } else {
+        const hours = Math.min(digits.length === 1 ? Number(digits) * 10 : Number(digits.slice(0, 2)), 23)
+        const minutes = Math.min(Number(digits.slice(2).padEnd(2, "0") || "0"), 59)
+        target = hours * 60 + minutes
+    }
     return slots.find((slot) => toMinutes(slot) >= target) ?? slots[slots.length - 1]
 }
