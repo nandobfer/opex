@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { AxiosError, AxiosHeaders } from 'axios'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
 /**
@@ -30,7 +31,9 @@ vi.mock('@/features/routine-agents/hooks/useRoutineAgents', () => ({
     ],
   }),
 }))
-vi.mock('@/features/routine-agents/hooks/useRoutineMurals', () => ({
+// Só as consultas e mutações são mockadas: os extratores do 409 (`isAccessChanged`, `accessChangedAgentIds`) são os reais.
+vi.mock('@/features/routine-agents/hooks/useRoutineMurals', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useRoutineMurals: () => mocks.murals,
   useCreateRoutineMural: () => ({ mutate: mocks.create, isPending: false }),
   useUpdateRoutineMural: () => ({ mutate: mocks.update, isPending: false }),
@@ -38,9 +41,13 @@ vi.mock('@/features/routine-agents/hooks/useRoutineMurals', () => ({
   useReorderRoutineMurals: () => ({ mutate: mocks.reorder, isPending: false }),
   useRoutineMuralRevisions: () => ({ data: mocks.revisions, isLoading: false, isError: false, refetch: vi.fn() }),
   useRestoreRoutineMuralRevision: () => ({ mutate: mocks.restore, isPending: false }),
-  isAccessChanged: (error: unknown) => (error as { code?: string } | null)?.code === 'MURAL_ACCESS_CHANGED',
-  accessChangedAgentIds: (error: unknown) => (error as { details?: { agentIds?: string[] } } | null)?.details?.agentIds ?? null,
 }))
+
+/** Erro Axios 409 como o da API: `code` e `details` em `response.data`. */
+function accessChangedError(agentIds?: string[]) {
+  const data = { success: false, error: 'Os agentes com acesso a este mural mudaram', code: 'MURAL_ACCESS_CHANGED', ...(agentIds ? { details: { agentIds } } : {}) }
+  return new AxiosError('Request failed with status code 409', 'ERR_BAD_REQUEST', undefined, undefined, { status: 409, statusText: 'Conflict', data, headers: {}, config: { headers: new AxiosHeaders() } })
+}
 
 import { RoutineMuralsSection } from '@/features/routine-agents/components/editor/murals/RoutineMuralsSection'
 import type { MuralSummaryDto } from '@/features/routine-agents/murals/types'
@@ -146,7 +153,7 @@ describe('lista', () => {
 
   it('revisão adversarial F7: conflito de acesso mostra os acessos atuais, trava o salvar até recarregar e mantém a descrição', async () => {
     mocks.murals.data = [mural()]
-    mocks.update.mockImplementationOnce((_input: unknown, options: { onError?: (error: unknown) => void }) => options.onError?.({ code: 'MURAL_ACCESS_CHANGED' }))
+    mocks.update.mockImplementationOnce((_input: unknown, options: { onError?: (error: unknown) => void }) => options.onError?.(accessChangedError()))
     const view = render(<RoutineMuralsSection agent={agent} />)
     fireEvent.click(screen.getByRole('button', { name: 'Editar o mural Candidaturas' }))
     fireEvent.change(screen.getByLabelText('Descrição'), { target: { value: 'Descrição nova' } })
@@ -173,7 +180,7 @@ describe('lista', () => {
 
   it('revisão adversarial F8: recarregar logo após o 409, com a lista ainda antiga no cache, usa os acessos devolvidos pelo 409', async () => {
     mocks.murals.data = [mural()]
-    mocks.update.mockImplementationOnce((_input: unknown, options: { onError?: (error: unknown) => void }) => options.onError?.({ code: 'MURAL_ACCESS_CHANGED', details: { agentIds: [A] } }))
+    mocks.update.mockImplementationOnce((_input: unknown, options: { onError?: (error: unknown) => void }) => options.onError?.(accessChangedError([A])))
     render(<RoutineMuralsSection agent={agent} />)
     fireEvent.click(screen.getByRole('button', { name: 'Editar o mural Candidaturas' }))
     fireEvent.change(screen.getByLabelText('Nome (rótulo da aba)'), { target: { value: 'Kanban' } })
