@@ -140,11 +140,14 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
   provisionamento começou" com **"Abrir"** (na aba Rotineiros abre o editor do clone; na página, a página do clone).
   Na aba Rotineiros, clonar a partir do filtro "Arquivados" volta a lista para "Ativos e pausados", onde o clone aparece.
   Reler a prévia com o diálogo aberto (reconexão, tempo real) não apaga o nome digitado: a sugestão nova só entra com o
-  campo intacto; editado, o valor do dono fica e é revalidado contra os nomes novos.
+  campo intacto; editado, o valor do dono fica e é revalidado contra os nomes novos. Se a releitura falhar com uma prévia
+  válida já carregada, o formulário continua montado (com o rascunho) e um aviso traz "Tentar novamente". A volta para
+  "Ativos e pausados" acompanha a mutação: vale mesmo se o diálogo for fechado antes da resposta.
 - **Nome enumerado** (`nextCloneName`): o nome do original + o primeiro número livre ("Garimpeiro" → "Garimpeiro 2",
   "Garimpeiro 3"…); se o original termina em número, a contagem parte dele ("Garimpeiro 2" → "Garimpeiro 3"). Sem
   diferenciar maiúsculas nem acentos (`routineNameKey`); a base é cortada para caber em 80 caracteres e o sufixo é
-  incrementado com inteiro exato (`BigInt`), mesmo acima de `Number.MAX_SAFE_INTEGER`. O slug nasce do
+  incrementado com inteiro exato (`BigInt`), mesmo acima de `Number.MAX_SAFE_INTEGER`. Se o sufixo não couber junto de
+  ao menos um caractere da base, o nome inteiro vira a base e a contagem recomeça em 2 (a base nunca some). O slug nasce do
   nome novo pelas regras de sempre (colisão ganha sufixo) e não muda depois.
 - **Copiado** (`POST /api/routine-agents/[id]/clone`, pelo mesmo caminho de criação `insertRoutineAgent` do "Novo"):
   objetivo, instruções, motor, os blocos `opex`/`opencode` inteiros (provedor, modelo, variante, fallbacks,

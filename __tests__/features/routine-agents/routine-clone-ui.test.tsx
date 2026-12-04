@@ -44,7 +44,7 @@ describe('diálogo Clonar', () => {
     expect(mocks.clone.mock.calls[0]![0]).toEqual({ id: AGENT.id, input: { name: 'Caçador' }, onOpen })
     const onCloned = vi.fn()
     cleanup()
-    mocks.clone.mockImplementation((_input: unknown, options: { onSuccess: (agent: unknown) => void }) => options.onSuccess({ id: 'novo' }))
+    mocks.clone.mockImplementation((input: { onCloned?: (agent: unknown) => void }) => input.onCloned?.({ id: 'novo' }))
     render(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} onCloned={onCloned} />)
     fireEvent.click(cloneButton())
     await waitFor(() => expect(onCloned).toHaveBeenCalledWith({ id: 'novo' }))
@@ -83,6 +83,22 @@ describe('diálogo Clonar', () => {
     mocks.preview = { data: { suggestedName: 'Garimpeiro 3', takenNameKeys: ['garimpeiro', 'garimpeiro 2'], secretNames: [] }, isLoading: false, isError: false }
     intact.rerender(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} />)
     await waitFor(() => expect(nameField().value).toBe('Garimpeiro 3'))
+  })
+
+  it('F3: a releitura falha e depois volta: o nome digitado sobrevive ao erro e à nova tentativa', async () => {
+    const view = render(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} />)
+    fireEvent.change(nameField(), { target: { value: 'Caçador' } })
+    // Falha na releitura com a última prévia válida ainda em cache.
+    mocks.preview = { ...mocks.preview, isError: true }
+    view.rerender(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} />)
+    expect(nameField().value).toBe('Caçador')
+    expect(screen.getByRole('alert').textContent).toContain('Não foi possível atualizar a prévia')
+    fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
+    expect(mocks.refetch).toHaveBeenCalled()
+    mocks.preview = { data: { suggestedName: 'Garimpeiro 4', takenNameKeys: ['garimpeiro', 'garimpeiro 2', 'garimpeiro 3'], secretNames: [] }, isLoading: false, isError: false }
+    view.rerender(<RoutineCloneDialog agent={AGENT} open onClose={() => {}} />)
+    expect(screen.queryByRole('alert')).toBeNull()
+    await waitFor(() => expect(nameField().value).toBe('Caçador'))
   })
 
   it('falha ao preparar a prévia mostra o erro com "Tentar novamente"', () => {

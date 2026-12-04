@@ -20,11 +20,17 @@ export function nextCloneName(name: string, takenKeys: ReadonlySet<string> | rea
     const taken = takenKeys instanceof Set ? takenKeys : new Set(takenKeys)
     const trimmed = name.trim().replace(/\s+/g, " ")
     const match = /^(.*\S)\s+(\d+)$/.exec(trimmed)
-    const base = match ? match[1]! : trimmed
+    let base = match ? match[1]! : trimmed
     // BigInt: o sufixo pode passar de Number.MAX_SAFE_INTEGER dentro dos 80 caracteres (F5).
     let n = match ? BigInt(match[2]!) + BigInt(1) : BigInt(2)
     for (let guard = 0; guard < 10_000; guard++, n += BigInt(1)) {
         const suffix = ` ${n}`
+        // F6: o sufixo não cabe junto de ao menos um caractere da base → o nome inteiro vira a base e a conta recomeça em 2.
+        if (suffix.length >= MAX_ROUTINE_NAME_LENGTH && base !== trimmed) {
+            base = trimmed
+            n = BigInt(1)
+            continue
+        }
         const candidate = `${base.slice(0, MAX_ROUTINE_NAME_LENGTH - suffix.length).trimEnd()}${suffix}`
         if (!taken.has(routineNameKey(candidate))) return candidate
     }

@@ -44,18 +44,29 @@ export function RoutineCloneDialog({
                     <DialogDescription>Cria um agente novo com a mesma configuração, com agente, token e canal próprios no Engramind.</DialogDescription>
                 </DialogHeader>
                 <AnimatePresence mode="wait" initial={false}>
-                    <motion.div key={preview.isLoading ? "loading" : preview.isError ? "error" : "form"} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
-                        {preview.isLoading ? (
+                    {/* F3: com uma prévia válida em mãos, o formulário fica montado mesmo se a releitura falhar (o rascunho não se perde). */}
+                    <motion.div key={preview.data ? "form" : preview.isLoading ? "loading" : "error"} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
+                        {preview.data ? (
+                            <div className="space-y-3">
+                                {preview.isError && (
+                                    <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 p-2 text-xs text-muted-foreground" role="alert">
+                                        <span>Não foi possível atualizar a prévia: {apiErrorMessage(preview.error, "tente novamente.")}</span>
+                                        <Button type="button" variant="ghost" size="sm" onClick={() => void preview.refetch()}>
+                                            Tentar novamente
+                                        </Button>
+                                    </div>
+                                )}
+                                {/* A chave é a origem: reler a prévia (reconexão, tempo real) não remonta o formulário nem apaga o que o dono digitou. */}
+                                <CloneForm key={agent.id} agentId={agent.id} preview={preview.data} onClose={onClose} onOpen={onOpen} onCloned={onCloned} />
+                            </div>
+                        ) : preview.isLoading ? (
                             <div className="space-y-3" aria-label="Carregando o clone">
                                 <Skeleton className="h-9 w-full" />
                                 <Skeleton className="h-16 w-full" />
                                 <Skeleton className="ml-auto h-9 w-40" />
                             </div>
-                        ) : preview.isError || !preview.data ? (
-                            <ErrorState title="Não foi possível preparar o clone" description={apiErrorMessage(preview.error, "Tente novamente.")} onRetry={() => void preview.refetch()} />
                         ) : (
-                            // A chave é a origem: reler a prévia (reconexão, tempo real) não remonta o formulário nem apaga o que o dono digitou.
-                            <CloneForm key={agent.id} agentId={agent.id} preview={preview.data} onClose={onClose} onOpen={onOpen} onCloned={onCloned} />
+                            <ErrorState title="Não foi possível preparar o clone" description={apiErrorMessage(preview.error, "Tente novamente.")} onRetry={() => void preview.refetch()} />
                         )}
                     </motion.div>
                 </AnimatePresence>
@@ -90,12 +101,10 @@ function CloneForm({
     const error = form.formState.errors.name?.message
     const submit = form.handleSubmit((values) =>
         clone.mutate(
-            { id: agentId, input: values, onOpen },
+            // F2: `onCloned` vai com a mutação (callback do hook), que roda mesmo com o diálogo já fechado.
+            { id: agentId, input: values, onOpen, onCloned },
             {
-                onSuccess: (created) => {
-                    onClose()
-                    onCloned?.(created)
-                },
+                onSuccess: () => onClose(),
                 onError: (failure) => {
                     if (apiErrorCode(failure) === "ROUTINE_AGENT_NAME_TAKEN") form.setError("name", { message: ROUTINE_NAME_TAKEN_MESSAGE })
                     else toast.error(apiErrorMessage(failure, "Não foi possível clonar o agente rotineiro"))

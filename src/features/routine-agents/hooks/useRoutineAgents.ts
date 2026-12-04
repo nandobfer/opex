@@ -54,10 +54,12 @@ export function useRoutineClonePreview(id: string, enabled: boolean) {
 export function useCloneRoutineAgent() {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async ({ id, input }: { id: string; input: RoutineCloneInput; onOpen?: (agent: RoutineAgentDto) => void }) =>
+        mutationFn: async ({ id, input }: { id: string; input: RoutineCloneInput; onOpen?: (agent: RoutineAgentDto) => void; onCloned?: (agent: RoutineAgentDto) => void }) =>
             unwrapApi((await api.post<ApiResponse<RoutineAgentDto>>(`/routine-agents/${id}/clone`, input)).data),
-        onSuccess: (agent, { onOpen }) => {
+        // Callbacks no nível do hook: rodam mesmo se o diálogo fechar antes da resposta (o `mutate(..., { onSuccess })` não).
+        onSuccess: (agent, { onOpen, onCloned }) => {
             toast.success(`${agent.title} criado: o provisionamento começou`, onOpen ? { action: { label: "Abrir", onClick: () => onOpen(agent) } } : undefined)
+            onCloned?.(agent)
             queryClient.setQueryData(routineKeys.agent(agent.id), agent)
             void queryClient.invalidateQueries({ queryKey: routineKeys.all })
         },

@@ -27,6 +27,17 @@ describe('nextCloneName', () => {
     expect(nextCloneName('X 99999999999999999999', keys('x 100000000000000000000'))).toBe('X 100000000000000000001')
   })
 
+  it('F6: sufixo que não cabe junto da base não apaga a base (o nome inteiro vira a base, a partir de 2)', () => {
+    const original = `X ${'9'.repeat(78)}`
+    expect(original).toHaveLength(80)
+    const name = nextCloneName(original, keys(original))
+    expect(name).toHaveLength(80)
+    expect(name.startsWith('X 9')).toBe(true)
+    expect(name.endsWith(' 2')).toBe(true)
+    // Clonar a sugestão de novo continua reconhecendo base + sufixo.
+    expect(nextCloneName(name, keys(original, name))).toBe(`${name.slice(0, -2)} 3`)
+  })
+
   it('corta a base para o nome caber em 80 caracteres', () => {
     const long = 'A'.repeat(80)
     const name = nextCloneName(long, new Set())

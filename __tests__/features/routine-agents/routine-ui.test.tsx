@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 import { modelFavoritesMock } from '../../helpers/model-favorites'
 
@@ -343,12 +343,13 @@ describe('aba Rotineiros', () => {
     await waitFor(() => expect((screen.getByLabelText('Nome do agente novo') as HTMLInputElement).value).toBe('Vagas 2'))
   })
 
-  it('OPE-252 (F2): clonar a partir de "Arquivados" volta a lista para "Ativos e pausados", onde o clone aparece', async () => {
+  it('OPE-252 (F2): clonar a partir de "Arquivados" volta a lista para "Ativos e pausados", mesmo com o diálogo fechado antes da resposta', async () => {
     const CLONE = { ...AGENT, id: 'c'.repeat(24), name: 'Vagas 2', title: 'Agente Vagas 2', status: 'paused' }
     mocks.agents = [{ ...AGENT, status: 'archived' }]
-    mocks.clone.mockImplementation((_input: unknown, options: { onSuccess: (agent: unknown) => void }) => {
-      mocks.agents = [CLONE]
-      options.onSuccess(CLONE)
+    // Resposta atrasada: o hook só chama o `onCloned` da mutação quando o POST volta (o formulário já pode ter desmontado).
+    let pending: { onCloned?: (agent: unknown) => void } | null = null
+    mocks.clone.mockImplementation((input: { onCloned?: (agent: unknown) => void }) => {
+      pending = input
     })
     render(<RoutineAgentsSection onEdit={() => {}} onNew={() => {}} />)
     fireEvent.click(screen.getByRole('radio', { name: 'Arquivados' }))
@@ -357,6 +358,15 @@ describe('aba Rotineiros', () => {
     // Com o diálogo aberto, o Radix esconde o resto da tela: o único "Clonar" acessível é o de confirmar.
     await waitFor(() => expect((screen.getByLabelText('Nome do agente novo') as HTMLInputElement).value).toBe('Vagas 2'))
     fireEvent.click(screen.getByRole('button', { name: 'Clonar' }))
+    await waitFor(() => expect(pending).not.toBeNull())
+    // O dono fecha o diálogo (Esc) antes da resposta.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await waitFor(() => expect(screen.queryByLabelText('Nome do agente novo')).toBeNull())
+    expect(mocks.listFilter.at(-1)).toBe('archived')
+    act(() => {
+      mocks.agents = [CLONE]
+      pending!.onCloned!(CLONE)
+    })
     await waitFor(() => expect(mocks.listFilter.at(-1)).toBe('current'))
     expect((screen.getByRole('radio', { name: 'Ativos e pausados' }) as HTMLInputElement).getAttribute('aria-checked')).toBe('true')
     expect(screen.getByRole('link', { name: 'Agente Vagas 2' })).toBeTruthy()
