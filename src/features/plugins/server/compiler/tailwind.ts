@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises"
-import { createRequire } from "node:module"
 import path from "node:path"
 import type { PluginSourceFile } from "../../manifest"
 import { compilerUnavailable } from "./unavailable"
@@ -47,14 +46,24 @@ async function compileInputs(preflight: boolean): Promise<CompileInputs> {
  * instância compartilhada faria o CSS de um plugin levar as classes de todas as compilações anteriores
  * do processo (e o hash da mesma fonte mudaria com a ordem).
  */
+/**
+ * `require` do Node para resolver as folhas do Tailwind. Não importe `createRequire` de `node:module`: o Webpack do
+ * build de produção reconhece a chamada e troca o resultado pelo próprio require, que aqui virava `undefined` ("Cannot
+ * read properties of undefined (reading 'resolve')", murais sem estilo). `process.getBuiltinModule` passa intacto.
+ */
+function nodeRequire(): NodeJS.Require {
+    const nodeModule = process.getBuiltinModule("node:module")
+    return nodeModule.createRequire(path.join(process.cwd(), "package.json"))
+}
+
 async function newCompiler(preflight = false): Promise<Compiler> {
     const inputs = await compileInputs(preflight)
-    const require = createRequire(path.join(process.cwd(), "package.json"))
     try {
+        const resolver = nodeRequire()
         return await inputs.compile(inputs.css, {
             base: process.cwd(),
             loadStylesheet: (id: string, base: string) => {
-                const file = require.resolve(id, { paths: [base] })
+                const file = resolver.resolve(id, { paths: [base] })
                 let sheet = inputs.sheets.get(file)
                 if (!sheet) {
                     sheet = readFile(file, "utf8").then((content) => ({ path: file, base: path.dirname(file), content }))

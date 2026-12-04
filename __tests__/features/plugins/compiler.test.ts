@@ -132,3 +132,13 @@ describe('compileUtilityCss com preflight (murais, OPE-255)', () => {
     expect(extractClassCandidates([{ path: 'client/a.tsx', content: 'cn("text-sm",{x:1})' }])).toEqual(expect.arrayContaining(['text-sm']))
   })
 })
+
+describe('compilador do Tailwind no build de produção', () => {
+  it('não usa createRequire de node:module, que o Webpack troca por undefined (murais e plugins sem estilo)', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const source = await readFile('src/features/plugins/server/compiler/tailwind.ts', 'utf8')
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    expect(code).not.toMatch(/import\s*\{[^}]*createRequire[^}]*\}\s*from\s*["']node:module["']/)
+    expect(code).toContain('process.getBuiltinModule("node:module")')
+  })
+})
