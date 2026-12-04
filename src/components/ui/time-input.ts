@@ -11,15 +11,20 @@ const pad = (value: number) => String(value).padStart(2, "0")
 
 /**
  * Máscara 24 h: só dígitos (até 4) e o `:` inserido sozinho. "1430" → "14:30"; "9" → "09" (hora de
- * um dígito de 3 a 9); "9:" → "09:"; "143" → "14:3".
+ * um dígito de 3 a 9); "143" → "14:3". Com o `:` já presente, cada lado só é limpo (até 2 dígitos), sem
+ * completar a hora: trocar "08" de "08:45" por "20" passa por "2:45" e chega a "20:45" (a hora curta é
+ * normalizada ao gravar, por `parseTypedTime`).
  */
 export function maskTimeInput(raw: string): string {
-    const text = /^\d:/.test(raw) ? `0${raw}` : raw
-    let digits = text.replace(/\D/g, "")
+    const colon = raw.indexOf(":")
+    if (colon >= 0) {
+        const side = (text: string) => text.replace(/\D/g, "").slice(0, 2)
+        return `${side(raw.slice(0, colon))}:${side(raw.slice(colon + 1))}`
+    }
+    let digits = raw.replace(/\D/g, "")
     if (/^[3-9]/.test(digits)) digits = `0${digits}`
     digits = digits.slice(0, 4)
-    if (digits.length > 2) return `${digits.slice(0, 2)}:${digits.slice(2)}`
-    return digits.length === 2 && text.includes(":") ? `${digits}:` : digits
+    return digits.length > 2 ? `${digits.slice(0, 2)}:${digits.slice(2)}` : digits
 }
 
 /**

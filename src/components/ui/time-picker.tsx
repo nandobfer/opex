@@ -1,6 +1,6 @@
 "use client"
 
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react"
+import { useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react"
 import { Clock } from "lucide-react"
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { maskTimeInput, nearestSlot, parseTypedTime } from "@/components/ui/time-input"
@@ -24,29 +24,45 @@ export function TimePicker({ id, value, onChange, placeholder = "Selecionar hor�
     const listId = `${useId()}-time-list`
     const inputRef = useRef<HTMLInputElement>(null)
     const anchorRef = useRef<HTMLDivElement>(null)
+    const contentRef = useRef<HTMLDivElement>(null)
     const focusListOnOpen = useRef(false)
     const refocusOnClose = useRef(false)
     const [open, setOpen] = useState(false)
-    const [draft, setDraft] = useState(value)
+    const [draft, setDraftState] = useState(value)
+    // O commit pode rodar no mesmo evento que mudou o rascunho (Esc seguido de blur): lê a ref, não o estado.
+    const draftRef = useRef(value)
+    const setDraft = (next: string) => {
+        draftRef.current = next
+        setDraftState(next)
+    }
     const [synced, setSynced] = useState(value)
     if (synced !== value) {
         setSynced(value)
-        setDraft(value)
+        setDraftState(value)
     }
+    useLayoutEffect(() => {
+        draftRef.current = value
+    }, [value])
     const slots = useMemo(() => buildTimeSlots(min, max, step), [min, max, step])
     const highlight = draft !== value ? nearestSlot(slots, draft) : undefined
 
     const allowed = (time: string) => (!min || timeToMinutes(time) >= timeToMinutes(min)) && (!max || timeToMinutes(time) <= timeToMinutes(max)) && !isDisabled?.(time)
 
     const commit = () => {
-        if (draft === value) return
-        const time = parseTypedTime(draft)
+        if (draftRef.current === value) return
+        const time = parseTypedTime(draftRef.current)
         if (!time || !allowed(time)) {
             setDraft(value)
             return
         }
         setDraft(time)
         if (time !== value) onChange(time)
+    }
+
+    // Campo e lista são um controle só: o foco andar entre eles não confirma o rascunho.
+    const insideControl = (target: EventTarget | null) => target instanceof Node && (anchorRef.current?.contains(target) || contentRef.current?.contains(target)) === true
+    const commitOnLeave = (event: FocusEvent) => {
+        if (!insideControl(event.relatedTarget)) commit()
     }
 
     const focusList = () => anchorRef.current?.ownerDocument.getElementById(listId)?.querySelector<HTMLElement>('[role="option"][tabindex="0"]')?.focus()
@@ -106,13 +122,15 @@ export function TimePicker({ id, value, onChange, placeholder = "Selecionar hor�
                             setOpen(true)
                         }}
                         onClick={() => setOpen(true)}
-                        onBlur={commit}
+                        onBlur={commitOnLeave}
                         onKeyDown={onKeyDown}
                         className="h-full min-w-0 flex-1 bg-transparent pr-3 font-normal tabular-nums text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
                     />
                 </div>
             </PopoverAnchor>
             <PopoverContent
+                ref={contentRef}
+                onBlur={commitOnLeave}
                 className="w-36 p-1"
                 align="start"
                 onOpenAutoFocus={(event) => {

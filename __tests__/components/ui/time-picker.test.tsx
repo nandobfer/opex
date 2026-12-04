@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
 vi.mock('framer-motion', () => framerMotionMock())
@@ -42,6 +42,28 @@ describe('TimePicker — digitação (OPE-253)', () => {
     fireEvent.blur(field())
     expect(onChange).toHaveBeenCalledWith('14:37')
     expect(screen.getByTestId('value').textContent).toBe('14:37')
+  })
+
+  it('trocar só a hora tecla a tecla preserva os minutos (08:45 → 20:45)', () => {
+    const onChange = vi.fn()
+    render(<Harness initial="08:45" onChange={onChange} />)
+    // "08" selecionado e substituído por "2", depois "0"
+    type('2:45')
+    expect(field().value).toBe('2:45')
+    type('20:45')
+    expect(field().value).toBe('20:45')
+    fireEvent.blur(field())
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('20:45')
+  })
+
+  it('hora curta com os minutos é normalizada ao gravar (2:45 → 02:45)', () => {
+    const onChange = vi.fn()
+    render(<Harness initial="08:45" onChange={onChange} />)
+    type('2:45')
+    fireEvent.blur(field())
+    expect(onChange).toHaveBeenCalledWith('02:45')
+    expect(field().value).toBe('02:45')
   })
 
   it('Enter grava e completa a forma curta', () => {
@@ -120,6 +142,34 @@ describe('TimePicker — lista (OPE-253)', () => {
     fireEvent.blur(field())
     fireEvent.click(screen.getByRole('option', { name: '10:30' }))
     expect(onChange).toHaveBeenLastCalledWith('10:30')
+  })
+
+  it('entrar na lista pelo teclado não confirma a digitação; Esc volta ao valor anterior', async () => {
+    const onChange = vi.fn()
+    render(<Harness onChange={onChange} />)
+    fireEvent.click(field())
+    type('14:37')
+    fireEvent.keyDown(field(), { key: 'ArrowDown' })
+    const option = document.activeElement as HTMLElement
+    expect(option.getAttribute('role')).toBe('option')
+    // o happy-dom não dispara o focusout do campo ao mover o foco: simula o do navegador
+    fireEvent.blur(field(), { relatedTarget: option })
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.keyDown(option, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByTestId('value').textContent).toBe('08:00')
+    expect(field().value).toBe('08:00')
+  })
+
+  it('sair da lista para fora do controle confirma a digitação', () => {
+    const onChange = vi.fn()
+    render(<Harness onChange={onChange} />)
+    fireEvent.click(field())
+    type('14:37')
+    fireEvent.keyDown(field(), { key: 'ArrowDown' })
+    fireEvent.blur(document.activeElement as HTMLElement, { relatedTarget: document.body })
+    expect(onChange).toHaveBeenCalledWith('14:37')
   })
 
   it('seta para baixo abre a lista', () => {

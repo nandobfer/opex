@@ -11,11 +11,18 @@ describe('maskTimeInput (OPE-253)', () => {
   })
 
   it('completa a hora de um dígito e descarta letras', () => {
-    expect(maskTimeInput('9:')).toBe('09:')
     expect(maskTimeInput('9')).toBe('09')
     expect(maskTimeInput('930')).toBe('09:30')
     expect(maskTimeInput('1a4b:3c0')).toBe('14:30')
     expect(maskTimeInput('abc')).toBe('')
+  })
+
+  it('com o ":" presente não completa a hora: editar só a hora preserva os minutos', () => {
+    expect(maskTimeInput('9:')).toBe('9:')
+    expect(maskTimeInput('2:45')).toBe('2:45')
+    expect(maskTimeInput('20:45')).toBe('20:45')
+    expect(maskTimeInput(':45')).toBe(':45')
+    expect(maskTimeInput('123:456')).toBe('12:45')
   })
 })
 
@@ -26,6 +33,7 @@ describe('parseTypedTime (OPE-253)', () => {
     expect(parseTypedTime('9')).toBe('09:00')
     expect(parseTypedTime('14')).toBe('14:00')
     expect(parseTypedTime('09:')).toBe('09:00')
+    expect(parseTypedTime('2:45')).toBe('02:45')
     expect(parseTypedTime('930')).toBe('09:30')
     expect(parseTypedTime('2359')).toBe('23:59')
     expect(parseTypedTime('00:00')).toBe('00:00')
@@ -38,6 +46,7 @@ describe('parseTypedTime (OPE-253)', () => {
     expect(parseTypedTime('14:3')).toBeNull()
     expect(parseTypedTime('')).toBeNull()
     expect(parseTypedTime('ab:cd')).toBeNull()
+    expect(parseTypedTime(':45')).toBeNull()
   })
 })
 

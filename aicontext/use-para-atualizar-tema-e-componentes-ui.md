@@ -54,10 +54,12 @@ O app tem **um único tema, escuro**. Não há tema claro nem tema por empresa.
 - **Nunca use os seletores nativos do navegador** `<input type="time">` e `<input type="range">`
   (não seguem o tema). Use:
   - `TimePicker` (`ui/time-picker.tsx`, combobox desde a OPE-253): campo **digitável** com máscara 24 h
-    (`HH:mm`, o `:` entra sozinho; `9` → `09`), no desenho do `DatePicker`, + popover com a lista de horários
+    (`HH:mm`, o `:` entra sozinho; `9` → `09`; com o `:` já no campo, editar só a hora não a completa antes
+    da hora: "08:45" → "2:45" → "20:45"), no desenho do `DatePicker`, + popover com a lista de horários
     (abre pelo clique no campo ou no relógio e pela seta para baixo; a lista rola até o horário mais próximo
     do que se digita). Grava ao sair do campo ou no Enter; inválido, vazio ou fora de `min`/`max`/`isDisabled`
-    volta ao valor anterior, assim como o Esc. Minutos fora do `step` da lista são aceitos. Máscara e
+    volta ao valor anterior, assim como o Esc. Campo e lista são um controle só: entrar na lista pelo teclado
+    não confirma a digitação (só sair do controle ou escolher uma opção). Minutos fora do `step` da lista são aceitos. Máscara e
     conversão puras em `ui/time-input.ts`. O `react-day-picker` não tem seletor de horário (a doc oficial
     sugere `<input type="time">`), por isso o componente é próprio;
   - `TimeSlotList` (`ui/time-slot-list.tsx`): lista de horários (`min`, `max`, `step` em minutos,
