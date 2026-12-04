@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
+import { inspect } from 'node:util'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { generateText } from 'ai'
+import { generateText, streamText } from 'ai'
 
 /**
  * Ponta a ponta do identificador do usuário final (OPE-251): o runtime real do Opex registra o gancho na biblioteca real,
@@ -44,7 +45,7 @@ vi.mock('@/lib/db/models/InstanceIdentity', () => ({
 }))
 
 import '@/lib/integrations/runtime'
-import { prepareModel } from '@nandobfer/integracoes/modules/integrations/ia/ai/stream'
+import { describeAiError, prepareModel } from '@nandobfer/integracoes/modules/integrations/ia/ai/stream'
 import { invalidateCustomProviders } from '@nandobfer/integracoes/modules/integrations/ia/custom/server'
 import { resetInstanceEndUserIdCache } from '@/lib/instance-identity'
 
@@ -102,6 +103,32 @@ describe('provedor customizado no Opex: identificador do usuário final', () => 
     await generate('sessao-1')
     expect(bodyOf(fetchMock, 1).safety_identifier).not.toBe(bodyOf(fetchMock, 0).safety_identifier)
     expect(bodyOf(fetchMock, 1).safety_identifier).toBe(sha256(bank().get('instance')!.endUserId))
+  })
+
+  it('recusa que ecoa o hash e o IP dos extras: o log do streamText e o erro entregue ao chat não os carregam', async () => {
+    setProvider({ enabled: true, field: 'safety_identifier' })
+    db.providers[0]!.extraBodyJson = JSON.stringify({ metadata: { user_ip: '203.0.113.9' } })
+    invalidateCustomProviders()
+    // Primeiro gera para conhecer o hash da instância; depois o provedor recusa ecoando os valores.
+    const fetchMock = mockCompletions()
+    await generate('sessao-1')
+    const hash = bodyOf(fetchMock, 0).safety_identifier as string
+    fetchMock.mockImplementation(async () => Response.json({ error: { message: `safety_identifier ${hash} inválido para user_ip 203.0.113.9` } }, { status: 400 }))
+    const leaks = (value: unknown) => {
+      const text = inspect(value, { depth: 10 })
+      return text.includes(hash) || text.includes('203.0.113.9')
+    }
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const prepared = await prepareModel({ provider: 'custom-kado', model: 'kado', session: 'sessao-2' })
+    // Como o runner do Agente Opex e o motor Opex dos rotineiros: streamText sem onError.
+    let delivered = ''
+    for await (const part of streamText({ model: prepared.model, prompt: 'olá', maxRetries: 0 }).fullStream) {
+      if (part.type === 'error') delivered = describeAiError(part.error, 'custom-kado', 'kado')
+    }
+    expect(delivered).toContain('[valor oculto]')
+    expect(leaks(delivered)).toBe(false)
+    expect(consoleError).toHaveBeenCalled()
+    expect(leaks(consoleError.mock.calls)).toBe(false)
   })
 
   it('com a opção desligada, o corpo vai sem o campo', async () => {

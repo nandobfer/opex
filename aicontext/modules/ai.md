@@ -84,7 +84,7 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
 - **Teste**: `GET {baseUrl}/models` com cada chave em uso. 404 avisa (amarelo) e segue com a lista manual.
 - **Geração**: `@ai-sdk/openai-compatible`, pelo `prepareModel` (o provedor `custom-<slug>`), com failover
   entre as chaves em uso como os demais.
-- **Corpo da requisição (OPE-251, lib `v0.25.0`)**: seção "Corpo da requisição" no diálogo Adicionar/Editar, gravada no
+- **Corpo da requisição (OPE-251, lib `v0.25.1`)**: seção "Corpo da requisição" no diálogo Adicionar/Editar, gravada no
   cadastro (`ai_custom_providers`):
   - **Parâmetros extras**: objeto JSON (até 8 KB, guardado como texto em `extraBodyJson`) mesclado no corpo de toda
     geração; `model`, `messages`, `stream`, `stream_options`, `tools`, `tool_choice` e o campo do identificador ligado são
@@ -101,7 +101,11 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
     instâncias (cada uma tem o seu banco, ex.: `opex` e `opex-alfredo`); a prévia usa o mesmo banco, então envia o mesmo
     valor da instância dona. Sem o gancho, a lib usaria o id de reserva do provedor (UUID no cadastro).
   - Os extras e o identificador não vão para log, auditoria (só `parametrosExtras: boolean` e o nome do campo), evento de
-    tempo real nem mensagem de erro. O "Testar conexão" continua só com `GET /models`. Desligado e sem extras, a
+    tempo real nem mensagem de erro. Com o corpo customizado ligado, a lib limpa os erros do modelo na fronteira: o
+    `APICallError` sai sem `requestBodyValues`, `data` nem causa, e a mensagem e a resposta trocam o hash e os textos dos
+    extras por `[valor oculto]`. Assim o `console.error` do `streamText` sem `onError` (runner do Agente Opex e motor Opex
+    dos rotineiros) e o erro gravado no chat não carregam esses valores, mesmo que o provedor os ecoe. O "Testar conexão"
+    continua só com `GET /models`. Desligado e sem extras, a
     requisição é a de antes. Num 429 o rodízio troca de chave e não espera o `Retry-After`.
 - **Seletores**: o `AiProviderId` é a união dos fixos com `` `custom-${string}` `` (`aiProviderIdSchema`,
   `aiTextProviderIdSchema`, `aiProviderIdIn(lista)`, enum + padrão, que vira `pattern` no JSON Schema das
