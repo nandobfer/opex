@@ -217,7 +217,12 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   fica fora do arquivo e aparece em `skipped` (nome e motivo), listado no diálogo com "corrija em Configurar e exporte
   de novo" — o arquivo nunca é recusado inteiro. Os **nomes** dos segredos são os cadastrados (projeção de `name`; o
   valor nunca é lido) mais os ainda pendentes do clone ou da importação (`clonedFrom`/`importedFrom.secretNames`), sem
-  repetir: reexportar um agente que ainda não recebeu o segredo leva o aviso adiante. Auditoria `EXECUTAR` em cada
+  repetir: reexportar um agente que ainda não recebeu o segredo leva o aviso adiante. Para o arquivo continuar
+  importável, esse conjunto (cadastrados + pendentes) tem o mesmo teto de `secretNames` no arquivo (50,
+  `MAX_ROUTINE_SECRETS`): cadastrar ou renomear um segredo para um nome fora dos pendentes, com o teto já ocupado, é
+  recusado com 409 `ROUTINE_SECRET_LIMIT` ("…contando os N pendentes do clone ou da importação"); cadastrar um dos
+  pendentes continua permitido. O diálogo lista os omitidos numa área rolável de altura limitada, para o JSON e Copiar
+  ficarem visíveis. Auditoria `EXECUTAR` em cada
   agente exportado (`{ operacao: "exportar", quantidade }`).
 - **Importar** (`RoutineImportDialog`): **Arquivo** (`.json`) ou **Colar texto**; o JSON é validado na tela
   (`parseRoutineAgentsJson`), sem consultar o servidor: inválido lista os erros em pt-BR por caminho
@@ -229,8 +234,9 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   modelo; quantos agendados serão desligados; se a URL do webhook muda; os segredos a preencher; e os avisos (MCP
   inexistente, skill do Agente Opex inexistente, provedor não configurado neste Opex por `getAiProviderStatuses` e, no
   motor Opex com provedor configurado, o **modelo** conferido no catálogo do destino — `listAiModels`, uma consulta por
-  provedor do arquivo: "Modelo X não está disponível em Y neste Opex" ou, com o catálogo fora do ar, "o modelo não foi
-  conferido" —; no OpenCode, "O modelo do OpenCode no host não é conferido na importação"). Os avisos não bloqueiam: o
+  provedor do arquivo, em paralelo e com prazo de 8 s (`PREVIEW_CATALOG_TIMEOUT_MS`; ao expirar, a consulta é abortada e
+  só aquele agente fica sem conferência): "Modelo X não está disponível em Y neste Opex" ou, com o catálogo fora do ar
+  ou sem resposta no prazo, "o modelo não foi conferido" —; no OpenCode, "O modelo do OpenCode no host não é conferido na importação"). Os avisos não bloqueiam: o
   agente nasce pausado.
 - **Nome final** (D2, `planImportNames`): na ordem do arquivo, o nome livre fica e o já usado (no Opex ou num item
   anterior do arquivo) ganha o próximo número livre (`nextCloneName`, "Garimpeiro" → "Garimpeiro 2"). Não depende da

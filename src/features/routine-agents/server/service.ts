@@ -1,6 +1,6 @@
 import { DomainError } from "@/lib/api/route"
 import { RoutineAgent, RoutineAgentSecret, RoutineRun, type IRoutineAgent, type IRoutineClonedFrom, type IRoutineImportedFrom, type IRoutineProvisioning } from "@/lib/db/models/RoutineAgent"
-import { CLONE_NAME_PENDING_REASON, cloneTriggers, missingCloneSecrets, nextCloneName, type RoutineCloneInput } from "../clone"
+import { CLONE_NAME_PENDING_REASON, cloneTriggers, expectedSecretsOf, missingCloneSecrets, nextCloneName, type RoutineCloneInput } from "../clone"
 import { buildTriggerStates, nextFireAt } from "../recurrence"
 import { withRoutineEngineDefaults, type RoutineAgentInput, type RoutineListFilter } from "../schemas"
 import { pendingRoutineNameKey, pendingRoutineSlug, routineNameKey, uniqueRoutineSlug } from "../slug"
@@ -63,8 +63,7 @@ async function runSummaries(ids: string[]): Promise<Map<string, { lastRun: Routi
     return result
 }
 
-/** Nomes dos segredos esperados: os do original (clone, OPE-252) ou os listados no arquivo (importado, OPE-257). */
-export const expectedSecretsOf = (doc: Pick<RoutineAgentDoc, "clonedFrom" | "importedFrom">): string[] => [...(doc.clonedFrom?.secretNames ?? []), ...(doc.importedFrom?.secretNames ?? [])]
+export { expectedSecretsOf }
 
 /** Segredos que faltam nos clones e importados: uma consulta de NOMES por lote, só para esses agentes. */
 async function missingSecretsOf(docs: RoutineAgentDoc[]): Promise<Map<string, string[]>> {

@@ -16,9 +16,11 @@ const holder = vi.hoisted(() => ({
   audit: [] as { acao: string; entidadeId: string; depois?: Record<string, unknown> }[],
   events: [] as { event: string; payload: Record<string, unknown> }[],
   startProvisioning: vi.fn(async (...args: unknown[]) => void args),
-  providers: [{ id: 'anthropic', name: 'Anthropic', configured: true }, { id: 'openai', name: 'OpenAI', configured: false }, { id: 'gemini', name: 'Gemini', configured: true }],
-  listAiModels: vi.fn(async (provider: string): Promise<{ id: string }[]> => {
+  providers: [{ id: 'anthropic', name: 'Anthropic', configured: true }, { id: 'openai', name: 'OpenAI', configured: false }, { id: 'gemini', name: 'Gemini', configured: true }, { id: 'deepseek', name: 'DeepSeek', configured: true }],
+  listAiModels: vi.fn(async (provider: string, options?: { signal?: AbortSignal }): Promise<{ id: string }[]> => {
     if (provider === 'gemini') throw new Error('catálogo fora do ar')
+    // Endpoint que aceita a conexão e nunca termina: só rejeita quando a consulta é abortada.
+    if (provider === 'deepseek') return new Promise((_, reject) => options?.signal?.addEventListener('abort', () => reject(new Error('aborted'))))
     return [{ id: 'claude' }]
   }),
 }))
@@ -44,12 +46,14 @@ vi.mock('@/lib/db/models/Opex', () => ({
     return holder.mcps
   },
 }))
+vi.mock('@/lib/crypto/secretBox', () => ({ encryptSecret: () => ({ v: 1, iv: 'iv', ct: 'cifrado', tag: 't' }), decryptSecret: () => '', isEncryptedSecret: () => true }))
 vi.mock('@/features/routine-agents/server/provisioning', () => ({ startProvisioning: (...args: unknown[]) => holder.startProvisioning(...args) }))
 vi.mock('@/features/opex-agent/server/skills/service', () => ({ existingSkillNames: async (names: string[]) => new Set(names.filter((name) => name !== 'sumiu')) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/catalog', () => ({ getAiProviderStatuses: async () => holder.providers, listAiModels: holder.listAiModels }))
 
 import { getRoutineAgent, setRoutineAgentStatus } from '@/features/routine-agents/server/service'
-import { exportRoutineAgents, importRoutineAgents, previewRoutineImport } from '@/features/routine-agents/server/transfer'
+import { exportRoutineAgents, importRoutineAgents, PREVIEW_CATALOG_TIMEOUT_MS, previewRoutineImport } from '@/features/routine-agents/server/transfer'
+import { createRoutineSecret } from '@/features/routine-agents/server/secrets'
 import { runDisabledReason } from '@/features/routine-agents/chat'
 import { EMPTY_ROUTINE_LIMITS } from '@/features/routine-agents/schemas'
 import { routineNameKey } from '@/features/routine-agents/slug'
@@ -129,6 +133,19 @@ describe('exportRoutineAgents (OPE-257)', () => {
     expect((await getRoutineAgent(again.created[0]!.id)).missingSecrets).toEqual(['GUPY_TOKEN', 'LINKEDIN_TOKEN'])
   })
 
+  it('com 50 nomes pendentes, cadastrar outro nome é recusado (mesmo teto do arquivo) e a reexportação continua importável', async () => {
+    const names = Array.from({ length: 50 }, (_, index) => `TOKEN_${String(index).padStart(2, '0')}`)
+    const imported = await importRoutineAgents({ total: 1, items: [{ key: 0, name: 'Leitor', agent: { name: 'Leitor', objective: 'Ler', engine: 'opencode', opencode: { model: 'm' }, secretNames: names } }] }, 'local')
+    const id = imported.created[0]!.id
+    const value = 'valor-com-tamanho-suficiente'
+    await expect(createRoutineSecret(id, { name: 'OUTRO_TOKEN', description: '', allowedHosts: [], value }, 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_SECRET_LIMIT' })
+    // Cadastrar um dos pendentes continua permitido.
+    await createRoutineSecret(id, { name: 'TOKEN_00', description: '', allowedHosts: [], value }, 'local')
+    const exported = await exportRoutineAgents([id], 'local')
+    expect(exported.skipped).toEqual([])
+    expect(fileOf(exported.json).agents[0]!.secretNames).toEqual(names)
+  })
+
   it('agente legado (provedor inválido de antes da D9) fica fora do arquivo com o motivo; os válidos saem importáveis', async () => {
     const valid = seedAgent()
     const legacy = seedAgent({ name: 'Antigo', nameKey: 'antigo', slug: 'antigo', opex: { provider: 'opencode', model: 'x/y', variant: null, enabledTools: [], enabledMcpServers: [], enabledSkills: [] } })
@@ -175,6 +192,26 @@ describe('previewRoutineImport (OPE-257)', () => {
     expect(items[2]!.warnings).toEqual(['Não foi possível consultar os modelos de Gemini: o modelo "gemini-pro" não foi conferido'])
     // Uma consulta ao catálogo por provedor do arquivo.
     expect(holder.listAiModels.mock.calls.map((call) => call[0]).sort()).toEqual(['anthropic', 'gemini'])
+  })
+
+  it('um catálogo que não responde não segura a prévia: no prazo, a consulta é abortada e só aquele agente fica "não conferido"', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const agent = (name: string, provider: string, model: string): RoutineFileAgent => ({ name, objective: 'x', engine: 'opex', opex: { provider, model } })
+      const pending = previewRoutineImport({ agents: [agent('Lento', 'deepseek', 'deepseek-chat'), agent('Ok', 'anthropic', 'claude')] })
+      let done = false
+      void pending.then(() => (done = true))
+      await vi.advanceTimersByTimeAsync(PREVIEW_CATALOG_TIMEOUT_MS - 1)
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      const { items } = await pending
+      expect(items[0]!.warnings).toEqual(['Não foi possível consultar os modelos de DeepSeek: o modelo "deepseek-chat" não foi conferido'])
+      expect(items[1]!.warnings).toEqual([])
+      const signal = (holder.listAiModels.mock.calls.find((call) => call[0] === 'deepseek')![1] as { signal: AbortSignal }).signal
+      expect(signal.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

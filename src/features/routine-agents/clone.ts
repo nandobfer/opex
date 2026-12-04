@@ -64,6 +64,18 @@ export function routineCloneInputSchema(takenKeys?: ReadonlySet<string>) {
 }
 export type RoutineCloneInput = z.infer<ReturnType<typeof routineCloneInputSchema>>
 
+/** Nomes dos segredos esperados: os do original (clone, OPE-252) ou os listados no arquivo (importado, OPE-257). */
+export const expectedSecretsOf = (agent: { clonedFrom?: { secretNames?: string[] } | null; importedFrom?: { secretNames?: string[] } | null }): string[] => [
+    ...(agent.clonedFrom?.secretNames ?? []),
+    ...(agent.importedFrom?.secretNames ?? []),
+]
+
+/**
+ * Nomes de segredo a que o agente se refere: os cadastrados mais os esperados ainda pendentes, sem repetir (OPE-257). É o
+ * que o Exportar leva em `secretNames`; o cadastro não deixa passar de `MAX_ROUTINE_SECRETS`, o mesmo teto do arquivo.
+ */
+export const referencedSecretNames = (registered: readonly string[], expected: readonly string[]): string[] => [...new Set([...registered, ...expected])].sort()
+
 /** Segredos do original que ainda faltam no clone (só nomes; os valores nunca são copiados). */
 export function missingCloneSecrets(expected: readonly string[], current: readonly string[]): string[] {
     const have = new Set(current)

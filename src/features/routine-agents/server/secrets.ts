@@ -3,6 +3,7 @@ import { DomainError } from "@/lib/api/route"
 import { decryptSecret, encryptSecret, isEncryptedSecret } from "@/lib/crypto/secretBox"
 import { RoutineAgentSecret, type IRoutineAgentSecret } from "@/lib/db/models/RoutineAgent"
 import type { HttpSecretVault } from "@/features/http-request/schemas"
+import { expectedSecretsOf, referencedSecretNames } from "../clone"
 import { MAX_ROUTINE_SECRETS, type RoutineSecretCreateInput, type RoutineSecretUpdateInput } from "../schemas"
 import type { RoutineSecretDto } from "../types"
 import { AcaoAuditoria, loadAgentDoc, messageOf, publishAgentUpdated, routineDb, routineLog } from "./shared"
@@ -54,9 +55,31 @@ async function loadSecret(agentId: string, secretId: string): Promise<SecretDoc>
     return doc
 }
 
+const LIMIT = () => new DomainError(409, `No máximo ${MAX_ROUTINE_SECRETS} segredos por agente`, "ROUTINE_SECRET_LIMIT")
+const REFERENCE_LIMIT = (pending: number) =>
+    new DomainError(
+        409,
+        `No máximo ${MAX_ROUTINE_SECRETS} segredos por agente, contando os ${pending === 1 ? "1 pendente" : `${pending} pendentes`} do clone ou da importação: cadastre um dos pendentes ("Preencher") ou use um desses nomes`,
+        "ROUTINE_SECRET_LIMIT",
+    )
+
+/**
+ * Teto dos nomes a que o agente se refere (OPE-257): cadastrados + pendentes do clone/importação, sem repetir, não passam
+ * de `MAX_ROUTINE_SECRETS` — o mesmo teto de `secretNames` no arquivo. Assim, reexportar o agente sempre gera um arquivo
+ * importável. `registeredAfter` = os nomes cadastrados depois da gravação.
+ */
+function assertReferencedWithinLimit(agent: Parameters<typeof expectedSecretsOf>[0], registeredAfter: readonly string[]): void {
+    const expected = expectedSecretsOf(agent)
+    if (referencedSecretNames(registeredAfter, expected).length <= MAX_ROUTINE_SECRETS) return
+    throw REFERENCE_LIMIT(expected.filter((name) => !registeredAfter.includes(name)).length)
+}
+
+const registeredNames = async (agentId: Types.ObjectId): Promise<string[]> => (await RoutineAgentSecret.find({ agentId }).select({ name: 1 }).lean<{ name: string }[]>()).map((row) => row.name)
+
 export async function createRoutineSecret(agentId: string, input: RoutineSecretCreateInput, actorId: string): Promise<RoutineSecretDto> {
     const agent = await loadAgentDoc(agentId)
-    if ((await RoutineAgentSecret.countDocuments({ agentId: agent._id })) >= MAX_ROUTINE_SECRETS) throw new DomainError(409, `No máximo ${MAX_ROUTINE_SECRETS} segredos por agente`, "ROUTINE_SECRET_LIMIT")
+    if ((await RoutineAgentSecret.countDocuments({ agentId: agent._id })) >= MAX_ROUTINE_SECRETS) throw LIMIT()
+    assertReferencedWithinLimit(agent, [...(await registeredNames(agent._id)), input.name])
     if (await RoutineAgentSecret.findOne({ agentId: agent._id, name: input.name }).lean()) throw NAME_TAKEN()
     let doc: SecretDoc
     try {
@@ -75,6 +98,7 @@ export async function updateRoutineSecret(agentId: string, secretId: string, inp
     const agent = await loadAgentDoc(agentId)
     const before = await loadSecret(String(agent._id), secretId)
     if (input.name !== before.name && (await RoutineAgentSecret.findOne({ agentId: agent._id, name: input.name }).lean())) throw NAME_TAKEN()
+    if (input.name !== before.name) assertReferencedWithinLimit(agent, [...(await registeredNames(agent._id)).filter((name) => name !== before.name), input.name])
     const set: Record<string, unknown> = { name: input.name, description: input.description, allowedHosts: input.allowedHosts }
     // Valor vazio mantém o atual.
     if (input.value) set.value = encryptSecret(input.value)

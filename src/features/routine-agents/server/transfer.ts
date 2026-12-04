@@ -1,6 +1,6 @@
 import { DomainError } from "@/lib/api/route"
 import { RoutineAgent, RoutineAgentSecret } from "@/lib/db/models/RoutineAgent"
-import { CLONE_NAME_PENDING_REASON, cloneTriggers, isScheduledTrigger } from "../clone"
+import { CLONE_NAME_PENDING_REASON, cloneTriggers, expectedSecretsOf, isScheduledTrigger, referencedSecretNames } from "../clone"
 import { isInvalidRoutineOpexProvider, withRoutineEngineDefaults, type RoutineAgentInput } from "../schemas"
 import { routineNameKey } from "../slug"
 import { routineAgentTitle } from "../identity-plan"
@@ -20,7 +20,7 @@ import {
     type RoutineImportPreviewDto,
     type RoutineImportResultDto,
 } from "../transfer"
-import { expectedSecretsOf, insertRoutineAgent } from "./service"
+import { insertRoutineAgent } from "./service"
 import { AcaoAuditoria, auditAgent, routineDb, routineLog, type RoutineAgentDoc } from "./shared"
 
 /**
@@ -86,7 +86,7 @@ export async function exportRoutineAgents(ids: readonly string[], actorId: strin
     const exported: { doc: RoutineAgentDoc; agent: RoutineFileAgent }[] = []
     const skipped: RoutineExportDto["skipped"] = []
     for (const doc of docs) {
-        const secretNames = [...new Set([...(secrets.get(String(doc._id)) ?? []), ...expectedSecretsOf(doc)])].sort()
+        const secretNames = referencedSecretNames(secrets.get(String(doc._id)) ?? [], expectedSecretsOf(doc))
         const agent = toFileAgent(exportSourceOf(doc), secretNames, slugById)
         const issues = fileAgentIssues(agent)
         if (issues.length) skipped.push({ id: String(doc._id), name: doc.name, reason: issues.map((issue) => issue.message).join("; ") })
@@ -114,9 +114,29 @@ async function configuredProviders(): Promise<Map<string, { name: string; config
     }
 }
 
+/** Prazo de cada consulta ao catálogo na prévia: um provedor lento não segura a revisão do lote inteiro. */
+export const PREVIEW_CATALOG_TIMEOUT_MS = 8_000
+
+/** O catálogo de um provedor com prazo: aborta a consulta (o sinal chega ao HTTP) e rejeita ao expirar. */
+async function catalogWithDeadline<T>(load: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+            controller.abort()
+            reject(new Error(`catálogo sem resposta em ${PREVIEW_CATALOG_TIMEOUT_MS / 1000} s`))
+        }, PREVIEW_CATALOG_TIMEOUT_MS)
+    })
+    try {
+        return await Promise.race([load(controller.signal), deadline])
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
 /**
- * Modelos disponíveis de cada provedor Opex do arquivo (uma consulta ao catálogo por provedor configurado). `null` =
- * catálogo não consultado (falha na leitura): o card diz que o modelo não foi conferido.
+ * Modelos disponíveis de cada provedor Opex do arquivo (uma consulta ao catálogo por provedor configurado, em paralelo e
+ * com prazo). `null` = catálogo não consultado (falha ou prazo esgotado): o card diz que o modelo não foi conferido.
  */
 async function opexModelCatalogs(providerIds: readonly string[], providers: ReadonlyMap<string, { configured: boolean }> | null): Promise<Map<string, Set<string> | null>> {
     const result = new Map<string, Set<string> | null>()
@@ -126,7 +146,8 @@ async function opexModelCatalogs(providerIds: readonly string[], providers: Read
     await Promise.all(
         wanted.map(async (id) => {
             try {
-                result.set(id, new Set((await listAiModels(id as Parameters<typeof listAiModels>[0])).map((model) => model.id)))
+                const models = await catalogWithDeadline((signal) => listAiModels(id as Parameters<typeof listAiModels>[0], { signal }))
+                result.set(id, new Set(models.map((model) => model.id)))
             } catch (error) {
                 routineLog.warn({ provider: id, err: error instanceof Error ? error.message : String(error) }, "[routine-agents] catálogo de modelos indisponível na prévia da importação")
                 result.set(id, null)

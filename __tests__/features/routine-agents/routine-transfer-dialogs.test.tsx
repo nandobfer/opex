@@ -15,6 +15,7 @@ type Callbacks = { onSuccess?: (data: unknown) => void; onError?: (error: unknow
 const mocks = vi.hoisted(() => ({
   exportIds: [] as string[][],
   exportPlaceholder: false,
+  exportSkipped: [] as { id: string; name: string; reason: string }[],
   current: null as unknown as { id: string; name: string; title: string; status: string }[],
   archived: null as unknown as { id: string; name: string; title: string; status: string }[] | 'error',
   refetchArchived: vi.fn(),
@@ -35,7 +36,7 @@ vi.mock('@/features/routine-agents/hooks/useRoutineAgents', () => ({
 vi.mock('@/features/routine-agents/hooks/useRoutineAgentsTransfer', () => ({
   useRoutineAgentsExport: (ids: string[]) => {
     mocks.exportIds.push([...ids])
-    return { data: ids.length ? { json: JSON.stringify({ agents: ids }), count: ids.length, skipped: [] } : undefined, isLoading: false, isPlaceholderData: mocks.exportPlaceholder, isError: false, error: null, refetch: vi.fn() }
+    return { data: ids.length ? { json: JSON.stringify({ agents: ids }), count: ids.length, skipped: mocks.exportSkipped } : undefined, isLoading: false, isPlaceholderData: mocks.exportPlaceholder, isError: false, error: null, refetch: vi.fn() }
   },
   usePreviewRoutineImport: () => ({ mutate: mocks.previewMutate, reset: vi.fn(), isPending: false }),
   useImportRoutineAgents: () => ({ mutate: mocks.importMutate, reset: vi.fn(), isPending: false }),
@@ -57,6 +58,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.exportIds = []
   mocks.exportPlaceholder = false
+  mocks.exportSkipped = []
   mocks.current = [
     { id: 'a1', name: 'Garimpeiro', title: 'Agente Garimpeiro', status: 'active' },
     { id: 'a2', name: '', title: 'Agente rotineiro (gerando nome…)', status: 'active' },
@@ -119,6 +121,17 @@ describe('Exportar agentes rotineiros (OPE-257)', () => {
     expect(all.hasAttribute('disabled')).toBe(true)
     fireEvent.click(all)
     expect(mocks.exportIds.at(-1)).toEqual([])
+  })
+
+  it('muitos agentes fora do arquivo rolam numa lista de altura limitada; o JSON e Copiar continuam disponíveis', () => {
+    mocks.exportSkipped = Array.from({ length: 30 }, (_, index) => ({ id: `l${index}`, name: `Legado ${index}`, reason: 'Escolha o provedor; Escolha o modelo' }))
+    render(<RoutineExportDialog open onOpenChange={vi.fn()} initialIds={['a1']} />)
+    expect(screen.getByTestId('routine-export-skipped').textContent).toContain('30 agentes ficaram fora do arquivo')
+    const list = screen.getByRole('list', { name: 'Agentes fora do arquivo' })
+    expect(list.children).toHaveLength(30)
+    expect(list.classList.contains('overflow-y-auto')).toBe(true)
+    expect(list.classList.contains('max-h-24')).toBe(true)
+    expect((screen.getByRole('button', { name: /Copiar/ }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('saindo da página do agente, abre com ele já marcado', () => {

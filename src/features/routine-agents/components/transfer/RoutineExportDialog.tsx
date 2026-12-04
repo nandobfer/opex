@@ -170,7 +170,8 @@ export function RoutineExportDialog({ open, onOpenChange, initialIds = [] }: { o
                                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
                                 {skipped.length === 1 ? "1 agente ficou fora do arquivo" : `${skipped.length} agentes ficaram fora do arquivo`} (o Importar o recusaria): corrija em Configurar e exporte de novo.
                             </p>
-                            <ul className="mt-1 space-y-0.5 pl-5">
+                            {/* Muitos omitidos rolam aqui dentro: o JSON e o rodapé com Copiar continuam visíveis. */}
+                            <ul className="mt-1 max-h-24 space-y-0.5 overflow-y-auto pl-5" aria-label="Agentes fora do arquivo">
                                 {skipped.map((item) => (
                                     <li key={item.id}>
                                         <strong className="font-semibold">{item.name}</strong>: {item.reason}
