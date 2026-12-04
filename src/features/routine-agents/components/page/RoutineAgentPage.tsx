@@ -1,12 +1,13 @@
 "use client"
 
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { useRouter } from "next/navigation"
+import { toast } from "sonner"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { AvailabilityNotice } from "@/components/feedback/AvailabilityNotice"
 import { MetricsFiltersBar } from "@/components/metrics/MetricsFiltersBar"
 import { AgentPageFrame } from "@/components/list/AgentPageFrame"
-import { urlFilterCodecs, useUrlFilters, type UrlFilterSchema } from "@/hooks/useUrlFilters"
+import { urlFilterCodecs, useUrlFilters, type UrlFilterCodec, type UrlFilterSchema } from "@/hooks/useUrlFilters"
 import { apiErrorMessage } from "@/lib/api"
 import { agentDef } from "@/features/agent-metrics/catalog"
 import { AGENT_METRICS_FILTER_SCHEMA, DEFAULT_AGENT_METRICS_FILTERS } from "@/features/agent-metrics/filters"
@@ -15,6 +16,10 @@ import { chatDisabledReason, runDisabledReason } from "../../chat"
 import { ROUTINE_AGENTS_PATH, routineAgentHref, routineRunPath } from "../../constants"
 import { useRoutineAgent } from "../../hooks/useRoutineAgents"
 import { useRoutineRealtime } from "../../hooks/useRoutineRealtime"
+import { useRoutineMurals } from "../../hooks/useRoutineMurals"
+import { isMuralTab, muralIdOfTab, muralTabLabel, muralTabValue } from "../../murals/tabs"
+import type { MuralSummaryDto } from "../../murals/types"
+import { RoutineMuralTab } from "../murals/RoutineMuralTab"
 import { ChatWithAgentButton } from "../chat/ChatWithAgentButton"
 import { RoutineChatColumn, useRoutineChatCollapsed } from "../chat/RoutineChatColumn"
 import { RoutineAgentEditor } from "../editor/RoutineAgentEditor"
@@ -39,10 +44,43 @@ const TABS = [
 ]
 // `execucao` só lê links antigos (a gaveta da execução virou página na OPE-208) para redirecioná-los.
 const PAGE_DEFAULTS = { aba: "visao-geral", execucao: "", configurar: "" }
-const PAGE_SCHEMA: UrlFilterSchema<typeof PAGE_DEFAULTS> = { aba: urlFilterCodecs.string(TABS.map((tab) => tab.value)), execucao: urlFilterCodecs.string(), configurar: urlFilterCodecs.string(["1"]) }
+const FIXED_TABS = new Set(TABS.map((tab) => tab.value))
+/** Abas fixas ou a de um mural (`mural-<id>`, OPE-255): a lista dos murais chega depois, então o formato basta. */
+const TAB_CODEC: UrlFilterCodec<string> = { parse: (raw, fallback) => (raw !== null && (FIXED_TABS.has(raw) || isMuralTab(raw)) ? raw : fallback), serialize: (value) => value }
+const PAGE_SCHEMA: UrlFilterSchema<typeof PAGE_DEFAULTS> = { aba: TAB_CODEC, execucao: urlFilterCodecs.string(), configurar: urlFilterCodecs.string(["1"]) }
+
+/** Abas da página: as fixas e, depois de Segredos, uma por mural na ordem dele (OPE-255). */
+export function routineAgentTabs(murals: readonly Pick<MuralSummaryDto, "id" | "name">[] | undefined) {
+    return [...TABS, ...(murals ?? []).map((mural) => ({ value: muralTabValue(mural.id), ...muralTabLabel(mural.name) }))]
+}
 const PERIODS = METRICS_PERIODS.map((value) => ({ value, label: METRICS_PERIOD_LABELS[value] }))
 
 export { chatDisabledReason, runDisabledReason }
+
+/**
+ * Mural criado com a página aberta (OPE-255, ao vivo pelo `routine-mural-updated`): toast com "Abrir". A primeira
+ * lista carregada só registra os murais que já existiam.
+ */
+function useNewMuralToast(murals: readonly MuralSummaryDto[] | undefined, open: (muralId: string) => void) {
+    const known = useRef<Set<string> | null>(null)
+    const openRef = useRef(open)
+    useEffect(() => {
+        openRef.current = open
+    }, [open])
+    useEffect(() => {
+        if (!murals) return
+        if (!known.current) {
+            known.current = new Set(murals.map((mural) => mural.id))
+            return
+        }
+        for (const mural of murals) {
+            if (known.current.has(mural.id)) continue
+            known.current.add(mural.id)
+            const author = mural.createdBy.kind === "agent" && mural.createdBy.agentName ? mural.createdBy.agentName : "O agente"
+            toast.success(`${author} criou o mural "${mural.name}"`, { id: `mural-created-${mural.id}`, action: { label: "Abrir", onClick: () => openRef.current(mural.id) } })
+        }
+    }, [murals])
+}
 
 /**
  * `/agentes-rotineiros/[id]` (OPE-130), no padrão das páginas de agente (`AgentPageFrame`): seta de voltar
@@ -64,6 +102,8 @@ export function RoutineAgentPage({ id }: { id: string }) {
     const [filters, setFilters, resetFilters] = useUrlFilters(DEFAULT_AGENT_METRICS_FILTERS, AGENT_METRICS_FILTER_SCHEMA)
     const params = useMemo(() => ({ periodo: filters.periodo, ...(filters.de ? { de: filters.de } : {}), ...(filters.ate ? { ate: filters.ate } : {}) }), [filters.periodo, filters.de, filters.ate])
     const { collapsed, setCollapsed } = useRoutineChatCollapsed()
+    const murals = useRoutineMurals(id)
+    useNewMuralToast(murals.data, (muralId) => setPage((current) => ({ ...current, aba: muralTabValue(muralId) })))
     if (query.isLoading) return <RoutineAgentPageSkeleton />
     if (query.isError || !query.data) return <ErrorState title="Não foi possível carregar o agente rotineiro" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />
     const agent = query.data
@@ -108,7 +148,7 @@ export function RoutineAgentPage({ id }: { id: string }) {
                         />
                     </>
                 }
-                tabs={TABS}
+                tabs={routineAgentTabs(murals.data)}
                 tab={aba}
                 onTabChange={(value) => setPage((current) => ({ ...current, aba: value }))}
             >
@@ -124,6 +164,16 @@ export function RoutineAgentPage({ id }: { id: string }) {
                 {aba === "entradas" && <RoutineEntriesTab agentId={agent.id} />}
                 {aba === "memorias" && <RoutineMemoriesTab agent={agent} />}
                 {aba === "segredos" && <RoutineSecretsTab agentId={agent.id} missingSecrets={agent.missingSecrets} clonedFrom={agent.clonedFrom?.name ?? null} />}
+                {isMuralTab(aba) && (
+                    <RoutineMuralTab
+                        agentId={agent.id}
+                        muralId={muralIdOfTab(aba)!}
+                        chatDisabledReason={chatDisabledReason(agent)}
+                        runDisabledReason={runDisabledReason(agent)}
+                        onOpenChat={openChat}
+                        onGoOverview={() => setPage((current) => ({ ...current, aba: "visao-geral" }))}
+                    />
+                )}
             </AgentPageFrame>
             <RoutineAgentEditor agentId={agent.id} open={configurar === "1"} onClose={() => setPage((current) => ({ ...current, configurar: "" }))} />
         </>

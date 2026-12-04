@@ -75,6 +75,7 @@ horas, com um módulo de **Integrações** para guardar credenciais e configurar
 | `modules/agent-documents.md` | Documentos dos agentes | Motor compartilhado de PDF (Gotenberg: HTML → PDF/PNG, ajuste a N páginas, guarda contra SSRF) e de arquivos dos agentes (espaço `agent-files/` no bucket, catálogo `agent_files`, URLs temporárias pelo Endpoint público), grupo de ferramentas Documentos, currículo no modelo aprovado e migração do Candidatador (OPE-210) |
 | `modules/secretary-agent.md` | Agente Secretário | Agente que responde no WhatsApp do dono com a personalidade dele (OPE-192): configuração, critérios com precedência, turno com agrupamento e conferência antes de enviar, perguntar ao dono, limites e orçamento, personalidade (blocos, variantes, análise e versões), memórias por conversa, Conversas, Avisos e `/agente-secretario` |
 | `modules/routine-agents.md` | Agentes rotineiros | Agentes autônomos configuráveis (OPE-130): aba Rotineiros de `/integracoes/ia`, subagente de provisionamento no Engramind, motores Opex e OpenCode no host, execuções (fila, espera viva, hibernação, confirmação), limites, gatilhos (agendados e webhook `POST /api/v1/routine-agents/{id}/runs`), páginas `/agentes-rotineiros`, entradas do dono e ferramentas do Agente Opex |
+| `modules/murals.md` | Murais | Áreas visuais livres dos agentes rotineiros (OPE-255): entidade com dados (JSON) e layout (HTML/CSS/JS), operações JSON Patch com compare-and-set pela revisão, ferramentas internas nos dois motores e na conversa, iframe isolado com CSP e ponte `postMessage` (SDK `window.opex`), tema do Opex, erros do layout e uma aba por mural na página do agente |
 | `modules/pr-review.md` | Agente Revisor | Critérios, agente/skill, revisão por commit, página `/agente-revisor` com filtros e integração com replanejamento e merge automático |
 | `modules/github.md` | GitHub | Vínculos repositório ↔ Opex (= Projeto), mapeamento, rotina de issues → tarefas, issue ↔ tarefa |
 | `modules/plugins.md` | Plugins | Extensões em runtime (OPE-172): kernel Cordis no servidor, compilação com Rolldown, versões draft → preview → stable com rollback, prévia por navegador, slots de interface, plugins de cliente só interface, telas `/plugins` e `/cliente/plugins`, SDK `plugin-sdk/` |
@@ -93,6 +94,7 @@ Novos módulos ganham um arquivo aqui quando forem implementados, conforme o flu
 | Modo Vim nos campos de texto (atalhos, selo, números de linha) | `modules/editor-mode.md` |
 | Tempo real (Pusher) | `use-sempre-que-desenvolver.md`, seção "Tempo real" + `modules/integrations.md` |
 | Issues do GitHub viram tarefas | `modules/github.md` |
+| Murais dos agentes rotineiros (entidade, ferramentas, isolamento, ponte) | `modules/murals.md` |
 | Plugins (kernel, versões, slots, tarefa do tipo Plugin) | `modules/plugins.md` + `modules/agentic-dev.md`, "Mesa Plugin" |
 | Trazer recursos do My Tasks (o que falta e o que já existe) | `my-tasks-port-ope-80.md` |
 | Componente que existe no CRM e ainda não foi copiado | `~/code/crm-marketing-campanhas` (somente leitura; copie e adapte) |

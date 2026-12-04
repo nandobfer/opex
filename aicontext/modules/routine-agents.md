@@ -164,7 +164,7 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
   liberado (`runDisabledReason`) e o POST manual passa por `assertRunnable(agent, "manual")`; agendados, webhook e Agente
   Opex continuam recusados (409 `ROUTINE_AGENT_PAUSED`). A marca some na primeira mudança de status feita pelo dono
   (Retomar, Pausar, Arquivar): dali em diante o clone segue a regra de qualquer agente. Clonar um arquivado gera um clone pausado (fora do arquivo).
-- **Não copiado**: execuções, entradas, memórias, token, pasta de trabalho e os **valores** dos segredos. O clone é
+- **Não copiado**: execuções, entradas, memórias, murais (OPE-255), token, pasta de trabalho e os **valores** dos segredos. O clone é
   um agente novo no Engramind, com agente, token e canal próprios (provisionamento normal, ver abaixo).
 - **Segredos**: o clone grava em `clonedFrom` (`{ agentId, name, secretNames, at }`) só os **nomes** dos segredos do
   original (projeção de `name`; o valor nunca é lido). O DTO traz `clonedFrom: { id, name }` e `missingSecrets` (os
@@ -355,8 +355,9 @@ carrega só as ferramentas e as memórias dele e **nenhuma instrução** além d
   - contexto de memórias com o **token do agente** (`getAgentMemoryContext(..., { target })`, canais por
     `routineMemoryChannels`: `opex`, o global, o próprio e os extras ativos), com o foco na mensagem;
     Engramind fora do ar sem cache → erro acionável na resposta; com cache → aviso no chat;
+  - ferramentas de mural (OPE-255, as mesmas da execução, sem confirmação; auditoria com `conversa`);
   - prompt de sistema = `routineChatInstructions` (`src/features/routine-agents/chat.ts`, puro): só o bloco
-    de memórias, o catálogo das skills e, com a Chamada HTTP liberada, os **nomes** dos segredos aceitos em
+    de memórias, o catálogo das skills, a seção "Murais" (catálogo e contrato do layout) e, com a Chamada HTTP liberada, os **nomes** dos segredos aceitos em
     `{{secret:NOME}}`. Objetivo, instruções do dono, "Como trabalhar", canais graváveis, data/hora e as
     ferramentas `finish`/`hibernate`/`wait`/`request_confirmation` não entram;
   - avisos (ferramenta removida/desligada, skill indisponível, canal arquivado, cache) aparecem no início da
@@ -406,7 +407,9 @@ carrega só as ferramentas e as memórias dele e **nenhuma instrução** além d
 
 - Só Executando e Esperando ocupam vaga; a fila anda por ordem de chegada (`queuedAt`), com um lock
   em processo por agente e a reserva atômica `queued → running`.
-- Ferramentas internas (sempre, nos dois motores): `remember`, `update_memory`, `list_my_memories`, `wait`
+- Ferramentas internas (sempre, nos dois motores): `remember`, `update_memory`, `list_my_memories`, as de mural
+  (`list_murals`, `create_mural`, `read_mural_data`, `update_mural_data`, `read_mural_layout`, `write_mural_layout`,
+  `edit_mural_layout`, `update_mural_info`, `read_mural_errors`; OPE-255, ver `modules/murals.md`), `wait`
   (espera viva cancelável; soma por ativação; estourou → hiberna em 1 min), `hibernate` (mínimo
   1 min, com o motivo), `request_confirmation` (só com o switch ligado) e `finish` (relato final). As
   três últimas encerram o turno. Turno sem `finish` conclui com o último texto e um aviso.
@@ -414,7 +417,8 @@ carrega só as ferramentas e as memórias dele e **nenhuma instrução** além d
   trazem data e hora nem nada que mude a cada execução: com a mesma configuração, as mesmas memórias e os
   mesmos avisos, saem idênticas byte a byte, e o 1º passo de cada execução acerta o cache de prefixo do
   provedor. A ordem das seções vai do mais estável ao mais variável e deve ser mantida: identidade →
-  objetivo → instruções do dono → como trabalhar → HTTP e segredos → skills → avisos → memórias. A data e
+  objetivo → instruções do dono → como trabalhar → HTTP e segredos → skills → murais (só o catálogo e o
+  contrato do layout, OPE-255) → avisos → memórias. A data e
   a hora (`Data e hora atual: … (horário de Brasília).`) vão na mensagem de cada ativação
   (`activationMessage`), logo depois do cabeçalho, no disparo e na retomada (com a hora da retomada); na
   mensagem combinada da retomada sem histórico (disparo + retomada), aparecem uma vez só, na parte da retomada.
@@ -579,7 +583,8 @@ Roda só no Opex original (na prévia o agendador fica desligado).
   (`RoutineAgentPageSkeleton`) tem o cabeçalho com as ações, a faixa dos gatilhos, as abas e as duas colunas.
   **Pausar/Retomar** (OPE-213) também fica na linha do título, e os **gatilhos e a próxima execução** ficam acima das
   abas (espaço `notice` do `AgentPageFrame`), visíveis em todas. **Execuções** (lista ao vivo de cards, ver "Card da
-  execução" abaixo), **Entradas**, **Memórias** e **Segredos**.
+  execução" abaixo), **Entradas**, **Memórias**, **Segredos** e, depois, **uma aba por mural** do agente
+  (`?aba=mural-<id>`, OPE-255, ao vivo; ver `modules/murals.md`).
 - **Gatilhos e próxima execução** (OPE-213, pedido do dono em 27/11/2026; `routineScheduleSummary`, puro, em
   `schedule-summary.ts`): um chip por gatilho **ligado** com o ícone do tipo e o texto de `describeTrigger` (dica: o
   próximo horário daquele gatilho); sem gatilhos ligados, "Só manual". Próxima execução: ativo com horário →
@@ -764,7 +769,8 @@ a ação confirmada pode ser destrutiva, então pede Confirmar/Cancelar no chat 
   — D6) e `ExecucaoAgenteRotineiro` (disparar, confirmar, recusar,
   cancelar, concluir/erro/expirar). Logs Pino (`module: routine-agents`).
 - Pusher em `private-app`: `routine-agent-updated` (`{ id }`), `routine-run-updated`
-  (`{ id, agentId, status }`) e `routine-run-attention` (`{ id, agentId, kind, status, agentName }`).
+  (`{ id, agentId, status }`), `routine-run-attention` (`{ id, agentId, kind, status, agentName }`) e
+  `routine-mural-updated` (`{ id, revision, part }`, OPE-255).
   As telas invalidam o TanStack Query (`useRoutineRealtime`).
 - Conversa (OPE-160): `routine-chat-session-updated` / `routine-chat-session-deleted` em `private-app`
   (`{ id, agentId }`); a resposta ao vivo vai pelo NDJSON. Sessões auditadas em `ConversaAgenteRotineiro`.

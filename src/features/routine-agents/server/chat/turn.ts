@@ -14,6 +14,7 @@ import { routineAgentTarget, routineMemoryChannels } from "../engramind"
 import { loadRoutineSecretVault } from "../secrets"
 import { loadAgentDoc, routineLog, type RoutineAgentDoc } from "../shared"
 import { routineMemoryTools } from "../tools/memory"
+import { routineMuralTools } from "../tools/murals"
 
 /**
  * Turno da **conversa com um agente rotineiro** (OPE-160), montado para o runner do Agente Opex (que
@@ -123,7 +124,13 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
             ns,
             warn: (message) => routineLog.warn({ sessionId: input.sessionId }, `[routine-agents] conversa: ${message}`),
         })
-        const internal: OpexTool[] = [...memoryTools, ...skills.tools]
+        // Murais (OPE-255): o dono pode pedir um mural na conversa; a auditoria registra a conversa.
+        const muralTools = routineMuralTools({ agentId: String(agent._id), slug: agent.slug, runId: "", sessionId: input.sessionId })
+        const muralCatalog = await (await import("../murals/service")).muralCatalog(String(agent._id)).catch((error: unknown) => {
+            routineLog.warn({ err: error instanceof Error ? error.message : String(error), sessionId: input.sessionId }, "[routine-agents] conversa: não foi possível ler os murais")
+            return []
+        })
+        const internal: OpexTool[] = [...memoryTools, ...muralTools, ...skills.tools]
         const internalNames = new Set(internal.map((tool) => tool.name))
         const external = [...appTools, ...(mcp?.tools ?? [])].filter((tool) => !internalNames.has(tool.name))
         // Mesma política do motor Opex dos rotineiros: ajustes dos MCPs, depois os do dono (que vencem).
@@ -137,7 +144,7 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
             tools,
             overrides,
             lookup: new Map(tools.map((tool) => [tool.name, tool])),
-            instructions: routineChatInstructions({ memoryBlock: memory.block, skillsBlock: skillsCatalogBlock(skills.catalog), secrets: http ? secrets.list() : null }),
+            instructions: routineChatInstructions({ memoryBlock: memory.block, skillsBlock: skillsCatalogBlock(skills.catalog), secrets: http ? secrets.list() : null, murals: { catalog: muralCatalog } }),
             history,
             toolContext: { sessionId: input.sessionId, actorId: input.actorId, signal: input.signal, scope: input.scope, secrets, routine: { agentId: String(agent._id), runId: null } },
             notices,

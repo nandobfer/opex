@@ -24,6 +24,7 @@ import { INSTANCE_ID } from "@/lib/instance"
 import { forgetRunStepThrottle, pruneRunSteps, recordRunStep } from "./steps"
 import { routineControlTools } from "./tools/internal"
 import { routineMemoryTools } from "./tools/memory"
+import { routineMuralTools } from "./tools/murals"
 import type { EngineInput, EngineResult } from "./engines/types"
 import {
     AcaoAuditoria,
@@ -202,9 +203,16 @@ async function executeActivation(run: RoutineRunDoc, activation: Activation): Pr
             run.snapshot.engine === "opex" ? await (await import("@/features/opex-agent/server/skills/turn")).routineSkillsForRun(run.snapshot.opex?.enabledSkills ?? []) : { catalog: [], tools: [], missing: [] }
         if (skills.missing.length) activation.warnings.push(`Skill indisponível (removida do Agente Opex), fora desta execução: ${skills.missing.join(", ")}.`)
         const secretCatalog = httpEnabled && (run.snapshot.engine === "opex" || opencodeHttp.length) ? activation.secrets.list() : []
+        // Murais (OPE-255): só o catálogo vai nas instruções; dados e layout entram quando o agente lê.
+        const muralCatalog = await (await import("./murals/service")).muralCatalog(String(agent._id)).catch((error: unknown) => {
+            routineLog.warn({ err: messageOf(error), runId }, "[routine-agents] não foi possível ler os murais do agente")
+            activation.warnings.push("Não foi possível ler a lista dos murais agora: use list_murals.")
+            return []
+        })
         const internalTools = [
             ...routineControlTools({ activation, limits: run.snapshot.limits, confirmIrreversible: run.snapshot.confirmIrreversible, setPhase: (phase) => setPhase(run, phase) }),
             ...routineMemoryTools({ slug: agent.slug, label, target, runId, allowed: memoryChannels, ns, warn: (message) => activation.warnings.push(message) }),
+            ...routineMuralTools({ agentId: String(agent._id), slug: agent.slug, runId }),
             // Motor OpenCode: a Chamada HTTP com segredos sai do servidor Opex, pelo MCP da execução.
             ...opencodeHttp,
             ...skills.tools,
@@ -245,6 +253,7 @@ async function executeActivation(run: RoutineRunDoc, activation: Activation): Pr
                     http: httpEnabled && (run.snapshot.engine === "opex" || opencodeHttp.length) ? { tool: run.snapshot.engine === "opencode" ? `${toolPrefix}${HTTP_REQUEST_TOOL}` : HTTP_REQUEST_TOOL, secrets: secretCatalog } : null,
                     warnings: activation.warnings,
                     skillsBlock: skillsCatalogBlock(skills.catalog, toolPrefix),
+                    murals: { catalog: muralCatalog },
                 }),
             internalTools,
             onStep: (step) => recordRunStep(run, { kind: step.kind, label: step.label.slice(0, 200), detail: step.detail ?? null, toolName: step.toolName ?? null, durationMs: step.durationMs ?? null, error: step.error ?? false }),

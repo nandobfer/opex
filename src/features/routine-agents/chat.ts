@@ -1,6 +1,7 @@
 import { ROUTINE_ENGINE_PROVIDER_INVALID_MESSAGE } from "./schemas"
 import { ROUTINE_PROVISIONING_LABELS, type RoutineProvisioningStatus } from "./status"
 import { isCloneManualHold } from "./clone"
+import { muralsSection, type MuralCatalogItem } from "./murals/instructions"
 
 /**
  * Conversa com um agente rotineiro (OPE-160, módulo PURO): regras de disponibilidade, o prompt de
@@ -61,6 +62,8 @@ export interface RoutineChatInstructionInput {
     skillsBlock?: string
     /** Chamada HTTP liberada: nomes dos segredos (nunca os valores). */
     secrets?: readonly { name: string; description: string; allowedHosts: readonly string[] }[] | null
+    /** Murais do agente (OPE-255): o catálogo e o contrato do layout, para o dono pedir um mural na conversa. */
+    murals?: { catalog: readonly MuralCatalogItem[] } | null
 }
 
 /**
@@ -75,7 +78,8 @@ export function routineChatInstructions(input: RoutineChatInstructionInput): str
               ...input.secrets.map((secret) => `- ${secret.name}${secret.description ? ` — ${secret.description}` : ""}${secret.allowedHosts.length ? ` (só em ${secret.allowedHosts.join(", ")})` : ""}`),
           ].join("\n")
         : ""
-    return [input.memoryBlock.trim(), input.skillsBlock?.trim() ?? "", secrets].filter((part) => part !== "").join("\n\n")
+    const murals = input.murals ? muralsSection({ catalog: input.murals.catalog, toolPrefix: "" }).trim() : ""
+    return [input.memoryBlock.trim(), input.skillsBlock?.trim() ?? "", secrets, murals].filter((part) => part !== "").join("\n\n")
 }
 
 type SessionStatus = "idle" | "running" | "awaiting_confirmation" | "error"

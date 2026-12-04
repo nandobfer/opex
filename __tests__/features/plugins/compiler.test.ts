@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { compilePluginSources } from '@/features/plugins/server/compiler/rolldown'
-import { compilePluginCss, extractClassCandidates } from '@/features/plugins/server/compiler/tailwind'
+import { compilePluginCss, compileUtilityCss, extractClassCandidates, extractTextCandidates } from '@/features/plugins/server/compiler/tailwind'
 import { parsePluginManifest, type PluginSourceFile } from '@/features/plugins/manifest'
 
 /**
@@ -98,5 +98,37 @@ describe('compilePluginCss: uma compilação não vaza para a seguinte', () => {
     expect(cssB).toContain('underline')
     expect(cssB).not.toContain('text-red-500')
     expect(await compilePluginCss(b)).toBe(cssB)
+  })
+})
+
+describe('compileUtilityCss com preflight (murais, OPE-255)', () => {
+  it('o mesmo compilador gera as utilidades do tema com a base e as variáveis; sem preflight continua só utilidades', async () => {
+    const candidates = [...extractTextCandidates('<div class="bg-card p-4 rounded-lg text-muted-foreground"></div>')]
+    const withBase = await compileUtilityCss(candidates, { preflight: true })
+    expect(withBase).toContain('.bg-card')
+    expect(withBase).toContain('hsl(var(--card))')
+    expect(withBase).toContain('@layer base')
+    expect(withBase).toContain('--spacing')
+    const plugin = await compileUtilityCss(candidates)
+    expect(plugin).toContain('.bg-card')
+    expect(plugin).not.toContain('@layer base')
+  })
+
+  it('classe com valor arbitrário e delimitadores internos chega inteira ao compilador e gera a regra', async () => {
+    const html = '<div class="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-3"></div>'
+    const js = 'el.className = `w-[calc(100%-2rem)] ${x}`'
+    const candidates = extractTextCandidates(js, extractTextCandidates(html))
+    expect([...candidates]).toEqual(expect.arrayContaining(['grid-cols-[repeat(3,minmax(0,1fr))]', 'w-[calc(100%-2rem)]', 'gap-3']))
+    const css = await compileUtilityCss([...candidates], { preflight: true })
+    expect(css).toContain('repeat(3,minmax(0,1fr))')
+    expect(css).toContain('calc(100% - 2rem)')
+    // Variantes de atributo com `=` dentro dos colchetes também chegam inteiras e geram a regra.
+    const variant = [...extractTextCandidates('<section class="rounded-lg data-[state=open]:bg-primary aria-[expanded=true]:border-primary"></section>')]
+    expect(variant).toEqual(expect.arrayContaining(['data-[state=open]:bg-primary', 'aria-[expanded=true]:border-primary']))
+    const variantCss = await compileUtilityCss(variant)
+    expect(variantCss).toMatch(/data-\\\[state\\=open\\\]\\:bg-primary/)
+    expect(variantCss).toContain('[data-state="open"]')
+    // A extração dos plugins segue achando as classes dentro de código.
+    expect(extractClassCandidates([{ path: 'client/a.tsx', content: 'cn("text-sm",{x:1})' }])).toEqual(expect.arrayContaining(['text-sm']))
   })
 })

@@ -58,6 +58,8 @@ vi.mock('@/features/routine-agents/components/editor/RoutineAgentEditor', () => 
 }))
 vi.mock('@/features/routine-agents/components/page/secrets/RoutineSecretsTab', () => ({ RoutineSecretsTab: () => <div>segredos</div> }))
 vi.mock('@/features/routine-agents/components/page/RoutineOverviewTab', () => ({ RoutineOverviewTab: () => <div>visão geral</div> }))
+// Murais (OPE-255): sem murais, a página tem só as abas fixas.
+vi.mock('@/features/routine-agents/hooks/useRoutineMurals', () => ({ useRoutineMurals: () => ({ data: [], isLoading: false, isError: false }) }))
 
 import { RoutineAgentsPage } from '@/features/routine-agents/components/page/RoutineAgentsPage'
 import { RoutineAgentPage } from '@/features/routine-agents/components/page/RoutineAgentPage'
