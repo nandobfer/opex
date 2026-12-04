@@ -220,12 +220,10 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   repetir: reexportar um agente que ainda não recebeu o segredo leva o aviso adiante. O arquivo representa **todos** os
   nomes já gravados, sem teto de quantidade em `secretNames` (inclusive registros antigos acima de 50): o Exportar nunca
   omite um agente por causa dos segredos, e o Importar guarda todos como pendentes. No cadastro (`server/secrets.ts`),
-  um **nome pendente sempre pode ser preenchido**, mesmo com 50 ou mais cadastrados; o teto vale só para nomes novos
-  fora dos pendentes: no máximo 50 cadastrados e o conjunto cadastrados + pendentes (sem repetir) até 50
-  (`MAX_ROUTINE_SECRETS`), senão 409 `ROUTINE_SECRET_LIMIT` ("…contando os N pendentes do clone ou da importação").
-  Cadastro e renomeação de um agente são serializados no banco (trava `secretsLock` no agente, 15 s, expira sozinha;
-  ocupada além de ~2 s → 409 `ROUTINE_SECRET_BUSY`): a conferência e a gravação acontecem sob a trava, então uma escrita
-  recusada nunca fica visível nem é desfeita depois (uma troca de valor simultânea não é sobrescrita). O diálogo lista
+  um **nome pendente sempre pode ser preenchido**, mesmo com 50 ou mais cadastrados; o teto de 50 cadastrados
+  (`MAX_ROUTINE_SECRETS`, 409 `ROUTINE_SECRET_LIMIT`) vale só para nomes fora dos pendentes. Como o arquivo não tem teto
+  de nomes, o cadastro não precisa travar nem desfazer gravações: cadastro, renomeação e troca de valor gravam direto,
+  como antes da OPE-257. A aba Segredos virtualiza a lista acima de 50 segredos (`VirtualizedRows`). O diálogo lista
   os omitidos numa área rolável de altura limitada; o diálogo inteiro cabe na altura da janela, com o corpo rolando e o
   rodapé com Copiar sempre visível (`JsonExportDialog`). Auditoria `EXECUTAR` em cada agente exportado
   (`{ operacao: "exportar", quantidade }`).

@@ -72,7 +72,7 @@ export const expectedSecretsOf = (agent: { clonedFrom?: { secretNames?: string[]
 
 /**
  * Nomes de segredo a que o agente se refere: os cadastrados mais os esperados ainda pendentes, sem repetir (OPE-257). É o
- * que o Exportar leva em `secretNames`; o cadastro não deixa passar de `MAX_ROUTINE_SECRETS`, o mesmo teto do arquivo.
+ * que o Exportar leva em `secretNames` (sem teto de quantidade: o arquivo representa todos os nomes já gravados).
  */
 export const referencedSecretNames = (registered: readonly string[], expected: readonly string[]): string[] => [...new Set([...registered, ...expected])].sort()
 
