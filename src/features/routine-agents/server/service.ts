@@ -1,5 +1,5 @@
 import { DomainError } from "@/lib/api/route"
-import { RoutineAgent, RoutineAgentSecret, RoutineRun, type IRoutineAgent, type IRoutineClonedFrom, type IRoutineProvisioning } from "@/lib/db/models/RoutineAgent"
+import { RoutineAgent, RoutineAgentSecret, RoutineRun, type IRoutineAgent, type IRoutineClonedFrom, type IRoutineImportedFrom, type IRoutineProvisioning } from "@/lib/db/models/RoutineAgent"
 import { CLONE_NAME_PENDING_REASON, cloneTriggers, missingCloneSecrets, nextCloneName, type RoutineCloneInput } from "../clone"
 import { buildTriggerStates, nextFireAt } from "../recurrence"
 import { withRoutineEngineDefaults, type RoutineAgentInput, type RoutineListFilter } from "../schemas"
@@ -63,17 +63,20 @@ async function runSummaries(ids: string[]): Promise<Map<string, { lastRun: Routi
     return result
 }
 
-/** Segredos que faltam nos clones (OPE-252): uma consulta de NOMES por lote, só para os agentes clonados. */
+/** Nomes dos segredos esperados: os do original (clone, OPE-252) ou os listados no arquivo (importado, OPE-257). */
+const expectedSecretsOf = (doc: RoutineAgentDoc): string[] => [...(doc.clonedFrom?.secretNames ?? []), ...(doc.importedFrom?.secretNames ?? [])]
+
+/** Segredos que faltam nos clones e importados: uma consulta de NOMES por lote, só para esses agentes. */
 async function missingSecretsOf(docs: RoutineAgentDoc[]): Promise<Map<string, string[]>> {
     const result = new Map<string, string[]>()
-    const clones = docs.filter((doc) => doc.clonedFrom?.secretNames?.length)
+    const clones = docs.filter((doc) => expectedSecretsOf(doc).length > 0)
     if (!clones.length) return result
     const rows = await RoutineAgentSecret.find({ agentId: { $in: clones.map((doc) => doc._id) } })
         .select({ agentId: 1, name: 1 })
         .lean<{ agentId: unknown; name: string }[]>()
     for (const doc of clones) {
         const current = rows.filter((row) => String(row.agentId) === String(doc._id)).map((row) => row.name)
-        result.set(String(doc._id), missingCloneSecrets(doc.clonedFrom!.secretNames, current))
+        result.set(String(doc._id), missingCloneSecrets([...new Set(expectedSecretsOf(doc))], current))
     }
     return result
 }
@@ -88,7 +91,7 @@ export async function listRoutineAgents(filter: RoutineListFilter = "current"): 
 }
 
 /** Espaço de nomes dos canais da instância (OPE-206), sem lançar com o Engramind fora do ar. */
-async function channelNs() {
+export async function channelNs() {
     const { channelNamespaceOrLegacy } = await import("@/features/engramind/server/instance")
     return channelNamespaceOrLegacy()
 }
@@ -128,10 +131,10 @@ const emptyProvisioning = (seed: Pick<IRoutineProvisioning, "extras" | "blocked"
  * Único caminho de criação (criar e clonar, OPE-252): unicidade do nome e slug, gravação, auditoria `CRIAR`,
  * tempo real e o provisionamento em segundo plano (modo `create`).
  */
-async function insertRoutineAgent(
+export async function insertRoutineAgent(
     input: RoutineAgentInput,
     actorId: string,
-    options: { status?: RoutineAgentStatus; provisioning?: IRoutineProvisioning; clonedFrom?: IRoutineClonedFrom; audit?: Record<string, unknown> } = {},
+    options: { status?: RoutineAgentStatus; provisioning?: IRoutineProvisioning; clonedFrom?: IRoutineClonedFrom; importedFrom?: IRoutineImportedFrom; audit?: Record<string, unknown> } = {},
 ): Promise<RoutineAgentDoc> {
     const { Types } = await import("mongoose")
     const _id = new Types.ObjectId()
@@ -161,6 +164,7 @@ async function insertRoutineAgent(
             engramindToken: null,
             workdir: null,
             ...(options.clonedFrom ? { clonedFrom: options.clonedFrom } : {}),
+            ...(options.importedFrom ? { importedFrom: options.importedFrom } : {}),
         })
         doc = created.toObject() as RoutineAgentDoc
     } catch (error) {
@@ -182,7 +186,7 @@ export async function createRoutineAgent(input: RoutineAgentInput, actorId: stri
 }
 
 /** Nomes dos segredos do agente (nunca o valor: a projeção só traz `name`). */
-async function secretNamesOf(agentId: RoutineAgentDoc["_id"]): Promise<string[]> {
+export async function secretNamesOf(agentId: RoutineAgentDoc["_id"]): Promise<string[]> {
     const rows = await RoutineAgentSecret.find({ agentId }).select({ name: 1 }).sort({ name: 1 }).lean<{ name: string }[]>()
     return rows.map((row) => row.name)
 }
@@ -293,6 +297,8 @@ export async function setRoutineAgentStatus(id: string, action: keyof typeof STA
     const set: Record<string, unknown> = { status: rule.to }
     // OPE-252: a primeira mudança de status feita pelo dono encerra o disparo manual do clone pausado.
     if (before.clonedFrom?.manualWhilePaused) set["clonedFrom.manualWhilePaused"] = false
+    // OPE-257: o mesmo vale para o agente importado em JSON.
+    if (before.importedFrom?.manualWhilePaused) set["importedFrom.manualWhilePaused"] = false
     if (rule.to === "active") {
         const now = new Date()
         // O agendado único que venceu na pausa já foi descartado pelo tick (`nextAt` nulo); os recorrentes recomeçam de agora.

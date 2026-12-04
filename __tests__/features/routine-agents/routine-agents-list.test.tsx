@@ -304,17 +304,18 @@ describe('critério aprovado (OPE-130, D19/D20): cabeçalho e Configurar da pág
     expect(window.location.search).not.toContain('configurar')
   })
 
-  it('OPE-252: "Clonar" fica na linha do título, logo depois de Configurar; o skeleton tem as 5 ações', () => {
+  it('OPE-252/OPE-257: "Clonar" fica logo depois de Configurar e "Exportar" depois de Clonar; o skeleton tem as 6 ações', () => {
     window.history.replaceState(null, '', '/agentes-rotineiros/Indexador')
     const view = render(<RoutineAgentPage id="Indexador" />)
     const actions = screen.getByTestId('agent-page-actions')
     const buttons = [...actions.querySelectorAll('button')].map((button) => button.textContent?.trim())
     expect(buttons.indexOf('Clonar')).toBe(buttons.findIndex((text) => text?.includes('Configurar')) + 1)
+    expect(buttons.indexOf('Exportar')).toBe(buttons.indexOf('Clonar') + 1)
     fireEvent.click(screen.getByRole('button', { name: 'Clonar' }))
     expect((screen.getByLabelText('Nome do agente novo') as HTMLInputElement).value).toBe('Indexador 2')
     view.unmount()
     render(<RoutineAgentPageSkeleton />)
-    expect(screen.getByTestId('routine-page-actions-skeleton').children).toHaveLength(5)
+    expect(screen.getByTestId('routine-page-actions-skeleton').children).toHaveLength(6)
   })
 
   it('OPE-252 (F1): "Executar agora" fica liberado no clone recém-criado pausado; pausado comum continua bloqueado', () => {

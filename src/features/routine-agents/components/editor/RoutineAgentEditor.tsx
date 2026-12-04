@@ -12,6 +12,7 @@ import { BASE_PATH } from "@/lib/base-path"
 import { DEFAULT_ROUTINE_AGENT_INPUT, routineAgentInputSchema, type RoutineAgentInput } from "../../schemas"
 import type { RoutineAgentDto } from "../../types"
 import { useRoutineAgent, useSaveRoutineAgent } from "../../hooks/useRoutineAgents"
+import { routineSecretsOrigin } from "../clone/RoutineMissingSecretsNotice"
 import { RoutineEngineFields } from "./RoutineEngineFields"
 import { RoutineGeneralFields } from "./RoutineGeneralFields"
 import { RoutineLimitsFields } from "./RoutineLimitsFields"
@@ -84,7 +85,7 @@ export function RoutineAgentEditor({ agentId, open, onClose }: { agentId: string
                         <OptionTabs<Section> aria-label="Seções do agente rotineiro" className="w-full" options={sections} value={section} onChange={setSection} />
                         <AnimatePresence mode="wait" initial={false}>
                             <motion.div key={section} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.18 }}>
-                                {section === "geral" && <RoutineGeneralFields form={form} slug={loaded?.slug ?? null} generated={loaded?.generated} missingSecrets={loaded?.missingSecrets ?? []} clonedFrom={loaded?.clonedFrom?.name ?? null} />}
+                                {section === "geral" && <RoutineGeneralFields form={form} slug={loaded?.slug ?? null} generated={loaded?.generated} missingSecrets={loaded?.missingSecrets ?? []} origin={routineSecretsOrigin(loaded)} />}
                                 {section === "motor" && <RoutineEngineFields form={form} editing={Boolean(agentId)} />}
                                 {section === "ferramentas" && <RoutineToolsFields form={form} />}
                                 {section === "limites" && <RoutineLimitsFields form={form} />}

@@ -16,7 +16,7 @@ import { formatDateTime } from "../../../format"
 import type { RoutineSecretDto } from "../../../types"
 import { useDeleteRoutineSecret, useRoutineSecrets } from "../../../hooks/useRoutineSecrets"
 import { RoutineSecretDialog } from "./RoutineSecretDialog"
-import { RoutineMissingSecretsNotice } from "../../clone/RoutineMissingSecretsNotice"
+import { RoutineMissingSecretsNotice, type RoutineSecretsOrigin } from "../../clone/RoutineMissingSecretsNotice"
 
 /** Colunas da linha (compartilhadas com o skeleton). */
 const ROW = "grid grid-cols-1 gap-2 py-3 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.6fr)_minmax(0,1fr)_9rem_5rem] sm:items-center"
@@ -42,12 +42,12 @@ function SecretsSkeleton() {
  * servidor (a lista mostra "Valor: definido"); o agente usa o segredo nas Chamadas HTTP por
  * `{{secret:NOME}}`. Atualiza em tempo real (`routine-agent-updated`).
  */
-export function RoutineSecretsTab({ agentId, missingSecrets = [], clonedFrom = null }: { agentId: string; missingSecrets?: string[]; clonedFrom?: string | null }) {
+export function RoutineSecretsTab({ agentId, missingSecrets = [], origin = null }: { agentId: string; missingSecrets?: string[]; origin?: RoutineSecretsOrigin }) {
     const secrets = useRoutineSecrets(agentId)
     const remove = useDeleteRoutineSecret(agentId)
     const [editing, setEditing] = useState<RoutineSecretDto | null>(null)
     const [creating, setCreating] = useState(false)
-    // OPE-252: "Preencher" de um segredo pendente do clone abre o cadastro já com o nome.
+    // OPE-252/OPE-257: "Preencher" de um segredo pendente do clone ou do importado abre o cadastro já com o nome.
     const [initialName, setInitialName] = useState("")
     const [deleting, setDeleting] = useState<RoutineSecretDto | null>(null)
     const newButton = (
@@ -69,7 +69,7 @@ export function RoutineSecretsTab({ agentId, missingSecrets = [], clonedFrom = n
                 {secrets.data?.length ? newButton : null}
             </div>
             <div className={missingSecrets.length ? "mb-3" : undefined}>
-                <RoutineMissingSecretsNotice names={missingSecrets} source={clonedFrom} onFill={(name) => (setInitialName(name), setCreating(true))} />
+                <RoutineMissingSecretsNotice names={missingSecrets} origin={origin} onFill={(name) => (setInitialName(name), setCreating(true))} />
             </div>
             {secrets.isLoading ? (
                 <SecretsSkeleton />

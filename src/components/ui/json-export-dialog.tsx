@@ -28,13 +28,17 @@ interface JsonExportDialogProps {
     error?: { title: string; description: string; onRetry?: () => void } | null
     /** Aviso acima do bloco (ex.: o JSON contém segredos). */
     notice?: ReactNode
+    /** Controles acima do bloco (ex.: a escolha dos itens exportados, OPE-257). */
+    controls?: ReactNode
+    /** Estado vazio no lugar do JSON (ex.: nenhum item escolhido); com ele, Copiar fica desativado. */
+    empty?: ReactNode
 }
 
 /**
  * Exportar em JSON (aba Visualização do Engramind, contas do OpenCode): o texto num bloco somente leitura, com
  * Copiar (o ícone vira "copiado") e Fechar. Carregando mostra o skeleton do bloco; a falha nunca mostra um JSON vazio.
  */
-export function JsonExportDialog({ open, onOpenChange, title, description, text, textLabel, loading = false, error = null, notice }: JsonExportDialogProps) {
+export function JsonExportDialog({ open, onOpenChange, title, description, text, textLabel, loading = false, error = null, notice, controls, empty }: JsonExportDialogProps) {
     const [copied, setCopied] = useState(false)
     useEffect(() => {
         if (!copied) return
@@ -51,7 +55,7 @@ export function JsonExportDialog({ open, onOpenChange, title, description, text,
             toast.error("Não foi possível copiar. Selecione o texto e copie manualmente.")
         }
     }
-    const ready = text !== null && !loading && !error
+    const ready = text !== null && !loading && !error && !empty
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="max-w-xl">
@@ -59,9 +63,14 @@ export function JsonExportDialog({ open, onOpenChange, title, description, text,
                     <DialogTitle>{title}</DialogTitle>
                     <DialogDescription>{description}</DialogDescription>
                 </DialogHeader>
+                {controls}
                 {ready && notice}
                 <AnimatePresence mode="wait" initial={false}>
-                    {loading ? (
+                    {empty ? (
+                        <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
+                            {empty}
+                        </motion.div>
+                    ) : loading ? (
                         <motion.div key="loading" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} aria-busy="true" aria-label="Carregando o JSON">
                             <Skeleton className={JSON_SKELETON_CLASS} />
                         </motion.div>

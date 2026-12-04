@@ -24,7 +24,8 @@ import { ChatWithAgentButton } from "../chat/ChatWithAgentButton"
 import { RoutineChatColumn, useRoutineChatCollapsed } from "../chat/RoutineChatColumn"
 import { RoutineAgentEditor } from "../editor/RoutineAgentEditor"
 import { RoutineCloneButton } from "../clone/RoutineCloneButton"
-import { RoutineMissingSecretsNotice } from "../clone/RoutineMissingSecretsNotice"
+import { RoutineMissingSecretsNotice, routineSecretsOrigin } from "../clone/RoutineMissingSecretsNotice"
+import { RoutineExportButton } from "../transfer/RoutineTransferButtons"
 import { RoutineRunsTab } from "../runs/RoutineRunsTab"
 import { RoutinePauseToggle } from "../schedule/RoutinePauseToggle"
 import { RoutineScheduleIndicators } from "../schedule/RoutineScheduleIndicators"
@@ -129,6 +130,8 @@ export function RoutineAgentPage({ id }: { id: string }) {
                     <>
                         {/* OPE-252: Clonar logo depois de Configurar; "Abrir" do toast leva ao agente novo. */}
                         <RoutineCloneButton agent={agent} onOpen={(clone) => router.push(routineAgentHref(clone.id))} />
+                        {/* OPE-257: exporta só este agente (o mesmo diálogo da aba Rotineiros, com ele já marcado). */}
+                        <RoutineExportButton agent={agent} />
                         <RoutinePauseToggle agent={agent} />
                         <ChatWithAgentButton disabledReason={chatDisabledReason(agent)} onOpen={openChat} />
                         <RunNowDialog agentId={agent.id} disabledReason={runDisabledReason(agent)} />
@@ -139,10 +142,10 @@ export function RoutineAgentPage({ id }: { id: string }) {
                         {/* OPE-213: gatilhos ligados e a próxima execução, acima das abas (visíveis em todas). */}
                         <RoutineScheduleIndicators agent={agent} />
                         <AvailabilityNotice reason={provisioningNotice} />
-                        {/* OPE-252: segredos do original que faltam no clone (na aba Segredos o aviso fica na própria aba). */}
+                        {/* OPE-252/OPE-257: segredos que faltam no clone ou no importado (na aba Segredos o aviso fica na própria aba). */}
                         <RoutineMissingSecretsNotice
                             names={aba === "segredos" ? [] : agent.missingSecrets}
-                            source={agent.clonedFrom?.name}
+                            origin={routineSecretsOrigin(agent)}
                             fillLabel="Ir para Segredos"
                             onFill={() => setPage((current) => ({ ...current, aba: "segredos" }))}
                         />
@@ -163,7 +166,7 @@ export function RoutineAgentPage({ id }: { id: string }) {
                 {aba === "execucoes" && <RoutineRunsTab agentId={agent.id} />}
                 {aba === "entradas" && <RoutineEntriesTab agentId={agent.id} />}
                 {aba === "memorias" && <RoutineMemoriesTab agent={agent} />}
-                {aba === "segredos" && <RoutineSecretsTab agentId={agent.id} missingSecrets={agent.missingSecrets} clonedFrom={agent.clonedFrom?.name ?? null} />}
+                {aba === "segredos" && <RoutineSecretsTab agentId={agent.id} missingSecrets={agent.missingSecrets} origin={routineSecretsOrigin(agent)} />}
                 {isMuralTab(aba) && (
                     <RoutineMuralTab
                         agentId={agent.id}

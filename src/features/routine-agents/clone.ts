@@ -38,11 +38,12 @@ export function nextCloneName(name: string, takenKeys: ReadonlySet<string> | rea
 }
 
 /**
- * Clone recém-criado (F1, OPE-252): nasce pausado, mas aceita o disparo **manual** até o dono mudar o status dele pela
- * primeira vez (Retomar/Pausar/Arquivar zeram a marca). Agendados e webhook continuam recusados pela pausa.
+ * Clone (F1, OPE-252) ou importado em JSON (OPE-257) recém-criado: nasce pausado, mas aceita o disparo **manual** até o
+ * dono mudar o status dele pela primeira vez (Retomar/Pausar/Arquivar zeram a marca). Agendados e webhook continuam
+ * recusados pela pausa.
  */
-export const isCloneManualHold = (agent: { status: string; clonedFrom?: { manualWhilePaused?: boolean } | null }): boolean =>
-    agent.status === "paused" && agent.clonedFrom?.manualWhilePaused === true
+export const isCloneManualHold = (agent: { status: string; clonedFrom?: { manualWhilePaused?: boolean } | null; importedFrom?: { manualWhilePaused?: boolean } | null }): boolean =>
+    agent.status === "paused" && (agent.clonedFrom?.manualWhilePaused === true || agent.importedFrom?.manualWhilePaused === true)
 
 /** Gatilhos agendados (os que o agendador dispara sozinho); o webhook é externo e o manual não é gatilho. */
 export const isScheduledTrigger = (trigger: RoutineTrigger) => trigger.kind !== "webhook"
