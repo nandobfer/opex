@@ -36,7 +36,11 @@ O item de chat do Agente Opex/Maddox no rodapé da sidebar continua (é o chat; 
 ## Página (`AgentPage`, `src/features/agent-metrics/components/`)
 
 - **Cabeçalho** (`AgentPageHeader`): ícone, "Agente X", descrição, **Configurar** (aba do agente em
-  `/integracoes/ia`, `agentSettingsHref`) e ações extras (ex.: "Revisar PR").
+  `/integracoes/ia`, `agentSettingsHref`) e ações extras (ex.: "Revisar PR"). Prop opcional `menuActions` (OPE-254,
+  também no `AgentPageFrame`): as mesmas ações como itens do `ActionsMenu`; com ela, a coluna do título vira
+  `@container`, a linha de botões só aparece quando cabe (40rem, `agent-page-header-layout.ts`) e, senão, um menu "⋯"
+  traz Configurar (o `onSettings` ou o link de `settingsHref`) e os itens. Sem a prop o cabeçalho não muda (as páginas
+  do catálogo não a usam; a do agente rotineiro usa).
 - **Aviso de disponibilidade** (`AvailabilityNotice`) quando o agente está desligado ou sem provedor:
   nas páginas novas vem da Visão geral (`availability`, mesma regra da aba de configuração; os agentes
   fundidos ficam disponíveis se qualquer feature estiver); nas antigas, do hook de configuração delas.

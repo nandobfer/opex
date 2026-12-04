@@ -8,21 +8,32 @@ import { useRoutineAgentStatus } from "../../hooks/useRoutineAgents"
 import type { RoutineAgentDto } from "../../types"
 
 /**
+ * Pausar/Retomar (OPE-213) compartilhado pelo botão e pelo menu do cabeçalho (OPE-254): a mesma mutação, com
+ * resposta otimista. `null` para agente arquivado (sem a ação) ou ainda carregando.
+ */
+export function useRoutinePauseAction(agent: Pick<RoutineAgentDto, "id" | "status"> | undefined) {
+    const status = useRoutineAgentStatus()
+    if (!agent || agent.status === "archived") return null
+    const paused = agent.status === "paused"
+    return { paused, pending: status.isPending, toggle: () => status.mutate({ id: agent.id, action: paused ? "resume" : "pause" }) }
+}
+
+/**
  * Pausar/Retomar o agente (OPE-213), na lista `/agentes-rotineiros` e na página do agente. Resposta otimista pelo
  * `useRoutineAgentStatus`; não aparece para agente arquivado.
  */
 export function RoutinePauseToggle({ agent, className }: { agent: Pick<RoutineAgentDto, "id" | "status" | "title">; className?: string }) {
-    const status = useRoutineAgentStatus()
-    if (agent.status === "archived") return null
-    const paused = agent.status === "paused"
+    const action = useRoutinePauseAction(agent)
+    if (!action) return null
+    const { paused, pending, toggle } = action
     return (
         <Button
             type="button"
             variant="outline"
             size="sm"
             className={cn("h-9 gap-1.5", className)}
-            disabled={status.isPending}
-            onClick={() => status.mutate({ id: agent.id, action: paused ? "resume" : "pause" })}
+            disabled={pending}
+            onClick={toggle}
             aria-label={`${paused ? "Retomar" : "Pausar"} o ${agent.title}`}
         >
             <AnimatePresence mode="wait" initial={false}>
