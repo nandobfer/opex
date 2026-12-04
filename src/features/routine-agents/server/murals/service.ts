@@ -183,6 +183,7 @@ const limitReached = () => new DomainError(409, `Este agente já tem ${MURAL_MAX
  * filtro não casa e o upsert colide com o `_id` existente (11000) → `MURAL_LIMIT`.
  */
 async function reserveSlot(agentId: string): Promise<number> {
+    await ensureSlot(agentId)
     try {
         const slot = await RoutineMuralSlot.findOneAndUpdate({ _id: agentId, count: { $lt: MURAL_MAX_PER_AGENT } }, { $inc: { count: 1, seq: 1 } }, { upsert: true, new: true }).lean<{ seq: number } | null>()
         if (!slot) throw limitReached()
@@ -191,6 +192,20 @@ async function reserveSlot(agentId: string): Promise<number> {
         if (isDuplicateKey(error)) throw limitReached()
         throw error
     }
+}
+
+/**
+ * Antes da primeira reserva de um agente, o contador nasce dos murais já gravados (`count` = quantos, `seq` = maior
+ * posição + 1): murais criados antes das vagas existirem (ex.: numa prévia sobre o mesmo banco) contam no limite e
+ * as posições não se repetem. `$setOnInsert` + upsert: duas criações ao mesmo tempo gravam o mesmo valor uma vez.
+ */
+async function ensureSlot(agentId: string): Promise<void> {
+    if (await RoutineMuralSlot.findOne({ _id: agentId }).select({ _id: 1 }).lean()) return
+    const murals = await RoutineMural.find({ agentIds: agentId }).select({ order: 1 }).lean<{ order?: number }[]>()
+    const seq = murals.reduce((max, mural) => Math.max(max, (mural.order ?? 0) + 1), 0)
+    await RoutineMuralSlot.updateOne({ _id: agentId }, { $setOnInsert: { count: murals.length, seq } }, { upsert: true }).catch((error: unknown) => {
+        if (!isDuplicateKey(error)) throw error
+    })
 }
 
 async function releaseSlot(agentId: string): Promise<void> {

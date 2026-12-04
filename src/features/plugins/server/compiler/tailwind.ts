@@ -75,10 +75,11 @@ export function extractTextCandidates(text: string, into: Set<string> = new Set(
     const keep = (token: string) => {
         if (token.length > 0 && token.length <= 120 && /^[!-~]+$/.test(token) && /[a-z]/.test(token)) into.add(token)
     }
-    // Corte fino (código: `cn("a")`, `{x}`) e corte só por espaço e aspas, que preserva classes com valor arbitrário e
-    // delimitadores internos (`grid-cols-[repeat(3,minmax(0,1fr))]`, OPE-255). O Tailwind descarta o que não for utilidade.
+    // Corte fino (código: `cn("a")`, `{x}`) e corte só por espaço e aspas, que preserva inteiras as classes com colchetes
+    // e delimitadores internos: valores arbitrários (`grid-cols-[repeat(3,minmax(0,1fr))]`) e variantes de atributo
+    // (`data-[state=open]:bg-primary`) (OPE-255). O Tailwind descarta o que não for utilidade.
     for (const token of text.split(/[\s"'`{}()<>;,=]+/)) keep(token)
-    for (const token of text.split(/[\s"'`]+/)) if (/\[.*[(),].*\]/.test(token)) keep(token)
+    for (const token of text.split(/[\s"'`]+/)) if (/\[[^\]]*\]/.test(token)) keep(token)
     return into
 }
 

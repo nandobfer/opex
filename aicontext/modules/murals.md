@@ -18,7 +18,7 @@ ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em
 | # | Decisão |
 |---|---|
 | D1 | O documento do mural é um **`srcdoc`** montado no cliente por `buildMuralDocument` (puro), com a CSP num `<meta>` como primeiro elemento do `<head>`. Não existe URL do mural: ninguém o abre fora do sandbox. |
-| D2 | Dados alterados por **JSON Patch** (RFC 6902: `add`, `remove`, `replace`, `move`, `copy`, `test`) com a extensão `[campo=valor]` no caminho, que acha o item de uma lista pelo campo (ex.: `/colunas/[id=enviada]/cards/-`; só propriedade própria do item). O lote é atômico e tem **orçamento de tamanho**: o tamanho dos dados é acompanhado operação a operação e conferido ANTES de materializar o valor novo (`add`, `replace`, `copy`), então um lote de cópias que dobram a cada passo para no primeiro estouro (`MURAL_DATA_TOO_LARGE`, 413, nada gravado) — no servidor e na resposta otimista do navegador (mesmo código). Chaves são gravadas como propriedades próprias: uma chave JSON `__proto__` é guardada e relida como qualquer outra. |
+| D2 | Dados alterados por **JSON Patch** (RFC 6902: `add`, `remove`, `replace`, `move`, `copy`, `test`) com a extensão `[campo=valor]` no caminho, que acha o item de uma lista pelo campo (ex.: `/colunas/[id=enviada]/cards/-`; só propriedade própria do item). O lote é atômico e tem **orçamento de tamanho**: o tamanho exato dos dados (bytes do JSON em UTF-8, com chaves e separadores) é acompanhado operação a operação e o tamanho resultante é conferido ANTES de materializar o valor novo (`add`, `replace`, `copy`, `move`), já descontando o valor substituído — trocar 300 KiB por 300 KiB passa —, então um lote de cópias que dobram a cada passo para no primeiro estouro (`MURAL_DATA_TOO_LARGE`, 413, nada gravado) — no servidor e na resposta otimista do navegador (mesmo código). Chaves são gravadas como propriedades próprias: uma chave JSON `__proto__` é guardada e relida como qualquer outra. |
 | D3 | **Concorrência**: `revision` inteira por mural e compare-and-set no banco. Nos dados, o conflito reaplica as operações sobre o estado novo (até 8 tentativas com espera aleatória de 10–40 ms); com `revisaoEsperada`, volta 409 `MURAL_REVISION_CONFLICT`. Trava no banco (a prévia usa o mesmo banco). |
 | D4 | **Limites**: dados 512 KB; HTML 100 mil, CSS 50 mil e JS 100 mil caracteres; nome 2–60 (único por agente, sem diferenciar maiúsculas e acentos); descrição 500; 200 operações por chamada; 20 murais por agente. |
 | D5 | **Altura**: a maior entre a do conteúdo (informada pelo SDK) e a altura útil da tela (`useFillViewportHeight`, compartilhado com o inbox do Agente Secretário). Só a página rola. |
@@ -40,11 +40,16 @@ ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em
 - `routine_mural_slots` (`RoutineMuralSlot`, um documento por agente: `count`, `seq`): a criação reserva a vaga
   (`count` < 20) e a posição (`seq`) numa operação atômica do banco (`findOneAndUpdate` com upsert; sem vaga, o
   upsert colide com o `_id` → 409 `MURAL_LIMIT`). Duas criações disputando a última vaga: só uma entra; as posições
-  não se repetem. Se a inserção falhar depois da reserva, a vaga é devolvida.
+  não se repetem. Se a inserção falhar depois da reserva, a vaga é devolvida. As vagas nascem dos murais já gravados
+  (`count` = quantos, `seq` = maior posição + 1): no boot (`backfillMuralSlots`, com `$max`, nunca diminui) e, antes da
+  primeira reserva de um agente, por `$setOnInsert` — murais criados antes das vagas (ex.: na primeira prévia, sobre o
+  mesmo banco) contam no limite.
 - `routine_mural_errors` (`RoutineMuralError`): erros de JS do layout relatados pela aba. Um por
   `{ muralId, layoutRevision, signature }` (o mesmo erro soma `count`), TTL de **7 dias** em `lastAt` e no máximo os
   **50** mais recentes por mural. Relato de uma versão antiga do layout é ignorado.
-- Índices pela migração `ensure-routine-agent-indexes` (roda a cada boot).
+- Índices pela migração `ensure-routine-mural-indexes` (chamada por `ensure-routine-agent-indexes`, a cada boot). Se o
+  índice `{ agentIds, nameKey }` existe sem `unique` (primeira versão), os nomes repetidos por agente são renomeados
+  ("Nome (2)", o mais antigo fica com o nome) e o índice antigo é descartado antes de criar o único.
 - Toda gravação: compare-and-set, `lastChange` com o autor, auditoria `MuralAgenteRotineiro` (`CRIAR`/`ATUALIZAR`)
   **sem o conteúdo** — nos dados só `{ op, path, from }` e o tamanho, no layout só as partes e os tamanhos — com `ator`
   (`dono` ou `agente:rotineiro`), `rotineiro` e `execucao`/`conversa`, e o evento `routine-mural-updated`.
@@ -94,19 +99,22 @@ turno da conversa; se a leitura falhar, a execução segue com um aviso.
   compilador dos plugins (`compileUtilityCss` de `src/features/plugins/server/compiler/tailwind.ts`, com `preflight`
   para a base e as variáveis do Tailwind), geradas no servidor a partir do HTML e do JS (`muralUtilitiesCss`, em
   memória por hash do layout, até 100). O extrator (`extractTextCandidates`) também guarda os tokens cortados só por
-  espaço e aspas quando têm valor arbitrário com delimitadores internos, então
-  `grid-cols-[repeat(3,minmax(0,1fr))]` chega inteira ao compilador. Se o Tailwind falhar, o mural aparece sem as utilidades, com o aviso
+  espaço e aspas quando têm colchetes, então valores arbitrários (`grid-cols-[repeat(3,minmax(0,1fr))]`) e variantes
+  de atributo (`data-[state=open]:bg-primary`) chegam inteiros ao compilador. Se o Tailwind falhar, o mural aparece sem as utilidades, com o aviso
   `cssWarning`.
 - Um segundo `load` do iframe sem troca do documento (o mural tentou sair da própria página) refaz o documento com um
   token novo.
 
 ## Ponte (`postMessage`) e SDK `window.opex`
 
-- **Canal**: o SDK avisa `ready` pela janela (`postMessage` para a origem do Opex). A página confere a janela, a origin
-  opaca e o token e responde com `connect`, transferindo uma `MessagePort`; dali em diante dados e respostas vão **só
-  pela porta** (o SDK ignora dados que cheguem pela janela e guarda numa fila o que sai antes do `connect`). A porta
-  pertence ao documento original e é fechada na troca de layout, no segundo `load` e na desmontagem: um documento que
-  tome o lugar do mural (navegação do iframe) não recebe dados nem respostas pendentes.
+- **Canal**: o próprio SDK cria um `MessageChannel` e avisa `ready` pela janela, só para a origem exata do Opex,
+  transferindo uma ponta. A página confere a janela, a origin opaca e o token e usa **apenas a porta recebida nesse
+  evento**: dados e respostas vão só por ela e a página nunca envia nada pela janela (o SDK ignora dados que cheguem
+  pela janela). A outra ponta existe só no documento original, então um documento que tome o lugar do mural — antes ou
+  depois de a página processar o `ready` — não recebe nada. A porta é fechada na troca de layout, no segundo `load` e
+  na desmontagem. Como a porta existe desde o início, nada fica numa fila limitada: o que o mural envia antes de a página
+  ligar a porta fica guardado nela; um `opex.update` que não pode ser enviado (operações que não são JSON simples)
+  resolve na hora com `{ ok: false, error }`.
 - O SDK (`muralSdkSource`) fala só com a página, sempre com o **token aleatório daquele carregamento**:
   `opex.onChange(fn)` (chamado já com os dados e a cada mudança, `{ revision, source: "init" | "agent" | "owner" |
   "rollback" }`), `opex.data`, `opex.revision`, `opex.update(ops)` (Promise `{ ok, revision }` ou `{ ok: false, error }`),
@@ -121,9 +129,12 @@ turno da conversa; se a leitura falhar, a execução segue com um aviso.
   numa fila e são gravadas **uma de cada vez, na ordem** (`POST .../data`), então respostas nunca chegam fora de
   ordem. O iframe vê `confirmados + pendentes` (`muralView`, resposta otimista, `source: "owner"`) com a revisão
   confirmada; a cada resposta a vista é reconciliada e reenviada quando os dados ou a revisão mudam (o
-  `opex.revision` avança mesmo com os dados iguais aos otimistas). Falha: a página relê os dados (se a releitura
-  também falhar, volta ao último confirmado), envia `rollback` e mostra o toast "Não foi possível salvar a alteração no
-  mural: …". Enquanto há gravação na fila, a revisão vinda do tempo real espera.
+  `opex.revision` avança mesmo com os dados iguais aos otimistas). A fila e o estado confirmado **não dependem da
+  conexão**: a resposta de um pedido vai só ao documento que pediu (se ainda for o atual), e a vista confirmada vai ao
+  documento atual — um layout trocado no meio de uma gravação recebe os dados e a revisão do servidor quando ela
+  termina. Falha: a página relê os dados (se a releitura também falhar, volta ao último confirmado), envia `rollback`
+  e mostra o toast "Não foi possível salvar a alteração no mural: …". Enquanto há gravação na fila, a revisão vinda do
+  tempo real espera.
 - **Erros do layout**: aviso discreto na aba ("O layout deste mural teve um erro: … O agente vê esse erro na próxima
   execução.") e relato em `POST .../errors` **só com a tela atual sendo a página deste agente e a aba aberta sendo a
   deste mural** (`shouldReportMuralError`, regra de relato só na tela do recurso). Rota e aba são lidas da URL na hora do

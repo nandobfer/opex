@@ -40,11 +40,10 @@ export function parseBridgeMessage(event: BridgeEventLike, expected: { frameWind
 }
 
 /**
- * Mensagens da página para o iframe. Depois do `ready`, a página entrega uma `MessagePort` (`connect`, pela janela) e
- * TUDO o mais (dados e respostas) vai só pela porta: ela pertence ao documento original, então um documento que tome o
- * lugar do mural (navegação do iframe) não recebe nada.
+ * Mensagens da página para o iframe, sempre pela `MessagePort` que o próprio documento do mural criou e entregou com o
+ * `ready`: a outra ponta só existe nele, então um documento que tome o lugar do mural (navegação do iframe) não
+ * recebe nada. A página nunca envia dados pela janela.
  */
-export type MuralConnectMessage = { type: "connect"; token: string }
 export type MuralParentMessage =
     | { type: "data"; token: string; data: unknown; revision: number; source: "init" | "agent" | "owner" | "rollback" }
     | { type: "result"; token: string; requestId: string; result: { ok: true; revision: number } | { ok: false; error: string } }

@@ -2,8 +2,9 @@ import { MURAL_ERRORS_PER_LOAD } from "./limits"
 
 /**
  * SDK `window.opex` injetado no documento de cada mural (OPE-255, módulo PURO): JavaScript puro, num `<script>`
- * antes do HTML do agente. Avisa `ready` pela janela; a página responde com uma `MessagePort` (`connect`) e, dali em
- * diante, tudo vai pela porta (o que sai antes fica na fila), sempre com o token daquele carregamento:
+ * antes do HTML do agente. O próprio SDK cria o `MessageChannel` e entrega uma ponta à página junto com o `ready`
+ * (só para a origem exata do Opex); dali em diante tudo vai por essa porta, que pertence a ESTE documento — um
+ * documento que tome o lugar do mural não tem a outra ponta. Toda mensagem leva o token daquele carregamento:
  *
  * - `opex.onChange(fn)`: chamado já com os dados atuais e a cada mudança (`{ revision, source }`); devolve o cancelar;
  * - `opex.data` / `opex.revision`;
@@ -28,12 +29,12 @@ export function muralSdkSource(input: { token: string; parentOrigin: string }): 
   var errors = 0;
   var seen = {};
   var lastHeight = -1;
-  var port = null;
-  var queue = [];
+  var channel = new MessageChannel();
+  var port = channel.port1;
+  /** Envia pela porta; devolve false quando não conseguiu (quem espera resposta resolve com erro). */
   function post(message) {
     message.token = TOKEN;
-    if (port) { try { port.postMessage(message); } catch (e) {} return; }
-    if (queue.length < 100) queue.push(message);
+    try { port.postMessage(message); return true; } catch (e) { return false; }
   }
   function report(kind, message, source, line, column, stack) {
     var key = kind + "|" + message + "|" + line + "|" + column;
@@ -73,7 +74,10 @@ export function muralSdkSource(input: { token: string; parentOrigin: string }): 
       return new Promise(function (resolve) {
         var id = String(++seq);
         pending[id] = resolve;
-        post({ type: "update", requestId: id, ops: ops });
+        if (!post({ type: "update", requestId: id, ops: ops })) {
+          delete pending[id];
+          resolve({ ok: false, error: "Não foi possível enviar a alteração: as operações precisam ser JSON simples (sem funções nem elementos da página)." });
+        }
       });
     },
     resize: measure,
@@ -94,16 +98,7 @@ export function muralSdkSource(input: { token: string; parentOrigin: string }): 
       if (resolve) { delete pending[message.requestId]; resolve(message.result); }
     }
   }
-  window.addEventListener("message", function (event) {
-    if (port || event.source !== window.parent) return;
-    var message = event.data;
-    if (!message || message.token !== TOKEN || message.type !== "connect" || !event.ports || !event.ports[0]) return;
-    port = event.ports[0];
-    port.onmessage = function (portEvent) { receive(portEvent.data); };
-    var waiting = queue;
-    queue = [];
-    waiting.forEach(function (item) { try { port.postMessage(item); } catch (e) {} });
-  });
+  port.onmessage = function (portEvent) { receive(portEvent.data); };
   window.addEventListener("error", function (event) {
     report("error", event.message, event.filename, event.lineno, event.colno, event.error && event.error.stack);
   });
@@ -125,6 +120,6 @@ export function muralSdkSource(input: { token: string; parentOrigin: string }): 
     measure();
   });
   window.addEventListener("load", measure);
-  try { window.parent.postMessage({ type: "ready", token: TOKEN }, ORIGIN); } catch (e) {}
+  try { window.parent.postMessage({ type: "ready", token: TOKEN }, ORIGIN, [channel.port2]); } catch (e) {}
 })();`
 }

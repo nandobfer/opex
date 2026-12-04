@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyMuralPatch, getAtPointer, MuralPatchError, type MuralJson } from '@/features/routine-agents/murals/patch'
+import { applyMuralPatch, getAtPointer, muralJsonBytes, MuralPatchError, type MuralJson } from '@/features/routine-agents/murals/patch'
 
 /** Operações nos dados de um mural (OPE-255, D2): JSON Patch + `[campo=valor]`, lote atômico. */
 
@@ -104,6 +104,32 @@ describe('applyMuralPatch', () => {
     const big = 'x'.repeat(300 * 1024)
     expect(() => applyMuralPatch({}, [{ op: 'add', path: '/a', value: big }, { op: 'copy', from: '/a', path: '/b' }])).toThrow(expect.objectContaining({ code: 'MURAL_DATA_TOO_LARGE', index: 1 }))
     expect(Object.keys(applyMuralPatch({}, [{ op: 'add', path: '/a', value: big }, { op: 'remove', path: '/a' }, { op: 'add', path: '/b', value: big }]) as object)).toEqual(['b'])
+  })
+
+  it('substituição perto do teto: troca um valor de 300 KiB por outro de 300 KiB (o resultado cabe em 512 KiB)', () => {
+    const data = { texto: 'a'.repeat(300 * 1024) }
+    const next = applyMuralPatch(data, [{ op: 'replace', path: '/texto', value: 'b'.repeat(300 * 1024) }])
+    expect((next as { texto: string }).texto[0]).toBe('b')
+    // Na raiz e em lista, também desconta o valor trocado.
+    expect(() => applyMuralPatch(data, [{ op: 'replace', path: '', value: { outro: 'c'.repeat(300 * 1024) } }])).not.toThrow()
+    expect(() => applyMuralPatch({ l: ['a'.repeat(300 * 1024)] }, [{ op: 'replace', path: '/l/0', value: 'd'.repeat(300 * 1024) }])).not.toThrow()
+    expect(() => applyMuralPatch(data, [{ op: 'add', path: '/texto', value: 'e'.repeat(300 * 1024) }])).not.toThrow()
+  })
+
+  it('o teto é exato em bytes UTF-8 do JSON, com chaves e separadores', () => {
+    // {"a":"<L>"} = L + 8 bytes; é ocupa 2 bytes.
+    expect(() => applyMuralPatch({}, [{ op: 'add', path: '/a', value: 'x'.repeat(992) }], { maxSize: 1_000 })).not.toThrow()
+    expect(() => applyMuralPatch({}, [{ op: 'add', path: '/a', value: 'x'.repeat(993) }], { maxSize: 1_000 })).toThrow(expect.objectContaining({ code: 'MURAL_DATA_TOO_LARGE' }))
+    expect(() => applyMuralPatch({}, [{ op: 'add', path: '/a', value: 'é'.repeat(496) }], { maxSize: 1_000 })).not.toThrow()
+    expect(() => applyMuralPatch({}, [{ op: 'add', path: '/a', value: 'é'.repeat(497) }], { maxSize: 1_000 })).toThrow(expect.objectContaining({ code: 'MURAL_DATA_TOO_LARGE' }))
+    // Segunda chave: vírgula + "b": + valor (988 + 6 = 994).
+    const base = { a: 'x'.repeat(980) }
+    expect(muralJsonBytes(base)).toBe(988)
+    expect(() => applyMuralPatch(base, [{ op: 'add', path: '/b', value: 1 }], { maxSize: 994 })).not.toThrow()
+    expect(() => applyMuralPatch(base, [{ op: 'add', path: '/b', value: 12 }], { maxSize: 994 })).toThrow(expect.objectContaining({ code: 'MURAL_DATA_TOO_LARGE' }))
+    // Remover devolve o espaço (chave e vírgula inclusive) e mover não cresce.
+    expect(() => applyMuralPatch(base, [{ op: 'remove', path: '/a' }, { op: 'add', path: '/c', value: 'y'.repeat(985) }], { maxSize: 993 })).not.toThrow()
+    expect(() => applyMuralPatch(base, [{ op: 'move', from: '/a', path: '/z' }], { maxSize: 988 })).not.toThrow()
   })
 
   it('a chave JSON `__proto__` vira propriedade própria: grava, relê, serializa e não polui o protótipo', () => {

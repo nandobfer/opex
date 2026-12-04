@@ -122,6 +122,12 @@ describe('compileUtilityCss com preflight (murais, OPE-255)', () => {
     const css = await compileUtilityCss([...candidates], { preflight: true })
     expect(css).toContain('repeat(3,minmax(0,1fr))')
     expect(css).toContain('calc(100% - 2rem)')
+    // Variantes de atributo com `=` dentro dos colchetes também chegam inteiras e geram a regra.
+    const variant = [...extractTextCandidates('<section class="rounded-lg data-[state=open]:bg-primary aria-[expanded=true]:border-primary"></section>')]
+    expect(variant).toEqual(expect.arrayContaining(['data-[state=open]:bg-primary', 'aria-[expanded=true]:border-primary']))
+    const variantCss = await compileUtilityCss(variant)
+    expect(variantCss).toMatch(/data-\\\[state\\=open\\\]\\:bg-primary/)
+    expect(variantCss).toContain('[data-state="open"]')
     // A extração dos plugins segue achando as classes dentro de código.
     expect(extractClassCandidates([{ path: 'client/a.tsx', content: 'cn("text-sm",{x:1})' }])).toEqual(expect.arrayContaining(['text-sm']))
   })

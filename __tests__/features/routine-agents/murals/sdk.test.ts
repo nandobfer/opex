@@ -6,9 +6,9 @@ import { MURAL_ERRORS_PER_LOAD } from '@/features/routine-agents/murals/limits'
 
 /**
  * SDK `window.opex` do mural (OPE-255), rodando num window do happy-dom (aqui a página e o "iframe" são a mesma
- * janela: `window.parent === window`). O `ready` sai pela janela; depois do `connect` (com a `MessagePort`), tudo vai
- * pela porta — o que saiu antes fica na fila — e dados recebidos pela janela são ignorados. Confere o `onChange`, o
- * token em toda mensagem, a resposta do `update`, o relato de erros com limite e os links em nova aba.
+ * janela: `window.parent === window`). O SDK cria o `MessageChannel` e entrega uma ponta com o `ready` (só para a
+ * origem exata do Opex); tudo vai por ela e dados recebidos pela janela são ignorados. Confere o `onChange`, o token
+ * em toda mensagem, a resposta do `update` (inclusive quando o envio falha), o relato de erros com limite e os links.
  */
 
 type Opex = {
@@ -17,31 +17,31 @@ type Opex = {
   onChange: (fn: (data: unknown, info: { revision: number; source: string }) => void) => () => void
   update: (ops: unknown[]) => Promise<unknown>
 }
-const viaWindow: Record<string, unknown>[] = []
+const viaWindow: { message: Record<string, unknown>; origin: string }[] = []
 const viaPort: Record<string, unknown>[] = []
 const opex = () => (window as unknown as { opex: Opex }).opex
-const channel = new MessageChannel()
+let page: MessagePort
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
 const deliver = async (data: Record<string, unknown>) => {
-  channel.port1.postMessage(data)
+  page.postMessage(data)
   await tick()
 }
 
 beforeAll(async () => {
-  vi.spyOn(window, 'postMessage').mockImplementation((message: unknown) => void viaWindow.push(message as Record<string, unknown>))
-  channel.port1.onmessage = (event) => void viaPort.push(event.data as Record<string, unknown>)
-  new Function(muralSdkSource({ token: 'tok', parentOrigin: window.location.origin }))()
-  // Antes da porta: o que o mural manda fica na fila (ex.: a primeira medida de altura).
+  vi.spyOn(window, 'postMessage').mockImplementation(((message: Record<string, unknown>, origin: string, transfer?: MessagePort[]) => {
+    viaWindow.push({ message, origin })
+    page = transfer![0]!
+  }) as never)
+  // O que o mural manda antes de a página ligar a porta fica guardado nela (ex.: a primeira medida de altura).
+  new Function(muralSdkSource({ token: 'tok', parentOrigin: 'https://opex.test' }))()
   opex().resize()
+  page.onmessage = (event) => void viaPort.push(event.data as Record<string, unknown>)
 })
 
 describe('SDK do mural', () => {
-  it('avisa ready pela janela; só o connect com o token certo entrega a porta, e a fila sai por ela', async () => {
-    expect(viaWindow).toEqual([{ type: 'ready', token: 'tok' }])
-    window.dispatchEvent(new MessageEvent('message', { data: { type: 'connect', token: 'outro' }, source: window as unknown as MessageEventSource, ports: [new MessageChannel().port2] }))
-    window.dispatchEvent(new MessageEvent('message', { data: { type: 'connect', token: 'tok' }, source: window as unknown as MessageEventSource, ports: [channel.port2] }))
+  it('avisa ready pela janela, só para a origem do Opex, com a ponta da porta; o que saiu antes chega por ela', async () => {
+    expect(viaWindow).toEqual([{ message: { type: 'ready', token: 'tok' }, origin: 'https://opex.test' }])
     await tick()
-    expect(viaWindow).toHaveLength(1)
     expect(viaPort.some((message) => message.type === 'resize')).toBe(true)
     expect(viaPort.every((message) => message.token === 'tok')).toBe(true)
   })
@@ -73,6 +73,18 @@ describe('SDK do mural', () => {
     await expect(promise).resolves.toEqual({ ok: false, error: 'Operações inválidas' })
   })
 
+  it('muitas atualizações seguidas (acima de 100) chegam todas; uma que não pode ser enviada resolve com erro em vez de ficar pendente', async () => {
+    const before = viaPort.length
+    const promises = Array.from({ length: 150 }, (_, index) => opex().update([{ op: 'add', path: `/k${index}`, value: index }]))
+    await tick()
+    const requests = viaPort.slice(before).filter((message) => message.type === 'update')
+    expect(requests).toHaveLength(150)
+    for (const request of requests) page.postMessage({ type: 'result', token: 'tok', requestId: request.requestId, result: { ok: true, revision: 9 } })
+    await tick()
+    await expect(Promise.all(promises)).resolves.toHaveLength(150)
+    // Operação que não é clonável (função): o envio falha e a Promise resolve com o erro.
+    await expect(opex().update([{ op: 'add', path: '/f', value: () => 1 }])).resolves.toMatchObject({ ok: false, error: expect.stringContaining('JSON simples') })
+  })
   it('erros no onChange e no window são relatados sem repetir e com limite por carregamento', async () => {
     opex().onChange(() => {
       throw new Error('quebrou no render')

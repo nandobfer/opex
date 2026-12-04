@@ -8,7 +8,7 @@ import { apiErrorMessage } from "@/lib/api"
 import { routineKeys } from "../../hooks/keys"
 import { fetchMuralData, postMuralError, postMuralOps } from "../../hooks/useRoutineMurals"
 import { buildMuralDocument } from "../../murals/document"
-import { isOpenableUrl, parseBridgeMessage, parseBridgePayload, shouldReportMuralError, type MuralConnectMessage, type MuralParentMessage } from "../../murals/bridge"
+import { isOpenableUrl, parseBridgeMessage, parseBridgePayload, shouldReportMuralError, type MuralParentMessage } from "../../murals/bridge"
 import { applyMuralPatch, type MuralJson, type MuralPatchOp } from "../../murals/patch"
 import type { MuralBridgeMessage } from "../../murals/schemas"
 import { readThemeVars, type MuralThemeVars } from "../../murals/theme-tokens"
@@ -16,9 +16,9 @@ import type { MuralDataDto, MuralDetailDto } from "../../murals/types"
 
 /**
  * Ponte da página com o iframe de um mural (OPE-255). Monta o `srcdoc` (refeito só quando o layout ou o CSS mudam,
- * com um token novo por carregamento). O `ready` chega pela janela; a resposta é uma `MessagePort` (`connect`) e, dali
- * em diante, dados e respostas vão SÓ pela porta, que pertence ao documento original e é fechada na troca de layout e
- * na desmontagem: um documento que tome o lugar do mural não recebe nada.
+ * com um token novo por carregamento). O `ready` chega pela janela trazendo a ponta de uma `MessagePort` criada pelo
+ * próprio documento do mural; dados e respostas vão SÓ por ela (fechada na troca de layout e na desmontagem): um
+ * documento que tome o lugar do mural, antes ou depois do `ready`, não tem a outra ponta e não recebe nada.
  *
  * Estado: o cache guarda só os dados CONFIRMADOS pelo servidor; as interações do dono ficam numa fila e são gravadas
  * uma de cada vez, na ordem. O iframe vê `confirmados + pendentes` (resposta otimista) com a revisão confirmada; cada
@@ -33,6 +33,8 @@ type Reply = { ok: true; revision: number } | { ok: false; error: string }
 interface PendingWrite {
     requestId: string
     ops: MuralPatchOp[]
+    /** Token do documento que pediu: a resposta só vai a ele, se ainda for o atual. */
+    token: string
 }
 
 export interface MuralBridgeInput {
@@ -62,7 +64,8 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
     const muralId = detail.id
     const dataKey = useMemo(() => routineKeys.muralData(agentId, muralId), [agentId, muralId])
     const iframeRef = useRef<HTMLIFrameElement>(null)
-    const portRef = useRef<MessagePort | null>(null)
+    /** A conexão do carregamento atual: a porta recebida com o `ready` e o token daquele documento. */
+    const conn = useRef<{ port: MessagePort; token: string } | null>(null)
     const [themeVars, setThemeVars] = useState<MuralThemeVars | null>(null)
     const [reloads, setReloads] = useState(0)
     // Pronto e erro valem para o carregamento (token) em que aconteceram: um documento novo começa limpo.
@@ -93,29 +96,40 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
 
     const ready = token !== null && readyToken === token
 
-    // A porta e o que foi enviado valem para um carregamento: na troca do documento (ou na desmontagem), a porta fecha.
+    const closeConnection = useCallback(() => {
+        conn.current?.port.close()
+        conn.current = null
+        lastSent.current = null
+    }, [])
+
+    // A conexão vale para um carregamento: na troca do documento (ou na desmontagem), a porta fecha.
     useEffect(() => {
         loads.current = 0
-        lastSent.current = null
-        return () => {
-            portRef.current?.close()
-            portRef.current = null
-        }
-    }, [srcDoc])
+        return closeConnection
+    }, [srcDoc, closeConnection])
 
-    const post = useCallback((message: MuralParentMessage) => portRef.current?.postMessage(message), [])
+    /** Envia pela conexão ATUAL. Com `forToken`, só se ela ainda for a do documento que fez o pedido. */
+    const post = useCallback((message: Omit<MuralParentMessage, "token">, forToken?: string) => {
+        const current = conn.current
+        if (!current || (forToken !== undefined && current.token !== forToken)) return
+        current.port.postMessage({ ...message, token: current.token } as MuralParentMessage)
+    }, [])
 
-    /** Envia ao iframe a vista atual (confirmados + pendentes) se ela mudou (dados ou revisão) desde o último envio. */
+    /**
+     * Envia ao iframe atual a vista (confirmados + pendentes) com a revisão confirmada, se ela mudou desde o último
+     * envio a ESTA conexão. Independe de qual carregamento iniciou a gravação: um layout trocado no meio de uma
+     * gravação recebe o estado confirmado quando ela termina.
+     */
     const syncView = useCallback(
         (source: Source, force = false) => {
-            if (!token || !portRef.current || !confirmed.current) return
+            if (!conn.current || !confirmed.current) return
             const view = muralView(confirmed.current, queue.current)
             const json = JSON.stringify(view.data) ?? "null"
             if (!force && lastSent.current && lastSent.current.revision === view.revision && lastSent.current.json === json) return
             lastSent.current = { revision: view.revision, json }
-            post({ type: "data", token, data: view.data, revision: view.revision, source })
+            post({ type: "data", data: view.data, revision: view.revision, source } as Omit<MuralParentMessage, "token">)
         },
-        [post, token],
+        [post],
     )
 
     const confirm = useCallback(
@@ -135,14 +149,18 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
         }
     }, [data, queued, syncView])
 
-    /** Grava a fila na ordem, uma de cada vez (respostas nunca chegam fora de ordem). */
+    /**
+     * Grava a fila na ordem, uma de cada vez (respostas nunca chegam fora de ordem). A fila e o estado confirmado não
+     * dependem da conexão: a resposta vai só ao documento que pediu (se ainda for o atual) e a vista confirmada vai ao
+     * documento atual, qualquer que seja.
+     */
     const drain = useCallback(async () => {
-        if (draining.current || !token) return
+        if (draining.current) return
         draining.current = true
         try {
             while (queue.current.length) {
                 const write = queue.current[0]!
-                const reply = (result: Reply) => post({ type: "result", token, requestId: write.requestId, result })
+                const reply = (result: Reply) => post({ type: "result", requestId: write.requestId, result } as Omit<MuralParentMessage, "token">, write.token)
                 try {
                     const saved = await postMuralOps(agentId, muralId, write.ops)
                     queue.current.shift()
@@ -166,12 +184,13 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
             draining.current = false
             setQueued(queue.current.length)
         }
-    }, [agentId, confirm, muralId, post, syncView, token])
+    }, [agentId, confirm, muralId, post, syncView])
 
     const enqueue = useCallback(
         (requestId: string, ops: MuralPatchOp[]) => {
-            if (!token) return
-            const reply = (result: Reply) => post({ type: "result", token, requestId, result })
+            const requester = conn.current?.token
+            if (!requester) return
+            const reply = (result: Reply) => post({ type: "result", requestId, result } as Omit<MuralParentMessage, "token">, requester)
             if (!confirmed.current) return reply({ ok: false, error: "Os dados do mural ainda não carregaram." })
             try {
                 // Confere contra a vista atual (com o orçamento de tamanho) antes de entrar na fila.
@@ -179,12 +198,12 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
             } catch (error) {
                 return reply({ ok: false, error: error instanceof Error ? error.message : String(error) })
             }
-            queue.current.push({ requestId, ops })
+            queue.current.push({ requestId, ops, token: requester })
             setQueued(queue.current.length)
             syncView("owner")
             void drain()
         },
-        [drain, post, syncView, token],
+        [drain, post, syncView],
     )
 
     const reportError = useCallback(
@@ -209,11 +228,13 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
     )
 
     const handlePortMessage = useCallback(
-        (raw: unknown) => {
-            const inbound = parseBridgePayload(raw, token)
+        (raw: unknown, connToken: string) => {
+            // Só a conexão atual fala: uma porta antiga que ainda entregue mensagens é ignorada.
+            if (conn.current?.token !== connToken) return
+            const inbound = parseBridgePayload(raw, connToken)
             if (!inbound) return
             if ("invalidUpdate" in inbound) {
-                if (token) post({ type: "result", token, requestId: inbound.invalidUpdate.requestId, result: { ok: false, error: inbound.invalidUpdate.error } })
+                post({ type: "result", requestId: inbound.invalidUpdate.requestId, result: { ok: false, error: inbound.invalidUpdate.error } } as Omit<MuralParentMessage, "token">, connToken)
                 return
             }
             const message: MuralBridgeMessage = inbound.message
@@ -232,24 +253,24 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
                     break
             }
         },
-        [enqueue, post, reportError, token],
+        [enqueue, post, reportError],
     )
     const handlePortRef = useRef(handlePortMessage)
     useEffect(() => {
         handlePortRef.current = handlePortMessage
     }, [handlePortMessage])
 
-    // Só o `ready` vem pela janela: a resposta é a porta (transferida ao documento que avisou) e os dados iniciais.
+    // Só o `ready` vem pela janela, com a ponta da porta que o próprio documento do mural criou: a página responde
+    // apenas por ela (nunca pela janela), então um documento que tenha tomado o lugar do mural não recebe nada.
     useEffect(() => {
         const onMessage = (event: MessageEvent) => {
             const frameWindow = iframeRef.current?.contentWindow ?? null
             const message = parseBridgeMessage(event, { frameWindow, token })
-            if (!message || message.type !== "ready" || !token || !frameWindow || portRef.current) return
-            const channel = new MessageChannel()
-            portRef.current = channel.port1
-            channel.port1.onmessage = (portEvent) => handlePortRef.current(portEvent.data)
-            const connect: MuralConnectMessage = { type: "connect", token }
-            frameWindow.postMessage(connect, "*", [channel.port2])
+            const port = event.ports?.[0]
+            if (!message || message.type !== "ready" || !token || !port || conn.current) return
+            conn.current = { port, token }
+            lastSent.current = null
+            port.onmessage = (portEvent) => handlePortRef.current(portEvent.data, token)
             confirmed.current ??= queryClient.getQueryData<MuralDataDto>(dataKey) ?? null
             setReadyToken(token)
             syncView("init", true)
@@ -259,15 +280,14 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
     }, [dataKey, queryClient, syncView, token])
 
     // O documento é `srcdoc`: um segundo `load` sem troca do documento é o mural saindo da própria página. A porta
-    // daquele carregamento é fechada (o novo documento não recebe nada) e o documento é refeito com token novo.
+    // daquele carregamento é fechada e o documento é refeito com token novo.
     const onLoad = useCallback(() => {
         loads.current += 1
         if (loads.current > 1) {
-            portRef.current?.close()
-            portRef.current = null
+            closeConnection()
             setReloads((count) => count + 1)
         }
-    }, [])
+    }, [closeConnection])
 
     return { iframeRef, srcDoc, ready, contentHeight, layoutError: layoutError && layoutError.token === token ? layoutError.message : null, onLoad }
 }

@@ -111,109 +111,127 @@ function setOwn(target: { [key: string]: MuralJson }, key: string, value: MuralJ
     Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true })
 }
 
-/** Acrescenta; devolve o valor que foi sobrescrito (chave de objeto que já existia), para o orçamento de tamanho. */
-function add(root: Root, path: string, value: MuralJson): MuralJson | undefined {
+const encoder = new TextEncoder()
+/** Bytes (UTF-8) do JSON de um valor, exatamente como ele entra no JSON final (`JSON.stringify` sem espaços). */
+const bytesOf = (value: MuralJson) => encoder.encode(JSON.stringify(value) ?? "null").length
+/** Bytes de uma chave de objeto no JSON (`"chave":`). */
+const keyBytes = (key: string) => encoder.encode(JSON.stringify(key)).length + 1
+
+/** Confere o tamanho que os dados TERIAM com a variação (lança se passar do teto) e a registra. */
+type Budget = (delta: number) => void
+
+/**
+ * Acrescenta. O tamanho resultante é calculado ANTES de materializar o valor (`make`, que só roda depois da
+ * conferência: uma cópia não é clonada se estourar), descontando o valor sobrescrito e contando chave e separadores.
+ */
+function add(root: Root, path: string, make: () => MuralJson, valueBytes: number, budget: Budget): void {
     const segments = parsePointer(path)
     if (!segments.length) {
-        const previous = root.value
-        root.value = value
-        return previous
+        budget(valueBytes - bytesOf(root.value))
+        root.value = make()
+        return
     }
     const { parent, key } = parentOf(root.value, segments)
     if (Array.isArray(parent)) {
         if (SELECTOR.test(key)) throw new Error("`add` não aceita [campo=valor] no fim do caminho: use `replace` para trocar o item ou `-` para acrescentar")
-        parent.splice(indexIn(parent, key, true), 0, value)
-        return undefined
+        const index = indexIn(parent, key, true)
+        budget(valueBytes + (parent.length > 0 ? 1 : 0))
+        parent.splice(index, 0, make())
+        return
     }
-    const previous = hasOwn(parent, key) ? parent[key] : undefined
-    setOwn(parent, key, value)
-    return previous
+    if (hasOwn(parent, key)) budget(valueBytes - bytesOf(parent[key]!))
+    else budget(keyBytes(key) + valueBytes + (Object.keys(parent).length > 0 ? 1 : 0))
+    setOwn(parent, key, make())
 }
 
-function remove(root: Root, path: string): MuralJson {
+/** Remove e devolve o valor removido (o espaço dele, da chave e do separador volta ao orçamento). */
+function remove(root: Root, path: string, budget: Budget): MuralJson {
     const segments = parsePointer(path)
     if (!segments.length) throw new Error("a raiz não pode ser removida")
     const { parent, key } = parentOf(root.value, segments)
-    if (Array.isArray(parent)) return parent.splice(indexIn(parent, key, false), 1)[0]!
+    if (Array.isArray(parent)) {
+        const index = indexIn(parent, key, false)
+        const removed = parent[index]!
+        budget(-(bytesOf(removed) + (parent.length > 1 ? 1 : 0)))
+        parent.splice(index, 1)
+        return removed
+    }
     if (!hasOwn(parent, key)) throw new Error(`a chave "${key}" não existe`)
     const removed = parent[key]!
+    budget(-(keyBytes(key) + bytesOf(removed) + (Object.keys(parent).length > 1 ? 1 : 0)))
     delete parent[key]
     return removed
 }
 
-/** Troca; devolve o valor anterior (orçamento de tamanho). */
-function replace(root: Root, path: string, value: MuralJson): MuralJson {
+/** Troca: o tamanho resultante desconta o valor anterior antes de conferir o teto. */
+function replace(root: Root, path: string, value: MuralJson, valueBytes: number, budget: Budget): void {
     const segments = parsePointer(path)
     if (!segments.length) {
-        const previous = root.value
+        budget(valueBytes - bytesOf(root.value))
         root.value = value
-        return previous
+        return
     }
     const { parent, key } = parentOf(root.value, segments)
     if (Array.isArray(parent)) {
         const index = indexIn(parent, key, false)
-        const previous = parent[index]!
+        budget(valueBytes - bytesOf(parent[index]!))
         parent[index] = value
-        return previous
+        return
     }
     if (!hasOwn(parent, key)) throw new Error(`a chave "${key}" não existe (use \`add\` para criar)`)
-    const previous = parent[key]!
+    budget(valueBytes - bytesOf(parent[key]!))
     setOwn(parent, key, value)
-    return previous
 }
 
-/** Tamanho do JSON de um valor (caracteres; o servidor confere os bytes exatos no fim). */
-const sizeOf = (value: MuralJson | undefined) => (value === undefined ? 0 : (JSON.stringify(value) ?? "").length)
-
 export interface MuralPatchOptions {
-    /** Teto do tamanho dos dados durante o lote (padrão: o limite dos dados do mural). */
+    /** Teto dos dados em bytes (JSON em UTF-8) durante o lote (padrão: o limite dos dados do mural). */
     maxSize?: number
 }
 
 /**
  * Aplica o lote sobre uma CÓPIA dos dados e devolve o resultado. Erro em qualquer operação → `MuralPatchError` com o
  * índice e o motivo (o original fica intacto).
+ *
+ * Orçamento de tamanho: o tamanho exato dos dados (bytes do JSON em UTF-8, com chaves e separadores) é acompanhado
+ * operação a operação e conferido ANTES de materializar o valor novo, descontando o que ele substitui. Uma troca que
+ * deixa os dados abaixo do teto passa; um lote de cópias que dobram a cada passo para no primeiro estouro.
  */
 export function applyMuralPatch(data: MuralJson, ops: readonly MuralPatchOp[], options: MuralPatchOptions = {}): MuralJson {
     const maxSize = options.maxSize ?? MURAL_DATA_MAX_BYTES
     const root: Root = { value: clone(data) }
-    // Orçamento de tamanho ao longo do lote: confere ANTES de materializar o valor novo, para um lote de cópias que
-    // dobram a cada passo parar no primeiro estouro (sem travar o navegador nem esgotar a memória do servidor).
-    let size = sizeOf(root.value)
-    const grow = (index: number, added: number) => {
-        const next = size + added
-        if (next > maxSize)
-            throw new MuralPatchError(index, "MURAL_DATA_TOO_LARGE", `os dados passariam de ${formatKb(maxSize)} (ficariam com cerca de ${formatKb(next)}): guarde só o que o mural mostra`)
-        size = next
-    }
+    let size = bytesOf(root.value)
     ops.forEach((op, index) => {
+        const budget: Budget = (delta) => {
+            const next = size + delta
+            if (delta > 0 && next > maxSize)
+                throw new MuralPatchError(index, "MURAL_DATA_TOO_LARGE", `os dados ficariam com ${formatKb(next)} (limite ${formatKb(maxSize)}): guarde só o que o mural mostra`)
+            size = next
+        }
         try {
             switch (op.op) {
                 case "add": {
                     const value = asJson(op.value)
-                    grow(index, sizeOf(value))
-                    size -= sizeOf(add(root, op.path, value))
+                    add(root, op.path, () => value, bytesOf(value), budget)
                     break
                 }
                 case "replace": {
                     const value = asJson(op.value)
-                    grow(index, sizeOf(value))
-                    size -= sizeOf(replace(root, op.path, value))
+                    replace(root, op.path, value, bytesOf(value), budget)
                     break
                 }
                 case "remove":
-                    size -= sizeOf(remove(root, op.path))
+                    remove(root, op.path, budget)
                     break
                 case "move": {
                     if (op.path === op.from) break
                     if (op.path.startsWith(`${op.from}/`)) throw new Error("não dá para mover um valor para dentro dele mesmo")
-                    add(root, op.path, remove(root, op.from))
+                    const moved = remove(root, op.from, budget)
+                    add(root, op.path, () => moved, bytesOf(moved), budget)
                     break
                 }
                 case "copy": {
                     const source = getAtPointer(root.value, op.from)
-                    grow(index, sizeOf(source))
-                    size -= sizeOf(add(root, op.path, clone(source)))
+                    add(root, op.path, () => clone(source), bytesOf(source), budget)
                     break
                 }
                 case "test": {
@@ -234,6 +252,9 @@ export function applyMuralPatch(data: MuralJson, ops: readonly MuralPatchOp[], o
     })
     return root.value
 }
+
+/** Bytes (UTF-8) do JSON de um valor, o mesmo cálculo do orçamento (exportado para os testes). */
+export const muralJsonBytes = (value: MuralJson) => bytesOf(value)
 
 /** Tamanho em bytes (UTF-8) do JSON. */
 export const jsonBytes = (json: string) => new TextEncoder().encode(json).length

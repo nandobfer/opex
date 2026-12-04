@@ -19,9 +19,12 @@ export function muralSlotModel() {
         return next
       },
     }),
-    updateOne: async (filter: { _id: string }, update: { $inc: { count: number } }) => {
+    findOne: (filter: { _id: string }) => ({ select: () => ({ lean: async () => (docs.has(String(filter._id)) ? { _id: filter._id } : null) }) }),
+    updateOne: async (filter: { _id: string }, update: { $inc?: { count: number }; $setOnInsert?: { count: number; seq: number } }, options?: { upsert?: boolean }) => {
+      await Promise.resolve()
       const current = docs.get(String(filter._id))
-      if (current) current.count += update.$inc.count
+      if (current && update.$inc) current.count += update.$inc.count
+      if (!current && options?.upsert && update.$setOnInsert) docs.set(String(filter._id), { ...update.$setOnInsert })
     },
   }
 }

@@ -130,6 +130,18 @@ describe('criação', () => {
     expect(new Set(orders).size).toBe(orders.length)
   })
 
+  it('murais gravados antes das vagas (prévia sobre o mesmo banco) contam: com 19, duas criações simultâneas deixam 20 e as posições não se repetem', async () => {
+    for (let index = 0; index < MURAL_MAX_PER_AGENT - 1; index++) holder.murals.docs.push({ _id: `${index}`.padStart(24, 'e'), name: `Antigo ${index}`, nameKey: `antigo ${index}`, agentIds: [AGENT], order: index, dataJson: '{}', revision: 1 })
+    expect(holder.slots.docs.has(AGENT)).toBe(false)
+    const results = await Promise.allSettled([createMural(agentActor(), { nome: 'Novo A' }), createMural(agentActor(), { nome: 'Novo B' })])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ code: 'MURAL_LIMIT' })
+    expect(holder.murals.docs).toHaveLength(MURAL_MAX_PER_AGENT)
+    const orders = holder.murals.docs.map((doc) => doc.order)
+    expect(new Set(orders).size).toBe(orders.length)
+    expect(orders.at(-1)).toBe(MURAL_MAX_PER_AGENT - 1)
+  })
+
   it('JS com erro de sintaxe é recusado com a linha e nada é gravado', async () => {
     await expect(seedMural({ js: 'const a = 1\nfunction (' })).rejects.toMatchObject({ status: 400, code: 'MURAL_JS_SYNTAX', message: expect.stringContaining('linha 2') })
     expect(holder.murals.docs).toHaveLength(0)

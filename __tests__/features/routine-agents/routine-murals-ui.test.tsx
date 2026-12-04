@@ -179,50 +179,75 @@ describe('ponte com o iframe', () => {
   const initial = { data: { colunas: [{ id: 'enviada', cards: [{ id: 'c1' }] }, { id: 'entrevista', cards: [] }] }, revision: 2 }
   const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
 
-  /** Monta o mural e simula o documento do iframe: `ready` pela janela, depois tudo pela porta recebida no `connect`. */
-  const mount = () => {
+  /**
+   * Monta o mural e simula o documento do iframe: ele cria o canal, avisa `ready` pela janela com uma ponta e fala por
+   * ela (`docPort`). A página nunca envia nada pela janela (`viaWindow` fica vazio).
+   */
+  const mount = (node?: ReactNode) => {
     client.setQueryData(routineKeys.muralData(AGENT, M1), initial)
-    const view = render(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={client.getQueryData(routineKeys.muralData(AGENT, M1))} />))
+    const view = render(wrap(node ?? <MuralFrame agentId={AGENT} detail={detail()} data={client.getQueryData(routineKeys.muralData(AGENT, M1))} />))
     const frame = screen.getByTestId('mural-frame') as HTMLIFrameElement
-    const token = /var TOKEN = "([^"]+)"/.exec(frame.getAttribute('srcdoc') ?? '')![1]!
-    const target = frame.contentWindow!
-    const viaWindow: Record<string, unknown>[] = []
-    const viaPort: Record<string, unknown>[] = []
-    let port: MessagePort | null = null
-    vi.spyOn(target, 'postMessage').mockImplementation(((message: Record<string, unknown>, _origin: string, transfer?: MessagePort[]) => {
-      viaWindow.push(message)
-      if (message.type === 'connect' && transfer?.[0]) {
-        port = transfer[0]
-        port.onmessage = (event) => void viaPort.push(event.data as Record<string, unknown>)
+    // O iframe atual (a troca de layout pode montar outro elemento, com crossfade).
+    const current = () => screen.getAllByTestId('mural-frame').at(-1) as HTMLIFrameElement
+    const tokenOf = () => /var TOKEN = "([^"]+)"/.exec(current().getAttribute('srcdoc') ?? '')![1]!
+    const viaWindow: unknown[] = []
+    const spied = new Set<Window>()
+    const spy = () => {
+      const target = current().contentWindow!
+      if (!spied.has(target)) {
+        spied.add(target)
+        vi.spyOn(target, 'postMessage').mockImplementation(((message: unknown) => void viaWindow.push(message)) as never)
       }
-    }) as never)
-    const fromWindow = (data: Record<string, unknown>, source: unknown = target) =>
+      return target
+    }
+    spy()
+    /** Um documento conectado: a ponta dele e o que recebeu por ela. */
+    const connect = async (token = tokenOf(), source: unknown = spy()) => {
+      const channel = new MessageChannel()
+      const received: Record<string, unknown>[] = []
+      channel.port1.onmessage = (event) => void received.push(event.data as Record<string, unknown>)
       act(() => {
-        window.dispatchEvent(new MessageEvent('message', { data: { token, ...data }, origin: 'null', source: source as MessageEventSource }))
+        window.dispatchEvent(new MessageEvent('message', { data: { type: 'ready', token }, origin: 'null', source: source as MessageEventSource, ports: [channel.port2] }))
       })
-    const fromFrame = async (data: Record<string, unknown>) => {
-      port!.postMessage({ token, ...data })
       await act(tick)
+      const send = async (data: Record<string, unknown>) => {
+        channel.port1.postMessage({ token, ...data })
+        await act(tick)
+      }
+      return { received, send, port: channel.port1 }
     }
-    const ready = async () => {
-      fromWindow({ type: 'ready' })
-      await act(tick)
-    }
-    return { view, frame, token, viaWindow, viaPort, fromWindow, fromFrame, ready }
+    return { view, frame, tokenOf, viaWindow, connect }
   }
 
-  it('no ready entrega a porta (connect) e, por ela, os dados; nada de dados pela janela; outra janela é ignorada', async () => {
-    const { viaWindow, viaPort, fromWindow, ready, token } = mount()
-    fromWindow({ type: 'ready' }, window)
+  /** Atalho do caso comum: mural montado e conectado. */
+  const mountReady = async () => {
+    const mounted = mount()
+    const doc = await mounted.connect()
+    return { ...mounted, viaPort: doc.received, fromFrame: doc.send, token: mounted.tokenOf() }
+  }
+
+  it('o ready traz a porta do próprio documento; os dados vão só por ela; outra janela ou token errado não conectam', async () => {
+    const { viaWindow, connect, tokenOf } = mount()
+    const stranger = await connect(tokenOf(), window)
+    const wrongToken = await connect('outro')
+    expect(stranger.received).toEqual([])
+    expect(wrongToken.received).toEqual([])
+    const doc = await connect()
+    expect(doc.received[0]).toMatchObject({ type: 'data', token: tokenOf(), revision: 2, source: 'init', data: initial.data })
     expect(viaWindow).toEqual([])
-    await ready()
-    expect(viaWindow).toEqual([{ type: 'connect', token }])
-    expect(viaPort[0]).toMatchObject({ type: 'data', token, revision: 2, source: 'init', data: initial.data })
+  })
+
+  it('o iframe troca de documento antes de a página processar o ready: o documento novo não recebe nada', async () => {
+    const { viaWindow, connect } = mount()
+    // O `ready` do documento original chega com a porta DELE; o substituto não tem a outra ponta nem nada pela janela.
+    const original = await connect()
+    expect(viaWindow).toEqual([])
+    original.port.close()
+    expect(original.received[0]).toMatchObject({ source: 'init' })
   })
 
   it('interativo: aplica na hora (otimista) e, se a gravação falhar, reverte com os dados relidos e toast', async () => {
-    const { viaPort, fromFrame, ready } = mount()
-    await ready()
+    const { viaPort, fromFrame } = await mountReady()
     mocks.postOps.mockRejectedValueOnce({ response: { data: { error: { message: 'O mural mudou' } } } })
     mocks.fetchData.mockResolvedValueOnce({ data: { colunas: [{ id: 'enviada', cards: [{ id: 'c1' }] }] }, revision: 5 })
     await fromFrame({ type: 'update', requestId: '1', ops: [{ op: 'move', from: '/colunas/[id=enviada]/cards/[id=c1]', path: '/colunas/[id=entrevista]/cards/-' }] })
@@ -235,8 +260,7 @@ describe('ponte com o iframe', () => {
   })
 
   it('falha da gravação E da releitura: o iframe e o cache voltam ao último estado confirmado', async () => {
-    const { viaPort, fromFrame, ready } = mount()
-    await ready()
+    const { viaPort, fromFrame } = await mountReady()
     mocks.postOps.mockRejectedValueOnce(new Error('rede'))
     mocks.fetchData.mockRejectedValueOnce(new Error('rede'))
     await fromFrame({ type: 'update', requestId: '1', ops: [{ op: 'replace', path: '/colunas', value: [] }] })
@@ -246,8 +270,7 @@ describe('ponte com o iframe', () => {
   })
 
   it('gravações do dono saem uma de cada vez, na ordem; o iframe termina com os dados e a revisão do servidor', async () => {
-    const { viaPort, fromFrame, ready } = mount()
-    await ready()
+    const { viaPort, fromFrame } = await mountReady()
     let finishA!: (value: unknown) => void
     mocks.postOps.mockImplementationOnce(() => new Promise((resolve) => (finishA = resolve)))
     mocks.postOps.mockResolvedValueOnce({ data: { campo: 'B' }, revision: 4 })
@@ -269,8 +292,7 @@ describe('ponte com o iframe', () => {
   })
 
   it('operações fora do contrato são respondidas com erro pelo requestId (a Promise do SDK não fica pendurada)', async () => {
-    const { viaPort, fromFrame, ready } = mount()
-    await ready()
+    const { viaPort, fromFrame } = await mountReady()
     await fromFrame({ type: 'update', requestId: '9', ops: [] })
     await waitFor(() => expect(viaPort.find((message) => message.type === 'result')).toMatchObject({ requestId: '9', result: { ok: false, error: expect.stringContaining('Operações inválidas') } }))
     await fromFrame({ type: 'update', requestId: '10', ops: [{ op: 'remove', path: '/naoexiste' }] })
@@ -279,13 +301,11 @@ describe('ponte com o iframe', () => {
   })
 
   it('o iframe navega com uma gravação pendente: a resposta não é entregue ao documento que tomou o lugar do mural', async () => {
-    const { viaPort, viaWindow, fromFrame, ready, frame } = mount()
-    await ready()
+    const { viaPort, viaWindow, fromFrame, frame } = await mountReady()
     let finish!: (value: unknown) => void
     mocks.postOps.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
     await fromFrame({ type: 'update', requestId: 'p', ops: [{ op: 'replace', path: '/colunas', value: [] }] })
     const before = viaPort.length
-    const windowBefore = viaWindow.length
     // Primeiro load (o srcdoc) e um segundo: o mural saiu da própria página.
     fireEvent.load(frame)
     fireEvent.load(frame)
@@ -294,13 +314,35 @@ describe('ponte com o iframe', () => {
       await tick()
     })
     expect(viaPort.length).toBe(before)
-    expect(viaWindow.length).toBe(windowBefore)
+    expect(viaWindow).toEqual([])
+  })
+
+  it('layout trocado com a gravação do dono pendente: o iframe novo recebe os dados e a revisão confirmados quando ela termina', async () => {
+    const props = { agentId: AGENT, data: initial }
+    const mounted = mount(<MuralFrame {...props} detail={detail()} />)
+    const first = await mounted.connect()
+    let finish!: (value: unknown) => void
+    mocks.postOps.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    await first.send({ type: 'update', requestId: 'p', ops: [{ op: 'move', from: '/colunas/[id=enviada]/cards/[id=c1]', path: '/colunas/[id=entrevista]/cards/-' }] })
+    // O agente publica um layout novo: documento novo, token novo, conexão nova.
+    mounted.view.rerender(wrap(<MuralFrame {...props} detail={detail({ layoutRevision: 2, layout: { html: '<main></main>', css: '', js: '' } })} />))
+    const second = await mounted.connect()
+    expect(second.received[0]).toMatchObject({ source: 'init', revision: 2, data: { colunas: [{ id: 'enviada', cards: [] }, { id: 'entrevista', cards: [{ id: 'c1' }] }] } })
+    // O servidor reaplicou a operação sobre dados mais novos (outro card do agente) e respondeu com a revisão 4.
+    const saved = { data: { colunas: [{ id: 'enviada', cards: [{ id: 'c9' }] }, { id: 'entrevista', cards: [{ id: 'c1' }] }] }, revision: 4 }
+    await act(async () => {
+      finish(saved)
+      await tick()
+    })
+    expect(second.received.filter((message) => message.type === 'data').at(-1)).toMatchObject({ data: saved.data, revision: 4, token: mounted.tokenOf() })
+    // A resposta do pedido vai só ao documento que pediu (que já saiu): o novo não recebe `result` alheio.
+    expect(second.received.some((message) => message.type === 'result')).toBe(false)
+    expect(client.getQueryData(routineKeys.muralData(AGENT, M1))).toEqual(saved)
   })
 
   it('erro do layout: aviso na aba e relato só com a tela e a aba deste mural', async () => {
     window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}?aba=mural-${M1}`)
-    const { fromFrame, view, ready } = mount()
-    await ready()
+    const { fromFrame, view } = await mountReady()
     await fromFrame({ type: 'error', kind: 'error', message: 'x is not defined', line: 3, column: 2 })
     expect(screen.getByTestId('mural-error-notice').textContent).toContain('x is not defined')
     expect(mocks.postError).toHaveBeenCalledTimes(1)
@@ -321,8 +363,7 @@ describe('ponte com o iframe', () => {
   })
 
   it('resize ajusta a altura do iframe ao conteúdo', async () => {
-    const { fromFrame, ready } = mount()
-    await ready()
+    const { fromFrame } = await mountReady()
     await fromFrame({ type: 'resize', height: 2400 })
     expect((screen.getByTestId('mural-frame') as HTMLIFrameElement).style.height).toBe('2400px')
   })
