@@ -8,6 +8,7 @@ import type { MuralOwnerFormInput } from "../murals/schemas"
 import type { MuralDataDto, MuralDetailDto, MuralRevisionDto, MuralSummaryDto } from "../murals/types"
 import type { MuralPatchOp } from "../murals/patch"
 import { routineKeys } from "./keys"
+import { markMuralDeleted } from "./mural-deleted"
 
 /** Murais do agente rotineiro (OPE-255): lista das abas, detalhe (layout + CSS) e dados. */
 
@@ -71,7 +72,7 @@ export function useDeleteRoutineMural(agentId: string) {
     return useMutation({
         mutationFn: async (muralId: string) => unwrapApi((await api.delete<ApiResponse<{ id: string; name: string; agentIds: string[] }>>(`${base(agentId)}/${muralId}`)).data),
         onSuccess: (result) => {
-            queryClient.setQueryData(routineKeys.muralDeleted(result.id), true)
+            markMuralDeleted(result.id)
             toast.success(`Mural "${result.name}" excluído`)
             void invalidateLists(queryClient)
         },

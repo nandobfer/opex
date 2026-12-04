@@ -98,6 +98,15 @@ describe('uso pelo agente', () => {
     expect(listed.murais).toEqual([expect.objectContaining({ id, layout: { html: html.length + 1, css: 0, js: 23 } })])
   })
 
+  it('OPE-256: list_murals mostra com quem o mural é compartilhado (sem o próprio agente)', async () => {
+    const OTHER = 'b'.repeat(24)
+    await holder.agents.create({ _id: OTHER, name: 'Acompanhador' })
+    const { id } = await call('create_mural', { nome: 'Candidaturas' })
+    holder.murals.docs[0]!.agentIds = [AGENT, OTHER]
+    const listed = (await call('list_murals', {})) as { murais: { id: string; compartilhadoCom: string[] }[] }
+    expect(listed.murais).toEqual([expect.objectContaining({ id, compartilhadoCom: ['Agente Acompanhador'] })])
+  })
+
   it('na conversa, a auditoria registra a conversa no lugar da execução', async () => {
     await call('create_mural', { nome: 'Da conversa' }, { sessionId: 's1' })
     expect(holder.audit.at(-1)!.depois).toMatchObject({ conversa: 's1' })

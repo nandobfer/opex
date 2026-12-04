@@ -11,6 +11,7 @@ import { ROUTINE_RUN_STATUS_LABELS } from "../status"
 import type { RoutineAgentUpdatedPayload, RoutineRunAttentionPayload, RoutineRunUpdatedPayload } from "../types"
 import { routineChatQueryPrefix } from "../chat"
 import { routineKeys } from "./keys"
+import { markMuralDeleted } from "./mural-deleted"
 import { AI_CONSUMPTION_UPDATED_EVENT } from "@nandobfer/integracoes/modules/integrations/ia/ai/consumption-events"
 import { AI_PROVIDER_KEYS_UPDATED_EVENT } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/api-keys"
 import { AI_BILLING_UPDATED_EVENT } from "@nandobfer/integracoes/modules/integrations/ia/features/ai-billing/schemas"
@@ -36,7 +37,7 @@ export function invalidateRoutineMural(queryClient: QueryClient, payload: Routin
  */
 export function removeRoutineMural(queryClient: QueryClient, payload: RoutineMuralDeletedPayload | undefined): void {
     if (!payload?.id) return
-    queryClient.setQueryData(routineKeys.muralDeleted(payload.id), true)
+    markMuralDeleted(payload.id)
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] === routineKeys.all[0] && (query.queryKey[1] === "mural" || query.queryKey[1] === "mural-data") && query.queryKey[3] === payload.id })
     queryClient.removeQueries({ queryKey: routineKeys.muralRevisions(payload.id) })
     void queryClient.invalidateQueries({ queryKey: [routineKeys.all[0], "murals"] })

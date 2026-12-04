@@ -1,9 +1,8 @@
 "use client"
 
 import { useEffect, useRef } from "react"
-import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { routineKeys } from "../../hooks/keys"
+import { wasMuralDeleted } from "../../hooks/mural-deleted"
 import { appearedToast, goneToast, muralListChanges } from "../../murals/list-changes"
 import { muralIdOfTab } from "../../murals/tabs"
 import type { MuralSummaryDto } from "../../murals/types"
@@ -14,7 +13,6 @@ import type { MuralSummaryDto } from "../../murals/types"
  * toast. A primeira lista carregada só registra os murais que já existiam.
  */
 export function useMuralListChanges({ agentId, murals, aba, open, goOverview }: { agentId: string; murals: readonly MuralSummaryDto[] | undefined; aba: string; open: (muralId: string) => void; goOverview: () => void }) {
-    const queryClient = useQueryClient()
     const known = useRef<Map<string, string> | null>(null)
     const latest = useRef({ open, goOverview, aba })
     useEffect(() => {
@@ -32,8 +30,8 @@ export function useMuralListChanges({ agentId, murals, aba, open, goOverview }: 
         const openId = muralIdOfTab(latest.current.aba)
         const closed = gone.find((item) => item.id === openId)
         if (closed) {
-            toast.info(goneToast(closed.name, queryClient.getQueryData(routineKeys.muralDeleted(closed.id)) === true), { id: `mural-gone-${closed.id}` })
+            toast.info(goneToast(closed.name, wasMuralDeleted(closed.id)), { id: `mural-gone-${closed.id}` })
             latest.current.goOverview()
         }
-    }, [murals, agentId, queryClient])
+    }, [murals, agentId])
 }
