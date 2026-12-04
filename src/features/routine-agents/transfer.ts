@@ -34,6 +34,14 @@ export const ROUTINE_AGENTS_FILE_MAX = 200
 
 export const ROUTINE_FILE_SCHEMA_MESSAGE = `Esse JSON não é uma lista de agentes rotineiros ("${ROUTINE_AGENTS_FILE_SCHEMA}")`
 export const ROUTINE_FILE_VERSION_MESSAGE = `Versão não suportada: use ${ROUTINE_AGENTS_FILE_VERSION}`
+/**
+ * Teto dos nomes de segredo por agente no arquivo: os cadastrados (até `MAX_ROUTINE_SECRETS`) mais os pendentes do clone
+ * ou da importação (até outros tantos). Cobre os agentes já gravados — inclusive clones de antes da OPE-257, quando só
+ * os cadastrados contavam —, então o Exportar nunca omite um agente por causa dos segredos. O cadastro continua
+ * limitando novas escritas a `MAX_ROUTINE_SECRETS` nomes referenciados.
+ */
+export const MAX_ROUTINE_SECRET_REFERENCES = MAX_ROUTINE_SECRETS * 2
+
 export const ROUTINE_FILE_MAX_MESSAGE = `No máximo ${ROUTINE_AGENTS_FILE_MAX} agentes por arquivo`
 
 /**
@@ -67,10 +75,10 @@ export const fileAgentSchema = z.strictObject(
         confirmIrreversible: z.boolean({ error: "Use verdadeiro ou falso" }).optional(),
         limits: z.strictObject(routineLimitsSchema.partial().shape, strict).optional(),
         triggers: z.array(routineTriggerSchema).max(20, "No máximo 20 gatilhos").optional(),
-        /** Nomes dos segredos que o agente usa (nunca valores). */
+        /** Nomes dos segredos que o agente usa (nunca valores): cadastrados + pendentes, até `MAX_ROUTINE_SECRET_REFERENCES`. */
         secretNames: z
             .array(z.string().trim().regex(ROUTINE_SECRET_NAME, "Nome de segredo inválido (use maiúsculas, números e _)"))
-            .max(MAX_ROUTINE_SECRETS, `No máximo ${MAX_ROUTINE_SECRETS} segredos`)
+            .max(MAX_ROUTINE_SECRET_REFERENCES, `No máximo ${MAX_ROUTINE_SECRET_REFERENCES} nomes de segredo`)
             .optional(),
     },
     strict,

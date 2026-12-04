@@ -131,7 +131,17 @@ describe('Exportar agentes rotineiros (OPE-257)', () => {
     expect(list.children).toHaveLength(30)
     expect(list.classList.contains('overflow-y-auto')).toBe(true)
     expect(list.classList.contains('max-h-24')).toBe(true)
-    expect((screen.getByRole('button', { name: /Copiar/ }) as HTMLButtonElement).disabled).toBe(false)
+    const copy = screen.getByRole('button', { name: /Copiar/ }) as HTMLButtonElement
+    expect(copy.disabled).toBe(false)
+    // Janela baixa: o diálogo cabe na altura da tela, o corpo (seletor, avisos, omitidos e JSON) rola e o rodapé com
+    // Copiar fica fora da área rolável, sempre visível.
+    const body = document.querySelector('[data-slot="json-export-body"]') as HTMLElement
+    expect(body.classList.contains('overflow-y-auto')).toBe(true)
+    expect(body.classList.contains('min-h-0')).toBe(true)
+    expect(body.contains(screen.getByTestId('routine-export-skipped'))).toBe(true)
+    expect(body.contains(screen.getByLabelText('JSON dos agentes rotineiros'))).toBe(true)
+    expect(body.contains(copy)).toBe(false)
+    expect(screen.getByRole('dialog').className).toContain('max-h-[90dvh]')
   })
 
   it('saindo da página do agente, abre com ele já marcado', () => {

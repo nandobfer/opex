@@ -217,12 +217,14 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   fica fora do arquivo e aparece em `skipped` (nome e motivo), listado no diálogo com "corrija em Configurar e exporte
   de novo" — o arquivo nunca é recusado inteiro. Os **nomes** dos segredos são os cadastrados (projeção de `name`; o
   valor nunca é lido) mais os ainda pendentes do clone ou da importação (`clonedFrom`/`importedFrom.secretNames`), sem
-  repetir: reexportar um agente que ainda não recebeu o segredo leva o aviso adiante. Para o arquivo continuar
-  importável, esse conjunto (cadastrados + pendentes) tem o mesmo teto de `secretNames` no arquivo (50,
-  `MAX_ROUTINE_SECRETS`): cadastrar ou renomear um segredo para um nome fora dos pendentes, com o teto já ocupado, é
-  recusado com 409 `ROUTINE_SECRET_LIMIT` ("…contando os N pendentes do clone ou da importação"); cadastrar um dos
-  pendentes continua permitido. O diálogo lista os omitidos numa área rolável de altura limitada, para o JSON e Copiar
-  ficarem visíveis. Auditoria `EXECUTAR` em cada
+  repetir: reexportar um agente que ainda não recebeu o segredo leva o aviso adiante. O arquivo aceita até 100
+  nomes por agente (`MAX_ROUTINE_SECRET_REFERENCES` = 50 cadastrados + 50 pendentes), o que cobre todo agente já
+  gravado — inclusive clones de antes da OPE-257, quando só os cadastrados contavam —: o Exportar nunca omite um agente
+  por causa dos segredos. Para novas escritas, cadastrar ou renomear um segredo para um nome fora dos pendentes não pode
+  levar o conjunto (cadastrados + pendentes) acima de 50 (`MAX_ROUTINE_SECRETS`): 409 `ROUTINE_SECRET_LIMIT` ("…contando
+  os N pendentes do clone ou da importação"). Cadastrar um pendente sempre passa (não aumenta o conjunto). A
+  conferência se repete depois de gravar: cadastros ou renomeações simultâneos que passaram juntos do teto são desfeitos. O diálogo lista os omitidos numa área rolável de altura limitada; o diálogo inteiro cabe na
+  altura da janela, com o corpo rolando e o rodapé com Copiar sempre visível (`JsonExportDialog`). Auditoria `EXECUTAR` em cada
   agente exportado (`{ operacao: "exportar", quantidade }`).
 - **Importar** (`RoutineImportDialog`): **Arquivo** (`.json`) ou **Colar texto**; o JSON é validado na tela
   (`parseRoutineAgentsJson`), sem consultar o servidor: inválido lista os erros em pt-BR por caminho

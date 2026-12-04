@@ -113,7 +113,8 @@ fundo do card (`bg-transparent`), sem o `bg-background` do botão `outline`. Hoo
 - **Exportar em JSON** (`JsonExportDialog`, `src/components/ui/json-export-dialog.tsx`, OPE-237): o texto num bloco
   somente leitura com **Copiar** (vira "Copiado") e **Fechar**; `loading` mostra o skeleton do bloco e `error` o
   `ErrorState` com Tentar novamente, nunca um JSON vazio. `controls` põe controles acima do bloco (ex.: a escolha dos
-  itens) e `empty` mostra um estado vazio no lugar do JSON, com Copiar desativado (OPE-257). Usado na aba Visualização do
+  itens) e `empty` mostra um estado vazio no lugar do JSON, com Copiar desativado (OPE-257). O diálogo cabe na altura da janela (`max-h-[90dvh]`): o corpo rola e o rodapé
+  com Copiar fica sempre visível. Usado na aba Visualização do
   Engramind, nas contas do OpenCode e nos agentes rotineiros.
 - **Importar em JSON** (`src/components/ui/json-import/`, extraído das contas do OpenCode na OPE-257): use estas peças em
   todo Importar com revisão, sem copiar markup. `JsonImportDialogShell` (origem → skeleton → revisão com transição,

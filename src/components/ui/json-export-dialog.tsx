@@ -58,11 +58,13 @@ export function JsonExportDialog({ open, onOpenChange, title, description, text,
     const ready = text !== null && !loading && !error && !empty
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-xl">
-                <DialogHeader>
+            {/* A altura cabe na janela: o corpo rola e o rodapé com Copiar fica sempre visível (OPE-257). */}
+            <DialogContent className="flex max-h-[90dvh] max-w-xl flex-col">
+                <DialogHeader className="shrink-0">
                     <DialogTitle>{title}</DialogTitle>
                     <DialogDescription>{description}</DialogDescription>
                 </DialogHeader>
+                <div className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto px-1" data-slot="json-export-body">
                 {controls}
                 {ready && notice}
                 <AnimatePresence mode="wait" initial={false}>
@@ -84,7 +86,8 @@ export function JsonExportDialog({ open, onOpenChange, title, description, text,
                         </motion.div>
                     ) : null}
                 </AnimatePresence>
-                <DialogFooter>
+                </div>
+                <DialogFooter className="shrink-0">
                     <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                         Fechar
                     </Button>

@@ -63,15 +63,18 @@ const REFERENCE_LIMIT = (pending: number) =>
         "ROUTINE_SECRET_LIMIT",
     )
 
+type SecretsAgent = Parameters<typeof expectedSecretsOf>[0]
+
 /**
- * Teto dos nomes a que o agente se refere (OPE-257): cadastrados + pendentes do clone/importação, sem repetir, não passam
- * de `MAX_ROUTINE_SECRETS` — o mesmo teto de `secretNames` no arquivo. Assim, reexportar o agente sempre gera um arquivo
- * importável. `registeredAfter` = os nomes cadastrados depois da gravação.
+ * Teto dos nomes a que o agente se refere (OPE-257): cadastrar ou renomear para um nome que não está entre os pendentes do
+ * clone/importação não pode levar o conjunto cadastrados + pendentes (sem repetir) acima de `MAX_ROUTINE_SECRETS`.
+ * Cadastrar um pendente nunca aumenta o conjunto e sempre passa (inclusive em clones antigos que já estão acima do teto).
+ * O arquivo aceita até `MAX_ROUTINE_SECRET_REFERENCES` nomes, então o Exportar nunca omite um agente por isso.
  */
-function assertReferencedWithinLimit(agent: Parameters<typeof expectedSecretsOf>[0], registeredAfter: readonly string[]): void {
+function referenceOverflow(agent: SecretsAgent, registeredAfter: readonly string[], name: string): DomainError | null {
     const expected = expectedSecretsOf(agent)
-    if (referencedSecretNames(registeredAfter, expected).length <= MAX_ROUTINE_SECRETS) return
-    throw REFERENCE_LIMIT(expected.filter((name) => !registeredAfter.includes(name)).length)
+    if (expected.includes(name) || referencedSecretNames(registeredAfter, expected).length <= MAX_ROUTINE_SECRETS) return null
+    return REFERENCE_LIMIT(expected.filter((item) => !registeredAfter.includes(item)).length)
 }
 
 const registeredNames = async (agentId: Types.ObjectId): Promise<string[]> => (await RoutineAgentSecret.find({ agentId }).select({ name: 1 }).lean<{ name: string }[]>()).map((row) => row.name)
@@ -79,7 +82,8 @@ const registeredNames = async (agentId: Types.ObjectId): Promise<string[]> => (a
 export async function createRoutineSecret(agentId: string, input: RoutineSecretCreateInput, actorId: string): Promise<RoutineSecretDto> {
     const agent = await loadAgentDoc(agentId)
     if ((await RoutineAgentSecret.countDocuments({ agentId: agent._id })) >= MAX_ROUTINE_SECRETS) throw LIMIT()
-    assertReferencedWithinLimit(agent, [...(await registeredNames(agent._id)), input.name])
+    const overflow = referenceOverflow(agent, [...(await registeredNames(agent._id)), input.name], input.name)
+    if (overflow) throw overflow
     if (await RoutineAgentSecret.findOne({ agentId: agent._id, name: input.name }).lean()) throw NAME_TAKEN()
     let doc: SecretDoc
     try {
@@ -88,6 +92,12 @@ export async function createRoutineSecret(agentId: string, input: RoutineSecretC
     } catch (error) {
         if (isDuplicateKey(error)) throw NAME_TAKEN()
         throw error
+    }
+    // Cadastros simultâneos leram o mesmo estado: reconfere depois de gravar e desfaz o que passou do teto.
+    const raced = referenceOverflow(agent, await registeredNames(agent._id), input.name)
+    if (raced) {
+        await RoutineAgentSecret.deleteOne({ _id: doc._id })
+        throw raced
     }
     await audit(actorId, String(doc._id), AcaoAuditoria.CRIAR, { depois: auditView(input) }, agentId)
     await publishAgentUpdated(agentId)
@@ -98,7 +108,10 @@ export async function updateRoutineSecret(agentId: string, secretId: string, inp
     const agent = await loadAgentDoc(agentId)
     const before = await loadSecret(String(agent._id), secretId)
     if (input.name !== before.name && (await RoutineAgentSecret.findOne({ agentId: agent._id, name: input.name }).lean())) throw NAME_TAKEN()
-    if (input.name !== before.name) assertReferencedWithinLimit(agent, [...(await registeredNames(agent._id)).filter((name) => name !== before.name), input.name])
+    if (input.name !== before.name) {
+        const overflow = referenceOverflow(agent, [...(await registeredNames(agent._id)).filter((name) => name !== before.name), input.name], input.name)
+        if (overflow) throw overflow
+    }
     const set: Record<string, unknown> = { name: input.name, description: input.description, allowedHosts: input.allowedHosts }
     // Valor vazio mantém o atual.
     if (input.value) set.value = encryptSecret(input.value)
@@ -107,6 +120,14 @@ export async function updateRoutineSecret(agentId: string, secretId: string, inp
     } catch (error) {
         if (isDuplicateKey(error)) throw NAME_TAKEN()
         throw error
+    }
+    if (input.name !== before.name) {
+        // Renomeações/cadastros simultâneos: reconfere depois de gravar e volta ao estado anterior se passou do teto.
+        const raced = referenceOverflow(agent, await registeredNames(agent._id), input.name)
+        if (raced) {
+            await RoutineAgentSecret.updateOne({ _id: before._id }, { $set: { name: before.name, description: before.description, allowedHosts: before.allowedHosts, value: before.value } })
+            throw raced
+        }
     }
     await audit(actorId, secretId, AcaoAuditoria.ATUALIZAR, { antes: auditView(before), depois: { ...auditView(input), valorTrocado: Boolean(input.value) } }, agentId)
     await publishAgentUpdated(agentId)

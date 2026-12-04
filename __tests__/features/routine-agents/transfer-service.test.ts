@@ -146,6 +146,36 @@ describe('exportRoutineAgents (OPE-257)', () => {
     expect(fileOf(exported.json).agents[0]!.secretNames).toEqual(names)
   })
 
+  it('clone de antes da OPE-257 com 50 pendentes e outro segredo cadastrado continua exportável, com os 51 nomes', async () => {
+    const names = Array.from({ length: 50 }, (_, index) => `TOKEN_${String(index).padStart(2, '0')}`)
+    const clone = seedAgent({ clonedFrom: { agentId: 'x', name: 'Original', secretNames: names, at: new Date() } })
+    holder.secrets.insert({ agentId: clone._id, name: 'OUTRO_TOKEN', value: SECRET_VALUE, description: '', allowedHosts: [] })
+    const exported = await exportRoutineAgents([String(clone._id)], 'local')
+    expect(exported.skipped).toEqual([])
+    expect(exported.json).not.toContain(SECRET_VALUE)
+    expect(fileOf(exported.json).agents[0]!.secretNames).toEqual([...names, 'OUTRO_TOKEN'].sort())
+    // Acima do teto, cadastrar um pendente ainda passa (não aumenta o conjunto); um nome novo, não.
+    const value = 'valor-com-tamanho-suficiente'
+    await createRoutineSecret(String(clone._id), { name: 'TOKEN_00', description: '', allowedHosts: [], value }, 'local')
+    await expect(createRoutineSecret(String(clone._id), { name: 'MAIS_UM', description: '', allowedHosts: [], value }, 'local')).rejects.toMatchObject({ code: 'ROUTINE_SECRET_LIMIT' })
+  })
+
+  it('cadastros simultâneos com nomes novos não passam do teto: o que passou é desfeito depois de gravar', async () => {
+    const names = Array.from({ length: 49 }, (_, index) => `TOKEN_${String(index).padStart(2, '0')}`)
+    const imported = await importRoutineAgents({ total: 1, items: [{ key: 0, name: 'Leitor', agent: { name: 'Leitor', objective: 'Ler', engine: 'opencode', opencode: { model: 'm' }, secretNames: names } }] }, 'local')
+    const id = imported.created[0]!.id
+    const value = 'valor-com-tamanho-suficiente'
+    const results = await Promise.allSettled([
+      createRoutineSecret(id, { name: 'NOVO_A', description: '', allowedHosts: [], value }, 'local'),
+      createRoutineSecret(id, { name: 'NOVO_B', description: '', allowedHosts: [], value }, 'local'),
+    ])
+    expect(results.some((result) => result.status === 'rejected')).toBe(true)
+    const registered = holder.secrets.docs.filter((row) => String(row.agentId) === id).map((row) => row.name as string)
+    expect(new Set([...registered, ...names]).size).toBeLessThanOrEqual(50)
+    const exported = await exportRoutineAgents([id], 'local')
+    expect(exported.skipped).toEqual([])
+  })
+
   it('agente legado (provedor inválido de antes da D9) fica fora do arquivo com o motivo; os válidos saem importáveis', async () => {
     const valid = seedAgent()
     const legacy = seedAgent({ name: 'Antigo', nameKey: 'antigo', slug: 'antigo', opex: { provider: 'opencode', model: 'x/y', variant: null, enabledTools: [], enabledMcpServers: [], enabledSkills: [] } })
