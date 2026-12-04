@@ -43,6 +43,8 @@ export function RoutineMuralsSection({ agent }: { agent: Pick<RoutineAgentDto, "
     const [creating, setCreating] = useState(false)
     const [panel, setPanel] = useState<{ id: string; panel: MuralRowPanel } | null>(null)
     const [deletingId, setDeletingId] = useState<string | null>(null)
+    /** Mural cujo último salvar recebeu 409 `MURAL_ACCESS_CHANGED` (o rascunho fica aberto até recarregar os acessos). */
+    const [conflictId, setConflictId] = useState<string | null>(null)
     const [leaving, setLeaving] = useState<{ mural: MuralSummaryDto; patch: MuralOwnerPatch } | null>(null)
     const list = useMemo(() => murals.data ?? [], [murals.data])
     // O diálogo de exclusão lê o mural da lista atual: se o acesso mudar, a contagem acompanha.
@@ -51,7 +53,8 @@ export function RoutineMuralsSection({ agent }: { agent: Pick<RoutineAgentDto, "
 
     // Só o que mudou desde a abertura do formulário; com acesso, o acesso visto (o servidor recusa se mudou em outra sessão,
     // e o rascunho fica aberto para o dono conferir).
-    const save = (mural: MuralSummaryDto, patch: MuralOwnerPatch) => update.mutate({ muralId: mural.id, input: patch }, { onSuccess: () => setPanel(null) })
+    const onSaveError = (mural: MuralSummaryDto) => (error: unknown) => isAccessChanged(error) && setConflictId(mural.id)
+    const save = (mural: MuralSummaryDto, patch: MuralOwnerPatch) => update.mutate({ muralId: mural.id, input: patch }, { onSuccess: () => setPanel(null), onError: onSaveError(mural) })
     const submitEdit = (mural: MuralSummaryDto, values: MuralOwnerFormInput, initial: MuralOwnerFormInput) => {
         const patch = muralEditPatch(initial, values)
         if (!patch) return setPanel(null)
@@ -114,7 +117,12 @@ export function RoutineMuralsSection({ agent }: { agent: Pick<RoutineAgentDto, "
                             panel={panel?.id === mural.id ? panel.panel : null}
                             agents={options}
                             pending={update.isPending}
-                            onPanel={(next) => setPanel(next ? { id: mural.id, panel: next } : null)}
+                            onPanel={(next) => {
+                                setPanel(next ? { id: mural.id, panel: next } : null)
+                                if (conflictId === mural.id) setConflictId(null)
+                            }}
+                            accessConflict={conflictId === mural.id}
+                            onAccessReloaded={() => setConflictId(null)}
                             onSave={(values, initial) => submitEdit(mural, values, initial)}
                             onDelete={() => setDeletingId(mural.id)}
                         />
@@ -146,7 +154,7 @@ export function RoutineMuralsSection({ agent }: { agent: Pick<RoutineAgentDto, "
                 description={`O mural sai das abas de ${agent.title} e do catálogo dele a partir da próxima execução. Ele continua nos outros agentes com acesso${leaving?.patch.agentIds ? ` (${leaving.patch.agentIds.length})` : ""}.`}
                 confirmLabel="Tirar deste agente"
                 pending={update.isPending}
-                onConfirm={() => leaving && update.mutate({ muralId: leaving.mural.id, input: leaving.patch }, { onSettled: () => setLeaving(null), onSuccess: () => setPanel(null) })}
+                onConfirm={() => leaving && update.mutate({ muralId: leaving.mural.id, input: leaving.patch }, { onSettled: () => setLeaving(null), onSuccess: () => setPanel(null), onError: onSaveError(leaving.mural) })}
             />
         </div>
     )

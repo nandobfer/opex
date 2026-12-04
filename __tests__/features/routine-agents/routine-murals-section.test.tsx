@@ -38,6 +38,7 @@ vi.mock('@/features/routine-agents/hooks/useRoutineMurals', () => ({
   useReorderRoutineMurals: () => ({ mutate: mocks.reorder, isPending: false }),
   useRoutineMuralRevisions: () => ({ data: mocks.revisions, isLoading: false, isError: false, refetch: vi.fn() }),
   useRestoreRoutineMuralRevision: () => ({ mutate: mocks.restore, isPending: false }),
+  isAccessChanged: (error: unknown) => (error as { code?: string } | null)?.code === 'MURAL_ACCESS_CHANGED',
 }))
 
 import { RoutineMuralsSection } from '@/features/routine-agents/components/editor/murals/RoutineMuralsSection'
@@ -140,6 +141,33 @@ describe('lista', () => {
     fireEvent.change(screen.getByLabelText('Nome (rótulo da aba)'), { target: { value: 'Kanban' } })
     fireEvent.click(screen.getByRole('button', { name: 'Salvar mural' }))
     await waitFor(() => expect(mocks.update).toHaveBeenCalledWith({ muralId: M1, input: { nome: 'Kanban' } }, expect.anything()))
+  })
+
+  it('revisão adversarial F7: conflito de acesso mostra os acessos atuais, trava o salvar até recarregar e mantém a descrição', async () => {
+    mocks.murals.data = [mural()]
+    mocks.update.mockImplementationOnce((_input: unknown, options: { onError?: (error: unknown) => void }) => options.onError?.({ code: 'MURAL_ACCESS_CHANGED' }))
+    const view = render(<RoutineMuralsSection agent={agent} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Editar o mural Candidaturas' }))
+    fireEvent.change(screen.getByLabelText('Descrição'), { target: { value: 'Descrição nova' } })
+    fireEvent.click(screen.getByRole('button', { name: /Agentes com acesso/ }))
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Agente Acompanhador/ }))
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar mural' }))
+    await screen.findByTestId('mural-access-conflict')
+    // Outra sessão tirou o Acompanhador: a lista relida chega ao formulário aberto.
+    mocks.murals.data = [mural({ access: [{ agentId: A, name: 'Agente Candidatador', archived: false }] })]
+    view.rerender(<RoutineMuralsSection agent={agent} />)
+    expect(screen.getByTestId('mural-access-conflict').textContent).toContain('Agora: Agente Candidatador.')
+    expect((screen.getByRole('button', { name: 'Salvar mural' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Recarregar acessos atuais' }))
+    await waitFor(() => expect(screen.queryByTestId('mural-access-conflict')).toBeNull())
+    expect((screen.getByLabelText('Descrição') as HTMLTextAreaElement).value).toBe('Descrição nova')
+    // O dono revisa: adiciona o Acompanhador de novo sobre a base atual.
+    fireEvent.click(screen.getByRole('button', { name: /Agentes com acesso/ }))
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Agente Acompanhador/ }))
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar mural' }))
+    await waitFor(() => expect(mocks.update).toHaveBeenLastCalledWith({ muralId: M1, input: { descricao: 'Descrição nova', agentIds: [A, B], agentIdsEsperados: [A] } }, expect.anything()))
   })
 
   it('excluir pede confirmação dizendo quantos agentes perdem o mural', async () => {

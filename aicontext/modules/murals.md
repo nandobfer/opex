@@ -113,7 +113,9 @@ dono em `src/features/opex-agent/server/tools/routine-murals.ts`.
 - Agente inexistente → 404 `ROUTINE_AGENT_NOT_FOUND`; agente arquivado continua com acesso (marcado "(arquivado)").
 - **Concorrência** (revisão adversarial): a tela envia só os campos alterados desde a abertura do formulário
   (`muralEditPatch`); com acesso alterado, vai junto o acesso visto (`agentIdsEsperados`) e, se ele mudou em outra sessão,
-  409 `MURAL_ACCESS_CHANGED` (o rascunho fica aberto e a lista é relida). Mudar o acesso grava só `tabOrder.<id>` de quem
+  409 `MURAL_ACCESS_CHANGED`: o rascunho fica aberto, a lista é relida e o formulário mostra os acessos atuais com
+  **"Recarregar acessos atuais"**; o "Salvar mural" fica travado até o dono recarregar (os acessos atuais viram a nova
+  base esperada, e nome e descrição digitados ficam) e revisar a seleção. Mudar o acesso grava só `tabOrder.<id>` de quem
   entra ou sai (não desfaz uma reordenação feita no meio). A exclusão apaga só o estado lido (compare-and-set na revisão)
   e devolve as vagas dos agentes do documento apagado de fato; com o acesso confirmado pelo dono diferente do atual, 409
   `MURAL_ACCESS_CHANGED` e o diálogo continua aberto com a contagem atualizada. O histórico do layout é gravado antes do
