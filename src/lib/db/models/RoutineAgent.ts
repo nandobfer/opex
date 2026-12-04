@@ -68,6 +68,8 @@ export interface IRoutineAgent {
      * falta preencher. Ausente/nulo = não foi importado.
      */
     importedFrom?: IRoutineImportedFrom | null
+    /** Trava curta que serializa cadastro e renomeação dos segredos do agente (OPE-257; expira em `until`). */
+    secretsLock?: { token: string; until: Date } | null
     createdAt: Date
     updatedAt: Date
 }
@@ -116,6 +118,7 @@ const RoutineAgentSchema = new Schema<IRoutineAgent>(
         provisioningBeatAt: { type: Date, default: null },
         clonedFrom: { type: Schema.Types.Mixed, default: null },
         importedFrom: { type: Schema.Types.Mixed, default: null },
+        secretsLock: { type: Schema.Types.Mixed, default: null },
     },
     { collection: "routine_agents", versionKey: false, timestamps: true, minimize: false },
 )

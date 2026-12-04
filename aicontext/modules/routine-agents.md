@@ -217,15 +217,18 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   fica fora do arquivo e aparece em `skipped` (nome e motivo), listado no diálogo com "corrija em Configurar e exporte
   de novo" — o arquivo nunca é recusado inteiro. Os **nomes** dos segredos são os cadastrados (projeção de `name`; o
   valor nunca é lido) mais os ainda pendentes do clone ou da importação (`clonedFrom`/`importedFrom.secretNames`), sem
-  repetir: reexportar um agente que ainda não recebeu o segredo leva o aviso adiante. O arquivo aceita até 100
-  nomes por agente (`MAX_ROUTINE_SECRET_REFERENCES` = 50 cadastrados + 50 pendentes), o que cobre todo agente já
-  gravado — inclusive clones de antes da OPE-257, quando só os cadastrados contavam —: o Exportar nunca omite um agente
-  por causa dos segredos. Para novas escritas, cadastrar ou renomear um segredo para um nome fora dos pendentes não pode
-  levar o conjunto (cadastrados + pendentes) acima de 50 (`MAX_ROUTINE_SECRETS`): 409 `ROUTINE_SECRET_LIMIT` ("…contando
-  os N pendentes do clone ou da importação"). Cadastrar um pendente sempre passa (não aumenta o conjunto). A
-  conferência se repete depois de gravar: cadastros ou renomeações simultâneos que passaram juntos do teto são desfeitos. O diálogo lista os omitidos numa área rolável de altura limitada; o diálogo inteiro cabe na
-  altura da janela, com o corpo rolando e o rodapé com Copiar sempre visível (`JsonExportDialog`). Auditoria `EXECUTAR` em cada
-  agente exportado (`{ operacao: "exportar", quantidade }`).
+  repetir: reexportar um agente que ainda não recebeu o segredo leva o aviso adiante. O arquivo representa **todos** os
+  nomes já gravados, sem teto de quantidade em `secretNames` (inclusive registros antigos acima de 50): o Exportar nunca
+  omite um agente por causa dos segredos, e o Importar guarda todos como pendentes. No cadastro (`server/secrets.ts`),
+  um **nome pendente sempre pode ser preenchido**, mesmo com 50 ou mais cadastrados; o teto vale só para nomes novos
+  fora dos pendentes: no máximo 50 cadastrados e o conjunto cadastrados + pendentes (sem repetir) até 50
+  (`MAX_ROUTINE_SECRETS`), senão 409 `ROUTINE_SECRET_LIMIT` ("…contando os N pendentes do clone ou da importação").
+  Cadastro e renomeação de um agente são serializados no banco (trava `secretsLock` no agente, 15 s, expira sozinha;
+  ocupada além de ~2 s → 409 `ROUTINE_SECRET_BUSY`): a conferência e a gravação acontecem sob a trava, então uma escrita
+  recusada nunca fica visível nem é desfeita depois (uma troca de valor simultânea não é sobrescrita). O diálogo lista
+  os omitidos numa área rolável de altura limitada; o diálogo inteiro cabe na altura da janela, com o corpo rolando e o
+  rodapé com Copiar sempre visível (`JsonExportDialog`). Auditoria `EXECUTAR` em cada agente exportado
+  (`{ operacao: "exportar", quantidade }`).
 - **Importar** (`RoutineImportDialog`): **Arquivo** (`.json`) ou **Colar texto**; o JSON é validado na tela
   (`parseRoutineAgentsJson`), sem consultar o servidor: inválido lista os erros em pt-BR por caminho
   (`agents[1].triggers[0].to`) e não grava nada; lista vazia mostra "Nenhum agente no arquivo". Em seguida, a

@@ -46,14 +46,14 @@ vi.mock('@/lib/db/models/Opex', () => ({
     return holder.mcps
   },
 }))
-vi.mock('@/lib/crypto/secretBox', () => ({ encryptSecret: () => ({ v: 1, iv: 'iv', ct: 'cifrado', tag: 't' }), decryptSecret: () => '', isEncryptedSecret: () => true }))
+vi.mock('@/lib/crypto/secretBox', () => ({ encryptSecret: (value: string) => ({ v: 1, iv: 'iv', ct: `cifrado:${value}`, tag: 't' }), decryptSecret: () => '', isEncryptedSecret: () => true }))
 vi.mock('@/features/routine-agents/server/provisioning', () => ({ startProvisioning: (...args: unknown[]) => holder.startProvisioning(...args) }))
 vi.mock('@/features/opex-agent/server/skills/service', () => ({ existingSkillNames: async (names: string[]) => new Set(names.filter((name) => name !== 'sumiu')) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/catalog', () => ({ getAiProviderStatuses: async () => holder.providers, listAiModels: holder.listAiModels }))
 
 import { getRoutineAgent, setRoutineAgentStatus } from '@/features/routine-agents/server/service'
 import { exportRoutineAgents, importRoutineAgents, PREVIEW_CATALOG_TIMEOUT_MS, previewRoutineImport } from '@/features/routine-agents/server/transfer'
-import { createRoutineSecret } from '@/features/routine-agents/server/secrets'
+import { createRoutineSecret, updateRoutineSecret } from '@/features/routine-agents/server/secrets'
 import { runDisabledReason } from '@/features/routine-agents/chat'
 import { EMPTY_ROUTINE_LIMITS } from '@/features/routine-agents/schemas'
 import { routineNameKey } from '@/features/routine-agents/slug'
@@ -160,7 +160,49 @@ describe('exportRoutineAgents (OPE-257)', () => {
     await expect(createRoutineSecret(String(clone._id), { name: 'MAIS_UM', description: '', allowedHosts: [], value }, 'local')).rejects.toMatchObject({ code: 'ROUTINE_SECRET_LIMIT' })
   })
 
-  it('cadastros simultâneos com nomes novos não passam do teto: o que passou é desfeito depois de gravar', async () => {
+  it('registro legado com 101 nomes: exporta todos, importa e o dono consegue preencher todos os pendentes', async () => {
+    const expected = Array.from({ length: 50 }, (_, index) => `PEND_${String(index).padStart(2, '0')}`)
+    const registered = Array.from({ length: 51 }, (_, index) => `CAD_${String(index).padStart(2, '0')}`)
+    const clone = seedAgent({ clonedFrom: { agentId: 'x', name: 'Original', secretNames: expected, at: new Date() } })
+    for (const name of registered) holder.secrets.insert({ agentId: clone._id, name, value: SECRET_VALUE, description: '', allowedHosts: [] })
+    const exported = await exportRoutineAgents([String(clone._id)], 'local')
+    expect(exported.skipped).toEqual([])
+    const agent = fileOf(exported.json).agents[0]!
+    expect(agent.secretNames).toHaveLength(101)
+    const imported = await importRoutineAgents({ total: 1, items: [{ key: 0, name: 'Garimpeiro 2', agent }] }, 'local')
+    const id = imported.created[0]!.id
+    expect((await getRoutineAgent(id)).missingSecrets).toHaveLength(101)
+    const value = 'valor-com-tamanho-suficiente'
+    for (const name of agent.secretNames!) await createRoutineSecret(id, { name, description: '', allowedHosts: [], value }, 'local')
+    expect((await getRoutineAgent(id)).missingSecrets).toEqual([])
+    // Um nome novo fora dos pendentes continua recusado.
+    await expect(createRoutineSecret(id, { name: 'NOVO_TOKEN', description: '', allowedHosts: [], value }, 'local')).rejects.toMatchObject({ code: 'ROUTINE_SECRET_LIMIT' })
+  })
+
+  it('renomeação recusada pelo teto não desfaz uma troca de valor simultânea: a rotação confirmada vale', async () => {
+    const names = Array.from({ length: 49 }, (_, index) => `TOKEN_${String(index).padStart(2, '0')}`)
+    const imported = await importRoutineAgents({ total: 1, items: [{ key: 0, name: 'Leitor', agent: { name: 'Leitor', objective: 'Ler', engine: 'opencode', opencode: { model: 'm' }, secretNames: names } }] }, 'local')
+    const id = imported.created[0]!.id
+    const value = 'valor-com-tamanho-suficiente'
+    // 49 pendentes + NOVO_A = 50 nomes referenciados; TOKEN_00 é um pendente preenchido (não muda o conjunto).
+    await createRoutineSecret(id, { name: 'NOVO_A', description: '', allowedHosts: [], value }, 'local')
+    const pending = await createRoutineSecret(id, { name: 'TOKEN_00', description: '', allowedHosts: [], value }, 'local')
+    const results = await Promise.allSettled([
+      // Renomear o pendente para um nome novo levaria o conjunto a 51: recusado.
+      updateRoutineSecret(id, pending.id, { name: 'NOVO_Z', description: '', allowedHosts: [], value: '' }, 'local'),
+      // Rotação simultânea do mesmo segredo (mesmo nome, valor novo).
+      updateRoutineSecret(id, pending.id, { name: 'TOKEN_00', description: '', allowedHosts: [], value: 'valor-rotacionado-123456' }, 'local'),
+    ])
+    expect(results[0]).toMatchObject({ status: 'rejected', reason: { code: 'ROUTINE_SECRET_LIMIT' } })
+    expect(results[1]!.status).toBe('fulfilled')
+    const row = holder.secrets.docs.find((item) => String(item._id) === pending.id)!
+    // A renomeação recusada nunca gravou, então nada restaura o valor antigo: a rotação confirmada vale.
+    expect(row.name).toBe('TOKEN_00')
+    expect((row.value as { ct: string }).ct).toBe('cifrado:valor-rotacionado-123456')
+    expect(new Set([...holder.secrets.docs.filter((item) => String(item.agentId) === id).map((item) => item.name as string), ...names]).size).toBeLessThanOrEqual(50)
+  })
+
+  it('cadastros simultâneos com nomes novos não passam do teto: a trava do agente serializa a conferência e a gravação', async () => {
     const names = Array.from({ length: 49 }, (_, index) => `TOKEN_${String(index).padStart(2, '0')}`)
     const imported = await importRoutineAgents({ total: 1, items: [{ key: 0, name: 'Leitor', agent: { name: 'Leitor', objective: 'Ler', engine: 'opencode', opencode: { model: 'm' }, secretNames: names } }] }, 'local')
     const id = imported.created[0]!.id
