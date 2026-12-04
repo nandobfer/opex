@@ -60,10 +60,12 @@ async function loadSecret(agentId: string, secretId: string): Promise<SecretDoc>
  * sempre pode ser preenchido, mesmo com o teto ocupado: o dono consegue cadastrar todos os nomes que o clone ou o arquivo
  * trouxeram. O arquivo leva todos os nomes já gravados (sem teto), então o cadastro não precisa limitar o conjunto.
  */
+const LIMIT = () => new DomainError(409, `No máximo ${MAX_ROUTINE_SECRETS} segredos por agente`, "ROUTINE_SECRET_LIMIT")
+
 export async function createRoutineSecret(agentId: string, input: RoutineSecretCreateInput, actorId: string): Promise<RoutineSecretDto> {
     const agent = await loadAgentDoc(agentId)
     const pending = expectedSecretsOf(agent).includes(input.name)
-    if (!pending && (await RoutineAgentSecret.countDocuments({ agentId: agent._id })) >= MAX_ROUTINE_SECRETS) throw new DomainError(409, `No máximo ${MAX_ROUTINE_SECRETS} segredos por agente`, "ROUTINE_SECRET_LIMIT")
+    if (!pending && (await RoutineAgentSecret.countDocuments({ agentId: agent._id })) >= MAX_ROUTINE_SECRETS) throw LIMIT()
     if (await RoutineAgentSecret.findOne({ agentId: agent._id, name: input.name }).lean()) throw NAME_TAKEN()
     let doc: SecretDoc
     try {
@@ -82,6 +84,13 @@ export async function updateRoutineSecret(agentId: string, secretId: string, inp
     const agent = await loadAgentDoc(agentId)
     const before = await loadSecret(String(agent._id), secretId)
     if (input.name !== before.name && (await RoutineAgentSecret.findOne({ agentId: agent._id, name: input.name }).lean())) throw NAME_TAKEN()
+    // Renomear um pendente preenchido para um nome fora dos pendentes equivale a cadastrar esse nome (o pendente volta a
+    // faltar): vale o mesmo teto do cadastro, contando os outros segredos. Trocar o valor ou a descrição, ou renomear
+    // entre nomes que não são pendentes, segue livre como antes.
+    const expected = expectedSecretsOf(agent)
+    if (input.name !== before.name && expected.includes(before.name) && !expected.includes(input.name)) {
+        if ((await RoutineAgentSecret.countDocuments({ agentId: agent._id, _id: { $ne: before._id } })) >= MAX_ROUTINE_SECRETS) throw LIMIT()
+    }
     const set: Record<string, unknown> = { name: input.name, description: input.description, allowedHosts: input.allowedHosts }
     // Valor vazio mantém o atual.
     if (input.value) set.value = encryptSecret(input.value)

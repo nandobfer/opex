@@ -221,7 +221,9 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   nomes já gravados, sem teto de quantidade em `secretNames` (inclusive registros antigos acima de 50): o Exportar nunca
   omite um agente por causa dos segredos, e o Importar guarda todos como pendentes. No cadastro (`server/secrets.ts`),
   um **nome pendente sempre pode ser preenchido**, mesmo com 50 ou mais cadastrados; o teto de 50 cadastrados
-  (`MAX_ROUTINE_SECRETS`, 409 `ROUTINE_SECRET_LIMIT`) vale só para nomes fora dos pendentes. Como o arquivo não tem teto
+  (`MAX_ROUTINE_SECRETS`, 409 `ROUTINE_SECRET_LIMIT`) vale só para nomes fora dos pendentes — inclusive ao renomear um
+  pendente preenchido para um nome fora dos pendentes, que conta como cadastrar esse nome (os outros segredos já no teto →
+  409); trocar valor ou descrição e renomear entre nomes fora dos pendentes seguem livres. Como o arquivo não tem teto
   de nomes, o cadastro não precisa travar nem desfazer gravações: cadastro, renomeação e troca de valor gravam direto,
   como antes da OPE-257. A aba Segredos virtualiza a lista acima de 50 segredos (`VirtualizedRows`). O diálogo lista
   os omitidos numa área rolável de altura limitada; o diálogo inteiro cabe na altura da janela, com o corpo rolando e o

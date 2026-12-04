@@ -162,6 +162,27 @@ describe('exportRoutineAgents (OPE-257)', () => {
     await expect(createRoutineSecret(String(clone._id), { name: 'MAIS_UM', description: '', allowedHosts: [], value }, 'local')).rejects.toMatchObject({ code: 'ROUTINE_SECRET_LIMIT' })
   })
 
+  it('preencher, renomear para fora dos pendentes e preencher de novo não contorna o teto; trocar o valor continua livre', async () => {
+    const imported = await importRoutineAgents({ total: 1, items: [{ key: 0, name: 'Leitor', agent: { name: 'Leitor', objective: 'Ler', engine: 'opencode', opencode: { model: 'm' }, secretNames: ['TOKEN'] } }] }, 'local')
+    const id = imported.created[0]!.id
+    const value = 'valor-com-tamanho-suficiente'
+    for (let index = 0; index < 50; index++) await createRoutineSecret(id, { name: `OUTRO_${String(index).padStart(2, '0')}`, description: '', allowedHosts: [], value }, 'local')
+    const token = await createRoutineSecret(id, { name: 'TOKEN', description: '', allowedHosts: [], value }, 'local')
+    // Um cadastro direto de EXTRA_1 seria recusado; renomear o pendente para ele também.
+    await expect(createRoutineSecret(id, { name: 'EXTRA_1', description: '', allowedHosts: [], value }, 'local')).rejects.toMatchObject({ code: 'ROUTINE_SECRET_LIMIT' })
+    await expect(updateRoutineSecret(id, token.id, { name: 'EXTRA_1', description: '', allowedHosts: [], value: '' }, 'local')).rejects.toMatchObject({ code: 'ROUTINE_SECRET_LIMIT' })
+    const rows = () => holder.secrets.docs.filter((row) => String(row.agentId) === id)
+    expect(rows().find((row) => String(row._id) === token.id)!.name).toBe('TOKEN')
+    // Como o pendente continua preenchido, não há o que preencher de novo: o total segue em 51 (50 + o pendente).
+    expect(rows()).toHaveLength(51)
+    expect((await getRoutineAgent(id)).missingSecrets).toEqual([])
+    // Trocar o valor do pendente, e renomear entre nomes fora dos pendentes, continuam permitidos.
+    await updateRoutineSecret(id, token.id, { name: 'TOKEN', description: 'rotacionado', allowedHosts: [], value: 'valor-rotacionado-123456' }, 'local')
+    const outro = rows().find((row) => row.name === 'OUTRO_00')!
+    await updateRoutineSecret(id, String(outro._id), { name: 'OUTRO_RENOMEADO', description: '', allowedHosts: [], value: '' }, 'local')
+    expect(rows().map((row) => row.name)).toContain('OUTRO_RENOMEADO')
+  })
+
   it('registro legado com 101 nomes: exporta todos, importa e o dono consegue preencher todos os pendentes', async () => {
     const expected = Array.from({ length: 50 }, (_, index) => `PEND_${String(index).padStart(2, '0')}`)
     const registered = Array.from({ length: 51 }, (_, index) => `CAD_${String(index).padStart(2, '0')}`)
