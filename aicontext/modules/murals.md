@@ -47,9 +47,16 @@ ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em
 - `routine_mural_errors` (`RoutineMuralError`): erros de JS do layout relatados pela aba. Um por
   `{ muralId, layoutRevision, signature }` (o mesmo erro soma `count`), TTL de **7 dias** em `lastAt` e no máximo os
   **50** mais recentes por mural. Relato de uma versão antiga do layout é ignorado.
-- Índices pela migração `ensure-routine-mural-indexes` (chamada por `ensure-routine-agent-indexes`, a cada boot). Se o
-  índice `{ agentIds, nameKey }` existe sem `unique` (primeira versão), os nomes repetidos por agente são renomeados
-  ("Nome (2)", o mais antigo fica com o nome) e o índice antigo é descartado antes de criar o único.
+- Índices pela migração `ensure-routine-mural-indexes` (chamada por `ensure-routine-agent-indexes`, a cada boot). O
+  nome único por agente é o índice `mural_name_unique` (chave `{ nameKey, agentIds }`), com nome e chave próprios: não
+  conflita com o `agentIds_1_nameKey_1` da primeira versão (não único, que fica como está) e a migração **nunca remove
+  índice** — dois processos migrando ao mesmo tempo não desfazem o trabalho um do outro. Enquanto o índice único não
+  existe, os nomes repetidos por agente são renomeados antes de criá-lo ("Nome (2)", o mais antigo fica com o nome; se um
+  repetido entrar no meio, a criação falha com 11000 e a limpeza roda de novo). A renomeação é uma alteração de
+  metadados como as outras: compare-and-set na revisão (outro processo que já renomeou não é repetido), revisão + 1,
+  `lastChange` com o autor `{ kind: "system" }` ("Atualizado por Opex (nome repetido ajustado)"), auditoria com o nome
+  antigo e o novo (`ator: "opex:migracao"`) e o evento `routine-mural-updated` `meta`, ambos depois de persistida e fora
+  do boot.
 - Toda gravação: compare-and-set, `lastChange` com o autor, auditoria `MuralAgenteRotineiro` (`CRIAR`/`ATUALIZAR`)
   **sem o conteúdo** — nos dados só `{ op, path, from }` e o tamanho, no layout só as partes e os tamanhos — com `ator`
   (`dono` ou `agente:rotineiro`), `rotineiro` e `execucao`/`conversa`, e o evento `routine-mural-updated`.
@@ -115,6 +122,10 @@ turno da conversa; se a leitura falhar, a execução segue com um aviso.
   na desmontagem. Como a porta existe desde o início, nada fica numa fila limitada: o que o mural envia antes de a página
   ligar a porta fica guardado nela; um `opex.update` que não pode ser enviado (operações que não são JSON simples)
   resolve na hora com `{ ok: false, error }`.
+- **Atualizações em voo**: no máximo `MURAL_MAX_PENDING_UPDATES` (20) `opex.update` sem resposta por carregamento.
+  Acima disso o SDK resolve na hora com "Muitas alterações ainda sendo salvas (máximo 20): espere as anteriores
+  terminarem ou junte as operações num único opex.update", e a página aplica o mesmo teto à fila (a conferência e a
+  vista otimista reaplicam os pendentes, então uma rajada sem teto travaria a aba).
 - O SDK (`muralSdkSource`) fala só com a página, sempre com o **token aleatório daquele carregamento**:
   `opex.onChange(fn)` (chamado já com os dados e a cada mudança, `{ revision, source: "init" | "agent" | "owner" |
   "rollback" }`), `opex.data`, `opex.revision`, `opex.update(ops)` (Promise `{ ok, revision }` ou `{ ok: false, error }`),

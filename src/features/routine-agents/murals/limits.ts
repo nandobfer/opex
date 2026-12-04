@@ -31,6 +31,12 @@ export const MURAL_MAX_ERRORS = 50
 export const MURAL_ERROR_TTL_SECONDS = 7 * 24 * 60 * 60
 /** Erros relatados por carregamento do iframe (o SDK corta o resto). */
 export const MURAL_ERRORS_PER_LOAD = 20
+/**
+ * Atualizações do dono em voo por carregamento (`opex.update` sem resposta). Acima disso o SDK resolve na hora com erro
+ * e a página recusa: uma rajada não trava a aba reprocessando a fila. Junte as alterações num lote (até 200 operações).
+ */
+export const MURAL_MAX_PENDING_UPDATES = 20
+export const MURAL_PENDING_UPDATES_ERROR = `Muitas alterações ainda sendo salvas (máximo ${MURAL_MAX_PENDING_UPDATES}): espere as anteriores terminarem ou junte as operações num único opex.update (até ${MURAL_MAX_OPS}).`
 
 /** Página da leitura do layout e teto da leitura dos dados pela ferramenta (o limite de saída é 30 mil). */
 export const MURAL_LAYOUT_PAGE_CHARS = 20_000

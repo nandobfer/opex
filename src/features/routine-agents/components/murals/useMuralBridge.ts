@@ -10,6 +10,7 @@ import { fetchMuralData, postMuralError, postMuralOps } from "../../hooks/useRou
 import { buildMuralDocument } from "../../murals/document"
 import { isOpenableUrl, parseBridgeMessage, parseBridgePayload, shouldReportMuralError, type MuralParentMessage } from "../../murals/bridge"
 import { applyMuralPatch, type MuralJson, type MuralPatchOp } from "../../murals/patch"
+import { MURAL_MAX_PENDING_UPDATES, MURAL_PENDING_UPDATES_ERROR } from "../../murals/limits"
 import type { MuralBridgeMessage } from "../../murals/schemas"
 import { readThemeVars, type MuralThemeVars } from "../../murals/theme-tokens"
 import type { MuralDataDto, MuralDetailDto } from "../../murals/types"
@@ -192,6 +193,9 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
             if (!requester) return
             const reply = (result: Reply) => post({ type: "result", requestId, result } as Omit<MuralParentMessage, "token">, requester)
             if (!confirmed.current) return reply({ ok: false, error: "Os dados do mural ainda não carregaram." })
+            // Teto da fila (o SDK já limita; aqui vale para qualquer documento): a conferência e a vista otimista
+            // reaplicam os pendentes, então uma rajada sem teto travaria a aba.
+            if (queue.current.length >= MURAL_MAX_PENDING_UPDATES) return reply({ ok: false, error: MURAL_PENDING_UPDATES_ERROR })
             try {
                 // Confere contra a vista atual (com o orçamento de tamanho) antes de entrar na fila.
                 applyMuralPatch(muralView(confirmed.current, queue.current).data as MuralJson, ops)

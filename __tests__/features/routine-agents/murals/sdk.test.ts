@@ -2,7 +2,7 @@
 
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { muralSdkSource } from '@/features/routine-agents/murals/sdk'
-import { MURAL_ERRORS_PER_LOAD } from '@/features/routine-agents/murals/limits'
+import { MURAL_ERRORS_PER_LOAD, MURAL_MAX_PENDING_UPDATES } from '@/features/routine-agents/murals/limits'
 
 /**
  * SDK `window.opex` do mural (OPE-255), rodando num window do happy-dom (aqui a página e o "iframe" são a mesma
@@ -73,15 +73,24 @@ describe('SDK do mural', () => {
     await expect(promise).resolves.toEqual({ ok: false, error: 'Operações inválidas' })
   })
 
-  it('muitas atualizações seguidas (acima de 100) chegam todas; uma que não pode ser enviada resolve com erro em vez de ficar pendente', async () => {
+  it(`rajada: até ${MURAL_MAX_PENDING_UPDATES} em voo; as excedentes resolvem na hora com erro acionável e, respondidas as anteriores, volta a enviar`, async () => {
     const before = viaPort.length
     const promises = Array.from({ length: 150 }, (_, index) => opex().update([{ op: 'add', path: `/k${index}`, value: index }]))
+    const settled = await Promise.race([Promise.all(promises.slice(MURAL_MAX_PENDING_UPDATES)), tick().then(() => null)])
+    expect(settled).toHaveLength(150 - MURAL_MAX_PENDING_UPDATES)
+    expect(settled!.every((result) => (result as { ok: boolean; error: string }).ok === false && (result as { error: string }).error.includes('opex.update'))).toBe(true)
     await tick()
     const requests = viaPort.slice(before).filter((message) => message.type === 'update')
-    expect(requests).toHaveLength(150)
+    expect(requests).toHaveLength(MURAL_MAX_PENDING_UPDATES)
     for (const request of requests) page.postMessage({ type: 'result', token: 'tok', requestId: request.requestId, result: { ok: true, revision: 9 } })
     await tick()
-    await expect(Promise.all(promises)).resolves.toHaveLength(150)
+    await expect(Promise.all(promises.slice(0, MURAL_MAX_PENDING_UPDATES))).resolves.toHaveLength(MURAL_MAX_PENDING_UPDATES)
+    // Respondidas, há vaga de novo.
+    const again = opex().update([{ op: 'add', path: '/de-novo', value: 1 }])
+    await tick()
+    expect(viaPort.at(-1)).toMatchObject({ type: 'update', ops: [{ op: 'add', path: '/de-novo', value: 1 }] })
+    page.postMessage({ type: 'result', token: 'tok', requestId: viaPort.at(-1)!.requestId, result: { ok: true, revision: 10 } })
+    await expect(again).resolves.toEqual({ ok: true, revision: 10 })
     // Operação que não é clonável (função): o envio falha e a Promise resolve com o erro.
     await expect(opex().update([{ op: 'add', path: '/f', value: () => 1 }])).resolves.toMatchObject({ ok: false, error: expect.stringContaining('JSON simples') })
   })

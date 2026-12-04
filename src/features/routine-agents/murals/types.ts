@@ -3,7 +3,7 @@ import type { MuralLayout } from "./schemas"
 
 /** DTOs dos murais (OPE-255). */
 
-export type MuralAuthorDto = { kind: "agent"; agentId: string; agentName: string | null; runId: string | null; sessionId: string | null } | { kind: "owner" }
+export type MuralAuthorDto = { kind: "agent"; agentId: string; agentName: string | null; runId: string | null; sessionId: string | null } | { kind: "owner" } | { kind: "system"; reason: string }
 
 export interface MuralSummaryDto {
     id: string

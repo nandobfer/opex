@@ -1,4 +1,4 @@
-import { MURAL_ERRORS_PER_LOAD } from "./limits"
+import { MURAL_ERRORS_PER_LOAD, MURAL_MAX_PENDING_UPDATES, MURAL_PENDING_UPDATES_ERROR } from "./limits"
 
 /**
  * SDK `window.opex` injetado no documento de cada mural (OPE-255, módulo PURO): JavaScript puro, num `<script>`
@@ -22,8 +22,11 @@ export function muralSdkSource(input: { token: string; parentOrigin: string }): 
   var TOKEN = ${JSON.stringify(input.token)};
   var ORIGIN = ${JSON.stringify(input.parentOrigin)};
   var MAX_ERRORS = ${MURAL_ERRORS_PER_LOAD};
+  var MAX_PENDING = ${MURAL_MAX_PENDING_UPDATES};
+  var PENDING_ERROR = ${JSON.stringify(MURAL_PENDING_UPDATES_ERROR)};
   var listeners = [];
   var pending = {};
+  var inFlight = 0;
   var seq = 0;
   var ready = false;
   var errors = 0;
@@ -72,10 +75,13 @@ export function muralSdkSource(input: { token: string; parentOrigin: string }): 
     },
     update: function (ops) {
       return new Promise(function (resolve) {
+        if (inFlight >= MAX_PENDING) { resolve({ ok: false, error: PENDING_ERROR }); return; }
         var id = String(++seq);
         pending[id] = resolve;
+        inFlight++;
         if (!post({ type: "update", requestId: id, ops: ops })) {
           delete pending[id];
+          inFlight--;
           resolve({ ok: false, error: "Não foi possível enviar a alteração: as operações precisam ser JSON simples (sem funções nem elementos da página)." });
         }
       });
@@ -95,7 +101,7 @@ export function muralSdkSource(input: { token: string; parentOrigin: string }): 
       setTimeout(measure, 0);
     } else if (message.type === "result") {
       var resolve = pending[message.requestId];
-      if (resolve) { delete pending[message.requestId]; resolve(message.result); }
+      if (resolve) { delete pending[message.requestId]; inFlight--; resolve(message.result); }
     }
   }
   port.onmessage = function (portEvent) { receive(portEvent.data); };

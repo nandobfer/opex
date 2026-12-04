@@ -57,6 +57,7 @@ import { RoutineAgentPage } from '@/features/routine-agents/components/page/Rout
 import { RoutineMuralTab } from '@/features/routine-agents/components/murals/RoutineMuralTab'
 import { MuralFrame } from '@/features/routine-agents/components/murals/MuralFrame'
 import { routineKeys } from '@/features/routine-agents/hooks/keys'
+import { MURAL_MAX_PENDING_UPDATES } from '@/features/routine-agents/murals/limits'
 import { EMPTY_ROUTINE_LIMITS } from '@/features/routine-agents/schemas'
 import type { MuralDetailDto, MuralSummaryDto } from '@/features/routine-agents/murals/types'
 import type { RoutineAgentDto } from '@/features/routine-agents/types'
@@ -223,7 +224,7 @@ describe('ponte com o iframe', () => {
   const mountReady = async () => {
     const mounted = mount()
     const doc = await mounted.connect()
-    return { ...mounted, viaPort: doc.received, fromFrame: doc.send, token: mounted.tokenOf() }
+    return { ...mounted, viaPort: doc.received, fromFrame: doc.send, port: doc.port, token: mounted.tokenOf() }
   }
 
   it('o ready traz a porta do próprio documento; os dados vão só por ela; outra janela ou token errado não conectam', async () => {
@@ -298,6 +299,21 @@ describe('ponte com o iframe', () => {
     await fromFrame({ type: 'update', requestId: '10', ops: [{ op: 'remove', path: '/naoexiste' }] })
     await waitFor(() => expect(viaPort.find((message) => message.requestId === '10')).toMatchObject({ result: { ok: false } }))
     expect(mocks.postOps).not.toHaveBeenCalled()
+  })
+
+  it('rajada de atualizações com o primeiro POST pendente: a fila tem teto e as excedentes são recusadas na hora', async () => {
+    const { viaPort, port, token } = await mountReady()
+    mocks.postOps.mockImplementation(() => new Promise(() => undefined))
+    const total = MURAL_MAX_PENDING_UPDATES + 30
+    for (let index = 0; index < total; index++) port.postMessage({ token, type: 'update', requestId: `r${index}`, ops: [{ op: 'add', path: `/k${index}`, value: index }] })
+    await act(tick)
+    const refused = viaPort.filter((message) => message.type === 'result')
+    expect(refused).toHaveLength(total - MURAL_MAX_PENDING_UPDATES)
+    expect(refused.every((message) => (message.result as { ok: boolean; error: string }).ok === false && (message.result as { error: string }).error.includes('Muitas alterações'))).toBe(true)
+    expect(refused[0]).toMatchObject({ requestId: `r${MURAL_MAX_PENDING_UPDATES}` })
+    // Só o primeiro POST saiu (os outros esperam na fila, na ordem).
+    expect(mocks.postOps).toHaveBeenCalledTimes(1)
+    mocks.postOps.mockReset()
   })
 
   it('o iframe navega com uma gravação pendente: a resposta não é entregue ao documento que tomou o lugar do mural', async () => {

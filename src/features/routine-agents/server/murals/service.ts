@@ -47,6 +47,7 @@ function authorOf(actor: MuralActor): MuralAuthor {
 
 function authorDto(author: MuralAuthor | null | undefined, names: Map<string, string>): MuralAuthorDto {
     if (!author || author.kind === "owner") return { kind: "owner" }
+    if (author.kind === "system") return { kind: "system", reason: author.reason }
     const agentId = String(author.agentId)
     return { kind: "agent", agentId, agentName: names.get(agentId) ?? null, runId: author.runId ?? null, sessionId: author.sessionId ?? null }
 }

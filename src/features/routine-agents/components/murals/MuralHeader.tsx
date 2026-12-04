@@ -6,7 +6,7 @@ import { LayoutDashboard } from "lucide-react"
 import type { MuralAuthorDto, MuralSummaryDto } from "../../murals/types"
 import { MURAL_HEADER } from "./mural-layout"
 
-const authorLabel = (author: MuralAuthorDto) => (author.kind === "owner" ? "você" : (author.agentName ?? "um agente rotineiro"))
+const authorLabel = (author: MuralAuthorDto) => (author.kind === "owner" ? "você" : author.kind === "system" ? `Opex (${author.reason})` : (author.agentName ?? "um agente rotineiro"))
 
 /** Cabeçalho do mural: nome, descrição e quem alterou por último (OPE-255). */
 export function MuralHeader({ mural }: { mural: Pick<MuralSummaryDto, "name" | "description" | "lastChange" | "revision"> }) {

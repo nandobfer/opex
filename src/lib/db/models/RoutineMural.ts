@@ -7,8 +7,8 @@ import { MURAL_ERROR_TTL_SECONDS, type MuralPart } from "@/features/routine-agen
  * pela migração `ensure-routine-agent-indexes`.
  */
 
-/** Quem fez uma alteração: um agente (na execução ou na conversa) ou o dono. */
-export type MuralAuthor = { kind: "agent"; agentId: Types.ObjectId; runId: string | null; sessionId: string | null } | { kind: "owner" }
+/** Quem fez uma alteração: um agente (na execução ou na conversa), o dono ou o próprio Opex (migração). */
+export type MuralAuthor = { kind: "agent"; agentId: Types.ObjectId; runId: string | null; sessionId: string | null } | { kind: "owner" } | { kind: "system"; reason: string }
 
 export interface IRoutineMural {
     name: string
@@ -49,8 +49,13 @@ const RoutineMuralSchema = new Schema<IRoutineMural>(
     { collection: "routine_murals", versionKey: false, timestamps: true },
 )
 RoutineMuralSchema.index({ agentIds: 1, order: 1 })
-// Nome único por agente garantido no banco (criações e renomeações concorrentes, inclusive entre instâncias).
-RoutineMuralSchema.index({ agentIds: 1, nameKey: 1 }, { unique: true })
+/**
+ * Nome único por agente garantido no banco (criações e renomeações concorrentes, inclusive entre instâncias). A chave
+ * começa por `nameKey` e tem nome próprio de propósito: não colide com o índice `agentIds_1_nameKey_1` da primeira
+ * versão (não único), que fica como está — a migração nunca remove índice (`ensure-routine-mural-indexes`).
+ */
+export const MURAL_NAME_INDEX = "mural_name_unique"
+RoutineMuralSchema.index({ nameKey: 1, agentIds: 1 }, { unique: true, name: MURAL_NAME_INDEX })
 
 /**
  * Vagas e ordem dos murais de um agente (`routine_mural_slots`, um documento por agente): a reserva atômica de uma
