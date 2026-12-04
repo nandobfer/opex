@@ -105,18 +105,20 @@ describe('provedor customizado no Opex: identificador do usuário final', () => 
     expect(bodyOf(fetchMock, 1).safety_identifier).toBe(sha256(bank().get('instance')!.endUserId))
   })
 
-  it('recusa que ecoa o hash e o IP dos extras: o log do streamText e o erro entregue ao chat não os carregam', async () => {
+  it('recusa que ecoa o hash (mensagem e cabeçalho), o IP e um extra numérico: o log do streamText e o erro entregue ao chat não os carregam', async () => {
     setProvider({ enabled: true, field: 'safety_identifier' })
-    db.providers[0]!.extraBodyJson = JSON.stringify({ metadata: { user_ip: '203.0.113.9' } })
+    db.providers[0]!.extraBodyJson = JSON.stringify({ metadata: { user_ip: '203.0.113.9', tenant_id: 987654 } })
     invalidateCustomProviders()
     // Primeiro gera para conhecer o hash da instância; depois o provedor recusa ecoando os valores.
     const fetchMock = mockCompletions()
     await generate('sessao-1')
     const hash = bodyOf(fetchMock, 0).safety_identifier as string
-    fetchMock.mockImplementation(async () => Response.json({ error: { message: `safety_identifier ${hash} inválido para user_ip 203.0.113.9` } }, { status: 400 }))
+    fetchMock.mockImplementation(async () =>
+      Response.json({ error: { message: `safety_identifier ${hash} inválido para user_ip 203.0.113.9 e tenant 987654` } }, { status: 400, headers: { 'x-debug-safety-identifier': hash } }),
+    )
     const leaks = (value: unknown) => {
       const text = inspect(value, { depth: 10 })
-      return text.includes(hash) || text.includes('203.0.113.9')
+      return [hash, '203.0.113.9', '987654'].some((secret) => text.includes(secret))
     }
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const prepared = await prepareModel({ provider: 'custom-kado', model: 'kado', session: 'sessao-2' })
@@ -125,7 +127,7 @@ describe('provedor customizado no Opex: identificador do usuário final', () => 
     for await (const part of streamText({ model: prepared.model, prompt: 'olá', maxRetries: 0 }).fullStream) {
       if (part.type === 'error') delivered = describeAiError(part.error, 'custom-kado', 'kado')
     }
-    expect(delivered).toContain('[valor oculto]')
+    expect(delivered).toBe('Kado recusou a geração (HTTP 400).')
     expect(leaks(delivered)).toBe(false)
     expect(consoleError).toHaveBeenCalled()
     expect(leaks(consoleError.mock.calls)).toBe(false)
