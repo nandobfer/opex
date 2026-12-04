@@ -372,8 +372,10 @@ Não considere a tarefa concluída se qualquer etapa foi pulada.
 - Aplicação: app Next.js único, gerenciado com pnpm
 - Framework: Next.js 16 + React 19
 - Linguagem: TypeScript 7 (compilador nativo, `tsc` do pacote `typescript`) em modo strict
-- Lint: oxlint (`.oxlintrc.json`, equivalente ao `eslint-config-next` core-web-vitals + typescript; OPE-258). Sem
-  ESLint nem typescript-eslint: os comentários `eslint-disable-*` existentes continuam valendo no oxlint
+- Lint: oxlint (`.oxlintrc.json`, port do `eslint-config-next` core-web-vitals + typescript; OPE-258). Sem
+  ESLint nem typescript-eslint: os comentários `eslint-disable-*` existentes continuam valendo no oxlint. Ficaram sem
+  equivalente `react/no-deprecated`, `react-hooks/config`, `react-hooks/gating` e
+  `@next/next/no-location-assign-relative-destination` (lista no topo do `.oxlintrc.json`)
 - UI: Tailwind CSS 4 + Shadcn/ui + Radix, tema escuro fixo (primária `#8000FF`). O Radix vem só do pacote único
   `radix-ui` (`import { Dialog as DialogPrimitive } from "radix-ui"`), o mesmo da lib de integrações; importar
   `@radix-ui/*` é barrado pelo oxlint (OPE-233: duas cópias do Radix não se enxergam)

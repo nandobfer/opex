@@ -56,6 +56,10 @@ describe('lint e TypeScript (OPE-258)', () => {
     expect(severity('react/incompatible-library')).toBe('warn')
   })
 
+  it('alt-text mantém as opções do eslint-config-next (img e o componente Image, não area/object)', () => {
+    expect(oxlintrc.rules['jsx-a11y/alt-text']).toEqual(['warn', { elements: ['img'], img: ['Image'] }])
+  })
+
   it('prefer-spread vem com o prefixo eslint/ (sem ele o oxlint usa a regra do unicorn, que é outra)', () => {
     expect(oxlintrc.rules['prefer-spread']).toBeUndefined()
     expect(severity('eslint/prefer-spread')).toBe('error')
