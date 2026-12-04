@@ -53,7 +53,13 @@ O app tem **um único tema, escuro**. Não há tema claro nem tema por empresa.
   `Calendar`, `DateRangeCalendar`, `PresetDateRangeFilter`).
 - **Nunca use os seletores nativos do navegador** `<input type="time">` e `<input type="range">`
   (não seguem o tema). Use:
-  - `TimePicker` (`ui/time-picker.tsx`): botão no desenho do `DatePicker` + popover com horários;
+  - `TimePicker` (`ui/time-picker.tsx`, combobox desde a OPE-253): campo **digitável** com máscara 24 h
+    (`HH:mm`, o `:` entra sozinho; `9` → `09`), no desenho do `DatePicker`, + popover com a lista de horários
+    (abre pelo clique no campo ou no relógio e pela seta para baixo; a lista rola até o horário mais próximo
+    do que se digita). Grava ao sair do campo ou no Enter; inválido, vazio ou fora de `min`/`max`/`isDisabled`
+    volta ao valor anterior, assim como o Esc. Minutos fora do `step` da lista são aceitos. Máscara e
+    conversão puras em `ui/time-input.ts`. O `react-day-picker` não tem seletor de horário (a doc oficial
+    sugere `<input type="time">`), por isso o componente é próprio;
   - `TimeSlotList` (`ui/time-slot-list.tsx`): lista de horários (`min`, `max`, `step` em minutos,
     `isDisabled`), `listbox` com setas/Home/End — para painéis inline;
   - `Slider` (`ui/slider.tsx`, `Slider` do pacote `radix-ui`): trilho `muted`, preenchimento e polegar

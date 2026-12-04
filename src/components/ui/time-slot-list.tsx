@@ -28,6 +28,10 @@ export interface TimeSlotListProps {
     /** Horário indisponível (ex.: fim menor ou igual ao início). */
     isDisabled?: (slot: string) => boolean
     disabled?: boolean
+    /** `id` do `listbox` (para o `aria-controls` de um campo que controla a lista). */
+    id?: string
+    /** Horário a mostrar: a lista rola até ele quando muda (ex.: enquanto se digita no `TimePicker`). */
+    highlight?: string
     "aria-label"?: string
     "aria-labelledby"?: string
     className?: string
@@ -38,7 +42,7 @@ export interface TimeSlotListProps {
  * minutos, escolhida com a cor primária, rolada até a escolhida ao montar. `listbox`
  * acessível: setas, Home/End navegam entre os horários habilitados e selecionam.
  */
-export function TimeSlotList({ value, onChange, min, max, step = 30, isDisabled, disabled = false, className, ...aria }: TimeSlotListProps) {
+export function TimeSlotList({ value, onChange, min, max, step = 30, isDisabled, disabled = false, id, highlight, className, ...aria }: TimeSlotListProps) {
     const slots = useMemo(() => buildTimeSlots(min, max, step), [min, max, step])
     const refs = useRef<Array<HTMLButtonElement | null>>([])
     const selectedIndex = slots.indexOf(value)
@@ -50,6 +54,11 @@ export function TimeSlotList({ value, onChange, min, max, step = 30, isDisabled,
         // Só ao montar: rolar a cada escolha "pularia" a lista sob o cursor.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
+
+    useEffect(() => {
+        if (!highlight) return
+        refs.current[slots.indexOf(highlight)]?.scrollIntoView?.({ block: "nearest" })
+    }, [highlight, slots])
 
     const select = (index: number) => {
         const slot = slots[index]
@@ -75,6 +84,7 @@ export function TimeSlotList({ value, onChange, min, max, step = 30, isDisabled,
 
     return (
         <div
+            id={id}
             role="listbox"
             aria-label={aria["aria-label"]}
             aria-labelledby={aria["aria-labelledby"]}
