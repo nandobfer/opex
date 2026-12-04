@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react"
 import { MetricsOverviewSkeleton } from "@/components/metrics/MetricsOverviewSkeleton"
+import { AGENT_HEADER_INLINE_ACTIONS, AGENT_HEADER_MENU_TRIGGER, AGENT_HEADER_TITLE_COLUMN } from "@/components/list/agent-page-header-layout"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { ROUTINE_CHAT_PANEL, ROUTINE_CHAT_PANEL_EXPANDED, ROUTINE_OVERVIEW_CHART_COUNT, ROUTINE_OVERVIEW_GRID, ROUTINE_OVERVIEW_KPI_COUNT, ROUTINE_OVERVIEW_MAIN } from "./routine-agents-layout"
@@ -29,15 +30,19 @@ export function RoutineAgentPageSkeleton() {
             <div className="flex items-center gap-3">
                 <Skeleton className="h-9 w-9 rounded-md" />
                 <Skeleton className="h-10 w-10 rounded-lg" />
-                <div className="flex-1 space-y-2">
-                    <Skeleton className="h-7 w-1/3" />
+                {/* Coluna do título como contêiner (OPE-254): as ações em linha quando cabem; senão, o gatilho do menu. */}
+                <div className={cn(AGENT_HEADER_TITLE_COLUMN, "space-y-2")}>
+                    <div className="flex items-center justify-between gap-3">
+                        <Skeleton className="h-7 w-1/3" />
+                        {/* Ações da linha do título: Configurar, Clonar (OPE-252), Exportar (OPE-257), Pausar/Retomar (OPE-213), Conversar e Executar agora. */}
+                        <div className={cn("shrink-0 gap-2", AGENT_HEADER_INLINE_ACTIONS)} data-testid="routine-page-actions-skeleton">
+                            {[0, 1, 2, 3, 4, 5].map((index) => (
+                                <Skeleton key={index} className="h-9 w-24" />
+                            ))}
+                        </div>
+                        <Skeleton className={AGENT_HEADER_MENU_TRIGGER} data-testid="routine-page-menu-skeleton" />
+                    </div>
                     <Skeleton className="h-4 w-2/3" />
-                </div>
-                {/* Ações da linha do título: Configurar, Clonar (OPE-252), Exportar (OPE-257), Pausar/Retomar (OPE-213), Conversar e Executar agora. */}
-                <div className="hidden shrink-0 gap-2 sm:flex" data-testid="routine-page-actions-skeleton">
-                    {[0, 1, 2, 3, 4, 5].map((index) => (
-                        <Skeleton key={index} className="h-9 w-24" />
-                    ))}
                 </div>
             </div>
             {/* Gatilhos e próxima execução (OPE-213). */}

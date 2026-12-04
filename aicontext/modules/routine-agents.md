@@ -679,8 +679,17 @@ Roda só no Opex original (na prévia o agendador fica desligado).
   "Custo por dia" (largura toda), "Execuções por dia", "Tokens por dia" e "Divisão do custo";
   à direita a conversa com o agente, recolhível (ver "Conversa com o agente"). O carregamento da página
   (`RoutineAgentPageSkeleton`) tem o cabeçalho com as ações, a faixa dos gatilhos, as abas e as duas colunas.
-  **Pausar/Retomar** (OPE-213) também fica na linha do título, e os **gatilhos e a próxima execução** ficam acima das
-  abas (espaço `notice` do `AgentPageFrame`), visíveis em todas. **Execuções** (lista ao vivo de cards, ver "Card da
+  **Pausar/Retomar** (OPE-213) também fica na linha do título. **Menu no celular (OPE-254):** a linha de ações só
+  aparece quando cabe na coluna do título (container query de 40rem, `agent-page-header-layout.ts`; o pior caso, com
+  "Retomar", soma ~620 px); senão (celular, tablet em retrato, janela estreita) ela dá lugar a um menu "⋯" ("Mais
+  ações do <título>") com Configurar, Clonar, Exportar (OPE-257), Pausar/Retomar, Conversar e Executar agora, na mesma ordem. Cada item
+  faz o mesmo que o botão (o mesmo diálogo de Clonar, de Exportar e de Executar agora, a mesma mutação de `useRoutinePauseAction`, uma só instância passada ao botão e ao menu: com o pedido pendente,
+  os dois ficam desativados), e o título quebra até palavra sem espaço ao lado do gatilho;
+  e a ação indisponível fica desativada com o motivo escrito abaixo do rótulo (sem toque não há dica): Clonar
+  enquanto o nome é gerado, Exportar (mesmo motivo), Conversar (`chatDisabledReason`) e Executar agora (`runDisabledReason`). Os itens vêm de
+  `routineHeaderMenuItems` (`header-menu.ts`, puro); o skeleton tem a linha e o gatilho com as mesmas classes. Os
+  **gatilhos e a próxima execução** ficam acima das abas (espaço `notice` do `AgentPageFrame`), visíveis em todas.
+  **Execuções** (lista ao vivo de cards, ver "Card da
   execução" abaixo), **Entradas**, **Memórias**, **Segredos** e, depois, **uma aba por mural** do agente
   (`?aba=mural-<id>`, OPE-255, ao vivo; ver `modules/murals.md`).
 - **Gatilhos e próxima execução** (OPE-213, pedido do dono em 27/11/2026; `routineScheduleSummary`, puro, em

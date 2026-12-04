@@ -778,6 +778,15 @@ rótulos compactos com nome acessível completo; rolagem horizontal se não coub
 mensagens do agente. Ajustes relativos ao mobile usam os prefixos `max-md:`/`md:`/`max-lg:` para
 não alterar o desktop.
 
+**Linha de ações que pode não caber → menu "⋯" pela largura do contêiner** (OPE-254): quando uma linha de botões
+de ação pode não caber (o `<main>` esconde o que transborda, sem aviso), troque-a por um menu de ações decidido
+por **container query** (CSS, sem piscar), com o limite calculado pelo pior caso dos rótulos, nunca só pelo
+breakpoint da tela. O menu é o `ActionsMenu` (`src/components/ui/actions-menu.tsx`, o mesmo do card de ambiente):
+ícone + rótulo, destrutivas por último e, na ação desligada, o **motivo escrito abaixo do rótulo** (sem toque não
+há dica). Cada item reaproveita o estado e a mutação do botão equivalente (diálogo controlado, hook comum), sem
+duplicar a lógica. Exemplo: `AgentPageHeader` com `menuActions` (`agent-page-header-layout.ts`, classes também
+usadas pelo skeleton).
+
 ## Acessibilidade
 
 - Semântica HTML, labels em formulários, navegação por teclado (inclusive em arrastar e soltar:

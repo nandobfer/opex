@@ -48,16 +48,15 @@ export function RoutineTransferButtons({ disabled, onImported, onOpen }: { disab
     )
 }
 
-/** "Exportar" do cabeçalho de `/agentes-rotineiros/[id]` (OPE-257): o mesmo diálogo, com este agente já marcado. */
-export function RoutineExportButton({ agent }: { agent: Pick<RoutineAgentDto, "id" | "name"> }) {
-    const exporting = useDialogSession()
+/**
+ * "Exportar" do cabeçalho de `/agentes-rotineiros/[id]` (OPE-257). O diálogo (com este agente já marcado) fica na página,
+ * que também o abre pelo menu "⋯" (OPE-254).
+ */
+export function RoutineExportButton({ agent, onClick }: { agent: Pick<RoutineAgentDto, "id" | "name">; onClick: () => void }) {
     const disabledReason = agent.name.trim() ? null : CLONE_NAME_PENDING_REASON
     return (
-        <>
-            <Button type="button" variant="outline" className="gap-1.5" disabled={Boolean(disabledReason)} title={disabledReason ?? undefined} onClick={exporting.show}>
-                <Download className="h-4 w-4" aria-hidden /> Exportar
-            </Button>
-            {exporting.session > 0 ? <RoutineExportDialog key={`export-${exporting.session}`} open={exporting.open} onOpenChange={exporting.setOpen} initialIds={[agent.id]} /> : null}
-        </>
+        <Button type="button" variant="outline" className="gap-1.5" disabled={Boolean(disabledReason)} title={disabledReason ?? undefined} onClick={onClick}>
+            <Download className="h-4 w-4" aria-hidden /> Exportar
+        </Button>
     )
 }
