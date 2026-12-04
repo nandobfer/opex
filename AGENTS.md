@@ -286,7 +286,8 @@ sem pedido explícito.
   toast "Abrir execução" em qualquer tela) em `private-app` (ver `aicontext/modules/routine-agents.md`).
 - Murais dos agentes rotineiros (OPE-255): `routine-mural-updated` (`{ id, revision, part: "data" | "layout" | "meta" }`)
   em `private-app` a cada gravação persistida; a aba do mural entrega os dados novos ao iframe sem recarregá-lo e
-  recarrega no layout novo (ver `aicontext/modules/murals.md`).
+  recarrega no layout novo. OPE-256: `routine-mural-deleted` (`{ id }`, a aba some de todos os agentes) e
+  `routine-murals-reordered` (`{ agentId }`, ordem das abas de um agente) em `private-app` (ver `aicontext/modules/murals.md`).
 - Payloads mínimos (ids e o que mudou), sem dados sensíveis. O cliente reage invalidando ou
   atualizando o cache do TanStack Query, em hooks da feature (`use*Realtime`) com assinatura em
   `useEffect` e cancelamento na desmontagem.

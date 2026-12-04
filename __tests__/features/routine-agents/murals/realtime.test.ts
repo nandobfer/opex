@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
-import { invalidateRoutineMural } from '@/features/routine-agents/hooks/useRoutineRealtime'
+import { invalidateRoutineMural, invalidateRoutineMuralOrder, removeRoutineMural } from '@/features/routine-agents/hooks/useRoutineRealtime'
 import { routineKeys } from '@/features/routine-agents/hooks/keys'
+import { wasMuralDeleted } from '@/features/routine-agents/hooks/mural-deleted'
 
 /** Tempo real dos murais (OPE-255): `routine-mural-updated` invalida a lista e, pela parte, os dados ou o layout. */
 
@@ -36,5 +37,35 @@ describe('invalidateRoutineMural', () => {
     const other = seeded()
     invalidateRoutineMural(other.client, undefined)
     expect(other.stale()).toEqual([])
+  })
+
+  it('OPE-256: layout também relê o histórico daquele mural', () => {
+    const { client } = seeded()
+    client.setQueryData(routineKeys.muralRevisions(M1), [])
+    invalidateRoutineMural(client, { id: M1, revision: 5, part: 'layout' })
+    expect(client.getQueryState(routineKeys.muralRevisions(M1))?.isInvalidated).toBe(true)
+  })
+})
+
+describe('OPE-256: exclusão e ordem', () => {
+  it('routine-mural-deleted: tira detalhe, dados e histórico do cache, relê as listas e marca o mural como excluído', () => {
+    const { client, stale } = seeded()
+    client.setQueryData(routineKeys.muralRevisions(M1), [])
+    removeRoutineMural(client, { id: M1 })
+    expect(client.getQueryData(routineKeys.mural(AGENT, M1))).toBeUndefined()
+    expect(client.getQueryData(routineKeys.muralData(AGENT, M1))).toBeUndefined()
+    expect(client.getQueryData(routineKeys.muralRevisions(M1))).toBeUndefined()
+    expect(client.getQueryData(routineKeys.mural(AGENT, M2))).toEqual({ ok: true })
+    expect(stale()).toEqual(['murals'])
+    expect(wasMuralDeleted(M1)).toBe(true)
+    expect(wasMuralDeleted(M2)).toBe(false)
+  })
+
+  it('routine-murals-reordered: só a lista daquele agente', () => {
+    const { client, stale } = seeded()
+    client.setQueryData(routineKeys.murals('b'.repeat(24)), [])
+    invalidateRoutineMuralOrder(client, { agentId: AGENT })
+    expect(stale()).toEqual(['murals'])
+    expect(client.getQueryState(routineKeys.murals('b'.repeat(24)))?.isInvalidated).toBe(false)
   })
 })

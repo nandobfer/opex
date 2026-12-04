@@ -121,6 +121,26 @@ describe('abas dos murais na página do agente', () => {
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1)
   })
 
+  it('OPE-256: mural compartilhado com o agente vira aba com o toast "agora aparece neste agente"', () => {
+    mocks.murals = [summary(M1, 'Candidaturas')]
+    const view = render(wrap(<RoutineAgentPage id={AGENT} />))
+    mocks.murals = [summary(M1, 'Candidaturas'), summary(M2, 'Kanban', { order: 1, createdBy: { kind: 'agent', agentId: 'b'.repeat(24), agentName: 'Agente Outro', runId: null, sessionId: null } })]
+    view.rerender(wrap(<RoutineAgentPage id={AGENT} />))
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('O mural "Kanban" agora aparece neste agente', expect.objectContaining({ action: expect.objectContaining({ label: 'Abrir' }) }))
+  })
+
+  it('OPE-256: o mural aberto sumiu (excluído ou sem acesso) → volta para a Visão geral com o aviso', async () => {
+    mocks.murals = [summary(M1, 'Candidaturas')]
+    window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}?aba=mural-${M1}`)
+    const view = render(wrap(<RoutineAgentPage id={AGENT} />))
+    expect(screen.getByTestId('mural-card')).toBeTruthy()
+    mocks.murals = []
+    view.rerender(wrap(<RoutineAgentPage id={AGENT} />))
+    const { toast } = await import('sonner')
+    expect(toast.info).toHaveBeenCalledWith('O mural "Candidaturas" não está mais neste agente', expect.anything())
+    await waitFor(() => expect(screen.queryByTestId('mural-card')).toBeNull())
+  })
+
   it('?aba=mural-<id> abre a aba do mural', () => {
     mocks.murals = [summary(M1, 'Candidaturas')]
     window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}?aba=mural-${M1}`)

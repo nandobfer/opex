@@ -1,4 +1,4 @@
-# Murais dos agentes rotineiros (OPE-255)
+# Murais dos agentes rotineiros (OPE-255 e OPE-256)
 
 Um **mural** é uma área visual que o agente rotineiro escreve e mantém para mostrar informações ao dono, com
 autonomia total de layout. Cada mural tem **dados** (JSON livre, estrutura definida pelo agente) e um **layout**
@@ -6,12 +6,15 @@ autonomia total de layout. Cada mural tem **dados** (JSON livre, estrutura defin
 **aba** da página do agente (`/agentes-rotineiros/[id]`), depois de Segredos. O primeiro caso real é o kanban das
 candidaturas: os Candidatadores acrescentam cards e um acompanhador os move entre colunas.
 
-Série: esta é a parte 1. A parte 2 (OPE-256) traz a gestão na configuração do agente (adicionar, remover, editar,
-atribuir a outros agentes), o histórico com volta de versão do layout e as ferramentas do Agente Opex e do Maddox.
-Por enquanto o rotineiro **não exclui** mural, e só o criador tem acesso.
+Série: a parte 1 (OPE-255) criou a entidade, as ferramentas do rotineiro, o isolamento e a aba. A parte 2 (OPE-256)
+trouxe o **compartilhamento** (um mural em vários agentes, todos escrevem), a **gestão no editor** do agente, o
+**histórico do layout** com "Voltar a esta versão" e as **ferramentas do Agente Opex e do Maddox**. O rotineiro não
+exclui mural nem muda o acesso: isso é só do dono (tela, Agente Opex, Maddox ou token).
 
 Código: regras puras em `src/features/routine-agents/murals/`, serviço em `server/murals/` (`service.ts`, `css.ts`),
 ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em `src/lib/db/models/RoutineMural.ts`.
+OPE-256: regras de acesso e ordem em `murals/access.ts`, seção do editor em `components/editor/murals/`, ferramentas do
+dono em `src/features/opex-agent/server/tools/routine-murals.ts`.
 
 ## Decisões do plano aprovado
 
@@ -28,10 +31,28 @@ ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em
 | D9 | **Clonar** um agente não copia os murais (são estado, como execuções e memórias). |
 | D10 | As ferramentas de mural são **internas e sempre liberadas** (lista "Sempre liberadas" do editor), sem switch. |
 
+### Decisões da parte 2 (OPE-256)
+
+| # | Decisão |
+|---|---|
+| D1 | **O criador pode ser retirado** (decisão do dono, que substitui o critério da tarefa "o criador não pode perder o acesso"). O acesso é só `agentIds`, sem agente protegido; `createdBy` só alimenta o selo "Criado por …". **Ao menos um agente**: tirar de todos → 400 `MURAL_ACCESS_EMPTY` ("… para tirá-lo de todos, exclua o mural"). Criar pela tela já marca o agente do editor; pela ferramenta, `agentes` com ao menos um. |
+| D2 | **Ordem das abas por agente** (`tabOrder: { [agentId]: posição }`): reordenar num agente não mexe nos outros; sem posição, vale o `order` legado. Reordenar não sobe a `revision` nem muda "Atualizado por". |
+| D3 | **Vagas por agente com compare-and-set**: atribuir reserva a vaga (limite 20) e a posição (`seq`) do agente antes da gravação; se o compare-and-set não gravar, as vagas voltam (`finally`). Retirar ou excluir devolve a vaga. Sem vaga → 409 `MURAL_LIMIT` com o nome do agente. |
+| D4 | **Nome único em cada agente** também no compartilhamento (o índice multikey recusa): 409 `MURAL_NAME_TAKEN` "O Agente B já tem um mural chamado …". Renomear confere todos os agentes com acesso. |
+| D5 | **Histórico do layout com 20 versões** (`MURAL_LAYOUT_HISTORY`, `routine_mural_layout_revisions`). |
+| D6 | **Voltar a uma versão** grava o layout dela como versão **nova** (sintaxe conferida de novo, `restoredFrom`); nada é apagado e os dados não mudam. A tela pede confirmação; a ferramenta é `confirmByDefault`. |
+| D7 | **Dono por meio de agente**: `MuralAuthor.owner` tem `via` (`opex`, `maddox`, `token`) e `tokenName`; a tela mostra "pelo Agente Opex", "pelo Maddox", "por um token (nome)" ou "por você" (`muralAuthorPhrase`). A auditoria usa `ator: "dono"` e `origem` (`agente-opex`, `agente-maddox`, `token`). |
+| D8 | A seção **Murais** do editor salva cada ação na hora (como o Provisionamento), fora do "Salvar" do agente; só aparece num agente já criado. |
+| D9 | **Eventos**: acesso e metadados → `routine-mural-updated` `meta` (revisão + 1); `routine-mural-deleted` `{ id }` e `routine-murals-reordered` `{ agentId }` em `private-app`. |
+| D10 | Grupo **`routine-murals`** no Agente Opex (nomes com prefixo `routine_`), fora dos rotineiros. Excluir é `destructive`; voltar versão, `confirmByDefault`; escrever layout e mudar acesso são `write` sem confirmação por padrão. |
+| D11 | **Exclusão em cascata** com auditoria sem conteúdo: mural, erros e histórico apagados, vagas de todos devolvidas, `EXCLUIR` com nome, agentes e tamanhos. |
+| D12 | As rotas do dono são internas (`requireAdminSession`), fora da OpenAPI; a especificação do MCP reflete as ferramentas sozinha (`maddoxMcpDocsCatalog`). |
+
 ## Entidade
 
 - `routine_murals` (`RoutineMural`): `name`, `nameKey`, `description`, `createdBy` (`{ kind: "agent", agentId, runId,
-  sessionId }` ou `{ kind: "owner" }`), `agentIds` (acesso; hoje só o criador), `order` (máximo + 1 ao criar), `dataJson`
+  sessionId }`, `{ kind: "owner", via?, tokenName? }` ou `{ kind: "system" }`), `agentIds` (acesso: todos os agentes que
+  veem a aba e escrevem), `order` (posição legada, a do primeiro agente), `tabOrder` (posição da aba em cada agente, OPE-256), `dataJson`
   (os dados como texto: preserva a ordem e aceita chaves com `.` e `$`), `dataBytes`, `layout` (`{ html, css, js }`),
   `layoutRevision` (a revisão em que o layout foi escrito), `revision` (começa em 1 e sobe a cada gravação),
   `lastChange` (`{ part, by, at }`) e datas. Índices `{ agentIds, order }` e `{ agentIds, nameKey }` **único**: o nome
@@ -71,7 +92,81 @@ ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em
   — sem depender de outro reinício. Uma migração interrompida depois da renomeação não perde o registro.
 - Toda gravação: compare-and-set, `lastChange` com o autor, auditoria `MuralAgenteRotineiro` (`CRIAR`/`ATUALIZAR`)
   **sem o conteúdo** — nos dados só `{ op, path, from }` e o tamanho, no layout só as partes e os tamanhos — com `ator`
-  (`dono` ou `agente:rotineiro`), `rotineiro` e `execucao`/`conversa`, e o evento `routine-mural-updated`.
+  (`dono` ou `agente:rotineiro`), `rotineiro` e `execucao`/`conversa` (no dono por meio de agente, `origem` e `conversa`),
+  e o evento `routine-mural-updated`. A exclusão audita `EXCLUIR` com o nome (`antes`), os agentes, os tamanhos e a revisão.
+- `routine_mural_layout_revisions` (`RoutineMuralLayoutRevision`, OPE-256): uma linha por gravação do layout
+  (`{ muralId, layoutRevision, layout, by, at, restoredFrom }`, índice único `{ muralId, layoutRevision }` pela mesma
+  migração, sem preencher dados). Ficam as **20** mais recentes por mural. Escrever, editar um trecho, criar com layout e
+  voltar gravam uma linha; a primeira gravação de um mural com layout anterior ao histórico guarda antes a versão que
+  existia, com `by: null` ("autor não registrado"). Falhar no histórico não desfaz o layout gravado (só log).
+
+## Compartilhamento (OPE-256)
+
+- Um mural compartilhado é o **mesmo documento** em todos os agentes de `agentIds`: aparece como aba em cada um, entra no
+  catálogo das instruções deles (na ordem das abas daquele agente) a partir da próxima execução, e todos escrevem
+  (dados, layout e nome) pelas ferramentas internas. O `list_murals` do rotineiro mostra `compartilhadoCom` (os nomes dos
+  outros agentes).
+- Só o dono muda o acesso (`updateMuralAccess`: nome, descrição e a lista completa de agentes num único
+  compare-and-set). Agente que entra: vaga reservada, posição no fim das abas dele, aba ao vivo. Agente que sai: vaga
+  devolvida, a aba some ao vivo e o mural sai do catálogo a partir da próxima execução (o mural não é excluído; uma
+  ferramenta chamada depois recebe 404). Qualquer agente pode sair, **inclusive o criador**; o mural mantém ao menos um.
+- Agente inexistente → 404 `ROUTINE_AGENT_NOT_FOUND`; agente arquivado continua com acesso (marcado "(arquivado)").
+- **Concorrência** (revisão adversarial): a tela envia só os campos alterados desde a abertura do formulário
+  (`muralEditPatch`); com acesso alterado, vai junto o acesso visto (`agentIdsEsperados`) e, se ele mudou em outra sessão,
+  409 `MURAL_ACCESS_CHANGED`: o rascunho fica aberto, a lista é relida e o formulário mostra os acessos atuais (os devolvidos pelo próprio 409 em `details.agentIds`, não
+  a lista em cache, que pode ainda estar sendo relida) com
+  **"Recarregar acessos atuais"**; o "Salvar mural" fica travado até o dono recarregar (os acessos atuais viram a nova
+  base esperada, e nome e descrição digitados ficam) e revisar a seleção. Mudar o acesso grava só `tabOrder.<id>` de quem
+  entra ou sai (não desfaz uma reordenação feita no meio). A exclusão apaga só o estado lido (compare-and-set na revisão)
+  e devolve as vagas dos agentes do documento apagado de fato; com o acesso confirmado pelo dono diferente do atual, 409
+  `MURAL_ACCESS_CHANGED` e o diálogo continua aberto com a contagem atualizada. O histórico do layout é gravado antes do
+  evento `routine-mural-updated` (a releitura disparada por ele já encontra a versão atual), e uma revisão gravada depois
+  de uma exclusão é apagada (sem órfãs). A lista do histórico sempre mostra a versão atual, mesmo sem a linha dela.
+
+## Gestão no editor (OPE-256)
+
+Seção **Murais** do `RoutineAgentEditor` (`components/editor/murals/`), entre Gatilhos e Provisionamento, só num agente já
+criado e fora do `<form>` do agente (os formulários dos murais não ficam aninhados; o "Salvar" do agente envia o
+formulário dele direto). Cada ação salva na hora, com toast:
+
+- **Lista** (`SortableList` compartilhado de `src/components/ui/sortable-list.tsx`, dnd-kit + `motion`, alça com
+  teclado): os murais a que o agente tem acesso, na ordem das abas dele. Arrastar reordena **só neste agente**
+  (`PUT .../murals/order`, resposta otimista com reversão e toast na falha). Cada linha (`MuralRow`) tem nome,
+  descrição, os selos **"Criado por …"** (`muralAuthorPhrase`), **"Compartilhado com N"** (os outros agentes na dica) e
+  "Layout vazio", e as ações **Editar**, **Histórico** e **Excluir**. Editar e Histórico abrem um painel na própria linha.
+- **Novo mural**: formulário no topo (`MuralForm`, mesmo schema da API, `FORM_GRID`): nome, agentes com acesso
+  (`RoutineAgentPicker`: `SearchPicker` com busca e seleção múltipla, escolhidos no topo, o agente da tela já marcado;
+  o último escolhido não pode ser desmarcado) e descrição. Nasce vazio: o agente escreve o layout na próxima execução,
+  ou o dono pede ao Agente Opex ou ao Maddox.
+- **Editar**: o mesmo formulário. Tirar o próprio agente da tela pede confirmação ("Tirar o mural … deste agente?"; ele
+  continua nos outros).
+- **Histórico** (`MuralHistoryPanel`): as versões com número, "Atual", autor, data, tamanhos e de qual versão foi
+  restaurada; **"Voltar a esta versão"** com confirmação.
+- **Excluir**: confirmação com quantos agentes (e quais) perdem o mural, avisando que dados, erros e histórico são apagados.
+- Estados: skeleton com as mesmas linhas (`RoutineMuralsSectionSkeleton`, classes de `murals-section-layout.ts`), erro com
+  Tentar novamente e vazio (ícone, texto e "Novo mural").
+
+## Ferramentas do Agente Opex e do Maddox (OPE-256)
+
+Grupo `routine-murals` (`src/features/opex-agent/server/tools/routine-murals.ts`), no registro do Agente Opex e, pelo MCP
+`opex_app`, no Maddox; fora dos agentes rotineiros (`ROUTINE_FORBIDDEN_TOOL_GROUPS`). Chamam o mesmo serviço da tela (sem
+HTTP); o autor é o dono com `via` pela sessão (`opex` ou `maddox`) ou `token` (com o nome). A leitura paginada e o resumo dos
+dados são os mesmos das ferramentas do rotineiro (`server/murals/tool-shared.ts`).
+
+| Ferramenta | Risco | Entrada |
+|---|---|---|
+| `list_routine_murals` | read | `agenteId?` (sem ele, todos, pelo nome) |
+| `read_routine_mural` | read | `mural`, `parte?`, `inicio?` (metadados, acesso, autor e layout paginado) |
+| `read_routine_mural_data` | read | `mural`, `caminho?` |
+| `create_routine_mural` | write | `agentes` (ao menos um), `nome`, `descricao?`, `dados?`, `html?`, `css?`, `js?` |
+| `update_routine_mural` | write | `mural`, `nome?`, `descricao?`, `agentes?` (lista completa), `revisaoEsperada?` |
+| `update_routine_mural_data` | write | `mural`, `operacoes`, `revisaoEsperada?` |
+| `write_routine_mural_layout` | write | `mural`, `html?`, `css?`, `js?`, `revisaoEsperada?` |
+| `edit_routine_mural_layout` | write | `mural`, `parte`, `procurar`, `substituir`, `todas?` |
+| `read_routine_mural_errors` | read | `mural`, `limite?` |
+| `list_routine_mural_revisions` | read | `mural` |
+| `restore_routine_mural_revision` | write, `confirmByDefault` | `mural`, `revisao` |
+| `delete_routine_mural` | destructive (por token, `mcp:owner:destructive`) | `mural` |
 
 ## Ferramentas internas (motores Opex e OpenCode, conversa)
 
@@ -81,7 +176,7 @@ agente tem acesso (outro agente → 404 `MURAL_NOT_FOUND`).
 
 | Ferramenta | Entrada | Saída |
 |---|---|---|
-| `list_murals` | — | id, nome, descrição, revisão, tamanhos, layout vazio |
+| `list_murals` | — | id, nome, descrição, revisão, tamanhos, layout vazio e `compartilhadoCom` |
 | `create_mural` | `nome`, `descricao?`, `dados?`, `html?`, `css?`, `js?` | id e revisão; nome repetido → 409 `MURAL_NAME_TAKEN` com o id do existente; 20 murais → 409 `MURAL_LIMIT` |
 | `read_mural_data` | `mural`, `caminho?` | `{ revisao, valor }`; acima de 25 mil caracteres, `{ revisao, resumo, aviso }` (estrutura com chaves e tamanhos das listas) |
 | `update_mural_data` | `mural`, `operacoes`, `revisaoEsperada?` | `{ revisao, aplicadas }`; operação inválida → 400 `MURAL_PATCH_INVALID` com o índice; `test` falho → 409 `MURAL_TEST_FAILED`; dados grandes → 413 `MURAL_DATA_TOO_LARGE`; muitas colisões → 409 `MURAL_BUSY` |
@@ -91,7 +186,8 @@ agente tem acesso (outro agente → 404 `MURAL_NOT_FOUND`).
 | `update_mural_info` | `mural`, `nome?`, `descricao?` | revisão (evento `meta`) |
 | `read_mural_errors` | `mural`, `limite?` | erros da versão atual do layout e quantos são de versões anteriores |
 
-Não há exclusão, arquivamento nem atribuição (teste do catálogo em `__tests__/features/routine-agents/murals/tools.test.ts`).
+Não há exclusão, arquivamento nem atribuição (teste do catálogo em `__tests__/features/routine-agents/murals/tools.test.ts`):
+isso é só do dono (OPE-256). `list_murals` também traz `compartilhadoCom`.
 
 ## Instruções (cache de prompt, OPE-204)
 
@@ -168,7 +264,11 @@ turno da conversa; se a leitura falhar, a execução segue com um aviso.
 - `routine-mural-updated` (`{ id, revision, part: "data" | "layout" | "meta" }`) em `private-app` a cada gravação
   persistida (inclusive durante a execução do agente). `useRoutineRealtime` (`invalidateRoutineMural`) relê a lista
   (abas e "Atualizado por") e, conforme a parte, os dados daquele mural (entregues ao iframe pelo `onChange`, sem
-  recarregar) ou o detalhe (o layout novo recarrega o iframe).
+  recarregar) ou o detalhe (o layout novo recarrega o iframe); no layout, também o histórico daquele mural.
+- `routine-mural-deleted` (`{ id }`, OPE-256): `removeRoutineMural` tira do cache o detalhe, os dados e o histórico do
+  mural, relê as listas de todos os agentes (a aba some) e marca o mural como excluído nesta aba do navegador
+  (`hooks/mural-deleted.ts`).
+- `routine-murals-reordered` (`{ agentId }`, OPE-256): relê só a lista daquele agente.
 
 ## API do dono (`requireAdminSession`)
 
@@ -177,14 +277,25 @@ turno da conversa; se a leitura falhar, a execução segue com um aviso.
 - `GET /api/routine-agents/[id]/murals/[muralId]/data`: `{ data, revision }`.
 - `POST /api/routine-agents/[id]/murals/[muralId]/data`: `{ ops, revisaoEsperada? }` → `{ data, revision }` (autor: o dono).
 - `POST /api/routine-agents/[id]/murals/[muralId]/errors`: relato de erro do layout.
+- OPE-256: `POST /api/routine-agents/[id]/murals` (`{ nome, descricao, agentIds }`, cria vazio), `PUT .../murals/order`
+  (`{ ids }`, ordem das abas deste agente; lista diferente dos murais dele → 400 `MURAL_ORDER_INVALID`),
+  `PATCH .../murals/[muralId]` (`{ nome?, descricao?, agentIds?, agentIdsEsperados?, revisaoEsperada? }`),
+  `DELETE .../murals/[muralId]` (corpo opcional `{ agentIdsEsperados }`),
+  `GET .../murals/[muralId]/revisions` e `POST .../murals/[muralId]/revisions/[revision]/restore` (versão atual → 400
+  `MURAL_REVISION_CURRENT`; fora do histórico → 404 `MURAL_REVISION_NOT_FOUND`). As rotas com `[id]` só alcançam os
+  murais daquele agente.
 
 Rotas internas (sessão do dono): fora da OpenAPI.
 
 ## Aba na página do agente
 
-- Uma aba por mural (`?aba=mural-<id>`), depois de Segredos, na ordem do mural, com o nome (cortado em 32
+- Uma aba por mural (`?aba=mural-<id>`), depois de Segredos, na ordem das abas daquele agente, com o nome (cortado em 32
   caracteres, o inteiro na dica). As abas rolam na horizontal quando não cabem (`overflow-x-auto` no `AgentPageFrame`).
-- Mural criado com a página aberta vira aba ao vivo, com o toast "<Agente> criou o mural "X"" e **Abrir**.
+- Mural novo com a página aberta vira aba ao vivo, com **Abrir** (`useMuralListChanges`, regras puras em
+  `murals/list-changes.ts`): "<Agente> criou o mural "X"" quando o próprio agente criou, e "O mural "X" agora aparece
+  neste agente" quando foi compartilhado com ele (ou criado pelo dono). Se o mural da aba aberta some da lista, a página
+  volta para a Visão geral com o aviso "O mural "X" foi excluído" ou "… não está mais neste agente".
+- O cabeçalho mostra "Atualizado por você", "pelo Agente Opex", "pelo Maddox", "por um token (nome)" ou "por <Agente>".
 - `RoutineMuralTab`: card com o cabeçalho (nome, descrição, "Atualizado por … há …") e o mural. O cabeçalho e o
   título do iframe vêm dos metadados da lista, relida em toda gravação pelo tempo real (nome novo e quem alterou
   aparecem ao vivo); o detalhe só é relido quando o layout muda, então dados e metadados não recarregam o iframe. Estados: skeleton

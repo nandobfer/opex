@@ -1,8 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
-import { toast } from "sonner"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { AvailabilityNotice } from "@/components/feedback/AvailabilityNotice"
 import { MetricsFiltersBar } from "@/components/metrics/MetricsFiltersBar"
@@ -35,6 +34,7 @@ import { RoutineMemoriesTab } from "./RoutineMemoriesTab"
 import { RoutineOverviewLayout, RoutineAgentPageSkeleton } from "./RoutineOverviewLayout"
 import { RoutineOverviewTab } from "./RoutineOverviewTab"
 import { RoutineSecretsTab } from "./secrets/RoutineSecretsTab"
+import { useMuralListChanges } from "./useMuralListChanges"
 
 const TABS = [
     { value: "visao-geral", label: "Visão geral" },
@@ -59,31 +59,6 @@ const PERIODS = METRICS_PERIODS.map((value) => ({ value, label: METRICS_PERIOD_L
 export { chatDisabledReason, runDisabledReason }
 
 /**
- * Mural criado com a página aberta (OPE-255, ao vivo pelo `routine-mural-updated`): toast com "Abrir". A primeira
- * lista carregada só registra os murais que já existiam.
- */
-function useNewMuralToast(murals: readonly MuralSummaryDto[] | undefined, open: (muralId: string) => void) {
-    const known = useRef<Set<string> | null>(null)
-    const openRef = useRef(open)
-    useEffect(() => {
-        openRef.current = open
-    }, [open])
-    useEffect(() => {
-        if (!murals) return
-        if (!known.current) {
-            known.current = new Set(murals.map((mural) => mural.id))
-            return
-        }
-        for (const mural of murals) {
-            if (known.current.has(mural.id)) continue
-            known.current.add(mural.id)
-            const author = mural.createdBy.kind === "agent" && mural.createdBy.agentName ? mural.createdBy.agentName : "O agente"
-            toast.success(`${author} criou o mural "${mural.name}"`, { id: `mural-created-${mural.id}`, action: { label: "Abrir", onClick: () => openRef.current(mural.id) } })
-        }
-    }, [murals])
-}
-
-/**
  * `/agentes-rotineiros/[id]` (OPE-130), no padrão das páginas de agente (`AgentPageFrame`): seta de voltar
  * para a lista (OPE-160), Configurar (abre o editor na própria página, D20), "Conversar" (OPE-160),
  * "Executar agora" e as abas na URL — Visão geral (filtro de período, KPIs e gráficos à esquerda e a
@@ -104,7 +79,13 @@ export function RoutineAgentPage({ id }: { id: string }) {
     const params = useMemo(() => ({ periodo: filters.periodo, ...(filters.de ? { de: filters.de } : {}), ...(filters.ate ? { ate: filters.ate } : {}) }), [filters.periodo, filters.de, filters.ate])
     const { collapsed, setCollapsed } = useRoutineChatCollapsed()
     const murals = useRoutineMurals(id)
-    useNewMuralToast(murals.data, (muralId) => setPage((current) => ({ ...current, aba: muralTabValue(muralId) })))
+    useMuralListChanges({
+        agentId: id,
+        murals: murals.data,
+        aba,
+        open: (muralId) => setPage((current) => ({ ...current, aba: muralTabValue(muralId) })),
+        goOverview: () => setPage((current) => ({ ...current, aba: "visao-geral" })),
+    })
     // Diálogos abertos pelo botão da linha ou pelo menu "⋯" do cabeçalho (OPE-254): o mesmo estado.
     const [cloneOpen, setCloneOpen] = useState(false)
     const [runOpen, setRunOpen] = useState(false)

@@ -1,4 +1,4 @@
-import { RoutineMural, RoutineMuralError, RoutineMuralSlot, type MuralAuthor } from "@/lib/db/models/RoutineMural"
+import { RoutineMural, RoutineMuralError, RoutineMuralLayoutRevision, RoutineMuralSlot, type MuralAuthor } from "@/lib/db/models/RoutineMural"
 import { routineNameKey } from "@/features/routine-agents/slug"
 import { MURAL_AUDIT_ENTITY, MURAL_NAME_MAX, ROUTINE_MURAL_UPDATED_EVENT } from "@/features/routine-agents/murals/limits"
 import { createHash } from "node:crypto"
@@ -46,6 +46,8 @@ export interface MuralIndexDeps {
     murals: Pick<typeof RoutineMural, "find" | "updateOne" | "createIndexes"> & { collection: { indexes(): Promise<{ name?: string; unique?: boolean }[]> } }
     slots: Pick<typeof RoutineMuralSlot, "updateOne" | "createIndexes">
     errors: Pick<typeof RoutineMuralError, "createIndexes">
+    /** Histórico do layout (OPE-256): só o índice `{ muralId, layoutRevision }`, sem preencher dados. */
+    revisions?: Pick<typeof RoutineMuralLayoutRevision, "createIndexes">
     /** Auditoria e evento de UMA renomeação; lança se qualquer etapa falhar (a pendência fica para nova tentativa). */
     deliver: (rename: MuralRename) => Promise<void>
     /** Agenda uma tarefa fora do boot, depois de `delayMs` (padrão: `setTimeout`, sem esperar). */
@@ -85,6 +87,7 @@ const defaults = (): MuralIndexDeps => ({
     murals: RoutineMural as unknown as MuralIndexDeps["murals"],
     slots: RoutineMuralSlot,
     errors: RoutineMuralError,
+    revisions: RoutineMuralLayoutRevision,
     deliver: deliverRename,
     // Fora do boot: a auditoria e o Pusher passam pelo banco, que só termina de conectar depois das migrações.
     schedule: (task, delayMs) => void setTimeout(() => void task().catch(() => undefined), delayMs).unref?.(),
@@ -224,7 +227,7 @@ export async function ensureRoutineMuralIndexes(deps: MuralIndexDeps = defaults(
         for (let attempt = 0; ; attempt++) {
             if (!hasUnique) renamed += (await dedupeMuralNames(deps)).length
             try {
-                await Promise.all([deps.murals.createIndexes(), deps.slots.createIndexes(), deps.errors.createIndexes()])
+                await Promise.all([deps.murals.createIndexes(), deps.slots.createIndexes(), deps.errors.createIndexes(), deps.revisions?.createIndexes()])
                 break
             } catch (error) {
                 if (!isDuplicateKey(error) || attempt >= 2) throw error
