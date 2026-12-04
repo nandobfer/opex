@@ -143,6 +143,32 @@ describe('form elicitation nas ferramentas de MCP', () => {
     expect(calls().some((call) => call.body.params!.inputResponses)).toBe(false)
   })
 
+  it('answer: mudança além do limite de exibição também invalida a resposta (impressão do pedido integral)', async () => {
+    const long = (tail: string) => ({ ...challengeResult(), inputRequests: { approval_choice: { ...challengeResult().inputRequests.approval_choice, params: { ...challengeResult().inputRequests.approval_choice.params, message: `${'x'.repeat(8_100)}\nProprietários: ${tail}` } } } })
+    onCall = (_params, index) => ({ result: index === 0 ? long('ana@exemplo.com') : long('ana@exemplo.com, bia@exemplo.com') })
+    const gmail = await tool()
+    const pending = (await gmail.execute({ id: 't1' }, context({ mode: 'ask' })).catch((caught: unknown) => caught)) as McpApprovalPendingError
+    // O card não mostra o pedido inteiro: sem as opções "Sempre…".
+    expect(pending.approval.options.map((option) => option.value)).toEqual(['ALLOW_ONCE', 'DENY_ONCE'])
+    expect(pending.approval.fingerprint).toMatch(/^[a-f0-9]{32}$/)
+    await expect(gmail.execute({ id: 't1' }, context({ mode: 'answer', choice: 'ALLOW_ONCE', expected: pending.approval }))).rejects.toThrow(/o pedido de aprovação mudou desde o card/)
+    expect(calls().some((call) => call.body.params!.inputResponses)).toBe(false)
+  })
+
+  it('retry com erro no turno do chat: nenhum log leva o texto do servidor', async () => {
+    onCall = (_params, index) => (index === 0 ? { result: challengeResult() } : { result: { resultType: 'complete', isError: true, content: [{ type: 'text', text: 'Falhou: assunto Proposta confidencial para bia@exemplo.com' }] } })
+    const gmail = await tool()
+    const runtime = buildToolRuntime([gmail], { sessionId: 's1', actorId: 'local' }, {}, { requestConfirmation: vi.fn() })
+    const execute = runtime.tools[gmail.name] as unknown as { execute: (input: unknown, options: { toolCallId: string; messages: [] }) => Promise<unknown> }
+    // O modelo recebe o erro; os logs, só o código.
+    await expect(execute.execute({ id: 't1' }, { toolCallId: 'c1', messages: [] })).rejects.toThrow('Proposta confidencial')
+    const logged = JSON.stringify([...mocks.log.info.mock.calls, ...mocks.log.warn.mock.calls, ...mocks.log.error.mock.calls])
+    expect(logged).toContain('[opex] ferramenta falhou')
+    expect(logged).toContain('"errKind":"mcp_tool_error"')
+    expect(logged).not.toContain('Proposta confidencial')
+    expect(logged).not.toContain('bia@exemplo.com')
+  })
+
   it('answer: o mesmo pedido, da mesma conexão, é aprovado com a escolha', async () => {
     onCall = (_params, index) => (index < 2 ? { result: challengeResult() } : { result: complete('lido') })
     const gmail = await tool()

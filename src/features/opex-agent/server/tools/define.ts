@@ -84,9 +84,16 @@ export function defineTool<I>(def: OpexToolDef<I>): OpexToolDef<I> {
 
 /** Erro devolvido ao modelo (mensagem acionável, sem stack). */
 export class OpexToolError extends Error {
-    constructor(message: string) {
+    /**
+     * Código estável para log (OPE-259): quando existe, os logs registram só ele, nunca a mensagem (que pode trazer texto
+     * do servidor externo, ex.: assunto ou destinatário de um e-mail).
+     */
+    readonly logCode?: string
+
+    constructor(message: string, logCode?: string) {
         super(message)
         this.name = "OpexToolError"
+        if (logCode) this.logCode = logCode
     }
 }
 

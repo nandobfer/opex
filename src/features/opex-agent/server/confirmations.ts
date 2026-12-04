@@ -183,7 +183,9 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
             final = (await OpexPendingAction.findByIdAndUpdate(claimed._id, { $set: { status: "failed", error: message, input: null } }, { new: true }).lean<ActionDoc>())!
             followUp = `O usuário confirmou a ação "${claimed.summary}" (actionId ${actionId}), mas ela falhou: ${message}`
             // Aprovação do servidor: o texto do erro pode trazer detalhes do pedido; o log leva só a falha.
-            log.info({ actionId, tool: claimed.toolName, ...(claimed.approval ? {} : { err: message }) }, "[opex] ação confirmada falhou")
+            // Ferramenta de MCP: só o código do erro (OPE-259).
+            const logCode = error instanceof OpexToolError ? error.logCode : undefined
+            log.info({ actionId, tool: claimed.toolName, ...(claimed.approval || isMcpToolName(claimed.toolName) ? { errKind: logCode ?? "mcp_error" } : { err: message }) }, "[opex] ação confirmada falhou")
         } finally {
             await mcp?.close()
         }

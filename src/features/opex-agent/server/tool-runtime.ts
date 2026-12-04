@@ -1,7 +1,7 @@
 import { dynamicTool, type ToolSet } from "ai"
 import { loggerFor } from "@/lib/logger"
 import type { OpexConfirmationDto } from "../types"
-import { toolErrorMessage, type OpexTool, type OpexToolContext } from "./tools/define"
+import { OpexToolError, toolErrorMessage, type OpexTool, type OpexToolContext } from "./tools/define"
 import { needsConfirmation } from "./tools/registry"
 import { compactToolOutput, MAX_TOOL_OUTPUT_CHARS } from "./tool-display"
 import { chatFileResult, type AgentFileCardRef } from "@/features/agent-documents/chat-files"
@@ -96,7 +96,10 @@ export function buildToolRuntime(list: readonly OpexTool[], context: OpexToolCon
                     return result.output
                 } catch (error) {
                     const message = toolErrorMessage(error)
-                    log.info({ tool: def.name, sessionId: context.sessionId, err: message }, "[opex] ferramenta falhou")
+                    // Erro com código (ferramentas de MCP, OPE-259): o texto pode trazer detalhes do servidor externo; só o código vai
+                    // ao log. O modelo recebe a mensagem.
+                    const logCode = error instanceof OpexToolError ? error.logCode : undefined
+                    log.info({ tool: def.name, sessionId: context.sessionId, ...(logCode ? { errKind: logCode } : def.mcpServerId ? { errKind: "mcp_error" } : { err: message }) }, "[opex] ferramenta falhou")
                     throw new Error(message)
                 } finally {
                     durations.set(options.toolCallId, Date.now() - startedAt)

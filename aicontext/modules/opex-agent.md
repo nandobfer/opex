@@ -675,8 +675,9 @@ Workspace no endpoint completo `/mcp/v1`: Gmail, Drive, Agenda, Docs, Planilhas,
     Aguardando confirmação com o mesmo card.
   - `answer` — a decisão do card: o Opex **não guarda o `requestState`** (o card pode ser respondido horas depois, em
     outro processo); reconecta e chama de novo a mesma ferramenta com a mesma entrada (cifrada na pendente) e responde
-    ao desafio novo com a opção escolhida **só se for o mesmo pedido**: mesma mensagem, mesma pergunta e o mesmo rótulo
-    da opção (`sameChallenge`), emitido pela mesma conexão e conta (`binding`: hash do MCP, endereço, transporte e da
+    ao desafio novo com a opção escolhida **só se for o mesmo pedido**: mesma impressão do pedido **integral**
+    (`fingerprint`: hash da mensagem e do formulário completos, antes do corte de exibição), mesma mensagem, mesma
+    pergunta e o mesmo rótulo da opção (`sameChallenge`), emitido pela mesma conexão e conta (`binding`: hash do MCP, endereço, transporte e da
     autorização OAuth vigente). Pedido que mudou (ex.: outros destinatários ou proprietários com o mesmo enum) ou
     outra conexão não é aprovado: a ação falha com "o pedido de aprovação mudou… peça a ação de novo" e o card novo
     aparece na próxima tentativa. Opção que o servidor não oferece mais falha com "peça de novo"; sem desafio novo (um
@@ -691,7 +692,9 @@ Workspace no endpoint completo `/mcp/v1`: Gmail, Drive, Agenda, Docs, Planilhas,
 - **Card** (`components/McpApprovalCard.tsx`, compartilhado pelo chat, portal e execução do rotineiro): ícone do
   produto pelo host (lucide: Mail, HardDrive, Calendar…; `Plug` nos outros MCPs), produto e ferramenta, a mensagem do
   servidor em Markdown, a pergunta e um botão por opção, com clique único: **"Permitir uma vez"** principal com as
-  opções **"Sempre…"** no menu do mesmo botão e **"Não permitir"** separado (com só duas opções, dois botões). O resumo
+  opções **"Sempre…"** no menu do mesmo botão e **"Não permitir"** separado (com só duas opções, dois botões). Pedido
+  com texto além do limite de exibição (mensagem > 8.000, pergunta > 500 ou rótulo > 200 caracteres) não oferece as
+  opções "Sempre…": o alcance delas poderia estar no trecho que o card não mostra. O resumo
   da pendente é `{produto} · {ferramenta}: {pergunta}`. Decidido, mostra "Permitido: {opção}" ou "Não permitido".
 - **Decisão** (`POST /api/opex/actions/[id]`, `/api/cliente/opex/actions/[id]` e a da conversa com o rotineiro):
   `{ decision, choice? }`. Sem `choice`, Confirmar vale `ALLOW_ONCE` e Cancelar vale "Não permitir"; a opção que nega
@@ -713,7 +716,9 @@ Workspace no endpoint completo `/mcp/v1`: Gmail, Drive, Agenda, Docs, Planilhas,
   auditoria): nunca o `requestState`, a mensagem ou a pergunta do servidor (conteúdo dos e-mails), os argumentos nem o
   token. A auditoria da decisão leva `acao: "{MCP} · {ferramenta}"` (não o resumo, que tem a pergunta) e não leva o
   texto do erro; nos MCPs que pedem aprovação (e em toda chamada que passou por uma), a falha vai ao log só como
-  código (`errKind`: decisão, `http_{status}`, `rpc_{código}`), sem o texto nem o corpo HTTP. O desafio só fica na
+  código (`errKind`: decisão, `http_{status}`, `rpc_{código}`), sem o texto nem o corpo HTTP. O erro de toda
+  ferramenta de MCP leva esse código (`OpexToolError.logCode`) até quem chamou: o log do turno do chat ("[opex]
+  ferramenta falhou") e o da ação confirmada registram só o código; o modelo recebe a mensagem. O desafio só fica na
   pendente, para o card.
 - **Gmail**: o cadastro usa `https://gmailmcp.googleapis.com/mcp/v1` (o `/mcp/v1self` omite ferramentas e resultados).
   Trocar a URL invalida o token: o dono edita o MCP e usa "Salvar e autorizar".

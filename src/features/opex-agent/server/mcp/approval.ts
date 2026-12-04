@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { MCP_APPROVAL_MAX_ROUNDS, MCP_APPROVAL_MESSAGES, decideElicitation, parseApprovalRequest, type McpApprovalCallMode, type McpApprovalChallenge, type McpApprovalDto } from "../../mcp-approval"
+import { createHash } from "node:crypto"
+import { MCP_APPROVAL_MAX_ROUNDS, MCP_APPROVAL_MESSAGES, canonicalApprovalRequest, decideElicitation, parseApprovalRequest, type McpApprovalCallMode, type McpApprovalChallenge, type McpApprovalDto } from "../../mcp-approval"
 import { OpexToolError } from "../tools/define"
 
 /**
@@ -49,6 +50,11 @@ export function approvalErrorIn(error: unknown): McpApprovalRequiredError | Opex
     return null
 }
 
+/** Hash do pedido integral (mensagem e formulário completos, chaves ordenadas). */
+export function approvalFingerprint(params: unknown): string {
+    return createHash("sha256").update(canonicalApprovalRequest(params)).digest("hex").slice(0, 32)
+}
+
 type ElicitAnswer = { action: "accept"; content: Record<string, string> } | { action: "decline" }
 
 /** Responde a um pedido `elicitation/create` conforme o modo da chamada em curso. */
@@ -58,7 +64,9 @@ export async function elicitationHandler(request: { params?: unknown }): Promise
     if (!state) return { action: "decline" }
     state.rounds++
     if (state.rounds > MCP_APPROVAL_MAX_ROUNDS) throw new OpexToolError(MCP_APPROVAL_MESSAGES.tooManyRounds(state.mcp))
-    const challenge = parseApprovalRequest(request.params)
+    const parsed = parseApprovalRequest(request.params)
+    // Impressão do pedido integral (antes do corte de exibição), que vincula a resposta do card a este pedido.
+    const challenge = parsed ? { ...parsed, fingerprint: approvalFingerprint(request.params) } : null
     const decision = decideElicitation(challenge, state)
     switch (decision.type) {
         case "accept":

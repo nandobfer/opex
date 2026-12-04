@@ -22,7 +22,7 @@ export interface McpApprovalCallMode {
      * Card respondido (`answer`): a escolha só vale para o mesmo pedido, emitido pela mesma conexão (`binding`). Pedido
      * novo diferente (outros destinatários, proprietários…) ou outra conexão/conta → nada é aprovado.
      */
-    expected?: Pick<McpApprovalDto, "message" | "question" | "options" | "binding">
+    expected?: Pick<McpApprovalDto, "message" | "question" | "options" | "binding" | "fingerprint">
 }
 
 export type McpApprovalOptionKind = "allow_once" | "allow_always" | "deny" | "other"
@@ -41,6 +41,10 @@ export interface McpApprovalChallenge {
     message: string
     question: string
     options: McpApprovalOption[]
+    /** Algum texto passou do limite de exibição: o card não mostra tudo e as opções "Sempre…" saem. */
+    truncated?: boolean
+    /** Impressão do pedido INTEGRAL (antes de cortar os textos), calculada no servidor. */
+    fingerprint?: string | null
 }
 
 export type McpProductKey = "gmail" | "drive" | "docs" | "sheets" | "slides" | "calendar" | "chat" | "tasks" | "contacts" | "workspace"
@@ -64,6 +68,11 @@ export interface McpApprovalDto {
      * card só é aplicada pela mesma conexão e conta.
      */
     binding?: string | null
+    /**
+     * Impressão do pedido integral (mensagem e formulário completos, antes do corte para exibição). A resposta do card só
+     * vale para um pedido novo com a mesma impressão.
+     */
+    fingerprint?: string | null
 }
 
 export const MCP_APPROVAL_MAX_ROUNDS = 3
@@ -88,9 +97,30 @@ export function approvalOptionKind(value: string): McpApprovalOptionKind {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "")
+const MAX_MESSAGE = 8_000
+const MAX_QUESTION = 500
+const MAX_LABEL = 200
+const tooLong = (value: unknown, max: number) => typeof value === "string" && value.length > max
+
+/** Algum rótulo de opção (`enumNames` ou `oneOf.title`) passa do limite de exibição? */
+function labelsTooLong(schema: Record<string, unknown>): boolean {
+    const labels = Array.isArray(schema.enumNames) ? schema.enumNames : Array.isArray(schema.oneOf) ? schema.oneOf.map((item) => (isRecord(item) ? item.title : null)) : []
+    return labels.some((label) => tooLong(label, MAX_LABEL))
+}
+
+/**
+ * Forma canônica (chaves ordenadas) do pedido integral — mensagem e formulário completos — para a impressão que vincula a
+ * resposta do card ao pedido (o hash é calculado no servidor).
+ */
+export function canonicalApprovalRequest(params: unknown): string {
+    const canonical = (value: unknown): unknown =>
+        Array.isArray(value) ? value.map(canonical) : isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value
+    const record = isRecord(params) ? params : {}
+    return JSON.stringify(canonical({ message: record.message ?? null, requestedSchema: record.requestedSchema ?? null }))
+}
 
 function optionsOf(schema: Record<string, unknown>): McpApprovalOption[] {
-    const build = (value: string, label: unknown) => ({ value, label: text(label, 200) || DEFAULT_LABELS[value] || value, kind: approvalOptionKind(value) })
+    const build = (value: string, label: unknown) => ({ value, label: text(label, MAX_LABEL) || DEFAULT_LABELS[value] || value, kind: approvalOptionKind(value) })
     if (Array.isArray(schema.enum)) {
         const names = Array.isArray(schema.enumNames) ? schema.enumNames : []
         return schema.enum.flatMap((value, index) => (typeof value === "string" && value ? [build(value, names[index])] : []))
@@ -111,9 +141,12 @@ export function parseApprovalRequest(params: unknown): McpApprovalChallenge | nu
     if (properties.length !== 1) return null
     const [field, property] = properties[0]
     if (!isRecord(property)) return null
-    const options = optionsOf(property)
-    if (!options.length) return null
-    return { field, message: text(params.message, 8_000), question: text(property.title, 500) || "Permitir esta ação?", options }
+    const all = optionsOf(property)
+    if (!all.length) return null
+    // O card não mostra o pedido inteiro: sem opções persistentes, cujo alcance poderia estar no trecho cortado.
+    const truncated = tooLong(params.message, MAX_MESSAGE) || tooLong(property.title, MAX_QUESTION) || labelsTooLong(property)
+    const options = truncated ? all.filter((option) => option.kind !== "allow_always") : all
+    return { field, message: text(params.message, MAX_MESSAGE), question: text(property.title, MAX_QUESTION) || "Permitir esta ação?", options, ...(truncated ? { truncated: true } : {}) }
 }
 
 export type ElicitationDecision = { type: "accept"; value: string } | { type: "ask" } | { type: "decline" } | { type: "error"; reason: "option_unavailable" | "challenge_changed" }
@@ -122,7 +155,9 @@ export type ElicitationDecision = { type: "accept"; value: string } | { type: "a
  * O pedido novo (a resposta do card é aplicada numa chamada nova) é o mesmo que o dono viu? Mesma mensagem, mesma
  * pergunta e a opção escolhida com o mesmo rótulo — o alcance de uma opção "Sempre…" aparece nesses textos.
  */
-export function sameChallenge(expected: Pick<McpApprovalDto, "message" | "question" | "options">, challenge: McpApprovalChallenge, choice: string): boolean {
+export function sameChallenge(expected: Pick<McpApprovalDto, "message" | "question" | "options" | "fingerprint">, challenge: McpApprovalChallenge, choice: string): boolean {
+    // Pedido integral: a impressão cobre também o que o corte de exibição escondeu (ex.: a lista de proprietários).
+    if (expected.fingerprint && expected.fingerprint !== challenge.fingerprint) return false
     if (expected.message !== challenge.message || expected.question !== challenge.question) return false
     const before = expected.options.find((option) => option.value === choice)
     const now = challenge.options.find((option) => option.value === choice)
@@ -198,7 +233,7 @@ export function googleProductOf(url: string | null | undefined): { name: string;
 /** Card a partir do desafio. */
 export function approvalDto(server: { name: string; url?: string | null }, tool: string, challenge: McpApprovalChallenge, binding: string | null = null): McpApprovalDto {
     const product = googleProductOf(server.url)
-    return { mcp: server.name, product: product?.name ?? null, productKey: product?.key ?? null, tool, message: challenge.message, question: challenge.question, options: challenge.options, choice: null, binding }
+    return { mcp: server.name, product: product?.name ?? null, productKey: product?.key ?? null, tool, message: challenge.message, question: challenge.question, options: challenge.options, choice: null, binding, fingerprint: challenge.fingerprint ?? null }
 }
 
 /** Resultado de erro do Google (`isError`): negação do usuário ou bloqueio do administrador. */

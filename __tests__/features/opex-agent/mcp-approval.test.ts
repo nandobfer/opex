@@ -3,6 +3,7 @@ import {
   approvalButtons,
   approvalDto,
   approvalFailureOf,
+  canonicalApprovalRequest,
   decideElicitation,
   googleProductOf,
   isMissingCapability,
@@ -44,6 +45,22 @@ describe('parseApprovalRequest', () => {
     const parsed = parseApprovalRequest({ message: 'x', requestedSchema: { properties: { escolha: { oneOf: [{ const: 'ALLOW_ONCE' }, { const: 'DENY_ONCE', title: 'Recusar' }] } } } })
     expect(parsed?.field).toBe('escolha')
     expect(parsed?.options.map((option) => option.label)).toEqual(['Permitir uma vez', 'Recusar'])
+  })
+
+  it('texto além do limite de exibição: o card marca o corte e tira as opções "Sempre…"', () => {
+    const long = parseApprovalRequest({ ...googleParams(), message: 'x'.repeat(8_001) })
+    expect(long?.truncated).toBe(true)
+    expect(long?.options.map((option) => option.value)).toEqual(['ALLOW_ONCE', 'DENY_ONCE'])
+    const longLabel = parseApprovalRequest(googleParams(undefined, ['Permitir uma vez', 'y'.repeat(201), 'Sempre', 'Não permitir']))
+    expect(longLabel?.options.some((option) => option.kind === 'allow_always')).toBe(false)
+    expect(parseApprovalRequest(googleParams())?.truncated).toBeUndefined()
+  })
+
+  it('a forma canônica cobre o pedido integral e não depende da ordem das chaves', () => {
+    const a = canonicalApprovalRequest({ mode: 'form', message: 'm', requestedSchema: { type: 'object', properties: { p: { enum: ['A'] } } } })
+    const b = canonicalApprovalRequest({ requestedSchema: { properties: { p: { enum: ['A'] } }, type: 'object' }, message: 'm', mode: 'form' })
+    expect(a).toBe(b)
+    expect(canonicalApprovalRequest({ message: `${'x'.repeat(9_000)}a` })).not.toBe(canonicalApprovalRequest({ message: `${'x'.repeat(9_000)}b` }))
   })
 
   it('formulário com vários campos, texto livre ou modo url não é aprovação', () => {

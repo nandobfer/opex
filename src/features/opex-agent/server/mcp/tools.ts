@@ -92,6 +92,8 @@ export function approvalBindingOf(server: Pick<ServerDoc, "_id" | "url" | "trans
     return createHash("sha256").update([server._id.toString(), server.url ?? "", server.transport, authorizedAt].join("|")).digest("hex").slice(0, 32)
 }
 
+const APPROVAL_FAILURES = new Set(["denied", "admin_block", "missing_capability", "unsupported", "challenge_changed", "option_unavailable"])
+
 /** Código estável de uma falha (sem o texto do servidor): status HTTP, código JSON-RPC ou o tipo do erro. */
 function errorKindOf(error: unknown): string {
     for (let current: unknown = error, depth = 0; current && depth < 5; current = (current as { cause?: unknown }).cause, depth++) {
@@ -180,12 +182,15 @@ export function mcpOpexTools(server: ServerDoc, client: MCPClient, definitions: 
                               : `MCP ${server.name}: ${describeMcpError(error)}`)
                     // MCP que pede aprovação (ou chamada que passou por uma): o texto do erro pode trazer detalhes do pedido
                     // (assunto, destinatários) ou o corpo HTTP; o log leva só um código estável.
-                    const failure = serverApproval || approval.outcome !== null ? { errKind: approval.outcome ?? errorKindOf(error) } : { err: message }
+                    // Falha da aprovação (negação, bloqueio…) ou o tipo do erro; a resposta dada (`ALLOW_ONCE`…) vai em `approval`.
+                    const errKind = approval.outcome && APPROVAL_FAILURES.has(approval.outcome) ? approval.outcome : errorKindOf(error)
+                    const failure = serverApproval || approval.outcome !== null ? { errKind } : { err: message }
                     log.info({ ...base, ...logged(), durationMs: Date.now() - startedAt, ok: false, ...failure }, "[opex-mcp] chamada de ferramenta")
                     // Portal: o detalhe (endereço interno, corpo de 401/403…) fica só no log do dono; negação e bloqueio do
                     // administrador seguem, porque o agente precisa parar (não têm detalhe da infraestrutura).
                     const decided = approval.outcome === "denied" || approval.outcome === "admin_block"
-                    throw new OpexToolError(context.scope?.kind === "client" && !decided ? mcpClientError(server.name) : message)
+                    // O código segue com o erro: os logs de quem chamou (turno do chat, ação confirmada) registram só ele.
+                    throw new OpexToolError(context.scope?.kind === "client" && !decided ? mcpClientError(server.name) : message, `mcp_${errKind}`)
                 }
             },
         }
