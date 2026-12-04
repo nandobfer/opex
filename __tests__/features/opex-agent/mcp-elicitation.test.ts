@@ -155,6 +155,19 @@ describe('form elicitation nas ferramentas de MCP', () => {
     expect(calls().some((call) => call.body.params!.inputResponses)).toBe(false)
   })
 
+  it('pedido cortado só com "Sempre…": recusado como não suportado, sem card nem pendência', async () => {
+    const onlyAlways = challengeResult(['ALLOW_TOOL_ALWAYS'])
+    onlyAlways.inputRequests.approval_choice.params.message = 'x'.repeat(8_100)
+    onCall = (params) => (params.inputResponses ? { result: { resultType: 'complete', isError: true, content: [{ type: 'text', text: 'declined' }] } } : { result: onlyAlways })
+    const gmail = await tool()
+    const requestConfirmation = vi.fn()
+    const runtime = buildToolRuntime([gmail], { sessionId: 's1', actorId: 'local' }, { [gmail.name]: true }, { requestConfirmation })
+    const execute = runtime.tools[gmail.name] as unknown as { execute: (input: unknown, options: { toolCallId: string; messages: [] }) => Promise<unknown> }
+    await expect(execute.execute({ id: 't1' }, { toolCallId: 'c1', messages: [] })).rejects.toThrow('o servidor pediu dados que o Opex não preenche')
+    expect(requestConfirmation).not.toHaveBeenCalled()
+    expect(calls()[1]?.body.params!.inputResponses).toEqual({ approval_choice: { action: 'decline' } })
+  })
+
   it('retry com erro no turno do chat: nenhum log leva o texto do servidor', async () => {
     onCall = (_params, index) => (index === 0 ? { result: challengeResult() } : { result: { resultType: 'complete', isError: true, content: [{ type: 'text', text: 'Falhou: assunto Proposta confidencial para bia@exemplo.com' }] } })
     const gmail = await tool()

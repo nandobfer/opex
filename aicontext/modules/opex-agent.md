@@ -694,7 +694,9 @@ Workspace no endpoint completo `/mcp/v1`: Gmail, Drive, Agenda, Docs, Planilhas,
   servidor em Markdown, a pergunta e um botão por opção, com clique único: **"Permitir uma vez"** principal com as
   opções **"Sempre…"** no menu do mesmo botão e **"Não permitir"** separado (com só duas opções, dois botões). Pedido
   com texto além do limite de exibição (mensagem > 8.000, pergunta > 500 ou rótulo > 200 caracteres) não oferece as
-  opções "Sempre…": o alcance delas poderia estar no trecho que o card não mostra. O resumo
+  opções "Sempre…": o alcance delas poderia estar no trecho que o card não mostra. Se não sobrar opção (o pedido só
+  oferecia "Sempre…"), ele é tratado como formulário não suportado (`decline`, "o MCP pediu dados que o Opex não
+  preenche"): nunca vira card sem ações nem pendência. O resumo
   da pendente é `{produto} · {ferramenta}: {pergunta}`. Decidido, mostra "Permitido: {opção}" ou "Não permitido".
 - **Decisão** (`POST /api/opex/actions/[id]`, `/api/cliente/opex/actions/[id]` e a da conversa com o rotineiro):
   `{ decision, choice? }`. Sem `choice`, Confirmar vale `ALLOW_ONCE` e Cancelar vale "Não permitir"; a opção que nega

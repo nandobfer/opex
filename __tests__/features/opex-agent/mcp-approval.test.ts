@@ -56,6 +56,12 @@ describe('parseApprovalRequest', () => {
     expect(parseApprovalRequest(googleParams())?.truncated).toBeUndefined()
   })
 
+  it('pedido cortado que só oferece opções "Sempre…" não vira card sem ações: é recusado como não suportado', () => {
+    const only = parseApprovalRequest({ ...googleParams(['ALLOW_TOOL_ALWAYS'], ['Sempre permitir esta ferramenta']), message: 'x'.repeat(8_001) })
+    expect(only).toBeNull()
+    expect(decideElicitation(only, { mode: 'ask' })).toEqual({ type: 'decline' })
+  })
+
   it('a forma canônica cobre o pedido integral e não depende da ordem das chaves', () => {
     const a = canonicalApprovalRequest({ mode: 'form', message: 'm', requestedSchema: { type: 'object', properties: { p: { enum: ['A'] } } } })
     const b = canonicalApprovalRequest({ requestedSchema: { properties: { p: { enum: ['A'] } }, type: 'object' }, message: 'm', mode: 'form' })

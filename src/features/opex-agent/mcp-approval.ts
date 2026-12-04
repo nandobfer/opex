@@ -146,6 +146,8 @@ export function parseApprovalRequest(params: unknown): McpApprovalChallenge | nu
     // O card não mostra o pedido inteiro: sem opções persistentes, cujo alcance poderia estar no trecho cortado.
     const truncated = tooLong(params.message, MAX_MESSAGE) || tooLong(property.title, MAX_QUESTION) || labelsTooLong(property)
     const options = truncated ? all.filter((option) => option.kind !== "allow_always") : all
+    // Sem opção que o card possa oferecer (ex.: só "Sempre…" num pedido cortado): não é suportado — nunca um card sem ações.
+    if (!options.length) return null
     return { field, message: text(params.message, MAX_MESSAGE), question: text(property.title, MAX_QUESTION) || "Permitir esta ação?", options, ...(truncated ? { truncated: true } : {}) }
 }
 
