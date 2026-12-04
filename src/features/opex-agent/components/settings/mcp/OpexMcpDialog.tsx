@@ -11,8 +11,9 @@ import { FORM_GRID } from "@/components/ui/form-grid"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { FormToggleCard } from "@/components/ui/toggle-card"
-import { EMPTY_OPEX_MCP_INPUT, mcpServerToInput, opexMcpServerInputSchema, slugifyMcpName, type OpexMcpServerDto, type OpexMcpServerInput } from "../../../mcp"
-import { useSaveOpexMcpServer } from "../../../hooks/useOpexMcpServers"
+import { EMPTY_OPEX_MCP_INPUT, mcpServerToInput, opexMcpServerInputSchema, slugifyMcpName, usesMcpOauth, type OpexMcpServerDto, type OpexMcpServerInput } from "../../../mcp"
+import { useSaveOpexMcpServer, useStartOpexMcpOauth } from "../../../hooks/useOpexMcpServers"
+import { needsMcpAuthorization } from "./mcp-oauth-ui"
 import { OpexMcpConnectionFields } from "./OpexMcpConnectionFields"
 import { OpexMcpToolsPanel } from "./OpexMcpToolsPanel"
 
@@ -29,10 +30,15 @@ interface OpexMcpDialogProps {
  */
 export function OpexMcpDialog({ open, server, onClose }: OpexMcpDialogProps) {
     const save = useSaveOpexMcpServer()
+    const authorize = useStartOpexMcpOauth()
     const form = useForm<OpexMcpServerInput>({ resolver: zodResolver(opexMcpServerInputSchema), mode: "onChange", defaultValues: EMPTY_OPEX_MCP_INPUT })
     const errors = form.formState.errors
-    const submitting = save.isPending
+    const submitting = save.isPending || authorize.isPending
     const name = useWatch({ control: form.control, name: "name" })
+    const transport = useWatch({ control: form.control, name: "transport" })
+    const auth = useWatch({ control: form.control, name: "auth" })
+    // OAuth ainda sem token: salvar já leva ao login do provedor (sem passar pela lista com erro).
+    const authorizeOnSave = usesMcpOauth({ transport, auth }) && (!server || server.oauth?.status !== "authorized")
 
     useEffect(() => {
         if (open) form.reset(server ? mcpServerToInput(server) : EMPTY_OPEX_MCP_INPUT)
@@ -50,7 +56,12 @@ export function OpexMcpDialog({ open, server, onClose }: OpexMcpDialogProps) {
         const { tools, ...rest } = values
         const input: OpexMcpServerInput = form.getFieldState("tools").isDirty && tools ? { ...rest, tools } : rest
         const saved = await save.mutateAsync({ id: server?.id ?? null, input }).catch(() => null)
-        if (saved) onClose()
+        if (!saved) return
+        if (needsMcpAuthorization(saved)) {
+            const started = await authorize.mutateAsync(saved.id).catch(() => null)
+            if (started) return
+        }
+        onClose()
     })
 
     return (
@@ -90,7 +101,7 @@ export function OpexMcpDialog({ open, server, onClose }: OpexMcpDialogProps) {
                         </Button>
                         <Button type="submit" disabled={submitting}>
                             {submitting && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />}
-                            Salvar
+                            {authorizeOnSave ? "Salvar e autorizar" : "Salvar"}
                         </Button>
                     </DialogFooter>
                 </form>

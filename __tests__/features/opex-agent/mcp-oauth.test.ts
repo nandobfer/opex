@@ -214,6 +214,12 @@ describe('OAuth dos MCPs do Agente Opex', () => {
     expect(missingScopes('read write', 'read write extra')).toEqual([])
   })
 
+  it('offline_access não volta no scope concedido (Google) e não recusa o token', () => {
+    const gmail = 'https://www.googleapis.com/auth/gmail.modify'
+    expect(missingScopes(`${gmail} offline_access`, gmail)).toEqual([])
+    expect(missingScopes(`${gmail} offline_access`, 'openid')).toEqual([gmail])
+  })
+
   it('sem token, a conexão do turno marca "precisa autorizar" e falha como erro de autorização', async () => {
     const server = await createMcpServer(baseInput(), 'local')
     const doc = docOf(server.id)

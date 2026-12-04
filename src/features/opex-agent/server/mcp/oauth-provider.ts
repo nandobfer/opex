@@ -61,9 +61,15 @@ export interface McpOauthProviderOptions {
     pending?: IOpexMcpOauthPending
 }
 
+/**
+ * Escopos que só pedem um comportamento do provedor e não voltam no `scope` concedido: `offline_access` pede o
+ * refresh token (o Google entrega o refresh token e nunca lista esse escopo na resposta).
+ */
+const UNECHOED_SCOPES = new Set(["offline_access"])
+
 /** Escopos pedidos que não vieram no `scope` do token (sem `scope` na resposta = todos concedidos). */
 export function missingScopes(requested: string, granted: string | undefined): string[] {
-    const wanted = requested.split(/\s+/).filter(Boolean)
+    const wanted = requested.split(/\s+/).filter((scope) => scope && !UNECHOED_SCOPES.has(scope))
     if (!wanted.length || granted === undefined) return []
     const got = new Set(granted.split(/\s+/).filter(Boolean))
     return wanted.filter((scope) => !got.has(scope))

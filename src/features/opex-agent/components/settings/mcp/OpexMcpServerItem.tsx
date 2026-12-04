@@ -2,19 +2,24 @@
 
 import { formatDistanceToNow } from "date-fns"
 import { ptBR } from "date-fns/locale"
-import { AlertTriangle, CheckCircle2, CircleDashed, Pencil, Trash2, Users } from "lucide-react"
+import { AlertTriangle, CheckCircle2, CircleDashed, KeyRound, Loader2, Pencil, Trash2, Users } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { IconAction } from "@/components/ui/icon-action"
 import { Switch } from "@/components/ui/switch"
 import { OauthStatusBadge } from "@/components/ui/oauth-status-badge"
 import { cn } from "@/lib/utils"
 import { OPEX_MCP_TRANSPORT_LABELS, safeMcpUrl, type OpexMcpServerDto } from "../../../mcp"
-import { oauthBadgeOf } from "./mcp-oauth-ui"
+import { needsMcpAuthorization, oauthBadgeOf } from "./mcp-oauth-ui"
 
 interface OpexMcpServerItemProps {
     server: OpexMcpServerDto
     onToggle: (enabled: boolean) => void
     onEdit: () => void
     onDelete: () => void
+    /** Autorizar (OAuth) direto da lista: vai ao provedor e volta para a seção. */
+    onAuthorize: () => void
+    /** O pedido de autorização deste MCP está sendo preparado. */
+    authorizing: boolean
 }
 
 function endpointOf(server: OpexMcpServerDto): string {
@@ -24,6 +29,16 @@ function endpointOf(server: OpexMcpServerDto): string {
 
 /** Situação da última conexão (turno do agente, teste ou ferramenta). */
 function McpStatus({ server }: { server: OpexMcpServerDto }) {
+    // Falta de autorização não é falha: é o passo seguinte do cadastro (o botão Autorizar fica ao lado).
+    if (needsMcpAuthorization(server)) {
+        const failed = server.oauth?.status === "error" && server.oauth.lastError
+        return (
+            <p className={cn("flex items-start gap-1.5 text-xs", failed ? "text-destructive" : "text-warning")} role="status">
+                <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                {failed ? `A última autorização falhou: ${server.oauth?.lastError} Clique em Autorizar para tentar de novo.` : "Falta autorizar: clique em Autorizar, faça login no provedor e volte para cá."}
+            </p>
+        )
+    }
     if (server.lastError) {
         return (
             <p className="flex items-start gap-1.5 text-xs text-destructive" role="status">
@@ -47,8 +62,9 @@ function McpStatus({ server }: { server: OpexMcpServerDto }) {
 }
 
 /** Linha de um MCP: identificação, endereço/comando, situação, clientes e ações. */
-export function OpexMcpServerItem({ server, onToggle, onEdit, onDelete }: OpexMcpServerItemProps) {
+export function OpexMcpServerItem({ server, onToggle, onEdit, onDelete, onAuthorize, authorizing }: OpexMcpServerItemProps) {
     const switchId = `opex-mcp-enabled-${server.id}`
+    const pendingAuthorization = needsMcpAuthorization(server)
     return (
         <div className={cn("flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3 transition-opacity", !server.enabled && "opacity-70")}>
             <div className="min-w-0 flex-1 space-y-1">
@@ -70,6 +86,12 @@ export function OpexMcpServerItem({ server, onToggle, onEdit, onDelete }: OpexMc
                 <McpStatus server={server} />
             </div>
             <div className="flex items-center gap-1">
+                {pendingAuthorization && (
+                    <Button type="button" size="sm" className="mr-2 gap-1.5" disabled={authorizing} onClick={onAuthorize}>
+                        {authorizing ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <KeyRound className="h-4 w-4" aria-hidden />}
+                        Autorizar
+                    </Button>
+                )}
                 <label htmlFor={switchId} className="mr-1 text-xs text-muted-foreground">
                     {server.enabled ? "Habilitado" : "Desabilitado"}
                 </label>

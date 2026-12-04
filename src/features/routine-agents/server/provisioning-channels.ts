@@ -1,5 +1,7 @@
+import type { ChannelNamespace } from "@/features/engramind/channel-namespace"
 import { DomainError } from "@/lib/api/route"
 import { RoutineAgent, type IRoutineProvisioning } from "@/lib/db/models/RoutineAgent"
+import { routineChannelOf } from "../constants"
 import { MAX_EXTRA_CHANNELS, isEligibleExtraChannel } from "../provision-plan"
 import type { RoutineChannelAction } from "../schemas"
 import type { RoutineAgentDto } from "../types"
@@ -36,11 +38,22 @@ interface Context {
     blocked: Blocked[]
 }
 
+/**
+ * Canal próprio de OUTRO rotineiro desta instância. O provisionamento automático nunca o assina (é reservado), mas
+ * o dono pode ligá-lo de propósito pelas ações de canal (ex.: o Acompanhador lendo as receitas do Candidatador).
+ */
+async function isOtherRoutineChannel(channel: string, ownSlug: string, ns: ChannelNamespace): Promise<boolean> {
+    const others = await RoutineAgent.find({ slug: { $ne: ownSlug } })
+        .select({ slug: 1 })
+        .lean<{ slug: string }[]>()
+    return others.some((agent) => routineChannelOf(agent.slug, ns) === channel)
+}
+
 async function load(id: string, channel: string): Promise<Context> {
     const doc = await loadAgentDoc(id)
     const ns = await (await import("@/features/engramind/server/instance")).channelNamespaceOrLegacy()
     if (baseRoutineChannels(doc.slug, ns).includes(channel)) throw BASE_CHANNEL()
-    if (!isEligibleExtraChannel(channel, ns)) throw INVALID_CHANNEL()
+    if (!isEligibleExtraChannel(channel, ns) && !(await isOtherRoutineChannel(channel, doc.slug, ns))) throw INVALID_CHANNEL()
     if (isProvisioningLive(doc)) throw BUSY()
     return { doc, extras: doc.provisioning?.extras ?? [], blocked: doc.provisioning?.blocked ?? [] }
 }

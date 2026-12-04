@@ -598,7 +598,12 @@ puro `mcp.ts` (schemas, nomes, risco e confirmação).
   403 `OPEX_TOOL_DISABLED`). Excluir um MCP o retira dos clientes.
 - **OAuth dos MCPs (OPE-176)** — feito pelo servidor do Opex com a `@ai-sdk/mcp` (`server/mcp/oauth.ts`,
   `oauth-provider.ts`, `oauth-store.ts`), sem SDK extra:
-  - **Autorizar** (painel OAuth no diálogo do MCP salvo; com alterações não salvas, pede para salvar):
+  - **Onde se autoriza**: (1) **na lista**, o item de um MCP OAuth sem token (`needsMcpAuthorization`: OAuth e situação
+    diferente de `authorized`) mostra o botão **Autorizar** e, no lugar da "Falha na última conexão", o aviso "Falta
+    autorizar" (ou "A última autorização falhou: …"); (2) **ao salvar**, o diálogo de um MCP OAuth ainda sem token troca o
+    botão por **"Salvar e autorizar"**: salva e já leva ao login do provedor (se o início falhar, fecha com o toast e a
+    lista oferece Autorizar); (3) no painel OAuth do diálogo do MCP salvo (com alterações não salvas, pede para salvar).
+  - **Autorizar**:
     `POST /api/opex/mcp-servers/[id]/oauth` descobre os metadados (recurso protegido → servidor de
     autorização), registra o cliente por **registro dinâmico** quando não há client id cadastrado (refaz o
     registro se o endereço do Opex mudou), gera `state` (32 bytes) e **PKCE S256** e devolve a página do
@@ -613,7 +618,8 @@ puro `mcp.ts` (schemas, nomes, risco e confirmação).
     `state` desconhecido; troca o código pelo token e volta (303) para
     `/integracoes/ia?aba=agente-opex&secao=mcps&oauth=ok|erro[&mensagem=…]` na origem pública do pedido (a
     seção mostra o toast e limpa a URL). **Escopos**: com `scope` configurado, token que não concede todos é
-    revogado e descartado, e a mensagem cita os que faltaram.
+    revogado e descartado, e a mensagem cita os que faltaram. `offline_access` (pede o refresh token) não entra
+    nessa conferência: o Google entrega o refresh token e nunca lista esse escopo na resposta.
   - **Tokens** (access, refresh, cliente registrado, client secret) cifrados com `secretBox`; o DTO traz só
     `oauth: { status, clientId, hasClientSecret, scope, dynamicClient, expiresAt, authorizedAt, lastError }`.
     Situações: `not_authorized`, `authorized`, `needs_auth`, `error`.

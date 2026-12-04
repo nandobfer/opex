@@ -11,7 +11,7 @@ import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { apiErrorMessage } from "@/lib/api"
 import type { OpexMcpServerDto } from "../../../mcp"
-import { useDeleteOpexMcpServer, useOpexMcpOauthReturn, useOpexMcpRealtime, useOpexMcpServers, useToggleOpexMcpServer } from "../../../hooks/useOpexMcpServers"
+import { useDeleteOpexMcpServer, useOpexMcpOauthReturn, useOpexMcpRealtime, useOpexMcpServers, useStartOpexMcpOauth, useToggleOpexMcpServer } from "../../../hooks/useOpexMcpServers"
 import { OpexMcpDialog } from "./OpexMcpDialog"
 import { OpexMcpServerItem } from "./OpexMcpServerItem"
 
@@ -25,6 +25,7 @@ export function OpexMcpSection() {
     const query = useOpexMcpServers()
     const toggle = useToggleOpexMcpServer()
     const remove = useDeleteOpexMcpServer()
+    const authorize = useStartOpexMcpOauth()
     const [dialog, setDialog] = useState<DialogState>({ open: false })
     const [removing, setRemoving] = useState<OpexMcpServerDto | null>(null)
     useOpexMcpRealtime()
@@ -67,6 +68,8 @@ export function OpexMcpSection() {
                                         onToggle={(enabled) => toggle.mutate({ id: server.id, enabled })}
                                         onEdit={() => setDialog({ open: true, server })}
                                         onDelete={() => setRemoving(server)}
+                                        onAuthorize={() => authorize.mutate(server.id)}
+                                        authorizing={authorize.isPending && authorize.variables === server.id}
                                     />
                                 </motion.li>
                             ))}

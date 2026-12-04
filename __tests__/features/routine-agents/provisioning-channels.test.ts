@@ -183,6 +183,18 @@ describe('remover (bloquear) um canal extra', () => {
     expect(deletes()).toHaveLength(0)
     expect(blockedList()).toEqual([])
   })
+
+  it('canal próprio de outro rotineiro existente: o dono liga de propósito (bloquear + assinar de novo)', async () => {
+    holder.agents.insert({ name: 'Outro', slug: 'outro', objective: 'x', instructions: '', engine: 'opex', status: 'active', provisioning: { status: 'ok', steps: { agent: true, token: true, channels: true, extras: true, workdir: true }, channels: [], extras: [], blocked: [], warnings: [] }, engramindToken: null })
+    holder.fake.state.channels.set('agentes/rotineiros/outro', { slug: 'agentes/rotineiros/outro', archived_at: null })
+    await blockRoutineChannel(agentId(), 'agentes/rotineiros/outro', 'local')
+    expect(blockedList()).toEqual(['agentes/rotineiros/outro'])
+    await unblockRoutineChannel(agentId(), 'agentes/rotineiros/outro', { resubscribe: true }, 'local')
+    expect(extras()).toContain('agentes/rotineiros/outro')
+    expect(subscribed()).toContain('agentes/rotineiros/outro')
+    // Rotineiro que não existe continua recusado.
+    await expect(blockRoutineChannel(agentId(), 'agentes/rotineiros/inexistente', 'local')).rejects.toMatchObject({ status: 400, code: 'ROUTINE_CHANNEL_INVALID' })
+  })
 })
 
 describe('ações simultâneas no mesmo agente (F1)', () => {

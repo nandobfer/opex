@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 import type { OpexMcpServerDto } from '@/features/opex-agent/mcp'
 
@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   test: vi.fn(),
   testData: undefined as unknown,
   startOauth: vi.fn(),
+  startOauthAsync: vi.fn(),
   disconnectOauth: vi.fn(),
 }))
 
@@ -26,7 +27,7 @@ vi.mock('@/features/opex-agent/hooks/useOpexMcpServers', () => ({
   useSaveOpexMcpServer: () => ({ mutateAsync: mocks.save, isPending: false }),
   useTestOpexMcpServer: () => ({ mutateAsync: mocks.test, isPending: false, data: mocks.testData }),
   useOpexMcpOauthReturn: () => {},
-  useStartOpexMcpOauth: () => ({ mutate: mocks.startOauth, isPending: false }),
+  useStartOpexMcpOauth: () => ({ mutate: mocks.startOauth, mutateAsync: mocks.startOauthAsync, isPending: false, variables: undefined }),
   useDisconnectOpexMcpOauth: () => ({ mutate: mocks.disconnectOauth, isPending: false }),
 }))
 
@@ -80,20 +81,48 @@ describe('seção MCPs do Agente Opex', () => {
     render(<OpexMcpSection />)
     expect(screen.getByText('OAuth · Precisa autorizar')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Editar' }))
-    expect(screen.getByTestId('opex-mcp-oauth-panel')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Autorizar' }))
+    const panel = screen.getByTestId('opex-mcp-oauth-panel')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Autorizar' }))
     expect(mocks.startOauth).toHaveBeenCalledWith(oauthServer.id)
     fireEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
     expect(screen.getByText('Desconectar o OAuth do MCP GitHub?')).toBeTruthy()
   })
 
-  it('OAuth em MCP novo pede para salvar antes de autorizar', () => {
+  it('OAuth sem token na lista: Autorizar no próprio item, sem mostrar a falta de token como falha', () => {
+    const oauthServer: OpexMcpServerDto = {
+      ...SERVER,
+      headers: [],
+      auth: 'oauth',
+      lastError: 'Autorização OAuth necessária: clique em Autorizar no cadastro do MCP.',
+      oauth: { status: 'needs_auth', clientId: 'cid', hasClientSecret: true, scope: '', dynamicClient: false, expiresAt: null, authorizedAt: null, lastError: null },
+    }
+    mocks.state.data = [oauthServer]
+    render(<OpexMcpSection />)
+    expect(screen.queryByText(/Falha na última conexão/)).toBeNull()
+    expect(screen.getByText(/Falta autorizar/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Autorizar' }))
+    expect(mocks.startOauth).toHaveBeenCalledWith(oauthServer.id)
+    cleanup()
+    // Autorizado: sem o botão na lista.
+    mocks.state.data = [{ ...oauthServer, lastError: null, oauth: { ...oauthServer.oauth!, status: 'authorized' } }]
+    render(<OpexMcpSection />)
+    expect(screen.queryByRole('button', { name: 'Autorizar' })).toBeNull()
+  })
+
+  it('OAuth em MCP novo: Salvar e autorizar salva e já inicia a autorização', async () => {
     mocks.state.data = []
+    const saved: OpexMcpServerDto = { ...SERVER, headers: [], auth: 'oauth', oauth: { status: 'needs_auth', clientId: '', hasClientSecret: false, scope: '', dynamicClient: true, expiresAt: null, authorizedAt: null, lastError: null } }
+    mocks.save.mockResolvedValue(saved)
+    mocks.startOauthAsync.mockResolvedValue({ url: 'https://login.example.com', expiresAt: '2026-12-04T00:00:00.000Z' })
     render(<OpexMcpSection />)
     fireEvent.click(screen.getAllByRole('button', { name: /Cadastrar MCP/ })[0]!)
+    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Gmail' } })
+    fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'https://mcp.example.com/mcp' } })
     fireEvent.click(screen.getByRole('radio', { name: 'OAuth' }))
-    expect(screen.getByText(/Salve o MCP para autorizar/)).toBeTruthy()
     expect(screen.queryByTestId('opex-mcp-oauth-panel')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar e autorizar' }))
+    await waitFor(() => expect(mocks.startOauthAsync).toHaveBeenCalledWith(saved.id))
+    expect(mocks.save).toHaveBeenCalled()
   })
 
   it('lista os MCPs com transporte, endereço sem a query, clientes e falha da última conexão', () => {

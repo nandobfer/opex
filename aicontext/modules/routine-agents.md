@@ -359,7 +359,10 @@ o marca "com erro" depois de 2 min ("O provisionamento foi interrompido… Use \
   retira do bloqueio (o canal volta apenas se um Reprovisionar o propuser).
 - O Engramind é acionado **antes** de gravar: se falhar, 502 `ROUTINE_CHANNEL_ENGRAMIND_FAILED` ("Nada foi
   alterado") e o registro do agente fica como estava. Canais base (`opex`, o global e o próprio) → 400
-  `ROUTINE_CHANNEL_BASE`; slug não elegível (`agentes/...` de outros) → 400 `ROUTINE_CHANNEL_INVALID`; com o
+  `ROUTINE_CHANNEL_BASE`; slug não elegível (`agentes/...` reservados) → 400 `ROUTINE_CHANNEL_INVALID`. **Exceção
+  do dono**: o canal próprio de **outro rotineiro existente** (`agentes/rotineiros/<slug>`, `isOtherRoutineChannel`)
+  pode ser ligado de propósito por Remover/bloquear + **Assinar de novo** (ex.: o Acompanhador lendo as receitas e
+  contas do Candidatador); o provisionamento automático continua sem nunca propor nem assinar esse canal; com o
   provisionamento vivo → 409 `ROUTINE_AGENT_PROVISIONING` (o `save()` dele gravaria por cima).
 - As ações de canal de um agente correm **em fila** (`withChannelLock`, em `provisioning-registry.ts`): cada uma lê
   o estado já com o resultado da anterior, então duas ações quase simultâneas em canais diferentes mantêm as

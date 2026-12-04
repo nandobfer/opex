@@ -69,7 +69,7 @@ export function OpexMcpAuthFields({ form, savedServer, disabled }: OpexMcpAuthFi
                             <OpexMcpOauthPanel server={savedServer} dirty={form.formState.isDirty} disabled={disabled} />
                         ) : (
                             <p className="rounded-md border border-dashed p-2 text-xs text-muted-foreground" role="note">
-                                Salve o MCP para autorizar: o botão Autorizar aparece aqui depois de salvar.
+                                Ao clicar em Salvar e autorizar, o MCP é salvo e você já vai para o login do provedor; depois volta para cá.
                             </p>
                         )}
                     </motion.div>
