@@ -14,6 +14,8 @@ export const routineKeys = {
     murals: (agentId: string) => [ROUTINE_QUERY_KEY, "murals", agentId] as const,
     mural: (agentId: string, muralId: string) => [ROUTINE_QUERY_KEY, "mural", agentId, muralId] as const,
     muralData: (agentId: string, muralId: string) => [ROUTINE_QUERY_KEY, "mural-data", agentId, muralId] as const,
+    /** Histórico do layout de um mural (OPE-256). */
+    muralRevisions: (muralId: string) => [ROUTINE_QUERY_KEY, "mural-revisions", muralId] as const,
     /** Prévia do diálogo "Clonar" (OPE-252). */
     clonePreview: (agentId: string) => [ROUTINE_QUERY_KEY, "clone-preview", agentId] as const,
     metrics: (agentId: string, params: Record<string, string>) => [ROUTINE_QUERY_KEY, "metrics", agentId, params] as const,

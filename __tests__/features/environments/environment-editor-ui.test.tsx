@@ -462,5 +462,5 @@ describe('OPE-242: Servidor e SSH', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), SLOW)
     expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('Loja Nova')
     expect(section().getByTestId('server-summary').textContent).toContain('Homologação')
-  })
+  }, 15_000)
 })

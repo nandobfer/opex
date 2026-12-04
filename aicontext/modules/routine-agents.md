@@ -70,7 +70,9 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
     (`opencode.fallbacks`, OPE-181; `fallbacksName`): até 5 modelo + variante, mesma validação das mesas;
     agentes gravados antes carregam sem fallback (`withRoutineEngineDefaults`). O motor Opex não tem corrente.
   - **Ferramentas**: Opex = a mesma árvore do Agente Opex (`ClienteOpexToolsCard` com a árvore do
-    dono, **sem os grupos Agentes rotineiros, Observação de eventos e Agente Secretário** — `ROUTINE_FORBIDDEN_TOOL_GROUPS`: um rotineiro não
+    dono, **sem os grupos Agentes rotineiros, Murais dos agentes rotineiros (OPE-256: o rotineiro usa as ferramentas internas de
+    mural, mas não cria para outros agentes, não muda o acesso nem exclui), Observação de eventos e Agente Secretário** —
+    `ROUTINE_FORBIDDEN_TOOL_GROUPS`: um rotineiro não
     confirma ações de outras execuções nem afrouxa a própria política, a observação (OPE-194) acorda uma conversa do
     Agente Opex, que o rotineiro não tem — ele hiberna por tempo —, e a configuração do Agente Secretário (OPE-200)
     ficou fora por decisão do dono: liberá-la com escopo restrito é tarefa futura). O fim de uma execução (ou a parada aguardando confirmação)
@@ -123,6 +125,11 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
       cada 15 min (08:00–20:00)`. **Validação 400** (`routineTriggerSchema`, `superRefine`, pt-BR):
       intervalo com **só uma das pontas** preenchida; **`às <= das`**; **`HH:mm`** inválido. A janela
       **não pode cruzar a meia-noite** (`às > das` obrigatório; mensagem documenta a restrição).
+  - **Murais** (OPE-256, só editando, entre Gatilhos e Provisionamento): os murais a que o agente tem acesso, na ordem
+    das abas dele (arrastar reordena só neste agente), com os selos "Criado por …" e "Compartilhado com N", criar
+    (nasce vazio), editar nome, descrição e **agentes com acesso** (`SearchPicker` com seleção múltipla), histórico do
+    layout com "Voltar a esta versão" e excluir. Cada ação salva na hora, fora do "Salvar" do agente (a seção fica fora
+    do `<form>` do agente, que é enviado pelo próprio botão "Salvar"). Ver `modules/murals.md`, "Gestão no editor".
   - **Provisionamento** (só editando): status, agente no Engramind, canais base, extras com o motivo
     (cada um com **"Remover"**), **canais bloqueados** (com **"Assinar de novo"** e **"Desbloquear"**) e o
     campo **"Bloquear canal"**, avisos, pasta no host, **"Tentar de novo"** e **"Reprovisionar"**.

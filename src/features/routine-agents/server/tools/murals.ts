@@ -1,15 +1,14 @@
 import { z } from "zod"
 import { defineTool, type OpexTool } from "@/features/opex-agent/server/tools/define"
 import { MURAL_LAYOUT_LIMITS, MURAL_LAYOUT_PAGE_CHARS, MURAL_READ_MAX_CHARS } from "../../murals/limits"
-import { getAtPointer } from "../../murals/patch"
 import { muralDescriptionSchema, muralNameSchema, muralOpsSchema } from "../../murals/schemas"
-import { muralShape } from "../../murals/shape"
 import type { MuralActor } from "../murals/service"
+import { dataRead, layoutRead, muralToolSummary } from "../murals/tool-shared"
 
 /**
  * Ferramentas de mural do agente rotineiro (OPE-255), internas e sempre liberadas: nos dois motores (no OpenCode, pelo
- * MCP da execução) e na conversa com o agente. Leem e gravam só nos murais a que o agente tem acesso; não há exclusão
- * (fica com o dono, na OPE-256). Os nomes das ferramentas estão em `ROUTINE_MURAL_TOOLS` (`constants.ts`).
+ * MCP da execução) e na conversa com o agente. Leem e gravam só nos murais a que o agente tem acesso (inclusive os
+ * compartilhados com ele pelo dono); não há exclusão nem mudança de acesso (só o dono, OPE-256). Os nomes das ferramentas estão em `ROUTINE_MURAL_TOOLS` (`constants.ts`).
  */
 
 export interface RoutineMuralEnv {
@@ -32,20 +31,12 @@ export function routineMuralTools(env: RoutineMuralEnv): OpexTool[] {
             group: "routine-agents",
             label: "Listar murais",
             risk: "read",
-            description: "Lista os murais deste agente (id, nome, descrição, revisão, tamanhos, se o layout está vazio). Cada mural é uma aba da página do agente para o dono.",
+            description:
+                "Lista os murais deste agente (id, nome, descrição, revisão, tamanhos, se o layout está vazio e com quais outros agentes ele é compartilhado). Cada mural é uma aba da página do agente para o dono; um mural compartilhado é o mesmo em todos os agentes, e todos escrevem nele.",
             input: z.object({}),
             execute: async () => {
                 const murals = await (await service()).listMurals(env.agentId)
-                return {
-                    murais: murals.map((mural) => ({
-                        id: mural.id,
-                        nome: mural.name,
-                        descricao: mural.description,
-                        revisao: mural.revision,
-                        dadosBytes: mural.dataBytes,
-                        layout: mural.layoutEmpty ? "vazio" : mural.layoutSizes,
-                    })),
-                }
+                return { murais: murals.map((mural) => muralToolSummary(mural, { selfAgentId: env.agentId })) }
             },
         }),
         defineTool({
@@ -77,17 +68,7 @@ export function routineMuralTools(env: RoutineMuralEnv): OpexTool[] {
             input: z.object({ mural: muralId, caminho: z.string().max(1_000).optional().describe('Ex.: "/colunas/[id=enviada]/cards"') }),
             execute: async (input) => {
                 const { data, revision } = await (await service()).getMuralData(env.agentId, input.mural)
-                let valor: unknown = data
-                if (input.caminho) {
-                    try {
-                        valor = getAtPointer(data as never, input.caminho)
-                    } catch (error) {
-                        return { revisao: revision, erro: `Caminho ${input.caminho}: ${error instanceof Error ? error.message : String(error)}`, resumo: muralShape(data) }
-                    }
-                }
-                const size = (JSON.stringify(valor) ?? "").length
-                if (size > MURAL_READ_MAX_CHARS) return { revisao: revision, caminho: input.caminho ?? "", resumo: muralShape(valor), aviso: `O valor tem ${size.toLocaleString("pt-BR")} caracteres: leia partes menores pelo caminho.` }
-                return { revisao: revision, caminho: input.caminho ?? "", valor }
+                return dataRead(data, revision, input.caminho)
             },
         }),
         defineTool({
@@ -112,15 +93,7 @@ export function routineMuralTools(env: RoutineMuralEnv): OpexTool[] {
             input: z.object({ mural: muralId, parte: z.enum(["html", "css", "js"]).optional(), inicio: z.number().int().min(0).optional() }),
             execute: async (input) => {
                 const { layout, revision, layoutRevision } = await (await service()).getMuralLayout(env.agentId, input.mural)
-                const page = (part: "html" | "css" | "js", start: number) => {
-                    const text = layout[part]
-                    const end = start + MURAL_LAYOUT_PAGE_CHARS
-                    return { conteudo: text.slice(start, end), tamanho: text.length, ...(end < text.length ? { proximoInicio: end } : {}) }
-                }
-                if (input.parte) return { revisao: revision, versaoLayout: layoutRevision, [input.parte]: page(input.parte, input.inicio ?? 0) }
-                const third = Math.floor(MURAL_LAYOUT_PAGE_CHARS / 3)
-                const head = (part: "html" | "css" | "js") => ({ conteudo: layout[part].slice(0, third), tamanho: layout[part].length, ...(layout[part].length > third ? { proximoInicio: third } : {}) })
-                return { revisao: revision, versaoLayout: layoutRevision, html: head("html"), css: head("css"), js: head("js") }
+                return layoutRead(layout, revision, layoutRevision, input)
             },
         }),
         defineTool({

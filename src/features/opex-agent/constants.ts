@@ -44,6 +44,7 @@ export const OPEX_TOOL_GROUPS = [
     "jobs",
     "watches",
     "routine-agents",
+    "routine-murals",
     "http",
     "ai-settings",
     "pr-reviews",
@@ -95,6 +96,10 @@ export const OPEX_TOOL_GROUP_LABELS: Record<OpexToolGroup, { label: string; desc
         description: "Observar uma tarefa, mesa, execução de rotineiro, job ou deploy e encerrar o turno: o sistema acorda o agente uma vez quando o evento acontecer (sem job de verificação); listar e cancelar observações",
     },
     "routine-agents": { label: "Agentes rotineiros", description: "Listar, criar, configurar, pausar, arquivar e reprovisionar os agentes rotineiros; disparar execuções, acompanhar, cancelar, confirmar ou recusar a ação pendente e gravar entradas do dono" },
+    "routine-murals": {
+        label: "Murais dos agentes rotineiros",
+        description: "Listar, ler, criar, editar (nome, descrição e agentes com acesso), alterar dados, escrever o layout, ler os erros, voltar o layout a uma revisão e excluir os murais dos agentes rotineiros",
+    },
     http: { label: "Chamadas HTTP", description: "Requisições HTTP generalizadas a qualquer endereço ou API, com controle completo de método, cabeçalhos, corpo e resposta (nos agentes rotineiros, com os segredos do agente)" },
     "ai-settings": { label: "Features de IA", description: "Configuração das features de IA do app" },
     "pr-reviews": { label: "Agente Revisor", description: "Revisões automáticas de pull requests" },

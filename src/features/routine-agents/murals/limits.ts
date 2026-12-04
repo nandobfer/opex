@@ -7,6 +7,11 @@ export const MURAL_AUDIT_ENTITY = "MuralAgenteRotineiro"
 /** Evento Pusher em `private-app` a cada alteração persistida (`{ id, revision, part }`). */
 export const ROUTINE_MURAL_UPDATED_EVENT = "routine-mural-updated"
 
+/** Mural excluído pelo dono (OPE-256): `{ id }` em `private-app`; as abas somem de todos os agentes. */
+export const ROUTINE_MURAL_DELETED_EVENT = "routine-mural-deleted"
+/** Ordem das abas de um agente mudou (OPE-256): `{ agentId }` em `private-app`. */
+export const ROUTINE_MURALS_REORDERED_EVENT = "routine-murals-reordered"
+
 export type MuralPart = "data" | "layout" | "meta"
 
 /** Dados (JSON em UTF-8). */
@@ -23,6 +28,10 @@ export const MURAL_DESCRIPTION_MAX = 500
 export const MURAL_MAX_OPS = 200
 /** Murais a que um agente tem acesso. */
 export const MURAL_MAX_PER_AGENT = 20
+/** Agentes com acesso a um mural (OPE-256). */
+export const MURAL_MAX_AGENTS = 50
+/** Revisões do layout guardadas por mural ("Voltar a esta versão", OPE-256). */
+export const MURAL_LAYOUT_HISTORY = 20
 /** Tentativas de reaplicar as operações quando outro autor gravou no meio (compare-and-set). */
 export const MURAL_CAS_ATTEMPTS = 8
 

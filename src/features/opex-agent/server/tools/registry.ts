@@ -26,6 +26,7 @@ import { pluginTools } from "./plugins"
 import { previewTools } from "./previews"
 import { projectBootstrapTools } from "./project-bootstrap"
 import { routineAgentTools } from "./routine-agents"
+import { routineMuralOwnerTools } from "./routine-murals"
 import { secretaryTools } from "./secretary"
 import { serviceTools } from "./services"
 import { taskTools } from "./tasks"
@@ -52,6 +53,7 @@ export const OPEX_TOOLS: readonly OpexTool[] = [
     ...jobTools,
     ...watchTools,
     ...routineAgentTools,
+    ...routineMuralOwnerTools,
     ...httpTools,
     ...aiSettingsTools,
     ...prReviewTools,
