@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { memoryModel, type MemoryModel } from '../../../helpers/memory-model'
+import { duplicateKeyError, muralSlotModel } from '../../../helpers/mural-slots'
 
 /**
  * Serviço dos murais (OPE-255): criação com limite e nome único, operações atômicas com compare-and-set pela
@@ -11,6 +12,7 @@ const holder = vi.hoisted(() => ({
   murals: null as unknown as MemoryModel,
   errors: null as unknown as MemoryModel,
   agents: null as unknown as MemoryModel,
+  slots: null as unknown as ReturnType<typeof slotModel>,
   audit: [] as { acao: string; entidade: string; entidadeId: string; userId: string; depois?: Record<string, unknown> }[],
   events: [] as { event: string; payload: Record<string, unknown> }[],
 }))
@@ -27,6 +29,9 @@ vi.mock('@/lib/db/models/RoutineMural', () => ({
   },
   get RoutineMuralError() {
     return holder.errors
+  },
+  get RoutineMuralSlot() {
+    return holder.slots
   },
 }))
 vi.mock('@/lib/db/models/RoutineAgent', () => ({
@@ -46,8 +51,32 @@ const owner: MuralActor = { kind: 'owner', agentId: AGENT, userId: 'dono' }
 
 const board = { colunas: [{ id: 'enviada', titulo: 'Candidatura enviada', cards: [] as unknown[] }] }
 
+const duplicate = duplicateKeyError
+const slotModel = muralSlotModel
+
+/** Índice único `{ agentIds, nameKey }` na coleção em memória (criação e renomeação). */
+function withUniqueName(model: MemoryModel): MemoryModel {
+  const taken = (nameKey: unknown, agentIds: unknown, except?: unknown) =>
+    model.docs.some((doc) => doc.nameKey === nameKey && String(doc._id) !== String(except) && (doc.agentIds as string[]).some((id) => (agentIds as string[]).includes(id)))
+  const create = model.create
+  const updateOne = model.updateOne
+  model.create = async (doc) => {
+    await Promise.resolve()
+    if (taken(doc.nameKey, doc.agentIds)) throw duplicate()
+    return create(doc)
+  }
+  model.updateOne = async (filter, update, options) => {
+    const nameKey = (update as { $set?: { nameKey?: string } }).$set?.nameKey
+    const target = model.docs.find((doc) => String(doc._id) === String(filter._id))
+    if (nameKey && target && taken(nameKey, target.agentIds, target._id)) throw duplicate()
+    return updateOne(filter, update, options)
+  }
+  return model
+}
+
 beforeEach(async () => {
-  holder.murals = memoryModel()
+  holder.murals = withUniqueName(memoryModel())
+  holder.slots = slotModel()
   holder.errors = memoryModel()
   holder.agents = memoryModel()
   holder.audit = []
@@ -80,6 +109,25 @@ describe('criação', () => {
     await expect(createMural(agentActor(), { nome: 'CANDIDATURÁS' })).rejects.toMatchObject({ status: 409, code: 'MURAL_NAME_TAKEN', details: { id: mural.id } })
     for (let index = 1; index < MURAL_MAX_PER_AGENT; index++) await createMural(agentActor(), { nome: `Mural ${index}` })
     await expect(createMural(agentActor(), { nome: 'Mais um' })).rejects.toMatchObject({ status: 409, code: 'MURAL_LIMIT' })
+  })
+
+  it('criações simultâneas com o mesmo nome: uma cria, a outra recebe MURAL_NAME_TAKEN pelo índice único e devolve a vaga', async () => {
+    const results = await Promise.allSettled([createMural(agentActor(AGENT, 'run1'), { nome: 'Candidaturas' }), createMural({ ...agentActor(AGENT, ''), sessionId: 's1' }, { nome: 'candidaturas' })])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    const rejected = results.find((result) => result.status === 'rejected') as PromiseRejectedResult
+    expect(rejected.reason).toMatchObject({ status: 409, code: 'MURAL_NAME_TAKEN', details: { id: holder.murals.docs[0]!._id } })
+    expect(holder.murals.docs).toHaveLength(1)
+    expect(holder.slots.docs.get(AGENT)!.count).toBe(1)
+  })
+
+  it('a última vaga disputada por duas criações: só uma entra, a outra recebe MURAL_LIMIT; as posições não se repetem', async () => {
+    for (let index = 0; index < MURAL_MAX_PER_AGENT - 1; index++) await createMural(agentActor(), { nome: `Mural ${index}` })
+    const results = await Promise.allSettled([createMural(agentActor(), { nome: 'Mais A' }), createMural(agentActor(), { nome: 'Mais B' })])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ status: 409, code: 'MURAL_LIMIT' })
+    expect(holder.murals.docs).toHaveLength(MURAL_MAX_PER_AGENT)
+    const orders = holder.murals.docs.map((doc) => doc.order)
+    expect(new Set(orders).size).toBe(orders.length)
   })
 
   it('JS com erro de sintaxe é recusado com a linha e nada é gravado', async () => {
@@ -138,6 +186,13 @@ describe('dados: operações atômicas e concorrência pela revisão', () => {
     await expect(updateMuralData(agentActor(), mural.id, [{ op: 'add', path: '/x', value: 1 }])).rejects.toMatchObject({ status: 409, code: 'MURAL_BUSY' })
   })
 
+  it('lote que cresce além do limite durante as cópias é recusado (413) sem gravar nada', async () => {
+    const mural = await seedMural({ dados: { lista: [{ texto: 'x'.repeat(10_000) }] } })
+    const ops = Array.from({ length: 40 }, () => ({ op: 'copy' as const, from: '/lista', path: '/lista/-' }))
+    await expect(updateMuralData(agentActor(), mural.id, ops)).rejects.toMatchObject({ status: 413, code: 'MURAL_DATA_TOO_LARGE', message: expect.stringContaining('Nada foi gravado') })
+    expect((await getMuralData(AGENT, mural.id)).revision).toBe(1)
+  })
+
   it('operação inválida ou test falho não grava nada', async () => {
     const mural = await seedMural()
     await expect(updateMuralData(agentActor(), mural.id, [{ op: 'add', path: '/a', value: 1 }, { op: 'remove', path: '/naoexiste' }])).rejects.toMatchObject({ status: 400, code: 'MURAL_PATCH_INVALID', details: { operacao: 1 } })
@@ -176,6 +231,15 @@ describe('layout e informações', () => {
     expect((await getMural(AGENT, mural.id)).layout.html).toBe('<b>a</b><b>a</b><i>$&y</i>')
     const all = await editMuralLayout(agentActor(), mural.id, { parte: 'html', procurar: '<b>a</b>', substituir: '', todas: true })
     expect(all.replaced).toBe(2)
+  })
+
+  it('renomeação que perde a corrida para outra com o mesmo nome recebe MURAL_NAME_TAKEN pelo índice único', async () => {
+    const a = await seedMural()
+    const b = await createMural(agentActor(), { nome: 'Outro' })
+    const results = await Promise.allSettled([updateMuralInfo(agentActor(), a.id, { nome: 'Quadro' }), updateMuralInfo(agentActor(), b.id, { nome: 'quadro' })])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ status: 409, code: 'MURAL_NAME_TAKEN' })
+    expect(holder.murals.docs.filter((doc) => doc.nameKey === 'quadro')).toHaveLength(1)
   })
 
   it('renomear publica meta e recusa nome de outro mural', async () => {

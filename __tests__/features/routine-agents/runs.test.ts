@@ -26,8 +26,13 @@ const holder = vi.hoisted(() => ({
   watchSettled: vi.fn(async (...args: unknown[]) => void args),
   /** Catálogo dos murais do agente (OPE-255). */
   muralCatalog: [] as { id: string; name: string; description: string }[],
+  muralCalls: [] as { fn: string; args: unknown[] }[],
 }))
-vi.mock('@/features/routine-agents/server/murals/service', () => ({ muralCatalog: async () => holder.muralCatalog }))
+vi.mock('@/features/routine-agents/server/murals/service', () => ({
+  muralCatalog: async () => holder.muralCatalog,
+  getMuralData: async (...args: unknown[]) => (holder.muralCalls.push({ fn: 'getMuralData', args }), { data: { colunas: [] }, revision: 7 }),
+  updateMuralData: async (...args: unknown[]) => (holder.muralCalls.push({ fn: 'updateMuralData', args }), { data: {}, revision: 8, applied: 1 }),
+}))
 vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchRoutineRunSettled: holder.watchSettled }))
 vi.mock('@/features/opex-agent/server/skills/service', () => ({
   existingSkillNames: async (names: string[]) => new Set(names.filter((name) => holder.opexSkills.some((skill) => skill.name === name))),
@@ -922,6 +927,38 @@ describe('murais na execução (OPE-255)', () => {
     expect(opex).toContain('update_mural_data')
     expect(opencode).toContain('rotina_x_update_mural_data')
     holder.muralCatalog = []
+  })
+
+  it('motor OpenCode: o MCP da execução lista as ferramentas de mural do turno e executa leitura e escrita pelo transporte', async () => {
+    const { handleRoutineRunMcpRequest } = await import('@/features/routine-agents/server/mcp')
+    const { hashMcpSecret } = await import('@/features/routine-agents/server/engines/opencode')
+    holder.muralCalls = []
+    const mural = 'c'.repeat(24)
+    let listed: string[] = []
+    const results: string[] = []
+    holder.engine = async (input) => {
+      const runId = (input.activation as unknown as { runId: string }).runId
+      run(runId).mcp = { secretHash: hashMcpSecret('segredo-da-execucao') }
+      const rpc = async (body: unknown) =>
+        (await (await handleRoutineRunMcpRequest(runId, new Request(`http://app/api/routine-agents/mcp/${runId}`, { method: 'POST', headers: { authorization: 'Bearer segredo-da-execucao' }, body: JSON.stringify(body) }))).json()) as {
+          result: { tools?: { name: string }[]; content?: { text: string }[] }
+        }
+      listed = ((await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools ?? []).map((tool) => tool.name)
+      results.push((await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'read_mural_data', arguments: { mural } } })).result.content![0]!.text)
+      results.push((await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'update_mural_data', arguments: { mural, operacoes: [{ op: 'add', path: '/colunas/-', value: { id: 'nova' } }] } } })).result.content![0]!.text)
+      await rpc({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'finish', arguments: { report: 'Feito' } } })
+      return { error: null, text: '' }
+    }
+    const agent = seedAgent({ slug: 'mural-opencode', engine: 'opencode', opencode: { model: 'a/b', variant: null, agent: null, enabledMcps: [] } })
+    const { runId } = await triggerRoutineRun(String(agent._id), { origin: 'manual' }, 'local')
+    await flush()
+    for (const name of ['list_murals', 'create_mural', 'read_mural_data', 'update_mural_data', 'write_mural_layout', 'edit_mural_layout', 'read_mural_errors']) expect(listed).toContain(name)
+    expect(JSON.parse(results[0]!)).toMatchObject({ revisao: 7, valor: { colunas: [] } })
+    expect(JSON.parse(results[1]!)).toEqual({ revisao: 8, aplicadas: 1 })
+    expect(holder.muralCalls.map((call) => call.fn)).toEqual(['getMuralData', 'updateMuralData'])
+    // Escrita como o agente desta execução.
+    expect(holder.muralCalls[1]!.args[0]).toMatchObject({ kind: 'agent', agentId: String(agent._id), slug: 'mural-opencode', runId })
+    expect(run(runId).status).toBe('completed')
   })
 })
 

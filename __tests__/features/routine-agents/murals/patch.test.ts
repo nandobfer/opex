@@ -81,6 +81,46 @@ describe('applyMuralPatch', () => {
     expect(() => applyMuralPatch(board(), [{ op: 'add', path: '/x', value: undefined }])).toThrow(/falta `value`/)
   })
 
+  it('orçamento de tamanho: cópias que dobram a cada passo param no primeiro estouro, antes de materializar, sem mexer no original', () => {
+    const original: MuralJson = { lista: [{ texto: 'x'.repeat(1_000) }] }
+    const snapshot = JSON.stringify(original)
+    // Cada cópia leva a coleção inteira, inclusive as cópias anteriores: sem orçamento, 2^60 itens.
+    const ops = Array.from({ length: 60 }, () => ({ op: 'copy' as const, from: '/lista', path: '/lista/-' }))
+    const started = Date.now()
+    let error: unknown
+    try {
+      applyMuralPatch(original, ops, { maxSize: 64 * 1024 })
+    } catch (caught) {
+      error = caught
+    }
+    expect(error).toBeInstanceOf(MuralPatchError)
+    expect((error as MuralPatchError).code).toBe('MURAL_DATA_TOO_LARGE')
+    expect((error as Error).message).toContain('64 KB')
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(JSON.stringify(original)).toBe(snapshot)
+  })
+
+  it('o orçamento padrão é o limite dos dados do mural, e remover devolve espaço', () => {
+    const big = 'x'.repeat(300 * 1024)
+    expect(() => applyMuralPatch({}, [{ op: 'add', path: '/a', value: big }, { op: 'copy', from: '/a', path: '/b' }])).toThrow(expect.objectContaining({ code: 'MURAL_DATA_TOO_LARGE', index: 1 }))
+    expect(Object.keys(applyMuralPatch({}, [{ op: 'add', path: '/a', value: big }, { op: 'remove', path: '/a' }, { op: 'add', path: '/b', value: big }]) as object)).toEqual(['b'])
+  })
+
+  it('a chave JSON `__proto__` vira propriedade própria: grava, relê, serializa e não polui o protótipo', () => {
+    const next = applyMuralPatch({ registros: {} }, [{ op: 'add', path: '/registros/__proto__', value: { id: 'r1' } }])
+    expect(getAtPointer(next, '/registros/__proto__')).toEqual({ id: 'r1' })
+    expect(JSON.parse(JSON.stringify(next))).toEqual(JSON.parse('{"registros":{"__proto__":{"id":"r1"}}}'))
+    expect(JSON.stringify(next)).toBe('{"registros":{"__proto__":{"id":"r1"}}}')
+    expect(({} as Record<string, unknown>).id).toBeUndefined()
+    const replaced = applyMuralPatch(JSON.parse('{"__proto__":1}') as MuralJson, [{ op: 'replace', path: '/__proto__', value: 2 }])
+    expect(JSON.stringify(replaced)).toBe('{"__proto__":2}')
+  })
+
+  it('o seletor [campo=valor] exige propriedade própria (não casa com herdadas)', () => {
+    expect(() => applyMuralPatch({ lista: [{}] }, [{ op: 'remove', path: '/lista/[constructor=function Object() { [native code] }]' }])).toThrow(/nenhum item/)
+    expect(() => applyMuralPatch({ lista: [{ a: 1 }] }, [{ op: 'remove', path: '/lista/[toString=x]' }])).toThrow(/nenhum item/)
+  })
+
   it('ponteiros com ~1 e ~0 escapados', () => {
     const next = applyMuralPatch({}, [{ op: 'add', path: '/a~1b', value: 1 }, { op: 'add', path: '/c~0d', value: 2 }])
     expect(next).toEqual({ 'a/b': 1, 'c~d': 2 })

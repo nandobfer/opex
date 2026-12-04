@@ -113,4 +113,16 @@ describe('compileUtilityCss com preflight (murais, OPE-255)', () => {
     expect(plugin).toContain('.bg-card')
     expect(plugin).not.toContain('@layer base')
   })
+
+  it('classe com valor arbitrário e delimitadores internos chega inteira ao compilador e gera a regra', async () => {
+    const html = '<div class="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-3"></div>'
+    const js = 'el.className = `w-[calc(100%-2rem)] ${x}`'
+    const candidates = extractTextCandidates(js, extractTextCandidates(html))
+    expect([...candidates]).toEqual(expect.arrayContaining(['grid-cols-[repeat(3,minmax(0,1fr))]', 'w-[calc(100%-2rem)]', 'gap-3']))
+    const css = await compileUtilityCss([...candidates], { preflight: true })
+    expect(css).toContain('repeat(3,minmax(0,1fr))')
+    expect(css).toContain('calc(100% - 2rem)')
+    // A extração dos plugins segue achando as classes dentro de código.
+    expect(extractClassCandidates([{ path: 'client/a.tsx', content: 'cn("text-sm",{x:1})' }])).toEqual(expect.arrayContaining(['text-sm']))
+  })
 })

@@ -176,78 +176,169 @@ describe('estados da aba do mural', () => {
 })
 
 describe('ponte com o iframe', () => {
+  const initial = { data: { colunas: [{ id: 'enviada', cards: [{ id: 'c1' }] }, { id: 'entrevista', cards: [] }] }, revision: 2 }
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+  /** Monta o mural e simula o documento do iframe: `ready` pela janela, depois tudo pela porta recebida no `connect`. */
   const mount = () => {
-    client.setQueryData(routineKeys.muralData(AGENT, M1), { data: { colunas: [{ id: 'enviada', cards: [{ id: 'c1' }] }, { id: 'entrevista', cards: [] }] }, revision: 2 })
+    client.setQueryData(routineKeys.muralData(AGENT, M1), initial)
     const view = render(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={client.getQueryData(routineKeys.muralData(AGENT, M1))} />))
     const frame = screen.getByTestId('mural-frame') as HTMLIFrameElement
     const token = /var TOKEN = "([^"]+)"/.exec(frame.getAttribute('srcdoc') ?? '')![1]!
     const target = frame.contentWindow!
-    const sent: Record<string, unknown>[] = []
-    vi.spyOn(target, 'postMessage').mockImplementation((message: unknown) => void sent.push(message as Record<string, unknown>))
-    const fromFrame = (data: Record<string, unknown>, source: unknown = target) =>
+    const viaWindow: Record<string, unknown>[] = []
+    const viaPort: Record<string, unknown>[] = []
+    let port: MessagePort | null = null
+    vi.spyOn(target, 'postMessage').mockImplementation(((message: Record<string, unknown>, _origin: string, transfer?: MessagePort[]) => {
+      viaWindow.push(message)
+      if (message.type === 'connect' && transfer?.[0]) {
+        port = transfer[0]
+        port.onmessage = (event) => void viaPort.push(event.data as Record<string, unknown>)
+      }
+    }) as never)
+    const fromWindow = (data: Record<string, unknown>, source: unknown = target) =>
       act(() => {
         window.dispatchEvent(new MessageEvent('message', { data: { token, ...data }, origin: 'null', source: source as MessageEventSource }))
       })
-    return { view, token, sent, fromFrame }
+    const fromFrame = async (data: Record<string, unknown>) => {
+      port!.postMessage({ token, ...data })
+      await act(tick)
+    }
+    const ready = async () => {
+      fromWindow({ type: 'ready' })
+      await act(tick)
+    }
+    return { view, frame, token, viaWindow, viaPort, fromWindow, fromFrame, ready }
   }
 
-  it('no ready entrega os dados com o token; mensagem de outra janela é ignorada', async () => {
-    const { sent, fromFrame, token } = mount()
-    fromFrame({ type: 'ready' }, window)
-    expect(sent).toEqual([])
-    fromFrame({ type: 'ready' })
-    expect(sent[0]).toMatchObject({ type: 'data', token, revision: 2, source: 'init' })
+  it('no ready entrega a porta (connect) e, por ela, os dados; nada de dados pela janela; outra janela é ignorada', async () => {
+    const { viaWindow, viaPort, fromWindow, ready, token } = mount()
+    fromWindow({ type: 'ready' }, window)
+    expect(viaWindow).toEqual([])
+    await ready()
+    expect(viaWindow).toEqual([{ type: 'connect', token }])
+    expect(viaPort[0]).toMatchObject({ type: 'data', token, revision: 2, source: 'init', data: initial.data })
   })
 
-  it('interação do dono: aplica na hora (otimista) e, se a gravação falhar, reverte com os dados atuais e toast', async () => {
-    const { sent, fromFrame } = mount()
-    fromFrame({ type: 'ready' })
+  it('interativo: aplica na hora (otimista) e, se a gravação falhar, reverte com os dados relidos e toast', async () => {
+    const { viaPort, fromFrame, ready } = mount()
+    await ready()
     mocks.postOps.mockRejectedValueOnce({ response: { data: { error: { message: 'O mural mudou' } } } })
     mocks.fetchData.mockResolvedValueOnce({ data: { colunas: [{ id: 'enviada', cards: [{ id: 'c1' }] }] }, revision: 5 })
-    fromFrame({ type: 'update', requestId: '1', ops: [{ op: 'move', from: '/colunas/[id=enviada]/cards/[id=c1]', path: '/colunas/[id=entrevista]/cards/-' }] })
-    expect(sent[1]).toMatchObject({ type: 'data', source: 'owner', data: { colunas: [{ id: 'enviada', cards: [] }, { id: 'entrevista', cards: [{ id: 'c1' }] }] } })
-    await waitFor(() => expect(sent.some((message) => message.source === 'rollback')).toBe(true))
-    expect(sent.find((message) => message.source === 'rollback')).toMatchObject({ revision: 5 })
-    expect(sent.find((message) => message.type === 'result')).toMatchObject({ requestId: '1', result: { ok: false } })
+    await fromFrame({ type: 'update', requestId: '1', ops: [{ op: 'move', from: '/colunas/[id=enviada]/cards/[id=c1]', path: '/colunas/[id=entrevista]/cards/-' }] })
+    expect(viaPort[1]).toMatchObject({ type: 'data', source: 'owner', data: { colunas: [{ id: 'enviada', cards: [] }, { id: 'entrevista', cards: [{ id: 'c1' }] }] } })
+    await waitFor(() => expect(viaPort.some((message) => message.source === 'rollback')).toBe(true))
+    expect(viaPort.find((message) => message.source === 'rollback')).toMatchObject({ revision: 5 })
+    expect(viaPort.find((message) => message.type === 'result')).toMatchObject({ requestId: '1', result: { ok: false } })
+    expect(client.getQueryData(routineKeys.muralData(AGENT, M1))).toMatchObject({ revision: 5 })
     expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining('Não foi possível salvar a alteração no mural'))
   })
 
-  it('gravação aceita responde ok com a revisão nova e o cache fica com os dados do servidor', async () => {
-    const { sent, fromFrame } = mount()
-    fromFrame({ type: 'ready' })
-    mocks.postOps.mockResolvedValueOnce({ data: { colunas: [] }, revision: 3 })
-    fromFrame({ type: 'update', requestId: '7', ops: [{ op: 'replace', path: '/colunas', value: [] }] })
-    await waitFor(() => expect(sent.find((message) => message.type === 'result')).toMatchObject({ requestId: '7', result: { ok: true, revision: 3 } }))
-    expect(client.getQueryData(routineKeys.muralData(AGENT, M1))).toEqual({ data: { colunas: [] }, revision: 3 })
-    expect(mocks.postOps).toHaveBeenCalledWith(AGENT, M1, [{ op: 'replace', path: '/colunas', value: [] }])
+  it('falha da gravação E da releitura: o iframe e o cache voltam ao último estado confirmado', async () => {
+    const { viaPort, fromFrame, ready } = mount()
+    await ready()
+    mocks.postOps.mockRejectedValueOnce(new Error('rede'))
+    mocks.fetchData.mockRejectedValueOnce(new Error('rede'))
+    await fromFrame({ type: 'update', requestId: '1', ops: [{ op: 'replace', path: '/colunas', value: [] }] })
+    await waitFor(() => expect(viaPort.some((message) => message.source === 'rollback')).toBe(true))
+    expect(viaPort.find((message) => message.source === 'rollback')).toMatchObject({ data: initial.data, revision: 2 })
+    expect(client.getQueryData(routineKeys.muralData(AGENT, M1))).toEqual(initial)
+  })
+
+  it('gravações do dono saem uma de cada vez, na ordem; o iframe termina com os dados e a revisão do servidor', async () => {
+    const { viaPort, fromFrame, ready } = mount()
+    await ready()
+    let finishA!: (value: unknown) => void
+    mocks.postOps.mockImplementationOnce(() => new Promise((resolve) => (finishA = resolve)))
+    mocks.postOps.mockResolvedValueOnce({ data: { campo: 'B' }, revision: 4 })
+    await fromFrame({ type: 'update', requestId: 'A', ops: [{ op: 'replace', path: '', value: { campo: 'A' } }] })
+    await fromFrame({ type: 'update', requestId: 'B', ops: [{ op: 'replace', path: '', value: { campo: 'B' } }] })
+    // B ainda não foi enviado: espera A responder.
+    expect(mocks.postOps).toHaveBeenCalledTimes(1)
+    expect(viaPort.at(-1)).toMatchObject({ source: 'owner', data: { campo: 'B' }, revision: 2 })
+    await act(async () => {
+      finishA({ data: { campo: 'A' }, revision: 3 })
+      await tick()
+    })
+    await waitFor(() => expect(viaPort.filter((message) => message.type === 'result')).toHaveLength(2))
+    expect(mocks.postOps.mock.calls.map((call) => call[2])).toEqual([[{ op: 'replace', path: '', value: { campo: 'A' } }], [{ op: 'replace', path: '', value: { campo: 'B' } }]])
+    expect(viaPort.filter((message) => message.type === 'result').map((message) => message.requestId)).toEqual(['A', 'B'])
+    // A última vista enviada é a confirmada (B, revisão 4): a revisão do SDK avança mesmo com os dados iguais aos otimistas.
+    expect(viaPort.filter((message) => message.type === 'data').at(-1)).toMatchObject({ data: { campo: 'B' }, revision: 4 })
+    expect(client.getQueryData(routineKeys.muralData(AGENT, M1))).toEqual({ data: { campo: 'B' }, revision: 4 })
+  })
+
+  it('operações fora do contrato são respondidas com erro pelo requestId (a Promise do SDK não fica pendurada)', async () => {
+    const { viaPort, fromFrame, ready } = mount()
+    await ready()
+    await fromFrame({ type: 'update', requestId: '9', ops: [] })
+    await waitFor(() => expect(viaPort.find((message) => message.type === 'result')).toMatchObject({ requestId: '9', result: { ok: false, error: expect.stringContaining('Operações inválidas') } }))
+    await fromFrame({ type: 'update', requestId: '10', ops: [{ op: 'remove', path: '/naoexiste' }] })
+    await waitFor(() => expect(viaPort.find((message) => message.requestId === '10')).toMatchObject({ result: { ok: false } }))
+    expect(mocks.postOps).not.toHaveBeenCalled()
+  })
+
+  it('o iframe navega com uma gravação pendente: a resposta não é entregue ao documento que tomou o lugar do mural', async () => {
+    const { viaPort, viaWindow, fromFrame, ready, frame } = mount()
+    await ready()
+    let finish!: (value: unknown) => void
+    mocks.postOps.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    await fromFrame({ type: 'update', requestId: 'p', ops: [{ op: 'replace', path: '/colunas', value: [] }] })
+    const before = viaPort.length
+    const windowBefore = viaWindow.length
+    // Primeiro load (o srcdoc) e um segundo: o mural saiu da própria página.
+    fireEvent.load(frame)
+    fireEvent.load(frame)
+    await act(async () => {
+      finish({ data: { colunas: [] }, revision: 3 })
+      await tick()
+    })
+    expect(viaPort.length).toBe(before)
+    expect(viaWindow.length).toBe(windowBefore)
   })
 
   it('erro do layout: aviso na aba e relato só com a tela e a aba deste mural', async () => {
     window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}?aba=mural-${M1}`)
-    const { fromFrame, view } = mount()
-    fromFrame({ type: 'error', kind: 'error', message: 'x is not defined', line: 3, column: 2 })
+    const { fromFrame, view, ready } = mount()
+    await ready()
+    await fromFrame({ type: 'error', kind: 'error', message: 'x is not defined', line: 3, column: 2 })
     expect(screen.getByTestId('mural-error-notice').textContent).toContain('x is not defined')
     expect(mocks.postError).toHaveBeenCalledTimes(1)
     expect(mocks.postError).toHaveBeenCalledWith(AGENT, M1, expect.objectContaining({ message: 'x is not defined', line: 3, layoutRevision: 1 }))
     // Fora da tela do mural (rota trocada, componente ainda montado): nenhum relato.
     window.history.replaceState(null, '', '/tarefas')
     view.rerender(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={undefined} />))
-    fromFrame({ type: 'error', kind: 'error', message: 'outro erro', line: 1, column: 1 })
+    await fromFrame({ type: 'error', kind: 'error', message: 'outro erro', line: 1, column: 1 })
     expect(mocks.postError).toHaveBeenCalledTimes(1)
     // Mesma página, mas a aba já é outra (o mural ainda montado na saída animada): nenhum relato.
     window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}?aba=execucoes`)
-    fromFrame({ type: 'error', kind: 'error', message: 'na transição', line: 1, column: 1 })
+    await fromFrame({ type: 'error', kind: 'error', message: 'na transição', line: 1, column: 1 })
     expect(mocks.postError).toHaveBeenCalledTimes(1)
     // De volta à tela do mural, o relato legítimo volta a sair.
     window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}?aba=mural-${M1}`)
-    view.rerender(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={undefined} />))
-    fromFrame({ type: 'error', kind: 'error', message: 'terceiro erro', line: 1, column: 1 })
+    await fromFrame({ type: 'error', kind: 'error', message: 'terceiro erro', line: 1, column: 1 })
     expect(mocks.postError).toHaveBeenCalledTimes(2)
   })
 
-  it('resize ajusta a altura do iframe ao conteúdo', () => {
-    const { fromFrame } = mount()
-    fromFrame({ type: 'resize', height: 2400 })
+  it('resize ajusta a altura do iframe ao conteúdo', async () => {
+    const { fromFrame, ready } = mount()
+    await ready()
+    await fromFrame({ type: 'resize', height: 2400 })
     expect((screen.getByTestId('mural-frame') as HTMLIFrameElement).style.height).toBe('2400px')
+  })
+})
+
+describe('cabeçalho ao vivo', () => {
+  it('renomear ou gravar dados atualiza o cabeçalho e o título pela lista, sem recarregar o iframe', () => {
+    mocks.murals = [summary(M1, 'Candidaturas')]
+    const props = { agentId: AGENT, muralId: M1, chatDisabledReason: null, runDisabledReason: null, onOpenChat: vi.fn(), onGoOverview: vi.fn() }
+    const view = render(wrap(<RoutineMuralTab {...props} />))
+    const srcdoc = screen.getByTestId('mural-frame').getAttribute('srcdoc')
+    mocks.murals = [summary(M1, 'Quadro novo', { lastChange: { part: 'data', by: { kind: 'owner' }, at: new Date().toISOString() } })]
+    view.rerender(wrap(<RoutineMuralTab {...props} />))
+    expect(screen.getByTestId('mural-header').textContent).toContain('Quadro novo')
+    expect(screen.getByTestId('mural-header').textContent).toContain('Atualizado por você')
+    expect(screen.getByTestId('mural-frame').getAttribute('title')).toBe('Mural Quadro novo')
+    expect(screen.getByTestId('mural-frame').getAttribute('srcdoc')).toBe(srcdoc)
   })
 })

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { memoryModel, type MemoryModel } from '../../../helpers/memory-model'
+import { muralSlotModel } from '../../../helpers/mural-slots'
 
 /**
  * Ferramentas de mural do agente rotineiro (OPE-255): catálogo (sem exclusão), leitura grande vira resumo, leitura
@@ -10,6 +11,7 @@ const holder = vi.hoisted(() => ({
   murals: null as unknown as MemoryModel,
   errors: null as unknown as MemoryModel,
   agents: null as unknown as MemoryModel,
+  slots: null as unknown as ReturnType<typeof muralSlotModel>,
   audit: [] as { depois?: Record<string, unknown> }[],
 }))
 
@@ -21,6 +23,9 @@ vi.mock('@/lib/db/models/RoutineMural', () => ({
   },
   get RoutineMuralError() {
     return holder.errors
+  },
+  get RoutineMuralSlot() {
+    return holder.slots
   },
 }))
 vi.mock('@/lib/db/models/RoutineAgent', () => ({
@@ -43,6 +48,7 @@ const call = async (name: string, input: unknown, extra: { sessionId?: string } 
 
 beforeEach(() => {
   holder.murals = memoryModel()
+  holder.slots = muralSlotModel()
   holder.errors = memoryModel()
   holder.agents = memoryModel()
   holder.audit = []

@@ -6,7 +6,7 @@ import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { AvailabilityNotice } from "@/components/feedback/AvailabilityNotice"
 import { apiErrorMessage } from "@/lib/api"
-import { isNotFound, useRoutineMural, useRoutineMuralData } from "../../hooks/useRoutineMurals"
+import { isNotFound, useRoutineMural, useRoutineMuralData, useRoutineMurals } from "../../hooks/useRoutineMurals"
 import { RunNowDialog } from "../runs/RunNowDialog"
 import { MuralFrame } from "./MuralFrame"
 import { MuralHeader } from "./MuralHeader"
@@ -30,6 +30,9 @@ interface RoutineMuralTabProps {
 export function RoutineMuralTab({ agentId, muralId, chatDisabledReason, runDisabledReason, onOpenChat, onGoOverview }: RoutineMuralTabProps) {
     const detail = useRoutineMural(agentId, muralId)
     const data = useRoutineMuralData(agentId, muralId)
+    // Cabeçalho e título pelos metadados da lista, que o tempo real relê em toda gravação (nome, descrição e quem
+    // alterou por último); o detalhe só é relido quando o layout muda, para o iframe não recarregar à toa.
+    const summary = useRoutineMurals(agentId).data?.find((item) => item.id === muralId)
     if (detail.isLoading || (data.isLoading && !detail.isError)) return <RoutineMuralTabSkeleton />
     if (isNotFound(detail.error) || isNotFound(data.error))
         return (
@@ -51,7 +54,7 @@ export function RoutineMuralTab({ agentId, muralId, chatDisabledReason, runDisab
     const mural = detail.data
     return (
         <Card className={MURAL_CARD} data-testid="mural-card" data-mural={mural.id}>
-            <MuralHeader mural={mural} />
+            <MuralHeader mural={summary ?? mural} />
             {mural.layoutEmpty ? (
                 <EmptyState
                     icon={LayoutDashboard}
@@ -69,7 +72,7 @@ export function RoutineMuralTab({ agentId, muralId, chatDisabledReason, runDisab
                             <AvailabilityNotice reason={mural.cssWarning} />
                         </div>
                     )}
-                    <MuralFrame agentId={agentId} detail={mural} data={data.data} />
+                    <MuralFrame agentId={agentId} detail={mural} data={data.data} name={summary?.name ?? mural.name} />
                 </>
             )}
         </Card>

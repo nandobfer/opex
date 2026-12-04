@@ -49,7 +49,23 @@ const RoutineMuralSchema = new Schema<IRoutineMural>(
     { collection: "routine_murals", versionKey: false, timestamps: true },
 )
 RoutineMuralSchema.index({ agentIds: 1, order: 1 })
-RoutineMuralSchema.index({ agentIds: 1, nameKey: 1 })
+// Nome único por agente garantido no banco (criações e renomeações concorrentes, inclusive entre instâncias).
+RoutineMuralSchema.index({ agentIds: 1, nameKey: 1 }, { unique: true })
+
+/**
+ * Vagas e ordem dos murais de um agente (`routine_mural_slots`, um documento por agente): a reserva atômica de uma
+ * vaga (`count` < limite) e da posição (`seq`) vale entre processos e instâncias (a prévia usa o mesmo banco).
+ */
+export interface IRoutineMuralSlot {
+    _id: Types.ObjectId | string
+    count: number
+    seq: number
+}
+
+const RoutineMuralSlotSchema = new Schema<IRoutineMuralSlot>(
+    { _id: { type: Schema.Types.ObjectId, required: true }, count: { type: Number, default: 0 }, seq: { type: Number, default: 0 } },
+    { collection: "routine_mural_slots", versionKey: false },
+)
 
 export interface IRoutineMuralError {
     muralId: Types.ObjectId
@@ -89,4 +105,5 @@ RoutineMuralErrorSchema.index({ muralId: 1, lastAt: -1 })
 RoutineMuralErrorSchema.index({ lastAt: 1 }, { expireAfterSeconds: MURAL_ERROR_TTL_SECONDS })
 
 export const RoutineMural: Model<IRoutineMural> = (models.RoutineMural as Model<IRoutineMural>) ?? model<IRoutineMural>("RoutineMural", RoutineMuralSchema)
+export const RoutineMuralSlot: Model<IRoutineMuralSlot> = (models.RoutineMuralSlot as Model<IRoutineMuralSlot>) ?? model<IRoutineMuralSlot>("RoutineMuralSlot", RoutineMuralSlotSchema)
 export const RoutineMuralError: Model<IRoutineMuralError> = (models.RoutineMuralError as Model<IRoutineMuralError>) ?? model<IRoutineMuralError>("RoutineMuralError", RoutineMuralErrorSchema)

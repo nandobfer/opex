@@ -8,19 +8,32 @@ import { apiErrorMessage } from "@/lib/api"
 import { routineKeys } from "../../hooks/keys"
 import { fetchMuralData, postMuralError, postMuralOps } from "../../hooks/useRoutineMurals"
 import { buildMuralDocument } from "../../murals/document"
-import { isOpenableUrl, parseBridgeMessage, shouldReportMuralError, type MuralParentMessage } from "../../murals/bridge"
-import { applyMuralPatch, jsonEqual, type MuralJson, type MuralPatchOp } from "../../murals/patch"
+import { isOpenableUrl, parseBridgeMessage, parseBridgePayload, shouldReportMuralError, type MuralConnectMessage, type MuralParentMessage } from "../../murals/bridge"
+import { applyMuralPatch, type MuralJson, type MuralPatchOp } from "../../murals/patch"
+import type { MuralBridgeMessage } from "../../murals/schemas"
 import { readThemeVars, type MuralThemeVars } from "../../murals/theme-tokens"
 import type { MuralDataDto, MuralDetailDto } from "../../murals/types"
 
 /**
  * Ponte da página com o iframe de um mural (OPE-255). Monta o `srcdoc` (refeito só quando o layout ou o CSS mudam,
- * com um token novo por carregamento), entrega os dados ao SDK (`init` no `ready` e, depois, cada revisão nova sem
- * recarregar), grava as interações do dono com resposta otimista (reverte com `rollback` + toast na falha) e relata os
- * erros do layout só com a tela e a aba deste mural abertas (`shouldReportMuralError`).
+ * com um token novo por carregamento). O `ready` chega pela janela; a resposta é uma `MessagePort` (`connect`) e, dali
+ * em diante, dados e respostas vão SÓ pela porta, que pertence ao documento original e é fechada na troca de layout e
+ * na desmontagem: um documento que tome o lugar do mural não recebe nada.
+ *
+ * Estado: o cache guarda só os dados CONFIRMADOS pelo servidor; as interações do dono ficam numa fila e são gravadas
+ * uma de cada vez, na ordem. O iframe vê `confirmados + pendentes` (resposta otimista) com a revisão confirmada; cada
+ * resposta (sucesso, falha com releitura ou falha da releitura) reconcilia o iframe com esse estado. Erros do layout
+ * são relatados só com a tela e a aba deste mural abertas (`shouldReportMuralError`).
  */
 
 const newToken = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`)
+
+type Source = "init" | "agent" | "owner" | "rollback"
+type Reply = { ok: true; revision: number } | { ok: false; error: string }
+interface PendingWrite {
+    requestId: string
+    ops: MuralPatchOp[]
+}
 
 export interface MuralBridgeInput {
     agentId: string
@@ -30,20 +43,37 @@ export interface MuralBridgeInput {
     containerRef: RefObject<HTMLElement | null>
 }
 
+/** Os dados que o iframe deve mostrar: os confirmados com as gravações pendentes por cima (as que não aplicam ficam de fora). */
+export function muralView(confirmed: MuralDataDto, pending: readonly { ops: MuralPatchOp[] }[]): MuralDataDto {
+    let data = confirmed.data as MuralJson
+    for (const write of pending) {
+        try {
+            data = applyMuralPatch(data, write.ops)
+        } catch {
+            // O servidor recusará esta gravação; a vista segue sem ela.
+        }
+    }
+    return { data, revision: confirmed.revision }
+}
+
 export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBridgeInput) {
     const queryClient = useQueryClient()
     const pathname = usePathname()
     const muralId = detail.id
     const dataKey = useMemo(() => routineKeys.muralData(agentId, muralId), [agentId, muralId])
     const iframeRef = useRef<HTMLIFrameElement>(null)
+    const portRef = useRef<MessagePort | null>(null)
     const [themeVars, setThemeVars] = useState<MuralThemeVars | null>(null)
     const [reloads, setReloads] = useState(0)
     // Pronto e erro valem para o carregamento (token) em que aconteceram: um documento novo começa limpo.
     const [readyToken, setReadyToken] = useState<string | null>(null)
     const [contentHeight, setContentHeight] = useState<number | null>(null)
     const [layoutError, setLayoutError] = useState<{ token: string; message: string } | null>(null)
-    const [pending, setPending] = useState(0)
-    const sentRevision = useRef(-1)
+    const [queued, setQueued] = useState(0)
+    const confirmed = useRef<MuralDataDto | null>(null)
+    const queue = useRef<PendingWrite[]>([])
+    const draining = useRef(false)
+    const lastSent = useRef<{ revision: number; json: string } | null>(null)
     const loads = useRef(0)
 
     useLayoutEffect(() => {
@@ -63,27 +93,99 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
 
     const ready = token !== null && readyToken === token
 
+    // A porta e o que foi enviado valem para um carregamento: na troca do documento (ou na desmontagem), a porta fecha.
     useEffect(() => {
-        sentRevision.current = -1
         loads.current = 0
+        lastSent.current = null
+        return () => {
+            portRef.current?.close()
+            portRef.current = null
+        }
     }, [srcDoc])
 
-    const post = useCallback((message: MuralParentMessage) => iframeRef.current?.contentWindow?.postMessage(message, "*"), [])
+    const post = useCallback((message: MuralParentMessage) => portRef.current?.postMessage(message), [])
 
-    const sendData = useCallback(
-        (value: MuralDataDto, source: "init" | "agent" | "owner" | "rollback") => {
-            if (!token) return
-            sentRevision.current = Math.max(sentRevision.current, value.revision)
-            post({ type: "data", token, data: value.data, revision: value.revision, source })
+    /** Envia ao iframe a vista atual (confirmados + pendentes) se ela mudou (dados ou revisão) desde o último envio. */
+    const syncView = useCallback(
+        (source: Source, force = false) => {
+            if (!token || !portRef.current || !confirmed.current) return
+            const view = muralView(confirmed.current, queue.current)
+            const json = JSON.stringify(view.data) ?? "null"
+            if (!force && lastSent.current && lastSent.current.revision === view.revision && lastSent.current.json === json) return
+            lastSent.current = { revision: view.revision, json }
+            post({ type: "data", token, data: view.data, revision: view.revision, source })
         },
         [post, token],
     )
 
-    // Revisão nova vinda do servidor (agente ou outra aba): entregue sem recarregar, depois das gravações pendentes.
+    const confirm = useCallback(
+        (value: MuralDataDto) => {
+            if (!confirmed.current || value.revision >= confirmed.current.revision) confirmed.current = value
+            queryClient.setQueryData<MuralDataDto>(dataKey, confirmed.current)
+        },
+        [dataKey, queryClient],
+    )
+
+    // Revisão nova do servidor (agente, outra aba): adotada sem recarregar, quando não há gravação do dono na fila.
     useEffect(() => {
-        if (!ready || !data || pending > 0 || data.revision <= sentRevision.current) return
-        sendData(data, "agent")
-    }, [data, pending, ready, sendData])
+        if (!data || queued > 0) return
+        if (!confirmed.current || data.revision > confirmed.current.revision) {
+            confirmed.current = data
+            syncView("agent")
+        }
+    }, [data, queued, syncView])
+
+    /** Grava a fila na ordem, uma de cada vez (respostas nunca chegam fora de ordem). */
+    const drain = useCallback(async () => {
+        if (draining.current || !token) return
+        draining.current = true
+        try {
+            while (queue.current.length) {
+                const write = queue.current[0]!
+                const reply = (result: Reply) => post({ type: "result", token, requestId: write.requestId, result })
+                try {
+                    const saved = await postMuralOps(agentId, muralId, write.ops)
+                    queue.current.shift()
+                    confirm(saved)
+                    reply({ ok: true, revision: saved.revision })
+                    syncView("agent")
+                } catch (error) {
+                    queue.current.shift()
+                    const message = apiErrorMessage(error, "Não foi possível salvar a alteração no mural.")
+                    toast.error(`Não foi possível salvar a alteração no mural: ${message}`)
+                    reply({ ok: false, error: message })
+                    try {
+                        confirm(await fetchMuralData(agentId, muralId))
+                    } catch {
+                        // Sem releitura: volta ao último estado confirmado.
+                    }
+                    syncView("rollback", true)
+                }
+            }
+        } finally {
+            draining.current = false
+            setQueued(queue.current.length)
+        }
+    }, [agentId, confirm, muralId, post, syncView, token])
+
+    const enqueue = useCallback(
+        (requestId: string, ops: MuralPatchOp[]) => {
+            if (!token) return
+            const reply = (result: Reply) => post({ type: "result", token, requestId, result })
+            if (!confirmed.current) return reply({ ok: false, error: "Os dados do mural ainda não carregaram." })
+            try {
+                // Confere contra a vista atual (com o orçamento de tamanho) antes de entrar na fila.
+                applyMuralPatch(muralView(confirmed.current, queue.current).data as MuralJson, ops)
+            } catch (error) {
+                return reply({ ok: false, error: error instanceof Error ? error.message : String(error) })
+            }
+            queue.current.push({ requestId, ops })
+            setQueued(queue.current.length)
+            syncView("owner")
+            void drain()
+        },
+        [drain, post, syncView, token],
+    )
 
     const reportError = useCallback(
         (report: { kind: "error" | "unhandledrejection"; message: string; source?: string | null; line?: number | null; column?: number | null; stack?: string | null }) => {
@@ -106,62 +208,21 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
         [agentId, detail.layoutRevision, muralId, pathname, token],
     )
 
-    const handleUpdate = useCallback(
-        async (requestId: string, ops: MuralPatchOp[]) => {
-            if (!token) return
-            const reply = (result: { ok: true; revision: number } | { ok: false; error: string }) => post({ type: "result", token, requestId, result })
-            const current = queryClient.getQueryData<MuralDataDto>(dataKey)
-            if (!current) return reply({ ok: false, error: "Os dados do mural ainda não carregaram." })
-            let optimistic: MuralJson
-            try {
-                optimistic = applyMuralPatch(current.data as MuralJson, ops)
-            } catch (error) {
-                return reply({ ok: false, error: error instanceof Error ? error.message : String(error) })
+    const handlePortMessage = useCallback(
+        (raw: unknown) => {
+            const inbound = parseBridgePayload(raw, token)
+            if (!inbound) return
+            if ("invalidUpdate" in inbound) {
+                if (token) post({ type: "result", token, requestId: inbound.invalidUpdate.requestId, result: { ok: false, error: inbound.invalidUpdate.error } })
+                return
             }
-            setPending((count) => count + 1)
-            queryClient.setQueryData<MuralDataDto>(dataKey, { data: optimistic, revision: current.revision })
-            post({ type: "data", token, data: optimistic, revision: current.revision, source: "owner" })
-            try {
-                const saved = await postMuralOps(agentId, muralId, ops)
-                queryClient.setQueryData<MuralDataDto>(dataKey, (previous) => (previous && previous.revision > saved.revision ? previous : saved))
-                if (!jsonEqual(saved.data, optimistic)) sendData(saved, "agent")
-                else sentRevision.current = Math.max(sentRevision.current, saved.revision)
-                reply({ ok: true, revision: saved.revision })
-            } catch (error) {
-                const message = apiErrorMessage(error, "Não foi possível salvar a alteração no mural.")
-                toast.error(`Não foi possível salvar a alteração no mural: ${message}`)
-                reply({ ok: false, error: message })
-                try {
-                    const fresh = await fetchMuralData(agentId, muralId)
-                    queryClient.setQueryData<MuralDataDto>(dataKey, fresh)
-                    post({ type: "data", token, data: fresh.data, revision: fresh.revision, source: "rollback" })
-                    sentRevision.current = Math.max(sentRevision.current, fresh.revision)
-                } catch {
-                    post({ type: "data", token, data: current.data, revision: current.revision, source: "rollback" })
-                }
-            } finally {
-                setPending((count) => Math.max(0, count - 1))
-            }
-        },
-        [agentId, dataKey, muralId, post, queryClient, sendData, token],
-    )
-
-    useEffect(() => {
-        const onMessage = (event: MessageEvent) => {
-            const message = parseBridgeMessage(event, { frameWindow: iframeRef.current?.contentWindow ?? null, token })
-            if (!message) return
+            const message: MuralBridgeMessage = inbound.message
             switch (message.type) {
-                case "ready": {
-                    setReadyToken(token)
-                    const value = queryClient.getQueryData<MuralDataDto>(dataKey)
-                    if (value) sendData(value, "init")
-                    break
-                }
                 case "resize":
                     setContentHeight(Math.ceil(message.height))
                     break
                 case "update":
-                    void handleUpdate(message.requestId, message.ops as MuralPatchOp[])
+                    enqueue(message.requestId, message.ops as MuralPatchOp[])
                     break
                 case "error":
                     reportError(message)
@@ -170,16 +231,42 @@ export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBri
                     if (isOpenableUrl(message.url)) window.open(message.url, "_blank", "noopener,noreferrer")
                     break
             }
+        },
+        [enqueue, post, reportError, token],
+    )
+    const handlePortRef = useRef(handlePortMessage)
+    useEffect(() => {
+        handlePortRef.current = handlePortMessage
+    }, [handlePortMessage])
+
+    // Só o `ready` vem pela janela: a resposta é a porta (transferida ao documento que avisou) e os dados iniciais.
+    useEffect(() => {
+        const onMessage = (event: MessageEvent) => {
+            const frameWindow = iframeRef.current?.contentWindow ?? null
+            const message = parseBridgeMessage(event, { frameWindow, token })
+            if (!message || message.type !== "ready" || !token || !frameWindow || portRef.current) return
+            const channel = new MessageChannel()
+            portRef.current = channel.port1
+            channel.port1.onmessage = (portEvent) => handlePortRef.current(portEvent.data)
+            const connect: MuralConnectMessage = { type: "connect", token }
+            frameWindow.postMessage(connect, "*", [channel.port2])
+            confirmed.current ??= queryClient.getQueryData<MuralDataDto>(dataKey) ?? null
+            setReadyToken(token)
+            syncView("init", true)
         }
         window.addEventListener("message", onMessage)
         return () => window.removeEventListener("message", onMessage)
-    }, [dataKey, handleUpdate, queryClient, reportError, sendData, token])
+    }, [dataKey, queryClient, syncView, token])
 
-    // O documento é `srcdoc`: um segundo `load` sem troca do documento é o mural saindo da própria página. A ponte
-    // daquele carregamento é cortada (token novo) e o documento é refeito.
+    // O documento é `srcdoc`: um segundo `load` sem troca do documento é o mural saindo da própria página. A porta
+    // daquele carregamento é fechada (o novo documento não recebe nada) e o documento é refeito com token novo.
     const onLoad = useCallback(() => {
         loads.current += 1
-        if (loads.current > 1) setReloads((count) => count + 1)
+        if (loads.current > 1) {
+            portRef.current?.close()
+            portRef.current = null
+            setReloads((count) => count + 1)
+        }
     }, [])
 
     return { iframeRef, srcDoc, ready, contentHeight, layoutError: layoutError && layoutError.token === token ? layoutError.message : null, onLoad }

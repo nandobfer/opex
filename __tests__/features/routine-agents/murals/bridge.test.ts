@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isOpenableUrl, parseBridgeMessage, shouldReportMuralError } from '@/features/routine-agents/murals/bridge'
+import { isOpenableUrl, parseBridgeMessage, parseBridgePayload, shouldReportMuralError } from '@/features/routine-agents/murals/bridge'
 import { isMuralTab, muralIdOfTab, muralTabLabel, muralTabValue } from '@/features/routine-agents/murals/tabs'
 
 /** Ponte do mural (OPE-255): só o iframe certo, com o token do carregamento e mensagens válidas. */
@@ -24,6 +24,14 @@ describe('parseBridgeMessage', () => {
     expect(parseBridgeMessage({ source: frame, origin: 'null', data: { ...ok, ops: [] } }, expected)).toBeNull()
     expect(parseBridgeMessage({ source: frame, origin: 'null', data: { type: 'fetch', token: 't1', url: '/api/x' } }, expected)).toBeNull()
     expect(parseBridgeMessage({ source: frame, origin: 'null', data: 'texto' }, expected)).toBeNull()
+  })
+
+  it('update autenticado com operações fora do contrato vira erro respondido pelo requestId; sem token válido, nada', () => {
+    expect(parseBridgePayload({ ...ok, ops: [] }, 't1')).toEqual({ invalidUpdate: { requestId: '1', error: expect.stringContaining('Operações inválidas') } })
+    expect(parseBridgePayload({ ...ok, ops: [{ op: 'add', path: 'x'.repeat(2_000), value: 1 }] }, 't1')).toMatchObject({ invalidUpdate: { requestId: '1' } })
+    expect(parseBridgePayload({ ...ok, token: 't0', ops: [] }, 't1')).toBeNull()
+    expect(parseBridgePayload({ ...ok, ops: [] }, null)).toBeNull()
+    expect(parseBridgePayload(ok, 't1')).toMatchObject({ message: { type: 'update', requestId: '1' } })
   })
 
   it('só abre links http(s)', () => {

@@ -5,7 +5,7 @@ import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { RoutineAgent } from "@/lib/db/models/RoutineAgent"
-import { RoutineMural, RoutineMuralError, type IRoutineMural, type IRoutineMuralError, type MuralAuthor } from "@/lib/db/models/RoutineMural"
+import { RoutineMural, RoutineMuralError, RoutineMuralSlot, type IRoutineMural, type IRoutineMuralError, type MuralAuthor } from "@/lib/db/models/RoutineMural"
 import { routineAgentTitle } from "../../identity-plan"
 import { routineNameKey } from "../../slug"
 import {
@@ -167,13 +167,46 @@ async function mutate(actor: MuralActor, muralId: string, part: MuralPart, build
     throw new DomainError(409, "O mural está recebendo muitas gravações ao mesmo tempo: tente de novo em instantes.", "MURAL_BUSY")
 }
 
+const isDuplicateKey = (error: unknown) => typeof error === "object" && error !== null && (error as { code?: number }).code === 11000
+
+const nameTaken = (doc: Pick<MuralDoc, "_id" | "name">) =>
+    new DomainError(409, `Já existe o mural "${doc.name}" (id ${String(doc._id)}): use-o em vez de criar outro.`, "MURAL_NAME_TAKEN", { id: String(doc._id) })
+
+async function findByName(agentId: string, nameKey: string): Promise<MuralDoc | null> {
+    return RoutineMural.findOne({ agentIds: agentId, nameKey }).select({ _id: 1, name: 1 }).lean<MuralDoc | null>()
+}
+
+const limitReached = () => new DomainError(409, `Este agente já tem ${MURAL_MAX_PER_AGENT} murais (o máximo): reaproveite um deles.`, "MURAL_LIMIT")
+
+/**
+ * Reserva uma vaga (`count` < limite) e a próxima posição (`seq`) do agente numa operação atômica do banco. Sem vaga, o
+ * filtro não casa e o upsert colide com o `_id` existente (11000) → `MURAL_LIMIT`.
+ */
+async function reserveSlot(agentId: string): Promise<number> {
+    try {
+        const slot = await RoutineMuralSlot.findOneAndUpdate({ _id: agentId, count: { $lt: MURAL_MAX_PER_AGENT } }, { $inc: { count: 1, seq: 1 } }, { upsert: true, new: true }).lean<{ seq: number } | null>()
+        if (!slot) throw limitReached()
+        return slot.seq - 1
+    } catch (error) {
+        if (isDuplicateKey(error)) throw limitReached()
+        throw error
+    }
+}
+
+async function releaseSlot(agentId: string): Promise<void> {
+    await RoutineMuralSlot.updateOne({ _id: agentId }, { $inc: { count: -1 } }).catch((error: unknown) => routineLog.warn({ err: error instanceof Error ? error.message : String(error), agentId }, "[routine-agents] vaga do mural não devolvida"))
+}
+
 const conflict = (current: number) =>
     new DomainError(409, `O mural mudou desde a revisão informada (atual: ${current}): releia e tente de novo, ou envie sem revisaoEsperada para reaplicar as operações sobre o estado atual.`, "MURAL_REVISION_CONFLICT", {
         revision: current,
     })
 
 function patchError(error: unknown): never {
-    if (error instanceof MuralPatchError) throw new DomainError(error.code === "MURAL_TEST_FAILED" ? 409 : 400, `${error.message}. Nada foi gravado.`, error.code, { operacao: error.index })
+    if (error instanceof MuralPatchError) {
+        const status = error.code === "MURAL_TEST_FAILED" ? 409 : error.code === "MURAL_DATA_TOO_LARGE" ? 413 : 400
+        throw new DomainError(status, `${error.message}. Nada foi gravado.`, error.code, { operacao: error.index })
+    }
     throw error
 }
 
@@ -231,17 +264,18 @@ export async function createMural(actor: MuralActor & { kind: "agent" }, input: 
     if (!Types.ObjectId.isValid(actor.agentId)) throw notFound()
     await routineDb()
     const nameKey = routineNameKey(input.nome)
-    const existing = await RoutineMural.find({ agentIds: actor.agentId }).select({ nameKey: 1, order: 1, name: 1 }).lean<MuralDoc[]>()
-    const same = existing.find((doc) => doc.nameKey === nameKey)
-    if (same) throw new DomainError(409, `Já existe o mural "${same.name}" (id ${String(same._id)}): use-o em vez de criar outro.`, "MURAL_NAME_TAKEN", { id: String(same._id) })
-    if (existing.length >= MURAL_MAX_PER_AGENT) throw new DomainError(409, `Este agente já tem ${MURAL_MAX_PER_AGENT} murais (o máximo): reaproveite um deles.`, "MURAL_LIMIT")
+    const same = await findByName(actor.agentId, nameKey)
+    if (same) throw nameTaken(same)
     const layout: MuralLayout = { html: input.html ?? "", css: input.css ?? "", js: input.js ?? "" }
     assertLayout(layout)
     const data = serializeData((input.dados === undefined ? {} : JSON.parse(JSON.stringify(input.dados))) as MuralJson)
-    const order = existing.reduce((max, doc) => Math.max(max, (doc.order ?? 0) + 1), 0)
+    // Vaga e posição reservadas no banco (atômico entre processos e instâncias); o nome único é garantido pelo índice.
+    const order = await reserveSlot(actor.agentId)
     const author = authorOf(actor)
     const at = new Date()
-    const created = await RoutineMural.create({
+    let created: { toObject?: () => unknown }
+    try {
+        created = await RoutineMural.create({
         name: input.nome.trim(),
         nameKey,
         description: input.descricao?.trim() ?? "",
@@ -254,7 +288,15 @@ export async function createMural(actor: MuralActor & { kind: "agent" }, input: 
         layoutRevision: layout.html || layout.js || layout.css ? 1 : 0,
         revision: 1,
         lastChange: { part: "meta", by: author, at },
-    })
+        })
+    } catch (error) {
+        await releaseSlot(actor.agentId)
+        if (isDuplicateKey(error)) {
+            const existing = await findByName(actor.agentId, nameKey)
+            throw existing ? nameTaken(existing) : new DomainError(409, "Já existe um mural com esse nome: use-o em vez de criar outro.", "MURAL_NAME_TAKEN")
+        }
+        throw error
+    }
     const doc = (typeof created.toObject === "function" ? created.toObject() : created) as MuralDoc
     await audit(actor, String(doc._id), AcaoAuditoria.CRIAR, { nome: doc.name, dadosBytes: data.bytes, tamanhos: { html: layout.html.length, css: layout.css.length, js: layout.js.length }, revisao: 1 })
     await publish(String(doc._id), 1, "meta")
@@ -332,7 +374,7 @@ export async function updateMuralInfo(actor: MuralActor, muralId: string, input:
         const other = clash.find((doc) => String(doc._id) !== muralId)
         if (other) throw new DomainError(409, `Já existe o mural "${other.name}" com esse nome: escolha outro.`, "MURAL_NAME_TAKEN", { id: String(other._id) })
     }
-    const result = await mutate(actor, muralId, "meta", (doc) => {
+    const rename = (doc: MuralDoc) => {
         const set: Record<string, unknown> = {}
         if (input.nome !== undefined) {
             set.name = input.nome.trim()
@@ -340,8 +382,16 @@ export async function updateMuralInfo(actor: MuralActor, muralId: string, input:
         }
         if (input.descricao !== undefined) set.description = input.descricao.trim()
         return { set, audit: { antes: { nome: doc.name }, ...(input.nome !== undefined ? { nome: set.name } : {}), ...(input.descricao !== undefined ? { descricaoAlterada: true } : {}) } }
-    })
-    return { revision: result.revision }
+    }
+    try {
+        const result = await mutate(actor, muralId, "meta", rename)
+        return { revision: result.revision }
+    } catch (error) {
+        // Outra renomeação ou criação levou o nome entre a conferência e a gravação: o índice único recusa.
+        if (!isDuplicateKey(error) || input.nome === undefined) throw error
+        const other = await findByName(actor.agentId, routineNameKey(input.nome))
+        throw other ? new DomainError(409, `Já existe o mural "${other.name}" com esse nome: escolha outro.`, "MURAL_NAME_TAKEN", { id: String(other._id) }) : error
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

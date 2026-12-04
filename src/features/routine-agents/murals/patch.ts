@@ -5,6 +5,8 @@
  * dois autores escrevem ao mesmo tempo. O lote é atômico: a entrada não é mutada e qualquer falha descarta tudo.
  */
 
+import { MURAL_DATA_MAX_BYTES, formatKb } from "./limits"
+
 export type MuralJson = null | boolean | number | string | MuralJson[] | { [key: string]: MuralJson }
 
 export type MuralPatchOp =
@@ -15,7 +17,7 @@ export type MuralPatchOp =
     | { op: "move"; from: string; path: string }
     | { op: "copy"; from: string; path: string }
 
-export type MuralPatchErrorCode = "MURAL_PATCH_INVALID" | "MURAL_TEST_FAILED"
+export type MuralPatchErrorCode = "MURAL_PATCH_INVALID" | "MURAL_TEST_FAILED" | "MURAL_DATA_TOO_LARGE"
 
 export class MuralPatchError extends Error {
     constructor(
@@ -49,7 +51,7 @@ function indexIn(list: MuralJson[], segment: string, allowEnd: boolean): number 
     const selector = SELECTOR.exec(segment)
     if (selector) {
         const [, field, wanted] = selector
-        const index = list.findIndex((item) => isObject(item) && item[field!] !== undefined && String(item[field!]) === wanted)
+        const index = list.findIndex((item) => isObject(item) && hasOwn(item, field!) && String(item[field!]) === wanted)
         if (index < 0) throw new Error(`nenhum item da lista tem ${field} = "${wanted}"`)
         return index
     }
@@ -102,17 +104,30 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
 
 type Root = { value: MuralJson }
 
-function add(root: Root, path: string, value: MuralJson): void {
+const hasOwn = (target: object, key: string) => Object.prototype.hasOwnProperty.call(target, key)
+
+/** Grava como propriedade PRÓPRIA (uma chave JSON `__proto__` não aciona o setter herdado). */
+function setOwn(target: { [key: string]: MuralJson }, key: string, value: MuralJson): void {
+    Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true })
+}
+
+/** Acrescenta; devolve o valor que foi sobrescrito (chave de objeto que já existia), para o orçamento de tamanho. */
+function add(root: Root, path: string, value: MuralJson): MuralJson | undefined {
     const segments = parsePointer(path)
     if (!segments.length) {
+        const previous = root.value
         root.value = value
-        return
+        return previous
     }
     const { parent, key } = parentOf(root.value, segments)
     if (Array.isArray(parent)) {
         if (SELECTOR.test(key)) throw new Error("`add` não aceita [campo=valor] no fim do caminho: use `replace` para trocar o item ou `-` para acrescentar")
         parent.splice(indexIn(parent, key, true), 0, value)
-    } else parent[key] = value
+        return undefined
+    }
+    const previous = hasOwn(parent, key) ? parent[key] : undefined
+    setOwn(parent, key, value)
+    return previous
 }
 
 function remove(root: Root, path: string): MuralJson {
@@ -120,43 +135,74 @@ function remove(root: Root, path: string): MuralJson {
     if (!segments.length) throw new Error("a raiz não pode ser removida")
     const { parent, key } = parentOf(root.value, segments)
     if (Array.isArray(parent)) return parent.splice(indexIn(parent, key, false), 1)[0]!
-    if (!Object.prototype.hasOwnProperty.call(parent, key)) throw new Error(`a chave "${key}" não existe`)
+    if (!hasOwn(parent, key)) throw new Error(`a chave "${key}" não existe`)
     const removed = parent[key]!
     delete parent[key]
     return removed
 }
 
-function replace(root: Root, path: string, value: MuralJson): void {
+/** Troca; devolve o valor anterior (orçamento de tamanho). */
+function replace(root: Root, path: string, value: MuralJson): MuralJson {
     const segments = parsePointer(path)
     if (!segments.length) {
+        const previous = root.value
         root.value = value
-        return
+        return previous
     }
     const { parent, key } = parentOf(root.value, segments)
-    if (Array.isArray(parent)) parent[indexIn(parent, key, false)] = value
-    else {
-        if (!Object.prototype.hasOwnProperty.call(parent, key)) throw new Error(`a chave "${key}" não existe (use \`add\` para criar)`)
-        parent[key] = value
+    if (Array.isArray(parent)) {
+        const index = indexIn(parent, key, false)
+        const previous = parent[index]!
+        parent[index] = value
+        return previous
     }
+    if (!hasOwn(parent, key)) throw new Error(`a chave "${key}" não existe (use \`add\` para criar)`)
+    const previous = parent[key]!
+    setOwn(parent, key, value)
+    return previous
+}
+
+/** Tamanho do JSON de um valor (caracteres; o servidor confere os bytes exatos no fim). */
+const sizeOf = (value: MuralJson | undefined) => (value === undefined ? 0 : (JSON.stringify(value) ?? "").length)
+
+export interface MuralPatchOptions {
+    /** Teto do tamanho dos dados durante o lote (padrão: o limite dos dados do mural). */
+    maxSize?: number
 }
 
 /**
  * Aplica o lote sobre uma CÓPIA dos dados e devolve o resultado. Erro em qualquer operação → `MuralPatchError` com o
  * índice e o motivo (o original fica intacto).
  */
-export function applyMuralPatch(data: MuralJson, ops: readonly MuralPatchOp[]): MuralJson {
+export function applyMuralPatch(data: MuralJson, ops: readonly MuralPatchOp[], options: MuralPatchOptions = {}): MuralJson {
+    const maxSize = options.maxSize ?? MURAL_DATA_MAX_BYTES
     const root: Root = { value: clone(data) }
+    // Orçamento de tamanho ao longo do lote: confere ANTES de materializar o valor novo, para um lote de cópias que
+    // dobram a cada passo parar no primeiro estouro (sem travar o navegador nem esgotar a memória do servidor).
+    let size = sizeOf(root.value)
+    const grow = (index: number, added: number) => {
+        const next = size + added
+        if (next > maxSize)
+            throw new MuralPatchError(index, "MURAL_DATA_TOO_LARGE", `os dados passariam de ${formatKb(maxSize)} (ficariam com cerca de ${formatKb(next)}): guarde só o que o mural mostra`)
+        size = next
+    }
     ops.forEach((op, index) => {
         try {
             switch (op.op) {
-                case "add":
-                    add(root, op.path, asJson(op.value))
+                case "add": {
+                    const value = asJson(op.value)
+                    grow(index, sizeOf(value))
+                    size -= sizeOf(add(root, op.path, value))
                     break
-                case "replace":
-                    replace(root, op.path, asJson(op.value))
+                }
+                case "replace": {
+                    const value = asJson(op.value)
+                    grow(index, sizeOf(value))
+                    size -= sizeOf(replace(root, op.path, value))
                     break
+                }
                 case "remove":
-                    remove(root, op.path)
+                    size -= sizeOf(remove(root, op.path))
                     break
                 case "move": {
                     if (op.path === op.from) break
@@ -164,9 +210,12 @@ export function applyMuralPatch(data: MuralJson, ops: readonly MuralPatchOp[]): 
                     add(root, op.path, remove(root, op.from))
                     break
                 }
-                case "copy":
-                    add(root, op.path, clone(getAtPointer(root.value, op.from)))
+                case "copy": {
+                    const source = getAtPointer(root.value, op.from)
+                    grow(index, sizeOf(source))
+                    size -= sizeOf(add(root, op.path, clone(source)))
                     break
+                }
                 case "test": {
                     let current: MuralJson
                     try {
