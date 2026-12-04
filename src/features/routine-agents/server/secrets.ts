@@ -94,12 +94,16 @@ export async function updateRoutineSecret(agentId: string, secretId: string, inp
     const set: Record<string, unknown> = { name: input.name, description: input.description, allowedHosts: input.allowedHosts }
     // Valor vazio mantém o atual.
     if (input.value) set.value = encryptSecret(input.value)
+    // A gravação só vale sobre o nome que fundamentou as checagens: se outra edição renomeou o segredo nesse meio-tempo,
+    // nada é gravado e o dono recarrega (uma renomeação concorrente não desfaz o preenchimento de um pendente).
+    let result: { matchedCount: number }
     try {
-        await RoutineAgentSecret.updateOne({ _id: before._id }, { $set: set })
+        result = await RoutineAgentSecret.updateOne({ _id: before._id, name: before.name }, { $set: set })
     } catch (error) {
         if (isDuplicateKey(error)) throw NAME_TAKEN()
         throw error
     }
+    if (result.matchedCount === 0) throw new DomainError(409, "O segredo foi alterado em outra edição: recarregue e tente de novo", "ROUTINE_SECRET_CHANGED")
     await audit(actorId, secretId, AcaoAuditoria.ATUALIZAR, { antes: auditView(before), depois: { ...auditView(input), valorTrocado: Boolean(input.value) } }, agentId)
     await publishAgentUpdated(agentId)
     return toSecretDto(await loadSecret(String(agent._id), secretId))

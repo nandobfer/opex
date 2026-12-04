@@ -183,6 +183,35 @@ describe('exportRoutineAgents (OPE-257)', () => {
     expect(rows().map((row) => row.name)).toContain('OUTRO_RENOMEADO')
   })
 
+  it('renomeação concorrente: a que leu o nome antigo não grava sobre o pendente preenchido (409) e TOKEN segue preenchido', async () => {
+    const imported = await importRoutineAgents({ total: 1, items: [{ key: 0, name: 'Leitor', agent: { name: 'Leitor', objective: 'Ler', engine: 'opencode', opencode: { model: 'm' }, secretNames: ['TOKEN'] } }] }, 'local')
+    const id = imported.created[0]!.id
+    const value = 'valor-com-tamanho-suficiente'
+    for (let index = 0; index < 50; index++) await createRoutineSecret(id, { name: `OUTRO_${String(index).padStart(2, '0')}`, description: '', allowedHosts: [], value }, 'local')
+    // EXTRA entra como pendente preenchido e é renomeado: 51 cadastrados, TOKEN ainda pendente.
+    const extra = await createRoutineSecret(id, { name: 'TOKEN', description: '', allowedHosts: [], value }, 'local')
+    holder.secrets.docs.find((row) => String(row._id) === extra.id)!.name = 'EXTRA'
+    expect((await getRoutineAgent(id)).missingSecrets).toEqual(['TOKEN'])
+    // Ordem controlada: A (EXTRA → NOVO) já passou nas checagens; antes de gravar, B renomeia o mesmo registro para TOKEN.
+    const originalUpdate = holder.secrets.updateOne
+    let concurrent = false
+    holder.secrets.updateOne = async (filter: Record<string, unknown>, update: Record<string, unknown>) => {
+      if (!concurrent && (update.$set as { name?: string } | undefined)?.name === 'NOVO') {
+        concurrent = true
+        await updateRoutineSecret(id, extra.id, { name: 'TOKEN', description: '', allowedHosts: [], value: '' }, 'local')
+      }
+      return originalUpdate(filter, update)
+    }
+    try {
+      await expect(updateRoutineSecret(id, extra.id, { name: 'NOVO', description: '', allowedHosts: [], value: '' }, 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_SECRET_CHANGED' })
+    } finally {
+      holder.secrets.updateOne = originalUpdate
+    }
+    expect(concurrent).toBe(true)
+    expect(holder.secrets.docs.find((row) => String(row._id) === extra.id)!.name).toBe('TOKEN')
+    expect((await getRoutineAgent(id)).missingSecrets).toEqual([])
+  })
+
   it('registro legado com 101 nomes: exporta todos, importa e o dono consegue preencher todos os pendentes', async () => {
     const expected = Array.from({ length: 50 }, (_, index) => `PEND_${String(index).padStart(2, '0')}`)
     const registered = Array.from({ length: 51 }, (_, index) => `CAD_${String(index).padStart(2, '0')}`)

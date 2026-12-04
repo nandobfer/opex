@@ -223,7 +223,9 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   um **nome pendente sempre pode ser preenchido**, mesmo com 50 ou mais cadastrados; o teto de 50 cadastrados
   (`MAX_ROUTINE_SECRETS`, 409 `ROUTINE_SECRET_LIMIT`) vale só para nomes fora dos pendentes — inclusive ao renomear um
   pendente preenchido para um nome fora dos pendentes, que conta como cadastrar esse nome (os outros segredos já no teto →
-  409); trocar valor ou descrição e renomear entre nomes fora dos pendentes seguem livres. Como o arquivo não tem teto
+  409); trocar valor ou descrição e renomear entre nomes fora dos pendentes seguem livres. A edição só grava sobre o nome
+  lido (filtro `_id` + `name`): se outra edição renomeou o segredo no meio-tempo, nada é gravado e a resposta é 409
+  `ROUTINE_SECRET_CHANGED` ("recarregue e tente de novo"). Como o arquivo não tem teto
   de nomes, o cadastro não precisa travar nem desfazer gravações: cadastro, renomeação e troca de valor gravam direto,
   como antes da OPE-257. A aba Segredos virtualiza a lista acima de 50 segredos (`VirtualizedRows`). O diálogo lista
   os omitidos numa área rolável de altura limitada; o diálogo inteiro cabe na altura da janela, com o corpo rolando e o
