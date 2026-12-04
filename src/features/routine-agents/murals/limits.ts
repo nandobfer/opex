@@ -1,0 +1,42 @@
+/**
+ * Limites e constantes dos murais (OPE-255, módulo PURO: tela e servidor). Ver `aicontext/modules/murals.md`.
+ */
+
+export const MURAL_AUDIT_ENTITY = "MuralAgenteRotineiro"
+
+/** Evento Pusher em `private-app` a cada alteração persistida (`{ id, revision, part }`). */
+export const ROUTINE_MURAL_UPDATED_EVENT = "routine-mural-updated"
+
+export type MuralPart = "data" | "layout" | "meta"
+
+/** Dados (JSON em UTF-8). */
+export const MURAL_DATA_MAX_BYTES = 512 * 1024
+/** Partes do layout, em caracteres. */
+export const MURAL_LAYOUT_LIMITS = { html: 100_000, css: 50_000, js: 100_000 } as const
+export type MuralLayoutPart = keyof typeof MURAL_LAYOUT_LIMITS
+export const MURAL_LAYOUT_PARTS = ["html", "css", "js"] as const satisfies readonly MuralLayoutPart[]
+
+export const MURAL_NAME_MIN = 2
+export const MURAL_NAME_MAX = 60
+export const MURAL_DESCRIPTION_MAX = 500
+/** Operações por chamada de alteração dos dados. */
+export const MURAL_MAX_OPS = 200
+/** Murais a que um agente tem acesso. */
+export const MURAL_MAX_PER_AGENT = 20
+/** Tentativas de reaplicar as operações quando outro autor gravou no meio (compare-and-set). */
+export const MURAL_CAS_ATTEMPTS = 8
+
+/** Erros do layout guardados por mural e por quanto tempo. */
+export const MURAL_MAX_ERRORS = 50
+export const MURAL_ERROR_TTL_SECONDS = 7 * 24 * 60 * 60
+/** Erros relatados por carregamento do iframe (o SDK corta o resto). */
+export const MURAL_ERRORS_PER_LOAD = 20
+
+/** Página da leitura do layout e teto da leitura dos dados pela ferramenta (o limite de saída é 30 mil). */
+export const MURAL_LAYOUT_PAGE_CHARS = 20_000
+export const MURAL_READ_MAX_CHARS = 25_000
+
+/** Rótulo da aba (o nome inteiro vai no `title`). */
+export const MURAL_TAB_LABEL_MAX = 32
+
+export const formatKb = (bytes: number) => `${Math.ceil(bytes / 1024).toLocaleString("pt-BR")} KB`

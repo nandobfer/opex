@@ -23,7 +23,8 @@ export interface AgentPageFrameProps {
     actions?: ReactNode
     /** Entre o cabeçalho e as abas (ex.: aviso de disponibilidade). */
     notice?: ReactNode
-    tabs: readonly { value: string; label: string }[]
+    /** `title` = rótulo inteiro quando `label` é cortado (ex.: abas dos murais, OPE-255). */
+    tabs: readonly { value: string; label: string; title?: string }[]
     tab: string
     onTabChange: (value: string) => void
     /** Abaixo das abas (ex.: filtros da Visão geral). */
@@ -45,7 +46,7 @@ export function AgentPageFrame({ id, icon, title, description, settingsHref, bac
                 {actions}
             </AgentPageHeader>
             {notice}
-            <OptionTabs<string> id={`agent-page-tab-${id}`} aria-label={`Abas do ${title}`} options={[...tabs]} value={tab} onChange={onTabChange} className="w-full" />
+            <OptionTabs<string> id={`agent-page-tab-${id}`} aria-label={`Abas do ${title}`} options={[...tabs]} value={tab} onChange={onTabChange} className="w-full overflow-x-auto" />
             {filters}
             <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={tab} {...tabMotion}>

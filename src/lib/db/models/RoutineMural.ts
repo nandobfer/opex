@@ -1,0 +1,92 @@
+import { Schema, model, models, type Model, type Types } from "mongoose"
+import { MURAL_ERROR_TTL_SECONDS, type MuralPart } from "@/features/routine-agents/murals/limits"
+
+/**
+ * Murais dos agentes rotineiros (OPE-255): `routine_murals` (dados + layout de cada mural) e `routine_mural_errors`
+ * (erros de JS do layout relatados pela aba, com TTL). Ver `aicontext/modules/murals.md`. Os índices são garantidos
+ * pela migração `ensure-routine-agent-indexes`.
+ */
+
+/** Quem fez uma alteração: um agente (na execução ou na conversa) ou o dono. */
+export type MuralAuthor = { kind: "agent"; agentId: Types.ObjectId; runId: string | null; sessionId: string | null } | { kind: "owner" }
+
+export interface IRoutineMural {
+    name: string
+    /** Nome sem maiúsculas nem acentos (único por agente). */
+    nameKey: string
+    description: string
+    createdBy: MuralAuthor
+    /** Agentes com acesso (na parte 1, só o criador). */
+    agentIds: Types.ObjectId[]
+    order: number
+    /** Dados guardados como texto JSON (preserva a ordem e aceita chaves com `.` e `$`). */
+    dataJson: string
+    dataBytes: number
+    layout: { html: string; css: string; js: string }
+    /** Revisão em que o layout foi escrito (separa os erros por versão). */
+    layoutRevision: number
+    revision: number
+    lastChange: { part: MuralPart; by: MuralAuthor; at: Date } | null
+    createdAt: Date
+    updatedAt: Date
+}
+
+const RoutineMuralSchema = new Schema<IRoutineMural>(
+    {
+        name: { type: String, required: true },
+        nameKey: { type: String, required: true },
+        description: { type: String, default: "" },
+        createdBy: { type: Schema.Types.Mixed, required: true },
+        agentIds: { type: [Schema.Types.ObjectId], default: [] },
+        order: { type: Number, default: 0 },
+        dataJson: { type: String, default: "{}" },
+        dataBytes: { type: Number, default: 2 },
+        layout: { html: { type: String, default: "" }, css: { type: String, default: "" }, js: { type: String, default: "" } },
+        layoutRevision: { type: Number, default: 0 },
+        revision: { type: Number, default: 1 },
+        lastChange: { type: Schema.Types.Mixed, default: null },
+    },
+    { collection: "routine_murals", versionKey: false, timestamps: true },
+)
+RoutineMuralSchema.index({ agentIds: 1, order: 1 })
+RoutineMuralSchema.index({ agentIds: 1, nameKey: 1 })
+
+export interface IRoutineMuralError {
+    muralId: Types.ObjectId
+    layoutRevision: number
+    /** Assinatura do erro (tipo + mensagem + linha): o mesmo erro soma `count`. */
+    signature: string
+    kind: "error" | "unhandledrejection"
+    message: string
+    source: string | null
+    line: number | null
+    column: number | null
+    stack: string | null
+    count: number
+    firstAt: Date
+    lastAt: Date
+}
+
+const RoutineMuralErrorSchema = new Schema<IRoutineMuralError>(
+    {
+        muralId: { type: Schema.Types.ObjectId, required: true },
+        layoutRevision: { type: Number, required: true },
+        signature: { type: String, required: true },
+        kind: { type: String, required: true },
+        message: { type: String, required: true },
+        source: { type: String, default: null },
+        line: { type: Number, default: null },
+        column: { type: Number, default: null },
+        stack: { type: String, default: null },
+        count: { type: Number, default: 1 },
+        firstAt: { type: Date, required: true },
+        lastAt: { type: Date, required: true },
+    },
+    { collection: "routine_mural_errors", versionKey: false },
+)
+RoutineMuralErrorSchema.index({ muralId: 1, layoutRevision: 1, signature: 1 }, { unique: true })
+RoutineMuralErrorSchema.index({ muralId: 1, lastAt: -1 })
+RoutineMuralErrorSchema.index({ lastAt: 1 }, { expireAfterSeconds: MURAL_ERROR_TTL_SECONDS })
+
+export const RoutineMural: Model<IRoutineMural> = (models.RoutineMural as Model<IRoutineMural>) ?? model<IRoutineMural>("RoutineMural", RoutineMuralSchema)
+export const RoutineMuralError: Model<IRoutineMuralError> = (models.RoutineMuralError as Model<IRoutineMuralError>) ?? model<IRoutineMuralError>("RoutineMuralError", RoutineMuralErrorSchema)

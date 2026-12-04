@@ -28,7 +28,7 @@ function InternalToolsCard() {
                 <CardTitle className="flex items-center gap-2 text-base">
                     <Lock className="h-4 w-4" aria-hidden /> Sempre liberadas
                 </CardTitle>
-                <CardDescription>Memória, espera, hibernação, confirmação e conclusão entram em toda execução, nos dois motores.</CardDescription>
+                <CardDescription>Memória, murais, espera, hibernação, confirmação e conclusão entram em toda execução, nos dois motores.</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-1.5">
                 {ROUTINE_INTERNAL_TOOLS.map((tool) => (

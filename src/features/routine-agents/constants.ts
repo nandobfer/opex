@@ -65,11 +65,32 @@ export const ROUTINE_MEMORY_INDEX_KEY = "indice"
 export const ROUTINE_MEMORY_TEXT_MAX = 20_000
 
 /** Ferramentas internas da execução (sempre liberadas, nos dois motores). */
-export const ROUTINE_INTERNAL_TOOLS = ["remember", "list_my_memories", "wait", "hibernate", "request_confirmation", "finish"] as const
+/** Ferramentas de mural (OPE-255): internas, nos dois motores e na conversa; sem exclusão (fica com o dono). */
+export const ROUTINE_MURAL_TOOLS = [
+    "list_murals",
+    "create_mural",
+    "read_mural_data",
+    "update_mural_data",
+    "read_mural_layout",
+    "write_mural_layout",
+    "edit_mural_layout",
+    "update_mural_info",
+    "read_mural_errors",
+] as const
+export const ROUTINE_INTERNAL_TOOLS = ["remember", "list_my_memories", ...ROUTINE_MURAL_TOOLS, "wait", "hibernate", "request_confirmation", "finish"] as const
 export type RoutineInternalTool = (typeof ROUTINE_INTERNAL_TOOLS)[number]
 export const ROUTINE_INTERNAL_TOOL_LABELS: Record<RoutineInternalTool, string> = {
     remember: "Gravar memória",
     list_my_memories: "Listar memórias",
+    list_murals: "Listar murais",
+    create_mural: "Criar mural",
+    read_mural_data: "Ler dados do mural",
+    update_mural_data: "Alterar dados do mural",
+    read_mural_layout: "Ler layout do mural",
+    write_mural_layout: "Escrever layout do mural",
+    edit_mural_layout: "Editar layout do mural",
+    update_mural_info: "Renomear mural",
+    read_mural_errors: "Ler erros do mural",
     wait: "Espera viva",
     hibernate: "Hibernar",
     request_confirmation: "Pedir confirmação",
