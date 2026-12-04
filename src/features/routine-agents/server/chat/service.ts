@@ -70,6 +70,6 @@ export async function openRoutineChatStream(agentId: string, sessionId: string, 
     return sessionStreamResponse(req, sessionId, await scopeOf(agentId))
 }
 
-export async function decideRoutineChatAction(agentId: string, actionId: string, decision: "confirm" | "cancel", actorId: string): Promise<OpexConfirmationDto> {
-    return decideAction(actionId, decision, actorId, await scopeOf(agentId))
+export async function decideRoutineChatAction(agentId: string, actionId: string, decision: "confirm" | "cancel", actorId: string, choice?: string): Promise<OpexConfirmationDto> {
+    return decideAction(actionId, decision, actorId, await scopeOf(agentId), choice)
 }

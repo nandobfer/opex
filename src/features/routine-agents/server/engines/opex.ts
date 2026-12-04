@@ -7,7 +7,8 @@ import { redactToolCalls } from "@/features/opex-agent/history"
 import type { McpTurnTools } from "@/features/opex-agent/server/mcp/tools"
 import { isRoutineForbiddenToolGroup } from "../../constants"
 import { trimRoutineHistory } from "../../history"
-import { TURN_ALREADY_CLOSED } from "../tools/guarded"
+import { CONFIRMATION_REQUIRED, TURN_ALREADY_CLOSED } from "../tools/guarded"
+import { McpApprovalPendingError } from "@/features/opex-agent/server/mcp/approval"
 import { isInvalidRoutineOpexProvider, ROUTINE_ENGINE_PROVIDER_INVALID_MESSAGE } from "../../schemas"
 import { routineLog } from "../shared"
 import type { EngineInput, EngineResult } from "./types"
@@ -130,7 +131,9 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
                         return TURN_ALREADY_CLOSED
                     }
                     try {
-                        if (!internal && run.snapshot.confirmIrreversible && needsConfirmation(def, overrides)) {
+                        const confirms = !internal && needsConfirmation(def, overrides)
+                        // MCP que pede a aprovação ele mesmo (Google, OPE-259 D1): sem o card prévio; o desafio do servidor decide.
+                        if (!internal && run.snapshot.confirmIrreversible && confirms && !def.serverApproval) {
                             const parsed = def.input.parse(raw)
                             activation.outcome = {
                                 kind: "confirmation",
@@ -146,7 +149,29 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
                             input.onStep({ kind: "tool", label: `${def.label} (aguardando confirmação)`, toolName: def.name, durationMs: 0 })
                             return { status: "confirmation_required", instruction: "A ação NÃO foi executada: aguarda a confirmação do dono. Encerre a resposta agora." }
                         }
-                        const output = await def.execute(def.input.parse(raw), { ...context, signal: options.abortSignal ?? signal })
+                        // Aprovação pedida pelo servidor MCP (OPE-259): card quando a ferramenta pede confirmação ou o switch do
+                        // agente está ligado; senão, o Opex responde "Permitir uma vez" e a execução segue.
+                        const mcpApproval = def.mcpServerId ? { mcpApproval: { mode: run.snapshot.confirmIrreversible || confirms ? ("ask" as const) : ("auto" as const) } } : {}
+                        let output: unknown
+                        try {
+                            output = await def.execute(def.input.parse(raw), { ...context, signal: options.abortSignal ?? signal, ...mcpApproval })
+                        } catch (error) {
+                            if (!(error instanceof McpApprovalPendingError)) throw error
+                            activation.outcome = {
+                                kind: "confirmation",
+                                action: {
+                                    summary: `${error.approval.product ?? `MCP ${error.approval.mcp}`} · ${error.approval.tool}: ${error.approval.question}`.slice(0, 500),
+                                    kind: "tool",
+                                    toolName: def.name,
+                                    toolLabel: def.label,
+                                    input: JSON.stringify(raw ?? {}),
+                                    displayInput: (stringifyForDisplay(redactToolInput(def, raw)) ?? "").slice(0, 4_000),
+                                    approval: error.approval,
+                                },
+                            }
+                            input.onStep({ kind: "tool", label: `${def.label} (aguardando aprovação)`, toolName: def.name, durationMs: Date.now() - startedAt })
+                            return CONFIRMATION_REQUIRED
+                        }
                         input.onStep({ kind: "tool", label: def.label, toolName: def.name, durationMs: Date.now() - startedAt, detail: internal ? null : (stringifyForDisplay(redactToolInput(def, raw)) ?? "").slice(0, MAX_DETAIL) })
                         return compactToolOutput(output)
                     } catch (error) {

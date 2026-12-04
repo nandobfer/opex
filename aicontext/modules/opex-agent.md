@@ -635,12 +635,15 @@ puro `mcp.ts` (schemas, nomes, risco e confirmação).
   - Trocar a URL/transporte ou o client id invalida tokens, cliente registrado e pedido. Trocar a
     autenticação para Cabeçalhos (ou excluir o MCP) com token gravado revoga no provedor e apaga os tokens
     (mesmo caminho do Desconectar).
-  - **Na imagem Docker**, as chamadas de OAuth da `@ai-sdk/mcp` usam o fetch protegido do
-    `@ai-sdk/provider-utils`, que depende do `undici` no standalone; o build garante isso com
-    `scripts/standalone-runtime-deps.mjs` (ver `modules/deployment.md`).
+  - **Fetch com DNS fixado (OPE-259)**: desde a 2.0.95 a `@ai-sdk/mcp` exige no Node um fetch próprio que valide os
+    endereços na conexão. Descoberta, registro, troca do código (`auth({ fetchFn })`), renovação do token (o
+    `transport.fetch` dos MCPs com OAuth) e revogação usam o `createGuardedFetch` do `guarded-fetch`
+    (`server/mcp/guarded-fetch.ts`), confiando só na origem do MCP cadastrado (um MCP com OAuth na rede interna
+    continua alcançável). MCPs por cabeçalho não passam por ele. Na imagem Docker o `undici` do `guarded-fetch` vai para
+    o standalone por `scripts/standalone-runtime-deps.mjs` (ver `modules/deployment.md`).
   - **Desconectar** (`DELETE …/[id]/oauth`, com confirmação): revogação RFC 7009 em melhor esforço, só
-    para endpoint `https` e pelo fetch protegido do `@ai-sdk/provider-utils` (`fetchWithValidatedEndpoint`:
-    sem rede interna, `localhost` nem redirecionamento; endpoint recusado = não revoga e só limpa)
+    para endpoint `https` e pelo fetch com DNS fixado, sem origem confiável (sem rede interna, `localhost` nem
+    redirecionamento; endpoint recusado = não revoga e só limpa)
     (`revocation_endpoint` dos metadados) e limpeza de tokens, pedido e cliente dinâmico.
   - Auditoria `McpServidor` com `{ oauth: "autorizado" | "falhou" | "desconectado…" }` e
     `autenticacao`/`oauth: { clientId: bool, clientSecret: bool, escopo }` nos retratos — nunca token, código
@@ -648,6 +651,63 @@ puro `mcp.ts` (schemas, nomes, risco e confirmação).
 - **Auditoria** na entidade `McpServidor` (criar/editar/habilitar/confirmação/excluir; sem segredos,
   sem argumentos e sem a query da URL) e evento `opex-mcp-updated` `{ id }` em `private-app`
   (`useOpexMcpRealtime`).
+
+#### Aprovações do servidor (form elicitation, OPE-259)
+
+MCPs que pedem aprovação por chamada pela **form elicitation** da MCP 2026-07-28, fluxo sem estado (os do Google
+Workspace no endpoint completo `/mcp/v1`: Gmail, Drive, Agenda, Docs, Planilhas, Chat, Tasks). Módulo puro
+`mcp-approval.ts` (leitura do desafio, quem responde, opções do portal, produtos, erros e mensagens) e handler
+`server/mcp/approval.ts`; a `@ai-sdk/mcp` (2.0.110) refaz a chamada com `requestState` e `inputResponses`.
+
+- **Protocolo**: toda conexão declara `capabilities: { elicitation: { form: {} } }` (no `_meta` de cada `tools/list`
+  e `tools/call`, com `protocolVersion` e `clientInfo` **"Opex"** — o Google usa o nome na pergunta), manda
+  `MCP-Protocol-Version`, `Mcp-Method` e `Mcp-Name` (a SDK; sem eles o Google responde `-32020 Header mismatch`) e
+  `Accept-Language: pt-BR` (cabeçalho do cadastro com o mesmo nome vence). O handler é registrado por conexão e lê o
+  modo da chamada num `AsyncLocalStorage` (chamadas em paralelo no mesmo cliente). No máximo **3 rodadas** por chamada.
+  Formulário que não é de escolha única (vários campos, texto livre) e pedido fora de `tools/call` recebem `decline`
+  ("o servidor pediu dados que o Opex não preenche"); modo `url` fica fora.
+- **Quem decide** (modo da chamada, `OpexToolContext.mcpApproval`):
+  - `auto` — a ferramenta **não** pede confirmação (e, no rotineiro, o switch de confirmação está desligado): o Opex
+    responde sozinho **"Permitir uma vez"** (`ALLOW_ONCE`) e a execução segue. Nunca escolhe uma opção persistente: sem
+    `ALLOW_ONCE` entre as opções, vira card.
+  - `ask` — a ferramenta pede confirmação (ou o switch do rotineiro está ligado): o desafio vira **card**. No chat, a
+    pendente (`opex_pending_actions.approval`) com Confirmar/Cancelar trocados pelas opções do servidor; no rotineiro,
+    Aguardando confirmação com o mesmo card.
+  - `answer` — a decisão do card: o Opex **não guarda o `requestState`** (o card pode ser respondido horas depois, em
+    outro processo); reconecta e chama de novo a mesma ferramenta com a mesma entrada (cifrada na pendente) e responde
+    ao desafio novo com a opção escolhida. Opção que o servidor não oferece mais falha com "peça de novo"; sem desafio
+    novo (um "Sempre" dado em outro lugar), a chamada só completa. **"Não permitir" não chama o servidor**.
+  - Sem modo (ex.: ferramenta de MCP confirmada no card prévio do Opex) vale `auto`: o dono já aprovou esta chamada.
+- **Card prévio do Opex (D1)**: nos MCPs `*mcp.googleapis.com` e `people.googleapis.com` (`serverHandlesApproval`;
+  ferramenta com `serverApproval`), o Confirmar/Cancelar antes da chamada **não** aparece: a ferramenta que pede
+  confirmação chama direto em `ask` e o card do Google decide (recomendação do Google contra a dupla confirmação).
+  Ação que o Google não desafia (ex.: rascunho próprio) roda sem card. Os outros MCPs mantêm o card prévio de sempre.
+- **Card** (`components/McpApprovalCard.tsx`, compartilhado pelo chat, portal e execução do rotineiro): ícone do
+  produto pelo host (lucide: Mail, HardDrive, Calendar…; `Plug` nos outros MCPs), produto e ferramenta, a mensagem do
+  servidor em Markdown, a pergunta e um botão por opção, com clique único: **"Permitir uma vez"** principal com as
+  opções **"Sempre…"** no menu do mesmo botão e **"Não permitir"** separado (com só duas opções, dois botões). O resumo
+  da pendente é `{produto} · {ferramenta}: {pergunta}`. Decidido, mostra "Permitido: {opção}" ou "Não permitido".
+- **Decisão** (`POST /api/opex/actions/[id]`, `/api/cliente/opex/actions/[id]` e a da conversa com o rotineiro):
+  `{ decision, choice? }`. Sem `choice`, Confirmar vale `ALLOW_ONCE` e Cancelar vale "Não permitir"; a opção que nega
+  equivale a Cancelar. Escolha fora das opções do card é 400 `OPEX_APPROVAL_CHOICE_INVALID` (a ação segue pendente).
+  **Portal (D2)**: o card só mostra "Permitir uma vez" e "Não permitir" (`portalOptions`) e o servidor recusa as
+  persistentes vindas do portal. Negado, o agente recebe "NÃO PERMITIU … não repita a ação nem tente outra ferramenta
+  de escrita"; o histórico mostra "Permitido: …" / "Não permitido: …".
+- **Erros do servidor** em pt-BR, sem o corpo cru: `UserDeniedAction` ("o usuário não permitiu esta ação. Pare e
+  reconheça a decisão…"), `AdminPolicyBlock` ("o administrador do Google Workspace bloqueou esta ação…"), lidos de
+  `_meta["google.com/error"]` ou do texto, e `-32021 MissingRequiredClientCapability`. Negação e bloqueio chegam
+  também no portal (o resto dos erros segue genérico lá).
+- **`tools/list` com HTTP de erro e a lista no corpo** (o Google já respondeu 403 com o `result`): a lista é
+  aproveitada (`toolsFromErrorBody`) e o teste de conexão passa.
+- **Prompt**: com ferramentas de MCP no turno (dono e portal), as instruções ganham a regra do Google
+  (`MCP_APPROVAL_GUIDANCE`): escolher a ferramenta que corresponde ao pedido; negada a aprovação, parar e reconhecer,
+  sem repetir nem usar outra ferramenta de escrita.
+- **Sigilo**: log, auditoria e evento levam só o MCP, a ferramenta e a decisão (`approval` no log da chamada:
+  `ALLOW_ONCE`, `asked`, `denied`, `admin_block`, `missing_capability`…; `aprovacao` com o enum na auditoria): nunca o
+  `requestState`, a mensagem do servidor (conteúdo dos e-mails), os argumentos nem o token. O desafio só fica na
+  pendente, para o card.
+- **Gmail**: o cadastro usa `https://gmailmcp.googleapis.com/mcp/v1` (o `/mcp/v1self` omite ferramentas e resultados).
+  Trocar a URL invalida o token: o dono edita o MCP e usa "Salvar e autorizar".
 
 ### Skills (OPE-153)
 

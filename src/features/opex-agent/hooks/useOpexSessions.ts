@@ -10,6 +10,7 @@ import type { ApiResponse } from "@/lib/types/api"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import type { OpexConfirmationDto, OpexFileDto, OpexMessageDto, OpexSessionDetailDto, OpexSessionDto } from "../types"
 import { useOpexScope } from "../components/OpexScopeProvider"
+import { isDenyChoice } from "../mcp-approval"
 
 /**
  * Consultas e mutações das sessões dos agentes de chat (Opex e Maddox). Tudo passa pelo escopo da
@@ -178,28 +179,38 @@ export function useInterruptOpex(sessionId: string) {
     })
 }
 
-/** Confirma ou cancela a ação pendente (o card muda na hora; volta se falhar). */
+/** Confirmar com a escolha do card de aprovação do servidor (OPE-259): a opção que nega vale como Cancelar. */
+export function decisionOfChoice(choice: string): "confirm" | "cancel" {
+    return isDenyChoice(choice) ? "cancel" : "confirm"
+}
+
+/**
+ * Confirma ou cancela a ação pendente (o card muda na hora; volta se falhar). `choice`: opção do card de aprovação
+ * do servidor MCP (OPE-259).
+ */
 export function useDecideOpexAction(sessionId: string) {
     const queryClient = useQueryClient()
     const { http, apiBase, queryPrefix } = useOpexScope()
     const key = opexSessionKey(queryPrefix, sessionId)
-    const setStatus = (actionId: string, status: OpexConfirmationDto["status"]) =>
+    const withChoice = (confirmation: OpexConfirmationDto, choice: string | null | undefined): OpexConfirmationDto =>
+        confirmation.approval && choice !== undefined ? { ...confirmation, approval: { ...confirmation.approval, choice } } : confirmation
+    const setStatus = (actionId: string, status: OpexConfirmationDto["status"], choice?: string | null) =>
         queryClient.setQueryData<OpexSessionDetailDto>(key, (current) =>
             current
                 ? {
                       ...current,
                       messages: current.messages.map((message) => ({
                           ...message,
-                          parts: message.parts.map((part) => (part.type === "tool" && part.confirmation?.actionId === actionId ? { ...part, confirmation: { ...part.confirmation, status } } : part)),
+                          parts: message.parts.map((part) => (part.type === "tool" && part.confirmation?.actionId === actionId ? { ...part, confirmation: withChoice({ ...part.confirmation, status }, choice) } : part)),
                       })),
                   }
                 : current,
         )
     return useMutation({
-        mutationFn: async ({ actionId, decision }: { actionId: string; decision: "confirm" | "cancel" }) =>
-            unwrapApi((await http.post<ApiResponse<OpexConfirmationDto>>(`${apiBase}/actions/${actionId}`, { decision })).data),
-        onMutate: ({ actionId, decision }) => {
-            setStatus(actionId, decision === "confirm" ? "confirmed" : "cancelled")
+        mutationFn: async ({ actionId, decision, choice }: { actionId: string; decision: "confirm" | "cancel"; choice?: string }) =>
+            unwrapApi((await http.post<ApiResponse<OpexConfirmationDto>>(`${apiBase}/actions/${actionId}`, { decision, ...(choice ? { choice } : {}) })).data),
+        onMutate: ({ actionId, decision, choice }) => {
+            setStatus(actionId, decision === "confirm" ? "confirmed" : "cancelled", choice)
             return { actionId }
         },
         onSuccess: (confirmation) => {
@@ -207,7 +218,7 @@ export function useDecideOpexAction(sessionId: string) {
             void queryClient.invalidateQueries({ queryKey: key })
         },
         onError: (error, { actionId }) => {
-            setStatus(actionId, "pending")
+            setStatus(actionId, "pending", null)
             toast.error(apiErrorMessage(error, "Não foi possível registrar a decisão"))
             void queryClient.invalidateQueries({ queryKey: key })
         },

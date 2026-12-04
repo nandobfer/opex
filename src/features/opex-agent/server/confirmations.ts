@@ -5,6 +5,7 @@ import { decryptSecret, encryptSecret, isEncryptedSecret, isSecretBoxConfigured 
 import { loggerFor } from "@/lib/logger"
 import { OPEX_AUDIT_ENTITY } from "../constants"
 import { isMcpToolName } from "../mcp"
+import { ALLOW_ONCE, DENY_ONCE, approvalDeniedFollowUp, isDenyChoice, isOfferedChoice, portalOptions, type McpApprovalDto } from "../mcp-approval"
 import type { OpexConfirmationDto, OpexConfirmationStatus, OpexPart } from "../types"
 import { OpexMessage, OpexPendingAction, type IOpexPendingAction } from "@/lib/db/models/Opex"
 import { loadSession, opexDb, publishSessionUpdated } from "./sessions"
@@ -36,15 +37,28 @@ function openInput(stored: unknown): unknown {
     return null
 }
 
-export function toConfirmationDto(doc: Pick<ActionDoc, "_id" | "summary" | "status" | "error" | "expiresAt">, now = Date.now()): OpexConfirmationDto {
+export function toConfirmationDto(doc: Pick<ActionDoc, "_id" | "summary" | "status" | "error" | "expiresAt" | "approval">, now = Date.now()): OpexConfirmationDto {
     const status: OpexConfirmationStatus = doc.status === "pending" && doc.expiresAt.getTime() <= now ? "expired" : doc.status
-    return { actionId: doc._id.toString(), summary: doc.summary, status, error: doc.error ?? null }
+    return { actionId: doc._id.toString(), summary: doc.summary, status, error: doc.error ?? null, ...(doc.approval ? { approval: doc.approval } : {}) }
 }
 
-export async function requestConfirmation(sessionId: string, messageId: string, tool: OpexTool, input: unknown, toolCallId: string, previewPlugins: readonly string[] = []): Promise<OpexConfirmationDto> {
+/** Resumo do card de aprovação do servidor: produto (ou MCP) e a pergunta do servidor. */
+function approvalSummary(approval: McpApprovalDto): string {
+    return `${approval.product ?? `MCP ${approval.mcp}`} · ${approval.tool}: ${approval.question}`.slice(0, 500)
+}
+
+export async function requestConfirmation(
+    sessionId: string,
+    messageId: string,
+    tool: OpexTool,
+    input: unknown,
+    toolCallId: string,
+    previewPlugins: readonly string[] = [],
+    approval?: McpApprovalDto,
+): Promise<OpexConfirmationDto> {
     await opexDb()
     const parsed = tool.input.parse(input)
-    const summary = tool.summarize?.(parsed) ?? tool.label
+    const summary = approval ? approvalSummary(approval) : (tool.summarize?.(parsed) ?? tool.label)
     const doc = await OpexPendingAction.create({
         sessionId: new Types.ObjectId(sessionId),
         messageId: new Types.ObjectId(messageId),
@@ -54,6 +68,7 @@ export async function requestConfirmation(sessionId: string, messageId: string, 
         summary,
         // Ferramenta de plugin: a confirmação executa a MESMA versão (preview ou stable) proposta no turno.
         previewPlugins: [...previewPlugins],
+        approval: approval ?? null,
         status: "pending",
         expiresAt: new Date(Date.now() + OPEX_ACTION_TTL_MS),
     })
@@ -86,7 +101,19 @@ async function syncMessagePart(action: ActionDoc, output: unknown, files: AgentF
  * Confirma (executa a ferramenta de verdade) ou cancela a ação pendente. A decisão e o resultado
  * voltam ao agente como uma nova mensagem da sessão, e o turno seguinte começa sozinho.
  */
-export async function decideAction(actionId: string, decision: "confirm" | "cancel", actorId: string, scope: OpexServerScope = OWNER_SCOPE): Promise<OpexConfirmationDto> {
+/**
+ * Escolha do card de aprovação do servidor (OPE-259): sem escolha, Confirmar vale "Permitir uma vez" e Cancelar vale
+ * "Não permitir". A escolha precisa estar entre as opções do card e, no portal, não pode ser persistente (D2).
+ */
+function approvalChoiceOf(approval: McpApprovalDto, decision: "confirm" | "cancel", choice: string | undefined, scope: OpexServerScope): string {
+    if (decision === "cancel") return approval.options.find((option) => option.kind === "deny")?.value ?? DENY_ONCE
+    const value = choice ?? ALLOW_ONCE
+    const allowed = scope.kind === "client" ? portalOptions(approval.options) : approval.options
+    if (!isOfferedChoice(allowed, value)) throw new DomainError(400, "Opção de aprovação inválida para esta ação", "OPEX_APPROVAL_CHOICE_INVALID")
+    return value
+}
+
+export async function decideAction(actionId: string, decision: "confirm" | "cancel", actorId: string, scope: OpexServerScope = OWNER_SCOPE, choice?: string): Promise<OpexConfirmationDto> {
     if (!Types.ObjectId.isValid(actionId)) throw new DomainError(404, "Ação não encontrada", "OPEX_ACTION_NOT_FOUND")
     await opexDb()
     const current = await OpexPendingAction.findById(actionId).lean<ActionDoc>()
@@ -95,10 +122,13 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
     await loadSession(current.sessionId.toString(), scope)
     const dto = toConfirmationDto(current)
     if (dto.status === "expired") throw new DomainError(409, "A confirmação expirou: peça ao agente para repetir a ação", "OPEX_ACTION_EXPIRED")
+    // Aprovação do servidor: a escolha "Não permitir" equivale a Cancelar (o servidor não é chamado).
+    const approvalChoice = current.approval ? approvalChoiceOf(current.approval, decision, choice, scope) : null
+    if (approvalChoice && isDenyChoice(approvalChoice)) decision = "cancel"
     // Trava: só uma decisão vence.
     const claimed = await OpexPendingAction.findOneAndUpdate(
         { _id: current._id, status: "pending" },
-        { $set: { status: decision === "confirm" ? "confirmed" : "cancelled", decidedAt: new Date() } },
+        { $set: { status: decision === "confirm" ? "confirmed" : "cancelled", decidedAt: new Date(), ...(approvalChoice ? { "approval.choice": approvalChoice } : {}) } },
         { new: true },
     ).lean<ActionDoc>()
     if (!claimed) throw new DomainError(409, "Esta ação já foi decidida", "OPEX_ACTION_DECIDED")
@@ -111,7 +141,7 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
     let files: AgentFileCardRef[] = []
     let final: ActionDoc = claimed
     if (decision === "cancel") {
-        followUp = `O usuário CANCELOU a ação "${claimed.summary}" (actionId ${actionId}). Ela não foi executada.`
+        followUp = claimed.approval ? `${approvalDeniedFollowUp(claimed.summary)} (actionId ${actionId})` : `O usuário CANCELOU a ação "${claimed.summary}" (actionId ${actionId}). Ela não foi executada.`
     } else if (!tool && !isMcpToolName(claimed.toolName)) {
         final = (await OpexPendingAction.findByIdAndUpdate(claimed._id, { $set: { status: "failed", error: "Ferramenta não existe mais" } }, { new: true }).lean<ActionDoc>())!
         followUp = `O usuário confirmou a ação "${claimed.summary}", mas a ferramenta ${claimed.toolName} não existe mais.`
@@ -141,7 +171,10 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
                 secrets = await routineChatSecrets(scope)
             }
             // Arquivo entregue (OPE-222): cartão na parte e resultado sem as URLs assinadas para o modelo e o banco.
-            ;({ output, files } = chatToolOutput(target, await target.execute(target.input.parse(openInput(claimed.input)), { sessionId, actorId, scope: executionScope, ...(secrets ? { secrets } : {}) })))
+            // MCP: a escolha do card responde ao desafio novo da mesma chamada (`answer`); a ação já confirmada no card
+            // do Opex responde sozinha "Permitir uma vez" (`auto`).
+            const mcpApproval = approvalChoice ? { mcpApproval: { mode: "answer" as const, choice: approvalChoice } } : {}
+            ;({ output, files } = chatToolOutput(target, await target.execute(target.input.parse(openInput(claimed.input)), { sessionId, actorId, scope: executionScope, ...(secrets ? { secrets } : {}), ...mcpApproval })))
             final = (await OpexPendingAction.findByIdAndUpdate(claimed._id, { $set: { result: JSON.stringify(output ?? null), input: null } }, { new: true }).lean<ActionDoc>())!
             followUp = `O usuário CONFIRMOU a ação "${claimed.summary}" (actionId ${actionId}) e ela foi executada. Resultado: ${files.length && typeof output === "string" ? output : JSON.stringify(output)}`
         } catch (error) {
@@ -161,10 +194,18 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
         entidade: OPEX_AUDIT_ENTITY,
         entidadeId: sessionId,
         acao: decision === "confirm" ? AcaoAuditoria.EXECUTAR : AcaoAuditoria.ABORTAR,
-        depois: { acao: claimed.summary, ferramenta: claimed.toolName, situacao: final.status, erro: final.error ?? undefined },
+        depois: { acao: claimed.summary, ferramenta: claimed.toolName, situacao: final.status, erro: final.error ?? undefined, ...(approvalChoice ? { aprovacao: approvalChoice } : {}) },
     })
     const { queueFollowUp } = await import("./runner")
-    const display = decision === "cancel" ? `Cancelado: ${claimed.summary}` : final.status === "failed" ? `Confirmado (falhou): ${claimed.summary}` : `Confirmado: ${claimed.summary}`
+    const display = claimed.approval
+        ? decision === "cancel"
+            ? `Não permitido: ${claimed.summary}`
+            : `${final.status === "failed" ? "Permitido (falhou)" : "Permitido"}: ${claimed.summary}`
+        : decision === "cancel"
+          ? `Cancelado: ${claimed.summary}`
+          : final.status === "failed"
+            ? `Confirmado (falhou): ${claimed.summary}`
+            : `Confirmado: ${claimed.summary}`
     await queueFollowUp(sessionId, { kind: "confirmation", text: followUp, display, ...(previewPlugins.length ? { previewPlugins } : {}) })
     await publishSessionUpdated(sessionId)
     return toConfirmationDto(final)

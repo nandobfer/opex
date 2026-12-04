@@ -5,10 +5,10 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 /**
- * Dependências de execução no standalone (OPE-176): o `@ai-sdk/provider-utils` carrega o `undici` por
- * `createRequire` dinâmico (fetch protegido do OAuth da `@ai-sdk/mcp`), o rastreamento do Next não o levava
- * à imagem e o "Autorizar" dos MCPs do Agente Opex falhava com "Cannot find module 'undici'". O script roda
- * no build da imagem, copia o pacote e para o build quando ele não carrega.
+ * Dependências de execução no standalone (OPE-176, OPE-259): o fetch com DNS fixado do OAuth dos MCPs
+ * (`guarded-fetch`) roda sobre o `undici`; sem ele na imagem o "Autorizar" dos MCPs do Agente Opex falhava com
+ * "Cannot find module 'undici'". O script roda no build da imagem, copia o pacote e para o build quando ele não
+ * carrega.
  */
 
 const SCRIPT = path.resolve('scripts/standalone-runtime-deps.mjs')
@@ -48,7 +48,7 @@ describe('scripts/standalone-runtime-deps.mjs', () => {
     expect(result.stderr).toContain("Cannot find module 'undici'")
   })
 
-  it('copia o undici do @ai-sdk/provider-utils e ele carrega a partir dos chunks', () => {
+  it('copia o undici do guarded-fetch e ele carrega a partir dos chunks', () => {
     const standalone = standaloneLike()
     const result = run(standalone)
     expect(result.status, result.stderr).toBe(0)
@@ -68,14 +68,14 @@ describe('scripts/standalone-runtime-deps.mjs', () => {
     expect(readdirSync(path.join(standalone, 'node_modules'))).toEqual(['undici'])
   })
 
-  it('falha com mensagem em pt-BR quando a árvore de origem não tem a @ai-sdk/mcp', () => {
+  it('falha com mensagem em pt-BR quando a árvore de origem não tem o guarded-fetch', () => {
     const emptyRepo = mkdtempSync(path.join(tmpdir(), 'opex-empty-repo-'))
     dirs.push(emptyRepo)
     writeFileSync(path.join(emptyRepo, 'package.json'), '{}')
     const result = run(standaloneLike(), emptyRepo)
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('Dependência de execução ausente na imagem')
-    expect(result.stderr).toContain('@ai-sdk/mcp')
+    expect(result.stderr).toContain('guarded-fetch')
   })
 
   it('falha quando a pasta do standalone não existe', () => {

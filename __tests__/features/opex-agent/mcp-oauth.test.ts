@@ -25,6 +25,25 @@ vi.mock('@/lib/db/models/Opex', () => ({
 }))
 vi.mock('@/lib/db/models/Orcamento', () => ({ OrcamentoClient: { find: () => ({ select: () => ({ lean: async () => [] }) }), updateMany: async () => ({}) } }))
 vi.mock('@/features/auth/server/context', () => ({ requireAdminSession: vi.fn(async () => ({ kind: 'admin' })) }))
+// O fetch com DNS fixado (`guarded-fetch`, OPE-259) usa o próprio undici: no teste, os hosts de nome passam pelo `fetch`
+// global simulado; IP literal, `localhost` e esquema que não é http(s) vão ao `guarded-fetch` REAL, que os recusa sem rede.
+const guarded = vi.hoisted(() => ({ trusted: [] as (string | null | undefined)[] }))
+vi.mock('@/features/opex-agent/server/mcp/guarded-fetch', async () => {
+  const real = await vi.importActual<typeof import('guarded-fetch')>('guarded-fetch')
+  const unsafe = (input: string | URL | Request) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+    return !/^https?:$/.test(url.protocol) || url.hostname === 'localhost' || /^[\d.]+$/.test(url.hostname) || url.hostname.startsWith('[')
+  }
+  return {
+    originOf: (url: string) => new URL(url).origin,
+    mcpGuardedFetch: async (trustedUrl?: string | null) => {
+      guarded.trusted.push(trustedUrl)
+      const strict = real.createGuardedFetch()
+      return (input: string | URL | Request, init?: RequestInit) => (unsafe(input) ? strict(input, init) : globalThis.fetch(input, init))
+    },
+  }
+})
+const testFetch = (input: string | URL | Request, init?: RequestInit) => globalThis.fetch(input, init)
 
 import { auth } from '@ai-sdk/mcp'
 import { createMcpServer, deleteMcpServer, getMcpServer, mergeMcpOauth, testMcpConnection, updateMcpServer } from '@/features/opex-agent/server/mcp/service'
@@ -158,6 +177,8 @@ describe('OAuth dos MCPs do Agente Opex', () => {
     expect(url.searchParams.get('code_challenge_method')).toBe('S256')
     expect(url.searchParams.get('redirect_uri')).toBe('https://opex.exemplo.com/api/opex/mcp-servers/oauth/callback')
     expect(url.searchParams.get('client_id')).toBe('dyn-1')
+    // OPE-259: a descoberta passa pelo fetch com DNS fixado, confiando só na origem do MCP cadastrado.
+    expect(guarded.trusted).toContain(MCP_URL)
     expect(as.registered[0]?.redirect_uris).toEqual(['https://opex.exemplo.com/api/opex/mcp-servers/oauth/callback'])
     const stored = docOf(server.id).oauth
     expect(stored.pending.stateHash).toMatch(/^[a-f0-9]{64}$/)
@@ -255,13 +276,13 @@ describe('OAuth dos MCPs do Agente Opex', () => {
     await finishMcpOauth({ state: url.searchParams.get('state'), code: 'codigo-bom', error: null, errorDescription: null, iss: null }, 'local')
     const before = docOf(server.id).oauth.tokenVersion
     const headless = createMcpOauthProvider(server.id, { ...docOf(server.id).oauth }, { mode: 'headless' })
-    expect(await auth(headless, { serverUrl: MCP_URL })).toBe('AUTHORIZED')
+    expect(await auth(headless, { serverUrl: MCP_URL, fetchFn: testFetch })).toBe('AUTHORIZED')
     expect(as.tokenRequests.at(-1)?.get('grant_type')).toBe('refresh_token')
     expect(docOf(server.id).oauth.tokenVersion).toBe(before + 1)
 
     as.refreshOk = false
     const stale = createMcpOauthProvider(server.id, { ...docOf(server.id).oauth }, { mode: 'headless' })
-    await expect(auth(stale, { serverUrl: MCP_URL })).rejects.toBeInstanceOf(OpexMcpAuthRequiredError)
+    await expect(auth(stale, { serverUrl: MCP_URL, fetchFn: testFetch })).rejects.toBeInstanceOf(OpexMcpAuthRequiredError)
     expect(docOf(server.id).oauth.status).toBe('needs_auth')
     expect(docOf(server.id).oauth.tokens).toBeNull()
   })
@@ -342,7 +363,7 @@ describe('OAuth dos MCPs do Agente Opex', () => {
     // Um turno renova o token entre a leitura do formulário e a gravação.
     const renewDuringSave = async () => {
       const headless = createMcpOauthProvider(server.id, { ...docOf(server.id).oauth }, { mode: 'headless' })
-      await auth(headless, { serverUrl: MCP_URL })
+      await auth(headless, { serverUrl: MCP_URL, fetchFn: testFetch })
     }
     let renewed = false
     collection.updateOne = (async (filter: Record<string, unknown>, update: Record<string, unknown>, ...rest: unknown[]) => {

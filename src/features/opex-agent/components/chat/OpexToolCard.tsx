@@ -9,6 +9,8 @@ import type { OpexConfirmationDto, OpexPart } from "../../types"
 import { toolIcon } from "../tool-icons"
 import { resultActionOf } from "../../result-actions"
 import { ToolResultAction } from "./ToolResultAction"
+import { McpApprovalCard } from "../McpApprovalCard"
+import { isDenyChoice } from "../../mcp-approval"
 
 type ToolPart = Extract<OpexPart, { type: "tool" }>
 
@@ -21,7 +23,7 @@ function formatDuration(ms: number | null): string | null {
 
 interface OpexToolCardProps {
     part: ToolPart
-    onDecide?: (actionId: string, decision: "confirm" | "cancel") => void
+    onDecide?: (actionId: string, decision: "confirm" | "cancel", choice?: string) => void
     deciding?: boolean
 }
 
@@ -108,7 +110,30 @@ const DECIDED_LABELS: Record<Exclude<OpexConfirmationDto["status"], "pending">, 
     expired: { text: "Expirada", className: "text-muted-foreground" },
 }
 
+/** Situação do card de aprovação do servidor MCP (OPE-259). */
+const APPROVAL_DECIDED_LABELS: Record<Exclude<OpexConfirmationDto["status"], "pending">, string> = {
+    confirmed: "Permitido",
+    cancelled: "Não permitido",
+    failed: "Falhou",
+    expired: "Expirada",
+}
+
 function ConfirmationBlock({ confirmation, onDecide, deciding }: { confirmation: OpexConfirmationDto; onDecide?: OpexToolCardProps["onDecide"]; deciding?: boolean }) {
+    if (confirmation.approval) {
+        const decided = confirmation.status === "pending" ? null : confirmation.status
+        return (
+            <div className="border-t bg-warning/5 px-2.5 py-2">
+                <McpApprovalCard
+                    approval={decided === "cancelled" || decided === "expired" ? { ...confirmation.approval, choice: null } : confirmation.approval}
+                    pending={!decided}
+                    decidedText={decided ? `${APPROVAL_DECIDED_LABELS[decided]}${confirmation.error ? ` (${confirmation.error})` : ""}` : null}
+                    decidedClassName={decided ? DECIDED_LABELS[decided].className : undefined}
+                    deciding={deciding}
+                    {...(onDecide ? { onDecide: (choice: string) => onDecide(confirmation.actionId, isDenyChoice(choice) ? "cancel" : "confirm", choice) } : {})}
+                />
+            </div>
+        )
+    }
     return (
         <div className="border-t bg-warning/5 px-2.5 py-2">
             <p className="text-[13px] text-foreground">{confirmation.summary}</p>

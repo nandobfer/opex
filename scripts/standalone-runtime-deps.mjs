@@ -5,12 +5,12 @@
  *
  * Uso: `node scripts/standalone-runtime-deps.mjs <standalone> [<raiz do repositório>]`.
  *
- * O `@ai-sdk/provider-utils` monta no Node um fetch protegido (DNS validado contra SSRF) para as
- * chamadas de OAuth da `@ai-sdk/mcp` (descoberta, registro, troca do código e renovação do token) com
- * `createRequire(<módulo>)("undici")`. O rastreamento não enxerga esse `require`, e sem o `undici` no
- * standalone o "Autorizar" dos MCPs do Agente Opex falha com "Cannot find module 'undici'".
+ * As chamadas de OAuth da `@ai-sdk/mcp` (descoberta, registro, troca do código e renovação do token) e a
+ * revogação passam pelo fetch com DNS fixado do `guarded-fetch` (OPE-259), que roda sobre o `undici`.
+ * Sem o `undici` no standalone o "Autorizar" dos MCPs do Agente Opex falha com "Cannot find module
+ * 'undici'" (OPE-176, quando o `@ai-sdk/provider-utils` ainda o carregava por `createRequire`).
  *
- * O script copia o MESMO `undici` que o `provider-utils` resolve no repositório para
+ * O script copia o MESMO `undici` que o `guarded-fetch` resolve no repositório para
  * `<standalone>/node_modules/undici` e confere, pela mesma resolução do servidor (a partir de um chunk
  * em `.next/server/chunks/`), que ele carrega. Sai com código 1 e mensagem em pt-BR quando algo falta:
  * o build da imagem para aqui, e não no clique do dono.
@@ -55,14 +55,12 @@ function resolvePackage(name, fromDir) {
     }
 }
 
-/** O `undici` que a app usa: `@ai-sdk/mcp` → `@ai-sdk/provider-utils` → `undici`. */
+/** O `undici` que a app usa: `guarded-fetch` → `undici`. */
 function sourceUndici() {
-    const mcp = resolvePackage("@ai-sdk/mcp", repo)
-    if (!mcp) return fail(`o pacote "@ai-sdk/mcp" não foi encontrado em ${path.join(repo, "node_modules")}`)
-    const utils = resolvePackage("@ai-sdk/provider-utils", mcp)
-    if (!utils) return fail(`o pacote "@ai-sdk/provider-utils" (dependência da @ai-sdk/mcp) não foi encontrado`)
-    const undici = resolvePackage("undici", utils)
-    if (!undici) return fail(`o pacote "undici" (dependência do @ai-sdk/provider-utils) não foi encontrado`)
+    const guarded = resolvePackage("guarded-fetch", repo)
+    if (!guarded) return fail(`o pacote "guarded-fetch" não foi encontrado em ${path.join(repo, "node_modules")}`)
+    const undici = resolvePackage("undici", guarded)
+    if (!undici) return fail(`o pacote "undici" (dependência do guarded-fetch) não foi encontrado`)
     return undici
 }
 

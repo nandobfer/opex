@@ -415,7 +415,8 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
   (Gemini), `@ai-sdk/anthropic`, `@ai-sdk/openai`, `@ai-sdk/deepseek`, `@ai-sdk/openai-compatible`
   (OpenCode Go e Command Code) e `@ai-sdk/gateway` (Vercel AI Gateway, OPE-230), sempre por `streamAi` (`@nandobfer/integracoes/modules/integrations/ia/ai/stream`); provedores configurados em
   Integrações › Provedores de IA, com os agentes em Integrações › Agentes (`aicontext/modules/ai.md`); cliente MCP do Agente Opex com
-  `@ai-sdk/mcp` (importada sob demanda; `aicontext/modules/opex-agent.md`, "MCPs")
+  `@ai-sdk/mcp` (importada sob demanda, com form elicitation; `aicontext/modules/opex-agent.md`, "MCPs") e o OAuth
+  dos MCPs pelo fetch com DNS fixado do `guarded-fetch` (OPE-259)
 - Testes: Vitest 5 + React Testing Library, DOM com happy-dom (jsdom só como exceção); CI com
   4 shards paralelos (`.github/workflows/ci-cd.yml`) e `maxWorkers: "100%"`
 - Build e execução: scripts de `package.json`; Docker (`Dockerfile` + `docker-compose.yml`)

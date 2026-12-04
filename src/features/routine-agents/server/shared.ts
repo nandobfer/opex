@@ -133,6 +133,7 @@ function pendingDto(run: RoutineRunDoc): RoutinePendingActionDto | null {
         requestedAt: new Date(action.requestedAt).toISOString(),
         resolvedAt: iso(action.resolvedAt),
         resolution: action.resolution ?? null,
+        ...(action.approval ? { approval: { ...action.approval, choice: action.choice ?? action.approval.choice ?? null } } : {}),
     }
 }
 

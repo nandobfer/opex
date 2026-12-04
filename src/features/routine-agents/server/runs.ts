@@ -254,6 +254,7 @@ async function executeActivation(run: RoutineRunDoc, activation: Activation): Pr
                     warnings: activation.warnings,
                     skillsBlock: skillsCatalogBlock(skills.catalog, toolPrefix),
                     murals: { catalog: muralCatalog },
+                    mcp: run.snapshot.engine === "opex" && run.snapshot.opex.enabledMcpServers.length > 0,
                 }),
             internalTools,
             onStep: (step) => recordRunStep(run, { kind: step.kind, label: step.label.slice(0, 200), detail: step.detail ?? null, toolName: step.toolName ?? null, durationMs: step.durationMs ?? null, error: step.error ?? false }),
@@ -383,9 +384,11 @@ async function settleActivation(run: RoutineRunDoc, activation: Activation, resu
             resolvedAt: null,
             resolution: null,
             note: null,
+            approval: action.approval ?? null,
+            choice: null,
         }
         set.parkedAt = now
-        recordRunStep(run, { kind: "confirmation", label: "Aguardando confirmação", detail: action.summary.slice(0, 400), toolName: action.toolName, durationMs: null, error: false }, "awaiting_confirmation")
+        recordRunStep(run, { kind: "confirmation", label: action.approval ? "Aguardando aprovação" : "Aguardando confirmação", detail: action.summary.slice(0, 400), toolName: action.toolName, durationMs: null, error: false }, "awaiting_confirmation")
     }
     if (isFinalRunStatus(verdict.status)) set.finishedAt = now
     const updated = await RoutineRun.findOneAndUpdate(

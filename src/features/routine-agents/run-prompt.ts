@@ -2,6 +2,7 @@ import type { RoutineRunStatus, RoutineTriggerOrigin } from "./status"
 import { ROUTINE_TRIGGER_ORIGIN_LABELS } from "./status"
 import { DEFAULT_LIVE_WAIT_MINUTES, MAX_WEBHOOK_PAYLOAD_BYTES, ROUTINE_MEMORY_INDEX_KEY, ROUTINE_MEMORY_TEXT_MAX } from "./constants"
 import { muralsSection, type MuralCatalogItem } from "./murals/instructions"
+import { MCP_APPROVAL_GUIDANCE } from "@/features/opex-agent/mcp-approval"
 
 /**
  * Textos da execução (OPE-130, módulo PURO): instruções do sistema (obrigam a confirmação antes de
@@ -33,6 +34,8 @@ export interface RoutineInstructionInput {
     skillsBlock?: string
     /** Murais do agente (OPE-255): só o catálogo (id, nome e descrição); a seção entra sempre que informado. */
     murals?: { catalog: readonly MuralCatalogItem[] } | null
+    /** O agente tem MCP do Opex liberado (OPE-259): entra a regra das aprovações pedidas pelo servidor. */
+    mcp?: boolean
 }
 
 /** Chamada HTTP e segredos do agente: só nomes, descrições e domínios (o valor nunca vai ao modelo). */
@@ -77,6 +80,7 @@ export function routineInstructions(input: RoutineInstructionInput): string {
             : "- O dono liberou as ações irreversíveis: execute-as direto, com cuidado, e registre no relato.",
         `- No fim, chame ${t("finish")} com o relato final em pt-BR (o que foi feito, resultado e pendências).`,
         input.http ? httpSection(input.http, input.engine) : "",
+        input.mcp ? `\n## Aprovações dos MCPs\n${MCP_APPROVAL_GUIDANCE}` : "",
         input.skillsBlock?.trim() ? `\n${input.skillsBlock.trim()}` : "",
         input.murals ? muralsSection({ catalog: input.murals.catalog, toolPrefix: input.toolPrefix }) : "",
         input.warnings.length ? `\n## Avisos\n${input.warnings.map((warning) => `- ${warning}`).join("\n")}` : "",

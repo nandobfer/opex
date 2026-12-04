@@ -506,6 +506,82 @@ describe('confirmação de ferramenta interceptada (motor Opex)', () => {
     expect(notes[1]).toContain('não existe mais: a ação não foi executada')
   })
 
+  describe('aprovação pedida pelo servidor MCP (OPE-259)', () => {
+    const approval = {
+      mcp: 'Gmail',
+      product: 'Gmail',
+      productKey: 'gmail',
+      tool: 'get_thread',
+      message: 'm',
+      question: 'Permitir que Opex use get_thread?',
+      options: [
+        { value: 'ALLOW_ONCE', label: 'Permitir uma vez', kind: 'allow_once' },
+        { value: 'ALLOW_TOOL_ALWAYS', label: 'Sempre permitir esta ferramenta', kind: 'allow_always' },
+        { value: 'DENY_ONCE', label: 'Não permitir', kind: 'deny' },
+      ],
+      choice: null,
+    }
+    const contexts: unknown[] = []
+    const awaitingApproval = (notes: string[]) => async (input: Parameters<typeof holder.engine>[0]) => {
+      notes.push((input as unknown as { message: string }).message)
+      if (notes.length === 1) {
+        ;(input.activation as unknown as { outcome: unknown }).outcome = {
+          kind: 'confirmation',
+          action: { summary: 'Gmail · get_thread: Permitir?', kind: 'tool', toolName: 'mcp_gmail_get_thread', toolLabel: 'Gmail · get_thread', input: JSON.stringify({ id: 't1' }), displayInput: '{"id":"t1"}', approval },
+        }
+      } else await call(input, 'finish', { report: 'Feito' })
+      return { error: null, text: '' }
+    }
+    beforeEach(() => {
+      contexts.length = 0
+      holder.catalog.set('mcp_gmail_get_thread', {
+        name: 'mcp_gmail_get_thread',
+        label: 'Gmail · get_thread',
+        group: 'mcp',
+        input: { parse: (raw: unknown) => raw },
+        execute: async (_input: unknown, ctx?: unknown) => {
+          contexts.push((ctx as { mcpApproval?: unknown }).mcpApproval)
+          return 'lido'
+        },
+      })
+    })
+
+    it('a pendente guarda o card; "Sempre permitir esta ferramenta" executa em answer e grava a escolha', async () => {
+      const notes: string[] = []
+      holder.engine = awaitingApproval(notes)
+      const { runId } = await triggerRoutineRun(String(seedAgent()._id), { origin: 'manual' }, 'local')
+      await flush()
+      expect(run(runId).pendingAction).toMatchObject({ approval: { tool: 'get_thread' }, choice: null })
+      await resolveRoutineAction(runId, 'confirmed', 'local', undefined, 'ALLOW_TOOL_ALWAYS')
+      await flush()
+      expect(contexts).toEqual([{ mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS' }])
+      expect(run(runId).pendingAction).toMatchObject({ resolution: 'confirmed', choice: 'ALLOW_TOOL_ALWAYS' })
+      expect(notes[1]).toContain('lido')
+    })
+
+    it('negar não chama o MCP e a retomada manda parar sem outra ferramenta de escrita', async () => {
+      const notes: string[] = []
+      holder.engine = awaitingApproval(notes)
+      const { runId } = await triggerRoutineRun(String(seedAgent()._id), { origin: 'manual' }, 'local')
+      await flush()
+      await resolveRoutineAction(runId, 'rejected', 'local')
+      await flush()
+      expect(contexts).toEqual([])
+      expect(run(runId).pendingAction).toMatchObject({ resolution: 'rejected', choice: 'DENY_ONCE' })
+      expect(notes[1]).toContain('NÃO PERMITIU')
+      expect(notes[1]).toContain('nem tente outra ferramenta de escrita')
+    })
+
+    it('escolha fora das opções é 400 e a execução segue aguardando', async () => {
+      holder.engine = awaitingApproval([])
+      const { runId } = await triggerRoutineRun(String(seedAgent()._id), { origin: 'manual' }, 'local')
+      await flush()
+      await expect(resolveRoutineAction(runId, 'confirmed', 'local', undefined, 'ALLOW_RESOURCE_ALWAYS')).rejects.toMatchObject({ status: 400, code: 'ROUTINE_APPROVAL_CHOICE_INVALID' })
+      expect(run(runId).status).toBe('awaiting_confirmation')
+      expect(contexts).toEqual([])
+    })
+  })
+
   it('ferramenta do grupo routine-agents não é executada nem confirmada', async () => {
     const notes: string[] = []
     holder.engine = intercepted('update_routine_agent', notes)

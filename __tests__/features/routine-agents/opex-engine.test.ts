@@ -227,6 +227,82 @@ describe('motor Opex — interceptação D4', () => {
   })
 })
 
+describe('motor Opex — aprovação pedida pelo servidor MCP (OPE-259)', () => {
+  const approval = {
+    mcp: 'Gmail',
+    product: 'Gmail',
+    productKey: 'gmail' as const,
+    tool: 'get_thread',
+    message: 'm',
+    question: 'Permitir que Opex use get_thread?',
+    options: [
+      { value: 'ALLOW_ONCE', label: 'Permitir uma vez', kind: 'allow_once' as const },
+      { value: 'DENY_ONCE', label: 'Não permitir', kind: 'deny' as const },
+    ],
+    choice: null,
+  }
+  const contexts: unknown[] = []
+  /** Ferramenta de leitura do Gmail: pede aprovação em modo `ask` (como o servidor faria) e lê no `auto`. */
+  const gmail = (extra: Partial<OpexTool> = {}) =>
+    tool('mcp_gmail_get_thread', 'read', 'mcp', {
+      mcpServerId: 'srv1',
+      serverApproval: true,
+      execute: async (_input: unknown, context: { mcpApproval?: { mode: string } }) => {
+        contexts.push(context.mcpApproval)
+        if (context.mcpApproval?.mode === 'ask') {
+          const { McpApprovalPendingError } = await import('@/features/opex-agent/server/mcp/approval')
+          throw new McpApprovalPendingError(approval)
+        }
+        holder.executed.push('mcp_gmail_get_thread')
+        return { ok: true }
+      },
+      ...extra,
+    } as Partial<OpexTool>)
+
+  function withGmail(confirmIrreversible: boolean, extra: Partial<OpexTool> = {}) {
+    contexts.length = 0
+    holder.mcpTools = [gmail(extra)]
+    holder.calls = [{ name: 'mcp_gmail_get_thread', args: { id: 't1' } }]
+    const run = engineInput([], confirmIrreversible)
+    ;(run.input.run.snapshot.opex as { enabledMcpServers: string[] }).enabledMcpServers = ['srv1']
+    return run
+  }
+
+  it('confirmação desligada e leitura sem "pede confirmação": o Opex responde sozinho (auto) e não estaciona', async () => {
+    const { input, activation } = withGmail(false)
+    await runOpexEngine(input)
+    expect(contexts).toEqual([{ mode: 'auto' }])
+    expect(holder.executed).toEqual(['mcp_gmail_get_thread'])
+    expect(activation.outcome).toBeNull()
+  })
+
+  it('confirmação ligada: o desafio vira Aguardando confirmação com o card do servidor', async () => {
+    const { input, activation, steps } = withGmail(true)
+    await runOpexEngine(input)
+    expect(contexts).toEqual([{ mode: 'ask' }])
+    expect(holder.results[0]).toMatchObject({ status: 'confirmation_required' })
+    expect(activation.outcome).toMatchObject({ kind: 'confirmation', action: { kind: 'tool', toolName: 'mcp_gmail_get_thread', input: JSON.stringify({ id: 't1' }), approval } })
+    expect(steps).toContain('mcp_gmail_get_thread (aguardando aprovação)')
+  })
+
+  it('"pede confirmação" ligado com o switch desligado: também pergunta (card), sem o card prévio do Opex', async () => {
+    holder.settings.confirmationOverrides = { mcp_gmail_get_thread: true }
+    const { input, activation } = withGmail(false)
+    await runOpexEngine(input)
+    expect(contexts).toEqual([{ mode: 'ask' }])
+    expect(activation.outcome).toMatchObject({ kind: 'confirmation', action: { approval } })
+  })
+
+  it('MCP que não é do Google com confirmação: mantém o card prévio do Opex (não chama)', async () => {
+    holder.settings.confirmationOverrides = { mcp_gmail_get_thread: true }
+    const { input, activation } = withGmail(true, { serverApproval: undefined })
+    await runOpexEngine(input)
+    expect(contexts).toEqual([])
+    expect(activation.outcome).toMatchObject({ kind: 'confirmation', action: { toolName: 'mcp_gmail_get_thread' } })
+    expect((activation.outcome as { action: { approval?: unknown } }).action.approval).toBeUndefined()
+  })
+})
+
 describe('motor Opex — ferramentas liberadas', () => {
   it('desligada no Agente Opex, removida do catálogo e do grupo routine-agents ficam fora, com aviso', async () => {
     holder.settings.disabledTools = ['update_task']

@@ -5,14 +5,19 @@ import { toolErrorMessage, type OpexTool, type OpexToolContext } from "./tools/d
 import { needsConfirmation } from "./tools/registry"
 import { compactToolOutput, MAX_TOOL_OUTPUT_CHARS } from "./tool-display"
 import { chatFileResult, type AgentFileCardRef } from "@/features/agent-documents/chat-files"
+import type { McpApprovalDto } from "../mcp-approval"
+import { McpApprovalPendingError } from "./mcp/approval"
 
 export { MAX_TOOL_DISPLAY_CHARS, MAX_TOOL_OUTPUT_CHARS, compactToolOutput, redactToolInput, stringifyForDisplay } from "./tool-display"
 
 const log = loggerFor({ module: "opex-agent" })
 
 export interface ToolRuntimeHooks {
-    /** Grava a ação pendente e devolve o card de confirmação. */
-    requestConfirmation: (tool: OpexTool, input: unknown, toolCallId: string) => Promise<OpexConfirmationDto>
+    /**
+     * Grava a ação pendente e devolve o card de confirmação. `approval`: aprovação pedida pelo servidor MCP (form
+     * elicitation, OPE-259), mostrada com as opções do servidor.
+     */
+    requestConfirmation: (tool: OpexTool, input: unknown, toolCallId: string, approval?: McpApprovalDto) => Promise<OpexConfirmationDto>
     /**
      * Revalida o acesso à ferramenta **imediatamente antes** de executar ou pedir confirmação:
      * no portal, relê a configuração do cliente e o papel do usuário (desligar no meio do turno vale
@@ -48,9 +53,16 @@ export function chatToolOutput(tool: Pick<OpexTool, "chatFiles">, output: unknow
     return chat ? { output: chat.modelOutput, files: chat.cards } : { output: compactToolOutput(output), files: [] }
 }
 
+const CONFIRMATION_INSTRUCTION = "A ação NÃO foi executada: aguarda o usuário clicar em Confirmar ou Cancelar no chat. Diga em uma frase o que será feito e encerre a resposta."
+const APPROVAL_INSTRUCTION = "A ação NÃO foi executada: o servidor pediu a aprovação do usuário, que escolhe no card do chat. Diga em uma frase o que será feito e encerre a resposta."
+
 /**
  * Converte as ferramentas do registro em ferramentas da AI SDK (execução no servidor do app).
  * `confirmationOverrides`: ajuste por ferramenta (dono); vazio = só as destrutivas pedem confirmação.
+ *
+ * MCP (OPE-259): a ferramenta que pede confirmação chama o servidor em modo `ask` (a aprovação pedida pelo servidor
+ * vira card); a que não pede, em `auto` (o Opex responde "Permitir uma vez"). Nos MCPs que pedem a aprovação eles
+ * mesmos (Google Workspace, `serverApproval`), não há card prévio do Opex (D1).
  */
 export function buildToolRuntime(list: readonly OpexTool[], context: OpexToolContext, confirmationOverrides: Readonly<Record<string, boolean>>, hooks: ToolRuntimeHooks): ToolRuntime {
     const confirmations = new Map<string, OpexConfirmationDto>()
@@ -65,17 +77,20 @@ export function buildToolRuntime(list: readonly OpexTool[], context: OpexToolCon
                 const startedAt = Date.now()
                 try {
                     await hooks.authorize?.(def)
-                    if (hooks.shouldConfirm ? hooks.shouldConfirm(def) : needsConfirmation(def, confirmationOverrides)) {
-                        const confirmation = await hooks.requestConfirmation(def, input, options.toolCallId)
+                    const confirms = hooks.shouldConfirm ? hooks.shouldConfirm(def) : needsConfirmation(def, confirmationOverrides)
+                    const pending = async (approval?: McpApprovalDto) => {
+                        const confirmation = approval ? await hooks.requestConfirmation(def, input, options.toolCallId, approval) : await hooks.requestConfirmation(def, input, options.toolCallId)
                         confirmations.set(options.toolCallId, confirmation)
-                        return {
-                            status: "confirmation_required",
-                            actionId: confirmation.actionId,
-                            summary: confirmation.summary,
-                            instruction: "A ação NÃO foi executada: aguarda o usuário clicar em Confirmar ou Cancelar no chat. Diga em uma frase o que será feito e encerre a resposta.",
-                        }
+                        return { status: "confirmation_required", actionId: confirmation.actionId, summary: confirmation.summary, instruction: approval ? APPROVAL_INSTRUCTION : CONFIRMATION_INSTRUCTION }
                     }
-                    const output = await def.execute(def.input.parse(input), { ...context, signal: options.abortSignal ?? context.signal })
+                    if (confirms && !def.serverApproval) return await pending()
+                    let output: unknown
+                    try {
+                        output = await def.execute(def.input.parse(input), { ...context, signal: options.abortSignal ?? context.signal, ...(def.mcpServerId ? { mcpApproval: { mode: confirms ? "ask" : "auto" } } : {}) })
+                    } catch (error) {
+                        if (error instanceof McpApprovalPendingError) return await pending(error.approval)
+                        throw error
+                    }
                     const result = chatToolOutput(def, output)
                     if (result.files.length) files.set(options.toolCallId, result.files)
                     return result.output

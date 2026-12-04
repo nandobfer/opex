@@ -27,7 +27,7 @@ export const chatItemKey = (item: ChatItem): string => (item.kind === "live" ? i
 
 interface OpexMessageListProps {
     items: ChatItem[]
-    onDecide: (actionId: string, decision: "confirm" | "cancel") => void
+    onDecide: (actionId: string, decision: "confirm" | "cancel", choice?: string) => void
     deciding: boolean
     onRetry: (text: string) => void
     busy: boolean

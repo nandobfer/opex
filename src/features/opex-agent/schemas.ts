@@ -140,6 +140,11 @@ export type ClientOpexAgentConfigInput = z.infer<typeof clientOpexAgentConfigSch
 
 export const decideOpexActionSchema = z.object({
     decision: z.enum(["confirm", "cancel"]),
+    /** Opção do card de aprovação do servidor MCP (OPE-259), ex.: `ALLOW_TOOL_ALWAYS`; sem ela, "Permitir uma vez". */
+    choice: z
+        .string()
+        .regex(/^[A-Za-z0-9_.:-]{1,80}$/)
+        .optional(),
 })
 
 /**

@@ -2,6 +2,7 @@ import { ROUTINE_ENGINE_PROVIDER_INVALID_MESSAGE } from "./schemas"
 import { ROUTINE_PROVISIONING_LABELS, type RoutineProvisioningStatus } from "./status"
 import { isCloneManualHold } from "./clone"
 import { muralsSection, type MuralCatalogItem } from "./murals/instructions"
+import { MCP_APPROVAL_GUIDANCE } from "@/features/opex-agent/mcp-approval"
 
 /**
  * Conversa com um agente rotineiro (OPE-160, módulo PURO): regras de disponibilidade, o prompt de
@@ -65,6 +66,8 @@ export interface RoutineChatInstructionInput {
     secrets?: readonly { name: string; description: string; allowedHosts: readonly string[] }[] | null
     /** Murais do agente (OPE-255): o catálogo e o contrato do layout, para o dono pedir um mural na conversa. */
     murals?: { catalog: readonly MuralCatalogItem[] } | null
+    /** O agente tem MCP do Opex liberado (OPE-259): entra a regra das aprovações pedidas pelo servidor. */
+    mcp?: boolean
 }
 
 /**
@@ -80,7 +83,7 @@ export function routineChatInstructions(input: RoutineChatInstructionInput): str
           ].join("\n")
         : ""
     const murals = input.murals ? muralsSection({ catalog: input.murals.catalog, toolPrefix: "" }).trim() : ""
-    return [input.memoryBlock.trim(), input.skillsBlock?.trim() ?? "", secrets, murals].filter((part) => part !== "").join("\n\n")
+    return [input.memoryBlock.trim(), input.skillsBlock?.trim() ?? "", secrets, murals, input.mcp ? MCP_APPROVAL_GUIDANCE : ""].filter((part) => part !== "").join("\n\n")
 }
 
 type SessionStatus = "idle" | "running" | "awaiting_confirmation" | "error"

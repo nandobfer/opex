@@ -204,7 +204,14 @@ export const routineEntryInputSchema = z.object({
 export type RoutineEntryInput = z.infer<typeof routineEntryInputSchema>
 
 /** Confirmar/recusar a ação pendente (nota opcional para o agente). */
-export const routineActionResolutionSchema = z.object({ note: z.string().trim().max(2_000).optional() })
+export const routineActionResolutionSchema = z.object({
+    note: z.string().trim().max(2_000).optional(),
+    /** Opção do card de aprovação do servidor MCP (OPE-259), ex.: `ALLOW_TOOL_ALWAYS`; sem ela, "Permitir uma vez". */
+    choice: z
+        .string()
+        .regex(/^[A-Za-z0-9_.:-]{1,80}$/)
+        .optional(),
+})
 
 /** Modelo do subagente de provisionamento (decisão D2 da OPE-130). */
 /** Forma gravada (leitura): aceita o que já estiver salvo, inclusive provedor sem modelo. */

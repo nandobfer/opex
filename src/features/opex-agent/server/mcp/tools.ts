@@ -8,6 +8,8 @@ import { loadClientOpexConfig } from "../client-config"
 import type { OpexServerScope } from "../scope"
 import { OpexToolError, type OpexTool, type OpexToolContext } from "../tools/define"
 import { closeMcp, connectMcp, describeMcpError, isMcpAuthError, listMcpTools, toolInfosOf } from "./connect"
+import { MCP_APPROVAL_MESSAGES, approvalDto, approvalFailureOf, isMissingCapability, serverHandlesApproval } from "../../mcp-approval"
+import { McpApprovalPendingError, McpApprovalRequiredError, approvalErrorIn, withMcpApproval, type McpApprovalCallState } from "./approval"
 import { loadEnabledMcpServers, mcpConnectionOf, recordMcpStatus } from "./service"
 
 /**
@@ -94,6 +96,7 @@ export function mcpOpexTools(server: ServerDoc, client: MCPClient, definitions: 
         const confirm = server.confirmations?.[definition.name]
         if (typeof confirm === "boolean") overrides[name] = confirm
         const title = definition.title ?? definition.annotations?.title ?? definition.name
+        const serverApproval = server.transport !== "stdio" && serverHandlesApproval(server.url)
         return {
             name,
             group: OPEX_MCP_TOOL_GROUP,
@@ -103,6 +106,7 @@ export function mcpOpexTools(server: ServerDoc, client: MCPClient, definitions: 
             // "Altera" pede confirmação por padrão; o ajuste da ferramenta no cadastro do MCP vence.
             ...(risk === "write" ? { confirmByDefault: true } : {}),
             mcpServerId: id,
+            ...(serverApproval ? { serverApproval: true } : {}),
             input: z.record(z.string(), z.unknown()) as z.ZodType<unknown>,
             modelInputSchema: jsonSchema(cleanMcpInputSchema(definition.inputSchema)),
             summarize: () => `Executar "${title}" no MCP ${server.name}`,
@@ -110,16 +114,48 @@ export function mcpOpexTools(server: ServerDoc, client: MCPClient, definitions: 
                 const startedAt = Date.now()
                 const args = (input ?? {}) as Record<string, unknown>
                 const base = { mcp: server.slug, tool: definition.name, sessionId: context.sessionId, scope: context.scope?.kind ?? "owner", inputChars: JSON.stringify(args).length }
+                // Aprovação pedida pelo servidor (OPE-259): o modo vem do turno; sem modo, só "Permitir uma vez".
+                const approval: McpApprovalCallState = { ...(context.mcpApproval ?? { mode: "auto" }), mcp: server.name, rounds: 0, outcome: null }
+                // Só a decisão (enum, `asked`…) vai para o log: nunca o desafio, o `requestState` nem os argumentos.
+                const logged = () => (approval.outcome ? { approval: approval.outcome } : {})
                 try {
-                    const result = await client.callTool({ name: definition.name, arguments: args, options: { timeout: OPEX_MCP_CALL_TIMEOUT_MS, ...(context.signal ? { signal: context.signal } : {}) } })
-                    if ((result as { isError?: boolean }).isError) throw new OpexToolError(`MCP ${server.name}: ${errorText(result)}`)
-                    log.info({ ...base, durationMs: Date.now() - startedAt, ok: true }, "[opex-mcp] chamada de ferramenta")
+                    const result = await withMcpApproval(approval, () =>
+                        client.callTool({ name: definition.name, arguments: args, options: { timeout: OPEX_MCP_CALL_TIMEOUT_MS, maxTotalTimeout: OPEX_MCP_CALL_TIMEOUT_MS, ...(context.signal ? { signal: context.signal } : {}) } }),
+                    )
+                    if ((result as { isError?: boolean }).isError) {
+                        const failure = approvalFailureOf(result)
+                        if (failure) approval.outcome = failure
+                        throw new OpexToolError(
+                            failure === "denied"
+                                ? MCP_APPROVAL_MESSAGES.denied(server.name)
+                                : failure === "admin_block"
+                                  ? MCP_APPROVAL_MESSAGES.adminBlock(server.name)
+                                  : approval.outcome === "unsupported"
+                                    ? MCP_APPROVAL_MESSAGES.unsupportedForm(server.name)
+                                    : `MCP ${server.name}: ${errorText(result)}`,
+                        )
+                    }
+                    log.info({ ...base, ...logged(), durationMs: Date.now() - startedAt, ok: true }, "[opex-mcp] chamada de ferramenta")
                     return mcpResultForModel(result)
                 } catch (error) {
-                    const message = error instanceof OpexToolError ? error.message : `MCP ${server.name}: ${describeMcpError(error)}`
-                    log.info({ ...base, durationMs: Date.now() - startedAt, ok: false, err: message }, "[opex-mcp] chamada de ferramenta")
-                    // Portal: o detalhe (endereço interno, corpo de 401/403…) fica só no log do dono.
-                    throw new OpexToolError(context.scope?.kind === "client" ? mcpClientError(server.name) : message)
+                    const own = error instanceof OpexToolError ? error : approvalErrorIn(error)
+                    if (own instanceof McpApprovalRequiredError) {
+                        log.info({ ...base, ...logged(), durationMs: Date.now() - startedAt, ok: false }, "[opex-mcp] chamada de ferramenta aguarda aprovação")
+                        throw new McpApprovalPendingError(approvalDto(server, definition.name, own.challenge))
+                    }
+                    if (!own && isMissingCapability(error)) approval.outcome = "missing_capability"
+                    const message =
+                        own?.message ??
+                        (approval.outcome === "missing_capability"
+                            ? MCP_APPROVAL_MESSAGES.missingCapability(server.name)
+                            : approval.outcome === "unsupported"
+                              ? MCP_APPROVAL_MESSAGES.unsupportedForm(server.name)
+                              : `MCP ${server.name}: ${describeMcpError(error)}`)
+                    log.info({ ...base, ...logged(), durationMs: Date.now() - startedAt, ok: false, err: message }, "[opex-mcp] chamada de ferramenta")
+                    // Portal: o detalhe (endereço interno, corpo de 401/403…) fica só no log do dono; negação e bloqueio do
+                    // administrador seguem, porque o agente precisa parar (não têm detalhe da infraestrutura).
+                    const decided = approval.outcome === "denied" || approval.outcome === "admin_block"
+                    throw new OpexToolError(context.scope?.kind === "client" && !decided ? mcpClientError(server.name) : message)
                 }
             },
         }

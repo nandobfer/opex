@@ -1,6 +1,7 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
 import type { OpexJobStatus, OpexJobUnit, OpexJobWhen } from "@/features/opex-agent/jobs"
 import type { OpexMcpAuthMode, OpexMcpOauthStatus, OpexMcpToolInfo, OpexMcpTransport } from "@/features/opex-agent/mcp"
+import type { McpApprovalDto } from "@/features/opex-agent/mcp-approval"
 import type { EncryptedSecret } from "@/lib/crypto/secretBox"
 import type { OpexConfirmationStatus, OpexMessageKind, OpexMessageStatus, OpexMessageWatchRef, OpexPart, OpexSessionStatus, OpexUsageDto } from "@/features/opex-agent/types"
 import type { OpexWatchCondition, OpexWatchOutcome, OpexWatchStatus, OpexWatchTarget } from "@/features/opex-agent/watches"
@@ -119,6 +120,11 @@ export interface IOpexPendingAction {
     summary: string
     /** Plugins com a prévia ligada no turno que propôs a ação (OPE-172): a confirmação usa o mesmo canal. */
     previewPlugins?: string[]
+    /**
+     * Aprovação pedida pelo servidor MCP (form elicitation, OPE-259): o card com as opções e, depois da decisão, a
+     * escolha. Nunca guarda o `requestState`: a escolha é aplicada numa chamada nova com a mesma entrada.
+     */
+    approval?: McpApprovalDto | null
     status: OpexConfirmationStatus
     /** Resultado da execução confirmada (JSON). */
     result: string | null
@@ -191,6 +197,7 @@ const OpexPendingActionSchema = new Schema<IOpexPendingAction>(
         input: { type: Schema.Types.Mixed, default: null },
         summary: { type: String, required: true },
         previewPlugins: { type: [String], default: [] },
+        approval: { type: Schema.Types.Mixed, default: null },
         status: { type: String, enum: ["pending", "confirmed", "cancelled", "failed", "expired"], default: "pending" },
         result: { type: String, default: null },
         error: { type: String, default: null },

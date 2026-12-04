@@ -1,6 +1,5 @@
 import { Types } from "mongoose"
 import type { OAuthTokens } from "@ai-sdk/mcp"
-import { fetchWithValidatedEndpoint } from "@ai-sdk/provider-utils"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
 import { OpexMcpServer, type IOpexMcpOauth, type IOpexMcpServer } from "@/lib/db/models/Opex"
@@ -9,6 +8,7 @@ import { loggerFor } from "@/lib/logger"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { OPEX_MCP_AUDIT_ENTITY, OPEX_MCP_EVENT, OPEX_MCP_OAUTH_CALLBACK_PATH, OPEX_MCP_SECTION_PATH, usesMcpOauth, type OpexMcpOauthStartDto } from "../../mcp"
 import { describeMcpError } from "./connect"
+import { mcpGuardedFetch } from "./guarded-fetch"
 import { createMcpOauthProvider, OpexMcpOauthScopeError, type OpexMcpOauthProvider, type StoredMcpClient } from "./oauth-provider"
 import { emptyMcpOauth, hashState, openJson, openText, patchMcpOauth } from "./oauth-store"
 
@@ -77,7 +77,7 @@ export async function startMcpOauth(id: string, origin: string, actorId: string)
     const provider = createMcpOauthProvider(id, oauth, { mode: "start", redirectUri, actorId })
     const { auth } = await sdk()
     try {
-        await auth(provider, { serverUrl: doc.url, ...(oauth.scope ? { scope: oauth.scope } : {}) })
+        await auth(provider, { serverUrl: doc.url, fetchFn: await mcpGuardedFetch(doc.url), ...(oauth.scope ? { scope: oauth.scope } : {}) })
     } catch (error) {
         const message = describeMcpError(error)
         await patchMcpOauth(id, { status: "error", lastError: message, pending: null })
@@ -149,7 +149,7 @@ export async function finishMcpOauth(input: McpOauthCallbackInput, actorId: stri
     const provider = createMcpOauthProvider(id, doc.oauth, { mode: "callback", redirectUri: pending.redirectUri, pending, actorId })
     const { auth } = await sdk()
     try {
-        await auth(provider, { serverUrl: doc.url, authorizationCode: input.code, callbackState: input.state, ...(input.iss ? { callbackIssuer: input.iss } : {}), ...(doc.oauth.scope ? { scope: doc.oauth.scope } : {}) })
+        await auth(provider, { serverUrl: doc.url, fetchFn: await mcpGuardedFetch(doc.url), authorizationCode: input.code, callbackState: input.state, ...(input.iss ? { callbackIssuer: input.iss } : {}), ...(doc.oauth.scope ? { scope: doc.oauth.scope } : {}) })
     } catch (error) {
         if (error instanceof OpexMcpOauthScopeError) {
             await revokeQuietly(doc.oauth, provider, provider.rejectedTokens)
@@ -165,13 +165,15 @@ export async function finishMcpOauth(input: McpOauthCallbackInput, actorId: stri
 }
 
 /**
- * Fetch das chamadas de revogação com a mesma proteção anti-SSRF do OAuth da `@ai-sdk/mcp`: URL e IPs
- * resolvidos validados (sem rede interna, `localhost` nem esquema diferente de http/https) e sem seguir
- * redirecionamento. Falha vira `null` (revogação é só melhor esforço).
+ * Fetch das chamadas de revogação com a mesma proteção anti-SSRF do OAuth da `@ai-sdk/mcp` (`guarded-fetch`,
+ * OPE-259): IPs resolvidos validados na conexão (sem rede interna, `localhost` nem esquema diferente de
+ * http/https) e sem seguir redirecionamento. Sem origem confiável: o endpoint vem dos metadados do servidor.
+ * Falha vira `null` (revogação é só melhor esforço).
  */
 async function guardedFetch(url: string, init: RequestInit): Promise<Response | null> {
     try {
-        return await fetchWithValidatedEndpoint({ url, init: { ...init, signal: AbortSignal.timeout(5_000) }, redirect: "error" })
+        const fetchFn = await mcpGuardedFetch()
+        return await fetchFn(url, { ...init, signal: AbortSignal.timeout(5_000), redirect: "error" })
     } catch (error) {
         log.warn({ err: error instanceof Error ? error.message : String(error) }, "[opex-mcp] chamada de revogação recusada ou sem resposta")
         return null

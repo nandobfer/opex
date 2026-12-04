@@ -3,6 +3,8 @@ import type { IOpexMcpOauth } from "@/lib/db/models/Opex"
 import { OPEX_MCP_CONNECT_TIMEOUT_MS, type OpexMcpToolInfo, type OpexMcpTransport } from "../../mcp"
 import { createMcpOauthProvider, OpexMcpAuthRequiredError } from "./oauth-provider"
 import { openText, patchMcpOauth } from "./oauth-store"
+import { elicitationHandler } from "./approval"
+import { mcpGuardedFetch } from "./guarded-fetch"
 
 /**
  * Conexão com um MCP pela `@ai-sdk/mcp` (SOMENTE servidor; import sob demanda — o pacote é pesado e
@@ -11,7 +13,23 @@ import { openText, patchMcpOauth } from "./oauth-store"
  * stdio: o processo roda DENTRO do servidor do Opex (container sem acesso ao host). O filho herda só
  * `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL` e `TERM` (regra da própria `@ai-sdk/mcp`) mais as
  * variáveis cadastradas — nunca as do Opex (banco, chave de criptografia…).
+ *
+ * Form elicitation (OPE-259): toda conexão declara `elicitation.form` (vai no `_meta` de cada chamada no protocolo
+ * 2026-07-28 e no `initialize` dos servidores antigos), se apresenta como "Opex" (o Google usa o nome na pergunta do
+ * card), pede os textos em pt-BR (`Accept-Language`) e registra o handler de `server/mcp/approval.ts`. Com OAuth, o
+ * transporte usa o fetch com DNS fixado (a SDK exige no Node para renovar o token).
  */
+
+/** Nome do cliente nas chamadas (`clientInfo`) e na pergunta dos cards do Google. */
+export const MCP_CLIENT_NAME = "Opex"
+export const MCP_CLIENT_CAPABILITIES = { elicitation: { form: {} } }
+const ACCEPT_LANGUAGE = "pt-BR, pt;q=0.9, en;q=0.8"
+
+/** Cabeçalhos do HTTP/SSE: `Accept-Language` em pt-BR, a menos que o cadastro defina outro. */
+export function transportHeaders(headers: Record<string, string>): Record<string, string> {
+    const custom = Object.keys(headers).some((key) => key.toLowerCase() === "accept-language")
+    return custom ? headers : { "Accept-Language": ACCEPT_LANGUAGE, ...headers }
+}
 
 export interface McpConnection {
     transport: OpexMcpTransport
@@ -56,9 +74,25 @@ export async function connectMcp(connection: McpConnection, options: { signal?: 
     const { createMCPClient } = await import("@ai-sdk/mcp")
     const transport =
         connection.transport === "stdio"
-            ? new (await import("@ai-sdk/mcp/mcp-stdio")).Experimental_StdioMCPTransport({ command: connection.command, args: connection.args, env: connection.env, stderr: "ignore" })
-            : { type: connection.transport, url: connection.url, headers: connection.headers, ...(connection.oauth ? { authProvider: await oauthProviderFor(connection.oauth) } : {}) }
-    const pending = createMCPClient({ transport, clientName: "opex", initializationOptions: { timeout: timeoutMs, ...(options.signal ? { signal: options.signal } : {}) } })
+            ? new (await import("@ai-sdk/mcp/mcp-stdio")).StdioMCPTransport({ command: connection.command, args: connection.args, env: connection.env, stderr: "ignore" })
+            : {
+                  type: connection.transport,
+                  url: connection.url,
+                  headers: transportHeaders(connection.headers),
+                  // Só com OAuth: MCPs internos por cabeçalho (Engramind, navegador) não passam pelo bloqueio de rede interna.
+                  ...(connection.oauth ? { authProvider: await oauthProviderFor(connection.oauth), fetch: await mcpGuardedFetch(connection.url) } : {}),
+              }
+    const pending = createMCPClient({
+        transport,
+        clientName: MCP_CLIENT_NAME,
+        version: process.env.APP_VERSION || "0.0.0",
+        capabilities: MCP_CLIENT_CAPABILITIES,
+        initializationOptions: { timeout: timeoutMs, ...(options.signal ? { signal: options.signal } : {}) },
+    }).then(async (client) => {
+        const { ElicitationRequestSchema } = await import("@ai-sdk/mcp")
+        client.onElicitationRequest(ElicitationRequestSchema, elicitationHandler)
+        return client
+    })
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`Sem resposta em ${Math.round(timeoutMs / 1000)} s`)), timeoutMs)
@@ -74,12 +108,44 @@ export async function connectMcp(connection: McpConnection, options: { signal?: 
     }
 }
 
+/**
+ * Lista devolvida com HTTP de erro: o Google já respondeu `tools/list` com 403 e o `result` JSON-RPC (a lista) no
+ * corpo. A SDK transforma isso em erro com o corpo em `responseBody`; aqui a lista é aproveitada. Aceita JSON e SSE.
+ */
+export function toolsFromErrorBody(error: unknown): ListToolsResult | null {
+    const body = error && typeof error === "object" ? (error as { responseBody?: unknown }).responseBody : undefined
+    if (typeof body !== "string" || !body.trim()) return null
+    const candidates = [body, ...body.split("\n").flatMap((line) => (line.startsWith("data:") ? [line.slice(5).trim()] : []))]
+    for (const candidate of candidates) {
+        try {
+            const parsed = JSON.parse(candidate) as { result?: { tools?: unknown; nextCursor?: unknown } }
+            const tools = parsed?.result?.tools
+            if (Array.isArray(tools) && tools.every((tool) => tool && typeof tool === "object" && typeof (tool as { name?: unknown }).name === "string")) {
+                return { tools: tools as ListToolsResult["tools"], ...(typeof parsed.result?.nextCursor === "string" ? { nextCursor: parsed.result.nextCursor } : {}) } as ListToolsResult
+            }
+        } catch {
+            // não é JSON: tenta a próxima forma
+        }
+    }
+    return null
+}
+
+async function listPage(client: MCPClient, cursor: string | undefined, signal?: AbortSignal): Promise<ListToolsResult> {
+    try {
+        return await client.listTools({ ...(cursor ? { params: { cursor } } : {}), options: signal ? { signal } : {} })
+    } catch (error) {
+        const listed = toolsFromErrorBody(error)
+        if (listed) return listed
+        throw error
+    }
+}
+
 /** Todas as ferramentas do servidor (segue a paginação). */
 export async function listMcpTools(client: MCPClient, signal?: AbortSignal): Promise<ListToolsResult> {
-    let result = await client.listTools({ options: signal ? { signal } : {} })
+    let result = await listPage(client, undefined, signal)
     const tools = [...result.tools]
     for (let page = 1; result.nextCursor && page < MAX_TOOL_PAGES; page++) {
-        result = await client.listTools({ params: { cursor: result.nextCursor }, options: signal ? { signal } : {} })
+        result = await listPage(client, result.nextCursor, signal)
         tools.push(...result.tools)
     }
     return { ...result, tools, nextCursor: undefined }

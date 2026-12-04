@@ -33,6 +33,7 @@ import { OWNER_SCOPE, actorIdOf, agentOf, sessionScopeOf, type OpexServerScope }
 import { loadSessionHistory } from "./turn-history"
 import { enabledOpexTools, findOpexTool } from "./tools/registry"
 import { skillsCatalogBlock, type OpexSkillCatalogItem } from "../skills"
+import { MCP_APPROVAL_GUIDANCE, portalOptions } from "../mcp-approval"
 
 const log = loggerFor({ module: "opex-agent" })
 const INTERRUPTED = "Interrompido pelo usuário"
@@ -40,25 +41,26 @@ const INTERRUPTED = "Interrompido pelo usuário"
 /**
  * Estável entre os turnos: o raciocínio assinado e o cache do provedor dependem do prompt de sistema.
  * No portal, a dica de jobs só entra com o grupo "Jobs agendados" ligado para o cliente. A dica de
- * observação de eventos (OPE-194) só entra com o grupo "Observação de eventos" ligado no turno.
+ * observação de eventos (OPE-194) só entra com o grupo "Observação de eventos" ligado no turno. A regra das
+ * aprovações dos MCPs (OPE-259) só entra quando o turno tem ferramentas de MCP.
  */
 export function instructionsFor(
     settings: OpexAgentSettings,
     scope: OpexServerScope,
     memories = "",
-    options: { jobs?: boolean; watches?: boolean; selfMemory?: boolean; memoryRead?: boolean; counts?: { titles: number; overflow: number } | null; skills?: readonly OpexSkillCatalogItem[] } = {},
+    options: { jobs?: boolean; watches?: boolean; mcp?: boolean; selfMemory?: boolean; memoryRead?: boolean; counts?: { titles: number; overflow: number } | null; skills?: readonly OpexSkillCatalogItem[] } = {},
 ): string {
     const read = options.memoryRead ?? false
     const write = options.selfMemory ?? false
     const self = read || write ? selfMemoryInstructions("opex", memoryTurnOf(scope), { counts: options.counts, read, write }) : ""
     if (scope.kind === "owner") {
         const skills = skillsCatalogBlock(options.skills ?? [])
-        const instructions = options.watches ? `${settings.instructions}\n${OPEX_WATCH_INSTRUCTION}` : settings.instructions
+        const instructions = [settings.instructions, ...(options.watches ? [OPEX_WATCH_INSTRUCTION] : []), ...(options.mcp ? [MCP_APPROVAL_GUIDANCE] : [])].join("\n")
         return [instructions, "", `Dono do app: ${getLocalUser().name}. A data e a hora de cada turno vêm ao fim da mensagem do usuário.`, memoriesSection(memories), ...(self ? [self] : []), ...(skills ? [skills] : [])].join("\n")
     }
     const role = scope.actor.isAdmin ? "administrador do cliente" : "usuário do cliente"
     return [
-        [DEFAULT_OPEX_CLIENT_INSTRUCTIONS, ...(options.jobs ? [OPEX_CLIENT_JOBS_INSTRUCTION] : []), ...(options.watches ? [OPEX_CLIENT_WATCH_INSTRUCTION] : [])].join("\n"),
+        [DEFAULT_OPEX_CLIENT_INSTRUCTIONS, ...(options.jobs ? [OPEX_CLIENT_JOBS_INSTRUCTION] : []), ...(options.watches ? [OPEX_CLIENT_WATCH_INSTRUCTION] : []), ...(options.mcp ? [MCP_APPROVAL_GUIDANCE] : [])].join("\n"),
         "",
         `Cliente em escopo: ${scope.actor.client.name}. Usuário: ${scope.actor.displayName} (${role}).`,
         "A data e a hora de cada turno vêm ao fim da mensagem do usuário.",
@@ -458,7 +460,7 @@ async function prepareOpexTurn(args: TurnArgs): Promise<PreparedChatTurn> {
             tools,
             overrides,
             lookup,
-            instructions: instructionsFor(settings, scope, memory.block, { jobs: tools.some((tool) => tool.group === "jobs"), watches: tools.some((tool) => tool.group === "watches"), selfMemory: memory.write, memoryRead: memory.read, counts: memory.counts, skills: skills.catalog }),
+            instructions: instructionsFor(settings, scope, memory.block, { jobs: tools.some((tool) => tool.group === "jobs"), watches: tools.some((tool) => tool.group === "watches"), mcp: mcp.tools.length > 0, selfMemory: memory.write, memoryRead: memory.read, counts: memory.counts, skills: skills.catalog }),
             history,
             toolContext,
             notices: memory.notice ? [memory.notice] : [],
@@ -526,7 +528,17 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         }
         for (const notice of current.notices) publishLine(sessionId, { type: "text-delta", text: `> ${notice}\n\n` })
         const runtime = buildToolRuntime(current.tools, current.toolContext, current.overrides, {
-            requestConfirmation: (tool, input, toolCallId) => requestConfirmation(sessionId, assistantId.toString(), tool, input, toolCallId, scope.kind === "owner" ? (scope.previewPlugins ?? []) : []),
+            requestConfirmation: (tool, input, toolCallId, approval) =>
+                requestConfirmation(
+                    sessionId,
+                    assistantId.toString(),
+                    tool,
+                    input,
+                    toolCallId,
+                    scope.kind === "owner" ? (scope.previewPlugins ?? []) : [],
+                    // Portal (D2): as opções persistentes do servidor ficam só para o dono.
+                    approval && scope.kind === "client" ? { ...approval, options: portalOptions(approval.options) } : approval,
+                ),
             ...(current.hooks ?? {}),
         })
         prepared = await prepareModel({ provider: model.provider, model: model.model, variant: model.variant, session: current.providerSession, ...(current.title ? { title: current.title } : {}), signal: controller.signal })

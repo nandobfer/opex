@@ -535,6 +535,13 @@ describe('runner no portal do cliente', () => {
     expect(owner).toContain('watch_event')
     expect(owner).toContain('Nunca agende job para verificar periodicamente')
   })
+
+  it('a regra das aprovações dos MCPs (OPE-259) só entra quando o turno tem ferramentas de MCP', () => {
+    const client = { kind: 'client', actor: clientActor } as never
+    expect(instructionsFor(settings as never, { kind: 'owner' })).not.toContain('Ao usar ferramentas de MCP')
+    expect(instructionsFor(settings as never, { kind: 'owner' }, '', { mcp: true })).toContain('Ao usar ferramentas de MCP')
+    expect(instructionsFor(settings as never, client, '', { mcp: true })).toContain('Não repita a ação nem chame outra ferramenta de escrita')
+  })
 })
 
 describe('prévia de plugin no turno do dono (OPE-172)', () => {

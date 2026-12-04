@@ -39,7 +39,7 @@ function useBlockMotion(index: number) {
  * Coluna principal da página da execução (OPE-208): ação pendente (Confirmar/Recusar), hibernação, solicitação,
  * erro, relato final e os passos — o que a pessoa lê e decide.
  */
-export function RoutineRunMain({ run, resolvePending, onResolve }: { run: RoutineRunDetailDto; resolvePending: boolean; onResolve: (decision: "confirm" | "reject") => void }) {
+export function RoutineRunMain({ run, resolvePending, onResolve }: { run: RoutineRunDetailDto; resolvePending: boolean; onResolve: (decision: "confirm" | "reject", choice?: string) => void }) {
     const motionProps = useBlockMotion(0)
     return (
         <motion.div {...motionProps} className={cn(RUN_CARD, "space-y-5")} data-testid="routine-run-main">

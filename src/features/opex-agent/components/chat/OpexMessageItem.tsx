@@ -54,7 +54,7 @@ interface AssistantMessageProps {
     /** Agente Maddox (OPE-216): rótulo da espera pelos subagentes/comandos em segundo plano. */
     waiting?: string | null
     message?: OpexMessageDto | null
-    onDecide?: (actionId: string, decision: "confirm" | "cancel") => void
+    onDecide?: (actionId: string, decision: "confirm" | "cancel", choice?: string) => void
     deciding?: boolean
     onRetry?: () => void
 }
