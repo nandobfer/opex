@@ -232,6 +232,31 @@ describe('ensureRoutineMuralIndexes', () => {
     expect(db.murals.docs[1]).not.toHaveProperty('pendingRename')
   })
 
+  it('a consulta das pendências falha (banco fora) quando o timer dispara: a entrega se reagenda e sai quando o banco volta, no mesmo processo', async () => {
+    const db = sharedDb([{ name: '_id_' }])
+    seed(db, [
+      [A, 'Quadro', 0, '2026-12-01'],
+      [A, 'quadro', 1, '2026-12-02'],
+    ])
+    const one = process(db)
+    const find = db.murals.find
+    let down = true
+    one.deps.murals.find = ((...args: Parameters<typeof find>) => {
+      const [filter] = args as [Record<string, unknown>]
+      if (down && 'pendingRename' in filter) throw new Error('MongoNetworkError: conexão perdida')
+      return find(...args)
+    }) as typeof find
+    await ensureRoutineMuralIndexes(one.deps)
+    await one.flush()
+    expect(one.announced).toEqual([])
+    expect(one.scheduled).toHaveLength(1)
+    down = false
+    await one.flush(RENAME_RETRY_MS)
+    expect(one.announced).toHaveLength(1)
+    expect(db.murals.docs[1]).not.toHaveProperty('pendingRename')
+    expect(one.scheduled).toEqual([])
+  })
+
   it('auditoria falhando na entrega: a pendência é liberada e volta a ser tentada no próximo boot', async () => {
     const db = sharedDb([{ name: '_id_' }])
     seed(db, [

@@ -145,7 +145,17 @@ export async function deliverPendingRenames(deps: MuralIndexDeps, retryMs = RENA
  * de outro processo expira, ou depois de uma espera que dobra a cada falha seguida.
  */
 export async function runPendingRenameDelivery(deps: MuralIndexDeps, retryMs = RENAME_RETRY_MS): Promise<void> {
-    const { delivered, retryAt } = await deliverPendingRenames(deps, retryMs)
+    let result: { delivered: number; retryAt: Date | null }
+    try {
+        result = await deliverPendingRenames(deps, retryMs)
+    } catch (error) {
+        // A rodada inteira falhou (ex.: o banco caiu na consulta das pendências): não sabemos se sobrou algo, então
+        // reagenda com a espera progressiva em vez de parar até outro reinício.
+        log.warn({ err: error instanceof Error ? error.message : String(error) }, "[routine-agents] entrega das renomeações de murais falhou; nova tentativa agendada")
+        deps.schedule(() => runPendingRenameDelivery(deps, Math.min(retryMs * 2, RENAME_RETRY_MAX_MS)), retryMs)
+        return
+    }
+    const { delivered, retryAt } = result
     if (!retryAt) return
     const next = delivered ? RENAME_RETRY_MS : Math.min(retryMs * 2, RENAME_RETRY_MAX_MS)
     const delayMs = Math.max(0, (retryAt as Date).getTime() - (deps.now ?? (() => new Date()))().getTime())
