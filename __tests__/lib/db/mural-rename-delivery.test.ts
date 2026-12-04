@@ -3,18 +3,23 @@ import { memoryModel } from '../../helpers/memory-model'
 
 /**
  * Entrega padrão da renomeação feita pela migração dos murais (OPE-255), com as dependências reais da auditoria
- * (`recordAuditStrict`) e do Pusher (`publishAppEventStrict`) e só o banco e o cliente Pusher simulados: a pendência só
- * some com a auditoria gravada E o evento publicado; falha em qualquer um a mantém; a auditoria tem id estável (uma
- * entrega repetida não duplica o registro).
+ * (`recordAuditStrict`) e do Pusher (`publishAppEventStrict`, com o `buildPusherServerOptions` real da central) e só o
+ * banco, a leitura da configuração e o cliente Pusher simulados: a pendência só some com a auditoria gravada E o evento
+ * publicado no Pusher da configuração LIDA; falha em qualquer um a mantém; a auditoria tem id estável.
  */
+
+const SOKETI = { appId: 'soketi-app', key: 'soketi-key', secret: 'soketi-secret', mode: 'host', url: 'ws://soketi:6001' }
+const ENV_PUSHER = { appId: 'env-app', key: 'env-key', secret: 'env-secret', mode: 'cluster', cluster: 'sa1' }
 
 const io = vi.hoisted(() => ({
   audits: [] as Record<string, unknown>[],
   auditFails: false,
-  triggers: [] as { channels: string[]; event: string; payload: unknown }[],
+  triggers: [] as { appId: string; channels: string[]; event: string; payload: unknown }[],
   pusherFails: false,
-  /** Leitura da configuração do Pusher no banco: ok, falhando ou sem Pusher gravado. */
+  /** Leitura da configuração do Pusher no banco: ok (Soketi), falhando ou sem Pusher gravado. */
   configRead: 'ok' as 'ok' | 'failing' | 'absent',
+  /** Credenciais do ambiente (fallback da central): um Pusher válido e DIFERENTE do Soketi do banco, ou nada. */
+  env: null as Record<string, string> | null,
 }))
 
 vi.mock('@/lib/db/models/RoutineMural', () => ({ RoutineMural: {}, RoutineMuralError: {}, RoutineMuralSlot: {} }))
@@ -28,21 +33,28 @@ vi.mock('@/lib/db/models/AuditLog', () => ({
     },
   },
 }))
-// Como a central: falha de leitura do banco vira "usa o ambiente" (aqui sem credenciais) e a checagem dá false.
-vi.mock('@/lib/pusher/server', () => ({
-  isPusherServerConfigured: async () => io.configRead === 'ok',
-  pusher: {
-    trigger: async (channels: string[], event: string, payload: unknown) => {
-      if (io.pusherFails) throw new Error('Pusher indisponível')
-      io.triggers.push({ channels, event, payload })
-    },
-  },
+// O cliente Pusher: registra o destino (appId) de cada trigger.
+vi.mock('pusher', () => ({
+  default: vi.fn(function (this: { appId: string }, options: { appId: string }) {
+    return {
+      trigger: async (channels: string[], event: string, payload: unknown) => {
+        if (io.pusherFails) throw new Error('Pusher indisponível')
+        io.triggers.push({ appId: options.appId, channels, event, payload })
+      },
+    }
+  }),
 }))
+vi.mock('@/lib/pusher/server', async () => ({
+  buildPusherServerOptions: (await vi.importActual<typeof import('@nandobfer/integracoes/pusher/server')>('@nandobfer/integracoes/pusher/server')).buildPusherServerOptions,
+}))
+// A leitura do banco (lança na falha) e a resolução da central: banco quando gravado, ambiente quando não há registro.
 vi.mock('@nandobfer/integracoes/server', () => ({
   loadStoredIntegration: async (id: string) => {
     if (io.configRead === 'failing') throw new Error('MongoNetworkError: configurações indisponíveis')
-    return io.configRead === 'ok' ? { integrationId: id } : null
+    return io.configRead === 'ok' ? { integrationId: id, values: SOKETI } : null
   },
+  requireDefinition: async (id: string) => ({ id }),
+  buildResolvedIntegration: (_def: unknown, stored: { values: Record<string, string> } | null) => ({ values: stored ? stored.values : (io.env ?? {}) }),
 }))
 vi.mock('@/lib/pusher/server-namespace', () => ({ serverChannel: (name: string) => name }))
 
@@ -63,6 +75,7 @@ beforeEach(() => {
   io.auditFails = false
   io.pusherFails = false
   io.configRead = 'ok'
+  io.env = null
 })
 
 describe('entrega padrão da renomeação', () => {
@@ -84,24 +97,34 @@ describe('entrega padrão da renomeação', () => {
     expect((await deliverPendingRenames(deps)).delivered).toBe(1)
     expect(io.audits).toHaveLength(1)
     expect(io.audits[0]).toMatchObject({ _id: renameAuditId({ id: ID, revision: 4 }), entidade: 'MuralAgenteRotineiro', entidadeId: ID, dadosAnteriores: { nome: 'quadro' }, dadosNovos: { nome: 'quadro (2)', ator: 'opex:migracao' } })
-    expect(io.triggers).toEqual([{ channels: ['private-app'], event: 'routine-mural-updated', payload: { id: ID, revision: 4, part: 'meta' } }])
+    expect(io.triggers).toEqual([{ appId: 'soketi-app', channels: ['private-app'], event: 'routine-mural-updated', payload: { id: ID, revision: 4, part: 'meta' } }])
     expect(murals.docs[0]).not.toHaveProperty('pendingRename')
   })
 
-  it('leitura da configuração do Pusher falhando: não conta como "sem Pusher"; a pendência fica e a próxima tentativa publica', async () => {
+  it('leitura da configuração falhando com um Pusher VÁLIDO e diferente no ambiente: não publica no ambiente; a pendência fica e a próxima tentativa publica no Soketi do banco', async () => {
     const { murals, deps } = setup()
+    io.env = ENV_PUSHER
     io.configRead = 'failing'
     expect((await deliverPendingRenames(deps)).delivered).toBe(0)
     expect(io.triggers).toEqual([])
     expect(murals.docs[0]!.pendingRename).toMatchObject({ claimedAt: null })
     io.configRead = 'ok'
     expect((await deliverPendingRenames(deps)).delivered).toBe(1)
-    expect(io.triggers).toHaveLength(1)
+    expect(io.triggers.map((trigger) => trigger.appId)).toEqual(['soketi-app'])
     expect(io.audits).toHaveLength(1)
     expect(murals.docs[0]).not.toHaveProperty('pendingRename')
   })
 
-  it('sem Pusher gravado de fato (leitura ok): não há a quem avisar e a pendência é concluída com a auditoria', async () => {
+  it('leitura ok sem Pusher gravado: vale o ambiente, como a central determina (publica no Pusher do ambiente)', async () => {
+    const { murals, deps } = setup()
+    io.env = ENV_PUSHER
+    io.configRead = 'absent'
+    expect((await deliverPendingRenames(deps)).delivered).toBe(1)
+    expect(io.triggers.map((trigger) => trigger.appId)).toEqual(['env-app'])
+    expect(murals.docs[0]).not.toHaveProperty('pendingRename')
+  })
+
+  it('sem Pusher em lugar nenhum (leitura ok): não há a quem avisar e a pendência é concluída com a auditoria', async () => {
     const { murals, deps } = setup()
     io.configRead = 'absent'
     expect((await deliverPendingRenames(deps)).delivered).toBe(1)
