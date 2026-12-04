@@ -14,14 +14,21 @@ export function RoutineCloneButton({
     onCloned,
     variant = "outline",
     size = "default",
+    open: controlledOpen,
+    onOpenChange,
 }: {
     agent: RoutineAgentDto
     onOpen?: (clone: RoutineAgentDto) => void
     onCloned?: (clone: RoutineAgentDto) => void
     variant?: "outline" | "ghost"
     size?: "default" | "sm"
+    /** Diálogo controlado de fora (ex.: aberto também pelo menu do cabeçalho, OPE-254). */
+    open?: boolean
+    onOpenChange?: (open: boolean) => void
 }) {
-    const [open, setOpen] = useState(false)
+    const [innerOpen, setInnerOpen] = useState(false)
+    const open = controlledOpen ?? innerOpen
+    const setOpen = onOpenChange ?? setInnerOpen
     const disabledReason = agent.name ? null : CLONE_NAME_PENDING_REASON
     return (
         <>

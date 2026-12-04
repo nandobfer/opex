@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { AvailabilityNotice } from "@/components/feedback/AvailabilityNotice"
@@ -25,7 +25,8 @@ import { RoutineAgentEditor } from "../editor/RoutineAgentEditor"
 import { RoutineCloneButton } from "../clone/RoutineCloneButton"
 import { RoutineMissingSecretsNotice } from "../clone/RoutineMissingSecretsNotice"
 import { RoutineRunsTab } from "../runs/RoutineRunsTab"
-import { RoutinePauseToggle } from "../schedule/RoutinePauseToggle"
+import { RoutinePauseToggle, useRoutinePauseAction } from "../schedule/RoutinePauseToggle"
+import { routineHeaderMenuItems } from "../../header-menu"
 import { RoutineScheduleIndicators } from "../schedule/RoutineScheduleIndicators"
 import { RunNowDialog } from "../runs/RunNowDialog"
 import { RoutineEntriesTab } from "./RoutineEntriesTab"
@@ -85,6 +86,10 @@ export function RoutineAgentPage({ id }: { id: string }) {
         open: (muralId) => setPage((current) => ({ ...current, aba: muralTabValue(muralId) })),
         goOverview: () => setPage((current) => ({ ...current, aba: "visao-geral" })),
     })
+    // Diálogos abertos pelo botão da linha ou pelo menu "⋯" do cabeçalho (OPE-254): o mesmo estado.
+    const [cloneOpen, setCloneOpen] = useState(false)
+    const [runOpen, setRunOpen] = useState(false)
+    const pause = useRoutinePauseAction(query.data)
     if (query.isLoading) return <RoutineAgentPageSkeleton />
     if (query.isError || !query.data) return <ErrorState title="Não foi possível carregar o agente rotineiro" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />
     const agent = query.data
@@ -109,12 +114,23 @@ export function RoutineAgentPage({ id }: { id: string }) {
                 actions={
                     <>
                         {/* OPE-252: Clonar logo depois de Configurar; "Abrir" do toast leva ao agente novo. */}
-                        <RoutineCloneButton agent={agent} onOpen={(clone) => router.push(routineAgentHref(clone.id))} />
-                        <RoutinePauseToggle agent={agent} />
+                        <RoutineCloneButton agent={agent} open={cloneOpen} onOpenChange={setCloneOpen} onOpen={(clone) => router.push(routineAgentHref(clone.id))} />
+                        <RoutinePauseToggle agent={agent} action={pause} />
                         <ChatWithAgentButton disabledReason={chatDisabledReason(agent)} onOpen={openChat} />
-                        <RunNowDialog agentId={agent.id} disabledReason={runDisabledReason(agent)} />
+                        <RunNowDialog agentId={agent.id} disabledReason={runDisabledReason(agent)} open={runOpen} onOpenChange={setRunOpen} />
                     </>
                 }
+                // OPE-254: quando a linha não cabe (celular), as mesmas ações vêm no menu "⋯", com o motivo da desligada.
+                menuActions={routineHeaderMenuItems({
+                    name: agent.name,
+                    pause: pause && { paused: pause.paused, pending: pause.pending },
+                    chatDisabledReason: chatDisabledReason(agent),
+                    runDisabledReason: runDisabledReason(agent),
+                    onClone: () => setCloneOpen(true),
+                    onTogglePause: () => pause?.toggle(),
+                    onChat: openChat,
+                    onRun: () => setRunOpen(true),
+                })}
                 notice={
                     <>
                         {/* OPE-213: gatilhos ligados e a próxima execução, acima das abas (visíveis em todas). */}
