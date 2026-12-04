@@ -82,7 +82,7 @@ describe('aba Sentinela de /integracoes/ia — seções por execução (OPE-248)
     // Ordem: card do redator, fallbacks do redator, card da nota, fallbacks da nota.
     const order = ['sentinel-triage-writer-card', 'sentinel-triage-writer-fallbacks', 'sentinel-triage-scorer-card', 'sentinel-triage-scorer-fallbacks'].map((id) => screen.getByTestId(id))
     for (let index = 1; index < order.length; index++) expect(order[index - 1]!.compareDocumentPosition(order[index]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect((screen.getByLabelText('Limiar da triagem do plano (%)') as HTMLInputElement).value).toBe('70')
+    expect(screen.getByRole('slider', { name: 'Limiar da triagem do plano (%)' }).getAttribute('aria-valuenow')).toBe('70')
   })
 
   it('a conferência mostra os próprios modelos, limiar, tempo e disponibilidade, sem herdar da triagem', () => {
@@ -96,7 +96,7 @@ describe('aba Sentinela de /integracoes/ia — seções por execução (OPE-248)
     expect(screen.queryByTestId('sentinel-triage-writer-fallbacks')).toBeNull()
   })
 
-  it('D6: o limiar da conferência é um slider de 0 a 100% em degraus de 5, com marcas; o da triagem segue campo de número', () => {
+  it('D6: o limiar da conferência é um slider de 0 a 100% em degraus de 5, com marcas; o da triagem também', () => {
     render(<SentinelAgentTab onDirtyChange={() => undefined} />)
     open('Conferência de desvios')
     const slider = screen.getByRole('slider', { name: 'Limiar da conferência de desvios (%)' })
@@ -111,8 +111,28 @@ describe('aba Sentinela de /integracoes/ia — seções por execução (OPE-248)
     fireEvent.click(screen.getByText('50%'))
     expect(slider.getAttribute('aria-valuenow')).toBe('50')
     open('Triagem do plano')
-    expect(screen.queryByRole('slider')).toBeNull()
-    expect((screen.getByLabelText('Limiar da triagem do plano (%)') as HTMLInputElement).type).toBe('number')
+    const triage = screen.getByRole('slider', { name: 'Limiar da triagem do plano (%)' })
+    expect(triage.getAttribute('aria-valuetext')).toBe('70%')
+    expect(screen.getByTestId('sentinel-triage-threshold-value').textContent).toBe('70%')
+    fireEvent.keyDown(triage, { key: 'ArrowRight' })
+    expect(triage.getAttribute('aria-valuenow')).toBe('75')
+    expect(screen.queryByRole('slider', { name: 'Limiar da conferência de desvios (%)' })).toBeNull()
+  })
+
+  it('D6: trocar o limiar da triagem no slider não muda o da conferência; Salvar envia os dois', async () => {
+    save.mockResolvedValue(null)
+    render(<SentinelAgentTab onDirtyChange={() => undefined} />)
+    open('Triagem do plano')
+    fireEvent.keyDown(screen.getByRole('slider', { name: 'Limiar da triagem do plano (%)' }), { key: 'ArrowRight' })
+    const button = screen.getByRole('button', { name: /Salvar/ }) as HTMLButtonElement
+    await vi.waitFor(() => expect(button.disabled).toBe(false))
+    await act(async () => {
+      fireEvent.click(button)
+    })
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    const values = save.mock.calls[0]![0].settings as { defaults: { triage: unknown; review: unknown } }
+    expect(values.defaults.triage).toEqual({ enabled: true, threshold: 75 })
+    expect(values.defaults.review).toEqual({ enabled: true, threshold: 85 })
   })
 
   it('trocar o limiar da conferência não muda o da triagem; Salvar envia os dois', async () => {

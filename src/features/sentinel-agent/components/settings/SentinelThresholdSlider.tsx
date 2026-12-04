@@ -6,7 +6,8 @@ const MARKS = [0, 25, 50, 75, 100].map((value) => ({ value, label: `${value}%` }
 const percent = (value: number) => `${value}%`
 
 /**
- * Limiar de 0 a 100% em degraus de 5 (OPE-248, D6: limiar da conferência de desvios), no padrão do slider do Agente
+ * Limiar de 0 a 100% em degraus de 5 (OPE-248, D6: limiar da triagem do plano e da conferência de desvios, na aba do
+ * agente e no Personalizar da central), no padrão do slider do Agente
  * Mentor. O valor salvo fora do degrau (ex.: 73%) aparece como está; ao mexer, passa a andar de 5 em 5.
  */
 export function SentinelThresholdSlider({ id, label, value, onChange, onBlur, error, disabled }: { id: string; label: string; value: number; onChange: (value: number) => void; onBlur?: () => void; error?: string; disabled?: boolean }) {
