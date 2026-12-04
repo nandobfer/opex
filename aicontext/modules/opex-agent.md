@@ -675,8 +675,14 @@ Workspace no endpoint completo `/mcp/v1`: Gmail, Drive, Agenda, Docs, Planilhas,
     Aguardando confirmação com o mesmo card.
   - `answer` — a decisão do card: o Opex **não guarda o `requestState`** (o card pode ser respondido horas depois, em
     outro processo); reconecta e chama de novo a mesma ferramenta com a mesma entrada (cifrada na pendente) e responde
-    ao desafio novo com a opção escolhida. Opção que o servidor não oferece mais falha com "peça de novo"; sem desafio
-    novo (um "Sempre" dado em outro lugar), a chamada só completa. **"Não permitir" não chama o servidor**.
+    ao desafio novo com a opção escolhida **só se for o mesmo pedido**: mesma mensagem, mesma pergunta e o mesmo rótulo
+    da opção (`sameChallenge`), emitido pela mesma conexão e conta (`binding`: hash do MCP, endereço, transporte e da
+    autorização OAuth vigente). Pedido que mudou (ex.: outros destinatários ou proprietários com o mesmo enum) ou
+    outra conexão não é aprovado: a ação falha com "o pedido de aprovação mudou… peça a ação de novo" e o card novo
+    aparece na próxima tentativa. Opção que o servidor não oferece mais falha com "peça de novo"; sem desafio novo (um
+    "Sempre" dado em outro lugar), a chamada só completa. **"Não permitir" não chama o servidor**: o fluxo é sem
+    estado, nada fica pendente do lado dele, e uma chamada nova para negar poderia executar a ação se o servidor não
+    desafiasse de novo.
   - Sem modo (ex.: ferramenta de MCP confirmada no card prévio do Opex) vale `auto`: o dono já aprovou esta chamada.
 - **Card prévio do Opex (D1)**: nos MCPs `*mcp.googleapis.com` e `people.googleapis.com` (`serverHandlesApproval`;
   ferramenta com `serverApproval`), o Confirmar/Cancelar antes da chamada **não** aparece: a ferramenta que pede
@@ -703,8 +709,11 @@ Workspace no endpoint completo `/mcp/v1`: Gmail, Drive, Agenda, Docs, Planilhas,
   (`MCP_APPROVAL_GUIDANCE`): escolher a ferramenta que corresponde ao pedido; negada a aprovação, parar e reconhecer,
   sem repetir nem usar outra ferramenta de escrita.
 - **Sigilo**: log, auditoria e evento levam só o MCP, a ferramenta e a decisão (`approval` no log da chamada:
-  `ALLOW_ONCE`, `asked`, `denied`, `admin_block`, `missing_capability`…; `aprovacao` com o enum na auditoria): nunca o
-  `requestState`, a mensagem do servidor (conteúdo dos e-mails), os argumentos nem o token. O desafio só fica na
+  `ALLOW_ONCE`, `asked`, `denied`, `admin_block`, `missing_capability`, `challenge_changed`…; `aprovacao` com o enum na
+  auditoria): nunca o `requestState`, a mensagem ou a pergunta do servidor (conteúdo dos e-mails), os argumentos nem o
+  token. A auditoria da decisão leva `acao: "{MCP} · {ferramenta}"` (não o resumo, que tem a pergunta) e não leva o
+  texto do erro; nos MCPs que pedem aprovação (e em toda chamada que passou por uma), a falha vai ao log só como
+  código (`errKind`: decisão, `http_{status}`, `rpc_{código}`), sem o texto nem o corpo HTTP. O desafio só fica na
   pendente, para o card.
 - **Gmail**: o cadastro usa `https://gmailmcp.googleapis.com/mcp/v1` (o `/mcp/v1self` omite ferramentas e resultados).
   Trocar a URL invalida o token: o dono edita o MCP e usa "Salvar e autorizar".

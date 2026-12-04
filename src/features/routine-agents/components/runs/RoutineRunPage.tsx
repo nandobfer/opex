@@ -65,7 +65,7 @@ export function RoutineRunPage({ agentId, runId }: { agentId: string; runId: str
                 )}
             </AgentPageHeader>
             <div className={RUN_PAGE_GRID}>
-                <RoutineRunMain run={run} resolvePending={resolve.isPending} onResolve={(decision, choice) => resolve.mutate({ runId: run.id, decision, ...(choice ? { choice } : {}) })} />
+                <RoutineRunMain run={run} resolvePending={resolve.isPending} onResolve={(actionId, decision, choice) => resolve.mutate({ runId: run.id, actionId, decision, ...(choice ? { choice } : {}) })} />
                 <RoutineRunAside run={run} />
             </div>
             <ConfirmDialog

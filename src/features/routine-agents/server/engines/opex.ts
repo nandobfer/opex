@@ -157,6 +157,12 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
                             output = await def.execute(def.input.parse(raw), { ...context, signal: options.abortSignal ?? signal, ...mcpApproval })
                         } catch (error) {
                             if (!(error instanceof McpApprovalPendingError)) throw error
+                            // Chamadas do mesmo passo rodam em paralelo: o primeiro desafio fica com a pendência; os outros
+                            // não a sobrescrevem (a chamada não foi executada pelo servidor e volta como turno encerrado).
+                            if (activation.outcome !== null) {
+                                input.onStep({ kind: "tool", label: `${def.label} (não executada: turno já encerrado)`, toolName: def.name, durationMs: Date.now() - startedAt })
+                                return TURN_ALREADY_CLOSED
+                            }
                             activation.outcome = {
                                 kind: "confirmation",
                                 action: {

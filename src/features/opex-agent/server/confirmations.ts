@@ -173,7 +173,8 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
             // Arquivo entregue (OPE-222): cartão na parte e resultado sem as URLs assinadas para o modelo e o banco.
             // MCP: a escolha do card responde ao desafio novo da mesma chamada (`answer`); a ação já confirmada no card
             // do Opex responde sozinha "Permitir uma vez" (`auto`).
-            const mcpApproval = approvalChoice ? { mcpApproval: { mode: "answer" as const, choice: approvalChoice } } : {}
+            // A escolha só vale para o mesmo pedido, da mesma conexão (`expected`): mudou → nada é aprovado.
+            const mcpApproval = approvalChoice && claimed.approval ? { mcpApproval: { mode: "answer" as const, choice: approvalChoice, expected: claimed.approval } } : {}
             ;({ output, files } = chatToolOutput(target, await target.execute(target.input.parse(openInput(claimed.input)), { sessionId, actorId, scope: executionScope, ...(secrets ? { secrets } : {}), ...mcpApproval })))
             final = (await OpexPendingAction.findByIdAndUpdate(claimed._id, { $set: { result: JSON.stringify(output ?? null), input: null } }, { new: true }).lean<ActionDoc>())!
             followUp = `O usuário CONFIRMOU a ação "${claimed.summary}" (actionId ${actionId}) e ela foi executada. Resultado: ${files.length && typeof output === "string" ? output : JSON.stringify(output)}`
@@ -181,7 +182,8 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
             const message = toolErrorMessage(error)
             final = (await OpexPendingAction.findByIdAndUpdate(claimed._id, { $set: { status: "failed", error: message, input: null } }, { new: true }).lean<ActionDoc>())!
             followUp = `O usuário confirmou a ação "${claimed.summary}" (actionId ${actionId}), mas ela falhou: ${message}`
-            log.info({ actionId, tool: claimed.toolName, err: message }, "[opex] ação confirmada falhou")
+            // Aprovação do servidor: o texto do erro pode trazer detalhes do pedido; o log leva só a falha.
+            log.info({ actionId, tool: claimed.toolName, ...(claimed.approval ? {} : { err: message }) }, "[opex] ação confirmada falhou")
         } finally {
             await mcp?.close()
         }
@@ -194,7 +196,10 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
         entidade: OPEX_AUDIT_ENTITY,
         entidadeId: sessionId,
         acao: decision === "confirm" ? AcaoAuditoria.EXECUTAR : AcaoAuditoria.ABORTAR,
-        depois: { acao: claimed.summary, ferramenta: claimed.toolName, situacao: final.status, erro: final.error ?? undefined, ...(approvalChoice ? { aprovacao: approvalChoice } : {}) },
+        // Aprovação do servidor: só MCP, ferramenta e decisão (o resumo traz a pergunta do servidor e o erro, o texto dele).
+        depois: claimed.approval
+            ? { acao: `${claimed.approval.mcp} · ${claimed.approval.tool}`, ferramenta: claimed.toolName, situacao: final.status, ...(approvalChoice ? { aprovacao: approvalChoice } : {}) }
+            : { acao: claimed.summary, ferramenta: claimed.toolName, situacao: final.status, erro: final.error ?? undefined },
     })
     const { queueFollowUp } = await import("./runner")
     const display = claimed.approval

@@ -24,6 +24,7 @@ const holder = vi.hoisted(() => ({
   pricerRequests: [] as unknown[],
   pricedAt: [] as Date[],
   mcpTools: [] as OpexTool[],
+  parallel: false,
 }))
 
 vi.mock('ai', () => ({
@@ -34,7 +35,9 @@ vi.mock('ai', () => ({
     holder.sent = messages
     return {
       fullStream: (async function* () {
-        for (const call of holder.calls) holder.results.push(await tools[call.name]!.execute(call.args, {}))
+        // `parallel`: as chamadas do passo rodam ao mesmo tempo, como na AI SDK.
+        if (holder.parallel) holder.results.push(...(await Promise.all(holder.calls.map((call) => tools[call.name]!.execute(call.args, {})))))
+        else for (const call of holder.calls) holder.results.push(await tools[call.name]!.execute(call.args, {}))
         yield { type: 'start-step' }
         yield { type: 'finish-step', usage: holder.usage }
       })(),
@@ -126,6 +129,7 @@ beforeEach(() => {
   holder.pricedAt = []
   holder.settings = { disabledTools: [], confirmationOverrides: {} }
   holder.mcpTools = []
+  holder.parallel = false
   holder.catalog = new Map(
     [tool('delete_task', 'destructive'), tool('update_task', 'write'), tool('list_tasks', 'read'), tool('confirm_routine_action', 'write', 'routine-agents'), tool('update_routine_agent', 'write', 'routine-agents')].map((item) => [item.name, item]),
   )
@@ -291,6 +295,44 @@ describe('motor Opex — aprovação pedida pelo servidor MCP (OPE-259)', () => 
     await runOpexEngine(input)
     expect(contexts).toEqual([{ mode: 'ask' }])
     expect(activation.outcome).toMatchObject({ kind: 'confirmation', action: { approval } })
+  })
+
+  it('dois desafios em paralelo no mesmo passo: o primeiro fica com a pendência e o segundo não a sobrescreve', async () => {
+    const second = { ...approval, tool: 'get_message' }
+    let releaseFirst: () => void = () => {}
+    const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve))
+    const parallel = (name: string, dto: typeof approval, gate: Promise<void> | null) =>
+      tool(name, 'read', 'mcp', {
+        mcpServerId: 'srv1',
+        serverApproval: true,
+        execute: async () => {
+          if (gate) await gate
+          const { McpApprovalPendingError } = await import('@/features/opex-agent/server/mcp/approval')
+          throw new McpApprovalPendingError(dto)
+        },
+      } as Partial<OpexTool>)
+    // B responde primeiro e só depois libera A (ordem controlada).
+    const b = parallel('mcp_gmail_b', second, null)
+    const executeB = b.execute
+    b.execute = async (input, context) => {
+      try {
+        return await executeB(input, context)
+      } finally {
+        setTimeout(releaseFirst, 0)
+      }
+    }
+    holder.mcpTools = [parallel('mcp_gmail_a', approval, firstGate), b]
+    holder.parallel = true
+    holder.calls = [
+      { name: 'mcp_gmail_a', args: {} },
+      { name: 'mcp_gmail_b', args: {} },
+    ]
+    const run = engineInput([], true)
+    ;(run.input.run.snapshot.opex as { enabledMcpServers: string[] }).enabledMcpServers = ['srv1']
+    await runOpexEngine(run.input)
+    expect(holder.results).toEqual([TURN_ALREADY_CLOSED, expect.objectContaining({ status: 'confirmation_required' })])
+    expect(run.activation.outcome).toMatchObject({ kind: 'confirmation', action: { toolName: 'mcp_gmail_b', approval: second } })
+    expect(run.steps).toContain('mcp_gmail_a (não executada: turno já encerrado)')
   })
 
   it('MCP que não é do Google com confirmação: mantém o card prévio do Opex (não chama)', async () => {

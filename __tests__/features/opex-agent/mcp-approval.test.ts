@@ -67,6 +67,14 @@ describe('decideElicitation', () => {
     expect(decideElicitation(challenge(['ALLOW_ONCE', 'DENY_ONCE']), { mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS' })).toEqual({ type: 'error', reason: 'option_unavailable' })
   })
 
+  it('answer com o card vinculado: mesmo enum com outro alcance (mensagem ou rótulo) não é aceito', () => {
+    const seen = challenge()
+    expect(decideElicitation(challenge(), { mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS', expected: seen })).toEqual({ type: 'accept', value: 'ALLOW_TOOL_ALWAYS' })
+    expect(decideElicitation({ ...challenge(), message: `${seen.message}\nbia@exemplo.com` }, { mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS', expected: seen })).toEqual({ type: 'error', reason: 'challenge_changed' })
+    const relabeled = { ...challenge(), options: challenge().options.map((option) => (option.value === 'ALLOW_TOOL_ALWAYS' ? { ...option, label: 'Sempre para estes proprietários' } : option)) }
+    expect(decideElicitation(relabeled, { mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS', expected: seen })).toEqual({ type: 'error', reason: 'challenge_changed' })
+  })
+
   it('formulário que o Opex não preenche é recusado', () => {
     expect(decideElicitation(null, { mode: 'auto' })).toEqual({ type: 'decline' })
   })

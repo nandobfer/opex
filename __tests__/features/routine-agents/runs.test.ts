@@ -554,7 +554,7 @@ describe('confirmação de ferramenta interceptada (motor Opex)', () => {
       expect(run(runId).pendingAction).toMatchObject({ approval: { tool: 'get_thread' }, choice: null })
       await resolveRoutineAction(runId, 'confirmed', 'local', undefined, 'ALLOW_TOOL_ALWAYS')
       await flush()
-      expect(contexts).toEqual([{ mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS' }])
+      expect(contexts).toEqual([{ mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS', expected: expect.objectContaining({ tool: 'get_thread', question: approval.question }) }])
       expect(run(runId).pendingAction).toMatchObject({ resolution: 'confirmed', choice: 'ALLOW_TOOL_ALWAYS' })
       expect(notes[1]).toContain('lido')
     })
@@ -570,6 +570,32 @@ describe('confirmação de ferramenta interceptada (motor Opex)', () => {
       expect(run(runId).pendingAction).toMatchObject({ resolution: 'rejected', choice: 'DENY_ONCE' })
       expect(notes[1]).toContain('NÃO PERMITIU')
       expect(notes[1]).toContain('nem tente outra ferramenta de escrita')
+    })
+
+    it('card antigo (outra aba): a resposta da pendência A não decide a pendência B da mesma execução', async () => {
+      let turn = 0
+      holder.engine = async (input) => {
+        turn++
+        if (turn <= 2) {
+          ;(input.activation as unknown as { outcome: unknown }).outcome = {
+            kind: 'confirmation',
+            action: { summary: `pedido ${turn}`, kind: 'tool', toolName: 'mcp_gmail_get_thread', toolLabel: 'Gmail · get_thread', input: JSON.stringify({ id: `t${turn}` }), displayInput: null, approval },
+          }
+        } else await call(input, 'finish', { report: 'Feito' })
+        return { error: null, text: '' }
+      }
+      const { runId } = await triggerRoutineRun(String(seedAgent()._id), { origin: 'manual' }, 'local')
+      await flush()
+      const first = run(runId).pendingAction!.id as string
+      await resolveRoutineAction(runId, 'confirmed', 'local', undefined, 'ALLOW_ONCE', first)
+      await flush()
+      expect(run(runId).status).toBe('awaiting_confirmation')
+      const secondId = run(runId).pendingAction!.id as string
+      expect(secondId).not.toBe(first)
+      contexts.length = 0
+      await expect(resolveRoutineAction(runId, 'confirmed', 'local', undefined, 'ALLOW_TOOL_ALWAYS', first)).rejects.toMatchObject({ status: 409, code: 'ROUTINE_ACTION_CHANGED' })
+      expect(run(runId).pendingAction).toMatchObject({ id: secondId, resolvedAt: null, choice: null })
+      expect(contexts).toEqual([])
     })
 
     it('escolha fora das opções é 400 e a execução segue aguardando', async () => {

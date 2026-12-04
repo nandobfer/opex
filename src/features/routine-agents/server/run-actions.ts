@@ -19,6 +19,12 @@ import { ALLOW_ONCE, DENY_ONCE, isDenyChoice, isOfferedChoice } from "@/features
  */
 
 const ALREADY = () => new DomainError(409, "Esta confirmação já foi respondida", "ROUTINE_ACTION_ALREADY_RESOLVED")
+const CHANGED = () => new DomainError(409, "A execução está aguardando outra confirmação: atualize a página e responda o pedido atual", "ROUTINE_ACTION_CHANGED")
+
+async function changedOrAlready(runId: string, expectedActionId: string): Promise<DomainError> {
+    const fresh = await loadRunDoc(runId).catch(() => null)
+    return fresh?.pendingAction && fresh.pendingAction.id !== expectedActionId ? CHANGED() : ALREADY()
+}
 
 export async function cancelRoutineRun(runId: string, actorId: string): Promise<{ status: string }> {
     const run = await loadRunDoc(runId)
@@ -69,7 +75,8 @@ async function executeConfirmedTool(run: RoutineRunDoc, choice: string | null): 
         })
         // MCP (OPE-259): a escolha do card responde ao desafio novo da mesma chamada; a ação confirmada no card do Opex
         // responde sozinha "Permitir uma vez".
-        const mcpApproval = choice ? { mcpApproval: { mode: "answer" as const, choice } } : {}
+        // A escolha só vale para o mesmo pedido, da mesma conexão (`expected`): mudou → nada é aprovado.
+        const mcpApproval = choice && action.approval ? { mcpApproval: { mode: "answer" as const, choice, expected: action.approval } } : {}
         const output = await Promise.race([
             tool.execute(tool.input.parse(raw), { sessionId: "", actorId: "local", scope: OWNER_SCOPE, secrets, signal: controller.signal, routine: { agentId: String(run.agentId), runId: String(run._id) }, ...mcpApproval }),
             timeout,
@@ -106,8 +113,10 @@ export function resolutionNote(action: { summary: string; kind: string; approval
  * A resposta grava, já no claim, o texto da retomada (com o aviso de interrupção, trocado pelo
  * resultado quando a ação roda): se o processo cair antes da fila, o tick retoma a execução com ele.
  */
-export async function resolveRoutineAction(runId: string, decision: "confirmed" | "rejected", actorId: string, note?: string, choice?: string): Promise<{ status: string }> {
+export async function resolveRoutineAction(runId: string, decision: "confirmed" | "rejected", actorId: string, note?: string, choice?: string, expectedActionId?: string): Promise<{ status: string }> {
     const run = await loadRunDoc(runId)
+    // O card respondido é o da pendência atual (OPE-259): um card antigo (outra aba) não decide a pendência seguinte.
+    if (expectedActionId && run.pendingAction && run.pendingAction.id !== expectedActionId) throw CHANGED()
     if (run.status !== "awaiting_confirmation" || !run.pendingAction || run.pendingAction.resolvedAt) throw ALREADY()
     // Aprovação do servidor MCP (OPE-259): sem escolha, Confirmar vale "Permitir uma vez"; "Não permitir" equivale a recusar.
     const approval = run.pendingAction.approval ?? null
@@ -125,12 +134,14 @@ export async function resolveRoutineAction(runId: string, decision: "confirmed" 
     ensureHeartbeat()
     try {
         const claimed = await RoutineRun.findOneAndUpdate(
-            { _id: run._id, status: "awaiting_confirmation", "pendingAction.id": run.pendingAction.id, "pendingAction.resolvedAt": null },
+            { _id: run._id, status: "awaiting_confirmation", "pendingAction.id": expectedActionId ?? run.pendingAction.id, "pendingAction.resolvedAt": null },
             { $set: { "pendingAction.resolvedAt": now, "pendingAction.resolution": decision, "pendingAction.note": note?.trim() || null, "pendingAction.choice": approvalChoice, resumeNote: `${base}\n${RESOLUTION_INTERRUPTED_NOTE}`, "pendingAction.resolvingBy": INSTANCE_ID, "pendingAction.resolvingBeatAt": now } },
             { new: true },
         ).lean<RoutineRunDoc | null>()
-        if (!claimed) throw ALREADY()
-        await auditRun(actorId, runId, decision === "confirmed" ? AcaoAuditoria.APROVAR : AcaoAuditoria.DEVOLVER, { evento: decision === "confirmed" ? "confirmar" : "recusar", acao: run.pendingAction.summary, ...(approvalChoice ? { aprovacao: approvalChoice } : {}) }).catch((error: unknown) =>
+        if (!claimed) throw expectedActionId ? await changedOrAlready(runId, expectedActionId) : ALREADY()
+        // Aprovação do servidor: a auditoria leva só MCP, ferramenta e escolha (o resumo traz a pergunta do servidor).
+        const acao = approval ? `${approval.mcp} · ${approval.tool}` : run.pendingAction.summary
+        await auditRun(actorId, runId, decision === "confirmed" ? AcaoAuditoria.APROVAR : AcaoAuditoria.DEVOLVER, { evento: decision === "confirmed" ? "confirmar" : "recusar", acao, ...(approvalChoice ? { aprovacao: approvalChoice } : {}) }).catch((error: unknown) =>
             routineLog.warn({ runId, err: messageOf(error) }, "[routine-agents] auditoria da resposta à confirmação não gravada"),
         )
         const resumeNote = decision === "confirmed" && run.pendingAction.kind === "tool" ? `${base}\n${await executeConfirmedTool(claimed, approvalChoice)}` : base

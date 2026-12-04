@@ -205,6 +205,11 @@ export type RoutineEntryInput = z.infer<typeof routineEntryInputSchema>
 
 /** Confirmar/recusar a ação pendente (nota opcional para o agente). */
 export const routineActionResolutionSchema = z.object({
+    /**
+     * Pendência exibida no card (OPE-259): a resposta só vale para ela. Outra pendência na mesma execução (o card
+     * antigo numa segunda aba) → 409 `ROUTINE_ACTION_CHANGED`.
+     */
+    actionId: z.string().trim().min(1).max(100),
     note: z.string().trim().max(2_000).optional(),
     /** Opção do card de aprovação do servidor MCP (OPE-259), ex.: `ALLOW_TOOL_ALWAYS`; sem ela, "Permitir uma vez". */
     choice: z

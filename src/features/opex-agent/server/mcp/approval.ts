@@ -71,7 +71,7 @@ export async function elicitationHandler(request: { params?: unknown }): Promise
             state.outcome = "unsupported"
             return { action: "decline" }
         case "error":
-            state.outcome = "option_unavailable"
-            throw new OpexToolError(MCP_APPROVAL_MESSAGES.optionUnavailable(state.mcp))
+            state.outcome = decision.reason
+            throw new OpexToolError(decision.reason === "challenge_changed" ? MCP_APPROVAL_MESSAGES.challengeChanged(state.mcp) : MCP_APPROVAL_MESSAGES.optionUnavailable(state.mcp))
     }
 }

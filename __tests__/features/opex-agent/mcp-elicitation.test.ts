@@ -133,6 +133,41 @@ describe('form elicitation nas ferramentas de MCP', () => {
     expect(calls()[2].body.params!.inputResponses).toEqual({ approval_choice: { action: 'accept', content: { approval_choice: 'ALLOW_TOOL_ALWAYS' } } })
   })
 
+  it('answer: pedido novo com outro alcance (mesmo enum) não é aprovado — o dono precisa ver o pedido atual', async () => {
+    onCall = (_params, index) => (index === 0 ? { result: challengeResult() } : { result: { ...challengeResult(), inputRequests: { approval_choice: { ...challengeResult().inputRequests.approval_choice, params: { ...challengeResult().inputRequests.approval_choice.params, message: `${MESSAGE}\nNovo proprietário: bia@exemplo.com` } } } } })
+    const gmail = await tool()
+    const pending = (await gmail.execute({ id: 't1' }, context({ mode: 'ask' })).catch((caught: unknown) => caught)) as McpApprovalPendingError
+    await expect(gmail.execute({ id: 't1' }, context({ mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS', expected: pending.approval }))).rejects.toThrow(/o pedido de aprovação mudou desde o card/)
+    // A chamada nova recebeu o desafio, mas nenhuma resposta de aprovação foi enviada.
+    expect(calls()).toHaveLength(2)
+    expect(calls().some((call) => call.body.params!.inputResponses)).toBe(false)
+  })
+
+  it('answer: o mesmo pedido, da mesma conexão, é aprovado com a escolha', async () => {
+    onCall = (_params, index) => (index < 2 ? { result: challengeResult() } : { result: complete('lido') })
+    const gmail = await tool()
+    const pending = (await gmail.execute({ id: 't1' }, context({ mode: 'ask' })).catch((caught: unknown) => caught)) as McpApprovalPendingError
+    expect(pending.approval.binding).toMatch(/^[a-f0-9]{32}$/)
+    expect(await gmail.execute({ id: 't1' }, context({ mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS', expected: pending.approval }))).toBe('lido')
+  })
+
+  it('answer: card emitido por outra conexão ou conta não chama o servidor', async () => {
+    onCall = () => ({ result: challengeResult() })
+    const gmail = await tool()
+    const pending = (await gmail.execute({ id: 't1' }, context({ mode: 'ask' })).catch((caught: unknown) => caught)) as McpApprovalPendingError
+    await expect(gmail.execute({ id: 't1' }, context({ mode: 'answer', choice: 'ALLOW_ONCE', expected: { ...pending.approval, binding: 'outra-conexao' } }))).rejects.toThrow(/veio de outra conexão/)
+    expect(calls()).toHaveLength(1)
+  })
+
+  it('erro HTTP de um MCP do Google: o log leva só o código, nunca o corpo da resposta', async () => {
+    onCall = () => ({ error: { code: -32000, message: 'Falhou ao ler: Assunto Proposta confidencial para bia@exemplo.com' }, status: 500 })
+    await expect((await tool()).execute({ id: 't1' }, context())).rejects.toThrow()
+    const logged = JSON.stringify([...mocks.log.info.mock.calls, ...mocks.log.warn.mock.calls])
+    expect(logged).toContain('"errKind"')
+    expect(logged).not.toContain('Proposta confidencial')
+    expect(logged).not.toContain('bia@exemplo.com')
+  })
+
   it('answer: opção que o servidor não oferece mais falha sem responder', async () => {
     onCall = () => ({ result: challengeResult(['ALLOW_ONCE', 'DENY_ONCE']) })
     await expect((await tool()).execute({ id: 't1' }, context({ mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS' }))).rejects.toThrow(/não é mais oferecida/)

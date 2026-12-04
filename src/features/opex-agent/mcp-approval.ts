@@ -18,6 +18,11 @@ export interface McpApprovalCallMode {
     mode: McpApprovalMode
     /** Escolha do card (`answer`). */
     choice?: string
+    /**
+     * Card respondido (`answer`): a escolha só vale para o mesmo pedido, emitido pela mesma conexão (`binding`). Pedido
+     * novo diferente (outros destinatários, proprietários…) ou outra conexão/conta → nada é aprovado.
+     */
+    expected?: Pick<McpApprovalDto, "message" | "question" | "options" | "binding">
 }
 
 export type McpApprovalOptionKind = "allow_once" | "allow_always" | "deny" | "other"
@@ -54,6 +59,11 @@ export interface McpApprovalDto {
     options: McpApprovalOption[]
     /** Opção escolhida (depois da decisão). */
     choice: string | null
+    /**
+     * Impressão da conexão que emitiu o pedido (hash do MCP, endereço e autorização OAuth; nada legível). A resposta do
+     * card só é aplicada pela mesma conexão e conta.
+     */
+    binding?: string | null
 }
 
 export const MCP_APPROVAL_MAX_ROUNDS = 3
@@ -106,14 +116,27 @@ export function parseApprovalRequest(params: unknown): McpApprovalChallenge | nu
     return { field, message: text(params.message, 8_000), question: text(property.title, 500) || "Permitir esta ação?", options }
 }
 
-export type ElicitationDecision = { type: "accept"; value: string } | { type: "ask" } | { type: "decline" } | { type: "error"; reason: "option_unavailable" }
+export type ElicitationDecision = { type: "accept"; value: string } | { type: "ask" } | { type: "decline" } | { type: "error"; reason: "option_unavailable" | "challenge_changed" }
+
+/**
+ * O pedido novo (a resposta do card é aplicada numa chamada nova) é o mesmo que o dono viu? Mesma mensagem, mesma
+ * pergunta e a opção escolhida com o mesmo rótulo — o alcance de uma opção "Sempre…" aparece nesses textos.
+ */
+export function sameChallenge(expected: Pick<McpApprovalDto, "message" | "question" | "options">, challenge: McpApprovalChallenge, choice: string): boolean {
+    if (expected.message !== challenge.message || expected.question !== challenge.question) return false
+    const before = expected.options.find((option) => option.value === choice)
+    const now = challenge.options.find((option) => option.value === choice)
+    return !!before && !!now && before.label === now.label
+}
 
 /** Quem responde ao desafio: `auto` só com "Permitir uma vez"; `answer` só com a escolha ainda oferecida. */
 export function decideElicitation(challenge: McpApprovalChallenge | null, call: McpApprovalCallMode): ElicitationDecision {
     if (!challenge) return { type: "decline" }
     if (call.mode === "ask") return { type: "ask" }
     if (call.mode === "auto") return challenge.options.some((option) => option.value === ALLOW_ONCE) ? { type: "accept", value: ALLOW_ONCE } : { type: "ask" }
-    return call.choice && isOfferedChoice(challenge.options, call.choice) ? { type: "accept", value: call.choice } : { type: "error", reason: "option_unavailable" }
+    if (!call.choice || !isOfferedChoice(challenge.options, call.choice)) return { type: "error", reason: "option_unavailable" }
+    if (call.expected && !sameChallenge(call.expected, challenge, call.choice)) return { type: "error", reason: "challenge_changed" }
+    return { type: "accept", value: call.choice }
 }
 
 export const isOfferedChoice = (options: readonly McpApprovalOption[], choice: string) => options.some((option) => option.value === choice)
@@ -173,9 +196,9 @@ export function googleProductOf(url: string | null | undefined): { name: string;
 }
 
 /** Card a partir do desafio. */
-export function approvalDto(server: { name: string; url?: string | null }, tool: string, challenge: McpApprovalChallenge): McpApprovalDto {
+export function approvalDto(server: { name: string; url?: string | null }, tool: string, challenge: McpApprovalChallenge, binding: string | null = null): McpApprovalDto {
     const product = googleProductOf(server.url)
-    return { mcp: server.name, product: product?.name ?? null, productKey: product?.key ?? null, tool, message: challenge.message, question: challenge.question, options: challenge.options, choice: null }
+    return { mcp: server.name, product: product?.name ?? null, productKey: product?.key ?? null, tool, message: challenge.message, question: challenge.question, options: challenge.options, choice: null, binding }
 }
 
 /** Resultado de erro do Google (`isError`): negação do usuário ou bloqueio do administrador. */
@@ -210,6 +233,8 @@ export const MCP_APPROVAL_MESSAGES = {
     denied: (mcp: string) => `MCP ${mcp}: o usuário não permitiu esta ação. Pare e reconheça a decisão; não tente de novo nem use outra ferramenta de escrita.`,
     adminBlock: (mcp: string) => `MCP ${mcp}: o administrador do Google Workspace bloqueou esta ação para agentes externos.`,
     missingCapability: (mcp: string) => `MCP ${mcp}: esta ação exige aprovação (form elicitation) e o cliente não a declarou.`,
+    challengeChanged: (mcp: string) =>
+        `MCP ${mcp}: o pedido de aprovação mudou desde o card (ex.: outros destinatários ou proprietários) ou veio de outra conexão. Nada foi aprovado: peça a ação de novo para ver o pedido atual.`,
     optionUnavailable: (mcp: string) => `MCP ${mcp}: a opção escolhida não é mais oferecida pelo servidor. Peça a ação de novo para ver as opções atuais.`,
     tooManyRounds: (mcp: string) => `MCP ${mcp}: o servidor pediu aprovação mais de ${MCP_APPROVAL_MAX_ROUNDS} vezes na mesma chamada.`,
     unsupportedForm: (mcp: string) => `MCP ${mcp}: o servidor pediu dados que o Opex não preenche (só aprovações de escolha única são suportadas).`,
