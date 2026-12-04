@@ -64,15 +64,16 @@ na `main` sem repeti-la, com dois jobs encadeados.
   e o pacote `tailwindcss` inteiro, e roda `node scripts/plugin-runtime-check.mjs .next/standalone`.
   Sem isso a imagem subia, mas toda mesa Plugin falhava ao compilar (OPE-173); agora o build da imagem
   falha com "Compilador de plugins indisponível na imagem: …". Detalhes em `modules/plugins.md`.
-- **`undici` no standalone (OPE-176):** o `@ai-sdk/provider-utils` monta o fetch protegido (DNS validado
-  contra SSRF) das chamadas de OAuth da `@ai-sdk/mcp` com `createRequire(...)("undici")` dinâmico, que o
-  rastreamento do Next não enxerga. Depois do `next build`, o `Dockerfile` roda
-  `node scripts/standalone-runtime-deps.mjs .next/standalone`: copia o mesmo `undici` que o
-  `provider-utils` resolve no repositório para `.next/standalone/node_modules/undici` e confere que ele
-  carrega a partir de `.next/server/chunks/`. Sem isso o "Autorizar" (e a troca/renovação do token) dos
-  MCPs do Agente Opex falhava com "Cannot find module 'undici'"; agora o build da imagem falha com
-  "Dependência de execução ausente na imagem: …". `pnpm dev` e os testes não mostram o problema (usam o
-  `node_modules` completo).
+- **`undici` no standalone (OPE-176, OPE-259):** as chamadas de OAuth da `@ai-sdk/mcp` (descoberta, registro, troca e
+  renovação do token) e a revogação passam pelo fetch com DNS fixado do pacote `guarded-fetch`
+  (`src/features/opex-agent/server/mcp/guarded-fetch.ts`), que roda sobre o `undici`. Depois do `next build`, o
+  `Dockerfile` roda `node scripts/standalone-runtime-deps.mjs .next/standalone`: copia o mesmo `undici` que o
+  `guarded-fetch` resolve no repositório para `.next/standalone/node_modules/undici` e confere que ele carrega a partir
+  de `.next/server/chunks/`. Sem ele o "Autorizar" (e a troca/renovação do token) dos MCPs do Agente Opex falha com
+  "Cannot find module 'undici'"; o build da imagem falha antes, com "Dependência de execução ausente na imagem: …".
+  `pnpm dev` e os testes não mostram o problema (usam o `node_modules` completo). Até a OPE-259 o undici vinha do
+  `@ai-sdk/provider-utils` (`createRequire` dinâmico); desde a 2.0.98 da `@ai-sdk/mcp` ele não depende mais do undici e
+  exige um fetch próprio com DNS validado na conexão.
 - **Type check do build da imagem (OPE-207):** o `next build` roda com `OPEX_SEPARATE_TYPE_CHECK=1` e
   `next.config.ts` desliga o type check interno; logo depois, em processo próprio, o `Dockerfile` roda
   `pnpm exec tsc --noEmit`. Dentro do `next build`, o tsc somava a memória ainda ocupada pelo Turbopack e

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { OpexTool } from "@/features/opex-agent/server/tools/define"
 import type { HttpSecretVault } from "@/features/http-request/schemas"
+import type { McpApprovalDto } from "@/features/opex-agent/mcp-approval"
 
 /**
  * Turnos vivos das execuções (OPE-130), em memória do processo: o controle de cada ativação
@@ -18,6 +19,8 @@ export interface PendingActionDraft {
     /** Entrada original da ferramenta interceptada (JSON), cifrada antes de gravar. */
     input: string | null
     displayInput: string | null
+    /** Aprovação pedida pelo servidor MCP (OPE-259): o card com as opções do servidor. */
+    approval?: McpApprovalDto | null
 }
 
 export type ActivationOutcome =

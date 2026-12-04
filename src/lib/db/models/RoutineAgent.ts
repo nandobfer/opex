@@ -1,5 +1,6 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
 import type { EncryptedSecret } from "@/lib/crypto/secretBox"
+import type { McpApprovalDto } from "@/features/opex-agent/mcp-approval"
 import type { RoutineEntryTarget, RoutineEngine, RoutineLimits, RoutineOpencodeEngine, RoutineOpexEngine, RoutineTrigger } from "@/features/routine-agents/schemas"
 import type { RoutineAgentStatus, RoutineProvisioningStatus, RoutineRunStatus, RoutineTriggerOrigin } from "@/features/routine-agents/status"
 
@@ -137,6 +138,10 @@ export interface IRoutinePendingAction {
     resolvedAt: Date | null
     resolution: "confirmed" | "rejected" | null
     note: string | null
+    /** Aprovação pedida pelo servidor MCP (form elicitation, OPE-259): o card, sem o `requestState`. */
+    approval?: McpApprovalDto | null
+    /** Opção escolhida no card de aprovação (enum do servidor). */
+    choice?: string | null
     /** Instância que executa a resposta do dono (ação confirmada) e o último batimento dela (OPE-147). */
     resolvingBy?: string | null
     resolvingBeatAt?: Date | null

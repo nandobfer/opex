@@ -15,5 +15,5 @@ export const POST = withRoute<{ id: string }>(async ({ req, params }) => {
     await assertClientOpexEnabled(actor)
     const body = await parseBody(req, decideOpexActionSchema)
     if (!body.ok) return body.response
-    return ok(await decideAction(params.id, body.data.decision, actor.userId, clientOpexScope(actor)))
+    return ok(await decideAction(params.id, body.data.decision, actor.userId, clientOpexScope(actor), body.data.choice))
 })

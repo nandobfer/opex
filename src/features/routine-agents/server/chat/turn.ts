@@ -144,7 +144,7 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
             tools,
             overrides,
             lookup: new Map(tools.map((tool) => [tool.name, tool])),
-            instructions: routineChatInstructions({ memoryBlock: memory.block, skillsBlock: skillsCatalogBlock(skills.catalog), secrets: http ? secrets.list() : null, murals: { catalog: muralCatalog } }),
+            instructions: routineChatInstructions({ memoryBlock: memory.block, skillsBlock: skillsCatalogBlock(skills.catalog), secrets: http ? secrets.list() : null, murals: { catalog: muralCatalog }, mcp: engine.enabledMcpServers.length > 0 }),
             history,
             toolContext: { sessionId: input.sessionId, actorId: input.actorId, signal: input.signal, scope: input.scope, secrets, routine: { agentId: String(agent._id), runId: null } },
             notices,

@@ -597,6 +597,27 @@ carrega só as ferramentas e as memórias dele e **nenhuma instrução** além d
   da retomada (com o aviso de que o resultado pode não ter chegado, trocado pelo resultado quando a
   ação roda); se o processo cair ou a gravação falhar antes da fila, o agendador retoma a execução com
   esse texto (a auditoria que falha só vira aviso no log).
+- **Aprovação pedida pelo servidor MCP (form elicitation, OPE-259)** — regra completa em `modules/opex-agent.md`,
+  "Aprovações do servidor". No motor Opex (e na ferramenta de MCP confirmada depois), a chamada a um MCP vai em
+  `auto` (o Opex responde sozinho "Permitir uma vez" e a execução segue) quando a ferramenta **não** pede confirmação
+  **e** o switch "confirmar ações irreversíveis" está desligado; senão, em `ask`: o desafio do servidor leva a
+  execução a **Aguardando confirmação** com o card do servidor (`pendingAction.approval`; passo "(aguardando
+  aprovação)", etapa "Aguardando aprovação"). Nos MCPs do Google Workspace não há a interceptação prévia do D4: o card
+  do Google decide (D1). Na página da execução, o card tem um botão por opção (`RoutinePendingAction` →
+  `McpApprovalCard`); `POST /api/routine-agents/runs/[runId]/confirm` aceita `{ actionId, note?, choice? }` (sem `choice`,
+  "Permitir uma vez"; fora das opções → 400 `ROUTINE_APPROVAL_CHOICE_INVALID`) e grava a escolha em
+  `pendingAction.choice`; confirmar chama de novo a ferramenta com a mesma entrada e responde ao desafio novo com a
+  escolha só se ele for o mesmo pedido, da mesma conexão (o `requestState` nunca é guardado; pedido que mudou não é
+  aprovado e a retomada avisa o agente para pedir de novo). **`actionId` obrigatório** em `confirm` e `reject`: é a
+  pendência exibida no card; outra pendência na mesma execução (card antigo numa segunda aba) → 409
+  `ROUTINE_ACTION_CHANGED`, sem decidir a pendência atual (o `id` vai também no filtro da gravação atômica). Dois
+  desafios no mesmo passo (chamadas em paralelo): o primeiro fica com a pendência e os outros voltam como "turno já
+  encerrado", sem sobrescrevê-la. Recusar (ou "Não permitir") não chama o MCP e retoma com "O dono NÃO
+  PERMITIU … não repita a ação nem tente outra ferramenta de escrita". As ferramentas do Agente Opex que confirmam
+  execuções respondem sempre "Permitir uma vez" (o agente nunca escolhe opção persistente). Na conversa com o
+  rotineiro, o card é o do chat. Com MCP liberado, as instruções da execução (seção "Aprovações dos MCPs") e as da
+  conversa ganham a regra do Google para aprovações negadas. A auditoria leva só MCP, ferramenta e escolha (`acao: "{MCP} · {ferramenta}"`, `aprovacao`), nunca
+  o resumo com a pergunta do servidor.
 - **Cancelar** existe em todo status não final (confirmação na tela; ferramenta destrutiva no Agente
   Opex).
 - **Batimento da instância (OPE-147, `server/heartbeat.ts`)**: o turno vive na memória de um processo,
@@ -821,7 +842,8 @@ Roda só no Opex original (na prévia o agendador fica desligado).
   `GET/POST .../chat/sessions` (POST com `text` opcional já envia a primeira mensagem),
   `GET/PATCH/DELETE .../chat/sessions/[sessionId]`, `POST .../chat/sessions/[sessionId]/messages`,
   `GET .../chat/sessions/[sessionId]/stream` (NDJSON), `POST .../chat/sessions/[sessionId]/interrupt` e
-  `POST .../chat/actions/[actionId]` (`{ decision: "confirm" | "cancel" }`). Mesmos contratos das rotas do
+  `POST .../chat/actions/[actionId]` (`{ decision: "confirm" | "cancel", choice? }`, `choice` = opção do card de aprovação do
+  servidor MCP, OPE-259). Mesmos contratos das rotas do
   Agente Opex.
 - Pública: `POST /api/v1/routine-agents/{id}/runs` (escopo `api:v1:routine-agents`), corpo opcional
   `{ request?, payload? }` (POST sem corpo, inclusive `Content-Length: 0`, vale como `{}`; JSON inválido → 400

@@ -71,13 +71,13 @@ describe('página da execução', () => {
     expect(aside.textContent).toContain('http_request × 2')
   })
 
-  it('ação pendente: Confirmar e Recusar respondem a execução', () => {
+  it('ação pendente: Confirmar e Recusar respondem a execução, com o id da pendência exibida (OPE-259)', () => {
     mocks.query.data = run({ status: 'awaiting_confirmation', pendingAction: { id: 'p1', summary: 'Apagar a planilha', kind: 'tool', toolLabel: 'Apagar', input: null, requestedAt: '2026-11-27T15:01:00.000Z', resolvedAt: null, resolution: null } })
     render(<RoutineRunPage agentId="a1" runId="r1" />)
     fireEvent.click(screen.getByRole('button', { name: /Confirmar/ }))
-    expect(mocks.resolve).toHaveBeenCalledWith({ runId: 'r1', decision: 'confirm' })
+    expect(mocks.resolve).toHaveBeenCalledWith({ runId: 'r1', actionId: 'p1', decision: 'confirm' })
     fireEvent.click(screen.getByRole('button', { name: /Recusar/ }))
-    expect(mocks.resolve).toHaveBeenCalledWith({ runId: 'r1', decision: 'reject' })
+    expect(mocks.resolve).toHaveBeenCalledWith({ runId: 'r1', actionId: 'p1', decision: 'reject' })
   })
 
   it('Cancelar pede confirmação antes de cancelar; execução encerrada n\u00e3o mostra o bot\u00e3o', () => {

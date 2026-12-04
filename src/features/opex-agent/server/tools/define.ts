@@ -7,6 +7,7 @@ import type { OPEX_MCP_TOOL_GROUP } from "../../mcp"
 import type { OPEX_SKILL_TOOL_GROUP } from "../../skills"
 import type { OpexServerScope } from "../scope"
 import type { HttpSecretVault } from "@/features/http-request/schemas"
+import type { McpApprovalCallMode } from "../../mcp-approval"
 
 /**
  * Ferramenta do Agente Opex: descreve para o modelo o que faz, valida a entrada com Zod e chama a
@@ -29,6 +30,11 @@ export interface OpexToolContext {
     secrets?: HttpSecretVault
     /** Agente rotineiro que chamou (OPE-210): execução (`runId`) ou conversa com o rotineiro (`runId: null`). */
     routine?: { agentId: string; runId: string | null }
+    /**
+     * Ferramenta de MCP (OPE-259): quem responde à aprovação pedida pelo servidor (form elicitation). Ausente =
+     * `auto` (só "Permitir uma vez"; uma opção diferente vira card).
+     */
+    mcpApproval?: McpApprovalCallMode
 }
 
 /** Sessão do agente da chamada, ou `null` sem conversa (token de sistema). */
@@ -53,6 +59,11 @@ export interface OpexToolDef<I = unknown> {
     /** Ferramenta vinda de um MCP cadastrado (revalidada antes de executar no portal). */
     mcpServerId?: string
     /**
+     * MCP que pede a aprovação ele mesmo (Google Workspace, OPE-259 D1): sem o card prévio do Opex; quando a
+     * ferramenta pede confirmação, a chamada vai em modo `ask` e o desafio do servidor vira o card.
+     */
+    serverApproval?: boolean
+    /**
      * Resultado com o envelope `arquivo` (OPE-222): no chat, vira cartão de arquivo e o modelo recebe a saída sem as
      * URLs assinadas (`chatFileResult`). Fora do chat (execuções dos rotineiros, MCP do dono) nada muda.
      */
@@ -73,9 +84,16 @@ export function defineTool<I>(def: OpexToolDef<I>): OpexToolDef<I> {
 
 /** Erro devolvido ao modelo (mensagem acionável, sem stack). */
 export class OpexToolError extends Error {
-    constructor(message: string) {
+    /**
+     * Código estável para log (OPE-259): quando existe, os logs registram só ele, nunca a mensagem (que pode trazer texto
+     * do servidor externo, ex.: assunto ou destinatário de um e-mail).
+     */
+    readonly logCode?: string
+
+    constructor(message: string, logCode?: string) {
         super(message)
         this.name = "OpexToolError"
+        if (logCode) this.logCode = logCode
     }
 }
 

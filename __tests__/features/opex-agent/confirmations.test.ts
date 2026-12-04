@@ -137,6 +137,91 @@ describe('confirmações do Agente Opex', () => {
   })
 })
 
+describe('aprovação pedida pelo servidor MCP (OPE-259)', () => {
+  const approval = {
+    mcp: 'Gmail',
+    product: 'Gmail',
+    productKey: 'gmail' as const,
+    tool: 'get_thread',
+    message: '**E-mail** de ana@exemplo.com',
+    question: 'Permitir que Opex use get_thread?',
+    options: [
+      { value: 'ALLOW_ONCE', label: 'Permitir uma vez', kind: 'allow_once' as const },
+      { value: 'ALLOW_TOOL_ALWAYS', label: 'Sempre permitir esta ferramenta', kind: 'allow_always' as const },
+      { value: 'DENY_ONCE', label: 'Não permitir', kind: 'deny' as const },
+    ],
+    choice: null,
+  }
+  const execute = vi.fn(async () => 'lido')
+  const close = vi.fn(async () => {})
+  const mcpTool = { ...tool, name: 'mcp_gmail_get_thread', group: 'mcp', execute }
+
+  async function pendingApproval(options = approval.options) {
+    mocks.resolveMcpTool.mockResolvedValue({ tool: mcpTool, close })
+    const confirmation = await requestConfirmation(SESSION, MESSAGE, mcpTool as unknown as OpexTool, { id: 't1' }, 'call-1', [], { ...approval, options })
+    await messages().create({ _id: MESSAGE, parts: [{ type: 'tool', id: 'call-1', name: mcpTool.name, state: 'done', output: null, confirmation }] })
+    return confirmation
+  }
+
+  it('o card leva o desafio e o resumo vem do servidor (produto, ferramenta e pergunta)', async () => {
+    const confirmation = await pendingApproval()
+    expect(confirmation.approval).toMatchObject({ tool: 'get_thread', options: approval.options })
+    expect(confirmation.summary).toBe('Gmail · get_thread: Permitir que Opex use get_thread?')
+  })
+
+  it('"Sempre permitir esta ferramenta": executa em modo answer com a escolha e audita só o enum', async () => {
+    const confirmation = await pendingApproval()
+    const result = await decideAction(confirmation.actionId, 'confirm', 'local', { kind: 'owner' }, 'ALLOW_TOOL_ALWAYS')
+    expect(result).toMatchObject({ status: 'confirmed', approval: { choice: 'ALLOW_TOOL_ALWAYS' } })
+    // A escolha vai vinculada ao pedido que o dono viu (mensagem, pergunta, opções e conexão).
+    expect(execute).toHaveBeenCalledWith({ id: 't1' }, expect.objectContaining({ mcpApproval: { mode: 'answer', choice: 'ALLOW_TOOL_ALWAYS', expected: expect.objectContaining({ message: approval.message, question: approval.question }) } }))
+    expect(close).toHaveBeenCalled()
+    const audit = (mocks.recordAudit.mock.calls[0] as unknown as [{ depois: Record<string, unknown> }])[0].depois
+    expect(audit).toEqual({ acao: 'Gmail · get_thread', ferramenta: 'mcp_gmail_get_thread', situacao: 'confirmed', aprovacao: 'ALLOW_TOOL_ALWAYS' })
+    expect(JSON.stringify(audit)).not.toContain('ana@exemplo.com')
+    expect(JSON.stringify(audit)).not.toContain('Permitir que Opex')
+    expect(mocks.queueFollowUp).toHaveBeenCalledWith(SESSION, expect.objectContaining({ display: expect.stringMatching(/^Permitido: /) }))
+  })
+
+  it('Confirmar sem escolha vale "Permitir uma vez"', async () => {
+    const confirmation = await pendingApproval()
+    await decideAction(confirmation.actionId, 'confirm', 'local')
+    expect(execute).toHaveBeenCalledWith({ id: 't1' }, expect.objectContaining({ mcpApproval: expect.objectContaining({ mode: 'answer', choice: 'ALLOW_ONCE' }) }))
+  })
+
+  it('"Não permitir" não chama o MCP e manda o agente parar sem tentar outra ferramenta de escrita', async () => {
+    const confirmation = await pendingApproval()
+    const result = await decideAction(confirmation.actionId, 'confirm', 'local', { kind: 'owner' }, 'DENY_ONCE')
+    expect(result.status).toBe('cancelled')
+    expect(execute).not.toHaveBeenCalled()
+    expect(mocks.resolveMcpTool).not.toHaveBeenCalled()
+    expect(mocks.queueFollowUp).toHaveBeenCalledWith(SESSION, expect.objectContaining({ display: expect.stringMatching(/^Não permitido: /), text: expect.stringContaining('não repita a ação nem tente outra ferramenta de escrita') }))
+  })
+
+  it('falha da ação aprovada: auditoria sem o texto do erro do servidor', async () => {
+    execute.mockRejectedValueOnce(new Error('HTTP 500: Assunto Proposta para ana@exemplo.com'))
+    const confirmation = await pendingApproval()
+    expect((await decideAction(confirmation.actionId, 'confirm', 'local')).status).toBe('failed')
+    const audit = JSON.stringify(mocks.recordAudit.mock.calls)
+    expect(audit).not.toContain('ana@exemplo.com')
+    expect(audit).not.toContain('Permitir que Opex')
+  })
+
+  it('escolha fora das opções do card é 400 e não decide a ação', async () => {
+    const confirmation = await pendingApproval()
+    await expect(decideAction(confirmation.actionId, 'confirm', 'local', { kind: 'owner' }, 'ALLOW_RESOURCE_ALWAYS')).rejects.toMatchObject({ status: 400, code: 'OPEX_APPROVAL_CHOICE_INVALID' })
+    expect(actions().docs[0]).toMatchObject({ status: 'pending' })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('portal do cliente (D2): opção persistente é recusada mesmo que o card a tivesse', async () => {
+    const confirmation = await pendingApproval()
+    const client = { kind: 'client', actor: { userId: 'u1', client: { _id: 'c1' } } } as unknown as Parameters<typeof decideAction>[3]
+    await expect(decideAction(confirmation.actionId, 'confirm', 'u1', client, 'ALLOW_TOOL_ALWAYS')).rejects.toMatchObject({ status: 400, code: 'OPEX_APPROVAL_CHOICE_INVALID' })
+    expect(execute).not.toHaveBeenCalled()
+  })
+})
+
 describe('cartão de arquivo na ação confirmada (OPE-222)', () => {
   it('confirmar uma ferramenta que entrega PDF grava o cartão na parte e tira a URL do card, do resultado e do texto ao agente', async () => {
     const confirmation = await requestConfirmation(SESSION, MESSAGE, pdfTool as unknown as OpexTool, { id: 'x1' }, 'call-1')

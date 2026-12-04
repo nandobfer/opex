@@ -3,6 +3,7 @@ import type { OpexAgentSettings, OpexFilesSettings } from "./schemas"
 import type { OpexToolGroup } from "./constants"
 import type { OpexClientToolGroup } from "./client-tools"
 import type { OPEX_MCP_TOOL_GROUP } from "./mcp"
+import type { McpApprovalDto } from "./mcp-approval"
 import type { OPEX_SKILL_TOOL_GROUP } from "./skills"
 import type { ChatFileDto, ChatFileReservationDto } from "@/lib/chat-files/kind"
 import type { OpexToolMetaDto } from "./tool-tree"
@@ -72,6 +73,11 @@ export interface OpexConfirmationDto {
     status: OpexConfirmationStatus
     /** Mensagem de erro quando a execução confirmada falhou. */
     error: string | null
+    /**
+     * Aprovação pedida pelo servidor MCP (form elicitation, OPE-259): o card mostra as opções do servidor no lugar de
+     * Confirmar/Cancelar. Ausente nas confirmações do Opex.
+     */
+    approval?: McpApprovalDto | null
 }
 
 export type OpexToolState = "running" | "done" | "error"

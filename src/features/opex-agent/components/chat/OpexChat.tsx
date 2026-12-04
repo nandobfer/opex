@@ -103,7 +103,7 @@ export function OpexChat({ sessionId, initialText }: { sessionId: string; initia
                     items={items}
                     busy={running}
                     deciding={decide.isPending}
-                    onDecide={(actionId, decision) => decide.mutate({ actionId, decision })}
+                    onDecide={(actionId, decision, choice) => decide.mutate({ actionId, decision, ...(choice ? { choice } : {}) })}
                     onRetry={(text) => send.mutate({ text })}
                 />
             )}

@@ -70,9 +70,13 @@ export function useCancelRoutineRun(agentId: string) {
 export function useResolveRoutineAction(agentId: string) {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async ({ runId, decision }: { runId: string; decision: "confirm" | "reject" }) => unwrapApi((await api.post<ApiResponse<{ status: string }>>(`/routine-agents/runs/${runId}/${decision}`, {})).data),
+        // `choice`: opção do card de aprovação do servidor MCP (OPE-259), só ao confirmar.
+        // `actionId`: a pendência exibida no card (a resposta não vale para outra pendência da mesma execução, OPE-259).
+        mutationFn: async ({ runId, actionId, decision, choice }: { runId: string; actionId: string; decision: "confirm" | "reject"; choice?: string }) =>
+            unwrapApi((await api.post<ApiResponse<{ status: string }>>(`/routine-agents/runs/${runId}/${decision}`, { actionId, ...(decision === "confirm" && choice ? { choice } : {}) })).data),
         onMutate: ({ runId }) => ({ rollback: patchRun(queryClient, agentId, runId, { status: "queued" }) }),
-        onSuccess: (_data, { decision }) => toast.success(decision === "confirm" ? "Ação confirmada: a execução foi retomada" : "Ação recusada: a execução foi retomada"),
+        onSuccess: (_data, { decision, choice }) =>
+            toast.success(choice ? (decision === "confirm" ? "Ação permitida: a execução foi retomada" : "Ação não permitida: a execução foi retomada") : decision === "confirm" ? "Ação confirmada: a execução foi retomada" : "Ação recusada: a execução foi retomada"),
         onError: (error, _input, context) => {
             context?.rollback()
             toast.error(apiErrorMessage(error, "Não foi possível responder a confirmação"))

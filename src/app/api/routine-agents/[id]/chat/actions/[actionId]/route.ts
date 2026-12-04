@@ -16,5 +16,5 @@ export const POST = withRoute<{ id: string; actionId: string }>(async ({ req, pa
     await requireAdminSession(req)
     const body = await parseBody(req, decideOpexActionSchema)
     if (!body.ok) return body.response
-    return ok(await decideRoutineChatAction(params.id, params.actionId, body.data.decision, getLocalUser().id))
+    return ok(await decideRoutineChatAction(params.id, params.actionId, body.data.decision, getLocalUser().id, body.data.choice))
 })

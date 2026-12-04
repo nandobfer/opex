@@ -1,5 +1,6 @@
 import type { RoutineEntryTarget, RoutineEngine, RoutineLimits, RoutineOpencodeEngine, RoutineOpexEngine, RoutineTrigger } from "./schemas"
 import type { RoutineAgentStatus, RoutineProvisioningStatus, RoutineRunStatus, RoutineTriggerOrigin } from "./status"
+import type { McpApprovalDto } from "@/features/opex-agent/mcp-approval"
 
 /** DTOs dos agentes rotineiros (OPE-130). Nunca levam o token do agente nem o segredo do MCP. */
 
@@ -86,6 +87,11 @@ export interface RoutinePendingActionDto {
     requestedAt: string
     resolvedAt: string | null
     resolution: "confirmed" | "rejected" | null
+    /**
+     * Aprovação pedida pelo servidor MCP (form elicitation, OPE-259): o card mostra as opções do servidor; depois da
+     * resposta, `approval.choice` traz a opção escolhida.
+     */
+    approval?: McpApprovalDto | null
 }
 
 export interface RoutineRunDto {
