@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { MURAL_DESCRIPTION_MAX, MURAL_LAYOUT_LIMITS, MURAL_LAYOUT_PARTS, MURAL_MAX_OPS, MURAL_NAME_MAX, MURAL_NAME_MIN } from "./limits"
+import { MURAL_DESCRIPTION_MAX, MURAL_LAYOUT_LIMITS, MURAL_LAYOUT_PARTS, MURAL_MAX_AGENTS, MURAL_MAX_OPS, MURAL_MAX_PER_AGENT, MURAL_NAME_MAX, MURAL_NAME_MIN } from "./limits"
 
 /**
  * Contratos dos murais (OPE-255, módulo PURO): operações nos dados (JSON Patch + `[campo=valor]`), criação, layout,
@@ -22,6 +22,28 @@ export const muralOpsSchema = z.array(muralPatchOpSchema).min(1, "Informe ao men
 
 export const muralNameSchema = z.string().trim().min(MURAL_NAME_MIN, `O nome do mural precisa de ao menos ${MURAL_NAME_MIN} caracteres`).max(MURAL_NAME_MAX, `O nome do mural tem no máximo ${MURAL_NAME_MAX} caracteres`)
 export const muralDescriptionSchema = z.string().trim().max(MURAL_DESCRIPTION_MAX, `A descrição tem no máximo ${MURAL_DESCRIPTION_MAX} caracteres`)
+
+const objectId = z.string().regex(/^[a-f0-9]{24}$/, "Id inválido")
+
+/** Agentes com acesso (OPE-256): ao menos um, sem repetição. Tirar de todos = excluir o mural. */
+export const muralAgentIdsSchema = z
+    .array(objectId)
+    .min(1, "Um mural precisa de ao menos um agente com acesso: para tirá-lo de todos, exclua o mural")
+    .max(MURAL_MAX_AGENTS, `No máximo ${MURAL_MAX_AGENTS} agentes por mural`)
+    .refine((ids) => new Set(ids).size === ids.length, "Agente repetido")
+
+/** Criar ou editar pelo dono (formulário do editor do agente e rota de criação, OPE-256): o mural nasce vazio. */
+export const muralOwnerFormSchema = z.object({ nome: muralNameSchema, descricao: muralDescriptionSchema, agentIds: muralAgentIdsSchema })
+export type MuralOwnerFormInput = z.infer<typeof muralOwnerFormSchema>
+
+/** Editar pelo dono: nome, descrição e agentes com acesso (só os informados). */
+export const muralOwnerUpdateSchema = z
+    .object({ nome: muralNameSchema.optional(), descricao: muralDescriptionSchema.optional(), agentIds: muralAgentIdsSchema.optional(), revisaoEsperada: z.number().int().min(0).optional() })
+    .refine((value) => value.nome !== undefined || value.descricao !== undefined || value.agentIds !== undefined, "Informe o nome, a descrição ou os agentes")
+export type MuralOwnerUpdateInput = z.infer<typeof muralOwnerUpdateSchema>
+
+/** Ordem das abas de um agente (ids na ordem nova). */
+export const muralReorderSchema = z.object({ ids: z.array(objectId).min(1).max(MURAL_MAX_PER_AGENT) })
 
 /** Partes do layout (cada uma opcional: as omitidas ficam como estão). */
 export const muralLayoutPartsSchema = z.object({

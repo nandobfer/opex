@@ -15,8 +15,8 @@ import { AI_CONSUMPTION_UPDATED_EVENT } from "@nandobfer/integracoes/modules/int
 import { AI_PROVIDER_KEYS_UPDATED_EVENT } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/api-keys"
 import { AI_BILLING_UPDATED_EVENT } from "@nandobfer/integracoes/modules/integrations/ia/features/ai-billing/schemas"
 import { ROUTINE_CONSUMPTION_ORIGIN } from "../constants"
-import { ROUTINE_MURAL_UPDATED_EVENT } from "../murals/limits"
-import type { RoutineMuralUpdatedPayload } from "../murals/types"
+import { ROUTINE_MURAL_DELETED_EVENT, ROUTINE_MURAL_UPDATED_EVENT, ROUTINE_MURALS_REORDERED_EVENT } from "../murals/limits"
+import type { RoutineMuralDeletedPayload, RoutineMuralsReorderedPayload, RoutineMuralUpdatedPayload } from "../murals/types"
 
 /**
  * Mural alterado (OPE-255): a lista (abas e "Atualizado por") sempre; o detalhe (layout) ou os dados daquele mural
@@ -27,6 +27,24 @@ export function invalidateRoutineMural(queryClient: QueryClient, payload: Routin
     void queryClient.invalidateQueries({ queryKey: [routineKeys.all[0], "murals"] })
     const scope = payload.part === "data" ? "mural-data" : payload.part === "layout" ? "mural" : null
     if (scope) void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] === routineKeys.all[0] && query.queryKey[1] === scope && query.queryKey[3] === payload.id })
+    if (payload.part === "layout") void queryClient.invalidateQueries({ queryKey: routineKeys.muralRevisions(payload.id) })
+}
+
+/**
+ * Mural excluído (OPE-256): as listas de todos os agentes são relidas (a aba some) e o detalhe, os dados e o histórico
+ * daquele mural saem do cache (nada de refazer a leitura de um mural que não existe mais).
+ */
+export function removeRoutineMural(queryClient: QueryClient, payload: RoutineMuralDeletedPayload | undefined): void {
+    if (!payload?.id) return
+    queryClient.setQueryData(routineKeys.muralDeleted(payload.id), true)
+    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] === routineKeys.all[0] && (query.queryKey[1] === "mural" || query.queryKey[1] === "mural-data") && query.queryKey[3] === payload.id })
+    queryClient.removeQueries({ queryKey: routineKeys.muralRevisions(payload.id) })
+    void queryClient.invalidateQueries({ queryKey: [routineKeys.all[0], "murals"] })
+}
+
+/** Ordem das abas de um agente mudou (OPE-256): só a lista dele. */
+export function invalidateRoutineMuralOrder(queryClient: QueryClient, payload: RoutineMuralsReorderedPayload | undefined): void {
+    if (payload?.agentId) void queryClient.invalidateQueries({ queryKey: routineKeys.murals(payload.agentId) })
 }
 
 /** Intervalo mínimo entre releituras de custo disparadas por consumo novo (passos chegam em rajada). */
@@ -77,9 +95,13 @@ export function useRoutineRealtime(enabled = true): void {
             }, ROUTINE_COST_REFRESH_MS)
         }
         const onMural = (payload: RoutineMuralUpdatedPayload) => invalidateRoutineMural(queryClient, payload)
+        const onMuralDeleted = (payload: RoutineMuralDeletedPayload) => removeRoutineMural(queryClient, payload)
+        const onMuralOrder = (payload: RoutineMuralsReorderedPayload) => invalidateRoutineMuralOrder(queryClient, payload)
         channel.bind(ROUTINE_AGENT_UPDATED_EVENT, onAgent)
         channel.bind(ROUTINE_RUN_UPDATED_EVENT, onRun)
         channel.bind(ROUTINE_MURAL_UPDATED_EVENT, onMural)
+        channel.bind(ROUTINE_MURAL_DELETED_EVENT, onMuralDeleted)
+        channel.bind(ROUTINE_MURALS_REORDERED_EVENT, onMuralOrder)
         channel.bind(AI_PROVIDER_KEYS_UPDATED_EVENT, onCosts)
         channel.bind(AI_BILLING_UPDATED_EVENT, onCosts)
         channel.bind(AI_CONSUMPTION_UPDATED_EVENT, onConsumption)
@@ -88,6 +110,8 @@ export function useRoutineRealtime(enabled = true): void {
             channel.unbind(ROUTINE_AGENT_UPDATED_EVENT, onAgent)
             channel.unbind(ROUTINE_RUN_UPDATED_EVENT, onRun)
             channel.unbind(ROUTINE_MURAL_UPDATED_EVENT, onMural)
+            channel.unbind(ROUTINE_MURAL_DELETED_EVENT, onMuralDeleted)
+            channel.unbind(ROUTINE_MURALS_REORDERED_EVENT, onMuralOrder)
             channel.unbind(AI_PROVIDER_KEYS_UPDATED_EVENT, onCosts)
             channel.unbind(AI_BILLING_UPDATED_EVENT, onCosts)
             channel.unbind(AI_CONSUMPTION_UPDATED_EVENT, onConsumption)

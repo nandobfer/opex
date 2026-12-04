@@ -3,10 +3,9 @@
 import { formatDistanceToNow } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import { LayoutDashboard } from "lucide-react"
-import type { MuralAuthorDto, MuralSummaryDto } from "../../murals/types"
+import { muralAuthorPhrase } from "../../murals/author-label"
+import type { MuralSummaryDto } from "../../murals/types"
 import { MURAL_HEADER } from "./mural-layout"
-
-const authorLabel = (author: MuralAuthorDto) => (author.kind === "owner" ? "você" : author.kind === "system" ? `Opex (${author.reason})` : (author.agentName ?? "um agente rotineiro"))
 
 /** Cabeçalho do mural: nome, descrição e quem alterou por último (OPE-255). */
 export function MuralHeader({ mural }: { mural: Pick<MuralSummaryDto, "name" | "description" | "lastChange" | "revision"> }) {
@@ -20,7 +19,7 @@ export function MuralHeader({ mural }: { mural: Pick<MuralSummaryDto, "name" | "
             </div>
             {mural.lastChange && (
                 <p className="shrink-0 text-xs text-muted-foreground" title={`Revisão ${mural.revision}`}>
-                    Atualizado por {authorLabel(mural.lastChange.by)} {formatDistanceToNow(new Date(mural.lastChange.at), { addSuffix: true, locale: ptBR })}
+                    Atualizado {muralAuthorPhrase(mural.lastChange.by)} {formatDistanceToNow(new Date(mural.lastChange.at), { addSuffix: true, locale: ptBR })}
                 </p>
             )}
         </div>
