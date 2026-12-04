@@ -57,9 +57,13 @@ ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em
   `lastChange` com o autor `{ kind: "system" }` ("Atualizado por Opex (nome repetido ajustado)"), auditoria com o nome
   antigo e o novo (`ator: "opex:migracao"`) e o evento `routine-mural-updated` `meta`. A auditoria e o evento ficam
   **pendentes no próprio mural** (`pendingRename`, gravado na mesma atualização do nome) e são entregues fora do boot
-  por `deliverPendingRenames`, agendado em todo boot (inclusive quando a criação do índice falha): cada pendência é
-  reservada por compare-and-set (`claimedAt`, abandonada após 5 min) para sair uma vez só, apagada depois de entregue e
-  liberada se a auditoria falhar. Uma migração interrompida depois da renomeação não perde o registro.
+  por `runPendingRenameDelivery`, agendado em todo boot (inclusive quando a criação do índice falha): cada pendência é
+  reservada por compare-and-set (`claimedAt`, abandonada após 5 min) para sair uma vez só. A entrega padrão usa
+  auditoria **estrita** (`recordAuditStrict`, com id estável por renomeação: repetida, a chave duplicada conta como
+  feita) e publicação **estrita** (`publishAppEventStrict`, lança se o Pusher falhar); a pendência só é apagada com as
+  duas concluídas e, se alguma falhar, a reserva é liberada. Enquanto sobrar pendência, a entrega se reagenda no
+  próprio processo: a reservada por outro (ou por um processo que caiu) quando a reserva expira, a que falhou depois de
+  30 s (dobrando até 10 min) — sem depender de outro reinício. Uma migração interrompida depois da renomeação não perde o registro.
 - Toda gravação: compare-and-set, `lastChange` com o autor, auditoria `MuralAgenteRotineiro` (`CRIAR`/`ATUALIZAR`)
   **sem o conteúdo** — nos dados só `{ op, path, from }` e o tamanho, no layout só as partes e os tamanhos — com `ator`
   (`dono` ou `agente:rotineiro`), `rotineiro` e `execucao`/`conversa`, e o evento `routine-mural-updated`.

@@ -10,24 +10,25 @@ import { muralSlotModel } from '../../helpers/mural-slots'
 
 vi.mock('@/lib/db/models/RoutineMural', () => ({ RoutineMural: {}, RoutineMuralError: {}, RoutineMuralSlot: {} }))
 
-import { ensureRoutineMuralIndexes, type MuralIndexDeps, type MuralRename } from '@/lib/db/migrations/ensure-routine-mural-indexes'
+import { CLAIM_STALE_MS, ensureRoutineMuralIndexes, RENAME_RETRY_MS, type MuralIndexDeps, type MuralRename } from '@/lib/db/migrations/ensure-routine-mural-indexes'
 
 const A = 'a'.repeat(24)
 const B = 'b'.repeat(24)
 
 type IndexInfo = { name: string; unique?: boolean; key?: Record<string, number> }
 
-/** Banco compartilhado entre "processos": murais, índices e vagas. */
+/** Banco compartilhado entre "processos": murais, índices, vagas e o relógio. */
 function sharedDb(indexes: IndexInfo[]) {
   const murals = memoryModel()
   const slots = muralSlotModel()
   const dropped: string[] = []
-  return { murals, slots, indexes, dropped }
+  const clock = { t: new Date('2026-12-04T10:00:00Z').getTime() }
+  return { murals, slots, indexes, dropped, clock }
 }
 
 function process(db: ReturnType<typeof sharedDb>, hooks: { beforeCreate?: () => Promise<void> } = {}) {
   const announced: MuralRename[] = []
-  const scheduled: (() => Promise<void>)[] = []
+  const scheduled: { task: () => Promise<void>; dueAt: number }[] = []
   const failing = { audit: false }
   const deps = {
     murals: {
@@ -51,13 +52,20 @@ function process(db: ReturnType<typeof sharedDb>, hooks: { beforeCreate?: () => 
       if (failing.audit) throw new Error('auditoria fora do ar')
       announced.push(rename)
     },
-    schedule: (task: () => Promise<void>) => void scheduled.push(task),
+    schedule: (task: () => Promise<void>, delayMs: number) => void scheduled.push({ task, dueAt: db.clock.t + delayMs }),
+    now: () => new Date(db.clock.t),
   }
-  /** Roda o que foi agendado para depois do boot. */
-  const flush = async () => {
-    for (const task of scheduled.splice(0)) await task()
+  /** Avança o relógio e roda o que estiver vencido (inclusive o que for reagendado já vencido). */
+  const flush = async (advanceMs = 0) => {
+    db.clock.t += advanceMs
+    for (let due = scheduled.filter((item) => item.dueAt <= db.clock.t); due.length; due = scheduled.filter((item) => item.dueAt <= db.clock.t)) {
+      for (const item of due) {
+        scheduled.splice(scheduled.indexOf(item), 1)
+        await item.task()
+      }
+    }
   }
-  return { deps: deps as unknown as MuralIndexDeps, announced, flush, failing }
+  return { deps: deps as unknown as MuralIndexDeps, announced, flush, failing, scheduled }
 }
 
 const seed = (db: ReturnType<typeof sharedDb>, rows: [string, string, number, string][]) => {
@@ -178,7 +186,53 @@ describe('ensureRoutineMuralIndexes', () => {
     expect(third.announced).toEqual([])
   })
 
-  it('auditoria falhando na entrega: a pendência é liberada e volta a ser tentada', async () => {
+  it('processo cai depois de reservar a entrega e reinicia logo: a entrega sai quando a reserva expira, sem outro reinício', async () => {
+    const db = sharedDb([{ name: '_id_' }])
+    seed(db, [
+      [A, 'Quadro', 0, '2026-12-01'],
+      [A, 'quadro', 1, '2026-12-02'],
+    ])
+    const crashed = process(db)
+    // Reserva gravada e o processo cai antes de auditar/publicar.
+    crashed.deps.deliver = () => new Promise(() => undefined)
+    await ensureRoutineMuralIndexes(crashed.deps)
+    void crashed.flush()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(db.murals.docs[1]!.pendingRename).toMatchObject({ claimedAt: expect.any(Date) })
+    // Reinício um minuto depois: a reserva ainda vale, nada é entregue agora, mas a entrega fica agendada.
+    db.clock.t += 60_000
+    const restarted = process(db)
+    await ensureRoutineMuralIndexes(restarted.deps)
+    await restarted.flush()
+    expect(restarted.announced).toEqual([])
+    expect(restarted.scheduled).toHaveLength(1)
+    // Passados os 5 minutos da reserva, o mesmo processo (sem novo boot) entrega.
+    await restarted.flush(CLAIM_STALE_MS)
+    expect(restarted.announced).toEqual([{ id: db.murals.docs[1]!._id, from: 'quadro', to: 'quadro (2)', revision: 4 }])
+    expect(db.murals.docs[1]).not.toHaveProperty('pendingRename')
+    expect(restarted.scheduled).toEqual([])
+  })
+
+  it('auditoria falhando na entrega: a pendência é liberada e o mesmo processo tenta de novo depois da espera', async () => {
+    const db = sharedDb([{ name: '_id_' }])
+    seed(db, [
+      [A, 'Quadro', 0, '2026-12-01'],
+      [A, 'quadro', 1, '2026-12-02'],
+    ])
+    const one = process(db)
+    one.failing.audit = true
+    await ensureRoutineMuralIndexes(one.deps)
+    await one.flush()
+    expect(one.announced).toEqual([])
+    expect(db.murals.docs[1]!.pendingRename).toMatchObject({ revision: 4, claimedAt: null })
+    expect(one.scheduled).toHaveLength(1)
+    one.failing.audit = false
+    await one.flush(RENAME_RETRY_MS)
+    expect(one.announced).toHaveLength(1)
+    expect(db.murals.docs[1]).not.toHaveProperty('pendingRename')
+  })
+
+  it('auditoria falhando na entrega: a pendência é liberada e volta a ser tentada no próximo boot', async () => {
     const db = sharedDb([{ name: '_id_' }])
     seed(db, [
       [A, 'Quadro', 0, '2026-12-01'],

@@ -1,6 +1,7 @@
 import { RoutineMural, RoutineMuralError, RoutineMuralSlot, type MuralAuthor } from "@/lib/db/models/RoutineMural"
 import { routineNameKey } from "@/features/routine-agents/slug"
 import { MURAL_AUDIT_ENTITY, MURAL_NAME_MAX, ROUTINE_MURAL_UPDATED_EVENT } from "@/features/routine-agents/murals/limits"
+import { createHash } from "node:crypto"
 import { loggerFor } from "@/lib/logger"
 
 /**
@@ -13,8 +14,9 @@ import { loggerFor } from "@/lib/logger"
  *   uma alteração de metadados como as outras: compare-and-set na revisão (se outro processo já renomeou, este não
  *   repete), `lastChange` com o autor "Opex (nome repetido ajustado)", auditoria resumida e o evento
  *   `routine-mural-updated` `meta`. A auditoria e o evento ficam pendentes no próprio mural (`pendingRename`, gravado na
- *   mesma atualização do nome) e são entregues fora do boot por `deliverPendingRenames`, agendado em todo boot —
- *   inclusive quando a criação do índice falha —, então uma migração interrompida não perde o registro.
+ *   mesma atualização do nome) e são entregues fora do boot por `runPendingRenameDelivery`, agendado em todo boot —
+ *   inclusive quando a criação do índice falha — e reagendado enquanto sobrar pendência, então uma migração ou entrega
+ *   interrompida não perde o registro. A pendência só é apagada com a auditoria gravada e o evento publicado.
  * - As vagas (`routine_mural_slots`) são completadas a partir dos murais gravados (`$max`: nunca diminui um contador
  *   que já existe), para murais criados antes das vagas contarem no limite e as posições não se repetirem.
  */
@@ -44,16 +46,39 @@ export interface MuralIndexDeps {
     murals: Pick<typeof RoutineMural, "find" | "updateOne" | "createIndexes"> & { collection: { indexes(): Promise<{ name?: string; unique?: boolean }[]> } }
     slots: Pick<typeof RoutineMuralSlot, "updateOne" | "createIndexes">
     errors: Pick<typeof RoutineMuralError, "createIndexes">
-    /** Auditoria e evento de UMA renomeação (lança se a auditoria falhar: a pendência fica para a próxima vez). */
+    /** Auditoria e evento de UMA renomeação; lança se qualquer etapa falhar (a pendência fica para nova tentativa). */
     deliver: (rename: MuralRename) => Promise<void>
-    /** Agenda a entrega das pendências fora do boot (padrão: `setTimeout`, sem esperar). */
-    schedule: (task: () => Promise<void>) => void
+    /** Agenda uma tarefa fora do boot, depois de `delayMs` (padrão: `setTimeout`, sem esperar). */
+    schedule: (task: () => Promise<void>, delayMs: number) => void
+    now?: () => Date
 }
 
-async function deliverRename(rename: MuralRename): Promise<void> {
-    const [{ recordAudit, AcaoAuditoria }, { publishAppEvent }] = await Promise.all([import("@/lib/db"), import("@/lib/pusher/channels")])
-    await recordAudit({ userId: "local", entidade: MURAL_AUDIT_ENTITY, entidadeId: rename.id, acao: AcaoAuditoria.ATUALIZAR, antes: { nome: rename.from }, depois: { nome: rename.to, revisao: rename.revision, ator: "opex:migracao", motivo: "nome repetido no mesmo agente" } })
-    await publishAppEvent(ROUTINE_MURAL_UPDATED_EVENT, { id: rename.id, revision: rename.revision, part: "meta" }).catch(() => undefined)
+/** Id estável do registro de auditoria de uma renomeação: entregue de novo, cai na chave duplicada em vez de repetir. */
+export const renameAuditId = (rename: Pick<MuralRename, "id" | "revision">) => createHash("sha1").update(`mural-rename:${rename.id}:${rename.revision}`).digest("hex").slice(0, 24)
+
+const isDuplicateKey = (error: unknown) => typeof error === "object" && error !== null && (error as { code?: number }).code === 11000
+
+/**
+ * Entrega padrão: auditoria ESTRITA (lança na falha) com id estável por renomeação — já gravada numa tentativa
+ * anterior, a chave duplicada conta como feita — e publicação ESTRITA do evento (lança na falha). Só retorna com as
+ * duas etapas concluídas.
+ */
+export async function deliverRename(rename: MuralRename): Promise<void> {
+    const [{ recordAuditStrict, AcaoAuditoria }, { publishAppEventStrict }] = await Promise.all([import("@/lib/audit/record"), import("@/lib/pusher/channels")])
+    try {
+        await recordAuditStrict({
+            id: renameAuditId(rename),
+            userId: "local",
+            entidade: MURAL_AUDIT_ENTITY,
+            entidadeId: rename.id,
+            acao: AcaoAuditoria.ATUALIZAR,
+            antes: { nome: rename.from },
+            depois: { nome: rename.to, revisao: rename.revision, ator: "opex:migracao", motivo: "nome repetido no mesmo agente" },
+        })
+    } catch (error) {
+        if (!isDuplicateKey(error)) throw error
+    }
+    await publishAppEventStrict(ROUTINE_MURAL_UPDATED_EVENT, { id: rename.id, revision: rename.revision, part: "meta" })
 }
 
 const defaults = (): MuralIndexDeps => ({
@@ -62,20 +87,32 @@ const defaults = (): MuralIndexDeps => ({
     errors: RoutineMuralError,
     deliver: deliverRename,
     // Fora do boot: a auditoria e o Pusher passam pelo banco, que só termina de conectar depois das migrações.
-    schedule: (task) => void setTimeout(() => void task().catch(() => undefined), 0),
+    schedule: (task, delayMs) => void setTimeout(() => void task().catch(() => undefined), delayMs).unref?.(),
 })
 
-/** Uma entrega reservada por outro processo há mais que isso é considerada abandonada e pode ser retomada. */
-const CLAIM_STALE_MS = 5 * 60_000
+/** Uma entrega reservada há mais que isso é considerada abandonada (o processo caiu) e pode ser retomada. */
+export const CLAIM_STALE_MS = 5 * 60_000
+/** Espera até tentar de novo uma entrega que falhou (dobra a cada falha seguida, até o teto). */
+export const RENAME_RETRY_MS = 30_000
+const RENAME_RETRY_MAX_MS = 10 * 60_000
 
 /**
  * Entrega a auditoria e o evento das renomeações pendentes (gravadas junto do nome). Cada uma é reservada por
  * compare-and-set (`claimedAt`) para dois processos não entregarem a mesma; entregue, a pendência é apagada; se a
- * entrega falhar, a reserva é liberada e a pendência fica para o próximo boot.
+ * entrega falhar, a reserva é liberada. Devolve quando tentar de novo (`retryAt`) se sobrou pendência: a reservada por
+ * outro processo, quando a reserva expira; a que falhou, depois da espera.
  */
-export async function deliverPendingRenames(deps: MuralIndexDeps, now = () => new Date()): Promise<number> {
-    const rows = (await deps.murals.find({ pendingRename: { $ne: null } }).select({ pendingRename: 1 }).lean()) as unknown as { _id: unknown; pendingRename?: { from: string; to: string; revision: number } | null }[]
+export async function deliverPendingRenames(deps: MuralIndexDeps, retryMs = RENAME_RETRY_MS): Promise<{ delivered: number; retryAt: Date | null }> {
+    const now = deps.now ?? (() => new Date())
+    const rows = (await deps.murals.find({ pendingRename: { $ne: null } }).select({ pendingRename: 1 }).lean()) as unknown as {
+        _id: unknown
+        pendingRename?: { from: string; to: string; revision: number; claimedAt?: Date | string | null } | null
+    }[]
     let delivered = 0
+    let retryAt: Date | null = null
+    const later = (at: Date) => {
+        if (!retryAt || at < retryAt) retryAt = at
+    }
     for (const row of rows) {
         const pending = row.pendingRename
         if (!pending) continue
@@ -84,17 +121,35 @@ export async function deliverPendingRenames(deps: MuralIndexDeps, now = () => ne
             { _id: row._id, "pendingRename.revision": pending.revision, $or: [{ "pendingRename.claimedAt": null }, { "pendingRename.claimedAt": { $lt: new Date(at.getTime() - CLAIM_STALE_MS) } }] },
             { $set: { "pendingRename.claimedAt": at } },
         )) as { modifiedCount?: number }
-        if (!claim.modifiedCount) continue
+        if (!claim.modifiedCount) {
+            // Reservada por outro processo (ou por um que caiu): volta a olhar quando a reserva expirar.
+            const claimedAt = pending.claimedAt ? new Date(pending.claimedAt) : at
+            later(new Date(Math.max(claimedAt.getTime() + CLAIM_STALE_MS + 1, at.getTime() + 1_000)))
+            continue
+        }
         try {
             await deps.deliver({ id: String(row._id), from: pending.from, to: pending.to, revision: pending.revision })
             await deps.murals.updateOne({ _id: row._id, "pendingRename.revision": pending.revision }, { $unset: { pendingRename: 1 } })
             delivered++
         } catch (error) {
             await deps.murals.updateOne({ _id: row._id, "pendingRename.revision": pending.revision }, { $set: { "pendingRename.claimedAt": null } })
-            log.warn({ err: error instanceof Error ? error.message : String(error), muralId: String(row._id) }, "[routine-agents] auditoria da renomeação do mural pendente; nova tentativa no próximo boot")
+            later(new Date(at.getTime() + retryMs))
+            log.warn({ err: error instanceof Error ? error.message : String(error), muralId: String(row._id) }, "[routine-agents] auditoria/evento da renomeação do mural pendente; nova tentativa agendada")
         }
     }
-    return delivered
+    return { delivered, retryAt }
+}
+
+/**
+ * Roda a entrega e, enquanto sobrar pendência, reagenda a si mesma (sem depender de outro boot): para quando a reserva
+ * de outro processo expira, ou depois de uma espera que dobra a cada falha seguida.
+ */
+export async function runPendingRenameDelivery(deps: MuralIndexDeps, retryMs = RENAME_RETRY_MS): Promise<void> {
+    const { delivered, retryAt } = await deliverPendingRenames(deps, retryMs)
+    if (!retryAt) return
+    const next = delivered ? RENAME_RETRY_MS : Math.min(retryMs * 2, RENAME_RETRY_MAX_MS)
+    const delayMs = Math.max(0, (retryAt as Date).getTime() - (deps.now ?? (() => new Date()))().getTime())
+    deps.schedule(() => runPendingRenameDelivery(deps, next), delayMs)
 }
 
 async function loadRows(deps: MuralIndexDeps): Promise<MuralRow[]> {
@@ -149,8 +204,6 @@ export async function backfillMuralSlots(deps: MuralIndexDeps): Promise<void> {
     for (const [agent, slot] of byAgent) await deps.slots.updateOne({ _id: agent }, { $max: { count: slot.count, seq: slot.seq } }, { upsert: true })
 }
 
-const isDuplicateKey = (error: unknown) => typeof error === "object" && error !== null && (error as { code?: number }).code === 11000
-
 export async function ensureRoutineMuralIndexes(deps: MuralIndexDeps = defaults()): Promise<void> {
     try {
         const indexes = await deps.murals.collection.indexes().catch(() => [] as { name?: string; unique?: boolean }[])
@@ -171,9 +224,7 @@ export async function ensureRoutineMuralIndexes(deps: MuralIndexDeps = defaults(
         await backfillMuralSlots(deps)
     } finally {
         // Sempre, inclusive quando a criação do índice falha: entrega as renomeações pendentes (desta vez ou de um boot
-        // anterior que parou no meio), fora do boot.
-        deps.schedule(async () => {
-            await deliverPendingRenames(deps)
-        })
+        // anterior que parou no meio), fora do boot, reagendando enquanto sobrar pendência.
+        deps.schedule(() => runPendingRenameDelivery(deps), 0)
     }
 }

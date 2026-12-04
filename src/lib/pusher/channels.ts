@@ -24,16 +24,29 @@ export async function publishClientEvent(clientId: string, event: string, payloa
 }
 
 export async function publishToChannels(channels: string[], event: string, payload: Record<string, unknown>): Promise<void> {
-    if (channels.length === 0) return
     try {
-        const { isPusherServerConfigured, pusher } = await import("./server")
-        if (!(await isPusherServerConfigured())) return
-        // Nome físico no espaço de nomes da instância (OPE-226). O Pusher aceita até 100 canais por trigger.
-        const physical = channels.map(serverChannel)
-        for (let i = 0; i < physical.length; i += 100) {
-            await pusher.trigger(physical.slice(i, i + 100), event, payload)
-        }
+        await publishToChannelsStrict(channels, event, payload)
     } catch (error) {
         logger.warn({ err: error, event, channels }, "[pusher] Falha ao publicar evento")
     }
+}
+
+/**
+ * Como `publishToChannels`, mas **lança** se a publicação falhar (para entregas que só podem ser dadas como feitas com o
+ * evento publicado). Sem Pusher configurado não há a quem avisar: retorna sem erro.
+ */
+export async function publishToChannelsStrict(channels: string[], event: string, payload: Record<string, unknown>): Promise<void> {
+    if (channels.length === 0) return
+    const { isPusherServerConfigured, pusher } = await import("./server")
+    if (!(await isPusherServerConfigured())) return
+    // Nome físico no espaço de nomes da instância (OPE-226). O Pusher aceita até 100 canais por trigger.
+    const physical = channels.map(serverChannel)
+    for (let i = 0; i < physical.length; i += 100) {
+        await pusher.trigger(physical.slice(i, i + 100), event, payload)
+    }
+}
+
+/** `publishAppEvent` que lança na falha (ver `publishToChannelsStrict`). */
+export async function publishAppEventStrict(event: string, payload: Record<string, unknown>): Promise<void> {
+    await publishToChannelsStrict([appChannel()], event, payload)
 }
