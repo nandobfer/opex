@@ -16,7 +16,11 @@ const holder = vi.hoisted(() => ({
   audit: [] as { acao: string; entidadeId: string; depois?: Record<string, unknown> }[],
   events: [] as { event: string; payload: Record<string, unknown> }[],
   startProvisioning: vi.fn(async (...args: unknown[]) => void args),
-  providers: [{ id: 'anthropic', name: 'Anthropic', configured: true }, { id: 'openai', name: 'OpenAI', configured: false }],
+  providers: [{ id: 'anthropic', name: 'Anthropic', configured: true }, { id: 'openai', name: 'OpenAI', configured: false }, { id: 'gemini', name: 'Gemini', configured: true }],
+  listAiModels: vi.fn(async (provider: string): Promise<{ id: string }[]> => {
+    if (provider === 'gemini') throw new Error('catálogo fora do ar')
+    return [{ id: 'claude' }]
+  }),
 }))
 vi.mock('@/lib/db', () => ({
   dbConnect: async () => undefined,
@@ -42,7 +46,7 @@ vi.mock('@/lib/db/models/Opex', () => ({
 }))
 vi.mock('@/features/routine-agents/server/provisioning', () => ({ startProvisioning: (...args: unknown[]) => holder.startProvisioning(...args) }))
 vi.mock('@/features/opex-agent/server/skills/service', () => ({ existingSkillNames: async (names: string[]) => new Set(names.filter((name) => name !== 'sumiu')) }))
-vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/catalog', () => ({ getAiProviderStatuses: async () => holder.providers }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/catalog', () => ({ getAiProviderStatuses: async () => holder.providers, listAiModels: holder.listAiModels }))
 
 import { getRoutineAgent, setRoutineAgentStatus } from '@/features/routine-agents/server/service'
 import { exportRoutineAgents, importRoutineAgents, previewRoutineImport } from '@/features/routine-agents/server/transfer'
@@ -97,6 +101,7 @@ beforeEach(() => {
   holder.audit = []
   holder.events = []
   holder.startProvisioning.mockClear()
+  holder.listAiModels.mockClear()
 })
 
 describe('exportRoutineAgents (OPE-257)', () => {
@@ -110,6 +115,29 @@ describe('exportRoutineAgents (OPE-257)', () => {
     const file = fileOf(result.json)
     expect(file.agents[0]).toMatchObject({ name: 'Garimpeiro', secretNames: ['LINKEDIN_TOKEN'], opex: { enabledMcpServers: ['browser'], enabledTools: ['http_request', 'mcp_browser_open'] }, triggers })
     expect(holder.audit).toContainEqual(expect.objectContaining({ acao: 'EXECUTAR', entidadeId: String(agent._id), depois: { operacao: 'exportar', quantidade: 1 } }))
+  })
+
+  it('reexportar leva os nomes dos segredos ainda pendentes da importação (importar → reexportar → importar)', async () => {
+    const first = await importRoutineAgents({ total: 1, items: [{ key: 0, name: 'Leitor', agent: { name: 'Leitor', objective: 'Ler', engine: 'opencode', opencode: { model: 'm' }, secretNames: ['LINKEDIN_TOKEN'] } }] }, 'local')
+    const id = first.created[0]!.id
+    holder.secrets.insert({ agentId: holder.agents.docs.find((row) => String(row._id) === id)!._id, name: 'GUPY_TOKEN', value: SECRET_VALUE, description: '', allowedHosts: [] })
+    const exported = await exportRoutineAgents([id], 'local')
+    expect(exported.json).not.toContain(SECRET_VALUE)
+    const agent = fileOf(exported.json).agents[0]!
+    expect(agent.secretNames).toEqual(['GUPY_TOKEN', 'LINKEDIN_TOKEN'])
+    const again = await importRoutineAgents({ total: 1, items: [{ key: 0, name: 'Leitor 2', agent }] }, 'local')
+    expect((await getRoutineAgent(again.created[0]!.id)).missingSecrets).toEqual(['GUPY_TOKEN', 'LINKEDIN_TOKEN'])
+  })
+
+  it('agente legado (provedor inválido de antes da D9) fica fora do arquivo com o motivo; os válidos saem importáveis', async () => {
+    const valid = seedAgent()
+    const legacy = seedAgent({ name: 'Antigo', nameKey: 'antigo', slug: 'antigo', opex: { provider: 'opencode', model: 'x/y', variant: null, enabledTools: [], enabledMcpServers: [], enabledSkills: [] } })
+    const result = await exportRoutineAgents([String(valid._id), String(legacy._id)], 'local')
+    expect(result.count).toBe(1)
+    expect(result.skipped).toEqual([{ id: String(legacy._id), name: 'Antigo', reason: 'Escolha o provedor; Escolha o modelo' }])
+    expect(fileOf(result.json).agents.map((agent) => agent.name)).toEqual(['Garimpeiro'])
+    expect(holder.audit.filter((entry) => entry.acao === 'EXECUTAR').map((entry) => entry.entidadeId)).toEqual([String(valid._id)])
+    await expect(exportRoutineAgents([String(legacy._id)], 'local')).rejects.toMatchObject({ status: 409, code: 'ROUTINE_EXPORT_INVALID' })
   })
 
   it('responde 409 sem agentes encontrados e para agente ainda sem nome', async () => {
@@ -136,6 +164,17 @@ describe('previewRoutineImport (OPE-257)', () => {
       'Provedor "OpenAI" não está configurado neste Opex',
     ])
     expect(items[2]).toMatchObject({ status: 'repeated', finalName: 'Garimpeiro 3', changes: ['instruções'] })
+    expect(items[0]!.warnings).toEqual([])
+  })
+
+  it('confere o modelo do motor Opex no catálogo do destino: disponível, indisponível e catálogo não consultado', async () => {
+    const agent = (name: string, provider: string, model: string): RoutineFileAgent => ({ name, objective: 'x', engine: 'opex', opex: { provider, model } })
+    const { items } = await previewRoutineImport({ agents: [agent('Um', 'anthropic', 'claude'), agent('Dois', 'anthropic', 'sumido'), agent('Tres', 'gemini', 'gemini-pro'), agent('Quatro', 'anthropic', 'claude')] })
+    expect(items[0]!.warnings).toEqual([])
+    expect(items[1]!.warnings).toEqual(['Modelo "sumido" não está disponível em Anthropic neste Opex: escolha outro em Configurar antes de retomar'])
+    expect(items[2]!.warnings).toEqual(['Não foi possível consultar os modelos de Gemini: o modelo "gemini-pro" não foi conferido'])
+    // Uma consulta ao catálogo por provedor do arquivo.
+    expect(holder.listAiModels.mock.calls.map((call) => call[0]).sort()).toEqual(['anthropic', 'gemini'])
   })
 })
 

@@ -36,6 +36,12 @@ export const ROUTINE_FILE_SCHEMA_MESSAGE = `Esse JSON não é uma lista de agent
 export const ROUTINE_FILE_VERSION_MESSAGE = `Versão não suportada: use ${ROUTINE_AGENTS_FILE_VERSION}`
 export const ROUTINE_FILE_MAX_MESSAGE = `No máximo ${ROUTINE_AGENTS_FILE_MAX} agentes por arquivo`
 
+/**
+ * O menor documento válido (exemplo do campo "Colar texto"): nome, objetivo e o modelo do motor. Os demais campos
+ * assumem o padrão do "Novo agente"; o motor padrão é o Opex, que exige provedor e modelo (regra do editor).
+ */
+export const ROUTINE_IMPORT_EXAMPLE = '{ "$schema": "opex-routine-agents", "version": 1, "agents": [{ "name": "Garimpeiro", "objective": "Garimpar vagas", "opex": { "provider": "anthropic", "model": "claude-sonnet-4-5" } }] }'
+
 /** Chave desconhecida vira "Campo desconhecido" (no lugar da mensagem em inglês do Zod). */
 const strict = { error: (issue: { code?: string; keys?: string[] }) => (issue.code === "unrecognized_keys" ? `Campo desconhecido: ${(issue.keys ?? []).map((key) => `"${key}"`).join(", ")}` : undefined) }
 
@@ -46,8 +52,9 @@ const nameSchema = z
     .max(MAX_ROUTINE_NAME_LENGTH, `Nome com no máximo ${MAX_ROUTINE_NAME_LENGTH} caracteres`)
 
 /**
- * Um agente do arquivo: só `name` é obrigatório (com objetivo ou instruções, conferidos pelo schema do agente); os
- * campos ausentes assumem o padrão do "Novo agente" (D5). Chave desconhecida é erro.
+ * Um agente do arquivo: `name`, objetivo ou instruções e o modelo do motor (provedor e modelo no Opex, o padrão; modelo
+ * no OpenCode), conferidos pelas regras do editor; os demais campos assumem o padrão do "Novo agente" (D5). Chave
+ * desconhecida é erro.
  */
 export const fileAgentSchema = z.strictObject(
     {
@@ -105,6 +112,17 @@ export const routineAgentsFileSchema = z
     )
     .superRefine((value, ctx) => value.agents.forEach((agent, index) => addAgentIssues(ctx, agent, ["agents", index])))
 export type RoutineAgentsFile = z.infer<typeof routineAgentsFileSchema>
+
+/**
+ * Por que um agente não entra num arquivo importável (o Exportar confere cada agente com as mesmas regras do Importar):
+ * vazio = válido. Ex.: agente gravado antes da D9 com o OpenCode como provedor do motor Opex.
+ */
+export function fileAgentIssues(agent: RoutineFileAgent): ImportParseIssue[] {
+    const shape = fileAgentSchema.safeParse(agent)
+    if (!shape.success) return routineFileIssues(shape.error)
+    const checked = routineAgentInputSchema.safeParse(fileAgentToInput(shape.data))
+    return checked.success ? [] : routineFileIssues(checked.error)
+}
 
 export type ParseRoutineAgentsResult = { ok: true; file: RoutineAgentsFile } | { ok: false; errors: ImportParseIssue[] }
 
@@ -264,6 +282,8 @@ export interface RoutineImportPreviewDto {
 export interface RoutineExportDto {
     json: string
     count: number
+    /** Agentes escolhidos que ficaram fora do arquivo por não passarem nas regras do Importar (com o motivo). */
+    skipped: { id: string; name: string; reason: string }[]
 }
 
 export interface RoutineImportResultDto {

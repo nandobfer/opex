@@ -189,8 +189,10 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   recusados no próprio campo. Cada agente leva o que o Clonar copia: `name` (obrigatório, 2 a 80), `objective`,
   `instructions`, `engine`, os blocos `opex` e `opencode` inteiros (provedor, modelo, variante, fallbacks, ferramentas,
   MCPs, skills, `httpRequests`), `confirmIrreversible`, `limits`, `triggers` e `secretNames` (só os **nomes**). Campos
-  ausentes assumem o padrão do "Novo agente" (D5: basta nome e objetivo ou instruções); chave desconhecida é erro
-  ("Campo desconhecido"); as regras do editor (`routineAgentInputSchema`) valem com o caminho `agents[i].…`.
+  ausentes assumem o padrão do "Novo agente" (D5); o mínimo válido é nome, objetivo ou instruções e o modelo do motor
+  (o padrão é o motor Opex, que exige provedor e modelo; no OpenCode, o modelo), porque as regras do editor
+  (`routineAgentInputSchema`) valem com o caminho `agents[i].…`. O exemplo do campo "Colar texto" é esse mínimo
+  (`ROUTINE_IMPORT_EXAMPLE`). Chave desconhecida é erro ("Campo desconhecido").
 - **MCPs do motor Opex pelo slug** (D3): o id do banco muda entre instâncias; o Exportar troca cada id pelo slug do MCP
   (um MCP apagado sai) e o Importar troca o slug pelo id local (slug inexistente sai da lista, com aviso). Ferramentas
   (`mcp_{slug}_{ferramenta}`), skills e MCPs do OpenCode no host entram como estão (D4).
@@ -201,12 +203,22 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   `RoutineExportDialog`): o diálogo abre com o `SearchPicker` de seleção múltipla já aberto, com **"Todos (N)"**
   fixo no topo (marca todos os exportáveis; com todos marcados, limpa) e todos os agentes, arquivados com o selo
   "Arquivado" e os sem nome (D8) bloqueados com a dica "Aguarde o nome do agente ser gerado". Da página do agente,
-  ele já vem marcado. Sem escolha, o estado vazio "Escolha os agentes" fica no lugar do JSON e Copiar fica desativado;
-  com escolha, o JSON acompanha (`POST /api/routine-agents/export` `{ ids }`, consulta fora de `routineKeys.all` e sem
-  cache), com **Copiar** e o aviso "Contém as instruções e os nomes dos segredos (os valores não vão no arquivo)".
-  Respostas: `{ json, count }`; 409 `ROUTINE_EXPORT_EMPTY` ("Nenhum agente para exportar") e 409
-  `ROUTINE_AGENT_NAME_PENDING` (agente sem nome). Os segredos são lidos com projeção de `name` (o valor nunca é lido).
-  Auditoria `EXECUTAR` em cada agente exportado (`{ operacao: "exportar", quantidade }`).
+  ele já vem marcado. **Teto de 200 por arquivo** (dito sob o seletor): acima disso "Todos" fica bloqueado com "Mais de
+  200 agentes: escolha até 200 por arquivo e exporte em lotes" e, com 200 marcados, os demais ficam bloqueados (nada é
+  cortado em silêncio). "Todos" só libera com as duas listas (ativos/pausados e arquivados) carregadas; se uma falhar,
+  um aviso sob o seletor diz qual e traz "Tentar novamente". Sem escolha, o estado vazio "Escolha os agentes" fica no
+  lugar do JSON e Copiar fica desativado; com escolha, o JSON acompanha (`POST /api/routine-agents/export` `{ ids }`,
+  consulta fora de `routineKeys.all` e sem cache), com **Copiar** e o aviso "Contém as instruções e os nomes dos segredos
+  (os valores não vão no arquivo)". Ao trocar a escolha, o JSON anterior não fica copiável: o bloco volta ao skeleton e
+  Copiar fica desativado até chegar o da escolha atual. Respostas: `{ json, count, skipped }`; 409
+  `ROUTINE_EXPORT_EMPTY` ("Nenhum agente para exportar"), 409 `ROUTINE_AGENT_NAME_PENDING` (agente sem nome) e 409
+  `ROUTINE_EXPORT_INVALID` (nenhum escolhido passa nas regras do Importar). Cada agente é conferido com as regras do
+  Importar (`fileAgentIssues`): o que seria recusado no destino (ex.: provedor inválido de antes da D9 no motor Opex)
+  fica fora do arquivo e aparece em `skipped` (nome e motivo), listado no diálogo com "corrija em Configurar e exporte
+  de novo" — o arquivo nunca é recusado inteiro. Os **nomes** dos segredos são os cadastrados (projeção de `name`; o
+  valor nunca é lido) mais os ainda pendentes do clone ou da importação (`clonedFrom`/`importedFrom.secretNames`), sem
+  repetir: reexportar um agente que ainda não recebeu o segredo leva o aviso adiante. Auditoria `EXECUTAR` em cada
+  agente exportado (`{ operacao: "exportar", quantidade }`).
 - **Importar** (`RoutineImportDialog`): **Arquivo** (`.json`) ou **Colar texto**; o JSON é validado na tela
   (`parseRoutineAgentsJson`), sem consultar o servidor: inválido lista os erros em pt-BR por caminho
   (`agents[1].triggers[0].to`) e não grava nada; lista vazia mostra "Nenhum agente no arquivo". Em seguida, a
@@ -215,8 +227,11 @@ compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
   arquivo**; o **nome final**; o agente de mesmo nome e as diferenças (rótulos: objetivo, instruções, motor, modelo,
   ferramentas, MCPs, skills, chamadas HTTP, confirmação, limites, gatilhos; vazio = "Igual ao existente"); motor e
   modelo; quantos agendados serão desligados; se a URL do webhook muda; os segredos a preencher; e os avisos (MCP
-  inexistente, skill do Agente Opex inexistente, provedor não configurado neste Opex por `getAiProviderStatuses`, "O
-  modelo do OpenCode no host não é conferido na importação"). Os avisos não bloqueiam: o agente nasce pausado.
+  inexistente, skill do Agente Opex inexistente, provedor não configurado neste Opex por `getAiProviderStatuses` e, no
+  motor Opex com provedor configurado, o **modelo** conferido no catálogo do destino — `listAiModels`, uma consulta por
+  provedor do arquivo: "Modelo X não está disponível em Y neste Opex" ou, com o catálogo fora do ar, "o modelo não foi
+  conferido" —; no OpenCode, "O modelo do OpenCode no host não é conferido na importação"). Os avisos não bloqueiam: o
+  agente nasce pausado.
 - **Nome final** (D2, `planImportNames`): na ordem do arquivo, o nome livre fica e o já usado (no Opex ou num item
   anterior do arquivo) ganha o próximo número livre (`nextCloneName`, "Garimpeiro" → "Garimpeiro 2"). Não depende da
   seleção (marcar ou desmarcar não muda nomes); o card mostra "Será criado como **X**" e a gravação usa exatamente

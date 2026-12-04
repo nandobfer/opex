@@ -64,7 +64,7 @@ async function runSummaries(ids: string[]): Promise<Map<string, { lastRun: Routi
 }
 
 /** Nomes dos segredos esperados: os do original (clone, OPE-252) ou os listados no arquivo (importado, OPE-257). */
-const expectedSecretsOf = (doc: RoutineAgentDoc): string[] => [...(doc.clonedFrom?.secretNames ?? []), ...(doc.importedFrom?.secretNames ?? [])]
+export const expectedSecretsOf = (doc: Pick<RoutineAgentDoc, "clonedFrom" | "importedFrom">): string[] => [...(doc.clonedFrom?.secretNames ?? []), ...(doc.importedFrom?.secretNames ?? [])]
 
 /** Segredos que faltam nos clones e importados: uma consulta de NOMES por lote, só para esses agentes. */
 async function missingSecretsOf(docs: RoutineAgentDoc[]): Promise<Map<string, string[]>> {

@@ -5,6 +5,7 @@ import { isInvalidRoutineOpexProvider, withRoutineEngineDefaults, type RoutineAg
 import { routineNameKey } from "../slug"
 import { routineAgentTitle } from "../identity-plan"
 import {
+    fileAgentIssues,
     fileAgentToInput,
     formatRoutineAgentsJson,
     importChanges,
@@ -19,7 +20,7 @@ import {
     type RoutineImportPreviewDto,
     type RoutineImportResultDto,
 } from "../transfer"
-import { insertRoutineAgent } from "./service"
+import { expectedSecretsOf, insertRoutineAgent } from "./service"
 import { AcaoAuditoria, auditAgent, routineDb, routineLog, type RoutineAgentDoc } from "./shared"
 
 /**
@@ -68,7 +69,12 @@ async function secretNamesByAgent(ids: readonly RoutineAgentDoc["_id"][]): Promi
     return result
 }
 
-/** JSON dos agentes escolhidos, na ordem do nome. Agente ainda sem nome (gerando, D8) não pode ser exportado. */
+/**
+ * JSON dos agentes escolhidos, na ordem do nome. Agente ainda sem nome (gerando, D8) não pode ser exportado. Os nomes
+ * dos segredos são os cadastrados mais os ainda pendentes do clone/importação (reexportar não perde o aviso). Cada
+ * agente é conferido com as regras do Importar: o que não passaria (ex.: provedor inválido de antes da D9) fica fora,
+ * com o motivo em `skipped`, para o arquivo nunca ser recusado inteiro no destino.
+ */
 export async function exportRoutineAgents(ids: readonly string[], actorId: string): Promise<RoutineExportDto> {
     await routineDb()
     const docs = await RoutineAgent.find({ _id: { $in: [...new Set(ids)] } })
@@ -77,10 +83,24 @@ export async function exportRoutineAgents(ids: readonly string[], actorId: strin
     if (!docs.length) throw EXPORT_EMPTY()
     if (docs.some((doc) => !doc.name?.trim())) throw new DomainError(409, `${CLONE_NAME_PENDING_REASON} para exportá-lo`, "ROUTINE_AGENT_NAME_PENDING")
     const [secrets, { slugById }] = await Promise.all([secretNamesByAgent(docs.map((doc) => doc._id)), mcpMaps()])
-    const agents = docs.map((doc) => toFileAgent(exportSourceOf(doc), secrets.get(String(doc._id)) ?? [], slugById))
-    const json = formatRoutineAgentsJson(agents, new Date())
-    for (const doc of docs) await auditAgent(actorId, String(doc._id), AcaoAuditoria.EXECUTAR, { depois: { operacao: "exportar", quantidade: docs.length } })
-    return { json, count: docs.length }
+    const exported: { doc: RoutineAgentDoc; agent: RoutineFileAgent }[] = []
+    const skipped: RoutineExportDto["skipped"] = []
+    for (const doc of docs) {
+        const secretNames = [...new Set([...(secrets.get(String(doc._id)) ?? []), ...expectedSecretsOf(doc)])].sort()
+        const agent = toFileAgent(exportSourceOf(doc), secretNames, slugById)
+        const issues = fileAgentIssues(agent)
+        if (issues.length) skipped.push({ id: String(doc._id), name: doc.name, reason: issues.map((issue) => issue.message).join("; ") })
+        else exported.push({ doc, agent })
+    }
+    if (!exported.length) {
+        throw new DomainError(409, `Nenhum agente escolhido pode ser exportado: ${skipped.map((item) => `${item.name} (${item.reason})`).join(", ")}. Corrija a configuração em Configurar e tente de novo.`, "ROUTINE_EXPORT_INVALID", { skipped })
+    }
+    const json = formatRoutineAgentsJson(
+        exported.map((item) => item.agent),
+        new Date(),
+    )
+    for (const { doc } of exported) await auditAgent(actorId, String(doc._id), AcaoAuditoria.EXECUTAR, { depois: { operacao: "exportar", quantidade: exported.length } })
+    return { json, count: exported.length, skipped }
 }
 
 /** Provedores configurados (para avisar o motor Opex sem chave). Falha na leitura = sem aviso. */
@@ -92,6 +112,28 @@ async function configuredProviders(): Promise<Map<string, { name: string; config
         routineLog.warn({ err: error instanceof Error ? error.message : String(error) }, "[routine-agents] situação dos provedores indisponível na prévia da importação")
         return null
     }
+}
+
+/**
+ * Modelos disponíveis de cada provedor Opex do arquivo (uma consulta ao catálogo por provedor configurado). `null` =
+ * catálogo não consultado (falha na leitura): o card diz que o modelo não foi conferido.
+ */
+async function opexModelCatalogs(providerIds: readonly string[], providers: ReadonlyMap<string, { configured: boolean }> | null): Promise<Map<string, Set<string> | null>> {
+    const result = new Map<string, Set<string> | null>()
+    const wanted = providerIds.filter((id) => providers?.get(id)?.configured)
+    if (!wanted.length) return result
+    const { listAiModels } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/catalog")
+    await Promise.all(
+        wanted.map(async (id) => {
+            try {
+                result.set(id, new Set((await listAiModels(id as Parameters<typeof listAiModels>[0])).map((model) => model.id)))
+            } catch (error) {
+                routineLog.warn({ provider: id, err: error instanceof Error ? error.message : String(error) }, "[routine-agents] catálogo de modelos indisponível na prévia da importação")
+                result.set(id, null)
+            }
+        }),
+    )
+    return result
 }
 
 async function existingOpexSkills(names: readonly string[]): Promise<Set<string>> {
@@ -120,6 +162,8 @@ export async function previewRoutineImport(file: RoutineAgentsFile): Promise<Rou
     )
     const skillNames = [...new Set(file.agents.flatMap((agent) => agent.opex?.enabledSkills ?? []))]
     const [{ idBySlug }, skills, providers] = await Promise.all([mcpMaps(), existingOpexSkills(skillNames), configuredProviders()])
+    const opexProviders = [...new Set(file.agents.flatMap((agent) => (fileAgentToInput(agent).engine === "opex" && agent.opex?.provider ? [agent.opex.provider] : [])))]
+    const catalogs = await opexModelCatalogs(opexProviders, providers)
 
     const items = file.agents.map((agent, key): RoutineImportItemDto => {
         const { input, missing } = resolveMcps(fileAgentToInput(agent), idBySlug)
@@ -131,6 +175,12 @@ export async function previewRoutineImport(file: RoutineAgentsFile): Promise<Rou
             for (const skill of input.opex.enabledSkills) if (!skills.has(skill)) warnings.push(`Skill do Agente Opex "${skill}" não existe neste Opex: instale em Integrações › Agentes › Agente Opex › Skills`)
             const provider = input.opex.provider ? providers?.get(input.opex.provider) : undefined
             if (input.opex.provider && providers && !provider?.configured) warnings.push(`Provedor "${provider?.name ?? input.opex.provider}" não está configurado neste Opex`)
+            else if (input.opex.provider && catalogs.has(input.opex.provider)) {
+                const catalog = catalogs.get(input.opex.provider)
+                const providerName = provider?.name ?? input.opex.provider
+                if (catalog === null) warnings.push(`Não foi possível consultar os modelos de ${providerName}: o modelo "${input.opex.model}" não foi conferido`)
+                else if (catalog && !catalog.has(input.opex.model)) warnings.push(`Modelo "${input.opex.model}" não está disponível em ${providerName} neste Opex: escolha outro em Configurar antes de retomar`)
+            } else if (input.opex.provider && !providers) warnings.push(`Não foi possível consultar os provedores deste Opex: o modelo "${input.opex.model}" não foi conferido`)
         } else {
             warnings.push("O modelo do OpenCode no host não é conferido na importação")
         }

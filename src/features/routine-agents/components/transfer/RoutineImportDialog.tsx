@@ -6,11 +6,10 @@ import { ImportReviewSkeleton } from "@/components/ui/json-import/ImportReviewLi
 import { JsonImportDialogShell } from "@/components/ui/json-import/JsonImportDialogShell"
 import { JsonImportSourceStep } from "@/components/ui/json-import/JsonImportSourceStep"
 import { useImportRoutineAgentsFlow } from "../../hooks/useImportRoutineAgentsFlow"
-import type { RoutineImportResultDto } from "../../transfer"
+import { ROUTINE_IMPORT_EXAMPLE, type RoutineImportResultDto } from "../../transfer"
 import { RoutineImportReviewStep } from "./RoutineImportReviewStep"
 
 const EMPTY_STATE = { icon: Repeat, title: "Nenhum agente no arquivo", description: "A lista agents está vazia: exporte de novo escolhendo os agentes." }
-const PLACEHOLDER = '{ "$schema": "opex-routine-agents", "version": 1, "agents": [{ "name": "Garimpeiro", "objective": "…" }] }'
 
 /**
  * Importar agentes rotineiros (OPE-257): recebe o JSON do Exportar (arquivo ou colado), valida na tela, mostra cada
@@ -50,7 +49,7 @@ export function RoutineImportDialog({ open, onOpenChange, onImported, onOpen }: 
                     disabled={flow.previewing}
                     fileInputLabel="Escolher o arquivo JSON dos agentes rotineiros"
                     fileHint="O arquivo gerado pelo Exportar dos agentes rotineiros."
-                    placeholder={PLACEHOLDER}
+                    placeholder={ROUTINE_IMPORT_EXAMPLE}
                     textLabel="JSON dos agentes rotineiros a importar"
                     emptyState={EMPTY_STATE}
                 />

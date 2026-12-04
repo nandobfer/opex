@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_ROUTINE_AGENT_INPUT, EMPTY_ROUTINE_LIMITS } from '@/features/routine-agents/schemas'
 import { routineNameKey } from '@/features/routine-agents/slug'
 import {
+  fileAgentIssues,
   fileAgentToInput,
+  ROUTINE_IMPORT_EXAMPLE,
   formatRoutineAgentsJson,
   importChanges,
   parseRoutineAgentsJson,
@@ -85,6 +87,21 @@ describe('parseRoutineAgentsJson (OPE-257)', () => {
     expect(!many.ok && many.errors[0]).toMatchObject({ path: 'agents', message: 'No máximo 200 agentes por arquivo' })
     expect(parseRoutineAgentsJson('[]')).toMatchObject({ ok: false, errors: [{ path: '' }] })
     expect(parseRoutineAgentsJson('{"agents": [')).toMatchObject({ ok: false })
+  })
+
+  it('o exemplo do campo "Colar texto" é válido literalmente: nome, objetivo e o modelo do motor; sem o modelo, não', () => {
+    const parsed = parseRoutineAgentsJson(ROUTINE_IMPORT_EXAMPLE)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(fileAgentToInput(parsed.file.agents[0]!)).toMatchObject({ name: 'Garimpeiro', objective: 'Garimpar vagas', engine: 'opex', opex: { provider: 'anthropic', model: 'claude-sonnet-4-5' }, triggers: [] })
+    const withoutModel = parseRoutineAgentsJson(JSON.stringify({ agents: [{ name: 'Garimpeiro', objective: 'Garimpar vagas' }] }))
+    expect(!withoutModel.ok && withoutModel.errors.map((error) => error.path)).toEqual(['agents[0].opex.provider', 'agents[0].opex.model'])
+  })
+
+  it('fileAgentIssues: o agente que o Importar recusaria (provedor inválido de antes da D9 limpo no Exportar) tem motivo', () => {
+    expect(fileAgentIssues(toFileAgent(source, [], new Map()))).toEqual([])
+    const legacy = toFileAgent({ ...source, opex: { ...source.opex, provider: null, model: '' } }, [], new Map())
+    expect(fileAgentIssues(legacy).map((issue) => issue.path)).toEqual(['opex.provider', 'opex.model'])
   })
 
   it('lista vazia é válida (a tela mostra "Nenhum agente no arquivo")', () => {
