@@ -3,7 +3,7 @@ import Link from "next/link"
 import { ArrowLeft, Settings2, type LucideIcon } from "lucide-react"
 import { ActionsMenu, type ActionsMenuItem } from "@/components/ui/actions-menu"
 import { Button } from "@/components/ui/button"
-import { AGENT_HEADER_INLINE_ACTIONS, AGENT_HEADER_MENU_TRIGGER, AGENT_HEADER_TITLE_COLUMN } from "@/components/list/agent-page-header-layout"
+import { AGENT_HEADER_INLINE_ACTIONS, AGENT_HEADER_MENU_TITLE, AGENT_HEADER_MENU_TRIGGER, AGENT_HEADER_TITLE_COLUMN } from "@/components/list/agent-page-header-layout"
 import { cn } from "@/lib/utils"
 
 interface AgentPageHeaderProps {
@@ -61,7 +61,7 @@ export function AgentPageHeader({ icon: Icon, title, description, settingsHref, 
             </span>
             <div className={menuActions ? AGENT_HEADER_TITLE_COLUMN : "min-w-0 flex-1"}>
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                    <h1 className={cn("min-w-0 text-lg font-semibold md:text-2xl", menuActions && "flex-1 @min-[40rem]:flex-none")}>{title}</h1>
+                    <h1 className={cn("min-w-0 text-lg font-semibold md:text-2xl", menuActions && AGENT_HEADER_MENU_TITLE)}>{title}</h1>
                     <div className={cn("-my-1 shrink-0 flex-nowrap items-center gap-2 md:-my-0.5", menuActions ? AGENT_HEADER_INLINE_ACTIONS : "flex")} data-testid="agent-page-actions">
                         {onSettings ? (
                             <Button type="button" variant="outline" size="sm" className="h-9 gap-1.5" onClick={onSettings}>

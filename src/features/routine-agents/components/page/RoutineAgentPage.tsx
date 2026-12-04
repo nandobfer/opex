@@ -134,7 +134,7 @@ export function RoutineAgentPage({ id }: { id: string }) {
                     <>
                         {/* OPE-252: Clonar logo depois de Configurar; "Abrir" do toast leva ao agente novo. */}
                         <RoutineCloneButton agent={agent} open={cloneOpen} onOpenChange={setCloneOpen} onOpen={(clone) => router.push(routineAgentHref(clone.id))} />
-                        <RoutinePauseToggle agent={agent} />
+                        <RoutinePauseToggle agent={agent} action={pause} />
                         <ChatWithAgentButton disabledReason={chatDisabledReason(agent)} onOpen={openChat} />
                         <RunNowDialog agentId={agent.id} disabledReason={runDisabledReason(agent)} open={runOpen} onOpenChange={setRunOpen} />
                     </>

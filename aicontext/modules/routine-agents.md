@@ -585,7 +585,8 @@ Roda só no Opex original (na prévia o agendador fica desligado).
   aparece quando cabe na coluna do título (container query de 40rem, `agent-page-header-layout.ts`; o pior caso, com
   "Retomar", soma ~620 px); senão (celular, tablet em retrato, janela estreita) ela dá lugar a um menu "⋯" ("Mais
   ações do <título>") com Configurar, Clonar, Pausar/Retomar, Conversar e Executar agora, na mesma ordem. Cada item
-  faz o mesmo que o botão (o mesmo diálogo de Clonar e de Executar agora, a mesma mutação de `useRoutinePauseAction`),
+  faz o mesmo que o botão (o mesmo diálogo de Clonar e de Executar agora, a mesma mutação de `useRoutinePauseAction`, uma só instância passada ao botão e ao menu: com o pedido pendente,
+  os dois ficam desativados), e o título quebra até palavra sem espaço ao lado do gatilho;
   e a ação indisponível fica desativada com o motivo escrito abaixo do rótulo (sem toque não há dica): Clonar
   enquanto o nome é gerado, Conversar (`chatDisabledReason`) e Executar agora (`runDisabledReason`). Os itens vêm de
   `routineHeaderMenuItems` (`header-menu.ts`, puro); o skeleton tem a linha e o gatilho com as mesmas classes. Os

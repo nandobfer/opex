@@ -9,3 +9,8 @@ export const AGENT_HEADER_TITLE_COLUMN = "@container min-w-0 flex-1"
 export const AGENT_HEADER_INLINE_ACTIONS = "hidden @min-[40rem]:flex"
 /** Gatilho do menu: só quando a linha não cabe. */
 export const AGENT_HEADER_MENU_TRIGGER = "h-9 w-9 shrink-0 @min-[40rem]:hidden"
+/**
+ * Título no modo com menu: ocupa o resto da linha ao lado do gatilho e quebra até palavras sem espaço (nomes de até
+ * 80 caracteres podem vir contínuos), para não invadir o gatilho nem ser cortado pelo `<main>`.
+ */
+export const AGENT_HEADER_MENU_TITLE = "flex-1 [overflow-wrap:anywhere] @min-[40rem]:flex-none"

@@ -18,12 +18,16 @@ export function useRoutinePauseAction(agent: Pick<RoutineAgentDto, "id" | "statu
     return { paused, pending: status.isPending, toggle: () => status.mutate({ id: agent.id, action: paused ? "resume" : "pause" }) }
 }
 
+export type RoutinePauseAction = NonNullable<ReturnType<typeof useRoutinePauseAction>>
+
 /**
  * Pausar/Retomar o agente (OPE-213), na lista `/agentes-rotineiros` e na página do agente. Resposta otimista pelo
- * `useRoutineAgentStatus`; não aparece para agente arquivado.
+ * `useRoutineAgentStatus`; não aparece para agente arquivado. Com `action`, usa a ação (e a mutação) de quem a
+ * passou: na página do agente, a mesma do menu do cabeçalho, para o pendente valer nos dois (OPE-254).
  */
-export function RoutinePauseToggle({ agent, className }: { agent: Pick<RoutineAgentDto, "id" | "status" | "title">; className?: string }) {
-    const action = useRoutinePauseAction(agent)
+export function RoutinePauseToggle({ agent, className, action: shared }: { agent: Pick<RoutineAgentDto, "id" | "status" | "title">; className?: string; action?: RoutinePauseAction | null }) {
+    const own = useRoutinePauseAction(agent)
+    const action = shared === undefined ? own : shared
     if (!action) return null
     const { paused, pending, toggle } = action
     return (

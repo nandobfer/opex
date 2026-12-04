@@ -1,5 +1,6 @@
 /** @vitest-environment happy-dom */
 
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { Bot } from 'lucide-react'
@@ -9,6 +10,10 @@ import { framerMotionMock } from '../../helpers/framer-motion'
  * OPE-254: no celular, a linha de ações do cabeçalho do agente rotineiro era cortada (o `<main>` esconde o que
  * transborda). Com `menuActions`, a linha só aparece quando cabe na coluna do título (container query) e, senão,
  * um menu "⋯" traz Configurar, Clonar, Pausar/Retomar, Conversar e Executar agora, com o motivo da desligada.
+ *
+ * O happy-dom não carrega o CSS nem mede largura: aqui se confere a estrutura e as classes; qual apresentação aparece
+ * em cada largura (375 px, 640–780 px, 1024 px com a sidebar aberta e recolhida, agente pausado com título longo) é
+ * conferência na prévia, pendente.
  */
 
 const mocks = vi.hoisted(() => ({
@@ -16,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   replace: vi.fn(),
   statusMutate: vi.fn(),
+  /** Instância da mutação com pedido pendente (1 = a primeira criada na renderização: a da página, usada pelo menu). */
+  pendingInstance: 0,
+  instances: 0,
 }))
 
 vi.mock('@/hooks/useInstanceInfo', () => ({ useInstanceInfo: () => ({ data: undefined }) }))
@@ -28,7 +36,11 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push, replac
 vi.mock('@/features/routine-agents/hooks/useRoutineRealtime', () => ({ useRoutineRealtime: () => {} }))
 vi.mock('@/features/routine-agents/hooks/useRoutineAgents', () => ({
   useRoutineAgent: (id: string | null) => ({ data: id ? mocks.agents.find((agent) => (agent as { id: string }).id === id) : undefined, isLoading: false, isError: false, refetch: vi.fn() }),
-  useRoutineAgentStatus: () => ({ mutate: mocks.statusMutate, isPending: false }),
+  // Uma instância da mutação por chamada do hook, como no TanStack Query: conta quantas a página cria.
+  useRoutineAgentStatus: () => {
+    const [instance] = useState(() => ++mocks.instances)
+    return { mutate: mocks.statusMutate, isPending: instance === mocks.pendingInstance }
+  },
   useRoutineClonePreview: () => ({ data: { suggestedName: 'Indexador 2', takenNameKeys: ['indexador'], secretNames: [] }, isLoading: false, isError: false, refetch: vi.fn() }),
   useCloneRoutineAgent: () => ({ mutate: vi.fn(), isPending: false }),
 }))
@@ -48,7 +60,7 @@ vi.mock('@/features/routine-agents/hooks/useRoutineMurals', () => ({ useRoutineM
 import { RoutineAgentPage } from '@/features/routine-agents/components/page/RoutineAgentPage'
 import { RoutineAgentPageSkeleton } from '@/features/routine-agents/components/page/RoutineOverviewLayout'
 import { AgentPageHeader } from '@/components/list/AgentPageHeader'
-import { AGENT_HEADER_INLINE_ACTIONS, AGENT_HEADER_MENU_TRIGGER } from '@/components/list/agent-page-header-layout'
+import { AGENT_HEADER_INLINE_ACTIONS, AGENT_HEADER_MENU_TITLE, AGENT_HEADER_MENU_TRIGGER } from '@/components/list/agent-page-header-layout'
 import { routineHeaderMenuItems } from '@/features/routine-agents/header-menu'
 import { CLONE_NAME_PENDING_REASON } from '@/features/routine-agents/clone'
 import { EMPTY_ROUTINE_LIMITS } from '@/features/routine-agents/schemas'
@@ -97,6 +109,8 @@ const renderPage = (id = 'Indexador') => {
 beforeEach(() => {
   mocks.agents = [agent('Indexador')]
   mocks.statusMutate.mockReset()
+  mocks.pendingInstance = 0
+  mocks.instances = 0
   mocks.push.mockReset()
 })
 afterEach(() => cleanup())
@@ -149,6 +163,24 @@ describe('OPE-254: cabeçalho do agente rotineiro com o menu de ações', () => 
     openMenu('Agente Parado')
     fireEvent.click(menuItem(/^Retomar/))
     expect(mocks.statusMutate).toHaveBeenCalledWith({ id: 'Parado', action: 'resume' })
+  })
+
+  it('regressão (F3): botão da linha e item do menu usam a mesma ação; com Pausar pendente pelo menu, nenhum dos dois dispara', () => {
+    // A mutação pendente é a da página (a do menu): o botão da linha, ao aparecer, não pode estar ocioso.
+    mocks.pendingInstance = 1
+    renderPage()
+    expect(screen.getByRole('button', { name: 'Pausar o Agente Indexador' }).hasAttribute('disabled')).toBe(true)
+    openMenu()
+    expect(menuItem(/^Pausar/).hasAttribute('data-disabled')).toBe(true)
+  })
+
+  it('regressão (F2): no modo com menu, o título quebra até palavra sem espaço e ocupa o resto da linha', () => {
+    const title = 'MonitoramentoAutomaticoDeDisponibilidadeDosServicosDeProducao'
+    mocks.agents = [agent('Longo', { title })]
+    renderPage('Longo')
+    const heading = screen.getByRole('heading', { name: title })
+    for (const name of classesOf(AGENT_HEADER_MENU_TITLE)) expect(heading.classList.contains(name)).toBe(true)
+    expect(heading.classList.contains('min-w-0')).toBe(true)
   })
 
   it('Conversar vai para a Visão geral com a conversa', () => {
