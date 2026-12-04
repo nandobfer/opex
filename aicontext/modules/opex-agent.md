@@ -619,7 +619,10 @@ puro `mcp.ts` (schemas, nomes, risco e confirmação).
     `/integracoes/ia?aba=agente-opex&secao=mcps&oauth=ok|erro[&mensagem=…]` na origem pública do pedido (a
     seção mostra o toast e limpa a URL). **Escopos**: com `scope` configurado, token que não concede todos é
     revogado e descartado, e a mensagem cita os que faltaram. `offline_access` (pede o refresh token) não entra
-    nessa conferência: o Google entrega o refresh token e nunca lista esse escopo na resposta.
+    nessa conferência: o Google entrega o refresh token e nunca lista esse escopo na resposta. Como o Google
+    também não conhece o escopo, o endereço de autorização dele recebe `access_type=offline` (o `prompt=consent`
+    o SDK já manda quando o escopo pede offline) — sem esse parâmetro não vem refresh token e o token do Gmail
+    vence em uma hora.
   - **Tokens** (access, refresh, cliente registrado, client secret) cifrados com `secretBox`; o DTO traz só
     `oauth: { status, clientId, hasClientSecret, scope, dynamicClient, expiresAt, authorizedAt, lastError }`.
     Situações: `not_authorized`, `authorized`, `needs_auth`, `error`.

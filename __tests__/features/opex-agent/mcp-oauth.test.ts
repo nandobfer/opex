@@ -50,6 +50,7 @@ interface FakeAuthServer {
   refreshOk: boolean
   counter: number
   revocationEndpoint: string
+  authorizationEndpoint: string
   calls: string[]
 }
 let as: FakeAuthServer
@@ -67,7 +68,7 @@ function fakeFetch(input: string | URL | Request, init?: RequestInit): Promise<R
     return Promise.resolve(
       json({
         issuer: 'https://auth.test',
-        authorization_endpoint: 'https://auth.test/authorize',
+        authorization_endpoint: as.authorizationEndpoint,
         token_endpoint: 'https://auth.test/token',
         registration_endpoint: 'https://auth.test/register',
         revocation_endpoint: as.revocationEndpoint,
@@ -136,7 +137,7 @@ beforeEach(() => {
   holder.servers = createFakeCollection(() => ({ tools: [], toolsSyncedAt: null, lastError: null, lastCheckedAt: null, confirmations: {} }))
   holder.audit = []
   holder.events = []
-  as = { registered: [], tokenRequests: [], revoked: [], challenge: null, grantedScope: undefined, refreshOk: true, counter: 0, revocationEndpoint: 'https://auth.test/revoke', calls: [] }
+  as = { registered: [], tokenRequests: [], revoked: [], challenge: null, grantedScope: undefined, refreshOk: true, counter: 0, revocationEndpoint: 'https://auth.test/revoke', authorizationEndpoint: 'https://auth.test/authorize', calls: [] }
   vi.stubGlobal('fetch', vi.fn(fakeFetch))
   // A `@ai-sdk/mcp` usa no Node um fetch próprio com DNS validado (anti-SSRF); fora do Node ela usa o
   // `fetch` global — o simulado aqui. Só no teste: a produção mantém a proteção.
@@ -218,6 +219,23 @@ describe('OAuth dos MCPs do Agente Opex', () => {
     const gmail = 'https://www.googleapis.com/auth/gmail.modify'
     expect(missingScopes(`${gmail} offline_access`, gmail)).toEqual([])
     expect(missingScopes(`${gmail} offline_access`, 'openid')).toEqual([gmail])
+  })
+
+  it('Google: com offline_access no escopo, a autorização pede access_type=offline (senão não vem refresh token)', async () => {
+    as.authorizationEndpoint = 'https://accounts.google.com/o/oauth2/v2/auth'
+    const gmail = baseInput({ oauth: { clientId: '', clientSecret: '', scope: 'https://www.googleapis.com/auth/gmail.modify offline_access' } })
+    const server = await createMcpServer(gmail, 'local')
+    const url = await authorizeUrl(server.id)
+    expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth')
+    expect(url.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/gmail.modify offline_access')
+    expect(url.searchParams.get('access_type')).toBe('offline')
+    expect(url.searchParams.getAll('prompt')).toEqual(['consent'])
+
+    // Fora do Google, o parâmetro do Google não entra.
+    as.authorizationEndpoint = 'https://auth.test/authorize'
+    const linear = await createMcpServer(baseInput({ slug: 'linear_offline', oauth: { clientId: '', clientSecret: '', scope: 'read offline_access' } }), 'local')
+    const other = await authorizeUrl(linear.id)
+    expect(other.searchParams.get('access_type')).toBeNull()
   })
 
   it('sem token, a conexão do turno marca "precisa autorizar" e falha como erro de autorização', async () => {

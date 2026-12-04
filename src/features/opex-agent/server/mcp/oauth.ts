@@ -51,6 +51,17 @@ export function mcpOauthRedirectUri(origin: string): string {
     return `${origin.replace(/\/+$/, "")}${OPEX_MCP_OAUTH_CALLBACK_PATH}`
 }
 
+/**
+ * O Google não conhece o escopo `offline_access` do MCP: o refresh token só vem com `access_type=offline`
+ * (o `prompt=consent`, que o SDK manda quando o escopo pede offline, garante a emissão dele mesmo com o
+ * consentimento já dado antes). Sem isso o token do Gmail vence em uma hora e o MCP pede autorização de novo.
+ */
+function withGoogleOfflineAccess(url: URL, scope: string | null): void {
+    if (!scope || !/(^|\.)google\.com$/.test(url.hostname)) return
+    if (!scope.split(/\s+/).includes("offline_access")) return
+    url.searchParams.set("access_type", "offline")
+}
+
 /** Botão Autorizar: prepara o pedido (state + PKCE) e devolve a página do provedor. */
 export async function startMcpOauth(id: string, origin: string, actorId: string): Promise<OpexMcpOauthStartDto> {
     const doc = await loadOauthServer(id)
@@ -75,6 +86,7 @@ export async function startMcpOauth(id: string, origin: string, actorId: string)
         throw new DomainError(502, `Não foi possível iniciar a autorização: ${message}`, "OPEX_MCP_OAUTH_FAILED")
     }
     if (!provider.authorizationUrl) throw new DomainError(502, "O servidor de autorização não devolveu a página de login.", "OPEX_MCP_OAUTH_FAILED")
+    withGoogleOfflineAccess(provider.authorizationUrl, oauth.scope)
     const pending = (await OpexMcpServer.findById(id).select({ "oauth.pending": 1 }).lean<{ oauth?: IOpexMcpOauth | null }>())?.oauth?.pending
     log.info({ mcp: doc.slug }, "[opex-mcp] autorização OAuth iniciada")
     return { url: provider.authorizationUrl.toString(), expiresAt: (pending?.expiresAt ? new Date(pending.expiresAt) : new Date()).toISOString() }
