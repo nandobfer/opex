@@ -84,7 +84,7 @@ export function RoutineAgentEditor({ agentId, open, onClose }: { agentId: string
                         <OptionTabs<Section> aria-label="Seções do agente rotineiro" className="w-full" options={sections} value={section} onChange={setSection} />
                         <AnimatePresence mode="wait" initial={false}>
                             <motion.div key={section} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.18 }}>
-                                {section === "geral" && <RoutineGeneralFields form={form} slug={loaded?.slug ?? null} generated={loaded?.generated} />}
+                                {section === "geral" && <RoutineGeneralFields form={form} slug={loaded?.slug ?? null} generated={loaded?.generated} missingSecrets={loaded?.missingSecrets ?? []} clonedFrom={loaded?.clonedFrom?.name ?? null} />}
                                 {section === "motor" && <RoutineEngineFields form={form} editing={Boolean(agentId)} />}
                                 {section === "ferramentas" && <RoutineToolsFields form={form} />}
                                 {section === "limites" && <RoutineLimitsFields form={form} />}

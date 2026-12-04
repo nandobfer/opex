@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { MarkdownField } from "@/components/ui/markdown-field"
 import { FormToggleCard } from "@/components/ui/toggle-card"
 import type { RoutineAgentInput } from "../../schemas"
+import { RoutineMissingSecretsNotice } from "../clone/RoutineMissingSecretsNotice"
 
 const GENERATED_HINT = "Opcional: gerado pelo provisionamento se ficar vazio."
 
@@ -30,12 +31,26 @@ function GeneratedHint({ generated }: { generated: boolean }) {
  * Nome, objetivo, instruções e o switch de confirmação. Nome e objetivo são opcionais (D8): o que ficar
  * vazio o subagente de provisionamento gera (o nome é só o papel, ex. "Recrutador").
  */
-export function RoutineGeneralFields({ form, slug, generated }: { form: UseFormReturn<RoutineAgentInput>; slug: string | null; generated?: { name: boolean; objective: boolean } }) {
+export function RoutineGeneralFields({
+    form,
+    slug,
+    generated,
+    missingSecrets = [],
+    clonedFrom = null,
+}: {
+    form: UseFormReturn<RoutineAgentInput>
+    slug: string | null
+    generated?: { name: boolean; objective: boolean }
+    missingSecrets?: string[]
+    clonedFrom?: string | null
+}) {
     const errors = form.formState.errors
     const [name, objective] = useWatch({ control: form.control, name: ["name", "objective"] })
     const dirty = form.formState.dirtyFields
     return (
         <div className="space-y-4">
+            {/* OPE-252: segredos do original que faltam neste clone. */}
+            <RoutineMissingSecretsNotice names={missingSecrets} source={clonedFrom} />
             <Field id="routine-name" label="Nome" error={errors.name?.message}>
                 <Input id="routine-name" placeholder="Ex.: Recrutador (vazio: gerado a partir do objetivo e das instruções)" {...form.register("name")} />
             </Field>

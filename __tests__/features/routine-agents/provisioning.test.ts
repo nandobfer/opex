@@ -208,3 +208,65 @@ describe('identidade gerada pelo subagente (critério aprovado OPE-130, D8)', ()
     expect(holder.fake.state.agents.size).toBe(agentsBefore)
   })
 })
+
+describe('provisionamento do clone (OPE-252, D2)', () => {
+  const seedClone = () => {
+    holder.agents.docs.splice(0)
+    holder.fake.state.channels.set('pessoal', { slug: 'pessoal', archived_at: null })
+    return holder.agents.insert({
+      name: 'Vagas 2',
+      slug: 'vagas-2',
+      objective: 'Candidatar-se',
+      instructions: '',
+      engine: 'opex',
+      status: 'paused',
+      clonedFrom: { agentId: 'original', name: 'Vagas', secretNames: [], at: new Date() },
+      provisioning: {
+        status: 'pending',
+        steps: { identity: false, agent: false, token: false, channels: false, extras: false, workdir: false },
+        channels: [],
+        extras: [
+          { channel: 'vagas/empresa-x', name: 'Empresa X', reason: 'vagas da empresa', created: false },
+          { channel: 'sumiu/canal', name: 'Sumiu', reason: 'antigo', created: false },
+          { channel: 'pessoal', name: 'Pessoal', reason: 'bloqueado depois', created: false },
+        ],
+        blocked: [{ channel: 'pessoal', name: 'Pessoal', at: new Date() }],
+        warnings: [],
+      },
+      engramindToken: null,
+    })
+  }
+  const subscribed = () => holder.fake.state.subscriptions.filter((item) => item.agent === 'opex/rotineiro-vagas-2').map((item) => item.target)
+
+  it('assina os extras do original sem chamar o subagente; o sumido vira aviso e o bloqueado nunca é assinado', async () => {
+    const doc = seedClone()
+    await provisionRoutineAgent(String(doc._id), 'create', 'local')
+    const after = agentDoc() as { provisioning: { status: string; extras: { channel: string }[]; warnings: string[]; blocked: { channel: string }[] } }
+    expect(after.provisioning.status).toBe('ok')
+    expect(holder.plannerCalls).toBe(0)
+    expect(holder.fake.state.channels.has('agentes/rotineiros/vagas-2')).toBe(true)
+    expect(subscribed()).toEqual(expect.arrayContaining(['opex', 'agentes/rotineiros/global', 'agentes/rotineiros/vagas-2', 'vagas/empresa-x']))
+    expect(subscribed()).not.toContain('pessoal')
+    expect(subscribed()).not.toContain('sumiu/canal')
+    expect(holder.fake.state.channels.has('sumiu/canal')).toBe(false)
+    expect(after.provisioning.extras.map((item) => item.channel)).toEqual(['vagas/empresa-x'])
+    expect(after.provisioning.blocked.map((item) => item.channel)).toEqual(['pessoal'])
+    expect(after.provisioning.warnings).toEqual(expect.arrayContaining([expect.stringContaining('sumiu/canal')]))
+  })
+
+  it('"Tentar de novo" depois de uma falha não duplica as assinaturas; "Reprovisionar" chama o subagente', async () => {
+    const doc = seedClone()
+    holder.failTokens = true
+    await provisionRoutineAgent(String(doc._id), 'create', 'local')
+    expect(agentDoc()).toMatchObject({ provisioning: { status: 'error' } })
+    holder.failTokens = false
+    await provisionRoutineAgent(String(doc._id), 'retry', 'local')
+    await provisionRoutineAgent(String(doc._id), 'retry', 'local')
+    expect(subscribed().filter((target) => target === 'vagas/empresa-x')).toHaveLength(1)
+    expect(holder.plannerCalls).toBe(0)
+    holder.planner = '{"subscribe":[],"create":[]}'
+    await provisionRoutineAgent(String(doc._id), 'reprovision', 'local')
+    expect(holder.plannerCalls).toBe(1)
+    expect(agentDoc()).toMatchObject({ provisioning: { status: 'ok' } })
+  })
+})

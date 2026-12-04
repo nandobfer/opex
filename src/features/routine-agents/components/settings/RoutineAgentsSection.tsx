@@ -70,7 +70,7 @@ export function RoutineAgentsSection({ onEdit, onNew }: { onEdit: (id: string) =
                         <AnimatePresence initial={false}>
                             {agents.map((agent) => (
                                 <motion.li key={agent.id} layout="position" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }}>
-                                    <RoutineAgentItem agent={agent} pending={status.isPending || provisioning.isPending} onAction={(action) => act(agent, action)} />
+                                    <RoutineAgentItem agent={agent} pending={status.isPending || provisioning.isPending} onAction={(action) => act(agent, action)} onOpenClone={(clone) => onEdit(clone.id)} />
                                 </motion.li>
                             ))}
                         </AnimatePresence>

@@ -1,11 +1,12 @@
 import { DomainError } from "@/lib/api/route"
-import { RoutineAgent, RoutineRun, type IRoutineAgent } from "@/lib/db/models/RoutineAgent"
+import { RoutineAgent, RoutineAgentSecret, RoutineRun, type IRoutineAgent, type IRoutineClonedFrom, type IRoutineProvisioning } from "@/lib/db/models/RoutineAgent"
+import { cloneTriggers, missingCloneSecrets, nextCloneName, type RoutineCloneInput } from "../clone"
 import { buildTriggerStates, nextFireAt } from "../recurrence"
-import type { RoutineAgentInput, RoutineListFilter } from "../schemas"
+import { withRoutineEngineDefaults, type RoutineAgentInput, type RoutineListFilter } from "../schemas"
 import { pendingRoutineNameKey, pendingRoutineSlug, routineNameKey, uniqueRoutineSlug } from "../slug"
 import { identityNeeds } from "../identity-plan"
 import type { RoutineAgentStatus } from "../status"
-import type { RoutineAgentDto } from "../types"
+import type { RoutineAgentDto, RoutineClonePreviewDto } from "../types"
 import { startProvisioning } from "./provisioning"
 import { isProvisioningLive } from "./provisioning-registry"
 import { AcaoAuditoria, auditAgent, loadAgentDoc, notFoundAgent, publishAgentUpdated, routineDb, toAgentDto, type RoutineAgentDoc } from "./shared"
@@ -62,13 +63,28 @@ async function runSummaries(ids: string[]): Promise<Map<string, { lastRun: Routi
     return result
 }
 
+/** Segredos que faltam nos clones (OPE-252): uma consulta de NOMES por lote, só para os agentes clonados. */
+async function missingSecretsOf(docs: RoutineAgentDoc[]): Promise<Map<string, string[]>> {
+    const result = new Map<string, string[]>()
+    const clones = docs.filter((doc) => doc.clonedFrom?.secretNames?.length)
+    if (!clones.length) return result
+    const rows = await RoutineAgentSecret.find({ agentId: { $in: clones.map((doc) => doc._id) } })
+        .select({ agentId: 1, name: 1 })
+        .lean<{ agentId: unknown; name: string }[]>()
+    for (const doc of clones) {
+        const current = rows.filter((row) => String(row.agentId) === String(doc._id)).map((row) => row.name)
+        result.set(String(doc._id), missingCloneSecrets(doc.clonedFrom!.secretNames, current))
+    }
+    return result
+}
+
 export async function listRoutineAgents(filter: RoutineListFilter = "current"): Promise<RoutineAgentDto[]> {
     await routineDb()
     const query = filter === "archived" ? RoutineAgent.find({ status: "archived" }) : RoutineAgent.find({ status: { $ne: "archived" } })
     const docs = await query.sort({ name: 1 }).lean<RoutineAgentDoc[]>()
-    const summaries = await runSummaries(docs.map((doc) => String(doc._id)))
+    const [summaries, missing] = await Promise.all([runSummaries(docs.map((doc) => String(doc._id))), missingSecretsOf(docs)])
     const ns = await channelNs()
-    return docs.map((doc) => toAgentDto(doc, ns, summaries.get(String(doc._id))))
+    return docs.map((doc) => toAgentDto(doc, ns, { ...summaries.get(String(doc._id)), missingSecrets: missing.get(String(doc._id)) }))
 }
 
 /** Espaço de nomes dos canais da instância (OPE-206), sem lançar com o Engramind fora do ar. */
@@ -79,7 +95,8 @@ async function channelNs() {
 
 export async function getRoutineAgent(id: string): Promise<RoutineAgentDto> {
     const doc = await loadAgentDoc(id)
-    return toAgentDto(doc, await channelNs(), (await runSummaries([id])).get(id))
+    const [summaries, missing] = await Promise.all([runSummaries([id]), missingSecretsOf([doc])])
+    return toAgentDto(doc, await channelNs(), { ...summaries.get(id), missingSecrets: missing.get(id) })
 }
 
 /**
@@ -96,9 +113,26 @@ async function assertOpexSkillsExist(next: readonly string[], previous: readonly
     if (missing.length) throw new DomainError(400, `Skill não encontrada no Agente Opex: ${missing.join(", ")}. Confira em Integrações › IA › Agente Opex › Skills.`, "ROUTINE_SKILL_NOT_FOUND")
 }
 
-export async function createRoutineAgent(input: RoutineAgentInput, actorId: string): Promise<RoutineAgentDto> {
-    await routineDb()
-    await assertOpexSkillsExist(input.opex.enabledSkills, [])
+const emptyProvisioning = (seed: Pick<IRoutineProvisioning, "extras" | "blocked"> = { extras: [], blocked: [] }): IRoutineProvisioning => ({
+    status: "pending",
+    error: null,
+    at: null,
+    steps: { identity: false, agent: false, token: false, channels: false, extras: false, workdir: false },
+    channels: [],
+    extras: seed.extras,
+    blocked: seed.blocked ?? [],
+    warnings: [],
+})
+
+/**
+ * Único caminho de criação (criar e clonar, OPE-252): unicidade do nome e slug, gravação, auditoria `CRIAR`,
+ * tempo real e o provisionamento em segundo plano (modo `create`).
+ */
+async function insertRoutineAgent(
+    input: RoutineAgentInput,
+    actorId: string,
+    options: { status?: RoutineAgentStatus; provisioning?: IRoutineProvisioning; clonedFrom?: IRoutineClonedFrom; audit?: Record<string, unknown> } = {},
+): Promise<RoutineAgentDoc> {
     const { Types } = await import("mongoose")
     const _id = new Types.ObjectId()
     const named = Boolean(input.name)
@@ -122,10 +156,11 @@ export async function createRoutineAgent(input: RoutineAgentInput, actorId: stri
             confirmIrreversible: input.confirmIrreversible,
             limits: input.limits,
             triggers: buildTriggerStates(input.triggers, [], now),
-            status: "active",
-            provisioning: { status: "pending", error: null, at: null, steps: { identity: false, agent: false, token: false, channels: false, extras: false, workdir: false }, channels: [], extras: [], blocked: [], warnings: [] },
+            status: options.status ?? "active",
+            provisioning: options.provisioning ?? emptyProvisioning(),
             engramindToken: null,
             workdir: null,
+            ...(options.clonedFrom ? { clonedFrom: options.clonedFrom } : {}),
         })
         doc = created.toObject() as RoutineAgentDoc
     } catch (error) {
@@ -133,10 +168,64 @@ export async function createRoutineAgent(input: RoutineAgentInput, actorId: stri
         throw error
     }
     const id = String(doc._id)
-    await auditAgent(actorId, id, AcaoAuditoria.CRIAR, { depois: { ...auditView(doc), slug } })
+    await auditAgent(actorId, id, AcaoAuditoria.CRIAR, { depois: { ...auditView(doc), slug, ...options.audit } })
     await publishAgentUpdated(id)
     void startProvisioning(id, "create", actorId)
+    return doc
+}
+
+export async function createRoutineAgent(input: RoutineAgentInput, actorId: string): Promise<RoutineAgentDto> {
+    await routineDb()
+    await assertOpexSkillsExist(input.opex.enabledSkills, [])
+    const doc = await insertRoutineAgent(input, actorId)
     return toAgentDto(doc, await channelNs())
+}
+
+/** Nomes dos segredos do agente (nunca o valor: a projeção só traz `name`). */
+async function secretNamesOf(agentId: RoutineAgentDoc["_id"]): Promise<string[]> {
+    const rows = await RoutineAgentSecret.find({ agentId }).select({ name: 1 }).sort({ name: 1 }).lean<{ name: string }[]>()
+    return rows.map((row) => row.name)
+}
+
+/** Prévia do diálogo "Clonar" (OPE-252): nome sugerido, chaves de nome já usadas (inclusive arquivados) e os segredos do original. */
+export async function getRoutineClonePreview(sourceId: string): Promise<RoutineClonePreviewDto> {
+    const source = await loadAgentDoc(sourceId)
+    const takenNameKeys = (await RoutineAgent.find({}).select({ nameKey: 1 }).lean<{ nameKey: string }[]>()).map((doc) => doc.nameKey)
+    return { suggestedName: source.name ? nextCloneName(source.name, new Set(takenNameKeys)) : "", takenNameKeys, secretNames: await secretNamesOf(source._id) }
+}
+
+/**
+ * Clonar (OPE-252): agente NOVO com a mesma configuração do original e o nome informado. Nasce pausado, com
+ * os gatilhos agendados desligados (D1); leva os extras e os bloqueados do original para o provisionamento
+ * (D2, sem o subagente) e os NOMES dos segredos para o aviso de pendentes. Nada é gravado no original; as
+ * skills são copiadas como estão (D5) e execuções, entradas, memórias, token e valores de segredo não vêm.
+ */
+export async function cloneRoutineAgent(sourceId: string, input: RoutineCloneInput, actorId: string): Promise<RoutineAgentDto> {
+    const raw = await loadAgentDoc(sourceId)
+    const source = withRoutineEngineDefaults(raw)
+    const secretNames = await secretNamesOf(raw._id)
+    const config: RoutineAgentInput = {
+        name: input.name,
+        objective: source.objective ?? "",
+        instructions: source.instructions ?? "",
+        engine: source.engine,
+        opex: structuredClone(source.opex),
+        opencode: structuredClone(source.opencode),
+        confirmIrreversible: source.confirmIrreversible !== false,
+        limits: structuredClone(source.limits),
+        triggers: cloneTriggers((source.triggers ?? []).map((state) => state.trigger), { disableScheduled: true }),
+    }
+    const provisioning = emptyProvisioning({
+        extras: (source.provisioning?.extras ?? []).map((item) => ({ channel: item.channel, name: item.name, reason: item.reason, created: false })),
+        blocked: (source.provisioning?.blocked ?? []).map((item) => ({ channel: item.channel, name: item.name, at: item.at })),
+    })
+    const doc = await insertRoutineAgent(config, actorId, {
+        status: "paused",
+        provisioning,
+        clonedFrom: { agentId: raw._id, name: raw.name ?? "", secretNames, at: new Date() },
+        audit: { evento: "clonar", origem: { id: String(raw._id), nome: raw.name ?? "" }, segredosPendentes: secretNames },
+    })
+    return toAgentDto(doc, await channelNs(), { missingSecrets: secretNames })
 }
 
 export async function updateRoutineAgent(id: string, input: RoutineAgentInput, actorId: string): Promise<RoutineAgentDto> {

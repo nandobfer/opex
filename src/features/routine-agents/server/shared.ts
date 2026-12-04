@@ -72,7 +72,7 @@ export async function publishRunAttention(payload: RoutineRunAttentionPayload): 
 const iso = (value: Date | string | null | undefined) => (value ? new Date(value).toISOString() : null)
 
 /** DTO do agente; `ns` = espaço de nomes dos canais da instância (OPE-206: agente e canal no app da instância). */
-export function toAgentDto(raw: RoutineAgentDoc, ns: ChannelNamespace, extra: { lastRun?: RoutineAgentDto["lastRun"]; activeRuns?: number } = {}): RoutineAgentDto {
+export function toAgentDto(raw: RoutineAgentDoc, ns: ChannelNamespace, extra: { lastRun?: RoutineAgentDto["lastRun"]; activeRuns?: number; missingSecrets?: string[] } = {}): RoutineAgentDto {
     const doc = withRoutineEngineDefaults(raw)
     const schedule = (doc.triggers ?? []).map((state) => ({ trigger: state.trigger, nextAt: iso(state.nextAt), lastFiredAt: iso(state.lastFiredAt) }))
     const upcoming = schedule
@@ -113,6 +113,8 @@ export function toAgentDto(raw: RoutineAgentDoc, ns: ChannelNamespace, extra: { 
         lastRun: extra.lastRun ?? null,
         nextFireAt: doc.status === "active" ? (upcoming ?? null) : null,
         activeRuns: extra.activeRuns ?? 0,
+        clonedFrom: doc.clonedFrom ? { id: String(doc.clonedFrom.agentId), name: doc.clonedFrom.name } : null,
+        missingSecrets: extra.missingSecrets ?? [],
         createdAt: new Date(doc.createdAt).toISOString(),
         updatedAt: new Date(doc.updatedAt).toISOString(),
     }

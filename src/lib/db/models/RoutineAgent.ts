@@ -58,8 +58,20 @@ export interface IRoutineAgent {
     /** Instância (processo) que roda o provisionamento em andamento e o último batimento dela (OPE-147). */
     provisioningInstance: string | null
     provisioningBeatAt: Date | null
+    /**
+     * Origem do clone (OPE-252): o agente original e os NOMES dos segredos dele no momento do clone (os valores
+     * nunca são lidos), para avisar o que falta preencher. Ausente/nulo = não é clone.
+     */
+    clonedFrom?: IRoutineClonedFrom | null
     createdAt: Date
     updatedAt: Date
+}
+
+export interface IRoutineClonedFrom {
+    agentId: Types.ObjectId
+    name: string
+    secretNames: string[]
+    at: Date
 }
 
 const RoutineAgentSchema = new Schema<IRoutineAgent>(
@@ -84,6 +96,7 @@ const RoutineAgentSchema = new Schema<IRoutineAgent>(
         lastRunAt: { type: Date, default: null },
         provisioningInstance: { type: String, default: null },
         provisioningBeatAt: { type: Date, default: null },
+        clonedFrom: { type: Schema.Types.Mixed, default: null },
     },
     { collection: "routine_agents", versionKey: false, timestamps: true, minimize: false },
 )

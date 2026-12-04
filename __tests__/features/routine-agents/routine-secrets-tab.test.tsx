@@ -30,6 +30,22 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('aba Segredos', () => {
+  it('OPE-252: no clone, lista os segredos a preencher e "Preencher" abre o cadastro com o nome', async () => {
+    render(<RoutineSecretsTab agentId="a1" missingSecrets={['LINKEDIN_TOKEN']} clonedFrom="Garimpeiro" />)
+    expect(screen.getByTestId('routine-missing-secrets').textContent).toContain('LINKEDIN_TOKEN')
+    fireEvent.click(screen.getByRole('button', { name: 'Preencher LINKEDIN_TOKEN' }))
+    expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('LINKEDIN_TOKEN')
+    fireEvent.change(screen.getByLabelText('Valor'), { target: { value: 'segredo' } })
+    fireEvent.click(screen.getByRole('button', { name: /Criar segredo/ }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalled())
+    expect(mocks.save.mock.calls[0]![0]).toMatchObject({ id: null, input: { name: 'LINKEDIN_TOKEN', value: 'segredo' } })
+  })
+
+  it('OPE-252: sem segredos pendentes, nenhum aviso', () => {
+    render(<RoutineSecretsTab agentId="a1" />)
+    expect(screen.queryByTestId('routine-missing-secrets')).toBeNull()
+  })
+
   it('vazio explica o uso e abre o diálogo; o schema da API recusa nome inválido e valor vazio', async () => {
     render(<RoutineSecretsTab agentId="a1" />)
     expect(screen.getByText('Nenhum segredo')).toBeTruthy()

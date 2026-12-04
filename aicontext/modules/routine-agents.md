@@ -37,6 +37,7 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
 | D20 | O "Configurar" da página do agente rotineiro **abre o editor ali mesmo** (`?configurar=1`), sem navegar para a integração. |
 | D21 | Na lista da aba Rotineiros da integração, o **nome do agente é um link** para `/agentes-rotineiros/[id]`. |
 | D22 (OPE-143) | O dono **remove** um canal extra pelo card Provisionamento: cancela só a assinatura do agente no Engramind (canal e memórias intactos) e **bloqueia** o canal naquele agente. O provisionamento nunca assina nem cria um bloqueado. Reversível (assinar de novo ou desbloquear). Ver "Canais extras e bloqueados". |
+| D23 (OPE-252) | **Clonar** cria um agente novo idêntico ao original, mudando só o nome (enumerado). O clone nasce **Pausado** com os gatilhos agendados desligados, assina só os extras do original (sem o subagente) e copia os bloqueados; segredos, execuções, entradas, memórias e token não são copiados. Ver "Clonar (OPE-252)". |
 | D17 | Configuração do Indexador ajustada nesta tarefa: gatilho a cada **30 min**, lote de até 5, e as seções "Ordem do trabalho", "Receita 1", "Onde gravar" e "Idempotência" reescritas (catálogo primeiro, todas as páginas, chave fixa, pulados numa entrada `catalogo-pulados`). |
 
 ## Configuração (Integrações › Agentes › aba "Rotineiros")
@@ -50,8 +51,8 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
   botão enviaria o formulário de fora e recarregaria a página) — salva por botão `type="button"`.
 - Lista com status (**Ativo**, **Pausado**, **Arquivado**) e o selo de provisionamento. Filtro padrão
   "Ativos e pausados"; o filtro **"Arquivados"** mostra os arquivados.
-- Ações: **"Novo agente rotineiro"**, editar, **Pausar/Retomar**, **Arquivar/Desarquivar** (com
-  confirmação) e **"Reprovisionar"**. O editor abre por `?agente=<id>` (ou `?agente=novo`), que é o
+- Ações: **"Novo agente rotineiro"**, editar, **"Clonar"** (OPE-252, também nos arquivados; ver "Clonar"),
+  **Pausar/Retomar**, **Arquivar/Desarquivar** (com confirmação) e **"Reprovisionar"**. O editor abre por `?agente=<id>` (ou `?agente=novo`), que é o
   destino do "Configurar" da página do agente.
 - Editor (react-hook-form + o mesmo `routineAgentInputSchema` da API), em seções:
   - **Geral**: nome (opcional — D8; único sem diferenciar maiúsculas/acentos; o slug nasce dele e
@@ -125,6 +126,40 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
   **pausado**. O Engramind fica intacto (agente, token, canais, memórias).
 - Editar objetivo ou instruções **não** reprovisiona.
 
+## Clonar (OPE-252, D23, `clone.ts` + `cloneRoutineAgent`)
+
+- **Onde**: botão **"Clonar"** em cada agente da lista da aba Rotineiros (inclusive arquivados) e no cabeçalho de
+  `/agentes-rotineiros/[id]`, logo depois de "Configurar" (`RoutineCloneButton`). Desativado com a dica "Aguarde o nome
+  do agente ser gerado" enquanto o original não tem nome (D8).
+- **Diálogo** (`RoutineCloneDialog`): lê `GET /api/routine-agents/[id]/clone` (`{ suggestedName, takenNameKeys,
+  secretNames }`) e mostra o nome sugerido, o que é e o que não é copiado, o aviso "nasce pausado" e os segredos a
+  preencher. O nome usa o MESMO schema da API (`routineCloneInputSchema`, 2 a 80 caracteres); na tela, com as chaves
+  já usadas (inclusive arquivados), recusa na hora "Já existe um agente rotineiro com esse nome" e desativa "Clonar";
+  o 409 `ROUTINE_AGENT_NAME_TAKEN` da API (corrida) vira erro no campo. Sucesso: toast "Agente X criado: o
+  provisionamento começou" com **"Abrir"** (na aba Rotineiros abre o editor do clone; na página, a página do clone).
+- **Nome enumerado** (`nextCloneName`): o nome do original + o primeiro número livre ("Garimpeiro" → "Garimpeiro 2",
+  "Garimpeiro 3"…); se o original termina em número, a contagem parte dele ("Garimpeiro 2" → "Garimpeiro 3"). Sem
+  diferenciar maiúsculas nem acentos (`routineNameKey`); a base é cortada para caber em 80 caracteres. O slug nasce do
+  nome novo pelas regras de sempre (colisão ganha sufixo) e não muda depois.
+- **Copiado** (`POST /api/routine-agents/[id]/clone`, pelo mesmo caminho de criação `insertRoutineAgent` do "Novo"):
+  objetivo, instruções, motor, os blocos `opex`/`opencode` inteiros (provedor, modelo, variante, fallbacks,
+  ferramentas, MCPs, skills, `httpRequests`), `confirmIrreversible`, limites e gatilhos (mesmas janelas, horários e
+  dias). As skills são copiadas como estão, sem a conferência `ROUTINE_SKILL_NOT_FOUND`; um provedor inválido de antes
+  de D9 também (o clone herda o mesmo aviso).
+- **Estado inicial**: **Pausado**, com os gatilhos agendados (intervalo, diário, semanal e único) desligados
+  (`enabled: false`, `cloneTriggers`); o webhook mantém o estado do original (a pausa já o recusa com 409). O manual
+  segue disponível. Clonar um arquivado gera um clone pausado (fora do arquivo).
+- **Não copiado**: execuções, entradas, memórias, token, pasta de trabalho e os **valores** dos segredos. O clone é
+  um agente novo no Engramind, com agente, token e canal próprios (provisionamento normal, ver abaixo).
+- **Segredos**: o clone grava em `clonedFrom` (`{ agentId, name, secretNames, at }`) só os **nomes** dos segredos do
+  original (projeção de `name`; o valor nunca é lido). O DTO traz `clonedFrom: { id, name }` e `missingSecrets` (os
+  nomes que ainda faltam no clone, numa consulta de nomes por lote só para os clones). O aviso
+  `RoutineMissingSecretsNotice` aparece no editor (seção Geral), acima das abas da página ("Ir para Segredos") e no
+  topo da aba Segredos, onde **"Preencher"** abre "Novo segredo" com o nome já preenchido. Some sozinho quando todos
+  são cadastrados (o `routine-agent-updated` do segredo relê o agente).
+- **O original não recebe escrita** (nem nome, estado, provisionamento ou auditoria). A auditoria `CRIAR` fica no
+  clone, com `evento: "clonar"`, `origem: { id, nome }` e `segredosPendentes` (nomes).
+
 ## Nome e objetivo gerados (D8, `identity-plan.ts` + passo `identity`)
 
 - **Objetivo ou instruções são obrigatórios** ("Preencha o objetivo ou as instruções: o provisionamento
@@ -170,6 +205,11 @@ Os nomes de canal abaixo são **lógicos**: no Engramind eles levam o app da ins
    assinatura, os canais reservados (`isReservedChannel`: a raiz do app, `<app>/agentes/...` e os nomes
    antigos `agentes/...`) ficam de fora, no máximo 8 extras; canais de **outros apps** continuam elegíveis;
 5. motor OpenCode: cria `~/opex-rotineiros/<slug>` no host pelo OpenCode (`workdir`).
+
+**Clone (OPE-252, D23):** o clone nasce com os extras do original (`created: false`) e os bloqueados na semente do
+provisionamento. No passo 4, em `create`/`retry`, ele **não chama o subagente**: assina os extras do original que ainda
+existem no Engramind e não estão bloqueados; os que sumiram (ou bloqueados) saem dos extras com aviso ("Canal extra do
+original não existe mais: X — ignorado"). "Reprovisionar" no clone segue o subagente, como em qualquer agente.
 
 Cada passo marca `provisioning.steps.*`. Falha → status **"Provisionamento com erro"** com a
 mensagem; o agente não executa. **"Tentar de novo"** retoma: os passos são idempotentes (agente,
@@ -512,7 +552,8 @@ Roda só no Opex original (na prévia o agendador fica desligado).
     mais de 50 agentes → `VirtualStack`.
 - `/agentes-rotineiros/[id]`: `AgentPageFrame` (moldura extraída da `AgentPage`), com a **seta de voltar**
   antes do ícone (para `/agentes-rotineiros`, prop `backHref` do `AgentPageHeader`, OPE-160), **Configurar**
-  (abre o `RoutineAgentEditor` na própria página, `?configurar=1`, D20), **"Conversar"** (OPE-160: vai para a
+  (abre o `RoutineAgentEditor` na própria página, `?configurar=1`, D20), **"Clonar"** (OPE-252, logo depois de
+  Configurar), **"Conversar"** (OPE-160: vai para a
   Visão geral e expande a conversa; desabilitado com o motivo, como o "Executar agora", e no motor OpenCode)
   e **"Executar agora"**, na linha do título (D19), (diálogo com "Solicitação desta execução"; desabilitado
   pausado ou sem provisionamento). Abas na URL (`?aba=`): **Visão geral** em duas colunas (OPE-160,
@@ -633,6 +674,7 @@ Roda só no Opex original (na prévia o agendador fica desligado).
   `GET/PATCH /api/routine-agents/[id]`, `POST .../status` (`pause|resume|archive|unarchive`),
   `POST .../provisioning` (`reprovision|retry`), `POST .../provisioning/channels` (OPE-143), `GET/POST .../runs`, `GET .../metrics`,
   `GET /api/routine-agents/metrics` (todos os agentes não arquivados, lista `/agentes-rotineiros`),
+  `GET/POST .../clone` (OPE-252: prévia e criação do clone, 201 com o DTO; 409 `ROUTINE_AGENT_NAME_TAKEN`),
   `GET/POST .../entries`, `.../memories`, `GET /api/routine-agents/runs/[runId]` e
   `POST .../confirm|reject|cancel`, `GET/PUT /api/routine-agents/settings`,
   `GET /api/routine-agents/opencode-options`.
@@ -683,7 +725,7 @@ a ação confirmada pode ser destrutiva, então pede Confirmar/Cancelar no chat 
   descrição e domínios), log ou evento o traz. Tempo real pelo `routine-agent-updated` `{ id }`
   (o `useRoutineRealtime` invalida também os segredos).
 - Tela (`components/page/secrets/`): lista com nome, "Valor: definido", descrição, domínios,
-  atualizado/último uso, **"Novo segredo"**, **Editar** (valor vazio, "Deixe vazio para manter o valor
+  atualizado/último uso, o aviso dos segredos a preencher de um clone (OPE-252, com "Preencher"), **"Novo segredo"**, **Editar** (valor vazio, "Deixe vazio para manter o valor
   atual") e **Excluir** (confirmação); diálogo com o mesmo schema, valor tipo senha com mostrar/ocultar.
 - Na ativação, o cofre (`loadRoutineSecretVault`) é lido na hora (uma edição vale já na próxima
   ativação); os valores só ficam em memória. Com a Chamada HTTP liberada, as instruções listam nome,
@@ -701,7 +743,8 @@ a ação confirmada pode ser destrutiva, então pede Confirmar/Cancelar no chat 
 
 ## Auditoria, logs e tempo real
 
-- `recordAudit` em `AgenteRotineiro` (criar, editar — com as skills dos dois motores —, pausar/retomar, arquivar/desarquivar,
+- `recordAudit` em `AgenteRotineiro` (criar, clonar — `CRIAR` no clone com `evento: "clonar"`, a origem e os nomes dos
+  segredos pendentes, OPE-252 —, editar — com as skills dos dois motores —, pausar/retomar, arquivar/desarquivar,
   provisionar/reprovisionar, remover/bloquear/desbloquear canal, entrada, skill removida do Agente Opex
   — D6) e `ExecucaoAgenteRotineiro` (disparar, confirmar, recusar,
   cancelar, concluir/erro/expirar). Logs Pino (`module: routine-agents`).

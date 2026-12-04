@@ -16,6 +16,7 @@ import { formatDateTime } from "../../../format"
 import type { RoutineSecretDto } from "../../../types"
 import { useDeleteRoutineSecret, useRoutineSecrets } from "../../../hooks/useRoutineSecrets"
 import { RoutineSecretDialog } from "./RoutineSecretDialog"
+import { RoutineMissingSecretsNotice } from "../../clone/RoutineMissingSecretsNotice"
 
 /** Colunas da linha (compartilhadas com o skeleton). */
 const ROW = "grid grid-cols-1 gap-2 py-3 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.6fr)_minmax(0,1fr)_9rem_5rem] sm:items-center"
@@ -41,14 +42,16 @@ function SecretsSkeleton() {
  * servidor (a lista mostra "Valor: definido"); o agente usa o segredo nas Chamadas HTTP por
  * `{{secret:NOME}}`. Atualiza em tempo real (`routine-agent-updated`).
  */
-export function RoutineSecretsTab({ agentId }: { agentId: string }) {
+export function RoutineSecretsTab({ agentId, missingSecrets = [], clonedFrom = null }: { agentId: string; missingSecrets?: string[]; clonedFrom?: string | null }) {
     const secrets = useRoutineSecrets(agentId)
     const remove = useDeleteRoutineSecret(agentId)
     const [editing, setEditing] = useState<RoutineSecretDto | null>(null)
     const [creating, setCreating] = useState(false)
+    // OPE-252: "Preencher" de um segredo pendente do clone abre o cadastro já com o nome.
+    const [initialName, setInitialName] = useState("")
     const [deleting, setDeleting] = useState<RoutineSecretDto | null>(null)
     const newButton = (
-        <Button type="button" size="sm" className="gap-1.5" onClick={() => setCreating(true)}>
+        <Button type="button" size="sm" className="gap-1.5" onClick={() => (setInitialName(""), setCreating(true))}>
             <Plus className="h-4 w-4" aria-hidden /> Novo segredo
         </Button>
     )
@@ -65,12 +68,15 @@ export function RoutineSecretsTab({ agentId }: { agentId: string }) {
                 </div>
                 {secrets.data?.length ? newButton : null}
             </div>
+            <div className={missingSecrets.length ? "mb-3" : undefined}>
+                <RoutineMissingSecretsNotice names={missingSecrets} source={clonedFrom} onFill={(name) => (setInitialName(name), setCreating(true))} />
+            </div>
             {secrets.isLoading ? (
                 <SecretsSkeleton />
             ) : secrets.isError ? (
                 <ErrorState title="Não foi possível carregar os segredos" description={apiErrorMessage(secrets.error, "Tente novamente.")} onRetry={() => void secrets.refetch()} />
             ) : !secrets.data?.length ? (
-                <EmptyState icon={KeyRound} title="Nenhum segredo" description="Os segredos são usados nas Chamadas HTTP com {{secret:NOME}} e o agente nunca vê o valor." actionLabel="Novo segredo" onAction={() => setCreating(true)} />
+                <EmptyState icon={KeyRound} title="Nenhum segredo" description="Os segredos são usados nas Chamadas HTTP com {{secret:NOME}} e o agente nunca vê o valor." actionLabel="Novo segredo" onAction={() => (setInitialName(""), setCreating(true))} />
             ) : (
                 <ul className="divide-y" aria-label="Segredos do agente">
                     <AnimatePresence initial={false}>
@@ -99,7 +105,7 @@ export function RoutineSecretsTab({ agentId }: { agentId: string }) {
                     </AnimatePresence>
                 </ul>
             )}
-            <RoutineSecretDialog agentId={agentId} secret={editing} open={creating || editing !== null} onClose={() => (setCreating(false), setEditing(null))} />
+            <RoutineSecretDialog agentId={agentId} secret={editing} initialName={initialName} open={creating || editing !== null} onClose={() => (setCreating(false), setEditing(null))} />
             <ConfirmDialog
                 open={deleting !== null}
                 onOpenChange={(open) => !open && setDeleting(null)}

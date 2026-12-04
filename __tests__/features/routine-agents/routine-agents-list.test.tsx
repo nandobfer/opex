@@ -33,6 +33,8 @@ vi.mock('@/features/routine-agents/hooks/useRoutineAgents', () => ({
   useRoutineAgents: () => ({ data: mocks.agentsLoading ? undefined : mocks.agents, isLoading: mocks.agentsLoading, isError: false, refetch: vi.fn() }),
   useRoutineAgent: (id: string | null) => ({ data: id ? mocks.agents.find((agent) => (agent as { id: string }).id === id) : undefined, isLoading: false, isError: false, refetch: vi.fn() }),
   useRoutineAgentStatus: () => ({ mutate: mocks.statusMutate, isPending: false }),
+  useRoutineClonePreview: () => ({ data: { suggestedName: 'Indexador 2', takenNameKeys: ['indexador'], secretNames: [] }, isLoading: false, isError: false, refetch: vi.fn() }),
+  useCloneRoutineAgent: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 vi.mock('@/features/routine-agents/hooks/useRoutineRuns', () => ({
   useRoutineAgentsMetrics: (params: Record<string, string>) => {
@@ -59,6 +61,7 @@ vi.mock('@/features/routine-agents/components/page/RoutineOverviewTab', () => ({
 
 import { RoutineAgentsPage } from '@/features/routine-agents/components/page/RoutineAgentsPage'
 import { RoutineAgentPage } from '@/features/routine-agents/components/page/RoutineAgentPage'
+import { RoutineAgentPageSkeleton } from '@/features/routine-agents/components/page/RoutineOverviewLayout'
 import { AgentPageHeader } from '@/components/list/AgentPageHeader'
 import { filterRoutineAgents, routineListStatusOf } from '@/features/routine-agents/list-filters'
 import { Bot } from 'lucide-react'
@@ -91,6 +94,8 @@ const agent = (id: string, extra: Partial<RoutineAgentDto> = {}): RoutineAgentDt
   lastRun: null,
   nextFireAt: null,
   activeRuns: 0,
+  clonedFrom: null,
+  missingSecrets: [],
   createdAt: '2026-11-01T00:00:00.000Z',
   updatedAt: '2026-11-01T00:00:00.000Z',
   ...extra,
@@ -295,6 +300,31 @@ describe('critério aprovado (OPE-130, D19/D20): cabeçalho e Configurar da pág
     fireEvent.click(screen.getByRole('button', { name: 'Fechar editor' }))
     expect(screen.queryByRole('dialog', { name: 'Editor do agente' })).toBeNull()
     expect(window.location.search).not.toContain('configurar')
+  })
+
+  it('OPE-252: "Clonar" fica na linha do título, logo depois de Configurar; o skeleton tem as 5 ações', () => {
+    window.history.replaceState(null, '', '/agentes-rotineiros/Indexador')
+    const view = render(<RoutineAgentPage id="Indexador" />)
+    const actions = screen.getByTestId('agent-page-actions')
+    const buttons = [...actions.querySelectorAll('button')].map((button) => button.textContent?.trim())
+    expect(buttons.indexOf('Clonar')).toBe(buttons.findIndex((text) => text?.includes('Configurar')) + 1)
+    fireEvent.click(screen.getByRole('button', { name: 'Clonar' }))
+    expect((screen.getByLabelText('Nome do agente novo') as HTMLInputElement).value).toBe('Indexador 2')
+    view.unmount()
+    render(<RoutineAgentPageSkeleton />)
+    expect(screen.getByTestId('routine-page-actions-skeleton').children).toHaveLength(5)
+  })
+
+  it('OPE-252: o clone avisa os segredos a preencher acima das abas e leva à aba Segredos', () => {
+    mocks.agents = [agent('Indexador', { clonedFrom: { id: 'orig', name: 'Garimpeiro' }, missingSecrets: ['API_KEY'] })]
+    window.history.replaceState(null, '', '/agentes-rotineiros/Indexador')
+    render(<RoutineAgentPage id="Indexador" />)
+    const notice = screen.getByTestId('routine-missing-secrets')
+    expect(notice.textContent).toContain('API_KEY')
+    expect(notice.textContent).toContain('Clonado de "Garimpeiro"')
+    fireEvent.click(screen.getByRole('button', { name: 'Ir para Segredos API_KEY' }))
+    expect(window.location.search).toContain('aba=segredos')
+    expect(screen.queryByTestId('routine-missing-secrets')).toBeNull()
   })
 
   it('regressão OPE-208: link antigo da gaveta (?execucao=) vai para a página da execução', () => {

@@ -42,7 +42,7 @@ function HostsInput({ value, onChange }: { value: string[]; onChange: (hosts: st
  * Criar/editar um segredo (react-hook-form + o MESMO schema Zod da API). O valor só vai: na edição o
  * campo vem vazio e, vazio, mantém o atual. Mostrar/ocultar vale só para o que está sendo digitado.
  */
-export function RoutineSecretDialog({ agentId, secret, open, onClose }: { agentId: string; secret: RoutineSecretDto | null; open: boolean; onClose: () => void }) {
+export function RoutineSecretDialog({ agentId, secret, open, onClose, initialName = "" }: { agentId: string; secret: RoutineSecretDto | null; open: boolean; onClose: () => void; initialName?: string }) {
     return (
         <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
             <DialogContent className="sm:max-w-lg">
@@ -50,20 +50,20 @@ export function RoutineSecretDialog({ agentId, secret, open, onClose }: { agentI
                     <DialogTitle>{secret ? `Editar ${secret.name}` : "Novo segredo"}</DialogTitle>
                     <DialogDescription>O agente usa o segredo nas Chamadas HTTP com {"{{secret:NOME}}"} e nunca vê o valor.</DialogDescription>
                 </DialogHeader>
-                {open && <SecretForm key={secret?.id ?? "novo"} agentId={agentId} secret={secret} onClose={onClose} />}
+                {open && <SecretForm key={secret?.id ?? `novo-${initialName}`} agentId={agentId} secret={secret} initialName={initialName} onClose={onClose} />}
             </DialogContent>
         </Dialog>
     )
 }
 
-function SecretForm({ agentId, secret, onClose }: { agentId: string; secret: RoutineSecretDto | null; onClose: () => void }) {
+function SecretForm({ agentId, secret, initialName, onClose }: { agentId: string; secret: RoutineSecretDto | null; initialName: string; onClose: () => void }) {
     const editing = Boolean(secret)
     const save = useSaveRoutineSecret(agentId)
     const [reveal, setReveal] = useState(false)
     const form = useForm<RoutineSecretUpdateInput>({
         resolver: zodResolver(editing ? routineSecretUpdateSchema : routineSecretCreateSchema),
         mode: "onChange",
-        defaultValues: secret ? { name: secret.name, description: secret.description, allowedHosts: secret.allowedHosts, value: "" } : EMPTY,
+        defaultValues: secret ? { name: secret.name, description: secret.description, allowedHosts: secret.allowedHosts, value: "" } : { ...EMPTY, name: initialName },
     })
     const errors = form.formState.errors
     const submit = form.handleSubmit((values) => save.mutate({ id: secret?.id ?? null, input: values }, { onSuccess: onClose }))
