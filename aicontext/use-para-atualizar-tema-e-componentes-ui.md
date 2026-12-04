@@ -112,11 +112,22 @@ fundo do card (`bg-transparent`), sem o `bg-background` do botão `outline`. Hoo
   de contas do OpenCode).
 - **Exportar em JSON** (`JsonExportDialog`, `src/components/ui/json-export-dialog.tsx`, OPE-237): o texto num bloco
   somente leitura com **Copiar** (vira "Copiado") e **Fechar**; `loading` mostra o skeleton do bloco e `error` o
-  `ErrorState` com Tentar novamente, nunca um JSON vazio. Usado na aba Visualização do Engramind e nas contas do OpenCode.
+  `ErrorState` com Tentar novamente, nunca um JSON vazio. `controls` põe controles acima do bloco (ex.: a escolha dos
+  itens) e `empty` mostra um estado vazio no lugar do JSON, com Copiar desativado (OPE-257). Usado na aba Visualização do
+  Engramind, nas contas do OpenCode e nos agentes rotineiros.
+- **Importar em JSON** (`src/components/ui/json-import/`, extraído das contas do OpenCode na OPE-257): use estas peças em
+  todo Importar com revisão, sem copiar markup. `JsonImportDialogShell` (origem → skeleton → revisão com transição,
+  alerta de falha, confirmação e o rodapé Voltar/Cancelar/Ler/Importar), `JsonImportSourceStep` (Arquivo `.json` ou
+  Colar texto, erros por campo e o estado "arquivo sem itens", textos por props), `useJsonImportSource` (estado da
+  origem, leitura do arquivo e a geração que descarta leituras antigas), `ImportReviewList` + `ImportReviewSkeleton`
+  (lista rolável virtualizada com o cabeçalho), `ImportSummaryBar` (chips com `AnimatedNumber`, `IMPORT_CHIP_CLASSES`),
+  `ImportSelectionActions` ("Selecionar todas (N)"/"Limpar seleção") e `ImportConfirmBox` ("Entendo que…"). A leitura
+  pura do JSON (mensagens de sintaxe com linha/coluna e caminhos `agents[1].triggers[0].to`) fica em
+  `src/lib/json-import.ts`. Usado nas contas do OpenCode e nos agentes rotineiros.
 - **Envio de arquivos** (`FileDropzone`, `src/components/ui/file-dropzone.tsx`, OPE-237): arrastar e soltar ou escolher,
   com `accept`, `multiple` e os textos configuráveis (o `AttachmentDropzone` das tarefas é ele com os textos de anexos).
 - **Escolha com busca** (OPE-172, regra do projeto): filtro ou campo que escolhe numa lista de opções usa
-  o `SearchPicker` (`src/components/ui/search-picker.tsx`), com busca — nos filtros de lista, o
+  o `SearchPicker` (`src/components/ui/search-picker.tsx`; `defaultOpen` abre a lista ao montar, OPE-257), com busca — nos filtros de lista, o
   `CadastroSearchPicker` (`src/components/list`: fundo do card, resumo "Todos"/rótulo/"N itens", botão de
   limpar e seleção múltipla). Nunca `Select` cru nem multiselect sem busca. Exceção: escolha única numa
   lista pequena e fixa usa `OptionTabs`. A regra vale para o que for criado ou alterado; os filtros

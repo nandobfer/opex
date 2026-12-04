@@ -51,6 +51,8 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
   botão enviaria o formulário de fora e recarregaria a página) — salva por botão `type="button"`.
 - Lista com status (**Ativo**, **Pausado**, **Arquivado**) e o selo de provisionamento. Filtro padrão
   "Ativos e pausados"; o filtro **"Arquivados"** mostra os arquivados.
+- Barra da lista: **"Importar"** e **"Exportar"** (OPE-257, ver "Exportar e importar em JSON"), antes de "Novo agente
+  rotineiro", desativados com a lista carregando ou em erro.
 - Ações: **"Novo agente rotineiro"**, editar, **"Clonar"** (OPE-252, também nos arquivados; ver "Clonar"),
   **Pausar/Retomar**, **Arquivar/Desarquivar** (com confirmação) e **"Reprovisionar"**. O editor abre por `?agente=<id>` (ou `?agente=novo`), que é o
   destino do "Configurar" da página do agente.
@@ -174,6 +176,74 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
   são cadastrados (o `routine-agent-updated` do segredo relê o agente).
 - **O original não recebe escrita** (nem nome, estado, provisionamento ou auditoria). A auditoria `CRIAR` fica no
   clone, com `evento: "clonar"`, `origem: { id, nome }` e `segredosPendentes` (nomes).
+
+## Exportar e importar em JSON (OPE-257, `transfer.ts` + `server/transfer.ts`)
+
+Leva a configuração dos rotineiros entre ambientes/contas sem recriar cada agente no editor. Segue o padrão do
+Exportar/Importar das contas do OpenCode (OPE-237) e do JSON da Visualização do Engramind (OPE-142), com os componentes
+compartilhados de `src/components/ui/json-import/` e `JsonExportDialog`.
+
+- **Formato** (`opex-routine-agents`, versão 1, módulo puro `transfer.ts`; o MESMO schema na tela e na API):
+  `{ "$schema": "opex-routine-agents", "version": 1, "exportedAt": "<ISO>", "agents": [...] }`, até 200 agentes
+  (`ROUTINE_AGENTS_FILE_MAX`). `$schema`, `version` e `exportedAt` são opcionais, mas `$schema`/`version` diferentes são
+  recusados no próprio campo. Cada agente leva o que o Clonar copia: `name` (obrigatório, 2 a 80), `objective`,
+  `instructions`, `engine`, os blocos `opex` e `opencode` inteiros (provedor, modelo, variante, fallbacks, ferramentas,
+  MCPs, skills, `httpRequests`), `confirmIrreversible`, `limits`, `triggers` e `secretNames` (só os **nomes**). Campos
+  ausentes assumem o padrão do "Novo agente" (D5: basta nome e objetivo ou instruções); chave desconhecida é erro
+  ("Campo desconhecido"); as regras do editor (`routineAgentInputSchema`) valem com o caminho `agents[i].…`.
+- **MCPs do motor Opex pelo slug** (D3): o id do banco muda entre instâncias; o Exportar troca cada id pelo slug do MCP
+  (um MCP apagado sai) e o Importar troca o slug pelo id local (slug inexistente sai da lista, com aviso). Ferramentas
+  (`mcp_{slug}_{ferramenta}`), skills e MCPs do OpenCode no host entram como estão (D4).
+- **Nunca vão no arquivo**: valores de segredo, execuções, entradas, memórias, murais, token, pasta de trabalho,
+  provisionamento (canais extras e bloqueados, D1: os slugs têm o espaço de nomes da instância de origem), status,
+  slug e ids.
+- **Exportar** (botão na aba Rotineiros e no cabeçalho de `/agentes-rotineiros/[id]`, logo depois de "Clonar";
+  `RoutineExportDialog`): o diálogo abre com o `SearchPicker` de seleção múltipla já aberto, com **"Todos (N)"**
+  fixo no topo (marca todos os exportáveis; com todos marcados, limpa) e todos os agentes, arquivados com o selo
+  "Arquivado" e os sem nome (D8) bloqueados com a dica "Aguarde o nome do agente ser gerado". Da página do agente,
+  ele já vem marcado. Sem escolha, o estado vazio "Escolha os agentes" fica no lugar do JSON e Copiar fica desativado;
+  com escolha, o JSON acompanha (`POST /api/routine-agents/export` `{ ids }`, consulta fora de `routineKeys.all` e sem
+  cache), com **Copiar** e o aviso "Contém as instruções e os nomes dos segredos (os valores não vão no arquivo)".
+  Respostas: `{ json, count }`; 409 `ROUTINE_EXPORT_EMPTY` ("Nenhum agente para exportar") e 409
+  `ROUTINE_AGENT_NAME_PENDING` (agente sem nome). Os segredos são lidos com projeção de `name` (o valor nunca é lido).
+  Auditoria `EXECUTAR` em cada agente exportado (`{ operacao: "exportar", quantidade }`).
+- **Importar** (`RoutineImportDialog`): **Arquivo** (`.json`) ou **Colar texto**; o JSON é validado na tela
+  (`parseRoutineAgentsJson`), sem consultar o servidor: inválido lista os erros em pt-BR por caminho
+  (`agents[1].triggers[0].to`) e não grava nada; lista vazia mostra "Nenhum agente no arquivo". Em seguida, a
+  **prévia** (`POST /api/routine-agents/import/preview`, o arquivo; não grava) devolve por agente: situação **Novo**,
+  **Já existe** (nome usado no Opex, inclusive arquivado, sem diferenciar maiúsculas/acentos) ou **Repetido no
+  arquivo**; o **nome final**; o agente de mesmo nome e as diferenças (rótulos: objetivo, instruções, motor, modelo,
+  ferramentas, MCPs, skills, chamadas HTTP, confirmação, limites, gatilhos; vazio = "Igual ao existente"); motor e
+  modelo; quantos agendados serão desligados; se a URL do webhook muda; os segredos a preencher; e os avisos (MCP
+  inexistente, skill do Agente Opex inexistente, provedor não configurado neste Opex por `getAiProviderStatuses`, "O
+  modelo do OpenCode no host não é conferido na importação"). Os avisos não bloqueiam: o agente nasce pausado.
+- **Nome final** (D2, `planImportNames`): na ordem do arquivo, o nome livre fica e o já usado (no Opex ou num item
+  anterior do arquivo) ganha o próximo número livre (`nextCloneName`, "Garimpeiro" → "Garimpeiro 2"). Não depende da
+  seleção (marcar ou desmarcar não muda nomes); o card mostra "Será criado como **X**" e a gravação usa exatamente
+  esse nome. Agentes existentes nunca são sobrescritos.
+- **Revisão**: cards marcáveis (começam desmarcados), resumo com selecionados, novos, já existentes e repetidos,
+  "Selecionar todos"/"Limpar seleção" e lista virtualizada. Rodapé com o aviso "Isso cria N agentes pausados e inicia
+  o provisionamento de cada um no Engramind" e a confirmação explícita "Entendo que os agentes serão criados"; o botão
+  "Importar N agentes" só libera com seleção e confirmação.
+- **Gravação** (`POST /api/routine-agents/import` `{ total, exportedAt?, items: [{ key, name, agent }] }`, 201
+  `{ created, failed }`): só os marcados, na ordem do arquivo, pelo mesmo caminho do "Novo" e do Clonar
+  (`insertRoutineAgent`). Antes de gravar, confere que os nomes continuam livres e únicos entre si; senão 409
+  `ROUTINE_IMPORT_NAMES_CHANGED` sem criar nada, e a tela refaz a prévia sozinha mantendo a seleção. Falha no meio
+  (corrida) responde 409 `ROUTINE_IMPORT_PARTIAL` com os criados e as falhas (a tela refaz a prévia). Sucesso: toast
+  "N agentes importados: o provisionamento começou" (com 1, "Abrir" abre o editor do agente) e a lista volta para
+  "Ativos e pausados".
+- **Estado inicial** (mesma regra do Clonar): **Pausado**, com os gatilhos agendados desligados (`cloneTriggers`; o
+  webhook mantém o estado do arquivo e a pausa o recusa; a URL é a do agente novo). "Executar agora" fica liberado até
+  a primeira mudança de status feita pelo dono (`importedFrom.manualWhilePaused`, `isCloneManualHold`). Um "once" com
+  data passada entra desligado e continua assim. O provisionamento normal roda em seguida (agente, token, canais e o
+  subagente escolhe os extras do zero); cada agente dispara o próprio provisionamento, como no "Novo".
+- **Segredos**: `importedFrom` (`{ name, secretNames, exportedAt, at, manualWhilePaused }`) guarda o nome no arquivo e os
+  **nomes** dos segredos; o DTO traz `importedFrom: { name, manualWhilePaused }` e `missingSecrets`. O aviso
+  `RoutineMissingSecretsNotice` (com `origin: { kind: "import" }`) diz "Importado de um arquivo JSON. Os valores dos
+  segredos não vão no arquivo: cadastre, na aba Segredos, os que o agente usa." nos mesmos lugares do clone, com
+  "Preencher".
+- **Auditoria**: `CRIAR` em cada agente criado, com `evento: "importar"`, `origem: { arquivo: { quantidade, exportedAt },
+  item, nomeNoArquivo }` e `segredosPendentes` (nomes). Tempo real pelo `routine-agent-updated` de sempre.
 
 ## Nome e objetivo gerados (D8, `identity-plan.ts` + passo `identity`)
 
@@ -695,6 +765,8 @@ Roda só no Opex original (na prévia o agendador fica desligado).
   `POST .../provisioning` (`reprovision|retry`), `POST .../provisioning/channels` (OPE-143), `GET/POST .../runs`, `GET .../metrics`,
   `GET /api/routine-agents/metrics` (todos os agentes não arquivados, lista `/agentes-rotineiros`),
   `GET/POST .../clone` (OPE-252: prévia e criação do clone, 201 com o DTO; 409 `ROUTINE_AGENT_NAME_TAKEN`),
+  `POST /api/routine-agents/export`, `POST /api/routine-agents/import/preview` e `POST /api/routine-agents/import`
+  (OPE-257, ver "Exportar e importar em JSON"),
   `GET/POST .../entries`, `.../memories`, `GET /api/routine-agents/runs/[runId]` e
   `POST .../confirm|reject|cancel`, `GET/PUT /api/routine-agents/settings`,
   `GET /api/routine-agents/opencode-options`.
@@ -764,7 +836,7 @@ a ação confirmada pode ser destrutiva, então pede Confirmar/Cancelar no chat 
 ## Auditoria, logs e tempo real
 
 - `recordAudit` em `AgenteRotineiro` (criar, clonar — `CRIAR` no clone com `evento: "clonar"`, a origem e os nomes dos
-  segredos pendentes, OPE-252 —, editar — com as skills dos dois motores —, pausar/retomar, arquivar/desarquivar,
+  segredos pendentes, OPE-252 —, importar — `CRIAR` com `evento: "importar"` e exportar — `EXECUTAR`, OPE-257 —, editar — com as skills dos dois motores —, pausar/retomar, arquivar/desarquivar,
   provisionar/reprovisionar, remover/bloquear/desbloquear canal, entrada, skill removida do Agente Opex
   — D6) e `ExecucaoAgenteRotineiro` (disparar, confirmar, recusar,
   cancelar, concluir/erro/expirar). Logs Pino (`module: routine-agents`).

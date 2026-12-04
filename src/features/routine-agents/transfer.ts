@@ -241,7 +241,7 @@ export interface RoutineImportItemDto {
     /** Nome com que o agente será criado (D2). */
     finalName: string
     status: RoutineImportStatus
-    /** Agente do Opex com o mesmo nome (status `exists`). */
+    /** Agente do Opex com o mesmo nome (`exists`, ou `repeated` quando o nome também existe no Opex). */
     existing: { id: string; title: string; archived: boolean } | null
     engine: RoutineEngine
     /** "anthropic/claude-…" (Opex) ou o modelo do OpenCode no host. */
@@ -251,7 +251,7 @@ export interface RoutineImportItemDto {
     /** Tem gatilho de webhook (a URL muda: depende do id do agente novo). */
     webhook: boolean
     secretNames: string[]
-    /** Diferenças em relação ao agente de mesmo nome (`exists`); vazio = igual. */
+    /** Diferenças em relação ao agente de mesmo nome no Opex; vazio = igual (ou sem agente de mesmo nome). */
     changes: string[]
     /** Ajustes e conferências do ambiente (MCP inexistente, skill inexistente, provedor não configurado…). */
     warnings: string[]

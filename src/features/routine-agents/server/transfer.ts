@@ -124,7 +124,8 @@ export async function previewRoutineImport(file: RoutineAgentsFile): Promise<Rou
     const items = file.agents.map((agent, key): RoutineImportItemDto => {
         const { input, missing } = resolveMcps(fileAgentToInput(agent), idBySlug)
         const { status, finalName } = plan[key]!
-        const existingDoc = status === "exists" ? byKey.get(routineNameKey(agent.name)) : undefined
+        // O repetido no arquivo cujo nome também existe no Opex também mostra o agente de mesmo nome e as diferenças.
+        const existingDoc = byKey.get(routineNameKey(agent.name))
         const warnings: string[] = missing.map((slug) => `MCP "${slug}" não existe neste Opex: sai da lista`)
         if (input.engine === "opex") {
             for (const skill of input.opex.enabledSkills) if (!skills.has(skill)) warnings.push(`Skill do Agente Opex "${skill}" não existe neste Opex: instale em Integrações › Agentes › Agente Opex › Skills`)
