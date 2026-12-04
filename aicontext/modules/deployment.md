@@ -82,8 +82,15 @@ na `main` sem repeti-la, com dois jobs encadeados.
   do tsc (~3,6 GB, medido com `tsc --diagnostics`); o escopo é o mesmo, inclusive os tipos de rota que o
   build grava em `.next/types`. Fora do build da imagem (PR, `pnpm dev`) o `next build` continua checando
   os tipos normalmente.
-- Versões recém-publicadas do `next` entram em `minimumReleaseAgeExclude` no
-  `pnpm-workspace.yaml`: a política de idade mínima de release do pnpm bloquearia a atualização.
+- **TypeScript 7 e oxlint (OPE-258):** o pacote `typescript` é o 7.1 (compilador nativo em Go; o bin `tsc` chama o
+  binário do pacote `@typescript/typescript-<plataforma>`, estático, que roda no `node:22-alpine`). O passo separado do
+  Dockerfile continua (`RUN pnpm exec tsc --noEmit`), agora com o TS 7: localmente o `tsc --noEmit` caiu de ~38 s /
+  3,9 GB (TS 5.9.3) para ~5 s / 2,3 GB. O `next build` fora da imagem checa os tipos com o mesmo `tsc` 7
+  (`experimental.useTypeScriptCli`, padrão do Next 16.4). O lint é o oxlint (`pnpm lint`, `.oxlintrc.json`), que não
+  roda no build nem no CI.
+- Versões recém-publicadas do `next` e do `typescript` (com os pacotes `@typescript/typescript-*` da mesma versão)
+  entram em `minimumReleaseAgeExclude` no `pnpm-workspace.yaml`: a política de idade mínima de release do pnpm
+  bloquearia a atualização.
 
 ## Deploy no servidor
 

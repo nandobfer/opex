@@ -20,6 +20,7 @@ export const ADVERSARIAL_DENIED_COMMANDS = [
     "vitest*",
     "jest*",
     "eslint*",
+    "oxlint*",
     "prettier*",
     "biome*",
     "next *",
