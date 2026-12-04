@@ -168,7 +168,6 @@ export function RoutineAgentPage({ id }: { id: string }) {
                     <RoutineMuralTab
                         agentId={agent.id}
                         muralId={muralIdOfTab(aba)!}
-                        activeTab={aba}
                         chatDisabledReason={chatDisabledReason(agent)}
                         runDisabledReason={runDisabledReason(agent)}
                         onOpenChat={openChat}

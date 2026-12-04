@@ -108,7 +108,8 @@ turno da conversa; se a leitura falhar, a execução segue com um aviso.
   Enquanto há gravação pendente, a revisão vinda do tempo real espera.
 - **Erros do layout**: aviso discreto na aba ("O layout deste mural teve um erro: … O agente vê esse erro na próxima
   execução.") e relato em `POST .../errors` **só com a tela atual sendo a página deste agente e a aba aberta sendo a
-  deste mural** (`shouldReportMuralError`, regra de relato só na tela do recurso).
+  deste mural** (`shouldReportMuralError`, regra de relato só na tela do recurso). Rota e aba são lidas da URL na hora do
+  relato, não das props: o mural que continua montado na saída animada da aba ou depois de trocar de rota não relata.
 
 ## Tempo real
 

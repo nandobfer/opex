@@ -26,12 +26,11 @@ export interface MuralBridgeInput {
     agentId: string
     detail: MuralDetailDto
     data: MuralDataDto | undefined
-    activeTab: string
     /** Contêiner do iframe: de onde os tokens do tema são lidos. */
     containerRef: RefObject<HTMLElement | null>
 }
 
-export function useMuralBridge({ agentId, detail, data, activeTab, containerRef }: MuralBridgeInput) {
+export function useMuralBridge({ agentId, detail, data, containerRef }: MuralBridgeInput) {
     const queryClient = useQueryClient()
     const pathname = usePathname()
     const muralId = detail.id
@@ -89,7 +88,11 @@ export function useMuralBridge({ agentId, detail, data, activeTab, containerRef 
     const reportError = useCallback(
         (report: { kind: "error" | "unhandledrejection"; message: string; source?: string | null; line?: number | null; column?: number | null; stack?: string | null }) => {
             if (token) setLayoutError({ token, message: report.message })
-            if (!shouldReportMuralError({ pathname, agentId, activeTab, muralId })) return
+            // Rota e aba lidas na hora do relato (não das props): um mural que ainda está montado na saída animada da
+            // aba, ou depois de trocar de rota, não relata.
+            const location = typeof window === "undefined" ? null : window.location
+            const activeTab = location ? new URLSearchParams(location.search).get("aba") : null
+            if (!shouldReportMuralError({ pathname: location?.pathname ?? pathname, agentId, activeTab, muralId })) return
             void postMuralError(agentId, muralId, {
                 kind: report.kind,
                 message: report.message.slice(0, 1_000),
@@ -100,7 +103,7 @@ export function useMuralBridge({ agentId, detail, data, activeTab, containerRef 
                 layoutRevision: detail.layoutRevision,
             }).catch(() => undefined)
         },
-        [activeTab, agentId, detail.layoutRevision, muralId, pathname, token],
+        [agentId, detail.layoutRevision, muralId, pathname, token],
     )
 
     const handleUpdate = useCallback(

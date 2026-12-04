@@ -129,7 +129,7 @@ describe('abas dos murais na página do agente', () => {
 })
 
 describe('estados da aba do mural', () => {
-  const tab = () => render(wrap(<RoutineMuralTab agentId={AGENT} muralId={M1} activeTab={`mural-${M1}`} chatDisabledReason={null} runDisabledReason={null} onOpenChat={mocks.push} onGoOverview={mocks.replace} />))
+  const tab = () => render(wrap(<RoutineMuralTab agentId={AGENT} muralId={M1} chatDisabledReason={null} runDisabledReason={null} onOpenChat={mocks.push} onGoOverview={mocks.replace} />))
 
   it('carregando: skeleton com o cabeçalho e o corpo do card', () => {
     mocks.detailState = { isLoading: true, isError: false, error: null }
@@ -178,7 +178,7 @@ describe('estados da aba do mural', () => {
 describe('ponte com o iframe', () => {
   const mount = () => {
     client.setQueryData(routineKeys.muralData(AGENT, M1), { data: { colunas: [{ id: 'enviada', cards: [{ id: 'c1' }] }, { id: 'entrevista', cards: [] }] }, revision: 2 })
-    const view = render(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={client.getQueryData(routineKeys.muralData(AGENT, M1))} activeTab={`mural-${M1}`} />))
+    const view = render(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={client.getQueryData(routineKeys.muralData(AGENT, M1))} />))
     const frame = screen.getByTestId('mural-frame') as HTMLIFrameElement
     const token = /var TOKEN = "([^"]+)"/.exec(frame.getAttribute('srcdoc') ?? '')![1]!
     const target = frame.contentWindow!
@@ -223,6 +223,7 @@ describe('ponte com o iframe', () => {
   })
 
   it('erro do layout: aviso na aba e relato só com a tela e a aba deste mural', async () => {
+    window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}?aba=mural-${M1}`)
     const { fromFrame, view } = mount()
     fromFrame({ type: 'error', kind: 'error', message: 'x is not defined', line: 3, column: 2 })
     expect(screen.getByTestId('mural-error-notice').textContent).toContain('x is not defined')
@@ -230,12 +231,16 @@ describe('ponte com o iframe', () => {
     expect(mocks.postError).toHaveBeenCalledWith(AGENT, M1, expect.objectContaining({ message: 'x is not defined', line: 3, layoutRevision: 1 }))
     // Fora da tela do mural (rota trocada, componente ainda montado): nenhum relato.
     window.history.replaceState(null, '', '/tarefas')
-    view.rerender(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={undefined} activeTab={`mural-${M1}`} />))
+    view.rerender(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={undefined} />))
     fromFrame({ type: 'error', kind: 'error', message: 'outro erro', line: 1, column: 1 })
     expect(mocks.postError).toHaveBeenCalledTimes(1)
+    // Mesma página, mas a aba já é outra (o mural ainda montado na saída animada): nenhum relato.
+    window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}?aba=execucoes`)
+    fromFrame({ type: 'error', kind: 'error', message: 'na transição', line: 1, column: 1 })
+    expect(mocks.postError).toHaveBeenCalledTimes(1)
     // De volta à tela do mural, o relato legítimo volta a sair.
-    window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}`)
-    view.rerender(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={undefined} activeTab={`mural-${M1}`} />))
+    window.history.replaceState(null, '', `/agentes-rotineiros/${AGENT}?aba=mural-${M1}`)
+    view.rerender(wrap(<MuralFrame agentId={AGENT} detail={detail()} data={undefined} />))
     fromFrame({ type: 'error', kind: 'error', message: 'terceiro erro', line: 1, column: 1 })
     expect(mocks.postError).toHaveBeenCalledTimes(2)
   })

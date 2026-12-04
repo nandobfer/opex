@@ -13,10 +13,10 @@ import { useMuralBridge } from "./useMuralBridge"
  * maior entre a do conteúdo (informada pelo SDK) e a altura útil da tela (D5): só a página rola. Aparece com fade
  * quando o SDK avisa que está pronto (movimento reduzido respeitado).
  */
-export function MuralFrame({ agentId, detail, data, activeTab }: { agentId: string; detail: MuralDetailDto; data: MuralDataDto | undefined; activeTab: string }) {
+export function MuralFrame({ agentId, detail, data }: { agentId: string; detail: MuralDetailDto; data: MuralDataDto | undefined }) {
     const reduce = useReducedMotion()
     const { ref: bodyRef, height: fillHeight } = useFillViewportHeight<HTMLDivElement>(MURAL_MIN_HEIGHT_PX)
-    const { iframeRef, srcDoc, ready, contentHeight, layoutError, onLoad } = useMuralBridge({ agentId, detail, data, activeTab, containerRef: bodyRef })
+    const { iframeRef, srcDoc, ready, contentHeight, layoutError, onLoad } = useMuralBridge({ agentId, detail, data, containerRef: bodyRef })
     const minHeight = fillHeight ?? MURAL_MIN_HEIGHT_PX
     const height = Math.max(contentHeight ?? 0, minHeight)
     return (

@@ -16,7 +16,6 @@ import { MURAL_CARD } from "./mural-layout"
 interface RoutineMuralTabProps {
     agentId: string
     muralId: string
-    activeTab: string
     chatDisabledReason: string | null
     runDisabledReason: string | null
     onOpenChat: () => void
@@ -28,7 +27,7 @@ interface RoutineMuralTabProps {
  * mural isolado. Estados: skeleton com a mesma estrutura, erro com Tentar novamente, "Mural não encontrado" e o vazio
  * de quando o agente ainda não escreveu o layout.
  */
-export function RoutineMuralTab({ agentId, muralId, activeTab, chatDisabledReason, runDisabledReason, onOpenChat, onGoOverview }: RoutineMuralTabProps) {
+export function RoutineMuralTab({ agentId, muralId, chatDisabledReason, runDisabledReason, onOpenChat, onGoOverview }: RoutineMuralTabProps) {
     const detail = useRoutineMural(agentId, muralId)
     const data = useRoutineMuralData(agentId, muralId)
     if (detail.isLoading || (data.isLoading && !detail.isError)) return <RoutineMuralTabSkeleton />
@@ -70,7 +69,7 @@ export function RoutineMuralTab({ agentId, muralId, activeTab, chatDisabledReaso
                             <AvailabilityNotice reason={mural.cssWarning} />
                         </div>
                     )}
-                    <MuralFrame agentId={agentId} detail={mural} data={data.data} activeTab={activeTab} />
+                    <MuralFrame agentId={agentId} detail={mural} data={data.data} />
                 </>
             )}
         </Card>
