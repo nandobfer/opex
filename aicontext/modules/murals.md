@@ -62,7 +62,8 @@ ferramentas em `server/tools/murals.ts`, tela em `components/murals/`, modelo em
   auditoria **estrita** (`recordAuditStrict`, com id estável por renomeação: repetida, a chave duplicada conta como
   feita) e publicação **estrita** (`publishAppEventStrict`, lança se o Pusher falhar; a configuração é lida do banco sem esconder
   falha — se a leitura falhar, lança em vez de cair no ambiente, que pode não ter credenciais ou apontar para outro
-  Pusher —, resolvida com o mesmo cálculo da central e o evento é publicado com ESSA configuração; o ambiente só vale
+  Pusher —, resolvida com o mesmo cálculo da central e o evento é publicado com ESSA configuração, com requisição, resposta
+  HTTP ou falha registradas nos Logs da integração Pusher (`integrationDebug`); o ambiente só vale
   quando a leitura bem-sucedida assim determina); a pendência só é apagada com as
   duas concluídas e, se alguma falhar, a reserva é liberada. Enquanto sobrar pendência, a entrega se reagenda no
   próprio processo: a reservada por outro (ou por um processo que caiu) quando a reserva expira, a que falhou depois de

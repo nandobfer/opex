@@ -59,10 +59,20 @@ export async function publishToChannelsStrict(channels: string[], event: string,
     if (!options) return
     const { default: Pusher } = await import("pusher")
     const client = new Pusher(options)
+    // Como a fachada `pusher` da central: requisição, resposta HTTP ou falha nos Logs da integração Pusher.
+    const dbg = central.integrationDebug(PUSHER_INTEGRATION_ID)
     // Nome físico no espaço de nomes da instância (OPE-226). O Pusher aceita até 100 canais por trigger.
     const physical = channels.map(serverChannel)
     for (let i = 0; i < physical.length; i += 100) {
-        await client.trigger(physical.slice(i, i + 100), event, payload)
+        const channel = physical.slice(i, i + 100)
+        dbg.request(`trigger ${event}`, { channel })
+        try {
+            const response = await client.trigger(channel, event, payload)
+            dbg.response(`trigger ${event}: HTTP ${response.status}`, { channel })
+        } catch (error) {
+            dbg.error(`trigger ${event} falhou`, error, { channel })
+            throw error
+        }
     }
 }
 

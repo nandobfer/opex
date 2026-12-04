@@ -20,6 +20,8 @@ const io = vi.hoisted(() => ({
   configRead: 'ok' as 'ok' | 'failing' | 'absent',
   /** Credenciais do ambiente (fallback da central): um Pusher válido e DIFERENTE do Soketi do banco, ou nada. */
   env: null as Record<string, string> | null,
+  /** O que foi para os Logs da integração Pusher (`integrationDebug`). */
+  debug: [] as { kind: string; integration: string; message: string }[],
 }))
 
 vi.mock('@/lib/db/models/RoutineMural', () => ({ RoutineMural: {}, RoutineMuralError: {}, RoutineMuralSlot: {} }))
@@ -40,6 +42,7 @@ vi.mock('pusher', () => ({
       trigger: async (channels: string[], event: string, payload: unknown) => {
         if (io.pusherFails) throw new Error('Pusher indisponível')
         io.triggers.push({ appId: options.appId, channels, event, payload })
+        return { status: 200 }
       },
     }
   }),
@@ -55,6 +58,11 @@ vi.mock('@nandobfer/integracoes/server', () => ({
   },
   requireDefinition: async (id: string) => ({ id }),
   buildResolvedIntegration: (_def: unknown, stored: { values: Record<string, string> } | null) => ({ values: stored ? stored.values : (io.env ?? {}) }),
+  integrationDebug: (integration: string) => ({
+    request: (message: string) => void io.debug.push({ kind: 'request', integration, message }),
+    response: (message: string) => void io.debug.push({ kind: 'response', integration, message }),
+    error: (message: string) => void io.debug.push({ kind: 'error', integration, message }),
+  }),
 }))
 vi.mock('@/lib/pusher/server-namespace', () => ({ serverChannel: (name: string) => name }))
 
@@ -76,6 +84,7 @@ beforeEach(() => {
   io.pusherFails = false
   io.configRead = 'ok'
   io.env = null
+  io.debug = []
 })
 
 describe('entrega padrão da renomeação', () => {
@@ -93,11 +102,22 @@ describe('entrega padrão da renomeação', () => {
     expect((await deliverPendingRenames(deps)).delivered).toBe(0)
     expect(io.audits).toHaveLength(1)
     expect(murals.docs[0]!.pendingRename).toMatchObject({ claimedAt: null })
+    // A falha aparece nos Logs do Pusher.
+    expect(io.debug).toEqual([
+      { kind: 'request', integration: 'pusher', message: 'trigger routine-mural-updated' },
+      { kind: 'error', integration: 'pusher', message: 'trigger routine-mural-updated falhou' },
+    ])
+    io.debug = []
     io.pusherFails = false
     expect((await deliverPendingRenames(deps)).delivered).toBe(1)
     expect(io.audits).toHaveLength(1)
     expect(io.audits[0]).toMatchObject({ _id: renameAuditId({ id: ID, revision: 4 }), entidade: 'MuralAgenteRotineiro', entidadeId: ID, dadosAnteriores: { nome: 'quadro' }, dadosNovos: { nome: 'quadro (2)', ator: 'opex:migracao' } })
     expect(io.triggers).toEqual([{ appId: 'soketi-app', channels: ['private-app'], event: 'routine-mural-updated', payload: { id: ID, revision: 4, part: 'meta' } }])
+    // A requisição e a resposta HTTP aparecem nos Logs do Pusher.
+    expect(io.debug).toEqual([
+      { kind: 'request', integration: 'pusher', message: 'trigger routine-mural-updated' },
+      { kind: 'response', integration: 'pusher', message: 'trigger routine-mural-updated: HTTP 200' },
+    ])
     expect(murals.docs[0]).not.toHaveProperty('pendingRename')
   })
 
