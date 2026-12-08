@@ -3,7 +3,7 @@ import { ADVERSARIAL_SESSION_PERMISSIONS, decidePermission, isDeniedCommand } fr
 
 describe('política de permissões do agente adversário', () => {
   it('nega testes, build, typecheck, lint, instalação e escrita no git', () => {
-    for (const command of ['pnpm test', 'npx vitest run a.test.ts', 'tsc --noEmit', 'eslint src', 'npm install', 'docker compose up', 'git commit -m x', 'git push', 'rm -rf src', 'cd app && pnpm run build', 'NODE_ENV=test vitest']) {
+    for (const command of ['pnpm test', 'npx vitest run a.test.ts', 'tsc --noEmit', 'eslint src', 'oxlint src', 'pnpm lint', 'npm install', 'docker compose up', 'git commit -m x', 'git push', 'rm -rf src', 'cd app && pnpm run build', 'NODE_ENV=test vitest']) {
       expect(isDeniedCommand(command), command).toBe(true)
     }
   })

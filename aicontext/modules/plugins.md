@@ -432,7 +432,8 @@ O fluxo da mesa está em `agentic-dev.md`, "Mesa Plugin (OPE-172)".
 `side`): plugins seguem a mesma regra do app ("Qual padrão usar para cada tipo de conteúdo" em
 `use-para-atualizar-tema-e-componentes-ui.md`) e não abrem gavetas laterais. Nenhum plugin publicado usava o `Sheet`.
 
-Fica fora do `tsconfig` e do ESLint do app.
+Fica fora do `tsconfig` e do lint (oxlint) do app. O `package.json` do ambiente local (`plugin-sdk/template`) usa o
+mesmo TypeScript 7 do app (`typescript@^7.1.1-rc`, OPE-258) para o `npx tsc --noEmit` da pasta do plugin.
 
 ## Testes
 

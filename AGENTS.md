@@ -58,7 +58,7 @@ sem pedido explícito.
 - Operações relevantes preservam auditoria (`recordAudit`) e logging estruturado (Pino).
 - Mensagens para usuário, erros acionáveis e estados vazios devem estar em pt-BR.
 - Nunca execute comandos de build (`pnpm build`, `pnpm run build`, `next build` ou equivalentes)
-  sem solicitação explícita do usuário. Valide normalmente com TypeScript, ESLint e Vitest.
+  sem solicitação explícita do usuário. Valide normalmente com TypeScript (`npx tsc --noEmit`), oxlint (`pnpm lint`) e Vitest.
 - **Nunca execute a suíte completa de testes sem solicitação explícita do usuário.** Ao
   desenvolver, execute apenas os testes específicos do código afetado, selecionando explicitamente
   os arquivos e/ou casos pertinentes; não rode comandos de testes sem filtro.
@@ -371,10 +371,14 @@ Não considere a tarefa concluída se qualquer etapa foi pulada.
 
 - Aplicação: app Next.js único, gerenciado com pnpm
 - Framework: Next.js 16 + React 19
-- Linguagem: TypeScript 5 em modo strict
+- Linguagem: TypeScript 7 (compilador nativo, `tsc` do pacote `typescript`) em modo strict
+- Lint: oxlint (`.oxlintrc.json`, port do `eslint-config-next` core-web-vitals + typescript; OPE-258). Sem
+  ESLint nem typescript-eslint: os comentários `eslint-disable-*` existentes continuam valendo no oxlint. Ficaram sem
+  equivalente `react/no-deprecated`, `react-hooks/config`, `react-hooks/gating` e
+  `@next/next/no-location-assign-relative-destination` (lista no topo do `.oxlintrc.json`)
 - UI: Tailwind CSS 4 + Shadcn/ui + Radix, tema escuro fixo (primária `#8000FF`). O Radix vem só do pacote único
   `radix-ui` (`import { Dialog as DialogPrimitive } from "radix-ui"`), o mesmo da lib de integrações; importar
-  `@radix-ui/*` é barrado pelo ESLint (OPE-233: duas cópias do Radix não se enxergam)
+  `@radix-ui/*` é barrado pelo oxlint (OPE-233: duas cópias do Radix não se enxergam)
 - Auth: login do dono (`ADMIN_USER`/`ADMIN_EMAIL`/`ADMIN_PASSWORD`) e usuários de cliente (scrypt),
 sessão em cookie assinado com `kind` (`admin`/`client`), guarda em `src/middleware.ts` e papéis finos
 no servidor Node (`src/features/auth/server/context.ts`); API pública por token de sistema

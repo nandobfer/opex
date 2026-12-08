@@ -7,7 +7,7 @@
     "dev": "next dev --turbo",
     "build": "next build --webpack",
     "start": "next start",
-    "lint": "eslint",
+    "lint": "oxlint",
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
@@ -90,12 +90,11 @@
     "@types/react-dom": "^19",
     "@types/ssh2": "^1.15.6",
     "@vitest/coverage-v8": "^5.0.5",
-    "eslint": "^9",
-    "eslint-config-next": "16.4.5",
     "happy-dom": "^21.0.4",
     "jsdom": "^29.1.1",
+    "oxlint": "^1.96.0",
     "tsx": "^4.23.15",
-    "typescript": "^5",
+    "typescript": "^7.1.1-rc",
     "vite": "^7.3.7",
     "vitest": "^5.0.5"
   }

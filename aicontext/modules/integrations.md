@@ -139,7 +139,7 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   tem todas as capacidades (`FULL_CAPABILITIES`). O campo privado próprio do Opex (`SecretValueInput` de
   `src/components/ui/secret-value-input.tsx`, MCPs do Agente Opex e Engramind) não tem Visualizar.
 - **Uma cópia só do Radix** (OPE-233): a lib usa o pacote `radix-ui` (dependência de par, lib ≥ 0.6.0) e o Opex
-  também importa só dele (`src/components/ui/*` e os demais), nunca de `@radix-ui/*` (barrado pelo ESLint). Duas
+  também importa só dele (`src/components/ui/*` e os demais), nunca de `@radix-ui/*` (barrado pelo oxlint, `no-restricted-imports` do `.oxlintrc.json`). Duas
   cópias não se enxergam: um `Dialog` modal do Opex punha `pointer-events: none` no `body` e prendia o foco, e o
   popover da lib (busca de modelo no editor do agente rotineiro) ficava sem clique, hover nem foco. A
   `@engramind/client` declara `@radix-ui/react-*` soltos; os `overrides` do `pnpm-workspace.yaml` fixam as mesmas
