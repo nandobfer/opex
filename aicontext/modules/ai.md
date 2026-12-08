@@ -13,6 +13,9 @@ Desde a OPE-230 (lib `@nandobfer/integracoes` **0.8.0**, correções da exclusã
   customizados são filhos (`parent: "ai_providers"`), com página em `/integracoes/provedores-ia/<provedor>`. As
   rotinas de custo (`fx-ptax-daily`, `ai-subscription-days`, `opencode-go-usage-refresh`,
   `command-code-usage-refresh`) ficam neste hub, **com os mesmos ids** (o estado `cron_job_states` é por `jobId`).
+  Desde a OPE-263 (lib **0.27.0**) a página tem abas: **Provedores** (padrão, a lista), **Cotação do dólar**
+  (`?aba=cotacao-dolar`, integração `fx_ptax`) e **Preços de modelos** (`?aba=precos-modelos`, `models_dev`) — ver
+  `modules/integrations.md`, "Custos de IA: PTAX e models.dev".
 - **Agentes** (`ai`, `/integracoes/ia`, antes "Inteligência Artificial"): só as abas dos agentes (a primeira, Opex, é a
   padrão) e o atalho "Provedores de IA". O teste do hub confere a disponibilidade das features ligadas
   (`src/features/ai/server/agents-hub.ts`, sobre `aiAgentsTester` da lib).
@@ -639,8 +642,12 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
   `/integracoes/provedores-ia/<provedor>`. Tudo é atendido pela página catch-all
   `app/(app)/integracoes/[[...slug]]/page.tsx` (registro da central: provedor desconhecido = 404; `/integracoes/<id>`
   e os caminhos legados redirecionam, mantendo a query). O voltar da página do provedor leva a "Provedores de IA".
-- "Provedores de IA": lista com status, "Não configurado", Testar, link para a página e **Adicionar provedor
-  customizado** (sem card Geral).
+- "Provedores de IA" (`?aba=`, `AiProvidersHubForm`): aba **Provedores** (padrão) com a lista (status, "Não
+  configurado", Testar, link para a página e **Adicionar provedor customizado**, sem card Geral; as integrações
+  hospedadas não entram na lista) e as abas **Cotação do dólar** e **Preços de modelos** (OPE-263), cada uma com o
+  editor da integração hospedada (`HostedIntegrationPanel`: resumo com status e "Testar conexão", campo público,
+  Desfazer/Salvar). Trocar de aba com alterações pede descarte; nessas abas o botão de logs do título mostra os logs da
+  integração da aba ("Logs · <nome>", coluna ao lado no `xl`, janela abaixo).
 - "Agentes" (`?aba=`, `AiEditorForm`): **uma aba por agente** (a primeira, Opex, é a padrão) e o atalho "Provedores de
   IA"; `?aba=provedores` leva a `/integracoes/provedores-ia`. As abas seguem a ordem do fluxo de
   trabalho e com o nome **sem a palavra "Agente"** — a mesma ordem, os mesmos nomes e os mesmos ícones

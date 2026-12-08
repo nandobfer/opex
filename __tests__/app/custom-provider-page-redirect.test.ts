@@ -60,3 +60,21 @@ describe('página catch-all: id de provedor customizado na raiz (OPE-250, runtim
     expect(mocks.redirect).not.toHaveBeenCalled()
   })
 })
+
+describe('página catch-all: Cotação do dólar e Preços de modelos como abas de Provedores de IA (OPE-263)', () => {
+  it.each([
+    [['fx_ptax'], '/integracoes/provedores-ia?aba=cotacao-dolar'],
+    [['fx_ptax', 'qualquer'], '/integracoes/provedores-ia?aba=cotacao-dolar'],
+    [['models_dev'], '/integracoes/provedores-ia?aba=precos-modelos'],
+  ])('/integracoes/%s redireciona para %s', async (slug, to) => {
+    await expect(open(slug)).rejects.toThrow(new RegExp(`^NEXT_REDIRECT ${to.replace(/[?]/g, '\\?')}$`))
+  })
+
+  it('a query recebida é preservada e a aba do destino vale', async () => {
+    await expect(open(['fx_ptax'], { aba: 'outra', origem: 'x' })).rejects.toThrow(/^NEXT_REDIRECT \/integracoes\/provedores-ia\?aba=cotacao-dolar&origem=x$/)
+  })
+
+  it('os redirecionamentos dos provedores (ia/<provedor>) seguem com a query', async () => {
+    await expect(open(['ia', 'gemini'], { aba: 'consumo' })).rejects.toThrow(/^NEXT_REDIRECT \/integracoes\/provedores-ia\/gemini\?aba=consumo$/)
+  })
+})
