@@ -635,7 +635,7 @@ pendências do Engramind. Detalhes em `modules/evolution-api.md` e `modules/secr
 Duas integrações públicas, sem credencial (externo, sem `env`), usadas pelo custo de tabela e pelo custo efetivo dos
 agentes rotineiros (`modules/ai.md`, "Plano de cobrança" e "Custo de tabela").
 
-**Abas de "Provedores de IA" (OPE-263, lib 0.27.1):** o Opex registra as duas com
+**Abas de "Provedores de IA" (OPE-263, lib 0.27.2):** o Opex registra as duas com
 `aiCostIntegrations({ inProvidersHub: true })`. Elas são integrações **hospedadas** (`parent: "ai_providers"` +
 `hostTab`): não aparecem na lista de `/integracoes` nem na lista de provedores e viram as abas **Cotação do dólar**
 (`/integracoes/provedores-ia?aba=cotacao-dolar`) e **Preços de modelos** (`?aba=precos-modelos`). Cada aba tem o

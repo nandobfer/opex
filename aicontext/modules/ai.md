@@ -647,7 +647,7 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
   hospedadas não entram na lista) e as abas **Cotação do dólar** e **Preços de modelos** (OPE-263), cada uma com o
   editor da integração hospedada (`HostedIntegrationPanel`: resumo com status e "Testar conexão", Documentação da API
   com o explorador, campo público, Desfazer/Salvar). Trocar de aba com alterações pede descarte; com uma gravação em
-  andamento, a troca espera ela terminar ("Aguarde o salvamento terminar para trocar de aba."). Nessas abas o botão de
+  andamento, a troca (e um descarte já aberto) espera ela terminar ("Aguarde o salvamento terminar para trocar de aba."). Nessas abas o botão de
   logs do título mostra os logs da integração da aba ("Logs · <nome>", coluna ao lado no `xl`, janela abaixo).
 - "Agentes" (`?aba=`, `AiEditorForm`): **uma aba por agente** (a primeira, Opex, é a padrão) e o atalho "Provedores de
   IA"; `?aba=provedores` leva a `/integracoes/provedores-ia`. As abas seguem a ordem do fluxo de
