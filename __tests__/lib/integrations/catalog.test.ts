@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ATTACHMENT_CLEANUP_JOB_ID, BUILDER_MACHINE_CLEANUP_JOB_ID, OPEX_FILES_CLEANUP_JOB_ID, OPENCODE_QUOTA_JOB_ID, HOST_METRICS_JOB_ID, OPENCODE_ACCOUNTS_JOB_ID, DEFAULT_CRON_JOBS, TASK_TAGS_CONCLUDED_JOB_ID, cronJobIntegration } from "@/features/integrations/registry/jobs"
 import { HEALTH_CHECK_JOB_ID, defaultSwaggerUrl, isCardManagedField } from "@nandobfer/integracoes"
-import { IN_DEVELOPMENT_INTEGRATIONS, INTEGRATIONS, INTEGRATIONS_BASE_PATH, INTEGRATION_IDS, getInDevelopmentIntegration, getIntegrationDef, hasCustomIntegrationPath, integrationPath, isIntegrationId } from "@/features/integrations/registry/definitions"
+import { IN_DEVELOPMENT_INTEGRATIONS, INTEGRATIONS, INTEGRATIONS_BASE_PATH, INTEGRATION_IDS, getInDevelopmentIntegration, getIntegrationDef, hasCustomIntegrationPath, integrationPath, integrationsRegistry, isIntegrationId } from "@/features/integrations/registry/definitions"
 
 describe('catálogo de integrações', () => {
   it('traz exatamente as integrações ativas', () => {
@@ -10,6 +10,16 @@ describe('catálogo de integrações', () => {
     expect(INTEGRATIONS.map((def) => def.id)).toEqual(ids)
     expect(isIntegrationId('pusher')).toBe(true)
     expect(isIntegrationId('whatsapp_orchestrator')).toBe(false)
+  })
+
+  it('Cotação do dólar e Preços de modelos são abas de Provedores de IA: fora da lista principal, mesmos ids (OPE-263)', () => {
+    const registry = integrationsRegistry
+    expect(registry.topLevel().map((def) => def.id)).not.toContain('fx_ptax')
+    expect(registry.topLevel().map((def) => def.id)).not.toContain('models_dev')
+    expect(getIntegrationDef('fx_ptax')).toMatchObject({ parent: 'ai_providers', hostTab: 'cotacao-dolar', publicFields: [expect.objectContaining({ key: 'baseUrl' })] })
+    expect(getIntegrationDef('models_dev')).toMatchObject({ parent: 'ai_providers', hostTab: 'precos-modelos', publicFields: [expect.objectContaining({ key: 'apiUrl' })] })
+    expect(integrationPath('fx_ptax')).toBe('/integracoes/provedores-ia?aba=cotacao-dolar')
+    expect(registry.cronJobs().map((item) => item.job.id)).toContain('fx-ptax-daily')
   })
 
   it('Builder Machine: ativada pelo campo "Integração ativa" (nasce desligada), chave privada só pelo card, sem .env', () => {
@@ -126,6 +136,9 @@ describe('catálogo de integrações', () => {
       ['ai_command_code', 'ai_providers'],
       ['ai_jev', 'ai_providers'],
       ['ai_vercel_gateway', 'ai_providers'],
+      // Abas hospedadas de Provedores de IA (OPE-263).
+      ['fx_ptax', 'ai_providers'],
+      ['models_dev', 'ai_providers'],
     ])
     for (const id of ['ai_providers', 'ai', 'ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'ai_vercel_gateway'] as const) {
       const def = getIntegrationDef(id)

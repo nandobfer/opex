@@ -192,7 +192,8 @@ export const OPEX_INTEGRATIONS: readonly IntegrationDefinition[] = [
     smtpIntegration({ fromPlaceholder: "Opex <nao-responda@exemplo.com>" }),
     storageS3Integration(),
     ...opexIntegrations.slice(1),
-    ...aiCostIntegrations(),
+    // Cotação do dólar e Preços de modelos como abas de "Provedores de IA" (OPE-263).
+    ...aiCostIntegrations({ inProvidersHub: true }),
     gotenberg,
     googleDrive,
 ]

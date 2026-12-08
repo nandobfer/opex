@@ -83,7 +83,11 @@ describe('listIntegrations', () => {
     expect(items.map((item) => item.id)).toEqual(['pusher', 'internal_api', 'crons', 'github', 'ai_providers', 'ai', 'ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'ai_vercel_gateway', 'orcamentos', 'smtp', 'storage_s3', 'builder_machine', 'engramind', 'evolution-api', 'fx_ptax', 'models_dev', 'gotenberg'])
     // Builder Machine aparece sempre (mesmo desativada), para poder ser ativada.
     // Provedores de IA são filhos do hub "Provedores de IA" (OPE-230; fora da lista principal na tela); "Agentes" não tem filhos.
-    expect(items.filter((item) => item.parent === 'ai_providers').map((item) => item.id)).toEqual(['ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'ai_vercel_gateway'])
+    expect(items.filter((item) => item.parent === 'ai_providers' && !item.hostTab).map((item) => item.id)).toEqual(['ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'ai_vercel_gateway'])
+    // Cotação do dólar e Preços de modelos são abas de "Provedores de IA" (OPE-263): fora da lista principal, com o link da aba.
+    expect(items.find((item) => item.id === 'fx_ptax')).toMatchObject({ parent: 'ai_providers', hostTab: 'cotacao-dolar', path: '/integracoes/provedores-ia?aba=cotacao-dolar' })
+    expect(items.find((item) => item.id === 'models_dev')).toMatchObject({ parent: 'ai_providers', hostTab: 'precos-modelos', path: '/integracoes/provedores-ia?aba=precos-modelos' })
+    expect(items.filter((item) => !item.parent).map((item) => item.id)).not.toEqual(expect.arrayContaining(['fx_ptax']))
     expect(items.filter((item) => item.parent === 'ai')).toEqual([])
     expect(items.find((item) => item.id === 'ai_gemini')?.configured).toBe(false)
     for (const item of items) {

@@ -50,9 +50,18 @@ async function dynamicIntegrationUrl(slug: string[], query: Record<string, strin
     return withQuery(base, tab === tabs[0] ? others : { [INTEGRATION_TAB_PARAM]: tab, ...others })
 }
 
-function withQuery(path: string, query: Record<string, string | string[] | undefined>): string {
-    const search = new URLSearchParams()
-    for (const [key, value] of Object.entries(query)) for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) search.append(key, item)
+/**
+ * Destino com a query recebida. O destino pode já trazer a própria query (ex.: a aba de uma integração hospedada,
+ * `provedores-ia?aba=cotacao-dolar`, OPE-263): as duas são mescladas e as chaves do destino valem.
+ */
+function withQuery(target: string, query: Record<string, string | string[] | undefined>): string {
+    const [path = "", own = ""] = target.split("?", 2)
+    const fixed = new URLSearchParams(own)
+    const search = new URLSearchParams(fixed)
+    for (const [key, value] of Object.entries(query)) {
+        if (fixed.has(key)) continue
+        for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) search.append(key, item)
+    }
     const text = search.toString()
     return text ? `${path}?${text}` : path
 }
