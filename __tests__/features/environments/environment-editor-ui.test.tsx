@@ -482,9 +482,10 @@ describe('OPE-242: Servidor e SSH', () => {
     await act(async () => fireEvent.change(document.getElementById('server-username')!, { target: { value: 'deploy' } }))
     await act(async () => fireEvent.change(document.getElementById('server-private-key')!, { target: { value: ED25519_PRIVATE } }))
     await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'Criar servidor' })))
-    await waitFor(() => expect(mocks.saveServer).toHaveBeenCalled(), SLOW)
+    // Sob a carga dos shards paralelos do CI o envio do formulário passou de 5 s (falha intermitente, não de regra).
+    await waitFor(() => expect(mocks.saveServer).toHaveBeenCalled(), { timeout: 12_000 })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), SLOW)
     expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('Loja Nova')
     expect(section().getByTestId('server-summary').textContent).toContain('Homologação')
-  }, 15_000)
+  }, 30_000)
 })
