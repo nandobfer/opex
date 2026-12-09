@@ -1039,3 +1039,61 @@ describe('serviços do compose no deploy (OPE-211)', () => {
     expect(JSON.stringify(audit)).not.toContain('segredo-a')
   })
 })
+
+describe('OPE-265 (revisão da v2, F3): reserva entre processos das ações no host e do início do deploy', () => {
+  const ENV_DEPLOYED = { buildOn: 'server', runOn: 'server' }
+
+  it('Derrubar parado depois da conferência: um deploy iniciado por outro executor (sem o busy deste processo) é recusado e nada é criado', async () => {
+    const env = await createEnvironment(input(), 'local')
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })
+    const base = host()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let reached!: () => void
+    const atDown = new Promise<void>((resolve) => (reached = resolve))
+    const paused = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => {
+      if (command.includes(' down --remove-orphans')) {
+        reached()
+        await gate
+      }
+      return base.run(command, timeout, opts)
+    })
+    const down = runEnvironmentAction(String(env._id), { action: 'down' }, 'local', paused)
+    await atDown
+    // Outro processo: executor próprio e o busy() deste processo livre (a ação não usa o busy).
+    const other = host()
+    await expect(startDeploy(String(env._id), 'local', { kind: 'deploy', run: other.run, wait: true })).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    expect(deploys.docs).toHaveLength(0)
+    expect(other.calls.some((command) => command.includes(' build') || command.includes('up -d'))).toBe(false)
+    release()
+    await down
+    // Concluído, a reserva sai e o deploy segue.
+    expect(envs.docs[0]!.actionLock).toBeNull()
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', run: other.run, wait: true })
+    expect(deploys.docs[0]).toMatchObject({ status: 'success' })
+  })
+
+  it('deploy em andamento gravado por outro processo (ou à espera de retomada): Derrubar, Levantar e Reiniciar recusam sem rodar o comando', async () => {
+    const env = await createEnvironment(input(), 'local')
+    const running = await deploys.create({ environmentId: String(env._id), status: 'running', startedAt: new Date() })
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED, lastDeployId: String(running._id) } })
+    const { run, calls } = host()
+    for (const action of ['down', 'up', 'restart'] as const) {
+      await expect(runEnvironmentAction(String(env._id), { action }, 'local', run)).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    }
+    expect(calls.some((command) => /down --remove-orphans|up -d|restart/.test(command))).toBe(false)
+    expect(envs.docs[0]!.actionLock).toBeNull()
+  })
+
+  it('reserva de outro processo ainda válida recusa a ação; vencida (o processo morreu) é tomada', async () => {
+    const env = await createEnvironment(input(), 'local')
+    const future = new Date(Date.now() + 60_000)
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED, actionLock: { owner: 'outro', kind: 'action', until: future } } })
+    const { run } = host()
+    await expect(runEnvironmentAction(String(env._id), { action: 'down' }, 'local', run)).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    expect(envs.docs[0]!.actionLock).toMatchObject({ owner: 'outro' })
+    await envs.updateOne({ _id: env._id }, { $set: { actionLock: { owner: 'outro', kind: 'action', until: new Date(Date.now() - 1000) } } })
+    await runEnvironmentAction(String(env._id), { action: 'down' }, 'local', run)
+    expect(envs.docs[0]!.actionLock).toBeNull()
+  })
+})

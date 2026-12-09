@@ -54,6 +54,8 @@ export interface IEnvironment {
     serverId?: string | null
     /** Central em servidor remoto (OPE-242): transferir o código pelo Opex (padrão) ou clonar no servidor. */
     codeDelivery?: CodeDelivery | null
+    /** Reserva entre processos de uma ação no host ou do início de um deploy (OPE-265, `server/action-lock.ts`). */
+    actionLock?: { owner: string; kind: "action" | "deploy"; until: Date } | null
     createdAt: Date
     updatedAt: Date
 }
@@ -236,6 +238,7 @@ const environmentSchema = new Schema<IEnvironment>(
         lastDeployId: { type: String, default: null },
         serverId: { type: String, default: undefined },
         codeDelivery: { type: String, default: undefined },
+        actionLock: { type: Schema.Types.Mixed, default: null },
         createdAt: { type: Date, default: () => new Date() },
         updatedAt: { type: Date, default: () => new Date() },
     },

@@ -61,6 +61,7 @@ import { environmentLimitsOf, limitsForService, limitsText, unknownLimitServices
 import { DEFAULT_CODE_DELIVERY, REMOTE_PLACEMENT_PROBLEM, type CodeDelivery, type ComposeOverrides, type EnvironmentActionInput, type EnvironmentLimits, type EnvironmentsSettings, type Machine, type OriginCleanup } from "../schemas"
 import type { DeployKind } from "../types"
 import { emitDeploy, openDeployChannel } from "./hub"
+import { claimEnvironmentLock, hasRunningDeploy, releaseEnvironmentLock } from "./action-lock"
 import { Environment, EnvironmentDeploy, type DeployCheckpoint, type IEnvironment, type IEnvironmentDeploy } from "./models"
 import { pendingIdOf } from "./unclaimed-volumes"
 import { currentComposeRevision, deleteComposeRevisions, markComposeDeployed } from "./compose-revisions"
@@ -104,6 +105,8 @@ export const MANAGED_BUILD_UNSUPPORTED = "Compose gerenciado não tem código-fo
 export const MANAGED_COMPOSE_MISSING = "O ambiente não tem compose: escreva-o em Compose e implante de novo"
 
 export const INTERRUPTED_BEFORE_EXECUTION = "O deploy foi interrompido antes de subir (o app reiniciou). Tente de novo."
+/** Outra ação no host (ou o início de um deploy) segura a reserva do ambiente, em qualquer processo (OPE-265). */
+export const ENVIRONMENT_ACTION_RUNNING = "Há uma ação deste ambiente em andamento. Tente de novo em instantes."
 
 interface DeployContext {
     deployId: string
@@ -684,6 +687,10 @@ export async function startDeploy(id: string, actorId: string, input: StartDeplo
     const transfers = dest.remote && env.source.kind === "central" && (env.codeDelivery ?? DEFAULT_CODE_DELIVERY) === "transfer"
     const opexPinned = transfers ? await pinServerRunner({ remote: false, id: null, run: runners.forServer(null) }) : null
     if (busy().has(id)) throw new DomainError(409, "Já há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
+    // Reserva entre processos (OPE-265) enquanto o registro `running` nasce: uma ação no host em outro processo (Derrubar
+    // no meio) recusa este deploy; depois, o próprio registro bloqueia as ações.
+    const lock = await claimEnvironmentLock(id, "deploy")
+    if (!lock) throw new DomainError(409, ENVIRONMENT_ACTION_RUNNING, "ENVIRONMENT_BUSY")
     busy().add(id)
     // Só a central implanta outra ref (adotado refaz o build da pasta; gerenciado grava a revisão vigente).
     const ref = env.source.kind === "central" ? input.ref || null : null
@@ -725,6 +732,8 @@ export async function startDeploy(id: string, actorId: string, input: StartDeplo
     } catch (error) {
         busy().delete(id)
         throw error
+    } finally {
+        await releaseEnvironmentLock(id, lock)
     }
     const servers: DeployServers = { dest: { ...dest, run: pinned.run }, origin: origin && originPinned ? { ...origin, run: originPinned.run } : null, originCleanup, originFrom: retire?.runOn ?? null, runners, ...(opexPinned ? { opexRun: opexPinned.run, transfer: { source: opexPinned.target ?? null, dest: pinned.target ?? null } } : {}) }
     const job = executeDeploy(env, deployId, ref, input.kind, servers).finally(() => busy().delete(id))
@@ -1030,6 +1039,21 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
     }
     const env = await loadEnvironment(id)
     if (busy().has(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
+    // Levantar/Derrubar/Reiniciar (OPE-265): a reserva entre processos e, com ela, o deploy em andamento relido do banco (de
+    // qualquer processo ou à espera de retomada). Os logs só leem e não reservam.
+    if (input.action === "logs") return hostAction(env, id, input, actorId, run, options)
+    const lock = await claimEnvironmentLock(id, "action")
+    if (!lock) throw new DomainError(409, ENVIRONMENT_ACTION_RUNNING, "ENVIRONMENT_BUSY")
+    try {
+        if (await hasRunningDeploy(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
+        return await hostAction(env, id, input, actorId, run, options)
+    } finally {
+        await releaseEnvironmentLock(id, lock)
+    }
+}
+
+/** O comando de uma ação no host (levantar/derrubar/reiniciar/logs), já com a reserva quando ela vale. */
+async function hostAction(env: IEnvironment, id: string, input: Exclude<EnvironmentActionInput, { action: "deploy" | "move" }>, actorId: string, run: HostRunner | ServerRunners, options: { readOnlyLogs?: boolean }): Promise<{ deployId: string | null; output: string | null; exitCode?: number | null }> {
     const on = env.deployedOn?.runOn ?? env.runOn
     // No servidor onde o ambiente está implantado (OPE-242).
     const server = await envServerAccess(locatedServerId(env), toRunners(run))

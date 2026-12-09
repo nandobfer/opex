@@ -1157,7 +1157,15 @@ mesma validação, auditoria, Pusher e erros.
   direto; no portal ela tira o ambiente do ar até alguém levantar: "Derrubar {nome}?", "Os containers do ambiente são
   removidos e ele fica fora do ar até ser levantado ou implantado de novo. Os dados (volumes) são mantidos."); Levantar,
   Derrubar e Reiniciar ficam bloqueados em ambiente nunca implantado e respondem 409 `ENVIRONMENT_BUSY` com o último deploy
-  `running` no banco (um deploy de outro processo ou à espera de retomada, que o `busy` do processo não vê); o toast de
+  `running` no banco (um deploy de outro processo ou à espera de retomada, que o `busy` do processo não vê). A garantia
+  entre processos é a **reserva do ambiente no banco** (`server/action-lock.ts`, campo `Environment.actionLock`
+  `{ owner, kind, until }`, no dono e no portal): Levantar/Derrubar/Reiniciar reivindicam a reserva com escrita condicional
+  (livre ou vencida), releem com ela o deploy em andamento e a seguram até o comando terminar; o deploy reivindica a mesma
+  reserva só enquanto cria o registro `running` e grava o `lastDeployId` (depois dele, o registro bloqueia as ações, e a
+  retomada segue o mesmo registro). Quem não consegue a reserva recebe 409 `ENVIRONMENT_BUSY` ("Há uma ação deste
+  ambiente em andamento…") e não executa; a liberação só apaga a reserva do próprio dono e a de um processo que morreu
+  vence sozinha (10 min na ação, acima do tempo máximo do comando; 2 min no início do deploy). Os logs só leem e não
+  reservam; o toast de
   sucesso vem de `PORTAL_ACTION_SUCCESS` ("Ambiente derrubado" no Derrubar); tudo bloqueia durante um deploy. Com o servidor sem
   prontidão (OPE-241) as ações ficam paradas com um motivo neutro (`blockedReason`, "O servidor dos ambientes está
   indisponível no momento…", sem a chave nem a identidade) e a API responde 409 `ENVIRONMENT_SERVER_UNAVAILABLE`. Com o
