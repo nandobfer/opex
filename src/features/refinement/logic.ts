@@ -8,7 +8,29 @@
  */
 const SPEC_HEADING = /(?:^|[^#`\s])(#{2,4})[ \t]*especifica(?:ç|c)[aã]o[ \t]+t[eé]cnica([ \t]*[—–:(-].*)?$/i
 const ANY_HEADING = /^(#{1,6})[ \t]+\S/
-const FENCE = /^(```|~~~)/
+const FENCE = /^(`{3,}|~{3,})(.*)$/
+
+/** Seções de um documento com título `#` próprio: o nível logo abaixo do título (`##`). */
+const OWN_DOCUMENT_SECTION_LEVEL = 2
+
+interface Fence {
+    char: string
+    length: number
+}
+
+/**
+ * Atualiza a cerca de código aberta pela linha (CommonMark): abre com 3+ crases ou tis; só fecha com o
+ * mesmo caractere, comprimento igual ou maior e nada depois. Devolve a cerca aberta após a linha.
+ */
+function nextFence(open: Fence | null, line: string): Fence | null {
+    const match = FENCE.exec(line)
+    if (!match) return open
+    const marker = match[1]!
+    const fence = { char: marker[0]!, length: marker.length }
+    if (!open) return fence.char === "`" && match[2]!.includes("`") ? null : fence
+    const closes = fence.char === open.char && fence.length >= open.length && !match[2]!.trim()
+    return closes ? null : open
+}
 
 export interface TechnicalSpecExtraction {
     spec: string
@@ -21,8 +43,9 @@ export interface TechnicalSpecExtraction {
  * técnica (aceita `## Especificação técnica`, `### Especificação Técnica`, sem acento, com texto colado
  * antes — descartado — ou com sufixo) até o próximo título de seção (`##`–`####`) de nível igual ou
  * superior, ou o fim. Títulos de nível 1 (`#`) fazem parte da seção e abrem um documento com hierarquia
- * própria (`# Título` + `## Seções`, como no FOM-1): a partir dele, a seção vai até o fim do texto.
- * `null` quando ausente/vazia.
+ * própria (`# Título` + `## Seções`, como no FOM-1): a partir dele, os títulos `##` são seções do
+ * documento e não encerram a especificação; os demais títulos de nível igual ou superior ao dela
+ * continuam encerrando. Títulos dentro de blocos de código são ignorados. `null` quando ausente/vazia.
  */
 export function extractTechnicalSpecDetail(text: string): TechnicalSpecExtraction | null {
     if (!text) return null
@@ -42,15 +65,17 @@ export function extractTechnicalSpecDetail(text: string): TechnicalSpecExtractio
     if (start < 0) return null
     const body: string[] = []
     let ownDocument = false
-    let inFence = false
+    let fence: Fence | null = null
     for (let index = start + 1; index < lines.length; index++) {
         const trimmed = lines[index]!.trim()
-        if (FENCE.test(trimmed)) inFence = !inFence
-        // Comentários `# ...` dentro de blocos de código não são títulos.
-        const heading = inFence ? null : ANY_HEADING.exec(trimmed)
+        const wasInFence = fence !== null
+        fence = nextFence(fence, trimmed)
+        // Comentários `# ...` dentro de blocos de código (inclusive as linhas da cerca) não são títulos.
+        const heading = wasInFence || fence ? null : ANY_HEADING.exec(trimmed)
         const headingLevel = heading?.[1]?.length ?? 0
         if (headingLevel === 1) ownDocument = true
-        if (!ownDocument && headingLevel >= 2 && headingLevel <= level) break
+        const documentSection = ownDocument && headingLevel === OWN_DOCUMENT_SECTION_LEVEL
+        if (!documentSection && headingLevel >= 2 && headingLevel <= level) break
         body.push(lines[index]!)
     }
     const spec = body.join("\n").trim()

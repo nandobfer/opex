@@ -171,8 +171,13 @@ de texto). A entrada durável `opex-refinement` passa a levar só o
    chegam separados por linha em branco (runner `opencode-run.ts`, `modules/agentic-dev.md`), sem
    mudar o que a tela mostra (OPE-162). A seção vai até o próximo título de nível igual ou superior
    ao dela, ou o fim; mas, quando o corpo traz um título de nível 1 (`# Título`), ele é um documento
-   com hierarquia própria (`## 1. Seção`...) e a especificação vai até o fim do texto (FOM-1: a spec
-   era cortada no primeiro `##` interno). Linhas `#` dentro de blocos de código não contam como título.
+   com hierarquia própria: a partir dele os títulos `##` são seções do documento e não encerram a
+   especificação (FOM-1, DND-56, OPE-132 e OPE-197 eram cortadas no primeiro `##` interno); os demais
+   títulos de nível igual ou superior ao da seção continuam encerrando (ex.: `### Outra` depois de
+   `### Especificação técnica` + `# Título`). Limitação: sob `## Especificação técnica` com documento `#`,
+   um `##` externo depois do documento não se distingue de uma seção dele — o protocolo exige que a
+   especificação encerre a resposta. Títulos dentro de blocos de código são ignorados; a cerca só fecha
+   com o mesmo caractere (crase ou til) e comprimento igual ou maior (CommonMark).
 5. O ciclo continua até o agente julgar a especificação esclarecida ou o usuário parar. O protocolo
    fixo garante que a especificação cubra **critérios de aceite**, **localização da mudança**
    (rotas/URLs, telas, módulos, integrações, arquivos) e **casos de borda**.
