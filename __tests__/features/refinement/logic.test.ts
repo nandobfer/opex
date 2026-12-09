@@ -66,6 +66,21 @@ describe('extractTechnicalSpec', () => {
     expect(extractTechnicalSpec(text)).toBe('# Doc\n## Parte\n- a')
   })
 
+  it('seção `###` com documento `#`: subtítulos `###` do documento são preservados', () => {
+    const text = '### Especificação técnica\n# Documento\n## 1. Acesso\n### 1.1 Regras\nConteúdo\n## 2. Item\n### 2.1 Campos\nmais'
+    expect(extractTechnicalSpec(text)).toBe('# Documento\n## 1. Acesso\n### 1.1 Regras\nConteúdo\n## 2. Item\n### 2.1 Campos\nmais')
+  })
+
+  it('seção `####` com documento `#`: subtítulos `###` e `####` do documento são preservados', () => {
+    const text = '#### Especificação técnica\n# Documento\n## 1. Acesso\n### 1.1 Regras\n#### 1.1.1 Detalhe\nConteúdo\n## Critérios de aceite\n- a'
+    expect(extractTechnicalSpec(text)).toBe('# Documento\n## 1. Acesso\n### 1.1 Regras\n#### 1.1.1 Detalhe\nConteúdo\n## Critérios de aceite\n- a')
+  })
+
+  it('documento `#`: título externo que pula nível encerra mesmo depois de subtítulos do documento', () => {
+    const text = '### Especificação técnica\n# Documento\n## 1. Acesso\n### 1.1 Regras\nConteúdo\n\n# Outro\n- b\n\n### Fora\nfora'
+    expect(extractTechnicalSpec(text)).toBe('# Documento\n## 1. Acesso\n### 1.1 Regras\nConteúdo\n\n# Outro\n- b')
+  })
+
   it('cercas diferentes não se fecham entre si: crases dentro de `~~~` não encerram o bloco', () => {
     const text = '### Especificação técnica\n\n~~~md\n```\n# comentário\n~~~\n- a\n\n### Outra\nfora'
     expect(extractTechnicalSpec(text)).toBe('~~~md\n```\n# comentário\n~~~\n- a')
