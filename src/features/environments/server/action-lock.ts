@@ -9,8 +9,8 @@ import { envLog } from "./settings"
  * Reserva de um ambiente no banco (OPE-265): impede que Levantar/Derrubar/Reiniciar e o início de um deploy se sobreponham
  * entre processos (produção, prévias e instâncias dividem o banco; o `busy()` de cada processo não enxerga os outros).
  *
- * - A ação no host reivindica a reserva com escrita condicional, já com o id do job remoto (`jobId`) e o servidor dele, e,
- *   com ela, relê o último deploy: em andamento (de qualquer processo, inclusive à espera de retomada) = recusa. Segura a
+ * - A ação no host reivindica a reserva com escrita condicional (só de preparação, sem job) e, com ela, relê o último
+ *   deploy; logo antes do disparo prende à reserva o id do job, o servidor e a identidade do destino (`recordLockJob`): em andamento (de qualquer processo, inclusive à espera de retomada) = recusa. Segura a
  *   reserva até saber o fim do comando. Se o resultado ficar desconhecido (a conexão caiu depois de o job ser disparado), a
  *   reserva **fica**: o job destacado pode seguir no host.
  * - O deploy reivindica a mesma reserva só enquanto cria o registro `running` e grava o `lastDeployId`; depois dele, o
@@ -55,9 +55,12 @@ export function hostJobProbe(runnerFor: (serverId: string | null) => HostRunner)
     }
 }
 
-/** Grava a identidade do destino na reserva deste dono, antes do disparo do job. */
-export async function recordLockJobLocation(id: string, owner: string, jobLocation: string): Promise<void> {
-    const result = await Environment.updateOne({ _id: id, "actionLock.owner": owner }, { $set: { "actionLock.jobLocation": jobLocation } })
+/**
+ * Prende o job à reserva deste dono, imediatamente antes do disparo: id, servidor e identidade do destino juntos, numa
+ * gravação condicional. Até aqui a reserva é só de preparação (sem job) e vence sozinha se o processo cair no meio.
+ */
+export async function recordLockJob(id: string, owner: string, job: EnvironmentLockJob & { jobLocation: string }): Promise<void> {
+    const result = await Environment.updateOne({ _id: id, "actionLock.owner": owner }, { $set: { "actionLock.jobId": job.jobId, "actionLock.serverId": job.serverId, "actionLock.jobLocation": job.jobLocation } })
     if (result.matchedCount === 0) throw new Error("A reserva do ambiente não é mais desta ação")
 }
 

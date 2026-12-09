@@ -1160,9 +1160,11 @@ mesma validação, auditoria, Pusher e erros.
   `running` no banco (um deploy de outro processo ou à espera de retomada, que o `busy` do processo não vê). A garantia
   entre processos é a **reserva do ambiente no banco** (`server/action-lock.ts`, campo `Environment.actionLock`
   `{ owner, kind, until, jobId, serverId, jobLocation }`, no dono e no portal): Levantar/Derrubar/Reiniciar reivindicam a
-  reserva com escrita condicional, já com o id do job destacado que vão disparar (`envaction-…`) e o servidor dele,
-  releem com ela o deploy em andamento e, antes do disparo, gravam nela a identidade do destino (`readJobLocation`: hash
-  de máquina, conta e `$HOME`; sem ela, nada é disparado e responde 502). Seguram a reserva até saber o fim do comando.
+  reserva com escrita condicional, só de preparação (sem job: se o processo cair antes do disparo, ela vence sozinha,
+  sem sondar o host), e releem com ela o deploy em andamento. Logo antes do disparo, o destino é fixado
+  (`pinServerRunner`), a identidade dele é lida nesse executor fixado (`readJobLocation`: hash de máquina, conta e
+  `$HOME`; sem ela, nada é disparado e responde 502) e o id do job destacado (`envaction-…`), o servidor e a identidade
+  vão juntos para a reserva numa gravação condicional pelo dono (`recordLockJob`); o mesmo executor fixado dispara o job. Seguram a reserva até saber o fim do comando.
   Fim desconhecido **mantém** a reserva: a chamada falhou depois do disparo, ou o executor destacado marcou
   `outcomeUnknown` (o início não foi confirmado porque o canal venceu sem resposta, o prazo do job venceu ou a pasta dele
   sumiu). Vencida, ela só é tomada depois de o host confirmar que o job não roda mais, no mesmo destino do disparo

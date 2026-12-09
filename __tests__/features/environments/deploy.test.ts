@@ -1159,6 +1159,50 @@ describe('OPE-265 (revisão da v2, F3): reserva entre processos das ações no h
     expect(deploys.docs[0]).toMatchObject({ status: 'success' })
   })
 
+  it('revisão 5 (F5): a identidade gravada e o disparo usam o mesmo destino fixado (o cadastro trocado no meio não os separa)', async () => {
+    const env = await createEnvironment(input(), 'local')
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })
+    const accountA = host()
+    // O executor geral já responde como a conta B (o cadastro foi salvo no meio); o fixado segue na conta A.
+    const general = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => (command.startsWith('machine=$(cat /etc/machine-id)') ? { exitCode: 0, output: `${'b'.repeat(64)}  -` } : accountA.run(command, timeout, opts)))
+    mocks.pinned = { run: accountA.run, destination: 'contaA@10.0.0.5:22' }
+    await runEnvironmentAction(String(env._id), { action: 'down' }, 'local', general)
+    mocks.pinned = null
+    expect(accountA.calls.some((command) => command.startsWith('machine=$(cat /etc/machine-id)'))).toBe(true)
+    expect(accountA.calls.some((command) => command.includes(' down --remove-orphans'))).toBe(true)
+    expect(general.mock.calls.some(([command]) => String(command).startsWith('machine=$(cat /etc/machine-id)') || String(command).includes(' down --remove-orphans'))).toBe(false)
+  })
+
+  it('revisão 5 (F6): o processo cai na preparação (antes do disparo): a reserva não tem job e, vencida, é tomada sem sondar o host', async () => {
+    const env = await createEnvironment(input(), 'local')
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })
+    const base = host()
+    let fail!: (error: Error) => void
+    let reached!: () => void
+    const atIdentity = new Promise<void>((resolve) => (reached = resolve))
+    const stuck = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => {
+      if (command.startsWith('machine=$(cat /etc/machine-id)')) {
+        reached()
+        await new Promise<never>((_, reject) => (fail = reject))
+      }
+      return base.run(command, timeout, opts)
+    })
+    const pending = runEnvironmentAction(String(env._id), { action: 'down' }, 'local', stuck)
+    await atIdentity
+    const lock = envs.docs[0]!.actionLock as { until: Date; jobId?: string; jobLocation?: string }
+    expect(lock).toMatchObject({ kind: 'action' })
+    expect(lock.jobId).toBeUndefined()
+    expect(lock.jobLocation).toBeUndefined()
+    // O processo "morreu" aqui: a reserva vence e outro processo a toma sem perguntar nada ao host.
+    lock.until = new Date(Date.now() - 1000)
+    const other = host()
+    await runEnvironmentAction(String(env._id), { action: 'up' }, 'local', other.run)
+    expect(other.calls.some((command) => command.includes('kill -0'))).toBe(false)
+    expect(other.calls.some((command) => command.includes('up -d'))).toBe(true)
+    fail(new Error('processo encerrado'))
+    await expect(pending).rejects.toThrow('processo encerrado')
+  })
+
   it('sem a identidade do destino, nada é disparado e a reserva sai', async () => {
     const env = await createEnvironment(input(), 'local')
     await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })
