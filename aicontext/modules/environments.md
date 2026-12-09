@@ -1096,9 +1096,9 @@ mesma validação, auditoria, Pusher e erros.
     `POST /api/cliente/ambientes/deploys/[deployId]/events` (NDJSON e `?snapshot=1`), em `server/portal-deploys.ts`: o
     deploy precisa ser de um ambiente do cliente (`assertPortalDeploy`); id inválido, inexistente, de ambiente apagado
     ou de outro cliente respondem o mesmo 404 `DEPLOY_NOT_FOUND`. O texto do log do deploy aparece como no dono. Com a
-    conexão do log ao vivo aberta, o vínculo é conferido de novo (`openPortalDeployStream`): antes de entregar uma linha,
-    se a última conferência passou de 1 s (`PORTAL_STREAM_RECHECK_MS`; o `ping` do stream também passa por ela), o
-    cliente é relido do banco (`reloadPortalClient`); repositório tirado do cliente, ambiente com outro repositório ou
+    conexão do log ao vivo aberta, o vínculo é conferido de novo (`openPortalDeployStream`): antes de entregar cada trecho
+    do stream (o `ping` também), o cliente é relido do banco (`reloadPortalClient`), sem reaproveitar a conferência
+    anterior; repositório tirado do cliente, ambiente com outro repositório ou
     cliente desativado encerram a conexão sem entregar a linha. O retrato e o NDJSON vão por `fetch` (sem o
     `x-client-id` do axios), então o caminho leva `?clientId=` para a pré-visualização do portal pelo dono. Como no
     dono, os logs pedidos pelo modal ficam presos à abertura que os pediu: fechar, reabrir ou trocar o modal descarta a

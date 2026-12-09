@@ -59,7 +59,7 @@ vi.mock('@/features/environments/server/stream', () => ({ deploySnapshot: mocks.
 vi.mock('@/features/environments/server/settings', () => ({ envLog: { info: vi.fn(), warn: vi.fn() } }))
 
 import { NextRequest } from 'next/server'
-import { assertPortalDeploy, listPortalDeploys, loadPortalDeploy, openPortalDeployStream, PORTAL_STREAM_RECHECK_MS, portalDeploySnapshot } from '@/features/environments/server/portal-deploys'
+import { assertPortalDeploy, listPortalDeploys, loadPortalDeploy, openPortalDeployStream, portalDeploySnapshot } from '@/features/environments/server/portal-deploys'
 import { GET as deploysRoute } from '@/app/api/cliente/ambientes/[id]/deploys/route'
 import { GET as deployRoute } from '@/app/api/cliente/ambientes/deploys/[deployId]/route'
 import { POST as eventsRoute } from '@/app/api/cliente/ambientes/deploys/[deployId]/events/route'
@@ -120,33 +120,31 @@ describe('regressão F3: log ao vivo com o vínculo conferido durante a conexão
     return { source, push: (line: string) => controller.enqueue(new TextEncoder().encode(line)) }
   }
 
-  it('o dono tira o repositório do cliente com a conexão aberta: nenhuma linha posterior é entregue e a conexão fecha', async () => {
+  it('o dono tira o repositório do cliente com a conexão aberta: a linha seguinte, logo depois, não é entregue e a conexão fecha', async () => {
     const { source, push } = live()
     mocks.stream.mockResolvedValueOnce(new Response(source))
-    let clock = 0
-    const reader = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal, () => clock)).body!.getReader()
+    const reader = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
     push('linha 1\n')
     expect(decoder.decode((await reader.read()).value)).toBe('linha 1\n')
+    // Revogação logo depois de uma conferência (sem esperar nenhum intervalo): a próxima linha já não chega.
     mocks.fresh = { _id: 'cli1', projectIds: [] }
-    clock += PORTAL_STREAM_RECHECK_MS
     push('linha depois da revogação\n')
     expect(await reader.read()).toEqual({ done: true, value: undefined })
   })
 
-  it('cliente desativado ou removido também encerra; com o vínculo de pé, as linhas seguem depois da conferência', async () => {
+  it('cada trecho é conferido de novo (sem reaproveitar a conferência anterior); cliente removido também encerra', async () => {
     const kept = live()
     mocks.stream.mockResolvedValueOnce(new Response(kept.source))
-    let clock = 0
-    const reader = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal, () => clock)).body!.getReader()
-    clock += PORTAL_STREAM_RECHECK_MS
+    const reader = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
     kept.push('linha 2\n')
+    kept.push('linha 3\n')
     expect(decoder.decode((await reader.read()).value)).toBe('linha 2\n')
+    expect(decoder.decode((await reader.read()).value)).toBe('linha 3\n')
     const removed = live()
     mocks.stream.mockResolvedValueOnce(new Response(removed.source))
-    const second = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal, () => clock)).body!.getReader()
+    const second = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
     mocks.fresh = null
-    clock += PORTAL_STREAM_RECHECK_MS
-    removed.push('linha 3\n')
+    removed.push('linha 4\n')
     expect((await second.read()).done).toBe(true)
   })
 })

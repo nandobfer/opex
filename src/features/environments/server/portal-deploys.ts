@@ -19,9 +19,6 @@ type PortalClient = Pick<ClientActor["client"], "_id" | "projectIds">
 
 const DEPLOY_NOT_FOUND = () => new DomainError(404, "Deploy não encontrado", "DEPLOY_NOT_FOUND")
 
-/** Intervalo máximo entre as conferências do vínculo numa conexão aberta do log ao vivo (o `ping` do stream também confere). */
-export const PORTAL_STREAM_RECHECK_MS = 1_000
-
 /** Confere que o deploy é de um ambiente do cliente (404 nos demais casos); devolve o ambiente do deploy. */
 export async function assertPortalDeploy(client: PortalClient, deployId: string): Promise<string> {
     if (!isValidObjectId(deployId)) throw DEPLOY_NOT_FOUND()
@@ -69,18 +66,17 @@ async function stillLinked(clientId: string, environmentId: string): Promise<boo
 }
 
 /**
- * Log do deploy ao vivo (NDJSON) com o vínculo conferido de novo durante a conexão (OPE-265): antes de entregar uma
- * linha, se a última conferência passou de `PORTAL_STREAM_RECHECK_MS`, o cliente é relido do banco; vínculo perdido (o
- * dono tirou o repositório do cliente, trocou o repositório do ambiente ou desativou o cliente) encerra a conexão sem
- * entregar a linha. O `ping` do stream mantém a conferência viva com o deploy parado.
+ * Log do deploy ao vivo (NDJSON) com o vínculo conferido de novo durante a conexão (OPE-265): antes de entregar cada
+ * trecho do stream, o cliente é relido do banco (sem reaproveitar uma conferência anterior); vínculo perdido (o dono
+ * tirou o repositório do cliente, trocou o repositório do ambiente ou desativou o cliente) encerra a conexão sem
+ * entregar o trecho. O `ping` do stream também passa pela conferência, então a conexão com o deploy parado fecha sozinha.
  */
-export async function openPortalDeployStream(client: PortalClient, deployId: string, signal: AbortSignal, now: () => number = Date.now): Promise<Response> {
+export async function openPortalDeployStream(client: PortalClient, deployId: string, signal: AbortSignal): Promise<Response> {
     const environmentId = await assertPortalDeploy(client, deployId)
     const response = await openDeployStream(deployId, signal)
     if (!response.body) return response
     const reader = response.body.getReader()
     const clientId = String(client._id)
-    let checkedAt = now()
     const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
             const { done, value } = await reader.read()
@@ -88,14 +84,11 @@ export async function openPortalDeployStream(client: PortalClient, deployId: str
                 controller.close()
                 return
             }
-            if (now() - checkedAt >= PORTAL_STREAM_RECHECK_MS) {
-                if (!(await stillLinked(clientId, environmentId))) {
-                    envLog.info({ deployId, environmentId, clientId }, "[environments] Log do deploy encerrado: o cliente perdeu o vínculo")
-                    controller.close()
-                    await reader.cancel().catch(() => undefined)
-                    return
-                }
-                checkedAt = now()
+            if (!(await stillLinked(clientId, environmentId))) {
+                envLog.info({ deployId, environmentId, clientId }, "[environments] Log do deploy encerrado: o cliente perdeu o vínculo")
+                controller.close()
+                await reader.cancel().catch(() => undefined)
+                return
             }
             controller.enqueue(value)
         },
