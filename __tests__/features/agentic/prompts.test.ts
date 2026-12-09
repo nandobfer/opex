@@ -130,7 +130,7 @@ describe('mensagens das etapas', () => {
   })
 
   it('preparo Local com backup: só o dump do MongoDB, sem subir a prévia (OPE-54)', () => {
-    const text = previewPreparePrompt(config, ctx, { method: 'local', backup })
+    const text = previewPreparePrompt(config, ctx, { method: 'local', backup, port: 4015 })
     expect(text).toContain('## Backup do MongoDB')
     expect(text).toContain('mongodump')
     expect(text).toContain(backup.dir)
@@ -142,18 +142,26 @@ describe('mensagens das etapas', () => {
   })
 
   it('backup não proíbe o banco do Opex quando ele é o banco do projeto', () => {
-    const text = previewPreparePrompt(config, ctx, { method: 'github', backup })
+    const text = previewPreparePrompt(config, ctx, { method: 'github', backup, port: 4015 })
     expect(text).not.toContain('não o do Opex')
     expect(text).toContain('Se esse banco for o mesmo do Opex')
     expect(text).toContain('faça o dump dele normalmente')
   })
 
   it('preparo no GitHub Action sem backup (OPE-72): só o commit, sem dump nem push', () => {
-    const text = previewPreparePrompt(config, ctx, { method: 'github', backup: null })
+    const text = previewPreparePrompt(config, ctx, { method: 'github', backup: null, port: 4015 })
     expect(text).not.toContain('mongodump')
     expect(text).toContain('Commit para a prévia no GitHub Action')
     expect(text).toContain('NÃO faça push')
     expect(text).toContain('{"ok": true} quando tudo estiver commitado')
+  })
+
+  it('preparo informa a porta e o endereço da prévia e proíbe mexer no .env (o Opex injeta no container)', () => {
+    const text = previewPreparePrompt({ ...config, environment: { ...config.environment, previewHost: '189.24.7.73' } }, ctx, { method: 'github', backup, port: 7001 })
+    expect(text).toContain('A porta reservada desta mesa é 7001')
+    expect(text).toContain('http://189.24.7.73:7001')
+    expect(text).toContain('OPEX_PREVIEW_URL')
+    expect(text).toContain('NÃO altere o .env do worktree')
   })
 
   it('correção do build: traz o fim da saída e proíbe subir o build (o app roda de novo)', () => {
