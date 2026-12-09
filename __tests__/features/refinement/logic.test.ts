@@ -47,8 +47,18 @@ describe('extractTechnicalSpec', () => {
   })
 
   it('preâmbulo colado, sufixo e nível 3 ao mesmo tempo, parando no próximo ###', () => {
-    const text = 'Segue:### Especificacao Tecnica — OPE-162\n\n# Tarefa\n- a\n\n### Outra\nfora'
-    expect(extractTechnicalSpec(text)).toBe('# Tarefa\n- a')
+    const text = 'Segue:### Especificacao Tecnica — OPE-162\n\n- a\n\n### Outra\nfora'
+    expect(extractTechnicalSpec(text)).toBe('- a')
+  })
+
+  it('documento com título `#` próprio: as seções `##` dele fazem parte da especificação (regressão FOM-1)', () => {
+    const text = `Decisões fechadas.\n\n${REFINEMENT_SPEC_HEADING}\n\n# Minha despensa\n\nIntro.\n\n---\n\n## 1. Acesso\n- regra\n\n## 2. Item\n| a | b |\n\n### Detalhe\nfim`
+    expect(extractTechnicalSpec(text)).toBe('# Minha despensa\n\nIntro.\n\n---\n\n## 1. Acesso\n- regra\n\n## 2. Item\n| a | b |\n\n### Detalhe\nfim')
+  })
+
+  it('comentários `#` dentro de blocos de código não contam como título', () => {
+    const text = `${REFINEMENT_SPEC_HEADING}\n\n\`\`\`bash\n# instalar\n## nada\n\`\`\`\n- critério\n\n## Dúvidas\nfora`
+    expect(extractTechnicalSpec(text)).toBe('```bash\n# instalar\n## nada\n```\n- critério')
   })
 
   it('várias ocorrências coladas: vale a última, sem vazar o preâmbulo da anterior', () => {

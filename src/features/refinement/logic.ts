@@ -8,6 +8,7 @@
  */
 const SPEC_HEADING = /(?:^|[^#`\s])(#{2,4})[ \t]*especifica(?:ç|c)[aã]o[ \t]+t[eé]cnica([ \t]*[—–:(-].*)?$/i
 const ANY_HEADING = /^(#{1,6})[ \t]+\S/
+const FENCE = /^(```|~~~)/
 
 export interface TechnicalSpecExtraction {
     spec: string
@@ -19,7 +20,9 @@ export interface TechnicalSpecExtraction {
  * Extrai a especificação técnica do texto do agente: a última seção cujo título é a especificação
  * técnica (aceita `## Especificação técnica`, `### Especificação Técnica`, sem acento, com texto colado
  * antes — descartado — ou com sufixo) até o próximo título de seção (`##`–`####`) de nível igual ou
- * superior, ou o fim. Títulos de nível 1 (`#`) fazem parte da seção. `null` quando ausente/vazia.
+ * superior, ou o fim. Títulos de nível 1 (`#`) fazem parte da seção e abrem um documento com hierarquia
+ * própria (`# Título` + `## Seções`, como no FOM-1): a partir dele, a seção vai até o fim do texto.
+ * `null` quando ausente/vazia.
  */
 export function extractTechnicalSpecDetail(text: string): TechnicalSpecExtraction | null {
     if (!text) return null
@@ -38,10 +41,16 @@ export function extractTechnicalSpecDetail(text: string): TechnicalSpecExtractio
     }
     if (start < 0) return null
     const body: string[] = []
+    let ownDocument = false
+    let inFence = false
     for (let index = start + 1; index < lines.length; index++) {
-        const heading = ANY_HEADING.exec(lines[index]!.trim())
+        const trimmed = lines[index]!.trim()
+        if (FENCE.test(trimmed)) inFence = !inFence
+        // Comentários `# ...` dentro de blocos de código não são títulos.
+        const heading = inFence ? null : ANY_HEADING.exec(trimmed)
         const headingLevel = heading?.[1]?.length ?? 0
-        if (headingLevel >= 2 && headingLevel <= level) break
+        if (headingLevel === 1) ownDocument = true
+        if (!ownDocument && headingLevel >= 2 && headingLevel <= level) break
         body.push(lines[index]!)
     }
     const spec = body.join("\n").trim()
