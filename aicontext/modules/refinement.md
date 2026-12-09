@@ -169,7 +169,17 @@ de texto). A entrada durável `opex-refinement` passa a levar só o
    conta. O protocolo continua pedindo o título exato. Quando a gravação só funcionou pela tolerância, o
    serviço registra um `log.info` por turno (`taskId`, `refinementId`). Os blocos de texto do turno
    chegam separados por linha em branco (runner `opencode-run.ts`, `modules/agentic-dev.md`), sem
-   mudar o que a tela mostra (OPE-162).
+   mudar o que a tela mostra (OPE-162). A seção vai até o próximo título de nível igual ou superior
+   ao dela, ou o fim; mas, quando o corpo traz um título de nível 1 (`# Título`), ele é um documento
+   com hierarquia própria (FOM-1, DND-56, OPE-132 e OPE-197 eram cortadas no primeiro `##` interno):
+   dentro dele, um título que desce no máximo um nível abaixo do título anterior do documento (ou volta
+   a qualquer nível acima) é do documento e não encerra, em qualquer nível aceito da seção (`##`–`####`:
+   `# Doc` + `## 1.` + `### 1.1` fica inteiro); um título de nível igual ou superior ao da seção que pula
+   nível não pertence ao documento e encerra (ex.: `### Outra` logo após `### Especificação técnica` +
+   `# Título`). Limitação: sob `## Especificação técnica` com documento `#`,
+   um `##` externo depois do documento não se distingue de uma seção dele — o protocolo exige que a
+   especificação encerre a resposta. Títulos dentro de blocos de código são ignorados; a cerca só fecha
+   com o mesmo caractere (crase ou til) e comprimento igual ou maior (CommonMark).
 5. O ciclo continua até o agente julgar a especificação esclarecida ou o usuário parar. O protocolo
    fixo garante que a especificação cubra **critérios de aceite**, **localização da mudança**
    (rotas/URLs, telas, módulos, integrações, arquivos) e **casos de borda**.

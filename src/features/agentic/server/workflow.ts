@@ -1099,7 +1099,7 @@ async function buildTurn(
     let step: BuildAgentStep | null = null
     // Reconexão sem comando no host: o agente estava preparando ou corrigindo (acompanha o turno dele).
     if (turn.attach && !resumeJob) step = { kind: needsPrepare && !saved?.prepared ? "prepare" : "fix", text: "", attach: true }
-    else if (!turn.attach && needsPrepare && !saved?.prepared) step = { kind: "prepare", text: previewPreparePrompt(config, ctx, { method, backup }), attach: false }
+    else if (!turn.attach && needsPrepare && !saved?.prepared) step = { kind: "prepare", text: previewPreparePrompt(config, ctx, { method, backup, port }), attach: false }
     let round = 0
     // Memórias que a sessão recusou como instrução: vão à frente do primeiro prompt do agente neste turno (depois ficam no histórico).
     let pendingMemories = memories

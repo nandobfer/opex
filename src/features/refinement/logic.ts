@@ -8,6 +8,26 @@
  */
 const SPEC_HEADING = /(?:^|[^#`\s])(#{2,4})[ \t]*especifica(?:ç|c)[aã]o[ \t]+t[eé]cnica([ \t]*[—–:(-].*)?$/i
 const ANY_HEADING = /^(#{1,6})[ \t]+\S/
+const FENCE = /^(`{3,}|~{3,})(.*)$/
+
+interface Fence {
+    char: string
+    length: number
+}
+
+/**
+ * Atualiza a cerca de código aberta pela linha (CommonMark): abre com 3+ crases ou tis; só fecha com o
+ * mesmo caractere, comprimento igual ou maior e nada depois. Devolve a cerca aberta após a linha.
+ */
+function nextFence(open: Fence | null, line: string): Fence | null {
+    const match = FENCE.exec(line)
+    if (!match) return open
+    const marker = match[1]!
+    const fence = { char: marker[0]!, length: marker.length }
+    if (!open) return fence.char === "`" && match[2]!.includes("`") ? null : fence
+    const closes = fence.char === open.char && fence.length >= open.length && !match[2]!.trim()
+    return closes ? null : open
+}
 
 export interface TechnicalSpecExtraction {
     spec: string
@@ -19,7 +39,12 @@ export interface TechnicalSpecExtraction {
  * Extrai a especificação técnica do texto do agente: a última seção cujo título é a especificação
  * técnica (aceita `## Especificação técnica`, `### Especificação Técnica`, sem acento, com texto colado
  * antes — descartado — ou com sufixo) até o próximo título de seção (`##`–`####`) de nível igual ou
- * superior, ou o fim. Títulos de nível 1 (`#`) fazem parte da seção. `null` quando ausente/vazia.
+ * superior, ou o fim. Títulos de nível 1 (`#`) fazem parte da seção e abrem um documento com hierarquia
+ * própria (`# Título` + `## Seções` + `### Subseções`, como no FOM-1). Dentro dele, um título que
+ * desce no máximo um nível abaixo do título anterior do documento (ou volta a qualquer nível acima)
+ * é do documento e não encerra a especificação; um título de nível igual ou superior ao da seção que
+ * pula nível (ex.: `### Outra` logo após `# Título`) não pertence ao documento e encerra. Títulos dentro
+ * de blocos de código são ignorados. `null` quando ausente/vazia.
  */
 export function extractTechnicalSpecDetail(text: string): TechnicalSpecExtraction | null {
     if (!text) return null
@@ -38,10 +63,24 @@ export function extractTechnicalSpecDetail(text: string): TechnicalSpecExtractio
     }
     if (start < 0) return null
     const body: string[] = []
+    // Nível do último título do documento próprio (`#`); 0 enquanto não há documento.
+    let documentLevel = 0
+    let fence: Fence | null = null
     for (let index = start + 1; index < lines.length; index++) {
-        const heading = ANY_HEADING.exec(lines[index]!.trim())
+        const trimmed = lines[index]!.trim()
+        const wasInFence = fence !== null
+        fence = nextFence(fence, trimmed)
+        // Comentários `# ...` dentro de blocos de código (inclusive as linhas da cerca) não são títulos.
+        const heading = wasInFence || fence ? null : ANY_HEADING.exec(trimmed)
         const headingLevel = heading?.[1]?.length ?? 0
-        if (headingLevel >= 2 && headingLevel <= level) break
+        if (headingLevel === 0) {
+            body.push(lines[index]!)
+            continue
+        }
+        const inDocument = headingLevel === 1 || (documentLevel > 0 && headingLevel <= documentLevel + 1)
+        if (!inDocument && headingLevel <= level) break
+        // Subtítulos mais fundos que a seção nunca encerram; dentro do documento, também são dele.
+        if (documentLevel > 0 || inDocument) documentLevel = headingLevel
         body.push(lines[index]!)
     }
     const spec = body.join("\n").trim()
