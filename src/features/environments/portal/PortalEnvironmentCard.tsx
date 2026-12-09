@@ -33,9 +33,12 @@ export function PortalEnvironmentCard({ env, isAdmin, pending, linkHost, onActio
                         <span className="font-mono text-xs text-muted-foreground">{env.slug}</span>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline" className="font-mono">
-                            {env.ref ? `ref ${env.ref}` : "ref padrão"}
-                        </Badge>
+                        {/* Sem ref (adotado ou compose gerenciado, OPE-264): sem o selo. */}
+                        {env.ref ? (
+                            <Badge variant="outline" className="font-mono">
+                                ref {env.ref}
+                            </Badge>
+                        ) : null}
                         {env.serverName ? (
                             <Badge variant="outline" className="gap-1" title="Servidor onde o ambiente roda">
                                 <HardDrive className="h-3 w-3" aria-hidden /> {env.serverName}

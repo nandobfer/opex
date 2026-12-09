@@ -5,7 +5,7 @@ import { requireClientActor } from "./helpers"
 
 /**
  * Ambientes no portal — espelham `/cliente/ambientes`: todos leem o estado dos ambientes dos
- * repositórios do cliente; implantar (a ref salva), levantar e reiniciar são do **admin** do cliente.
+ * repositórios do cliente (central, adotado ou compose gerenciado, OPE-264); implantar (a ref salva, quando houver), levantar e reiniciar são do **admin** do cliente.
  * Chamam os mesmos serviços da tela (vínculo revalidado, auditoria e tempo real iguais).
  */
 
@@ -26,7 +26,7 @@ export const clientEnvironmentTools = [
         group: "environments",
         label: "Listar ambientes",
         risk: "read",
-        description: "Ambientes dos repositórios do cliente: estado (no ar, parcial, parado, nunca implantado, implantando), ref, versão no ar, serviços e o último deploy.",
+        description: "Ambientes dos repositórios do cliente: estado (no ar, parcial, parado, nunca implantado, implantando), ref (null = sem ref: o deploy reconstrói o ambiente), versão no ar, serviços e o último deploy.",
         input: z.object({}),
         execute: async (_input, context) => {
             const actor = requireClientActor(context)
@@ -39,9 +39,9 @@ export const clientEnvironmentTools = [
         label: "Implantar ambiente",
         risk: "destructive",
         adminOnly: true,
-        description: "Implanta o código mais recente da ref salva do ambiente (não troca de ref nem de máquina). O ambiente pode ficar fora do ar por alguns instantes; o deploy segue em segundo plano.",
+        description: "Implanta o código mais recente da ref salva do ambiente, quando houver (sem ref, reconstrói o ambiente); não troca de ref nem de máquina. O ambiente pode ficar fora do ar por alguns instantes; o deploy segue em segundo plano.",
         input: z.object({ environment }),
-        summarize: (input) => `Implantar o ambiente ${input.environment} (ref salva)`,
+        summarize: (input) => `Implantar o ambiente ${input.environment} (a ref salva, quando houver)`,
         execute: async (input, context) => act(input.environment, "deploy", context),
     }),
     defineTool({

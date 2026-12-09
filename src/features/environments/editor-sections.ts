@@ -27,6 +27,7 @@ const FIELD_SECTION: Record<keyof EnvironmentInput, EditorSection> = {
     slug: "identidade",
     source: "origem",
     compose: "origem",
+    projectId: "origem",
     buildOn: "execucao",
     runOn: "execucao",
     ports: "execucao",

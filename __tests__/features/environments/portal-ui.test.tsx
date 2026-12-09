@@ -60,6 +60,19 @@ describe('portal › ambientes', () => {
     expect(mocks.mutate).toHaveBeenCalledWith({ id: 'e1', action: 'deploy' })
   })
 
+  it('OPE-264: ambiente sem ref (adotado ou gerenciado) esconde o selo e confirma com o texto neutro', () => {
+    mocks.query = { ...mocks.query, data: [env({ ref: null })] }
+    render(<ClienteAmbientesPage />)
+    expect(screen.queryByText(/^ref /)).toBeNull()
+    expect(screen.queryByText(/ref padrão/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Implantar/ }))
+    expect(screen.getByText(/O ambiente é reconstruído e publicado novamente/)).toBeTruthy()
+    cleanup()
+    mocks.query = { ...mocks.query, data: [env()] }
+    render(<ClienteAmbientesPage />)
+    expect(screen.getByText('ref main')).toBeTruthy()
+  })
+
   it('levantar (no menu) não pede confirmação; nunca implantado bloqueia levantar e reiniciar', () => {
     render(<ClienteAmbientesPage />)
     openMenu()

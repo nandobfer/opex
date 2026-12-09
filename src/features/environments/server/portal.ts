@@ -5,18 +5,20 @@ import { clientChannel } from "@/lib/pusher/channel-names"
 import { publishToChannels } from "@/lib/pusher/channels"
 import { assertClientAdmin, type ClientActor } from "@/features/auth/server/context"
 import type { HostRunner } from "@/features/local-docker/server/shell"
-import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_SERVER_CHANGE_PENDING, PORTAL_SERVER_UNAVAILABLE, type PortalEnvironmentAction } from "../constants"
+import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_ACTION_FAILED, PORTAL_SERVER_CHANGE_PENDING, PORTAL_SERVER_UNAVAILABLE, type PortalEnvironmentAction } from "../constants"
 import type { EnvironmentDto, PortalEnvironmentDto } from "../types"
 import { healthOf } from "../view"
 import { runEnvironmentAction } from "./deploy"
 import { Environment, environmentsDb, type IEnvironment } from "./models"
+import { existingProjectIds } from "./project-link"
 import { environmentItems } from "./service"
 import { envLog, loadEnvironmentsSettings, runEnvHost, type EnvironmentChange } from "./settings"
 
 /**
- * Ambientes no **portal do cliente** (`/cliente/ambientes`). O cliente vê só os ambientes de origem
- * **central** cujo repositório (`AgenticCentral.projectId`) está em `client.projectIds` — o vínculo é
- * conferido em toda requisição; projetos adotados ficam só com o dono. A visão é reduzida (sem
+ * Ambientes no **portal do cliente** (`/cliente/ambientes`). O cliente vê os ambientes dos repositórios dele
+ * (`client.projectIds`): o de **central** pela central (`AgenticCentral.projectId`) e o **adotado** e o de **compose
+ * gerenciado** pelo `projectId` gravado no ambiente (OPE-264). O vínculo é conferido em toda requisição; ambiente sem
+ * vínculo fica só com o dono. A visão é reduzida (sem
  * variáveis, máquinas, caminhos, CPU/RAM, limites nem log; por serviço, só o estado e as portas que ele
  * escuta, OPE-211) e as ações são só implantar a ref salva,
  * levantar e reiniciar, pelo admin do cliente, chamando os mesmos serviços do dono.
@@ -33,12 +35,18 @@ async function clientCentralIds(client: PortalClient): Promise<string[]> {
     return centrals.map((central) => String(central._id))
 }
 
-/** Ambientes do cliente (só de central vinculada), por nome. */
+/** Ambientes do cliente (central vinculada ou adotado/gerenciado com o repositório dele), por nome. */
 async function clientEnvironments(client: PortalClient): Promise<IEnvironment[]> {
+    if (!client.projectIds?.length) return []
     await environmentsDb()
-    const centralIds = await clientCentralIds(client)
-    if (!centralIds.length) return []
-    return Environment.find({ "source.kind": "central", "source.centralId": { $in: centralIds } }).sort({ name: 1 }).lean<IEnvironment[]>()
+    const [centralIds, projectIds] = await Promise.all([clientCentralIds(client), existingProjectIds(client.projectIds)])
+    // Vínculo a um repositório removido não vale (o `projectId` do ambiente fica órfão, sem dar acesso).
+    const branches: Record<string, unknown>[] = []
+    if (centralIds.length) branches.push({ "source.kind": "central", "source.centralId": { $in: centralIds } })
+    if (projectIds.length) branches.push({ "source.kind": { $in: ["adopted", "managed"] }, projectId: { $in: projectIds } })
+    if (!branches.length) return []
+    const filter: Record<string, unknown> = branches.length === 1 ? branches[0]! : { $or: branches }
+    return Environment.find(filter).sort({ name: 1 }).lean<IEnvironment[]>()
 }
 
 /** Visão reduzida do ambiente para o portal (puro). */
@@ -48,7 +56,8 @@ export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | 
         id: env.id,
         name: env.name,
         slug: env.slug,
-        ref: env.source.kind === "central" ? env.source.ref : "",
+        // Adotado e compose gerenciado não têm ref (OPE-264): o deploy refaz a pasta ou sobe a revisão vigente.
+        ref: env.source.kind === "central" ? env.source.ref : null,
         // Só o nome do servidor (OPE-242): nunca host, usuário nem dados de conexão.
         serverName,
         health: healthOf(env),
@@ -82,7 +91,7 @@ export async function listPortalEnvironments(client: PortalClient, run: HostRunn
     })
 }
 
-/** Ambiente do cliente ou 404 (ambiente de outro cliente, adotado ou inexistente: mesma resposta). */
+/** Ambiente do cliente ou 404 (ambiente de outro cliente, sem vínculo ou inexistente: mesma resposta). */
 export async function loadPortalEnvironment(client: PortalClient, id: string): Promise<IEnvironment> {
     const env = (await clientEnvironments(client)).find((item) => String(item._id) === id)
     if (!env) throw NOT_FOUND()
@@ -104,6 +113,12 @@ export async function runPortalEnvironmentAction(actor: ClientActor, id: string,
         if (error instanceof DomainError && error.code?.startsWith("ENV_SERVER_")) throw new DomainError(409, PORTAL_SERVER_UNAVAILABLE, "ENVIRONMENT_SERVER_UNAVAILABLE")
         // Troca de servidor salva pelo dono e não implantada: só ele decide o que fazer com os dados da origem.
         if (error instanceof DomainError && error.code === "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED") throw new DomainError(409, PORTAL_SERVER_CHANGE_PENDING, "ENVIRONMENT_SERVER_CHANGE_PENDING")
+        // Falha do comando no servidor (OPE-264): a mensagem do dono traz a última linha da saída (caminhos, arquivos do
+        // compose); o cliente recebe um texto neutro, e o motivo fica no log do servidor.
+        if (error instanceof DomainError && error.code === "ENVIRONMENT_ACTION_FAILED") {
+            envLog.warn({ id, action, clientId: String(actor.client._id), status: error.status }, "[environments] Ação do portal do cliente falhou no servidor")
+            throw new DomainError(502, PORTAL_ACTION_FAILED, "ENVIRONMENT_ACTION_FAILED")
+        }
         throw error
     }
 }
@@ -119,23 +134,43 @@ async function portalAction(actor: ClientActor, id: string, action: PortalEnviro
     return { started: false }
 }
 
-/** Clientes ativos que veem o ambiente (central → repositório → `projectIds`). */
-async function clientsOfCentral(centralId: string): Promise<string[]> {
+/** Repositório de uma central (`null` = central inexistente ou sem repositório). */
+async function projectOfCentral(centralId: string): Promise<string | null> {
     const central = await AgenticCentral.findById(centralId).select({ projectId: 1 }).lean()
-    if (!central?.projectId) return []
-    const clients = await OrcamentoClient.find({ active: true, projectIds: central.projectId }).select({ _id: 1 }).lean()
+    return central?.projectId ?? null
+}
+
+/** Clientes ativos com algum dos repositórios em `projectIds`. */
+async function clientsOfProjects(projectIds: string[]): Promise<string[]> {
+    if (!projectIds.length) return []
+    const clients = await OrcamentoClient.find({ active: true, projectIds: { $in: projectIds } }).select({ _id: 1 }).lean()
     return clients.map((client) => String(client._id))
 }
 
-/** `{ id, change }` nos canais dos clientes vinculados (payload mínimo; adotado não avisa ninguém). */
-export async function publishPortalEnvironment(id: string, change: EnvironmentChange, centralId?: string | null): Promise<void> {
-    let central = centralId ?? null
-    if (!central) {
-        const env = await Environment.findById(id).select({ source: 1 }).lean<Pick<IEnvironment, "source">>()
-        central = env?.source.kind === "central" ? env.source.centralId : null
+/** Vínculos que o registro já não tem: a central do apagado e os repositórios de antes de uma troca (OPE-264). */
+export interface PortalLinkHint {
+    centralId?: string | null
+    projectIds?: (string | null)[]
+}
+
+/**
+ * `{ id, change }` nos canais dos clientes vinculados (payload mínimo): os do repositório atual do ambiente (pela central
+ * ou pelo `projectId`, OPE-264) e os dos vínculos de `hint`. Ambiente sem vínculo não avisa ninguém.
+ */
+export async function publishPortalEnvironment(id: string, change: EnvironmentChange, hint: PortalLinkHint = {}): Promise<void> {
+    const linked = new Set((hint.projectIds ?? []).filter((item): item is string => Boolean(item)))
+    const centrals = new Set(hint.centralId ? [hint.centralId] : [])
+    const env = await Environment.findById(id).select({ source: 1, projectId: 1 }).lean<Pick<IEnvironment, "source" | "projectId">>()
+    if (env?.source.kind === "central") centrals.add(env.source.centralId)
+    else if (env?.projectId) linked.add(env.projectId)
+    // Vínculos explícitos (adotado/gerenciado): só os de repositórios que ainda existem, como no acesso (`clientEnvironments`).
+    const projects = new Set(await existingProjectIds([...linked]))
+    for (const central of centrals) {
+        const project = await projectOfCentral(central)
+        if (project) projects.add(project)
     }
-    if (!central) return
-    const clients = await clientsOfCentral(central)
+    const clients = await clientsOfProjects([...projects])
+    if (!clients.length) return
     await publishToChannels(clients.map(clientChannel), CLIENTE_ENVIRONMENTS_EVENT, { id, change })
 }
 

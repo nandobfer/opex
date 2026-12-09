@@ -36,6 +36,8 @@ export const PORTAL_SERVER_UNAVAILABLE = "O servidor dos ambientes está indispo
 /** Ambientes em outros servidores (OPE-242): o PC só vale com o Servidor do Opex por enquanto. */
 export const PC_REMOTE_REASON = "O PC com outros servidores chega na OPE-243: neste servidor, o build e a execução ficam nele"
 /** Portal: o dono trocou o servidor e ainda não implantou (só ele decide o que fazer com os dados da origem). */
+/** Falha do comando no servidor numa ação do portal (OPE-264): sem a saída, que traz caminhos e arquivos do servidor. */
+export const PORTAL_ACTION_FAILED = "Não foi possível concluir a ação no ambiente. Tente novamente; se continuar, avise o responsável pelo projeto"
 export const PORTAL_SERVER_CHANGE_PENDING = "Há uma mudança de servidor pendente: o responsável precisa implantar pelo Opex"
 /** Leitura do Docker de um servidor na lista: prazo por servidor (um servidor lento não segura os outros). */
 export const SERVER_SNAPSHOT_TIMEOUT_MS = 15_000

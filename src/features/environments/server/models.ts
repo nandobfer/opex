@@ -13,6 +13,8 @@ export interface IEnvironment {
     name: string
     slug: string
     source: EnvironmentSource
+    /** Repositório do Opex vinculado (OPE-264; só adotado e compose gerenciado; ausente/`null` = nenhum). */
+    projectId?: string | null
     /** Variáveis extras com o valor cifrado (`secretBox`). */
     env: { key: string; value: EncryptedSecret }[]
     ports: number[]
@@ -213,6 +215,7 @@ const environmentSchema = new Schema<IEnvironment>(
         name: { type: String, required: true },
         slug: { type: String, required: true, unique: true },
         source: { type: Schema.Types.Mixed, required: true },
+        projectId: { type: String, default: null },
         env: { type: Schema.Types.Mixed, default: () => [] },
         ports: { type: [Number], default: [] },
         healthUrl: { type: String, default: null },

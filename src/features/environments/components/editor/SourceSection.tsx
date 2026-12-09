@@ -20,6 +20,19 @@ import type { EnvironmentDto } from "../../types"
 import type { EnvironmentInput } from "../../schemas"
 import { SOURCE_KIND_LABELS, sourceDefaults, slugify, type CreatableSourceKind } from "../../view"
 import { ComposeEditorField } from "../ComposeEditorField"
+import { ProjectLinkField } from "../ProjectLinkField"
+
+/** Repositório do cliente (OPE-264): adotado e gerenciado escolhem; a central herda o da central. */
+function ProjectLink({ form, kind }: { form: Form; kind: Kind }) {
+    if (kind === "central") return <p className="text-xs text-muted-foreground">Os clientes do repositório da central veem este ambiente no portal.</p>
+    return (
+        <Controller
+            control={form.control}
+            name="projectId"
+            render={({ field, fieldState }) => <ProjectLinkField id="environment-project-link" value={field.value} onChange={(value) => field.onChange(value)} error={fieldState.error?.message} />}
+        />
+    )
+}
 
 type Form = UseFormReturn<EnvironmentInput>
 type Kind = EnvironmentInput["source"]["kind"]
@@ -223,6 +236,9 @@ export function SourceSection({ form, env, onOpenCompose }: { form: Form; env: E
                     ) : (
                         <CentralFields form={form} editing={editing} />
                     )}
+                    <div className="mt-4">
+                        <ProjectLink form={form} kind={kind} />
+                    </div>
                 </motion.div>
             </AnimatePresence>
         </FormSection>

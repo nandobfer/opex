@@ -308,20 +308,56 @@ export function adoptedRevisionCommand(plan: Pick<ComposePlan, "dir" | "filesOn"
     return plan.filesOn === "pc" ? muxCommand(command) : command
 }
 
-/** Quais pastas são repositórios git (`yes<TAB>pasta` por linha). */
+/**
+ * Quais pastas são repositórios git e o `origin` delas (`yes<TAB>pasta<TAB>origin` por linha; OPE-264). A URL do
+ * `origin` pode trazer credencial: o `sed` tira o `usuário[:token]@` ainda no host (a saída não leva o segredo) e só
+ * `parseGitDirs` a lê, em memória, guardando o `owner/repo`. Rode com `quiet` (a saída não vai ao debug).
+ */
 export function gitDirsCommand(machine: Machine, dirs: string[]): string {
-    const command = `for d in ${dirs.map(quote).join(" ")}; do if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf 'yes\\t%s\\n' "$d"; fi; done; true`
+    const command = `for d in ${dirs.map(quote).join(" ")}; do if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf 'yes\\t%s\\t%s\\n' "$d" "$(git -C "$d" remote get-url origin 2>/dev/null | head -n 1 | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\\1#')"; fi; done; true`
     return machine === "pc" ? muxCommand(command) : command
 }
 
-export function parseGitDirs(output: string): Set<string> {
-    return new Set(
+/** Pastas com git → `owner/repo` do GitHub do `origin` (`null` = sem `origin` ou outro host). Nunca a URL crua. */
+export function parseGitDirs(output: string): Map<string, string | null> {
+    return new Map(
         output
             .split("\n")
             .map((line) => line.split("\t"))
-            .filter(([flag, dir]) => flag === "yes" && dir)
-            .map(([, dir]) => dir!.trim()),
+            .filter(([flag, dir]) => flag === "yes" && dir?.trim())
+            .map(([, dir, remote]) => [dir!.trim(), githubRepoOfRemote(remote ?? "")] as const),
     )
+}
+
+const GITHUB_PART = /^[A-Za-z0-9_.-]{1,100}$/
+
+/**
+ * `owner/repo` (minúsculo) de uma URL de remote do GitHub (OPE-264, puro): `git@github.com:o/r(.git)`,
+ * `ssh://git@github.com[:22]/o/r(.git)` e `https://[usuário[:token]@]github.com/o/r(.git)`. Usuário e token são
+ * descartados; outro host ou formato inválido = `null`.
+ */
+export function githubRepoOfRemote(remote: string): string | null {
+    const value = remote.trim()
+    if (!value) return null
+    let path: string | null = null
+    const scp = /^[A-Za-z0-9_.-]+@github\.com:(.+)$/i.exec(value)
+    if (scp) path = scp[1]!
+    else {
+        try {
+            const url = new URL(value)
+            if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol) || url.hostname.toLowerCase() !== "github.com") return null
+            path = url.pathname
+        } catch {
+            return null
+        }
+    }
+    const parts = path
+        .replace(/^\/+/, "")
+        .replace(/\/+$/, "")
+        .replace(/\.git$/i, "")
+        .split("/")
+    if (parts.length !== 2 || !parts.every((part) => GITHUB_PART.test(part) && part !== "." && part !== "..")) return null
+    return `${parts[0]}/${parts[1]}`.toLowerCase()
 }
 
 /** Tags de um repositório do registry e o catálogo. */

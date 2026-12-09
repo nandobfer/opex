@@ -17,7 +17,9 @@ function matchValue(actual: unknown, expected: unknown): boolean {
         const actualTime = actual == null ? null : asTime(actual)
         // ObjectId x string: compara pelo texto (como o Mongo, que converte o id do filtro).
         const same = (value: unknown) => value === actual || (value != null && actual != null && typeof value !== "boolean" && String(value) === String(actual))
-        if ("$in" in ops && !(ops.$in as unknown[]).some(same)) return false
+        // Campo array: basta um elemento estar na lista (como no Mongo).
+        const inList = (value: unknown) => (ops.$in as unknown[]).some((item) => item === value || (item != null && value != null && typeof item !== "boolean" && String(item) === String(value)))
+        if ("$in" in ops && !(Array.isArray(actual) ? actual.some(inList) : (ops.$in as unknown[]).some(same))) return false
         if ("$nin" in ops && (ops.$nin as unknown[]).includes(actual)) return false
         if ("$ne" in ops && (actual ?? null) === ops.$ne) return false
         if ("$exists" in ops) {

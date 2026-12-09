@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { bootstrapDeployedFilesCommand, dropDeployedFilesCommand, promoteDeployedFilesCommand, restoreDeployedFilesCommand, stageDeployedFilesCommand } from '@/features/environments/commands'
-import { centralCheckoutCommand, cleanTreeCommand, composeCommand, ensureEnvFilesCommand, envFilesConfigCommand, parseCreatedEnvFiles, parseEnvFiles, containerVersionsCommand, downCommand, ensureRegistryCommand, envFileContent, envFileFromProject, packageVersionCommand, parseCommit, parseContainerVersions, parseGitDirs, parsePackageVersion, parseSnapshot, parseSnapshotHost, parseDiskUsage, diskUsageCommand, registryImage, snapshotCommand, centralComposeConfigCommand, writeFileCommand, type ComposePlan, type DockerTarget } from '@/features/environments/commands'
+import { centralCheckoutCommand, cleanTreeCommand, composeCommand, ensureEnvFilesCommand, envFilesConfigCommand, parseCreatedEnvFiles, parseEnvFiles, containerVersionsCommand, downCommand, ensureRegistryCommand, envFileContent, envFileFromProject, packageVersionCommand, parseCommit, parseContainerVersions, parseGitDirs, gitDirsCommand, githubRepoOfRemote, parsePackageVersion, parseSnapshot, parseSnapshotHost, parseDiskUsage, diskUsageCommand, registryImage, snapshotCommand, centralComposeConfigCommand, writeFileCommand, type ComposePlan, type DockerTarget } from '@/features/environments/commands'
 import { composeBytes, limitLines, overrideYaml, parseComposeConfig, runOnPcProblem, selectServices } from '@/features/environments/compose-config'
 import { deploySteps, executionSteps, moveOrder } from '@/features/environments/pipeline'
 import { DEFAULT_ENVIRONMENT_LIMITS, DEFAULT_ENVIRONMENTS_SETTINGS, environmentInputSchema, environmentLimitsSchema, placementProblem, type Machine } from '@/features/environments/schemas'
@@ -124,11 +124,45 @@ describe('descoberta e adoção', () => {
   it('agrupa por projeto com e sem git e deixa de fora prévias e ambientes', () => {
     const containers = parseSnapshot(snapshot)
     expect(containers[0]).toMatchObject({ project: 'loja', cpu: '1.50%', memory: '120MiB / 8GiB', configFiles: ['/home/u/loja/docker-compose.yml'] })
-    const git = parseGitDirs('yes\t/home/u/loja\n')
+    const git = parseGitDirs('yes\t/home/u/loja\thttps://x-access-token:ghp_segredo@github.com/Nandobfer/Loja.git\n')
     expect(groupUnmanaged('server', containers, new Set(['app-go-1']), git)).toEqual([
-      { machine: 'server', serverId: null, projectName: 'loja', workingDir: '/home/u/loja', configFiles: ['/home/u/loja/docker-compose.yml'], git: true, containers: 2, running: 1, services: ['app', 'db'], ports: [3000, 4100] },
-      { machine: 'server', serverId: null, projectName: 'scratch', workingDir: '/tmp/scratch', configFiles: ['/tmp/scratch/compose.yml'], git: false, containers: 1, running: 1, services: ['web'], ports: [] },
+      { machine: 'server', serverId: null, projectName: 'loja', workingDir: '/home/u/loja', configFiles: ['/home/u/loja/docker-compose.yml'], git: true, gitRepo: 'nandobfer/loja', suggestedProjectId: null, containers: 2, running: 1, services: ['app', 'db'], ports: [3000, 4100] },
+      { machine: 'server', serverId: null, projectName: 'scratch', workingDir: '/tmp/scratch', configFiles: ['/tmp/scratch/compose.yml'], git: false, gitRepo: null, suggestedProjectId: null, containers: 1, running: 1, services: ['web'], ports: [] },
     ])
+    // A URL do remote (com o token) nunca chega ao DTO.
+    expect(JSON.stringify(groupUnmanaged('server', containers, new Set(), git))).not.toMatch(/ghp_segredo|x-access-token|https:/)
+  })
+
+  it('OPE-264: pasta com git sem origin (formato antigo ou remote vazio) segue com git e sem repositório', () => {
+    expect([...parseGitDirs('yes\t/home/u/loja\nyes\t/srv/api\t\n')]).toEqual([['/home/u/loja', null], ['/srv/api', null]])
+    expect(gitDirsCommand('server', ['/srv/api'])).toContain('remote get-url origin')
+  })
+
+  it('OPE-264: o comando tira usuário e token do origin ainda no host (a saída nunca leva o segredo)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opex-remote-'))
+    try {
+      execSync('git init -q && git remote add origin https://x-access-token:ghp_SEGREDO@github.com/Nando/Loja.git', { cwd: dir })
+      const output = execSync(gitDirsCommand('server', [dir]), { shell: '/bin/bash' }).toString()
+      expect(output).not.toMatch(/ghp_SEGREDO|x-access-token/)
+      expect(output).toBe(`yes\t${dir}\thttps://github.com/Nando/Loja.git\n`)
+      expect(parseGitDirs(output).get(dir)).toBe('nando/loja')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('OPE-264: githubRepoOfRemote normaliza o owner/repo do GitHub e descarta credenciais', () => {
+    expect(githubRepoOfRemote('git@github.com:nandobfer/casaludica.mkt.git')).toBe('nandobfer/casaludica.mkt')
+    expect(githubRepoOfRemote('ssh://git@github.com:22/nandobfer/opex.git')).toBe('nandobfer/opex')
+    expect(githubRepoOfRemote('https://github.com/NandoBfer/Opex')).toBe('nandobfer/opex')
+    expect(githubRepoOfRemote('https://usuario:ghp_token@github.com/nandobfer/opex.git/')).toBe('nandobfer/opex')
+    expect(githubRepoOfRemote('https://gitlab.com/nandobfer/opex.git')).toBeNull()
+    expect(githubRepoOfRemote('git@gitlab.com:nandobfer/opex.git')).toBeNull()
+    expect(githubRepoOfRemote('https://github.com/nandobfer')).toBeNull()
+    expect(githubRepoOfRemote('https://github.com/a/b/c')).toBeNull()
+    expect(githubRepoOfRemote('file:///srv/repo.git')).toBeNull()
+    expect(githubRepoOfRemote('lixo')).toBeNull()
+    expect(githubRepoOfRemote('')).toBeNull()
   })
 
   it('o snapshot traz o id de cada container (a versão é cacheada por ele)', () => {

@@ -17,6 +17,11 @@ vi.mock('@/lib/db/models/Orcamento', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
   return { OrcamentoClient: memoryModel() }
 })
+vi.mock('@/lib/db/models/Project', async () => {
+  const { memoryModel } = await import('../../helpers/memory-model')
+  return { Project: memoryModel() }
+})
+vi.mock('@/lib/db', () => ({ dbConnect: vi.fn() }))
 vi.mock('@/features/environments/server/models', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
   return { Environment: memoryModel(), environmentsDb: async () => {} }
@@ -27,11 +32,12 @@ vi.mock('@/features/environments/server/settings', () => ({ envLog: { info: vi.f
 vi.mock('@/lib/pusher/channels', () => ({ publishToChannels: mocks.publish }))
 
 import { AgenticCentral } from '@/lib/db/models/Agentic'
+import { Project } from '@/lib/db/models/Project'
 import { OrcamentoClient } from '@/lib/db/models/Orcamento'
 import { Environment } from '@/features/environments/server/models'
 import { listPortalEnvironments, publishPortalEnvironment, resolvePortalEnvironment, runPortalEnvironmentAction, toPortalEnvironment } from '@/features/environments/server/portal'
 import type { EnvironmentDto } from '@/features/environments/types'
-import { PORTAL_SERVER_UNAVAILABLE } from '@/features/environments/constants'
+import { PORTAL_ACTION_FAILED, PORTAL_SERVER_UNAVAILABLE } from '@/features/environments/constants'
 import { DomainError } from '@/lib/api/route'
 import type { ClientActor } from '@/features/auth/server/context'
 
@@ -39,6 +45,10 @@ type Store = { docs: Record<string, unknown>[]; create: (doc: Record<string, unk
 const centrals = AgenticCentral as unknown as Store
 const clients = OrcamentoClient as unknown as Store
 const envs = Environment as unknown as Store
+const projects = Project as unknown as Store
+/** Repositórios do Opex (ids de verdade: o portal confere que ainda existem). */
+const P1 = '1'.repeat(24)
+const P2 = '2'.repeat(24)
 
 const dto = (env: Record<string, unknown>, overrides: Partial<EnvironmentDto> = {}): EnvironmentDto => ({
   id: String(env._id),
@@ -64,15 +74,18 @@ let client: { _id: string; projectIds: string[] }
 const actor = (isAdmin: boolean) => ({ userId: 'u1', client, isAdmin }) as unknown as ClientActor
 
 beforeEach(async () => {
-  for (const store of [centrals, clients, envs]) store.docs.length = 0
+  for (const store of [centrals, clients, envs, projects]) store.docs.length = 0
   vi.clearAllMocks()
-  const central = await centrals.create({ projectId: 'p1' })
-  const other = await centrals.create({ projectId: 'p2' })
-  client = (await clients.create({ active: true, projectIds: ['p1'] })) as unknown as typeof client
-  await clients.create({ active: true, projectIds: ['p2'] })
+  await projects.create({ _id: P1, repo: 'nandobfer/casaludica.mkt' })
+  await projects.create({ _id: P2, repo: 'outro/repo' })
+  const central = await centrals.create({ projectId: P1 })
+  const other = await centrals.create({ projectId: P2 })
+  client = (await clients.create({ active: true, projectIds: [P1] })) as unknown as typeof client
+  await clients.create({ active: true, projectIds: [P2] })
   loja = await envs.create({ name: 'Loja', slug: 'loja', source: { kind: 'central', centralId: String(central._id), ref: 'main', composeFile: 'docker-compose.yml', services: [], projectName: 'loja' } })
   await envs.create({ name: 'Outro', slug: 'outro', source: { kind: 'central', centralId: String(other._id), ref: 'main', composeFile: 'docker-compose.yml', services: [], projectName: 'outro' } })
-  await envs.create({ name: 'CRM', slug: 'crm', source: { kind: 'adopted', machine: 'server', workingDir: '/srv/crm', configFiles: [], projectName: 'crm', git: true, pullOnRedeploy: false } })
+  // Adotado e gerenciado sem vínculo (OPE-264: só aparecem com o `projectId` de um repositório do cliente).
+  await envs.create({ name: 'CRM', slug: 'crm', source: { kind: 'adopted', machine: 'server', workingDir: '/srv/crm', configFiles: [], projectName: 'crm', git: true, pullOnRedeploy: false }, projectId: null })
   await envs.create({ name: 'MinIO', slug: 'minio', source: { kind: 'managed', projectName: 'minio', services: [], composeVersion: 2 } })
   mocks.serverAvailable = true
   mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({ items: list.map((env) => dto(env)), access: { serverAvailable: mocks.serverAvailable } }))
@@ -138,7 +151,7 @@ describe('ambientes no portal do cliente', () => {
     expect(mocks.runAction).toHaveBeenLastCalledWith(String(loja._id), { action: 'restart' }, 'u1', 'host')
   })
 
-  it('usuário comum não age; ambiente de outro cliente ou adotado responde 404', async () => {
+  it('usuário comum não age; ambiente de outro cliente ou adotado sem vínculo responde 404', async () => {
     await expect(runPortalEnvironmentAction(actor(false), String(loja._id), 'up')).rejects.toMatchObject({ status: 403 })
     const outro = envs.docs.find((env) => env.slug === 'outro')!
     const crm = envs.docs.find((env) => env.slug === 'crm')!
@@ -149,7 +162,7 @@ describe('ambientes no portal do cliente', () => {
     expect(mocks.runAction).not.toHaveBeenCalled()
   })
 
-  it('compose gerenciado (OPE-191) não aparece no portal nem aceita ações; o de central segue aparecendo', async () => {
+  it('compose gerenciado sem vínculo não aparece no portal nem aceita ações; o de central segue aparecendo', async () => {
     expect((await listPortalEnvironments(client)).map((env) => env.slug)).toEqual(['loja'])
     const minio = envs.docs.find((env) => env.slug === 'minio')!
     await expect(runPortalEnvironmentAction(actor(true), String(minio._id), 'deploy')).rejects.toMatchObject({ status: 404 })
@@ -157,7 +170,7 @@ describe('ambientes no portal do cliente', () => {
     expect(mocks.runAction).not.toHaveBeenCalled()
   })
 
-  it('tempo real: avisa só os clientes do repositório (payload mínimo); adotado não avisa ninguém', async () => {
+  it('tempo real: avisa só os clientes do repositório (payload mínimo); adotado sem vínculo não avisa ninguém', async () => {
     await publishPortalEnvironment(String(loja._id), 'deploy')
     expect(mocks.publish).toHaveBeenCalledWith([`private-client-${client._id}`], 'cliente-environments-updated', { id: String(loja._id), change: 'deploy' })
     mocks.publish.mockClear()
@@ -168,8 +181,102 @@ describe('ambientes no portal do cliente', () => {
 
   it('ambiente já apagado avisa pela central informada', async () => {
     const centralId = (loja.source as { centralId: string }).centralId
-    await publishPortalEnvironment('apagado', 'deleted', centralId)
+    await publishPortalEnvironment('apagado', 'deleted', { centralId })
     expect(mocks.publish).toHaveBeenCalledWith([`private-client-${client._id}`], 'cliente-environments-updated', { id: 'apagado', change: 'deleted' })
+  })
+})
+
+describe('OPE-264: adotado e compose gerenciado pelo repositório do ambiente', () => {
+  const link = async (slug: string, projectId: string | null) => {
+    const env = envs.docs.find((item) => item.slug === slug)!
+    env.projectId = projectId
+    return env
+  }
+
+  it('adotado e gerenciado com o repositório do cliente aparecem (o de central segue), sem ref nem dados internos', async () => {
+    await link('crm', P1)
+    await link('minio', P1)
+    const list = await listPortalEnvironments(client)
+    expect(list.map((env) => env.slug)).toEqual(['crm', 'loja', 'minio'])
+    const crm = list.find((env) => env.slug === 'crm')!
+    expect(crm.ref).toBeNull()
+    expect(list.find((env) => env.slug === 'loja')!.ref).toBe('main')
+    // As mesmas chaves dos demais: nada da origem (pasta, git, projeto do compose) vai ao portal.
+    expect(Object.keys(crm).sort()).toEqual(Object.keys(list.find((env) => env.slug === 'loja')!).sort())
+    expect(JSON.stringify(crm)).not.toMatch(/\/srv\/crm|adopted|pullOnRedeploy|projectId|"git"/)
+  })
+
+  it('adotado de outro cliente: não aparece e responde 404 nas ações, mesmo com o id em mãos', async () => {
+    const crm = await link('crm', P2)
+    expect((await listPortalEnvironments(client)).map((env) => env.slug)).toEqual(['loja'])
+    await expect(runPortalEnvironmentAction(actor(true), String(crm._id), 'deploy')).rejects.toMatchObject({ status: 404 })
+    await expect(resolvePortalEnvironment(client, 'crm')).rejects.toMatchObject({ status: 404 })
+    expect(mocks.runAction).not.toHaveBeenCalled()
+  })
+
+  it('vínculo só vale para adotado e gerenciado: central com `projectId` de outro repositório segue pela central', async () => {
+    await link('outro', P1)
+    expect((await listPortalEnvironments(client)).map((env) => env.slug)).toEqual(['loja'])
+  })
+
+  it('o admin implanta o adotado sem ref (refaz a pasta pelo serviço do dono); usuário comum recebe 403', async () => {
+    const crm = await link('crm', P1)
+    expect(await runPortalEnvironmentAction(actor(true), String(crm._id), 'deploy', 'host' as never)).toEqual({ started: true })
+    expect(mocks.runAction).toHaveBeenCalledWith(String(crm._id), { action: 'deploy' }, 'u1', 'host')
+    await expect(runPortalEnvironmentAction(actor(false), String(crm._id), 'up')).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('tempo real: adotado vinculado avisa só os clientes do repositório', async () => {
+    const crm = await link('crm', P1)
+    await publishPortalEnvironment(String(crm._id), 'created')
+    expect(mocks.publish).toHaveBeenCalledWith([`private-client-${client._id}`], 'cliente-environments-updated', { id: String(crm._id), change: 'created' })
+  })
+
+  it('tempo real: trocar o repositório avisa o cliente antigo e o novo; o apagado avisa pelo repositório informado', async () => {
+    const crm = await link('crm', P2)
+    await publishPortalEnvironment(String(crm._id), 'updated', { projectIds: [P1] })
+    const [channels] = mocks.publish.mock.calls[0] as unknown as [string[]]
+    expect(channels).toHaveLength(2)
+    expect(channels).toContain(`private-client-${client._id}`)
+    mocks.publish.mockClear()
+    await publishPortalEnvironment('apagado', 'deleted', { projectIds: [P1] })
+    expect(mocks.publish).toHaveBeenCalledWith([`private-client-${client._id}`], 'cliente-environments-updated', { id: 'apagado', change: 'deleted' })
+  })
+
+  it('repositório removido do Opex: o vínculo órfão não dá acesso (some da lista, 404 nas ações); a central segue', async () => {
+    const crm = await link('crm', P1)
+    expect((await listPortalEnvironments(client)).map((env) => env.slug)).toEqual(['crm', 'loja'])
+    projects.docs.splice(projects.docs.findIndex((item) => item._id === P1), 1)
+    expect((await listPortalEnvironments(client)).map((env) => env.slug)).toEqual(['loja'])
+    await expect(runPortalEnvironmentAction(actor(true), String(crm._id), 'restart')).rejects.toMatchObject({ status: 404 })
+    expect(mocks.runAction).not.toHaveBeenCalled()
+  })
+
+  it('falha do comando no servidor (Levantar/Reiniciar): mensagem neutra, sem caminho nem arquivo do compose', async () => {
+    const crm = await link('crm', P1)
+    mocks.runAction.mockRejectedValueOnce(new DomainError(502, 'Não foi possível executar: bash: cd: /home/casaludica/casaludica.mkt: No such file or directory', 'ENVIRONMENT_ACTION_FAILED'))
+    const error = await runPortalEnvironmentAction(actor(true), String(crm._id), 'restart', 'host' as never).then(() => null, (reason: DomainError) => reason)
+    expect(error).toMatchObject({ status: 502, code: 'ENVIRONMENT_ACTION_FAILED', message: PORTAL_ACTION_FAILED })
+    expect(JSON.stringify({ message: error!.message, details: error!.details })).not.toMatch(/casaludica|\/home|No such file/)
+  })
+
+  it('repositório removido do Opex: o vínculo órfão não publica para ninguém (atual nem anterior); a troca entre existentes avisa os dois', async () => {
+    const crm = await link('crm', P1)
+    projects.docs.splice(projects.docs.findIndex((item) => item._id === P1), 1)
+    await publishPortalEnvironment(String(crm._id), 'status')
+    await publishPortalEnvironment(String(crm._id), 'updated', { projectIds: [P1] })
+    expect(mocks.publish).not.toHaveBeenCalled()
+    await projects.create({ _id: P1, repo: 'nandobfer/casaludica.mkt' })
+    await link('crm', P2)
+    await publishPortalEnvironment(String(crm._id), 'updated', { projectIds: [P1] })
+    expect(((mocks.publish.mock.calls[0] as unknown as [string[]])[0])).toHaveLength(2)
+  })
+
+  it('cliente inativo não recebe o aviso', async () => {
+    const crm = await link('crm', P1)
+    clients.docs.find((item) => String(item._id) === String(client._id))!.active = false
+    await publishPortalEnvironment(String(crm._id), 'status')
+    expect(mocks.publish).not.toHaveBeenCalled()
   })
 })
 
