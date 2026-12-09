@@ -25,7 +25,7 @@ vi.mock('@/lib/db/models/Project', async () => {
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn() }))
 vi.mock('@/features/environments/server/models', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
-  return { Environment: memoryModel(), environmentsDb: async () => {} }
+  return { Environment: memoryModel(), EnvironmentDeploy: memoryModel(), environmentsDb: async () => {} }
 })
 vi.mock('@/features/environments/server/deploy', () => ({ runEnvironmentAction: mocks.runAction }))
 vi.mock('@/features/environments/server/service', () => ({
@@ -39,7 +39,7 @@ vi.mock('@/lib/pusher/channels', () => ({ publishToChannels: mocks.publish }))
 import { AgenticCentral } from '@/lib/db/models/Agentic'
 import { Project } from '@/lib/db/models/Project'
 import { OrcamentoClient } from '@/lib/db/models/Orcamento'
-import { Environment } from '@/features/environments/server/models'
+import { Environment, EnvironmentDeploy } from '@/features/environments/server/models'
 import { listPortalEnvironments, publishPortalEnvironment, publishPortalUsage, readPortalEnvironmentLogs, resolvePortalEnvironment, runPortalEnvironmentAction, toPortalEnvironment } from '@/features/environments/server/portal'
 import type { EnvironmentDto } from '@/features/environments/types'
 import { PORTAL_ACTION_FAILED, PORTAL_SERVER_UNAVAILABLE } from '@/features/environments/constants'
@@ -79,7 +79,7 @@ let client: { _id: string; projectIds: string[] }
 const actor = (isAdmin: boolean) => ({ userId: 'u1', client, isAdmin }) as unknown as ClientActor
 
 beforeEach(async () => {
-  for (const store of [centrals, clients, envs, projects]) store.docs.length = 0
+  for (const store of [centrals, clients, envs, projects, EnvironmentDeploy as unknown as Store]) store.docs.length = 0
   vi.clearAllMocks()
   await projects.create({ _id: P1, repo: 'nandobfer/casaludica.mkt' })
   await projects.create({ _id: P2, repo: 'outro/repo' })
@@ -415,6 +415,27 @@ describe('OPE-265: logs do ambiente no portal', () => {
     // Deploy em andamento: a recusa do dono segue (texto sem dados do servidor).
     mocks.runAction.mockRejectedValueOnce(new DomainError(409, 'Há um deploy deste ambiente em andamento', 'ENVIRONMENT_BUSY'))
     await expect(readPortalEnvironmentLogs(actor(true), String(loja._id))).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+  })
+
+  it('regressão F2: o comando dos logs falhou (código diferente de zero): 502 neutro, sem a saída do shell com o caminho', async () => {
+    deployed()
+    mocks.runAction.mockResolvedValueOnce({ deployId: null, output: 'bash: cd: /home/casaludica/casaludica.mkt: No such file or directory', exitCode: 1 } as never)
+    const error = await readPortalEnvironmentLogs(actor(false), String(loja._id)).then(() => null, (reason: DomainError) => reason)
+    expect(error).toMatchObject({ status: 502, code: 'ENVIRONMENT_ACTION_FAILED', message: PORTAL_ACTION_FAILED })
+    expect(JSON.stringify({ message: error!.message, details: error!.details })).not.toMatch(/casaludica|\/home|No such file/)
+    expect(JSON.stringify(mocks.logInfo.mock.calls)).not.toMatch(/casaludica/)
+  })
+
+  it('regressão F5: deploy em andamento gravado no banco (outro processo ou à espera de retomada): 409 sem rodar o comando', async () => {
+    deployed()
+    const deploy = await (EnvironmentDeploy as unknown as Store).create({ environmentId: String(loja._id), status: 'running' })
+    envs.docs.find((env) => env.slug === 'loja')!.lastDeployId = String(deploy._id)
+    await expect(readPortalEnvironmentLogs(actor(true), String(loja._id), 'host' as never)).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    expect(mocks.runAction).not.toHaveBeenCalled()
+    // Concluído: os logs voltam a ser lidos.
+    ;(EnvironmentDeploy as unknown as Store).docs[0]!.status = 'success'
+    mocks.runAction.mockResolvedValueOnce({ deployId: null, output: 'ok', exitCode: 0 } as never)
+    expect(await readPortalEnvironmentLogs(actor(true), String(loja._id), 'host' as never)).toEqual({ output: 'ok' })
   })
 })
 

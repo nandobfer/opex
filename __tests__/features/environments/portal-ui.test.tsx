@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { PortalEnvironmentDto } from '@/features/environments/types'
 
 /** Portal › Ambientes: todos veem o estado, o uso, os logs e os deploys; só o admin implanta (com confirmação), levanta e reinicia. */
@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   query: {} as { data?: PortalEnvironmentDto[]; isLoading: boolean; isFetching: boolean; error: unknown; refetch: () => void },
   mutate: vi.fn(),
   readLogs: vi.fn(),
+  /** Leitura dos logs pedida pelo modal do deploy (o launcher), presa à resposta controlada pelo teste. */
+  modalLogs: vi.fn(),
 }))
 
 vi.mock('framer-motion', async () => (await import('../../helpers/framer-motion')).framerMotionMock())
@@ -30,12 +32,25 @@ vi.mock('@/features/environments/portal/hooks', async () => {
 vi.mock('@/features/environments/components/DeployDialog', async () => {
   const { useEnvironmentDeploysApi } = await import('@/features/environments/components/deploys-api')
   return {
-    DeployDialog: ({ deployId }: { deployId: string | null }) => {
+    DeployDialog: ({ deployId, onClose, onEnvironmentLogs }: { deployId: string | null; onClose: () => void; onEnvironmentLogs?: (id: string) => void }) => {
       const { eventsPath } = useEnvironmentDeploysApi()
-      return deployId ? <div data-testid="deploy-dialog">{eventsPath(deployId)}</div> : null
+      return deployId ? (
+        <div data-testid="deploy-dialog">
+          <span data-testid="deploy-events">{eventsPath(deployId)}</span>
+          <button type="button" onClick={onClose}>
+            Fechar modal
+          </button>
+          <button type="button" onClick={() => onEnvironmentLogs?.('e1')}>
+            Logs do ambiente
+          </button>
+        </div>
+      ) : null
     },
   }
 })
+vi.mock('@/features/environments/hooks/useEnvironments', () => ({
+  useEnvironmentLogs: () => ({ mutate: (_input: unknown, options: unknown) => mocks.modalLogs(options) }),
+}))
 vi.mock('@/features/environments/components/DeployHistoryDialog', () => ({
   DeployHistoryDialog: ({ env }: { env: { name: string } | null }) => (env ? <div data-testid="history-dialog">{env.name}</div> : null),
 }))
@@ -72,6 +87,7 @@ beforeEach(() => {
   mocks.query = { data: [env()], isLoading: false, isFetching: false, error: null, refetch: vi.fn() }
   mocks.mutate.mockClear()
   mocks.readLogs.mockReset()
+  mocks.modalLogs.mockReset()
 })
 afterEach(cleanup)
 
@@ -148,7 +164,33 @@ describe('portal › ambientes', () => {
   it('OPE-265: o último deploy abre o modal com a fonte do portal (log pelas rotas de /api/cliente)', () => {
     render(<ClienteAmbientesPage />)
     fireEvent.click(screen.getByRole('button', { name: /Último deploy ok/ }))
-    expect(screen.getByTestId('deploy-dialog').textContent).toBe('/api/cliente/ambientes/deploys/d1/events')
+    expect(screen.getByTestId('deploy-events').textContent).toBe('/api/cliente/ambientes/deploys/d1/events')
+  })
+
+  type Pending = { onSuccess?: (result: { output: string }) => void }
+
+  it('Logs do ambiente no modal: os logs chegam e só então o modal fecha', async () => {
+    mocks.modalLogs.mockImplementation((options: Pending) => options.onSuccess?.({ output: 'linha 1' }))
+    render(<ClienteAmbientesPage />)
+    fireEvent.click(screen.getByRole('button', { name: /Último deploy ok/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Logs do ambiente' }))
+    expect(screen.queryByTestId('deploy-dialog')).toBeNull()
+    expect(screen.getByTestId('logs-dialog').textContent).toContain('linha 1')
+  })
+
+  it('regressão F6: logs pedidos no modal, fechado e reaberto antes da resposta: a resposta antiga não fecha o modal nem abre os logs', async () => {
+    let pending: Pending = {}
+    mocks.modalLogs.mockImplementation((options: Pending) => {
+      pending = options
+    })
+    render(<ClienteAmbientesPage />)
+    fireEvent.click(screen.getByRole('button', { name: /Último deploy ok/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Logs do ambiente' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar modal' }))
+    fireEvent.click(screen.getByRole('button', { name: /Último deploy ok/ }))
+    await act(async () => pending.onSuccess?.({ output: 'logs antigos' }))
+    expect(screen.getByTestId('deploy-dialog')).toBeTruthy()
+    expect(screen.queryByTestId('logs-dialog')).toBeNull()
   })
 
   it('OPE-265: skeleton com a faixa de uso e as barras de cada container', () => {

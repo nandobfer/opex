@@ -580,6 +580,13 @@ describe('edição e ações', () => {
     expect(mocks.publish).toHaveBeenCalledWith(String(env._id), 'status')
     expect((await runEnvironmentAction(String(env._id), { action: 'logs' }, 'local', run)).output).toBe('')
   })
+
+  it('OPE-265: logs com falha do comando devolvem o código de saída (o dono vê a saída; o portal recusa com texto neutro)', async () => {
+    const env = await createEnvironment(input(), 'local')
+    envs.docs[0]!.deployedOn = { buildOn: 'server', runOn: 'server' }
+    const { run } = host({ fail: 'logs --tail 200', failOutput: 'bash: cd: /home/burgos/opex-envs/loja: No such file or directory' })
+    expect(await runEnvironmentAction(String(env._id), { action: 'logs' }, 'local', run)).toEqual({ deployId: null, output: 'bash: cd: /home/burgos/opex-envs/loja: No such file or directory', exitCode: 1 })
+  })
 })
 
 describe('compose gerenciado (OPE-191)', () => {

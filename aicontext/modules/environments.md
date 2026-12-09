@@ -1082,8 +1082,10 @@ mesma validação, auditoria, Pusher e erros.
     pela regra do dono (`environmentLogsReason`) calculado no servidor em `logsBlockedReason` (`portalLogsReason`): deploy
     em andamento, nunca implantado, e servidor ou PC indisponível no texto neutro `PORTAL_SERVER_UNAVAILABLE` (a troca de
     servidor pendente não bloqueia, como no dono). A API responde 404 fora do vínculo, 409 `ENVIRONMENT_NOT_DEPLOYED`
-    nunca implantado, 409 neutro com o servidor ou o PC fora do ar e 502 neutro (`PORTAL_ACTION_FAILED`) na falha do
-    comando; o log do servidor leva só `{ id, clientId, userId }`, nunca a saída. Sem auditoria (como a leitura do dono).
+    nunca implantado, 409 `ENVIRONMENT_BUSY` com o último deploy `running` no banco (vale para um deploy de outro
+    processo ou à espera de retomada, que o `busy` do processo não vê), 409 neutro com o servidor ou o PC fora do ar e 502
+    neutro (`PORTAL_ACTION_FAILED`) na falha do comando, inclusive quando o `docker compose logs` sai com código diferente
+    de zero (`runEnvironmentAction` devolve o `exitCode` dos logs; o dono continua vendo a saída); o log do servidor leva só `{ id, clientId, userId }`, nunca a saída. Sem auditoria (como a leitura do dono).
   - **Deploy** (D3: o modal completo, com o log ao vivo, ref @ commit e erro): a barra "Implantando" com **Ver log**
     (`deployProgress`, pelo mesmo `withDeployProgress` do dono; sem o relógio da lista, usa o do navegador), o rodapé
     com o último deploy clicável (`LastDeployButton`, o mesmo do dono) e o **Histórico de deploys** no menu ⋯ (para
@@ -1093,7 +1095,14 @@ mesma validação, auditoria, Pusher e erros.
     `GET /api/cliente/ambientes/[id]/deploys`, `GET /api/cliente/ambientes/deploys/[deployId]` e
     `POST /api/cliente/ambientes/deploys/[deployId]/events` (NDJSON e `?snapshot=1`), em `server/portal-deploys.ts`: o
     deploy precisa ser de um ambiente do cliente (`assertPortalDeploy`); id inválido, inexistente, de ambiente apagado
-    ou de outro cliente respondem o mesmo 404 `DEPLOY_NOT_FOUND`. O texto do log do deploy aparece como no dono.
+    ou de outro cliente respondem o mesmo 404 `DEPLOY_NOT_FOUND`. O texto do log do deploy aparece como no dono. Com a
+    conexão do log ao vivo aberta, o vínculo é conferido de novo (`openPortalDeployStream`): antes de entregar uma linha,
+    se a última conferência passou de 1 s (`PORTAL_STREAM_RECHECK_MS`; o `ping` do stream também passa por ela), o
+    cliente é relido do banco (`reloadPortalClient`); repositório tirado do cliente, ambiente com outro repositório ou
+    cliente desativado encerram a conexão sem entregar a linha. O retrato e o NDJSON vão por `fetch` (sem o
+    `x-client-id` do axios), então o caminho leva `?clientId=` para a pré-visualização do portal pelo dono. Como no
+    dono, os logs pedidos pelo modal ficam presos à abertura que os pediu: fechar, reabrir ou trocar o modal descarta a
+    resposta pendente.
   - Chaves do TanStack Query do portal sob `portalEnvironmentsKey(clientId)` (lista em `…, "list"`, histórico e deploy):
     o evento do canal do cliente relê tudo de uma vez.
 - **Vínculo** (OPE-264): o cliente vê os ambientes dos repositórios dele (`client.projectIds`), qualquer que seja a

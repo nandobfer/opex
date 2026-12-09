@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useState } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { RefreshCw, Server } from "lucide-react"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
@@ -39,7 +39,13 @@ export function ClienteAmbientesPage() {
     const logsRead = usePortalEnvironmentLogs()
     const deploysApi = usePortalDeploysApi()
     usePortalEnvironmentsRealtime()
-    const [dialog, setDialog] = useState<PortalDialogState>(null)
+    const [dialog, setDialogState] = useState<PortalDialogState>(null)
+    // Cada troca de diálogo (abrir, fechar ou trocar o deploy) é uma abertura nova: os logs pedidos antes não a fecham.
+    const [opening, setOpening] = useState(0)
+    const setDialog = useCallback((next: PortalDialogState) => {
+        setOpening((value) => value + 1)
+        setDialogState(next)
+    }, [])
     const [logs, setLogs] = useState<{ name: string; output: string } | null>(null)
     const reduced = useReducedMotion()
     const [confirm, setConfirm] = useState<{ env: PortalEnvironmentDto; action: PortalEnvironmentAction } | null>(null)
@@ -118,7 +124,7 @@ export function ClienteAmbientesPage() {
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
-            <PortalEnvironmentDialogs dialog={dialog} onDialog={setDialog} items={items} logs={logs} onCloseLogs={() => setLogs(null)} />
+            <PortalEnvironmentDialogs dialog={dialog} opening={opening} onDialog={setDialog} items={items} logs={logs} onCloseLogs={() => setLogs(null)} />
         </motion.section>
         </EnvironmentDeploysApiProvider>
     )

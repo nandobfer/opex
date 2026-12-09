@@ -1,3 +1,4 @@
+import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { AgenticCentral } from "@/lib/db/models/Agentic"
 import { OrcamentoClient } from "@/lib/db/models/Orcamento"
@@ -9,7 +10,7 @@ import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_ACTION_FAILED, PORTAL_SERVER_CHANGE_
 import type { EnvironmentDeploySummaryDto, EnvironmentDto, HostCapacityDto, PortalDeploySummaryDto, PortalEnvironmentDto } from "../types"
 import { healthOf, portalLogsReason } from "../view"
 import { runEnvironmentAction } from "./deploy"
-import { Environment, environmentsDb, type IEnvironment } from "./models"
+import { Environment, EnvironmentDeploy, environmentsDb, type IEnvironment, type IEnvironmentDeploy } from "./models"
 import { existingProjectIds } from "./project-link"
 import { environmentItems, withDeployProgress } from "./service"
 import { envLog, loadEnvironmentsSettings, runEnvHost, type EnvironmentChange } from "./settings"
@@ -117,6 +118,16 @@ export async function listPortalEnvironments(client: PortalClient, run: HostRunn
     })
 }
 
+/**
+ * O cliente como está agora no banco (OPE-265): os repositórios vinculados de agora, para conferir de novo o vínculo
+ * numa conexão aberta (o log ao vivo do deploy). `null` = removido ou desativado.
+ */
+export async function reloadPortalClient(clientId: string): Promise<PortalClient | null> {
+    const doc = await OrcamentoClient.findById(clientId).select({ projectIds: 1, active: 1 }).lean<{ _id: unknown; projectIds?: string[]; active?: boolean } | null>()
+    if (!doc || doc.active === false) return null
+    return { _id: doc._id, projectIds: doc.projectIds ?? [] } as PortalClient
+}
+
 /** Ambiente do cliente ou 404 (ambiente de outro cliente, sem vínculo ou inexistente: mesma resposta). */
 export async function loadPortalEnvironment(client: PortalClient, id: string): Promise<IEnvironment> {
     const env = (await clientEnvironments(client)).find((item) => String(item._id) === id)
@@ -157,19 +168,34 @@ function portalError(error: unknown, context: { id: string; action: string; clie
 
 /**
  * Logs do ambiente (OPE-265): qualquer usuário do cliente vinculado (decisão do dono), a mesma leitura do dono
- * (`runEnvironmentAction` com `logs`, últimas 200 linhas). Nunca implantado: 409. A saída nunca vai para o log do servidor.
+ * (`runEnvironmentAction` com `logs`, últimas 200 linhas). Nunca implantado: 409. Deploy em andamento pelo estado gravado
+ * (outro processo ou à espera de retomada; o serviço do dono só vê o deste processo): 409. Comando que falhou (código
+ * diferente de zero, ex.: a pasta do ambiente sumiu): 502 neutro, sem a saída do shell. A saída nunca vai para o log do servidor.
  */
 export async function readPortalEnvironmentLogs(actor: ClientActor, id: string, run: HostRunner = runEnvHost): Promise<{ output: string }> {
     const env = await loadPortalEnvironment(actor.client, id)
     if (!env.deployedOn) throw new DomainError(409, "O ambiente ainda não foi implantado", "ENVIRONMENT_NOT_DEPLOYED")
+    if (await lastDeployRunning(env)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     const clientId = String(actor.client._id)
+    let result: Awaited<ReturnType<typeof runEnvironmentAction>>
     try {
-        const result = await runEnvironmentAction(id, { action: "logs" }, actor.userId, run)
-        envLog.info({ id, clientId, userId: actor.userId }, "[environments] Logs lidos pelo portal do cliente")
-        return { output: result.output ?? "" }
+        result = await runEnvironmentAction(id, { action: "logs" }, actor.userId, run)
     } catch (error) {
         throw portalError(error, { id, action: "logs", clientId })
     }
+    if (result.exitCode !== undefined && result.exitCode !== 0) {
+        envLog.warn({ id, action: "logs", clientId, exitCode: result.exitCode }, "[environments] Logs do portal do cliente falharam no servidor")
+        throw new DomainError(502, PORTAL_ACTION_FAILED, "ENVIRONMENT_ACTION_FAILED")
+    }
+    envLog.info({ id, clientId, userId: actor.userId }, "[environments] Logs lidos pelo portal do cliente")
+    return { output: result.output ?? "" }
+}
+
+/** O último deploy do ambiente está em andamento no banco (vale para qualquer processo). */
+async function lastDeployRunning(env: Pick<IEnvironment, "lastDeployId">): Promise<boolean> {
+    if (!env.lastDeployId || !isValidObjectId(env.lastDeployId)) return false
+    const deploy = await EnvironmentDeploy.findById(env.lastDeployId).select({ status: 1 }).lean<Pick<IEnvironmentDeploy, "status"> | null>()
+    return deploy?.status === "running"
 }
 
 async function portalAction(actor: ClientActor, id: string, action: PortalEnvironmentAction, run: HostRunner): Promise<{ started: boolean }> {

@@ -31,7 +31,8 @@ export function portalDeploysApi(api: AxiosInstance, clientId: string): Environm
         deploysKey: (environmentId) => [...prefix, "deploys", environmentId],
         getDeploy: async (deployId) => unwrapApi((await api.get<ApiResponse<PortalDeployInfoDto>>(`/cliente/ambientes/deploys/${encodeURIComponent(deployId)}`)).data),
         listDeploys: async (environmentId) => unwrapApi((await api.get<ApiResponse<PortalDeploySummaryDto[]>>(`/cliente/ambientes/${environmentId}/deploys`)).data),
-        eventsPath: (deployId) => `/api/cliente/ambientes/deploys/${encodeURIComponent(deployId)}/events`,
+        // O log ao vivo vai por `fetch` (sem o `x-client-id` do axios): o cliente vai na URL, para a pré-visualização do dono.
+        eventsPath: (deployId) => `/api/cliente/ambientes/deploys/${encodeURIComponent(deployId)}/events?clientId=${encodeURIComponent(clientId)}`,
         readLogs: async (environmentId) => unwrapApi((await api.post<ApiResponse<{ output: string }>>(`/cliente/ambientes/${environmentId}/logs`)).data).output,
     }
 }

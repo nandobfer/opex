@@ -1011,8 +1011,11 @@ export async function resumeDeploy(deploy: IEnvironmentDeploy, run: HostRunner |
     }
 }
 
-/** Ações de efeito imediato (levantar/derrubar/reiniciar/logs) e o mover. */
-export async function runEnvironmentAction(id: string, input: EnvironmentActionInput, actorId: string, run: HostRunner | ServerRunners = runEnvHost, options: { notifyOpexSessionId?: string | null } = {}): Promise<{ deployId: string | null; output: string | null }> {
+/**
+ * Ações de efeito imediato (levantar/derrubar/reiniciar/logs) e o mover. Nos logs, `exitCode` é o código do comando (o dono
+ * vê a saída mesmo com falha; o portal do cliente recusa com texto neutro, OPE-265).
+ */
+export async function runEnvironmentAction(id: string, input: EnvironmentActionInput, actorId: string, run: HostRunner | ServerRunners = runEnvHost, options: { notifyOpexSessionId?: string | null } = {}): Promise<{ deployId: string | null; output: string | null; exitCode?: number | null }> {
     const notifyOpexSessionId = options.notifyOpexSessionId ?? null
     const confirmation = { originCleanup: input.action === "deploy" || input.action === "move" ? input.originCleanup : undefined, expectedOriginServerId: "expectedOriginServerId" in input ? input.expectedOriginServerId : undefined, expectedServerId: "expectedServerId" in input ? input.expectedServerId : undefined }
     if (input.action === "deploy") return { deployId: await startDeploy(id, actorId, { kind: "deploy", ref: input.ref ?? null, run, notifyOpexSessionId, ...confirmation }), output: null }
@@ -1056,7 +1059,7 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
         await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { acao: input.action, maquina: on, ...(server.remote ? { servidor: server.name } : {}) } })
         await publishEnvironment(id, "status")
     }
-    return { deployId: null, output: input.action === "logs" ? result.output : null }
+    return input.action === "logs" ? { deployId: null, output: result.output, exitCode: result.exitCode } : { deployId: null, output: null }
 }
 
 /**

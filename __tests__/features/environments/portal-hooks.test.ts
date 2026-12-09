@@ -20,7 +20,16 @@ describe('portalDeploysApi', () => {
     expect(api.get).toHaveBeenLastCalledWith('/cliente/ambientes/e1/deploys')
     expect(await source.readLogs('e1')).toBe('linhas')
     expect(api.post).toHaveBeenCalledWith('/cliente/ambientes/e1/logs')
-    expect(source.eventsPath('d1')).toBe('/api/cliente/ambientes/deploys/d1/events')
+    expect(source.eventsPath('d1')).toBe('/api/cliente/ambientes/deploys/d1/events?clientId=c1')
+  })
+
+  it('regressão F4: o retrato e o NDJSON do log levam o cliente na URL (o `fetch` não tem o x-client-id): a pré-visualização do dono acha o cliente', async () => {
+    const { snapshotUrl } = await import('@/features/agentic/stream-query')
+    const { requestedClientId } = await import('@/features/auth/server/context')
+    const { NextRequest } = await import('next/server')
+    const path = portalDeploysApi({} as never, 'c1').eventsPath('d1')
+    for (const url of [path, snapshotUrl(path)]) expect(requestedClientId(new NextRequest(`http://opex${url}`, { method: 'POST' }))).toBe('c1')
+    expect(snapshotUrl(path)).toBe('/api/cliente/ambientes/deploys/d1/events?clientId=c1&snapshot=1')
   })
 
   it('o evento do canal do cliente (invalidar pelo prefixo) relê a lista, o histórico e o deploy aberto', async () => {

@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   snapshot: vi.fn(async () => [{ type: 'log', text: 'build ok' }]),
   stream: vi.fn(async () => new Response('{"type":"log","text":"x"}\n')),
   logs: vi.fn(async () => ({ output: 'linhas' })),
+  /** O cliente como está no banco agora (relido pelo log ao vivo). */
+  fresh: { _id: 'cli1', projectIds: ['p1'] } as { _id: string; projectIds: string[] } | null,
 }))
 
 vi.mock('@/features/auth/server/context', async () => {
@@ -39,10 +41,11 @@ vi.mock('@/features/environments/server/portal', async () => {
   const { DomainError } = await import('@/lib/api/route')
   return {
     // O vínculo do cliente: só o ambiente OWN é dele.
-    loadPortalEnvironment: vi.fn(async (_client: unknown, id: string) => {
-      if (id !== OWN) throw new DomainError(404, 'Ambiente não encontrado', 'ENVIRONMENT_NOT_FOUND')
+    loadPortalEnvironment: vi.fn(async (current: { projectIds?: string[] }, id: string) => {
+      if (id !== OWN || !(current.projectIds ?? []).includes('p1')) throw new DomainError(404, 'Ambiente não encontrado', 'ENVIRONMENT_NOT_FOUND')
       return { _id: id }
     }),
+    reloadPortalClient: vi.fn(async () => mocks.fresh),
     toPortalDeploySummary: (deploy: Record<string, unknown>) => {
       const { serverId: _a, fromServerId: _b, originCleanup: _c, unclaimedVolumes: _d, ...rest } = deploy
       return rest
@@ -53,9 +56,10 @@ vi.mock('@/features/environments/server/portal', async () => {
 vi.mock('@/features/environments/server/service', () => ({ listDeploys: mocks.listDeploys }))
 vi.mock('@/features/environments/server/deploy-page', () => ({ loadDeployPage: mocks.loadDeployPage }))
 vi.mock('@/features/environments/server/stream', () => ({ deploySnapshot: mocks.snapshot, openDeployStream: mocks.stream }))
+vi.mock('@/features/environments/server/settings', () => ({ envLog: { info: vi.fn(), warn: vi.fn() } }))
 
 import { NextRequest } from 'next/server'
-import { assertPortalDeploy, listPortalDeploys, loadPortalDeploy, openPortalDeployStream, portalDeploySnapshot } from '@/features/environments/server/portal-deploys'
+import { assertPortalDeploy, listPortalDeploys, loadPortalDeploy, openPortalDeployStream, PORTAL_STREAM_RECHECK_MS, portalDeploySnapshot } from '@/features/environments/server/portal-deploys'
 import { GET as deploysRoute } from '@/app/api/cliente/ambientes/[id]/deploys/route'
 import { GET as deployRoute } from '@/app/api/cliente/ambientes/deploys/[deployId]/route'
 import { POST as eventsRoute } from '@/app/api/cliente/ambientes/deploys/[deployId]/events/route'
@@ -69,6 +73,7 @@ const request = (url: string, method = 'GET') => new NextRequest(`http://opex${u
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.unauthorized = false
+  mocks.fresh = { _id: 'cli1', projectIds: ['p1'] }
   mocks.deploys = new Map([
     [DEPLOY_OWN, { environmentId: OWN }],
     [DEPLOY_FOREIGN, { environmentId: FOREIGN }],
@@ -79,7 +84,7 @@ beforeEach(() => {
 
 describe('deploys no portal (vínculo)', () => {
   it('deploy de ambiente do cliente passa; de outro cliente, inexistente ou id inválido: o mesmo 404', async () => {
-    await expect(assertPortalDeploy(client, DEPLOY_OWN)).resolves.toBeUndefined()
+    await expect(assertPortalDeploy(client, DEPLOY_OWN)).resolves.toBe(OWN)
     for (const id of [DEPLOY_FOREIGN, 'e'.repeat(24), 'nao-e-id']) await expect(assertPortalDeploy(client, id)).rejects.toMatchObject({ status: 404, code: 'DEPLOY_NOT_FOUND' })
   })
 
@@ -104,6 +109,45 @@ describe('deploys no portal (vínculo)', () => {
     expect(mocks.loadDeployPage).not.toHaveBeenCalled()
     expect(mocks.snapshot).not.toHaveBeenCalled()
     expect(mocks.stream).not.toHaveBeenCalled()
+  })
+})
+
+describe('regressão F3: log ao vivo com o vínculo conferido durante a conexão', () => {
+  const decoder = new TextDecoder()
+  const live = () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const source = new ReadableStream<Uint8Array>({ start: (value) => void (controller = value) })
+    return { source, push: (line: string) => controller.enqueue(new TextEncoder().encode(line)) }
+  }
+
+  it('o dono tira o repositório do cliente com a conexão aberta: nenhuma linha posterior é entregue e a conexão fecha', async () => {
+    const { source, push } = live()
+    mocks.stream.mockResolvedValueOnce(new Response(source))
+    let clock = 0
+    const reader = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal, () => clock)).body!.getReader()
+    push('linha 1\n')
+    expect(decoder.decode((await reader.read()).value)).toBe('linha 1\n')
+    mocks.fresh = { _id: 'cli1', projectIds: [] }
+    clock += PORTAL_STREAM_RECHECK_MS
+    push('linha depois da revogação\n')
+    expect(await reader.read()).toEqual({ done: true, value: undefined })
+  })
+
+  it('cliente desativado ou removido também encerra; com o vínculo de pé, as linhas seguem depois da conferência', async () => {
+    const kept = live()
+    mocks.stream.mockResolvedValueOnce(new Response(kept.source))
+    let clock = 0
+    const reader = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal, () => clock)).body!.getReader()
+    clock += PORTAL_STREAM_RECHECK_MS
+    kept.push('linha 2\n')
+    expect(decoder.decode((await reader.read()).value)).toBe('linha 2\n')
+    const removed = live()
+    mocks.stream.mockResolvedValueOnce(new Response(removed.source))
+    const second = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal, () => clock)).body!.getReader()
+    mocks.fresh = null
+    clock += PORTAL_STREAM_RECHECK_MS
+    removed.push('linha 3\n')
+    expect((await second.read()).done).toBe(true)
   })
 })
 
