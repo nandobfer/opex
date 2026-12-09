@@ -127,7 +127,12 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   Skeleton, vazio e erro com "Tentar novamente"; atualiza pelo tempo real e a cada 10 s.
 - **Não gerenciados**: projetos do compose descobertos pelos labels
   (`com.docker.compose.project`, `…project.working_dir`, `…project.config_files`) nos dois Dockers,
-  com **Adotar** (vale para pastas sem git: o redeploy só refaz o build). Ficam de fora: projetos
+  com **Adotar** (vale para pastas sem git: o redeploy só refaz o build). O diálogo Adotar pede nome, slug e o
+  **Repositório do cliente** (OPE-264, `ProjectLinkField`: `SearchPicker` dos repositórios do Opex, com "Nenhum"); nas
+  pastas com git, a descoberta lê o `origin` (`git remote get-url origin`, no mesmo laço do `gitDirsCommand`),
+  normaliza para o `owner/repo` do GitHub (`githubRepoOfRemote`: SSH, `ssh://` e HTTPS, descartando usuário e token;
+  outro host = nenhum) e o diálogo já abre com o repositório do Opex de mesmo `repo` ("Sugerido pelo git remote da
+  pasta"; `UnmanagedProjectDto.gitRepo`/`suggestedProjectId`). A URL crua do remote nunca sai do servidor. Ficam de fora: projetos
   dos ambientes, prévias das mesas (`AgenticWorkbench.composeProject`, `local_docker_previews`) e o
   registry. Apelidos e o builder não são projetos do compose.
 - Ações: **Deploy/Redeploy** (central: "Última de <ref>" ou outra ref), **Levantar**, **Derrubar**,
@@ -150,7 +155,9 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     `SearchPicker` (busca por nome e repositório), ref, arquivo do compose, nome do projeto e os **serviços do ambiente**
     em `ChipInput` com os do compose lido como atalho "Do compose: + app" — vazio = todos. Gerenciado: projeto, serviços
     e, no Novo, o editor do `docker-compose.yml`; no Editar, "Compose vN" com **Abrir revisões** (o `ComposeDialog` na
-    própria página). Adotado: o resumo e "git pull no redeploy" quando há git), **Execução** (Build em / Executar em em
+    própria página). Adotado: o resumo e "git pull no redeploy" quando há git. Adotado e gerenciado têm o campo
+    **Repositório do cliente** (OPE-264; ver "Portal do cliente"); na central só o texto "Os clientes do repositório da
+    central veem este ambiente no portal"), **Execução** (Build em / Executar em em
     `OptionTabs`, PC desligado com o motivo; **Portas** em `ChipInput`: digitar ou colar "4100, 4101", só 1–65535 sem
     repetir; URL de saúde), **Variáveis extras** (ver "Variáveis extras no formulário"), **Recursos** (ver "Limites de
     recursos") e **Serviços do compose** (ver "Serviços do compose").
@@ -586,7 +593,8 @@ servidor (`~/opex-envs/<slug>`, como a central) a cada deploy. As variáveis, o 
 - **Levantar/Reiniciar/Derrubar/Logs** usam o arquivo que está na pasta, ou seja, a revisão **implantada**.
 - **Apagar**: derruba, remove a **pasta do ambiente inteira** (`rm -rf`, inclusive dados de volumes montados por
   caminho relativo, que moram nela) e todas as revisões do compose.
-- **Portal do cliente**: nunca aparece (o portal só lista origem central).
+- **Portal do cliente**: aparece para os clientes do repositório escolhido no campo **Repositório do cliente**
+  (OPE-264); sem repositório, só o dono vê.
 ### Limites de recursos (OPE-193)
 
 - **Campos** (seção **Recursos** da página Novo/Editar, `ResourcesSection`; no modo "Por serviço", o grupo Recursos do
@@ -1060,17 +1068,26 @@ mesma validação, auditoria, Pusher e erros.
   sem CPU/RAM nem limites; no
   rodapé, o último deploy (texto) e "N/M no ar". Admin: **Implantar** visível e Levantar/Reiniciar no menu ⋯. Skeleton
   `EnvironmentCardSkeleton variant="portal"`. Atualiza a cada 15 s e em tempo real.
-- **Vínculo**: o cliente vê só ambientes de origem **central** cuja central (`AgenticCentral.projectId`)
-  está em `client.projectIds`, conferido em **toda** requisição (`server/portal.ts`). Projetos
-  **adotados**, **compose gerenciado** e ambientes de outro cliente nunca aparecem e respondem 404 nas ações.
+- **Vínculo** (OPE-264): o cliente vê os ambientes dos repositórios dele (`client.projectIds`), qualquer que seja a
+  origem, conferido em **toda** requisição (`server/portal.ts`):
+  - **central**: pela central (`AgenticCentral.projectId`), a fonte de verdade; um `projectId` enviado para a central é
+    ignorado e gravado `null`;
+  - **adotado** e **compose gerenciado**: pelo `projectId` gravado no ambiente (`Environment.projectId`, id de `Project`),
+    escolhido pelo dono no Adotar (sugerido pelo git remote) e no Editar (`server/project-link.ts`). Na gravação, ausente
+    mantém o salvo (as ferramentas do Agente Opex e o bootstrap não conhecem o campo), `null` tira e um id inexistente
+    responde 422 `ENVIRONMENT_PROJECT_INVALID`; a auditoria leva só o `owner/repo` (`repositorio`) no antes/depois;
+  - ambiente sem vínculo ou de outro cliente nunca aparece e responde 404 nas ações, mesmo com o id em mãos.
+- **Ref**: `PortalEnvironmentDto.ref` é `null` no adotado e no gerenciado (sem ref): o card esconde o selo "ref" e a
+  confirmação de Implantar diz "O ambiente é reconstruído e publicado novamente…". A origem não vai ao portal.
 - **Visão reduzida** (`PortalEnvironmentDto`, `toPortalEnvironment`): sem variáveis, máquinas, portas liberadas do
   ambiente, caminhos, nome dos containers, CPU/RAM, limites, commit, erro nem log do deploy. Por serviço vai só o estado,
   a situação, a versão e as portas que ele escuta (`listen`, OPE-211, decisão do dono; o Agente Opex do portal também as
   vê, por ler o mesmo DTO).
-- **Ações só do admin do cliente** (`assertClientAdmin`, 403 para os demais): **Implantar** (sempre a
-  ref salva, sem trocar de ref nem de máquina), **Levantar** e **Reiniciar** — `POST
+- **Ações só do admin do cliente** (`assertClientAdmin`, 403 para os demais): **Implantar** (a ref
+  salva, quando houver, sem trocar de ref nem de máquina), **Levantar** e **Reiniciar** — `POST
   /api/cliente/ambientes/[id]/actions` `{ action: "deploy" | "up" | "restart" }`, chamando
-  `runEnvironmentAction` do dono (mesma fila global do build, bloqueio de deploy em andamento,
+  `runEnvironmentAction` do dono (no adotado, o deploy refaz o build da pasta, com `git pull --ff-only` quando
+  ligado, como o redeploy do dono; no gerenciado, sobe a revisão vigente; mesma fila global do build, bloqueio de deploy em andamento,
   auditoria `Ambiente` com o usuário do portal). Implantar e Reiniciar pedem confirmação; Levantar e
   Reiniciar ficam bloqueados em ambiente nunca implantado; tudo bloqueia durante um deploy. Com o servidor sem
   prontidão (OPE-241) as ações ficam paradas com um motivo neutro (`blockedReason`, "O servidor dos ambientes está
@@ -1080,9 +1097,10 @@ mesma validação, auditoria, Pusher e erros.
   sobre os dados da origem). As ações rodam no servidor do ambiente. Resposta
   otimista no deploy (a linha vai para "Implantando") com reversão e toast em falha.
 - **Tempo real**: cada `publishEnvironment` também publica `cliente-environments-updated` `{ id, change }`
-  nos canais `private-client-{clientId}` dos clientes ativos vinculados ao repositório
-  (`publishPortalEnvironment`; na exclusão a central vem do registro apagado). Adotados não avisam o
-  portal. O portal invalida a lista (`usePortalEnvironmentsRealtime`).
+  nos canais `private-client-{clientId}` dos clientes ativos vinculados ao repositório do ambiente, em todas as origens
+  (`publishPortalEnvironment`: o repositório da central ou o `projectId`). Na exclusão, a central ou o `projectId` vêm do
+  registro apagado; ao trocar o repositório no Editar, o de antes também é avisado (o ambiente some na hora do portal do
+  cliente antigo). Ambiente sem vínculo não avisa ninguém. O portal invalida a lista (`usePortalEnvironmentsRealtime`).
 - **Agente Opex do portal**: grupo **Ambientes** (`client-tools/environments.ts`):
   `list_environments` (todos) e `deploy_environment`*, `start_environment`, `restart_environment`*
   (admin; * = destrutiva, pede confirmação), pelos mesmos serviços do portal.
@@ -1099,7 +1117,7 @@ mesma validação, auditoria, Pusher e erros.
   `components/editor/` (página Novo/Editar, OPE-211) e `components/services/` (editores dos campos), `server/compose-revisions.ts`, `hooks/useEnvironmentCompose.ts`, `components/` (tela do dono;
   `EnvironmentStatus.tsx` com o botão e os selos compartilhados com o portal), `hooks/`,
   `portal/` (página, linha e hooks do portal) e `server/` (`models`, `service`, `deploy`, `resume`,
-  `hub`, `stream`, `forwards`, `registry`, `settings`, `opex-notice`, `portal`, `servers`, `ssh-client`, `ssh-runner`,
+  `hub`, `stream`, `forwards`, `registry`, `settings`, `opex-notice`, `portal`, `project-link` (OPE-264), `servers`, `ssh-client`, `ssh-runner`,
   `readiness`, `access` — executor e acesso por servidor, OPE-242 —, `code-transfer` — transferência do código).
 - Outros servidores (OPE-242): `components/editor/ServerSection.tsx`, `components/servers/` (`ServerPicker`,
   `ServerEditorBody`, `ServerFormDialog`), `components/OriginCleanupChoice.tsx`, `components/DeployServerChangeDialog.tsx`,
@@ -1127,7 +1145,7 @@ mesma validação, auditoria, Pusher e erros.
   (o `settings` e o `builder*` antigos só são lidos pelas migrações); auditoria `entidade: "Ambiente"` e `"Servidor"`.
 - Testes: `__tests__/features/environments/` (`commands`, `deploy`, `resume`, `environments-ui`, `managed-compose`,
   `compose-revisions`, `compose-ui`, `service-overrides`, `editor-sections`, `environment-editor-ui`,
-  `opex-tools`, `portal`, `portal-ui`, `builder-commands`, `builder`, `builder-ui`, `ssh-runner`, `servers`,
+  `opex-tools`, `portal`, `portal-ui`, `project-link` e `adopt-dialog-ui` (OPE-264), `builder-commands`, `builder`, `builder-ui`, `ssh-runner`, `servers`,
   `seed-opex-server`, `environments-readiness`, `servers-ui`; OPE-242: `deploy-servers`, `remote-commands`,
   `code-transfer`, `environment-placement`, `list-servers`, `run-server-command`, `registry-cleanup`; reserva da fila em
   `__tests__/features/agentic/build-queue.test.ts`), `__tests__/lib/db/migrations/copy-builder-to-opex-server.test.ts`, `__tests__/lib/ssh/` (`private-key`, `ssh-errors`),

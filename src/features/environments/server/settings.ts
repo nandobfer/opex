@@ -32,15 +32,16 @@ export async function deployRunner(run: HostRunner): Promise<{ run: HostRunner; 
 export type EnvironmentChange = "created" | "updated" | "deleted" | "deploy" | "status" | "settings" | "builder" | "compose" | "usage"
 
 /**
- * `{ id, change }` no `private-app` (payload mínimo) e, para ambiente de central, nos canais dos clientes
- * vinculados ao repositório (portal; `centralId` informado quando o registro já foi apagado).
+ * `{ id, change }` no `private-app` (payload mínimo) e nos canais dos clientes vinculados ao repositório do ambiente
+ * (portal; OPE-264: qualquer origem). `centralId`/`projectIds` somam vínculos que o registro já não tem: o apagado ou o
+ * repositório de antes de uma troca.
  */
-export async function publishEnvironment(id: string | null, change: EnvironmentChange, options: { centralId?: string | null; serverId?: string | null } = {}): Promise<void> {
+export async function publishEnvironment(id: string | null, change: EnvironmentChange, options: { centralId?: string | null; projectIds?: (string | null)[]; serverId?: string | null } = {}): Promise<void> {
     await publishAppEvent(ENVIRONMENTS_EVENT, { id, change, ...(options.serverId ? { serverId: options.serverId } : {}) })
     if (!id || change === "settings" || change === "builder") return
     try {
         const { publishPortalEnvironment } = await import("./portal")
-        await publishPortalEnvironment(id, change, options.centralId)
+        await publishPortalEnvironment(id, change, { centralId: options.centralId, projectIds: options.projectIds })
     } catch (error) {
         envLog.warn({ err: error, id }, "[environments] Falha ao avisar o portal do cliente")
     }

@@ -20,7 +20,12 @@ import { usePortalEnvironmentAction, usePortalEnvironments, usePortalEnvironment
 
 /** Ações que tiram o ambiente do ar por um tempo: pedem confirmação explícita. */
 const CONFIRM: Partial<Record<PortalEnvironmentAction, (env: PortalEnvironmentDto) => { title: string; description: string }>> = {
-    deploy: (env) => ({ title: `Implantar ${env.name}?`, description: `O código mais recente da ref ${env.ref || "padrão"} é publicado neste ambiente. Ele pode ficar fora do ar por alguns instantes.` }),
+    deploy: (env) => ({
+        title: `Implantar ${env.name}?`,
+        description: env.ref
+            ? `O código mais recente da ref ${env.ref} é publicado neste ambiente. Ele pode ficar fora do ar por alguns instantes.`
+            : "O ambiente é reconstruído e publicado novamente. Ele pode ficar fora do ar por alguns instantes.",
+    }),
     restart: (env) => ({ title: `Reiniciar ${env.name}?`, description: "Os serviços do ambiente são reiniciados e ficam fora do ar por alguns instantes." }),
 }
 

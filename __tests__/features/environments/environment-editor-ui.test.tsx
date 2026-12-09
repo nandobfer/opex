@@ -28,6 +28,10 @@ vi.mock('framer-motion', () => framerMotionMock())
 vi.mock('sonner', () => ({ toast: mocks.toast }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }), usePathname: () => '/ambientes/e1/editar', useSearchParams: () => new URLSearchParams() }))
 vi.mock('@/features/agentic/hooks/useAgentic', () => ({ useCentrals: () => ({ data: [{ id: 'c1', projectName: 'Loja', repo: 'nandobfer/loja' }, { id: 'c2', projectName: 'CRM', repo: 'nandobfer/crm' }], isLoading: false }) }))
+// Repositórios do Opex para o vínculo do adotado/gerenciado com o cliente (OPE-264).
+vi.mock('@/features/github/hooks/useGithub', () => ({
+  useGithubLinks: () => ({ data: [{ id: 'p1', name: 'casaludica.mkt', repo: 'nandobfer/casaludica.mkt' }, { id: 'p2', name: 'casaludica.mkt.api', repo: 'nandobfer/casaludica.mkt.api' }], isLoading: false }),
+}))
 vi.mock('@/features/environments/hooks/useEnvironments', () => ({
   useEnvironments: () => mocks.list,
   useEnvironmentsRealtime: () => undefined,
@@ -223,6 +227,26 @@ describe('página e seções', () => {
     // Fechar o aviso "Salvo" não fecha o modal.
     fireEvent.click(screen.getByRole('button', { name: 'Fechar o aviso' }))
     expect(screen.getByTestId('deploy-dialog').textContent).toContain('d9')
+  })
+
+  it('OPE-264: adotado escolhe o repositório do cliente (Nenhum tira); a central só explica que herda o da central', async () => {
+    const adopted = env({ source: { kind: 'adopted', machine: 'server', workingDir: '/home/casaludica/casaludica.mkt', configFiles: ['/home/casaludica/casaludica.mkt/docker-compose.yml'], projectName: 'casaludicamkt', git: true, pullOnRedeploy: false }, projectId: 'p1' })
+    open(adopted)
+    await waitFor(() => expect(valueInput(1).value).toBe('segredo'))
+    expect(screen.getByText('casaludica.mkt (nandobfer/casaludica.mkt)')).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Repositório do cliente'))
+    fireEvent.click(await screen.findByText('casaludica.mkt.api'))
+    await act(async () => fireEvent.click(saveButton()))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalled())
+    expect(savedInput()).toMatchObject({ projectId: 'p2' })
+    fireEvent.click(screen.getByLabelText('Repositório do cliente'))
+    fireEvent.click(await screen.findByText('Nenhum'))
+    await act(async () => fireEvent.click(saveButton()))
+    await waitFor(() => expect(savedInput()).toMatchObject({ projectId: null }))
+    cleanup()
+    open()
+    expect(screen.queryByLabelText('Repositório do cliente')).toBeNull()
+    expect(screen.getByText('Os clientes do repositório da central veem este ambiente no portal.')).toBeTruthy()
   })
 
   it('Cancelar com alterações pede para descartar; sem alterações volta direto', async () => {

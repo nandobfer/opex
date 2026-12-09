@@ -86,6 +86,11 @@ export interface EnvironmentDto {
     name: string
     slug: string
     source: EnvironmentSource
+    /**
+     * Repositório do Opex vinculado (OPE-264; adotado e compose gerenciado): os clientes com ele veem o ambiente no
+     * portal. Na central é sempre `null` (o vínculo vem da central).
+     */
+    projectId: string | null
     /** Só os nomes das variáveis extras (os valores ficam cifrados no servidor). */
     envKeys: string[]
     ports: number[]
@@ -158,6 +163,10 @@ export interface UnmanagedProjectDto {
     workingDir: string | null
     configFiles: string[]
     git: boolean
+    /** `owner/repo` do GitHub lido do `origin` da pasta (OPE-264; sem credenciais; `null` = sem git ou outro host). */
+    gitRepo: string | null
+    /** Repositório do Opex com o mesmo `owner/repo` (sugestão do Adotar; `null` = nenhum). */
+    suggestedProjectId: string | null
     containers: number
     running: number
     /** Serviços e portas (internas e publicadas) dos containers, para a busca da lista (OPE-211). */
@@ -389,16 +398,16 @@ export interface BuilderResultDto {
 }
 
 /**
- * Ambiente visto no **portal do cliente** (só os de central cujo repositório está vinculado ao
- * cliente). Sem variáveis, máquinas, caminhos, CPU/RAM, limites nem log: o estado e, por serviço, as
+ * Ambiente visto no **portal do cliente** (os ambientes dos repositórios do cliente: o de central pela central, o
+ * adotado e o de compose gerenciado pelo `projectId`, OPE-264). Sem variáveis, máquinas, caminhos, CPU/RAM, limites nem log: o estado e, por serviço, as
  * portas que ele escuta (OPE-211).
  */
 export interface PortalEnvironmentDto {
     id: string
     name: string
     slug: string
-    /** Ref (branch/tag) que o ambiente implanta. */
-    ref: string
+    /** Ref (branch/tag) que o ambiente implanta; `null` = sem ref (adotado ou compose gerenciado). */
+    ref: string | null
     /** Nome do servidor onde o ambiente roda (OPE-242; sem host, usuário nem dados de conexão). */
     serverName: string
     health: "running" | "partial" | "stopped" | "never"

@@ -1137,5 +1137,5 @@ export async function deleteEnvironment(id: string, options: { volumes: boolean 
     await EnvironmentDeploy.deleteMany({ environmentId: id })
     await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.EXCLUIR, antes: { nome: env.name, slug: env.slug, projeto: env.source.projectName, ...(server.remote ? { servidor: server.name } : {}) }, depois: { volumesApagados: options.volumes } })
     envLog.info({ id, slug: env.slug }, "[environments] Ambiente apagado")
-    await publishEnvironment(id, "deleted", { centralId: env.source.kind === "central" ? env.source.centralId : null })
+    await publishEnvironment(id, "deleted", { centralId: env.source.kind === "central" ? env.source.centralId : null, projectIds: env.source.kind === "central" ? [] : [env.projectId ?? null] })
 }

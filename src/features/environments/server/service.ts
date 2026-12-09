@@ -19,6 +19,7 @@ import type { EnvironmentDeployDto, EnvironmentDeployProgressDto, EnvironmentDep
 import { deployLogSoFar } from "./hub"
 import { Environment, EnvironmentComposeVersion, EnvironmentDeploy, EnvironmentServer, environmentsDb, type IEnvironment, type IEnvironmentDeploy, type IEnvironmentServer } from "./models"
 import { pendingIdOf } from "./unclaimed-volumes"
+import { projectRepoOf, projectsByRepo, resolveProjectLink, storedProjectOf } from "./project-link"
 import { envLog, publishEnvironment, runEnvHost, type MachineAccess } from "./settings"
 import { assertEnvServerReady, envServerAccessOf, envServerOfDoc, OPEX_KEY, resolveEnvServer, serverDocStatus, toRunners, type EnvServerAccess, type ServerRunners } from "./access"
 import type { HostRunner } from "@/features/local-docker/server/shell"
@@ -77,6 +78,7 @@ export function toEnvironmentDto(env: IEnvironment, lastDeploy: IEnvironmentDepl
         name: env.name,
         slug: env.slug,
         source: env.source,
+        projectId: storedProjectOf(env),
         envKeys: env.env.map((item) => item.key),
         ports: env.ports,
         healthUrl: env.healthUrl,
@@ -153,7 +155,7 @@ export function envVarsOf(env: Pick<IEnvironment, "env">): { key: string; value:
 }
 
 /** Grupos da descoberta que não são ambientes: prévias das mesas e do PC (puro). */
-export function groupUnmanaged(machine: Machine, containers: ComposeContainer[], excluded: ReadonlySet<string>, gitDirs: ReadonlySet<string>): UnmanagedProjectDto[] {
+export function groupUnmanaged(machine: Machine, containers: ComposeContainer[], excluded: ReadonlySet<string>, gitDirs: ReadonlyMap<string, string | null>): UnmanagedProjectDto[] {
     const groups = new Map<string, ComposeContainer[]>()
     for (const item of containers) {
         if (excluded.has(item.project) || item.name === REGISTRY_CONTAINER) continue
@@ -169,6 +171,8 @@ export function groupUnmanaged(machine: Machine, containers: ComposeContainer[],
                 workingDir: first.workingDir || null,
                 configFiles: first.configFiles,
                 git: Boolean(first.workingDir && gitDirs.has(first.workingDir)),
+                gitRepo: (first.workingDir && gitDirs.get(first.workingDir)) || null,
+                suggestedProjectId: null as string | null,
                 containers: items.length,
                 running: items.filter((item) => item.state === "running").length,
                 services: [...new Set(items.map((item) => item.service).filter(Boolean))].sort(),
@@ -374,14 +378,14 @@ export async function listEnvironments(run: HostRunner | ServerRunners = runEnvH
             const containers = view.snap[machine].containers.filter((item) => !excluded.has(item.project))
             if (!containers.length) continue
             const dirs = [...new Set(containers.map((item) => item.workingDir).filter(Boolean))]
-            const git = dirs.length ? parseGitDirs((await view.server.run(gitDirsCommand(machine, dirs), 20_000, { retryOnLost: true }).catch(() => ({ exitCode: 1, output: "" }))).output) : new Set<string>()
+            const git = dirs.length ? parseGitDirs((await view.server.run(gitDirsCommand(machine, dirs), 20_000, { retryOnLost: true }).catch(() => ({ exitCode: 1, output: "" }))).output) : new Map<string, string | null>()
             unmanaged.push(...groupUnmanaged(machine, containers, excluded, git).map((item) => ({ ...item, serverId: key === OPEX_KEY ? (opexId ?? null) : key })))
         }
     }
     const opex = views.get(OPEX_KEY)!
     return {
         items: await withDeployProgress(items),
-        unmanaged,
+        unmanaged: await withSuggestedProjects(unmanaged),
         pcAvailable: opex.server.access.pcAvailable,
         pcReason: opex.server.access.pcReason,
         hosts: { server: opex.snap.server.host, pc: opex.snap.pc.host },
@@ -406,6 +410,17 @@ async function githubTokenReady(): Promise<boolean> {
 }
 
 export const composeProjectOf = (env: Pick<IEnvironment, "source">) => env.source.projectName
+
+/** Sugestão do Adotar (OPE-264): o repositório do Opex com o mesmo `owner/repo` do `origin`. Falha = sem sugestão. */
+async function withSuggestedProjects(unmanaged: UnmanagedProjectDto[]): Promise<UnmanagedProjectDto[]> {
+    const repos = [...new Set(unmanaged.map((item) => item.gitRepo).filter((repo): repo is string => Boolean(repo)))]
+    if (!repos.length) return unmanaged
+    const byRepo = await projectsByRepo(repos).catch((error: unknown) => {
+        envLog.warn({ err: error }, "[environments] Não foi possível sugerir os repositórios dos projetos não gerenciados")
+        return new Map<string, string>()
+    })
+    return unmanaged.map((item) => ({ ...item, suggestedProjectId: (item.gitRepo && byRepo.get(item.gitRepo)) || null }))
+}
 
 /**
  * Barra "Implantando" do card (OPE-247): início e a mesma estimativa do `meta` do stream (`loadDeployEstimate`), só
@@ -518,10 +533,11 @@ export async function createEnvironment(input: EnvironmentInput, actorId: string
     if (input.source.kind === "managed") assertComposeContent(input.compose ?? "")
     await assertUnique(input, null)
     const server = await serverForInput(input, null)
+    const link = await resolveProjectLink(input.projectId, input.source, null)
     const now = new Date()
     const fields = storedFields(input)
     const source = fields.source.kind === "managed" ? { ...fields.source, composeVersion: 1, composeUpdatedAt: now.toISOString() } : fields.source
-    const doc = await Environment.create({ ...fields, source, serverId: server.serverId, healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, []), createdAt: now, updatedAt: now })
+    const doc = await Environment.create({ ...fields, source, projectId: link.projectId, serverId: server.serverId, healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, []), createdAt: now, updatedAt: now })
     const env = doc.toObject() as IEnvironment
     if (source.kind === "managed") {
         try {
@@ -531,7 +547,7 @@ export async function createEnvironment(input: EnvironmentInput, actorId: string
             throw error
         }
     }
-    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: String(env._id), acao: AcaoAuditoria.CRIAR, depois: { ...auditView(env), ...(server.serverId ? { servidor: server.name, codigo: env.codeDelivery ?? DEFAULT_CODE_DELIVERY } : {}), ...(source.kind === "managed" ? { composeBytes: composeBytes(input.compose ?? "") } : {}) } })
+    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: String(env._id), acao: AcaoAuditoria.CRIAR, depois: { ...auditView(env), ...(link.repo ? { repositorio: link.repo } : {}), ...(server.serverId ? { servidor: server.name, codigo: env.codeDelivery ?? DEFAULT_CODE_DELIVERY } : {}), ...(source.kind === "managed" ? { composeBytes: composeBytes(input.compose ?? "") } : {}) } })
     envLog.info({ id: String(env._id), slug: env.slug }, "[environments] Ambiente criado")
     await publishEnvironment(String(env._id), "created")
     return env
@@ -544,14 +560,18 @@ export async function updateEnvironment(id: string, input: EnvironmentInput, act
     if (before.source.projectName !== input.source.projectName && before.deployedOn) throw new DomainError(409, "Derrube o ambiente antes de trocar o projeto do compose", "ENVIRONMENT_DEPLOYED")
     await assertUnique(input, id)
     const server = await serverForInput(input, before)
+    const link = await resolveProjectLink(input.projectId, input.source, before)
+    const previousProject = storedProjectOf(before)
+    const previousRepo = link.projectId === previousProject ? link.repo : previousProject ? await projectRepoOf(previousProject) : null
     const fields = storedFields(input)
     // A revisão vigente é do serviço de revisões: um formulário aberto há tempo não volta a versão.
     const source = fields.source.kind === "managed" && before.source.kind === "managed" ? { ...fields.source, composeVersion: before.source.composeVersion, composeUpdatedAt: before.source.composeUpdatedAt } : fields.source
-    const set = { ...fields, source, ...(input.serverId !== undefined ? { serverId: server.serverId } : {}), healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, before.env, options), updatedAt: new Date() }
+    const set = { ...fields, source, projectId: link.projectId, ...(input.serverId !== undefined ? { serverId: server.serverId } : {}), healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, before.env, options), updatedAt: new Date() }
     await Environment.updateOne({ _id: id }, { $set: set })
     const serverAudit = server.changed ? { antes: { servidor: (await resolveEnvServer(before.serverId ?? null).catch(() => null))?.name ?? null }, depois: { servidor: server.name } } : null
-    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { ...auditView(before), ...(serverAudit?.antes ?? {}) }, depois: { ...auditView({ ...before, ...set }), ...(serverAudit?.depois ?? {}) } })
-    await publishEnvironment(id, "updated")
+    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { ...auditView(before), repositorio: previousRepo, ...(serverAudit?.antes ?? {}) }, depois: { ...auditView({ ...before, ...set }), repositorio: link.repo, ...(serverAudit?.depois ?? {}) } })
+    // O cliente que perdeu o vínculo também relê a lista (o ambiente some do portal dele na hora).
+    await publishEnvironment(id, "updated", { projectIds: previousProject ? [previousProject] : [] })
     return loadEnvironment(id)
 }
 
@@ -566,7 +586,7 @@ export async function adoptProject(input: AdoptInput, actorId: string, run: Host
     if (!project) throw new DomainError(404, "Projeto não encontrado entre os não gerenciados (ele ainda está em execução?)", "ENVIRONMENT_PROJECT_NOT_FOUND")
     if (!project.workingDir || !project.configFiles.length) throw new DomainError(422, "O projeto não informa a pasta nem os arquivos do compose (labels do Docker Compose ausentes)", "ENVIRONMENT_PROJECT_INCOMPLETE")
     const source = { kind: "adopted" as const, machine: project.machine, workingDir: project.workingDir, configFiles: project.configFiles, projectName: project.projectName, git: project.git, pullOnRedeploy: false }
-    const env = await createEnvironment({ name: input.name, slug: input.slug, source, env: [], ports: [], healthUrl: "", buildOn: project.machine, runOn: project.machine, limits: null, composeOverrides: null, serverId: server.id }, actorId)
+    const env = await createEnvironment({ name: input.name, slug: input.slug, source, env: [], ports: [], healthUrl: "", buildOn: project.machine, runOn: project.machine, limits: null, composeOverrides: null, serverId: server.id, projectId: input.projectId ?? null }, actorId)
     const deployedOn = { buildOn: project.machine, runOn: project.machine, serverId: server.id }
     await Environment.updateOne({ _id: env._id }, { $set: { deployedOn } })
     return { ...env, deployedOn }

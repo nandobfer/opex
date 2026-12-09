@@ -42,6 +42,8 @@ export const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/
 /** Limite do campo de texto do compose (o limite real, em bytes, é conferido por `composeContentProblem`). */
 const COMPOSE_INPUT_MAX_CHARS = 400_000
 export const envKeySchema = z.string().trim().regex(ENV_KEY_PATTERN, "Nome de variável inválido")
+/** Repositório do Opex vinculado ao ambiente (OPE-264): id, `null` (nenhum) ou ausente (mantém). */
+export const projectLinkSchema = z.string().trim().min(1).max(64).nullable().optional()
 
 export const centralSourceSchema = z.object({
     kind: z.literal("central"),
@@ -257,6 +259,11 @@ export const environmentInputSchema = z
         serverId: serverIdSchema.nullable().optional(),
         /** Central em servidor remoto: como o código chega lá (padrão: transferido pelo Opex). */
         codeDelivery: z.enum(CODE_DELIVERIES).optional(),
+        /**
+         * Repositório do Opex vinculado (OPE-264; adotado e compose gerenciado): ausente mantém o salvo, `null` tira. Na
+         * central é ignorado (o vínculo vem da central).
+         */
+        projectId: projectLinkSchema,
     })
     .superRefine((value, ctx) => {
         const keys = value.env.map((item) => item.key)
@@ -407,6 +414,8 @@ export const adoptInputSchema = z.object({
     projectName: projectNameSchema,
     name: z.string().trim().min(2).max(80),
     slug: slugSchema,
+    /** Repositório do Opex vinculado (OPE-264; `null`/ausente = nenhum). */
+    projectId: projectLinkSchema,
 })
 export type AdoptInput = z.infer<typeof adoptInputSchema>
 

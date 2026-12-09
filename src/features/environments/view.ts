@@ -122,6 +122,7 @@ export function formValuesOf(env: EnvironmentDto | null, defaults: { centralId: 
             composeOverrides: EMPTY_COMPOSE_OVERRIDES,
             serverId: null,
             codeDelivery: DEFAULT_CODE_DELIVERY,
+            projectId: null,
         }
     return {
         name: env.name,
@@ -136,6 +137,7 @@ export function formValuesOf(env: EnvironmentDto | null, defaults: { centralId: 
         composeOverrides: env.composeOverrides ?? EMPTY_COMPOSE_OVERRIDES,
         serverId: env.serverId ?? null,
         codeDelivery: env.codeDelivery ?? DEFAULT_CODE_DELIVERY,
+        projectId: env.projectId ?? null,
     }
 }
 
