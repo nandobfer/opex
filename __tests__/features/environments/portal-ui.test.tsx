@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { PortalEnvironmentDto } from '@/features/environments/types'
 
 /** Portal › Ambientes: todos veem o estado, o uso, os logs e os deploys; só o admin implanta (com confirmação), levanta e reinicia. */
@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('framer-motion', async () => (await import('../../helpers/framer-motion')).framerMotionMock())
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
 vi.mock('@/features/orcamentos/portal/ClientePortalContext', () => ({ useClientePortal: () => ({ isAdmin: mocks.isAdmin, clientId: 'c1' }) }))
 vi.mock('@/features/environments/portal/hooks', async () => {
   const { OWNER_DEPLOYS_API } = await import('@/features/environments/components/deploys-api')
@@ -67,6 +68,7 @@ const env = (overrides: Partial<PortalEnvironmentDto> = {}): PortalEnvironmentDt
   name: 'Loja',
   slug: 'loja',
   ref: 'main',
+  origin: 'central',
   health: 'running',
   deployedVersion: '1.2.0',
   services: [{ service: 'app', container: 'loja-app-1', state: 'running', status: 'Up', version: '1.2.0', listen: [{ container: 3000, protocol: 'tcp', published: 4100, hostIp: null, reach: 'link' }], limits: null, usage: { cpuPercent: 10, memoryBytes: 92 * 1024 ** 2, swapBytes: 0, diskBytes: null, volumes: [], diskCheckedAt: null } }],
@@ -82,7 +84,17 @@ const env = (overrides: Partial<PortalEnvironmentDto> = {}): PortalEnvironmentDt
   ...overrides,
 })
 
+const search = async (text: string) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Busca' }), { target: { value: text } })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(600)
+  })
+  vi.useRealTimers()
+}
+
 beforeEach(() => {
+  window.history.replaceState(null, '', '/cliente/ambientes')
   mocks.isAdmin = true
   mocks.query = { data: [env()], isLoading: false, isFetching: false, error: null, refetch: vi.fn() }
   mocks.mutate.mockClear()
@@ -131,6 +143,37 @@ describe('portal › ambientes', () => {
     openMenu()
     expect(screen.getByRole('menuitem', { name: /^Levantar/ }).getAttribute('aria-disabled')).toBe('true')
     expect(screen.getByRole('menuitem', { name: /^Reiniciar/ }).getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('OPE-265: Derrubar no menu do admin (entre Levantar e Reiniciar) só roda depois de confirmar', () => {
+    render(<ClienteAmbientesPage />)
+    openMenu()
+    const labels = screen.getAllByRole('menuitem').map((item) => item.textContent?.trim())
+    expect(labels.slice(0, 3)).toEqual(['Levantar', 'Derrubar', 'Reiniciar'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Derrubar' }))
+    expect(mocks.mutate).not.toHaveBeenCalled()
+    expect(screen.getByText('Derrubar Loja?')).toBeTruthy()
+    expect(screen.getByText(/Os dados \(volumes\) são mantidos/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Derrubar' }))
+    expect(mocks.mutate).toHaveBeenCalledWith({ id: 'e1', action: 'down' })
+  })
+
+  it('OPE-265: Derrubar desabilitado com o motivo no deploy em andamento e sem implantar; fora do menu de quem não é admin', () => {
+    mocks.query = { ...mocks.query, data: [env({ health: 'never', services: [], deployedVersion: null, lastDeploy: null })] }
+    render(<ClienteAmbientesPage />)
+    openMenu()
+    expect(screen.getByRole('menuitem', { name: /^Derrubar/ }).getAttribute('aria-disabled')).toBe('true')
+    cleanup()
+    mocks.query = { ...mocks.query, data: [env({ deploying: true })] }
+    render(<ClienteAmbientesPage />)
+    openMenu()
+    expect(screen.getByRole('menuitem', { name: /^Derrubar/ }).getAttribute('aria-disabled')).toBe('true')
+    cleanup()
+    mocks.isAdmin = false
+    mocks.query = { ...mocks.query, data: [env()] }
+    render(<ClienteAmbientesPage />)
+    openMenu()
+    expect(screen.queryByRole('menuitem', { name: /Derrubar/ })).toBeNull()
   })
 
   it('deploy em andamento bloqueia as ações e mostra "Implantando"', () => {
@@ -209,5 +252,44 @@ describe('portal › ambientes', () => {
     mocks.query = { ...mocks.query, data: undefined, error: new Error('falhou') }
     render(<ClienteAmbientesPage />)
     expect(screen.getByText('Não foi possível carregar os ambientes')).toBeTruthy()
+  })
+})
+
+describe('portal › ambientes › filtros (OPE-265)', () => {
+  const two = () => [env(), env({ id: 'e2', name: 'Blog', slug: 'blog', origin: 'adopted', ref: null, services: [] })]
+
+  it('a barra traz busca, Máquina, Situação e Origem; a Origem não oferece "Não gerenciado"', () => {
+    mocks.query = { ...mocks.query, data: two() }
+    render(<ClienteAmbientesPage />)
+    expect(screen.getByRole('textbox', { name: 'Busca' })).toBeTruthy()
+    for (const label of ['Máquina', 'Situação', 'Origem']) expect(screen.getAllByText(label).length).toBeGreaterThan(0)
+    expect(screen.getByText('2 REGISTROS')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Origem' }))
+    expect(screen.getByText('Adotado')).toBeTruthy()
+    expect(screen.queryByText('Não gerenciado')).toBeNull()
+  })
+
+  it('buscar deixa só o card que casa; sem resultado, "Limpar filtros" volta a lista inteira', async () => {
+    mocks.query = { ...mocks.query, data: two() }
+    render(<ClienteAmbientesPage />)
+    await search('4100')
+    expect(screen.getByText('Loja')).toBeTruthy()
+    expect(screen.queryByText('Blog')).toBeNull()
+    await search('nada-com-isso')
+    expect(screen.getByText('Nenhum ambiente com estes filtros')).toBeTruthy()
+    expect(screen.queryByText('Nenhum ambiente')).toBeNull()
+    // A ação do vazio (o X do cartão de filtros tem o mesmo nome).
+    const empty = screen.getByText('Nenhum ambiente com estes filtros').closest('div')!.parentElement!
+    fireEvent.click(within(empty).getByRole('button', { name: 'Limpar filtros' }))
+    expect(await screen.findByText('Blog')).toBeTruthy()
+    expect(screen.getByText('Loja')).toBeTruthy()
+  })
+
+  it('Origem pela URL filtra os cards', () => {
+    window.history.replaceState(null, '', '/cliente/ambientes?origins=adopted')
+    mocks.query = { ...mocks.query, data: two() }
+    render(<ClienteAmbientesPage />)
+    expect(screen.getByText('Blog')).toBeTruthy()
+    expect(screen.queryByText('Loja')).toBeNull()
   })
 })

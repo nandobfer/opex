@@ -1,6 +1,6 @@
 "use client"
 
-import { HardDrive, History, Play, Rocket, RotateCcw } from "lucide-react"
+import { HardDrive, History, Play, Rocket, RotateCcw, Square } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { PortalEnvironmentAction } from "../constants"
@@ -21,7 +21,7 @@ export type PortalCardIntent = { kind: "action"; action: PortalEnvironmentAction
 
 /**
  * Card de um ambiente no portal (OPE-211/OPE-265): estado, uso dos containers e do ambiente, portas, Logs e o deploy
- * (barra "Implantando", último deploy e histórico) para todos os usuários; implantar, levantar e reiniciar só o admin.
+ * (barra "Implantando", último deploy e histórico) para todos os usuários; implantar, levantar, derrubar e reiniciar só o admin.
  */
 export function PortalEnvironmentCard({ env, isAdmin, pending, logsPending = false, linkHost, onIntent }: { env: PortalEnvironmentDto; isAdmin: boolean; pending: boolean; logsPending?: boolean; linkHost: string; onIntent: (intent: PortalCardIntent) => void }) {
     const busy = pending || env.deploying
@@ -36,6 +36,7 @@ export function PortalEnvironmentCard({ env, isAdmin, pending, logsPending = fal
         ...(isAdmin
             ? [
                   { key: "up", label: "Levantar", icon: Play, onSelect: () => action("up"), disabled: Boolean(reason), reason },
+                  { key: "down", label: "Derrubar", icon: Square, onSelect: () => action("down"), disabled: Boolean(reason), reason },
                   { key: "restart", label: "Reiniciar", icon: RotateCcw, onSelect: () => action("restart"), disabled: Boolean(reason), reason },
               ]
             : []),

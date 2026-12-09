@@ -283,6 +283,15 @@ describe('ferramentas do portal respeitam o escopo do usuário', () => {
     expect(out).toMatchObject({ id: 'e1', slug: 'loja', action: 'deploy', status: 'running' })
   })
 
+  it('OPE-265: derrubar é do admin, destrutiva e chama a ação down do portal', async () => {
+    const tool = findOpexClientServerTool('stop_environment')
+    expect(tool).toMatchObject({ adminOnly: true, risk: 'destructive' })
+    expect(OPEX_CLIENT_TOOLS.find((item) => item.name === 'stop_environment')).toMatchObject({ adminOnly: true, risk: 'destructive' })
+    expect(enabledClientOpexServerTools(OPEX_CLIENT_TOOLS.map((item) => item.name), false).some((item) => item.name === 'stop_environment')).toBe(false)
+    expect(await run('stop_environment', { environment: 'loja' }, context(true))).toMatchObject({ id: 'e1', slug: 'loja', action: 'down', done: true })
+    expect(mocks.runPortalEnvironmentAction).toHaveBeenCalledWith(expect.objectContaining({ isAdmin: true }), 'e1', 'down')
+  })
+
   it('remover usuário é destrutivo e avisa o que será feito', () => {
     const tool = findOpexClientServerTool('delete_user')!
     expect(tool.risk).toBe('destructive')

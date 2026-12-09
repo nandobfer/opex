@@ -241,7 +241,7 @@ puro e `server/scope.ts`) decide sessões, canal, abas e catálogo: `owner` (app
   | Orçamentos | `list_previews`, `get_preview`, `create_preview`, `generate_preview`, `set_preview_correction`, `estimate_preview`, `approve_preview` |
   | Arquivos do chat | `list_chat_files`, `read_chat_file`, `attach_files_to_task`, `attach_files_to_preview` |
   | Dashboard | `get_dashboard` |
-  | Ambientes | `list_environments` (todos); `deploy_environment`*, `start_environment`, `restart_environment`* (**admin**) — só os ambientes de central dos repositórios do cliente (ver `modules/environments.md`) |
+  | Ambientes | `list_environments` (todos); `deploy_environment`*, `start_environment`, `stop_environment`* (OPE-265), `restart_environment`* (**admin**) — só os ambientes dos repositórios do cliente (ver `modules/environments.md`) |
   | Financeiro (**admin**) | `get_finance`, `get_service` |
   | Usuários (**admin**) | `list_users`, `update_user`, `delete_user`* |
   | Jobs agendados (**opt-in**) | `list_jobs`, `schedule_job`, `update_job`, `cancel_job`* — só os jobs do próprio usuário naquele cliente |

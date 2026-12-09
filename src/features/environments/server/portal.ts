@@ -21,7 +21,7 @@ import { envLog, loadEnvironmentsSettings, runEnvHost, type EnvironmentChange } 
  * gerenciado** pelo `projectId` gravado no ambiente (OPE-264). O vínculo é conferido em toda requisição; ambiente sem
  * vínculo fica só com o dono. A visão é reduzida (sem variáveis, caminhos, dados SSH, portas liberadas nem os limites e
  * ajustes salvos); desde a OPE-265 leva o uso dos containers, o container e o deploy completo, e todos os usuários do
- * cliente leem os logs e os deploys. As ações são só implantar a ref salva, levantar e reiniciar, pelo admin do
+ * cliente leem os logs e os deploys. As ações são só implantar a ref salva, levantar, derrubar e reiniciar, pelo admin do
  * cliente, chamando os mesmos serviços do dono.
  */
 
@@ -76,6 +76,7 @@ export function toPortalEnvironment(env: EnvironmentDto, options: PortalEnvironm
         slug: env.slug,
         // Adotado e compose gerenciado não têm ref (OPE-264): o deploy refaz a pasta ou sobe a revisão vigente.
         ref: env.source.kind === "central" ? env.source.ref : null,
+        origin: env.source.kind,
         // Só o nome do servidor (OPE-242): nunca host, usuário nem dados de conexão.
         serverName: options.serverName ?? env.serverName,
         health: healthOf(env),
@@ -159,7 +160,7 @@ export async function loadPortalEnvironment(client: PortalClient, id: string): P
 }
 
 /**
- * Implantar (a ref salva do ambiente, sem trocar de máquina), levantar ou reiniciar — só o admin do
+ * Implantar (a ref salva do ambiente, sem trocar de máquina), levantar, derrubar ou reiniciar — só o admin do
  * cliente. A auditoria fica com o usuário do portal; o deploy segue em segundo plano (evento no canal
  * do cliente).
  */

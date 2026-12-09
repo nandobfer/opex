@@ -422,6 +422,8 @@ export interface PortalEnvironmentDto {
     slug: string
     /** Ref (branch/tag) que o ambiente implanta; `null` = sem ref (adotado ou compose gerenciado). */
     ref: string | null
+    /** Origem do ambiente (OPE-265, filtro Origem): só o tipo; os caminhos da origem continuam fora. */
+    origin: "central" | "managed" | "adopted"
     /** Nome do servidor onde o ambiente roda (OPE-242; sem host, usuário nem dados de conexão). */
     serverName: string
     health: "running" | "partial" | "stopped" | "never"

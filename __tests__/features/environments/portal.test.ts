@@ -43,6 +43,7 @@ import { Environment, EnvironmentDeploy } from '@/features/environments/server/m
 import { listPortalEnvironments, portalClientReaches, publishPortalEnvironment, publishPortalUsage, readPortalEnvironmentLogs, resolvePortalEnvironment, runPortalEnvironmentAction, toPortalEnvironment } from '@/features/environments/server/portal'
 import type { EnvironmentDto } from '@/features/environments/types'
 import { PORTAL_ACTION_FAILED, PORTAL_SERVER_UNAVAILABLE } from '@/features/environments/constants'
+import { portalEnvironmentActionSchema } from '@/features/environments/schemas'
 import { DomainError } from '@/lib/api/route'
 import type { ClientActor } from '@/features/auth/server/context'
 
@@ -106,6 +107,8 @@ describe('ambientes no portal do cliente', () => {
       name: 'Loja',
       slug: 'loja',
       ref: 'main',
+      // OPE-265: só o tipo da origem (filtro Origem).
+      origin: 'central',
       health: 'running',
       deployedVersion: '1.2.0',
       // OPE-265: o container, o uso e os limites aplicados (as barras do card, com a base do dono).
@@ -193,6 +196,18 @@ describe('ambientes no portal do cliente', () => {
     expect(mocks.runAction).toHaveBeenCalledWith(String(loja._id), { action: 'deploy' }, 'u1', 'host')
     await runPortalEnvironmentAction(actor(true), String(loja._id), 'restart', 'host' as never)
     expect(mocks.runAction).toHaveBeenLastCalledWith(String(loja._id), { action: 'restart' }, 'u1', 'host')
+    // OPE-265: derrubar é o mesmo `down` do dono (remove os containers e mantém os volumes).
+    expect(await runPortalEnvironmentAction(actor(true), String(loja._id), 'down', 'host' as never)).toEqual({ started: false })
+    expect(mocks.runAction).toHaveBeenLastCalledWith(String(loja._id), { action: 'down' }, 'u1', 'host')
+  })
+
+  it('OPE-265: derrubar é só do admin e do ambiente vinculado; a rota aceita a ação', async () => {
+    await expect(runPortalEnvironmentAction(actor(false), String(loja._id), 'down')).rejects.toMatchObject({ status: 403 })
+    const outro = envs.docs.find((env) => env.slug === 'outro')!
+    await expect(runPortalEnvironmentAction(actor(true), String(outro._id), 'down')).rejects.toMatchObject({ status: 404 })
+    expect(mocks.runAction).not.toHaveBeenCalled()
+    expect(portalEnvironmentActionSchema.safeParse({ action: 'down' }).success).toBe(true)
+    expect(portalEnvironmentActionSchema.safeParse({ action: 'move' }).success).toBe(false)
   })
 
   it('usuário comum não age; ambiente de outro cliente ou adotado sem vínculo responde 404', async () => {
@@ -245,9 +260,10 @@ describe('OPE-264: adotado e compose gerenciado pelo repositório do ambiente', 
     const crm = list.find((env) => env.slug === 'crm')!
     expect(crm.ref).toBeNull()
     expect(list.find((env) => env.slug === 'loja')!.ref).toBe('main')
-    // As mesmas chaves dos demais: nada da origem (pasta, git, projeto do compose) vai ao portal.
+    // As mesmas chaves dos demais: da origem só o tipo (OPE-265, filtro Origem); pasta, git e projeto do compose não vão.
     expect(Object.keys(crm).sort()).toEqual(Object.keys(list.find((env) => env.slug === 'loja')!).sort())
-    expect(JSON.stringify(crm)).not.toMatch(/\/srv\/crm|adopted|pullOnRedeploy|projectId|"git"/)
+    expect(list.map((env) => env.origin)).toEqual(['adopted', 'central', 'managed'])
+    expect(JSON.stringify(crm)).not.toMatch(/\/srv\/crm|pullOnRedeploy|projectId|"git"|"source"|workingDir/)
   })
 
   it('adotado de outro cliente: não aparece e responde 404 nas ações, mesmo com o id em mãos', async () => {

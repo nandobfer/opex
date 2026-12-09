@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { parseUrlFilters } from '@/hooks/useUrlFilters'
-import { DEFAULT_ENVIRONMENT_FILTERS, ENVIRONMENT_FILTER_SCHEMA, filterEnvironmentList, hasActiveEnvironmentFilters, type EnvironmentFilters } from '@/features/environments/filters'
+import {
+  DEFAULT_ENVIRONMENT_FILTERS,
+  DEFAULT_PORTAL_ENVIRONMENT_FILTERS,
+  ENVIRONMENT_FILTER_SCHEMA,
+  filterEnvironmentList,
+  filterPortalEnvironments,
+  hasActiveEnvironmentFilters,
+  hasActivePortalFilters,
+  PORTAL_ENVIRONMENT_FILTER_SCHEMA,
+  portalMachineOf,
+  portalMachineOptions,
+  type EnvironmentFilters,
+  type PortalEnvironmentFilters,
+} from '@/features/environments/filters'
 import type { EnvironmentDto, UnmanagedProjectDto } from '@/features/environments/types'
 
 /** Filtros da lista `/ambientes` (OPE-211): busca, porta exata, máquina, situação e origem. */
@@ -85,5 +98,67 @@ describe('filterEnvironmentList', () => {
     const parsed = parseUrlFilters('?machines=pc,lua&healths=running,xpto&origins=unmanaged&q=loja', DEFAULT_ENVIRONMENT_FILTERS, ENVIRONMENT_FILTER_SCHEMA)
     // Máquina (OPE-242): ids de servidor são dinâmicos; um id que não existe simplesmente não casa com nada.
     expect(parsed).toEqual({ q: 'loja', machines: ['pc', 'lua'], healths: ['running'], origins: ['unmanaged'] })
+  })
+})
+
+describe('filtros do portal do cliente (OPE-265)', () => {
+  type PortalItem = Parameters<typeof filterPortalEnvironments>[0][number]
+  const portal = (overrides: Partial<PortalItem> = {}): PortalItem => ({
+    name: 'Loja Ação',
+    slug: 'loja',
+    ref: 'main',
+    origin: 'central',
+    health: 'running',
+    serverName: 'Agência Boz',
+    usageContext: { machine: 'server', capacity: null },
+    services: [{ service: 'app', container: 'loja-app-1', state: 'running', status: 'Up', version: null, listen: [{ container: 3000, protocol: 'tcp', published: 4100, hostIp: null, reach: 'link' }], limits: null, usage: null }],
+    ...overrides,
+  })
+  const run = (items: PortalItem[], filters: Partial<PortalEnvironmentFilters>) => filterPortalEnvironments(items, { ...DEFAULT_PORTAL_ENVIRONMENT_FILTERS, ...filters }).map((item) => item.slug)
+
+  it('busca no nome, slug, serviço, container e ref, sem acento nem maiúsculas; termo numérico = porta exata', () => {
+    const items = [portal(), portal({ slug: 'crm', name: 'CRM', ref: 'develop', services: [] })]
+    expect(run(items, { q: 'LOJA ACAO' })).toEqual(['loja'])
+    expect(run(items, { q: 'app-1' })).toEqual(['loja'])
+    expect(run(items, { q: 'develop' })).toEqual(['crm'])
+    expect(run(items, { q: '4100' })).toEqual(['loja'])
+    expect(run(items, { q: ':3000' })).toEqual(['loja'])
+    expect(run(items, { q: '41' })).toEqual([])
+  })
+
+  it('a busca não alcança pasta nem arquivo do compose (fora do DTO do portal)', () => {
+    const leaked = { ...portal(), source: { workingDir: '/srv/segredo', composeFile: 'compose.prod.yml' } } as PortalItem
+    expect(run([leaked], { q: 'segredo' })).toEqual([])
+    expect(run([leaked], { q: 'compose.prod' })).toEqual([])
+  })
+
+  it('máquina pelo nome do servidor ou o PC; um servidor chamado "pc" não vira o PC', () => {
+    const items = [portal(), portal({ slug: 'pc-env', usageContext: { machine: 'pc', capacity: null } }), portal({ slug: 'nome-pc', serverName: 'pc' })]
+    expect(run(items, { machines: ['pc'] })).toEqual(['pc-env'])
+    expect(run(items, { machines: ['server:pc'] })).toEqual(['nome-pc'])
+    expect(run(items, { machines: ['server:Agência Boz', 'pc'] })).toEqual(['loja', 'pc-env'])
+    expect(portalMachineOf(items[1]!)).toBe('pc')
+    expect(portalMachineOptions([...items, portal({ slug: 'dup' })], 'PC')).toEqual([
+      { value: 'server:Agência Boz', label: 'Agência Boz' },
+      { value: 'server:pc', label: 'pc' },
+      { value: 'pc', label: 'PC' },
+    ])
+    expect(portalMachineOptions([portal()], 'PC')).toEqual([{ value: 'server:Agência Boz', label: 'Agência Boz' }])
+  })
+
+  it('situação e origem: E entre os filtros, OU dentro de cada um', () => {
+    const items = [portal(), portal({ slug: 'adotado', origin: 'adopted', health: 'stopped' }), portal({ slug: 'minio', origin: 'managed', health: 'partial' })]
+    expect(run(items, { origins: ['adopted', 'managed'] })).toEqual(['adotado', 'minio'])
+    expect(run(items, { origins: ['adopted', 'managed'], healths: ['partial'] })).toEqual(['minio'])
+    expect(run(items, { healths: ['running', 'stopped'], q: 'adotado' })).toEqual(['adotado'])
+    expect(hasActivePortalFilters(DEFAULT_PORTAL_ENVIRONMENT_FILTERS)).toBe(false)
+    expect(hasActivePortalFilters({ ...DEFAULT_PORTAL_ENVIRONMENT_FILTERS, origins: ['central'] })).toBe(true)
+  })
+
+  it('na URL, a origem "Não gerenciado" é recusada (o portal não lista esses projetos)', () => {
+    const parsed = parseUrlFilters('?origins=unmanaged,adopted&machines=pc&q=loja', DEFAULT_PORTAL_ENVIRONMENT_FILTERS, PORTAL_ENVIRONMENT_FILTER_SCHEMA)
+    expect(parsed.origins).toEqual(['adopted'])
+    expect(parsed.machines).toEqual(['pc'])
+    expect(parsed.q).toBe('loja')
   })
 })

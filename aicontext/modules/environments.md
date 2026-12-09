@@ -1067,7 +1067,18 @@ mesma validação, auditoria, Pusher e erros.
   situação, **portas** (link e copiar, com o
   endereço dos links configurado no servidor do ambiente, `PortalEnvironmentDto.portLinkHost`, ou o da página; num remoto
   sem endereço configurado as portas ficam sem link, `portLinks: false`, e o host SSH nunca vai ao portal — OPE-242) e o selo com o **nome do servidor** (`serverName`, sem host, usuário nem dados de conexão).
-  Admin: **Implantar** visível e Levantar/Reiniciar no menu ⋯. Atualiza a cada 15 s e em tempo real.
+  Admin: **Implantar** visível e Levantar/Derrubar/Reiniciar no menu ⋯ (a ordem do dono). Atualiza a cada 15 s e em tempo real.
+- **Filtros** (OPE-265, D7): a mesma barra do dono (`EnvironmentsFiltersBar`, com as props `machineOptions`, `origins` e
+  `searchPlaceholder`; sem elas o dono não muda), com os valores na URL (`useUrlFilters`,
+  `PORTAL_ENVIRONMENT_FILTER_SCHEMA`) e a filtragem pura `filterPortalEnvironments` (`filters.ts`): E entre os filtros,
+  OU dentro de cada um. **Busca** ("Buscar por nome, serviço ou porta") no nome, slug, serviços, containers e ref, sem
+  acento nem maiúsculas, e termo numérico = porta exata dos containers; ela **não** alcança pasta, arquivo do compose,
+  projeto do compose nem as portas liberadas (fora do DTO do portal). **Máquina**: as opções saem da própria lista
+  (`portalMachineOptions`: os servidores pelo nome que o card mostra, em ordem alfabética, e o PC no fim), com os valores
+  `server:<nome>` e `pc` (`portalMachineOf`; o prefixo não confunde um servidor chamado "pc" com o PC, e o id do servidor
+  segue fora do portal). **Situação**: a do dono. **Origem**: só Central, Gerenciado e Adotado (`PORTAL_ORIGINS`; a URL
+  recusa "Não gerenciado", que o portal não lista). Sem resultado com filtro ativo: "Nenhum ambiente com estes filtros"
+  com "Limpar filtros". A barra aparece também durante o carregamento, como no dono.
 - **Uso, logs e deploys no portal** (OPE-265, decisão do dono: "mostrar tudo" do card do dono que faça sentido ao
   cliente), para **todos** os usuários do cliente (D1; só as ações seguem com o admin):
   - **Recursos**: a coluna das quatro barras compactas por container e a faixa "Uso do ambiente" (`EnvironmentUsageSummary`,
@@ -1120,10 +1131,11 @@ mesma validação, auditoria, Pusher e erros.
     que ainda existem em `Project`;
   - ambiente sem vínculo ou de outro cliente nunca aparece e responde 404 nas ações, mesmo com o id em mãos.
 - **Ref**: `PortalEnvironmentDto.ref` é `null` no adotado e no gerenciado (sem ref): o card esconde o selo "ref" e a
-  confirmação de Implantar diz "O ambiente é reconstruído e publicado novamente…". A origem não vai ao portal.
+  confirmação de Implantar diz "O ambiente é reconstruído e publicado novamente…". Da origem só vai o tipo
+  (`origin`: `central`, `managed` ou `adopted`, OPE-265, para o filtro Origem); os caminhos e dados dela não.
 - **Visão reduzida** (`PortalEnvironmentDto`, `toPortalEnvironment`): por serviço, o estado, a situação, a versão, as
   portas que ele escuta (`listen`, OPE-211) e, desde a OPE-265 (decisão do dono, que mudou o critério escrito da tarefa
-  nos itens 5 e 6), o nome do container, o uso e os limites aplicados; o `usageContext`, o `deployProgress`, o
+  nos itens 5 e 6), o nome do container, o uso e os limites aplicados; o tipo da origem (`origin`); o `usageContext`, o `deployProgress`, o
   `logsBlockedReason` e o último deploy completo (`PortalDeploySummaryDto`: ref, commit, erro, máquinas do build e da
   execução). **Continua oculto**: variáveis (`envKeys` e valores), host/usuário/credencial SSH, campos de caminho e da
   origem (`source.*`: pasta, arquivo do compose, central, projeto), portas liberadas do ambiente (`env.ports`),
@@ -1131,12 +1143,15 @@ mesma validação, auditoria, Pusher e erros.
   (`serverId`, `fromServerId`, `originCleanup`) e os volumes sem dono (`unclaimedVolumes`, ação só do dono). O Agente
   Opex do portal vê o mesmo DTO (`list_environments`).
 - **Ações só do admin do cliente** (`assertClientAdmin`, 403 para os demais): **Implantar** (a ref
-  salva, quando houver, sem trocar de ref nem de máquina), **Levantar** e **Reiniciar** — `POST
-  /api/cliente/ambientes/[id]/actions` `{ action: "deploy" | "up" | "restart" }`, chamando
+  salva, quando houver, sem trocar de ref nem de máquina), **Levantar**, **Derrubar** (OPE-265, D8: o `down` do dono,
+  que remove os containers e mantém os volumes) e **Reiniciar** — `POST
+  /api/cliente/ambientes/[id]/actions` `{ action: "deploy" | "up" | "down" | "restart" }`, chamando
   `runEnvironmentAction` do dono (no adotado, o deploy refaz o build da pasta, com `git pull --ff-only` quando
   ligado, como o redeploy do dono; no gerenciado, sobe a revisão vigente; mesma fila global do build, bloqueio de deploy em andamento,
-  auditoria `Ambiente` com o usuário do portal). Implantar e Reiniciar pedem confirmação; Levantar e
-  Reiniciar ficam bloqueados em ambiente nunca implantado; tudo bloqueia durante um deploy. Com o servidor sem
+  auditoria `Ambiente` com o usuário do portal). Implantar, Derrubar e Reiniciar pedem confirmação (no dono, Derrubar roda
+  direto; no portal ela tira o ambiente do ar até alguém levantar: "Derrubar {nome}?", "Os containers do ambiente são
+  removidos e ele fica fora do ar até ser levantado ou implantado de novo. Os dados (volumes) são mantidos."); Levantar,
+  Derrubar e Reiniciar ficam bloqueados em ambiente nunca implantado; tudo bloqueia durante um deploy. Com o servidor sem
   prontidão (OPE-241) as ações ficam paradas com um motivo neutro (`blockedReason`, "O servidor dos ambientes está
   indisponível no momento…", sem a chave nem a identidade) e a API responde 409 `ENVIRONMENT_SERVER_UNAVAILABLE`. Com o
   servidor trocado pelo dono e ainda não implantado (OPE-242), o motivo é "Há uma mudança de servidor pendente: o
@@ -1155,8 +1170,8 @@ mesma validação, auditoria, Pusher e erros.
   dos clientes ativos com algum ambiente vinculado (`publishPortalUsage`): o uso no card do cliente se atualiza sem
   esperar os 15 s, e a lista nunca espera a leitura do disco.
 - **Agente Opex do portal**: grupo **Ambientes** (`client-tools/environments.ts`):
-  `list_environments` (todos) e `deploy_environment`*, `start_environment`, `restart_environment`*
-  (admin; * = destrutiva, pede confirmação), pelos mesmos serviços do portal.
+  `list_environments` (todos) e `deploy_environment`*, `start_environment`, `stop_environment`* (OPE-265, D9: a ação
+  `down`), `restart_environment`* (admin; * = destrutiva, pede confirmação), pelos mesmos serviços do portal.
 
 ## Código
 
