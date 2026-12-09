@@ -61,7 +61,8 @@ import { environmentLimitsOf, limitsForService, limitsText, unknownLimitServices
 import { DEFAULT_CODE_DELIVERY, REMOTE_PLACEMENT_PROBLEM, type CodeDelivery, type ComposeOverrides, type EnvironmentActionInput, type EnvironmentLimits, type EnvironmentsSettings, type Machine, type OriginCleanup } from "../schemas"
 import type { DeployKind } from "../types"
 import { emitDeploy, openDeployChannel } from "./hub"
-import { claimEnvironmentLock, hasRunningDeploy, releaseEnvironmentLock } from "./action-lock"
+import { newJobId } from "@/features/local-docker/server/detached"
+import { claimEnvironmentLock, hasRunningDeploy, hostJobProbe, releaseEnvironmentLock } from "./action-lock"
 import { Environment, EnvironmentDeploy, type DeployCheckpoint, type IEnvironment, type IEnvironmentDeploy } from "./models"
 import { pendingIdOf } from "./unclaimed-volumes"
 import { currentComposeRevision, deleteComposeRevisions, markComposeDeployed } from "./compose-revisions"
@@ -689,7 +690,7 @@ export async function startDeploy(id: string, actorId: string, input: StartDeplo
     if (busy().has(id)) throw new DomainError(409, "Já há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     // Reserva entre processos (OPE-265) enquanto o registro `running` nasce: uma ação no host em outro processo (Derrubar
     // no meio) recusa este deploy; depois, o próprio registro bloqueia as ações.
-    const lock = await claimEnvironmentLock(id, "deploy")
+    const lock = await claimEnvironmentLock(id, "deploy", { isJobAlive: hostJobProbe((serverId) => runners.forServer(serverId)) })
     if (!lock) throw new DomainError(409, ENVIRONMENT_ACTION_RUNNING, "ENVIRONMENT_BUSY")
     busy().add(id)
     // Só a central implanta outra ref (adotado refaz o build da pasta; gerenciado grava a revisão vigente).
@@ -1042,18 +1043,35 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
     // Levantar/Derrubar/Reiniciar (OPE-265): a reserva entre processos e, com ela, o deploy em andamento relido do banco (de
     // qualquer processo ou à espera de retomada). Os logs só leem e não reservam.
     if (input.action === "logs") return hostAction(env, id, input, actorId, run, options)
-    const lock = await claimEnvironmentLock(id, "action")
+    // A reserva leva o id do job remoto: se o resultado ficar desconhecido, ela só sai depois de o host dizer que o job acabou.
+    const runners = toRunners(run)
+    const job = { jobId: newJobId("envaction"), serverId: locatedServerId(env) ?? null }
+    const lock = await claimEnvironmentLock(id, "action", { job, isJobAlive: hostJobProbe((serverId) => runners.forServer(serverId)) })
     if (!lock) throw new DomainError(409, ENVIRONMENT_ACTION_RUNNING, "ENVIRONMENT_BUSY")
+    const state: HostActionState = { jobId: job.jobId, dispatched: false, settled: false }
     try {
         if (await hasRunningDeploy(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
-        return await hostAction(env, id, input, actorId, run, options)
+        return await hostAction(env, id, input, actorId, run, options, state)
     } finally {
-        await releaseEnvironmentLock(id, lock)
+        if (state.dispatched && !state.settled) {
+            // O comando foi disparado e a resposta não veio (ex.: a conexão caiu ao confirmar o início): o job pode seguir
+            // no host. A reserva fica até vencer e o host confirmar que ele acabou.
+            envLog.warn({ id, action: input.action, jobId: job.jobId }, "[environments] Resultado da ação desconhecido: a reserva do ambiente continua até o job terminar")
+        } else {
+            await releaseEnvironmentLock(id, lock)
+        }
     }
 }
 
+/** Acompanhamento do comando de uma ação com reserva: disparado e com o resultado conhecido. */
+interface HostActionState {
+    jobId: string
+    dispatched: boolean
+    settled: boolean
+}
+
 /** O comando de uma ação no host (levantar/derrubar/reiniciar/logs), já com a reserva quando ela vale. */
-async function hostAction(env: IEnvironment, id: string, input: Exclude<EnvironmentActionInput, { action: "deploy" | "move" }>, actorId: string, run: HostRunner | ServerRunners, options: { readOnlyLogs?: boolean }): Promise<{ deployId: string | null; output: string | null; exitCode?: number | null }> {
+async function hostAction(env: IEnvironment, id: string, input: Exclude<EnvironmentActionInput, { action: "deploy" | "move" }>, actorId: string, run: HostRunner | ServerRunners, options: { readOnlyLogs?: boolean }, state?: HostActionState): Promise<{ deployId: string | null; output: string | null; exitCode?: number | null }> {
     const on = env.deployedOn?.runOn ?? env.runOn
     // No servidor onde o ambiente está implantado (OPE-242).
     const server = await envServerAccess(locatedServerId(env), toRunners(run))
@@ -1079,7 +1097,9 @@ async function hostAction(env: IEnvironment, id: string, input: Exclude<Environm
         restart: restartCommand(plan, target),
         logs: logsCommand(plan, target),
     }
-    const result = await server.run(commands[input.action], 300_000, input.action === "logs" ? { retryOnLost: true } : { detached: true })
+    if (state) state.dispatched = true
+    const result = await server.run(commands[input.action], 300_000, input.action === "logs" ? { retryOnLost: true } : { detached: true, ...(state ? { jobId: state.jobId } : {}) })
+    if (state) state.settled = true
     if (input.action !== "logs") {
         if (result.exitCode !== 0) throw new DomainError(502, `Não foi possível ${input.action === "up" ? "levantar" : input.action === "down" ? "derrubar" : "reiniciar"} o ambiente: ${result.output.split("\n").pop() ?? ""}`, "ENVIRONMENT_ACTION_FAILED")
         await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { acao: input.action, maquina: on, ...(server.remote ? { servidor: server.name } : {}) } })

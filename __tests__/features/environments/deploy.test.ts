@@ -1085,6 +1085,59 @@ describe('OPE-265 (revisão da v2, F3): reserva entre processos das ações no h
     expect(envs.docs[0]!.actionLock).toBeNull()
   })
 
+  it('revisão 3 (F3): a conexão cai depois de disparar o Derrubar: a reserva fica com o job; vencida, só é tomada com o job fora do host', async () => {
+    const env = await createEnvironment(input(), 'local')
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })
+    const base = host()
+    const lost = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void; jobId?: string }) => {
+      if (command.includes(' down --remove-orphans')) throw new Error('conexão SSH perdida')
+      return base.run(command, timeout, opts)
+    })
+    await expect(runEnvironmentAction(String(env._id), { action: 'down' }, 'local', lost)).rejects.toThrow('conexão SSH perdida')
+    const downCallOptions = lost.mock.calls.find(([command]) => String(command).includes(' down --remove-orphans'))![2] as { jobId?: string; detached?: boolean }
+    const lock = envs.docs[0]!.actionLock as { jobId: string; kind: string; until: Date }
+    expect(lock).toMatchObject({ kind: 'action', jobId: downCallOptions.jobId })
+    expect(downCallOptions.detached).toBe(true)
+    // Outro processo, com o SSH de volta: a reserva ainda vale.
+    const alive = host()
+    await expect(startDeploy(String(env._id), 'local', { kind: 'deploy', run: alive.run, wait: true })).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    // Vencida, mas o host diz que o job ainda roda (ou não responde): continua ocupada.
+    lock.until = new Date(Date.now() - 1000)
+    const stillRunning = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => (command.includes(`/jobs/${lock.jobId}`) && command.includes('kill -0') ? { exitCode: 0, output: 'alive' } : base.run(command, timeout, opts)))
+    await expect(startDeploy(String(env._id), 'local', { kind: 'deploy', run: stillRunning, wait: true })).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    expect(stillRunning.mock.calls.some(([command]) => String(command).includes('kill -0'))).toBe(true)
+    expect(deploys.docs).toHaveLength(0)
+    // O host confirma que o job acabou: a reserva é tomada e o deploy segue.
+    const gone = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => (command.includes('kill -0') ? { exitCode: 0, output: 'gone' } : base.run(command, timeout, opts)))
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', run: gone, wait: true })
+    expect(deploys.docs[0]).toMatchObject({ status: 'success' })
+  })
+
+  it('revisão 3 (F4): só a escrita que libera a reserva falha: o deploy segue, o processo não fica preso e a reserva vence sozinha', async () => {
+    const env = await createEnvironment(input(), 'local')
+    const model = envs as unknown as { updateOne: (...args: unknown[]) => Promise<unknown> }
+    const original = model.updateOne.bind(model)
+    let failedRelease = false
+    const spy = vi.spyOn(model, 'updateOne').mockImplementation(async (...args: unknown[]) => {
+      const update = args[1] as { $set?: { actionLock?: unknown } }
+      if (!failedRelease && update.$set && 'actionLock' in update.$set && update.$set.actionLock === null) {
+        failedRelease = true
+        throw new Error('escrita recusada')
+      }
+      return original(...args)
+    })
+    const { run } = host()
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', run, wait: true })
+    spy.mockRestore()
+    expect(failedRelease).toBe(true)
+    expect(deploys.docs[0]).toMatchObject({ status: 'success' })
+    // A reserva ficou no banco; vencida (sem job), uma nova tentativa passa: o busy() deste processo foi limpo.
+    ;(envs.docs[0]!.actionLock as { until: Date }).until = new Date(Date.now() - 1000)
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', run, wait: true })
+    expect(deploys.docs).toHaveLength(2)
+    expect(deploys.docs[1]).toMatchObject({ status: 'success' })
+  })
+
   it('reserva de outro processo ainda válida recusa a ação; vencida (o processo morreu) é tomada', async () => {
     const env = await createEnvironment(input(), 'local')
     const future = new Date(Date.now() + 60_000)
