@@ -78,6 +78,8 @@ function host(options: { bind?: boolean; fail?: string; failOutput?: string; ima
     }
     if (options.configOutput && command.includes('config --format json')) return { exitCode: 1, output: options.configOutput }
     if (command.includes('rev-parse --short=12')) return { exitCode: 0, output: 'abc123def456' }
+    // Identidade do local dos jobs (OPE-265): a reserva de uma ação grava antes do disparo.
+    if (command.startsWith('machine=$(cat /etc/machine-id)')) return { exitCode: 0, output: `${JOB_LOCATION_HASH}  -` }
     if (command.includes('config --format json')) return { exitCode: 0, output: options.config ?? CONFIG(options.bind ?? false) }
     if (command.includes('docker image inspect')) return { exitCode: 0, output: options.images ?? 'missing' }
     if (command.includes('status --porcelain')) return { exitCode: 0, output: options.tree ?? 'clean' }
@@ -86,6 +88,8 @@ function host(options: { bind?: boolean; fail?: string; failOutput?: string; ima
   })
   return { run, calls }
 }
+
+const JOB_LOCATION_HASH = 'a'.repeat(64)
 
 const downCall = (calls: string[]) => calls.find((command) => command.includes(' down --remove-orphans'))!
 
@@ -1111,6 +1115,58 @@ describe('OPE-265 (revisão da v2, F3): reserva entre processos das ações no h
     const gone = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => (command.includes('kill -0') ? { exitCode: 0, output: 'gone' } : base.run(command, timeout, opts)))
     await startDeploy(String(env._id), 'local', { kind: 'deploy', run: gone, wait: true })
     expect(deploys.docs[0]).toMatchObject({ status: 'success' })
+  })
+
+  it('revisão 4 (F3): o prazo do canal vence sem confirmar o início do Derrubar (executor destacado real): a reserva fica', async () => {
+    const { runDetached } = await import('@/features/local-docker/server/detached')
+    const env = await createEnvironment(input(), 'local')
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })
+    const base = host()
+    // O host recebe o início, mas a resposta não volta: o canal vence (`exitCode: null`).
+    const short = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => (command.includes('setsid nohup') ? { exitCode: null, output: '' } : base.run(command, timeout, opts)))
+    const run = vi.fn(async (command: string, timeout?: number, opts?: { detached?: boolean; jobId?: string; onOutput?: (chunk: string) => void }) =>
+      opts?.detached ? runDetached(short as never, command, { id: opts.jobId, timeoutMs: timeout ?? 30_000, pollMs: 1 }) : base.run(command, timeout, opts),
+    )
+    await expect(runEnvironmentAction(String(env._id), { action: 'down' }, 'local', run)).rejects.toMatchObject({ status: 502 })
+    expect(envs.docs[0]!.actionLock).toMatchObject({ kind: 'action', jobLocation: JOB_LOCATION_HASH })
+    const other = host()
+    await expect(startDeploy(String(env._id), 'local', { kind: 'deploy', run: other.run, wait: true })).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    expect(deploys.docs).toHaveLength(0)
+  })
+
+  it('revisão 4 (F5): o servidor passa a outro usuário no mesmo cadastro: a reserva vencida não é tomada (o destino não é o do disparo)', async () => {
+    const env = await createEnvironment(input(), 'local')
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })
+    const base = host()
+    const lost = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => {
+      if (command.includes(' down --remove-orphans')) throw new Error('conexão SSH perdida')
+      return base.run(command, timeout, opts)
+    })
+    await expect(runEnvironmentAction(String(env._id), { action: 'down' }, 'local', lost)).rejects.toThrow('conexão SSH perdida')
+    const lock = envs.docs[0]!.actionLock as { until: Date; jobLocation: string }
+    expect(lock.jobLocation).toBe(JOB_LOCATION_HASH)
+    lock.until = new Date(Date.now() - 1000)
+    // Destino de agora: a conta B (outra identidade). O shell só responde a sondagem se a identidade for a gravada.
+    const probeAs = (identity: string) =>
+      vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => {
+        if (command.startsWith('location=$(')) return command.includes(`= '${identity}'`) ? { exitCode: 0, output: 'gone' } : { exitCode: 1, output: '' }
+        return base.run(command, timeout, opts)
+      })
+    await expect(startDeploy(String(env._id), 'local', { kind: 'deploy', run: probeAs('b'.repeat(64)), wait: true })).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    expect(deploys.docs).toHaveLength(0)
+    // De volta ao destino do disparo, o host confirma que o job acabou: a reserva é tomada.
+    await startDeploy(String(env._id), 'local', { kind: 'deploy', run: probeAs(JOB_LOCATION_HASH), wait: true })
+    expect(deploys.docs[0]).toMatchObject({ status: 'success' })
+  })
+
+  it('sem a identidade do destino, nada é disparado e a reserva sai', async () => {
+    const env = await createEnvironment(input(), 'local')
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })
+    const base = host()
+    const blind = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => (command.startsWith('machine=$(cat /etc/machine-id)') ? { exitCode: 1, output: '' } : base.run(command, timeout, opts)))
+    await expect(runEnvironmentAction(String(env._id), { action: 'down' }, 'local', blind)).rejects.toMatchObject({ status: 502, code: 'ENVIRONMENT_ACTION_FAILED' })
+    expect(blind.mock.calls.some(([command]) => String(command).includes(' down --remove-orphans'))).toBe(false)
+    expect(envs.docs[0]!.actionLock).toBeNull()
   })
 
   it('revisão 3 (F4): só a escrita que libera a reserva falha: o deploy segue, o processo não fica preso e a reserva vence sozinha', async () => {

@@ -1159,11 +1159,14 @@ mesma validação, auditoria, Pusher e erros.
   Derrubar e Reiniciar ficam bloqueados em ambiente nunca implantado e respondem 409 `ENVIRONMENT_BUSY` com o último deploy
   `running` no banco (um deploy de outro processo ou à espera de retomada, que o `busy` do processo não vê). A garantia
   entre processos é a **reserva do ambiente no banco** (`server/action-lock.ts`, campo `Environment.actionLock`
-  `{ owner, kind, until, jobId, serverId }`, no dono e no portal): Levantar/Derrubar/Reiniciar reivindicam a reserva com
-  escrita condicional, já com o id do job destacado que vão disparar (`envaction-…`) e o servidor dele, releem com ela o
-  deploy em andamento e a seguram até saber o fim do comando. Resultado desconhecido (o job foi disparado e a resposta
-  não veio, ex.: a conexão caiu ao confirmar o início) **mantém** a reserva; vencida, ela só é tomada depois de o host
-  confirmar que o job não roda mais (`detachedAliveCommand`; sem resposta, conta como vivo); o deploy reivindica a mesma
+  `{ owner, kind, until, jobId, serverId, jobLocation }`, no dono e no portal): Levantar/Derrubar/Reiniciar reivindicam a
+  reserva com escrita condicional, já com o id do job destacado que vão disparar (`envaction-…`) e o servidor dele,
+  releem com ela o deploy em andamento e, antes do disparo, gravam nela a identidade do destino (`readJobLocation`: hash
+  de máquina, conta e `$HOME`; sem ela, nada é disparado e responde 502). Seguram a reserva até saber o fim do comando.
+  Fim desconhecido **mantém** a reserva: a chamada falhou depois do disparo, ou o executor destacado marcou
+  `outcomeUnknown` (o início não foi confirmado porque o canal venceu sem resposta, o prazo do job venceu ou a pasta dele
+  sumiu). Vencida, ela só é tomada depois de o host confirmar que o job não roda mais, no mesmo destino do disparo
+  (`jobAliveAt`: o servidor salvo com outro usuário, `$HOME` ou máquina responde "vivo"; sem resposta, também); o deploy reivindica a mesma
   reserva só enquanto cria o registro `running` e grava o `lastDeployId` (depois dele, o registro bloqueia as ações, e a
   retomada segue o mesmo registro). Quem não consegue a reserva recebe 409 `ENVIRONMENT_BUSY` ("Há uma ação deste
   ambiente em andamento…") e não executa; a liberação só apaga a reserva do próprio dono, uma falha ao liberar só vai

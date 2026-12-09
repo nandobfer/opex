@@ -75,6 +75,8 @@ function host(name: string, options: { fail?: string; owners?: string[]; mounted
     if (command.includes('config --no-env-resolution --no-interpolate')) return { exitCode: 0, output: JSON.stringify({ services: { app: {} } }) }
     if (command.includes('rev-parse --verify')) return { exitCode: 0, output: SHA }
     if (command.includes('rev-parse --short=12')) return { exitCode: 0, output: 'abc123def456' }
+    // Identidade do local dos jobs (OPE-265): a reserva de uma ação grava antes do disparo.
+    if (command.startsWith('machine=$(cat /etc/machine-id)')) return { exitCode: 0, output: `${'a'.repeat(64)}  -` }
     if (command.includes('config --format json')) return { exitCode: 0, output: CONFIG }
     if (command.includes('docker image inspect')) return { exitCode: 0, output: 'missing' }
     if (command.includes('package.json')) return { exitCode: 0, output: '{"version":"1.0.0"}' }

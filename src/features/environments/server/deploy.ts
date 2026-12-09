@@ -62,14 +62,14 @@ import { DEFAULT_CODE_DELIVERY, REMOTE_PLACEMENT_PROBLEM, type CodeDelivery, typ
 import type { DeployKind } from "../types"
 import { emitDeploy, openDeployChannel } from "./hub"
 import { newJobId } from "@/features/local-docker/server/detached"
-import { claimEnvironmentLock, hasRunningDeploy, hostJobProbe, releaseEnvironmentLock } from "./action-lock"
+import { claimEnvironmentLock, hasRunningDeploy, hostJobProbe, recordLockJobLocation, releaseEnvironmentLock } from "./action-lock"
 import { Environment, EnvironmentDeploy, type DeployCheckpoint, type IEnvironment, type IEnvironmentDeploy } from "./models"
 import { pendingIdOf } from "./unclaimed-volumes"
 import { currentComposeRevision, deleteComposeRevisions, markComposeDeployed } from "./compose-revisions"
 import { ensureComposeEnvFiles } from "./env-files"
 import { composePlanOf, envVarsOf, loadEnvironment } from "./service"
 import { envLog, publishEnvironment, runEnvHost, type MachineAccess } from "./settings"
-import { assertEnvServerReady, envServerAccess, OPEX_KEY, pinServerRunner, resolveEnvServer, runServerBuild, toRunners, type EnvServer, type EnvServerAccess, type ServerRunners } from "./access"
+import { assertEnvServerReady, envServerAccess, OPEX_KEY, pinServerRunner, readJobLocation, resolveEnvServer, runServerBuild, toRunners, type EnvServer, type EnvServerAccess, type ServerRunners } from "./access"
 import type { OriginServerPlan } from "../pipeline"
 import type { SshTarget } from "./ssh-runner"
 
@@ -1048,7 +1048,7 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
     const job = { jobId: newJobId("envaction"), serverId: locatedServerId(env) ?? null }
     const lock = await claimEnvironmentLock(id, "action", { job, isJobAlive: hostJobProbe((serverId) => runners.forServer(serverId)) })
     if (!lock) throw new DomainError(409, ENVIRONMENT_ACTION_RUNNING, "ENVIRONMENT_BUSY")
-    const state: HostActionState = { jobId: job.jobId, dispatched: false, settled: false }
+    const state: HostActionState = { jobId: job.jobId, owner: lock, dispatched: false, settled: false }
     try {
         if (await hasRunningDeploy(id)) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
         return await hostAction(env, id, input, actorId, run, options, state)
@@ -1066,6 +1066,8 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
 /** Acompanhamento do comando de uma ação com reserva: disparado e com o resultado conhecido. */
 interface HostActionState {
     jobId: string
+    /** Dono da reserva (para gravar nela a identidade do destino antes do disparo). */
+    owner: string
     dispatched: boolean
     settled: boolean
 }
@@ -1097,9 +1099,17 @@ async function hostAction(env: IEnvironment, id: string, input: Exclude<Environm
         restart: restartCommand(plan, target),
         logs: logsCommand(plan, target),
     }
-    if (state) state.dispatched = true
+    if (state) {
+        // A identidade do destino (máquina, conta e `$HOME`) vai para a reserva antes do disparo: só o mesmo destino pode
+        // dizer depois que o job acabou. Sem ela, nada é disparado.
+        const location = await readJobLocation(server.run)
+        if (!location) throw new DomainError(502, `Não foi possível identificar o destino ${server.remote ? `do ${server.name}` : "do servidor"} antes de executar: nada foi feito.`, "ENVIRONMENT_ACTION_FAILED")
+        await recordLockJobLocation(id, state.owner, location)
+        state.dispatched = true
+    }
     const result = await server.run(commands[input.action], 300_000, input.action === "logs" ? { retryOnLost: true } : { detached: true, ...(state ? { jobId: state.jobId } : {}) })
-    if (state) state.settled = true
+    // O fim do job precisa ser conhecido para soltar a reserva (OPE-265): início sem confirmação, prazo vencido ou pasta sumida não contam.
+    if (state && !result.outcomeUnknown) state.settled = true
     if (input.action !== "logs") {
         if (result.exitCode !== 0) throw new DomainError(502, `Não foi possível ${input.action === "up" ? "levantar" : input.action === "down" ? "derrubar" : "reiniciar"} o ambiente: ${result.output.split("\n").pop() ?? ""}`, "ENVIRONMENT_ACTION_FAILED")
         await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { acao: input.action, maquina: on, ...(server.remote ? { servidor: server.name } : {}) } })

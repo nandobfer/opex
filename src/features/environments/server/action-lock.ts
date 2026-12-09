@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { isValidObjectId } from "mongoose"
-import { detachedAliveCommand } from "@/features/local-docker/detached-commands"
 import type { HostRunner } from "@/features/local-docker/server/shell"
+import { jobAliveAt } from "./access"
 import { Environment, EnvironmentDeploy, type IEnvironment, type IEnvironmentDeploy } from "./models"
 import { envLog } from "./settings"
 
@@ -26,6 +26,11 @@ export type EnvironmentLockKind = "action" | "deploy"
 export interface EnvironmentLockJob {
     jobId: string
     serverId: string | null
+    /**
+     * Identidade do destino em que o job foi disparado (hash de máquina, conta e `$HOME`, `readJobLocation`), gravada
+     * antes do disparo. Sem ela (ou com o destino atual diferente) a sondagem responde "vivo".
+     */
+    jobLocation?: string | null
 }
 
 export type EnvironmentLock = { owner: string; kind: EnvironmentLockKind; until: Date } & Partial<EnvironmentLockJob>
@@ -36,16 +41,24 @@ export const ENVIRONMENT_LOCK_TTL_MS: Record<EnvironmentLockKind, number> = { ac
 /** O job da reserva ainda roda no host? Falha ao perguntar = vivo (na dúvida, a reserva continua). */
 export type JobAliveProbe = (job: EnvironmentLockJob) => Promise<boolean>
 
-/** Pergunta ao host do servidor do job (o mesmo executor que o disparou). */
+/**
+ * Pergunta ao host do servidor do job, conferindo que o destino de agora é o mesmo do disparo (`jobAliveAt`): o servidor
+ * salvo com outro usuário ou `$HOME` não enxerga a pasta do job e diria "acabou"; aí o resultado fica desconhecido (vivo).
+ */
 export function hostJobProbe(runnerFor: (serverId: string | null) => HostRunner): JobAliveProbe {
     return async (job) => {
         try {
-            const result = await runnerFor(job.serverId)(detachedAliveCommand(job.jobId), 30_000, { quiet: true, retryOnLost: true })
-            return result.exitCode !== 0 || result.output.trim() !== "gone"
+            return await jobAliveAt(runnerFor(job.serverId), job.jobId, job.jobLocation ?? null)
         } catch {
             return true
         }
     }
+}
+
+/** Grava a identidade do destino na reserva deste dono, antes do disparo do job. */
+export async function recordLockJobLocation(id: string, owner: string, jobLocation: string): Promise<void> {
+    const result = await Environment.updateOne({ _id: id, "actionLock.owner": owner }, { $set: { "actionLock.jobLocation": jobLocation } })
+    if (result.matchedCount === 0) throw new Error("A reserva do ambiente não é mais desta ação")
 }
 
 /** Reivindica a reserva do ambiente; devolve o dono (para liberar) ou `null` quando outro já a tem. */
@@ -59,7 +72,7 @@ export async function claimEnvironmentLock(id: string, kind: EnvironmentLockKind
     if (new Date(current.until).getTime() >= now.getTime()) return null
     // Vencida: com um job registrado, só depois de o host dizer que ele terminou (sem conferir, continua ocupada).
     if (current.jobId) {
-        const alive = options.isJobAlive ? await options.isJobAlive({ jobId: current.jobId, serverId: current.serverId ?? null }) : true
+        const alive = options.isJobAlive ? await options.isJobAlive({ jobId: current.jobId, serverId: current.serverId ?? null, jobLocation: current.jobLocation ?? null }) : true
         if (alive) return null
     }
     const taken = await Environment.updateOne({ _id: id, "actionLock.owner": current.owner }, { $set: { actionLock: lock } })
