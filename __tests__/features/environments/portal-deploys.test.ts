@@ -45,7 +45,8 @@ vi.mock('@/features/environments/server/portal', async () => {
       if (id !== OWN || !(current.projectIds ?? []).includes('p1')) throw new DomainError(404, 'Ambiente não encontrado', 'ENVIRONMENT_NOT_FOUND')
       return { _id: id }
     }),
-    reloadPortalClient: vi.fn(async () => mocks.fresh),
+    // A conferência restrita ao ambiente (a regra real está em portal.test.ts): o cliente de agora ainda tem o repositório.
+    portalClientReaches: vi.fn(async (_clientId: string, id: string) => id === OWN && (mocks.fresh?.projectIds ?? []).includes('p1')),
     toPortalDeploySummary: (deploy: Record<string, unknown>) => {
       const { serverId: _a, fromServerId: _b, originCleanup: _c, unclaimedVolumes: _d, ...rest } = deploy
       return rest

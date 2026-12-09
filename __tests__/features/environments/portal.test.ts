@@ -40,7 +40,7 @@ import { AgenticCentral } from '@/lib/db/models/Agentic'
 import { Project } from '@/lib/db/models/Project'
 import { OrcamentoClient } from '@/lib/db/models/Orcamento'
 import { Environment, EnvironmentDeploy } from '@/features/environments/server/models'
-import { listPortalEnvironments, publishPortalEnvironment, publishPortalUsage, readPortalEnvironmentLogs, resolvePortalEnvironment, runPortalEnvironmentAction, toPortalEnvironment } from '@/features/environments/server/portal'
+import { listPortalEnvironments, portalClientReaches, publishPortalEnvironment, publishPortalUsage, readPortalEnvironmentLogs, resolvePortalEnvironment, runPortalEnvironmentAction, toPortalEnvironment } from '@/features/environments/server/portal'
 import type { EnvironmentDto } from '@/features/environments/types'
 import { PORTAL_ACTION_FAILED, PORTAL_SERVER_UNAVAILABLE } from '@/features/environments/constants'
 import { DomainError } from '@/lib/api/route'
@@ -454,5 +454,34 @@ describe('OPE-265: leitura do disco avisa o portal', () => {
     for (const item of clients.docs) item.active = false
     await publishPortalUsage()
     expect(mocks.publish).not.toHaveBeenCalled()
+  })
+})
+
+describe('OPE-265: conferência do vínculo do log ao vivo (só o ambiente pedido)', () => {
+  it('central e adotado vinculados alcançam; repositório tirado do cliente, órfão, cliente inativo ou de outro cliente não', async () => {
+    const clientId = String(client._id)
+    const doc = (slug: string) => envs.docs.find((env) => env.slug === slug)!
+    expect(await portalClientReaches(clientId, String(loja._id))).toBe(true)
+    expect(await portalClientReaches(clientId, String(doc('outro')._id))).toBe(false)
+    doc('crm').projectId = P1
+    expect(await portalClientReaches(clientId, String(doc('crm')._id))).toBe(true)
+    // Repositório removido do Opex: o vínculo do adotado fica órfão.
+    projects.docs.splice(projects.docs.findIndex((item) => item._id === P1), 1)
+    expect(await portalClientReaches(clientId, String(doc('crm')._id))).toBe(false)
+    // O dono tira o repositório do cliente (relido do banco a cada conferência).
+    clients.docs.find((item) => String(item._id) === clientId)!.projectIds = []
+    expect(await portalClientReaches(clientId, String(loja._id))).toBe(false)
+    clients.docs.find((item) => String(item._id) === clientId)!.projectIds = [P1]
+    clients.docs.find((item) => String(item._id) === clientId)!.active = false
+    expect(await portalClientReaches(clientId, String(loja._id))).toBe(false)
+    expect(await portalClientReaches(clientId, 'nao-e-id')).toBe(false)
+  })
+
+  it('não carrega a lista de ambientes do cliente: uma leitura por id, com projeção', async () => {
+    const find = vi.spyOn(Environment, 'find')
+    const findById = vi.spyOn(Environment, 'findById')
+    expect(await portalClientReaches(String(client._id), String(loja._id))).toBe(true)
+    expect(find).not.toHaveBeenCalled()
+    expect(findById).toHaveBeenCalledTimes(1)
   })
 })

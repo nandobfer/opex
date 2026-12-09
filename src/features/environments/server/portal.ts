@@ -128,6 +128,29 @@ export async function reloadPortalClient(clientId: string): Promise<PortalClient
     return { _id: doc._id, projectIds: doc.projectIds ?? [] } as PortalClient
 }
 
+/**
+ * O cliente (relido do banco agora) ainda alcança o ambiente, pela mesma regra de `clientEnvironments`, mas só para esse
+ * id e com projeção (OPE-265): conferida antes de cada trecho do log ao vivo, sem carregar os outros ambientes do cliente.
+ * Central: o repositório da central está no cliente; adotado e gerenciado: o `projectId` do ambiente está no cliente e o
+ * repositório ainda existe.
+ */
+export async function portalClientReaches(clientId: string, environmentId: string): Promise<boolean> {
+    if (!isValidObjectId(environmentId)) return false
+    const client = await reloadPortalClient(clientId)
+    const projectIds = new Set((client?.projectIds ?? []).map(String))
+    if (!projectIds.size) return false
+    await environmentsDb()
+    const env = await Environment.findById(environmentId).select({ "source.kind": 1, "source.centralId": 1, projectId: 1 }).lean<Pick<IEnvironment, "source" | "projectId"> | null>()
+    if (!env) return false
+    if (env.source.kind === "central") {
+        if (!isValidObjectId(env.source.centralId)) return false
+        const central = await AgenticCentral.findById(env.source.centralId).select({ projectId: 1 }).lean<{ projectId?: string | null } | null>()
+        return Boolean(central?.projectId && projectIds.has(String(central.projectId)))
+    }
+    if (!env.projectId || !projectIds.has(String(env.projectId))) return false
+    return (await existingProjectIds([env.projectId])).length > 0
+}
+
 /** Ambiente do cliente ou 404 (ambiente de outro cliente, sem vínculo ou inexistente: mesma resposta). */
 export async function loadPortalEnvironment(client: PortalClient, id: string): Promise<IEnvironment> {
     const env = (await clientEnvironments(client)).find((item) => String(item._id) === id)

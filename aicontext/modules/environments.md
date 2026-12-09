@@ -1097,8 +1097,9 @@ mesma validação, auditoria, Pusher e erros.
     deploy precisa ser de um ambiente do cliente (`assertPortalDeploy`); id inválido, inexistente, de ambiente apagado
     ou de outro cliente respondem o mesmo 404 `DEPLOY_NOT_FOUND`. O texto do log do deploy aparece como no dono. Com a
     conexão do log ao vivo aberta, o vínculo é conferido de novo (`openPortalDeployStream`): antes de entregar cada trecho
-    do stream (o `ping` também), o cliente é relido do banco (`reloadPortalClient`), sem reaproveitar a conferência
-    anterior; repositório tirado do cliente, ambiente com outro repositório ou
+    do stream (o `ping` também), o cliente é relido do banco, sem reaproveitar a conferência anterior, numa consulta
+    restrita ao ambiente do deploy e com projeção (`portalClientReaches`: a mesma regra de vínculo, sem carregar os
+    outros ambientes do cliente); repositório tirado do cliente, ambiente com outro repositório ou
     cliente desativado encerram a conexão sem entregar a linha. O retrato e o NDJSON vão por `fetch` (sem o
     `x-client-id` do axios), então o caminho leva `?clientId=` para a pré-visualização do portal pelo dono. Como no
     dono, os logs pedidos pelo modal ficam presos à abertura que os pediu: fechar, reabrir ou trocar o modal descarta a

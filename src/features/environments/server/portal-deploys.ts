@@ -4,7 +4,7 @@ import type { ClientActor } from "@/features/auth/server/context"
 import type { PortalDeployInfoDto, PortalDeploySummaryDto } from "../types"
 import { loadDeployPage } from "./deploy-page"
 import { EnvironmentDeploy, environmentsDb, type IEnvironmentDeploy } from "./models"
-import { loadPortalEnvironment, reloadPortalClient, toPortalDeploySummary } from "./portal"
+import { loadPortalEnvironment, portalClientReaches, toPortalDeploySummary } from "./portal"
 import { listDeploys } from "./service"
 import { envLog } from "./settings"
 import { deploySnapshot, openDeployStream } from "./stream"
@@ -53,13 +53,10 @@ export async function portalDeploySnapshot(client: PortalClient, deployId: strin
     return deploySnapshot(deployId)
 }
 
-/** O cliente (relido do banco) ainda alcança o ambiente: o repositório não saiu dele e o ambiente não trocou de vínculo. */
+/** O cliente (relido do banco) ainda alcança o ambiente: consulta só desse ambiente, com projeção; erro de leitura fecha. */
 async function stillLinked(clientId: string, environmentId: string): Promise<boolean> {
     try {
-        const fresh = await reloadPortalClient(clientId)
-        if (!fresh) return false
-        await loadPortalEnvironment(fresh, environmentId)
-        return true
+        return await portalClientReaches(clientId, environmentId)
     } catch {
         return false
     }
