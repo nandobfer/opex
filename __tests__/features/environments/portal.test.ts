@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   publish: vi.fn(async () => {}),
   items: vi.fn(),
   serverAvailable: true,
+  /** O ator da sessão nas rotas reais (`requireClientActor`). */
+  routeActor: null as unknown,
 }))
 
 vi.mock('@/lib/db/models/Agentic', async () => {
@@ -35,6 +37,10 @@ vi.mock('@/features/environments/server/service', () => ({
 }))
 vi.mock('@/features/environments/server/settings', () => ({ envLog: { info: mocks.logInfo, warn: vi.fn() }, runEnvHost: 'host', loadEnvironmentsSettings: async () => ({ baseDir: 'opex-envs', registryPort: 5050, keepTags: 5, portLinkHost: '189.24.7.73' }) }))
 vi.mock('@/lib/pusher/channels', () => ({ publishToChannels: mocks.publish }))
+vi.mock('@/features/auth/server/context', async (importOriginal) => {
+  const original = (await importOriginal()) as Record<string, unknown>
+  return { ...original, requireClientActor: vi.fn(async () => mocks.routeActor) }
+})
 
 import { AgenticCentral } from '@/lib/db/models/Agentic'
 import { Project } from '@/lib/db/models/Project'
@@ -46,6 +52,8 @@ import { PORTAL_ACTION_FAILED, PORTAL_SERVER_UNAVAILABLE } from '@/features/envi
 import { portalEnvironmentActionSchema } from '@/features/environments/schemas'
 import { DomainError } from '@/lib/api/route'
 import type { ClientActor } from '@/features/auth/server/context'
+import { NextRequest } from 'next/server'
+import { GET as listRoute } from '@/app/api/cliente/ambientes/route'
 
 type Store = { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
 const centrals = AgenticCentral as unknown as Store
@@ -146,6 +154,23 @@ describe('ambientes no portal do cliente', () => {
     expect(list[0]).not.toHaveProperty('limits')
   })
 
+  it('revisão v2 (F7): o JSON da rota GET /api/cliente/ambientes leva o uso e o container e nada do que é oculto', async () => {
+    mocks.items.mockImplementation(async (list: Record<string, unknown>[]) => ({
+      items: list.map((env) => dto(env, { serverId: 'b'.repeat(24), limits: { memoryGb: 7, swapGb: null, cpus: 3, services: [] } as never, lastDeploy: { ...dto(env).lastDeploy!, serverId: 'b'.repeat(24), unclaimedVolumes: { id: 'u1', serverId: null, serverName: 'Prod', volumes: ['vol-sem-dono'] } } })),
+      access: { serverAvailable: true, pcAvailable: true },
+    }))
+    mocks.routeActor = actor(false)
+    const response = await listRoute(new NextRequest('http://opex/api/cliente/ambientes'), { params: Promise.resolve({}) } as never)
+    expect(response.status).toBe(200)
+    const text = await response.text()
+    const item = (JSON.parse(text) as { data: Record<string, unknown>[] }).data[0]
+    // Permitidas: o uso, os limites aplicados, o container, o contexto de uso e o tipo da origem.
+    expect(item).toMatchObject({ slug: 'loja', origin: 'central', usageContext: { machine: 'server' }, services: [{ container: 'loja-app-1', usage: { cpuPercent: 1, memoryBytes: 104857600 }, limits: { memoryGb: 1 } }] })
+    const hidden = ['envKeys', 'healthUrl', 'composeFile', 'centralId', 'projectName', 'composeOverrides', 'serverId', 'unclaimedVolumes', 'source', 'ports']
+    for (const key of hidden) expect(text).not.toContain(JSON.stringify(key) + ':')
+    expect(text).not.toMatch(/TOKEN|localhost:8080\/health|vol-sem-dono|bbbbbbbb/)
+  })
+
   it('OPE-265: Logs pela regra do dono com o texto neutro: em andamento, nunca implantado, servidor ou PC fora do ar', async () => {
     const running = { ...dto(loja).lastDeploy!, status: 'running' as const, finishedAt: null, durationMs: null }
     expect(toPortalEnvironment(dto(loja, { lastDeploy: running })).logsBlockedReason).toBe('Há um deploy em andamento')
@@ -199,6 +224,19 @@ describe('ambientes no portal do cliente', () => {
     // OPE-265: derrubar é o mesmo `down` do dono (remove os containers e mantém os volumes).
     expect(await runPortalEnvironmentAction(actor(true), String(loja._id), 'down', 'host' as never)).toEqual({ started: false })
     expect(mocks.runAction).toHaveBeenLastCalledWith(String(loja._id), { action: 'down' }, 'u1', 'host')
+  })
+
+  it('revisão v2 (F3): deploy em andamento gravado no banco (outro processo ou à espera de retomada): derrubar, levantar e reiniciar respondem 409 sem rodar nada', async () => {
+    const deploy = await (EnvironmentDeploy as unknown as Store).create({ environmentId: String(loja._id), status: 'running' })
+    envs.docs.find((env) => env.slug === 'loja')!.lastDeployId = String(deploy._id)
+    for (const action of ['down', 'up', 'restart'] as const) {
+      await expect(runPortalEnvironmentAction(actor(true), String(loja._id), action, 'host' as never)).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    }
+    expect(mocks.runAction).not.toHaveBeenCalled()
+    const stored = (EnvironmentDeploy as unknown as Store).docs[0]!
+    stored.status = 'success'
+    await runPortalEnvironmentAction(actor(true), String(loja._id), 'down', 'host' as never)
+    expect(mocks.runAction).toHaveBeenCalledWith(String(loja._id), { action: 'down' }, 'u1', 'host')
   })
 
   it('OPE-265: derrubar é só do admin e do ambiente vinculado; a rota aceita a ação', async () => {
@@ -401,7 +439,8 @@ describe('OPE-265: logs do ambiente no portal', () => {
     deployed()
     mocks.runAction.mockResolvedValue({ deployId: null, output: 'app-1  | MARCADOR-DE-LOG' })
     expect(await readPortalEnvironmentLogs(actor(false), String(loja._id), 'host' as never)).toEqual({ output: 'app-1  | MARCADOR-DE-LOG' })
-    expect(mocks.runAction).toHaveBeenCalledWith(String(loja._id), { action: 'logs' }, 'u1', 'host')
+    // Revisão v2 (F2): sem a preparação que grava o arquivo de variáveis no host.
+    expect(mocks.runAction).toHaveBeenCalledWith(String(loja._id), { action: 'logs' }, 'u1', 'host', { readOnlyLogs: true })
     expect(await readPortalEnvironmentLogs(actor(true), String(loja._id), 'host' as never)).toEqual({ output: 'app-1  | MARCADOR-DE-LOG' })
     expect(JSON.stringify(mocks.logInfo.mock.calls)).not.toContain('MARCADOR')
     mocks.runAction.mockReset()

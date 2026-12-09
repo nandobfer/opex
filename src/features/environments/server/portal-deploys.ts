@@ -1,6 +1,6 @@
 import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
-import type { ClientActor } from "@/features/auth/server/context"
+import { clientActorStillValid, type ClientActor } from "@/features/auth/server/context"
 import type { PortalDeployInfoDto, PortalDeploySummaryDto } from "../types"
 import { loadDeployPage } from "./deploy-page"
 import { EnvironmentDeploy, environmentsDb, type IEnvironmentDeploy } from "./models"
@@ -53,27 +53,35 @@ export async function portalDeploySnapshot(client: PortalClient, deployId: strin
     return deploySnapshot(deployId)
 }
 
-/** O cliente (relido do banco) ainda alcança o ambiente: consulta só desse ambiente, com projeção; erro de leitura fecha. */
-async function stillLinked(clientId: string, environmentId: string): Promise<boolean> {
+/** Quem abriu a conexão: o cliente e o usuário (para conferir o acesso dele, não só o do cliente). */
+export type PortalStreamActor = Pick<ClientActor, "client" | "userId" | "preview">
+
+/**
+ * O usuário e o cliente (relidos do banco) ainda alcançam o ambiente: o usuário continua ativo e no cliente
+ * (`clientActorStillValid`) e o cliente ainda tem o vínculo (consulta só desse ambiente, com projeção); erro de leitura fecha.
+ */
+async function stillLinked(actor: PortalStreamActor, environmentId: string): Promise<boolean> {
     try {
-        return await portalClientReaches(clientId, environmentId)
+        if (!(await clientActorStillValid(actor))) return false
+        return await portalClientReaches(String(actor.client._id), environmentId)
     } catch {
         return false
     }
 }
 
 /**
- * Log do deploy ao vivo (NDJSON) com o vínculo conferido de novo durante a conexão (OPE-265): antes de entregar cada
- * trecho do stream, o cliente é relido do banco (sem reaproveitar uma conferência anterior); vínculo perdido (o dono
- * tirou o repositório do cliente, trocou o repositório do ambiente ou desativou o cliente) encerra a conexão sem
- * entregar o trecho. O `ping` do stream também passa pela conferência, então a conexão com o deploy parado fecha sozinha.
+ * Log do deploy ao vivo (NDJSON) com o acesso conferido de novo durante a conexão (OPE-265): antes de entregar cada
+ * trecho do stream, o usuário e o cliente são relidos do banco (sem reaproveitar uma conferência anterior); acesso
+ * perdido (o usuário saiu do cliente ou foi desativado, o dono tirou o repositório do cliente, trocou o repositório do
+ * ambiente ou desativou o cliente) encerra a conexão sem entregar o trecho. O `ping` do stream também passa pela
+ * conferência, então a conexão com o deploy parado fecha sozinha.
  */
-export async function openPortalDeployStream(client: PortalClient, deployId: string, signal: AbortSignal): Promise<Response> {
-    const environmentId = await assertPortalDeploy(client, deployId)
+export async function openPortalDeployStream(actor: PortalStreamActor, deployId: string, signal: AbortSignal): Promise<Response> {
+    const environmentId = await assertPortalDeploy(actor.client, deployId)
     const response = await openDeployStream(deployId, signal)
     if (!response.body) return response
     const reader = response.body.getReader()
-    const clientId = String(client._id)
+    const clientId = String(actor.client._id)
     const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
             const { done, value } = await reader.read()
@@ -81,8 +89,8 @@ export async function openPortalDeployStream(client: PortalClient, deployId: str
                 controller.close()
                 return
             }
-            if (!(await stillLinked(clientId, environmentId))) {
-                envLog.info({ deployId, environmentId, clientId }, "[environments] Log do deploy encerrado: o cliente perdeu o vínculo")
+            if (!(await stillLinked(actor, environmentId))) {
+                envLog.info({ deployId, environmentId, clientId, userId: actor.userId }, "[environments] Log do deploy encerrado: o acesso deixou de valer")
                 controller.close()
                 await reader.cancel().catch(() => undefined)
                 return

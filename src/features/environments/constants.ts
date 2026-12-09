@@ -57,6 +57,8 @@ export const CLIENTE_ENVIRONMENTS_EVENT = "cliente-environments-updated"
 export const PORTAL_ENVIRONMENT_ACTIONS = ["deploy", "up", "down", "restart"] as const
 export type PortalEnvironmentAction = (typeof PORTAL_ENVIRONMENT_ACTIONS)[number]
 export const PORTAL_ACTION_LABELS: Record<PortalEnvironmentAction, string> = { deploy: "Implantar", up: "Levantar", down: "Derrubar", restart: "Reiniciar" }
+/** Toast de sucesso de cada ação do portal (exaustivo: ação nova sem texto não compila). */
+export const PORTAL_ACTION_SUCCESS: Record<PortalEnvironmentAction, string> = { deploy: "Deploy iniciado", up: "Ambiente levantado", down: "Ambiente derrubado", restart: "Ambiente reiniciado" }
 
 /** Container do registry no servidor (só em `127.0.0.1:<porta>`). */
 export const REGISTRY_CONTAINER = "opex-registry"

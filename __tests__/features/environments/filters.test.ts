@@ -155,6 +155,17 @@ describe('filtros do portal do cliente (OPE-265)', () => {
     expect(hasActivePortalFilters({ ...DEFAULT_PORTAL_ENVIRONMENT_FILTERS, origins: ['central'] })).toBe(true)
   })
 
+  it('revisão v2 (F5): servidor com vírgula no nome vai e volta pela URL junto com outra máquina', () => {
+    const machines = ['server:Produção, SP', 'pc']
+    const query = new URLSearchParams({ machines: PORTAL_ENVIRONMENT_FILTER_SCHEMA.machines.serialize(machines) }).toString()
+    const parsed = parseUrlFilters(`?${query}`, DEFAULT_PORTAL_ENVIRONMENT_FILTERS, PORTAL_ENVIRONMENT_FILTER_SCHEMA)
+    expect(parsed.machines).toEqual(machines)
+    const items = [portal({ slug: 'sp', serverName: 'Produção, SP' }), portal({ slug: 'pc-env', usageContext: { machine: 'pc', capacity: null } }), portal({ slug: 'outro', serverName: 'Produção' })]
+    expect(run(items, parsed)).toEqual(['sp', 'pc-env'])
+    // Pedaço malformado (escrito à mão na URL) é descartado sem derrubar a tela.
+    expect(parseUrlFilters('?machines=pc,%E0%A4%A', DEFAULT_PORTAL_ENVIRONMENT_FILTERS, PORTAL_ENVIRONMENT_FILTER_SCHEMA).machines).toEqual(['pc'])
+  })
+
   it('na URL, a origem "Não gerenciado" é recusada (o portal não lista esses projetos)', () => {
     const parsed = parseUrlFilters('?origins=unmanaged,adopted&machines=pc&q=loja', DEFAULT_PORTAL_ENVIRONMENT_FILTERS, PORTAL_ENVIRONMENT_FILTER_SCHEMA)
     expect(parsed.origins).toEqual(['adopted'])

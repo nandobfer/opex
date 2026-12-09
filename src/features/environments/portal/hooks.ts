@@ -10,7 +10,7 @@ import { clientChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import { useClientePortal } from "@/features/orcamentos/portal/ClientePortalContext"
 import { CLIENTE_QUERY_KEY } from "@/features/orcamentos/portal/hooks"
-import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_ACTION_LABELS, type PortalEnvironmentAction } from "../constants"
+import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_ACTION_LABELS, PORTAL_ACTION_SUCCESS, type PortalEnvironmentAction } from "../constants"
 import type { EnvironmentDeploysApi } from "../components/deploys-api"
 import type { PortalDeployInfoDto, PortalDeploySummaryDto, PortalEnvironmentDto } from "../types"
 
@@ -82,7 +82,7 @@ export function usePortalEnvironmentAction() {
             toast.error(apiErrorMessage(error, `Não foi possível ${PORTAL_ACTION_LABELS[action].toLowerCase()} o ambiente`))
         },
         onSuccess: (_result, { action }) => {
-            toast.success(action === "deploy" ? "Deploy iniciado" : action === "up" ? "Ambiente levantado" : "Ambiente reiniciado")
+            toast.success(PORTAL_ACTION_SUCCESS[action])
         },
         onSettled: () => void queryClient.invalidateQueries({ queryKey: key }),
     })

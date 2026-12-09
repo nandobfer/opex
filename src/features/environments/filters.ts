@@ -124,7 +124,8 @@ export const DEFAULT_PORTAL_ENVIRONMENT_FILTERS: PortalEnvironmentFilters = { q:
 
 export const PORTAL_ENVIRONMENT_FILTER_SCHEMA: UrlFilterSchema<PortalEnvironmentFilters> = {
     q: urlFilterCodecs.string(),
-    machines: urlFilterCodecs.strings(),
+    // O nome do servidor pode ter vírgula ("Produção, SP"): cada valor vai codificado na URL.
+    machines: urlFilterCodecs.encodedStrings(),
     healths: urlFilterCodecs.strings<EnvironmentHealth>(ENVIRONMENT_HEALTHS),
     origins: urlFilterCodecs.strings<PortalEnvironmentOrigin>(PORTAL_ORIGINS),
 }

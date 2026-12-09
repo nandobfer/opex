@@ -14,5 +14,5 @@ export const dynamic = "force-dynamic"
 export const POST = withRoute<{ deployId: string }>(async ({ req, params }) => {
     const actor = await requireClientActor(req)
     if (wantsSnapshot(req)) return ok({ lines: await portalDeploySnapshot(actor.client, params.deployId) })
-    return openPortalDeployStream(actor.client, params.deployId, req.signal)
+    return openPortalDeployStream(actor, params.deployId, req.signal)
 })

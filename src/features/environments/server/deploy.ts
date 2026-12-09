@@ -1015,7 +1015,7 @@ export async function resumeDeploy(deploy: IEnvironmentDeploy, run: HostRunner |
  * Ações de efeito imediato (levantar/derrubar/reiniciar/logs) e o mover. Nos logs, `exitCode` é o código do comando (o dono
  * vê a saída mesmo com falha; o portal do cliente recusa com texto neutro, OPE-265).
  */
-export async function runEnvironmentAction(id: string, input: EnvironmentActionInput, actorId: string, run: HostRunner | ServerRunners = runEnvHost, options: { notifyOpexSessionId?: string | null } = {}): Promise<{ deployId: string | null; output: string | null; exitCode?: number | null }> {
+export async function runEnvironmentAction(id: string, input: EnvironmentActionInput, actorId: string, run: HostRunner | ServerRunners = runEnvHost, options: { notifyOpexSessionId?: string | null; readOnlyLogs?: boolean } = {}): Promise<{ deployId: string | null; output: string | null; exitCode?: number | null }> {
     const notifyOpexSessionId = options.notifyOpexSessionId ?? null
     const confirmation = { originCleanup: input.action === "deploy" || input.action === "move" ? input.originCleanup : undefined, expectedOriginServerId: "expectedOriginServerId" in input ? input.expectedOriginServerId : undefined, expectedServerId: "expectedServerId" in input ? input.expectedServerId : undefined }
     if (input.action === "deploy") return { deployId: await startDeploy(id, actorId, { kind: "deploy", ref: input.ref ?? null, run, notifyOpexSessionId, ...confirmation }), output: null }
@@ -1038,8 +1038,9 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
     if (on === "pc" && !access.pcAvailable) throw new DomainError(409, access.pcReason ?? "O PC não está disponível", "ENVIRONMENT_PC_UNAVAILABLE")
     const plan = composePlanOf(env, server.settings)
     const target = access.targets[on]
-    // Logs também rodam o compose: sem o arquivo de variáveis declarado, ele falharia.
-    await ensureComposeEnvFiles(plan, target, server.run)
+    // Logs também rodam o compose: sem o arquivo de variáveis declarado, ele falharia. A leitura do portal (OPE-265,
+    // `readOnlyLogs`) não grava nada no host: sem o arquivo, o compose falha e o portal responde o 502 neutro.
+    if (!(input.action === "logs" && options.readOnlyLogs)) await ensureComposeEnvFiles(plan, target, server.run)
     // Derrubar remove os containers e mantém os volumes (OPE-242, F10): antes, registra os que eles montam, para um mover
     // de volta reconhecer os volumes legados (sem o label do Opex) deste ambiente.
     if (input.action === "down" && env.source.kind !== "adopted") {
@@ -1049,7 +1050,8 @@ export async function runEnvironmentAction(id: string, input: EnvironmentActionI
     }
     const commands: Record<Exclude<EnvironmentActionInput["action"], "deploy" | "move">, string> = {
         up: on === "pc" && env.ports.length ? `${startCommand(plan, target)} && ${forwardPorts(env.ports)}` : startCommand(plan, target),
-        down: on === "pc" && env.ports.length ? `${downCommand(plan, target)}; ${cancelPorts(env.ports)}` : downCommand(plan, target),
+        // Os repasses do PC só saem com o down concluído: um down que falhou mantém o código de saída (erro) e os repasses.
+        down: on === "pc" && env.ports.length ? `${downCommand(plan, target)} && { ${cancelPorts(env.ports)}; }` : downCommand(plan, target),
         restart: restartCommand(plan, target),
         logs: logsCommand(plan, target),
     }

@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   logs: vi.fn(async () => ({ output: 'linhas' })),
   /** O cliente como está no banco agora (relido pelo log ao vivo). */
   fresh: { _id: 'cli1', projectIds: ['p1'] } as { _id: string; projectIds: string[] } | null,
+  /** O usuário como está no banco agora: ativo e no cliente (a regra real está em client-actor-valid.test.ts). */
+  userValid: true,
 }))
 
 vi.mock('@/features/auth/server/context', async () => {
@@ -31,6 +33,7 @@ vi.mock('@/features/auth/server/context', async () => {
       if (mocks.unauthorized) throw new DomainError(401, 'Não autenticado', 'UNAUTHORIZED')
       return mocks.actor
     }),
+    clientActorStillValid: vi.fn(async () => mocks.userValid),
   }
 })
 vi.mock('@/features/environments/server/models', () => ({
@@ -67,6 +70,7 @@ import { POST as eventsRoute } from '@/app/api/cliente/ambientes/deploys/[deploy
 import { POST as logsRoute } from '@/app/api/cliente/ambientes/[id]/logs/route'
 
 const client = { _id: 'cli1', projectIds: ['p1'] } as never
+const streamActor = { client, userId: 'u1', preview: false } as never
 const summary = { id: DEPLOY_OWN, kind: 'deploy', status: 'failed', ref: 'main', commit: 'abc12345', buildOn: 'server', runOn: 'server', error: 'falhou', startedAt: '2026-12-09T10:00:00.000Z', finishedAt: null, durationMs: null, version: null, skipBuild: false, resumed: false, composeVersion: null, serverId: 'x'.repeat(24), fromServerId: null, originCleanup: null, unclaimedVolumes: { id: 'u', serverId: null, serverName: 'S', volumes: ['v'] } }
 const params = <T,>(value: T) => ({ params: Promise.resolve(value) })
 const request = (url: string, method = 'GET') => new NextRequest(`http://opex${url}`, { method })
@@ -75,6 +79,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.unauthorized = false
   mocks.fresh = { _id: 'cli1', projectIds: ['p1'] }
+  mocks.userValid = true
   mocks.deploys = new Map([
     [DEPLOY_OWN, { environmentId: OWN }],
     [DEPLOY_FOREIGN, { environmentId: FOREIGN }],
@@ -101,12 +106,12 @@ describe('deploys no portal (vínculo)', () => {
   it('modal, retrato e stream só depois do vínculo; de outro cliente nada é lido', async () => {
     expect((await loadPortalDeploy(client, DEPLOY_OWN)).deploy).not.toHaveProperty('serverId')
     expect(await portalDeploySnapshot(client, DEPLOY_OWN)).toEqual([{ type: 'log', text: 'build ok' }])
-    await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal)
+    await openPortalDeployStream(streamActor, DEPLOY_OWN, new AbortController().signal)
     expect(mocks.stream).toHaveBeenCalledWith(DEPLOY_OWN, expect.anything())
     vi.clearAllMocks()
     await expect(loadPortalDeploy(client, DEPLOY_FOREIGN)).rejects.toMatchObject({ status: 404 })
     await expect(portalDeploySnapshot(client, DEPLOY_FOREIGN)).rejects.toMatchObject({ status: 404 })
-    await expect(openPortalDeployStream(client, DEPLOY_FOREIGN, new AbortController().signal)).rejects.toMatchObject({ status: 404 })
+    await expect(openPortalDeployStream(streamActor, DEPLOY_FOREIGN, new AbortController().signal)).rejects.toMatchObject({ status: 404 })
     expect(mocks.loadDeployPage).not.toHaveBeenCalled()
     expect(mocks.snapshot).not.toHaveBeenCalled()
     expect(mocks.stream).not.toHaveBeenCalled()
@@ -124,7 +129,7 @@ describe('regressão F3: log ao vivo com o vínculo conferido durante a conexão
   it('o dono tira o repositório do cliente com a conexão aberta: a linha seguinte, logo depois, não é entregue e a conexão fecha', async () => {
     const { source, push } = live()
     mocks.stream.mockResolvedValueOnce(new Response(source))
-    const reader = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
+    const reader = (await openPortalDeployStream(streamActor, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
     push('linha 1\n')
     expect(decoder.decode((await reader.read()).value)).toBe('linha 1\n')
     // Revogação logo depois de uma conferência (sem esperar nenhum intervalo): a próxima linha já não chega.
@@ -136,17 +141,40 @@ describe('regressão F3: log ao vivo com o vínculo conferido durante a conexão
   it('cada trecho é conferido de novo (sem reaproveitar a conferência anterior); cliente removido também encerra', async () => {
     const kept = live()
     mocks.stream.mockResolvedValueOnce(new Response(kept.source))
-    const reader = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
+    const reader = (await openPortalDeployStream(streamActor, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
     kept.push('linha 2\n')
     kept.push('linha 3\n')
     expect(decoder.decode((await reader.read()).value)).toBe('linha 2\n')
     expect(decoder.decode((await reader.read()).value)).toBe('linha 3\n')
     const removed = live()
     mocks.stream.mockResolvedValueOnce(new Response(removed.source))
-    const second = (await openPortalDeployStream(client, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
+    const second = (await openPortalDeployStream(streamActor, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
     mocks.fresh = null
     removed.push('linha 4\n')
     expect((await second.read()).done).toBe(true)
+  })
+
+  it('regressão (revisão v2, F1): o usuário sai do cliente com a conexão aberta, cliente e repositório ativos: nada mais chega', async () => {
+    const { source, push } = live()
+    mocks.stream.mockResolvedValueOnce(new Response(source))
+    const reader = (await openPortalDeployStream(streamActor, DEPLOY_OWN, new AbortController().signal)).body!.getReader()
+    push('linha 1\n')
+    expect(decoder.decode((await reader.read()).value)).toBe('linha 1\n')
+    mocks.userValid = false
+    push('linha depois de sair do cliente\n')
+    expect(await reader.read()).toEqual({ done: true, value: undefined })
+    expect(mocks.fresh).toEqual({ _id: 'cli1', projectIds: ['p1'] })
+  })
+
+  it('a rota passa o ator inteiro (o usuário, não só o cliente) ao log ao vivo', async () => {
+    const { source, push } = live()
+    mocks.stream.mockResolvedValueOnce(new Response(source))
+    const { clientActorStillValid } = await import('@/features/auth/server/context')
+    const response = await eventsRoute(request(`/api/cliente/ambientes/deploys/${DEPLOY_OWN}/events`, 'POST'), params({ deployId: DEPLOY_OWN }))
+    const reader = response.body!.getReader()
+    push('linha\n')
+    await reader.read()
+    expect(clientActorStillValid).toHaveBeenCalledWith(mocks.actor)
   })
 })
 

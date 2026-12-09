@@ -1076,7 +1076,8 @@ mesma validação, auditoria, Pusher e erros.
   projeto do compose nem as portas liberadas (fora do DTO do portal). **Máquina**: as opções saem da própria lista
   (`portalMachineOptions`: os servidores pelo nome que o card mostra, em ordem alfabética, e o PC no fim), com os valores
   `server:<nome>` e `pc` (`portalMachineOf`; o prefixo não confunde um servidor chamado "pc" com o PC, e o id do servidor
-  segue fora do portal). **Situação**: a do dono. **Origem**: só Central, Gerenciado e Adotado (`PORTAL_ORIGINS`; a URL
+  segue fora do portal; na URL cada valor vai codificado, `urlFilterCodecs.encodedStrings`, porque um nome de servidor pode ter
+  vírgula). **Situação**: a do dono. **Origem**: só Central, Gerenciado e Adotado (`PORTAL_ORIGINS`; a URL
   recusa "Não gerenciado", que o portal não lista). Sem resultado com filtro ativo: "Nenhum ambiente com estes filtros"
   com "Limpar filtros". A barra aparece também durante o carregamento, como no dono.
 - **Uso, logs e deploys no portal** (OPE-265, decisão do dono: "mostrar tudo" do card do dono que faça sentido ao
@@ -1096,7 +1097,9 @@ mesma validação, auditoria, Pusher e erros.
     nunca implantado, 409 `ENVIRONMENT_BUSY` com o último deploy `running` no banco (vale para um deploy de outro
     processo ou à espera de retomada, que o `busy` do processo não vê), 409 neutro com o servidor ou o PC fora do ar e 502
     neutro (`PORTAL_ACTION_FAILED`) na falha do comando, inclusive quando o `docker compose logs` sai com código diferente
-    de zero (`runEnvironmentAction` devolve o `exitCode` dos logs; o dono continua vendo a saída); o log do servidor leva só `{ id, clientId, userId }`, nunca a saída. Sem auditoria (como a leitura do dono).
+    de zero (`runEnvironmentAction` devolve o `exitCode` dos logs; o dono continua vendo a saída). A leitura do portal não
+    grava nada no host (`readOnlyLogs`: sem o `ensureComposeEnvFiles` que cria o arquivo de variáveis ausente, já que quem lê
+    pode não ser admin); faltando o arquivo, o compose falha e o portal responde o 502 neutro; o log do servidor leva só `{ id, clientId, userId }`, nunca a saída. Sem auditoria (como a leitura do dono).
   - **Deploy** (D3: o modal completo, com o log ao vivo, ref @ commit e erro): a barra "Implantando" com **Ver log**
     (`deployProgress`, pelo mesmo `withDeployProgress` do dono; sem o relógio da lista, usa o do navegador), o rodapé
     com o último deploy clicável (`LastDeployButton`, o mesmo do dono) e o **Histórico de deploys** no menu ⋯ (para
@@ -1107,11 +1110,12 @@ mesma validação, auditoria, Pusher e erros.
     `POST /api/cliente/ambientes/deploys/[deployId]/events` (NDJSON e `?snapshot=1`), em `server/portal-deploys.ts`: o
     deploy precisa ser de um ambiente do cliente (`assertPortalDeploy`); id inválido, inexistente, de ambiente apagado
     ou de outro cliente respondem o mesmo 404 `DEPLOY_NOT_FOUND`. O texto do log do deploy aparece como no dono. Com a
-    conexão do log ao vivo aberta, o vínculo é conferido de novo (`openPortalDeployStream`): antes de entregar cada trecho
-    do stream (o `ping` também), o cliente é relido do banco, sem reaproveitar a conferência anterior, numa consulta
+    conexão do log ao vivo aberta, o acesso é conferido de novo (`openPortalDeployStream`, que recebe o ator inteiro): antes
+    de entregar cada trecho do stream (o `ping` também), o usuário é relido do banco (`clientActorStillValid`: ativo e ainda
+    no cliente; a pré-visualização do dono passa) e o cliente também, sem reaproveitar a conferência anterior, numa consulta
     restrita ao ambiente do deploy e com projeção (`portalClientReaches`: a mesma regra de vínculo, sem carregar os
     outros ambientes do cliente); repositório tirado do cliente, ambiente com outro repositório ou
-    cliente desativado encerram a conexão sem entregar a linha. O retrato e o NDJSON vão por `fetch` (sem o
+    cliente desativado, assim como o usuário tirado do cliente ou desativado, encerram a conexão sem entregar a linha. O retrato e o NDJSON vão por `fetch` (sem o
     `x-client-id` do axios), então o caminho leva `?clientId=` para a pré-visualização do portal pelo dono. Como no
     dono, os logs pedidos pelo modal ficam presos à abertura que os pediu: fechar, reabrir ou trocar o modal descarta a
     resposta pendente.
@@ -1144,14 +1148,17 @@ mesma validação, auditoria, Pusher e erros.
   Opex do portal vê o mesmo DTO (`list_environments`).
 - **Ações só do admin do cliente** (`assertClientAdmin`, 403 para os demais): **Implantar** (a ref
   salva, quando houver, sem trocar de ref nem de máquina), **Levantar**, **Derrubar** (OPE-265, D8: o `down` do dono,
-  que remove os containers e mantém os volumes) e **Reiniciar** — `POST
+  que remove os containers e mantém os volumes; no PC os repasses das portas só saem depois de um down concluído, e um
+  down que falha responde erro, no dono e no portal) e **Reiniciar** — `POST
   /api/cliente/ambientes/[id]/actions` `{ action: "deploy" | "up" | "down" | "restart" }`, chamando
   `runEnvironmentAction` do dono (no adotado, o deploy refaz o build da pasta, com `git pull --ff-only` quando
   ligado, como o redeploy do dono; no gerenciado, sobe a revisão vigente; mesma fila global do build, bloqueio de deploy em andamento,
   auditoria `Ambiente` com o usuário do portal). Implantar, Derrubar e Reiniciar pedem confirmação (no dono, Derrubar roda
   direto; no portal ela tira o ambiente do ar até alguém levantar: "Derrubar {nome}?", "Os containers do ambiente são
   removidos e ele fica fora do ar até ser levantado ou implantado de novo. Os dados (volumes) são mantidos."); Levantar,
-  Derrubar e Reiniciar ficam bloqueados em ambiente nunca implantado; tudo bloqueia durante um deploy. Com o servidor sem
+  Derrubar e Reiniciar ficam bloqueados em ambiente nunca implantado e respondem 409 `ENVIRONMENT_BUSY` com o último deploy
+  `running` no banco (um deploy de outro processo ou à espera de retomada, que o `busy` do processo não vê); o toast de
+  sucesso vem de `PORTAL_ACTION_SUCCESS` ("Ambiente derrubado" no Derrubar); tudo bloqueia durante um deploy. Com o servidor sem
   prontidão (OPE-241) as ações ficam paradas com um motivo neutro (`blockedReason`, "O servidor dos ambientes está
   indisponível no momento…", sem a chave nem a identidade) e a API responde 409 `ENVIRONMENT_SERVER_UNAVAILABLE`. Com o
   servidor trocado pelo dono e ainda não implantado (OPE-242), o motivo é "Há uma mudança de servidor pendente: o

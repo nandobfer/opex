@@ -166,7 +166,10 @@ export async function loadPortalEnvironment(client: PortalClient, id: string): P
  */
 export async function runPortalEnvironmentAction(actor: ClientActor, id: string, action: PortalEnvironmentAction, run: HostRunner = runEnvHost): Promise<{ started: boolean }> {
     assertClientAdmin(actor)
-    await loadPortalEnvironment(actor.client, id)
+    const env = await loadPortalEnvironment(actor.client, id)
+    // Derrubar, levantar e reiniciar (OPE-265): o serviço do dono só vê o deploy deste processo; o estado gravado vale
+    // para um deploy de outro processo ou à espera de retomada (a confirmação aberta ou o agente não passam por cima).
+    if (action !== "deploy" && (await lastDeployRunning(env))) throw new DomainError(409, "Há um deploy deste ambiente em andamento", "ENVIRONMENT_BUSY")
     try {
         return await portalAction(actor, id, action, run)
     } catch (error) {
@@ -194,7 +197,8 @@ function portalError(error: unknown, context: { id: string; action: string; clie
  * Logs do ambiente (OPE-265): qualquer usuário do cliente vinculado (decisão do dono), a mesma leitura do dono
  * (`runEnvironmentAction` com `logs`, últimas 200 linhas). Nunca implantado: 409. Deploy em andamento pelo estado gravado
  * (outro processo ou à espera de retomada; o serviço do dono só vê o deste processo): 409. Comando que falhou (código
- * diferente de zero, ex.: a pasta do ambiente sumiu): 502 neutro, sem a saída do shell. A saída nunca vai para o log do servidor.
+ * diferente de zero, ex.: a pasta do ambiente sumiu ou falta o arquivo de variáveis, que o portal não cria): 502 neutro, sem
+ * a saída do shell. A saída nunca vai para o log do servidor.
  */
 export async function readPortalEnvironmentLogs(actor: ClientActor, id: string, run: HostRunner = runEnvHost): Promise<{ output: string }> {
     const env = await loadPortalEnvironment(actor.client, id)
@@ -203,7 +207,8 @@ export async function readPortalEnvironmentLogs(actor: ClientActor, id: string, 
     const clientId = String(actor.client._id)
     let result: Awaited<ReturnType<typeof runEnvironmentAction>>
     try {
-        result = await runEnvironmentAction(id, { action: "logs" }, actor.userId, run)
+        // Sem a preparação que grava o arquivo de variáveis no host (quem lê os logs pode não ser admin).
+        result = await runEnvironmentAction(id, { action: "logs" }, actor.userId, run, { readOnlyLogs: true })
     } catch (error) {
         throw portalError(error, { id, action: "logs", clientId })
     }

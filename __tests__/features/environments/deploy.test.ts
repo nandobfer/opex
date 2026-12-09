@@ -581,6 +581,30 @@ describe('edição e ações', () => {
     expect((await runEnvironmentAction(String(env._id), { action: 'logs' }, 'local', run)).output).toBe('')
   })
 
+  it('revisão v2 (F2): a leitura de logs do portal (`readOnlyLogs`) não cria o arquivo de variáveis ausente; a do dono cria', async () => {
+    const env = await createEnvironment(input(), 'local')
+    envs.docs[0]!.deployedOn = { buildOn: 'server', runOn: 'server' }
+    const envFile = '/home/burgos/opex-envs/loja/.env.obrigatorio'
+    const portal = host({ envFiles: [envFile] })
+    await runEnvironmentAction(String(env._id), { action: 'logs' }, 'u1', portal.run, { readOnlyLogs: true })
+    expect(portal.calls.some((command) => command.includes('@@opex-env-file-created') || command.includes('mkdir -p'))).toBe(false)
+    expect(portal.calls.some((command) => command.includes('logs --tail'))).toBe(true)
+    const owner = host({ envFiles: [envFile] })
+    await runEnvironmentAction(String(env._id), { action: 'logs' }, 'local', owner.run)
+    expect(owner.calls.some((command) => command.includes('@@opex-env-file-created'))).toBe(true)
+  })
+
+  it('revisão v2 (F4): derrubar no PC com porta repassada e o compose falhando: erro (não sucesso) e os repasses ficam', async () => {
+    const env = await createEnvironment(input({ buildOn: 'pc', runOn: 'pc' }), 'local')
+    envs.docs[0]!.deployedOn = { buildOn: 'pc', runOn: 'pc' }
+    const { run, calls } = host({ fail: ' down --remove-orphans', failOutput: 'Error response from daemon' })
+    await expect(runEnvironmentAction(String(env._id), { action: 'down' }, 'local', run)).rejects.toMatchObject({ status: 502, code: 'ENVIRONMENT_ACTION_FAILED' })
+    const down = downCall(calls)
+    // O cancelamento dos repasses só roda depois de um down concluído, e o código de saída é o do compose.
+    expect(down).toMatch(/down --remove-orphans.* && \{ .*-O cancel -L.*; \}$/)
+    expect(mocks.publish).not.toHaveBeenCalledWith(String(env._id), 'status')
+  })
+
   it('OPE-265: logs com falha do comando devolvem o código de saída (o dono vê a saída; o portal recusa com texto neutro)', async () => {
     const env = await createEnvironment(input(), 'local')
     envs.docs[0]!.deployedOn = { buildOn: 'server', runOn: 'server' }

@@ -77,6 +77,20 @@ export function requestedClientId(req: NextRequest): string | null {
 }
 
 /**
+ * O ator do portal ainda vale agora (OPE-265, conexões abertas como o log ao vivo do deploy): o usuário relido do banco
+ * continua ativo e ainda tem vínculo com o cliente. A pré-visualização do dono não tem usuário de cliente a revogar.
+ */
+export async function clientActorStillValid(actor: Pick<ClientActor, "userId" | "preview" | "client">): Promise<boolean> {
+    if (actor.preview) return true
+    if (!OBJECT_ID.test(actor.userId)) return false
+    await dbConnect()
+    const user = (await User.findById(actor.userId).select({ active: 1, memberships: 1 }).lean()) as Pick<UserDoc, "active" | "memberships"> | null
+    if (!user || user.active === false) return false
+    const clientId = String(actor.client._id)
+    return (user.memberships ?? []).some((item) => item.clientId === clientId)
+}
+
+/**
  * Exige uma sessão com cliente selecionado e devolve o ator do portal (usuário + cliente + papel).
  * O dono (`kind: "admin"`) precisa indicar o cliente (`x-client-id`/`?clientId=`) e entra como
  * **pré-visualização** (admin).
