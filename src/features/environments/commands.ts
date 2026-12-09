@@ -310,10 +310,11 @@ export function adoptedRevisionCommand(plan: Pick<ComposePlan, "dir" | "filesOn"
 
 /**
  * Quais pastas são repositórios git e o `origin` delas (`yes<TAB>pasta<TAB>origin` por linha; OPE-264). A URL do
- * `origin` pode trazer credencial: só `parseGitDirs` a lê, em memória, e guarda o `owner/repo`.
+ * `origin` pode trazer credencial: o `sed` tira o `usuário[:token]@` ainda no host (a saída não leva o segredo) e só
+ * `parseGitDirs` a lê, em memória, guardando o `owner/repo`. Rode com `quiet` (a saída não vai ao debug).
  */
 export function gitDirsCommand(machine: Machine, dirs: string[]): string {
-    const command = `for d in ${dirs.map(quote).join(" ")}; do if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf 'yes\\t%s\\t%s\\n' "$d" "$(git -C "$d" remote get-url origin 2>/dev/null | head -n 1)"; fi; done; true`
+    const command = `for d in ${dirs.map(quote).join(" ")}; do if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf 'yes\\t%s\\t%s\\n' "$d" "$(git -C "$d" remote get-url origin 2>/dev/null | head -n 1 | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\\1#')"; fi; done; true`
     return machine === "pc" ? muxCommand(command) : command
 }
 

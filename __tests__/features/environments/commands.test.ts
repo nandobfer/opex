@@ -138,6 +138,19 @@ describe('descoberta e adoção', () => {
     expect(gitDirsCommand('server', ['/srv/api'])).toContain('remote get-url origin')
   })
 
+  it('OPE-264: o comando tira usuário e token do origin ainda no host (a saída nunca leva o segredo)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opex-remote-'))
+    try {
+      execSync('git init -q && git remote add origin https://x-access-token:ghp_SEGREDO@github.com/Nando/Loja.git', { cwd: dir })
+      const output = execSync(gitDirsCommand('server', [dir]), { shell: '/bin/bash' }).toString()
+      expect(output).not.toMatch(/ghp_SEGREDO|x-access-token/)
+      expect(output).toBe(`yes\t${dir}\thttps://github.com/Nando/Loja.git\n`)
+      expect(parseGitDirs(output).get(dir)).toBe('nando/loja')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('OPE-264: githubRepoOfRemote normaliza o owner/repo do GitHub e descarta credenciais', () => {
     expect(githubRepoOfRemote('git@github.com:nandobfer/casaludica.mkt.git')).toBe('nandobfer/casaludica.mkt')
     expect(githubRepoOfRemote('ssh://git@github.com:22/nandobfer/opex.git')).toBe('nandobfer/opex')

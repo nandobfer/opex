@@ -378,7 +378,7 @@ export async function listEnvironments(run: HostRunner | ServerRunners = runEnvH
             const containers = view.snap[machine].containers.filter((item) => !excluded.has(item.project))
             if (!containers.length) continue
             const dirs = [...new Set(containers.map((item) => item.workingDir).filter(Boolean))]
-            const git = dirs.length ? parseGitDirs((await view.server.run(gitDirsCommand(machine, dirs), 20_000, { retryOnLost: true }).catch(() => ({ exitCode: 1, output: "" }))).output) : new Map<string, string | null>()
+            const git = dirs.length ? parseGitDirs((await view.server.run(gitDirsCommand(machine, dirs), 20_000, { retryOnLost: true, quiet: true }).catch(() => ({ exitCode: 1, output: "" }))).output) : new Map<string, string | null>()
             unmanaged.push(...groupUnmanaged(machine, containers, excluded, git).map((item) => ({ ...item, serverId: key === OPEX_KEY ? (opexId ?? null) : key })))
         }
     }
@@ -506,9 +506,11 @@ export function assertComposeContent(content: string): void {
 }
 
 /** Campos do ambiente gravados no banco (o `compose` da entrada vira revisão, não campo). */
-function storedFields(input: EnvironmentInput): Omit<EnvironmentInput, "compose"> {
-    const { compose: _compose, ...rest } = input
+function storedFields(input: EnvironmentInput): Omit<EnvironmentInput, "compose" | "projectId"> {
+    // O `projectId` é gravado à parte (OPE-264): resolvido e, quando omitido na edição, fora do `$set`.
+    const { compose: _compose, projectId: _projectId, ...rest } = input
     void _compose
+    void _projectId
     return rest
 }
 
@@ -560,16 +562,19 @@ export async function updateEnvironment(id: string, input: EnvironmentInput, act
     if (before.source.projectName !== input.source.projectName && before.deployedOn) throw new DomainError(409, "Derrube o ambiente antes de trocar o projeto do compose", "ENVIRONMENT_DEPLOYED")
     await assertUnique(input, id)
     const server = await serverForInput(input, before)
-    const link = await resolveProjectLink(input.projectId, input.source, before)
     const previousProject = storedProjectOf(before)
-    const previousRepo = link.projectId === previousProject ? link.repo : previousProject ? await projectRepoOf(previousProject) : null
+    // Omitido (ferramentas do Agente Opex, bootstrap): o vínculo fica fora do `$set`, sem regravar o lido antes (uma
+    // remoção concorrente não é desfeita) e sem conferir o repositório (um vínculo órfão não trava a edição).
+    const link = input.projectId === undefined ? null : await resolveProjectLink(input.projectId, input.source, before)
+    const changedLink = link !== null && link.projectId !== previousProject
+    const previousRepo = changedLink && previousProject ? await projectRepoOf(previousProject) : null
     const fields = storedFields(input)
     // A revisão vigente é do serviço de revisões: um formulário aberto há tempo não volta a versão.
     const source = fields.source.kind === "managed" && before.source.kind === "managed" ? { ...fields.source, composeVersion: before.source.composeVersion, composeUpdatedAt: before.source.composeUpdatedAt } : fields.source
-    const set = { ...fields, source, projectId: link.projectId, ...(input.serverId !== undefined ? { serverId: server.serverId } : {}), healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, before.env, options), updatedAt: new Date() }
+    const set = { ...fields, source, ...(link ? { projectId: link.projectId } : {}), ...(input.serverId !== undefined ? { serverId: server.serverId } : {}), healthUrl: input.healthUrl || null, env: mergeEnvVars(input.env, before.env, options), updatedAt: new Date() }
     await Environment.updateOne({ _id: id }, { $set: set })
     const serverAudit = server.changed ? { antes: { servidor: (await resolveEnvServer(before.serverId ?? null).catch(() => null))?.name ?? null }, depois: { servidor: server.name } } : null
-    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { ...auditView(before), repositorio: previousRepo, ...(serverAudit?.antes ?? {}) }, depois: { ...auditView({ ...before, ...set }), repositorio: link.repo, ...(serverAudit?.depois ?? {}) } })
+    await recordAudit({ userId: actorId, entidade: ENVIRONMENTS_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { ...auditView(before), ...(changedLink ? { repositorio: previousRepo } : {}), ...(serverAudit?.antes ?? {}) }, depois: { ...auditView({ ...before, ...set }), ...(changedLink ? { repositorio: link.repo } : {}), ...(serverAudit?.depois ?? {}) } })
     // O cliente que perdeu o vínculo também relê a lista (o ambiente some do portal dele na hora).
     await publishEnvironment(id, "updated", { projectIds: previousProject ? [previousProject] : [] })
     return loadEnvironment(id)

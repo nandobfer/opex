@@ -18,13 +18,15 @@ export function storedProjectOf(env: Pick<IEnvironment, "source" | "projectId">)
 
 /**
  * O `projectId` a gravar: central → `null`; ausente → o salvo antes (`before`); `null` → nenhum; id → confere que o
- * repositório existe (422 `ENVIRONMENT_PROJECT_INVALID`). Devolve também o `owner/repo` (auditoria).
+ * repositório existe (422 `ENVIRONMENT_PROJECT_INVALID`). O mesmo id já salvo passa sem conferir: um repositório
+ * removido depois não trava a edição do resto (o portal já ignora o vínculo órfão). Devolve também o `owner/repo`.
  */
 export async function resolveProjectLink(requested: string | null | undefined, source: Pick<EnvironmentSource, "kind">, before: Pick<IEnvironment, "source" | "projectId"> | null): Promise<{ projectId: string | null; repo: string | null }> {
     if (source.kind === "central") return { projectId: null, repo: null }
     const id = requested === undefined ? (before ? storedProjectOf(before) : null) : requested
     if (!id) return { projectId: null, repo: null }
     const repo = await projectRepoOf(id)
+    if (!repo && before && storedProjectOf(before) === id) return { projectId: id, repo: null }
     if (!repo) throw new DomainError(422, "Repositório não encontrado: escolha um dos repositórios do Opex", "ENVIRONMENT_PROJECT_INVALID")
     return { projectId: id, repo }
 }
@@ -35,6 +37,15 @@ export async function projectRepoOf(id: string): Promise<string | null> {
     await dbConnect()
     const project = await Project.findById(id).select({ repo: 1 }).lean<{ repo: string } | null>()
     return project?.repo ?? null
+}
+
+/** Dos ids, os de repositórios que ainda existem (OPE-264: o portal ignora o vínculo a um repositório removido). */
+export async function existingProjectIds(ids: readonly string[]): Promise<string[]> {
+    const valid = [...new Set(ids.filter((id) => isValidObjectId(id)))]
+    if (!valid.length) return []
+    await dbConnect()
+    const projects = await Project.find({ _id: { $in: valid } }).select({ _id: 1 }).lean<{ _id: unknown }[]>()
+    return projects.map((project) => String(project._id))
 }
 
 /** `owner/repo` (minúsculo) → id do repositório do Opex, para a sugestão do Adotar (uma consulta só). */

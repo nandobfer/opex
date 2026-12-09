@@ -5,11 +5,12 @@ import { clientChannel } from "@/lib/pusher/channel-names"
 import { publishToChannels } from "@/lib/pusher/channels"
 import { assertClientAdmin, type ClientActor } from "@/features/auth/server/context"
 import type { HostRunner } from "@/features/local-docker/server/shell"
-import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_SERVER_CHANGE_PENDING, PORTAL_SERVER_UNAVAILABLE, type PortalEnvironmentAction } from "../constants"
+import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_ACTION_FAILED, PORTAL_SERVER_CHANGE_PENDING, PORTAL_SERVER_UNAVAILABLE, type PortalEnvironmentAction } from "../constants"
 import type { EnvironmentDto, PortalEnvironmentDto } from "../types"
 import { healthOf } from "../view"
 import { runEnvironmentAction } from "./deploy"
 import { Environment, environmentsDb, type IEnvironment } from "./models"
+import { existingProjectIds } from "./project-link"
 import { environmentItems } from "./service"
 import { envLog, loadEnvironmentsSettings, runEnvHost, type EnvironmentChange } from "./settings"
 
@@ -38,9 +39,13 @@ async function clientCentralIds(client: PortalClient): Promise<string[]> {
 async function clientEnvironments(client: PortalClient): Promise<IEnvironment[]> {
     if (!client.projectIds?.length) return []
     await environmentsDb()
-    const centralIds = await clientCentralIds(client)
-    const linked = { "source.kind": { $in: ["adopted", "managed"] }, projectId: { $in: client.projectIds } }
-    const filter: Record<string, unknown> = centralIds.length ? { $or: [{ "source.kind": "central", "source.centralId": { $in: centralIds } }, linked] } : linked
+    const [centralIds, projectIds] = await Promise.all([clientCentralIds(client), existingProjectIds(client.projectIds)])
+    // Vínculo a um repositório removido não vale (o `projectId` do ambiente fica órfão, sem dar acesso).
+    const branches: Record<string, unknown>[] = []
+    if (centralIds.length) branches.push({ "source.kind": "central", "source.centralId": { $in: centralIds } })
+    if (projectIds.length) branches.push({ "source.kind": { $in: ["adopted", "managed"] }, projectId: { $in: projectIds } })
+    if (!branches.length) return []
+    const filter: Record<string, unknown> = branches.length === 1 ? branches[0]! : { $or: branches }
     return Environment.find(filter).sort({ name: 1 }).lean<IEnvironment[]>()
 }
 
@@ -108,6 +113,12 @@ export async function runPortalEnvironmentAction(actor: ClientActor, id: string,
         if (error instanceof DomainError && error.code?.startsWith("ENV_SERVER_")) throw new DomainError(409, PORTAL_SERVER_UNAVAILABLE, "ENVIRONMENT_SERVER_UNAVAILABLE")
         // Troca de servidor salva pelo dono e não implantada: só ele decide o que fazer com os dados da origem.
         if (error instanceof DomainError && error.code === "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED") throw new DomainError(409, PORTAL_SERVER_CHANGE_PENDING, "ENVIRONMENT_SERVER_CHANGE_PENDING")
+        // Falha do comando no servidor (OPE-264): a mensagem do dono traz a última linha da saída (caminhos, arquivos do
+        // compose); o cliente recebe um texto neutro, e o motivo fica no log do servidor.
+        if (error instanceof DomainError && error.code === "ENVIRONMENT_ACTION_FAILED") {
+            envLog.warn({ id, action, clientId: String(actor.client._id), status: error.status }, "[environments] Ação do portal do cliente falhou no servidor")
+            throw new DomainError(502, PORTAL_ACTION_FAILED, "ENVIRONMENT_ACTION_FAILED")
+        }
         throw error
     }
 }

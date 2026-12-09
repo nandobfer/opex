@@ -132,7 +132,8 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   pastas com git, a descoberta lê o `origin` (`git remote get-url origin`, no mesmo laço do `gitDirsCommand`),
   normaliza para o `owner/repo` do GitHub (`githubRepoOfRemote`: SSH, `ssh://` e HTTPS, descartando usuário e token;
   outro host = nenhum) e o diálogo já abre com o repositório do Opex de mesmo `repo` ("Sugerido pelo git remote da
-  pasta"; `UnmanagedProjectDto.gitRepo`/`suggestedProjectId`). A URL crua do remote nunca sai do servidor. Ficam de fora: projetos
+  pasta"; `UnmanagedProjectDto.gitRepo`/`suggestedProjectId`). O comando tira o `usuário[:token]@` do `origin` ainda no
+  host (`sed`) e roda com `quiet` (a saída não vai ao debug do SSH); a URL do remote nunca sai do servidor. Ficam de fora: projetos
   dos ambientes, prévias das mesas (`AgenticWorkbench.composeProject`, `local_docker_previews`) e o
   registry. Apelidos e o builder não são projetos do compose.
 - Ações: **Deploy/Redeploy** (central: "Última de <ref>" ou outra ref), **Levantar**, **Derrubar**,
@@ -1074,8 +1075,12 @@ mesma validação, auditoria, Pusher e erros.
     ignorado e gravado `null`;
   - **adotado** e **compose gerenciado**: pelo `projectId` gravado no ambiente (`Environment.projectId`, id de `Project`),
     escolhido pelo dono no Adotar (sugerido pelo git remote) e no Editar (`server/project-link.ts`). Na gravação, ausente
-    mantém o salvo (as ferramentas do Agente Opex e o bootstrap não conhecem o campo), `null` tira e um id inexistente
-    responde 422 `ENVIRONMENT_PROJECT_INVALID`; a auditoria leva só o `owner/repo` (`repositorio`) no antes/depois;
+    fica fora do `$set` (as ferramentas do Agente Opex e o bootstrap não conhecem o campo; uma remoção concorrente não é
+    desfeita), `null` tira e um id inexistente responde 422 `ENVIRONMENT_PROJECT_INVALID` — o mesmo id já salvo passa
+    sem conferir, para um repositório removido não travar a edição do resto; a auditoria leva só o `owner/repo`
+    (`repositorio`) no antes/depois quando o vínculo muda;
+  - vínculo a um repositório removido do Opex (vínculo órfão) não vale: o portal só considera os `client.projectIds`
+    que ainda existem em `Project`;
   - ambiente sem vínculo ou de outro cliente nunca aparece e responde 404 nas ações, mesmo com o id em mãos.
 - **Ref**: `PortalEnvironmentDto.ref` é `null` no adotado e no gerenciado (sem ref): o card esconde o selo "ref" e a
   confirmação de Implantar diz "O ambiente é reconstruído e publicado novamente…". A origem não vai ao portal.
@@ -1094,7 +1099,9 @@ mesma validação, auditoria, Pusher e erros.
   indisponível no momento…", sem a chave nem a identidade) e a API responde 409 `ENVIRONMENT_SERVER_UNAVAILABLE`. Com o
   servidor trocado pelo dono e ainda não implantado (OPE-242), o motivo é "Há uma mudança de servidor pendente: o
   responsável precisa implantar pelo Opex" e Implantar responde 409 `ENVIRONMENT_SERVER_CHANGE_PENDING` (só o dono decide
-  sobre os dados da origem). As ações rodam no servidor do ambiente. Resposta
+  sobre os dados da origem). Falha do comando no servidor (`ENVIRONMENT_ACTION_FAILED`, cuja mensagem do dono traz a
+  última linha da saída, com caminhos e arquivos do compose) chega ao cliente como 502 com texto neutro
+  (`PORTAL_ACTION_FAILED`); o motivo fica no log do servidor. As ações rodam no servidor do ambiente. Resposta
   otimista no deploy (a linha vai para "Implantando") com reversão e toast em falha.
 - **Tempo real**: cada `publishEnvironment` também publica `cliente-environments-updated` `{ id, change }`
   nos canais `private-client-{clientId}` dos clientes ativos vinculados ao repositório do ambiente, em todas as origens
@@ -1145,7 +1152,7 @@ mesma validação, auditoria, Pusher e erros.
   (o `settings` e o `builder*` antigos só são lidos pelas migrações); auditoria `entidade: "Ambiente"` e `"Servidor"`.
 - Testes: `__tests__/features/environments/` (`commands`, `deploy`, `resume`, `environments-ui`, `managed-compose`,
   `compose-revisions`, `compose-ui`, `service-overrides`, `editor-sections`, `environment-editor-ui`,
-  `opex-tools`, `portal`, `portal-ui`, `project-link` e `adopt-dialog-ui` (OPE-264), `builder-commands`, `builder`, `builder-ui`, `ssh-runner`, `servers`,
+  `opex-tools`, `portal`, `portal-ui`, `project-link`, `portal-realtime` (cadeia real até o Pusher) e `adopt-dialog-ui` (OPE-264), `builder-commands`, `builder`, `builder-ui`, `ssh-runner`, `servers`,
   `seed-opex-server`, `environments-readiness`, `servers-ui`; OPE-242: `deploy-servers`, `remote-commands`,
   `code-transfer`, `environment-placement`, `list-servers`, `run-server-command`, `registry-cleanup`; reserva da fila em
   `__tests__/features/agentic/build-queue.test.ts`), `__tests__/lib/db/migrations/copy-builder-to-opex-server.test.ts`, `__tests__/lib/ssh/` (`private-key`, `ssh-errors`),

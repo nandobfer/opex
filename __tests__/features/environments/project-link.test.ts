@@ -85,6 +85,33 @@ describe('vínculo do ambiente com o repositório', () => {
     expect(envs.docs[0]!.projectId).toBeNull()
   })
 
+  it('edição sem o campo não regrava o vínculo: uma remoção concorrente (depois da leitura) não é desfeita', async () => {
+    const id = String((await createEnvironment(input({ projectId: mkt }), 'local'))._id)
+    const model = Environment as unknown as { updateOne: (filter: unknown, update: { $set: Record<string, unknown> }) => Promise<unknown> }
+    const original = model.updateOne
+    // O dono tira o vínculo entre a leitura da edição atrasada e a gravação dela.
+    model.updateOne = async (filter, update) => {
+      envs.docs[0]!.projectId = null
+      return original(filter, update)
+    }
+    try {
+      await updateEnvironment(id, input({ name: 'Edição atrasada' }), 'local')
+    } finally {
+      model.updateOne = original
+    }
+    expect(envs.docs[0]!.name).toBe('Edição atrasada')
+    expect(envs.docs[0]!.projectId).toBeNull()
+  })
+
+  it('repositório removido do Opex não trava a edição do resto (omitido ou o mesmo id); trocar por outro inexistente, sim', async () => {
+    const id = String((await createEnvironment(input({ projectId: mkt }), 'local'))._id)
+    projects.docs.splice(projects.docs.findIndex((item) => String(item._id) === mkt), 1)
+    await updateEnvironment(id, input({ name: 'Sem o campo' }), 'local')
+    await updateEnvironment(id, input({ name: 'Mesmo id', projectId: mkt }), 'local')
+    expect(envs.docs[0]).toMatchObject({ name: 'Mesmo id', projectId: mkt })
+    await expect(updateEnvironment(id, input({ projectId: 'e'.repeat(24) }), 'local')).rejects.toMatchObject({ status: 422, code: 'ENVIRONMENT_PROJECT_INVALID' })
+  })
+
   it('trocar o repositório avisa também o de antes (o cliente antigo relê a lista)', async () => {
     const id = String((await createEnvironment(input({ projectId: mkt }), 'local'))._id)
     mocks.publish.mockClear()
