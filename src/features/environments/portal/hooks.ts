@@ -1,7 +1,8 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useMemo } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import type { AxiosInstance } from "axios"
 import { toast } from "sonner"
 import { apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
@@ -10,16 +11,50 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import { useClientePortal } from "@/features/orcamentos/portal/ClientePortalContext"
 import { CLIENTE_QUERY_KEY } from "@/features/orcamentos/portal/hooks"
 import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_ACTION_LABELS, type PortalEnvironmentAction } from "../constants"
-import type { PortalEnvironmentDto } from "../types"
+import type { EnvironmentDeploysApi } from "../components/deploys-api"
+import type { PortalDeployInfoDto, PortalDeploySummaryDto, PortalEnvironmentDto } from "../types"
 
-/** Ambientes no portal do cliente: lista (estado a cada 15 s), ações do admin e tempo real. */
+/**
+ * Ambientes no portal do cliente: lista (estado a cada 15 s), ações do admin, logs, deploys (OPE-265) e tempo real. Toda
+ * consulta fica sob `portalEnvironmentsKey(clientId)`: o evento do canal do cliente invalida a lista, o histórico e o
+ * deploy aberto de uma vez.
+ */
 
 export const portalEnvironmentsKey = (clientId: string) => [CLIENTE_QUERY_KEY, "environments", clientId] as const
+export const portalEnvironmentsListKey = (clientId: string) => [...portalEnvironmentsKey(clientId), "list"] as const
+
+/** Fonte do modal do deploy, do histórico e dos logs no portal (rotas de `/api/cliente/ambientes`, com o vínculo). */
+export function portalDeploysApi(api: AxiosInstance, clientId: string): EnvironmentDeploysApi {
+    const prefix = portalEnvironmentsKey(clientId)
+    return {
+        deployKey: (deployId) => [...prefix, "deploy", deployId],
+        deploysKey: (environmentId) => [...prefix, "deploys", environmentId],
+        getDeploy: async (deployId) => unwrapApi((await api.get<ApiResponse<PortalDeployInfoDto>>(`/cliente/ambientes/deploys/${encodeURIComponent(deployId)}`)).data),
+        listDeploys: async (environmentId) => unwrapApi((await api.get<ApiResponse<PortalDeploySummaryDto[]>>(`/cliente/ambientes/${environmentId}/deploys`)).data),
+        eventsPath: (deployId) => `/api/cliente/ambientes/deploys/${encodeURIComponent(deployId)}/events`,
+        readLogs: async (environmentId) => unwrapApi((await api.post<ApiResponse<{ output: string }>>(`/cliente/ambientes/${environmentId}/logs`)).data).output,
+    }
+}
+
+/** A fonte do portal do cliente atual (estável enquanto o cliente não muda). */
+export function usePortalDeploysApi(): EnvironmentDeploysApi {
+    const { api, clientId } = useClientePortal()
+    return useMemo(() => portalDeploysApi(api, clientId), [api, clientId])
+}
+
+/** Logs de um ambiente (qualquer usuário do cliente; recusa vira toast). */
+export function usePortalEnvironmentLogs() {
+    const { readLogs } = usePortalDeploysApi()
+    return useMutation({
+        mutationFn: ({ id }: { id: string }) => readLogs(id),
+        onError: (error) => void toast.error(apiErrorMessage(error, "Não foi possível ler os logs do ambiente")),
+    })
+}
 
 export function usePortalEnvironments() {
     const { api, clientId } = useClientePortal()
     return useQuery({
-        queryKey: portalEnvironmentsKey(clientId),
+        queryKey: portalEnvironmentsListKey(clientId),
         queryFn: async () => unwrapApi((await api.get<ApiResponse<PortalEnvironmentDto[]>>("/cliente/ambientes")).data),
         refetchInterval: 15_000,
     })
@@ -32,7 +67,7 @@ export function usePortalEnvironments() {
 export function usePortalEnvironmentAction() {
     const { api, clientId } = useClientePortal()
     const queryClient = useQueryClient()
-    const key = portalEnvironmentsKey(clientId)
+    const key = portalEnvironmentsListKey(clientId)
     return useMutation({
         mutationFn: async ({ id, action }: { id: string; action: PortalEnvironmentAction }) => unwrapApi((await api.post<ApiResponse<{ started: boolean }>>(`/cliente/ambientes/${id}/actions`, { action })).data),
         onMutate: async ({ id, action }) => {

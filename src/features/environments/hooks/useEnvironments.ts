@@ -10,7 +10,8 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import { ENVIRONMENT_SERVERS_EVENT, ENVIRONMENT_SERVERS_QUERY_KEY, ENVIRONMENTS_EVENT, ENVIRONMENTS_QUERY_KEY } from "../constants"
 import type { AdoptInput, ComposeServicesInput, EnvironmentActionInput, EnvironmentInput, LinkVolumesInput } from "../schemas"
 import { withStartedDeploy, type EnvironmentsListData, type StartedDeploy } from "../started-deploy"
-import type { ComposeServicesDto, EnvironmentDeployInfoDto, EnvironmentDeployProgressDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
+import { OWNER_DEPLOYS_API, useEnvironmentDeploysApi } from "../components/deploys-api"
+import type { ComposeServicesDto, EnvironmentDeployProgressDto, EnvironmentDeploySummaryDto, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentsListDto, RegistryStatusDto } from "../types"
 
 const base = "/environments"
 export const environmentsKey = [ENVIRONMENTS_QUERY_KEY, "list"] as const
@@ -44,28 +45,44 @@ export interface EnvironmentActionResult {
     finished?: EnvironmentDeploySummaryDto | null
 }
 
-/** Histórico de deploys de um ambiente (os 30 últimos, sem o log); o tempo real invalida pelo prefixo. */
-export const useEnvironmentDeploys = (id: string | null) =>
-    useQuery({
-        queryKey: [ENVIRONMENTS_QUERY_KEY, "deploys", id] as const,
+/**
+ * Histórico de deploys de um ambiente (os 30 últimos, sem o log); o tempo real invalida pelo prefixo. A fonte é a do
+ * contexto (`deploys-api`): o dono por padrão, o portal do cliente com as rotas dele (OPE-265).
+ */
+export function useEnvironmentDeploys(id: string | null) {
+    const source = useEnvironmentDeploysApi()
+    return useQuery({
+        queryKey: source.deploysKey(id),
         enabled: id !== null,
-        queryFn: async () => unwrapApi((await api.get<ApiResponse<EnvironmentDeploySummaryDto[]>>(`${base}/${id}/deploys`)).data),
+        queryFn: () => source.listDeploys(id ?? ""),
         refetchInterval: 10_000,
     })
+}
 
-export const environmentDeployKey = (id: string | null) => [ENVIRONMENTS_QUERY_KEY, "deploy", id] as const
+export const environmentDeployKey = OWNER_DEPLOYS_API.deployKey
+
+/** Últimas linhas dos logs de um ambiente pela fonte do contexto (dono ou portal, OPE-265); recusa vira toast. */
+export function useEnvironmentLogs(environmentId: string) {
+    const { readLogs } = useEnvironmentDeploysApi()
+    return useMutation({
+        mutationFn: async (): Promise<{ output: string }> => ({ output: await readLogs(environmentId) }),
+        onError: (error) => void toast.error(apiErrorMessage(error, "Não foi possível ler os logs")),
+    })
+}
 
 /**
  * Cabeçalho do modal do deploy (OPE-247): resumo e nome do ambiente. Fica no prefixo do módulo, então o tempo real
  * (`change: "deploy"` no fim) relê e traz versão e commit; 404 não tenta de novo.
  */
-export const useEnvironmentDeploy = (id: string | null) =>
-    useQuery({
-        queryKey: environmentDeployKey(id),
+export function useEnvironmentDeploy(id: string | null) {
+    const source = useEnvironmentDeploysApi()
+    return useQuery({
+        queryKey: source.deployKey(id),
         enabled: id !== null,
         retry: false,
-        queryFn: async () => unwrapApi((await api.get<ApiResponse<EnvironmentDeployInfoDto>>(`${base}/deploys/${encodeURIComponent(id ?? "")}`)).data),
+        queryFn: () => source.getDeploy(id ?? ""),
     })
+}
 
 /**
  * Valores das variáveis extras para o formulário Editar: lidos a cada abertura e tirados do cache ao

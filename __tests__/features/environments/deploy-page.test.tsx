@@ -35,6 +35,8 @@ vi.mock('@/features/environments/hooks/useEnvironments', () => ({
   useEnvironments: () => mocks.list,
   useEnvironmentsRealtime: () => undefined,
   useEnvironmentAction: () => ({ mutate: mocks.action, isPending: false }),
+  // OPE-265: os logs do atalho vêm da fonte do contexto; aqui, a mesma leitura do dono (`logs`).
+  useEnvironmentLogs: () => ({ mutate: (_input: unknown, options: unknown) => mocks.action({ action: 'logs' }, options) }),
 }))
 // O modal tem os próprios testes: aqui basta saber qual deploy ele recebeu e fechá-lo.
 vi.mock('@/features/environments/components/DeployDialog', () => ({

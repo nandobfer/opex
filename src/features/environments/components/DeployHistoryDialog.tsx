@@ -12,7 +12,7 @@ import { ErrorState } from "@/components/feedback/ErrorState"
 import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { useEnvironmentDeploys } from "../hooks/useEnvironments"
-import type { EnvironmentDeploySummaryDto, EnvironmentDto } from "../types"
+import type { EnvironmentDeploySummaryDto, EnvironmentDto, PortalDeploySummaryDto } from "../types"
 import { DEPLOY_KIND_LABELS, formatDuration, placementLabel } from "../view"
 
 const STATUS = {
@@ -22,7 +22,7 @@ const STATUS = {
 } as const
 
 /** Uma linha do histórico (abre o modal do deploy, OPE-247): quando, quanto durou, onde (build → execução), resultado, ref/commit e versão. */
-export function DeployHistoryRow({ deploy, onOpen }: { deploy: EnvironmentDeploySummaryDto; onOpen: (deployId: string) => void }) {
+export function DeployHistoryRow({ deploy, onOpen }: { deploy: EnvironmentDeploySummaryDto | PortalDeploySummaryDto; onOpen: (deployId: string) => void }) {
     const status = STATUS[deploy.status]
     const Icon = status.icon
     const started = new Date(deploy.startedAt)
@@ -61,7 +61,10 @@ export function DeployHistoryRow({ deploy, onOpen }: { deploy: EnvironmentDeploy
     )
 }
 
-function HistoryList({ env, onOpen }: { env: EnvironmentDto; onOpen: (deployId: string) => void }) {
+/** O que o histórico precisa do ambiente (o do dono ou o do portal, OPE-265). */
+type HistoryEnvironment = Pick<EnvironmentDto, "id" | "name">
+
+function HistoryList({ env, onOpen }: { env: HistoryEnvironment; onOpen: (deployId: string) => void }) {
     const query = useEnvironmentDeploys(env.id)
     if (query.isLoading)
         return (
@@ -87,7 +90,7 @@ function HistoryList({ env, onOpen }: { env: EnvironmentDto; onOpen: (deployId: 
 }
 
 /** Histórico de deploys de um ambiente (os 30 últimos, guardados por 90 dias); a linha abre o modal do deploy. */
-export function DeployHistoryDialog({ env, onClose, onOpenDeploy }: { env: EnvironmentDto | null; onClose: () => void; onOpenDeploy: (deployId: string) => void }) {
+export function DeployHistoryDialog({ env, onClose, onOpenDeploy }: { env: HistoryEnvironment | null; onClose: () => void; onOpenDeploy: (deployId: string) => void }) {
     return (
         <Dialog open={env !== null} onOpenChange={(open) => !open && onClose()}>
             <DialogContent className="max-w-3xl">

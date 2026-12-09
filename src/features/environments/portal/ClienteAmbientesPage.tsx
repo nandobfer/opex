@@ -14,9 +14,11 @@ import type { PortalEnvironmentDto } from "../types"
 import { EnvironmentCardSkeleton } from "../components/card/EnvironmentCardSkeleton"
 import { ENV_CARD_LIST_CLASS } from "../components/card/environment-card-layout"
 import { usePortLinkHost } from "../components/card/usePortLinkHost"
+import { EnvironmentDeploysApiProvider } from "../components/deploys-api"
 import { portLinkHost } from "../container-ports"
-import { PortalEnvironmentCard } from "./PortalEnvironmentCard"
-import { usePortalEnvironmentAction, usePortalEnvironments, usePortalEnvironmentsRealtime } from "./hooks"
+import { PortalEnvironmentCard, type PortalCardIntent } from "./PortalEnvironmentCard"
+import { PortalEnvironmentDialogs, type PortalDialogState } from "./PortalEnvironmentDialogs"
+import { usePortalDeploysApi, usePortalEnvironmentAction, usePortalEnvironmentLogs, usePortalEnvironments, usePortalEnvironmentsRealtime } from "./hooks"
 
 /** Ações que tiram o ambiente do ar por um tempo: pedem confirmação explícita. */
 const CONFIRM: Partial<Record<PortalEnvironmentAction, (env: PortalEnvironmentDto) => { title: string; description: string }>> = {
@@ -29,12 +31,16 @@ const CONFIRM: Partial<Record<PortalEnvironmentAction, (env: PortalEnvironmentDt
     restart: (env) => ({ title: `Reiniciar ${env.name}?`, description: "Os serviços do ambiente são reiniciados e ficam fora do ar por alguns instantes." }),
 }
 
-/** Portal do cliente: ambientes dos repositórios do cliente (todos veem o estado; o admin age). */
+/** Portal do cliente: ambientes dos repositórios do cliente (todos veem o estado, o uso, os logs e os deploys; o admin age). */
 export function ClienteAmbientesPage() {
     const { isAdmin } = useClientePortal()
     const query = usePortalEnvironments()
     const action = usePortalEnvironmentAction()
+    const logsRead = usePortalEnvironmentLogs()
+    const deploysApi = usePortalDeploysApi()
     usePortalEnvironmentsRealtime()
+    const [dialog, setDialog] = useState<PortalDialogState>(null)
+    const [logs, setLogs] = useState<{ name: string; output: string } | null>(null)
     const reduced = useReducedMotion()
     const [confirm, setConfirm] = useState<{ env: PortalEnvironmentDto; action: PortalEnvironmentAction } | null>(null)
     const items = query.data ?? []
@@ -46,14 +52,21 @@ export function ClienteAmbientesPage() {
         if (CONFIRM[next]) setConfirm({ env, action: next })
         else action.mutate({ id: env.id, action: next })
     }
-    const dialog = confirm ? CONFIRM[confirm.action]?.(confirm.env) : null
+    const intent = (env: PortalEnvironmentDto, next: PortalCardIntent) => {
+        if (next.kind === "action") request(env, next.action)
+        else if (next.kind === "history") setDialog({ kind: "history", env: { id: env.id, name: env.name } })
+        else if (next.kind === "open-deploy") setDialog({ kind: "deploy", deployId: next.deployId })
+        else logsRead.mutate({ id: env.id }, { onSuccess: (output) => setLogs({ name: env.name, output }) })
+    }
+    const confirmText = confirm ? CONFIRM[confirm.action]?.(confirm.env) : null
 
     return (
+        <EnvironmentDeploysApiProvider value={deploysApi}>
         <motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }} className="space-y-5">
             <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
                 <div>
                     <h1 className="text-lg font-semibold md:text-2xl">Ambientes</h1>
-                    <p className="text-sm text-muted-foreground">{isAdmin ? "Estado dos ambientes dos seus repositórios; implante, levante ou reinicie quando precisar." : "Estado dos ambientes dos seus repositórios (somente leitura)."}</p>
+                    <p className="text-sm text-muted-foreground">{isAdmin ? "Estado, uso e logs dos ambientes dos seus repositórios; implante, levante ou reinicie quando precisar." : "Estado, uso e logs dos ambientes dos seus repositórios."}</p>
                 </div>
                 <Button type="button" variant="outline" size="sm" className="h-9 gap-2" onClick={() => void query.refetch()} disabled={query.isFetching}>
                     <RefreshCw className="h-4 w-4" aria-hidden /> Atualizar
@@ -61,7 +74,7 @@ export function ClienteAmbientesPage() {
             </header>
 
             {query.isLoading ? (
-                <EnvironmentCardSkeleton variant="portal" cards={2} />
+                <EnvironmentCardSkeleton cards={2} />
             ) : query.error ? (
                 <ErrorState title="Não foi possível carregar os ambientes" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />
             ) : items.length === 0 ? (
@@ -71,7 +84,14 @@ export function ClienteAmbientesPage() {
                     <AnimatePresence initial={false}>
                         {items.map((env) => (
                             <motion.div key={env.id} initial={reduced ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={reduced ? { opacity: 0 } : { opacity: 0, y: -6 }} transition={{ duration: 0.18 }}>
-                                <PortalEnvironmentCard env={env} isAdmin={isAdmin} linkHost={linkHostOf(env)} pending={action.isPending && action.variables?.id === env.id} onAction={(next) => request(env, next)} />
+                                <PortalEnvironmentCard
+                                    env={env}
+                                    isAdmin={isAdmin}
+                                    linkHost={linkHostOf(env)}
+                                    pending={action.isPending && action.variables?.id === env.id}
+                                    logsPending={logsRead.isPending && logsRead.variables?.id === env.id}
+                                    onIntent={(next) => intent(env, next)}
+                                />
                             </motion.div>
                         ))}
                     </AnimatePresence>
@@ -81,8 +101,8 @@ export function ClienteAmbientesPage() {
             <AlertDialog open={confirm !== null} onOpenChange={(next) => !next && setConfirm(null)}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
-                        <AlertDialogTitle>{dialog?.title}</AlertDialogTitle>
-                        <AlertDialogDescription>{dialog?.description}</AlertDialogDescription>
+                        <AlertDialogTitle>{confirmText?.title}</AlertDialogTitle>
+                        <AlertDialogDescription>{confirmText?.description}</AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
                         <AlertDialogCancel>Cancelar</AlertDialogCancel>
@@ -98,6 +118,8 @@ export function ClienteAmbientesPage() {
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
+            <PortalEnvironmentDialogs dialog={dialog} onDialog={setDialog} items={items} logs={logs} onCloseLogs={() => setLogs(null)} />
         </motion.section>
+        </EnvironmentDeploysApiProvider>
     )
 }

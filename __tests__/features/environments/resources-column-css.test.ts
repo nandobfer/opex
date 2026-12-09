@@ -58,8 +58,8 @@ describe('coluna Recursos com o CSS real do Tailwind (OPE-218)', () => {
   })
 
   it('no md a linha do container tem a coluna Recursos fixa de 16rem: cerca de 58 px por barra', async () => {
-    const css = await compileClasses(tokens(CONTAINER_GRID.owner))
-    const columns = CONTAINER_GRID.owner.split(/\s+/).find((name) => name.startsWith('md:grid-cols-'))!
+    const css = await compileClasses(tokens(CONTAINER_GRID))
+    const columns = CONTAINER_GRID.split(/\s+/).find((name) => name.startsWith('md:grid-cols-'))!
     const rule = ruleOf(css, columns)
     expect(rule).toContain('grid-template-columns: minmax(0,1.1fr) minmax(0,1fr) minmax(0,2fr) 16rem')
     expect(mediaOf(css, columns)).toMatch(/width >= 48rem|min-width: 48rem/)

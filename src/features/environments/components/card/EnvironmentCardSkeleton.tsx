@@ -22,8 +22,8 @@ const CompactBarSkeleton = () => (
 )
 const METRICS = 4
 
-/** Skeleton da lista de ambientes em cards (mesmas classes do card real). */
-export function EnvironmentCardSkeleton({ variant = "owner", cards = 3, containers = 2 }: { variant?: keyof typeof CONTAINER_GRID; cards?: number; containers?: number }) {
+/** Skeleton da lista de ambientes em cards (mesmas classes do card real; dono e portal, OPE-265). */
+export function EnvironmentCardSkeleton({ cards = 3, containers = 2 }: { cards?: number; containers?: number }) {
     return (
         <div className={ENV_CARD_LIST_CLASS} aria-busy="true" aria-label="Carregando ambientes" data-testid="environment-card-skeleton">
             {Array.from({ length: cards }, (_, card) => (
@@ -41,33 +41,29 @@ export function EnvironmentCardSkeleton({ variant = "owner", cards = 3, containe
                         </div>
                         <div className={ENV_CARD_ACTIONS_CLASS}>
                             <Skeleton className="h-8 w-24" />
-                            {variant === "owner" && <Skeleton className="h-8 w-20" />}
+                            <Skeleton className="h-8 w-20" />
                             <Skeleton className="h-8 w-8" />
                         </div>
                     </div>
                     <div className={ENV_CARD_SECTION_CLASS}>
-                        {variant === "owner" && (
-                            <div className={ENV_USAGE_SUMMARY_CLASS} data-skeleton-usage-summary>
-                                <Skeleton className="mb-1.5 h-3 w-24" />
-                                <div className={ENV_USAGE_GRID_CLASS}>
-                                    {Array.from({ length: METRICS }, (_, bar) => (
-                                        <BarSkeleton key={bar} />
-                                    ))}
-                                </div>
+                        <div className={ENV_USAGE_SUMMARY_CLASS} data-skeleton-usage-summary>
+                            <Skeleton className="mb-1.5 h-3 w-24" />
+                            <div className={ENV_USAGE_GRID_CLASS}>
+                                {Array.from({ length: METRICS }, (_, bar) => (
+                                    <BarSkeleton key={bar} />
+                                ))}
                             </div>
-                        )}
+                        </div>
                         {Array.from({ length: containers }, (_, row) => (
-                            <div key={row} className={cn(CONTAINER_ROW_CLASS, CONTAINER_GRID[variant])}>
+                            <div key={row} className={cn(CONTAINER_ROW_CLASS, CONTAINER_GRID)}>
                                 <Skeleton className="h-4 w-24" />
                                 <Skeleton className="h-3 w-20" />
                                 <Skeleton className="h-6 w-36" />
-                                {variant === "owner" && (
-                                    <div className={CONTAINER_USAGE_CLASS} data-skeleton-container-usage>
-                                        {Array.from({ length: METRICS }, (_, bar) => (
-                                            <CompactBarSkeleton key={bar} />
-                                        ))}
-                                    </div>
-                                )}
+                                <div className={CONTAINER_USAGE_CLASS} data-skeleton-container-usage>
+                                    {Array.from({ length: METRICS }, (_, bar) => (
+                                        <CompactBarSkeleton key={bar} />
+                                    ))}
+                                </div>
                             </div>
                         ))}
                     </div>

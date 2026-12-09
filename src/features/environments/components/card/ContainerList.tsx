@@ -25,8 +25,6 @@ export interface ContainerItem {
     usage?: ContainerUsageDto
 }
 
-type Variant = keyof typeof CONTAINER_GRID
-
 /** Onde os containers rodam e a capacidade da máquina (base do % sem limite). */
 export interface UsageContext {
     machine: Machine
@@ -49,17 +47,17 @@ function Resources({ item, context }: { item: ContainerItem; context: UsageConte
     )
 }
 
-/** Containers do ambiente, um por linha, com o estado, a situação, as portas e (no dono) o uso e os limites. */
-export function ContainerList({ items, host, variant, emptyText, usage }: { items: ContainerItem[]; host: string; variant: Variant; emptyText: string; usage?: UsageContext }) {
+/** Containers do ambiente, um por linha, com o estado, a situação, as portas e o uso e os limites (dono e portal, OPE-265). */
+export function ContainerList({ items, host, emptyText, usage }: { items: ContainerItem[]; host: string; emptyText: string; usage: UsageContext }) {
     if (!items.length) return <p className="px-2 py-1 text-xs text-muted-foreground">{emptyText}</p>
-    const grid = CONTAINER_GRID[variant]
+    const grid = CONTAINER_GRID
     return (
         <div>
             <div className={cn(CONTAINER_HEAD_CLASS, grid)} aria-hidden>
                 <span>Serviço</span>
                 <span>Situação</span>
                 <span>Portas</span>
-                {variant === "owner" && <span>Recursos</span>}
+                <span>Recursos</span>
             </div>
             <ul aria-label="Containers">
                 <AnimatePresence initial={false}>
@@ -87,7 +85,7 @@ export function ContainerList({ items, host, variant, emptyText, usage }: { item
                                     </span>
                                 )}
                             </div>
-                            {variant === "owner" && usage && <Resources item={item} context={usage} />}
+                            <Resources item={item} context={usage} />
                         </motion.li>
                     ))}
                 </AnimatePresence>

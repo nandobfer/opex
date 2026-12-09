@@ -226,6 +226,20 @@ describe('log do deploy ao vivo', () => {
     expect(mocks.readNdjson.mock.calls[0]![0]).toBe('/api/environments/deploys/a%2F..%2Fb%3Fc/events')
   })
 
+  it('OPE-265: no portal do cliente, o log vem pela rota do portal (fonte do contexto)', async () => {
+    const { EnvironmentDeploysApiProvider, OWNER_DEPLOYS_API } = await import('@/features/environments/components/deploys-api')
+    const portal = { ...OWNER_DEPLOYS_API, eventsPath: (id: string) => `/api/cliente/ambientes/deploys/${encodeURIComponent(id)}/events` }
+    mocks.readNdjson.mockImplementationOnce(async () => undefined)
+    render(
+      <EnvironmentDeploysApiProvider value={portal}>
+        <DeployLog deployId="d1" />
+      </EnvironmentDeploysApiProvider>,
+    )
+    await act(async () => undefined)
+    expect(mocks.snapshot.mock.calls[0]![0]).toBe('/api/cliente/ambientes/deploys/d1/events?snapshot=1')
+    expect(mocks.readNdjson.mock.calls[0]![0]).toBe('/api/cliente/ambientes/deploys/d1/events')
+  })
+
   it('onFinished avisa o status final uma vez (o modal relê o resumo)', async () => {
     mocks.readNdjson.mockImplementationOnce(async (_path: string, onEvent: (event: DeployEvent) => void) => {
       onEvent({ type: 'log', text: 'tudo\n' })

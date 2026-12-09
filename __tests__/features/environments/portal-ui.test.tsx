@@ -4,20 +4,43 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { PortalEnvironmentDto } from '@/features/environments/types'
 
-/** Portal › Ambientes: todos veem o estado; só o admin implanta (com confirmação), levanta e reinicia. */
+/** Portal › Ambientes: todos veem o estado, o uso, os logs e os deploys; só o admin implanta (com confirmação), levanta e reinicia. */
 
 const mocks = vi.hoisted(() => ({
   isAdmin: true,
   query: {} as { data?: PortalEnvironmentDto[]; isLoading: boolean; isFetching: boolean; error: unknown; refetch: () => void },
   mutate: vi.fn(),
+  readLogs: vi.fn(),
 }))
 
 vi.mock('framer-motion', async () => (await import('../../helpers/framer-motion')).framerMotionMock())
 vi.mock('@/features/orcamentos/portal/ClientePortalContext', () => ({ useClientePortal: () => ({ isAdmin: mocks.isAdmin, clientId: 'c1' }) }))
-vi.mock('@/features/environments/portal/hooks', () => ({
-  usePortalEnvironments: () => mocks.query,
-  usePortalEnvironmentAction: () => ({ mutate: mocks.mutate, isPending: false, variables: undefined }),
-  usePortalEnvironmentsRealtime: vi.fn(),
+vi.mock('@/features/environments/portal/hooks', async () => {
+  const { OWNER_DEPLOYS_API } = await import('@/features/environments/components/deploys-api')
+  // A fonte do portal (rotas de /api/cliente/ambientes), conferida pelo modal do deploy abaixo.
+  const portalApi = { ...OWNER_DEPLOYS_API, eventsPath: (id: string) => `/api/cliente/ambientes/deploys/${id}/events` }
+  return {
+    usePortalEnvironments: () => mocks.query,
+    usePortalEnvironmentAction: () => ({ mutate: mocks.mutate, isPending: false, variables: undefined }),
+    usePortalEnvironmentLogs: () => ({ mutate: mocks.readLogs, isPending: false, variables: undefined }),
+    usePortalDeploysApi: () => portalApi,
+    usePortalEnvironmentsRealtime: vi.fn(),
+  }
+})
+vi.mock('@/features/environments/components/DeployDialog', async () => {
+  const { useEnvironmentDeploysApi } = await import('@/features/environments/components/deploys-api')
+  return {
+    DeployDialog: ({ deployId }: { deployId: string | null }) => {
+      const { eventsPath } = useEnvironmentDeploysApi()
+      return deployId ? <div data-testid="deploy-dialog">{eventsPath(deployId)}</div> : null
+    },
+  }
+})
+vi.mock('@/features/environments/components/DeployHistoryDialog', () => ({
+  DeployHistoryDialog: ({ env }: { env: { name: string } | null }) => (env ? <div data-testid="history-dialog">{env.name}</div> : null),
+}))
+vi.mock('@/features/environments/components/LogsDialog', () => ({
+  LogsDialog: ({ title, output }: { title: string; output: string | null }) => (output === null ? null : <div data-testid="logs-dialog">{`${title}: ${output}`}</div>),
 }))
 
 import { ClienteAmbientesPage } from '@/features/environments/portal/ClienteAmbientesPage'
@@ -31,10 +54,16 @@ const env = (overrides: Partial<PortalEnvironmentDto> = {}): PortalEnvironmentDt
   ref: 'main',
   health: 'running',
   deployedVersion: '1.2.0',
-  services: [{ service: 'app', state: 'running', status: 'Up', version: '1.2.0', listen: [{ container: 3000, protocol: 'tcp', published: 4100, hostIp: null, reach: 'link' }] }],
+  services: [{ service: 'app', container: 'loja-app-1', state: 'running', status: 'Up', version: '1.2.0', listen: [{ container: 3000, protocol: 'tcp', published: 4100, hostIp: null, reach: 'link' }], limits: null, usage: { cpuPercent: 10, memoryBytes: 92 * 1024 ** 2, swapBytes: 0, diskBytes: null, volumes: [], diskCheckedAt: null } }],
+  usageContext: { machine: 'server', capacity: { cpus: 2, memoryGb: 4, swapGb: 0, disk: { totalBytes: 100 * 1024 ** 3, usedBytes: 0 } } },
+  serverName: 'Agência Boz',
   portLinkHost: '189.24.7.73',
-  lastDeploy: { status: 'success', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 1000, version: '1.2.0' },
+  portLinks: true,
+  lastDeploy: { id: 'd1', kind: 'deploy', status: 'success', ref: 'main', commit: null, buildOn: 'server', runOn: 'server', error: null, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 1000, version: '1.2.0', skipBuild: false, resumed: false, composeVersion: null },
+  deployProgress: null,
   deploying: false,
+  blockedReason: null,
+  logsBlockedReason: null,
   ...overrides,
 })
 
@@ -42,6 +71,7 @@ beforeEach(() => {
   mocks.isAdmin = true
   mocks.query = { data: [env()], isLoading: false, isFetching: false, error: null, refetch: vi.fn() }
   mocks.mutate.mockClear()
+  mocks.readLogs.mockReset()
 })
 afterEach(cleanup)
 
@@ -94,13 +124,39 @@ describe('portal › ambientes', () => {
     expect(screen.getByRole('button', { name: /Implantar/ }).hasAttribute('disabled')).toBe(true)
   })
 
-  it('usuário comum vê o estado sem as ações', () => {
+  it('usuário comum vê o estado e o uso sem as ações; Logs e histórico para todos (OPE-265)', () => {
     mocks.isAdmin = false
     render(<ClienteAmbientesPage />)
     expect(screen.getByText('Loja')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Implantar/ })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Mais ações/ })).toBeNull()
-    expect(screen.getByText(/somente leitura/)).toBeTruthy()
+    expect(screen.getByTestId('environment-usage-summary')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Logs/ })).toBeTruthy()
+    openMenu()
+    expect(screen.queryByRole('menuitem', { name: /Levantar/ })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: /Histórico de deploys/ }))
+    expect(screen.getByTestId('history-dialog').textContent).toBe('Loja')
+  })
+
+  it('OPE-265: Logs lê pela rota do portal e abre o terminal com a saída', () => {
+    mocks.readLogs.mockImplementation((_input: { id: string }, options: { onSuccess: (output: string) => void }) => options.onSuccess('app-1 | pronto'))
+    render(<ClienteAmbientesPage />)
+    fireEvent.click(screen.getByRole('button', { name: /Logs/ }))
+    expect(mocks.readLogs).toHaveBeenCalledWith({ id: 'e1' }, expect.anything())
+    expect(screen.getByTestId('logs-dialog').textContent).toBe('Loja: app-1 | pronto')
+  })
+
+  it('OPE-265: o último deploy abre o modal com a fonte do portal (log pelas rotas de /api/cliente)', () => {
+    render(<ClienteAmbientesPage />)
+    fireEvent.click(screen.getByRole('button', { name: /Último deploy ok/ }))
+    expect(screen.getByTestId('deploy-dialog').textContent).toBe('/api/cliente/ambientes/deploys/d1/events')
+  })
+
+  it('OPE-265: skeleton com a faixa de uso e as barras de cada container', () => {
+    mocks.query = { ...mocks.query, data: undefined, isLoading: true }
+    render(<ClienteAmbientesPage />)
+    const skeleton = screen.getByTestId('environment-card-skeleton')
+    expect(skeleton.querySelectorAll('[data-skeleton-usage-summary]')).toHaveLength(2)
+    expect(skeleton.querySelectorAll('[data-skeleton-container-usage]')).toHaveLength(4)
   })
 
   it('vazio e erro com tentar novamente', () => {

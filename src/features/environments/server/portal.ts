@@ -6,22 +6,22 @@ import { publishToChannels } from "@/lib/pusher/channels"
 import { assertClientAdmin, type ClientActor } from "@/features/auth/server/context"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import { CLIENTE_ENVIRONMENTS_EVENT, PORTAL_ACTION_FAILED, PORTAL_SERVER_CHANGE_PENDING, PORTAL_SERVER_UNAVAILABLE, type PortalEnvironmentAction } from "../constants"
-import type { EnvironmentDto, PortalEnvironmentDto } from "../types"
-import { healthOf } from "../view"
+import type { EnvironmentDeploySummaryDto, EnvironmentDto, HostCapacityDto, PortalDeploySummaryDto, PortalEnvironmentDto } from "../types"
+import { healthOf, portalLogsReason } from "../view"
 import { runEnvironmentAction } from "./deploy"
 import { Environment, environmentsDb, type IEnvironment } from "./models"
 import { existingProjectIds } from "./project-link"
-import { environmentItems } from "./service"
+import { environmentItems, withDeployProgress } from "./service"
 import { envLog, loadEnvironmentsSettings, runEnvHost, type EnvironmentChange } from "./settings"
 
 /**
  * Ambientes no **portal do cliente** (`/cliente/ambientes`). O cliente vê os ambientes dos repositórios dele
  * (`client.projectIds`): o de **central** pela central (`AgenticCentral.projectId`) e o **adotado** e o de **compose
  * gerenciado** pelo `projectId` gravado no ambiente (OPE-264). O vínculo é conferido em toda requisição; ambiente sem
- * vínculo fica só com o dono. A visão é reduzida (sem
- * variáveis, máquinas, caminhos, CPU/RAM, limites nem log; por serviço, só o estado e as portas que ele
- * escuta, OPE-211) e as ações são só implantar a ref salva,
- * levantar e reiniciar, pelo admin do cliente, chamando os mesmos serviços do dono.
+ * vínculo fica só com o dono. A visão é reduzida (sem variáveis, caminhos, dados SSH, portas liberadas nem os limites e
+ * ajustes salvos); desde a OPE-265 leva o uso dos containers, o container e o deploy completo, e todos os usuários do
+ * cliente leem os logs e os deploys. As ações são só implantar a ref salva, levantar e reiniciar, pelo admin do
+ * cliente, chamando os mesmos serviços do dono.
  */
 
 type PortalClient = Pick<ClientActor["client"], "_id" | "projectIds">
@@ -49,8 +49,25 @@ async function clientEnvironments(client: PortalClient): Promise<IEnvironment[]>
     return Environment.find(filter).sort({ name: 1 }).lean<IEnvironment[]>()
 }
 
-/** Visão reduzida do ambiente para o portal (puro). */
-export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | null = null, blockedReason: string | null = null, serverName: string = env.serverName, portLinks = true): PortalEnvironmentDto {
+/** Resumo de um deploy no portal: sem os ids internos de servidor nem os volumes sem dono (puro). */
+export function toPortalDeploySummary(deploy: EnvironmentDeploySummaryDto): PortalDeploySummaryDto {
+    const { serverId: _serverId, fromServerId: _fromServerId, originCleanup: _originCleanup, unclaimedVolumes: _unclaimed, ...rest } = deploy
+    return rest
+}
+
+export interface PortalEnvironmentOptions {
+    portLinkHost?: string | null
+    blockedReason?: string | null
+    serverName?: string
+    portLinks?: boolean
+    /** Capacidade da máquina onde o ambiente roda (`null` = não lida). */
+    capacity?: HostCapacityDto | null
+    /** Motivo dos Logs indisponíveis (sem ele, a regra com o servidor e o PC disponíveis). */
+    logsBlockedReason?: string | null
+}
+
+/** Visão do ambiente para o portal (puro). */
+export function toPortalEnvironment(env: EnvironmentDto, options: PortalEnvironmentOptions = {}): PortalEnvironmentDto {
     const last = env.lastDeploy
     return {
         id: env.id,
@@ -59,22 +76,28 @@ export function toPortalEnvironment(env: EnvironmentDto, portLinkHost: string | 
         // Adotado e compose gerenciado não têm ref (OPE-264): o deploy refaz a pasta ou sobe a revisão vigente.
         ref: env.source.kind === "central" ? env.source.ref : null,
         // Só o nome do servidor (OPE-242): nunca host, usuário nem dados de conexão.
-        serverName,
+        serverName: options.serverName ?? env.serverName,
         health: healthOf(env),
         deployedVersion: env.deployedVersion,
-        services: env.services.map((service) => ({ service: service.service, state: service.state, status: service.status, version: service.version, listen: service.listen })),
-        portLinkHost,
-        portLinks,
-        lastDeploy: last && last.kind !== "delete" ? { status: last.status, startedAt: last.startedAt, finishedAt: last.finishedAt, durationMs: last.durationMs, version: last.version } : null,
+        // Container, uso e limites aplicados (OPE-265): as barras do card com a mesma base de cálculo do dono.
+        services: env.services.map((service) => ({ service: service.service, container: service.container, state: service.state, status: service.status, version: service.version, listen: service.listen, limits: service.limits, usage: service.usage })),
+        usageContext: { machine: env.deployedOn?.runOn ?? env.runOn, capacity: options.capacity ?? null },
+        portLinkHost: options.portLinkHost ?? null,
+        portLinks: options.portLinks ?? true,
+        lastDeploy: last && last.kind !== "delete" ? toPortalDeploySummary(last) : null,
+        deployProgress: env.deployProgress ?? null,
         deploying: last?.status === "running",
-        blockedReason,
+        blockedReason: options.blockedReason ?? null,
+        logsBlockedReason: options.logsBlockedReason !== undefined ? options.logsBlockedReason : portalLogsReason(env, { available: true, pcAvailable: true }),
     }
 }
 
 export async function listPortalEnvironments(client: PortalClient, run: HostRunner = runEnvHost): Promise<PortalEnvironmentDto[]> {
     const envs = await clientEnvironments(client)
     if (!envs.length) return []
-    const [{ items, access, serverOf }, settings] = await Promise.all([environmentItems(envs, run), loadEnvironmentsSettings()])
+    const [{ items: read, access, serverOf }, settings] = await Promise.all([environmentItems(envs, run), loadEnvironmentsSettings()])
+    // Barra "Implantando" (OPE-265): o mesmo início e a mesma estimativa do dono.
+    const items = await withDeployProgress(read)
     const byId = new Map(envs.map((env) => [String(env._id), env]))
     return items.map((item) => {
         // O servidor onde o ambiente está (OPE-242): o nome, o host dos links e se as ações valem.
@@ -87,7 +110,10 @@ export async function listPortalEnvironments(client: PortalClient, run: HostRunn
         // remoto sem endereço dos links fica sem link (o host da página é o do Opex, não o dele).
         const remote = Boolean(view && !view.status.isDefault)
         const configured = view ? view.server.settings.portLinkHost || null : settings.portLinkHost || null
-        return toPortalEnvironment(item, configured, blocked, view?.status.name ?? item.serverName, !remote || Boolean(configured))
+        const on = item.deployedOn?.runOn ?? item.runOn
+        // Logs (OPE-265): a regra do dono (servidor e PC prontos, implantado, sem deploy em andamento) com o texto neutro.
+        const logsBlockedReason = portalLogsReason(item, { available, pcAvailable: (view?.server.access ?? access).pcAvailable })
+        return toPortalEnvironment(item, { portLinkHost: configured, blockedReason: blocked, serverName: view?.status.name ?? item.serverName, portLinks: !remote || Boolean(configured), capacity: view?.snap[on].host ?? null, logsBlockedReason })
     })
 }
 
@@ -109,17 +135,40 @@ export async function runPortalEnvironmentAction(actor: ClientActor, id: string,
     try {
         return await portalAction(actor, id, action, run)
     } catch (error) {
-        // O motivo do dono (chave, identidade do servidor) não vai para o cliente.
-        if (error instanceof DomainError && error.code?.startsWith("ENV_SERVER_")) throw new DomainError(409, PORTAL_SERVER_UNAVAILABLE, "ENVIRONMENT_SERVER_UNAVAILABLE")
-        // Troca de servidor salva pelo dono e não implantada: só ele decide o que fazer com os dados da origem.
-        if (error instanceof DomainError && error.code === "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED") throw new DomainError(409, PORTAL_SERVER_CHANGE_PENDING, "ENVIRONMENT_SERVER_CHANGE_PENDING")
-        // Falha do comando no servidor (OPE-264): a mensagem do dono traz a última linha da saída (caminhos, arquivos do
-        // compose); o cliente recebe um texto neutro, e o motivo fica no log do servidor.
-        if (error instanceof DomainError && error.code === "ENVIRONMENT_ACTION_FAILED") {
-            envLog.warn({ id, action, clientId: String(actor.client._id), status: error.status }, "[environments] Ação do portal do cliente falhou no servidor")
-            throw new DomainError(502, PORTAL_ACTION_FAILED, "ENVIRONMENT_ACTION_FAILED")
-        }
-        throw error
+        throw portalError(error, { id, action, clientId: String(actor.client._id) })
+    }
+}
+
+/**
+ * Erro do serviço do dono no texto do portal: o motivo do dono (chave, identidade do servidor, túnel do PC, a última
+ * linha da saída com caminhos e arquivos do compose) não vai para o cliente e fica no log do servidor.
+ */
+function portalError(error: unknown, context: { id: string; action: string; clientId: string }): unknown {
+    if (!(error instanceof DomainError)) return error
+    if (error.code?.startsWith("ENV_SERVER_") || error.code === "ENVIRONMENT_PC_UNAVAILABLE") return new DomainError(409, PORTAL_SERVER_UNAVAILABLE, "ENVIRONMENT_SERVER_UNAVAILABLE")
+    // Troca de servidor salva pelo dono e não implantada: só ele decide o que fazer com os dados da origem.
+    if (error.code === "ENVIRONMENT_ORIGIN_CHOICE_REQUIRED") return new DomainError(409, PORTAL_SERVER_CHANGE_PENDING, "ENVIRONMENT_SERVER_CHANGE_PENDING")
+    if (error.code === "ENVIRONMENT_ACTION_FAILED") {
+        envLog.warn({ ...context, status: error.status }, "[environments] Ação do portal do cliente falhou no servidor")
+        return new DomainError(502, PORTAL_ACTION_FAILED, "ENVIRONMENT_ACTION_FAILED")
+    }
+    return error
+}
+
+/**
+ * Logs do ambiente (OPE-265): qualquer usuário do cliente vinculado (decisão do dono), a mesma leitura do dono
+ * (`runEnvironmentAction` com `logs`, últimas 200 linhas). Nunca implantado: 409. A saída nunca vai para o log do servidor.
+ */
+export async function readPortalEnvironmentLogs(actor: ClientActor, id: string, run: HostRunner = runEnvHost): Promise<{ output: string }> {
+    const env = await loadPortalEnvironment(actor.client, id)
+    if (!env.deployedOn) throw new DomainError(409, "O ambiente ainda não foi implantado", "ENVIRONMENT_NOT_DEPLOYED")
+    const clientId = String(actor.client._id)
+    try {
+        const result = await runEnvironmentAction(id, { action: "logs" }, actor.userId, run)
+        envLog.info({ id, clientId, userId: actor.userId }, "[environments] Logs lidos pelo portal do cliente")
+        return { output: result.output ?? "" }
+    } catch (error) {
+        throw portalError(error, { id, action: "logs", clientId })
     }
 }
 
@@ -172,6 +221,25 @@ export async function publishPortalEnvironment(id: string, change: EnvironmentCh
     const clients = await clientsOfProjects([...projects])
     if (!clients.length) return
     await publishToChannels(clients.map(clientChannel), CLIENTE_ENVIRONMENTS_EVENT, { id, change })
+}
+
+/**
+ * Leitura do disco terminou (`publishEnvironment(null, "usage")`, OPE-265): `{ id: null, change: "usage" }` nos canais
+ * dos clientes ativos que têm algum ambiente vinculado (central ou `projectId` de um repositório que ainda existe).
+ */
+export async function publishPortalUsage(): Promise<void> {
+    await environmentsDb()
+    const envs = await Environment.find().select({ source: 1, projectId: 1 }).lean<Pick<IEnvironment, "source" | "projectId">[]>()
+    const centralIds = [...new Set(envs.flatMap((env) => (env.source.kind === "central" ? [env.source.centralId] : [])))]
+    const linked = envs.flatMap((env) => (env.source.kind !== "central" && env.projectId ? [env.projectId] : []))
+    const projects = new Set(await existingProjectIds(linked))
+    if (centralIds.length) {
+        const centrals = await AgenticCentral.find({ _id: { $in: centralIds } }).select({ projectId: 1 }).lean<{ projectId?: string | null }[]>()
+        for (const central of centrals) if (central.projectId) projects.add(central.projectId)
+    }
+    const clients = await clientsOfProjects([...projects])
+    if (!clients.length) return
+    await publishToChannels(clients.map(clientChannel), CLIENTE_ENVIRONMENTS_EVENT, { id: null, change: "usage" })
 }
 
 /** Ambiente do cliente por id ou slug (ferramentas do Agente Opex no portal). */

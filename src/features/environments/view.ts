@@ -3,7 +3,7 @@ import { initialLimits, limitsPendingDeploy } from "./limits-form"
 import { composeNotDeployed } from "./managed-compose"
 import { environmentLimitsText } from "./resource-limits"
 import { composeOverridesPendingDeploy, composeOverridesText } from "./service-overrides"
-import { PC_REMOTE_REASON } from "./constants"
+import { PC_REMOTE_REASON, PORTAL_SERVER_UNAVAILABLE } from "./constants"
 import { DEFAULT_CODE_DELIVERY, EMPTY_COMPOSE_OVERRIDES, MACHINE_LABELS, MACHINES, type EnvironmentInput, type Machine, type OriginCleanup } from "./schemas"
 import type { DeployKind, EnvironmentDto, EnvironmentEnvValuesDto, EnvironmentListServerDto, HostCapacityDto } from "./types"
 
@@ -46,6 +46,15 @@ export function environmentBlockedReason(env: Pick<EnvironmentDto, "deployedOn" 
 export function environmentLogsReason(env: Pick<EnvironmentDto, "deployedOn" | "runOn" | "buildOn" | "lastDeploy">, pcAvailable: boolean, serverReason: string | null): string | null {
     if (env.lastDeploy?.status === "running") return "Há um deploy em andamento"
     return environmentBlockedReason(env, pcAvailable, serverReason) ?? (!env.deployedOn ? "O ambiente ainda não foi implantado" : null)
+}
+
+/**
+ * Motivo dos Logs indisponíveis no portal (OPE-265): a mesma regra do dono (`environmentLogsReason`), com o servidor ou o
+ * PC fora do ar no texto neutro do portal (sem o motivo do dono, que cita o servidor e o túnel).
+ */
+export function portalLogsReason(env: Pick<EnvironmentDto, "deployedOn" | "runOn" | "buildOn" | "lastDeploy">, state: { available: boolean; pcAvailable: boolean }): string | null {
+    const reason = environmentLogsReason(env, state.pcAvailable, state.available ? null : PORTAL_SERVER_UNAVAILABLE)
+    return reason === PC_UNAVAILABLE_REASON ? PORTAL_SERVER_UNAVAILABLE : reason
 }
 
 export const HEALTH_LABELS: Record<EnvironmentHealth, string> = { running: "No ar", partial: "Parcial", stopped: "Parado", never: "Nunca implantado" }
