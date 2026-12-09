@@ -1107,7 +1107,8 @@ mesma validação, auditoria, Pusher e erros.
   nos canais `private-client-{clientId}` dos clientes ativos vinculados ao repositório do ambiente, em todas as origens
   (`publishPortalEnvironment`: o repositório da central ou o `projectId`). Na exclusão, a central ou o `projectId` vêm do
   registro apagado; ao trocar o repositório no Editar, o de antes também é avisado (o ambiente some na hora do portal do
-  cliente antigo). Ambiente sem vínculo não avisa ninguém. O portal invalida a lista (`usePortalEnvironmentsRealtime`).
+  cliente antigo). Ambiente sem vínculo não avisa ninguém, e o vínculo a um repositório removido do Opex (atual ou de
+  antes) também não, como no acesso. O portal invalida a lista (`usePortalEnvironmentsRealtime`).
 - **Agente Opex do portal**: grupo **Ambientes** (`client-tools/environments.ts`):
   `list_environments` (todos) e `deploy_environment`*, `start_environment`, `restart_environment`*
   (admin; * = destrutiva, pede confirmação), pelos mesmos serviços do portal.

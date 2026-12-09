@@ -84,7 +84,8 @@ beforeEach(async () => {
   for (const store of [envs, clients, projects]) store.docs.length = 0
   await projects.create({ _id: MKT, repo: 'nandobfer/casaludica.mkt' })
   await projects.create({ _id: API, repo: 'nandobfer/casaludica.mkt.api' })
-  boz = String((await clients.create({ active: true, projectIds: [MKT, API] }))._id)
+  // Cada cliente com um repositório só: numa troca MKT → API, a Boz só é avisada se o vínculo de antes for repassado.
+  boz = String((await clients.create({ active: true, projectIds: [MKT] }))._id)
   other = String((await clients.create({ active: true, projectIds: [API] }))._id)
   run = docker()
 })
@@ -108,7 +109,8 @@ describe('tempo real do portal pela cadeia real (adotado)', () => {
     await deleteEnvironment(id, { volumes: false }, 'local', runners())
     expect(envs.docs).toHaveLength(0)
     const [deleted, , deletedPayload] = channelsOf(0)
-    expect([...deleted].sort()).toEqual([`private-client-${boz}`, `private-client-${other}`].sort())
+    // Apagado já no repositório API: só o cliente dele (pelo vínculo do registro apagado).
+    expect(deleted).toEqual([`private-client-${other}`])
     expect(deletedPayload).toEqual({ id, change: 'deleted' })
   })
 

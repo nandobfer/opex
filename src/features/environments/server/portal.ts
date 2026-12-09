@@ -158,11 +158,13 @@ export interface PortalLinkHint {
  * ou pelo `projectId`, OPE-264) e os dos vínculos de `hint`. Ambiente sem vínculo não avisa ninguém.
  */
 export async function publishPortalEnvironment(id: string, change: EnvironmentChange, hint: PortalLinkHint = {}): Promise<void> {
-    const projects = new Set((hint.projectIds ?? []).filter((item): item is string => Boolean(item)))
+    const linked = new Set((hint.projectIds ?? []).filter((item): item is string => Boolean(item)))
     const centrals = new Set(hint.centralId ? [hint.centralId] : [])
     const env = await Environment.findById(id).select({ source: 1, projectId: 1 }).lean<Pick<IEnvironment, "source" | "projectId">>()
     if (env?.source.kind === "central") centrals.add(env.source.centralId)
-    else if (env?.projectId) projects.add(env.projectId)
+    else if (env?.projectId) linked.add(env.projectId)
+    // Vínculos explícitos (adotado/gerenciado): só os de repositórios que ainda existem, como no acesso (`clientEnvironments`).
+    const projects = new Set(await existingProjectIds([...linked]))
     for (const central of centrals) {
         const project = await projectOfCentral(central)
         if (project) projects.add(project)

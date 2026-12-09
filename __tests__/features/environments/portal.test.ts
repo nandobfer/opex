@@ -260,6 +260,18 @@ describe('OPE-264: adotado e compose gerenciado pelo repositório do ambiente', 
     expect(JSON.stringify({ message: error!.message, details: error!.details })).not.toMatch(/casaludica|\/home|No such file/)
   })
 
+  it('repositório removido do Opex: o vínculo órfão não publica para ninguém (atual nem anterior); a troca entre existentes avisa os dois', async () => {
+    const crm = await link('crm', P1)
+    projects.docs.splice(projects.docs.findIndex((item) => item._id === P1), 1)
+    await publishPortalEnvironment(String(crm._id), 'status')
+    await publishPortalEnvironment(String(crm._id), 'updated', { projectIds: [P1] })
+    expect(mocks.publish).not.toHaveBeenCalled()
+    await projects.create({ _id: P1, repo: 'nandobfer/casaludica.mkt' })
+    await link('crm', P2)
+    await publishPortalEnvironment(String(crm._id), 'updated', { projectIds: [P1] })
+    expect(((mocks.publish.mock.calls[0] as unknown as [string[]])[0])).toHaveLength(2)
+  })
+
   it('cliente inativo não recebe o aviso', async () => {
     const crm = await link('crm', P1)
     clients.docs.find((item) => String(item._id) === String(client._id))!.active = false
