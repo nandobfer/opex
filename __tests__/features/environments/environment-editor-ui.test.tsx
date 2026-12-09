@@ -481,9 +481,11 @@ describe('OPE-242: Servidor e SSH', () => {
     await act(async () => fireEvent.change(document.getElementById('server-host')!, { target: { value: 'homolog.example' } }))
     await act(async () => fireEvent.change(document.getElementById('server-username')!, { target: { value: 'deploy' } }))
     await act(async () => fireEvent.change(document.getElementById('server-private-key')!, { target: { value: ED25519_PRIVATE } }))
+    // A chave só entra no formulário depois da impressão digital (WebCrypto, fora dos microtasks do act): sob a carga
+    // do CI o clique chegava antes e o envio era recusado sem chave. Espera o cartão da chave carregada.
+    await dialog.findByText('SHA256:abc', undefined, SLOW)
     await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'Criar servidor' })))
-    // Sob a carga dos shards paralelos do CI o envio do formulário passou de 5 s (falha intermitente, não de regra).
-    await waitFor(() => expect(mocks.saveServer).toHaveBeenCalled(), { timeout: 12_000 })
+    await waitFor(() => expect(mocks.saveServer).toHaveBeenCalled(), SLOW)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), SLOW)
     expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('Loja Nova')
     expect(section().getByTestId('server-summary').textContent).toContain('Homologação')

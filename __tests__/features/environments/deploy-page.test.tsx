@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { NextRequest } from 'next/server'
 import { framerMotionMock } from '../../helpers/framer-motion'
@@ -158,6 +158,10 @@ describe('links do deploy', () => {
 })
 
 describe('Ambientes abre o modal do deploy (sem navegar)', () => {
+  // A primeira importação da página (grafo grande) sai do prazo de 5 s do teste: sob a carga do CI ela estourava o primeiro caso.
+  beforeAll(async () => {
+    await import('@/features/environments/components/EnvironmentsPage')
+  })
   const running: EnvironmentDeploySummaryDto = { id: 'd9', kind: 'deploy', status: 'running', ref: 'main', commit: null, buildOn: 'server', runOn: 'server', error: null, startedAt: new Date().toISOString(), finishedAt: null, durationMs: null, version: null, skipBuild: false, resumed: false, composeVersion: null }
   const env = (overrides: Partial<EnvironmentDto> = {}): EnvironmentDto => ({
     id: 'e1',
