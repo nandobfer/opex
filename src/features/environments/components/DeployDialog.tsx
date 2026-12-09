@@ -11,7 +11,8 @@ import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { apiErrorCode, apiErrorMessage } from "@/lib/api"
 import { deployDescription, deployResultText, deployTitle, isDeployId } from "../deploy-view"
-import { environmentDeployKey, useEnvironmentDeploy } from "../hooks/useEnvironments"
+import { useEnvironmentDeploy } from "../hooks/useEnvironments"
+import { useEnvironmentDeploysApi } from "./deploys-api"
 import { DeployLog } from "./DeployLog"
 
 /** Caixa do status, da barra e do terminal: altura fixa responsiva (o terminal mede o contêiner). */
@@ -43,13 +44,14 @@ export function DeployDialog(props: DeployDialogProps) {
 
 function DeployDialogBody({ deployId, onClose, onEnvironmentLogs, canOpenEnvironmentLogs }: DeployDialogProps & { deployId: string }) {
     const queryClient = useQueryClient()
+    const { deployKey } = useEnvironmentDeploysApi()
     // Id que não é de deploy (ex.: um link adulterado): nenhuma leitura, nem do resumo nem do log.
     const validId = isDeployId(deployId)
     const query = useEnvironmentDeploy(validId ? deployId : null)
     const info = query.data
     const notFound = !validId || (query.isError && apiErrorCode(query.error) === "DEPLOY_NOT_FOUND")
     // Fim do deploy: relê o resumo (versão, commit e o status final) sem esperar o tempo real.
-    const onFinished = useCallback(() => void queryClient.invalidateQueries({ queryKey: environmentDeployKey(deployId) }), [queryClient, deployId])
+    const onFinished = useCallback(() => void queryClient.invalidateQueries({ queryKey: deployKey(deployId) }), [queryClient, deployKey, deployId])
     const result = info ? deployResultText(info.deploy) : null
     const canOpenLogs = Boolean(onEnvironmentLogs && info && info.deploy.kind !== "delete" && (canOpenEnvironmentLogs?.(info.environmentId) ?? true))
 

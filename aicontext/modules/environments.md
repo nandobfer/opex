@@ -34,13 +34,13 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     deploy** (a mesma ação do Deploy, a ref salva); o detalhe do que está salvo fica no `title`.
   - **Containers** (`ContainerList`), um por linha, em colunas no `md` (Serviço · Situação · Portas · Recursos) e
     empilhados com rótulos abaixo: ponto e nome do serviço (o container no `title`), o `status` do Docker, as **portas**
-    (ver "Portas de cada container") e, na coluna **Recursos** (só no dono, 16rem), as quatro barras de uso CPU, RAM,
+    (ver "Portas de cada container") e, na coluna **Recursos** (16rem; também no portal desde a OPE-265), as quatro barras de uso CPU, RAM,
     Swap e Disco **lado a lado numa linha, compactas** (OPE-218, `UsageBars compact`): cada uma só com o rótulo e o %;
     o detalhe usado/total (e "lido às" do disco) fica no `title` da célula e no `aria-label` da barra, e o texto sem
     valor ("Sem swap", "lendo…", "não lido", "parado") ocupa o lugar da trilha, na mesma altura. Abaixo de `sm`, as
     quatro quebram em 2×2 (`CONTAINER_USAGE_CLASS`). Ver "Uso dos containers". Sem containers: "Nunca implantado: faça o deploy…" ou "Nenhum container
     encontrado…".
-  - **Uso do ambiente** (`EnvironmentUsageSummary`, só no dono e só com containers): faixa acima dos containers com as
+  - **Uso do ambiente** (`EnvironmentUsageSummary`, no dono e no portal, só com containers): faixa acima dos containers com as
     mesmas quatro barras, somando os containers (`environmentUsage`).
   - **Barra "Implantando"** (OPE-247, `EnvironmentDeployProgress`, slot `progress` do `EnvironmentCardFrame`, logo abaixo
     do cabeçalho): só enquanto o último deploy está em andamento, a mesma barra do modal do deploy (`DeployProgress`
@@ -63,7 +63,7 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   - **Rodapé**: o último deploy (ícone por status, "há 2 horas", ref @ commit; botão que abre o modal do deploy), "2/3 no ar"
     e, executando no PC, "Portas liberadas: 4100" (as repassadas ao servidor).
   - Skeleton `EnvironmentCardSkeleton` com as mesmas classes (`environment-card-layout.ts`), inclusive a faixa de uso e as
-    4 barras compactas por container no dono (mesma grade `CONTAINER_USAGE_CLASS` e classes de `usage-bar-layout.ts`).
+    4 barras compactas por container (dono e portal) (mesma grade `CONTAINER_USAGE_CLASS` e classes de `usage-bar-layout.ts`).
 - **Filtros da lista** (OPE-211, `EnvironmentsFiltersBar` sobre o `ListFilters`; regra pura `filterEnvironmentList` em
   `filters.ts`; estado na URL com `useUrlFilters`, `ENVIRONMENT_FILTER_SCHEMA`): valem para os ambientes **e** os não
   gerenciados, com o total ("N REGISTROS") das duas listas. O cartão aparece também enquanto a lista carrega.
@@ -76,8 +76,8 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     múltiplos: E entre os filtros, OU dentro de cada um. "Não gerenciado" só vale para a lista dos não gerenciados.
   - Grupos e card dos não gerenciados só com o que passou (contagem filtrada; grupo vazio some). Nada encontrado: "Nenhum
     ambiente com estes filtros" com **Limpar filtros**.
-- **Uso dos containers** (OPE-211, `resource-usage.ts`, puro; `ServiceStatusDto.usage`, só no dono — o portal não
-  recebe): o % é sobre o **limite aplicado** no container; sem limite, sobre a **capacidade da máquina** onde ele roda
+- **Uso dos containers** (OPE-211, `resource-usage.ts`, puro; `ServiceStatusDto.usage`, no dono e, desde a OPE-265, no
+  portal do cliente): o % é sobre o **limite aplicado** no container; sem limite, sobre a **capacidade da máquina** onde ele roda
   (`HostCapacityDto`). O detalhe da barra diz a base: "300 MiB de 1 GiB (limite)", "1,2 de 8 CPUs (servidor)" (visível na faixa "Uso do
   ambiente"; nos containers, no `title` da barra compacta).
   - **CPU**: `CPUPerc` do `docker stats` (até N×100%) sobre as CPUs do limite ou da máquina, limitado a 100%.
@@ -90,7 +90,7 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
     os `Mounts` do `inspect`; bind mount não entra), sobre o disco onde o Docker guarda os dados (`df` do
     `DockerRootDir`). Lento: `server/disk-usage.ts` guarda a leitura **por máquina no processo por 5 min**; a lista nunca
     espera (vencido, lê em segundo plano, uma por vez, e devolve a anterior; a primeira vez mostra "lendo…"). Ao
-    terminar publica `environments` com `change: "usage"` e a tela relê. Falha só registra no log e espera a validade.
+    terminar publica `environments` com `change: "usage"` e a tela relê (o portal também, OPE-265). Falha só registra no log e espera a validade.
     O `title` da barra mostra a hora da leitura.
   - Parado: CPU, RAM e swap "parado"; o disco continua em barra.
   - **Total do ambiente**: a soma; a base é a soma dos limites quando todos os containers (no ar) têm limite naquela
@@ -1063,12 +1063,64 @@ mesma validação, auditoria, Pusher e erros.
 - Item **Ambientes** no menu do portal (`clienteNav`), para **todos** os usuários do cliente; a página
   (`ClienteAmbientesPage`) lista os ambientes **no mesmo card do dono** (OPE-211, `PortalEnvironmentCard` com as peças de
   `components/card/`): estado ("No ar", "Parcial", "Parado", "Nunca implantado", "Implantando"), nome (sem link), slug,
-  ref e versão em execução (ou a implantada); os containers com serviço, situação e **portas** (link e copiar, com o
+  ref e versão em execução (ou a implantada); os containers com serviço (o nome do container no `title`, OPE-265),
+  situação, **portas** (link e copiar, com o
   endereço dos links configurado no servidor do ambiente, `PortalEnvironmentDto.portLinkHost`, ou o da página; num remoto
-  sem endereço configurado as portas ficam sem link, `portLinks: false`, e o host SSH nunca vai ao portal — OPE-242) e o selo com o **nome do servidor** (`serverName`, sem host, usuário nem dados de conexão),
-  sem CPU/RAM nem limites; no
-  rodapé, o último deploy (texto) e "N/M no ar". Admin: **Implantar** visível e Levantar/Reiniciar no menu ⋯. Skeleton
-  `EnvironmentCardSkeleton variant="portal"`. Atualiza a cada 15 s e em tempo real.
+  sem endereço configurado as portas ficam sem link, `portLinks: false`, e o host SSH nunca vai ao portal — OPE-242) e o selo com o **nome do servidor** (`serverName`, sem host, usuário nem dados de conexão).
+  Admin: **Implantar** visível e Levantar/Derrubar/Reiniciar no menu ⋯ (a ordem do dono). Atualiza a cada 15 s e em tempo real.
+- **Filtros** (OPE-265, D7): a mesma barra do dono (`EnvironmentsFiltersBar`, com as props `machineOptions`, `origins` e
+  `searchPlaceholder`; sem elas o dono não muda), com os valores na URL (`useUrlFilters`,
+  `PORTAL_ENVIRONMENT_FILTER_SCHEMA`) e a filtragem pura `filterPortalEnvironments` (`filters.ts`): E entre os filtros,
+  OU dentro de cada um. **Busca** ("Buscar por nome, serviço ou porta") no nome, slug, serviços, containers e ref, sem
+  acento nem maiúsculas, e termo numérico = porta exata dos containers; ela **não** alcança pasta, arquivo do compose,
+  projeto do compose nem as portas liberadas (fora do DTO do portal). **Máquina**: as opções saem da própria lista
+  (`portalMachineOptions`: os servidores pelo nome que o card mostra, em ordem alfabética, e o PC no fim), com os valores
+  `server:<nome>` e `pc` (`portalMachineOf`; o prefixo não confunde um servidor chamado "pc" com o PC, e o id do servidor
+  segue fora do portal; na URL cada valor vai codificado, `urlFilterCodecs.encodedStrings`, porque um nome de servidor pode ter
+  vírgula). **Situação**: a do dono. **Origem**: só Central, Gerenciado e Adotado (`PORTAL_ORIGINS`; a URL
+  recusa "Não gerenciado", que o portal não lista). Sem resultado com filtro ativo: "Nenhum ambiente com estes filtros"
+  com "Limpar filtros". A barra aparece também durante o carregamento, como no dono.
+- **Uso, logs e deploys no portal** (OPE-265, decisão do dono: "mostrar tudo" do card do dono que faça sentido ao
+  cliente), para **todos** os usuários do cliente (D1; só as ações seguem com o admin):
+  - **Recursos**: a coluna das quatro barras compactas por container e a faixa "Uso do ambiente" (`EnvironmentUsageSummary`,
+    com 1 container ou mais, como no dono), com a mesma base de cálculo (`resource-usage.ts`: o limite aplicado ou a
+    capacidade da máquina) e os mesmos textos ("Sem swap", "lendo…", "não lido", "parado"). O DTO leva por serviço o
+    `container`, o `usage` e os `limits` aplicados, e `usageContext` (`machine` onde roda e `capacity`, a do servidor do
+    ambiente, `view.snap[runOn].host`). A grade dos containers é uma só para os dois cards (`CONTAINER_GRID`, coluna
+    Recursos de 16rem), e o skeleton também (`EnvironmentCardSkeleton`, sem variante: faixa, barras por container e três
+    ações).
+  - **Logs** (`EnvironmentLogsButton`, o mesmo botão do dono): `POST /api/cliente/ambientes/[id]/logs`
+    (`readPortalEnvironmentLogs`: o vínculo, depois `runEnvironmentAction` com `logs`, as 200 últimas linhas). Bloqueio
+    pela regra do dono (`environmentLogsReason`) calculado no servidor em `logsBlockedReason` (`portalLogsReason`): deploy
+    em andamento, nunca implantado, e servidor ou PC indisponível no texto neutro `PORTAL_SERVER_UNAVAILABLE` (a troca de
+    servidor pendente não bloqueia, como no dono). A API responde 404 fora do vínculo, 409 `ENVIRONMENT_NOT_DEPLOYED`
+    nunca implantado, 409 `ENVIRONMENT_BUSY` com o último deploy `running` no banco (vale para um deploy de outro
+    processo ou à espera de retomada, que o `busy` do processo não vê), 409 neutro com o servidor ou o PC fora do ar e 502
+    neutro (`PORTAL_ACTION_FAILED`) na falha do comando, inclusive quando o `docker compose logs` sai com código diferente
+    de zero (`runEnvironmentAction` devolve o `exitCode` dos logs; o dono continua vendo a saída). A leitura do portal não
+    grava nada no host (`readOnlyLogs`: sem o `ensureComposeEnvFiles` que cria o arquivo de variáveis ausente, já que quem lê
+    pode não ser admin); faltando o arquivo, o compose falha e o portal responde o 502 neutro; o log do servidor leva só `{ id, clientId, userId }`, nunca a saída. Sem auditoria (como a leitura do dono).
+  - **Deploy** (D3: o modal completo, com o log ao vivo, ref @ commit e erro): a barra "Implantando" com **Ver log**
+    (`deployProgress`, pelo mesmo `withDeployProgress` do dono; sem o relógio da lista, usa o do navegador), o rodapé
+    com o último deploy clicável (`LastDeployButton`, o mesmo do dono) e o **Histórico de deploys** no menu ⋯ (para
+    todos). O modal (`DeployDialog`), o histórico (`DeployHistoryDialog`), o log (`DeployLog`) e o atalho "Logs do
+    ambiente" (`EnvironmentLogsLauncher`) são os do dono, com a fonte trocada pelo contexto `deploys-api.tsx`
+    (`EnvironmentDeploysApiProvider`; o padrão é o dono, `OWNER_DEPLOYS_API`; o portal injeta `portalDeploysApi`):
+    `GET /api/cliente/ambientes/[id]/deploys`, `GET /api/cliente/ambientes/deploys/[deployId]` e
+    `POST /api/cliente/ambientes/deploys/[deployId]/events` (NDJSON e `?snapshot=1`), em `server/portal-deploys.ts`: o
+    deploy precisa ser de um ambiente do cliente (`assertPortalDeploy`); id inválido, inexistente, de ambiente apagado
+    ou de outro cliente respondem o mesmo 404 `DEPLOY_NOT_FOUND`. O texto do log do deploy aparece como no dono. Com a
+    conexão do log ao vivo aberta, o acesso é conferido de novo (`openPortalDeployStream`, que recebe o ator inteiro): antes
+    de entregar cada trecho do stream (o `ping` também), o usuário é relido do banco (`clientActorStillValid`: ativo e ainda
+    no cliente; a pré-visualização do dono passa) e o cliente também, sem reaproveitar a conferência anterior, numa consulta
+    restrita ao ambiente do deploy e com projeção (`portalClientReaches`: a mesma regra de vínculo, sem carregar os
+    outros ambientes do cliente); repositório tirado do cliente, ambiente com outro repositório ou
+    cliente desativado, assim como o usuário tirado do cliente ou desativado, encerram a conexão sem entregar a linha. O retrato e o NDJSON vão por `fetch` (sem o
+    `x-client-id` do axios), então o caminho leva `?clientId=` para a pré-visualização do portal pelo dono. Como no
+    dono, os logs pedidos pelo modal ficam presos à abertura que os pediu: fechar, reabrir ou trocar o modal descarta a
+    resposta pendente.
+  - Chaves do TanStack Query do portal sob `portalEnvironmentsKey(clientId)` (lista em `…, "list"`, histórico e deploy):
+    o evento do canal do cliente relê tudo de uma vez.
 - **Vínculo** (OPE-264): o cliente vê os ambientes dos repositórios dele (`client.projectIds`), qualquer que seja a
   origem, conferido em **toda** requisição (`server/portal.ts`):
   - **central**: pela central (`AgenticCentral.projectId`), a fonte de verdade; um `projectId` enviado para a central é
@@ -1083,18 +1135,50 @@ mesma validação, auditoria, Pusher e erros.
     que ainda existem em `Project`;
   - ambiente sem vínculo ou de outro cliente nunca aparece e responde 404 nas ações, mesmo com o id em mãos.
 - **Ref**: `PortalEnvironmentDto.ref` é `null` no adotado e no gerenciado (sem ref): o card esconde o selo "ref" e a
-  confirmação de Implantar diz "O ambiente é reconstruído e publicado novamente…". A origem não vai ao portal.
-- **Visão reduzida** (`PortalEnvironmentDto`, `toPortalEnvironment`): sem variáveis, máquinas, portas liberadas do
-  ambiente, caminhos, nome dos containers, CPU/RAM, limites, commit, erro nem log do deploy. Por serviço vai só o estado,
-  a situação, a versão e as portas que ele escuta (`listen`, OPE-211, decisão do dono; o Agente Opex do portal também as
-  vê, por ler o mesmo DTO).
+  confirmação de Implantar diz "O ambiente é reconstruído e publicado novamente…". Da origem só vai o tipo
+  (`origin`: `central`, `managed` ou `adopted`, OPE-265, para o filtro Origem); os caminhos e dados dela não.
+- **Visão reduzida** (`PortalEnvironmentDto`, `toPortalEnvironment`): por serviço, o estado, a situação, a versão, as
+  portas que ele escuta (`listen`, OPE-211) e, desde a OPE-265 (decisão do dono, que mudou o critério escrito da tarefa
+  nos itens 5 e 6), o nome do container, o uso e os limites aplicados; o tipo da origem (`origin`); o `usageContext`, o `deployProgress`, o
+  `logsBlockedReason` e o último deploy completo (`PortalDeploySummaryDto`: ref, commit, erro, máquinas do build e da
+  execução). **Continua oculto**: variáveis (`envKeys` e valores), host/usuário/credencial SSH, campos de caminho e da
+  origem (`source.*`: pasta, arquivo do compose, central, projeto), portas liberadas do ambiente (`env.ports`),
+  `healthUrl`, os limites e ajustes salvos (`limits`, `composeOverrides`), os ids internos de servidor do deploy
+  (`serverId`, `fromServerId`, `originCleanup`) e os volumes sem dono (`unclaimedVolumes`, ação só do dono). O Agente
+  Opex do portal vê o mesmo DTO (`list_environments`).
 - **Ações só do admin do cliente** (`assertClientAdmin`, 403 para os demais): **Implantar** (a ref
-  salva, quando houver, sem trocar de ref nem de máquina), **Levantar** e **Reiniciar** — `POST
-  /api/cliente/ambientes/[id]/actions` `{ action: "deploy" | "up" | "restart" }`, chamando
+  salva, quando houver, sem trocar de ref nem de máquina), **Levantar**, **Derrubar** (OPE-265, D8: o `down` do dono,
+  que remove os containers e mantém os volumes; no PC os repasses das portas só saem depois de um down concluído, e um
+  down que falha responde erro, no dono e no portal) e **Reiniciar** — `POST
+  /api/cliente/ambientes/[id]/actions` `{ action: "deploy" | "up" | "down" | "restart" }`, chamando
   `runEnvironmentAction` do dono (no adotado, o deploy refaz o build da pasta, com `git pull --ff-only` quando
   ligado, como o redeploy do dono; no gerenciado, sobe a revisão vigente; mesma fila global do build, bloqueio de deploy em andamento,
-  auditoria `Ambiente` com o usuário do portal). Implantar e Reiniciar pedem confirmação; Levantar e
-  Reiniciar ficam bloqueados em ambiente nunca implantado; tudo bloqueia durante um deploy. Com o servidor sem
+  auditoria `Ambiente` com o usuário do portal). Implantar, Derrubar e Reiniciar pedem confirmação (no dono, Derrubar roda
+  direto; no portal ela tira o ambiente do ar até alguém levantar: "Derrubar {nome}?", "Os containers do ambiente são
+  removidos e ele fica fora do ar até ser levantado ou implantado de novo. Os dados (volumes) são mantidos."); Levantar,
+  Derrubar e Reiniciar ficam bloqueados em ambiente nunca implantado e respondem 409 `ENVIRONMENT_BUSY` com o último deploy
+  `running` no banco (um deploy de outro processo ou à espera de retomada, que o `busy` do processo não vê). A garantia
+  entre processos é a **reserva do ambiente no banco** (`server/action-lock.ts`, campo `Environment.actionLock`
+  `{ owner, kind, until, jobId, serverId, jobLocation }`, no dono e no portal): Levantar/Derrubar/Reiniciar reivindicam a
+  reserva com escrita condicional, só de preparação (sem job: se o processo cair antes do disparo, ela vence sozinha,
+  sem sondar o host), e releem com ela o deploy em andamento. Logo antes do disparo, o destino é fixado
+  (`pinServerRunner`), a identidade dele é lida nesse executor fixado (`readJobLocation`: hash de máquina, conta e
+  `$HOME`; sem ela, nada é disparado e responde 502) e o id do job destacado (`envaction-…`), o servidor e a identidade
+  vão juntos para a reserva numa gravação condicional pelo dono que exige a reserva de preparação ainda válida e sem job e
+  renova a validade (`recordLockJob`; vencida, nada é disparado e responde 409); o mesmo executor fixado dispara o job. A
+  tomada de uma reserva vencida só grava sobre o estado que leu (o mesmo dono, a mesma validade e o mesmo job ou nenhum):
+  um job preso entre a leitura e a gravação faz a tomada não casar. Seguram a reserva até saber o fim do comando.
+  Fim desconhecido **mantém** a reserva: a chamada falhou depois do disparo, ou o executor destacado marcou
+  `outcomeUnknown` (o início não foi confirmado porque o canal venceu sem resposta, o prazo do job venceu ou a pasta dele
+  sumiu). Vencida, ela só é tomada depois de o host confirmar que o job não roda mais, no mesmo destino do disparo
+  (`jobAliveAt`: o servidor salvo com outro usuário, `$HOME` ou máquina responde "vivo"; sem resposta, também); o deploy reivindica a mesma
+  reserva só enquanto cria o registro `running` e grava o `lastDeployId` (depois dele, o registro bloqueia as ações, e a
+  retomada segue o mesmo registro). Quem não consegue a reserva recebe 409 `ENVIRONMENT_BUSY` ("Há uma ação deste
+  ambiente em andamento…") e não executa; a liberação só apaga a reserva do próprio dono, uma falha ao liberar só vai
+  para o log (o deploy segue e o `busy` do processo é limpo normalmente) e a reserva sem job de um processo que morreu
+  vence sozinha (10 min na ação, acima do tempo máximo do comando; 2 min no início do deploy). Os logs só leem e não
+  reservam; o toast de
+  sucesso vem de `PORTAL_ACTION_SUCCESS` ("Ambiente derrubado" no Derrubar); tudo bloqueia durante um deploy. Com o servidor sem
   prontidão (OPE-241) as ações ficam paradas com um motivo neutro (`blockedReason`, "O servidor dos ambientes está
   indisponível no momento…", sem a chave nem a identidade) e a API responde 409 `ENVIRONMENT_SERVER_UNAVAILABLE`. Com o
   servidor trocado pelo dono e ainda não implantado (OPE-242), o motivo é "Há uma mudança de servidor pendente: o
@@ -1108,10 +1192,13 @@ mesma validação, auditoria, Pusher e erros.
   (`publishPortalEnvironment`: o repositório da central ou o `projectId`). Na exclusão, a central ou o `projectId` vêm do
   registro apagado; ao trocar o repositório no Editar, o de antes também é avisado (o ambiente some na hora do portal do
   cliente antigo). Ambiente sem vínculo não avisa ninguém, e o vínculo a um repositório removido do Opex (atual ou de
-  antes) também não, como no acesso. O portal invalida a lista (`usePortalEnvironmentsRealtime`).
+  antes) também não, como no acesso. O portal invalida as consultas dos ambientes (`usePortalEnvironmentsRealtime`).
+  A leitura do disco (`publishEnvironment(null, "usage")`, OPE-265) publica `{ id: null, change: "usage" }` nos canais
+  dos clientes ativos com algum ambiente vinculado (`publishPortalUsage`): o uso no card do cliente se atualiza sem
+  esperar os 15 s, e a lista nunca espera a leitura do disco.
 - **Agente Opex do portal**: grupo **Ambientes** (`client-tools/environments.ts`):
-  `list_environments` (todos) e `deploy_environment`*, `start_environment`, `restart_environment`*
-  (admin; * = destrutiva, pede confirmação), pelos mesmos serviços do portal.
+  `list_environments` (todos) e `deploy_environment`*, `start_environment`, `stop_environment`* (OPE-265, D9: a ação
+  `down`), `restart_environment`* (admin; * = destrutiva, pede confirmação), pelos mesmos serviços do portal.
 
 ## Código
 

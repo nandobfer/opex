@@ -16,6 +16,11 @@ export interface HostResult {
     truncated?: boolean
     /** Uma página da saída não pôde ser lida do OpenCode (mesmo repetindo): `output` traz só o que veio antes. */
     readError?: boolean
+    /**
+     * Job destacado com o fim desconhecido (OPE-265): o início não foi confirmado (prazo do canal sem resposta), o prazo do
+     * job venceu ou a pasta dele sumiu. O processo pode seguir no host; quem segura uma reserva por ele não a solta.
+     */
+    outcomeUnknown?: boolean
 }
 
 export interface HostRunOptions {

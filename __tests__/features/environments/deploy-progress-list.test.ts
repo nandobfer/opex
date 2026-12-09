@@ -114,9 +114,12 @@ describe('withDeployProgress', () => {
     expect(item!.deployProgress!.estimateMs).toBeNull()
   })
 
-  it('o portal do cliente não recebe o progresso', async () => {
+  it('OPE-265: o portal do cliente recebe o mesmo progresso (barra "Implantando"); sem deploy em andamento, null', async () => {
     mocks.estimate.mockResolvedValue({ estimateMs: 240_000, sampleSize: 5, initial: false })
     const [item] = await withDeployProgress([env()])
-    expect('deployProgress' in toPortalEnvironment(item!)).toBe(false)
+    expect(toPortalEnvironment(item!).deployProgress).toEqual(item!.deployProgress)
+    expect(toPortalEnvironment(item!).deployProgress!.estimateMs).toBe(240_000)
+    const [idle] = await withDeployProgress([env({ lastDeploy: deploy({ status: 'success' }) })])
+    expect(toPortalEnvironment(idle!).deployProgress).toBeNull()
   })
 })

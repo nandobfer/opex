@@ -1053,7 +1053,8 @@ describe('murais na execução (OPE-255)', () => {
     }
     const agent = seedAgent({ slug: 'mural-opencode', engine: 'opencode', opencode: { model: 'a/b', variant: null, agent: null, enabledMcps: [] } })
     const { runId } = await triggerRoutineRun(String(agent._id), { origin: 'manual' }, 'local')
-    await flush()
+    // Espera a execução terminar (não um tempo fixo): sob a carga do CI o motor ainda não tinha listado as ferramentas.
+    await waitFor(() => run(runId).status === 'completed')
     for (const name of ['list_murals', 'create_mural', 'read_mural_data', 'update_mural_data', 'write_mural_layout', 'edit_mural_layout', 'read_mural_errors']) expect(listed).toContain(name)
     expect(JSON.parse(results[0]!)).toMatchObject({ revisao: 7, valor: { colunas: [] } })
     expect(JSON.parse(results[1]!)).toEqual({ revisao: 8, aplicadas: 1 })

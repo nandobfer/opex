@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils"
 import { IntegrationConsole, type IntegrationConsoleHandle } from "@nandobfer/integracoes/react"
 import { clockSkewMs } from "../deploy-progress"
 import type { DeployStatus, DeployStreamEvent } from "../types"
+import { useEnvironmentDeploysApi } from "./deploys-api"
 import { DeployProgress, type DeployProgressMeta } from "./DeployProgress"
 
 /** Espera entre as tentativas de reconectar e o tempo máximo sem conseguir (o app pode estar reiniciando). */
@@ -36,6 +37,8 @@ export function DeployLog({ deployId, className, onFinished }: { deployId: strin
     // Início e estimativa do deploy em andamento (o `meta` chega de novo a cada conexão; o relógio segue o `startedAt`,
     // corrigido pela diferença para o relógio do servidor, medida de novo a cada `meta`).
     const [meta, setMeta] = useState<DeployProgressMeta | null>(null)
+    // Rota do log: a do dono ou, no portal do cliente, a dele (OPE-265).
+    const { eventsPath } = useEnvironmentDeploysApi()
 
     useEffect(() => {
         const controller = new AbortController()
@@ -48,7 +51,7 @@ export function DeployLog({ deployId, className, onFinished }: { deployId: strin
             let first = true
             let ended = false
             let failure: string | null = null
-            const path = `/api/environments/deploys/${encodeURIComponent(deployId)}/events`
+            const path = eventsPath(deployId)
             void fetchStreamJson<StreamSnapshot<DeployStreamEvent>>(snapshotUrl(withBasePath(path)), { signal: controller.signal, method: "POST" })
                 .then((snapshot) => {
                     if (controller.signal.aborted || !first) return
@@ -108,7 +111,7 @@ export function DeployLog({ deployId, className, onFinished }: { deployId: strin
             controller.abort()
             if (timer) clearTimeout(timer)
         }
-    }, [deployId])
+    }, [deployId, eventsPath])
 
     // Status final (inclusive a desistência por falta de conexão): avisa uma vez por valor.
     useEffect(() => {

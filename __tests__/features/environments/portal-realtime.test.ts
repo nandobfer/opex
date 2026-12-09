@@ -54,6 +54,7 @@ import { OrcamentoClient } from '@/lib/db/models/Orcamento'
 import { Project } from '@/lib/db/models/Project'
 import { adoptProject, updateEnvironment } from '@/features/environments/server/service'
 import { deleteEnvironment } from '@/features/environments/server/deploy'
+import { publishEnvironment } from '@/features/environments/server/settings'
 import type { EnvironmentInput } from '@/features/environments/schemas'
 
 type Store = { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
@@ -124,5 +125,23 @@ describe('tempo real do portal pela cadeia real (adotado)', () => {
     await adoptProject({ machine: 'server', serverId: null, projectName: 'casaludicamkt', name: 'Marketplace Casa Lúdica', slug: 'casaludica-mkt' }, 'local', runners())
     const call = run.mock.calls.find(([command]) => String(command).includes('remote get-url origin')) as unknown as [string, number, { quiet?: boolean }]
     expect(call[2]).toMatchObject({ quiet: true })
+  })
+})
+
+describe('OPE-265: a leitura do disco avisa o portal (o uso aparece no card do cliente)', () => {
+  it('publishEnvironment(null, "usage") chega aos canais dos clientes com ambiente vinculado, com payload mínimo', async () => {
+    await envs.create({ name: 'Marketplace Casa Lúdica', slug: 'casaludica-mkt', source: { kind: 'adopted', machine: 'server', workingDir: DIR, configFiles: [], projectName: 'casaludicamkt', git: true, pullOnRedeploy: false }, projectId: MKT })
+    await publishEnvironment(null, 'usage')
+    expect(mocks.publishAppEvent).toHaveBeenCalledWith('environments', { id: null, change: 'usage' })
+    expect(channelsOf(0)).toEqual([[`private-client-${boz}`], 'cliente-environments-updated', { id: null, change: 'usage' }])
+  })
+
+  it('outras mudanças sem id (configurações do servidor) não vão ao portal; sem ambiente vinculado, nada', async () => {
+    await envs.create({ name: 'Marketplace Casa Lúdica', slug: 'casaludica-mkt', source: { kind: 'adopted', machine: 'server', workingDir: DIR, configFiles: [], projectName: 'casaludicamkt', git: true, pullOnRedeploy: false }, projectId: MKT })
+    await publishEnvironment(null, 'settings')
+    expect(mocks.publishToChannels).not.toHaveBeenCalled()
+    envs.docs.length = 0
+    await publishEnvironment(null, 'usage')
+    expect(mocks.publishToChannels).not.toHaveBeenCalled()
   })
 })

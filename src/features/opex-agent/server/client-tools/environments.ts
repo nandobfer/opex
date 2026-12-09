@@ -5,7 +5,7 @@ import { requireClientActor } from "./helpers"
 
 /**
  * Ambientes no portal — espelham `/cliente/ambientes`: todos leem o estado dos ambientes dos
- * repositórios do cliente (central, adotado ou compose gerenciado, OPE-264); implantar (a ref salva, quando houver), levantar e reiniciar são do **admin** do cliente.
+ * repositórios do cliente (central, adotado ou compose gerenciado, OPE-264); implantar (a ref salva, quando houver), levantar, derrubar (OPE-265) e reiniciar são do **admin** do cliente.
  * Chamam os mesmos serviços da tela (vínculo revalidado, auditoria e tempo real iguais).
  */
 
@@ -54,6 +54,17 @@ export const clientEnvironmentTools = [
         input: z.object({ environment }),
         summarize: (input) => `Levantar o ambiente ${input.environment}`,
         execute: async (input, context) => act(input.environment, "up", context),
+    }),
+    defineTool({
+        name: "stop_environment",
+        group: "environments",
+        label: "Derrubar ambiente",
+        risk: "destructive",
+        adminOnly: true,
+        description: "Derruba o ambiente (remove os containers e mantém os volumes); fica fora do ar até levantar ou implantar de novo.",
+        input: z.object({ environment }),
+        summarize: (input) => `Derrubar o ambiente ${input.environment}`,
+        execute: async (input, context) => act(input.environment, "down", context),
     }),
     defineTool({
         name: "restart_environment",

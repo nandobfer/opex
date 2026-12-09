@@ -39,7 +39,10 @@ export async function runDetached(run: HostRunner, command: string, options: Det
     const pollMs = options.pollMs ?? 1_500
     const started = await run(detachedStartCommand(id, command, options.timeoutMs / 1000), 30_000, { redactedAs: `[job ${id}] ${options.redactedAs ?? command}`, retryOnLost: true })
     if (started.exitCode !== 0 || !started.output.includes("started")) {
-        return { exitCode: started.exitCode ?? 1, output: started.output || "Não foi possível iniciar o comando em segundo plano no host" }
+        // Recusa do host (código de saída) = não iniciou; sem código (o canal venceu sem resposta) ou sem a confirmação com
+        // código 0, o job pode ter iniciado: o fim fica desconhecido.
+        const unknown = started.exitCode === null || started.exitCode === 0
+        return { exitCode: started.exitCode ?? 1, output: started.output || "Não foi possível iniciar o comando em segundo plano no host", ...(unknown ? { outcomeUnknown: true } : {}) }
     }
     const decoder = new TextDecoder("utf-8")
     let offset = 0
@@ -63,7 +66,7 @@ export async function runDetached(run: HostRunner, command: string, options: Det
             if (Date.now() > deadline || (cancelledAt !== null && Date.now() > cancelledAt + CANCEL_GRACE_MS)) {
                 await cancel()
                 emit(decoder.decode())
-                return { exitCode: null, output: output.trim() }
+                return { exitCode: null, output: output.trim(), outcomeUnknown: true }
             }
             let poll
             try {
@@ -77,7 +80,7 @@ export async function runDetached(run: HostRunner, command: string, options: Det
             }
             if (poll.missing) {
                 emit(decoder.decode())
-                return { exitCode: null, output: `${output}\nO comando sumiu do host (pasta do job apagada ou host reiniciado)`.trim() }
+                return { exitCode: null, output: `${output}\nO comando sumiu do host (pasta do job apagada ou host reiniciado)`.trim(), outcomeUnknown: true }
             }
             if (poll.chunk.length) {
                 offset += poll.chunk.length

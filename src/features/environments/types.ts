@@ -21,7 +21,7 @@ export interface ServiceStatusDto {
     version: string | null
     /** Limites aplicados no container (`docker inspect`; `null` = não lidos). */
     limits: ResourceLimitsDto | null
-    /** Uso em números (OPE-211): CPU, RAM e swap do snapshot; disco da leitura a cada 5 min. Só no dono. */
+    /** Uso em números (OPE-211): CPU, RAM e swap do snapshot; disco da leitura a cada 5 min (também no portal, OPE-265). */
     usage: ContainerUsageDto
 }
 
@@ -397,10 +397,24 @@ export interface BuilderResultDto {
     message: string
 }
 
+/** Resumo de um deploy no portal (OPE-265): o do dono sem os ids internos de servidor nem os volumes sem dono (ação só do dono). */
+export type PortalDeploySummaryDto = Omit<EnvironmentDeploySummaryDto, "serverId" | "fromServerId" | "originCleanup" | "unclaimedVolumes">
+
+/** Cabeçalho do modal do deploy no portal (OPE-265). */
+export interface PortalDeployInfoDto {
+    deploy: PortalDeploySummaryDto
+    environmentId: string
+    environmentName: string
+}
+
+/** Um serviço no portal: o estado, as portas e (OPE-265) o container, o uso e os limites aplicados. */
+export type PortalServiceDto = Pick<ServiceStatusDto, "service" | "container" | "state" | "status" | "version" | "listen" | "limits" | "usage">
+
 /**
  * Ambiente visto no **portal do cliente** (os ambientes dos repositórios do cliente: o de central pela central, o
- * adotado e o de compose gerenciado pelo `projectId`, OPE-264). Sem variáveis, máquinas, caminhos, CPU/RAM, limites nem log: o estado e, por serviço, as
- * portas que ele escuta (OPE-211).
+ * adotado e o de compose gerenciado pelo `projectId`, OPE-264). Desde a OPE-265 leva o uso dos containers, o container
+ * e o deploy completo (decisão do dono); sem variáveis, caminhos, dados SSH, portas liberadas nem os limites e ajustes
+ * salvos.
  */
 export interface PortalEnvironmentDto {
     id: string
@@ -408,19 +422,27 @@ export interface PortalEnvironmentDto {
     slug: string
     /** Ref (branch/tag) que o ambiente implanta; `null` = sem ref (adotado ou compose gerenciado). */
     ref: string | null
+    /** Origem do ambiente (OPE-265, filtro Origem): só o tipo; os caminhos da origem continuam fora. */
+    origin: "central" | "managed" | "adopted"
     /** Nome do servidor onde o ambiente roda (OPE-242; sem host, usuário nem dados de conexão). */
     serverName: string
     health: "running" | "partial" | "stopped" | "never"
     /** Versão do código no ar (último deploy com sucesso). */
     deployedVersion: string | null
-    services: { service: string; state: string; status: string; version: string | null; listen: ContainerPortDto[] }[]
+    services: PortalServiceDto[]
+    /** Onde os containers rodam e a capacidade da máquina (base do % sem limite; OPE-265). */
+    usageContext: { machine: Machine; capacity: HostCapacityDto | null }
     /** Host dos links das portas (`null` = o endereço com que a tela foi aberta). */
     portLinkHost: string | null
     /** As portas viram link (OPE-242: `false` num servidor remoto sem endereço dos links configurado). */
     portLinks: boolean
-    lastDeploy: { status: DeployStatus; startedAt: string; finishedAt: string | null; durationMs: number | null; version: string | null } | null
+    lastDeploy: PortalDeploySummaryDto | null
+    /** Barra "Implantando" (OPE-265; `null` sem deploy em andamento). */
+    deployProgress: EnvironmentDeployProgressDto | null
     /** Há um deploy em andamento (as ações ficam bloqueadas). */
     deploying: boolean
     /** As ações estão paradas porque o servidor não está pronto (OPE-241; `null` = liberadas). */
     blockedReason: string | null
+    /** Motivo de os Logs estarem indisponíveis (OPE-265, a regra do dono com texto neutro; `null` = pode ler). */
+    logsBlockedReason: string | null
 }

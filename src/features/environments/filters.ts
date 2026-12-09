@@ -1,5 +1,5 @@
 import { urlFilterCodecs, type UrlFilterSchema } from "@/hooks/useUrlFilters"
-import type { EnvironmentDto, UnmanagedProjectDto } from "./types"
+import type { EnvironmentDto, PortalEnvironmentDto, UnmanagedProjectDto } from "./types"
 import { healthOf, type EnvironmentHealth } from "./view"
 
 /** Filtros da lista `/ambientes` (OPE-211, na URL). Módulo PURO, separado de qualquer schema da API. */
@@ -102,4 +102,59 @@ export function filterEnvironmentList(list: { items: readonly EnvironmentDto[]; 
         return matches(unmanagedSearchable(project), filters.q)
     })
     return { items, unmanaged }
+}
+
+/**
+ * Filtros da lista do portal do cliente (OPE-265, na URL): os quatro do dono sobre o que o DTO do portal leva. A busca
+ * não alcança pasta, arquivo do compose, projeto nem portas liberadas (fora do portal); a Máquina usa o nome do servidor
+ * (o id fica fora); a Origem não tem "Não gerenciado" (o portal não lista esses projetos).
+ */
+export const PORTAL_ORIGINS = ["central", "managed", "adopted"] as const satisfies readonly EnvironmentOrigin[]
+export type PortalEnvironmentOrigin = (typeof PORTAL_ORIGINS)[number]
+
+export interface PortalEnvironmentFilters {
+    q: string
+    /** `pc` ou `server:<nome do servidor>`. */
+    machines: string[]
+    healths: EnvironmentHealth[]
+    origins: PortalEnvironmentOrigin[]
+}
+
+export const DEFAULT_PORTAL_ENVIRONMENT_FILTERS: PortalEnvironmentFilters = { q: "", machines: [], healths: [], origins: [] }
+
+export const PORTAL_ENVIRONMENT_FILTER_SCHEMA: UrlFilterSchema<PortalEnvironmentFilters> = {
+    q: urlFilterCodecs.string(),
+    // O nome do servidor pode ter vírgula ("Produção, SP"): cada valor vai codificado na URL.
+    machines: urlFilterCodecs.encodedStrings(),
+    healths: urlFilterCodecs.strings<EnvironmentHealth>(ENVIRONMENT_HEALTHS),
+    origins: urlFilterCodecs.strings<PortalEnvironmentOrigin>(PORTAL_ORIGINS),
+}
+
+export const hasActivePortalFilters = (filters: PortalEnvironmentFilters) => Boolean(filters.q.trim() || filters.machines.length || filters.healths.length || filters.origins.length)
+
+type PortalFilterable = Pick<PortalEnvironmentDto, "name" | "slug" | "ref" | "origin" | "health" | "serverName" | "usageContext" | "services">
+
+/** Onde o ambiente roda, no vocabulário do filtro do portal (o prefixo evita confundir um servidor chamado "pc" com o PC). */
+export const portalMachineOf = (env: Pick<PortalFilterable, "serverName" | "usageContext">): string => (env.usageContext.machine === "pc" ? "pc" : `server:${env.serverName}`)
+
+/** Opções de Máquina do portal: os servidores presentes na lista (pelo nome) e o PC no fim. */
+export function portalMachineOptions(items: readonly Pick<PortalFilterable, "serverName" | "usageContext">[], pcLabel: string): { value: string; label: string }[] {
+    const servers = [...new Set(items.filter((env) => env.usageContext.machine !== "pc").map((env) => env.serverName))].sort((a, b) => a.localeCompare(b, "pt-BR"))
+    const options = servers.map((name) => ({ value: `server:${name}`, label: name }))
+    return items.some((env) => env.usageContext.machine === "pc") ? [...options, { value: "pc", label: pcLabel }] : options
+}
+
+const portalSearchable = (env: PortalFilterable): Searchable => ({
+    texts: [env.name, env.slug, env.ref ?? "", ...env.services.map((item) => item.service), ...env.services.map((item) => item.container)],
+    ports: env.services.flatMap((item) => (item.listen ?? []).flatMap((port) => (port.published ? [port.container, port.published] : [port.container]))),
+})
+
+/** Busca, máquina, situação e origem na lista do portal: E entre os filtros, OU dentro de cada um. */
+export function filterPortalEnvironments<T extends PortalFilterable>(items: readonly T[], filters: PortalEnvironmentFilters): T[] {
+    return items.filter((env) => {
+        if (filters.origins.length && !filters.origins.includes(env.origin)) return false
+        if (filters.machines.length && !filters.machines.includes(portalMachineOf(env))) return false
+        if (filters.healths.length && !filters.healths.includes(env.health)) return false
+        return matches(portalSearchable(env), filters.q)
+    })
 }

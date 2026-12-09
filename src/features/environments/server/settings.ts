@@ -38,6 +38,16 @@ export type EnvironmentChange = "created" | "updated" | "deleted" | "deploy" | "
  */
 export async function publishEnvironment(id: string | null, change: EnvironmentChange, options: { centralId?: string | null; projectIds?: (string | null)[]; serverId?: string | null } = {}): Promise<void> {
     await publishAppEvent(ENVIRONMENTS_EVENT, { id, change, ...(options.serverId ? { serverId: options.serverId } : {}) })
+    // Leitura do disco (OPE-265): o portal também mostra o uso, então os clientes com ambientes vinculados releem.
+    if (!id && change === "usage") {
+        try {
+            const { publishPortalUsage } = await import("./portal")
+            await publishPortalUsage()
+        } catch (error) {
+            envLog.warn({ err: error }, "[environments] Falha ao avisar o portal do cliente do uso")
+        }
+        return
+    }
     if (!id || change === "settings" || change === "builder") return
     try {
         const { publishPortalEnvironment } = await import("./portal")

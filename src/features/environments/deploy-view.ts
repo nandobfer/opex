@@ -3,7 +3,7 @@
  */
 import { format } from "date-fns"
 import { ptBR } from "date-fns/locale"
-import type { DeployKind, EnvironmentDeploySummaryDto } from "./types"
+import type { DeployKind, EnvironmentDeploySummaryDto, PortalDeploySummaryDto } from "./types"
 import { placementLabel } from "./view"
 
 /** Id de deploy aceito pelo modal (ObjectId): qualquer outra coisa vinda de um link vira "Deploy não encontrado" sem requisição. */
@@ -21,13 +21,13 @@ export function deployRefText(deploy: Pick<EnvironmentDeploySummaryDto, "ref" | 
 }
 
 /** Linha abaixo do título: onde (build → execução), ref @ commit e o início. */
-export function deployDescription(deploy: EnvironmentDeploySummaryDto): string {
+export function deployDescription(deploy: PortalDeploySummaryDto): string {
     const started = `iniciado em ${format(new Date(deploy.startedAt), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })}`
     return [placementLabel(deploy.buildOn, deploy.runOn), deployRefText(deploy), started].filter(Boolean).join(" · ")
 }
 
 /** Resultado de um deploy concluído com sucesso: "Implantado · v1.2.3 · main @ abc12345"; `null` fora do sucesso. */
-export function deployResultText(deploy: EnvironmentDeploySummaryDto): string | null {
+export function deployResultText(deploy: PortalDeploySummaryDto): string | null {
     if (deploy.status !== "success") return null
     const head = deploy.kind === "move" ? "Movido e implantado" : deploy.kind === "delete" ? "Removido" : "Implantado"
     return [head, deploy.version ? `v${deploy.version}` : null, deployRefText(deploy)].filter(Boolean).join(" · ")

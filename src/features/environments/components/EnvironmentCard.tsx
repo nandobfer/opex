@@ -2,11 +2,8 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
-import { formatDistanceToNow } from "date-fns"
-import { ptBR } from "date-fns/locale"
-import { ArrowRightLeft, CheckCircle2, FileCode, FileText, History, Loader2, Pencil, Play, RefreshCw, RotateCcw, Square, Trash2, XCircle } from "lucide-react"
+import { ArrowRightLeft, FileCode, History, Pencil, Play, RefreshCw, RotateCcw, Square, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { ItemNameLink } from "@/components/list/ItemNameLink"
 import { environmentEditPath } from "../constants"
 import { useEnvironmentAction } from "../hooks/useEnvironments"
@@ -16,6 +13,8 @@ import { ContainerList } from "./card/ContainerList"
 import { EnvironmentActionsMenu, type EnvironmentMenuAction } from "./card/EnvironmentActionsMenu"
 import { EnvironmentCardFrame } from "./card/EnvironmentCardFrame"
 import { EnvironmentDeployProgress, listDeployMeta } from "./card/EnvironmentDeployProgress"
+import { EnvironmentLogsButton } from "./card/EnvironmentLogsButton"
+import { LastDeployButton } from "./card/LastDeployButton"
 import { EnvironmentStateDot } from "./card/EnvironmentStateDot"
 import { EnvironmentUsageSummary } from "./card/EnvironmentUsageSummary"
 import { PendingDeployNotice } from "./card/PendingDeployNotice"
@@ -35,29 +34,6 @@ export interface ListClock {
 }
 
 const SOURCE_LABEL = (env: EnvironmentDto) => (env.source.kind === "central" ? "Central" : env.source.kind === "managed" ? `Gerenciado v${env.source.composeVersion}` : env.source.git ? "Adotado" : "Adotado (sem git)")
-
-const LAST_DEPLOY = {
-    success: { icon: CheckCircle2, text: "ok", className: "text-success" },
-    failed: { icon: XCircle, text: "com falha", className: "text-destructive" },
-    running: { icon: Loader2, text: "em andamento", className: "animate-spin text-primary" },
-} as const
-
-function LastDeploy({ env, onOpen }: { env: EnvironmentDto; onOpen: (deployId: string) => void }) {
-    const last = env.lastDeploy
-    if (!last) return <span>Nenhum deploy ainda</span>
-    const status = LAST_DEPLOY[last.status]
-    const Icon = status.icon
-    return (
-        <button type="button" onClick={() => onOpen(last.id)} className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-left underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <Icon className={`h-3.5 w-3.5 shrink-0 ${status.className}`} aria-hidden />
-            <span className="truncate">
-                Último deploy {status.text} {formatDistanceToNow(new Date(last.startedAt), { addSuffix: true, locale: ptBR })}
-                {last.ref ? ` · ${last.ref}` : ""}
-                {last.commit ? ` @ ${last.commit.slice(0, 8)}` : ""}
-            </span>
-        </button>
-    )
-}
 
 /** Card de um ambiente na lista do dono: estado, containers com as portas, último deploy e as ações (OPE-211). */
 export function EnvironmentCard({
@@ -146,9 +122,7 @@ export function EnvironmentCard({
                     <>
                         {action.isPending && <RefreshCw className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Executando" />}
                         <DeployMenu env={env} disabled={busy || Boolean(blocked)} reason={blocked} onDeploy={deploy} />
-                        <Button type="button" variant="outline" size="sm" className="gap-1.5" disabled={busy || Boolean(hostReason)} title={hostReason ?? "Últimas linhas dos logs"} onClick={() => run({ action: "logs" })}>
-                            <FileText className="h-4 w-4" aria-hidden /> Logs
-                        </Button>
+                        <EnvironmentLogsButton reason={hostReason} busy={busy} onClick={() => run({ action: "logs" })} />
                         <EnvironmentActionsMenu name={env.name} actions={actions} />
                     </>
                 }
@@ -163,12 +137,12 @@ export function EnvironmentCard({
                 containers={
                     <>
                         <EnvironmentUsageSummary services={env.services} context={{ machine: runOn, capacity }} />
-                        <ContainerList items={env.services} host={linkHost} variant="owner" usage={{ machine: runOn, capacity }} emptyText={env.deployedOn ? "Nenhum container encontrado: faça Levantar ou um novo deploy." : "Nunca implantado: faça o deploy para subir os containers."} />
+                        <ContainerList items={env.services} host={linkHost} usage={{ machine: runOn, capacity }} emptyText={env.deployedOn ? "Nenhum container encontrado: faça Levantar ou um novo deploy." : "Nunca implantado: faça o deploy para subir os containers."} />
                     </>
                 }
                 footer={
                     <>
-                        <LastDeploy env={env} onOpen={openDeploy} />
+                        <LastDeployButton deploy={env.lastDeploy} onOpen={openDeploy} />
                         <span className="flex flex-wrap gap-x-3">
                             {runOn === "pc" && env.ports.length ? <span title="Repassadas do PC para o servidor">Portas liberadas: {env.ports.join(", ")}</span> : null}
                             {running ? <span>{running}</span> : null}

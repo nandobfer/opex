@@ -159,19 +159,28 @@ export async function remoteBuildJob(run: HostRunner, jobId: string): Promise<Le
     // A conta (`id -un`) só vai para o diagnóstico de uma fila presa: diz com qual conta conferir o job.
     const identity = await run(`${JOB_LOCATION} && id -un`, 30_000, { quiet: true, retryOnLost: true })
     const [hash, account] = identity.exitCode === 0 ? identity.output.trim().split("\n").map((line) => line.trim()) : []
-    const jobLocation = /^([a-f0-9]{64})\s+-$/.exec(hash ?? "")?.[1] ?? null
+    const jobLocation = parseJobLocation(hash)
     const jobAccount = account && /^[A-Za-z0-9._-]{1,64}$/.test(account) ? account : null
-    return {
-        jobId,
-        jobLocation,
-        jobAccount,
-        isJobAlive: async (id) => {
-            // Confere no mesmo shell que consulta o job, inclusive se o HOME mudou desde a entrada na fila.
-            const probe = `location=$(${JOB_LOCATION}) && [ "\${location%% *}" = '${jobLocation}' ] && { ${detachedAliveCommand(id)}; }`
-            const result = await run(probe, 30_000, { quiet: true, retryOnLost: true })
-            return result.exitCode !== 0 || result.output.trim() !== "gone"
-        },
-    }
+    return { jobId, jobLocation, jobAccount, isJobAlive: (id) => jobAliveAt(run, id, jobLocation) }
+}
+
+const parseJobLocation = (line: string | undefined): string | null => /^([a-f0-9]{64})\s+-$/.exec(line ?? "")?.[1] ?? null
+
+/** Identidade do local dos jobs (máquina, conta e `$HOME`, em hash) no destino do executor; `null` = não lida. */
+export async function readJobLocation(run: HostRunner): Promise<string | null> {
+    const identity = await run(JOB_LOCATION, 30_000, { quiet: true, retryOnLost: true })
+    return identity.exitCode === 0 ? parseJobLocation(identity.output.trim().split("\n")[0]?.trim()) : null
+}
+
+/**
+ * O job ainda roda? Confere no mesmo shell que o local dos jobs é o do disparo (`jobLocation`): outro destino (servidor
+ * salvo com outro usuário, outro `$HOME` ou outra máquina) ou sem a identidade gravada responde "vivo" (desconhecido).
+ */
+export async function jobAliveAt(run: HostRunner, jobId: string, jobLocation: string | null): Promise<boolean> {
+    if (!jobLocation) return true
+    const probe = `location=$(${JOB_LOCATION}) && [ "\${location%% *}" = '${jobLocation}' ] && { ${detachedAliveCommand(jobId)}; }`
+    const result = await run(probe, 30_000, { quiet: true, retryOnLost: true })
+    return result.exitCode !== 0 || result.output.trim() !== "gone"
 }
 
 /** Mensagem do servidor sem prontidão (409), com o nome dele. */

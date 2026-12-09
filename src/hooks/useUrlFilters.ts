@@ -40,6 +40,28 @@ export const urlFilterCodecs = {
         }
     },
 
+    /**
+     * Lista de textos livres que podem ter vírgula (ex.: o nome de um servidor, OPE-265): cada valor vai codificado antes
+     * de juntar por vírgula, e a leitura decodifica cada um (um pedaço malformado é descartado).
+     */
+    encodedStrings(): UrlFilterCodec<string[]> {
+        return {
+            parse: (raw, fallback) => {
+                if (raw === null) return fallback
+                if (!raw) return []
+                return raw.split(",").flatMap((value) => {
+                    try {
+                        const decoded = decodeURIComponent(value)
+                        return decoded ? [decoded] : []
+                    } catch {
+                        return []
+                    }
+                })
+            },
+            serialize: (value) => value.map(encodeURIComponent).join(","),
+        }
+    },
+
     /** Liga/desliga: só `true` vai para a URL; ausente ou outro valor é o padrão. */
     boolean(): UrlFilterCodec<boolean> {
         return {

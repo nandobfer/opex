@@ -263,9 +263,6 @@ describe('card do ambiente (dono)', () => {
     expect(skeleton.children[0]!.querySelectorAll('[data-skeleton-usage-summary]')).toHaveLength(1)
     // 4 da faixa + 4 por container.
     expect(skeleton.children[0]!.querySelectorAll('[data-skeleton-usage-bar]')).toHaveLength(4 + 3 * 4)
-    cleanup()
-    render(<EnvironmentCardSkeleton variant="portal" cards={1} />)
-    expect(document.querySelectorAll('[data-skeleton-usage-bar]')).toHaveLength(0)
   })
 
   it('skeleton: as barras de cada container ficam na grade compacta da coluna Recursos (OPE-218)', () => {
@@ -281,8 +278,8 @@ describe('card do ambiente (dono)', () => {
   it('coluna Recursos: as 4 barras compactas na mesma linha, coluna de 16rem (OPE-218)', () => {
     render(<EnvironmentCard env={env()} pcAvailable linkHost="h" capacity={HOST} onIntent={vi.fn()} />)
     const app = document.querySelector('[data-service="app"]') as HTMLElement
-    expect(app.className).toContain(CONTAINER_GRID.owner)
-    expect(CONTAINER_GRID.owner).toContain('_16rem]')
+    expect(app.className).toContain(CONTAINER_GRID)
+    expect(CONTAINER_GRID).toContain('_16rem]')
     const cells = Array.from(app.querySelectorAll('[data-usage-metric]'))
     expect(cells).toHaveLength(4)
     const grid = cells[0]!.parentElement!
@@ -346,36 +343,96 @@ describe('card do ambiente (portal)', () => {
     ref: 'main',
     health: 'running',
     deployedVersion: '1.43.0',
-    services: [{ service: 'app', state: 'running', status: 'Up 3 hours', version: '1.44.0', listen: [port()] }],
+    services: [{ service: 'app', container: 'loja-app-1', state: 'running', status: 'Up 3 hours', version: '1.44.0', listen: [port()], limits: { memoryGb: 1, swapGb: 0, cpus: 2 }, usage: { cpuPercent: 50, memoryBytes: 512 * 1024 ** 2, swapBytes: null, diskBytes: GIB, volumes: [], diskCheckedAt: '2026-11-28T10:00:00.000Z' } }],
+    usageContext: { machine: 'server', capacity: HOST },
     portLinkHost: null,
-    lastDeploy: { status: 'success', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 1000, version: '1.44.0' },
+    portLinks: true,
+    serverName: 'Agência Boz',
+    lastDeploy: { id: 'd7', kind: 'deploy', status: 'success', ref: 'main', commit: 'abcdef1234567', buildOn: 'server', runOn: 'server', error: null, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 1000, version: '1.44.0', skipBuild: false, resumed: false, composeVersion: null },
+    deployProgress: null,
     deploying: false,
+    blockedReason: null,
+    logsBlockedReason: null,
     ...overrides,
   })
 
-  it('containers com as portas, sem CPU/RAM; Implantar só para admin, Levantar e Reiniciar no menu', () => {
-    const onAction = vi.fn()
-    render(<PortalEnvironmentCard env={portalEnv()} isAdmin pending={false} linkHost="cliente.example" onAction={onAction} />)
+  it('containers com as portas; Implantar só para admin, Levantar e Reiniciar no menu', () => {
+    const onIntent = vi.fn()
+    render(<PortalEnvironmentCard env={portalEnv()} isAdmin pending={false} linkHost="cliente.example" onIntent={onIntent} />)
     expect(screen.getByRole('link', { name: 'Abrir http://cliente.example:4100' })).toBeTruthy()
-    expect(document.body.textContent).not.toContain('CPU')
     expect(screen.getByText('ref main')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Implantar/ }))
-    expect(onAction).toHaveBeenCalledWith('deploy')
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'action', action: 'deploy' })
     openMenu()
     fireEvent.click(menuItem('Reiniciar'))
-    expect(onAction).toHaveBeenCalledWith('restart')
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'action', action: 'restart' })
     cleanup()
-    render(<PortalEnvironmentCard env={portalEnv()} isAdmin={false} pending={false} linkHost="h" onAction={vi.fn()} />)
+    render(<PortalEnvironmentCard env={portalEnv()} isAdmin={false} pending={false} linkHost="h" onIntent={vi.fn()} />)
     expect(screen.queryByRole('button', { name: /Implantar/ })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Mais ações/ })).toBeNull()
     expect(screen.getByText('3000/tcp')).toBeTruthy()
   })
 
   it('nunca implantado: Levantar e Reiniciar desligados com o motivo', () => {
-    render(<PortalEnvironmentCard env={portalEnv({ health: 'never', services: [], lastDeploy: null })} isAdmin pending={false} linkHost="h" onAction={vi.fn()} />)
+    render(<PortalEnvironmentCard env={portalEnv({ health: 'never', services: [], lastDeploy: null, logsBlockedReason: 'O ambiente ainda não foi implantado' })} isAdmin pending={false} linkHost="h" onIntent={vi.fn()} />)
     expect(screen.getByText('Nunca implantado.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Logs/ }).getAttribute('title')).toBe('O ambiente ainda não foi implantado')
     openMenu()
     expect(menuItem('Levantar').getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('OPE-265: as 4 barras por container e a faixa "Uso do ambiente", com o usado/total da mesma base do dono', () => {
+    render(<PortalEnvironmentCard env={portalEnv()} isAdmin={false} pending={false} linkHost="h" onIntent={vi.fn()} />)
+    const app = document.querySelector('[data-service="app"]') as HTMLElement
+    expect(app.className).toContain(CONTAINER_GRID)
+    expect(within(app).getAllByRole('progressbar')).toHaveLength(3)
+    const memory = app.querySelector('[data-usage-metric="memory"]') as HTMLElement
+    expect(memory.getAttribute('title')).toBe('512 MiB de 1 GiB (limite)')
+    expect(memory.querySelector('[role="progressbar"]')!.getAttribute('aria-label')).toContain('512 MiB de 1 GiB (limite)')
+    expect(app.querySelector('[data-usage-metric="cpu"]')!.getAttribute('title')).toBe('0,5 de 2 CPUs (limite)')
+    expect(app.querySelector('[data-usage-metric="swap"]')!.textContent).toContain('Sem swap')
+    expect(app.querySelector('[data-usage-metric="disk"]')!.getAttribute('title')).toContain('1 GiB de 100 GiB (servidor)')
+    const summary = screen.getByTestId('environment-usage-summary')
+    expect(summary.querySelector('[data-usage-metric="memory"]')!.textContent).toContain('512 MiB de 1 GiB (limite)')
+    // O nome do container no title da linha (decisão do dono, OPE-265).
+    expect(within(app).getByText('app').closest('[title]')!.getAttribute('title')).toBe('loja-app-1')
+  })
+
+  it('OPE-265: "lendo…" e container parado como texto', () => {
+    const reading = { ...portalEnv().services[0]!, usage: { cpuPercent: 1, memoryBytes: GIB, swapBytes: null, diskBytes: null, volumes: [], diskCheckedAt: null } }
+    const stopped = { ...portalEnv().services[0]!, service: 'worker', container: 'loja-worker-1', state: 'exited', status: 'Exited (0)', listen: [] }
+    render(<PortalEnvironmentCard env={portalEnv({ services: [reading, stopped] })} isAdmin={false} pending={false} linkHost="h" onIntent={vi.fn()} />)
+    expect(document.querySelector('[data-service="app"] [data-usage-metric="disk"]')!.textContent).toContain('lendo…')
+    expect(document.querySelector('[data-service="worker"] [data-usage-metric="cpu"]')!.textContent).toContain('parado')
+  })
+
+  it('OPE-265: Logs para todos (bloqueado com o motivo do servidor); histórico no menu para o usuário comum, sem Levantar e Reiniciar', () => {
+    const onIntent = vi.fn()
+    render(<PortalEnvironmentCard env={portalEnv()} isAdmin={false} pending={false} linkHost="h" onIntent={onIntent} />)
+    fireEvent.click(screen.getByRole('button', { name: /Logs/ }))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'logs' })
+    openMenu()
+    expect(screen.queryByRole('menuitem', { name: /Levantar/ })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /Reiniciar/ })).toBeNull()
+    fireEvent.click(menuItem('Histórico de deploys'))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'history' })
+    cleanup()
+    render(<PortalEnvironmentCard env={portalEnv({ logsBlockedReason: 'Há um deploy em andamento' })} isAdmin pending={false} linkHost="h" onIntent={vi.fn()} />)
+    const logs = screen.getByRole('button', { name: /Logs/ })
+    expect(logs.hasAttribute('disabled')).toBe(true)
+    expect(logs.getAttribute('title')).toBe('Há um deploy em andamento')
+  })
+
+  it('OPE-265: último deploy (ref @ commit) abre o modal; deploy em andamento mostra a barra com o Ver log', () => {
+    const onIntent = vi.fn()
+    render(<PortalEnvironmentCard env={portalEnv()} isAdmin={false} pending={false} linkHost="h" onIntent={onIntent} />)
+    fireEvent.click(screen.getByRole('button', { name: /Último deploy ok .* main @ abcdef12/ }))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'open-deploy', deployId: 'd7' })
+    cleanup()
+    const startedAt = new Date().toISOString()
+    render(<PortalEnvironmentCard env={portalEnv({ deploying: true, deployProgress: { deployId: 'd8', startedAt, estimateMs: 60000, sampleSize: 2, initial: false } })} isAdmin={false} pending={false} linkHost="h" onIntent={onIntent} />)
+    expect(screen.getByTestId('environment-deploy-progress')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Ver log/ }))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'open-deploy', deployId: 'd8' })
   })
 })
 

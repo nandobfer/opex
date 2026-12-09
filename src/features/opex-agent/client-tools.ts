@@ -69,6 +69,7 @@ export const OPEX_CLIENT_TOOLS: readonly OpexClientToolMeta[] = [
     { name: "list_environments", group: "environments", label: "Listar ambientes", hint: "Estado, ref, versão e último deploy dos ambientes do cliente", risk: "read" },
     { name: "deploy_environment", group: "environments", label: "Implantar ambiente", hint: "Implanta a ref salva do ambiente", risk: "destructive", adminOnly: true },
     { name: "start_environment", group: "environments", label: "Levantar ambiente", hint: "Sobe os serviços de um ambiente parado", risk: "write", adminOnly: true },
+    { name: "stop_environment", group: "environments", label: "Derrubar ambiente", hint: "Remove os containers do ambiente (os volumes ficam)", risk: "destructive", adminOnly: true },
     { name: "restart_environment", group: "environments", label: "Reiniciar ambiente", hint: "Reinicia os serviços do ambiente", risk: "destructive", adminOnly: true },
     { name: "get_finance", group: "finance", label: "Financeiro", hint: "Faturamento e horas por repositório no período", risk: "read", adminOnly: true },
     { name: "get_service", group: "finance", label: "Ler serviço", hint: "Detalhe de um serviço faturado", risk: "read", adminOnly: true },

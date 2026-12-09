@@ -75,6 +75,8 @@ function host(name: string, options: { fail?: string; owners?: string[]; mounted
     if (command.includes('config --no-env-resolution --no-interpolate')) return { exitCode: 0, output: JSON.stringify({ services: { app: {} } }) }
     if (command.includes('rev-parse --verify')) return { exitCode: 0, output: SHA }
     if (command.includes('rev-parse --short=12')) return { exitCode: 0, output: 'abc123def456' }
+    // Identidade do local dos jobs (OPE-265): a reserva de uma ação grava antes do disparo.
+    if (command.startsWith('machine=$(cat /etc/machine-id)')) return { exitCode: 0, output: `${'a'.repeat(64)}  -` }
     if (command.includes('config --format json')) return { exitCode: 0, output: CONFIG }
     if (command.includes('docker image inspect')) return { exitCode: 0, output: 'missing' }
     if (command.includes('package.json')) return { exitCode: 0, output: '{"version":"1.0.0"}' }
@@ -537,8 +539,19 @@ describe('OPE-242, revisão: origem pendente, confirmação e projeto homônimo'
     const id = await deployedOnOpex()
     envs.docs[0]!.ownedVolumes = [{ server: 'opex', name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }]
     opex = host('opex', { mounted: ['loja_db 2025-01-01T00:00:00Z'] })
-    const spy = vi.spyOn(Environment as unknown as { updateOne: (...args: unknown[]) => Promise<unknown> }, 'updateOne').mockRejectedValueOnce(new Error('o processo caiu'))
+    const model = Environment as unknown as { updateOne: (...args: unknown[]) => Promise<unknown> }
+    const original = model.updateOne.bind(model)
+    // A gravação dos volumes falha; a reserva do ambiente (OPE-265, `actionLock`) segue normal.
+    let failed = false
+    const spy = vi.spyOn(model, 'updateOne').mockImplementation(async (...args: unknown[]) => {
+      if (!failed && !JSON.stringify(args[1] ?? {}).includes('actionLock')) {
+        failed = true
+        throw new Error('o processo caiu')
+      }
+      return original(...args)
+    })
     await expect(runEnvironmentAction(id, { action: 'down' }, 'local', runners())).rejects.toMatchObject({ status: 502 })
+    expect(failed).toBe(true)
     spy.mockRestore()
     expect(envs.docs[0]!.ownedVolumes).toEqual([{ server: 'opex', name: 'loja_db', createdAt: '2025-01-01T00:00:00Z' }])
     expect(opex.commands().some((command) => command.includes(' down --remove-orphans'))).toBe(false)

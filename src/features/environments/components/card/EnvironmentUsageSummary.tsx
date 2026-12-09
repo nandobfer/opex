@@ -7,8 +7,8 @@ import type { UsageContext } from "./ContainerList"
 import { ENV_USAGE_GRID_CLASS, ENV_USAGE_SUMMARY_CLASS } from "./environment-card-layout"
 import { usageBarsItems } from "./usage-items"
 
-/** Faixa "Uso do ambiente" do card do dono: a soma dos containers (só com containers). */
-export function EnvironmentUsageSummary({ services, context }: { services: ServiceStatusDto[]; context: UsageContext }) {
+/** Faixa "Uso do ambiente" do card (dono e portal, OPE-265): a soma dos containers (só com containers). */
+export function EnvironmentUsageSummary({ services, context }: { services: Pick<ServiceStatusDto, "state" | "usage" | "limits">[]; context: UsageContext }) {
     if (!services.length) return null
     const inputs = services.map((item) => ({ running: item.state === "running", usage: item.usage ?? EMPTY_USAGE, limits: item.limits }))
     const set = environmentUsage(inputs, context.capacity)
