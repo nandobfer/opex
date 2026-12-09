@@ -57,11 +57,16 @@ export function hostJobProbe(runnerFor: (serverId: string | null) => HostRunner)
 
 /**
  * Prende o job à reserva deste dono, imediatamente antes do disparo: id, servidor e identidade do destino juntos, numa
- * gravação condicional. Até aqui a reserva é só de preparação (sem job) e vence sozinha se o processo cair no meio.
+ * gravação condicional que exige a reserva de preparação **ainda válida** e sem job, e renova a validade. Até aqui a
+ * reserva é só de preparação e vence sozinha se o processo cair no meio; vencida (outro pode estar tomando-a), o job não
+ * é preso e nada deve ser disparado (`false`).
  */
-export async function recordLockJob(id: string, owner: string, job: EnvironmentLockJob & { jobLocation: string }): Promise<void> {
-    const result = await Environment.updateOne({ _id: id, "actionLock.owner": owner }, { $set: { "actionLock.jobId": job.jobId, "actionLock.serverId": job.serverId, "actionLock.jobLocation": job.jobLocation } })
-    if (result.matchedCount === 0) throw new Error("A reserva do ambiente não é mais desta ação")
+export async function recordLockJob(id: string, owner: string, job: EnvironmentLockJob & { jobLocation: string }, now = new Date()): Promise<boolean> {
+    const result = await Environment.updateOne(
+        { _id: id, "actionLock.owner": owner, "actionLock.until": { $gte: now }, "actionLock.jobId": null },
+        { $set: { "actionLock.jobId": job.jobId, "actionLock.serverId": job.serverId, "actionLock.jobLocation": job.jobLocation, "actionLock.until": new Date(now.getTime() + ENVIRONMENT_LOCK_TTL_MS.action) } },
+    )
+    return result.matchedCount > 0
 }
 
 /** Reivindica a reserva do ambiente; devolve o dono (para liberar) ou `null` quando outro já a tem. */
@@ -78,7 +83,9 @@ export async function claimEnvironmentLock(id: string, kind: EnvironmentLockKind
         const alive = options.isJobAlive ? await options.isJobAlive({ jobId: current.jobId, serverId: current.serverId ?? null, jobLocation: current.jobLocation ?? null }) : true
         if (alive) return null
     }
-    const taken = await Environment.updateOne({ _id: id, "actionLock.owner": current.owner }, { $set: { actionLock: lock } })
+    // A tomada só vale sobre o estado lido: o mesmo dono, a mesma validade e o mesmo job (ou nenhum). Um job preso no meio
+    // (`recordLockJob` renova a validade e grava o id) faz a gravação não casar, e a reserva continua com ele.
+    const taken = await Environment.updateOne({ _id: id, "actionLock.owner": current.owner, "actionLock.until": new Date(current.until), "actionLock.jobId": current.jobId ?? null }, { $set: { actionLock: lock } })
     return taken.matchedCount > 0 ? owner : null
 }
 

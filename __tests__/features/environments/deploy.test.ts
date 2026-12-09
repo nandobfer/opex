@@ -1203,6 +1203,63 @@ describe('OPE-265 (revisão da v2, F3): reserva entre processos das ações no h
     await expect(pending).rejects.toThrow('processo encerrado')
   })
 
+  it('revisão 6 (F7): a tomada lê a reserva vencida sem job e, antes de gravar, o dono prende o job: a tomada não casa e a reserva fica com o job', async () => {
+    const { claimEnvironmentLock, recordLockJob } = await import('@/features/environments/server/action-lock')
+    const env = await createEnvironment(input(), 'local')
+    const id = String(env._id)
+    const owner = (await claimEnvironmentLock(id, 'action'))!
+    // Quem tenta tomar enxerga a reserva como vencida (relógio 11 min adiante) e sem job; entre a leitura e a gravação, o
+    // dono (ainda dentro da validade) prende o job.
+    const model = envs as unknown as { findById: (...args: unknown[]) => unknown }
+    const original = model.findById.bind(model)
+    const spy = vi.spyOn(model, 'findById').mockImplementationOnce((...args: unknown[]) => {
+      const query = original(...args) as { select: (fields: unknown) => { lean: () => Promise<unknown> } }
+      return {
+        select: (fields: unknown) => ({
+          lean: async () => {
+            const read = await query.select(fields).lean()
+            expect(await recordLockJob(id, owner, { jobId: 'envaction-x', serverId: null, jobLocation: JOB_LOCATION_HASH })).toBe(true)
+            return read
+          },
+        }),
+      }
+    })
+    const probe = vi.fn(async () => false)
+    expect(await claimEnvironmentLock(id, 'deploy', { now: new Date(Date.now() + 11 * 60_000), isJobAlive: probe })).toBeNull()
+    spy.mockRestore()
+    expect(probe).not.toHaveBeenCalled()
+    expect(envs.docs[0]!.actionLock).toMatchObject({ owner, jobId: 'envaction-x', jobLocation: JOB_LOCATION_HASH })
+  })
+
+  it('revisão 6 (F7): reserva de preparação vencida não prende o job (o disparo não acontece) e a válida renova a validade', async () => {
+    const { claimEnvironmentLock, recordLockJob } = await import('@/features/environments/server/action-lock')
+    const env = await createEnvironment(input(), 'local')
+    const id = String(env._id)
+    const owner = (await claimEnvironmentLock(id, 'action'))!
+    const job = { jobId: 'envaction-y', serverId: null, jobLocation: JOB_LOCATION_HASH }
+    expect(await recordLockJob(id, owner, job, new Date(Date.now() + 11 * 60_000))).toBe(false)
+    expect((envs.docs[0]!.actionLock as { jobId?: string }).jobId).toBeUndefined()
+    const before = (envs.docs[0]!.actionLock as { until: Date }).until
+    const later = new Date(Date.now() + 60_000)
+    expect(await recordLockJob(id, owner, job, later)).toBe(true)
+    expect(new Date((envs.docs[0]!.actionLock as { until: Date }).until).getTime()).toBeGreaterThan(new Date(before).getTime())
+    // Preso uma vez, não prende de novo (o job já é outro).
+    expect(await recordLockJob(id, owner, { ...job, jobId: 'envaction-z' }, later)).toBe(false)
+  })
+
+  it('revisão 6 (F7): a preparação passa da validade da reserva: o Derrubar não é disparado (409)', async () => {
+    const env = await createEnvironment(input(), 'local')
+    await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })
+    const base = host()
+    const slow = vi.fn(async (command: string, timeout?: number, opts?: { onOutput?: (chunk: string) => void }) => {
+      // A preparação demorou: quando a identidade chega, a reserva já venceu.
+      if (command.startsWith('machine=$(cat /etc/machine-id)')) (envs.docs[0]!.actionLock as { until: Date }).until = new Date(Date.now() - 1000)
+      return base.run(command, timeout, opts)
+    })
+    await expect(runEnvironmentAction(String(env._id), { action: 'down' }, 'local', slow)).rejects.toMatchObject({ status: 409, code: 'ENVIRONMENT_BUSY' })
+    expect(slow.mock.calls.some(([command]) => String(command).includes(' down --remove-orphans'))).toBe(false)
+  })
+
   it('sem a identidade do destino, nada é disparado e a reserva sai', async () => {
     const env = await createEnvironment(input(), 'local')
     await envs.updateOne({ _id: env._id }, { $set: { deployedOn: ENV_DEPLOYED } })

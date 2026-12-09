@@ -1110,7 +1110,8 @@ async function hostAction(env: IEnvironment, id: string, input: Exclude<Environm
         // disparo: só o mesmo destino pode dizer depois que o job acabou. Sem a identidade, nada é disparado.
         const location = await readJobLocation(exec)
         if (!location) throw new DomainError(502, `Não foi possível identificar o destino ${server.remote ? `do ${server.name}` : "do servidor"} antes de executar: nada foi feito.`, "ENVIRONMENT_ACTION_FAILED")
-        await recordLockJob(id, state.owner, { jobId: state.jobId, serverId: state.serverId, jobLocation: location })
+        // A reserva de preparação venceu (outro processo pode estar tomando-a): nada é disparado.
+        if (!(await recordLockJob(id, state.owner, { jobId: state.jobId, serverId: state.serverId, jobLocation: location }))) throw new DomainError(409, ENVIRONMENT_ACTION_RUNNING, "ENVIRONMENT_BUSY")
         state.dispatched = true
     }
     const result = await exec(commands[input.action], 300_000, input.action === "logs" ? { retryOnLost: true } : { detached: true, ...(state ? { jobId: state.jobId } : {}) })

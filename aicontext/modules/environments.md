@@ -1164,7 +1164,10 @@ mesma validação, auditoria, Pusher e erros.
   sem sondar o host), e releem com ela o deploy em andamento. Logo antes do disparo, o destino é fixado
   (`pinServerRunner`), a identidade dele é lida nesse executor fixado (`readJobLocation`: hash de máquina, conta e
   `$HOME`; sem ela, nada é disparado e responde 502) e o id do job destacado (`envaction-…`), o servidor e a identidade
-  vão juntos para a reserva numa gravação condicional pelo dono (`recordLockJob`); o mesmo executor fixado dispara o job. Seguram a reserva até saber o fim do comando.
+  vão juntos para a reserva numa gravação condicional pelo dono que exige a reserva de preparação ainda válida e sem job e
+  renova a validade (`recordLockJob`; vencida, nada é disparado e responde 409); o mesmo executor fixado dispara o job. A
+  tomada de uma reserva vencida só grava sobre o estado que leu (o mesmo dono, a mesma validade e o mesmo job ou nenhum):
+  um job preso entre a leitura e a gravação faz a tomada não casar. Seguram a reserva até saber o fim do comando.
   Fim desconhecido **mantém** a reserva: a chamada falhou depois do disparo, ou o executor destacado marcou
   `outcomeUnknown` (o início não foi confirmado porque o canal venceu sem resposta, o prazo do job venceu ou a pasta dele
   sumiu). Vencida, ela só é tomada depois de o host confirmar que o job não roda mais, no mesmo destino do disparo
