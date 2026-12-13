@@ -317,11 +317,14 @@ mkdir -p ${shellQuote(backup.dir)} && mongodump --uri="<URI do banco do projeto>
  * (com o backup ligado na central). GitHub Action: o commit de tudo (o script publica a branch) e o
  * dump, se exigido. O agente NÃO sobe a prévia: quem roda o build é o app (saída na aba Build).
  */
-export function previewPreparePrompt(config: CentralConfig, ctx: WorkbenchContext, input: { method: "local" | "github"; backup: PreviewBackupPaths | null }): string {
+export function previewPreparePrompt(config: CentralConfig, ctx: WorkbenchContext, input: { method: "local" | "github"; backup: PreviewBackupPaths | null; port: number }): string {
     const remote = input.method === "github"
+    const host = config.environment.previewHost.trim()
+    const address = host ? ` e o endereço da prévia é http://${host}:${input.port}` : ""
     return [
         `Você agora é o agente de BUILD. Antes de o Opex subir a prévia${remote ? " pelo GitHub Action" : ""}, prepare o worktree.`,
         `- Diretório: ${ctx.worktreePath} (confirme que esta sessão está nele; se não estiver, mova-a com session_move).`,
+        `- A porta reservada desta mesa é ${input.port}${address}. O Opex injeta a porta (${config.environment.portEnvVar}), OPEX_PREVIEW=1 e OPEX_PREVIEW_URL no ambiente do container ao subir: NÃO altere o .env do worktree (que pode apontar para a produção) nem peça esses dados.`,
         "",
         ...(input.backup ? [...backupSteps(input.backup), ""] : []),
         ...(remote

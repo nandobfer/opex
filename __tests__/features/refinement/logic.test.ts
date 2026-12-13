@@ -51,6 +51,51 @@ describe('extractTechnicalSpec', () => {
     expect(extractTechnicalSpec(text)).toBe('# Tarefa\n- a')
   })
 
+  it('documento com título `#` próprio: as seções `##` dele fazem parte da especificação (regressão FOM-1)', () => {
+    const text = `Decisões fechadas.\n\n${REFINEMENT_SPEC_HEADING}\n\n# Minha despensa\n\nIntro.\n\n---\n\n## 1. Acesso\n- regra\n\n## 2. Item\n| a | b |\n\n### Detalhe\nfim`
+    expect(extractTechnicalSpec(text)).toBe('# Minha despensa\n\nIntro.\n\n---\n\n## 1. Acesso\n- regra\n\n## 2. Item\n| a | b |\n\n### Detalhe\nfim')
+  })
+
+  it('documento com título `#`: seções `##` sem número (critérios, localização) também são do documento (DND-56)', () => {
+    const text = `${REFINEMENT_SPEC_HEADING}\n\n# DND-56\n\n## 1. Modo\nx\n\n### 1.1 Sub\ny\n\n## Critérios de aceite\n- a\n\n## Testes\n- t`
+    expect(extractTechnicalSpec(text)).toBe('# DND-56\n\n## 1. Modo\nx\n\n### 1.1 Sub\ny\n\n## Critérios de aceite\n- a\n\n## Testes\n- t')
+  })
+
+  it('seção `####` com documento `#`: o próximo `###`/`####` externo continua encerrando', () => {
+    const text = '#### Especificação técnica\n\n# Doc\n## Parte\n- a\n\n#### Fora\nfora'
+    expect(extractTechnicalSpec(text)).toBe('# Doc\n## Parte\n- a')
+  })
+
+  it('seção `###` com documento `#`: subtítulos `###` do documento são preservados', () => {
+    const text = '### Especificação técnica\n# Documento\n## 1. Acesso\n### 1.1 Regras\nConteúdo\n## 2. Item\n### 2.1 Campos\nmais'
+    expect(extractTechnicalSpec(text)).toBe('# Documento\n## 1. Acesso\n### 1.1 Regras\nConteúdo\n## 2. Item\n### 2.1 Campos\nmais')
+  })
+
+  it('seção `####` com documento `#`: subtítulos `###` e `####` do documento são preservados', () => {
+    const text = '#### Especificação técnica\n# Documento\n## 1. Acesso\n### 1.1 Regras\n#### 1.1.1 Detalhe\nConteúdo\n## Critérios de aceite\n- a'
+    expect(extractTechnicalSpec(text)).toBe('# Documento\n## 1. Acesso\n### 1.1 Regras\n#### 1.1.1 Detalhe\nConteúdo\n## Critérios de aceite\n- a')
+  })
+
+  it('documento `#`: título externo que pula nível encerra mesmo depois de subtítulos do documento', () => {
+    const text = '### Especificação técnica\n# Documento\n## 1. Acesso\n### 1.1 Regras\nConteúdo\n\n# Outro\n- b\n\n### Fora\nfora'
+    expect(extractTechnicalSpec(text)).toBe('# Documento\n## 1. Acesso\n### 1.1 Regras\nConteúdo\n\n# Outro\n- b')
+  })
+
+  it('cercas diferentes não se fecham entre si: crases dentro de `~~~` não encerram o bloco', () => {
+    const text = '### Especificação técnica\n\n~~~md\n```\n# comentário\n~~~\n- a\n\n### Outra\nfora'
+    expect(extractTechnicalSpec(text)).toBe('~~~md\n```\n# comentário\n~~~\n- a')
+  })
+
+  it('cerca só fecha com comprimento igual ou maior', () => {
+    const text = '### Especificação técnica\n\n````\n```\n# comentário\n````\n- a\n\n### Outra\nfora'
+    expect(extractTechnicalSpec(text)).toBe('````\n```\n# comentário\n````\n- a')
+  })
+
+  it('comentários `#` dentro de blocos de código não contam como título', () => {
+    const text = `${REFINEMENT_SPEC_HEADING}\n\n\`\`\`bash\n# instalar\n## nada\n\`\`\`\n- critério\n\n## Dúvidas\nfora`
+    expect(extractTechnicalSpec(text)).toBe('```bash\n# instalar\n## nada\n```\n- critério')
+  })
+
   it('várias ocorrências coladas: vale a última, sem vazar o preâmbulo da anterior', () => {
     const text = 'Intro:## Especificação técnica\n\nantiga\n\nAtualizei:## Especificação técnica\n\nnova\n\nQualquer dúvida, me avise.'
     expect(extractTechnicalSpec(text)).toBe('nova\n\nQualquer dúvida, me avise.')

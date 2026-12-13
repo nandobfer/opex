@@ -322,7 +322,10 @@ descartar o shell) e cada trecho da saída vai ao vivo para a aba **Build (N)** 
   arquivos `-f` do override das CAs). Vale para o build da mesa, **Gerar nova prévia**, o fork e a
   Builder Machine (todos montam o comando por `previewBuildCommands`). Com o **backup ligado**, antes do comando um **turno curto do
   agente faz só o dump** (`previewPreparePrompt`) e o servidor confere o arquivo (`test -s`); sem
-  backup não há turno de preparo.
+  backup não há turno de preparo. O prompt de preparo (Local e GitHub Action) informa a porta reservada e o
+  endereço da prévia (`http://<Endereço da prévia>:<porta>`) e avisa que o Opex injeta a porta, `OPEX_PREVIEW=1`
+  e `OPEX_PREVIEW_URL` no container: o agente não altera o `.env` do worktree (que pode apontar para a produção)
+  nem pede esses dados.
 - **Serviços do compose** (aba Ambiente, `environment.composeServices`): até 20 nomes
   (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, 1–100 caracteres; vão para o shell). Vazio (padrão, inclusive nas
   centrais antigas — `parseCentralConfig`) = o build sobe o compose inteiro; com serviços,
