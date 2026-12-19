@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   find: vi.fn(),
+  findRecheck: vi.fn(async (): Promise<unknown[]> => []),
+  mergeRecheck: vi.fn(async () => 'conflict'),
   request: vi.fn(),
   paginate: vi.fn(),
   merged: vi.fn(),
@@ -24,11 +26,12 @@ const mocks = vi.hoisted(() => ({
 // Métricas dos agentes (OPE-122): o registro dos fatos é mockado (sem banco nem consulta real).
 vi.mock('@/features/agent-metrics/server/record', () => ({ recordWorkbenchEvent: vi.fn(async () => undefined), recordPrReviewReplanned: vi.fn(async () => undefined), recordAgentEvent: vi.fn(), recordAgentRun: vi.fn() }))
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn() }))
-vi.mock('@/lib/db/models/Agentic', () => ({ AgenticWorkbench: { find: () => ({ lean: mocks.find }) }, AgenticCentral: { find: () => ({ lean: async () => mocks.centrals() }) } }))
+vi.mock('@/lib/db/models/Agentic', () => ({ AgenticWorkbench: { find: (filter: { stage?: string }) => ({ lean: filter?.stage === 'merging_pr' ? mocks.findRecheck : mocks.find }) }, AgenticCentral: { find: () => ({ lean: async () => mocks.centrals() }) } }))
 vi.mock('@/features/github/client', () => ({ githubRequest: mocks.request, githubPaginate: mocks.paginate }))
 vi.mock('@/features/agentic/server/log', () => ({ centralLogger: () => ({ info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
 vi.mock('@/features/agentic/server/workflow', () => ({
   handlePrMerged: mocks.merged,
+  handleMergeRecheck: mocks.mergeRecheck,
   handlePrFeedback: mocks.feedback,
   handlePrConflict: mocks.conflict,
   handlePrAutoMerge: mocks.autoMerge,
@@ -94,6 +97,7 @@ const respond = (data: { reviews?: unknown[]; issues?: unknown[]; inline?: unkno
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.find.mockResolvedValue([workbench()])
+  mocks.findRecheck.mockResolvedValue([])
   mocks.request.mockResolvedValue({ state: 'open', merged: false })
   mocks.replan.mockReturnValue({ allowed: true, reason: null })
   mocks.blocksAutoMerge.mockResolvedValue(false)
@@ -117,6 +121,18 @@ describe('watchPullRequests', () => {
     expect(mentionsOpex('@opexa não é o mesmo')).toBe(false)
     expect(mentionsOpex('veja @opex-dev')).toBe(false)
     expect(mentionsOpex('fale com foo@opex.com')).toBe(false)
+  })
+
+  it('merge recusado sem estado conclusivo (OPE-266): reconfere o PR gravado na mesa, sem reenviar o merge', async () => {
+    mocks.find.mockResolvedValue([])
+    mocks.findRecheck.mockResolvedValue([{ ...workbench({ url: 'https://github.com/org/original/pull/7', mergeRecheckAt: new Date() }), _id: 'w2', stage: 'merging_pr', runState: 'failed' }])
+    const pull = { state: 'open', merged: false, mergeable: false, mergeable_state: 'dirty', base: { ref: 'main', sha: 'b2' }, head: { ref: 'feat/x', sha: 'h2' } }
+    mocks.request.mockResolvedValue(pull)
+    const summary = await watchPullRequests()
+    expect(mocks.request).toHaveBeenCalledWith('/repos/org/original/pulls/7')
+    expect(mocks.mergeRecheck).toHaveBeenCalledWith('w2', pull)
+    expect(mocks.autoMerge).not.toHaveBeenCalled()
+    expect(summary).toContain('1 com conflito em resolução')
   })
 
   it('PR mergeado conclui a mesa com o commit do merge', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defaultSessionDirectory, manualStageBlock, manualStageOptions, modelChain, parseCentralConfig, pickPreviewPort, prMergeReady, reopenTargetColumn, resolveAgent, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, workbenchActions, workbenchProgressTone, workbenchUserWaitReason, workbenchWaitingReason } from '@/features/agentic/logic'
+import { defaultSessionDirectory, manualStageBlock, manualStageOptions, modelChain, parseCentralConfig, pickPreviewPort, prMergeReady, pullHasConflict, reopenTargetColumn, resolveAgent, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, workbenchActions, workbenchProgressTone, workbenchUserWaitReason, workbenchWaitingReason } from '@/features/agentic/logic'
 import { agentConfigSchema, agenticSettingsSchema, centralConfigSchema, DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig, withDefaultAgents } from '@/features/agentic/schemas'
 
 
@@ -407,6 +407,20 @@ describe('prMergeReady', () => {
     expect(prMergeReady({ mergeable: true, mergeableState: 'blocked' })).toBe(false)
     expect(prMergeReady({ mergeable: true, mergeableState: 'unstable' })).toBe(false)
     expect(prMergeReady({ mergeable: true })).toBe(false)
+  })
+})
+
+describe('pullHasConflict (OPE-266)', () => {
+  it('conflito confirmado pelo GitHub: mergeable false ou estado dirty', () => {
+    expect(pullHasConflict({ mergeable: false, mergeable_state: 'dirty' })).toBe(true)
+    expect(pullHasConflict({ mergeable: false })).toBe(true)
+    expect(pullHasConflict({ mergeable: null, mergeable_state: 'dirty' })).toBe(true)
+  })
+
+  it('bloqueios, base atrás, rascunho e cálculo pendente não são conflito', () => {
+    for (const state of ['blocked', 'unstable', 'behind', 'draft', 'clean', 'unknown']) expect(pullHasConflict({ mergeable: true, mergeable_state: state })).toBe(false)
+    expect(pullHasConflict({ mergeable: null, mergeable_state: 'unknown' })).toBe(false)
+    expect(pullHasConflict({})).toBe(false)
   })
 })
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { isValidObjectId } from "mongoose"
 import { METRIC_EVENT, type MetricEventType } from "@/features/agent-metrics/constants"
 import { DomainError } from "@/lib/api/route"
@@ -10,11 +11,11 @@ import { getOpencodeClient, runOpencodeShell, type OpencodeClient } from "@nando
 import { getLocalUser } from "@/lib/local-user"
 import { buildTaskContextPrompt } from "@/features/ai/task-context-prompt"
 import { getTask, moveTask } from "@/features/tasks/server/service"
-import { githubRequest } from "@/features/github/client"
+import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-state"
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
 import type { TaskDetailDto } from "@/features/tasks/types"
 import { WORKBENCH_MODEL_ROLE_INFO, WORKBENCH_MODEL_ROLES, AGENTIC_AUDIT_WORKBENCH, PENDING_TURN_LABELS, RUNNING_STAGES, STAGE_ROLE, WORKBENCH_MODEL_ROLE_LABELS, WORKBENCH_STAGE_LABELS, type PendingTurnAction, type WorkbenchModelRole, type WorkbenchStage } from "../constants"
-import { activeRunId, asAgenticFlow, asModelOverride, canRun, isRefinementStage, manualStageBlock, reopenTargetColumn, inheritsGlobalPorts, resolvePlanAfterRefinement, roleBaseAgent, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, resolveCentralPorts, type ModelOverride, type WorkbenchAction } from "../logic"
+import { activeRunId, asAgenticFlow, asModelOverride, canRun, conflictUntried, isRefinementStage, pullHasConflict, repoFromPrUrl, manualStageBlock, reopenTargetColumn, inheritsGlobalPorts, resolvePlanAfterRefinement, roleBaseAgent, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, resolveCentralPorts, type ModelOverride, type WorkbenchAction } from "../logic"
 import {
     branchNameFor,
     buildFixPrompt,
@@ -61,7 +62,7 @@ import { cleanupTargets, cleanupVerificationCommands, deletionContext, hasCleanu
 import { entryColumnForProject, loadCentral, publishAgentic, repoForProject } from "./centrals"
 import { asRunState, asStage, toWorkbenchDto, toWorkbenchSummary } from "./dto"
 import { probeReconnect } from "./reconnect"
-import { abortWorkbenchRun, clearWorkbenchActive, dropWorkbenchEvents, flushWorkbenchEvents, isWorkbenchActive, markWorkbenchActive, prepareHub, publishWorkbenchEvent } from "./hub"
+import { abortWorkbenchRun, clearWorkbenchActive, dropWorkbenchEvents, flushWorkbenchEvents, isWorkbenchActive, markWorkbenchActive, prepareHub, publishWorkbenchEvent, tryMarkWorkbenchActive } from "./hub"
 import { liveChatEnabled, deliverLiveMessage } from "./live-chat"
 import { claimAgenticFiles, transferAgenticFiles, deleteWorkbenchFiles, fileDtosFor, fileIdsOf, liveAttachments, loadClaimableFiles, promptFilesFor } from "./files"
 import { agenticDownloadDir, withAttachmentsSection } from "../files"
@@ -119,8 +120,10 @@ function metricEvent(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId"
     void import("@/features/agent-metrics/server/record").then(({ recordWorkbenchEvent }) => recordWorkbenchEvent(doc, type, data, at)).catch(() => undefined)
 }
 
-async function update(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, set: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<void> {
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: set, ...extra })
+async function update(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, set: Record<string, unknown>, extra: Record<string, unknown> = {}, filter: Record<string, unknown> = {}): Promise<boolean> {
+    const result = await AgenticWorkbench.updateOne({ _id: doc._id, ...filter }, { $set: set, ...extra })
+    // Gravação condicional que não casou (OPE-266: reserva do turno perdida): nada mudou, sem efeitos.
+    if (Object.keys(filter).length && result.modifiedCount !== 1) return false
     // Observações do Agente Opex (OPE-194): etapa nova ou execução que falhou/foi interrompida. O fato fica
     // gravado logo depois da mutação (só com observação na mesa); o disparo segue em segundo plano.
     const runState = typeof set.runState === "string" ? set.runState : null
@@ -134,6 +137,7 @@ async function update(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId
     // O apontamento agêntico acompanha o estado da mesa (abre/atualiza/fecha o período).
     await syncWorkbenchTimer(String(doc._id))
     await publishAgentic({ centralId: doc.centralId, workbenchId: String(doc._id), taskId: doc.taskId })
+    return true
 }
 
 /** Mesa "executando" sem turno vivo neste processo (o app reiniciou): vira interrompida. */
@@ -848,39 +852,111 @@ interface LaunchOptions {
     extraSet?: Record<string, unknown>
     /** Ignora o limite de mesas abertas (a limpeza da exclusão nunca espera uma vaga). */
     bypassLimit?: boolean
+    /**
+     * Reserva atômica do turno (OPE-266): filtro do estado consultado (etapa, estado, tentativa). Só quem
+     * gravar `runState: running` com esse filtro inicia o turno; o outro recebe 409 WORKBENCH_BUSY.
+     */
+    claim?: Record<string, unknown>
+}
+
+/**
+ * Validade de uma reserva de turno não consumida (o processo caiu ou o banco falhou antes de iniciar o turno).
+ * Menor que o intervalo da varredura (2 min): a varredura seguinte já encontra a mesa livre.
+ */
+const TURN_CLAIM_TTL_MS = 60_000
+
+/** Reserva atômica e identificada do turno, condicionada ao estado consultado (OPE-266). */
+async function claimTurn(doc: IAgenticWorkbench, filter: Record<string, unknown>): Promise<string> {
+    const claimId = randomUUID()
+    const free = { $or: [{ turnClaim: null }, { "turnClaim.at": { $lt: new Date(Date.now() - TURN_CLAIM_TTL_MS) } }] }
+    const claimed = await AgenticWorkbench.updateOne({ _id: doc._id, ...filter, ...free }, { $set: { turnClaim: { id: claimId, at: new Date() } } })
+    if (claimed.modifiedCount !== 1) throw new DomainError(409, "O agente já está trabalhando nesta mesa", "WORKBENCH_BUSY")
+    return claimId
+}
+
+/** Inícios de turno reservados em andamento, por mesa (fila em memória deste processo). */
+const turnStarts = new Map<string, Promise<unknown>>()
+
+/** Executa `start` depois dos inícios reservados anteriores da mesma mesa (OPE-266). */
+async function serializeTurnStart(id: string, start: () => Promise<void>): Promise<void> {
+    const previous = turnStarts.get(id) ?? Promise.resolve()
+    const current = previous.catch(() => undefined).then(start)
+    const tail = current.catch(() => undefined)
+    turnStarts.set(id, tail)
+    try {
+        await current
+    } finally {
+        if (turnStarts.get(id) === tail) turnStarts.delete(id)
+    }
+}
+
+/** Libera só a própria reserva (o estado da mesa nunca foi alterado por ela). */
+async function releaseTurnClaim(doc: IAgenticWorkbench, claimId: string): Promise<void> {
+    await AgenticWorkbench.updateOne({ _id: doc._id, "turnClaim.id": claimId }, { $set: { turnClaim: null } }).catch(() => undefined)
 }
 
 /** Inicia um turno em segundo plano (as rotas respondem na hora; a saída chega pelo stream). */
 async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions = {}): Promise<void> {
     const id = String(loaded.doc._id)
     if (isWorkbenchActive(id)) throw new DomainError(409, "O agente já está trabalhando nesta mesa", "WORKBENCH_BUSY")
-    // A reconexão não abre uma mesa nova: só a disponibilidade importa (o limite de mesas não se aplica).
-    // A limpeza da exclusão também não espera vaga: a mesa precisa terminar de sair.
-    if (turn.attach || options.bypassLimit) await assertAgenticReady(loaded.config)
-    else await assertAvailable(loaded.doc.centralId, id, loaded.config)
+    // Reserva identificada (OPE-266): não muda o `runState` (a leitura da mesa não a vê como turno órfão) e só
+    // quem a detém faz a transição; uma reserva abandonada (processo caiu) expira em TURN_CLAIM_TTL_MS.
+    const claimId = options.claim ? await claimTurn(loaded.doc, options.claim) : null
+    try {
+        // A reconexão não abre uma mesa nova: só a disponibilidade importa (o limite de mesas não se aplica).
+        // A limpeza da exclusão também não espera vaga: a mesa precisa terminar de sair.
+        if (turn.attach || options.bypassLimit) await assertAgenticReady(loaded.config)
+        else await assertAvailable(loaded.doc.centralId, id, loaded.config)
+    } catch (error) {
+        if (claimId) await releaseTurnClaim(loaded.doc, claimId)
+        throw error
+    }
     await prepareHub(id)
     const shown = turn.attach ? [] : await fileDtosFor(turn.fileIds)
     if (options.userText || shown.length) publishWorkbenchEvent(id, { type: "user", text: options.userText ?? "Arquivos anexados", ...(shown.length ? { files: shown } : {}) })
     const controller = new AbortController()
     const chainStartedAt = new Date()
-    markWorkbenchActive(id, controller)
-    try {
-        await update(loaded.doc, {
-            stage: turn.stage,
-            runState: "running",
-            error: null,
-            heartbeatAt: new Date(),
-            // Reconectar preserva o turno original (o "Tentar novamente" e o marco de tempo continuam
-            // válidos) e a causa da parada; um turno novo começa um episódio novo (limpa o desfecho).
-            ...(turn.attach ? {} : { lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text, ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}) }, turnStartedAt: chainStartedAt, stopRequestedAt: null, reconnect: null }),
-            ...(options.feedback !== undefined ? { pendingFeedback: options.feedback } : {}),
-            ...options.extraSet,
-        })
-    } catch (error) {
-        clearWorkbenchActive(id, controller)
-        throw error
+    const set: Record<string, unknown> = {
+        stage: turn.stage,
+        runState: "running",
+        error: null,
+        heartbeatAt: new Date(),
+        // Reconectar preserva o turno original (o "Tentar novamente" e o marco de tempo continuam
+        // válidos) e a causa da parada; um turno novo começa um episódio novo (limpa o desfecho).
+        ...(turn.attach ? {} : { lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text, ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}) }, turnStartedAt: chainStartedAt, stopRequestedAt: null, reconnect: null }),
+        ...(options.feedback !== undefined ? { pendingFeedback: options.feedback } : {}),
+        ...options.extraSet,
+        ...(claimId ? { turnClaim: null } : {}),
     }
-    // Saiu do refinamento para o planejamento (OPE-137): a conversa do Agente Refinador não é mais retomada.
+    const begin = async (): Promise<void> => {
+        if (claimId) {
+            // Turno reservado (OPE-266): nunca sobrescreve um turno já ativo neste processo (o de quem tomou a reserva).
+            if (!tryMarkWorkbenchActive(id, controller)) {
+                await releaseTurnClaim(loaded.doc, claimId)
+                throw new DomainError(409, "O agente já está trabalhando nesta mesa", "WORKBENCH_BUSY")
+            }
+        } else markWorkbenchActive(id, controller)
+        let started: boolean
+        try {
+            // Com reserva, a transição inteira (etapa, estado, SHAs) é uma única gravação condicionada a ela, que também a
+            // consome (OPE-266): se falhar, nada mudou e a mesa segue em `merging_pr` + `failed`, elegível à reconferência.
+            started = await update(loaded.doc, set, {}, claimId ? { "turnClaim.id": claimId } : {})
+        } catch (error) {
+            clearWorkbenchActive(id, controller)
+            if (claimId) await releaseTurnClaim(loaded.doc, claimId)
+            throw error
+        }
+        if (!started) {
+            // A reserva expirou e outro turno a tomou: este não começa e devolve o lugar no hub a quem a detém.
+            clearWorkbenchActive(id, controller)
+            throw new DomainError(409, "O agente já está trabalhando nesta mesa", "WORKBENCH_BUSY")
+        }
+    }
+    // Com reserva, o registro no hub e a gravação condicional do início são serializados por mesa: uma chamada com
+    // reserva vencida nunca faz a dona atual desistir (ela entra depois que a vencida perde a condição e sai do hub).
+    if (claimId) await serializeTurnStart(id, begin)
+    else await begin()
+    // Saíu do refinamento para o planejamento (OPE-137): a conversa do Agente Refinador não é mais retomada.
     if (isRefinementStage(asStage(loaded.doc.stage)) && turn.stage === "planning") {
         await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { refinementPending: null } })
         void releaseRefinementSession(loaded.doc)
@@ -1694,14 +1770,40 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
         }
         case "merging_pr": {
             const parsed = buildResultSchema.safeParse(extractJsonBlock(result.text))
-            if (parsed.success && !parsed.data.ok) throw new Error(`O merge não foi concluído: ${parsed.data.error ?? "motivo não informado"}`)
             const pr = doc.pr
             if (!pr) throw new Error("A mesa não tem um Pull Request para mergear")
-            if (!ctx.repo) throw new Error("A mesa não tem um repositório do GitHub vinculado")
-            const pull = await fetchPullMerge(ctx.repo, pr.number)
-            // O bloco JSON do agente não basta: o merge é confirmado no GitHub antes de concluir.
-            if (!pull.merged) throw new Error(`O GitHub não confirmou o merge do PR #${pr.number}. Verifique se ele ainda tem bloqueios (verificações, revisões obrigatórias ou regras de branch).`)
-            const merged: IWorkbenchPr = { ...pr, state: "merged", mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha }
+            // Identidade do PR gravada na mesa (a mesma da varredura), não o vínculo atual do projeto (OPE-266).
+            const repo = prRepoOf(pr, ctx.repo)
+            if (!repo) throw new Error("A mesa não tem um repositório do GitHub vinculado")
+            const refusal = parsed.success && !parsed.data.ok ? `O merge não foi concluído: ${parsed.data.error ?? "motivo não informado"}` : null
+            // O GitHub é a fonte de verdade (OPE-266): consultado antes da resposta do agente, que pode só relatar a recusa.
+            let pull: GithubPullMergeState
+            try {
+                pull = await readPullMergeState(repo, pr.number)
+            } catch (error) {
+                // Sem confirmação: o motivo da recusa do agente continua à frente; a varredura reconfere o PR.
+                await setMergeRecheck(doc, true)
+                const unconfirmed = `não foi possível confirmar o estado do PR #${pr.number} no GitHub (${errorText(error)}); a próxima verificação do PR confere de novo`
+                throw new Error(refusal ? `${refusal} (${unconfirmed})` : `O merge do PR #${pr.number} não foi confirmado: ${unconfirmed}.`)
+            }
+            if (!pull.merged) {
+                // Recusa por conflito (inclusive surgido depois da checagem da varredura): segue sozinha para a resolução.
+                if (pullHasOpenConflict(pull)) {
+                    if (!conflictUntried(pr, pull)) {
+                        await setMergeRecheck(doc, false)
+                        throw new Error(repeatedConflictMessage(pr.number, pull))
+                    }
+                    return conflictTurnFromMerge(loaded, pull)
+                }
+                // GitHub ainda calculando: não decide por suposição, mas a varredura reconfere (sem reenviar o merge).
+                const pending = pull.mergeable == null
+                await setMergeRecheck(doc, pending)
+                const recheck = pending ? " O GitHub ainda está calculando se há conflito: a próxima verificação do PR confere de novo e, havendo conflito, inicia a resolução." : ""
+                if (refusal) throw new Error(`${refusal}.${recheck}`)
+                // O bloco JSON do agente não basta: o merge é confirmado no GitHub antes de concluir.
+                throw new Error(`O GitHub não confirmou o merge do PR #${pr.number}. Verifique se ele ainda tem bloqueios (verificações, revisões obrigatórias ou regras de branch).${recheck}`)
+            }
+            const merged: IWorkbenchPr = { ...pr, state: "merged", mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha, mergeRecheckAt: null }
             const headBranch = pull.head?.ref ?? null
             if (config.git.autoMerge && doc.branch && headBranch === doc.branch) {
                 await update(doc, { pr: merged })
@@ -2777,9 +2879,22 @@ export async function retry(id: string): Promise<WorkbenchDto> {
         await launchTurn({ ...loaded, doc }, { stage, text: doc.lastPrompt.text }, { userText: stage === "plan_triage" ? "Tentar a triagem do Sentinela novamente" : "Tentar a conferência de desvios novamente" })
         return getWorkbench(id)
     }
+    // Merge: a reconferência da varredura (OPE-266) disputa a mesma reserva do turno, presa à tentativa consultada.
+    const mergeClaim = stage === "merging_pr" ? attemptClaim(doc) : undefined
+    if (stage === "merging_pr" && doc.pr) {
+        // OPE-266: com conflito confirmado no GitHub, não repete o merge sobre a mesma revisão — resolve o conflito.
+        const ready = { ...loaded, doc }
+        const conflict = await mergeConflictForRetry(ready)
+        if (conflict) {
+            const { plan, extraSet } = conflictTurn(ready, conflict)
+            await launchTurn(ready, plan, { userText: `Conflito de merge no PR #${doc.pr.number}: resolvendo automaticamente contra ${conflict.baseBranch}.`, extraSet, claim: mergeClaim })
+            metricEvent(doc, METRIC_EVENT.conflict, { pr: doc.pr.number })
+            return getWorkbench(id)
+        }
+    }
     const text = `A execução anterior desta etapa não terminou (${doc.error ?? "motivo desconhecido"}). Retome de onde parou e conclua a etapa conforme as instruções abaixo.\n\n${doc.lastPrompt.text}`
     // Os anexos da mensagem original voltam junto (o turno não terminou: o agente pode não tê-los lido).
-    await launchTurn({ ...loaded, doc }, { stage, text, ...(doc.lastPrompt.fileIds?.length ? { fileIds: doc.lastPrompt.fileIds } : {}) }, { userText: "Tentar novamente" })
+    await launchTurn({ ...loaded, doc }, { stage, text, ...(doc.lastPrompt.fileIds?.length ? { fileIds: doc.lastPrompt.fileIds } : {}) }, { userText: "Tentar novamente", claim: mergeClaim })
     return getWorkbench(id)
 }
 
@@ -3014,14 +3129,145 @@ export async function handlePrFeedback(id: string, feedback: string): Promise<vo
     }
 }
 
+interface ConflictInfo {
+    baseBranch: string
+    headBranch: string
+    baseSha: string
+    headSha: string
+}
+
+/** Repositório do PR pela URL gravada na mesa (a mesma regra da varredura); o vínculo do projeto só na falta dela. */
+function prRepoOf(pr: Pick<IWorkbenchPr, "url">, linked: string | null | undefined): string | null {
+    return repoFromPrUrl(pr.url) ?? linked ?? null
+}
+
+/** Conflito num PR ainda aberto (PR fechado sem merge não é resolvido; OPE-266). */
+function pullHasOpenConflict(pull: GithubPullMergeState): boolean {
+    return pull.state !== "closed" && pullHasConflict(pull)
+}
+
+/** Filtro da reserva do turno de merge: a mesma etapa, estado e tentativa que foram consultados (OPE-266). */
+function attemptClaim(doc: IAgenticWorkbench): Record<string, unknown> {
+    return { stage: "merging_pr", runState: doc.runState, turnStartedAt: doc.turnStartedAt ?? null }
+}
+
+/** Liga ou desliga a reconferência do merge recusado sem estado conclusivo (OPE-266). */
+async function setMergeRecheck(doc: IAgenticWorkbench, on: boolean): Promise<void> {
+    if (!on && !doc.pr?.mergeRecheckAt) return
+    await update(doc, { "pr.mergeRecheckAt": on ? new Date() : null })
+}
+
+function repeatedConflictMessage(number: number, pull: GithubPullMergeState): string {
+    return `O PR #${number} continua em conflito com ${pull.base?.ref ?? "a branch de destino"} no mesmo estado já tratado pela resolução automática. Resolva o conflito manualmente (ou use Tentar novamente para outra resolução).`
+}
+
+/** Turno de resolução do conflito do PR e os SHAs (base/head) tratados por ele (gravados quando o turno começa). */
+function conflictTurn(loaded: Loaded, info: ConflictInfo): { plan: TurnPlan; extraSet: Record<string, string | null> } {
+    const pr = loaded.doc.pr!
+    return {
+        plan: { stage: "resolving_conflicts", text: conflictPrompt(loaded.config, contextOf(loaded), { number: pr.number, url: pr.url, baseBranch: info.baseBranch, headBranch: info.headBranch }) },
+        // A resolução encerra a reconferência de um merge recusado (OPE-266).
+        extraSet: { "pr.conflictBaseSha": info.baseSha, "pr.conflictHeadSha": info.headSha, "pr.mergeRecheckAt": null },
+    }
+}
+
+function conflictInfoOf(doc: IAgenticWorkbench, pull: GithubPullMergeState): ConflictInfo {
+    return { baseBranch: pull.base?.ref ?? "a branch de destino", headBranch: pull.head?.ref ?? doc.branch ?? "a branch do PR", baseSha: pull.base?.sha ?? "", headSha: pull.head?.sha ?? "" }
+}
+
+/**
+ * Merge recusado por conflito (OPE-266): grava os SHAs tratados (trava contra repetição do mesmo estado),
+ * avisa e devolve o turno de resolução, encadeado no mesmo `executeTurns` (a vaga continua ocupada).
+ */
+async function conflictTurnFromMerge(loaded: Loaded, pull: GithubPullMergeState): Promise<TurnPlan> {
+    const { doc } = loaded
+    const pr = doc.pr!
+    const info = conflictInfoOf(doc, pull)
+    const { plan, extraSet } = conflictTurn(loaded, info)
+    await update(doc, extraSet)
+    publishWorkbenchEvent(String(doc._id), { type: "notice", level: "warn", message: `O GitHub recusou o merge do PR #${pr.number} por conflito com ${info.baseBranch}: resolvendo automaticamente.` })
+    centralLogger(doc.centralId, doc.taskCode).warn(`PR #${pr.number}: merge recusado por conflito — resolução automática iniciada`, { workbenchId: String(doc._id) })
+    metricEvent(doc, METRIC_EVENT.conflict, { pr: pr.number })
+    return plan
+}
+
+/** Tentar novamente no merge: conflito confirmado no GitHub (`null` sem conflito ou sem como consultar). */
+async function mergeConflictForRetry(loaded: Loaded): Promise<ConflictInfo | null> {
+    const { doc } = loaded
+    const repo = doc.pr ? prRepoOf(doc.pr, contextOf(loaded).repo) : null
+    if (!doc.pr || !repo) return null
+    try {
+        const pull = await readPullMergeState(repo, doc.pr.number)
+        return !pull.merged && pullHasOpenConflict(pull) ? conflictInfoOf(doc, pull) : null
+    } catch (error) {
+        await prepareHub(String(doc._id))
+        publishWorkbenchEvent(String(doc._id), { type: "notice", level: "warn", message: `Não foi possível consultar o PR #${doc.pr.number} no GitHub (${errorText(error)}); repetindo o merge.` })
+        return null
+    }
+}
+
+/**
+ * Reconciliação do merge recusado sem estado conclusivo (OPE-266), chamada pela varredura com o PR lido no
+ * GitHub: só age na mesa parada em `merging_pr` com falha e marcada para reconferir. Nunca reenvia o merge:
+ * mergeado conclui; conflito novo inicia a resolução; estado já tratado ou bloqueio sem conflito encerra a
+ * reconferência (a falha fica para o dono); ainda calculando espera a próxima varredura.
+ */
+export async function handleMergeRecheck(id: string, pull: GithubPullMergeState): Promise<"merged" | "conflict" | "waiting" | "closed" | "skipped"> {
+    const loaded = await loadAll(id)
+    const { doc } = loaded
+    const pr = doc.pr
+    if (doc.deletionRequestedAt || !pr?.mergeRecheckAt) return "skipped"
+    if (asStage(doc.stage) !== "merging_pr" || asRunState(doc.runState) !== "failed" || isWorkbenchActive(id) || doc.pendingTurn) return "skipped"
+    await prepareHub(id)
+    if (pull.merged) {
+        // A marca só sai depois da transição durável da conclusão: uma falha no meio mantém a mesa elegível
+        // à próxima varredura (que conclui de novo, sem reenviar o merge).
+        await handlePrMerged(id, { mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha })
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "pr.mergeRecheckAt": null } })
+        return "merged"
+    }
+    // PR fechado sem merge: o mesmo aviso da varredura (uma vez) e nada de resolução. A marca continua: se o PR
+    // for reaberto, a próxima varredura volta a acompanhá-lo e reconfere o conflito.
+    if (pull.state === "closed") {
+        await handlePrClosed(id)
+        return "waiting"
+    }
+    if (pr.state === "closed") await handlePrReopened(id)
+    if (pullHasConflict(pull)) {
+        if (!conflictUntried(pr, pull)) {
+            await setMergeRecheck(doc, false)
+            publishWorkbenchEvent(id, { type: "notice", level: "warn", message: repeatedConflictMessage(pr.number, pull) })
+            return "closed"
+        }
+        const info = conflictInfoOf(doc, pull)
+        const { plan, extraSet } = conflictTurn(loaded, info)
+        try {
+            await launchTurn(loaded, plan, { userText: `O GitHub confirmou o conflito do merge do PR #${pr.number} com ${info.baseBranch}: resolvendo automaticamente.`, extraSet: { ...extraSet, "pr.state": "open", "pr.closedNotified": false }, claim: attemptClaim(doc) })
+        } catch (error) {
+            // Outro turno (Tentar novamente) reservou a mesa primeiro: nada a fazer nesta varredura.
+            if (error instanceof DomainError && error.code === "WORKBENCH_BUSY") return "skipped"
+            // Sem como resolver agora: a marca continua e a próxima varredura tenta de novo.
+            publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `O PR #${pr.number} está com conflito de merge, mas a resolução não pôde começar (${errorText(error)}).` })
+            return "waiting"
+        }
+        centralLogger(doc.centralId, doc.taskCode).warn(`PR #${pr.number}: conflito confirmado depois da recusa do merge — resolução automática iniciada`, { workbenchId: id })
+        metricEvent(doc, METRIC_EVENT.conflict, { pr: pr.number })
+        return "conflict"
+    }
+    if (pull.mergeable == null) return "waiting"
+    await setMergeRecheck(doc, false)
+    publishWorkbenchEvent(id, { type: "notice", level: "info", message: `O GitHub concluiu o estado do PR #${pr.number}: o merge foi recusado sem conflito. Verifique os bloqueios e use Tentar novamente.` })
+    return "closed"
+}
+
 /**
  * Conflito de merge no PR: aciona o agente para resolver sozinho (merge da branch de destino) e
  * atualizar o PR com push — sem nova aprovação do usuário. Grava os SHAs (base/head) tratados para
  * não repetir o mesmo conflito a cada varredura; falha ao iniciar mantém a mesa elegível à próxima.
  */
-export async function handlePrConflict(id: string, info: { baseBranch: string; headBranch: string; baseSha: string; headSha: string }): Promise<boolean> {
+export async function handlePrConflict(id: string, info: ConflictInfo): Promise<boolean> {
     const loaded = await loadAll(id)
-    const { doc, config } = loaded
+    const { doc } = loaded
     const pr = doc.pr
     // Mesa em exclusão: o PR não a reativa.
     if (doc.deletionRequestedAt) return false
@@ -3031,12 +3277,8 @@ export async function handlePrConflict(id: string, info: { baseBranch: string; h
     await prepareHub(id)
     try {
         // Os SHAs tratados são gravados só quando o turno começa (na espera por vaga, ao ganhar a vaga).
-        const started = await launchOrQueue(
-            loaded,
-            "pr-conflict",
-            { stage: "resolving_conflicts", text: conflictPrompt(config, contextOf(loaded), { number: pr.number, url: pr.url, baseBranch: info.baseBranch, headBranch: info.headBranch }) },
-            { userText: `Conflito de merge no PR #${pr.number}: resolvendo automaticamente contra ${info.baseBranch}.`, extraSet: { "pr.conflictBaseSha": info.baseSha, "pr.conflictHeadSha": info.headSha } },
-        )
+        const { plan, extraSet } = conflictTurn(loaded, info)
+        const started = await launchOrQueue(loaded, "pr-conflict", plan, { userText: `Conflito de merge no PR #${pr.number}: resolvendo automaticamente contra ${info.baseBranch}.`, extraSet })
         if (started) centralLogger(doc.centralId, doc.taskCode).warn(`PR #${pr.number}: conflito de merge — resolução automática iniciada`, { workbenchId: id })
         metricEvent(doc, METRIC_EVENT.conflict, { pr: pr.number })
         return true
@@ -3090,18 +3332,6 @@ export async function handlePrCiLimit(id: string, { max }: { max: number }): Pro
     publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `O CI do PR #${doc.pr.number} continua falhando e o limite de ${max} correção(ões) automática(s) foi atingido: corrija manualmente ou comente no PR com @opex para replanejar.` })
     centralLogger(doc.centralId, doc.taskCode).warn(`PR #${doc.pr.number}: limite de correções de CI atingido`, { workbenchId: id })
     await savePrCursors(id, { ciFixLimitNotified: true })
-}
-
-interface GithubPullMerge {
-    merged: boolean
-    merged_at: string | null
-    merge_commit_sha: string | null
-    head?: { ref: string } | null
-}
-
-/** Estado de merge do PR no GitHub (confirmação server-side do merge e da branch de origem). */
-function fetchPullMerge(repo: string, number: number): Promise<GithubPullMerge> {
-    return githubRequest<GithubPullMerge>(`/repos/${repo}/pulls/${number}`)
 }
 
 /**

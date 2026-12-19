@@ -193,6 +193,13 @@ export function markWorkbenchActive(workbenchId: string, controller: AbortContro
     hub.active.set(workbenchId, controller)
 }
 
+/** Registra o turno só se a mesa não tiver outro ativo neste processo (nunca sobrescreve; OPE-266). */
+export function tryMarkWorkbenchActive(workbenchId: string, controller: AbortController): boolean {
+    if (hub.active.has(workbenchId)) return false
+    hub.active.set(workbenchId, controller)
+    return true
+}
+
 export function clearWorkbenchActive(workbenchId: string, controller: AbortController): void {
     if (hub.active.get(workbenchId) === controller) hub.active.delete(workbenchId)
 }
