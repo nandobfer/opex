@@ -1,14 +1,14 @@
 import { dbConnect } from "@/lib/db"
 import { AgenticCentral, AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { githubPaginate, githubRequest } from "@/features/github/client"
-import { parseCentralConfig, prMergeReady, resolveCentralCi } from "../logic"
+import { conflictUntried, parseCentralConfig, prMergeReady, pullHasConflict, repoFromPrUrl, resolveCentralCi } from "../logic"
 import { CI_CHECK_MERGE_STATES, ciFailureState, ciFixDecision, describeCiState, type CiResult, type GithubCheckRun, type GithubCommitStatus } from "../ci"
 import { DEFAULT_AGENTIC_CI, type AgenticCi } from "../schemas"
 import { formatPrFeedback } from "../prompts"
 import { centralLogger } from "./log"
 import { closeOrphanWorkPeriods } from "./timer-sync"
 import { loadAgenticSettings } from "./settings"
-import { handlePrAutoMerge, handlePrCiFailure, handlePrCiLimit, handlePrClosed, handlePrConflict, handlePrFeedback, handlePrMerged, handlePrReopened, savePrCursors } from "./workflow"
+import { handleMergeRecheck, handlePrAutoMerge, handlePrCiFailure, handlePrCiLimit, handlePrClosed, handlePrConflict, handlePrFeedback, handlePrMerged, handlePrReopened, savePrCursors } from "./workflow"
 import { loadPrReviewGate, type PrReviewStatus } from "@/features/pr-review/server/gate"
 import { startPrWatchReport } from "./pr-watch-report"
 import { loadPrWatchSchedule } from "./pr-watch-schedule"
@@ -80,26 +80,16 @@ interface PrFeedbackSection {
     auto?: boolean
 }
 
-/** `https://github.com/org/repo/pull/12` → `org/repo`. */
-export function repoFromPrUrl(url: string): string | null {
-    const match = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+/.exec(url)
-    return match ? match[1]! : null
-}
+/** Regra pura em `../logic` (o merge e a reconciliação da recusa usam a mesma identidade do PR, OPE-266). */
+export { repoFromPrUrl }
 
 /** O texto menciona `@opex` (fronteira de menção: não casa `@opexa`, `@opex-dev` nem `foo@opex.com`). */
 export function mentionsOpex(text: string): boolean {
     return /(?:^|[^\w@])@opex(?![\w-])/i.test(text)
 }
 
-/**
- * Ainda não tentamos resolver ESTE estado do PR? Compara os SHAs (base e head) salvos na última
- * resolução: um push (novo head) ou uma base nova libera outra tentativa; o mesmo estado não repete.
- */
-export function conflictUntried(pr: { conflictBaseSha?: string | null; conflictHeadSha?: string | null }, pull: { base?: GithubRef | null; head?: GithubRef | null }): boolean {
-    const head = pull.head?.sha
-    if (!head) return false
-    return (pr.conflictBaseSha ?? null) !== (pull.base?.sha ?? null) || (pr.conflictHeadSha ?? null) !== head
-}
+/** Regra pura em `../logic` (também usada no fim do turno de merge, OPE-266). */
+export { conflictUntried }
 
 const MERGE_STATE_LABELS: Record<string, string> = {
     clean: "pronto para merge (clean)",
@@ -324,7 +314,7 @@ export async function watchPullRequests(): Promise<string> {
             report.step(describeReviewStatus(await gate.reviewStatus(repo, pr.number, headSha), headSha))
 
             // Merge bloqueado por conflito: aciona a resolução automática no próprio PR (sem aprovação).
-            if (pull.mergeable === false) {
+            if (pullHasConflict(pull)) {
                 if (conflictUntried(pr, pull)) {
                     const baseBranch = pull.base?.ref ?? "a branch de destino"
                     report.step(`Conflito de merge com ${baseBranch}`, "warn")
@@ -414,5 +404,34 @@ export async function watchPullRequests(): Promise<string> {
             await report.fail(`Falha ao consultar o PR no GitHub: ${error instanceof Error ? error.message : String(error)}`)
         }
     }
+    conflicts += await recheckRefusedMerges()
     return `${docs.length} PR(s) acompanhado(s); ${merged} mergeado(s); ${replans} com pedido de mudança${conflicts ? `; ${conflicts} com conflito em resolução` : ""}${ciFixes ? `; ${ciFixes} com CI em correção` : ""}${autoMerges ? `; ${autoMerges} com merge automático iniciado` : ""}${failures ? `; ${failures} com falha` : ""}${closedOrphans ? `; ${closedOrphans} apontamento(s) encerrado(s)` : ""}`
+}
+
+/**
+ * Merge recusado sem estado conclusivo no GitHub (OPE-266): a mesa parada em `merging_pr` com falha e marcada
+ * (`pr.mergeRecheckAt`) é reconferida a cada varredura pelo PR gravado nela. Conflito confirmado inicia a
+ * resolução; nada aqui reenvia o merge. Devolve quantas resoluções começaram.
+ */
+async function recheckRefusedMerges(): Promise<number> {
+    const docs = await AgenticWorkbench.find({ stage: "merging_pr", runState: "failed", "pr.mergeRecheckAt": { $ne: null }, pendingTurn: null }).lean()
+    let started = 0
+    for (const doc of docs) {
+        const id = String(doc._id)
+        const pr = doc.pr
+        const repo = pr ? repoFromPrUrl(pr.url) : null
+        if (!pr || !repo) continue
+        const log = centralLogger(doc.centralId, doc.taskCode)
+        try {
+            const pull = await githubRequest<GithubPull>(`/repos/${repo}/pulls/${pr.number}`)
+            const outcome = await handleMergeRecheck(id, pull)
+            if (outcome === "conflict") {
+                started++
+                log.warn(`PR #${pr.number}: conflito confirmado depois da recusa do merge — resolvendo automaticamente`, { workbenchId: id })
+            }
+        } catch (error) {
+            log.warn(`PR #${pr.number}: não foi possível reconferir o merge recusado (${error instanceof Error ? error.message : String(error)})`, { workbenchId: id })
+        }
+    }
+    return started
 }

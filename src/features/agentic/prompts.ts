@@ -477,7 +477,8 @@ export function mergePrPrompt(config: CentralConfig, ctx: WorkbenchContext, pr: 
         `Você agora é o agente de MERGE. O PR #${pr.number} (${pr.url}) está pronto: sem conflitos e com as verificações exigidas satisfeitas. Faça o merge — sem nova aprovação do usuário.`,
         `- Trabalhe no worktree ${ctx.worktreePath}, branch ${ctx.branch}. Confirme o diretório atual e, se não for o worktree, ajuste antes de continuar.`,
         `- Faça o merge preservando o histórico: \`gh pr merge ${pr.number} --merge\`. NÃO use squash nem rebase.`,
-        `- NÃO use \`--admin\`, \`--auto\`, force-push nem contorne as proteções do repositório. Se o GitHub recusar (verificações, revisões obrigatórias, regras de branch), pare e informe o motivo.`,
+        `- NÃO use \`--admin\`, \`--auto\`, force-push nem contorne as proteções do repositório.`,
+        `- Se o GitHub recusar o merge (conflito com a branch de destino, verificações, revisões obrigatórias, regras de branch), NÃO tente resolver, NÃO atualize a branch e NÃO repita o comando: pare e responda com {"ok": false, "error": "<mensagem do GitHub>"}. O Opex confere o estado do PR no GitHub e, se for conflito, encaminha sozinho a resolução.`,
         "- NÃO apague a branch remota nesta etapa (a exclusão é um passo separado) e NÃO abra outro Pull Request.",
         `- ${JSON_RULE} Formato: {"ok": true} quando o PR estiver mergeado, ou {"ok": false, "error": "motivo"}.`,
     ].join("\n") + extra(config, "pr")

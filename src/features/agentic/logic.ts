@@ -317,6 +317,39 @@ export function prMergeReady(pr: PrMergeState): boolean {
     return pr.mergeableState === "clean" || pr.mergeableState === "behind" || pr.mergeableState === "has_hooks"
 }
 
+/** `https://github.com/org/repo/pull/12` → `org/repo` (identidade do PR gravada na mesa). */
+export function repoFromPrUrl(url: string): string | null {
+    const match = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+/.exec(url)
+    return match ? match[1]! : null
+}
+
+/** Estado de merge do PR lido no GitHub (só os campos usados para decidir conflito). */
+export interface PullConflictState {
+    mergeable?: boolean | null
+    mergeable_state?: string | null
+    base?: { sha: string } | null
+    head?: { sha: string } | null
+}
+
+/**
+ * Conflito de merge confirmado pelo GitHub (OPE-266): `mergeable: false` ou `mergeable_state: dirty`.
+ * Bloqueios por verificações, revisões, regras de branch, base desatualizada (`behind`) ou rascunho não
+ * são conflito; `mergeable: null` (GitHub calculando) também não.
+ */
+export function pullHasConflict(pull: Pick<PullConflictState, "mergeable" | "mergeable_state">): boolean {
+    return pull.mergeable === false || pull.mergeable_state === "dirty"
+}
+
+/**
+ * Ainda não tentamos resolver ESTE estado do PR? Compara os SHAs (base e head) salvos na última
+ * resolução: um push (novo head) ou uma base nova libera outra tentativa; o mesmo estado não repete.
+ */
+export function conflictUntried(pr: { conflictBaseSha?: string | null; conflictHeadSha?: string | null }, pull: Pick<PullConflictState, "base" | "head">): boolean {
+    const head = pull.head?.sha
+    if (!head) return false
+    return (pr.conflictBaseSha ?? null) !== (pull.base?.sha ?? null) || (pr.conflictHeadSha ?? null) !== head
+}
+
 export type WorkbenchAction =
     | "revise-plan"
     | "implement"

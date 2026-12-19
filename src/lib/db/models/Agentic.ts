@@ -76,6 +76,11 @@ export interface IWorkbenchPr {
     ciFixAttempts?: number
     /** Aviso de limite de correções de CI já dado para a sequência atual. */
     ciFixLimitNotified?: boolean
+    /**
+     * Merge recusado sem estado conclusivo no GitHub (ainda calculando ou consulta falhou, OPE-266): a varredura
+     * reconfere o PR da mesa parada em `merging_pr` e, se o conflito se confirmar, inicia a resolução (nunca reenvia o merge).
+     */
+    mergeRecheckAt?: Date | null
 }
 
 /** Retomada de uma mesa (etapa isenta ou concluída) aguardando vaga na central; FIFO por `queuedAt`. */
@@ -242,6 +247,11 @@ export interface IAgenticWorkbench {
     pendingForms: unknown[]
     usage: { costUsd: number; inputTokens: number; outputTokens: number; reasoningTokens: number }
     heartbeatAt: Date | null
+    /**
+     * Reserva identificada do próximo turno (OPE-266): disputada pelo Tentar novamente e pela reconferência do
+     * merge. Não muda `runState` (a leitura da mesa não a trata como turno órfão) e expira sozinha.
+     */
+    turnClaim?: { id: string; at: Date } | null
     startedAt: Date
     completedAt: Date | null
     createdAt: Date
@@ -299,6 +309,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         pendingForms: { type: [Schema.Types.Mixed], default: [] },
         usage: { type: Schema.Types.Mixed, default: () => ({ costUsd: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0 }) },
         heartbeatAt: { type: Date, default: null },
+        turnClaim: { type: Schema.Types.Mixed, default: null },
         startedAt: { type: Date, default: () => new Date() },
         completedAt: { type: Date, default: null },
     },

@@ -37,7 +37,7 @@ export function workbenchNotices(workbench: WorkbenchDto, { failed, reconnectNot
     if (workbench.stage === "fixing_ci" && running)
         notices.push({ key: "fixing-ci", tone: "muted", icon: "pr", text: "O CI do PR falhou: o agente está lendo os logs, corrigindo a branch do PR e enviando a correção (push). Você pode parar a qualquer momento.", role: null })
     if (workbench.stage === "merging_pr" && running)
-        notices.push({ key: "merging", tone: "muted", icon: "pr", text: "Merge automático ligado: o agente está mergeando o PR (preservando o histórico). Se o GitHub recusar por bloqueios, a mesa avisa e você decide.", role: null })
+        notices.push({ key: "merging", tone: "muted", icon: "pr", text: "Merge automático ligado: o agente está mergeando o PR (preservando o histórico). Se o GitHub recusar por conflito, a mesa resolve o conflito sozinha; por outros bloqueios, a mesa avisa e você decide.", role: null })
     if (workbench.stage === "deleting_pr_branch" && running) notices.push({ key: "deleting-branch", tone: "muted", icon: "pr", text: "O PR foi mergeado: o agente está apagando a branch remota de origem.", role: null })
     if (workbench.stage === "build_queued")
         notices.push({ key: "build-queue", tone: "muted", icon: "queue", text: `Aguardando a vez do build${workbench.buildQueuePosition ? ` — posição #${workbench.buildQueuePosition}` : ""}. Um build por vez.`, role: null })
