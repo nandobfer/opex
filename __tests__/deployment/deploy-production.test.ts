@@ -149,6 +149,18 @@ describe('shellQuote', () => {
 })
 
 describe('runDeploy', () => {
+  it('limita as tentativas de conexão do SSH e do SCP sem repetir a atualização', () => {
+    const harness = createHarness()
+    harness.run()
+    for (const { file, args } of harness.calls) {
+      expect(args).toEqual(expect.arrayContaining([
+        file === 'scp' ? '-P' : '-p', 'StrictHostKeyChecking=yes', 'BatchMode=yes',
+        'ConnectTimeout=15', 'ConnectionAttempts=3',
+      ]))
+    }
+    expect(commands(harness.calls).filter((command) => command.includes('up -d'))).toHaveLength(1)
+  })
+
   it('executa o caminho feliz na ordem esperada', () => {
     const harness = createHarness()
     const result = harness.run()

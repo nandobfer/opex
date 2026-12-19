@@ -7,6 +7,11 @@ via Compose. O pipeline vive em `.github/workflows/ci-cd.yml`; a etapa remota é
 
 ## Visão geral do pipeline
 
+SSH e SCP usam `ConnectTimeout=15` e `ConnectionAttempts=3`: o OpenSSH tenta abrir a conexão
+até três vezes, sem repetir comandos remotos. Se houver timeout, confira `Cloud` e `Region` em
+*Set up job*. Use *Re-run failed jobs* para repetir só o deploy enquanto o artefato estiver
+disponível e o commit ainda for o desejado para produção.
+
 Workflow `CI/CD` (`.github/workflows/ci-cd.yml`): o CI roda a suíte só em pull request e o CD roda
 na `main` sem repeti-la, com dois jobs encadeados.
 
