@@ -250,8 +250,9 @@ no Opex (`dynamic-tools.ts`, puro, e `server/dynamic-tools.ts`).
   (`memorySnapshot`) e só são relidas no 1º turno, no corte ou depois de uma leitura que falhou (a leitura que falha
   mantém o último bloco válido, com `ok: false` para reler no turno seguinte; vale também na conversa com rotineiro,
   com os canais e o token do agente; ali o bloco vale só para a identidade e os canais que o geraram — canal
-  arquivado invalida o congelado e ele não serve de reserva; se a conferência dos canais falha, o congelado e o cache de
-  memórias não são usados no turno, com aviso; o MCP de uma ferramenta precisa estar liberado no agente e habilitado no
+  arquivado invalida o congelado e ele não serve de reserva; se a conferência dos canais falha, o congelado não é usado e
+  a leitura sai com `noCache` (`getAgentMemoryContext`: sem `If-None-Match` nem cache de reserva, só vale o bloco do
+  corpo de uma resposta válida), com aviso; o MCP de uma ferramenta precisa estar liberado no agente e habilitado no
   cadastro de MCPs); um corte cuja fronteira não avança (um único turno acima do orçamento) não muda
   o resumo nem o corte gravados; o raciocínio passado
   só volta ao mesmo provedor que o gerou (nunca na Anthropic). Na **Anthropic** as instruções e a última mensagem de

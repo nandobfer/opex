@@ -9,11 +9,13 @@ import { createFakeEngramind, type FakeEngramind } from '../../helpers/fake-engr
 
 const TAGGED = ['<memories version="cv_1">', '<channel slug="opex">', '<PROJECT_RULES>', '#m_1: Use pnpm.', '</PROJECT_RULES>', '</channel>', '<channel slug="agentes/desenvolvedor/global">', '<NAMING>', '#m_2: Nomes em pt-BR.', '</NAMING>', '</channel>', '<titles>', '#m_3: Título só', '</titles>', '</memories>'].join('\n')
 
-const holder = vi.hoisted(() => ({ fake: null as unknown as FakeEngramind, token: 'agent-token' as string | null, headers: [] as (Record<string, string> | undefined)[] }))
+const holder = vi.hoisted(() => ({ fake: null as unknown as FakeEngramind, token: 'agent-token' as string | null, headers: [] as (Record<string, string> | undefined)[], emptyBody: false }))
 const store = vi.hoisted(() => ({ cache: null as unknown as ReturnType<typeof import('../../helpers/memory-model').memoryModel>, state: null as unknown as ReturnType<typeof import('../../helpers/memory-model').memoryModel>, delivery: null as unknown as ReturnType<typeof import('../../helpers/memory-model').memoryModel> }))
 vi.mock('@/features/engramind/server/client', () => ({
   engramindCall: (method: string, request: { path: string }, options: { headers?: Record<string, string>; target?: { token: string } }) => {
     holder.headers.push(options.headers)
+    // 2xx sem corpo: o cliente HTTP devolve `null`, como no 304.
+    if (holder.emptyBody && request.path === '/v1/context') return Promise.resolve(null)
     if (options.headers?.['If-None-Match'] === holder.fake.state.context.version && !holder.fake.state.contextFails) return Promise.resolve(null)
     return holder.fake.engramindCall(method, request as never, options)
   },
@@ -38,6 +40,7 @@ beforeEach(() => {
   holder.fake.state.context = { content: TAGGED, version: 'cv_1', counts: { full: 2, titles: 1, overflow: 0 } }
   holder.token = 'agent-token'
   holder.headers = []
+  holder.emptyBody = false
   store.cache.docs.length = 0
   store.state.docs.length = 0
   store.delivery.docs.length = 0
@@ -92,6 +95,24 @@ describe('contexto das memórias', () => {
     expect((store.state.docs[0] as { memoryContext: { unavailableSince: Date | null } }).memoryContext.unavailableSince).not.toBeNull()
     const none = await getAgentMemoryContext('adversario', ['opex', 'agentes/adversario'])
     expect(none).toMatchObject({ block: '', source: 'none' })
+  })
+
+  it('OPE-267: sem reaproveitar o cache (noCache), resposta sem corpo não devolve o bloco guardado nem manda If-None-Match', async () => {
+    await getAgentMemoryContext('desenvolvedor', channels)
+    expect(store.cache.docs).toHaveLength(1)
+    holder.emptyBody = true
+    // Sem a opção, a resposta vazia reaproveita o cache como leitura ao vivo.
+    expect(await getAgentMemoryContext('desenvolvedor', channels)).toMatchObject({ block: TAGGED, source: 'live' })
+    const fresh = await getAgentMemoryContext('desenvolvedor', channels, { noCache: true })
+    expect(holder.headers.at(-1)).toBeUndefined()
+    expect(fresh).toMatchObject({ block: '', source: 'none' })
+    // Falha de rede com a opção: também não cai no cache.
+    holder.emptyBody = false
+    holder.fake.state.contextFails = true
+    expect(await getAgentMemoryContext('desenvolvedor', channels, { noCache: true })).toMatchObject({ block: '', source: 'none' })
+    // Com corpo válido, o bloco do corpo vale.
+    holder.fake.state.contextFails = false
+    expect(await getAgentMemoryContext('desenvolvedor', channels, { noCache: true })).toMatchObject({ block: TAGGED, source: 'live' })
   })
 
   it('sem token do agente: não lança, cai em "sem memórias" com o motivo', async () => {

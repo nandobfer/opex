@@ -45,6 +45,11 @@ export interface MemoryContextOptions {
     focus?: string
     /** Alvo com o token do agente (agentes rotineiros guardam o próprio token, OPE-130). */
     target?: EngramindTarget
+    /**
+     * Sem reaproveitar o cache (OPE-267): nem `If-None-Match`, nem o bloco guardado como reserva ou numa resposta sem
+     * corpo. Só vale o bloco que vier no corpo de uma resposta válida; sem ele, `source: "none"`.
+     */
+    noCache?: boolean
 }
 
 /** Quem lê o contexto: um consumidor fixo ou um agente rotineiro (`rotineiro-<slug>`). */
@@ -96,7 +101,7 @@ export async function getAgentMemoryContext(consumer: ContextConsumer, channels:
     let cached: Awaited<ReturnType<typeof readCache>> = null
     try {
         await engramindDb()
-        cached = await readCache(consumer, channels)
+        if (!options.noCache) cached = await readCache(consumer, channels)
     } catch (error) {
         engramindLog.warn({ err: error instanceof Error ? error.message : String(error), consumer }, "[engramind] não foi possível ler o cache do contexto das memórias")
     }

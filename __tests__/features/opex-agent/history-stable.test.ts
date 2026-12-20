@@ -132,6 +132,13 @@ describe('revisão da OPE-267', () => {
     // Três: agora a primeira já tem duas depois dela e é compactada.
     const three = trimRoutineHistory([...activation(0, 6_000), ...activation(1, 6_000), ...activation(2, 6_000)], 10_000)
     expect(outputOf(three, 2)).toBe('text')
+    // Rodada 4: a penúltima e a última continuam presentes, com os resultados originais (o alvo não as corta).
+    expect(three).toHaveLength(9)
+    expect(three.slice(3)).toEqual([...activation(1, 6_000), ...activation(2, 6_000)])
+    // Com quatro, a segunda (antes das duas últimas) sai pelo alvo e entra o aviso.
+    const four = trimRoutineHistory([...activation(0, 6_000), ...activation(1, 6_000), ...activation(2, 6_000), ...activation(3, 6_000)], 10_000)
+    expect(four.slice(-6)).toEqual([...activation(2, 6_000), ...activation(3, 6_000)])
+    expect(JSON.stringify(four)).toContain('1 ativações intermediárias')
   })
 
   it('F12 (rodada 2): bloco de memórias de outro escopo não serve de reserva', () => {

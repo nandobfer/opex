@@ -156,8 +156,10 @@ describe('OPE-267: memórias congeladas na conversa com o rotineiro (F6)', () =>
     await prepareRoutineChatTurn(input())
     // Canal arquivado, mas a conferência deu timeout: a reserva dos assinados coincide com o escopo anterior.
     extra.verified = false
-    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Segredo do canal acme', source: 'cache', reason: 'timeout', counts: { full: 1, titles: 0, overflow: 0 } })
+    // A leitura sai sem cache (rodada 4): sem corpo válido, a função real devolve `none` (coberto em memory-context).
+    h.memoryContext.mockResolvedValueOnce({ block: '', source: 'none', reason: 'o Engramind respondeu sem o contexto', counts: { full: 0, titles: 0, overflow: 0 } })
     const second = await prepareRoutineChatTurn({ ...input(), userText: 'Segunda' })
+    expect(h.memoryContext.mock.calls.at(-1)![2]).toMatchObject({ noCache: true })
     expect(second.instructions).not.toContain('Segredo do canal acme')
     expect(second.notices.join(' ')).toMatch(/não conferidos/)
     // Leitura ao vivo com os canais não conferidos vale para o turno, mas não é congelada como boa.

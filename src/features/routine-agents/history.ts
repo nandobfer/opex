@@ -64,7 +64,8 @@ export function trimRoutineHistory<T>(messages: readonly T[], budget = ROUTINE_H
     const kept: unknown[][] = []
     for (let index = rest.length - 1; index >= 0; index--) {
         const size = historySize(rest[index])
-        if (kept.length > 0 && used + size > goal) break
+        // As duas ativações reais mais recentes ficam sempre (D12); o alvo da histerese vale só para as anteriores.
+        if (kept.length >= 2 && used + size > goal) break
         kept.unshift(rest[index]!)
         used += size
     }

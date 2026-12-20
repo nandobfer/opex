@@ -116,10 +116,10 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
     if (snapshot?.ok && !history.cutMoved) memoryBlock = snapshot.block
     else {
         const { getAgentMemoryContext } = await import("@/features/engramind/server/memory-context")
-        const read = await getAgentMemoryContext(routineIdentityOf(agent.slug), channels, { target, focus: input.userText.slice(0, 1_000) })
-        const memory = !verified && read.source === "cache" ? { ...read, block: "", source: "none" as const, reason: read.reason ?? "canais não conferidos" } : read
-        if (!verified && read.source === "cache") notices.push("Canais do agente não conferidos no Engramind: a resposta seguiu sem as memórias em cache.")
-        if (read.source === "none" && read.reason && !snapshot?.block) throw new Error(`Engramind indisponível (${memory.reason}). Confira a integração Engramind e envie de novo.`)
+        // Sem os canais conferidos, a leitura não reaproveita o cache (nem numa resposta sem corpo): só vale o bloco do corpo.
+        const memory = await getAgentMemoryContext(routineIdentityOf(agent.slug), channels, { target, focus: input.userText.slice(0, 1_000), ...(verified ? {} : { noCache: true }) })
+        if (!verified && memory.source === "none") notices.push("Canais do agente não conferidos no Engramind: a resposta seguiu sem as memórias.")
+        if (verified && memory.source === "none" && memory.reason && !snapshot?.block) throw new Error(`Engramind indisponível (${memory.reason}). Confira a integração Engramind e envie de novo.`)
         const settled = settleMemorySnapshot(snapshot, { block: memory.block, ok: verified && memory.source === "live", scope, counts: memory.source === "none" ? null : { titles: memory.counts.titles, overflow: memory.counts.overflow } })
         if (settled.kept) notices.push("Engramind indisponível: a resposta usou as memórias da última leitura desta conversa.")
         else if (memory.source === "cache") notices.push("Engramind indisponível: a resposta usou o último contexto de memórias em cache.")
