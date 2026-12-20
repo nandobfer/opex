@@ -52,6 +52,12 @@ export interface IOpexSession {
     modelOverride?: { model: string; variant: string | null } | null
     /** Agente Maddox: pedidos do OpenCode (permissão/pergunta) aguardando resposta neste turno. */
     pendingRequests?: IMaddoxPendingRequest[]
+    /** Corte do histórico com histerese (OPE-267, D9b); fora do DTO. */
+    historyCut?: { fromSeq: number; summary: string; compactBeforeSeq: number | null } | null
+    /** Bloco de memórias congelado na sessão (D9d): relido no 1º turno, no corte ou depois de uma leitura que falhou. */
+    memorySnapshot?: { block: string; readAt: Date; ok: boolean; counts: { titles: number; overflow: number } | null } | null
+    /** Hashes dos componentes do prompt do último turno (D9f): o que mudou entre os turnos. */
+    promptState?: { instructions: string; memories: string; catalog: string; tools: string } | null
     lastMessageAt: Date
     createdAt: Date
     updatedAt: Date
@@ -87,7 +93,34 @@ export interface IOpexMessage {
     usage: OpexUsageDto | null
     durationMs: number | null
     model: string | null
+    /** Nota de contexto do turno (data, hora e avisos) gravada na mensagem do usuário (OPE-267, D9a); fora do DTO. */
+    turnContext?: string | null
+    /** Métricas do turno das ferramentas sob demanda e do cache (D10); fora do DTO. */
+    toolStats?: OpexTurnToolStats | null
     createdAt: Date
+}
+
+export interface OpexStepStats {
+    durationMs: number
+    firstChunkMs: number | null
+    firstTextMs: number | null
+    inputTokens: number | null
+    cacheReadTokens: number | null
+    cacheWriteTokens: number | null
+    reasoningTokens: number | null
+    outputTokens: number | null
+}
+
+export interface OpexTurnToolStats {
+    mode: "dynamic" | "full"
+    tools: number
+    buscas: number
+    execucoes: number
+    execucoesInvalidas: number
+    ferramentasMudaram: boolean
+    instrucoesMudaram: boolean
+    motivosMudanca: string[]
+    steps: OpexStepStats[]
 }
 
 /**
@@ -152,6 +185,9 @@ const OpexSessionSchema = new Schema<IOpexSession>(
         opencodeSessionId: { type: String, default: null },
         modelOverride: { type: Schema.Types.Mixed, default: null },
         pendingRequests: { type: Schema.Types.Mixed, default: [] },
+        historyCut: { type: Schema.Types.Mixed, default: null },
+        memorySnapshot: { type: Schema.Types.Mixed, default: null },
+        promptState: { type: Schema.Types.Mixed, default: null },
         lastMessageAt: { type: Date, default: () => new Date() },
     },
     { collection: "opex_sessions", versionKey: false, timestamps: true },
@@ -181,6 +217,8 @@ const OpexMessageSchema = new Schema<IOpexMessage>(
         usage: { type: Schema.Types.Mixed, default: null },
         durationMs: { type: Number, default: null },
         model: { type: String, default: null },
+        turnContext: { type: String, default: undefined },
+        toolStats: { type: Schema.Types.Mixed, default: undefined },
     },
     { collection: "opex_messages", versionKey: false, timestamps: { createdAt: true, updatedAt: false } },
 )

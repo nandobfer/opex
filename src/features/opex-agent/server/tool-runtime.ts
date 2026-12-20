@@ -7,6 +7,8 @@ import { compactToolOutput, MAX_TOOL_OUTPUT_CHARS } from "./tool-display"
 import { chatFileResult, type AgentFileCardRef } from "@/features/agent-documents/chat-files"
 import type { McpApprovalDto } from "../mcp-approval"
 import { McpApprovalPendingError } from "./mcp/approval"
+import { OPEX_TOOL_EXECUTE, isOpexMetaTool } from "../dynamic-tools"
+import type { OpexDynamicTurn } from "./dynamic-tools"
 
 export { MAX_TOOL_DISPLAY_CHARS, MAX_TOOL_OUTPUT_CHARS, compactToolOutput, redactToolInput, stringifyForDisplay } from "./tool-display"
 
@@ -64,46 +66,68 @@ const APPROVAL_INSTRUCTION = "A ação NÃO foi executada: o servidor pediu a ap
  * vira card); a que não pede, em `auto` (o Opex responde "Permitir uma vez"). Nos MCPs que pedem a aprovação eles
  * mesmos (Google Workspace, `serverApproval`), não há card prévio do Opex (D1).
  */
-export function buildToolRuntime(list: readonly OpexTool[], context: OpexToolContext, confirmationOverrides: Readonly<Record<string, boolean>>, hooks: ToolRuntimeHooks): ToolRuntime {
+export function buildToolRuntime(
+    list: readonly OpexTool[],
+    context: OpexToolContext,
+    confirmationOverrides: Readonly<Record<string, boolean>>,
+    hooks: ToolRuntimeHooks,
+    dynamic?: OpexDynamicTurn | null,
+): ToolRuntime {
     const confirmations = new Map<string, OpexConfirmationDto>()
     const durations = new Map<string, number>()
     const files = new Map<string, AgentFileCardRef[]>()
     const tools: ToolSet = {}
-    for (const def of list) {
+
+    /**
+     * Execução única de uma ferramenta (OPE-267, D6): a chamada nativa e a proxy passam por aqui, com a ferramenta e a
+     * entrada REAIS — `authorize` do portal, confirmação, aprovação dos MCPs, arquivos do chat, duração e log. As
+     * meta-ferramentas são infraestrutura: nunca passam pelo `authorize` nem pedem confirmação, mesmo com ajuste gravado.
+     */
+    const runOpexTool = async (def: OpexTool, input: unknown, toolCallId: string, abortSignal: AbortSignal | undefined): Promise<unknown> => {
+        const startedAt = Date.now()
+        const meta = isOpexMetaTool(def.name)
+        try {
+            if (!meta) await hooks.authorize?.(def)
+            const confirms = !meta && (hooks.shouldConfirm ? hooks.shouldConfirm(def) : needsConfirmation(def, confirmationOverrides))
+            const pending = async (approval?: McpApprovalDto) => {
+                const confirmation = approval ? await hooks.requestConfirmation(def, input, toolCallId, approval) : await hooks.requestConfirmation(def, input, toolCallId)
+                confirmations.set(toolCallId, confirmation)
+                return { status: "confirmation_required", actionId: confirmation.actionId, summary: confirmation.summary, instruction: approval ? APPROVAL_INSTRUCTION : CONFIRMATION_INSTRUCTION }
+            }
+            if (confirms && !def.serverApproval) return await pending()
+            let output: unknown
+            try {
+                output = await def.execute(def.input.parse(input), { ...context, signal: abortSignal ?? context.signal, ...(def.mcpServerId ? { mcpApproval: { mode: confirms ? "ask" : "auto" } } : {}) })
+            } catch (error) {
+                if (error instanceof McpApprovalPendingError) return await pending(error.approval)
+                throw error
+            }
+            const result = chatToolOutput(def, output)
+            if (result.files.length) files.set(toolCallId, result.files)
+            return result.output
+        } catch (error) {
+            const message = toolErrorMessage(error)
+            // Erro com código (ferramentas de MCP, OPE-259): o texto pode trazer detalhes do servidor externo; só o código vai
+            // ao log. O modelo recebe a mensagem.
+            const logCode = error instanceof OpexToolError ? error.logCode : undefined
+            log.info({ tool: def.name, sessionId: context.sessionId, ...(logCode ? { errKind: logCode } : def.mcpServerId ? { errKind: "mcp_error" } : { err: message }) }, "[opex] ferramenta falhou")
+            throw new Error(message)
+        } finally {
+            durations.set(toolCallId, Date.now() - startedAt)
+        }
+    }
+
+    for (const def of dynamic ? dynamic.tools : list) {
         tools[def.name] = dynamicTool({
             description: def.description,
             inputSchema: def.modelInputSchema ?? def.input,
             execute: async (input: unknown, options) => {
-                const startedAt = Date.now()
-                try {
-                    await hooks.authorize?.(def)
-                    const confirms = hooks.shouldConfirm ? hooks.shouldConfirm(def) : needsConfirmation(def, confirmationOverrides)
-                    const pending = async (approval?: McpApprovalDto) => {
-                        const confirmation = approval ? await hooks.requestConfirmation(def, input, options.toolCallId, approval) : await hooks.requestConfirmation(def, input, options.toolCallId)
-                        confirmations.set(options.toolCallId, confirmation)
-                        return { status: "confirmation_required", actionId: confirmation.actionId, summary: confirmation.summary, instruction: approval ? APPROVAL_INSTRUCTION : CONFIRMATION_INSTRUCTION }
-                    }
-                    if (confirms && !def.serverApproval) return await pending()
-                    let output: unknown
-                    try {
-                        output = await def.execute(def.input.parse(input), { ...context, signal: options.abortSignal ?? context.signal, ...(def.mcpServerId ? { mcpApproval: { mode: confirms ? "ask" : "auto" } } : {}) })
-                    } catch (error) {
-                        if (error instanceof McpApprovalPendingError) return await pending(error.approval)
-                        throw error
-                    }
-                    const result = chatToolOutput(def, output)
-                    if (result.files.length) files.set(options.toolCallId, result.files)
-                    return result.output
-                } catch (error) {
-                    const message = toolErrorMessage(error)
-                    // Erro com código (ferramentas de MCP, OPE-259): o texto pode trazer detalhes do servidor externo; só o código vai
-                    // ao log. O modelo recebe a mensagem.
-                    const logCode = error instanceof OpexToolError ? error.logCode : undefined
-                    log.info({ tool: def.name, sessionId: context.sessionId, ...(logCode ? { errKind: logCode } : def.mcpServerId ? { errKind: "mcp_error" } : { err: message }) }, "[opex] ferramenta falhou")
-                    throw new Error(message)
-                } finally {
-                    durations.set(options.toolCallId, Date.now() - startedAt)
+                if (dynamic && def.name === OPEX_TOOL_EXECUTE) {
+                    const call = await dynamic.prepareCall(input)
+                    if (!call.ok) return call.output
+                    return runOpexTool(call.tool, call.args, options.toolCallId, options.abortSignal)
                 }
+                return runOpexTool(def, input, options.toolCallId, options.abortSignal)
             },
         })
     }

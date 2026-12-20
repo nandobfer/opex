@@ -2,6 +2,7 @@ import { z } from "zod"
 import { aiProviderIdIn, aiTextProviderIdSchema } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { MIN_MASKABLE_SECRET_LENGTH } from "@/features/http-request/secrets"
 import { OPEX_PROVIDER_IDS, isOpexProviderId } from "@/features/opex-agent/constants"
+import { DEFAULT_OPEX_TOOL_LOADING, OPEX_TOOL_LOADING_MODES } from "@/features/opex-agent/dynamic-tools"
 import { addFallbackIssues, fallbackListSchema } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 import { MAX_RUN_REQUEST_CHARS } from "./constants"
 import { CHANNEL_SLUG } from "./provision-plan"
@@ -96,6 +97,8 @@ export const routineOpexEngineSchema = z.object({
     enabledMcpServers: z.array(z.string().trim().min(1).max(64)).max(100),
     /** Skills do Agente Opex liberadas (por nome; OPE-153, D3: nenhuma por padrão). */
     enabledSkills: z.array(z.string().trim().min(1).max(64)).max(200),
+    /** Entrega das ferramentas ao modelo (OPE-267): sob demanda (padrão) ou todas em toda etapa. */
+    toolLoading: z.enum(OPEX_TOOL_LOADING_MODES).optional(),
 })
 export type RoutineOpexEngine = z.infer<typeof routineOpexEngineSchema>
 
@@ -124,7 +127,7 @@ export function withRoutineEngineDefaults<T extends { opex?: Partial<RoutineOpex
     const opencode = doc.opencode ?? {}
     return {
         ...doc,
-        opex: { provider: null, model: "", variant: null, ...opex, enabledTools: opex.enabledTools ?? [], enabledMcpServers: opex.enabledMcpServers ?? [], enabledSkills: opex.enabledSkills ?? [] },
+        opex: { provider: null, model: "", variant: null, ...opex, enabledTools: opex.enabledTools ?? [], enabledMcpServers: opex.enabledMcpServers ?? [], enabledSkills: opex.enabledSkills ?? [], toolLoading: opex.toolLoading ?? DEFAULT_OPEX_TOOL_LOADING },
         opencode: { model: "", variant: null, agent: null, ...opencode, fallbacks: opencode.fallbacks ?? [], enabledMcps: opencode.enabledMcps ?? [], enabledSkills: opencode.enabledSkills ?? [] },
     }
 }
@@ -171,7 +174,7 @@ export const DEFAULT_ROUTINE_AGENT_INPUT: RoutineAgentInput = {
     objective: "",
     instructions: "",
     engine: "opex",
-    opex: { provider: null, model: "", variant: null, enabledTools: [], enabledMcpServers: [], enabledSkills: [] },
+    opex: { provider: null, model: "", variant: null, enabledTools: [], enabledMcpServers: [], enabledSkills: [], toolLoading: DEFAULT_OPEX_TOOL_LOADING },
     opencode: { model: "", variant: null, agent: null, fallbacks: [], enabledMcps: [], enabledSkills: [], httpRequests: false },
     confirmIrreversible: true,
     limits: EMPTY_ROUTINE_LIMITS,

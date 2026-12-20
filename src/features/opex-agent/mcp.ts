@@ -84,6 +84,8 @@ export const opexMcpToolInfoSchema = z.object({
     title: z.string().max(200).nullable(),
     description: z.string().max(4000),
     annotations: opexMcpToolAnnotationsSchema,
+    /** Esquema de entrada guardado pelo turno (OPE-267, até 32 mil caracteres); nunca vai para a tela. */
+    inputSchema: z.record(z.string(), z.unknown()).optional(),
 })
 export type OpexMcpToolInfo = z.infer<typeof opexMcpToolInfoSchema>
 

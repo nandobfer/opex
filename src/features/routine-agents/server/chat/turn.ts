@@ -6,6 +6,7 @@ import type { PreparedChatTurn, PrepareTurnInput, TurnModel } from "@/features/o
 import { skillsCatalogBlock } from "@/features/opex-agent/skills"
 import { HTTP_REQUEST_TOOL } from "@/features/opex-agent/server/tools/http"
 import type { OpexProviderId } from "@/features/opex-agent/constants"
+import { DEFAULT_OPEX_TOOL_LOADING } from "@/features/opex-agent/dynamic-tools"
 import { ROUTINE_CHAT_ENGINE_UNSUPPORTED_MESSAGE, ROUTINE_CHAT_STOP_GRACE_MS, ROUTINE_CHAT_TURN_TIMEOUT_MESSAGE, ROUTINE_CHAT_TURN_TIMEOUT_MS, routineChatInstructions } from "../../chat"
 import { isRoutineForbiddenToolGroup } from "../../constants"
 import { routineAgentTitle } from "../../identity-plan"
@@ -101,16 +102,18 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
     if (memory.source === "none" && memory.reason) throw new Error(`Engramind indisponível (${memory.reason}). Confira a integração Engramind e envie de novo.`)
     if (memory.source === "cache") notices.push("Engramind indisponível: a resposta usou o último contexto de memórias em cache.")
 
-    const [{ loadOpexSettings }, { needsConfirmation }, { appToolsFor, mcpToolsFor }, { routineSkillsForRun }, { loadSessionHistory }] = await Promise.all([
+    const [{ loadOpexSettings }, { needsConfirmation }, { appToolsFor, mcpToolsFor, lazySchemaOf, ROUTINE_CORE_DESCRIPTION }, { routineSkillsForRun }, { loadSessionHistory }, { createOpexDynamicTurn }] = await Promise.all([
         import("@/features/opex-agent/server/settings"),
         import("@/features/opex-agent/server/tools/registry"),
         import("../engines/opex"),
         import("@/features/opex-agent/server/skills/turn"),
         import("@/features/opex-agent/server/turn-history"),
+        import("@/features/opex-agent/server/dynamic-tools"),
     ])
+    const mode = engine.toolLoading ?? DEFAULT_OPEX_TOOL_LOADING
     const { settings } = await loadOpexSettings()
     const appTools = await appToolsFor(engine.enabledTools, settings.disabledTools, notices)
-    const mcp = await mcpToolsFor(engine.enabledMcpServers, input.signal, notices)
+    const mcp = await mcpToolsFor(engine.enabledMcpServers, input.signal, notices, mode)
     try {
         const skills = await routineSkillsForRun(engine.enabledSkills ?? [])
         if (skills.missing.length) notices.push(`Skill indisponível (removida do Agente Opex), fora desta conversa: ${skills.missing.join(", ")}.`)
@@ -140,11 +143,20 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
         const history = await loadSessionHistory(input.sessionId, session.summary, input.model.provider, input.model.model, { signal: input.signal, turnContext: false })
         const confirmIrreversible = agent.confirmIrreversible !== false
         const tools = [...external, ...internal]
+        // Sob demanda (OPE-267, D12): as internas ficam sempre ligadas; as liberadas vão para a busca e a proxy.
+        const dynamic =
+            mode === "dynamic"
+                ? createOpexDynamicTurn({ core: internal, pool: external, servers: (mcp as { servers?: { id: string; slug: string; name: string; description: string }[] } | null)?.servers ?? [], coreDescription: ROUTINE_CORE_DESCRIPTION, ...lazySchemaOf(mcp) })
+                : null
+        if (dynamic) for (const meta of dynamic.metaTools) internalNames.add(meta.name)
+        const base = routineChatInstructions({ memoryBlock: memory.block, skillsBlock: skillsCatalogBlock(skills.catalog), secrets: http ? secrets.list() : null, murals: { catalog: muralCatalog }, mcp: engine.enabledMcpServers.length > 0 })
         return {
             tools,
             overrides,
             lookup: new Map(tools.map((tool) => [tool.name, tool])),
-            instructions: routineChatInstructions({ memoryBlock: memory.block, skillsBlock: skillsCatalogBlock(skills.catalog), secrets: http ? secrets.list() : null, murals: { catalog: muralCatalog }, mcp: engine.enabledMcpServers.length > 0 }),
+            instructions: dynamic ? `${base}\n\n${dynamic.promptBlock}` : base,
+            dynamic,
+            mode,
             history,
             toolContext: { sessionId: input.sessionId, actorId: input.actorId, signal: input.signal, scope: input.scope, secrets, routine: { agentId: String(agent._id), runId: null } },
             notices,

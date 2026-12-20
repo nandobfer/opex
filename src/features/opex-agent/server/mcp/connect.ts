@@ -1,6 +1,6 @@
 import type { ListToolsResult, MCPClient } from "@ai-sdk/mcp"
 import type { IOpexMcpOauth } from "@/lib/db/models/Opex"
-import { OPEX_MCP_CONNECT_TIMEOUT_MS, type OpexMcpToolInfo, type OpexMcpTransport } from "../../mcp"
+import { OPEX_MCP_CONNECT_TIMEOUT_MS, cleanMcpInputSchema, type OpexMcpToolInfo, type OpexMcpTransport } from "../../mcp"
 import { createMcpOauthProvider, OpexMcpAuthRequiredError } from "./oauth-provider"
 import { openText, patchMcpOauth } from "./oauth-store"
 import { elicitationHandler } from "./approval"
@@ -151,9 +151,28 @@ export async function listMcpTools(client: MCPClient, signal?: AbortSignal): Pro
     return { ...result, tools, nextCursor: undefined }
 }
 
-/** Retrato enxuto exibido na tela (nome, título, descrição e anotações de risco). */
-export function toolInfosOf(definitions: ListToolsResult): OpexMcpToolInfo[] {
-    return definitions.tools.map((tool) => ({
+/** Teto do esquema de entrada guardado no retrato (caracteres de JSON); acima disso o campo fica de fora. */
+export const MCP_SNAPSHOT_SCHEMA_MAX = 32_000
+
+/** Esquema de entrada limpo para o retrato, ou `undefined` quando passa do teto. */
+export function snapshotInputSchema(schema: unknown): Record<string, unknown> | undefined {
+    const cleaned = cleanMcpInputSchema(schema)
+    return JSON.stringify(cleaned).length <= MCP_SNAPSHOT_SCHEMA_MAX ? cleaned : undefined
+}
+
+/**
+ * Retrato enxuto exibido na tela (nome, título, descrição e anotações de risco). Com `schemas`, guarda também o
+ * esquema de entrada (OPE-267: a busca das ferramentas sob demanda lê do retrato sem conectar); fora do DTO.
+ */
+export function toolInfosOf(definitions: ListToolsResult, options: { schemas?: boolean } = {}): OpexMcpToolInfo[] {
+    return definitions.tools.map((tool) => {
+        const inputSchema = options.schemas ? snapshotInputSchema(tool.inputSchema) : undefined
+        return { ...toolInfoOf(tool), ...(inputSchema ? { inputSchema } : {}) }
+    })
+}
+
+function toolInfoOf(tool: ListToolsResult["tools"][number]): OpexMcpToolInfo {
+    return {
         name: tool.name.slice(0, 200),
         title: (tool.title ?? tool.annotations?.title ?? null)?.slice(0, 200) ?? null,
         description: (tool.description ?? "").slice(0, 4000),
@@ -161,7 +180,7 @@ export function toolInfosOf(definitions: ListToolsResult): OpexMcpToolInfo[] {
             ...(typeof tool.annotations?.readOnlyHint === "boolean" ? { readOnlyHint: tool.annotations.readOnlyHint } : {}),
             ...(typeof tool.annotations?.destructiveHint === "boolean" ? { destructiveHint: tool.annotations.destructiveHint } : {}),
         },
-    }))
+    }
 }
 
 export async function closeMcp(client: MCPClient | null | undefined): Promise<void> {

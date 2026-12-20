@@ -108,6 +108,7 @@ const settings = {
   disabledTools: [],
   files: { maxPerMessage: 5, maxSizeMb: 10 },
   confirmationOverrides: {},
+  toolLoading: 'full' as 'full' | 'dynamic',
 }
 vi.mock('@/features/ai/server/agent-memory-context', async () =>
   (await import('../../helpers/memory-context')).memoryContextModule({ 'agentes/opex/global': ['Regra global'], 'agentes/opex/dono': ['Regra do dono'], 'agentes/opex/cliente': ['Regra do cliente'] }),
@@ -150,6 +151,9 @@ vi.mock('@/features/opex-agent/server/tools/registry', () => ({
 }))
 
 import { instructionsFor, queueFollowUp, sendJobMessage, sendMessage } from '@/features/opex-agent/server/runner'
+
+/** Na Anthropic, as instruções vão como mensagem de sistema com a marcação do cache (OPE-267). */
+const textOf = (instructions: unknown): string => (typeof instructions === 'string' ? instructions : (instructions as { content: string }).content)
 import { isTurnActive, subscribeSession } from '@/features/opex-agent/server/hub'
 import type { OpexStreamLine } from '@/features/opex-agent/types'
 
@@ -260,17 +264,17 @@ describe('runner do Agente Opex', () => {
     expect(lines.map((line) => line.type)).toEqual(['turn-start', 'tool-start', 'tool-input', 'tool-end', 'text-delta', 'text-delta', 'turn-end'])
     const options = mocks.streamText.mock.calls[0]![0] as { messages: unknown[]; instructions: string; tools: Record<string, unknown> }
     expect(options.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'Quais tarefas do CRM?' }, { type: 'text', text: '(Contexto do turno: agora é segunda (America/Sao_Paulo; 2026-10-19T12:00:00.000Z).)' }] }])
-    expect(options.instructions).toContain('Seja útil')
+    expect(textOf(options.instructions)).toContain('Seja útil')
     // OPE-153: skills ligadas no contexto (nome + descrição) e a ferramenta do turno para carregar o corpo.
-    expect(options.instructions).toContain('## Skills disponíveis')
-    expect(options.instructions).toContain('- revisar-pr: Use ao revisar PR')
+    expect(textOf(options.instructions)).toContain('## Skills disponíveis')
+    expect(textOf(options.instructions)).toContain('- revisar-pr: Use ao revisar PR')
     expect(Object.keys(options.tools)).toContain('load_opex_skill')
-    expect(options.instructions).not.toContain('America/Sao_Paulo')
+    expect(textOf(options.instructions)).not.toContain('America/Sao_Paulo')
     // Memórias do dono: globais + do dono, nunca as do cliente.
-    expect(options.instructions).toContain('## Memórias e instruções permanentes')
-    expect(options.instructions).toContain('- Regra global')
-    expect(options.instructions).toContain('- Regra do dono')
-    expect(options.instructions).not.toContain('Regra do cliente')
+    expect(textOf(options.instructions)).toContain('## Memórias e instruções permanentes')
+    expect(textOf(options.instructions)).toContain('- Regra global')
+    expect(textOf(options.instructions)).toContain('- Regra do dono')
+    expect(textOf(options.instructions)).not.toContain('Regra do cliente')
     expect(Object.keys(options.tools)).toEqual(['list_tasks', 'get_hints', 'get_memory', 'search_memories', 'load_opex_skill'])
 
     const assistant = messages().docs.find((doc) => doc.role === 'assistant')!
@@ -346,8 +350,9 @@ describe('runner do Agente Opex', () => {
     mocks.refreshSessionTitle.mockClear()
     await runTurn(sessionId, 'Tudo bem?')
     const options = mocks.streamText.mock.calls[1]![0] as { messages: unknown[] }
+    // OPE-267 (D9): o pedido volta exatamente como foi enviado, com o contexto do turno dele (prefixo estável do cache).
     expect(options.messages).toEqual([
-      { role: 'user', content: 'Olá' },
+      { role: 'user', content: [{ type: 'text', text: 'Olá' }, { type: 'text', text: '(Contexto do turno: agora é segunda (America/Sao_Paulo; 2026-10-19T12:00:00.000Z).)' }] },
       { role: 'assistant', content: 'Oi!' },
       { role: 'user', content: [{ type: 'text', text: 'Tudo bem?' }, { type: 'text', text: '(Contexto do turno: agora é segunda (America/Sao_Paulo; 2026-10-19T12:00:00.000Z).)' }] },
     ])
@@ -366,7 +371,7 @@ describe('runner do Agente Opex', () => {
     mocks.refreshSessionTitle.mockClear()
     await runTurn(sessionId, 'Mais detalhes')
     const [first, second] = mocks.streamText.mock.calls.map((call) => call[0] as { messages: unknown[]; instructions: string })
-    expect(second!.instructions).toBe(first!.instructions)
+    expect(second!.instructions).toEqual(first!.instructions)
     expect(JSON.stringify(second!.messages)).not.toContain('reasoning')
     expect(second!.messages.slice(1, 4)).toEqual([
       { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 't1', toolName: 'list_tasks', input: {} }] },
@@ -482,16 +487,16 @@ describe('runner no portal do cliente', () => {
     expect(mocks.assertClientEnabled).toHaveBeenCalledWith(clientActor)
     expect(mocks.enabledNames).toHaveBeenCalledWith(clientActor)
     const options = mocks.streamText.mock.calls[0]![0] as { instructions: string; tools: Record<string, unknown> }
-    expect(options.instructions).toContain('portal do cliente')
+    expect(textOf(options.instructions)).toContain('portal do cliente')
     // OPE-153 (D4): o portal não recebe skills.
     expect(mocks.ownerSkillsForTurn).not.toHaveBeenCalled()
-    expect(options.instructions).not.toContain('Skills disponíveis')
+    expect(textOf(options.instructions)).not.toContain('Skills disponíveis')
     expect(Object.keys(options.tools)).not.toContain('load_opex_skill')
-    expect(options.instructions).toContain('ACME')
+    expect(textOf(options.instructions)).toContain('ACME')
     // Memórias do portal: globais + do cliente, nunca as do dono.
-    expect(options.instructions).toContain('- Regra global')
-    expect(options.instructions).toContain('- Regra do cliente')
-    expect(options.instructions).not.toContain('Regra do dono')
+    expect(textOf(options.instructions)).toContain('- Regra global')
+    expect(textOf(options.instructions)).toContain('- Regra do cliente')
+    expect(textOf(options.instructions)).not.toContain('Regra do dono')
     expect(options.tools).toHaveProperty('list_tasks')
     await vi.waitFor(() => expect(mocks.refreshSessionTitle).toHaveBeenCalled())
     expect(mocks.recordAiConsumption).toHaveBeenCalledWith(expect.objectContaining({ origin: 'opex-client-agent' }))
@@ -622,7 +627,7 @@ describe('conversa com um agente rotineiro (OPE-160)', () => {
 
     expect(mocks.routineModel).toHaveBeenCalledWith(ROUTINE_SCOPE)
     const options = mocks.streamText.mock.calls[0]![0] as { messages: unknown[]; instructions: string; tools: Record<string, unknown> }
-    expect(options.instructions).toBe('SÓ AS MEMÓRIAS DO ROTINEIRO')
+    expect(textOf(options.instructions)).toBe('SÓ AS MEMÓRIAS DO ROTINEIRO')
     expect(options.messages).toEqual([{ role: 'user', content: 'Olá, agente' }])
     expect(Object.keys(options.tools)).toEqual(['list_tasks', 'remember'])
     // Nada do Agente Opex: nem MCPs dele, nem memórias, nem skills ligadas.

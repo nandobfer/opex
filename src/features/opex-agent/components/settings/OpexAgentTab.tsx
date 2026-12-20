@@ -147,7 +147,7 @@ export function OpexAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean
                     )}
                     {section === "ferramentas" && (
                         <>
-                            <OpexToolsCard form={form} tools={data.tools} />
+                            <OpexToolsCard form={form} tools={data.tools} toolLoading />
                             <OpexHostCard form={form} />
                             {footer(go)}
                         </>

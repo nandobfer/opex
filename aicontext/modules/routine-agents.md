@@ -868,6 +868,14 @@ Roda só no Opex original (na prévia o agendador fica desligado).
   ferramentas de currículo, o bloco de instruções e as memórias novas pela migração
   `candidatador-curriculo-tools` (ver `modules/agent-documents.md`, "Candidatador").
 
+- **Ferramentas sob demanda (OPE-267)**: `opex.toolLoading` (`dynamic` padrão, ou `full`) por agente, no editor do motor
+  Opex, na cópia e na transferência. No modo sob demanda o motor (e a conversa com o rotineiro) envia só as ferramentas
+  internas (controle da execução, memória, skills, murais) mais `ferramentas_buscar`/`ferramenta_executar`; as liberadas
+  ao agente ficam no pool da proxy e rodam pelo mesmo `runRoutineTool` (política do dono, confirmação D4, aprovação
+  dos MCPs e passo da execução com a ferramenta real). Ferramenta não liberada volta `TOOL_UNAVAILABLE`. As instruções
+  continuam sem relógio e, na Anthropic, levam `cacheControl` (ver `modules/opex-agent.md`, "Ferramentas sob demanda e
+  cache de prompt").
+
 Grupo `routine-agents` (`server/tools/routine-agents.ts`, só no dono): `list_routine_agents`,
 `get_routine_agent`, `create_routine_agent`, `update_routine_agent`, `pause_routine_agent`,
 `archive_routine_agent` (destrutiva), `reprovision_routine_agent`, `run_routine_agent`,

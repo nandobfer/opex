@@ -38,7 +38,7 @@ vi.mock('@/features/opex-agent/server/tools/registry', () => ({
   findOpexTool: (name: string) => (name === 'create_task' ? tool('create_task') : name === 'update_routine_agent' ? tool('update_routine_agent', 'routine-agents') : undefined),
   enabledOpexTools: (disabled: string[]) => [tool('create_task'), tool('http_request', 'http')].filter((item) => !disabled.includes(item.name)),
 }))
-vi.mock('@/features/routine-agents/server/engines/opex', () => ({ appToolsFor: h.appToolsFor, mcpToolsFor: h.mcpToolsFor }))
+vi.mock('@/features/routine-agents/server/engines/opex', () => ({ appToolsFor: h.appToolsFor, mcpToolsFor: h.mcpToolsFor, lazySchemaOf: () => ({}), ROUTINE_CORE_DESCRIPTION: 'internas' }))
 vi.mock('@/features/opex-agent/server/skills/turn', () => ({
   routineSkillsForRun: async (selected: string[]) => ({ catalog: [{ name: 'revisar', description: 'Use ao revisar' }], tools: selected.length ? [tool('load_opex_skill', 'opex-skills')] : [], missing: [] }),
 }))
@@ -65,7 +65,7 @@ const baseAgent = () => ({
   provisioning: { status: 'ok', extras: [] },
   engramindToken: { encrypted: true },
   confirmIrreversible: true,
-  opex: { provider: 'openai', model: 'gpt-x', variant: null, enabledTools: ['create_task', 'http_request'], enabledMcpServers: ['m1'], enabledSkills: ['revisar'] },
+  opex: { provider: 'openai', model: 'gpt-x', variant: null, enabledTools: ['create_task', 'http_request'], enabledMcpServers: ['m1'], enabledSkills: ['revisar'], toolLoading: 'full' },
   opencode: {},
   limits: { maxTokens: 10, maxActiveMinutes: 1, concurrency: 1 },
 })

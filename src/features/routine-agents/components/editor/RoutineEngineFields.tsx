@@ -7,6 +7,8 @@ import { ProviderModelCard } from "@nandobfer/integracoes/modules/integrations/i
 import { useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
 import { statusesFor } from "@/features/ai/provider-choices"
 import type { OpexProviderId } from "@/features/opex-agent/constants"
+import { DEFAULT_OPEX_TOOL_LOADING } from "@/features/opex-agent/dynamic-tools"
+import { ToolLoadingField } from "@/features/opex-agent/components/settings/ToolLoadingField"
 import { ROUTINE_ENGINES, ROUTINE_ENGINE_LABELS, type RoutineAgentInput, type RoutineEngine } from "../../schemas"
 
 const ENGINE_OPTIONS = ROUTINE_ENGINES.map((value) => ({ value, label: ROUTINE_ENGINE_LABELS[value] }))
@@ -48,6 +50,11 @@ export function RoutineEngineFields({ form, editing }: { form: UseFormReturn<Rou
                     }}
                 />
                 <p className="text-xs text-muted-foreground">O OpenCode não aparece: ele não aceita as ferramentas do app. Para usar o OpenCode, escolha o motor OpenCode no host.</p>
+                <Controller
+                    control={form.control}
+                    name="opex.toolLoading"
+                    render={({ field }) => <ToolLoadingField id="routine-opex-tool-loading" value={field.value ?? DEFAULT_OPEX_TOOL_LOADING} onChange={field.onChange} />}
+                />
                 </div>
             ) : (
                 <ProviderModelCard form={form} providers={providers} names={OPENCODE_NAMES} fixedProvider="opencode" idPrefix="routine-opencode" fallbacksName="opencode.fallbacks" />

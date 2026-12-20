@@ -1,4 +1,4 @@
-import { isLoopFinished, streamText } from "ai"
+import { isLoopFinished, streamText, type ModelMessage } from "ai"
 import { Types } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { recordAiConsumption } from "@nandobfer/integracoes/modules/integrations/ia/ai/consumption"
@@ -13,7 +13,7 @@ import type { OpexTool, OpexToolContext } from "./tools/define"
 import type { OpexMessageDto, OpexMessageStatus, OpexPart, OpexSessionStatus, OpexUsageDto } from "../types"
 import { refreshConfirmations, requestConfirmation } from "./confirmations"
 import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, publishLine, takeFollowUp, abortTurn, type OpexFollowUp } from "./hub"
-import { OpexMessage, OpexSession, type IOpexFileRef, type IOpexMessage } from "@/lib/db/models/Opex"
+import { OpexMessage, OpexSession, type IOpexFileRef, type IOpexMessage, type IOpexSession, type OpexTurnToolStats } from "@/lib/db/models/Opex"
 import { claimOpexFiles, fileMarkers } from "./files"
 import { addStepCost, type AiStepCost } from "@nandobfer/integracoes/modules/integrations/ia/ai/provider-cost"
 import type { TokenDetails } from "@nandobfer/integracoes/modules/integrations/ia/ai/pricing/types"
@@ -30,7 +30,11 @@ import { assertClientOpexEnabled, assertClientToolAllowed, enabledClientToolName
 import { clientActorFor } from "@/features/auth/server/context"
 import { enabledClientOpexServerTools, findOpexClientServerTool } from "./client-tools/registry"
 import { OWNER_SCOPE, actorIdOf, agentOf, sessionScopeOf, type OpexServerScope } from "./scope"
-import { loadSessionHistory } from "./turn-history"
+import { loadTurnHistory, type loadSessionHistory } from "./turn-history"
+import { createOpexDynamicTurn, OPEX_CORE_GROUPS, realToolCall, redactCallInput, type OpexDynamicTurn } from "./dynamic-tools"
+import { DEFAULT_OPEX_TOOL_LOADING, type OpexToolLoading } from "../dynamic-tools"
+import { createStepRecorder, promptChanges, promptStateOf, toolStatsLog, type PromptState } from "./turn-metrics"
+import { cachedInstructions, markLastMessageForCache, usesExplicitPromptCache } from "@nandobfer/integracoes/modules/integrations/ia/ai/prompt-cache"
 import { enabledOpexTools, findOpexTool } from "./tools/registry"
 import { skillsCatalogBlock, type OpexSkillCatalogItem } from "../skills"
 import { MCP_APPROVAL_GUIDANCE, portalOptions } from "../mcp-approval"
@@ -85,14 +89,18 @@ async function memoriesForTurn(
     actorId: string,
     disabledTools: readonly string[] = [],
     userText = "",
-): Promise<{ block: string; notice: string | null; selfTools: OpexTool[]; write: boolean; read: boolean; counts: { titles: number; overflow: number } | null }> {
+    frozen: FrozenMemories | null = null,
+): Promise<{ block: string; notice: string | null; selfTools: OpexTool[]; write: boolean; read: boolean; counts: { titles: number; overflow: number } | null; ok: boolean }> {
     const turn = memoryTurnOf(scope)
     const [{ agentMemoryContext }, { selfMemoryEnabled }, { buildMemoryFocus }] = await Promise.all([
         import("@/features/ai/server/agent-memory-context"),
         import("@/features/ai/server/self-memory/settings"),
         import("@/features/ai/memory-focus"),
     ])
-    const context = await agentMemoryContext("opex", turn, { focus: buildMemoryFocus("opex", { kind: "message", text: userText }) })
+    // Memórias congeladas na sessão (OPE-267, D9d): o bloco só é relido (com o foco da mensagem) quando não há cópia válida.
+    const context = frozen
+        ? { block: frozen.block, source: "live" as const, counts: frozen.counts ?? { titles: 0, overflow: 0 }, frozen: true }
+        : { ...(await agentMemoryContext("opex", turn, { focus: buildMemoryFocus("opex", { kind: "message", text: userText }) })), frozen: false }
     const write = await selfMemoryEnabled("opex")
     const { selfMemoryTools } = await import("@/features/ai/server/self-memory/tools")
     const label = scope.kind === "client" ? `Agente Opex · ${scope.actor.client.name}` : "Agente Opex"
@@ -100,8 +108,14 @@ async function memoriesForTurn(
     const disabled = new Set(scope.kind === "owner" ? disabledTools : [])
     const selfTools = selfMemoryTools({ consumer: "opex", turn, label, turnKey, actorId, auditContext: { sessao: sessionId } }, undefined, { write }).filter((tool) => !disabled.has(tool.name))
     const read = selfTools.some((tool) => tool.name === "get_hints")
-    const counts = context.source === "none" ? null : { titles: context.counts.titles, overflow: context.counts.overflow }
-    return { block: context.block, notice: memoryCacheNotice(context), selfTools, write: write && selfTools.some((tool) => tool.name === "remember"), read, counts }
+    const counts = frozen ? frozen.counts : context.source === "none" ? null : { titles: context.counts.titles, overflow: context.counts.overflow }
+    const notice = context.frozen ? null : memoryCacheNotice(context as Parameters<typeof memoryCacheNotice>[0])
+    return { block: context.block, notice, selfTools, write: write && selfTools.some((tool) => tool.name === "remember"), read, counts, ok: context.source === "live" }
+}
+
+interface FrozenMemories {
+    block: string
+    counts: { titles: number; overflow: number } | null
 }
 
 /** Ferramentas e política do turno, conforme o escopo. */
@@ -120,7 +134,11 @@ function findTool(scope: OpexServerScope, name: string, extra?: TurnToolMap): Op
     return (scope.kind === "owner" ? findOpexTool(name, new Set(scope.previewPlugins ?? [])) : findOpexClientServerTool(name)) ?? extra?.get(name)
 }
 
-const redactInput = (scope: OpexServerScope, toolName: string, input: unknown, extra?: TurnToolMap) => redactToolInput(findTool(scope, toolName, extra), input)
+/** Entrada sem segredos; na proxy (OPE-267, D7), a `entrada` passa pelo `redact` da ferramenta real. */
+const redactInput = (scope: OpexServerScope, toolName: string, input: unknown, extra?: TurnToolMap) => redactCallInput(toolName, input, (name) => findTool(scope, name, extra), redactToolInput)
+
+/** A lib tipa os `providerOptions` como `Record<string, unknown>`; o conteúdo (`cacheControl`) é JSON. */
+type StreamInstructions = Parameters<typeof streamText>[0]["instructions"]
 
 const numberOrNull = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null)
 
@@ -404,7 +422,23 @@ export interface PreparedChatTurn {
     title?: string
     /** Teto técnico do turno: estourou → erro com a mensagem (e o turno fecha mesmo se o motor não parar). */
     timeout?: { ms: number; message: string; graceMs: number }
+    /** Ferramentas sob demanda (OPE-267): `null` = todas as ferramentas em toda etapa. */
+    dynamic?: OpexDynamicTurn | null
+    mode?: OpexToolLoading
+    /** O que mudou no prompt desde o turno anterior (D9f). */
+    promptChanges?: ReturnType<typeof promptChanges>
     close: () => Promise<void>
+}
+
+/** Grava os hashes dos componentes do prompt (D9f) e devolve o que mudou desde o turno anterior. */
+export async function recordPromptState(
+    sessionId: string,
+    previous: PromptState | null,
+    parts: { instructions: string; memories: string; catalog: string; tools: readonly string[] },
+): Promise<ReturnType<typeof promptChanges>> {
+    const next = promptStateOf(parts)
+    await OpexSession.updateOne({ _id: sessionId }, { $set: { promptState: next } }, { timestamps: false })
+    return promptChanges(previous, next)
 }
 
 export interface PrepareTurnInput {
@@ -421,19 +455,27 @@ export interface PrepareTurnInput {
 async function prepareOpexTurn(args: TurnArgs): Promise<PreparedChatTurn> {
     const { sessionId, assistantId, controller, settings, scope, model } = args
     const session = await loadSession(sessionId, scope)
+    const mode = settings.toolLoading ?? DEFAULT_OPEX_TOOL_LOADING
     const { tools: appTools, overrides: appOverrides } = await toolsForTurn(scope, settings)
-    // MCPs habilitados (no portal, os liberados ao cliente): falha de um MCP vira aviso no contexto.
-    const mcp = await (await import("./mcp/tools")).loadMcpTools(scope, controller.signal)
+    // MCPs habilitados (no portal, os liberados ao cliente): falha de um MCP vira aviso no contexto. Sob demanda
+    // (OPE-267, D8), o pool vem do retrato e a conexão só abre na primeira chamada.
+    const mcpModule = await import("./mcp/tools")
+    const mcp = mode === "dynamic" ? await mcpModule.loadMcpToolsLazy(scope, controller.signal) : await mcpModule.loadMcpTools(scope, controller.signal)
     try {
         const lookup = new Map(mcp.tools.map((tool) => [tool.name, tool]))
-        const memory = await memoriesForTurn(scope, sessionId, `opex:${sessionId}:${assistantId.toString()}`, args.actorId, settings.disabledTools, args.userText)
+        const history = await loadTurnHistory(sessionId, session.summary, model.provider, model.model, { notices: mcp.notices, signal: controller.signal })
+        const saved = await OpexSession.findById(sessionId).select({ memorySnapshot: 1, promptState: 1 }).lean<Pick<IOpexSession, "memorySnapshot" | "promptState">>()
+        // Memórias congeladas (D9d): relidas no 1º turno, no corte do histórico ou depois de uma leitura que falhou.
+        const snapshot = saved?.memorySnapshot
+        const frozen = snapshot?.ok && !history.cutMoved ? { block: snapshot.block, counts: snapshot.counts } : null
+        const memory = await memoriesForTurn(scope, sessionId, `opex:${sessionId}:${assistantId.toString()}`, args.actorId, settings.disabledTools, args.userText, frozen)
+        if (!frozen) await OpexSession.updateOne({ _id: sessionId }, { $set: { memorySnapshot: { block: memory.block, readAt: new Date(), ok: memory.ok, counts: memory.counts } } }, { timestamps: false })
         const selfNames = new Set(memory.selfTools.map((tool) => tool.name))
         // Skills (OPE-153): só o Agente Opex do dono, com as ligadas no início do turno (portal e Maddox fora).
         const skills = scope.kind === "owner" ? await (await import("./skills/turn")).ownerSkillsForTurn() : { catalog: [], tools: [] }
         const appNames = new Set([...appTools.map((tool) => tool.name), ...selfNames])
         const tools = [...appTools, ...memory.selfTools, ...skills.tools.filter((tool) => !appNames.has(tool.name)), ...mcp.tools.filter((tool) => !appNames.has(tool.name))]
         const overrides = { ...mcp.overrides, ...appOverrides }
-        const history = await loadSessionHistory(sessionId, session.summary, model.provider, model.model, { notices: mcp.notices, signal: controller.signal })
         // O escopo é mutável: a revalidação antes de cada ferramenta troca o ator pelo atual (papel
         // pode ter mudado no meio do turno). As ferramentas leem sempre `context.scope`.
         const toolContext: OpexToolContext = { sessionId, actorId: args.actorId, signal: controller.signal, scope }
@@ -456,16 +498,34 @@ async function prepareOpexTurn(args: TurnArgs): Promise<PreparedChatTurn> {
                       },
                   }
                 : undefined
+        // Sob demanda (D2): núcleo (contexto, documentação, arquivos, memória própria e skills) + busca e proxy; o resto
+        // fica no pool da proxy, já filtrado pela política do turno.
+        const dynamic =
+            mode === "dynamic"
+                ? createOpexDynamicTurn({
+                      core: [...appTools.filter((tool) => OPEX_CORE_GROUPS.has(tool.group)), ...memory.selfTools, ...skills.tools.filter((tool) => !appNames.has(tool.name))],
+                      pool: tools,
+                      servers: mcp.servers ?? [],
+                      ...("loadSchema" in mcp ? { loadSchema: (mcp as { loadSchema: (tool: OpexTool) => Promise<Record<string, unknown> | null> }).loadSchema } : {}),
+                  })
+                : null
+        const base = instructionsFor(settings, scope, memory.block, { jobs: tools.some((tool) => tool.group === "jobs"), watches: tools.some((tool) => tool.group === "watches"), mcp: mcp.tools.length > 0, selfMemory: memory.write, memoryRead: memory.read, counts: memory.counts, skills: skills.catalog })
+        const instructions = dynamic ? `${base}\n\n${dynamic.promptBlock}` : base
+        const sent = dynamic ? dynamic.tools : tools
+        const prompt = await recordPromptState(sessionId, saved?.promptState ?? null, { instructions, memories: memory.block, catalog: dynamic?.promptBlock ?? "", tools: sent.map((tool) => tool.name) })
         return {
             tools,
             overrides,
             lookup,
-            instructions: instructionsFor(settings, scope, memory.block, { jobs: tools.some((tool) => tool.group === "jobs"), watches: tools.some((tool) => tool.group === "watches"), mcp: mcp.tools.length > 0, selfMemory: memory.write, memoryRead: memory.read, counts: memory.counts, skills: skills.catalog }),
-            history,
+            instructions,
+            history: history.messages,
             toolContext,
             notices: memory.notice ? [memory.notice] : [],
             hooks,
             providerSession: `opex-agent-${sessionId}`,
+            dynamic,
+            mode,
+            promptChanges: prompt,
             close: () => mcp.close(),
         }
     } catch (error) {
@@ -510,6 +570,13 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     let responseMessages: unknown[] | null = null
     const toolNames: string[] = []
     let lookup: TurnToolMap | undefined
+    const recorder = createStepRecorder()
+    let toolStats: OpexTurnToolStats | null = null
+    // Na proxy, o card, o rótulo e o grupo são os da ferramenta REAL (D7).
+    const realTool = (toolName: string, input: unknown) => {
+        const call = realToolCall(toolName, input, (name) => findTool(scope, name, lookup))
+        return { name: call.name, tool: call.tool, input: call.input }
+    }
 
     const work = async () => {
         turn =
@@ -540,14 +607,16 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                     approval && scope.kind === "client" ? { ...approval, options: portalOptions(approval.options) } : approval,
                 ),
             ...(current.hooks ?? {}),
-        })
+        }, current.dynamic ?? null)
         prepared = await prepareModel({ provider: model.provider, model: model.model, variant: model.variant, session: current.providerSession, ...(current.title ? { title: current.title } : {}), signal: controller.signal })
         const meteredModel = prepared
         const result = streamText({
             model: prepared.model,
-            instructions: current.instructions,
+            // Cache de prompt da Anthropic (D11): marcação no fim das instruções e na última mensagem de cada etapa.
+            instructions: cachedInstructions(model.provider, current.instructions) as StreamInstructions,
             messages: current.history,
             tools: runtime.tools,
+            ...(usesExplicitPromptCache(model.provider) ? { prepareStep: ({ messages }: { messages: ModelMessage[] }) => ({ messages: markLastMessageForCache(model.provider, messages) }) } : {}),
             stopWhen: isLoopFinished(),
             abortSignal: controller.signal,
             providerOptions: prepared.providerOptions,
@@ -555,23 +624,32 @@ async function executeTurn(args: TurnArgs): Promise<void> {
             ...samplingOptions({ provider: model.provider, variant: model.variant, temperature: model.temperature, maxOutputTokens: model.maxOutputTokens }),
         })
         for await (const part of result.fullStream) {
+            if (part.type !== "start-step" && part.type !== "finish-step" && part.type !== "start") recorder.chunk()
             switch (part.type) {
+                case "start-step":
+                    recorder.start()
+                    break
                 case "text-delta":
-                    if (part.text) publishLine(sessionId, { type: "text-delta", text: part.text })
+                    if (part.text) {
+                        recorder.text()
+                        publishLine(sessionId, { type: "text-delta", text: part.text })
+                    }
                     break
                 case "reasoning-delta":
                     publishLine(sessionId, { type: "reasoning-delta", text: part.text ?? "" })
                     break
                 case "tool-input-start": {
+                    // A proxy só revela a ferramenta real quando a entrada chega (`tool-call`).
                     const tool = findTool(scope, part.toolName, lookup)
                     publishLine(sessionId, { type: "tool-start", id: part.id, name: part.toolName, group: tool?.group ?? null, label: tool?.label ?? part.toolName })
                     break
                 }
                 case "tool-call": {
-                    const tool = findTool(scope, part.toolName, lookup)
-                    toolNames.push(tool?.label ?? part.toolName)
-                    publishLine(sessionId, { type: "tool-start", id: part.toolCallId, name: part.toolName, group: tool?.group ?? null, label: tool?.label ?? part.toolName })
-                    publishLine(sessionId, { type: "tool-input", id: part.toolCallId, input: stringifyForDisplay(redactInput(scope, part.toolName, part.input, lookup)) })
+                    const { name, tool, input } = realTool(part.toolName, part.input)
+                    toolNames.push(tool?.label ?? name)
+                    publishLine(sessionId, { type: "tool-start", id: part.toolCallId, name, group: tool?.group ?? null, label: tool?.label ?? name })
+                    // Nome fora do turno (proxy recusada): a entrada não tem como ser conferida e não aparece.
+                    publishLine(sessionId, { type: "tool-input", id: part.toolCallId, input: stringifyForDisplay(name !== part.toolName && !tool ? {} : redactToolInput(tool, input)) })
                     break
                 }
                 case "tool-result": {
@@ -600,6 +678,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                     })
                     break
                 case "finish-step":
+                    recorder.finish(part.usage)
                     cost = addStepCost(cost, meteredModel.takeStepCost(part.providerMetadata))
                     break
                 case "error":
@@ -616,6 +695,13 @@ async function executeTurn(args: TurnArgs): Promise<void> {
             }
         }
         if (!aborted && !errorMessage) responseMessages = redactToolCalls(await result.responseMessages, (name, input) => redactInput(scope, name, input, lookup))
+    }
+    const statsOf = (): OpexTurnToolStats | null => {
+        const current = turn as PreparedChatTurn | null
+        if (!current) return null
+        const dynamic = current.dynamic?.stats() ?? { buscas: 0, execucoes: 0, execucoesInvalidas: 0 }
+        const changes = current.promptChanges ?? { ferramentasMudaram: false, instrucoesMudaram: false, motivosMudanca: [] }
+        return { mode: current.mode ?? "full", tools: current.dynamic ? current.dynamic.tools.length : current.tools.length, ...dynamic, ...changes, steps: recorder.steps() }
     }
 
     try {
@@ -634,8 +720,10 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     }
     // Teto técnico: o turno vira erro com o motivo (não "interrompido pelo usuário").
     if (timedOut) aborted = false
+    toolStats = statsOf()
+    if (toolStats) log.info({ sessionId, provider: model.provider, model: model.model, ...toolStatsLog(toolStats) }, "[opex] métricas do turno")
 
-    await finishTurn(args, { startedAt, errorMessage, aborted, usage, tokenDetails, cost, responseMessages, toolNames, apiKeyId: (prepared as PreparedModel | null)?.apiKeyId ?? null })
+    await finishTurn(args, { startedAt, errorMessage, aborted, usage, tokenDetails, cost, responseMessages, toolNames, toolStats, apiKeyId: (prepared as PreparedModel | null)?.apiKeyId ?? null })
 }
 
 /** Título da conversa com um rotineiro: o subagente de título do Agente Opex; sem modelo dele, o do agente. */
@@ -655,6 +743,8 @@ interface TurnOutcome {
     cost: AiStepCost | null
     responseMessages: unknown[] | null
     toolNames: string[]
+    /** Métricas das ferramentas sob demanda e do cache (OPE-267, D10). */
+    toolStats?: OpexTurnToolStats | null
     /** Chave de API usada no turno (provedores diretos, OPE-155). */
     apiKeyId: string | null
 }
@@ -688,6 +778,7 @@ async function finishTurn(args: TurnArgs, outcome: TurnOutcome): Promise<void> {
             usage: outcome.usage,
             durationMs: Date.now() - outcome.startedAt,
             model: `${args.model.provider}/${args.model.model}`,
+            ...(outcome.toolStats ? { toolStats: outcome.toolStats } : {}),
         })
         const pending = parts.some((part) => part.type === "tool" && part.confirmation?.status === "pending")
         pendingConfirmation = pending

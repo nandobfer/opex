@@ -32,6 +32,8 @@ export interface McpTurnTools {
     /** Avisos para o agente (MCP indisponível neste turno). */
     notices: string[]
     close: () => Promise<void>
+    /** MCPs do turno (catálogo das ferramentas sob demanda, OPE-267). */
+    servers?: { id: string; slug: string; name: string; description: string }[]
 }
 
 const EMPTY: McpTurnTools = { tools: [], overrides: {}, notices: [], close: async () => undefined }
@@ -104,8 +106,12 @@ function errorKindOf(error: unknown): string {
     return error instanceof OpexToolError ? "tool_error" : error instanceof Error ? error.name || "error" : "error"
 }
 
-/** Converte as ferramentas de um MCP conectado em ferramentas do agente. */
-export function mcpOpexTools(server: ServerDoc, client: MCPClient, definitions: ListToolsResult): { tools: OpexTool[]; overrides: Record<string, boolean> } {
+/**
+ * Converte as ferramentas de um MCP em ferramentas do agente. `client` é a conexão aberta ou, nas ferramentas sob
+ * demanda (OPE-267), quem a abre na primeira chamada.
+ */
+export function mcpOpexTools(server: ServerDoc, client: MCPClient | (() => Promise<MCPClient>), definitions: ListToolsResult): { tools: OpexTool[]; overrides: Record<string, boolean> } {
+    const clientOf = typeof client === "function" ? client : async () => client
     const id = server._id.toString()
     const names = mcpToolNames(
         server.slug,
@@ -118,6 +124,7 @@ export function mcpOpexTools(server: ServerDoc, client: MCPClient, definitions: 
         const confirm = server.confirmations?.[definition.name]
         if (typeof confirm === "boolean") overrides[name] = confirm
         const title = definition.title ?? definition.annotations?.title ?? definition.name
+        const inputJsonSchema = definition.inputSchema ? cleanMcpInputSchema(definition.inputSchema) : undefined
         const serverApproval = server.transport !== "stdio" && serverHandlesApproval(server.url)
         const binding = approvalBindingOf(server)
         return {
@@ -131,7 +138,8 @@ export function mcpOpexTools(server: ServerDoc, client: MCPClient, definitions: 
             mcpServerId: id,
             ...(serverApproval ? { serverApproval: true } : {}),
             input: z.record(z.string(), z.unknown()) as z.ZodType<unknown>,
-            modelInputSchema: jsonSchema(cleanMcpInputSchema(definition.inputSchema)),
+            modelInputSchema: jsonSchema(inputJsonSchema ?? { type: "object" }),
+            ...(inputJsonSchema ? { inputJsonSchema } : {}),
             summarize: () => `Executar "${title}" no MCP ${server.name}`,
             execute: async (input: unknown, context: OpexToolContext) => {
                 const startedAt = Date.now()
@@ -148,8 +156,9 @@ export function mcpOpexTools(server: ServerDoc, client: MCPClient, definitions: 
                         approval.outcome = "challenge_changed"
                         throw new OpexToolError(MCP_APPROVAL_MESSAGES.challengeChanged(server.name))
                     }
+                    const connected = await clientOf()
                     const result = await withMcpApproval(approval, () =>
-                        client.callTool({ name: definition.name, arguments: args, options: { timeout: OPEX_MCP_CALL_TIMEOUT_MS, maxTotalTimeout: OPEX_MCP_CALL_TIMEOUT_MS, ...(context.signal ? { signal: context.signal } : {}) } }),
+                        connected.callTool({ name: definition.name, arguments: args, options: { timeout: OPEX_MCP_CALL_TIMEOUT_MS, maxTotalTimeout: OPEX_MCP_CALL_TIMEOUT_MS, ...(context.signal ? { signal: context.signal } : {}) } }),
                     )
                     if ((result as { isError?: boolean }).isError) {
                         const failure = approvalFailureOf(result)
@@ -251,7 +260,7 @@ export async function loadMcpTools(scope: OpexServerScope, signal?: AbortSignal,
             return
         }
         clients.push(outcome.value.client)
-        void recordMcpStatus(id, { error: null, tools: toolInfosOf(outcome.value.definitions) })
+        void recordMcpStatus(id, { error: null, tools: toolInfosOf(outcome.value.definitions, { schemas: true }) })
         const converted = mcpOpexTools(server, outcome.value.client, outcome.value.definitions)
         for (const tool of converted.tools) {
             if (used.has(tool.name)) continue
@@ -261,6 +270,101 @@ export async function loadMcpTools(scope: OpexServerScope, signal?: AbortSignal,
         Object.assign(overrides, converted.overrides)
     })
     return { tools, overrides, notices, close: async () => void (await Promise.all(clients.map((client) => closeMcp(client)))) }
+}
+
+/** Definições de um MCP a partir do retrato gravado (sem conectar). */
+export function definitionsFromSnapshot(server: Pick<ServerDoc, "tools">): ListToolsResult {
+    return {
+        tools: (server.tools ?? []).map((info) => ({
+            name: info.name,
+            ...(info.title ? { title: info.title } : {}),
+            description: info.description,
+            annotations: info.annotations,
+            // Sem o esquema no retrato, a busca lê pela conexão do turno (`loadSchema`).
+            inputSchema: (info.inputSchema ?? undefined) as ListToolsResult["tools"][number]["inputSchema"],
+        })),
+    } as ListToolsResult
+}
+
+export interface LazyMcpTurnTools extends McpTurnTools {
+    /** Esquema de uma ferramenta cujo retrato não tem o esquema (abre a conexão do servidor no turno). */
+    loadSchema: (tool: OpexTool) => Promise<Record<string, unknown> | null>
+}
+
+/**
+ * Ferramentas dos MCPs SEM conectar (ferramentas sob demanda, OPE-267, D8): o pool vem do retrato gravado em
+ * `opex_mcp_servers.tools`, e a conexão só abre na primeira chamada (ou leitura de esquema) daquele servidor — uma por
+ * servidor no turno, fechada no fim. MCP sem retrato (nunca sincronizado) conecta já, como no modo completo.
+ */
+export async function loadMcpToolsLazy(scope: OpexServerScope, signal?: AbortSignal, options: { serverIds?: readonly string[] } = {}): Promise<LazyMcpTurnTools> {
+    const all = await serversFor(scope).catch((error: unknown) => {
+        log.warn({ err: error }, "[opex-mcp] falha ao ler os MCPs")
+        return [] as ServerDoc[]
+    })
+    const allowed = options.serverIds ? new Set(options.serverIds) : null
+    const servers = allowed ? all.filter((server) => allowed.has(server._id.toString())) : all
+    const unsynced = servers.filter((server) => !server.tools?.length)
+    const eager = unsynced.length ? await loadMcpTools(scope, signal, { serverIds: unsynced.map((server) => server._id.toString()) }) : EMPTY
+    const connections = new Map<string, Promise<Connected>>()
+    const connect = (server: ServerDoc): Promise<Connected> => {
+        const id = server._id.toString()
+        let pending = connections.get(id)
+        if (!pending) {
+            pending = connectServer(server, signal).then(
+                (connected) => {
+                    void recordMcpStatus(id, { error: null, tools: toolInfosOf(connected.definitions, { schemas: true }) })
+                    return connected
+                },
+                (error: unknown) => {
+                    const message = describeMcpError(error)
+                    const authRequired = usesMcpOauth(server) && isMcpAuthError(error)
+                    log.warn({ mcp: server.slug, transport: server.transport, err: message, authRequired }, "[opex-mcp] MCP indisponível no turno")
+                    void recordMcpStatus(id, { error: message, authRequired })
+                    connections.delete(id)
+                    throw new OpexToolError(
+                        scope.kind === "client" ? mcpClientError(server.name) : authRequired ? `MCP "${server.name}" precisa de autorização OAuth: o dono precisa clicar em Autorizar no cadastro do MCP.` : `MCP "${server.name}" indisponível: ${message}`,
+                        "mcp_unavailable",
+                    )
+                },
+            )
+            connections.set(id, pending)
+        }
+        return pending
+    }
+    const tools: OpexTool[] = [...eager.tools]
+    const overrides: Record<string, boolean> = { ...eager.overrides }
+    const used = new Set(tools.map((tool) => tool.name))
+    const serverOf = new Map<string, ServerDoc>()
+    for (const server of servers) {
+        if (!server.tools?.length) continue
+        serverOf.set(server._id.toString(), server)
+        const converted = mcpOpexTools(server, async () => (await connect(server)).client, definitionsFromSnapshot(server))
+        for (const tool of converted.tools) {
+            if (used.has(tool.name)) continue
+            used.add(tool.name)
+            tools.push(tool)
+        }
+        Object.assign(overrides, converted.overrides)
+    }
+    const loadSchema = async (tool: OpexTool): Promise<Record<string, unknown> | null> => {
+        const server = tool.mcpServerId ? serverOf.get(tool.mcpServerId) : undefined
+        if (!server) return null
+        const connected = await connect(server).catch(() => null)
+        if (!connected) return null
+        const names = mcpToolNames(
+            server.slug,
+            connected.definitions.tools.map((item) => item.name),
+        )
+        const definition = connected.definitions.tools.find((item) => names.get(item.name) === tool.name)
+        return definition ? cleanMcpInputSchema(definition.inputSchema) : null
+    }
+    const close = async () => {
+        await eager.close()
+        const opened = await Promise.allSettled(connections.values())
+        await Promise.all(opened.map((outcome) => (outcome.status === "fulfilled" ? closeMcp(outcome.value.client) : undefined)))
+    }
+    const listed = servers.map((server) => ({ id: server._id.toString(), slug: server.slug, name: server.name, description: server.description ?? "" }))
+    return { tools, overrides, notices: eager.notices, close, loadSchema, servers: listed }
 }
 
 /**

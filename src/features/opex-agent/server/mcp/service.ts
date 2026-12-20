@@ -91,7 +91,8 @@ export function toMcpServerDto(doc: ServerDoc, clientCount = 0): OpexMcpServerDt
         auth: oauth ? "oauth" : "headers",
         oauth: oauth ? toMcpOauthDto(doc.oauth) : null,
         confirmations: doc.confirmations ?? {},
-        tools: doc.tools ?? [],
+        // O esquema de entrada do retrato (OPE-267) é só do servidor.
+        tools: (doc.tools ?? []).map(({ inputSchema: _schema, ...info }) => info),
         toolsSyncedAt: iso(doc.toolsSyncedAt),
         lastError: doc.lastError ?? null,
         lastCheckedAt: iso(doc.lastCheckedAt),

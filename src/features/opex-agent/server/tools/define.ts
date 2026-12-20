@@ -56,6 +56,11 @@ export interface OpexToolDef<I = unknown> {
     input: ZodType<I>
     /** Esquema mostrado ao modelo quando difere de `input` (ex.: o JSON Schema de uma ferramenta de MCP). */
     modelInputSchema?: FlexibleSchema<unknown>
+    /**
+     * JSON Schema puro da entrada quando ela não vem do Zod (ferramentas de MCP): o que a busca das ferramentas sob
+     * demanda devolve ao modelo (OPE-267). Ausente nas do app (o esquema sai de `input` por `z.toJSONSchema`).
+     */
+    inputJsonSchema?: Record<string, unknown>
     /** Ferramenta vinda de um MCP cadastrado (revalidada antes de executar no portal). */
     mcpServerId?: string
     /**

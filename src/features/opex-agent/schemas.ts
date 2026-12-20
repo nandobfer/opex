@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { reserveChatFileSchema, type ReserveChatFileInput } from "@/lib/chat-files/kind"
+import { DEFAULT_OPEX_TOOL_LOADING, OPEX_TOOL_LOADING_MODES } from "./dynamic-tools"
 import {
     DEFAULT_OPEX_INSTRUCTIONS,
     DEFAULT_OPEX_TITLE_INSTRUCTIONS,
@@ -81,6 +82,8 @@ export const opexAgentSettingsSchema = z
         confirmationOverrides: z.record(z.string().trim().min(1).max(64), z.boolean()),
         files: opexFilesSettingsSchema,
         host: opexHostSettingsSchema,
+        /** Entrega das ferramentas ao modelo (OPE-267): sob demanda (padrão) ou todas em toda etapa. */
+        toolLoading: z.enum(OPEX_TOOL_LOADING_MODES),
     })
     .superRefine((value, ctx) => {
         if (value.title.provider && !value.title.model) ctx.addIssue({ code: "custom", path: ["title", "model"], message: "Selecione o modelo" })
@@ -103,6 +106,7 @@ export const DEFAULT_OPEX_AGENT_SETTINGS: OpexAgentSettings = {
     confirmationOverrides: {},
     files: { maxPerMessage: OPEX_FILES_PER_MESSAGE_DEFAULT, maxSizeMb: OPEX_FILE_SIZE_MB_DEFAULT },
     host: { allowedDirectories: [], maxTimeoutSeconds: OPEX_HOST_MAX_TIMEOUT_DEFAULT_SECONDS },
+    toolLoading: DEFAULT_OPEX_TOOL_LOADING,
 }
 
 const objectId = z.string().regex(/^[a-f0-9]{24}$/i, "Id inválido")

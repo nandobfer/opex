@@ -101,12 +101,12 @@ const tool = (name: string, risk: OpexTool['risk'], group = 'tasks', extra: Part
     ...extra,
   }) as unknown as OpexTool
 
-function engineInput(enabledTools: string[], confirmIrreversible = true, messages: string | null = null, onUsage: EngineInput['onUsage'] = () => undefined, provider = 'anthropic'): { input: EngineInput; activation: Activation; steps: string[] } {
+function engineInput(enabledTools: string[], confirmIrreversible = true, messages: string | null = null, onUsage: EngineInput['onUsage'] = () => undefined, provider = 'anthropic', toolLoading: 'full' | 'dynamic' = 'full'): { input: EngineInput; activation: Activation; steps: string[] } {
   const activation = { runId: 'r'.repeat(24), controller: new AbortController(), outcome: null, stopReason: null, warnings: [] as string[], usage: { tokens: 0, costUsd: null }, baseTokens: 0 } as unknown as Activation
   const steps: string[] = []
   const input = {
     agent: { name: 'Vagas' },
-    run: { snapshot: { confirmIrreversible, opex: { provider, model: 'claude', variant: null, enabledTools, enabledMcpServers: [] } }, messages },
+    run: { snapshot: { confirmIrreversible, opex: { provider, model: 'claude', variant: null, enabledTools, enabledMcpServers: [], toolLoading } }, messages },
     activation,
     instructions: () => '',
     message: 'comece',
@@ -133,6 +133,28 @@ beforeEach(() => {
   holder.catalog = new Map(
     [tool('delete_task', 'destructive'), tool('update_task', 'write'), tool('list_tasks', 'read'), tool('confirm_routine_action', 'write', 'routine-agents'), tool('update_routine_agent', 'write', 'routine-agents')].map((item) => [item.name, item]),
   )
+})
+
+describe('motor Opex — ferramentas sob demanda (OPE-267)', () => {
+  it('lista fixa: o provedor recebe o núcleo e as meta-ferramentas; a liberada entra só pela proxy, com a mesma confirmação', async () => {
+    holder.calls = [{ name: 'ferramenta_executar', args: { nome: 'delete_task', entrada: {} } }]
+    const { input, activation } = engineInput(['delete_task', 'list_tasks'], true, null, () => undefined, 'anthropic', 'dynamic')
+    await runOpexEngine(input)
+    expect(holder.toolNames).toContain('ferramentas_buscar')
+    expect(holder.toolNames).toContain('ferramenta_executar')
+    expect(holder.toolNames).not.toContain('delete_task')
+    expect(holder.executed).toEqual([])
+    expect(activation.outcome).toMatchObject({ kind: 'confirmation' })
+  })
+
+  it('borda: ferramenta não liberada ao agente volta TOOL_UNAVAILABLE pela proxy e não executa', async () => {
+    holder.calls = [{ name: 'ferramenta_executar', args: { nome: 'update_task', entrada: {} } }]
+    const { input, activation } = engineInput(['list_tasks'], true, null, () => undefined, 'anthropic', 'dynamic')
+    await runOpexEngine(input)
+    expect(holder.executed).toEqual([])
+    expect(holder.results[0]).toMatchObject({ erro: expect.stringContaining('TOOL_UNAVAILABLE') })
+    expect(activation.outcome).toBeNull()
+  })
 })
 
 describe('motor Opex — consumo por chave de API (OPE-155)', () => {
