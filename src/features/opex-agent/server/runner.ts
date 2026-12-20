@@ -6,7 +6,7 @@ import { describeAiError, prepareModel, samplingOptions, type PreparedModel } fr
 import { getLocalUser } from "@/lib/local-user"
 import { loggerFor } from "@/lib/logger"
 import { DEFAULT_OPEX_CLIENT_INSTRUCTIONS, OPEX_CLIENT_CONSUMPTION_ORIGIN, OPEX_CLIENT_JOBS_INSTRUCTION, OPEX_CLIENT_WATCH_INSTRUCTION, OPEX_CONSUMPTION_ORIGIN, OPEX_WATCH_INSTRUCTION, type OpexProviderId } from "../constants"
-import { redactToolCalls } from "../history"
+import { redactToolCalls, settleMemorySnapshot } from "../history"
 import { closeRunningTools, partsText } from "../live-message"
 import type { OpexAgentSettings } from "../schemas"
 import type { OpexTool, OpexToolContext } from "./tools/define"
@@ -30,10 +30,10 @@ import { assertClientOpexEnabled, assertClientToolAllowed, enabledClientToolName
 import { clientActorFor } from "@/features/auth/server/context"
 import { enabledClientOpexServerTools, findOpexClientServerTool } from "./client-tools/registry"
 import { OWNER_SCOPE, actorIdOf, agentOf, sessionScopeOf, type OpexServerScope } from "./scope"
-import { loadTurnHistory, type loadSessionHistory } from "./turn-history"
+import { loadTurnHistory, recordPromptState, type loadSessionHistory } from "./turn-history"
 import { createOpexDynamicTurn, OPEX_CORE_GROUPS, realToolCall, redactCallInput, type OpexDynamicTurn } from "./dynamic-tools"
-import { DEFAULT_OPEX_TOOL_LOADING, type OpexToolLoading } from "../dynamic-tools"
-import { createStepRecorder, promptChanges, promptStateOf, toolStatsLog, type PromptState } from "./turn-metrics"
+import { DEFAULT_OPEX_TOOL_LOADING, OPEX_TOOL_EXECUTE, type OpexToolLoading } from "../dynamic-tools"
+import { createStepRecorder, toolStatsLog, type promptChanges } from "./turn-metrics"
 import { cachedInstructions, markLastMessageForCache, usesExplicitPromptCache } from "@nandobfer/integracoes/modules/integrations/ia/ai/prompt-cache"
 import { enabledOpexTools, findOpexTool } from "./tools/registry"
 import { skillsCatalogBlock, type OpexSkillCatalogItem } from "../skills"
@@ -430,16 +430,6 @@ export interface PreparedChatTurn {
     close: () => Promise<void>
 }
 
-/** Grava os hashes dos componentes do prompt (D9f) e devolve o que mudou desde o turno anterior. */
-export async function recordPromptState(
-    sessionId: string,
-    previous: PromptState | null,
-    parts: { instructions: string; memories: string; catalog: string; tools: readonly string[] },
-): Promise<ReturnType<typeof promptChanges>> {
-    const next = promptStateOf(parts)
-    await OpexSession.updateOne({ _id: sessionId }, { $set: { promptState: next } }, { timestamps: false })
-    return promptChanges(previous, next)
-}
 
 export interface PrepareTurnInput {
     sessionId: string
@@ -469,7 +459,13 @@ async function prepareOpexTurn(args: TurnArgs): Promise<PreparedChatTurn> {
         const snapshot = saved?.memorySnapshot
         const frozen = snapshot?.ok && !history.cutMoved ? { block: snapshot.block, counts: snapshot.counts } : null
         const memory = await memoriesForTurn(scope, sessionId, `opex:${sessionId}:${assistantId.toString()}`, args.actorId, settings.disabledTools, args.userText, frozen)
-        if (!frozen) await OpexSession.updateOne({ _id: sessionId }, { $set: { memorySnapshot: { block: memory.block, readAt: new Date(), ok: memory.ok, counts: memory.counts } } }, { timestamps: false })
+        if (!frozen) {
+            // Leitura que falhou não apaga o último bloco válido da sessão: ele segue no prompt e a leitura é refeita no próximo turno.
+            const settled = settleMemorySnapshot(snapshot, memory)
+            memory.block = settled.block
+            memory.counts = settled.counts
+            await OpexSession.updateOne({ _id: sessionId }, { $set: { memorySnapshot: settled.save } }, { timestamps: false })
+        }
         const selfNames = new Set(memory.selfTools.map((tool) => tool.name))
         // Skills (OPE-153): só o Agente Opex do dono, com as ligadas no início do turno (portal e Maddox fora).
         const skills = scope.kind === "owner" ? await (await import("./skills/turn")).ownerSkillsForTurn() : { catalog: [], tools: [] }
@@ -507,6 +503,7 @@ async function prepareOpexTurn(args: TurnArgs): Promise<PreparedChatTurn> {
                       pool: tools,
                       servers: mcp.servers ?? [],
                       ...("loadSchema" in mcp ? { loadSchema: (mcp as { loadSchema: (tool: OpexTool) => Promise<Record<string, unknown> | null> }).loadSchema } : {}),
+                      ...(hooks?.authorize ? { authorize: hooks.authorize } : {}),
                   })
                 : null
         const base = instructionsFor(settings, scope, memory.block, { jobs: tools.some((tool) => tool.group === "jobs"), watches: tools.some((tool) => tool.group === "watches"), mcp: mcp.tools.length > 0, selfMemory: memory.write, memoryRead: memory.read, counts: memory.counts, skills: skills.catalog })
@@ -639,7 +636,8 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                     publishLine(sessionId, { type: "reasoning-delta", text: part.text ?? "" })
                     break
                 case "tool-input-start": {
-                    // A proxy só revela a ferramenta real quando a entrada chega (`tool-call`).
+                    // A proxy só revela a ferramenta real quando a entrada chega: o card nasce no `tool-call`, com o nome real.
+                    if (part.toolName === OPEX_TOOL_EXECUTE) break
                     const tool = findTool(scope, part.toolName, lookup)
                     publishLine(sessionId, { type: "tool-start", id: part.id, name: part.toolName, group: tool?.group ?? null, label: tool?.label ?? part.toolName })
                     break
@@ -648,8 +646,10 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                     const { name, tool, input } = realTool(part.toolName, part.input)
                     toolNames.push(tool?.label ?? name)
                     publishLine(sessionId, { type: "tool-start", id: part.toolCallId, name, group: tool?.group ?? null, label: tool?.label ?? name })
-                    // Nome fora do turno (proxy recusada): a entrada não tem como ser conferida e não aparece.
-                    publishLine(sessionId, { type: "tool-input", id: part.toolCallId, input: stringifyForDisplay(name !== part.toolName && !tool ? {} : redactToolInput(tool, input)) })
+                    // Nome fora do turno (proxy recusada): a entrada não tem como ser conferida e não aparece. Pela proxy, a
+                    // entrada não passou pelo esquema real: máscara estrita (entrada que não valida não sai).
+                    const proxied = name !== part.toolName
+                    publishLine(sessionId, { type: "tool-input", id: part.toolCallId, input: stringifyForDisplay(proxied && !tool ? {} : redactToolInput(tool, input, { strict: proxied })) })
                     break
                 }
                 case "tool-result": {

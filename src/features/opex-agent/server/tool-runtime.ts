@@ -8,7 +8,7 @@ import { chatFileResult, type AgentFileCardRef } from "@/features/agent-document
 import type { McpApprovalDto } from "../mcp-approval"
 import { McpApprovalPendingError } from "./mcp/approval"
 import { OPEX_TOOL_EXECUTE, isOpexMetaTool } from "../dynamic-tools"
-import type { OpexDynamicTurn } from "./dynamic-tools"
+import { TOOL_UNAVAILABLE_TEXT, type OpexDynamicTurn } from "./dynamic-tools"
 
 export { MAX_TOOL_DISPLAY_CHARS, MAX_TOOL_OUTPUT_CHARS, compactToolOutput, redactToolInput, stringifyForDisplay } from "./tool-display"
 
@@ -83,11 +83,29 @@ export function buildToolRuntime(
      * entrada REAIS — `authorize` do portal, confirmação, aprovação dos MCPs, arquivos do chat, duração e log. As
      * meta-ferramentas são infraestrutura: nunca passam pelo `authorize` nem pedem confirmação, mesmo com ajuste gravado.
      */
-    const runOpexTool = async (def: OpexTool, input: unknown, toolCallId: string, abortSignal: AbortSignal | undefined): Promise<unknown> => {
+    const runOpexTool = async (found: OpexTool, input: unknown, toolCallId: string, abortSignal: AbortSignal | undefined, proxied = false): Promise<unknown> => {
         const startedAt = Date.now()
-        const meta = isOpexMetaTool(def.name)
+        const meta = isOpexMetaTool(found.name)
+        let def = found
         try {
-            if (!meta) await hooks.authorize?.(def)
+            if (!meta) {
+                try {
+                    await hooks.authorize?.(found)
+                } catch (error) {
+                    // Pela proxy, a ferramenta que perdeu o acesso no meio do turno some como qualquer indisponível (D4).
+                    if (proxied) return { erro: TOOL_UNAVAILABLE_TEXT }
+                    throw error
+                }
+            }
+            // MCP montado pelo retrato (OPE-267): risco, confirmação e aprovação pela definição vigente no servidor.
+            if (found.resolveCurrent) {
+                const current = await found.resolveCurrent()
+                if (!current) {
+                    if (proxied) return { erro: TOOL_UNAVAILABLE_TEXT }
+                    throw new OpexToolError("A ferramenta não existe mais no MCP.")
+                }
+                def = current
+            }
             const confirms = !meta && (hooks.shouldConfirm ? hooks.shouldConfirm(def) : needsConfirmation(def, confirmationOverrides))
             const pending = async (approval?: McpApprovalDto) => {
                 const confirmation = approval ? await hooks.requestConfirmation(def, input, toolCallId, approval) : await hooks.requestConfirmation(def, input, toolCallId)
@@ -125,7 +143,7 @@ export function buildToolRuntime(
                 if (dynamic && def.name === OPEX_TOOL_EXECUTE) {
                     const call = await dynamic.prepareCall(input)
                     if (!call.ok) return call.output
-                    return runOpexTool(call.tool, call.args, options.toolCallId, options.abortSignal)
+                    return runOpexTool(call.tool, call.args, options.toolCallId, options.abortSignal, true)
                 }
                 return runOpexTool(def, input, options.toolCallId, options.abortSignal)
             },

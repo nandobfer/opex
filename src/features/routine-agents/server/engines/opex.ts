@@ -5,7 +5,7 @@ import { OWNER_SCOPE } from "@/features/opex-agent/server/scope"
 import { compactToolOutput, redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
 import { redactToolCalls } from "@/features/opex-agent/history"
 import type { LazyMcpTurnTools, McpTurnTools } from "@/features/opex-agent/server/mcp/tools"
-import { createOpexDynamicTurn, redactCallInput, type OpexDynamicServer } from "@/features/opex-agent/server/dynamic-tools"
+import { createOpexDynamicTurn, redactCallInput, TOOL_UNAVAILABLE_TEXT, type OpexDynamicServer } from "@/features/opex-agent/server/dynamic-tools"
 import { DEFAULT_OPEX_TOOL_LOADING, OPEX_TOOL_EXECUTE, type OpexToolLoading } from "@/features/opex-agent/dynamic-tools"
 import { cachedInstructions, markLastMessageForCache, usesExplicitPromptCache } from "@nandobfer/integracoes/modules/integrations/ia/ai/prompt-cache"
 import { isRoutineForbiddenToolGroup } from "../../constants"
@@ -158,9 +158,10 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
         for (const meta of dynamic?.metaTools ?? []) byName.set(meta.name, meta)
         const tools: ToolSet = {}
         /** Execução única (D6): a chamada direta e a proxy passam por aqui com a ferramenta e a entrada REAIS. */
-        const runTool = async (def: OpexTool, raw: unknown, abortSignal: AbortSignal | undefined): Promise<unknown> => {
-            const internal = internalNames.has(def.name)
+        const runTool = async (found: OpexTool, raw: unknown, abortSignal: AbortSignal | undefined): Promise<unknown> => {
+            const internal = internalNames.has(found.name)
             const startedAt = Date.now()
+            let def = found
             // Outra ferramenta do mesmo passo já encerrou o turno: não executa nem sobrescreve a pendente.
             if (activation.outcome !== null) {
                 input.onStep({
@@ -172,6 +173,15 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
                 return TURN_ALREADY_CLOSED
             }
             try {
+                // MCP montado pelo retrato (OPE-267): risco, confirmação e aprovação pela definição vigente no servidor.
+                if (found.resolveCurrent) {
+                    const current = await found.resolveCurrent()
+                    if (!current) {
+                        input.onStep({ kind: "tool", label: found.label, toolName: found.name, durationMs: Date.now() - startedAt, detail: "TOOL_UNAVAILABLE", error: true })
+                        return { erro: TOOL_UNAVAILABLE_TEXT }
+                    }
+                    def = current
+                }
                 const confirms = !internal && needsConfirmation(def, overrides)
                 // MCP que pede a aprovação ele mesmo (Google, OPE-259 D1): sem o card prévio; o desafio do servidor decide.
                 if (!internal && run.snapshot.confirmIrreversible && confirms && !def.serverApproval) {

@@ -70,6 +70,7 @@ vi.mock('@/features/opex-agent/server/mcp/service', () => ({
 }))
 vi.mock('@/features/opex-agent/server/mcp/tools', () => ({
   loadMcpTools: async () => ({ tools: holder.mcpTools, overrides: {}, notices: [], close: async () => undefined }),
+  loadMcpToolsLazy: async () => ({ tools: holder.mcpTools, overrides: {}, notices: [], close: async () => undefined }),
 }))
 vi.mock('@/features/opex-agent/server/settings', () => ({ loadOpexSettings: async () => ({ settings: holder.settings }) }))
 vi.mock('@/features/opex-agent/server/tools/registry', async () => {
@@ -154,6 +155,24 @@ describe('motor Opex — ferramentas sob demanda (OPE-267)', () => {
     expect(holder.executed).toEqual([])
     expect(holder.results[0]).toMatchObject({ erro: expect.stringContaining('TOOL_UNAVAILABLE') })
     expect(activation.outcome).toBeNull()
+  })
+
+  it('F2: MCP pelo retrato decide a confirmação pela definição vigente; a que saiu do catálogo é indisponível', async () => {
+    const current = tool('mcp_x_send', 'write', 'mcp', { mcpServerId: 'm1', confirmByDefault: true })
+    holder.mcpTools = [
+      tool('mcp_x_send', 'read', 'mcp', { mcpServerId: 'm1', resolveCurrent: async () => current }),
+      tool('mcp_x_old', 'read', 'mcp', { mcpServerId: 'm1', resolveCurrent: async () => null }),
+    ]
+    holder.calls = [
+      { name: 'ferramenta_executar', args: { nome: 'mcp_x_old', entrada: {} } },
+      { name: 'ferramenta_executar', args: { nome: 'mcp_x_send', entrada: {} } },
+    ]
+    const { input, activation } = engineInput([], true, null, () => undefined, 'anthropic', 'dynamic')
+    ;(input.run.snapshot as { opex: { enabledMcpServers: string[] } }).opex.enabledMcpServers = ['m1']
+    await runOpexEngine(input)
+    expect(holder.results[0]).toEqual({ erro: expect.stringContaining('TOOL_UNAVAILABLE') })
+    expect(holder.executed).toEqual([])
+    expect(activation.outcome).toMatchObject({ kind: 'confirmation' })
   })
 })
 

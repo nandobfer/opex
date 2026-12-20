@@ -42,7 +42,23 @@ vi.mock('@/features/routine-agents/server/engines/opex', () => ({ appToolsFor: h
 vi.mock('@/features/opex-agent/server/skills/turn', () => ({
   routineSkillsForRun: async (selected: string[]) => ({ catalog: [{ name: 'revisar', description: 'Use ao revisar' }], tools: selected.length ? [tool('load_opex_skill', 'opex-skills')] : [], missing: [] }),
 }))
-vi.mock('@/features/opex-agent/server/turn-history', () => ({ loadSessionHistory: vi.fn(async () => [{ role: 'user', content: 'oi' }]) }))
+// Estado da sessão (memórias congeladas e hashes do prompt, OPE-267) em memória; `cutMoved` simula o corte do histórico.
+const session = vi.hoisted(() => ({ memorySnapshot: null as unknown, promptState: null as unknown, cutMoved: false }))
+vi.mock('@/features/opex-agent/server/turn-history', async () => {
+  const { promptChanges, promptStateOf } = await import('@/features/opex-agent/server/turn-metrics')
+  return {
+    loadTurnHistory: vi.fn(async () => ({ messages: [{ role: 'user', content: 'oi' }], cutMoved: session.cutMoved })),
+    loadPromptMemory: async () => ({ memorySnapshot: session.memorySnapshot, promptState: session.promptState }),
+    saveMemorySnapshot: async (_id: string, snapshot: unknown) => {
+      session.memorySnapshot = snapshot
+    },
+    recordPromptState: async (_id: string, previous: Parameters<typeof promptChanges>[0], parts: Parameters<typeof promptStateOf>[0]) => {
+      const next = promptStateOf(parts)
+      session.promptState = next
+      return promptChanges(previous, next)
+    },
+  }
+})
 vi.mock('@/features/opex-agent/server/sessions', () => ({ loadSession: async () => ({ summary: '' }) }))
 vi.mock('@/features/routine-agents/server/secrets', () => ({ loadRoutineSecretVault: async () => ({ list: () => h.secrets, value: () => undefined, markUsed: () => undefined }) }))
 vi.mock('@/features/engramind/server/client', () => ({ engramindCall: vi.fn() }))
@@ -80,6 +96,36 @@ beforeEach(() => {
   h.appToolsFor.mockImplementation(async (names: string[]) => names.map((name) => tool(name, name === 'http_request' ? 'http' : 'tasks')))
   h.mcpToolsFor.mockResolvedValue({ tools: [{ ...tool('mcp_gh_search', 'mcp'), mcpServerId: 'm1' }], overrides: {}, notices: [], close: h.mcpClose })
   h.needsConfirmation.mockReturnValue(true)
+  Object.assign(session, { memorySnapshot: null, promptState: null, cutMoved: false })
+})
+
+describe('OPE-267: memórias congeladas na conversa com o rotineiro (F6)', () => {
+  it('duas perguntas seguidas com focos diferentes: memórias lidas uma vez, instruções iguais e sem mudança registrada', async () => {
+    const first = await prepareRoutineChatTurn(input())
+    h.memoryContext.mockResolvedValue({ block: '## Memórias\n- Outro foco', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    const second = await prepareRoutineChatTurn({ ...input(), userText: 'Outra pergunta' })
+    expect(h.memoryContext).toHaveBeenCalledTimes(1)
+    expect(second.instructions).toBe(first.instructions)
+    expect(second.promptChanges).toMatchObject({ ferramentasMudaram: false, instrucoesMudaram: false })
+    // Canais e token do agente preservados; contexto do turno fora do histórico (`turnContext: false`).
+    expect(h.memoryContext).toHaveBeenCalledWith('rotineiro-vagas', ['opex', 'agentes/rotineiros/global', 'agentes/rotineiros/vagas'], expect.objectContaining({ target: { baseUrl: 'http://engramind', token: 'tk_agent' } }))
+    const { loadTurnHistory } = await import('@/features/opex-agent/server/turn-history')
+    expect(loadTurnHistory).toHaveBeenCalledWith('s1', '', 'openai', 'gpt-x', expect.objectContaining({ turnContext: false }))
+  })
+
+  it('borda: no corte do histórico relê com o foco novo; leitura que falha conserva o último bloco bom e avisa', async () => {
+    await prepareRoutineChatTurn(input())
+    session.cutMoved = true
+    h.memoryContext.mockResolvedValueOnce({ block: '', source: 'none', reason: 'timeout', counts: { full: 0, titles: 0, overflow: 0 } })
+    const failed = await prepareRoutineChatTurn({ ...input(), userText: 'Depois do corte' })
+    expect(failed.instructions).toContain('- Lembre do catálogo')
+    expect(failed.notices.join(' ')).toMatch(/última leitura/)
+    session.cutMoved = false
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Relidas', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    const retried = await prepareRoutineChatTurn({ ...input(), userText: 'De novo' })
+    expect(h.memoryContext).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ focus: 'De novo' }))
+    expect(retried.instructions).toContain('- Relidas')
+  })
 })
 
 describe('turno da conversa (OPE-160)', () => {

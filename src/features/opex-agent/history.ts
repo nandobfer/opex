@@ -141,16 +141,19 @@ export function planHistoryCut(
     while (start > 0 && rows[start]!.role !== "user") start--
     // Voltar até uma mensagem do usuário pode passar do alvo; o resto do turno ainda cabe no orçamento cheio.
     const kept = rows.slice(start)
+    const fromSeq = kept[0]?.seq ?? (rows[rows.length - 1]?.seq ?? 0)
+    // A fronteira não avançou (ex.: um único turno maior que o orçamento, que não tem como ser separado): o corte, o
+    // resumo e as memórias ficam como estavam — nada muda no começo da requisição sem avanço real.
+    if (fromSeq <= (current?.fromSeq ?? rows[0]?.seq ?? 0)) return { cut: current, moved: false }
     const userSeqs = kept.filter((row) => row.role === "user").map((row) => row.seq)
     const compactBeforeSeq = userSeqs.length > 2 ? userSeqs[userSeqs.length - 2]! : null
-    const fromSeq = kept[0]?.seq ?? (rows[rows.length - 1]?.seq ?? 0)
     return { cut: { fromSeq, summary: summary.trim(), compactBeforeSeq }, moved: true }
 }
 
-const toolCallNames = (rows: readonly StoredTurnRow[]): Map<string, string> => {
+/** Nome da ferramenta de cada chamada (na proxy, o da ferramenta real), para a nota da compactação. */
+export const toolCallNames = (messages: readonly unknown[]): Map<string, string> => {
     const names = new Map<string, string>()
-    for (const row of rows)
-        for (const message of row.modelMessages) {
+    for (const message of messages) {
             const typed = message as { role?: string; content?: unknown }
             if (typed?.role !== "assistant" || !Array.isArray(typed.content)) continue
             for (const part of typed.content as { type?: string; toolCallId?: string; toolName?: string; input?: unknown }[]) {
@@ -192,7 +195,7 @@ export function stableHistory(rows: readonly StoredTurnRow[], cut: HistoryCut | 
     let kept = cut ? rows.filter((row) => row.seq >= cut.fromSeq) : [...rows]
     while (kept.length > 1 && kept[0]!.role !== "user") kept = kept.slice(1)
     const omitted = rows.length - kept.length
-    const names = cut?.compactBeforeSeq != null ? toolCallNames(kept) : new Map<string, string>()
+    const names = cut?.compactBeforeSeq != null ? toolCallNames(kept.flatMap((row) => row.modelMessages)) : new Map<string, string>()
     const messages = kept.flatMap((row) => {
         let items = row.modelMessages
         if (row.role === "user" && row.turnContext) items = withTurnContext(items, row.turnContext)
@@ -204,6 +207,28 @@ export function stableHistory(rows: readonly StoredTurnRow[], cut: HistoryCut | 
         messages.unshift({ role: "user", content: `(Contexto: as mensagens antigas desta sessão foram omitidas. Resumo da sessão até o corte: ${cut.summary})` }, { role: "assistant", content: "Entendido." })
     }
     return messages
+}
+
+export interface MemorySnapshotState {
+    block: string
+    readAt: Date
+    /** A última leitura deu certo; `false` = relida no próximo turno. */
+    ok: boolean
+    counts: { titles: number; overflow: number } | null
+}
+
+/**
+ * Memórias congeladas na sessão (D9d) depois de uma releitura. Leitura boa: vira o bloco congelado. Leitura que falhou:
+ * o último bloco válido da sessão fica (o estado da tentativa é separado do conteúdo: `ok: false` pede nova leitura
+ * no próximo turno); sem bloco anterior, vale o que a leitura trouxe.
+ */
+export function settleMemorySnapshot(
+    previous: MemorySnapshotState | null | undefined,
+    fresh: { block: string; ok: boolean; counts: MemorySnapshotState["counts"] },
+    now: Date = new Date(),
+): { block: string; counts: MemorySnapshotState["counts"]; kept: boolean; save: MemorySnapshotState } {
+    if (!fresh.ok && previous?.block) return { block: previous.block, counts: previous.counts, kept: true, save: { ...previous, ok: false } }
+    return { block: fresh.block, counts: fresh.counts, kept: false, save: { block: fresh.block, readAt: now, ok: fresh.ok, counts: fresh.counts } }
 }
 
 /** Troca a entrada das chamadas de ferramenta pela versão sem segredos. */

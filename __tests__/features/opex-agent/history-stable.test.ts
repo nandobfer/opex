@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { compactToolResults, planHistoryCut, stableHistory, type StoredTurnRow } from '@/features/opex-agent/history'
+import { compactToolResults, planHistoryCut, settleMemorySnapshot, stableHistory, type StoredTurnRow } from '@/features/opex-agent/history'
+import { trimRoutineHistory } from '@/features/routine-agents/history'
 import { createStepRecorder, promptChanges, promptStateOf, summarizeToolStats } from '@/features/opex-agent/server/turn-metrics'
 import type { OpexTurnToolStats } from '@/lib/db/models/Opex'
 
@@ -49,6 +50,51 @@ describe('prefixo estável do histórico', () => {
     expect(compacted!.content[0]!.output).toBe(big)
     expect(compacted!.content[1]!.output).toEqual({ type: 'text', value: 'resultado de list_logs omitido; consulte de novo se precisar' })
     expect(compacted!.content[2]!.output).toEqual({ type: 'json', value: 'ok' })
+  })
+})
+
+describe('revisão da OPE-267', () => {
+  it('F8: um único turno maior que o orçamento não move o corte nem troca o resumo', () => {
+    const rows = [user(1, 'y'.repeat(5_000)), assistant(2, 'x'.repeat(5_000))]
+    expect(planHistoryCut(rows, null, 'resumo', 1_000, 0.5)).toEqual({ cut: null, moved: false })
+    const cut = { fromSeq: 3, summary: 'antigo', compactBeforeSeq: null }
+    const later = [...rows, user(3, 'z'.repeat(5_000)), assistant(4, 'w'.repeat(5_000))]
+    expect(planHistoryCut(later, cut, 'novo', 1_000, 0.5)).toEqual({ cut, moved: false })
+  })
+
+  it('F7: leitura de memórias que falhou conserva o último bloco válido e pede nova leitura', () => {
+    const previous = { block: '## Memórias boas', readAt: new Date(0), ok: true, counts: { titles: 1, overflow: 0 } }
+    const failed = settleMemorySnapshot(previous, { block: '', ok: false, counts: null })
+    expect(failed).toMatchObject({ block: '## Memórias boas', kept: true, save: { block: '## Memórias boas', ok: false } })
+    const fresh = settleMemorySnapshot(failed.save, { block: '## Novas', ok: true, counts: null })
+    expect(fresh).toMatchObject({ block: '## Novas', kept: false, save: { block: '## Novas', ok: true } })
+    // Borda: sem bloco anterior, vale o que a leitura trouxe (e a leitura é refeita no próximo turno).
+    expect(settleMemorySnapshot(null, { block: '', ok: false, counts: null }).save).toMatchObject({ block: '', ok: false })
+  })
+
+  it('F5: histórico do rotineiro tem histerese — cabendo, a ativação seguinte só acrescenta ao fim', () => {
+    const activation = (index: number, size: number) => [
+      { role: 'user', content: `ativação ${index} ${'y'.repeat(size)}` },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: `t${index}`, toolName: 'list_logs', input: {} }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: `t${index}`, toolName: 'list_logs', output: { type: 'json', value: 'x'.repeat(size) } }] },
+    ]
+    const three = [0, 1, 2].flatMap((index) => activation(index, 100))
+    const four = [...three, ...activation(3, 100)]
+    const sent = trimRoutineHistory(three, 100_000)
+    expect(JSON.stringify(trimRoutineHistory(four, 100_000).slice(0, sent.length))).toBe(JSON.stringify(sent))
+    // Estourou: a primeira ativação fica, o aviso conta as omitidas e cai para cerca de metade do orçamento.
+    const many = Array.from({ length: 12 }, (_, index) => activation(index, 1_000)).flat()
+    const trimmed = trimRoutineHistory(many, 10_000) as { role: string; content: unknown }[]
+    expect(String(trimmed[0]!.content)).toContain('ativação 0')
+    expect(String(trimmed[3]!.content)).toMatch(/^\(Contexto: \d+ ativações intermediárias/)
+    expect(JSON.stringify(trimmed).length).toBeLessThan(10_000)
+    // Próxima ativação cabendo: o corte não anda (o começo é o mesmo) e o aviso não é recontado.
+    const next = trimRoutineHistory([...trimmed, ...activation(12, 100)], 10_000)
+    expect(JSON.stringify(next.slice(0, trimmed.length))).toBe(JSON.stringify(trimmed))
+    // Novo corte: soma as omitidas do aviso anterior.
+    const omittedBefore = Number(/(\d+) ativações/.exec(String(trimmed[3]!.content))![1])
+    const recut = trimRoutineHistory([...trimmed, ...Array.from({ length: 8 }, (_, index) => activation(20 + index, 1_000)).flat()], 10_000) as { content: unknown }[]
+    expect(Number(/(\d+) ativações/.exec(String(recut[3]!.content))![1])).toBeGreaterThan(omittedBefore)
   })
 })
 

@@ -69,6 +69,11 @@ export interface OpexToolDef<I = unknown> {
      */
     serverApproval?: boolean
     /**
+     * Ferramenta de MCP montada pelo retrato (ferramentas sob demanda, OPE-267): devolve a definição VIGENTE no servidor
+     * (risco e anotações atuais), lida antes de decidir confirmação e aprovação; `null` quando ela saiu do catálogo.
+     */
+    resolveCurrent?: () => Promise<OpexTool | null>
+    /**
      * Resultado com o envelope `arquivo` (OPE-222): no chat, vira cartão de arquivo e o modelo recebe a saída sem as
      * URLs assinadas (`chatFileResult`). Fora do chat (execuções dos rotineiros, MCP do dono) nada muda.
      */

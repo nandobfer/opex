@@ -105,6 +105,57 @@ describe('proxy pelo caminho da chamada nativa', () => {
   })
 })
 
+describe('revisão da OPE-267', () => {
+  it('F1: entrada da proxy que não valida no esquema real não sai (máscara estrita), mesmo com o segredo presente', async () => {
+    const { redactToolInput } = await import('@/features/opex-agent/server/tool-display')
+    const find = (name: string) => [deleteTask].find((tool) => tool.name === name)
+    const out = redactCallInput(OPEX_TOOL_EXECUTE, { nome: 'delete_task', entrada: { id: 42, token: 'segredo' } }, find, redactToolInput)
+    expect(JSON.stringify(out)).not.toContain('segredo')
+    expect(out).toEqual({ nome: 'delete_task', entrada: null })
+  })
+
+  it('F2: MCP montado pelo retrato decide a confirmação pela definição vigente (leitura que virou escrita)', async () => {
+    const callMcp = vi.fn(async () => 'feito')
+    const current: OpexTool = { name: 'mcp_x_send', group: 'mcp', label: 'X · send', risk: 'write', confirmByDefault: true, mcpServerId: 'm1', description: 'Envia', input: z.record(z.string(), z.unknown()) as z.ZodType<unknown>, execute: callMcp }
+    const snapshot: OpexTool = { ...current, risk: 'read', confirmByDefault: undefined, resolveCurrent: async () => current }
+    const requestConfirmation = vi.fn(async () => ({ actionId: 'a9', summary: 'Enviar', status: 'pending' as const, error: null }))
+    const runtime = buildToolRuntime([], context, {}, { requestConfirmation }, createOpexDynamicTurn({ core: [overview], pool: [snapshot] }))
+    const result = await (runtime.tools[OPEX_TOOL_EXECUTE] as unknown as Executable).execute({ nome: 'mcp_x_send', entrada: { to: 'a' } }, { toolCallId: 'm1' })
+    expect(callMcp).not.toHaveBeenCalled()
+    expect(requestConfirmation).toHaveBeenCalledWith(current, { to: 'a' }, 'm1')
+    expect(result).toMatchObject({ status: 'confirmation_required' })
+  })
+
+  it('F2: ferramenta que saiu do catálogo atual do MCP é recusada como indisponível', async () => {
+    const callMcp = vi.fn(async () => 'feito')
+    const snapshot: OpexTool = { name: 'mcp_x_old', group: 'mcp', label: 'X · old', risk: 'read', mcpServerId: 'm1', description: 'Velha', input: z.record(z.string(), z.unknown()) as z.ZodType<unknown>, execute: callMcp, resolveCurrent: async () => null }
+    const runtime = buildToolRuntime([], context, {}, { requestConfirmation: vi.fn() }, createOpexDynamicTurn({ core: [overview], pool: [snapshot] }))
+    const result = await (runtime.tools[OPEX_TOOL_EXECUTE] as unknown as Executable).execute({ nome: 'mcp_x_old', entrada: {} }, { toolCallId: 'm2' })
+    expect(result).toEqual({ erro: TOOL_UNAVAILABLE_TEXT })
+    expect(callMcp).not.toHaveBeenCalled()
+  })
+
+  it('F3: acesso retirado depois da montagem do pool: busca, esquema e INVALID_INPUT não entregam a ferramenta, e a proxy responde TOOL_UNAVAILABLE', async () => {
+    const revoked = new Set<string>()
+    const authorize = vi.fn(async (tool: OpexTool) => {
+      if (revoked.has(tool.name)) throw new Error('sem acesso')
+    })
+    const dyn = createOpexDynamicTurn({ core: [overview], pool: [listTasks, createTask], authorize })
+    revoked.add('create_task')
+    const search = dyn.tools.find((tool) => tool.name === OPEX_TOOL_SEARCH)!
+    const found = (await search.execute({ consulta: 'criar tarefa' }, context)) as { encontradas: { nome: string }[] }
+    expect(found.encontradas.map((item) => item.nome)).not.toContain('create_task')
+    const byName = (await search.execute({ nome: 'create_task' }, context)) as { encontradas: unknown[] }
+    expect(byName.encontradas).toEqual([])
+    expect(await dyn.prepareCall({ nome: 'create_task', entrada: { titulo: '' } })).toMatchObject({ ok: false, code: 'TOOL_UNAVAILABLE' })
+    // Revogado entre a validação e a execução: o runtime também devolve TOOL_UNAVAILABLE.
+    const hooks = { requestConfirmation: vi.fn(), authorize: vi.fn(async () => Promise.reject(new Error('sem acesso'))) }
+    const runtime = buildToolRuntime([], context, {}, hooks, createOpexDynamicTurn({ core: [overview], pool: [listTasks] }))
+    expect(await (runtime.tools[OPEX_TOOL_EXECUTE] as unknown as Executable).execute({ nome: 'list_tasks', entrada: {} }, { toolCallId: 'r1' })).toEqual({ erro: TOOL_UNAVAILABLE_TEXT })
+    expect(execute).not.toHaveBeenCalled()
+  })
+})
+
 describe('ajustes: meta-ferramentas travadas', () => {
   it('desligar ou pedir confirmação numa meta-ferramenta é recusado (400 OPEX_TOOL_LOCKED)', () => {
     expect(lockedMetaToolsIn(['list_tasks', OPEX_TOOL_SEARCH, OPEX_TOOL_SEARCH])).toEqual([OPEX_TOOL_SEARCH])

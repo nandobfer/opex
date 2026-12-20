@@ -97,17 +97,31 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
         (error) => routineLog.warn({ err: error, sessionId: input.sessionId }, "[routine-agents] conversa: não foi possível conferir os canais arquivados"),
         ns,
     )
-    const { getAgentMemoryContext } = await import("@/features/engramind/server/memory-context")
-    const memory = await getAgentMemoryContext(routineIdentityOf(agent.slug), channels, { target, focus: input.userText.slice(0, 1_000) })
-    if (memory.source === "none" && memory.reason) throw new Error(`Engramind indisponível (${memory.reason}). Confira a integração Engramind e envie de novo.`)
-    if (memory.source === "cache") notices.push("Engramind indisponível: a resposta usou o último contexto de memórias em cache.")
+    const { loadTurnHistory, loadPromptMemory, saveMemorySnapshot, recordPromptState } = await import("@/features/opex-agent/server/turn-history")
+    const history = await loadTurnHistory(input.sessionId, session.summary, input.model.provider, input.model.model, { signal: input.signal, turnContext: false })
+    // Memórias congeladas na sessão (OPE-267, D9d), como na conversa principal: relidas (com o foco da mensagem) só no
+    // 1º turno, no corte do histórico ou depois de uma leitura que falhou; com os canais e o token do agente.
+    const saved = await loadPromptMemory(input.sessionId)
+    const snapshot = saved.memorySnapshot
+    let memoryBlock: string
+    if (snapshot?.ok && !history.cutMoved) memoryBlock = snapshot.block
+    else {
+        const { getAgentMemoryContext } = await import("@/features/engramind/server/memory-context")
+        const { settleMemorySnapshot } = await import("@/features/opex-agent/history")
+        const memory = await getAgentMemoryContext(routineIdentityOf(agent.slug), channels, { target, focus: input.userText.slice(0, 1_000) })
+        if (memory.source === "none" && memory.reason && !snapshot?.block) throw new Error(`Engramind indisponível (${memory.reason}). Confira a integração Engramind e envie de novo.`)
+        const settled = settleMemorySnapshot(snapshot, { block: memory.block, ok: memory.source === "live", counts: memory.source === "none" ? null : { titles: memory.counts.titles, overflow: memory.counts.overflow } })
+        if (settled.kept) notices.push("Engramind indisponível: a resposta usou as memórias da última leitura desta conversa.")
+        else if (memory.source === "cache") notices.push("Engramind indisponível: a resposta usou o último contexto de memórias em cache.")
+        memoryBlock = settled.block
+        await saveMemorySnapshot(input.sessionId, settled.save)
+    }
 
-    const [{ loadOpexSettings }, { needsConfirmation }, { appToolsFor, mcpToolsFor, lazySchemaOf, ROUTINE_CORE_DESCRIPTION }, { routineSkillsForRun }, { loadSessionHistory }, { createOpexDynamicTurn }] = await Promise.all([
+    const [{ loadOpexSettings }, { needsConfirmation }, { appToolsFor, mcpToolsFor, lazySchemaOf, ROUTINE_CORE_DESCRIPTION }, { routineSkillsForRun }, { createOpexDynamicTurn }] = await Promise.all([
         import("@/features/opex-agent/server/settings"),
         import("@/features/opex-agent/server/tools/registry"),
         import("../engines/opex"),
         import("@/features/opex-agent/server/skills/turn"),
-        import("@/features/opex-agent/server/turn-history"),
         import("@/features/opex-agent/server/dynamic-tools"),
     ])
     const mode = engine.toolLoading ?? DEFAULT_OPEX_TOOL_LOADING
@@ -140,24 +154,26 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
         const overrides = { ...(mcp?.overrides ?? {}), ...settings.confirmationOverrides }
         const secrets = await loadRoutineSecretVault(agent._id)
         const http = appTools.some((tool) => tool.name === HTTP_REQUEST_TOOL)
-        const history = await loadSessionHistory(input.sessionId, session.summary, input.model.provider, input.model.model, { signal: input.signal, turnContext: false })
         const confirmIrreversible = agent.confirmIrreversible !== false
         const tools = [...external, ...internal]
         // Sob demanda (OPE-267, D12): as internas ficam sempre ligadas; as liberadas vão para a busca e a proxy.
         const dynamic =
             mode === "dynamic"
-                ? createOpexDynamicTurn({ core: internal, pool: external, servers: (mcp as { servers?: { id: string; slug: string; name: string; description: string }[] } | null)?.servers ?? [], coreDescription: ROUTINE_CORE_DESCRIPTION, ...lazySchemaOf(mcp) })
+                ? createOpexDynamicTurn({ core: internal, pool: external, servers: (mcp as { servers?: { id: string; slug: string; name: string; description: string }[] } | null)?.servers ?? [], coreDescription: ROUTINE_CORE_DESCRIPTION, ...lazySchemaOf(mcp), authorize: (tool) => assertRoutineChatToolAllowed(agentId, tool.name, tool.mcpServerId) })
                 : null
         if (dynamic) for (const meta of dynamic.metaTools) internalNames.add(meta.name)
-        const base = routineChatInstructions({ memoryBlock: memory.block, skillsBlock: skillsCatalogBlock(skills.catalog), secrets: http ? secrets.list() : null, murals: { catalog: muralCatalog }, mcp: engine.enabledMcpServers.length > 0 })
+        const base = routineChatInstructions({ memoryBlock, skillsBlock: skillsCatalogBlock(skills.catalog), secrets: http ? secrets.list() : null, murals: { catalog: muralCatalog }, mcp: engine.enabledMcpServers.length > 0 })
+        const instructions = dynamic ? `${base}\n\n${dynamic.promptBlock}` : base
+        const promptChanges = await recordPromptState(input.sessionId, saved.promptState, { instructions, memories: memoryBlock, catalog: dynamic?.promptBlock ?? "", tools: (dynamic ? dynamic.tools : tools).map((tool) => tool.name) })
         return {
             tools,
             overrides,
             lookup: new Map(tools.map((tool) => [tool.name, tool])),
-            instructions: dynamic ? `${base}\n\n${dynamic.promptBlock}` : base,
+            instructions,
             dynamic,
             mode,
-            history,
+            promptChanges,
+            history: history.messages,
             toolContext: { sessionId: input.sessionId, actorId: input.actorId, signal: input.signal, scope: input.scope, secrets, routine: { agentId: String(agent._id), runId: null } },
             notices,
             hooks: {

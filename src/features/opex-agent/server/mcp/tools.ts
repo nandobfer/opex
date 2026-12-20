@@ -339,10 +339,15 @@ export async function loadMcpToolsLazy(scope: OpexServerScope, signal?: AbortSig
         if (!server.tools?.length) continue
         serverOf.set(server._id.toString(), server)
         const converted = mcpOpexTools(server, async () => (await connect(server)).client, definitionsFromSnapshot(server))
+        // O retrato só serve para descobrir a ferramenta: risco, confirmação e aprovação saem da definição vigente.
+        const resolveCurrent = (name: string) => async (): Promise<OpexTool | null> => {
+            const connected = await connect(server)
+            return mcpOpexTools(server, connected.client, connected.definitions).tools.find((item) => item.name === name) ?? null
+        }
         for (const tool of converted.tools) {
             if (used.has(tool.name)) continue
             used.add(tool.name)
-            tools.push(tool)
+            tools.push({ ...tool, resolveCurrent: resolveCurrent(tool.name) })
         }
         Object.assign(overrides, converted.overrides)
     }

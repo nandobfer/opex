@@ -3,9 +3,10 @@ import { Types } from "mongoose"
 import { OpexMessage, OpexSession, type IOpexMessage } from "@/lib/db/models/Opex"
 import type { OpexProviderId } from "../constants"
 import { modelFileKinds, type OpexFileKind } from "../files"
-import { planHistoryCut, stableHistory, type HistoryCut, type StoredTurnRow } from "../history"
+import { planHistoryCut, stableHistory, type HistoryCut, type MemorySnapshotState, type StoredTurnRow } from "../history"
 import { resolveFileMarkers } from "./files"
 import { nowContext } from "./tools/context"
+import { promptChanges, promptStateOf, type PromptState } from "./turn-metrics"
 
 /**
  * Histórico do modelo de uma sessão (Agente Opex e conversa com um agente rotineiro, OPE-160): os turnos
@@ -83,6 +84,27 @@ export async function loadTurnHistory(sessionId: string, summary: string, provid
     // Os arquivos entram só nos turnos que ficaram, no formato que o provedor atual lê.
     const messages = await resolveFileMarkers(stableHistory(rows, plan.cut, provider), provider, await acceptedFileKinds(provider, model, options.signal))
     return { messages: messages as ModelMessage[], cutMoved: plan.moved, cut: plan.cut }
+}
+
+/** Memórias congeladas e hashes do prompt do último turno da sessão (D9d, D9f). */
+export async function loadPromptMemory(sessionId: string): Promise<{ memorySnapshot: MemorySnapshotState | null; promptState: PromptState | null }> {
+    const saved = await OpexSession.findById(sessionId).select({ memorySnapshot: 1, promptState: 1 }).lean<{ memorySnapshot?: MemorySnapshotState | null; promptState?: PromptState | null }>()
+    return { memorySnapshot: saved?.memorySnapshot ?? null, promptState: saved?.promptState ?? null }
+}
+
+export async function saveMemorySnapshot(sessionId: string, snapshot: MemorySnapshotState): Promise<void> {
+    await OpexSession.updateOne({ _id: sessionId }, { $set: { memorySnapshot: snapshot } }, { timestamps: false })
+}
+
+/** Grava os hashes dos componentes do prompt (D9f) e devolve o que mudou desde o turno anterior. */
+export async function recordPromptState(
+    sessionId: string,
+    previous: PromptState | null,
+    parts: { instructions: string; memories: string; catalog: string; tools: readonly string[] },
+): Promise<ReturnType<typeof promptChanges>> {
+    const next = promptStateOf(parts)
+    await OpexSession.updateOne({ _id: sessionId }, { $set: { promptState: next } }, { timestamps: false })
+    return promptChanges(previous, next)
 }
 
 export async function loadSessionHistory(sessionId: string, summary: string, provider: OpexProviderId, model: string, options: LoadHistoryOptions = {}): Promise<ModelMessage[]> {

@@ -136,7 +136,7 @@ vi.mock('@/features/opex-agent/server/client-tools/registry', () => ({
   findOpexClientServerTool: (name: string) => (name === fakeTool.name ? fakeTool : undefined),
 }))
 const mcpTool = { name: 'mcp_gh_search', group: 'mcp', label: 'GitHub · search', risk: 'read', description: '[MCP GitHub] Busca', mcpServerId: 'm1', input: { parse: (value: unknown) => value, safeParse: (value: unknown) => ({ success: true, data: value }) }, execute: async () => 'ok' }
-vi.mock('@/features/opex-agent/server/mcp/tools', () => ({ loadMcpTools: mocks.loadMcpTools }))
+vi.mock('@/features/opex-agent/server/mcp/tools', () => ({ loadMcpTools: mocks.loadMcpTools, loadMcpToolsLazy: mocks.loadMcpTools }))
 const skillTool = { name: 'load_opex_skill', group: 'opex-skills', label: 'Carregar skill', risk: 'read', description: 'Carrega', input: { parse: (value: unknown) => value, safeParse: (value: unknown) => ({ success: true, data: value }) }, execute: async () => ({ available: true }) }
 vi.mock('@/features/opex-agent/server/skills/turn', () => ({ ownerSkillsForTurn: mocks.ownerSkillsForTurn }))
 // Prévias de plugin com que cada turno do dono resolveu o catálogo (OPE-172).
@@ -245,6 +245,61 @@ beforeEach(() => {
   mocks.loadMcpTools.mockResolvedValue({ tools: [], overrides: {}, notices: [], close: mocks.mcpClose })
   mocks.ownerSkillsForTurn.mockResolvedValue({ catalog: [{ name: 'revisar-pr', description: 'Use ao revisar PR' }], tools: [skillTool] })
   for (const model of [sessions(), messages(), store.files as Model]) model.docs.splice(0)
+})
+
+describe('OPE-267: revisão', () => {
+  type CacheMessage = { role: string; content: unknown; providerOptions?: { anthropic?: { cacheControl?: unknown } } }
+  const cacheOf = (message: unknown) => (message as CacheMessage).providerOptions?.anthropic?.cacheControl
+
+  it('F10: na Anthropic, instruções e última mensagem de cada etapa levam o cacheControl; nas outras, nenhuma marca', async () => {
+    mocks.parts = [{ type: 'text-delta', id: 'x', text: 'Oi' }, { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }]
+    await runTurn(await newSession(), 'Olá')
+    const options = mocks.streamText.mock.calls[0]![0] as { instructions: unknown; prepareStep?: (step: { messages: unknown[] }) => { messages: unknown[] } }
+    expect(cacheOf(options.instructions)).toEqual({ type: 'ephemeral' })
+    const step1 = [{ role: 'user', content: 'a' }]
+    const step2 = [...step1, { role: 'assistant', content: 'b' }, { role: 'tool', content: [] }]
+    const marked1 = options.prepareStep!({ messages: step1 }).messages
+    const marked2 = options.prepareStep!({ messages: step2 }).messages
+    expect(cacheOf(marked1.at(-1))).toEqual({ type: 'ephemeral' })
+    expect(cacheOf(marked2.at(-1))).toEqual({ type: 'ephemeral' })
+    expect(marked2.slice(0, -1).map(cacheOf)).toEqual([undefined, undefined])
+    // A marca é só do envio: as mensagens da etapa não são alteradas.
+    expect(cacheOf(step2.at(-1))).toBeUndefined()
+
+    settings.main.provider = 'openai'
+    try {
+      mocks.streamText.mockClear()
+      await runTurn(await newSession(), 'Olá')
+      const other = mocks.streamText.mock.calls[0]![0] as { instructions: unknown; prepareStep?: unknown }
+      expect(typeof other.instructions).toBe('string')
+      expect(other.prepareStep).toBeUndefined()
+    } finally {
+      settings.main.provider = 'anthropic'
+    }
+  })
+
+  it('F4: pela proxy, o card ao vivo e o gravado nascem com o nome e o grupo da ferramenta real', async () => {
+    settings.toolLoading = 'dynamic'
+    try {
+      const sessionId = await newSession()
+      const proxyInput = { nome: 'list_tasks', entrada: { search: 'crm' } }
+      mocks.parts = [
+        { type: 'tool-input-start', id: 'p1', toolName: 'ferramenta_executar' },
+        { type: 'tool-call', toolCallId: 'p1', toolName: 'ferramenta_executar', input: proxyInput },
+        { type: 'tool-result', toolCallId: 'p1', toolName: 'ferramenta_executar', output: { total: 1 } },
+        { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+      ]
+      mocks.responseMessages = [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'p1', toolName: 'ferramenta_executar', input: proxyInput }] }]
+      const lines = await runTurn(sessionId, 'Tarefas do CRM')
+      expect(lines.find((line) => line.type === 'turn-end')).not.toMatchObject({ error: expect.anything() })
+      const starts = lines.filter((line) => line.type === 'tool-start')
+      expect(starts).toEqual([expect.objectContaining({ id: 'p1', name: 'list_tasks', group: 'tasks', label: 'Listar tarefas' })])
+      const assistant = messages().docs.find((doc) => doc.role === 'assistant')!
+      expect((assistant.parts as Doc[])[0]).toMatchObject({ type: 'tool', id: 'p1', name: 'list_tasks', group: 'tasks' })
+    } finally {
+      settings.toolLoading = 'full'
+    }
+  })
 })
 
 describe('runner do Agente Opex', () => {

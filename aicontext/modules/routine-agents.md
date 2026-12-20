@@ -544,9 +544,11 @@ carrega só as ferramentas e as memórias dele e **nenhuma instrução** além d
   (confirmação, hibernação, conclusão), as chamadas seguintes do mesmo passo não executam nem
   sobrescrevem a ação pendente (respondem "turno já encerrado, chame uma ferramenta por vez").
   **Histórico entre ativações** (`history.ts`, `trimRoutineHistory`): sem o raciocínio passado e
-  cortado por ativação dentro do orçamento (`ROUTINE_HISTORY_CHAR_BUDGET`, o mesmo do Agente Opex) —
-  a primeira ativação (disparo) fica sempre, das demais ficam as mais recentes, com um aviso no lugar
-  das omitidas; o corte vale no envio e no que é gravado em `messages`.
+  cortado por ativação com histerese (OPE-267) — a primeira ativação (disparo) fica sempre; enquanto o
+  histórico cabe no orçamento (`ROUTINE_HISTORY_CHAR_BUDGET`, o mesmo do Agente Opex) nada muda e a ativação
+  seguinte só acrescenta ao fim; ao estourar, ficam as mais recentes que cabem em cerca de metade, com um aviso
+  que soma as omitidas dos cortes anteriores e os resultados grandes de ferramenta compactados (as duas últimas
+  ativações ficam inteiras); o corte vale no envio e no que é gravado em `messages`.
   **Skills (OPE-153):** o mesmo mecanismo do Agente Opex (`routineSkillsForRun` em
   `opex-agent/server/skills/turn.ts`): o catálogo (nome + descrição) da seleção do snapshot entra nas
   instruções (`skillsBlock` de `routineInstructions`) e `load_opex_skill`/`read_opex_skill_file` entram

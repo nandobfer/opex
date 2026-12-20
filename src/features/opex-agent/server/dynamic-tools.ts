@@ -63,6 +63,11 @@ export interface OpexDynamicTurnInput {
     coreDescription?: string
     /** Esquema de uma ferramenta de MCP cujo retrato não tem o esquema (conexão do turno). */
     loadSchema?: (tool: OpexTool) => Promise<Record<string, unknown> | null>
+    /**
+     * Revalida o acesso à ferramenta real antes de entregar o esquema dela (busca, `INVALID_INPUT`) ou aceitar a
+     * chamada (portal: o dono pode retirar o acesso no meio do turno). Falhou = ferramenta indisponível.
+     */
+    authorize?: (tool: OpexTool) => Promise<void>
 }
 
 /** Chamada da proxy já resolvida: a ferramenta REAL com a entrada, ou o que volta ao modelo. */
@@ -165,11 +170,21 @@ export function createOpexDynamicTurn(input: OpexDynamicTurnInput): OpexDynamicT
     }
 
     const resolve = (name: unknown): OpexTool | null => (typeof name === "string" ? (pool.get(name) ?? null) : null)
+    const allowed = async (tool: OpexTool): Promise<boolean> => {
+        if (!input.authorize) return true
+        try {
+            await input.authorize(tool)
+            return true
+        } catch {
+            return false
+        }
+    }
 
     const prepareCall = async (raw: unknown): Promise<OpexProxyCall> => {
         stats.execucoes++
         const args = (raw && typeof raw === "object" ? raw : {}) as { nome?: unknown; entrada?: unknown }
-        const tool = resolve(args.nome)
+        const found = resolve(args.nome)
+        const tool = found && (await allowed(found)) ? found : null
         if (!tool) {
             stats.execucoesInvalidas++
             return { ok: false, code: "TOOL_UNAVAILABLE", output: { erro: TOOL_UNAVAILABLE_TEXT } }
@@ -196,7 +211,8 @@ export function createOpexDynamicTurn(input: OpexDynamicTurnInput): OpexDynamicT
     const search = async (args: z.infer<typeof searchInput>): Promise<DynamicSearchResult> => {
         stats.buscas++
         if (args.nome?.trim()) {
-            const tool = resolve(args.nome.trim())
+            const found = resolve(args.nome.trim())
+            const tool = found && (await allowed(found)) ? found : null
             const esquema = tool ? await schemaOf(tool) : null
             if (!tool || !esquema) return { encontradas: [], aviso: NOTHING_FOUND }
             return schemaByNameResult(hitBase(tool), esquema, args.parte ?? 1)
@@ -208,6 +224,7 @@ export function createOpexDynamicTurn(input: OpexDynamicTurnInput): OpexDynamicT
         for (const hit of hits) {
             if (found.length >= DYNAMIC_SEARCH_LIMIT) break
             const tool = pool.get(hit.name)!
+            if (!(await allowed(tool))) continue
             const esquema = await schemaOf(tool)
             if (!esquema) continue
             schemas.set(tool.name, esquema)
@@ -265,11 +282,17 @@ export function realToolCall(toolName: string, input: unknown, find: (name: stri
 
 /**
  * Entrada da chamada sem segredos (D7), inclusive na proxy: a `entrada` passa pelo `redact` da ferramenta real; nome
- * fora do turno não tem como ser conferido e a entrada vai vazia.
+ * fora do turno não tem como ser conferido e a entrada vai vazia. A `entrada` da proxy não passou pelo esquema real
+ * (o provedor só confere o envelope): a máscara é estrita — entrada que não valida numa ferramenta com `redact` não sai.
  */
-export function redactCallInput(toolName: string, input: unknown, find: (name: string) => OpexTool | undefined, redact: (tool: OpexTool | undefined, input: unknown) => unknown): unknown {
+export function redactCallInput(
+    toolName: string,
+    input: unknown,
+    find: (name: string) => OpexTool | undefined,
+    redact: (tool: OpexTool | undefined, input: unknown, options?: { strict?: boolean }) => unknown,
+): unknown {
     if (toolName !== OPEX_TOOL_EXECUTE) return redact(find(toolName), input)
     const call = realToolCall(toolName, input, find)
     if (call.name === toolName) return input
-    return { nome: call.name, entrada: call.tool ? redact(call.tool, call.input) : {} }
+    return { nome: call.name, entrada: call.tool ? redact(call.tool, call.input, { strict: true }) : {} }
 }
