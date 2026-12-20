@@ -174,6 +174,28 @@ describe('motor Opex — ferramentas sob demanda (OPE-267)', () => {
     expect(holder.executed).toEqual([])
     expect(activation.outcome).toMatchObject({ kind: 'confirmation' })
   })
+
+  it('F11 (rodada 2): ativação encerrada enquanto o MCP resolvia a definição: não executa nem sobrescreve o desfecho', async () => {
+    const { input, activation } = engineInput([], true, null, () => undefined, 'anthropic', 'dynamic')
+    ;(input.run.snapshot as { opex: { enabledMcpServers: string[] } }).opex.enabledMcpServers = ['m1']
+    const finished = { kind: 'finished' }
+    const current = tool('mcp_x_read', 'read', 'mcp', { mcpServerId: 'm1' })
+    holder.mcpTools = [
+      tool('mcp_x_read', 'read', 'mcp', {
+        mcpServerId: 'm1',
+        // Outra ferramenta do passo (ex.: `finish`) encerra a ativação enquanto a conexão está pendente.
+        resolveCurrent: async () => {
+          ;(activation as { outcome: unknown }).outcome = finished
+          return current
+        },
+      }),
+    ]
+    holder.calls = [{ name: 'ferramenta_executar', args: { nome: 'mcp_x_read', entrada: {} } }]
+    await runOpexEngine(input)
+    expect(holder.executed).toEqual([])
+    expect(holder.results[0]).toEqual(TURN_ALREADY_CLOSED)
+    expect(activation.outcome).toBe(finished)
+  })
 })
 
 describe('motor Opex — consumo por chave de API (OPE-155)', () => {

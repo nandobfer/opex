@@ -548,7 +548,10 @@ carrega só as ferramentas e as memórias dele e **nenhuma instrução** além d
   histórico cabe no orçamento (`ROUTINE_HISTORY_CHAR_BUDGET`, o mesmo do Agente Opex) nada muda e a ativação
   seguinte só acrescenta ao fim; ao estourar, ficam as mais recentes que cabem em cerca de metade, com um aviso
   que soma as omitidas dos cortes anteriores e os resultados grandes de ferramenta compactados (as duas últimas
-  ativações ficam inteiras); o corte vale no envio e no que é gravado em `messages`.
+  ativações ficam inteiras; os da primeira ativação também, mantendo o disparo e os pares chamada/resultado, e o
+  tamanho é medido já compactado); o corte vale no envio e no que é gravado em `messages`. Ferramenta de MCP chamada
+  depois que outra do mesmo passo encerrou a ativação (inclusive enquanto a definição vigente era resolvida) responde
+  `TURN_ALREADY_CLOSED`, sem executar nem sobrescrever o desfecho.
   **Skills (OPE-153):** o mesmo mecanismo do Agente Opex (`routineSkillsForRun` em
   `opex-agent/server/skills/turn.ts`): o catálogo (nome + descrição) da seleção do snapshot entra nas
   instruções (`skillsBlock` de `routineInstructions`) e `load_opex_skill`/`read_opex_skill_file` entram

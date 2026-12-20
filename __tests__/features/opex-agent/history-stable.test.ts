@@ -96,6 +96,34 @@ describe('revisão da OPE-267', () => {
     const recut = trimRoutineHistory([...trimmed, ...Array.from({ length: 8 }, (_, index) => activation(20 + index, 1_000)).flat()], 10_000) as { content: unknown }[]
     expect(Number(/(\d+) ativações/.exec(String(recut[3]!.content))![1])).toBeGreaterThan(omittedBefore)
   })
+
+  it('F5 (rodada 2): primeira ativação dominada por resultados grandes é compactada no corte e o corte para de andar', () => {
+    const results = (index: number, count: number, size: number) => [
+      { role: 'assistant', content: Array.from({ length: count }, (_, call) => ({ type: 'tool-call', toolCallId: `t${index}-${call}`, toolName: 'list_logs', input: {} })) },
+      { role: 'tool', content: Array.from({ length: count }, (_, call) => ({ type: 'tool-result', toolCallId: `t${index}-${call}`, toolName: 'list_logs', output: { type: 'json', value: 'x'.repeat(size) } })) },
+    ]
+    const activation = (index: number, count: number, size: number) => [{ role: 'user', content: `ativação ${index}` }, ...results(index, count, size)]
+    // Disparo com ~39 mil caracteres em resultados; retomadas de ~2 mil; orçamento de 40 mil.
+    let history = trimRoutineHistory([...activation(0, 13, 3_000), ...activation(1, 1, 2_000), ...activation(2, 1, 2_000)], 40_000) as { role: string; content: unknown }[]
+    expect(JSON.stringify(history).length).toBeLessThan(40_000)
+    // Disparo e pares chamada/resultado preservados (só os resultados compactados).
+    expect(String(history[0]!.content)).toBe('ativação 0')
+    const firstResults = history[2]!.content as { toolCallId: string; output: { type: string } }[]
+    expect(firstResults).toHaveLength(13)
+    expect(firstResults[0]!.output.type).toBe('text')
+    // As retomadas seguintes só acrescentam ao fim: o começo (e o aviso) não muda.
+    for (let index = 3; index < 6; index++) {
+      const next = trimRoutineHistory([...history, ...activation(index, 1, 2_000)], 40_000) as typeof history
+      expect(JSON.stringify(next.slice(0, history.length))).toBe(JSON.stringify(history))
+      history = next
+    }
+  })
+
+  it('F12 (rodada 2): bloco de memórias de outro escopo não serve de reserva', () => {
+    const previous = { block: '## Canal arquivado', readAt: new Date(0), ok: true, counts: null, scope: 'a' }
+    expect(settleMemorySnapshot(previous, { block: '', ok: false, counts: null, scope: 'b' })).toMatchObject({ block: '', kept: false, save: { scope: 'b', ok: false } })
+    expect(settleMemorySnapshot(previous, { block: '', ok: false, counts: null, scope: 'a' })).toMatchObject({ block: '## Canal arquivado', kept: true })
+  })
 })
 
 describe('métricas do turno', () => {

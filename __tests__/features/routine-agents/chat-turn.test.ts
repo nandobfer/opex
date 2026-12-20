@@ -27,9 +27,10 @@ vi.mock('@/features/routine-agents/server/shared', () => ({
   routineLog: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
 }))
 vi.mock('@/features/routine-agents/server/runs', () => ({ triggerRoutineRun: h.triggerRoutineRun }))
+const extra = vi.hoisted(() => ({ channels: [] as string[] }))
 vi.mock('@/features/routine-agents/server/engramind', () => ({
   routineAgentTarget: async () => ({ baseUrl: 'http://engramind', token: 'tk_agent' }),
-  routineMemoryChannels: async (agent: { slug: string }) => ({ channels: ['opex', 'agentes/rotineiros/global', `agentes/rotineiros/${agent.slug}`], memoryChannels: [`agentes/rotineiros/${agent.slug}`, 'opex', 'agentes/rotineiros/global'] }),
+  routineMemoryChannels: async (agent: { slug: string }) => ({ channels: ['opex', 'agentes/rotineiros/global', `agentes/rotineiros/${agent.slug}`, ...extra.channels], memoryChannels: [`agentes/rotineiros/${agent.slug}`, 'opex', 'agentes/rotineiros/global'] }),
 }))
 vi.mock('@/features/engramind/server/memory-context', () => ({ getAgentMemoryContext: h.memoryContext }))
 vi.mock('@/features/opex-agent/server/settings', () => ({ loadOpexSettings: async () => ({ settings: h.settings }) }))
@@ -97,6 +98,7 @@ beforeEach(() => {
   h.mcpToolsFor.mockResolvedValue({ tools: [{ ...tool('mcp_gh_search', 'mcp'), mcpServerId: 'm1' }], overrides: {}, notices: [], close: h.mcpClose })
   h.needsConfirmation.mockReturnValue(true)
   Object.assign(session, { memorySnapshot: null, promptState: null, cutMoved: false })
+  extra.channels = []
 })
 
 describe('OPE-267: memórias congeladas na conversa com o rotineiro (F6)', () => {
@@ -125,6 +127,23 @@ describe('OPE-267: memórias congeladas na conversa com o rotineiro (F6)', () =>
     const retried = await prepareRoutineChatTurn({ ...input(), userText: 'De novo' })
     expect(h.memoryContext).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ focus: 'De novo' }))
     expect(retried.instructions).toContain('- Relidas')
+  })
+
+  it('F12 (rodada 2): canal extra arquivado entre dois turnos invalida o bloco congelado, inclusive como reserva', async () => {
+    extra.channels = ['clientes/acme']
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Segredo do canal acme', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    expect((await prepareRoutineChatTurn(input())).instructions).toContain('Segredo do canal acme')
+    // Arquivado: sem corte, o bloco do escopo anterior não é reaproveitado e a leitura usa só os canais ativos.
+    extra.channels = []
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Só ativos', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    const second = await prepareRoutineChatTurn({ ...input(), userText: 'Segunda' })
+    expect(second.instructions).not.toContain('Segredo do canal acme')
+    expect(h.memoryContext).toHaveBeenLastCalledWith('rotineiro-vagas', ['opex', 'agentes/rotineiros/global', 'agentes/rotineiros/vagas'], expect.anything())
+    // Com falha na releítura depois de outra troca de escopo, nenhuma reserva de escopo anterior entra.
+    extra.channels = ['clientes/acme']
+    session.memorySnapshot = { block: '## Memórias\n- Segredo do canal acme', readAt: new Date(0), ok: true, counts: null, scope: 'outro-escopo' }
+    h.memoryContext.mockResolvedValueOnce({ block: '', source: 'none', reason: 'timeout', counts: { full: 0, titles: 0, overflow: 0 } })
+    await expect(prepareRoutineChatTurn({ ...input(), userText: 'Terceira' })).rejects.toThrow(/Engramind indisponível/)
   })
 })
 

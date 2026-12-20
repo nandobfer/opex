@@ -192,7 +192,10 @@ export function createOpexDynamicTurn(input: OpexDynamicTurnInput): OpexDynamicT
         const entrada = args.entrada ?? {}
         const invalid = async (campos: { campo: string; mensagem: string }[]): Promise<OpexProxyCall> => {
             stats.execucoesInvalidas++
-            return { ok: false, code: "INVALID_INPUT", output: { erro: "INVALID_INPUT", campos, esquema: await schemaOf(tool) } }
+            const esquema = await schemaOf(tool)
+            // A leitura do esquema pode abrir o MCP e demorar: o acesso é conferido de novo antes de devolver.
+            if (!(await allowed(tool))) return { ok: false, code: "TOOL_UNAVAILABLE", output: { erro: TOOL_UNAVAILABLE_TEXT } }
+            return { ok: false, code: "INVALID_INPUT", output: { erro: "INVALID_INPUT", campos, esquema } }
         }
         if (typeof entrada !== "object" || entrada === null || Array.isArray(entrada)) return invalid([{ campo: "entrada", mensagem: "a entrada precisa ser um objeto" }])
         // Ferramentas de MCP não têm Zod próprio: o servidor externo valida (o erro volta como erro do MCP).
@@ -214,7 +217,8 @@ export function createOpexDynamicTurn(input: OpexDynamicTurnInput): OpexDynamicT
             const found = resolve(args.nome.trim())
             const tool = found && (await allowed(found)) ? found : null
             const esquema = tool ? await schemaOf(tool) : null
-            if (!tool || !esquema) return { encontradas: [], aviso: NOTHING_FOUND }
+            // Revalida depois da leitura do esquema (que pode esperar o MCP): acesso retirado no meio não entrega nada.
+            if (!tool || !esquema || !(await allowed(tool))) return { encontradas: [], aviso: NOTHING_FOUND }
             return schemaByNameResult(hitBase(tool), esquema, args.parte ?? 1)
         }
         if (!args.consulta?.trim()) return { encontradas: [], aviso: "Informe a consulta (o que a pessoa pediu) ou o nome exato da ferramenta." }
@@ -230,7 +234,11 @@ export function createOpexDynamicTurn(input: OpexDynamicTurnInput): OpexDynamicT
             schemas.set(tool.name, esquema)
             found.push({ nome: hit.name, titulo: hit.title, resumo: hit.summary, risco: hit.risk, esquema })
         }
-        return withReadableParts(budgetedSearchResult(found), (name) => schemas.get(name) ?? null)
+        // Revalida cada resultado logo antes de devolver: o acesso pode ter sido retirado enquanto os esquemas eram lidos.
+        const stillAllowed = await Promise.all(found.map(async (hit) => allowed(pool.get(hit.nome)!)))
+        const visible = found.filter((_, index) => stillAllowed[index])
+        if (!visible.length) return { encontradas: [], aviso: NOTHING_FOUND }
+        return withReadableParts(budgetedSearchResult(visible), (name) => schemas.get(name) ?? null)
     }
 
     const searchTool: OpexTool = {
@@ -293,6 +301,15 @@ export function redactCallInput(
 ): unknown {
     if (toolName !== OPEX_TOOL_EXECUTE) return redact(find(toolName), input)
     const call = realToolCall(toolName, input, find)
-    if (call.name === toolName) return input
+    // Envelope sem `nome` válido: o destino não tem como ser conferido e nada da entrada sai.
+    if (call.name === toolName) return {}
     return { nome: call.name, entrada: call.tool ? redact(call.tool, call.input, { strict: true }) : {} }
+}
+
+/** Texto do erro de uma chamada da proxy: o erro de validação da SDK repete a entrada recebida e nunca sai. */
+export const PROXY_CALL_ERROR_TEXT = "Chamada inválida de ferramenta_executar: informe { nome, entrada } com o nome exato devolvido pela busca."
+
+/** Erro de ferramenta para exibir e gravar: na proxy, o texto fixo; nas demais, a mensagem original (`null` = mantém). */
+export function proxyErrorText(toolName: string): string | null {
+    return toolName === OPEX_TOOL_EXECUTE ? PROXY_CALL_ERROR_TEXT : null
 }

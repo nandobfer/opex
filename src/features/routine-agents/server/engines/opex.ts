@@ -5,7 +5,7 @@ import { OWNER_SCOPE } from "@/features/opex-agent/server/scope"
 import { compactToolOutput, redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
 import { redactToolCalls } from "@/features/opex-agent/history"
 import type { LazyMcpTurnTools, McpTurnTools } from "@/features/opex-agent/server/mcp/tools"
-import { createOpexDynamicTurn, redactCallInput, TOOL_UNAVAILABLE_TEXT, type OpexDynamicServer } from "@/features/opex-agent/server/dynamic-tools"
+import { createOpexDynamicTurn, proxyErrorText, redactCallInput, TOOL_UNAVAILABLE_TEXT, type OpexDynamicServer } from "@/features/opex-agent/server/dynamic-tools"
 import { DEFAULT_OPEX_TOOL_LOADING, OPEX_TOOL_EXECUTE, type OpexToolLoading } from "@/features/opex-agent/dynamic-tools"
 import { cachedInstructions, markLastMessageForCache, usesExplicitPromptCache } from "@nandobfer/integracoes/modules/integrations/ia/ai/prompt-cache"
 import { isRoutineForbiddenToolGroup } from "../../constants"
@@ -181,6 +181,11 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
                         return { erro: TOOL_UNAVAILABLE_TEXT }
                     }
                     def = current
+                    // Enquanto o MCP respondia, outra ferramenta do passo pode ter encerrado o turno: não executa nem sobrescreve.
+                    if (activation.outcome !== null) {
+                        input.onStep({ kind: "tool", label: `${def.label} (não executada: turno já encerrado)`, toolName: def.name, durationMs: 0 })
+                        return TURN_ALREADY_CLOSED
+                    }
                 }
                 const confirms = !internal && needsConfirmation(def, overrides)
                 // MCP que pede a aprovação ele mesmo (Google, OPE-259 D1): sem o card prévio; o desafio do servidor decide.
@@ -396,7 +401,7 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
             }
         }
         if (stepText.trim()) text = stepText.trim()
-        const response = redactToolCalls(await Promise.resolve(result.responseMessages).catch(() => []), (name, raw) => redactCallInput(name, raw, (toolName) => byName.get(toolName), redactToolInput))
+        const response = redactToolCalls(await Promise.resolve(result.responseMessages).catch(() => []), (name, raw) => redactCallInput(name, raw, (toolName) => byName.get(toolName), redactToolInput), proxyErrorText)
         return {
             error: errorMessage,
             text,

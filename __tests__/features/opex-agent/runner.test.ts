@@ -300,6 +300,31 @@ describe('OPE-267: revisão', () => {
       settings.toolLoading = 'full'
     }
   })
+
+  it('F1 (rodada 2): envelope da proxy sem nome — a entrada, o erro da SDK e o resultado de erro gravado não expõem a senha', async () => {
+    settings.toolLoading = 'dynamic'
+    try {
+      const sessionId = await newSession()
+      const envelope = { entrada: { senha: 'segredo-123' } }
+      const sdkError = new Error(`Invalid input for tool ferramenta_executar: ${JSON.stringify(envelope)}`)
+      mocks.parts = [
+        { type: 'tool-input-start', id: 'e1', toolName: 'ferramenta_executar' },
+        { type: 'tool-call', toolCallId: 'e1', toolName: 'ferramenta_executar', input: envelope },
+        { type: 'tool-error', toolCallId: 'e1', toolName: 'ferramenta_executar', input: envelope, error: sdkError },
+        { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+      ]
+      mocks.responseMessages = [
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'e1', toolName: 'ferramenta_executar', input: envelope }] },
+        { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'e1', toolName: 'ferramenta_executar', output: { type: 'error-text', value: sdkError.message } }] },
+      ]
+      const lines = await runTurn(sessionId, 'Troque a senha')
+      expect(JSON.stringify(lines)).not.toContain('segredo-123')
+      expect(lines.find((line) => line.type === 'tool-input')).toMatchObject({ input: '{}' })
+      expect(JSON.stringify(messages().docs)).not.toContain('segredo-123')
+    } finally {
+      settings.toolLoading = 'full'
+    }
+  })
 })
 
 describe('runner do Agente Opex', () => {

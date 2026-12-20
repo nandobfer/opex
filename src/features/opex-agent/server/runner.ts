@@ -31,7 +31,7 @@ import { clientActorFor } from "@/features/auth/server/context"
 import { enabledClientOpexServerTools, findOpexClientServerTool } from "./client-tools/registry"
 import { OWNER_SCOPE, actorIdOf, agentOf, sessionScopeOf, type OpexServerScope } from "./scope"
 import { loadTurnHistory, recordPromptState, type loadSessionHistory } from "./turn-history"
-import { createOpexDynamicTurn, OPEX_CORE_GROUPS, realToolCall, redactCallInput, type OpexDynamicTurn } from "./dynamic-tools"
+import { createOpexDynamicTurn, OPEX_CORE_GROUPS, proxyErrorText, realToolCall, redactCallInput, type OpexDynamicTurn } from "./dynamic-tools"
 import { DEFAULT_OPEX_TOOL_LOADING, OPEX_TOOL_EXECUTE, type OpexToolLoading } from "../dynamic-tools"
 import { createStepRecorder, toolStatsLog, type promptChanges } from "./turn-metrics"
 import { cachedInstructions, markLastMessageForCache, usesExplicitPromptCache } from "@nandobfer/integracoes/modules/integrations/ia/ai/prompt-cache"
@@ -646,10 +646,12 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                     const { name, tool, input } = realTool(part.toolName, part.input)
                     toolNames.push(tool?.label ?? name)
                     publishLine(sessionId, { type: "tool-start", id: part.toolCallId, name, group: tool?.group ?? null, label: tool?.label ?? name })
-                    // Nome fora do turno (proxy recusada): a entrada não tem como ser conferida e não aparece. Pela proxy, a
-                    // entrada não passou pelo esquema real: máscara estrita (entrada que não valida não sai).
-                    const proxied = name !== part.toolName
-                    publishLine(sessionId, { type: "tool-input", id: part.toolCallId, input: stringifyForDisplay(proxied && !tool ? {} : redactToolInput(tool, input, { strict: proxied })) })
+                    // Proxy (pelo nome externo): sem destino resolvido (envelope sem `nome` válido ou nome fora do turno), a
+                    // entrada não tem como ser conferida e não aparece; com destino, a entrada não passou pelo esquema real:
+                    // máscara estrita (entrada que não valida não sai).
+                    const proxied = part.toolName === OPEX_TOOL_EXECUTE
+                    const hidden = proxied && (name === part.toolName || !tool)
+                    publishLine(sessionId, { type: "tool-input", id: part.toolCallId, input: stringifyForDisplay(hidden ? {} : redactToolInput(tool, input, { strict: proxied })) })
                     break
                 }
                 case "tool-result": {
@@ -672,7 +674,8 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                         id: part.toolCallId,
                         state: "error",
                         output: null,
-                        error: part.error instanceof Error ? part.error.message : String(part.error),
+                        // O erro de validação do envelope da proxy repete a entrada recebida: na proxy, texto fixo.
+                        error: proxyErrorText(part.toolName) ?? (part.error instanceof Error ? part.error.message : String(part.error)),
                         confirmation: null,
                         durationMs: runtime.durations.get(part.toolCallId) ?? null,
                     })
@@ -694,7 +697,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                     break
             }
         }
-        if (!aborted && !errorMessage) responseMessages = redactToolCalls(await result.responseMessages, (name, input) => redactInput(scope, name, input, lookup))
+        if (!aborted && !errorMessage) responseMessages = redactToolCalls(await result.responseMessages, (name, input) => redactInput(scope, name, input, lookup), proxyErrorText)
     }
     const statsOf = (): OpexTurnToolStats | null => {
         const current = turn as PreparedChatTurn | null

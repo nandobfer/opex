@@ -55,7 +55,11 @@ export function trimRoutineHistory<T>(messages: readonly T[], budget = ROUTINE_H
         return false
     })
     const goal = budget * target
-    let used = historySize(first)
+    // A primeira ativação (o disparo) fica, com os pares chamada/resultado, mas é a mais antiga: no corte, os resultados
+    // grandes dela são compactados e o tamanho é medido já compactado (senão ela sozinha mantém o histórico acima do
+    // orçamento e o corte anda a cada ativação).
+    const head = compactToolResults(first!, toolCallNames(first!))
+    let used = historySize(head)
     const kept: unknown[][] = []
     for (let index = rest.length - 1; index >= 0; index--) {
         const size = historySize(rest[index])
@@ -69,5 +73,5 @@ export function trimRoutineHistory<T>(messages: readonly T[], budget = ROUTINE_H
     const names = toolCallNames(kept.flat())
     // Compactação no corte: as duas últimas ativações ficam inteiras.
     const body = kept.map((group, index) => (index < kept.length - 2 ? compactToolResults(group, names) : group))
-    return [...first!, ...note, ...body.flat()] as T[]
+    return [...head, ...note, ...body.flat()] as T[]
 }

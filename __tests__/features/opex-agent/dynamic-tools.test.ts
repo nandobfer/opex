@@ -154,6 +154,42 @@ describe('revisão da OPE-267', () => {
     expect(await (runtime.tools[OPEX_TOOL_EXECUTE] as unknown as Executable).execute({ nome: 'list_tasks', entrada: {} }, { toolCallId: 'r1' })).toEqual({ erro: TOOL_UNAVAILABLE_TEXT })
     expect(execute).not.toHaveBeenCalled()
   })
+
+  it('F3 (rodada 2): acesso retirado enquanto o esquema do MCP é lido: busca por nome, por consulta e INVALID_INPUT não entregam nada', async () => {
+    let revoked = false
+    const authorize = vi.fn(async () => {
+      if (revoked) throw new Error('sem acesso')
+    })
+    const mcpTool: OpexTool = { name: 'mcp_x_enviar', group: 'mcp', label: 'X · enviar mensagem', risk: 'write', mcpServerId: 'm1', description: 'Enviar mensagem pelo X', input: z.record(z.string(), z.unknown()) as z.ZodType<unknown>, execute }
+    // A leitura do esquema (conexão sob demanda) fica pendente e o dono desliga o MCP nesse meio-tempo.
+    const loadSchema = vi.fn(async () => {
+      revoked = true
+      return { type: 'object', properties: { texto: { type: 'string' } } }
+    })
+    const dyn = () => createOpexDynamicTurn({ core: [overview], pool: [mcpTool, createTask], authorize, loadSchema })
+    const search = (d: ReturnType<typeof dyn>) => d.tools.find((tool) => tool.name === OPEX_TOOL_SEARCH)!
+    expect(await search(dyn()).execute({ nome: 'mcp_x_enviar' }, context)).toMatchObject({ encontradas: [] })
+    revoked = false
+    const byQuery = (await search(dyn()).execute({ consulta: 'enviar mensagem' }, context)) as { encontradas: { nome: string }[] }
+    expect(byQuery.encontradas).toEqual([])
+    expect(JSON.stringify(byQuery)).not.toContain('texto')
+    // INVALID_INPUT também espera o esquema: revalidado antes de devolver.
+    revoked = false
+    const schemaLoad = vi.fn(async () => {
+      revoked = true
+      return { type: 'object' }
+    })
+    const call = await createOpexDynamicTurn({ core: [overview], pool: [mcpTool], authorize, loadSchema: schemaLoad }).prepareCall({ nome: 'mcp_x_enviar', entrada: 'não é objeto' })
+    expect(schemaLoad).toHaveBeenCalled()
+    expect(call).toEqual({ ok: false, code: 'TOOL_UNAVAILABLE', output: { erro: TOOL_UNAVAILABLE_TEXT } })
+  })
+
+  it('F1 (rodada 2): envelope da proxy sem nome válido não deixa sair a entrada', () => {
+    const find = (name: string) => [deleteTask].find((tool) => tool.name === name)
+    const redact = (tool: OpexTool | undefined, input: unknown) => (tool?.redact ? tool.redact(input) : input)
+    expect(redactCallInput(OPEX_TOOL_EXECUTE, { entrada: { senha: 'segredo' } }, find, redact)).toEqual({})
+    expect(redactCallInput(OPEX_TOOL_EXECUTE, { nome: 7, entrada: { senha: 'segredo' } }, find, redact)).toEqual({})
+  })
 })
 
 describe('ajustes: meta-ferramentas travadas', () => {

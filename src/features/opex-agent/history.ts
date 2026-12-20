@@ -215,6 +215,13 @@ export interface MemorySnapshotState {
     /** A última leitura deu certo; `false` = relida no próximo turno. */
     ok: boolean
     counts: { titles: number; overflow: number } | null
+    /** Escopo da leitura (identidade + canais). Bloco de outro escopo não vale: nem reaproveitado nem como reserva. */
+    scope?: string | null
+}
+
+/** O bloco congelado vale para este escopo (sem escopo nos dois lados = a conversa principal, sempre o mesmo). */
+export function snapshotInScope(snapshot: MemorySnapshotState | null | undefined, scope?: string | null): snapshot is MemorySnapshotState {
+    return !!snapshot && (snapshot.scope ?? null) === (scope ?? null)
 }
 
 /**
@@ -224,18 +231,33 @@ export interface MemorySnapshotState {
  */
 export function settleMemorySnapshot(
     previous: MemorySnapshotState | null | undefined,
-    fresh: { block: string; ok: boolean; counts: MemorySnapshotState["counts"] },
+    fresh: { block: string; ok: boolean; counts: MemorySnapshotState["counts"]; scope?: string | null },
     now: Date = new Date(),
 ): { block: string; counts: MemorySnapshotState["counts"]; kept: boolean; save: MemorySnapshotState } {
-    if (!fresh.ok && previous?.block) return { block: previous.block, counts: previous.counts, kept: true, save: { ...previous, ok: false } }
-    return { block: fresh.block, counts: fresh.counts, kept: false, save: { block: fresh.block, readAt: now, ok: fresh.ok, counts: fresh.counts } }
+    const scope = fresh.scope ?? null
+    if (!fresh.ok && snapshotInScope(previous, scope) && previous.block) return { block: previous.block, counts: previous.counts, kept: true, save: { ...previous, ok: false } }
+    return { block: fresh.block, counts: fresh.counts, kept: false, save: { block: fresh.block, readAt: now, ok: fresh.ok, counts: fresh.counts, ...(scope !== null ? { scope } : {}) } }
 }
 
-/** Troca a entrada das chamadas de ferramenta pela versão sem segredos. */
-export function redactToolCalls(messages: readonly unknown[], redact: (toolName: string, input: unknown) => unknown): unknown[] {
+/**
+ * Troca a entrada das chamadas de ferramenta pela versão sem segredos. `errorText` (OPE-267) troca o texto dos resultados
+ * de erro de uma ferramenta (o erro de validação da SDK repete a entrada recebida): devolve o texto novo ou `null`.
+ */
+export function redactToolCalls(messages: readonly unknown[], redact: (toolName: string, input: unknown) => unknown, errorText?: (toolName: string) => string | null): unknown[] {
     return messages.map((message) => {
         if (!message || typeof message !== "object") return message
         const typed = message as { role?: string; content?: unknown }
+        if (typed.role === "tool" && Array.isArray(typed.content) && errorText) {
+            return {
+                ...typed,
+                content: typed.content.map((part: unknown) => {
+                    const result = part as { type?: string; toolName?: string; output?: { type?: string } }
+                    if (result?.type !== "tool-result" || !result.toolName || (result.output?.type !== "error-text" && result.output?.type !== "error-json")) return part
+                    const text = errorText(result.toolName)
+                    return text === null ? part : { ...result, output: { type: "error-text", value: text } }
+                }),
+            }
+        }
         if (typed.role !== "assistant" || !Array.isArray(typed.content)) return message
         return {
             ...typed,

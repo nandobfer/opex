@@ -229,12 +229,14 @@ no Opex (`dynamic-tools.ts`, puro, e `server/dynamic-tools.ts`).
   motivo), nunca pedem confirmação (a execução ignora ajuste gravado) e a API recusa desligar ou ligar a confirmação
   delas com 400 `OPEX_TOOL_LOCKED`, sem gravar.
 - **Acesso e definição vigentes**: a busca, o esquema devolvido e o `INVALID_INPUT` só aparecem depois de revalidar o
-  acesso à ferramenta real (portal e conversa com rotineiro); perdido no meio do turno, a busca não a mostra e a proxy
-  responde `TOOL_UNAVAILABLE`. Ferramenta de MCP montada pelo retrato tem risco, confirmação e aprovação decididos pela
+  acesso à ferramenta real (portal e conversa com rotineiro), conferido de novo depois da leitura do esquema (que pode
+  esperar o MCP) e logo antes de devolver; perdido no meio do turno, a busca não a mostra e a proxy responde
+  `TOOL_UNAVAILABLE`. Ferramenta de MCP montada pelo retrato tem risco, confirmação e aprovação decididos pela
   definição atual do servidor (`resolveCurrent`) e, se saiu do catálogo, é `TOOL_UNAVAILABLE`.
 - **Entrada pela proxy**: o card ao vivo e o gravado nascem no `tool-call`, já com o nome e o grupo da ferramenta real;
   a entrada passa pela máscara estrita (entrada que não valida no esquema real de uma ferramenta com `redact` não sai
-  no card, no NDJSON nem em `modelMessages`).
+  no card, no NDJSON nem em `modelMessages`). Envelope da proxy sem `nome` válido: a entrada sai vazia (`{}`) e o erro
+  da SDK (que repete o valor recebido) vira um texto fixo, ao vivo e no resultado de erro gravado.
 - **MCPs sem conexão antecipada**: o retrato do servidor (`opex_mcp_servers.tools`) guarda também o `inputSchema` de
   cada ferramenta (até 32 mil caracteres; acima disso o campo fica de fora). No modo sob demanda o pool vem do retrato e a
   conexão só abre na primeira chamada (ou na busca, para ler o esquema que faltar no retrato antigo); uma conexão por
@@ -245,7 +247,8 @@ no Opex (`dynamic-tools.ts`, puro, e `server/dynamic-tools.ts`).
   de ferramenta das mensagens antigas compactados — os da busca ficam); as memórias ficam congeladas na sessão
   (`memorySnapshot`) e só são relidas no 1º turno, no corte ou depois de uma leitura que falhou (a leitura que falha
   mantém o último bloco válido, com `ok: false` para reler no turno seguinte; vale também na conversa com rotineiro,
-  com os canais e o token do agente); um corte cuja fronteira não avança (um único turno acima do orçamento) não muda
+  com os canais e o token do agente; ali o bloco vale só para a identidade e os canais que o geraram — canal
+  arquivado invalida o congelado e ele não serve de reserva); um corte cuja fronteira não avança (um único turno acima do orçamento) não muda
   o resumo nem o corte gravados; o raciocínio passado
   só volta ao mesmo provedor que o gerou (nunca na Anthropic). Na **Anthropic** as instruções e a última mensagem de
   cada etapa levam `cacheControl` efêmero (`cachedInstructions`/`markLastMessageForCache`, cópia só no envio, nunca

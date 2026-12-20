@@ -102,15 +102,18 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
     // Memórias congeladas na sessão (OPE-267, D9d), como na conversa principal: relidas (com o foco da mensagem) só no
     // 1º turno, no corte do histórico ou depois de uma leitura que falhou; com os canais e o token do agente.
     const saved = await loadPromptMemory(input.sessionId)
-    const snapshot = saved.memorySnapshot
+    const { settleMemorySnapshot, snapshotInScope } = await import("@/features/opex-agent/history")
+    // O bloco vale só para a identidade e os canais que o geraram: canal arquivado (ou agente trocado) invalida o
+    // congelado e impede a reserva de um escopo anterior.
+    const scope = JSON.stringify([routineIdentityOf(agent.slug), [...channels].sort()])
+    const snapshot = snapshotInScope(saved.memorySnapshot, scope) ? saved.memorySnapshot : null
     let memoryBlock: string
     if (snapshot?.ok && !history.cutMoved) memoryBlock = snapshot.block
     else {
         const { getAgentMemoryContext } = await import("@/features/engramind/server/memory-context")
-        const { settleMemorySnapshot } = await import("@/features/opex-agent/history")
         const memory = await getAgentMemoryContext(routineIdentityOf(agent.slug), channels, { target, focus: input.userText.slice(0, 1_000) })
         if (memory.source === "none" && memory.reason && !snapshot?.block) throw new Error(`Engramind indisponível (${memory.reason}). Confira a integração Engramind e envie de novo.`)
-        const settled = settleMemorySnapshot(snapshot, { block: memory.block, ok: memory.source === "live", counts: memory.source === "none" ? null : { titles: memory.counts.titles, overflow: memory.counts.overflow } })
+        const settled = settleMemorySnapshot(snapshot, { block: memory.block, ok: memory.source === "live", scope, counts: memory.source === "none" ? null : { titles: memory.counts.titles, overflow: memory.counts.overflow } })
         if (settled.kept) notices.push("Engramind indisponível: a resposta usou as memórias da última leitura desta conversa.")
         else if (memory.source === "cache") notices.push("Engramind indisponível: a resposta usou o último contexto de memórias em cache.")
         memoryBlock = settled.block
