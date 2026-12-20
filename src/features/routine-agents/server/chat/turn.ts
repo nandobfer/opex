@@ -64,6 +64,9 @@ export async function assertRoutineChatToolAllowed(agentId: string, toolName: st
     const { opex } = withRoutineEngineDefaults(agent)
     if (mcpServerId) {
         if (!opex.enabledMcpServers.includes(mcpServerId)) throw new OpexToolError("O MCP desta ferramenta não está mais liberado para o agente rotineiro.")
+        // Como no portal: o servidor também precisa continuar habilitado no cadastro de MCPs.
+        const { loadEnabledMcpServers } = await import("@/features/opex-agent/server/mcp/service")
+        if (!(await loadEnabledMcpServers([mcpServerId])).length) throw new OpexToolError("O MCP desta ferramenta está desabilitado no Agente Opex.")
         return
     }
     if (!opex.enabledTools.includes(toolName)) throw new OpexToolError("Esta ferramenta não está mais liberada para o agente rotineiro.")
@@ -90,7 +93,7 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
     const target = await routineAgentTarget(agent.engramindToken).catch(() => null)
     if (!target) throw new Error("Token do agente rotineiro indisponível no Engramind: use \"Reprovisionar\" na configuração do agente")
     const ns = await (await import("@/features/engramind/server/instance")).channelNamespaceOrLegacy()
-    const { channels, memoryChannels } = await routineMemoryChannels(
+    const { channels, memoryChannels, verified } = await routineMemoryChannels(
         agent,
         target,
         (message) => notices.push(message),
@@ -106,14 +109,18 @@ export async function prepareRoutineChatTurn(input: PrepareTurnInput): Promise<P
     // O bloco vale só para a identidade e os canais que o geraram: canal arquivado (ou agente trocado) invalida o
     // congelado e impede a reserva de um escopo anterior.
     const scope = JSON.stringify([routineIdentityOf(agent.slug), [...channels].sort()])
-    const snapshot = snapshotInScope(saved.memorySnapshot, scope) ? saved.memorySnapshot : null
+    // Canais não conferidos (falha ao verificar os arquivados): a lista é só a reserva dos assinados e pode trazer um
+    // canal arquivado — sem reaproveitar o bloco congelado nem o cache de memórias desse conjunto.
+    const snapshot = verified && snapshotInScope(saved.memorySnapshot, scope) ? saved.memorySnapshot : null
     let memoryBlock: string
     if (snapshot?.ok && !history.cutMoved) memoryBlock = snapshot.block
     else {
         const { getAgentMemoryContext } = await import("@/features/engramind/server/memory-context")
-        const memory = await getAgentMemoryContext(routineIdentityOf(agent.slug), channels, { target, focus: input.userText.slice(0, 1_000) })
-        if (memory.source === "none" && memory.reason && !snapshot?.block) throw new Error(`Engramind indisponível (${memory.reason}). Confira a integração Engramind e envie de novo.`)
-        const settled = settleMemorySnapshot(snapshot, { block: memory.block, ok: memory.source === "live", scope, counts: memory.source === "none" ? null : { titles: memory.counts.titles, overflow: memory.counts.overflow } })
+        const read = await getAgentMemoryContext(routineIdentityOf(agent.slug), channels, { target, focus: input.userText.slice(0, 1_000) })
+        const memory = !verified && read.source === "cache" ? { ...read, block: "", source: "none" as const, reason: read.reason ?? "canais não conferidos" } : read
+        if (!verified && read.source === "cache") notices.push("Canais do agente não conferidos no Engramind: a resposta seguiu sem as memórias em cache.")
+        if (read.source === "none" && read.reason && !snapshot?.block) throw new Error(`Engramind indisponível (${memory.reason}). Confira a integração Engramind e envie de novo.`)
+        const settled = settleMemorySnapshot(snapshot, { block: memory.block, ok: verified && memory.source === "live", scope, counts: memory.source === "none" ? null : { titles: memory.counts.titles, overflow: memory.counts.overflow } })
         if (settled.kept) notices.push("Engramind indisponível: a resposta usou as memórias da última leitura desta conversa.")
         else if (memory.source === "cache") notices.push("Engramind indisponível: a resposta usou o último contexto de memórias em cache.")
         memoryBlock = settled.block

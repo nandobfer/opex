@@ -236,7 +236,9 @@ no Opex (`dynamic-tools.ts`, puro, e `server/dynamic-tools.ts`).
 - **Entrada pela proxy**: o card ao vivo e o gravado nascem no `tool-call`, já com o nome e o grupo da ferramenta real;
   a entrada passa pela máscara estrita (entrada que não valida no esquema real de uma ferramenta com `redact` não sai
   no card, no NDJSON nem em `modelMessages`). Envelope da proxy sem `nome` válido: a entrada sai vazia (`{}`) e o erro
-  da SDK (que repete o valor recebido) vira um texto fixo, ao vivo e no resultado de erro gravado.
+  de validação do envelope (o que a SDK devolve sem chegar ao `execute`, que repete o valor recebido) vira um texto fixo,
+  ao vivo e no resultado de erro gravado; o erro da execução da ferramenta real (ex.: MCP pedindo nova autorização)
+  fica com o motivo original.
 - **MCPs sem conexão antecipada**: o retrato do servidor (`opex_mcp_servers.tools`) guarda também o `inputSchema` de
   cada ferramenta (até 32 mil caracteres; acima disso o campo fica de fora). No modo sob demanda o pool vem do retrato e a
   conexão só abre na primeira chamada (ou na busca, para ler o esquema que faltar no retrato antigo); uma conexão por
@@ -248,7 +250,9 @@ no Opex (`dynamic-tools.ts`, puro, e `server/dynamic-tools.ts`).
   (`memorySnapshot`) e só são relidas no 1º turno, no corte ou depois de uma leitura que falhou (a leitura que falha
   mantém o último bloco válido, com `ok: false` para reler no turno seguinte; vale também na conversa com rotineiro,
   com os canais e o token do agente; ali o bloco vale só para a identidade e os canais que o geraram — canal
-  arquivado invalida o congelado e ele não serve de reserva); um corte cuja fronteira não avança (um único turno acima do orçamento) não muda
+  arquivado invalida o congelado e ele não serve de reserva; se a conferência dos canais falha, o congelado e o cache de
+  memórias não são usados no turno, com aviso; o MCP de uma ferramenta precisa estar liberado no agente e habilitado no
+  cadastro de MCPs); um corte cuja fronteira não avança (um único turno acima do orçamento) não muda
   o resumo nem o corte gravados; o raciocínio passado
   só volta ao mesmo provedor que o gerou (nunca na Anthropic). Na **Anthropic** as instruções e a última mensagem de
   cada etapa levam `cacheControl` efêmero (`cachedInstructions`/`markLastMessageForCache`, cópia só no envio, nunca

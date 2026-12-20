@@ -309,7 +309,18 @@ export function redactCallInput(
 /** Texto do erro de uma chamada da proxy: o erro de validação da SDK repete a entrada recebida e nunca sai. */
 export const PROXY_CALL_ERROR_TEXT = "Chamada inválida de ferramenta_executar: informe { nome, entrada } com o nome exato devolvido pela busca."
 
-/** Erro de ferramenta para exibir e gravar: na proxy, o texto fixo; nas demais, a mensagem original (`null` = mantém). */
-export function proxyErrorText(toolName: string): string | null {
-    return toolName === OPEX_TOOL_EXECUTE ? PROXY_CALL_ERROR_TEXT : null
+/**
+ * Erro de ferramenta para exibir e gravar (`null` = mantém a mensagem original). Só a falha de validação do envelope
+ * da proxy — a chamada que não chegou ao `execute` (`executed`), ou o erro de entrada inválida da SDK — vira o texto
+ * fixo; o erro da execução da ferramenta real (ex.: MCP pedindo nova autorização) fica.
+ */
+export function proxyErrorText(toolName: string, toolCallId: string | undefined, executed: ReadonlySet<string>, error?: unknown): string | null {
+    if (toolName !== OPEX_TOOL_EXECUTE) return null
+    if (isInvalidToolInputError(error)) return PROXY_CALL_ERROR_TEXT
+    return toolCallId && executed.has(toolCallId) ? null : PROXY_CALL_ERROR_TEXT
+}
+
+/** `InvalidToolInputError` da AI SDK (pelo marcador da classe, sem importar a SDK aqui). */
+function isInvalidToolInputError(error: unknown): boolean {
+    return !!error && typeof error === "object" && (error as { name?: unknown }).name === "AI_InvalidToolInputError"
 }

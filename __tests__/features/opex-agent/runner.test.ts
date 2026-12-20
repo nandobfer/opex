@@ -325,6 +325,41 @@ describe('OPE-267: revisão', () => {
       settings.toolLoading = 'full'
     }
   })
+
+  it('F13 (rodada 3): erro da execução da ferramenta real pela proxy mantém o motivo no card e no histórico; o do envelope vira texto fixo', async () => {
+    settings.toolLoading = 'dynamic'
+    try {
+      const reason = 'O MCP pede que o dono refaça a autorização OAuth.'
+      const proxyInput = { nome: 'list_tasks', entrada: { search: 'crm' } }
+      // A ferramenta real chegou a executar (passou pelo `execute` da proxy) e falhou.
+      type Tools = { tools: Record<string, { execute: (input: unknown, o: { toolCallId: string }) => Promise<unknown> }> }
+      mocks.parts = [
+        async (options: Tools) => {
+          await options.tools.ferramenta_executar!.execute(proxyInput, { toolCallId: 'x1' }).catch(() => undefined)
+          return { type: 'tool-input-start', id: 'x1', toolName: 'ferramenta_executar' }
+        },
+        { type: 'tool-call', toolCallId: 'x1', toolName: 'ferramenta_executar', input: proxyInput },
+        { type: 'tool-error', toolCallId: 'x1', toolName: 'ferramenta_executar', input: proxyInput, error: new Error(reason) },
+        { type: 'tool-input-start', id: 'x2', toolName: 'ferramenta_executar' },
+        { type: 'tool-call', toolCallId: 'x2', toolName: 'ferramenta_executar', input: { entrada: {} } },
+        { type: 'tool-error', toolCallId: 'x2', toolName: 'ferramenta_executar', input: { entrada: {} }, error: Object.assign(new Error('Invalid input: {"entrada":{}}'), { name: 'AI_InvalidToolInputError' }) },
+        { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+      ]
+      mocks.responseMessages = [
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'x1', toolName: 'ferramenta_executar', input: proxyInput }, { type: 'tool-call', toolCallId: 'x2', toolName: 'ferramenta_executar', input: { entrada: {} } }] },
+        { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'x1', toolName: 'ferramenta_executar', output: { type: 'error-text', value: reason } }, { type: 'tool-result', toolCallId: 'x2', toolName: 'ferramenta_executar', output: { type: 'error-text', value: 'Invalid input: {"entrada":{}}' } }] },
+      ]
+      const lines = await runTurn(await newSession(), 'Tarefas')
+      const ends = lines.filter((line) => line.type === 'tool-end') as { id: string; error?: string }[]
+      expect(ends.find((line) => line.id === 'x1')!.error).toBe(reason)
+      expect(ends.find((line) => line.id === 'x2')!.error).not.toContain('Invalid input')
+      const saved = JSON.stringify(messages().docs)
+      expect(saved).toContain('refaça a autorização OAuth')
+      expect(saved).not.toContain('Invalid input')
+    } finally {
+      settings.toolLoading = 'full'
+    }
+  })
 })
 
 describe('runner do Agente Opex', () => {

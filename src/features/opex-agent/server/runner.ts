@@ -674,8 +674,8 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                         id: part.toolCallId,
                         state: "error",
                         output: null,
-                        // O erro de validação do envelope da proxy repete a entrada recebida: na proxy, texto fixo.
-                        error: proxyErrorText(part.toolName) ?? (part.error instanceof Error ? part.error.message : String(part.error)),
+                        // O erro de validação do envelope da proxy repete a entrada recebida: só ele vira texto fixo.
+                        error: proxyErrorText(part.toolName, part.toolCallId, runtime.executed, part.error) ?? (part.error instanceof Error ? part.error.message : String(part.error)),
                         confirmation: null,
                         durationMs: runtime.durations.get(part.toolCallId) ?? null,
                     })
@@ -697,7 +697,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                     break
             }
         }
-        if (!aborted && !errorMessage) responseMessages = redactToolCalls(await result.responseMessages, (name, input) => redactInput(scope, name, input, lookup), proxyErrorText)
+        if (!aborted && !errorMessage) responseMessages = redactToolCalls(await result.responseMessages, (name, input) => redactInput(scope, name, input, lookup), (name, id) => proxyErrorText(name, id, runtime.executed))
     }
     const statsOf = (): OpexTurnToolStats | null => {
         const current = turn as PreparedChatTurn | null

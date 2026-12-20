@@ -283,11 +283,14 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
                 throw new Error(message)
             }
         }
+        // Chamadas que chegaram ao `execute`: o erro delas é da execução (fica); o da proxy fora daqui é do envelope.
+        const executed = new Set<string>()
         for (const def of offered) {
             tools[def.name] = dynamicTool({
                 description: def.description,
                 inputSchema: def.modelInputSchema ?? def.input,
                 execute: async (raw: unknown, options) => {
+                    executed.add(options.toolCallId)
                     if (dynamic && def.name === OPEX_TOOL_EXECUTE) {
                         if (activation.outcome !== null) {
                             input.onStep({
@@ -401,7 +404,7 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
             }
         }
         if (stepText.trim()) text = stepText.trim()
-        const response = redactToolCalls(await Promise.resolve(result.responseMessages).catch(() => []), (name, raw) => redactCallInput(name, raw, (toolName) => byName.get(toolName), redactToolInput), proxyErrorText)
+        const response = redactToolCalls(await Promise.resolve(result.responseMessages).catch(() => []), (name, raw) => redactCallInput(name, raw, (toolName) => byName.get(toolName), redactToolInput), (name, id) => proxyErrorText(name, id, executed))
         return {
             error: errorMessage,
             text,

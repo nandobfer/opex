@@ -27,11 +27,12 @@ vi.mock('@/features/routine-agents/server/shared', () => ({
   routineLog: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
 }))
 vi.mock('@/features/routine-agents/server/runs', () => ({ triggerRoutineRun: h.triggerRoutineRun }))
-const extra = vi.hoisted(() => ({ channels: [] as string[] }))
+const extra = vi.hoisted(() => ({ channels: [] as string[], verified: true, mcpEnabled: true, loadSchema: null as null | (() => Promise<unknown>) }))
 vi.mock('@/features/routine-agents/server/engramind', () => ({
   routineAgentTarget: async () => ({ baseUrl: 'http://engramind', token: 'tk_agent' }),
-  routineMemoryChannels: async (agent: { slug: string }) => ({ channels: ['opex', 'agentes/rotineiros/global', `agentes/rotineiros/${agent.slug}`, ...extra.channels], memoryChannels: [`agentes/rotineiros/${agent.slug}`, 'opex', 'agentes/rotineiros/global'] }),
+  routineMemoryChannels: async (agent: { slug: string }) => ({ channels: ['opex', 'agentes/rotineiros/global', `agentes/rotineiros/${agent.slug}`, ...extra.channels], memoryChannels: [`agentes/rotineiros/${agent.slug}`, 'opex', 'agentes/rotineiros/global'], verified: extra.verified }),
 }))
+vi.mock('@/features/opex-agent/server/mcp/service', () => ({ loadEnabledMcpServers: async (ids: string[]) => (extra.mcpEnabled ? ids.map((id) => ({ _id: id })) : []) }))
 vi.mock('@/features/engramind/server/memory-context', () => ({ getAgentMemoryContext: h.memoryContext }))
 vi.mock('@/features/opex-agent/server/settings', () => ({ loadOpexSettings: async () => ({ settings: h.settings }) }))
 vi.mock('@/features/opex-agent/server/tools/registry', () => ({
@@ -39,7 +40,7 @@ vi.mock('@/features/opex-agent/server/tools/registry', () => ({
   findOpexTool: (name: string) => (name === 'create_task' ? tool('create_task') : name === 'update_routine_agent' ? tool('update_routine_agent', 'routine-agents') : undefined),
   enabledOpexTools: (disabled: string[]) => [tool('create_task'), tool('http_request', 'http')].filter((item) => !disabled.includes(item.name)),
 }))
-vi.mock('@/features/routine-agents/server/engines/opex', () => ({ appToolsFor: h.appToolsFor, mcpToolsFor: h.mcpToolsFor, lazySchemaOf: () => ({}), ROUTINE_CORE_DESCRIPTION: 'internas' }))
+vi.mock('@/features/routine-agents/server/engines/opex', () => ({ appToolsFor: h.appToolsFor, mcpToolsFor: h.mcpToolsFor, lazySchemaOf: () => (extra.loadSchema ? { loadSchema: extra.loadSchema } : {}), ROUTINE_CORE_DESCRIPTION: 'internas' }))
 vi.mock('@/features/opex-agent/server/skills/turn', () => ({
   routineSkillsForRun: async (selected: string[]) => ({ catalog: [{ name: 'revisar', description: 'Use ao revisar' }], tools: selected.length ? [tool('load_opex_skill', 'opex-skills')] : [], missing: [] }),
 }))
@@ -99,6 +100,9 @@ beforeEach(() => {
   h.needsConfirmation.mockReturnValue(true)
   Object.assign(session, { memorySnapshot: null, promptState: null, cutMoved: false })
   extra.channels = []
+  extra.verified = true
+  extra.mcpEnabled = true
+  extra.loadSchema = null
 })
 
 describe('OPE-267: memórias congeladas na conversa com o rotineiro (F6)', () => {
@@ -144,6 +148,42 @@ describe('OPE-267: memórias congeladas na conversa com o rotineiro (F6)', () =>
     session.memorySnapshot = { block: '## Memórias\n- Segredo do canal acme', readAt: new Date(0), ok: true, counts: null, scope: 'outro-escopo' }
     h.memoryContext.mockResolvedValueOnce({ block: '', source: 'none', reason: 'timeout', counts: { full: 0, titles: 0, overflow: 0 } })
     await expect(prepareRoutineChatTurn({ ...input(), userText: 'Terceira' })).rejects.toThrow(/Engramind indisponível/)
+  })
+
+  it('F12 (rodada 3): falha ao conferir os canais não reaproveita o bloco congelado nem o cache desse conjunto', async () => {
+    extra.channels = ['clientes/acme']
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Segredo do canal acme', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    await prepareRoutineChatTurn(input())
+    // Canal arquivado, mas a conferência deu timeout: a reserva dos assinados coincide com o escopo anterior.
+    extra.verified = false
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Segredo do canal acme', source: 'cache', reason: 'timeout', counts: { full: 1, titles: 0, overflow: 0 } })
+    const second = await prepareRoutineChatTurn({ ...input(), userText: 'Segunda' })
+    expect(second.instructions).not.toContain('Segredo do canal acme')
+    expect(second.notices.join(' ')).toMatch(/não conferidos/)
+    // Leitura ao vivo com os canais não conferidos vale para o turno, mas não é congelada como boa.
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Ao vivo', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    await prepareRoutineChatTurn({ ...input(), userText: 'Terceira' })
+    expect((session.memorySnapshot as { ok: boolean }).ok).toBe(false)
+  })
+})
+
+describe('OPE-267: MCP desabilitado no cadastro durante a conversa (F3, rodada 3)', () => {
+  it('a guarda recusa o servidor desabilitado globalmente, mesmo ainda selecionado no rotineiro', async () => {
+    await expect(assertRoutineChatToolAllowed('ag1', 'mcp_gh_search', 'm1')).resolves.toBeUndefined()
+    extra.mcpEnabled = false
+    await expect(assertRoutineChatToolAllowed('ag1', 'mcp_gh_search', 'm1')).rejects.toThrow(/desabilitado/)
+  })
+
+  it('pelo caminho real da conversa: desabilitado durante a leitura do esquema, a busca não entrega a ferramenta', async () => {
+    ;(h.agent.opex as { toolLoading: string }).toolLoading = 'dynamic'
+    // O retrato não tem o esquema: a busca abre o MCP e, nesse meio-tempo, o dono desabilita o servidor no cadastro.
+    extra.loadSchema = async () => {
+      extra.mcpEnabled = false
+      return { type: 'object', properties: { q: { type: 'string' } } }
+    }
+    const turn = await prepareRoutineChatTurn(input())
+    const search = turn.dynamic!.tools.find((item) => item.name === 'ferramentas_buscar')!
+    expect(await search.execute({ nome: 'mcp_gh_search' }, { sessionId: 's1', actorId: 'local' })).toMatchObject({ encontradas: [] })
   })
 })
 

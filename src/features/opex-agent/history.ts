@@ -243,7 +243,7 @@ export function settleMemorySnapshot(
  * Troca a entrada das chamadas de ferramenta pela versão sem segredos. `errorText` (OPE-267) troca o texto dos resultados
  * de erro de uma ferramenta (o erro de validação da SDK repete a entrada recebida): devolve o texto novo ou `null`.
  */
-export function redactToolCalls(messages: readonly unknown[], redact: (toolName: string, input: unknown) => unknown, errorText?: (toolName: string) => string | null): unknown[] {
+export function redactToolCalls(messages: readonly unknown[], redact: (toolName: string, input: unknown) => unknown, errorText?: (toolName: string, toolCallId: string | undefined) => string | null): unknown[] {
     return messages.map((message) => {
         if (!message || typeof message !== "object") return message
         const typed = message as { role?: string; content?: unknown }
@@ -251,9 +251,9 @@ export function redactToolCalls(messages: readonly unknown[], redact: (toolName:
             return {
                 ...typed,
                 content: typed.content.map((part: unknown) => {
-                    const result = part as { type?: string; toolName?: string; output?: { type?: string } }
+                    const result = part as { type?: string; toolName?: string; toolCallId?: string; output?: { type?: string } }
                     if (result?.type !== "tool-result" || !result.toolName || (result.output?.type !== "error-text" && result.output?.type !== "error-json")) return part
-                    const text = errorText(result.toolName)
+                    const text = errorText(result.toolName, result.toolCallId)
                     return text === null ? part : { ...result, output: { type: "error-text", value: text } }
                 }),
             }

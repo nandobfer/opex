@@ -119,6 +119,21 @@ describe('revisão da OPE-267', () => {
     }
   })
 
+  it('F14 (rodada 3): a primeira ativação só é compactada quando já há duas ativações depois dela', () => {
+    const activation = (index: number, size: number) => [
+      { role: 'user', content: `ativação ${index}` },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: `t${index}`, toolName: 'list_logs', input: {} }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: `t${index}`, toolName: 'list_logs', output: { type: 'json', value: 'x'.repeat(size) } }] },
+    ]
+    const outputOf = (messages: unknown[], index: number) => ((messages[index] as { content: { output: { type: string } }[] }).content[0]!.output.type)
+    // Exatamente duas: a segunda estoura o orçamento, mas a primeira é uma das duas mais recentes e fica inteira.
+    const two = trimRoutineHistory([...activation(0, 6_000), ...activation(1, 6_000)], 10_000)
+    expect(outputOf(two, 2)).toBe('json')
+    // Três: agora a primeira já tem duas depois dela e é compactada.
+    const three = trimRoutineHistory([...activation(0, 6_000), ...activation(1, 6_000), ...activation(2, 6_000)], 10_000)
+    expect(outputOf(three, 2)).toBe('text')
+  })
+
   it('F12 (rodada 2): bloco de memórias de outro escopo não serve de reserva', () => {
     const previous = { block: '## Canal arquivado', readAt: new Date(0), ok: true, counts: null, scope: 'a' }
     expect(settleMemorySnapshot(previous, { block: '', ok: false, counts: null, scope: 'b' })).toMatchObject({ block: '', kept: false, save: { scope: 'b', ok: false } })

@@ -41,6 +41,11 @@ export interface ToolRuntime {
     durations: Map<string, number>
     /** Arquivos entregues por chamada (OPE-222): viram cartões na parte da ferramenta. */
     files: Map<string, AgentFileCardRef[]>
+    /**
+     * Chamadas que chegaram ao `execute` (o envelope passou na validação da SDK): o erro delas é da execução e fica;
+     * o de uma chamada da proxy fora daqui é do envelope (OPE-267).
+     */
+    executed: Set<string>
 }
 
 /**
@@ -76,6 +81,7 @@ export function buildToolRuntime(
     const confirmations = new Map<string, OpexConfirmationDto>()
     const durations = new Map<string, number>()
     const files = new Map<string, AgentFileCardRef[]>()
+    const executed = new Set<string>()
     const tools: ToolSet = {}
 
     /**
@@ -140,6 +146,7 @@ export function buildToolRuntime(
             description: def.description,
             inputSchema: def.modelInputSchema ?? def.input,
             execute: async (input: unknown, options) => {
+                executed.add(options.toolCallId)
                 if (dynamic && def.name === OPEX_TOOL_EXECUTE) {
                     const call = await dynamic.prepareCall(input)
                     if (!call.ok) return call.output
@@ -149,5 +156,5 @@ export function buildToolRuntime(
             },
         })
     }
-    return { tools, confirmations, durations, files }
+    return { tools, confirmations, durations, files, executed }
 }
