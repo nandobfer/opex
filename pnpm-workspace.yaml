@@ -10,6 +10,10 @@ overrides:
   '@radix-ui/react-select': 2.4.1
   '@radix-ui/react-slot': 1.5.0
   '@radix-ui/react-tooltip': 1.4.1
+  # OPE-268: o provider do OpenCode declara `@ai-sdk/provider` por faixa; fica no mesmo par (provider 4.0.40 +
+  # provider-utils 5.0.88) do `ai` e dos `@ai-sdk/*` fixados, para haver uma spec só (#m_6918be9a).
+  'ai-sdk-provider-opencode-sdk>@ai-sdk/provider': 4.0.40
+  'ai-sdk-provider-opencode-sdk>@ai-sdk/provider-utils': 5.0.88
 allowBuilds:
   '@tsparticles/engine': false
   core-js: true

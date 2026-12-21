@@ -491,16 +491,16 @@ describe('OPE-248: execuções separadas e conferência contra o que foi decidid
     mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
     mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
     await runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: false })
-    const triageChain = mocks.score.mock.calls[0]![0] as { origin: string; jevFeature: string }[]
-    expect(triageChain[0]).toMatchObject({ origin: 'sentinel-agent-triage', jevFeature: 'sentinel-agent-triage-score' })
+    const triageChain = mocks.score.mock.calls[0]![0] as { origin: string; decisionFeature: string }[]
+    expect(triageChain[0]).toMatchObject({ origin: 'sentinel-agent-triage', decisionFeature: 'sentinel-agent-triage-score' })
     expect(mocks.requests[0]).toMatchObject({ consumption: { origin: 'sentinel-agent-triage' } })
     expect(triageDocs()[0]).toMatchObject({ writer: 'anthropic/claude-haiku', scorer: 'jev/jev-latest', threshold: 70 })
 
     shellWith('abc')
     mocks.score.mockResolvedValue(scored(10, 0.9))
     await runReview({ policy: { ...policy, threshold: 85 } })
-    const reviewChain = mocks.score.mock.calls[1]![0] as { origin: string; jevFeature: string }[]
-    expect(reviewChain[0]).toMatchObject({ origin: 'sentinel-agent-review', jevFeature: 'sentinel-agent-review-score' })
+    const reviewChain = mocks.score.mock.calls[1]![0] as { origin: string; decisionFeature: string }[]
+    expect(reviewChain[0]).toMatchObject({ origin: 'sentinel-agent-review', decisionFeature: 'sentinel-agent-review-score' })
     expect(reviewDocs()[0]).toMatchObject({ writer: 'anthropic/claude-haiku', threshold: 85 })
   })
 

@@ -20,7 +20,12 @@ vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAiM
   useAiModelFavorites: () => ({ favorites: fav.favorites, setFavorite: fav.setFavorite, isFavorite: () => false }),
 }))
 vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
-  useAiModels: (provider: string | null) => ({
+  useAiModelsByModality: (provider: string | null) => ({
+    data: provider ? ['a', 'b'].map((suffix) => ({ id: `${provider}-${suffix}`, name: `${provider} ${suffix}`, variants: [], group: null, contextWindow: null, free: false })) : undefined,
+    isLoading: false,
+    isError: false,
+    error: null,
+  }), useAiModels: (provider: string | null) => ({
     data: provider ? ['a', 'b'].map((suffix) => ({ id: `${provider}-${suffix}`, name: `${provider} ${suffix}`, variants: [], group: null, contextWindow: null, free: false })) : undefined,
     isLoading: false,
     isError: false,
@@ -29,7 +34,12 @@ vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await impo
   useAiAgents: () => ({ data: [], isLoading: false, isError: false, error: null }),
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
-  useAiModels: (provider: string | null) => ({
+  useAiModelsByModality: (provider: string | null) => ({
+    data: provider ? ['a', 'b'].map((suffix) => ({ id: `${provider}-${suffix}`, name: `${provider} ${suffix}`, variants: [], group: null, contextWindow: null, free: false })) : undefined,
+    isLoading: false,
+    isError: false,
+    error: null,
+  }), useAiModels: (provider: string | null) => ({
     data: provider ? ['a', 'b'].map((suffix) => ({ id: `${provider}-${suffix}`, name: `${provider} ${suffix}`, variants: [], group: null, contextWindow: null, free: false })) : undefined,
     isLoading: false,
     isError: false,

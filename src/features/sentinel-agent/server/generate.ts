@@ -1,7 +1,7 @@
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { loggerFor } from "@/lib/logger"
 import { SENTINEL_AGENT_LABEL, stepClosing, stepOpening, stepProgress, type SentinelTextSink } from "../output"
-import { modelRefLabel, sentinelModelChain, type SentinelModelPart, type SentinelRunSettings } from "../schemas"
+import { modelRefLabel, sentinelModelChain, type ModelModality, type SentinelModelPart, type SentinelRunSettings } from "../schemas"
 import type { ModelSwitch } from "../types"
 
 export const log = loggerFor({ module: "sentinel-agent" })
@@ -23,10 +23,12 @@ export interface SentinelCall {
     provider: AiProviderId
     model: string
     variant: string | null
+    /** Texto (`streamAi`) ou decisão (`decide`, OPE-268). */
+    modality: ModelModality
     timeoutSeconds: number
     origin: string
-    /** Feature do uso do JEV (`ai_usage_logs`). */
-    jevFeature: string
+    /** Feature do consumo dos modelos de decisão (o JEV em `ai_usage_logs`; os demais como `origin` do provedor). */
+    decisionFeature: string
     subject: string
     signal?: AbortSignal
     /** Saída ao vivo na mesa (OPE-235); sem ela (calibração), nada é publicado. */
@@ -39,7 +41,7 @@ export interface SentinelCall {
 }
 
 /** Chamadas da corrente de uma parte (principal + fallbacks, D12) com o consumo e o prazo da avaliação. */
-export function sentinelCalls(settings: Pick<SentinelRunSettings, SentinelModelPart | "timeoutSeconds">, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "jevFeature" | "subject" | "signal" | "onText" | "progressOnly">): SentinelCall[] {
+export function sentinelCalls(settings: Pick<SentinelRunSettings, SentinelModelPart | "timeoutSeconds">, part: SentinelModelPart, base: Pick<SentinelCall, "origin" | "decisionFeature" | "subject" | "signal" | "onText" | "progressOnly">): SentinelCall[] {
     return sentinelModelChain(settings, part).map((ref) => ({ ...ref, timeoutSeconds: settings.timeoutSeconds, ...base }))
 }
 
@@ -102,7 +104,7 @@ export async function generateText(call: SentinelCall, request: { instructions: 
     return text
 }
 
-/** Mapeia com concorrência limitada (as chamadas ao JEV não saem todas de uma vez). */
+/** Mapeia com concorrência limitada (as chamadas de decisão não saem todas de uma vez). */
 export async function mapLimited<T, R>(items: readonly T[], limit: number, run: (item: T, index: number) => Promise<R>, signal?: AbortSignal): Promise<R[]> {
     const results: R[] = new Array(items.length)
     let next = 0

@@ -62,12 +62,12 @@ vi.mock('@/features/routine-agents/hooks/useRoutineRuns', () => ({
 }))
 vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   useAiProviderStatuses: () => ({ providers: mocks.providers }),
-  useAiModels: () => ({ data: [], isLoading: false, isError: false }),
+  useAiModelsByModality: () => ({ data: [], isLoading: false, isError: false }), useAiModels: () => ({ data: [], isLoading: false, isError: false }),
   useAiAgents: () => ({ data: [], isLoading: false, isError: false }),
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   useAiProviderStatuses: () => ({ providers: mocks.providers }),
-  useAiModels: (provider: string | null) => ({ data: (provider && mocks.models[provider]) || [], isLoading: false, isError: false, error: null }),
+  useAiModelsByModality: (provider: string | null) => ({ data: (provider && mocks.models[provider]) || [], isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: (provider && mocks.models[provider]) || [], isLoading: false, isError: false, error: null }),
   useAiAgents: () => ({ data: [], isLoading: false, isError: false }),
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock('@/features/opex-agent/hooks/useOpexSettings', () => ({ useOpexSettings: () => ({ data: { tools: [] }, isLoading: false, isError: false }) }))

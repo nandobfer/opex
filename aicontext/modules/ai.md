@@ -206,6 +206,28 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
   níveis situacionais + `noul` por categoria e por tema — ver `modules/sentinel-agent.md`). Como
   não gera texto, o JEV continua
   **fora** das features de texto (flag `supportsTextGeneration`; ver `AI_TEXT_PROVIDER_IDS`).
+- **Modelos de decisão (OPE-268, lib v0.29.0)**: o JEV deixou de ser o único. O catálogo tem a modalidade
+  `decision` (`?kind=decision`, `listAiModels(provider, { kind: "decision" })`, `AI_DECISION_PROVIDER_IDS` /
+  `isAiDecisionProviderId`) para **Gemini** (`gemini-decision-2`, Decisions API nativa do `@ai-sdk/google` ≥ 4.0.118),
+  **OpenAI** (`gpt-6-luna`, que também é texto), **Vercel AI Gateway** (modelos `type: "evaluation"` do `/v1/models`) e
+  **JEV**. O `AiModelDto` ganha `modality: "decision"` e `decision` (limites e preço: `maxInputTokens`, `maxQuestions`,
+  tipos de pergunta, confiança, preço por milhão e por requisição; desconhecido = `null`, tabela com fonte e data em
+  `ia/ai/decision-models.ts`); a página de cada provedor mostra o selo **"Decisão"** e os limites. A chamada única
+  **`decide()`** (`ia/ai/decide`, só servidor) recebe `{ provider, model }`, o estado e as perguntas no formato do JEV
+  (`noul` → `boolean`, `score`, `choice`) e devolve as respostas no formato do JEV, com `usage`, `costUsd` e `apiKeyId`
+  (rodízio de chaves); o JEV delega ao `askJevSystemOne` e os outros usam `experimental_decide` da SDK `ai`. Consumo:
+  JEV em `ai_usage_logs`, os outros em `ai_consumption_logs` (feature como `origin`). Desde a v0.29.1: o erro do
+  provedor nunca é copiado para a exceção (só classe, status e uma mensagem fixa em pt-BR, regra #1683), o `signal` do
+  chamador vale também na leitura do catálogo (o prazo da nota e o cancelamento não esperam o catálogo), a recusa do
+  modelo registra o consumo que veio junto, o preço segue faixas por tamanho da entrada (ex.: `gpt-6-luna` acima de
+  272 mil tokens) e a escolha de texto + decisão mostra a modalidade que respondeu quando a outra falha (com "Tentar
+  de novo"). A escolha de modelo
+  (`ModelChoice`) leva `modality?` e o `ProviderModelCard`/`ProviderFallbackModelsField` aceitam `modalities` para
+  listar texto e decisão juntos. Com a modalidade salva, o campo, a linha do fallback (`ProviderFallbackRow`) e as
+  variantes usam só a entrada da mesma modalidade (v0.29.2): se o catálogo dela falhou, aparece o id salvo, sem as
+  variantes do mesmo id na outra modalidade. Primeiro consumidor: a nota do Agente Sentinela (`modules/sentinel-agent.md`). Família
+  AI SDK subiu junto (`ai` 7.0.189 sobre `@ai-sdk/provider` 4.0.40; versões fixadas no `package.json` e o pin do
+  provedor do OpenCode no `pnpm-workspace.yaml` alinhado).
 - **Uso do JEV**: `askJevSystemOne` exige contexto `tracking` (feature + referência opcional) e
   grava uma única linha em `ai_usage_logs` antes do processamento de negócio, inclusive para tags
   avulsas do portal. Registra o modelo efetivo, entrada/saída, total, duração e resultado da
@@ -664,7 +686,7 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
   | Refinador | `refinar-tarefa` | Refinar tarefa (texto ou skill) — `modules/refinement.md` |
   | Desenvolvedor | `desenvolvimento-agentico` | Ícone `</>` (`CodeXml`); abas internas **Agentes** (agentes padrão e colunas globais, OPE-79) e **Centrais de desenvolvimento** (`abaAgentic`; centrais em `/integracoes/ia/centrais/[id]`) — `modules/agentic-dev.md` |
   | Arquiteto | `agente-arquiteto` | Diagrama do plano aprovado (ícone `Network`) — `modules/architect-agent.md` |
-  | Sentinela | `agente-sentinela` | Agente Sentinela (ícone `ShieldCheck`, OPE-232; seções da OPE-248): Geral (ativação e instruções gerais), Triagem do plano e Conferência de desvios (cada uma com liga/desliga, limiar, redator, quem dá a nota — JEV ou modelo de texto —, cada um com os "Modelos de fallback" do `ProviderFallbackModelsField` (provedor → modelo → variante, OPE-246), de qualquer provedor aceito na parte em `provedor/modelo` (D12), tempo e instruções próprias), Padrão das centrais e Calibração — `modules/sentinel-agent.md` |
+  | Sentinela | `agente-sentinela` | Agente Sentinela (ícone `ShieldCheck`, OPE-232; seções da OPE-248): Geral (ativação e instruções gerais), Triagem do plano e Conferência de desvios (cada uma com liga/desliga, limiar, redator, quem dá a nota — modelo de decisão (JEV, Gemini, OpenAI, Vercel AI Gateway; OPE-268) ou de texto —, cada um com os "Modelos de fallback" do `ProviderFallbackModelsField` (provedor → modelo → variante, OPE-246), de qualquer provedor aceito na parte em `provedor/modelo` (D12), tempo e instruções próprias), Padrão das centrais e Calibração — `modules/sentinel-agent.md` |
   | Adversário | `agente-adversario` | Revisor da implementação (ícone `Swords`) — `modules/adversarial-agent.md` |
   | Revisor | `revisao-pr` | Só a configuração; as revisões ficam em `/agente-revisor` — `modules/pr-review.md` |
   | Mentor | `agente-mentor` | Lições das mesas que viram memórias (ícone `GraduationCap`) — `modules/adversarial-agent.md`, "Agente Mentor" |

@@ -12,32 +12,34 @@ overrides:
   '@radix-ui/react-select': 2.4.1
   '@radix-ui/react-slot': 1.5.0
   '@radix-ui/react-tooltip': 1.4.1
+  ai-sdk-provider-opencode-sdk>@ai-sdk/provider: 4.0.40
+  ai-sdk-provider-opencode-sdk>@ai-sdk/provider-utils: 5.0.88
 
 importers:
 
   .:
     dependencies:
       '@ai-sdk/anthropic':
-        specifier: ^4.0.82
-        version: 4.0.82(zod@4.6.5)
+        specifier: 4.0.115
+        version: 4.0.115(zod@4.6.5)
       '@ai-sdk/deepseek':
-        specifier: ^3.0.67
-        version: 3.0.67(zod@4.6.5)
+        specifier: 3.0.94
+        version: 3.0.94(zod@4.6.5)
       '@ai-sdk/gateway':
-        specifier: 4.0.108
-        version: 4.0.108(zod@4.6.5)
+        specifier: 4.0.162
+        version: 4.0.162(zod@4.6.5)
       '@ai-sdk/google':
-        specifier: ^4.0.92
-        version: 4.0.92(zod@4.6.5)
+        specifier: 4.0.133
+        version: 4.0.133(zod@4.6.5)
       '@ai-sdk/mcp':
         specifier: 2.0.110
         version: 2.0.110(zod@4.6.5)
       '@ai-sdk/openai':
-        specifier: ^4.0.96
-        version: 4.0.96(zod@4.6.5)
+        specifier: 4.0.130
+        version: 4.0.130(zod@4.6.5)
       '@ai-sdk/openai-compatible':
-        specifier: 3.0.71
-        version: 3.0.71(zod@4.6.5)
+        specifier: 3.0.100
+        version: 3.0.100(zod@4.6.5)
       '@aws-sdk/client-s3':
         specifier: ^3.1149.0
         version: 3.1149.0
@@ -67,13 +69,13 @@ importers:
         version: 3.2.2(react@19.2.3)
       '@engramind/client':
         specifier: ^0.13.1
-        version: 0.13.1(@standard-schema/spec@1.1.0)(@tanstack/react-query@5.104.1(react@19.2.3))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@xyflow/react@12.12.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(immer@11.1.21)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(ai@7.0.133(zod@4.6.5))(framer-motion@12.43.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(lucide-react@0.563.0(react@19.2.3))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(zod@4.6.5)
+        version: 0.13.1(@standard-schema/spec@1.1.0)(@tanstack/react-query@5.104.1(react@19.2.3))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@xyflow/react@12.12.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(immer@11.1.21)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(ai@7.0.189(zod@4.6.5))(framer-motion@12.43.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(lucide-react@0.563.0(react@19.2.3))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(zod@4.6.5)
       '@hookform/resolvers':
         specifier: ^5.2.2
         version: 5.9.1(@standard-schema/spec@1.1.0)(react-hook-form@7.89.0(@types/react@19.3.0)(react@19.2.3))(zod@4.6.5)
       '@nandobfer/integracoes':
-        specifier: github:nandobfer/integracoes#v0.28.0
-        version: https://codeload.github.com/nandobfer/integracoes/tar.gz/aff0114073bb3c46b69d222dfd6e527cac63a441(9d6fcf83b2a24405e393e9dc9fa4f3de)
+        specifier: github:nandobfer/integracoes#v0.29.2
+        version: https://codeload.github.com/nandobfer/integracoes/tar.gz/7f385fbd1963812d111399e14fb98c0a049152c5(6bcc7eba4072fad8d95166e3a88b8d97)
       '@opencode/client':
         specifier: 2.4.2
         version: 2.4.2
@@ -105,8 +107,8 @@ importers:
         specifier: ^12.12.0
         version: 12.12.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(immer@11.1.21)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       ai:
-        specifier: ^7.0.133
-        version: 7.0.133(zod@4.6.5)
+        specifier: 7.0.189
+        version: 7.0.189(zod@4.6.5)
       ai-sdk-provider-opencode-sdk:
         specifier: ^5.0.1
         version: 5.0.1(zod@4.6.5)
@@ -273,26 +275,26 @@ importers:
 
 packages:
 
-  '@ai-sdk/anthropic@4.0.82':
-    resolution: {integrity: sha512-1HvCBHdBsfG/OTDOmo3R+rwKtVofnPCWKyMKqOa75yieQEC8V7leB40EaG6uQ1wKnqeXdc31s7tNyq+OnKV/mg==}
+  '@ai-sdk/anthropic@4.0.115':
+    resolution: {integrity: sha512-nd/XnhfAjEYKOPICV+hZC0eUepfevSaMp9d7n90+Fc1KZomO/7gqafrowbmyTx2i29+8S4OTJNW8nNIxUG3keg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/deepseek@3.0.67':
-    resolution: {integrity: sha512-pCFgbxemo9xoA1csUSoFP9jNhUpYKNokcCL3E0Gg/EfJdkm7qJ2YF/zUCjy/2Fm0EysR7/wPVlaBaHLUzyhCAA==}
+  '@ai-sdk/deepseek@3.0.94':
+    resolution: {integrity: sha512-lj/35hPxOK0HtOOmq360xB8SDHlHyduXE4/KHl5wj3hIjq6aud98y6+3FywtJPbqF2fqNncH1cB6DMQgHNoEYQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/gateway@4.0.108':
-    resolution: {integrity: sha512-UgtnyyuIpMSzhha89MAK6c2pTeQW8s9jLSmDeYI92NzqDsoyEYFZ/lYAXTXLUQxA25j5iTWPEnzGVl5adIy+8w==}
+  '@ai-sdk/gateway@4.0.162':
+    resolution: {integrity: sha512-sc3uGTL44wH06gV2MmfyAS0C6XCx1zQVSNsRXNkkbkztGf5exIdazxhAW0qmZLgEoDz0KP+n3PM+1O1jCCCCdA==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/google@4.0.92':
-    resolution: {integrity: sha512-403P/VR0720o51op1lvPAUjsX46eVFPxk/XHL6IS5njfrkmmlzwCEpqj1wPBAT18cJwSE24kHR9hQxBiSTT6pA==}
+  '@ai-sdk/google@4.0.133':
+    resolution: {integrity: sha512-CaDwHTJzwNpqmAmw3ioUUonFKXwA9BYGoJTNywSkPQv0X2AaTlnGY+Mxob6XgqtVgYEdM6Mh6Mb4U9e66YW3pg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -303,26 +305,14 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/openai-compatible@3.0.71':
-    resolution: {integrity: sha512-8uvAsESbfoiUUa3DEXnM6bcpwObpsDrbv+6DgmkaiBJsONL0sBhglJhC61+X9yIxEuwE0YXwiQ7hfitxyzuFDQ==}
+  '@ai-sdk/openai-compatible@3.0.100':
+    resolution: {integrity: sha512-cPZRe2sRVGM3l6Zhq3D71ye6dpv8EFR86gruEDisVWHPV+Y7BSRZtThXUQURCnqtPvT+qJhjd+cIiZ1Yu2pMlg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/openai@4.0.96':
-    resolution: {integrity: sha512-tCFB99pvAs5MAEVVT2RhtUUa5KsWcQMrdTZNfmW1cKeHQzNvUVlkMAAcWiR/PYOg2NuCvc5TDNBW/7tGK6spJw==}
-    engines: {node: '>=22'}
-    peerDependencies:
-      zod: ^3.25.76 || ^4.1.8
-
-  '@ai-sdk/provider-utils@5.0.57':
-    resolution: {integrity: sha512-giQ9mNwVzYUbahU2DG1FWEjXkDU8D8Hitz7Rk4AlRGtqh8Ss48msQ9+wEAXquWs/GYOETzxMMFsgcHK0i7TbUQ==}
-    engines: {node: '>=22'}
-    peerDependencies:
-      zod: ^3.25.76 || ^4.1.8
-
-  '@ai-sdk/provider-utils@5.0.62':
-    resolution: {integrity: sha512-//6sHa6QNQdM2KHOg5pxp1UMFQB4U8cqdw/kSm9BMr0DLeaFgG3TXZfxhpwRZmxgBpOrzMVZ/gwLXH309+Ortw==}
+  '@ai-sdk/openai@4.0.130':
+    resolution: {integrity: sha512-F4eB6wRZ0df4lJhlvZGXZRWeSRI/2bSyQj7KiklBEzeXD4uYz7Q+HbveYf2nWuwhlmxX8eX5rXfCldvBqNMH9w==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -332,14 +322,6 @@ packages:
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
-
-  '@ai-sdk/provider@4.0.25':
-    resolution: {integrity: sha512-vG0l7MUavfhn6c5+Z0y1/E6lKUrzecsLtFkuIknnHjAGAIiuwFDucafzebJuFVTZcLyhf8qhYYU2zeKP55Mymw==}
-    engines: {node: '>=22'}
-
-  '@ai-sdk/provider@4.0.29':
-    resolution: {integrity: sha512-nV7UpLADtKn9f0xfnxVZAeFEKuNkScJv5rOpHL7qeWe2EwEEBa3pd6P0QVK6D6coCJ0E8FyCgoM50AffTYrzDQ==}
-    engines: {node: '>=22'}
 
   '@ai-sdk/provider@4.0.40':
     resolution: {integrity: sha512-NtOF+ZFG6L1LIADoPAWy3yKMJgUOMlnB26eF/Qo9G5rMT6QkorqjJ03jX+i0t0Qm8fpC6ZkL7cInn92r6cmngA==}
@@ -1145,17 +1127,17 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@nandobfer/integracoes@https://codeload.github.com/nandobfer/integracoes/tar.gz/aff0114073bb3c46b69d222dfd6e527cac63a441':
-    resolution: {gitHosted: true, integrity: sha512-U9PZ8qPWouVkfrCUyIecO5swcf965B6MyUkKikbprDaXLGP/2Q5e/MYaaFj8fUEcDHokmt+5GFHHJw6Yupxjbg==, tarball: https://codeload.github.com/nandobfer/integracoes/tar.gz/aff0114073bb3c46b69d222dfd6e527cac63a441}
-    version: 0.28.0
+  '@nandobfer/integracoes@https://codeload.github.com/nandobfer/integracoes/tar.gz/7f385fbd1963812d111399e14fb98c0a049152c5':
+    resolution: {gitHosted: true, integrity: sha512-idGz4hBizQCDvYc41577PMo1AnRHyEf5ZQ5YV+daJVKC02Smv4J9hB9LuskRVNS+3j+qEiyyyldfaS7WptP8Wg==, tarball: https://codeload.github.com/nandobfer/integracoes/tar.gz/7f385fbd1963812d111399e14fb98c0a049152c5}
+    version: 0.29.2
     engines: {node: '>=20'}
     peerDependencies:
-      '@ai-sdk/anthropic': '>=4.0.82'
-      '@ai-sdk/deepseek': '>=3.0.67'
-      '@ai-sdk/gateway': '>=4.0.108'
-      '@ai-sdk/google': '>=4.0.92'
-      '@ai-sdk/openai': '>=4.0.96'
-      '@ai-sdk/openai-compatible': '>=3.0.71'
+      '@ai-sdk/anthropic': '>=4.0.115'
+      '@ai-sdk/deepseek': '>=3.0.94'
+      '@ai-sdk/gateway': '>=4.0.162'
+      '@ai-sdk/google': '>=4.0.133'
+      '@ai-sdk/openai': '>=4.0.130'
+      '@ai-sdk/openai-compatible': '>=3.0.100'
       '@aws-sdk/client-s3': '>=3.1149.0'
       '@aws-sdk/s3-request-presigner': '>=3.1149.0'
       '@dnd-kit/core': '>=6.3.1'
@@ -1170,7 +1152,7 @@ packages:
       '@xterm/addon-search': '>=0.16.0'
       '@xterm/xterm': '>=6.0.0'
       '@xyflow/react': '>=12.12.1'
-      ai: '>=7.0.133'
+      ai: '>=7.0.189'
       ai-sdk-provider-opencode-sdk: '>=5.0.1'
       date-fns: '>=4.4.0'
       framer-motion: '>=12.43.0'
@@ -3151,8 +3133,8 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  ai@7.0.133:
-    resolution: {integrity: sha512-OjyVMdsDp4ORPSrRB9hiYGic4bzeiOtaOzBPxOM7jiavz6tSXuMrqLwd1eILGhN669VD0G/+jxaiweRqfVulYg==}
+  ai@7.0.189:
+    resolution: {integrity: sha512-hg9xkWo/OCKvF4nSFiUPCiZuSnIKnfqr+HYOxl2qdkSqoJhBfj4dN4WvQwxOvu/SAGu/dpn3PBNHj9v0/RBivw==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -4764,29 +4746,29 @@ packages:
 
 snapshots:
 
-  '@ai-sdk/anthropic@4.0.82(zod@4.6.5)':
+  '@ai-sdk/anthropic@4.0.115(zod@4.6.5)':
     dependencies:
-      '@ai-sdk/provider': 4.0.29
-      '@ai-sdk/provider-utils': 5.0.62(zod@4.6.5)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.88(zod@4.6.5)
       zod: 4.6.5
 
-  '@ai-sdk/deepseek@3.0.67(zod@4.6.5)':
+  '@ai-sdk/deepseek@3.0.94(zod@4.6.5)':
     dependencies:
-      '@ai-sdk/provider': 4.0.29
-      '@ai-sdk/provider-utils': 5.0.62(zod@4.6.5)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.88(zod@4.6.5)
       zod: 4.6.5
 
-  '@ai-sdk/gateway@4.0.108(zod@4.6.5)':
+  '@ai-sdk/gateway@4.0.162(zod@4.6.5)':
     dependencies:
-      '@ai-sdk/provider': 4.0.25
-      '@ai-sdk/provider-utils': 5.0.57(zod@4.6.5)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.88(zod@4.6.5)
       '@vercel/oidc': 3.2.0
       zod: 4.6.5
 
-  '@ai-sdk/google@4.0.92(zod@4.6.5)':
+  '@ai-sdk/google@4.0.133(zod@4.6.5)':
     dependencies:
-      '@ai-sdk/provider': 4.0.25
-      '@ai-sdk/provider-utils': 5.0.57(zod@4.6.5)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.88(zod@4.6.5)
       zod: 4.6.5
 
   '@ai-sdk/mcp@2.0.110(zod@4.6.5)':
@@ -4797,34 +4779,16 @@ snapshots:
       pkce-challenge: 5.0.1
       zod: 4.6.5
 
-  '@ai-sdk/openai-compatible@3.0.71(zod@4.6.5)':
+  '@ai-sdk/openai-compatible@3.0.100(zod@4.6.5)':
     dependencies:
-      '@ai-sdk/provider': 4.0.29
-      '@ai-sdk/provider-utils': 5.0.62(zod@4.6.5)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.88(zod@4.6.5)
       zod: 4.6.5
 
-  '@ai-sdk/openai@4.0.96(zod@4.6.5)':
+  '@ai-sdk/openai@4.0.130(zod@4.6.5)':
     dependencies:
-      '@ai-sdk/provider': 4.0.29
-      '@ai-sdk/provider-utils': 5.0.62(zod@4.6.5)
-      zod: 4.6.5
-
-  '@ai-sdk/provider-utils@5.0.57(zod@4.6.5)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.25
-      '@standard-schema/spec': 1.1.0
-      '@workflow/serde': 4.1.0
-      eventsource-parser: 3.1.1
-      undici: 7.30.0
-      zod: 4.6.5
-
-  '@ai-sdk/provider-utils@5.0.62(zod@4.6.5)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.29
-      '@standard-schema/spec': 1.1.0
-      '@workflow/serde': 4.1.0
-      eventsource-parser: 3.1.1
-      undici: 7.30.0
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.88(zod@4.6.5)
       zod: 4.6.5
 
   '@ai-sdk/provider-utils@5.0.88(zod@4.6.5)':
@@ -4834,14 +4798,6 @@ snapshots:
       '@workflow/serde': 4.1.0
       eventsource-parser: 3.1.1
       zod: 4.6.5
-
-  '@ai-sdk/provider@4.0.25':
-    dependencies:
-      json-schema: 0.4.0
-
-  '@ai-sdk/provider@4.0.29':
-    dependencies:
-      json-schema: 0.4.0
 
   '@ai-sdk/provider@4.0.40':
     dependencies:
@@ -5184,7 +5140,7 @@ snapshots:
       tslib: 2.8.1
     optional: true
 
-  '@engramind/client@0.13.1(@standard-schema/spec@1.1.0)(@tanstack/react-query@5.104.1(react@19.2.3))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@xyflow/react@12.12.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(immer@11.1.21)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(ai@7.0.133(zod@4.6.5))(framer-motion@12.43.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(lucide-react@0.563.0(react@19.2.3))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(zod@4.6.5)':
+  '@engramind/client@0.13.1(@standard-schema/spec@1.1.0)(@tanstack/react-query@5.104.1(react@19.2.3))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@xyflow/react@12.12.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(immer@11.1.21)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(ai@7.0.189(zod@4.6.5))(framer-motion@12.43.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(lucide-react@0.563.0(react@19.2.3))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(zod@4.6.5)':
     dependencies:
       '@hookform/resolvers': 5.9.2(@standard-schema/spec@1.1.0)(react-hook-form@7.91.0(@types/react@19.3.0)(react@19.2.3))(zod@4.6.5)
       '@radix-ui/react-alert-dialog': 1.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
@@ -5209,7 +5165,7 @@ snapshots:
       tailwind-merge: 3.7.0
       zod: 4.6.5
     optionalDependencies:
-      ai: 7.0.133(zod@4.6.5)
+      ai: 7.0.189(zod@4.6.5)
     transitivePeerDependencies:
       - '@sinclair/typebox'
       - '@standard-schema/spec'
@@ -5510,7 +5466,7 @@ snapshots:
   '@msgpackr-extract/msgpackr-extract-win32-x64@3.0.4':
     optional: true
 
-  '@nandobfer/integracoes@https://codeload.github.com/nandobfer/integracoes/tar.gz/aff0114073bb3c46b69d222dfd6e527cac63a441(9d6fcf83b2a24405e393e9dc9fa4f3de)':
+  '@nandobfer/integracoes@https://codeload.github.com/nandobfer/integracoes/tar.gz/7f385fbd1963812d111399e14fb98c0a049152c5(6bcc7eba4072fad8d95166e3a88b8d97)':
     dependencies:
       class-variance-authority: 0.7.1
       clsx: 2.1.1
@@ -5520,18 +5476,18 @@ snapshots:
       tailwind-merge: 3.7.1
       zod: 4.6.5
     optionalDependencies:
-      '@ai-sdk/anthropic': 4.0.82(zod@4.6.5)
-      '@ai-sdk/deepseek': 3.0.67(zod@4.6.5)
-      '@ai-sdk/gateway': 4.0.108(zod@4.6.5)
-      '@ai-sdk/google': 4.0.92(zod@4.6.5)
-      '@ai-sdk/openai': 4.0.96(zod@4.6.5)
-      '@ai-sdk/openai-compatible': 3.0.71(zod@4.6.5)
+      '@ai-sdk/anthropic': 4.0.115(zod@4.6.5)
+      '@ai-sdk/deepseek': 3.0.94(zod@4.6.5)
+      '@ai-sdk/gateway': 4.0.162(zod@4.6.5)
+      '@ai-sdk/google': 4.0.133(zod@4.6.5)
+      '@ai-sdk/openai': 4.0.130(zod@4.6.5)
+      '@ai-sdk/openai-compatible': 3.0.100(zod@4.6.5)
       '@aws-sdk/client-s3': 3.1149.0
       '@aws-sdk/s3-request-presigner': 3.1149.0
       '@dnd-kit/core': 6.3.1(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       '@dnd-kit/sortable': 10.0.0(@dnd-kit/core@6.3.1(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react@19.2.3)
       '@dnd-kit/utilities': 3.2.2(react@19.2.3)
-      '@engramind/client': 0.13.1(@standard-schema/spec@1.1.0)(@tanstack/react-query@5.104.1(react@19.2.3))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@xyflow/react@12.12.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(immer@11.1.21)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(ai@7.0.133(zod@4.6.5))(framer-motion@12.43.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(lucide-react@0.563.0(react@19.2.3))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(zod@4.6.5)
+      '@engramind/client': 0.13.1(@standard-schema/spec@1.1.0)(@tanstack/react-query@5.104.1(react@19.2.3))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@xyflow/react@12.12.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(immer@11.1.21)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(ai@7.0.189(zod@4.6.5))(framer-motion@12.43.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(lucide-react@0.563.0(react@19.2.3))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(zod@4.6.5)
       '@hookform/resolvers': 5.9.1(@standard-schema/spec@1.1.0)(react-hook-form@7.89.0(@types/react@19.3.0)(react@19.2.3))(zod@4.6.5)
       '@opencode/client': 2.4.2
       '@tanstack/react-query': 5.104.1(react@19.2.3)
@@ -5540,7 +5496,7 @@ snapshots:
       '@xterm/addon-search': 0.16.0
       '@xterm/xterm': 6.0.0
       '@xyflow/react': 12.12.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(immer@11.1.21)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
-      ai: 7.0.133(zod@4.6.5)
+      ai: 7.0.189(zod@4.6.5)
       ai-sdk-provider-opencode-sdk: 5.0.1(zod@4.6.5)
       date-fns: 4.4.0
       framer-motion: 12.43.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
@@ -7220,19 +7176,19 @@ snapshots:
 
   ai-sdk-provider-opencode-sdk@5.0.1(zod@4.6.5):
     dependencies:
-      '@ai-sdk/provider': 4.0.25
-      '@ai-sdk/provider-utils': 5.0.62(zod@4.6.5)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.88(zod@4.6.5)
       '@opencode/client': 2.0.24
       zod: 4.6.5
     transitivePeerDependencies:
       - effect
       - solid-js
 
-  ai@7.0.133(zod@4.6.5):
+  ai@7.0.189(zod@4.6.5):
     dependencies:
-      '@ai-sdk/gateway': 4.0.108(zod@4.6.5)
-      '@ai-sdk/provider': 4.0.25
-      '@ai-sdk/provider-utils': 5.0.57(zod@4.6.5)
+      '@ai-sdk/gateway': 4.0.162(zod@4.6.5)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.88(zod@4.6.5)
       zod: 4.6.5
 
   ansi-regex@5.0.1: {}

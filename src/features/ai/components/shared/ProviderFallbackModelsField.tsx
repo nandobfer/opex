@@ -6,7 +6,7 @@ import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSo
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { AiProviderId, AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import type { AiModelModality, AiProviderId, AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { fallbackIssue } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/model-picker/FallbackModelsField"
 import { MAX_MODEL_FALLBACKS, type ModelChoice } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 import { ProviderFallbackDraft } from "./ProviderFallbackDraft"
@@ -22,7 +22,12 @@ export interface ProviderFallbackModelsFieldProps {
     value: ModelChoice[]
     onChange: (next: ModelChoice[]) => void
     /** Modelo principal em `provedor/modelo` (o fallback igual a ele é apontado como erro). */
-    primary: { model: string | null; variant: string | null }
+    primary: { model: string | null; variant: string | null; modality?: AiModelModality }
+    /**
+     * Modalidades oferecidas (OPE-268): com `"decision"`, os modelos de decisão dos provedores que os têm entram na
+     * lista com o selo "Decisão" e o item leva `modality: "decision"`. Ausente = só texto, como antes.
+     */
+    modalities?: readonly AiModelModality[]
 }
 
 /**
@@ -32,7 +37,7 @@ export interface ProviderFallbackModelsFieldProps {
  * provedor na mesma posição (aplicado só com uma escolha válida); ordem por arrastar (dnd-kit). O `FallbackModelsField`
  * da lib continua sendo o campo dos fallbacks só do OpenCode.
  */
-export function ProviderFallbackModelsField({ id, providers, allowed, value, onChange, primary }: ProviderFallbackModelsFieldProps) {
+export function ProviderFallbackModelsField({ id, providers, allowed, value, onChange, primary, modalities }: ProviderFallbackModelsFieldProps) {
     const reduced = useReducedMotion()
     const [adding, setAdding] = useState(false)
     const [editing, setEditing] = useState<number | null>(null)
@@ -56,6 +61,7 @@ export function ProviderFallbackModelsField({ id, providers, allowed, value, onC
             value={value}
             primary={primary}
             editing={index === null ? null : { index, item: value[index]! }}
+            modalities={modalities}
             onCancel={() => (index === null ? setAdding(false) : setEditing(null))}
             onSubmit={(next, base) => {
                 // Editor que ainda sai (AnimatePresence) com a lista antiga: aplicar restauraria um item removido.
@@ -82,6 +88,7 @@ export function ProviderFallbackModelsField({ id, providers, allowed, value, onC
                                     item={item}
                                     providers={providers}
                                     issue={fallbackIssue(value, index, primary)}
+                                    modalities={modalities}
                                     onChange={(next) => onChange(value.map((entry, position) => (position === index ? next : entry)))}
                                     onRemove={() => {
                                         setEditing(null)

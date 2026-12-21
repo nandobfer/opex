@@ -22,7 +22,7 @@ Sentinela desligado (padrão) o fluxo da mesa é idêntico ao anterior.
 | Aba de `/integracoes/ia` | `agente-sentinela` |
 | Feature em `ai_feature_settings` | `sentinel-agent` |
 | Origens de consumo | `sentinel-agent-triage`, `sentinel-agent-review` (por execução, OPE-248), `sentinel-agent-calibration`; `sentinel-agent` = histórico de antes da separação |
-| Feature do JEV (`ai_usage_logs`) | `sentinel-agent-triage-score`, `sentinel-agent-review-score`, `sentinel-agent-calibration`; `sentinel-agent-score` = histórico |
+| Feature dos modelos de decisão (`ai_usage_logs` no JEV, `ai_consumption_logs` nos outros; OPE-268) | `sentinel-agent-triage-score`, `sentinel-agent-review-score`, `sentinel-agent-calibration`; `sentinel-agent-score` = histórico |
 | Entidade de auditoria | `AgenteSentinela` |
 | Memórias / identidade Engramind | nenhuma |
 | Eventos | `sentinel-updated`, `sentinel-calibration-updated` |
@@ -150,7 +150,7 @@ reaproveitamento).
   (`SentinelThresholdSlider`). O schema não muda (inteiro de 0 a 100): um limiar salvo fora do degrau (ex.: 73%) aparece como
   está e, ao mexer, vai para o degrau seguinte (75%).
 - **D4 — consumo por execução**: origens `sentinel-agent-triage`/`sentinel-agent-review` e features do JEV
-  `sentinel-agent-triage-score`/`sentinel-agent-review-score` (`SENTINEL_EXECUTION_CONSUMPTION_ORIGINS`/`_JEV_FEATURES`). A
+  `sentinel-agent-triage-score`/`sentinel-agent-review-score` (`SENTINEL_EXECUTION_CONSUMPTION_ORIGINS`/`_DECISION_FEATURES`). A
   explicação dos desvios consome como conferência. `sentinel-agent`/`sentinel-agent-score` ficam como histórico ("antes da
   separação"); a Visão geral mostra o custo de texto de cada execução.
 - **D5 — tabela da conferência**: nota ≥ limiar com cobertura **incerta** (0,3–0,7) e **sem categoria sensível**
@@ -237,7 +237,7 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
   código de 4 crases (válido mesmo se o modelo usar 3), sempre fechado em `finally`. Blocos: "Dividindo o
   plano em itens" → "Nota dos itens — lote i de n" → "Redigindo os cards de decisão"; na conferência, "Diff lido: X
   trechos em Y arquivos" → "Nota dos trechos — lote i de n" → "Explicando os desvios — lote i de n" (só com desvio,
-  OPE-238). A nota pelo JEV (sem texto) mostra "Nota pelo JEV — lote
+  OPE-238). A nota por um modelo de decisão (sem texto) mostra "Nota por provedor/modelo — lote
   i de n (k itens)…" e "x de k com nota.". O fallback abre o próprio bloco (a resposta parcial do modelo que falhou
   fica visível). Formatação em `output.ts` (puro). Sem `onText` (calibração), nada é publicado. O texto vai para
   `agentic_events` pelo hub (fica na transcrição) e os `turn-end` com `stage` do Sentinela ficam fora das execuções
@@ -365,9 +365,18 @@ registrado e segue.
 
 ## Notas (quem dá a nota, `score.ts` + `server/scorer.ts`)
 
-Duas opções, escolhidas na configuração:
+Duas opções, escolhidas na configuração (`scorer.modality`, OPE-268):
 
-- **JEV** (`askJevSystemOne`): uma chamada por item/trecho, com concorrência limitada
+- **Modelo de decisão** (`modality: "decision"`): JEV, Gemini (`gemini-decision-2`), OpenAI (`gpt-6-luna`) ou Vercel
+  AI Gateway (modelos `type: "evaluation"`), pela chamada única **`decide()`** da lib
+  (`@nandobfer/integracoes/modules/integrations/ia/ai/decide`, v0.29.2+), que recebe as perguntas no formato do JEV e
+  devolve as respostas no mesmo formato. O **custo de cada chamada de decisão — inclusive a do JEV — soma no
+  `costUsd` da avaliação** (antes da OPE-268 o JEV ficava só em `ai_usage_logs`); o consumo é registrado pela lib com a
+  feature da execução (`sentinel-agent-triage-score`…) e o `subject` da mesa. Um item acima do limite do modelo falha
+  sozinho (fica sem nota, sem trocar de modelo). No histórico de trocas, nos modelos usados e na Saída da IA, o modelo
+  de decisão aparece como `provedor/modelo (decisão)` (`modelRefLabel`): o mesmo id pode ser texto e decisão
+  (`openai/gpt-6-luna`), e a troca entre os dois não pode parecer troca para o mesmo modelo; o JEV, que só tem
+  decisão, fica sem a marca. Uma chamada por item/trecho, com concorrência limitada
   (`SCORE_CONCURRENCY = 4`). Perguntas: a pergunta `score` com **5 níveis descritos como situações**
   (sem julgamento; mecânico; mudança local que segue um padrão; decisão; decisão cara de errar), valendo
   0/25/50/75/100% pelo **valor esperado** das probabilidades; `noul` atômicas por categoria
@@ -385,9 +394,9 @@ criados para caminho obrigatório, e conta os **sem nota**; a conferência conta
 em "Não avaliados (sem nota): confira você mesmo". O aviso ("Não avaliados: …", `triageCoverageNote`/
 `reviewCoverageNote`) vai no topo da lista de cards e na Saída da IA como `warn`.
 
-Com os fallbacks (D12), a nota roda em **lotes de até 15** itens pela corrente da nota: um lote do JEV em que
-**todas** as perguntas falham é falha do provedor e troca de modelo — inclusive para um modelo de texto, que dá
-a nota no mesmo formato; item que falha sozinho no JEV (com os outros respondidos) fica sem nota, como antes.
+Com os fallbacks (D12), a nota roda em **lotes de até 15** itens pela corrente da nota: um lote de decisão em que
+**todas** as chamadas falham é falha do provedor e troca de modelo — para outro modelo de decisão ou para um modelo de
+texto, que dá a nota no mesmo formato; item que falha sozinho (com os outros respondidos) fica sem nota, como antes.
 
 O **redator** (`server/writer` dentro de `triage.ts`) é sempre modelo de texto: divide o plano em itens
 com **trecho literal** (validado por offsets — item que não existe no texto é descartado e contado) e redige os
@@ -473,7 +482,9 @@ plano**, o card continua aberto (pré-preenchido, `source: "reused"`); o redator
 - **Geral**: ativação do agente, disponibilidade e instruções gerais (valem nas duas execuções).
 - **Triagem do plano** e **Conferência de desvios** (`settings.triage` / `settings.review` + `defaults.triage` /
   `defaults.review`): liga/desliga e limiar da execução (0–100, padrão **70**), **redator** (provedor/modelo/variante pelo
-  `ProviderModelCard`), **quem dá a nota** (JEV ou modelo de texto), cada um seguido do bloco **"Modelos de fallback"** (D12),
+  `ProviderModelCard`), **quem dá a nota** (modelo de decisão ou de texto: o `ProviderModelCard` com
+  `modalities={["text", "decision"]}` lista os dois, os de decisão com o selo "Decisão", e a escolha grava
+  `scorer.modality`), cada um seguido do bloco **"Modelos de fallback"** (D12),
   tempo máximo por chamada (20–900 s, padrão 120) e instruções próprias. Os modelos só são obrigatórios na execução ligada
   (com o agente ligado); o erro fica no caminho da execução (`triage.writer.provider`, `review.scorer.fallbacks.0.model`…).
 - **Padrão das centrais** (`SentinelPolicyFields`): ativação por central, modo dos desvios (Pausar/Só sinalizar),
@@ -489,17 +500,26 @@ interruptor e o limiar); no Padrão global, o resumo lista as duas execuções.
 ## Modelos de fallback (D12, dono em 01/12/2026)
 
 - **Listas**: `writer.fallbacks` e `scorer.fallbacks` (`fallbackListSchema` da lib: até 5 itens `{ model,
-  variant }`), cada `model` no formato **`provedor/modelo`** — o Sentinela chama os provedores direto
-  (`streamAi` e JEV), não pelo OpenCode. O provedor é separado no **primeiro** `/` (ids do Vercel AI Gateway têm
+  variant, modality? }`), cada `model` no formato **`provedor/modelo`** — o Sentinela chama os provedores direto
+  (`streamAi` e `decide()`), não pelo OpenCode. `modality: "decision"` marca o modelo de decisão (o mesmo id pode ser
+  texto e decisão, ex.: `openai/gpt-6-luna`); sem a marca é texto, exceto `jev/...`, sempre decisão. O provedor é separado no **primeiro** `/` (ids do Vercel AI Gateway têm
   `/` depois do provedor).
 - **Validação** (mesmo schema na tela e na API): igual ao principal e repetido pelo `addFallbackIssues`; o
   prefixo precisa ser aceito na parte (`fallbackProviderAllowed`) — **redator**: provedores de texto;
-  **nota**: `jev` ou provedores de texto; **nunca** o OpenCode de sessão. Mensagem: "Provedor não permitido para
-  este modelo". Configuração salva antes dos fallbacks recebe listas vazias (`withSentinelDefaults`).
+  **nota**: provedores de texto e, com `modality: "decision"`, os que têm modelos de decisão
+  (`isAiDecisionProviderId`: Gemini, OpenAI, Vercel AI Gateway, JEV); **nunca** o OpenCode de sessão; o redator recusa
+  decisão. Mensagem com a posição: "Provedor não permitido para este modelo (fallback N)". O principal da nota em
+  decisão num provedor sem decisão é recusado ("Este provedor não tem modelo desta modalidade"). Ao salvar,
+  `assertCatalog` confere os modelos de texto e `assertScorerDecisionCatalog` (`server/decision-catalog.ts`) confere o
+  principal e cada fallback de decisão no catálogo de decisão (`listAiModels(provider, { kind: "decision" })`), com a
+  posição do item ("Fallback 2: modelo de decisão X não está disponível no Y"). Configuração salva antes dos
+  fallbacks recebe listas vazias; a salva antes da OPE-268 com `provider: "jev"` (principal ou fallback `jev/...`)
+  continua valendo, lida como decisão (`withSentinelDefaults`).
 - **Tela** (OPE-246): na seção Geral, abaixo do card do redator e do card da nota, o
   `ProviderFallbackModelsField` (`src/features/ai/components/shared/`, via `SentinelFallbacksField`).
   **Adicionar fallback** abre o mesmo fluxo do modelo principal: abas de **Provedor** (só os aceitos na parte,
-  `sentinelFallbackProviders` — redator: texto, inclusive Vercel AI Gateway e customizados; nota: também o JEV;
+  `sentinelFallbackProviders` — redator: texto, inclusive Vercel AI Gateway e customizados; nota: também os de decisão, com o
+  selo "Decisão" no catálogo (`modalities` no `ProviderFallbackModelsField`);
   nunca o OpenCode; os não conectados ficam desabilitados) → **Modelo** do catálogo daquele provedor →
   **Variante** quando houver → **Adicionar** (ou Cancelar). O rascunho não entra no formulário; "Adicionar" fica
   desabilitado com o item igual ao principal ou repetido (mensagem no bloco). As abas põem os conectados primeiro e o
@@ -512,16 +532,16 @@ interruptor e o limiar); no Padrão global, o resumo lista as duas execuções.
   itens o botão vira "Limite de 5 modelos de fallback.". Trocar o principal não apaga fallbacks: o igual ao
   principal fica apontado pela validação. Só no padrão global: a aba Sentinela da central não tem fallbacks.
 - **Execução** (`server/model-chain.ts`, `runSentinelChain` sobre o `runModelChain` da lib): troca **só em falha
-  do provedor** — erro do `streamAi`, erro do JEV, indisponível, 429, tempo esgotado (`timeoutSeconds`) e fim do
+  do provedor** — erro do `streamAi`, erro do `decide()` no lote inteiro, indisponível, 429, tempo esgotado (`timeoutSeconds`) e fim do
   stream sem `done` (OPE-244: o `streamAi` encerra o abort em silêncio, então o `generateText` confere o sinal de
   prazo e o `done` e lança; resposta vazia **com** `done` não troca e vai ao parser). Não
   trocam: o cancelamento da mesa e a resposta fora do formato (conferida depois, fora da corrente: card livre de
   reserva ou item sem nota). A corrente é **"pegajosa"** na avaliação: depois de uma troca, as próximas chamadas
-  começam pelo modelo que funcionou (com o JEV fora, os lotes seguintes não tentam o JEV de novo).
+  começam pelo modelo que funcionou (com o modelo de decisão fora, os lotes seguintes não o tentam de novo).
 - **Registro**: `modelSwitches` na avaliação, aviso `warn` na Saída da IA com o texto dos outros agentes
   ("Agente Sentinela (redator): X falhou (motivo): continuando com Y — fallback 1 de 2.") e as trocas nas notas
   do relatório da calibração. Custo e consumo seguem a origem de cada chamada (`sentinel-agent-triage`/`-review`,
-  `sentinel-agent-triage-score`/`-review-score` no JEV, `sentinel-agent-calibration` na calibração). Os fallbacks são
+  `sentinel-agent-triage-score`/`-review-score` nos modelos de decisão, `sentinel-agent-calibration` na calibração). Os fallbacks são
   de cada execução (`triage.writer.fallbacks`, `review.scorer.fallbacks`…, OPE-248).
 - **Corrente esgotada**: a avaliação falha com "Todos os modelos de fallback também falharam (motivo)" e a mesa
   segue sem o Sentinela. A disponibilidade continua exigindo o modelo principal; os fallbacks só entram em falha.
@@ -706,8 +726,9 @@ revisa por arquivo/linha. Só apresentação: notas, limiares, quais trechos pau
   novamente" com `agenteSentinela: "triagem refeita"` (OPE-235).
 - Saída da IA (barramento da mesa, NDJSON, não Pusher): `turn`, `text` e `turn-end` (com `stage`) dos turnos do
   Sentinela (OPE-235).
-- Consumo (OPE-248, D4): redator e nota por modelo de texto em `sentinel-agent-triage` / `sentinel-agent-review`; JEV em
-  `sentinel-agent-triage-score` / `sentinel-agent-review-score`; calibração em `sentinel-agent-calibration`. As origens
+- Consumo (OPE-248, D4): redator e nota por modelo de texto em `sentinel-agent-triage` / `sentinel-agent-review`; modelos de
+  decisão (OPE-268) em `sentinel-agent-triage-score` / `sentinel-agent-review-score`, com o custo somado também no
+  `costUsd` da avaliação; calibração em `sentinel-agent-calibration`. As origens
   `sentinel-agent`/`sentinel-agent-score` guardam o consumo de antes da separação.
 
 ## Visão geral do agente (`/agente-sentinela`, D3)
@@ -731,7 +752,8 @@ desligado), `routes` (feature, respostas com 409, ações), `naming` (colisão c
 (variante `cards`). Revisão da prévia: `gate` (versão vigente e regra única, D7 com plano duplicado),
 `timeline-decisions` (cards da Saída da IA e do plano interativos com `[v1, v1]`), `summary-sync` (tempo real com a
 aba fechada), `host-shell` (paginação, teto, sem `trim`), `text` (diff > 20.000 caracteres e seção cortada),
-`workflow` (D11, aviso antes dos cards, D7 com duplicata), `fallbacks` (D12: schema, corrente, nota JEV → texto)
+`workflow` (D11, aviso antes dos cards, D7 com duplicata), `fallbacks` (D12: schema, corrente, nota JEV → texto), `decision-models` (OPE-268: modalidade na configuração,
+JEV antigo como decisão, `decide()` com custo somado, item sem nota, troca na corrente e catálogo de decisão)
 e `settings-tab` (blocos "Modelos de fallback"). OPE-238: `engine` (desvio explicado e gravado, só desvios ao
 redator, diff sem segredo, falha e JSON inválido sem derrubar a conferência, fallback do redator, Só sinalizar e
 correção, calibração sem redator, cancelamento), `text` (pedido, corte, instruções e leitura com segredos removidos),

@@ -8,7 +8,7 @@ import { framerMotionMock } from '../../helpers/framer-motion'
 const mocks = vi.hoisted(() => ({ mutate: vi.fn(), discard: vi.fn(), openFork: vi.fn(), setModel: vi.fn() }))
 
 vi.mock('framer-motion', () => framerMotionMock())
-vi.mock('@/features/ai/hooks/useAi', () => ({ useAiModels: () => ({ data: [{ id: 'openai/gpt-5', name: 'GPT-5', group: 'OpenAI', variants: [] }], isLoading: false, isError: false, error: null }) }))
+vi.mock('@/features/ai/hooks/useAi', () => ({ useAiModelsByModality: () => ({ data: [{ id: 'openai/gpt-5', name: 'GPT-5', group: 'OpenAI', variants: [] }], isLoading: false, isError: false, error: null }), useAiModels: () => ({ data: [{ id: 'openai/gpt-5', name: 'GPT-5', group: 'OpenAI', variants: [] }], isLoading: false, isError: false, error: null }) }))
 vi.mock('@/features/agentic/hooks/useForks', () => ({
   useForkAction: () => ({ mutate: mocks.mutate, isPending: false }),
   useDiscardFork: () => ({ mutate: mocks.discard, isPending: false }),

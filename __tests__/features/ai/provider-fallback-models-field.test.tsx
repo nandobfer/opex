@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
 /**
@@ -11,18 +11,26 @@ import { framerMotionMock } from '../../helpers/framer-motion'
 
 vi.mock('framer-motion', () => framerMotionMock())
 
-type Model = { id: string; name: string; variants: string[] }
+type Model = { id: string; name: string; variants: string[]; modality?: 'decision' }
 const CATALOG: Record<string, Model[]> = {
   openai: [
     { id: 'gpt-5', name: 'GPT-5', variants: ['low', 'high'] },
     { id: 'gpt-4o', name: 'GPT-4o', variants: [] },
   ],
+  // OPE-268: o mesmo id em texto e em decisão (só entram com `modalities`).
+  'openai-decision': [
+    { id: 'gpt-6-luna', name: 'GPT-6 Luna', variants: ['high'] },
+    { id: 'gpt-6-luna', name: 'GPT-6 Luna', variants: [], modality: 'decision' },
+  ],
   anthropic: [{ id: 'claude-haiku', name: 'Claude Haiku', variants: [] }],
   'vercel-gateway': [{ id: 'openai/gpt-5', name: 'GPT-5 (Gateway)', variants: [] }],
 }
 
+// F9: catálogo de decisão em falha (só a entrada de texto do mesmo id responde).
+const catalogState = vi.hoisted(() => ({ decisionDown: false }))
+
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi', () => ({
-  useAiModels: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }),
+  useAiModelsByModality: (provider: string | null, modalities?: readonly string[]) => ({ data: provider ? ((modalities?.includes('decision') ? CATALOG[`${provider}-decision`] : null) ?? CATALOG[provider] ?? []).filter((model) => !catalogState.decisionDown || model.modality !== 'decision') : undefined, isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }),
 }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/AiProviderTabs', () => ({
   REMOVED_AI_PROVIDER_LABEL: 'Provedor removido',
@@ -37,11 +45,12 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/A
   ),
 }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/ModelFields', () => ({
+  modelModalityOf: (model: Model) => (model.modality === 'decision' ? 'decision' : 'text'),
   ModelPickerField: ({ id, models, modelId, onPick }: { id: string; models: { data?: Model[] }; modelId: string | null; onPick: (model: Model) => void }) => (
     <div data-testid={id} data-model={modelId ?? ''}>
       {(models.data ?? []).map((model) => (
-        <button key={model.id} type="button" onClick={() => onPick(model)}>
-          {`${id}:${model.id}`}
+        <button key={`${model.modality ?? 'text'}:${model.id}`} type="button" onClick={() => onPick(model)}>
+          {`${id}:${model.id}${model.modality === 'decision' ? ' (decisão)' : ''}`}
         </button>
       ))}
     </div>
@@ -67,9 +76,9 @@ const PROVIDERS = [
 
 const PRIMARY = { model: 'anthropic/claude-haiku', variant: null }
 
-function setup(value: { model: string; variant: string | null }[] = [], allowed = ['openai', 'anthropic']) {
+function setup(value: { model: string; variant: string | null }[] = [], allowed = ['openai', 'anthropic'], modalities?: readonly ('text' | 'decision')[]) {
   const onChange = vi.fn()
-  render(<ProviderFallbackModelsField id="fb" providers={PROVIDERS} allowed={allowed as never} value={value} onChange={onChange} primary={PRIMARY} />)
+  render(<ProviderFallbackModelsField id="fb" providers={PROVIDERS} allowed={allowed as never} value={value} onChange={onChange} primary={PRIMARY} modalities={modalities} />)
   return { onChange }
 }
 
@@ -94,6 +103,37 @@ describe('ProviderFallbackModelsField (OPE-246)', () => {
 
     expect(onChange).toHaveBeenCalledWith([{ model: 'openai/gpt-5', variant: 'high' }])
     expect(screen.queryByTestId('fb-new-draft')).toBeNull()
+  })
+
+  it('OPE-268: com modelos de decisão, o escolhido grava a modalidade; o mesmo id em texto continua texto', () => {
+    const { onChange } = setup([], ['openai'], ['text', 'decision'])
+    fireEvent.click(screen.getByRole('button', { name: /Adicionar fallback/ }))
+    fireEvent.click(screen.getByText('provedor:openai'))
+    fireEvent.click(screen.getByText('fb-new-model:gpt-6-luna (decisão)'))
+    expect(screen.queryByTestId('fb-new-variant')).toBeNull()
+    fireEvent.click(addButton())
+    expect(onChange).toHaveBeenLastCalledWith([{ model: 'openai/gpt-6-luna', variant: null, modality: 'decision' }])
+
+    fireEvent.click(screen.getByRole('button', { name: /Adicionar fallback/ }))
+    fireEvent.click(screen.getByText('provedor:openai'))
+    fireEvent.click(screen.getByText('fb-new-model:gpt-6-luna'))
+    fireEvent.click(addButton())
+    expect(onChange).toHaveBeenLastCalledWith([{ model: 'openai/gpt-6-luna', variant: null }])
+  })
+
+  it('OPE-268 (F9): fallback salvo em decisão com o catálogo de decisão em falha não mostra as variantes do mesmo id em texto', () => {
+    catalogState.decisionDown = true
+    try {
+      setup([{ model: 'openai/gpt-6-luna', variant: null, modality: 'decision' } as never], ['openai'], ['text', 'decision'])
+      expect(screen.getByTestId('fb-0-model').getAttribute('data-model')).toBe('gpt-6-luna')
+      expect(screen.queryByTestId('fb-0-variant')).toBeNull()
+    } finally {
+      catalogState.decisionDown = false
+    }
+    cleanup()
+    // Salvo em texto, com o mesmo id nos dois catálogos: as variantes são as da entrada de texto.
+    setup([{ model: 'openai/gpt-6-luna', variant: null }], ['openai'], ['text', 'decision'])
+    expect(screen.getByText('fb-0-variant:high')).toBeTruthy()
   })
 
   it('sem variante no modelo, não mostra o campo de variante; Cancelar não altera a lista', () => {

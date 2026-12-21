@@ -27,7 +27,7 @@ vi.mock('@/features/agentic/hooks/useAgentic', () => ({
   useDeleteWorkbench: () => ({ mutate: mocks.remove, isPending: false }),
 }))
 vi.mock('@/features/adversarial-agent/components/workbench/AdversarialActions', () => ({ AdversarialActions: () => <p>decisões do adversário</p> }))
-vi.mock('@/features/ai/hooks/useAi', () => ({ useAiModels: () => ({ data: [], isLoading: false, isError: false, error: null }) }))
+vi.mock('@/features/ai/hooks/useAi', () => ({ useAiModelsByModality: () => ({ data: [], isLoading: false, isError: false, error: null }), useAiModels: () => ({ data: [], isLoading: false, isError: false, error: null }) }))
 vi.mock('@/features/agentic/components/WorkbenchStageBadge', () => ({ WorkbenchStageBadge: () => null }))
 vi.mock('@/features/agentic/components/workbench/ForkStatusBadge', () => ({ ForksOpenBadge: () => null }))
 

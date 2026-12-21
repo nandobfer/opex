@@ -6,7 +6,7 @@ import { AgentMetricEvent } from "@/lib/db/models/AgentMetrics"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { AI_FEATURE_UPDATED_EVENT } from "@/features/ai/constants"
-import { CALIBRATION_THRESHOLDS, SENTINEL_AUDIT_ENTITY, SENTINEL_FEATURE, SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN, SENTINEL_CALIBRATION_JEV_FEATURE, SENTINEL_CALIBRATION_UPDATED_EVENT, SENTINEL_EXECUTION_LABELS, type SentinelExecution } from "../constants"
+import { CALIBRATION_THRESHOLDS, SENTINEL_AUDIT_ENTITY, SENTINEL_FEATURE, SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN, SENTINEL_CALIBRATION_DECISION_FEATURE, SENTINEL_CALIBRATION_UPDATED_EVENT, SENTINEL_EXECUTION_LABELS, type SentinelExecution } from "../constants"
 import { buildCalibrationReport, hunkHasFinding, normalizeCalibrationReport, type HunkSample, type PlanSample } from "../calibration"
 import { executionRunSettings, runPolicy } from "../policy"
 import { decidedReference } from "./decisions"
@@ -161,7 +161,7 @@ async function runCalibration(id: string): Promise<void> {
         if (await setProgress(id, { state: "running", progress: { done, total, step: "Lendo as mesas" } })) throw new Error("cancelada")
         const planSamples: PlanSample[] = []
         let planFailures = 0
-        const common = { origin: SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN, jevFeature: SENTINEL_CALIBRATION_JEV_FEATURE }
+        const common = { origin: SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN, decisionFeature: SENTINEL_CALIBRATION_DECISION_FEATURE }
         // Cada avaliação com a própria corrente (F3): o fallback de um plano ou da triagem não faz a avaliação
         // seguinte (nem a conferência) pular o modelo principal. Só custo e trocas somam no relatório.
         const evaluation = async <T>(run: (own: SentinelUsage) => Promise<T>): Promise<T> => {

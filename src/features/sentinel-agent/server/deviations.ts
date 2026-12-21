@@ -45,7 +45,7 @@ export interface HunkEvaluationInput {
     approved: ReadonlySet<string>
     subject: string
     origin?: string
-    jevFeature?: string
+    decisionFeature?: string
     signal?: AbortSignal
     /** Saída ao vivo na mesa (OPE-235). */
     onText?: SentinelTextSink

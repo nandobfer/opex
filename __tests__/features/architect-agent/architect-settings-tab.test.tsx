@@ -25,7 +25,7 @@ vi.mock('@/features/architect-agent/hooks/useArchitect', () => ({
 }))
 vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   useAiAgents: () => ({ data: [] }),
-  useAiModels: (provider: string | null) => ({ data: provider === 'anthropic' ? [{ id: 'claude-sonnet', name: 'Claude Sonnet', variants: ['high'] }] : [], isLoading: false, isError: false }),
+  useAiModelsByModality: (provider: string | null) => ({ data: provider === 'anthropic' ? [{ id: 'claude-sonnet', name: 'Claude Sonnet', variants: ['high'] }] : [], isLoading: false, isError: false }), useAiModels: (provider: string | null) => ({ data: provider === 'anthropic' ? [{ id: 'claude-sonnet', name: 'Claude Sonnet', variants: ['high'] }] : [], isLoading: false, isError: false }),
   // OpenCode e Anthropic conectados; Gemini configurado mas fora do ar.
   useAiProviderStatuses: () => ({
     providers: [
@@ -37,7 +37,7 @@ vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await impo
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   useAiAgents: () => ({ data: [] }),
-  useAiModels: (provider: string | null) => ({ data: provider === 'anthropic' ? [{ id: 'claude-sonnet', name: 'Claude Sonnet', variants: ['high'] }] : [], isLoading: false, isError: false }),
+  useAiModelsByModality: (provider: string | null) => ({ data: provider === 'anthropic' ? [{ id: 'claude-sonnet', name: 'Claude Sonnet', variants: ['high'] }] : [], isLoading: false, isError: false }), useAiModels: (provider: string | null) => ({ data: provider === 'anthropic' ? [{ id: 'claude-sonnet', name: 'Claude Sonnet', variants: ['high'] }] : [], isLoading: false, isError: false }),
   // OpenCode e Anthropic conectados; Gemini configurado mas fora do ar.
   useAiProviderStatuses: () => ({
     providers: [

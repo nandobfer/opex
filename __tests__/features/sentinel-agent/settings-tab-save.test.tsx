@@ -53,7 +53,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi'
   const providers = ['opencode', 'jev', 'openai', 'vercel-gateway'].map((id) => ({ id, integrationId: id, name: id, configured: true, connected: true }))
   return {
     useAiProviderStatuses: () => ({ providers }),
-    useAiModels: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }),
+    useAiModelsByModality: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }),
   }
 })
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard', () => ({ ProviderModelCard: () => null }))
@@ -70,6 +70,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/A
   ),
 }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/ModelFields', () => ({
+  modelModalityOf: (model: { modality?: string }) => (model.modality === 'decision' ? 'decision' : 'text'),
   ModelPickerField: ({ id, models, onPick }: { id: string; models: { data?: Model[] }; onPick: (model: Model) => void }) => (
     <div>
       {(models.data ?? []).map((model) => (
