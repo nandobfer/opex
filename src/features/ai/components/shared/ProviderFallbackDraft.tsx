@@ -6,10 +6,10 @@ import { Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Field } from "@/components/ui/field"
 import { FORM_GRID_WIDE } from "@/components/ui/form-grid"
-import { getAiProvider, type AiProviderId, type AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
-import { useAiModels } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
+import { getAiProvider, type AiModelModality, type AiProviderId, type AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { useAiModelsByModality } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
 import { AiProviderTabs } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/AiProviderTabs"
-import { ModelPickerField, VariantSelectField } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/ModelFields"
+import { modelModalityOf, ModelPickerField, VariantSelectField } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/ModelFields"
 import { fallbackIssue } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/model-picker/FallbackModelsField"
 import { sameModelChoice, type ModelChoice } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 import { applyFallbackChoice, connectedProvidersFirst, isSelectableProvider } from "../../fallback-draft"
@@ -24,6 +24,8 @@ interface ProviderFallbackDraftProps {
     primary: { model: string | null; variant: string | null }
     /** Item em edição (trocar provedor/modelo/variante na mesma posição); sem ele, adiciona no fim. */
     editing?: { index: number; item: ModelChoice } | null
+    /** Modalidades oferecidas (OPE-268); com `"decision"`, os modelos de decisão entram com o selo e a escolha leva a marca. */
+    modalities?: readonly AiModelModality[]
     /** Lista com a escolha aplicada e a lista de origem (o campo recusa se ela já mudou). */
     onSubmit: (next: ModelChoice[], base: ModelChoice[]) => void
     onCancel: () => void
@@ -51,7 +53,7 @@ function focusProviderTab(root: HTMLElement | null): void {
  * Adicionar (no fim) ou Aplicar (na mesma posição, ao trocar um item). O rascunho fica neste componente: nada
  * incompleto chega ao formulário.
  */
-export function ProviderFallbackDraft({ id, providers, allowed, value, primary, editing = null, onSubmit, onCancel }: ProviderFallbackDraftProps) {
+export function ProviderFallbackDraft({ id, providers, allowed, value, primary, editing = null, modalities, onSubmit, onCancel }: ProviderFallbackDraftProps) {
     const reduced = useReducedMotion()
     // Saindo (AnimatePresence ainda o mantém montado): nada mais pode ser confirmado.
     const present = useIsPresent()
@@ -62,10 +64,11 @@ export function ProviderFallbackDraft({ id, providers, allowed, value, primary, 
     const [provider, setProvider] = useState<AiProviderId | null>(initialUsable ? (initial!.provider as AiProviderId) : null)
     const [modelId, setModelId] = useState<string | null>(initialUsable ? initial!.model : null)
     const [variant, setVariant] = useState<string | null>(initialUsable ? (editing?.item.variant ?? null) : null)
+    const [modality, setModality] = useState<AiModelModality>(initialUsable && editing?.item.modality === "decision" ? "decision" : "text")
     const rootRef = useRef<HTMLDivElement>(null)
-    const models = useAiModels(provider)
-    const model = models.data?.find((item) => item.id === modelId)
-    const choice: ModelChoice | null = provider && modelId ? { model: joinModelRef(provider, modelId), variant } : null
+    const models = useAiModelsByModality(provider, modalities)
+    const model = models.data?.find((item) => item.id === modelId && (!modalities || modelModalityOf(item) === modality))
+    const choice: ModelChoice | null = provider && modelId ? { model: joinModelRef(provider, modelId), variant, ...(modalities && modality === "decision" ? { modality } : {}) } : null
     const applied = choice ? applyFallbackChoice(value, choice, editing?.index ?? null) : null
     const issue = applied ? draftIssue(applied.list, applied.position, primary) : null
     const ordered = connectedProvidersFirst(allowed, providers)
@@ -93,6 +96,7 @@ export function ProviderFallbackDraft({ id, providers, allowed, value, primary, 
                         setProvider(next as AiProviderId)
                         setModelId(null)
                         setVariant(null)
+                        setModality("text")
                     }}
                 />
             </Field>
@@ -105,9 +109,11 @@ export function ProviderFallbackDraft({ id, providers, allowed, value, primary, 
                                 provider={provider}
                                 models={models}
                                 modelId={modelId}
+                                modality={modalities ? modality : null}
                                 disabled={!present}
                                 onPick={(item) => {
                                     setModelId(item.id)
+                                    setModality(modelModalityOf(item))
                                     setVariant(null)
                                 }}
                             />

@@ -10,7 +10,8 @@ import { assertCatalog, availability } from "@/features/ai/server/settings"
 import type { AiFeatureAvailability } from "@/features/ai/types"
 import { SENTINEL_AUDIT_ENTITY, SENTINEL_EXECUTION_LABELS, SENTINEL_EXECUTIONS, SENTINEL_FEATURE, type SentinelExecution } from "../constants"
 import { executionPolicy, executionRunSettings, resolveCentralSentinel, runPolicy } from "../policy"
-import { DEFAULT_SENTINEL_SETTINGS, legacySentinelFields, sentinelSettingsSchema, withSentinelDefaults, type SentinelPolicy, type SentinelRunPolicy, type SentinelRunSettings, type SentinelSettings } from "../schemas"
+import { assertScorerDecisionCatalog } from "./decision-catalog"
+import { DEFAULT_SENTINEL_SETTINGS, legacySentinelFields, modalityOf, sentinelSettingsSchema, withSentinelDefaults, type SentinelPolicy, type SentinelRunPolicy, type SentinelRunSettings, type SentinelSettings } from "../schemas"
 import type { SentinelSettingsDto } from "../types"
 
 /** Documento da configuração como está no banco: existe? foi interpretado? e a revisão (`updatedAt`) lida. */
@@ -170,9 +171,13 @@ const conflict = () => new DomainError(409, "A configuração do Agente Sentinel
 export async function saveSentinelSettings(input: SentinelSettings, actorId: string, loadedRevision: number | null): Promise<SentinelSettingsDto> {
     const next = normalizeSentinelSettings(input)
     for (const execution of SENTINEL_EXECUTIONS) {
-        for (const part of [next[execution].writer, next[execution].scorer]) {
-            if (part.provider) await assertCatalog({ enabled: next.enabled, provider: part.provider, model: part.model, agent: null, variant: part.variant, temperature: null, maxOutputTokens: null })
+        const { writer, scorer } = next[execution]
+        if (writer.provider) await assertCatalog({ enabled: next.enabled, provider: writer.provider, model: writer.model, agent: null, variant: writer.variant, temperature: null, maxOutputTokens: null })
+        // Nota (OPE-268): o modelo de texto pela conferência comum; os de decisão (principal e fallbacks) no catálogo de decisão.
+        if (scorer.provider && modalityOf(scorer.provider, scorer.modality) === "text") {
+            await assertCatalog({ enabled: next.enabled, provider: scorer.provider, model: scorer.model, agent: null, variant: scorer.variant, temperature: null, maxOutputTokens: null })
         }
+        await assertScorerDecisionCatalog(next.enabled, scorer)
     }
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
         const doc = await readSentinelDocument()

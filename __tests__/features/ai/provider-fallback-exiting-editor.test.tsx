@@ -58,7 +58,7 @@ const CATALOG: Record<string, Model[]> = {
 }
 
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi', () => ({
-  useAiModels: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }),
+  useAiModelsByModality: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }),
 }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/AiProviderTabs', () => ({
   REMOVED_AI_PROVIDER_LABEL: 'Provedor removido',

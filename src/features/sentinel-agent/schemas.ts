@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { aiProviderIdSchema, aiTextProviderIdSchema } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
-import { isAiTextProviderId, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { isAiDecisionProviderId, isAiTextProviderId, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { addFallbackIssues, fallbackListSchema, type ModelChoice } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 import { csvList, isoDate, objectIdCsv, pageQuery } from "@/lib/list/query"
 import { splitModelRef } from "@/features/ai/model-ref"
@@ -95,27 +95,43 @@ export const DEFAULT_CENTRAL_SENTINEL: CentralSentinel = {
 
 export type SentinelModelPart = "writer" | "scorer"
 
+/** Modalidade do modelo (OPE-268): texto (`streamAi`) ou decisão (`decide`, perguntas tipadas com probabilidade). */
+export const MODEL_MODALITIES = ["text", "decision"] as const
+export type ModelModality = (typeof MODEL_MODALITIES)[number]
+
+/** Modalidades oferecidas a quem dá a nota (o redator só texto). */
+export const SCORER_MODALITIES: readonly ModelModality[] = MODEL_MODALITIES
+
 /** Um modelo da corrente do Sentinela (o principal ou um fallback, D12). */
 export interface SentinelModelRef {
     provider: AiProviderId
     model: string
     variant: string | null
+    modality: ModelModality
 }
+
+/** O JEV só tem modelos de decisão: sem marcação (configuração de antes da OPE-268), vale decisão. */
+export const modalityOf = (provider: string, modality: string | null | undefined): ModelModality => (provider === "jev" || modality === "decision" ? "decision" : "text")
 
 /** Separa `provedor/modelo` no PRIMEIRO `/` (ids do Vercel AI Gateway têm `/` depois do provedor). */
 export { splitModelRef }
 
 /**
- * Provedores aceitos nos fallbacks de cada parte (D12, dono em 01/12/2026): o redator só modelos de texto; a nota
- * também o JEV. O OpenCode de sessão fica fora das duas listas (motor separado).
+ * Provedores aceitos em cada parte (D12, dono em 01/12/2026; OPE-268): o redator só modelos de texto; a nota também
+ * modelos de decisão, nos provedores que os têm (Gemini, OpenAI, Vercel AI Gateway, JEV). Sem `modality`, vale a
+ * lista de provedores da parte (o seletor de provedor). O OpenCode de sessão fica fora (motor separado).
  */
-export function fallbackProviderAllowed(part: SentinelModelPart, provider: string): boolean {
+export function fallbackProviderAllowed(part: SentinelModelPart, provider: string, modality?: ModelModality | null): boolean {
     if (provider === "opencode") return false
-    if (part === "scorer" && provider === "jev") return true
-    return isAiTextProviderId(provider)
+    if (part === "writer") return modality !== "decision" && isAiTextProviderId(provider)
+    if (modality === undefined || modality === null) return isAiTextProviderId(provider) || isAiDecisionProviderId(provider)
+    return modalityOf(provider, modality) === "decision" ? isAiDecisionProviderId(provider) : isAiTextProviderId(provider)
 }
 
 export const FALLBACK_PROVIDER_MESSAGE = "Provedor não permitido para este modelo"
+
+/** Modelo principal: decisão só nos provedores que têm modelos de decisão (os provedores do principal são os de antes). */
+export const primaryModalityAllowed = (provider: string, modality: ModelModality) => modality !== "decision" || isAiDecisionProviderId(provider)
 
 /** `provedor/modelo` do modelo principal de uma parte (ou `null` sem modelo). */
 const primaryChoice = (config: { provider: string | null; model: string | null; variant: string | null }) => ({ model: config.provider && config.model ? `${config.provider}/${config.model}` : null, variant: config.variant })
@@ -123,7 +139,9 @@ const primaryChoice = (config: { provider: string | null; model: string | null; 
 function addProviderIssues(ctx: z.RefinementCtx, path: (string | number)[], part: SentinelModelPart, list: readonly ModelChoice[]): void {
     list.forEach((item, index) => {
         const ref = splitModelRef(item.model)
-        if (!ref || !fallbackProviderAllowed(part, ref.provider)) ctx.addIssue({ code: "custom", path: [...path, part, "fallbacks", index, "model"], message: FALLBACK_PROVIDER_MESSAGE })
+        if (!ref || !fallbackProviderAllowed(part, ref.provider, part === "scorer" ? modalityOf(ref.provider, item.modality) : item.modality ?? "text")) {
+            ctx.addIssue({ code: "custom", path: [...path, part, "fallbacks", index, "model"], message: `${FALLBACK_PROVIDER_MESSAGE} (fallback ${index + 1})` })
+        }
     })
 }
 
@@ -143,7 +161,8 @@ const instructionsSchema = z.string().trim().max(8000, "Até 8.000 caracteres")
  */
 export const sentinelExecutionSchema = z.object({
     writer: z.object({ provider: aiTextProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),
-    scorer: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),
+    /** `modality` (OPE-268): o modelo principal da nota é de texto ou de decisão (ausente = texto; o JEV é sempre decisão). */
+    scorer: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields, modality: z.enum(MODEL_MODALITIES).optional(), fallbacks: fallbackListSchema }),
     timeoutSeconds: timeoutSchema,
     instructions: instructionsSchema,
 })
@@ -158,8 +177,11 @@ export type SentinelRunSettings = SentinelExecutionSettings
 function addExecutionIssues(ctx: z.RefinementCtx, execution: SentinelExecution, value: SentinelExecutionSettings, required: boolean): void {
     if (value.writer.provider && !value.writer.model) ctx.addIssue({ code: "custom", path: [execution, "writer", "model"], message: "Selecione o modelo" })
     if (value.scorer.provider && !value.scorer.model) ctx.addIssue({ code: "custom", path: [execution, "scorer", "model"], message: "Selecione o modelo" })
+    if (value.scorer.provider && !primaryModalityAllowed(value.scorer.provider, modalityOf(value.scorer.provider, value.scorer.modality))) {
+        ctx.addIssue({ code: "custom", path: [execution, "scorer", "model"], message: "Este provedor não tem modelo desta modalidade" })
+    }
     for (const part of ["writer", "scorer"] as const) {
-        addFallbackIssues(ctx, value[part].fallbacks, primaryChoice(value[part]), [execution, part, "fallbacks"])
+        addFallbackIssues(ctx, value[part].fallbacks, part === "scorer" ? scorerPrimaryChoice(value.scorer) : primaryChoice(value[part]), [execution, part, "fallbacks"])
         addProviderIssues(ctx, [execution], part, value[part].fallbacks)
     }
     if (!required) return
@@ -188,14 +210,15 @@ export type SentinelSettings = z.infer<typeof sentinelSettingsSchema>
 export const sentinelSaveRevisionSchema = z.object({ revision: z.number().int().nullable() })
 
 const emptyModel = { provider: null, model: null, variant: null, fallbacks: [] }
+const emptyScorer = { ...emptyModel, modality: "text" as const }
 
-export const DEFAULT_EXECUTION_SETTINGS: SentinelExecutionSettings = { writer: { ...emptyModel }, scorer: { ...emptyModel }, timeoutSeconds: SENTINEL_TIMEOUT_DEFAULT, instructions: "" }
+export const DEFAULT_EXECUTION_SETTINGS: SentinelExecutionSettings = { writer: { ...emptyModel }, scorer: { ...emptyScorer }, timeoutSeconds: SENTINEL_TIMEOUT_DEFAULT, instructions: "" }
 
 export const DEFAULT_SENTINEL_SETTINGS: SentinelSettings = {
     enabled: false,
     instructions: "",
-    triage: { ...DEFAULT_EXECUTION_SETTINGS, writer: { ...emptyModel }, scorer: { ...emptyModel } },
-    review: { ...DEFAULT_EXECUTION_SETTINGS, writer: { ...emptyModel }, scorer: { ...emptyModel } },
+    triage: { ...DEFAULT_EXECUTION_SETTINGS, writer: { ...emptyModel }, scorer: { ...emptyScorer } },
+    review: { ...DEFAULT_EXECUTION_SETTINGS, writer: { ...emptyModel }, scorer: { ...emptyScorer } },
     defaults: DEFAULT_SENTINEL_POLICY,
 }
 
@@ -204,6 +227,22 @@ const objectOf = (value: unknown): Loose | null => (value && typeof value === "o
 const modelOf = (value: unknown) => {
     const model = objectOf(value) ?? {}
     return { ...emptyModel, ...model, fallbacks: Array.isArray(model.fallbacks) ? model.fallbacks : [] }
+}
+
+/**
+ * Quem dá a nota, com a modalidade (OPE-268): o JEV salvo antes da modalidade existir (principal ou fallback
+ * `jev/...`) vira modelo de decisão; o resto, sem marcação, continua texto.
+ */
+const scorerOf = (value: unknown) => {
+    const model = modelOf(value)
+    const saved = objectOf(value) ?? {}
+    const provider = typeof saved.provider === "string" ? saved.provider : ""
+    const fallbacks = model.fallbacks.map((item: unknown) => {
+        const choice = objectOf(item)
+        if (!choice || typeof choice.model !== "string" || choice.modality) return item
+        return splitModelRef(choice.model)?.provider === "jev" ? { ...choice, modality: "decision" } : item
+    })
+    return { ...model, modality: modalityOf(provider, typeof saved.modality === "string" ? saved.modality : null), fallbacks }
 }
 
 /**
@@ -216,14 +255,14 @@ export function withSentinelDefaults(saved: unknown): unknown {
     if (!value) return saved
     const legacy: SentinelExecutionSettings = {
         writer: modelOf(value.writer) as SentinelExecutionSettings["writer"],
-        scorer: modelOf(value.scorer) as SentinelExecutionSettings["scorer"],
+        scorer: scorerOf(value.scorer) as SentinelExecutionSettings["scorer"],
         timeoutSeconds: typeof value.timeoutSeconds === "number" ? value.timeoutSeconds : SENTINEL_TIMEOUT_DEFAULT,
         instructions: "",
     }
     const execution = (key: SentinelExecution): unknown => {
         const own = objectOf(value[key])
         if (!own) return legacy
-        return { ...DEFAULT_EXECUTION_SETTINGS, ...own, writer: modelOf(own.writer), scorer: modelOf(own.scorer) }
+        return { ...DEFAULT_EXECUTION_SETTINGS, ...own, writer: modelOf(own.writer), scorer: scorerOf(own.scorer) }
     }
     const policy = objectOf(value.defaults) ?? {}
     const legacyThreshold = typeof policy.threshold === "number" ? policy.threshold : DEFAULT_THRESHOLD
@@ -259,18 +298,28 @@ export function legacySentinelFields(settings: SentinelSettings): { writer: Sent
 export function sentinelModelChain(settings: Pick<SentinelRunSettings, SentinelModelPart>, part: SentinelModelPart): SentinelModelRef[] {
     const config = settings[part]
     if (!config.provider || !config.model) return []
-    const chain: SentinelModelRef[] = [{ provider: config.provider as AiProviderId, model: config.model, variant: config.variant ?? null }]
+    // O redator é sempre texto; a nota segue a marcação (o JEV é sempre decisão).
+    const modalityFor = (provider: string, modality: string | null | undefined): ModelModality => (part === "writer" ? "text" : modalityOf(provider, modality))
+    const primaryModality = modalityFor(config.provider, "modality" in config ? config.modality : null)
+    if (!primaryModalityAllowed(config.provider, primaryModality)) return []
+    const chain: SentinelModelRef[] = [{ provider: config.provider as AiProviderId, model: config.model, variant: primaryModality === "decision" ? null : config.variant ?? null, modality: primaryModality }]
     for (const item of config.fallbacks ?? []) {
         const ref = splitModelRef(item.model)
-        if (!ref || !fallbackProviderAllowed(part, ref.provider)) continue
-        const entry: SentinelModelRef = { provider: ref.provider as AiProviderId, model: ref.model, variant: item.variant ?? null }
-        if (chain.some((known) => known.provider === entry.provider && known.model === entry.model && known.variant === entry.variant)) continue
+        if (!ref) continue
+        const modality = modalityFor(ref.provider, item.modality)
+        if (part === "writer" && item.modality === "decision") continue
+        if (!fallbackProviderAllowed(part, ref.provider, modality)) continue
+        const entry: SentinelModelRef = { provider: ref.provider as AiProviderId, model: ref.model, variant: modality === "decision" ? null : item.variant ?? null, modality }
+        if (chain.some((known) => known.provider === entry.provider && known.model === entry.model && known.variant === entry.variant && known.modality === entry.modality)) continue
         chain.push(entry)
     }
     return chain
 }
 
 export const modelRefLabel = (ref: Pick<SentinelModelRef, "provider" | "model" | "variant">) => `${ref.provider}/${ref.model}${ref.variant ? ` (${ref.variant})` : ""}`
+
+/** `primaryChoice` da nota leva a modalidade (o mesmo id em texto e decisão são escolhas diferentes). */
+export const scorerPrimaryChoice = (scorer: SentinelExecutionSettings["scorer"]) => ({ ...primaryChoice(scorer), modality: scorer.provider ? modalityOf(scorer.provider, scorer.modality) : "text" })
 
 /**
  * Configuração da central salva antes do Sentinela (ou incompleta): herda o padrão global. Compatibilidade da OPE-248:

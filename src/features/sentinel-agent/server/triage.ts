@@ -2,7 +2,7 @@ import { modelJsonProblemLabel } from "@/lib/ai/model-json"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
-import { PLAN_ITEMS_MAX, SENTINEL_AUDIT_ENTITY, SENTINEL_EXECUTION_CONSUMPTION_ORIGINS, SENTINEL_EXECUTION_JEV_FEATURES, SENTINEL_UPDATED_EVENT, TRIAGE_OUTCOME_LABELS, type SentinelExecution } from "../constants"
+import { PLAN_ITEMS_MAX, SENTINEL_AUDIT_ENTITY, SENTINEL_EXECUTION_CONSUMPTION_ORIGINS, SENTINEL_EXECUTION_DECISION_FEATURES, SENTINEL_UPDATED_EVENT, TRIAGE_OUTCOME_LABELS, type SentinelExecution } from "../constants"
 import { forcedByOf, isPlanDecision } from "../decide"
 import { firstMatchingGlob } from "../globs"
 import { locateExcerpt, pathsIn } from "../plan-items"
@@ -34,7 +34,7 @@ export interface PlanEvaluationInput {
     cards: boolean
     subject: string
     origin?: string
-    jevFeature?: string
+    decisionFeature?: string
     signal?: AbortSignal
     /** Saída ao vivo na mesa (OPE-235). */
     onText?: SentinelTextSink
@@ -75,8 +75,8 @@ function uncoveredPathLines(planText: string, paths: readonly string[], covered:
  * Corrente de uma parte (principal + fallbacks, D12) com o consumo desta avaliação: a origem e a feature do JEV são
  * as da execução (OPE-248, D4), salvo quando a calibração passa as dela. `progressOnly` (OPE-249): só o andamento na Saída da IA.
  */
-export function chainOf(settings: SentinelRunSettings, part: "writer" | "scorer", execution: SentinelExecution, input: Pick<PlanEvaluationInput, "subject" | "origin" | "jevFeature" | "signal" | "onText"> & { progressOnly?: boolean }): SentinelCall[] {
-    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_EXECUTION_CONSUMPTION_ORIGINS[execution], jevFeature: input.jevFeature ?? SENTINEL_EXECUTION_JEV_FEATURES[execution], subject: input.subject, signal: input.signal, ...(input.onText ? { onText: input.onText } : {}), ...(input.progressOnly ? { progressOnly: true } : {}) })
+export function chainOf(settings: SentinelRunSettings, part: "writer" | "scorer", execution: SentinelExecution, input: Pick<PlanEvaluationInput, "subject" | "origin" | "decisionFeature" | "signal" | "onText"> & { progressOnly?: boolean }): SentinelCall[] {
+    const chain = sentinelCalls(settings, part, { origin: input.origin ?? SENTINEL_EXECUTION_CONSUMPTION_ORIGINS[execution], decisionFeature: input.decisionFeature ?? SENTINEL_EXECUTION_DECISION_FEATURES[execution], subject: input.subject, signal: input.signal, ...(input.onText ? { onText: input.onText } : {}), ...(input.progressOnly ? { progressOnly: true } : {}) })
     if (!chain.length) throw new Error(`O ${part === "writer" ? "redator" : "modelo que dá a nota"} do Agente Sentinela não está configurado`)
     return chain
 }

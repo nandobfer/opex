@@ -1,5 +1,6 @@
 import { z } from "zod"
-import type { JevAnswer, JevQuestion } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
+import type { DecisionAnswer } from "@nandobfer/integracoes/modules/integrations/ia/ai/decide"
+import type { JevQuestion } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
 import { parseModelJson, type ModelJsonProblem } from "@/lib/ai/model-json"
 import { REVIEW_SCORE_LEVELS, SCORE_LEVELS, SENTINEL_CATEGORIES, SENTINEL_CATEGORY_LABELS, SENTINEL_CATEGORY_QUESTIONS, type SentinelCategory } from "./constants"
 
@@ -42,7 +43,7 @@ export const REVIEW_LEVEL_INSTRUCTIONS =
 /** Pergunta da cobertura na conferência (o campo continua `inPlan`, 0–1). */
 export const IN_PLAN_INSTRUCTIONS = "Esta mudança decorre do plano aprovado ou de uma decisão do dono, mesmo sem estar escrita literalmente (é o jeito de cumprir o que foi aprovado)?"
 
-/** Perguntas do JEV de um item (plano) ou trecho (diff, com `inPlan`). */
+/** Perguntas (formato do JEV, para qualquer modelo de decisão — OPE-268) de um item (plano) ou trecho (diff, com `inPlan`). */
 export function buildJevScoreQuestions(input: { topics: readonly string[]; deviation: boolean }): Record<string, JevQuestion> {
     const questions: Record<string, JevQuestion> = {
         [LEVEL_QUESTION]: {
@@ -73,10 +74,10 @@ export function reasonOf(score: number, categories: readonly SentinelCategory[],
     return parts.length ? `${level.split(":")[0]} · ${parts.join(", ")}` : level
 }
 
-/** Respostas do JEV → nota; lança quando a pergunta principal não veio. */
-export function parseJevScore(answers: Record<string, JevAnswer> | undefined, topics: readonly string[], deviation: boolean): ScoreResult {
+/** Respostas do modelo de decisão (formato do JEV) → nota; lança quando a pergunta principal não veio. */
+export function parseJevScore(answers: Record<string, DecisionAnswer> | undefined, topics: readonly string[], deviation: boolean): ScoreResult {
     const level = answers?.[LEVEL_QUESTION]
-    if (!level || level.type !== "score") throw new Error("O JEV não respondeu a nota do Agente Sentinela")
+    if (!level || level.type !== "score") throw new Error("O modelo de decisão não respondeu a nota do Agente Sentinela")
     const noul = (key: string) => {
         const answer = answers?.[key]
         return answer && answer.type === "noul" ? answer.noul : null

@@ -243,7 +243,8 @@ describe('JEV', () => {
     )
     const models = await listJevModels()
     expect(models.map((model) => model.id)).toEqual(['jev-latest', 'jev-preview'])
-    expect(models[0]).toMatchObject({ name: 'jev-latest', variants: [], contextWindow: null, free: false })
+    // OPE-268: modelo de decisão, com o limite de entrada da tabela de decisão (32 mil tokens).
+    expect(models[0]).toMatchObject({ name: 'jev-latest', variants: [], contextWindow: 32000, free: false, modality: 'decision', decision: { maxInputTokens: 32000 } })
 
     const [url, init] = mocks.fetch.mock.calls[0]!
     expect(url).toBe('https://api.typesafe.ai/v1/models')

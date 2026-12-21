@@ -5,14 +5,14 @@ import type { AiProviderId, AiProviderStatusDto } from "@nandobfer/integracoes/m
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ProviderFallbackModelsField } from "@/features/ai/components/shared/ProviderFallbackModelsField"
 import type { SentinelExecution } from "../../constants"
-import { fallbackProviderAllowed, type SentinelModelPart, type SentinelSettings } from "../../schemas"
+import { fallbackProviderAllowed, modalityOf, SCORER_MODALITIES, type SentinelModelPart, type SentinelSettings } from "../../schemas"
 
 const COPY: Record<SentinelModelPart, string> = {
     writer: "Se o redator falhar no provedor (indisponível, limite de uso, tempo esgotado), o próximo da lista assume. Só modelos de texto.",
-    scorer: "Se quem dá a nota falhar no provedor, o próximo da lista assume — pode ser o JEV ou um modelo de texto, que dá a nota no mesmo formato.",
+    scorer: "Se quem dá a nota falhar no provedor, o próximo da lista assume — pode ser um modelo de decisão (JEV, Gemini, OpenAI ou Vercel AI Gateway) ou um modelo de texto, que dá a nota no mesmo formato.",
 }
 
-/** Provedores oferecidos ao adicionar um fallback da parte (redator: texto; nota: JEV e texto; nunca o OpenCode). */
+/** Provedores oferecidos ao adicionar um fallback da parte (redator: texto; nota: decisão e texto; nunca o OpenCode). */
 export function sentinelFallbackProviders(part: SentinelModelPart, providers: readonly AiProviderStatusDto[]): AiProviderId[] {
     return providers.map((provider) => provider.id).filter((id) => fallbackProviderAllowed(part, id))
 }
@@ -26,7 +26,9 @@ export function SentinelFallbacksField({ form, execution, part, providers }: { f
     const provider = useWatch({ control: form.control, name: `${execution}.${part}.provider` })
     const model = useWatch({ control: form.control, name: `${execution}.${part}.model` })
     const variant = useWatch({ control: form.control, name: `${execution}.${part}.variant` })
+    const scorerModality = useWatch({ control: form.control, name: `${execution}.scorer.modality` })
     const value = useWatch({ control: form.control, name: `${execution}.${part}.fallbacks` })
+    const modality = part === "scorer" && provider ? modalityOf(provider, scorerModality) : "text"
     const error = form.formState.errors[execution]?.[part]?.fallbacks
     const messages = Array.isArray(error) ? error.flatMap((item) => (item?.model?.message ? [item.model.message] : [])) : []
     return (
@@ -42,7 +44,8 @@ export function SentinelFallbacksField({ form, execution, part, providers }: { f
                     allowed={sentinelFallbackProviders(part, providers)}
                     value={value ?? []}
                     onChange={(next) => form.setValue(`${execution}.${part}.fallbacks`, next, { shouldDirty: true, shouldValidate: true })}
-                    primary={{ model: provider && model ? `${provider}/${model}` : null, variant: variant ?? null }}
+                    primary={{ model: provider && model ? `${provider}/${model}` : null, variant: variant ?? null, modality }}
+                    modalities={part === "scorer" ? SCORER_MODALITIES : undefined}
                 />
                 {messages.map((message, index) => (
                     <p key={`${message}-${index}`} className="text-xs text-destructive">

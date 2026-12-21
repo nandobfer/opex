@@ -153,7 +153,7 @@ describe('OPE-248: compatibilidade e execuções separadas', () => {
   it('critério 7: a configuração antiga abre com as duas execuções iguais à atual (modelos, fallbacks, tempo e limiar)', () => {
     const parsed = sentinelSettingsSchema.parse(withSentinelDefaults(legacy))
     for (const execution of ['triage', 'review'] as const) {
-      expect(parsed[execution]).toEqual({ writer: legacy.writer, scorer: legacy.scorer, timeoutSeconds: 300, instructions: '' })
+      expect(parsed[execution]).toEqual({ writer: legacy.writer, scorer: { ...legacy.scorer, modality: 'decision' }, timeoutSeconds: 300, instructions: '' })
       expect(parsed.defaults[execution]).toEqual({ enabled: true, threshold: 65 })
     }
     expect(parsed).toMatchObject({ enabled: true, instructions: 'Gerais', defaults: { autoApprove: true } })

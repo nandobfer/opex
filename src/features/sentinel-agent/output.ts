@@ -42,9 +42,10 @@ export const scoreStepTitle = (deviation: boolean, index: number, total: number)
 /** Título do lote da explicação dos desvios pelo redator (OPE-238). */
 export const explainStepTitle = (index: number, total: number) => `Explicando os desvios — lote ${index} de ${total}`
 
-export const jevBatchStart = (index: number, total: number, size: number) => statusLine(`_Nota pelo JEV — lote ${index} de ${total} (${size} ${size === 1 ? "item" : "itens"})…_`)
+/** Andamento do lote de um modelo de decisão (não gera texto, OPE-268): `model` é o `provedor/modelo`. */
+export const decisionBatchStart = (model: string, index: number, total: number, size: number) => statusLine(`_Nota por ${model} — lote ${index} de ${total} (${size} ${size === 1 ? "item" : "itens"})…_`)
 
-export const jevBatchDone = (scored: number, size: number) => statusLine(`_${scored} de ${size} com nota._`)
+export const decisionBatchDone = (scored: number, size: number) => statusLine(`_${scored} de ${size} com nota._`)
 
 export const diffReadLine = (hunks: number, files: number) => statusLine(`_Diff lido: ${hunks} ${hunks === 1 ? "trecho" : "trechos"} em ${files} ${files === 1 ? "arquivo" : "arquivos"}._`)
 

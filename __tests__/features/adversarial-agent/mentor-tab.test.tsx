@@ -30,7 +30,17 @@ vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await impo
   useAiProviderStatuses: (includeAll = false) => ({
     providers: (includeAll ? ['gemini', 'anthropic', 'jev'] : ['gemini', 'anthropic']).map((id) => ({ id, name: id === 'jev' ? 'JEV' : id, configured: true, connected: true })),
   }),
-  useAiModels: (provider: string | null) => ({
+  useAiModelsByModality: (provider: string | null) => ({
+    data:
+      provider === 'gemini'
+        ? [{ id: 'flash', name: 'Gemini Flash', variants: ['low', 'high'], group: null, contextWindow: null, free: false }]
+        : provider === 'anthropic'
+          ? [{ id: 'claude', name: 'Claude Sonnet', variants: ['medium', 'high'], group: null, contextWindow: null, free: false }]
+          : [],
+    isLoading: false,
+    isError: false,
+    error: null,
+  }), useAiModels: (provider: string | null) => ({
     data:
       provider === 'gemini'
         ? [{ id: 'flash', name: 'Gemini Flash', variants: ['low', 'high'], group: null, contextWindow: null, free: false }]
@@ -49,7 +59,17 @@ vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
   useAiProviderStatuses: (includeAll = false) => ({
     providers: (includeAll ? ['gemini', 'anthropic', 'jev'] : ['gemini', 'anthropic']).map((id) => ({ id, name: id === 'jev' ? 'JEV' : id, configured: true, connected: true })),
   }),
-  useAiModels: (provider: string | null) => ({
+  useAiModelsByModality: (provider: string | null) => ({
+    data:
+      provider === 'gemini'
+        ? [{ id: 'flash', name: 'Gemini Flash', variants: ['low', 'high'], group: null, contextWindow: null, free: false }]
+        : provider === 'anthropic'
+          ? [{ id: 'claude', name: 'Claude Sonnet', variants: ['medium', 'high'], group: null, contextWindow: null, free: false }]
+          : [],
+    isLoading: false,
+    isError: false,
+    error: null,
+  }), useAiModels: (provider: string | null) => ({
     data:
       provider === 'gemini'
         ? [{ id: 'flash', name: 'Gemini Flash', variants: ['low', 'high'], group: null, contextWindow: null, free: false }]

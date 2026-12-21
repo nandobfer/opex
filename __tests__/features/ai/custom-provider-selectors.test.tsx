@@ -26,7 +26,7 @@ const { statuses, hooks, stable } = vi.hoisted(() => {
   ]
   const hooks = () => ({
     useAiProviderStatuses: (includeAll?: boolean) => ({ providers: includeAll ? statuses : statuses.filter((item) => item.id !== 'jev') }),
-    useAiModels: () => ({ data: [], isPending: false, isLoading: false, isError: false, refetch: () => undefined }),
+    useAiModelsByModality: () => ({ data: [], isPending: false, isLoading: false, isError: false, refetch: () => undefined }), useAiModels: () => ({ data: [], isPending: false, isLoading: false, isError: false, refetch: () => undefined }),
     useAiAgents: () => ({ data: [], isError: false }),
     useTaskRefinementSettings: () => ({ data: stable.refinement, isLoading: false, isError: false }),
     useSaveTaskRefinementSettings: () => ({ mutateAsync: () => Promise.resolve(null), isPending: false }),

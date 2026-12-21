@@ -30,10 +30,13 @@ export const SENTINEL_EXECUTION_LABELS: Record<SentinelExecution, string> = { tr
 export const SENTINEL_CONSUMPTION_ORIGIN = "sentinel-agent"
 export const SENTINEL_EXECUTION_CONSUMPTION_ORIGINS: Record<SentinelExecution, string> = { triage: "sentinel-agent-triage", review: "sentinel-agent-review" }
 export const SENTINEL_CALIBRATION_CONSUMPTION_ORIGIN = "sentinel-agent-calibration"
-/** Feature do uso do JEV (`ai_usage_logs`) quando ele dá a nota (`sentinel-agent-score` = histórico de antes da OPE-248). */
-export const SENTINEL_SCORE_JEV_FEATURE = "sentinel-agent-score"
-export const SENTINEL_EXECUTION_JEV_FEATURES: Record<SentinelExecution, string> = { triage: "sentinel-agent-triage-score", review: "sentinel-agent-review-score" }
-export const SENTINEL_CALIBRATION_JEV_FEATURE = "sentinel-agent-calibration"
+/**
+ * Feature do consumo quando um modelo de decisão dá a nota (OPE-268: o JEV em `ai_usage_logs`, os demais no consumo do
+ * provedor, como `origin`). Os valores são os de antes (`sentinel-agent-score` = histórico de antes da OPE-248).
+ */
+export const SENTINEL_SCORE_DECISION_FEATURE = "sentinel-agent-score"
+export const SENTINEL_EXECUTION_DECISION_FEATURES: Record<SentinelExecution, string> = { triage: "sentinel-agent-triage-score", review: "sentinel-agent-review-score" }
+export const SENTINEL_CALIBRATION_DECISION_FEATURE = "sentinel-agent-calibration"
 
 /** Eventos em `private-app` (payload só com ids). */
 export const SENTINEL_UPDATED_EVENT = "sentinel-updated"

@@ -12,7 +12,7 @@ import { framerMotionMock } from '../../helpers/framer-motion'
 
 vi.mock('framer-motion', () => framerMotionMock())
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi', () => ({
-  useAiModels: () => ({ data: [], isLoading: false, isError: false, error: null }),
+  useAiModelsByModality: () => ({ data: [], isLoading: false, isError: false, error: null }), useAiModels: () => ({ data: [], isLoading: false, isError: false, error: null }),
 }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/ModelFields', () => ({
   ModelPickerField: ({ id }: { id: string }) => <div data-testid={id} />,

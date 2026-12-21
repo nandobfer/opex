@@ -10,12 +10,12 @@ import { modelFavoritesMock } from '../../helpers/model-favorites'
 
 vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   useAiAgents: () => ({ data: [] }),
-  useAiModels: () => ({ data: [], isLoading: false, isError: false }),
+  useAiModelsByModality: () => ({ data: [], isLoading: false, isError: false }), useAiModels: () => ({ data: [], isLoading: false, isError: false }),
   useAiProviderStatuses: () => ({ providers: [{ id: 'opencode', name: 'OpenCode', configured: true, connected: true }, { id: 'anthropic', name: 'Anthropic', configured: true, connected: true }] }),
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   useAiAgents: () => ({ data: [] }),
-  useAiModels: () => ({ data: [], isLoading: false, isError: false }),
+  useAiModelsByModality: () => ({ data: [], isLoading: false, isError: false }), useAiModels: () => ({ data: [], isLoading: false, isError: false }),
   useAiProviderStatuses: () => ({ providers: [{ id: 'opencode', name: 'OpenCode', configured: true, connected: true }, { id: 'anthropic', name: 'Anthropic', configured: true, connected: true }] }),
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAiModelFavorites", () => modelFavoritesMock())

@@ -6,9 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  * texto; só no padrão global.
  */
 
-const mocks = vi.hoisted(() => ({ jev: vi.fn(), stream: vi.fn(), warn: vi.fn() }))
+const mocks = vi.hoisted(() => ({ decide: vi.fn(), stream: vi.fn(), warn: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: mocks.warn, error: vi.fn() }) }))
-vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/jev', () => ({ askJevSystemOne: mocks.jev }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/decide', () => ({ decide: mocks.decide }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
   streamAi: async function* streamAi(request: { provider: string; model: string }) {
     const result = mocks.stream(request) as { error?: string; text?: string }
@@ -42,7 +42,7 @@ const issues = (value: SentinelSettings) => {
   const parsed = sentinelSettingsSchema.safeParse(value)
   return parsed.success ? [] : parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)
 }
-const call = (provider: string, model: string): SentinelCall => ({ provider: provider as SentinelCall['provider'], model, variant: null, timeoutSeconds: 30, origin: 'sentinel-agent', jevFeature: 'sentinel-agent-score', subject: 't1' })
+const call = (provider: string, model: string): SentinelCall => ({ provider: provider as SentinelCall['provider'], model, variant: null, modality: provider === 'jev' ? 'decision' : 'text', timeoutSeconds: 30, origin: 'sentinel-agent', decisionFeature: 'sentinel-agent-score', subject: 't1' })
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -63,7 +63,7 @@ describe('configuração dos fallbacks (D12)', () => {
   })
 
   it('JEV é recusado no redator e aceito na nota (D12c); texto é aceito nas duas', () => {
-    expect(issues(settings({ writer: { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [{ model: 'jev/jev-latest', variant: null }] } }))).toEqual(['triage.writer.fallbacks.0.model: Provedor não permitido para este modelo'])
+    expect(issues(settings({ writer: { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [{ model: 'jev/jev-latest', variant: null }] } }))).toEqual(['triage.writer.fallbacks.0.model: Provedor não permitido para este modelo (fallback 1)'])
     expect(issues(settings({ scorer: { provider: 'anthropic', model: 'claude-haiku', variant: null, fallbacks: [{ model: 'jev/jev-latest', variant: null }] } }))).toEqual([])
     expect(issues(settings({ scorer: { provider: 'jev', model: 'jev-latest', variant: null, fallbacks: [{ model: 'openai/gpt-5', variant: null }] } }))).toEqual([])
   })
@@ -86,8 +86,8 @@ describe('configuração dos fallbacks (D12)', () => {
     expect(splitModelRef('vercel-gateway/anthropic/claude-sonnet')).toEqual({ provider: 'vercel-gateway', model: 'anthropic/claude-sonnet' })
     const chain = sentinelModelChain(settings({ scorer: { provider: 'jev', model: 'jev-latest', variant: null, fallbacks: [{ model: 'vercel-gateway/anthropic/claude-sonnet', variant: 'high' }] } }).triage, 'scorer')
     expect(chain).toEqual([
-      { provider: 'jev', model: 'jev-latest', variant: null },
-      { provider: 'vercel-gateway', model: 'anthropic/claude-sonnet', variant: 'high' },
+      { provider: 'jev', model: 'jev-latest', variant: null, modality: 'decision' },
+      { provider: 'vercel-gateway', model: 'anthropic/claude-sonnet', variant: 'high', modality: 'text' },
     ])
   })
 
@@ -164,7 +164,7 @@ describe('nota com fallback (D12c/D12d)', () => {
   const textScores = JSON.stringify({ items: [{ id: 'I1', level: 5, categories: [], topics: [], reason: 'decisão' }, { id: 'I2', level: 1, categories: [], topics: [], reason: null }] })
 
   it('JEV fora do ar: um modelo de texto dá a nota no mesmo formato', async () => {
-    mocks.jev.mockRejectedValue(new Error('JEV indisponível'))
+    mocks.decide.mockRejectedValue(new Error('JEV indisponível'))
     mocks.stream.mockReturnValue({ text: textScores })
     const usage: SentinelUsage = { costUsd: 0 }
     const scores = await scoreEntries([call('jev', 'jev-latest'), call('anthropic', 'claude-haiku')], entries, options, usage)
@@ -198,7 +198,7 @@ describe('nota com fallback (D12c/D12d)', () => {
   })
 
   it('todos os modelos falham: a avaliação falha com a mensagem da corrente esgotada', async () => {
-    mocks.jev.mockRejectedValue(new Error('JEV indisponível'))
+    mocks.decide.mockRejectedValue(new Error('JEV indisponível'))
     mocks.stream.mockReturnValue({ error: 'provedor fora do ar' })
     await expect(scoreEntries([call('jev', 'jev-latest'), call('anthropic', 'a')], entries, options, { costUsd: 0 })).rejects.toThrow(CHAIN_EXHAUSTED_MESSAGE)
   })

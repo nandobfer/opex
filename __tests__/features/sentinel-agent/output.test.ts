@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * Saída ao vivo do Agente Sentinela na Saída da IA (OPE-235): cada chamada de modelo vira um bloco (título, modelo e
- * o texto chegando aos poucos), sempre fechado — também em erro; a nota pelo JEV, que não gera texto, mostra o
+ * o texto chegando aos poucos), sempre fechado — também em erro; a nota por um modelo de decisão (OPE-268), que não gera texto, mostra o
  * andamento de cada lote. Sem destino (calibração), nada é publicado.
  */
 
-const mocks = vi.hoisted(() => ({ jev: vi.fn(), stream: vi.fn() }))
+const mocks = vi.hoisted(() => ({ decide: vi.fn(), stream: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
-vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/jev', () => ({ askJevSystemOne: mocks.jev }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/decide', () => ({ decide: mocks.decide }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
   streamAi: async function* streamAi(request: { provider: string; model: string; signal: AbortSignal }) {
     const result = mocks.stream(request) as { chunks?: string[]; error?: string; noDone?: boolean; hang?: boolean }
@@ -32,7 +32,7 @@ import { scoreEntries } from '@/features/sentinel-agent/server/scorer'
 import { hideModelBlocks, sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, sentinelUnavailableNotice, stepClosing, stepOpening, stepProgress, statusLine } from '@/features/sentinel-agent/output'
 import { DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
 
-const call = (provider: string, model: string, onText?: (text: string) => void): SentinelCall => ({ provider: provider as SentinelCall['provider'], model, variant: null, timeoutSeconds: 30, origin: 'sentinel-agent', jevFeature: 'sentinel-agent-score', subject: 't1', ...(onText ? { onText } : {}) })
+const call = (provider: string, model: string, onText?: (text: string) => void): SentinelCall => ({ provider: provider as SentinelCall['provider'], model, variant: null, modality: provider === 'jev' ? 'decision' : 'text', timeoutSeconds: 30, origin: 'sentinel-agent', decisionFeature: 'sentinel-agent-score', subject: 't1', ...(onText ? { onText } : {}) })
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -140,13 +140,13 @@ describe('nota ao vivo', () => {
   })
 
   it('JEV fora do ar: as linhas do lote aparecem e o fallback de texto abre o próprio bloco', async () => {
-    mocks.jev.mockRejectedValue(new Error('JEV indisponível'))
+    mocks.decide.mockRejectedValue(new Error('JEV indisponível'))
     mocks.stream.mockReturnValue({ chunks: [textScores] })
     const chunks: string[] = []
     const sink = (chunk: string) => chunks.push(chunk)
     await scoreEntries([call('jev', 'jev-latest', sink), call('anthropic', 'claude-haiku', sink)], entries, options, { costUsd: 0 })
     const output = chunks.join('')
-    expect(output).toContain('Nota pelo JEV — lote 1 de 1 (2 itens)…')
+    expect(output).toContain('Nota por jev/jev-latest — lote 1 de 1 (2 itens)…')
     expect(output).toContain('0 de 2 com nota.')
     expect(output.indexOf('com nota.')).toBeLessThan(output.indexOf('**Nota dos trechos — lote 1 de 1** · `anthropic/claude-haiku`'))
   })

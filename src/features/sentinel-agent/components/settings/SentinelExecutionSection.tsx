@@ -13,7 +13,7 @@ import type { AiFeatureAvailability } from "@/features/ai/types"
 import type { AiProviderId, AiProviderStatusDto } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { ProviderModelCard } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard"
 import { SENTINEL_EXECUTION_LABELS, SENTINEL_TIMEOUT_MAX, SENTINEL_TIMEOUT_MIN, type SentinelExecution } from "../../constants"
-import type { SentinelModelPart, SentinelSettings } from "../../schemas"
+import { SCORER_MODALITIES, type SentinelModelPart, type SentinelSettings } from "../../schemas"
 import { SentinelFallbacksField } from "./SentinelFallbacksField"
 import { SentinelThresholdSlider } from "./SentinelThresholdSlider"
 
@@ -47,8 +47,10 @@ export function SentinelExecutionSection({ form, execution, providers, availabil
         form.setValue(`${execution}.${part}.provider`, next as never, { shouldDirty: true, shouldValidate: true })
         form.setValue(`${execution}.${part}.model`, null, { shouldDirty: true, shouldValidate: true })
         form.setValue(`${execution}.${part}.variant`, null, { shouldDirty: true })
+        // O JEV só tem decisão; nos outros, a modalidade vem do modelo escolhido.
+        if (part === "scorer") form.setValue(`${execution}.scorer.modality`, next === "jev" ? "decision" : "text", { shouldDirty: true })
     }
-    const names = (part: SentinelModelPart) => ({ provider: `${execution}.${part}.provider`, model: `${execution}.${part}.model`, agent: `${execution}.${part}.agent`, variant: `${execution}.${part}.variant` })
+    const names = (part: SentinelModelPart) => ({ provider: `${execution}.${part}.provider`, model: `${execution}.${part}.model`, agent: `${execution}.${part}.agent`, variant: `${execution}.${part}.variant`, ...(part === "scorer" ? { modality: `${execution}.scorer.modality` } : {}) })
     return (
         <div className="space-y-6" data-testid={`${idPrefix}-section`}>
             <Card>
@@ -76,8 +78,8 @@ export function SentinelExecutionSection({ form, execution, providers, availabil
                 <SentinelFallbacksField form={form} execution={execution} part="writer" providers={providers} />
             </section>
             <section aria-label={`Quem dá a nota na ${SENTINEL_EXECUTION_LABELS[execution].toLowerCase()}`} className="space-y-2">
-                <p className="text-sm font-medium">Quem dá a nota (JEV com perguntas tipadas, ou um modelo de texto)</p>
-                <ProviderModelCard form={form} providers={providers} onProviderChange={changeProvider("scorer")} names={names("scorer")} hideAgent idPrefix={`${idPrefix}-scorer`} />
+                <p className="text-sm font-medium">Quem dá a nota (um modelo de decisão, com perguntas tipadas, ou um modelo de texto)</p>
+                <ProviderModelCard form={form} providers={providers} onProviderChange={changeProvider("scorer")} names={names("scorer")} modalities={SCORER_MODALITIES} hideAgent idPrefix={`${idPrefix}-scorer`} />
                 <SentinelFallbacksField form={form} execution={execution} part="scorer" providers={providers} />
             </section>
             <Card>
