@@ -369,11 +369,14 @@ Duas opções, escolhidas na configuração (`scorer.modality`, OPE-268):
 
 - **Modelo de decisão** (`modality: "decision"`): JEV, Gemini (`gemini-decision-2`), OpenAI (`gpt-6-luna`) ou Vercel
   AI Gateway (modelos `type: "evaluation"`), pela chamada única **`decide()`** da lib
-  (`@nandobfer/integracoes/modules/integrations/ia/ai/decide`, v0.29.0+), que recebe as perguntas no formato do JEV e
+  (`@nandobfer/integracoes/modules/integrations/ia/ai/decide`, v0.29.1+), que recebe as perguntas no formato do JEV e
   devolve as respostas no mesmo formato. O **custo de cada chamada de decisão — inclusive a do JEV — soma no
   `costUsd` da avaliação** (antes da OPE-268 o JEV ficava só em `ai_usage_logs`); o consumo é registrado pela lib com a
   feature da execução (`sentinel-agent-triage-score`…) e o `subject` da mesa. Um item acima do limite do modelo falha
-  sozinho (fica sem nota, sem trocar de modelo). Uma chamada por item/trecho, com concorrência limitada
+  sozinho (fica sem nota, sem trocar de modelo). No histórico de trocas, nos modelos usados e na Saída da IA, o modelo
+  de decisão aparece como `provedor/modelo (decisão)` (`modelRefLabel`): o mesmo id pode ser texto e decisão
+  (`openai/gpt-6-luna`), e a troca entre os dois não pode parecer troca para o mesmo modelo; o JEV, que só tem
+  decisão, fica sem a marca. Uma chamada por item/trecho, com concorrência limitada
   (`SCORE_CONCURRENCY = 4`). Perguntas: a pergunta `score` com **5 níveis descritos como situações**
   (sem julgamento; mecânico; mudança local que segue um padrão; decisão; decisão cara de errar), valendo
   0/25/50/75/100% pelo **valor esperado** das probabilidades; `noul` atômicas por categoria

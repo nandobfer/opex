@@ -19,7 +19,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/connection', () => ({ confirmAiProviderConnection: mocks.connection }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/catalog', () => ({ listAiModels: mocks.list }))
 
-import { DEFAULT_EXECUTION_SETTINGS, DEFAULT_SENTINEL_SETTINGS, sentinelModelChain, sentinelSettingsSchema, withSentinelDefaults, type SentinelSettings } from '@/features/sentinel-agent/schemas'
+import { DEFAULT_EXECUTION_SETTINGS, DEFAULT_SENTINEL_SETTINGS, modelRefLabel, sentinelModelChain, sentinelSettingsSchema, withSentinelDefaults, type SentinelSettings } from '@/features/sentinel-agent/schemas'
 import { scoreEntries } from '@/features/sentinel-agent/server/scorer'
 import { assertScorerDecisionCatalog } from '@/features/sentinel-agent/server/decision-catalog'
 import type { SentinelCall, SentinelUsage } from '@/features/sentinel-agent/server/generate'
@@ -106,7 +106,22 @@ describe('nota por decide()', () => {
     })
     const usage: SentinelUsage = { costUsd: 0 }
     await scoreEntries([call('gemini', 'gemini-decision-2', 'decision'), call('vercel-gateway', 'openai/gpt-6-luna-decisions', 'decision')], entries, options, usage)
-    expect(usage.switches?.[0]).toMatchObject({ part: 'scorer', from: 'gemini/gemini-decision-2', to: 'vercel-gateway/openai/gpt-6-luna-decisions' })
+    expect(usage.switches?.[0]).toMatchObject({ part: 'scorer', from: 'gemini/gemini-decision-2 (decisão)', to: 'vercel-gateway/openai/gpt-6-luna-decisions (decisão)' })
+  })
+
+  it('o mesmo id em decisão e em texto aparecem diferentes na troca e nos modelos usados (F3)', async () => {
+    mocks.decide.mockRejectedValue(new Error('429'))
+    mocks.stream.mockReturnValue(JSON.stringify({ items: [{ id: 'I1', level: 3, categories: [], topics: [], reason: null }, { id: 'I2', level: 3, categories: [], topics: [], reason: null }] }))
+    const usage: SentinelUsage = { costUsd: 0 }
+    await scoreEntries([call('openai', 'gpt-6-luna', 'decision'), call('openai', 'gpt-6-luna', 'text')], entries, options, usage)
+    expect(usage.switches?.[0]).toMatchObject({ part: 'scorer', from: 'openai/gpt-6-luna (decisão)', to: 'openai/gpt-6-luna' })
+    expect(usage.switches?.[0]!.from).not.toBe(usage.switches?.[0]!.to)
+    expect(usage.used?.scorer).toEqual(['openai/gpt-6-luna'])
+  })
+
+  it('o JEV continua com o rótulo de sempre (sem a marca de decisão)', () => {
+    expect(modelRefLabel({ provider: 'jev', model: 'jev-latest', variant: null, modality: 'decision' })).toBe('jev/jev-latest')
+    expect(modelRefLabel({ provider: 'openai', model: 'gpt-6-luna', variant: 'high', modality: 'text' })).toBe('openai/gpt-6-luna (high)')
   })
 })
 

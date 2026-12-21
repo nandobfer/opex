@@ -216,7 +216,12 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
   **`decide()`** (`ia/ai/decide`, só servidor) recebe `{ provider, model }`, o estado e as perguntas no formato do JEV
   (`noul` → `boolean`, `score`, `choice`) e devolve as respostas no formato do JEV, com `usage`, `costUsd` e `apiKeyId`
   (rodízio de chaves); o JEV delega ao `askJevSystemOne` e os outros usam `experimental_decide` da SDK `ai`. Consumo:
-  JEV em `ai_usage_logs`, os outros em `ai_consumption_logs` (feature como `origin`). A escolha de modelo
+  JEV em `ai_usage_logs`, os outros em `ai_consumption_logs` (feature como `origin`). Desde a v0.29.1: o erro do
+  provedor nunca é copiado para a exceção (só classe, status e uma mensagem fixa em pt-BR, regra #1683), o `signal` do
+  chamador vale também na leitura do catálogo (o prazo da nota e o cancelamento não esperam o catálogo), a recusa do
+  modelo registra o consumo que veio junto, o preço segue faixas por tamanho da entrada (ex.: `gpt-6-luna` acima de
+  272 mil tokens) e a escolha de texto + decisão mostra a modalidade que respondeu quando a outra falha (com "Tentar
+  de novo"). A escolha de modelo
   (`ModelChoice`) leva `modality?` e o `ProviderModelCard`/`ProviderFallbackModelsField` aceitam `modalities` para
   listar texto e decisão juntos. Primeiro consumidor: a nota do Agente Sentinela (`modules/sentinel-agent.md`). Família
   AI SDK subiu junto (`ai` 7.0.189 sobre `@ai-sdk/provider` 4.0.40; versões fixadas no `package.json` e o pin do

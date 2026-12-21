@@ -316,7 +316,15 @@ export function sentinelModelChain(settings: Pick<SentinelRunSettings, SentinelM
     return chain
 }
 
-export const modelRefLabel = (ref: Pick<SentinelModelRef, "provider" | "model" | "variant">) => `${ref.provider}/${ref.model}${ref.variant ? ` (${ref.variant})` : ""}`
+/**
+ * Rótulo de um modelo na corrente, no histórico e na Saída da IA. O de decisão leva "(decisão)": o mesmo id pode ser
+ * texto e decisão (`openai/gpt-6-luna`), e sem a marca uma troca entre os dois apareceria como troca para o mesmo modelo.
+ * O JEV, que só tem decisão, fica sem a marca (os rótulos já gravados continuam iguais).
+ */
+export const modelRefLabel = (ref: Pick<SentinelModelRef, "provider" | "model" | "variant"> & { modality?: ModelModality | null }) => {
+    const marker = ref.modality === "decision" && ref.provider !== "jev" ? " (decisão)" : ref.variant ? ` (${ref.variant})` : ""
+    return `${ref.provider}/${ref.model}${marker}`
+}
 
 /** `primaryChoice` da nota leva a modalidade (o mesmo id em texto e decisão são escolhas diferentes). */
 export const scorerPrimaryChoice = (scorer: SentinelExecutionSettings["scorer"]) => ({ ...primaryChoice(scorer), modality: scorer.provider ? modalityOf(scorer.provider, scorer.modality) : "text" })
