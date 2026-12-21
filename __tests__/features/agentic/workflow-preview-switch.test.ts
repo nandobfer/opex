@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   availability: vi.fn(async () => ({ available: true, reason: null })),
   settings: vi.fn(),
   pumpBuild: vi.fn(async () => undefined),
+  active: new Map<string, AbortController>(),
 }))
 
 // Métricas dos agentes (OPE-122): o registro dos fatos é mockado (sem banco nem consulta real).
@@ -53,10 +54,12 @@ vi.mock('@/features/agentic/server/centrals', () => ({
 vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: mocks.prepareHub,
   publishWorkbenchEvent: mocks.publish,
-  isWorkbenchActive: () => false,
-  markWorkbenchActive: vi.fn(),
-  clearWorkbenchActive: vi.fn(),
-  abortWorkbenchRun: vi.fn(),
+  isWorkbenchActive: (id: string) => mocks.active.has(id),
+  markWorkbenchActive: (id: string, controller: AbortController) => mocks.active.set(id, controller),
+  clearWorkbenchActive: (id: string, controller: AbortController) => {
+    if (mocks.active.get(id) === controller) mocks.active.delete(id)
+  },
+  abortWorkbenchRun: (id: string, reason: string) => mocks.active.get(id)?.abort(reason),
   dropWorkbenchEvents: vi.fn(),
   flushWorkbenchEvents: vi.fn(async () => undefined),
   subscribeWorkbench: vi.fn(),
@@ -125,6 +128,7 @@ const centralWith = (patch: Record<string, unknown> = {}) => ({ doc: { projectNa
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.active.clear()
   model.docs.length = 0
   mocks.loadCentral.mockResolvedValue(centralWith())
   mocks.repoForProject.mockResolvedValue(null)
@@ -175,20 +179,44 @@ describe('desligar "Gerar prévia"', () => {
     expect(await startBuildTurn(wb._id)).toBe(false)
   })
 
-  it('com o build rodando: o build termina e a mesa publica no PR sem parar na prévia', async () => {
+  it('com o build rodando: cancela o build na hora e publica no PR sem subir a prévia', async () => {
     const wb = await workbench({ stage: 'build_queued', buildQueuedAt: new Date() })
     mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string }) => (request.stage === 'building' ? succeeded('```json\n{"ok":true}\n```') : PR_JSON))
-    // A chave é desligada enquanto o app roda o build da prévia.
-    mocks.runBuild.mockImplementationOnce(async () => {
-      await setWorkbenchPreview(wb._id, { enabled: false })
-      return { exitCode: 0, tail: '' }
+    // A chave é desligada enquanto o app roda o build da prévia: o comando só termina quando é abortado.
+    let switched: Promise<unknown> | null = null
+    mocks.runBuild.mockImplementationOnce(async ({ signal }: { signal: AbortSignal }) => {
+      switched = setWorkbenchPreview(wb._id, { enabled: false })
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+      return { exitCode: 137, tail: '' }
     })
     await startBuildTurn(wb._id)
+    await vi.waitFor(() => expect(switched).not.toBeNull())
+    await switched
     await waitFor(wb._id, 'pr_open')
 
     expect(mocks.runBuild).toHaveBeenCalledTimes(1)
     expect(stages().at(-1)).toBe('opening_pr')
-    expect(doc(wb._id).previewUrl).toBe('http://192.168.0.64:4010')
+    expect(doc(wb._id).previewUrl ?? null).toBeNull()
+    expect(noticeOf(wb._id)).toContain('Geração de prévia desligada: o build da prévia foi cancelado e a mesa vai publicar no Pull Request.')
+  })
+
+  it('build parado (interrompido) com a prévia desligada: publica no PR na hora', async () => {
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', error: 'Interrompido pelo usuário' })
+    await setWorkbenchPreview(wb._id, { enabled: false })
+    await waitFor(wb._id, 'pr_open')
+
+    expect(stages()).toEqual(['opening_pr'])
+    expect(mocks.runBuild).not.toHaveBeenCalled()
+  })
+
+  it('prévia já desligada: a vez da mesa na fila do build publica no PR em vez de subir a prévia', async () => {
+    const wb = await workbench({ stage: 'build_queued', buildQueuedAt: new Date(), agenticFlow: 'auto_pr' })
+    expect(await startBuildTurn(wb._id)).toBe(true)
+    await waitFor(wb._id, 'pr_open')
+
+    expect(stages()).toEqual(['opening_pr'])
+    expect(mocks.runBuild).not.toHaveBeenCalled()
+    expect(doc(wb._id).buildQueuedAt).toBeNull()
   })
 
   it('com a prévia pronta: fica como está (vale na próxima implementação)', async () => {

@@ -438,6 +438,11 @@ export interface ManualStageState {
     hasPlan: boolean
     hasPreview: boolean
     prOpen: boolean
+    /**
+     * A mesa tem branch de trabalho: "PR aberto" pode vincular um PR aberto dessa branch que a mesa ainda não
+     * registrou (ex.: aberto pelo agente fora da etapa de abertura). O servidor confere no GitHub.
+     */
+    hasBranch?: boolean
     deleting: boolean
     /** Mesa Plugin (OPE-172): não tem Pull Request. */
     kind?: WorkbenchKind
@@ -458,6 +463,8 @@ export function manualStageBlock(target: ManualStage, state: ManualStageState): 
         case "preview":
             return state.hasPreview ? null : "A mesa não tem uma prévia publicada"
         case "pr_open":
+            if (state.kind === "plugin") return "Mesa de plugin não tem Pull Request"
+            return state.prOpen || state.hasBranch ? null : "A mesa não tem um Pull Request aberto"
         case "changes_requested":
             if (state.kind === "plugin") return "Mesa de plugin não tem Pull Request"
             return state.prOpen ? null : "A mesa não tem um Pull Request aberto"
@@ -475,13 +482,14 @@ export interface ManualStageOption {
 }
 
 /** Etapas que podem ser definidas na mesa, com a disponibilidade de cada uma (tela e `get_workbench` do Opex). */
-export function manualStageOptions(workbench: { stage: WorkbenchStage; plans: unknown[]; previewUrl: string | null; pr: { state: string } | null; deletionRequestedAt: unknown; kind?: WorkbenchKind }): ManualStageOption[] {
+export function manualStageOptions(workbench: { stage: WorkbenchStage; plans: unknown[]; previewUrl: string | null; pr: { state: string } | null; branch?: string | null; deletionRequestedAt: unknown; kind?: WorkbenchKind }): ManualStageOption[] {
     const state: ManualStageState = {
         kind: workbench.kind ?? "repo",
         stage: workbench.stage,
         hasPlan: workbench.plans.length > 0,
         hasPreview: Boolean(workbench.previewUrl),
         prOpen: workbench.pr?.state === "open",
+        hasBranch: Boolean(workbench.branch),
         deleting: Boolean(workbench.deletionRequestedAt),
     }
     return MANUAL_STAGES.map((stage) => {

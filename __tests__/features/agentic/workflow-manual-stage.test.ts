@@ -27,7 +27,10 @@ const mocks = vi.hoisted(() => ({
   deleteSession: vi.fn(async () => true),
   sessionDirectory: '/home/u/app',
   move: vi.fn(async () => undefined),
+  githubRequest: vi.fn(),
 }))
+
+vi.mock('@/features/github/client', async (importOriginal) => ({ ...((await importOriginal()) as object), githubRequest: mocks.githubRequest }))
 
 // Métricas dos agentes (OPE-122): o registro dos fatos é mockado (sem banco nem consulta real).
 vi.mock('@/features/agent-metrics/server/record', () => ({ recordWorkbenchEvent: vi.fn(async () => undefined), recordPrReviewReplanned: vi.fn(async () => undefined), recordAgentEvent: vi.fn(), recordAgentRun: vi.fn() }))
@@ -227,6 +230,31 @@ describe('transições inválidas', () => {
     const wb = await createWorkbench()
     await expect(setWorkbenchStage(wb._id, { stage: 'pr_open', reason: 'Acompanhar' })).rejects.toMatchObject({ status: 409, message: 'A mesa não tem um Pull Request aberto' })
     expect(mocks.recordAudit).not.toHaveBeenCalled()
+  })
+
+  it('PR aberto sem PR registrado vincula o PR aberto da branch no GitHub e move a tarefa', async () => {
+    const config = centralConfig()
+    mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: { ...config, columns: { ...config.columns, onPr: 'review' } } })
+    mocks.githubRequest.mockResolvedValue([{ number: 424, html_url: 'https://github.com/org/app/pull/424' }])
+    const wb = await createWorkbench({ stage: 'building', runState: 'interrupted', branch: 'feat/ope-88-bug' })
+    await setWorkbenchStage(wb._id, { stage: 'pr_open', reason: 'O agente abriu o PR' })
+    expect(mocks.githubRequest).toHaveBeenCalledWith('/repos/org/app/pulls?state=open&per_page=5&head=' + encodeURIComponent('org:feat/ope-88-bug'))
+    expect(model.docs[0]).toMatchObject({ stage: 'pr_open', runState: 'idle', pr: { number: 424, url: 'https://github.com/org/app/pull/424', state: 'open' } })
+    expect(mocks.moveTask).toHaveBeenCalledWith('t1', { targetColumn: 'review' }, 'local')
+  })
+
+  it('PR aberto sem PR aberto da branch no GitHub é recusado sem mexer na mesa', async () => {
+    mocks.githubRequest.mockResolvedValue([])
+    const wb = await createWorkbench({ stage: 'building', runState: 'interrupted', branch: 'feat/ope-88-bug' })
+    await expect(setWorkbenchStage(wb._id, { stage: 'pr_open', reason: 'Acompanhar' })).rejects.toMatchObject({ status: 409, message: 'Nenhum Pull Request aberto da branch feat/ope-88-bug no GitHub' })
+    expect(model.docs[0]).toMatchObject({ stage: 'building', runState: 'interrupted' })
+    expect(mocks.recordAudit).not.toHaveBeenCalled()
+  })
+
+  it('Tentar novamente no build com a prévia desligada publica no PR em vez de subir a prévia', async () => {
+    const wb = await createWorkbench({ stage: 'building', runState: 'interrupted', agenticFlow: 'auto_pr', branch: 'feat/ope-88-bug', lastPrompt: { stage: 'building', text: 'docker compose up' } })
+    await retry(wb._id)
+    expect(model.docs[0]).toMatchObject({ lastStage: 'opening_pr' })
   })
 
   it('recusa a mesa em exclusão', async () => {

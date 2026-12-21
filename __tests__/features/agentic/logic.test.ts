@@ -17,6 +17,9 @@ describe('definir etapa da mesa (manualStageBlock)', () => {
     expect(manualStageBlock('preview', state())).toBe('A mesa não tem uma prévia publicada')
     expect(manualStageBlock('preview', state({ hasPreview: true }))).toBeNull()
     expect(manualStageBlock('pr_open', state())).toBe('A mesa não tem um Pull Request aberto')
+    // Com branch, "PR aberto" pode vincular o PR aberto da branch (o servidor confere no GitHub).
+    expect(manualStageBlock('pr_open', state({ hasBranch: true }))).toBeNull()
+    expect(manualStageBlock('changes_requested', state({ hasBranch: true }))).toBe('A mesa não tem um Pull Request aberto')
     expect(manualStageBlock('changes_requested', state({ prOpen: true }))).toBeNull()
   })
 
