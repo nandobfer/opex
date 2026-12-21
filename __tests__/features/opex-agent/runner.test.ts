@@ -108,6 +108,7 @@ const settings = {
   disabledTools: [],
   files: { maxPerMessage: 5, maxSizeMb: 10 },
   confirmationOverrides: {},
+  toolLoading: 'full' as 'full' | 'dynamic',
 }
 vi.mock('@/features/ai/server/agent-memory-context', async () =>
   (await import('../../helpers/memory-context')).memoryContextModule({ 'agentes/opex/global': ['Regra global'], 'agentes/opex/dono': ['Regra do dono'], 'agentes/opex/cliente': ['Regra do cliente'] }),
@@ -135,7 +136,7 @@ vi.mock('@/features/opex-agent/server/client-tools/registry', () => ({
   findOpexClientServerTool: (name: string) => (name === fakeTool.name ? fakeTool : undefined),
 }))
 const mcpTool = { name: 'mcp_gh_search', group: 'mcp', label: 'GitHub · search', risk: 'read', description: '[MCP GitHub] Busca', mcpServerId: 'm1', input: { parse: (value: unknown) => value, safeParse: (value: unknown) => ({ success: true, data: value }) }, execute: async () => 'ok' }
-vi.mock('@/features/opex-agent/server/mcp/tools', () => ({ loadMcpTools: mocks.loadMcpTools }))
+vi.mock('@/features/opex-agent/server/mcp/tools', () => ({ loadMcpTools: mocks.loadMcpTools, loadMcpToolsLazy: mocks.loadMcpTools }))
 const skillTool = { name: 'load_opex_skill', group: 'opex-skills', label: 'Carregar skill', risk: 'read', description: 'Carrega', input: { parse: (value: unknown) => value, safeParse: (value: unknown) => ({ success: true, data: value }) }, execute: async () => ({ available: true }) }
 vi.mock('@/features/opex-agent/server/skills/turn', () => ({ ownerSkillsForTurn: mocks.ownerSkillsForTurn }))
 // Prévias de plugin com que cada turno do dono resolveu o catálogo (OPE-172).
@@ -150,6 +151,9 @@ vi.mock('@/features/opex-agent/server/tools/registry', () => ({
 }))
 
 import { instructionsFor, queueFollowUp, sendJobMessage, sendMessage } from '@/features/opex-agent/server/runner'
+
+/** Na Anthropic, as instruções vão como mensagem de sistema com a marcação do cache (OPE-267). */
+const textOf = (instructions: unknown): string => (typeof instructions === 'string' ? instructions : (instructions as { content: string }).content)
 import { isTurnActive, subscribeSession } from '@/features/opex-agent/server/hub'
 import type { OpexStreamLine } from '@/features/opex-agent/types'
 
@@ -243,6 +247,121 @@ beforeEach(() => {
   for (const model of [sessions(), messages(), store.files as Model]) model.docs.splice(0)
 })
 
+describe('OPE-267: revisão', () => {
+  type CacheMessage = { role: string; content: unknown; providerOptions?: { anthropic?: { cacheControl?: unknown } } }
+  const cacheOf = (message: unknown) => (message as CacheMessage).providerOptions?.anthropic?.cacheControl
+
+  it('F10: na Anthropic, instruções e última mensagem de cada etapa levam o cacheControl; nas outras, nenhuma marca', async () => {
+    mocks.parts = [{ type: 'text-delta', id: 'x', text: 'Oi' }, { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }]
+    await runTurn(await newSession(), 'Olá')
+    const options = mocks.streamText.mock.calls[0]![0] as { instructions: unknown; prepareStep?: (step: { messages: unknown[] }) => { messages: unknown[] } }
+    expect(cacheOf(options.instructions)).toEqual({ type: 'ephemeral' })
+    const step1 = [{ role: 'user', content: 'a' }]
+    const step2 = [...step1, { role: 'assistant', content: 'b' }, { role: 'tool', content: [] }]
+    const marked1 = options.prepareStep!({ messages: step1 }).messages
+    const marked2 = options.prepareStep!({ messages: step2 }).messages
+    expect(cacheOf(marked1.at(-1))).toEqual({ type: 'ephemeral' })
+    expect(cacheOf(marked2.at(-1))).toEqual({ type: 'ephemeral' })
+    expect(marked2.slice(0, -1).map(cacheOf)).toEqual([undefined, undefined])
+    // A marca é só do envio: as mensagens da etapa não são alteradas.
+    expect(cacheOf(step2.at(-1))).toBeUndefined()
+
+    settings.main.provider = 'openai'
+    try {
+      mocks.streamText.mockClear()
+      await runTurn(await newSession(), 'Olá')
+      const other = mocks.streamText.mock.calls[0]![0] as { instructions: unknown; prepareStep?: unknown }
+      expect(typeof other.instructions).toBe('string')
+      expect(other.prepareStep).toBeUndefined()
+    } finally {
+      settings.main.provider = 'anthropic'
+    }
+  })
+
+  it('F4: pela proxy, o card ao vivo e o gravado nascem com o nome e o grupo da ferramenta real', async () => {
+    settings.toolLoading = 'dynamic'
+    try {
+      const sessionId = await newSession()
+      const proxyInput = { nome: 'list_tasks', entrada: { search: 'crm' } }
+      mocks.parts = [
+        { type: 'tool-input-start', id: 'p1', toolName: 'ferramenta_executar' },
+        { type: 'tool-call', toolCallId: 'p1', toolName: 'ferramenta_executar', input: proxyInput },
+        { type: 'tool-result', toolCallId: 'p1', toolName: 'ferramenta_executar', output: { total: 1 } },
+        { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+      ]
+      mocks.responseMessages = [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'p1', toolName: 'ferramenta_executar', input: proxyInput }] }]
+      const lines = await runTurn(sessionId, 'Tarefas do CRM')
+      expect(lines.find((line) => line.type === 'turn-end')).not.toMatchObject({ error: expect.anything() })
+      const starts = lines.filter((line) => line.type === 'tool-start')
+      expect(starts).toEqual([expect.objectContaining({ id: 'p1', name: 'list_tasks', group: 'tasks', label: 'Listar tarefas' })])
+      const assistant = messages().docs.find((doc) => doc.role === 'assistant')!
+      expect((assistant.parts as Doc[])[0]).toMatchObject({ type: 'tool', id: 'p1', name: 'list_tasks', group: 'tasks' })
+    } finally {
+      settings.toolLoading = 'full'
+    }
+  })
+
+  it('F1 (rodada 2): envelope da proxy sem nome — a entrada, o erro da SDK e o resultado de erro gravado não expõem a senha', async () => {
+    settings.toolLoading = 'dynamic'
+    try {
+      const sessionId = await newSession()
+      const envelope = { entrada: { senha: 'segredo-123' } }
+      const sdkError = new Error(`Invalid input for tool ferramenta_executar: ${JSON.stringify(envelope)}`)
+      mocks.parts = [
+        { type: 'tool-input-start', id: 'e1', toolName: 'ferramenta_executar' },
+        { type: 'tool-call', toolCallId: 'e1', toolName: 'ferramenta_executar', input: envelope },
+        { type: 'tool-error', toolCallId: 'e1', toolName: 'ferramenta_executar', input: envelope, error: sdkError },
+        { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+      ]
+      mocks.responseMessages = [
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'e1', toolName: 'ferramenta_executar', input: envelope }] },
+        { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'e1', toolName: 'ferramenta_executar', output: { type: 'error-text', value: sdkError.message } }] },
+      ]
+      const lines = await runTurn(sessionId, 'Troque a senha')
+      expect(JSON.stringify(lines)).not.toContain('segredo-123')
+      expect(lines.find((line) => line.type === 'tool-input')).toMatchObject({ input: '{}' })
+      expect(JSON.stringify(messages().docs)).not.toContain('segredo-123')
+    } finally {
+      settings.toolLoading = 'full'
+    }
+  })
+
+  it('F13 (rodada 3): erro da execução da ferramenta real pela proxy mantém o motivo no card e no histórico; o do envelope vira texto fixo', async () => {
+    settings.toolLoading = 'dynamic'
+    try {
+      const reason = 'O MCP pede que o dono refaça a autorização OAuth.'
+      const proxyInput = { nome: 'list_tasks', entrada: { search: 'crm' } }
+      // A ferramenta real chegou a executar (passou pelo `execute` da proxy) e falhou.
+      type Tools = { tools: Record<string, { execute: (input: unknown, o: { toolCallId: string }) => Promise<unknown> }> }
+      mocks.parts = [
+        async (options: Tools) => {
+          await options.tools.ferramenta_executar!.execute(proxyInput, { toolCallId: 'x1' }).catch(() => undefined)
+          return { type: 'tool-input-start', id: 'x1', toolName: 'ferramenta_executar' }
+        },
+        { type: 'tool-call', toolCallId: 'x1', toolName: 'ferramenta_executar', input: proxyInput },
+        { type: 'tool-error', toolCallId: 'x1', toolName: 'ferramenta_executar', input: proxyInput, error: new Error(reason) },
+        { type: 'tool-input-start', id: 'x2', toolName: 'ferramenta_executar' },
+        { type: 'tool-call', toolCallId: 'x2', toolName: 'ferramenta_executar', input: { entrada: {} } },
+        { type: 'tool-error', toolCallId: 'x2', toolName: 'ferramenta_executar', input: { entrada: {} }, error: Object.assign(new Error('Invalid input: {"entrada":{}}'), { name: 'AI_InvalidToolInputError' }) },
+        { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+      ]
+      mocks.responseMessages = [
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'x1', toolName: 'ferramenta_executar', input: proxyInput }, { type: 'tool-call', toolCallId: 'x2', toolName: 'ferramenta_executar', input: { entrada: {} } }] },
+        { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'x1', toolName: 'ferramenta_executar', output: { type: 'error-text', value: reason } }, { type: 'tool-result', toolCallId: 'x2', toolName: 'ferramenta_executar', output: { type: 'error-text', value: 'Invalid input: {"entrada":{}}' } }] },
+      ]
+      const lines = await runTurn(await newSession(), 'Tarefas')
+      const ends = lines.filter((line) => line.type === 'tool-end') as { id: string; error?: string }[]
+      expect(ends.find((line) => line.id === 'x1')!.error).toBe(reason)
+      expect(ends.find((line) => line.id === 'x2')!.error).not.toContain('Invalid input')
+      const saved = JSON.stringify(messages().docs)
+      expect(saved).toContain('refaça a autorização OAuth')
+      expect(saved).not.toContain('Invalid input')
+    } finally {
+      settings.toolLoading = 'full'
+    }
+  })
+})
+
 describe('runner do Agente Opex', () => {
   it('roda o turno: texto e ferramenta ao vivo, grava a resposta com o histórico da AI SDK e mede o consumo', async () => {
     const sessionId = await newSession()
@@ -260,17 +379,17 @@ describe('runner do Agente Opex', () => {
     expect(lines.map((line) => line.type)).toEqual(['turn-start', 'tool-start', 'tool-input', 'tool-end', 'text-delta', 'text-delta', 'turn-end'])
     const options = mocks.streamText.mock.calls[0]![0] as { messages: unknown[]; instructions: string; tools: Record<string, unknown> }
     expect(options.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'Quais tarefas do CRM?' }, { type: 'text', text: '(Contexto do turno: agora é segunda (America/Sao_Paulo; 2026-10-19T12:00:00.000Z).)' }] }])
-    expect(options.instructions).toContain('Seja útil')
+    expect(textOf(options.instructions)).toContain('Seja útil')
     // OPE-153: skills ligadas no contexto (nome + descrição) e a ferramenta do turno para carregar o corpo.
-    expect(options.instructions).toContain('## Skills disponíveis')
-    expect(options.instructions).toContain('- revisar-pr: Use ao revisar PR')
+    expect(textOf(options.instructions)).toContain('## Skills disponíveis')
+    expect(textOf(options.instructions)).toContain('- revisar-pr: Use ao revisar PR')
     expect(Object.keys(options.tools)).toContain('load_opex_skill')
-    expect(options.instructions).not.toContain('America/Sao_Paulo')
+    expect(textOf(options.instructions)).not.toContain('America/Sao_Paulo')
     // Memórias do dono: globais + do dono, nunca as do cliente.
-    expect(options.instructions).toContain('## Memórias e instruções permanentes')
-    expect(options.instructions).toContain('- Regra global')
-    expect(options.instructions).toContain('- Regra do dono')
-    expect(options.instructions).not.toContain('Regra do cliente')
+    expect(textOf(options.instructions)).toContain('## Memórias e instruções permanentes')
+    expect(textOf(options.instructions)).toContain('- Regra global')
+    expect(textOf(options.instructions)).toContain('- Regra do dono')
+    expect(textOf(options.instructions)).not.toContain('Regra do cliente')
     expect(Object.keys(options.tools)).toEqual(['list_tasks', 'get_hints', 'get_memory', 'search_memories', 'load_opex_skill'])
 
     const assistant = messages().docs.find((doc) => doc.role === 'assistant')!
@@ -346,8 +465,9 @@ describe('runner do Agente Opex', () => {
     mocks.refreshSessionTitle.mockClear()
     await runTurn(sessionId, 'Tudo bem?')
     const options = mocks.streamText.mock.calls[1]![0] as { messages: unknown[] }
+    // OPE-267 (D9): o pedido volta exatamente como foi enviado, com o contexto do turno dele (prefixo estável do cache).
     expect(options.messages).toEqual([
-      { role: 'user', content: 'Olá' },
+      { role: 'user', content: [{ type: 'text', text: 'Olá' }, { type: 'text', text: '(Contexto do turno: agora é segunda (America/Sao_Paulo; 2026-10-19T12:00:00.000Z).)' }] },
       { role: 'assistant', content: 'Oi!' },
       { role: 'user', content: [{ type: 'text', text: 'Tudo bem?' }, { type: 'text', text: '(Contexto do turno: agora é segunda (America/Sao_Paulo; 2026-10-19T12:00:00.000Z).)' }] },
     ])
@@ -366,7 +486,7 @@ describe('runner do Agente Opex', () => {
     mocks.refreshSessionTitle.mockClear()
     await runTurn(sessionId, 'Mais detalhes')
     const [first, second] = mocks.streamText.mock.calls.map((call) => call[0] as { messages: unknown[]; instructions: string })
-    expect(second!.instructions).toBe(first!.instructions)
+    expect(second!.instructions).toEqual(first!.instructions)
     expect(JSON.stringify(second!.messages)).not.toContain('reasoning')
     expect(second!.messages.slice(1, 4)).toEqual([
       { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 't1', toolName: 'list_tasks', input: {} }] },
@@ -482,16 +602,16 @@ describe('runner no portal do cliente', () => {
     expect(mocks.assertClientEnabled).toHaveBeenCalledWith(clientActor)
     expect(mocks.enabledNames).toHaveBeenCalledWith(clientActor)
     const options = mocks.streamText.mock.calls[0]![0] as { instructions: string; tools: Record<string, unknown> }
-    expect(options.instructions).toContain('portal do cliente')
+    expect(textOf(options.instructions)).toContain('portal do cliente')
     // OPE-153 (D4): o portal não recebe skills.
     expect(mocks.ownerSkillsForTurn).not.toHaveBeenCalled()
-    expect(options.instructions).not.toContain('Skills disponíveis')
+    expect(textOf(options.instructions)).not.toContain('Skills disponíveis')
     expect(Object.keys(options.tools)).not.toContain('load_opex_skill')
-    expect(options.instructions).toContain('ACME')
+    expect(textOf(options.instructions)).toContain('ACME')
     // Memórias do portal: globais + do cliente, nunca as do dono.
-    expect(options.instructions).toContain('- Regra global')
-    expect(options.instructions).toContain('- Regra do cliente')
-    expect(options.instructions).not.toContain('Regra do dono')
+    expect(textOf(options.instructions)).toContain('- Regra global')
+    expect(textOf(options.instructions)).toContain('- Regra do cliente')
+    expect(textOf(options.instructions)).not.toContain('Regra do dono')
     expect(options.tools).toHaveProperty('list_tasks')
     await vi.waitFor(() => expect(mocks.refreshSessionTitle).toHaveBeenCalled())
     expect(mocks.recordAiConsumption).toHaveBeenCalledWith(expect.objectContaining({ origin: 'opex-client-agent' }))
@@ -622,7 +742,7 @@ describe('conversa com um agente rotineiro (OPE-160)', () => {
 
     expect(mocks.routineModel).toHaveBeenCalledWith(ROUTINE_SCOPE)
     const options = mocks.streamText.mock.calls[0]![0] as { messages: unknown[]; instructions: string; tools: Record<string, unknown> }
-    expect(options.instructions).toBe('SÓ AS MEMÓRIAS DO ROTINEIRO')
+    expect(textOf(options.instructions)).toBe('SÓ AS MEMÓRIAS DO ROTINEIRO')
     expect(options.messages).toEqual([{ role: 'user', content: 'Olá, agente' }])
     expect(Object.keys(options.tools)).toEqual(['list_tasks', 'remember'])
     // Nada do Agente Opex: nem MCPs dele, nem memórias, nem skills ligadas.

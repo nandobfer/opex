@@ -159,8 +159,9 @@ export async function routineMemoryChannels(
     warn: (message: string) => void,
     onCheckFailed: (error: unknown) => void,
     ns: ChannelNamespace,
-): Promise<{ channels: string[]; memoryChannels: string[] }> {
+): Promise<{ channels: string[]; memoryChannels: string[]; verified: boolean }> {
     const subscribed = [...baseRoutineChannels(agent.slug, ns), ...(agent.provisioning?.extras ?? []).map((item) => item.channel)]
+    let verified = true
     const channels = await activeRoutineChannels(subscribed, target).then(
         ({ active, archived }) => {
             if (archived.length) warn(`Canal arquivado no Engramind, fora desta execução: ${archived.join(", ")}. Restaure-o na rede ou use "Reprovisionar".`)
@@ -168,9 +169,11 @@ export async function routineMemoryChannels(
         },
         (error: unknown) => {
             onCheckFailed(error)
+            verified = false
             return subscribed
         },
     )
     const own = routineChannelOf(agent.slug, ns)
-    return { channels, memoryChannels: [own, ...channels.filter((channel) => channel !== own)] }
+    // `verified: false` = a lista é a reserva dos assinados (os arquivados não foram conferidos).
+    return { channels, memoryChannels: [own, ...channels.filter((channel) => channel !== own)], verified }
 }

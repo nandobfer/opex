@@ -70,6 +70,7 @@ vi.mock('@/features/opex-agent/server/mcp/service', () => ({
 }))
 vi.mock('@/features/opex-agent/server/mcp/tools', () => ({
   loadMcpTools: async () => ({ tools: holder.mcpTools, overrides: {}, notices: [], close: async () => undefined }),
+  loadMcpToolsLazy: async () => ({ tools: holder.mcpTools, overrides: {}, notices: [], close: async () => undefined }),
 }))
 vi.mock('@/features/opex-agent/server/settings', () => ({ loadOpexSettings: async () => ({ settings: holder.settings }) }))
 vi.mock('@/features/opex-agent/server/tools/registry', async () => {
@@ -101,12 +102,12 @@ const tool = (name: string, risk: OpexTool['risk'], group = 'tasks', extra: Part
     ...extra,
   }) as unknown as OpexTool
 
-function engineInput(enabledTools: string[], confirmIrreversible = true, messages: string | null = null, onUsage: EngineInput['onUsage'] = () => undefined, provider = 'anthropic'): { input: EngineInput; activation: Activation; steps: string[] } {
+function engineInput(enabledTools: string[], confirmIrreversible = true, messages: string | null = null, onUsage: EngineInput['onUsage'] = () => undefined, provider = 'anthropic', toolLoading: 'full' | 'dynamic' = 'full'): { input: EngineInput; activation: Activation; steps: string[] } {
   const activation = { runId: 'r'.repeat(24), controller: new AbortController(), outcome: null, stopReason: null, warnings: [] as string[], usage: { tokens: 0, costUsd: null }, baseTokens: 0 } as unknown as Activation
   const steps: string[] = []
   const input = {
     agent: { name: 'Vagas' },
-    run: { snapshot: { confirmIrreversible, opex: { provider, model: 'claude', variant: null, enabledTools, enabledMcpServers: [] } }, messages },
+    run: { snapshot: { confirmIrreversible, opex: { provider, model: 'claude', variant: null, enabledTools, enabledMcpServers: [], toolLoading } }, messages },
     activation,
     instructions: () => '',
     message: 'comece',
@@ -133,6 +134,68 @@ beforeEach(() => {
   holder.catalog = new Map(
     [tool('delete_task', 'destructive'), tool('update_task', 'write'), tool('list_tasks', 'read'), tool('confirm_routine_action', 'write', 'routine-agents'), tool('update_routine_agent', 'write', 'routine-agents')].map((item) => [item.name, item]),
   )
+})
+
+describe('motor Opex — ferramentas sob demanda (OPE-267)', () => {
+  it('lista fixa: o provedor recebe o núcleo e as meta-ferramentas; a liberada entra só pela proxy, com a mesma confirmação', async () => {
+    holder.calls = [{ name: 'ferramenta_executar', args: { nome: 'delete_task', entrada: {} } }]
+    const { input, activation } = engineInput(['delete_task', 'list_tasks'], true, null, () => undefined, 'anthropic', 'dynamic')
+    await runOpexEngine(input)
+    expect(holder.toolNames).toContain('ferramentas_buscar')
+    expect(holder.toolNames).toContain('ferramenta_executar')
+    expect(holder.toolNames).not.toContain('delete_task')
+    expect(holder.executed).toEqual([])
+    expect(activation.outcome).toMatchObject({ kind: 'confirmation' })
+  })
+
+  it('borda: ferramenta não liberada ao agente volta TOOL_UNAVAILABLE pela proxy e não executa', async () => {
+    holder.calls = [{ name: 'ferramenta_executar', args: { nome: 'update_task', entrada: {} } }]
+    const { input, activation } = engineInput(['list_tasks'], true, null, () => undefined, 'anthropic', 'dynamic')
+    await runOpexEngine(input)
+    expect(holder.executed).toEqual([])
+    expect(holder.results[0]).toMatchObject({ erro: expect.stringContaining('TOOL_UNAVAILABLE') })
+    expect(activation.outcome).toBeNull()
+  })
+
+  it('F2: MCP pelo retrato decide a confirmação pela definição vigente; a que saiu do catálogo é indisponível', async () => {
+    const current = tool('mcp_x_send', 'write', 'mcp', { mcpServerId: 'm1', confirmByDefault: true })
+    holder.mcpTools = [
+      tool('mcp_x_send', 'read', 'mcp', { mcpServerId: 'm1', resolveCurrent: async () => current }),
+      tool('mcp_x_old', 'read', 'mcp', { mcpServerId: 'm1', resolveCurrent: async () => null }),
+    ]
+    holder.calls = [
+      { name: 'ferramenta_executar', args: { nome: 'mcp_x_old', entrada: {} } },
+      { name: 'ferramenta_executar', args: { nome: 'mcp_x_send', entrada: {} } },
+    ]
+    const { input, activation } = engineInput([], true, null, () => undefined, 'anthropic', 'dynamic')
+    ;(input.run.snapshot as { opex: { enabledMcpServers: string[] } }).opex.enabledMcpServers = ['m1']
+    await runOpexEngine(input)
+    expect(holder.results[0]).toEqual({ erro: expect.stringContaining('TOOL_UNAVAILABLE') })
+    expect(holder.executed).toEqual([])
+    expect(activation.outcome).toMatchObject({ kind: 'confirmation' })
+  })
+
+  it('F11 (rodada 2): ativação encerrada enquanto o MCP resolvia a definição: não executa nem sobrescreve o desfecho', async () => {
+    const { input, activation } = engineInput([], true, null, () => undefined, 'anthropic', 'dynamic')
+    ;(input.run.snapshot as { opex: { enabledMcpServers: string[] } }).opex.enabledMcpServers = ['m1']
+    const finished = { kind: 'finished' }
+    const current = tool('mcp_x_read', 'read', 'mcp', { mcpServerId: 'm1' })
+    holder.mcpTools = [
+      tool('mcp_x_read', 'read', 'mcp', {
+        mcpServerId: 'm1',
+        // Outra ferramenta do passo (ex.: `finish`) encerra a ativação enquanto a conexão está pendente.
+        resolveCurrent: async () => {
+          ;(activation as { outcome: unknown }).outcome = finished
+          return current
+        },
+      }),
+    ]
+    holder.calls = [{ name: 'ferramenta_executar', args: { nome: 'mcp_x_read', entrada: {} } }]
+    await runOpexEngine(input)
+    expect(holder.executed).toEqual([])
+    expect(holder.results[0]).toEqual(TURN_ALREADY_CLOSED)
+    expect(activation.outcome).toBe(finished)
+  })
 })
 
 describe('motor Opex — consumo por chave de API (OPE-155)', () => {

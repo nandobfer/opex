@@ -95,7 +95,8 @@ describe('cloneRoutineAgent (OPE-252)', () => {
     const source = seedSource()
     const clone = await cloneRoutineAgent(String(source._id), { name: 'Garimpeiro 2' }, 'local')
     expect(clone).toMatchObject({ name: 'Garimpeiro 2', slug: 'garimpeiro-2', status: 'paused', objective: 'Garimpar vagas', instructions: '# Regras', engine: 'opencode', confirmIrreversible: false })
-    expect(clone.opex).toEqual(source.opex)
+    // OPE-267: agente salvo antes do campo ganha a entrega padrão (sob demanda).
+    expect(clone.opex).toEqual({ ...source.opex, toolLoading: 'dynamic' })
     expect(clone.opencode).toEqual(source.opencode)
     expect(clone.limits).toEqual(source.limits)
     expect(clone.triggers).toEqual([

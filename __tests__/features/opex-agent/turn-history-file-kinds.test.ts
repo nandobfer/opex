@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({ resolve: vi.fn(), goInputs: vi.fn(), ccInputs: vi.fn() }))
 
 vi.mock('@/lib/db/models/Opex', () => ({
+  OpexSession: { findById: () => ({ select: () => ({ lean: async () => null }) }), updateOne: async () => ({}) },
   OpexMessage: { find: () => ({ sort: () => ({ select: () => ({ lean: async () => [{ role: 'user', modelMessages: JSON.stringify([{ role: 'user', content: 'oi' }]) }] }) }) }) },
 }))
 vi.mock('@/features/opex-agent/server/files', () => ({ resolveFileMarkers: mocks.resolve }))

@@ -14,6 +14,8 @@ import {
     type OpexToolMetaDto,
 } from "../../tool-tree"
 import { ToolConfirmMeta } from "./ToolConfirmMeta"
+import { AlwaysOnMetaTools, ToolLoadingField } from "./ToolLoadingField"
+import { DEFAULT_OPEX_TOOL_LOADING, type OpexToolLoading } from "../../dynamic-tools"
 
 interface ToolLeafMetaProps {
     meta: OpexToolMetaDto
@@ -52,7 +54,20 @@ export interface AgentToolFields extends FieldValues {
 const DEFAULT_DESCRIPTION =
     'O agente usa quantas ferramentas precisar, sem limite de chamadas. Desmarque as que ele não deve usar. Em cada ferramenta, "Pede confirmação" mostra Confirmar/Cancelar no chat antes de executar: vem ligado nas destrutivas (excluir, arquivar, parar, gravar integração, usuário/senha/token de cliente…) e desligado nas demais.'
 
-export function OpexToolsCard<T extends AgentToolFields>({ form, tools, description = DEFAULT_DESCRIPTION }: { form: UseFormReturn<T>; tools: readonly OpexToolMetaDto[]; description?: string }) {
+export function OpexToolsCard<T extends AgentToolFields>({
+    form,
+    tools,
+    description = DEFAULT_DESCRIPTION,
+    toolLoading = false,
+}: {
+    form: UseFormReturn<T>
+    tools: readonly OpexToolMetaDto[]
+    description?: string
+    /** Mostra "Entrega das ferramentas" (campo `toolLoading`, OPE-267) e o bloco das meta-ferramentas. */
+    toolLoading?: boolean
+}) {
+    const loadingName = "toolLoading" as FieldPath<T>
+    const loading = (useWatch({ control: form.control, name: loadingName }) as OpexToolLoading | undefined) ?? DEFAULT_OPEX_TOOL_LOADING
     const disabledName = "disabledTools" as FieldPath<T>
     const overridesName = "confirmationOverrides" as FieldPath<T>
     const disabledTools = useWatch({ control: form.control, name: disabledName }) as string[] | undefined
@@ -81,7 +96,13 @@ export function OpexToolsCard<T extends AgentToolFields>({ form, tools, descript
                 <CardTitle className="text-base">Ferramentas</CardTitle>
                 <CardDescription>{description}</CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-4">
+                {toolLoading && (
+                    <>
+                        <ToolLoadingField id="opex-tool-loading" value={loading} onChange={(value) => setField(loadingName, value)} />
+                        {loading === "dynamic" && <AlwaysOnMetaTools />}
+                    </>
+                )}
                 <CheckTree
                     tree={tree}
                     selected={selected}

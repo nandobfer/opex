@@ -56,6 +56,11 @@ export interface OpexToolDef<I = unknown> {
     input: ZodType<I>
     /** Esquema mostrado ao modelo quando difere de `input` (ex.: o JSON Schema de uma ferramenta de MCP). */
     modelInputSchema?: FlexibleSchema<unknown>
+    /**
+     * JSON Schema puro da entrada quando ela não vem do Zod (ferramentas de MCP): o que a busca das ferramentas sob
+     * demanda devolve ao modelo (OPE-267). Ausente nas do app (o esquema sai de `input` por `z.toJSONSchema`).
+     */
+    inputJsonSchema?: Record<string, unknown>
     /** Ferramenta vinda de um MCP cadastrado (revalidada antes de executar no portal). */
     mcpServerId?: string
     /**
@@ -63,6 +68,11 @@ export interface OpexToolDef<I = unknown> {
      * ferramenta pede confirmação, a chamada vai em modo `ask` e o desafio do servidor vira o card.
      */
     serverApproval?: boolean
+    /**
+     * Ferramenta de MCP montada pelo retrato (ferramentas sob demanda, OPE-267): devolve a definição VIGENTE no servidor
+     * (risco e anotações atuais), lida antes de decidir confirmação e aprovação; `null` quando ela saiu do catálogo.
+     */
+    resolveCurrent?: () => Promise<OpexTool | null>
     /**
      * Resultado com o envelope `arquivo` (OPE-222): no chat, vira cartão de arquivo e o modelo recebe a saída sem as
      * URLs assinadas (`chatFileResult`). Fora do chat (execuções dos rotineiros, MCP do dono) nada muda.

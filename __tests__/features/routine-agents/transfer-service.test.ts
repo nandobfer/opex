@@ -350,7 +350,8 @@ describe('importRoutineAgents (OPE-257)', () => {
     expect(result.created).toHaveLength(1)
     const created = await getRoutineAgent(result.created[0]!.id)
     expect(created).toMatchObject({ name: 'Garimpeiro 2', status: 'paused', engine: 'opex', confirmIrreversible: false, limits: source.limits, importedFrom: { name: 'Garimpeiro', manualWhilePaused: true }, missingSecrets: ['LINKEDIN_TOKEN'] })
-    expect(created.opex).toEqual(source.opex)
+    // OPE-267: agente salvo antes do campo ganha a entrega padrão (sob demanda).
+    expect(created.opex).toEqual({ ...source.opex, toolLoading: 'dynamic' })
     expect(created.triggers).toEqual([{ ...triggers[0], enabled: false }, { ...triggers[1], enabled: false }, triggers[2]])
     expect(created.provisioning).toMatchObject({ status: 'pending', extras: [] })
     expect(holder.startProvisioning).toHaveBeenCalledWith(created.id, 'create', 'local')

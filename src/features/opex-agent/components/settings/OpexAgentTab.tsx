@@ -23,6 +23,7 @@ import { OpexModelCard } from "./OpexModelCard"
 import { OpexFilesCard } from "./OpexFilesCard"
 import { OpexHostCard } from "./OpexHostCard"
 import { OpexToolsCard } from "./OpexToolsCard"
+import { OpexToolsCardSkeleton } from "./OpexToolsCardSkeleton"
 import { OpexMemoriesSection } from "./OpexMemoriesSection"
 import { OpexMcpSection } from "./mcp/OpexMcpSection"
 import { OpexSkillsSection } from "./skills/OpexSkillsSection"
@@ -59,7 +60,19 @@ export function OpexAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean
         return () => onDirtyChange(false)
     }, [dirty, onDirtyChange])
 
-    if (query.isLoading) return <Skeleton className="h-96 w-full" />
+    if (query.isLoading)
+        return (
+            <AgentSettingsTabs<OpexSection> tabs={SECTIONS} fallback="geral" label="Seções do Agente Opex">
+                {(section) => (section === "ferramentas" ? (
+                        <>
+                            <OpexToolsCardSkeleton />
+                            <Skeleton className="h-40 w-full" />
+                        </>
+                    ) : (
+                        <Skeleton className="h-96 w-full" />
+                    ))}
+            </AgentSettingsTabs>
+        )
     if (query.isError || !query.data) return <ErrorState title="Não foi possível carregar a configuração" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />
 
     const data = query.data
@@ -147,7 +160,7 @@ export function OpexAgentTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean
                     )}
                     {section === "ferramentas" && (
                         <>
-                            <OpexToolsCard form={form} tools={data.tools} />
+                            <OpexToolsCard form={form} tools={data.tools} toolLoading />
                             <OpexHostCard form={form} />
                             {footer(go)}
                         </>

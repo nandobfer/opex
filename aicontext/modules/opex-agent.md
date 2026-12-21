@@ -204,6 +204,67 @@ Página `/agente-opex` (categoria **Agentes** da sidebar, OPE-122): Visão geral
   popover não interrompe. Quem conecta no meio recebe o retrato (`snapshot`). Sessão "respondendo"
   sem turno vivo (servidor reiniciou) volta a erro com aviso.
 
+## Ferramentas sob demanda e cache de prompt (OPE-267)
+
+Padrão do assistente do Zaturno (ZC-91), com o núcleo genérico na lib
+(`@nandobfer/integracoes/modules/integrations/ia/ai/dynamic-tools/index` e `.../ia/ai/prompt-cache`, v0.28.0) e a ponte
+no Opex (`dynamic-tools.ts`, puro, e `server/dynamic-tools.ts`).
+
+- **Modo de entrega** (`toolLoading` nos ajustes do Agente Opex, Integrações › Agentes › Agente Opex › Ferramentas;
+  padrão `dynamic`): `dynamic` (Sob demanda) ou `full` (Todas, como antes). Vale para o dono, o portal e a conversa com
+  um rotineiro (que usa o modo do motor do agente).
+- **Lista fixa**: no modo sob demanda o provedor recebe sempre, na mesma ordem, o **núcleo** (grupos `context`, `docs` e
+  `files`, memória própria e skills) mais `ferramentas_buscar` e `ferramenta_executar`. As demais ferramentas permitidas no
+  turno (já filtradas pela política: desligadas pelo dono, catálogo do cliente, MCPs) formam o *pool*. As instruções
+  ganham o bloco do catálogo (grupos e MCPs em ordem fixa, com contagem).
+- **Busca** (`ferramentas_buscar`): `{ consulta, grupo? }` devolve até 6 ferramentas (nome, título, resumo, risco e
+  esquema de entrada) dentro de um orçamento de saída; `{ nome, parte? }` lê o esquema de uma ferramenta pelo nome (em
+  partes quando grande). Ferramenta fora do pool não aparece.
+- **Proxy** (`ferramenta_executar`): `{ nome, entrada }`. Nome desconhecido, desligado ou proibido volta
+  `TOOL_UNAVAILABLE` (mesmo texto para todos); entrada inválida volta `INVALID_INPUT` com os campos e o esquema, sem
+  executar. A chamada válida roda **pelo mesmo caminho da chamada nativa** (`runOpexTool` no chat, `runRoutineTool` no
+  motor): `authorize` do portal, confirmação, aprovação dos MCPs, arquivos do chat, auditoria e redact da ferramenta
+  real (o card, o histórico e a confirmação mostram a ferramenta real).
+- **Meta-ferramentas são infraestrutura**: ficam no bloco "Sempre ligadas" da aba Ferramentas (switch travado, com o
+  motivo), nunca pedem confirmação (a execução ignora ajuste gravado) e a API recusa desligar ou ligar a confirmação
+  delas com 400 `OPEX_TOOL_LOCKED`, sem gravar.
+- **Acesso e definição vigentes**: a busca, o esquema devolvido e o `INVALID_INPUT` só aparecem depois de revalidar o
+  acesso à ferramenta real (portal e conversa com rotineiro), conferido de novo depois da leitura do esquema (que pode
+  esperar o MCP) e logo antes de devolver; perdido no meio do turno, a busca não a mostra e a proxy responde
+  `TOOL_UNAVAILABLE`. Ferramenta de MCP montada pelo retrato tem risco, confirmação e aprovação decididos pela
+  definição atual do servidor (`resolveCurrent`) e, se saiu do catálogo, é `TOOL_UNAVAILABLE`.
+- **Entrada pela proxy**: o card ao vivo e o gravado nascem no `tool-call`, já com o nome e o grupo da ferramenta real;
+  a entrada passa pela máscara estrita (entrada que não valida no esquema real de uma ferramenta com `redact` não sai
+  no card, no NDJSON nem em `modelMessages`). Envelope da proxy sem `nome` válido: a entrada sai vazia (`{}`) e o erro
+  de validação do envelope (o que a SDK devolve sem chegar ao `execute`, que repete o valor recebido) vira um texto fixo,
+  ao vivo e no resultado de erro gravado; o erro da execução da ferramenta real (ex.: MCP pedindo nova autorização)
+  fica com o motivo original.
+- **MCPs sem conexão antecipada**: o retrato do servidor (`opex_mcp_servers.tools`) guarda também o `inputSchema` de
+  cada ferramenta (até 32 mil caracteres; acima disso o campo fica de fora). No modo sob demanda o pool vem do retrato e a
+  conexão só abre na primeira chamada (ou na busca, para ler o esquema que faltar no retrato antigo); uma conexão por
+  servidor no turno, fechada no fim.
+- **Prefixo estável (cache)**: a data/hora vai numa nota gravada na mensagem do usuário (`turnContext`) e volta igual
+  nos turnos seguintes; o corte do histórico tem histerese (`historyCut` na sessão: só anda quando o que vem depois
+  dele passa do orçamento, voltando a cerca de metade, com a cópia do resumo daquele momento e os resultados grandes
+  de ferramenta das mensagens antigas compactados — os da busca ficam); as memórias ficam congeladas na sessão
+  (`memorySnapshot`) e só são relidas no 1º turno, no corte ou depois de uma leitura que falhou (a leitura que falha
+  mantém o último bloco válido, com `ok: false` para reler no turno seguinte; vale também na conversa com rotineiro,
+  com os canais e o token do agente; ali o bloco vale só para a identidade e os canais que o geraram — canal
+  arquivado invalida o congelado e ele não serve de reserva; se a conferência dos canais falha, o congelado não é usado e
+  a leitura sai com `noCache` (`getAgentMemoryContext`: sem `If-None-Match` nem cache de reserva, só vale o bloco do
+  corpo de uma resposta válida), com aviso; o MCP de uma ferramenta precisa estar liberado no agente e habilitado no
+  cadastro de MCPs); um corte cuja fronteira não avança (um único turno acima do orçamento) não muda
+  o resumo nem o corte gravados; o raciocínio passado
+  só volta ao mesmo provedor que o gerou (nunca na Anthropic). Na **Anthropic** as instruções e a última mensagem de
+  cada etapa levam `cacheControl` efêmero (`cachedInstructions`/`markLastMessageForCache`, cópia só no envio, nunca
+  gravada).
+- **Métricas** (`server/turn-metrics.ts`, só números e hashes): cada resposta grava `toolStats` (modo, ferramentas
+  enviadas, buscas, execuções e inválidas, o que mudou no prompt desde o turno anterior pelo `promptState` da sessão e,
+  por etapa, duração, primeiro trecho, primeiro texto e tokens de entrada, cache lido/gravado, raciocínio e saída) e o
+  log Pino `[opex] métricas do turno`. Comparativo por modo: `npx tsx scripts/opex-tool-loading-report.ts [--days 7]`.
+- Os campos novos (`historyCut`, `memorySnapshot`, `promptState` na sessão; `turnContext`, `toolStats` na mensagem)
+  ficam fora dos DTOs. Mensagens anteriores à OPE-267 voltam sem nota de contexto (sem nota retroativa).
+
 ## Agente no portal do cliente (OPE-83)
 
 O mesmo painel/hooks do dono atende o portal. O **escopo** (`src/features/opex-agent/scope.ts`
@@ -1136,10 +1197,10 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
 ## Código
 
 - Módulos puros: `constants`, `schemas`, `types`, `files`, `history`, `live-message`, `title`, `watches` (observação de eventos),
-  `scope`, `client-tools` (catálogo do portal + `buildOpexClientToolTree`), `tool-tree` (árvore,
+  `scope`, `dynamic-tools` (ferramentas sob demanda, OPE-267), `client-tools` (catálogo do portal + `buildOpexClientToolTree`), `tool-tree` (árvore,
   confirmação por ferramenta e migração da configuração antiga), `repo-search` (busca nos snapshots), `host-terminal` (diretórios do terminal do host), `issue-readiness` e `issue-nodes` (entrega, veredito e ranking das issues), `mcp` (MCPs: schemas, nomes, risco e confirmação), `skills`, `skill-source` e `skill-form-schemas` (Skills).
 - `server/`: `sessions`, `settings`, `hub`, `runner`, `stream`, `titler`, `confirmations`, `watches` e `watch-events` (observação de eventos),
-  `tool-runtime`, `files`, `scope`, `client-config`, `repo-tar`, `repo-snapshot`, `host-shell`, `issue-graph`, `server/mcp/` (`connect`, `service`, `tools`), `server/skills/` (`service`, `github`, `size`, `unlink`, `turn`); `server/tools/` (um arquivo por grupo +
+  `tool-runtime`, `dynamic-tools` e `turn-metrics` (OPE-267), `files`, `scope`, `client-config`, `repo-tar`, `repo-snapshot`, `host-shell`, `issue-graph`, `server/mcp/` (`connect`, `service`, `tools`), `server/skills/` (`service`, `github`, `size`, `unlink`, `turn`); `server/tools/` (um arquivo por grupo +
   `define`, `helpers`, `json`, `registry`) e `server/client-tools/` (catálogo executável do portal
   + `registry`).
 - `hooks/`: `useOpexSettings` (+ `useOpexStatus`/`useOpexView`), `useOpexSessions`, `useOpexWatches`,
@@ -1159,7 +1220,9 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
 
 ## Testes
 
-`__tests__/features/opex-agent/`: `pure` (módulos puros, entrega de arquivos), `tools` (registro,
+`__tests__/features/opex-agent/`: `pure` (módulos puros, entrega de arquivos), `dynamic-tools` (lista fixa, busca, proxy
+pelo caminho nativo e meta-ferramentas travadas, OPE-267), `history-stable` (prefixo estável, corte com histerese e
+métricas do turno), `tools` (registro,
 riscos — inclui a varredura que garante `destructive` nas exclusões/arquivamentos/integração/
 credenciais —, redação de segredos e chamadas aos serviços), `runner`, `confirmations`, `files`
 (reserva/confirmação/limpeza com S3 mockado), `opex-ui` (componentes), `client-config` (padrão

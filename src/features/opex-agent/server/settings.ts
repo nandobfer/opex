@@ -6,6 +6,7 @@ import { getAiProvider } from "@nandobfer/integracoes/modules/integrations/ia/ai
 import { DomainError } from "@/lib/api/route"
 import { LEGACY_OPEX_INSTRUCTION_LINES, OPEX_CREATE_TASK_INSTRUCTION, OPEX_DOCS_INSTRUCTION, OPEX_FEATURE } from "../constants"
 import { normalizeHostDirectories } from "../host-terminal"
+import { lockedMetaToolsIn, OPEX_META_TOOL_LOCKED_REASON } from "../dynamic-tools"
 import { migrateLegacyToolSettings, type OpexToolMetaDto } from "../tool-tree"
 import { DEFAULT_OPEX_AGENT_SETTINGS, opexAgentSettingsSchema, type OpexAgentSettings, type OpexMainModel, type OpexTitleModel } from "../schemas"
 import type { OpexAgentSettingsDto } from "../types"
@@ -82,6 +83,9 @@ function normalizeTitle(title: OpexTitleModel): OpexTitleModel {
 
 export function normalizeOpexSettings(input: OpexAgentSettings, metas: readonly OpexToolMetaDto[] = []): OpexAgentSettings {
     const known = new Map(metas.map((tool) => [tool.name, tool]))
+    // Meta-ferramentas das ferramentas sob demanda (OPE-267): sempre ligadas e sem confirmação própria; nada é gravado.
+    const locked = lockedMetaToolsIn([...input.disabledTools, ...Object.keys(input.confirmationOverrides)])
+    if (locked.length) throw new DomainError(400, `${locked.join(", ")}: ${OPEX_META_TOOL_LOCKED_REASON}`, "OPEX_TOOL_LOCKED")
     if (metas.length) {
         // Ferramentas de plugin (OPE-172) podem estar descarregadas (plugin desligado): o ajuste fica guardado.
         const unknown = [...input.disabledTools, ...Object.keys(input.confirmationOverrides)].find((name) => !known.has(name) && !isPluginToolName(name))

@@ -27,10 +27,12 @@ vi.mock('@/features/routine-agents/server/shared', () => ({
   routineLog: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
 }))
 vi.mock('@/features/routine-agents/server/runs', () => ({ triggerRoutineRun: h.triggerRoutineRun }))
+const extra = vi.hoisted(() => ({ channels: [] as string[], verified: true, mcpEnabled: true, loadSchema: null as null | (() => Promise<unknown>) }))
 vi.mock('@/features/routine-agents/server/engramind', () => ({
   routineAgentTarget: async () => ({ baseUrl: 'http://engramind', token: 'tk_agent' }),
-  routineMemoryChannels: async (agent: { slug: string }) => ({ channels: ['opex', 'agentes/rotineiros/global', `agentes/rotineiros/${agent.slug}`], memoryChannels: [`agentes/rotineiros/${agent.slug}`, 'opex', 'agentes/rotineiros/global'] }),
+  routineMemoryChannels: async (agent: { slug: string }) => ({ channels: ['opex', 'agentes/rotineiros/global', `agentes/rotineiros/${agent.slug}`, ...extra.channels], memoryChannels: [`agentes/rotineiros/${agent.slug}`, 'opex', 'agentes/rotineiros/global'], verified: extra.verified }),
 }))
+vi.mock('@/features/opex-agent/server/mcp/service', () => ({ loadEnabledMcpServers: async (ids: string[]) => (extra.mcpEnabled ? ids.map((id) => ({ _id: id })) : []) }))
 vi.mock('@/features/engramind/server/memory-context', () => ({ getAgentMemoryContext: h.memoryContext }))
 vi.mock('@/features/opex-agent/server/settings', () => ({ loadOpexSettings: async () => ({ settings: h.settings }) }))
 vi.mock('@/features/opex-agent/server/tools/registry', () => ({
@@ -38,11 +40,27 @@ vi.mock('@/features/opex-agent/server/tools/registry', () => ({
   findOpexTool: (name: string) => (name === 'create_task' ? tool('create_task') : name === 'update_routine_agent' ? tool('update_routine_agent', 'routine-agents') : undefined),
   enabledOpexTools: (disabled: string[]) => [tool('create_task'), tool('http_request', 'http')].filter((item) => !disabled.includes(item.name)),
 }))
-vi.mock('@/features/routine-agents/server/engines/opex', () => ({ appToolsFor: h.appToolsFor, mcpToolsFor: h.mcpToolsFor }))
+vi.mock('@/features/routine-agents/server/engines/opex', () => ({ appToolsFor: h.appToolsFor, mcpToolsFor: h.mcpToolsFor, lazySchemaOf: () => (extra.loadSchema ? { loadSchema: extra.loadSchema } : {}), ROUTINE_CORE_DESCRIPTION: 'internas' }))
 vi.mock('@/features/opex-agent/server/skills/turn', () => ({
   routineSkillsForRun: async (selected: string[]) => ({ catalog: [{ name: 'revisar', description: 'Use ao revisar' }], tools: selected.length ? [tool('load_opex_skill', 'opex-skills')] : [], missing: [] }),
 }))
-vi.mock('@/features/opex-agent/server/turn-history', () => ({ loadSessionHistory: vi.fn(async () => [{ role: 'user', content: 'oi' }]) }))
+// Estado da sessão (memórias congeladas e hashes do prompt, OPE-267) em memória; `cutMoved` simula o corte do histórico.
+const session = vi.hoisted(() => ({ memorySnapshot: null as unknown, promptState: null as unknown, cutMoved: false }))
+vi.mock('@/features/opex-agent/server/turn-history', async () => {
+  const { promptChanges, promptStateOf } = await import('@/features/opex-agent/server/turn-metrics')
+  return {
+    loadTurnHistory: vi.fn(async () => ({ messages: [{ role: 'user', content: 'oi' }], cutMoved: session.cutMoved })),
+    loadPromptMemory: async () => ({ memorySnapshot: session.memorySnapshot, promptState: session.promptState }),
+    saveMemorySnapshot: async (_id: string, snapshot: unknown) => {
+      session.memorySnapshot = snapshot
+    },
+    recordPromptState: async (_id: string, previous: Parameters<typeof promptChanges>[0], parts: Parameters<typeof promptStateOf>[0]) => {
+      const next = promptStateOf(parts)
+      session.promptState = next
+      return promptChanges(previous, next)
+    },
+  }
+})
 vi.mock('@/features/opex-agent/server/sessions', () => ({ loadSession: async () => ({ summary: '' }) }))
 vi.mock('@/features/routine-agents/server/secrets', () => ({ loadRoutineSecretVault: async () => ({ list: () => h.secrets, value: () => undefined, markUsed: () => undefined }) }))
 vi.mock('@/features/engramind/server/client', () => ({ engramindCall: vi.fn() }))
@@ -65,7 +83,7 @@ const baseAgent = () => ({
   provisioning: { status: 'ok', extras: [] },
   engramindToken: { encrypted: true },
   confirmIrreversible: true,
-  opex: { provider: 'openai', model: 'gpt-x', variant: null, enabledTools: ['create_task', 'http_request'], enabledMcpServers: ['m1'], enabledSkills: ['revisar'] },
+  opex: { provider: 'openai', model: 'gpt-x', variant: null, enabledTools: ['create_task', 'http_request'], enabledMcpServers: ['m1'], enabledSkills: ['revisar'], toolLoading: 'full' },
   opencode: {},
   limits: { maxTokens: 10, maxActiveMinutes: 1, concurrency: 1 },
 })
@@ -80,6 +98,95 @@ beforeEach(() => {
   h.appToolsFor.mockImplementation(async (names: string[]) => names.map((name) => tool(name, name === 'http_request' ? 'http' : 'tasks')))
   h.mcpToolsFor.mockResolvedValue({ tools: [{ ...tool('mcp_gh_search', 'mcp'), mcpServerId: 'm1' }], overrides: {}, notices: [], close: h.mcpClose })
   h.needsConfirmation.mockReturnValue(true)
+  Object.assign(session, { memorySnapshot: null, promptState: null, cutMoved: false })
+  extra.channels = []
+  extra.verified = true
+  extra.mcpEnabled = true
+  extra.loadSchema = null
+})
+
+describe('OPE-267: memórias congeladas na conversa com o rotineiro (F6)', () => {
+  it('duas perguntas seguidas com focos diferentes: memórias lidas uma vez, instruções iguais e sem mudança registrada', async () => {
+    const first = await prepareRoutineChatTurn(input())
+    h.memoryContext.mockResolvedValue({ block: '## Memórias\n- Outro foco', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    const second = await prepareRoutineChatTurn({ ...input(), userText: 'Outra pergunta' })
+    expect(h.memoryContext).toHaveBeenCalledTimes(1)
+    expect(second.instructions).toBe(first.instructions)
+    expect(second.promptChanges).toMatchObject({ ferramentasMudaram: false, instrucoesMudaram: false })
+    // Canais e token do agente preservados; contexto do turno fora do histórico (`turnContext: false`).
+    expect(h.memoryContext).toHaveBeenCalledWith('rotineiro-vagas', ['opex', 'agentes/rotineiros/global', 'agentes/rotineiros/vagas'], expect.objectContaining({ target: { baseUrl: 'http://engramind', token: 'tk_agent' } }))
+    const { loadTurnHistory } = await import('@/features/opex-agent/server/turn-history')
+    expect(loadTurnHistory).toHaveBeenCalledWith('s1', '', 'openai', 'gpt-x', expect.objectContaining({ turnContext: false }))
+  })
+
+  it('borda: no corte do histórico relê com o foco novo; leitura que falha conserva o último bloco bom e avisa', async () => {
+    await prepareRoutineChatTurn(input())
+    session.cutMoved = true
+    h.memoryContext.mockResolvedValueOnce({ block: '', source: 'none', reason: 'timeout', counts: { full: 0, titles: 0, overflow: 0 } })
+    const failed = await prepareRoutineChatTurn({ ...input(), userText: 'Depois do corte' })
+    expect(failed.instructions).toContain('- Lembre do catálogo')
+    expect(failed.notices.join(' ')).toMatch(/última leitura/)
+    session.cutMoved = false
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Relidas', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    const retried = await prepareRoutineChatTurn({ ...input(), userText: 'De novo' })
+    expect(h.memoryContext).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ focus: 'De novo' }))
+    expect(retried.instructions).toContain('- Relidas')
+  })
+
+  it('F12 (rodada 2): canal extra arquivado entre dois turnos invalida o bloco congelado, inclusive como reserva', async () => {
+    extra.channels = ['clientes/acme']
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Segredo do canal acme', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    expect((await prepareRoutineChatTurn(input())).instructions).toContain('Segredo do canal acme')
+    // Arquivado: sem corte, o bloco do escopo anterior não é reaproveitado e a leitura usa só os canais ativos.
+    extra.channels = []
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Só ativos', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    const second = await prepareRoutineChatTurn({ ...input(), userText: 'Segunda' })
+    expect(second.instructions).not.toContain('Segredo do canal acme')
+    expect(h.memoryContext).toHaveBeenLastCalledWith('rotineiro-vagas', ['opex', 'agentes/rotineiros/global', 'agentes/rotineiros/vagas'], expect.anything())
+    // Com falha na releítura depois de outra troca de escopo, nenhuma reserva de escopo anterior entra.
+    extra.channels = ['clientes/acme']
+    session.memorySnapshot = { block: '## Memórias\n- Segredo do canal acme', readAt: new Date(0), ok: true, counts: null, scope: 'outro-escopo' }
+    h.memoryContext.mockResolvedValueOnce({ block: '', source: 'none', reason: 'timeout', counts: { full: 0, titles: 0, overflow: 0 } })
+    await expect(prepareRoutineChatTurn({ ...input(), userText: 'Terceira' })).rejects.toThrow(/Engramind indisponível/)
+  })
+
+  it('F12 (rodada 3): falha ao conferir os canais não reaproveita o bloco congelado nem o cache desse conjunto', async () => {
+    extra.channels = ['clientes/acme']
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Segredo do canal acme', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    await prepareRoutineChatTurn(input())
+    // Canal arquivado, mas a conferência deu timeout: a reserva dos assinados coincide com o escopo anterior.
+    extra.verified = false
+    // A leitura sai sem cache (rodada 4): sem corpo válido, a função real devolve `none` (coberto em memory-context).
+    h.memoryContext.mockResolvedValueOnce({ block: '', source: 'none', reason: 'o Engramind respondeu sem o contexto', counts: { full: 0, titles: 0, overflow: 0 } })
+    const second = await prepareRoutineChatTurn({ ...input(), userText: 'Segunda' })
+    expect(h.memoryContext.mock.calls.at(-1)![2]).toMatchObject({ noCache: true })
+    expect(second.instructions).not.toContain('Segredo do canal acme')
+    expect(second.notices.join(' ')).toMatch(/não conferidos/)
+    // Leitura ao vivo com os canais não conferidos vale para o turno, mas não é congelada como boa.
+    h.memoryContext.mockResolvedValueOnce({ block: '## Memórias\n- Ao vivo', source: 'live', reason: null, counts: { full: 1, titles: 0, overflow: 0 } })
+    await prepareRoutineChatTurn({ ...input(), userText: 'Terceira' })
+    expect((session.memorySnapshot as { ok: boolean }).ok).toBe(false)
+  })
+})
+
+describe('OPE-267: MCP desabilitado no cadastro durante a conversa (F3, rodada 3)', () => {
+  it('a guarda recusa o servidor desabilitado globalmente, mesmo ainda selecionado no rotineiro', async () => {
+    await expect(assertRoutineChatToolAllowed('ag1', 'mcp_gh_search', 'm1')).resolves.toBeUndefined()
+    extra.mcpEnabled = false
+    await expect(assertRoutineChatToolAllowed('ag1', 'mcp_gh_search', 'm1')).rejects.toThrow(/desabilitado/)
+  })
+
+  it('pelo caminho real da conversa: desabilitado durante a leitura do esquema, a busca não entrega a ferramenta', async () => {
+    ;(h.agent.opex as { toolLoading: string }).toolLoading = 'dynamic'
+    // O retrato não tem o esquema: a busca abre o MCP e, nesse meio-tempo, o dono desabilita o servidor no cadastro.
+    extra.loadSchema = async () => {
+      extra.mcpEnabled = false
+      return { type: 'object', properties: { q: { type: 'string' } } }
+    }
+    const turn = await prepareRoutineChatTurn(input())
+    const search = turn.dynamic!.tools.find((item) => item.name === 'ferramentas_buscar')!
+    expect(await search.execute({ nome: 'mcp_gh_search' }, { sessionId: 's1', actorId: 'local' })).toMatchObject({ encontradas: [] })
+  })
 })
 
 describe('turno da conversa (OPE-160)', () => {

@@ -544,9 +544,16 @@ carrega só as ferramentas e as memórias dele e **nenhuma instrução** além d
   (confirmação, hibernação, conclusão), as chamadas seguintes do mesmo passo não executam nem
   sobrescrevem a ação pendente (respondem "turno já encerrado, chame uma ferramenta por vez").
   **Histórico entre ativações** (`history.ts`, `trimRoutineHistory`): sem o raciocínio passado e
-  cortado por ativação dentro do orçamento (`ROUTINE_HISTORY_CHAR_BUDGET`, o mesmo do Agente Opex) —
-  a primeira ativação (disparo) fica sempre, das demais ficam as mais recentes, com um aviso no lugar
-  das omitidas; o corte vale no envio e no que é gravado em `messages`.
+  cortado por ativação com histerese (OPE-267) — a primeira ativação (disparo) fica sempre; enquanto o
+  histórico cabe no orçamento (`ROUTINE_HISTORY_CHAR_BUDGET`, o mesmo do Agente Opex) nada muda e a ativação
+  seguinte só acrescenta ao fim; ao estourar, ficam as mais recentes que cabem em cerca de metade, com um aviso
+  que soma as omitidas dos cortes anteriores e os resultados grandes de ferramenta compactados (as duas últimas
+  ativações ficam inteiras; as duas ativações mais recentes ficam sempre, inteiras (o alvo da histerese só
+  corta as anteriores); os da primeira ativação também são compactados quando já há duas ativações depois dela, mantendo o disparo e os pares
+  chamada/resultado, e o
+  tamanho é medido já compactado); o corte vale no envio e no que é gravado em `messages`. Ferramenta de MCP chamada
+  depois que outra do mesmo passo encerrou a ativação (inclusive enquanto a definição vigente era resolvida) responde
+  `TURN_ALREADY_CLOSED`, sem executar nem sobrescrever o desfecho.
   **Skills (OPE-153):** o mesmo mecanismo do Agente Opex (`routineSkillsForRun` em
   `opex-agent/server/skills/turn.ts`): o catálogo (nome + descrição) da seleção do snapshot entra nas
   instruções (`skillsBlock` de `routineInstructions`) e `load_opex_skill`/`read_opex_skill_file` entram
@@ -867,6 +874,14 @@ Roda só no Opex original (na prévia o agendador fica desligado).
   `runId: null`) e o catálogo grava a origem (agente, execução e ferramenta). O Candidatador recebeu as
   ferramentas de currículo, o bloco de instruções e as memórias novas pela migração
   `candidatador-curriculo-tools` (ver `modules/agent-documents.md`, "Candidatador").
+
+- **Ferramentas sob demanda (OPE-267)**: `opex.toolLoading` (`dynamic` padrão, ou `full`) por agente, no editor do motor
+  Opex, na cópia e na transferência. No modo sob demanda o motor (e a conversa com o rotineiro) envia só as ferramentas
+  internas (controle da execução, memória, skills, murais) mais `ferramentas_buscar`/`ferramenta_executar`; as liberadas
+  ao agente ficam no pool da proxy e rodam pelo mesmo `runRoutineTool` (política do dono, confirmação D4, aprovação
+  dos MCPs e passo da execução com a ferramenta real). Ferramenta não liberada volta `TOOL_UNAVAILABLE`. As instruções
+  continuam sem relógio e, na Anthropic, levam `cacheControl` (ver `modules/opex-agent.md`, "Ferramentas sob demanda e
+  cache de prompt").
 
 Grupo `routine-agents` (`server/tools/routine-agents.ts`, só no dono): `list_routine_agents`,
 `get_routine_agent`, `create_routine_agent`, `update_routine_agent`, `pause_routine_agent`,
