@@ -223,7 +223,9 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
   272 mil tokens) e a escolha de texto + decisão mostra a modalidade que respondeu quando a outra falha (com "Tentar
   de novo"). A escolha de modelo
   (`ModelChoice`) leva `modality?` e o `ProviderModelCard`/`ProviderFallbackModelsField` aceitam `modalities` para
-  listar texto e decisão juntos. Primeiro consumidor: a nota do Agente Sentinela (`modules/sentinel-agent.md`). Família
+  listar texto e decisão juntos. Com a modalidade salva, o campo, a linha do fallback (`ProviderFallbackRow`) e as
+  variantes usam só a entrada da mesma modalidade (v0.29.2): se o catálogo dela falhou, aparece o id salvo, sem as
+  variantes do mesmo id na outra modalidade. Primeiro consumidor: a nota do Agente Sentinela (`modules/sentinel-agent.md`). Família
   AI SDK subiu junto (`ai` 7.0.189 sobre `@ai-sdk/provider` 4.0.40; versões fixadas no `package.json` e o pin do
   provedor do OpenCode no `pnpm-workspace.yaml` alinhado).
 - **Uso do JEV**: `askJevSystemOne` exige contexto `tracking` (feature + referência opcional) e

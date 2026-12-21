@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
 /**
@@ -26,8 +26,11 @@ const CATALOG: Record<string, Model[]> = {
   'vercel-gateway': [{ id: 'openai/gpt-5', name: 'GPT-5 (Gateway)', variants: [] }],
 }
 
+// F9: catálogo de decisão em falha (só a entrada de texto do mesmo id responde).
+const catalogState = vi.hoisted(() => ({ decisionDown: false }))
+
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi', () => ({
-  useAiModelsByModality: (provider: string | null, modalities?: readonly string[]) => ({ data: provider ? (modalities?.includes('decision') ? CATALOG[`${provider}-decision`] : null) ?? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }),
+  useAiModelsByModality: (provider: string | null, modalities?: readonly string[]) => ({ data: provider ? ((modalities?.includes('decision') ? CATALOG[`${provider}-decision`] : null) ?? CATALOG[provider] ?? []).filter((model) => !catalogState.decisionDown || model.modality !== 'decision') : undefined, isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: provider ? CATALOG[provider] ?? [] : undefined, isLoading: false, isError: false, error: null }),
 }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/AiProviderTabs', () => ({
   REMOVED_AI_PROVIDER_LABEL: 'Provedor removido',
@@ -116,6 +119,21 @@ describe('ProviderFallbackModelsField (OPE-246)', () => {
     fireEvent.click(screen.getByText('fb-new-model:gpt-6-luna'))
     fireEvent.click(addButton())
     expect(onChange).toHaveBeenLastCalledWith([{ model: 'openai/gpt-6-luna', variant: null }])
+  })
+
+  it('OPE-268 (F9): fallback salvo em decisão com o catálogo de decisão em falha não mostra as variantes do mesmo id em texto', () => {
+    catalogState.decisionDown = true
+    try {
+      setup([{ model: 'openai/gpt-6-luna', variant: null, modality: 'decision' } as never], ['openai'], ['text', 'decision'])
+      expect(screen.getByTestId('fb-0-model').getAttribute('data-model')).toBe('gpt-6-luna')
+      expect(screen.queryByTestId('fb-0-variant')).toBeNull()
+    } finally {
+      catalogState.decisionDown = false
+    }
+    cleanup()
+    // Salvo em texto, com o mesmo id nos dois catálogos: as variantes são as da entrada de texto.
+    setup([{ model: 'openai/gpt-6-luna', variant: null }], ['openai'], ['text', 'decision'])
+    expect(screen.getByText('fb-0-variant:high')).toBeTruthy()
   })
 
   it('sem variante no modelo, não mostra o campo de variante; Cancelar não altera a lista', () => {

@@ -44,7 +44,8 @@ export function ProviderFallbackRow({ sortableId, rowId, index, item, providers,
     const provider = (ref?.provider ?? null) as AiProviderId | null
     const models = useAiModelsByModality(provider, modalities)
     const modality: AiModelModality | null = modalities ? (item.modality === "decision" ? "decision" : "text") : null
-    const model = ref ? (models.data?.find((entry) => entry.id === ref.model && (!modality || modelModalityOf(entry) === modality)) ?? models.data?.find((entry) => entry.id === ref.model)) : undefined
+    // Modalidade salva conhecida: só a entrada da mesma modalidade (o mesmo id na outra não empresta variantes).
+    const model = ref ? models.data?.find((entry) => entry.id === ref.model && (!modality || modelModalityOf(entry) === modality)) : undefined
     const hasVariants = Boolean(model && model.variants.length > 0)
 
     return (
