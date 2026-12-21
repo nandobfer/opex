@@ -840,7 +840,12 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   `setWorkbenchStage` (`workflow.ts`): tela e agente produzem o mesmo resultado.
   - Etapas definíveis (`MANUAL_STAGES`) e regras (`manualStageBlock`, `logic.ts`; 409
     `WORKBENCH_INVALID_STAGE` com a mensagem): **Concluída** de qualquer etapa; **Plano pronto** exige
-    plano; **Prévia pronta** exige `previewUrl`; **PR aberto**/**Mudanças pedidas** exigem PR aberto. A
+    plano; **Prévia pronta** exige `previewUrl`; **Mudanças pedidas** exige PR aberto. **PR aberto** exige
+    PR aberto **ou** branch na mesa: sem PR registrado, o servidor procura no GitHub o PR aberto da branch
+    (`discoverOpenPr`, `GET /repos/{repo}/pulls?state=open&head=owner:branch`), vincula-o (`pr`), avisa
+    na saída, move a tarefa para a coluna do PR e registra `pr` na auditoria; sem PR aberto da branch →
+    409 "Nenhum Pull Request aberto da branch … no GitHub" (sem mexer na mesa). Cobre o PR aberto pelo
+    agente fora da etapa de abertura. A
     mesma etapa é recusada; mesa concluída só sai por **Reabrir**; mesa em exclusão → 409
     `WORKBENCH_DELETING`. Etapas de execução nunca são aceitas (400 no schema).
   - Mesa executando ou aguardando vaga: o turno é interrompido (`stopRequestedAt`, sem reconexão
@@ -881,9 +886,12 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   | Ao desligar com a mesa em | Efeito |
   |---|---|
   | Fila do build | sai da fila e já publica no PR (`opening_pr`: abre, ou atualiza e comenta o PR existente) |
-  | Build rodando (local ou GitHub) | o build termina e a mesa publica no PR sem parar na prévia (a prévia fica no ar) |
+  | Subindo a prévia (local ou GitHub; rodando, interrompida ou com falha) | o build é **cancelado na hora** (`skipBuildToPr`: turno abortado sem reconexão, tentativa remota invalidada) e a mesa publica no PR sem subir a prévia |
   | Prévia pronta | fica como está (aprovar/corrigir normalmente); vale na próxima implementação |
   | Outras etapas | vale no próximo fim de implementação |
+
+  Com a chave desligada, a mesa nunca volta a subir a prévia sozinha: a vez dela na fila do build
+  (`startBuildTurn`) e o **Tentar novamente** em "Subindo a prévia" publicam no PR (`opening_pr`).
 
   Ao **religar** com a mesa **parada em PR aberto**, gera a prévia do código atual na hora: no modo
   Local entra na fila do build → build → **Prévia pronta**; no modo GitHub o build remoto começa direto

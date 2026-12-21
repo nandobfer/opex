@@ -11,6 +11,7 @@ import { getOpencodeClient, runOpencodeShell, type OpencodeClient } from "@nando
 import { getLocalUser } from "@/lib/local-user"
 import { buildTaskContextPrompt } from "@/features/ai/task-context-prompt"
 import { getTask, moveTask } from "@/features/tasks/server/service"
+import { githubRequest } from "@/features/github/client"
 import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-state"
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
 import type { TaskDetailDto } from "@/features/tasks/types"
@@ -792,7 +793,8 @@ export async function setWorkbenchPreview(id: string, input: WorkbenchPreviewInp
             notice("Geração de prévia desligada: a mesa saiu da fila do build e vai publicar no Pull Request.")
             await launchTurn(current, await autoPrTurn(current), { extraSet: { buildQueuedAt: null } })
         } else if (stage === "building") {
-            notice("Geração de prévia desligada: o build em andamento termina e a mesa publica no Pull Request sem parar na prévia.")
+            notice("Geração de prévia desligada: o build da prévia foi cancelado e a mesa vai publicar no Pull Request.")
+            await skipBuildToPr(id)
         } else if (stage === "preview") {
             notice("Geração de prévia desligada: esta prévia continua para você aprovar ou corrigir; vale a partir da próxima implementação.")
         } else {
@@ -816,6 +818,39 @@ export async function setWorkbenchPreview(id: string, input: WorkbenchPreviewInp
     }
     log.info("Gerar prévia: ligada", { workbenchId: id, stage })
     return getWorkbench(id)
+}
+
+/**
+ * "Gerar prévia" desligada durante "Subindo a prévia": cancela o build (comando e agente) e publica no PR na hora,
+ * sem esperar o build terminar. Uma falha ao iniciar o PR deixa a mesa parada com o motivo (o "Tentar novamente"
+ * já segue para o PR).
+ */
+async function skipBuildToPr(id: string): Promise<void> {
+    const doc = await loadWorkbench(id)
+    if (isWorkbenchActive(id)) {
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { stopRequestedAt: new Date() } })
+        if (doc.previewBuild?.method === "github") {
+            const loaded = await loadAll(id)
+            await invalidateRemotePreview(await getOpencodeClient(), doc, loaded.config.sessionDirectory).catch(() => undefined)
+        }
+        if (doc.sessionId) {
+            try {
+                await (await getOpencodeClient()).session.interrupt({ sessionID: doc.sessionId })
+            } catch {
+                // sem OpenCode, o abort local abaixo já encerra o build e o acompanhamento
+            }
+        }
+        abortWorkbenchRun(id, "Geração de prévia desligada")
+        await waitWorkbenchIdle(id)
+    }
+    const loaded = await loadAll(id)
+    if (asStage(loaded.doc.stage) !== "building" || loaded.doc.deletionRequestedAt) return
+    try {
+        await launchTurn(loaded, await autoPrTurn(loaded), { extraSet: { buildQueuedAt: null } })
+    } catch (error) {
+        publishWorkbenchEvent(id, { type: "notice", level: "error", message: `Não foi possível iniciar a publicação no Pull Request: ${errorText(error)}` })
+        await update(loaded.doc, { runState: "failed", error: errorText(error) })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1955,6 +1990,11 @@ export async function startBuildTurn(id: string): Promise<boolean> {
     // Mesa em exclusão: nunca sobe um build; ela só precisa terminar de sair.
     if (loaded.doc.deletionRequestedAt) return false
     if (asStage(loaded.doc.stage) !== "build_queued") return false
+    // "Gerar prévia" desligada enquanto a mesa esperava o build: publica no PR sem subir a prévia.
+    if (await skipsPreview(id)) {
+        await launchTurn(loaded, await autoPrTurn(loaded), { extraSet: { buildQueuedAt: null } })
+        return true
+    }
     const turn = await prepareBuildTurn(loaded, "local")
     await launchTurn(loaded, turn, { extraSet: { buildQueuedAt: null } })
     return true
@@ -2696,8 +2736,10 @@ export async function setWorkbenchStage(id: string, input: SetWorkbenchStageInpu
     const from = asStage(doc.stage)
     const target = input.stage
     const reason = input.reason.trim()
-    const block = manualStageBlock(target, { stage: from, hasPlan: (doc.plans ?? []).length > 0, hasPreview: Boolean(doc.previewUrl), prOpen: doc.pr?.state === "open", deleting: Boolean(doc.deletionRequestedAt), kind: doc.kind === "plugin" ? "plugin" : "repo" })
+    const block = manualStageBlock(target, { stage: from, hasPlan: (doc.plans ?? []).length > 0, hasPreview: Boolean(doc.previewUrl), prOpen: doc.pr?.state === "open", hasBranch: Boolean(doc.branch), deleting: Boolean(doc.deletionRequestedAt), kind: doc.kind === "plugin" ? "plugin" : "repo" })
     if (block) throw new DomainError(409, block, doc.deletionRequestedAt ? "WORKBENCH_DELETING" : "WORKBENCH_INVALID_STAGE")
+    // "PR aberto" sem PR registrado: vincula o PR aberto da branch no GitHub (conferido antes de parar o turno).
+    const discovered = target === "pr_open" && doc.pr?.state !== "open" ? await discoverOpenPr({ ...loaded, doc }) : null
     await prepareHub(id)
     const notice = (level: "info" | "warn", message: string) => publishWorkbenchEvent(id, { type: "notice", level, message })
 
@@ -2726,7 +2768,7 @@ export async function setWorkbenchStage(id: string, input: SetWorkbenchStageInpu
         entidadeId: id,
         acao: AcaoAuditoria.ATUALIZAR,
         antes: { tarefa: doc.taskCode, etapa: from },
-        depois: { tarefa: doc.taskCode, etapaAnterior: from, etapaDefinida: target, motivo: reason, manual: true, ...(interrupted ? { turnoInterrompido: true } : {}) },
+        depois: { tarefa: doc.taskCode, etapaAnterior: from, etapaDefinida: target, motivo: reason, manual: true, ...(interrupted ? { turnoInterrompido: true } : {}), ...(discovered ? { pr: discovered.url } : {}) },
     })
     notice("info", `Etapa definida manualmente: "${WORKBENCH_STAGE_LABELS[from]}" → "${WORKBENCH_STAGE_LABELS[target]}". Motivo: ${reason}`)
     if (interrupted) notice("info", "O turno em andamento foi interrompido")
@@ -2735,14 +2777,42 @@ export async function setWorkbenchStage(id: string, input: SetWorkbenchStageInpu
 
     if (target === "done") await completeManually({ ...loaded, doc }, reason, from)
     else {
-        await update(doc, { stage: target, runState: "idle", error: null, pendingTurn: null, buildQueuedAt: null })
+        await update(doc, { stage: target, runState: "idle", error: null, pendingTurn: null, buildQueuedAt: null, ...(discovered ? { pr: discovered } : {}) })
         pumpQueue(doc.centralId)
+        if (discovered) await linkDiscoveredPr(loaded, discovered, notice)
     }
     // Espera descartada: a avaliação do Sentinela volta a aguardar o dono e o ciclo D10 não implementa sozinho
     // depois (revisão adversária, como no cancelar a espera).
     if (doc.pendingTurn) await restoreSentinelAfterDroppedWait(id, doc.pendingTurn)
     if (leftBuildQueue) pumpBuildQueue()
     return getWorkbench(id)
+}
+
+/** PR aberto da branch da mesa no GitHub (ex.: aberto pelo agente durante outra etapa, sem passar pela abertura do PR). */
+async function discoverOpenPr(loaded: Loaded): Promise<IWorkbenchPr> {
+    const repo = loaded.repo?.repo
+    const branch = loaded.doc.branch
+    if (!repo || !branch) throw new DomainError(409, "A mesa não tem um Pull Request aberto", "WORKBENCH_INVALID_STAGE")
+    const owner = repo.split("/")[0]
+    const pulls = await githubRequest<{ number: number; html_url: string }[]>(`/repos/${repo}/pulls?state=open&per_page=5&head=${encodeURIComponent(`${owner}:${branch}`)}`)
+    const pull = pulls[0]
+    if (!pull) throw new DomainError(409, `Nenhum Pull Request aberto da branch ${branch} no GitHub`, "WORKBENCH_INVALID_STAGE")
+    const current = loaded.doc.pr
+    if (current && current.number === pull.number) return { ...current, url: pull.html_url, state: "open" }
+    return { number: pull.number, url: pull.html_url, state: "open", mergedAt: null, mergeCommitSha: null, lastReviewId: 0, lastCommentId: 0, closedNotified: false, conflictBaseSha: null, conflictHeadSha: null }
+}
+
+/** PR vinculado pelo "Definir etapa": o mesmo aviso e a mesma coluna da abertura do PR pela mesa. */
+async function linkDiscoveredPr(loaded: Loaded, pr: IWorkbenchPr, notice: (level: "info" | "warn", message: string) => void): Promise<void> {
+    notice("info", `PR #${pr.number} vinculado à mesa: ${pr.url}`)
+    const prColumn = loaded.columns.onPr
+    if (!prColumn) return
+    try {
+        await moveTask(loaded.doc.taskId, { targetColumn: prColumn }, actorId())
+        notice("info", "Tarefa movida para a coluna do Pull Request")
+    } catch (error) {
+        notice("warn", `Não foi possível mover a tarefa: ${errorText(error)}`)
+    }
 }
 
 /** Alvos da limpeza na conclusão manual: só o que a mesa registrou (como na exclusão), inclusive o backup. */
@@ -2859,6 +2929,11 @@ export async function retry(id: string): Promise<WorkbenchDto> {
         return getWorkbench(id)
     }
     if (stage === "building") {
+        // "Gerar prévia" desligada: tentar de novo publica no PR em vez de subir a prévia outra vez.
+        if (await skipsPreview(id)) {
+            await launchTurn({ ...loaded, doc }, await autoPrTurn({ ...loaded, doc }), { userText: "Geração de prévia desligada: publicar no Pull Request", extraSet: { buildQueuedAt: null } })
+            return getWorkbench(id)
+        }
         if (doc.previewBuild?.method === "github") {
             const turn = await prepareBuildTurn({ ...loaded, doc }, "github")
             await launchTurn({ ...loaded, doc }, turn, { userText: "Tentar build remoto novamente" })
