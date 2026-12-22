@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 /**
  * OPE-269: o JEV aceita 64 mil tokens por requisição e 32 mil para o estado com uma pergunta, e quem conta é o provedor.
  * A estimativa local do `decide()` (4 caracteres por token) não pode barrar um acervo que ele aceita. O adaptador do JEV
- * é o real (o do patch em `patches/`): só a chave, o registro de uso e a resposta HTTP são simulados.
+ * é o real (lib v0.29.3+): só a chave, o registro de uso e a resposta HTTP são simulados.
  */
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), usage: vi.fn() }))

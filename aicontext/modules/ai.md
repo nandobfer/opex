@@ -235,9 +235,8 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
   acervo), **Tags de tarefas** e **Estimar prazos**. Nenhuma feature chama `askJevSystemOne` direto.
   **Limites do JEV:** 64 mil tokens por requisição (`maxInputTokens`) e 32 mil para o estado com uma pergunta
   (`maxQuestionTokens`), conferidos pelo próprio JEV: a estimativa local não barra a chamada, e a recusa por tamanho
-  vira uma mensagem com os dois limites. Nos demais provedores a estimativa continua barrando antes da chamada. Essa
-  regra entra por `patches/@nandobfer__integracoes.patch` (`patchedDependencies` do `pnpm-workspace.yaml`) sobre a
-  v0.29.2; ao subir a biblioteca para a v0.29.3 ou posterior, remova o patch.
+  vira uma mensagem com os dois limites. Nos demais provedores a estimativa continua barrando antes da chamada. Vale
+  desde a v0.29.3 da biblioteca.
   - Cada configuração ganhou `modality` opcional (`text` | `decision`). Ausente vale texto e o JEV é sempre decisão, então
     as configurações salvas antes continuam valendo, sem migração (`withSavedModality`).
   - Regras puras em `src/features/ai/model-modality.ts` (`modalityOf`, `isDecisionChoice`, `primaryModalityAllowed`,
