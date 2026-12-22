@@ -125,7 +125,7 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
   |---|---|---|
   | `text` | `AI_TEXT_PROVIDER_IDS` (com o OpenCode) | Arquiteto (provedor direto), digestor e redator do Mentor, subagente de provisionamento dos rotineiros |
   | `apiText` | `OPEX_PROVIDER_IDS` (sem o OpenCode) | Agente Opex (principal e títulos), motor Opex dos rotineiros, modelos do Secretário (agente, mídia, análise) |
-  | `any` | `AI_PROVIDER_IDS` (com o JEV) | Decisor e Triador do Mentor |
+  | `any` | `AI_PROVIDER_IDS` (com o JEV) | Decisor e Triador do Mentor (texto e decisão) |
   | `decision` | `OPEX_PROVIDER_IDS` + JEV | Secretário, "Quem decide o assunto" (tela, `decisionModelSchema` e ferramentas do Agente Opex) |
 
   As features de texto (Resumos, Tags, Estimativa, Orçamentos, Resumo de versão de plugin) e o Sentinela passam toda a
@@ -225,9 +225,29 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
   (`ModelChoice`) leva `modality?` e o `ProviderModelCard`/`ProviderFallbackModelsField` aceitam `modalities` para
   listar texto e decisão juntos. Com a modalidade salva, o campo, a linha do fallback (`ProviderFallbackRow`) e as
   variantes usam só a entrada da mesma modalidade (v0.29.2): se o catálogo dela falhou, aparece o id salvo, sem as
-  variantes do mesmo id na outra modalidade. Primeiro consumidor: a nota do Agente Sentinela (`modules/sentinel-agent.md`). Família
+  variantes do mesmo id na outra modalidade. Primeiro consumidor: a nota do Agente Sentinela (`modules/sentinel-agent.md`); os demais estão em
+  "Consumidores dos modelos de decisão", abaixo. Família
   AI SDK subiu junto (`ai` 7.0.189 sobre `@ai-sdk/provider` 4.0.40; versões fixadas no `package.json` e o pin do
   provedor do OpenCode no `pnpm-workspace.yaml` alinhado).
+- **Consumidores dos modelos de decisão (OPE-269)**: além do Sentinela, aceitam qualquer modelo de decisão de Gemini,
+  OpenAI, Vercel AI Gateway e JEV, sempre por `decide()` e com as mesmas perguntas, faixas e limiares que o JEV já
+  usava: **quem decide o assunto** no Secretário, **decisor** e **Triador** do Mentor (execuções e reorganização do
+  acervo), **Tags de tarefas** e **Estimar prazos**. Nenhuma feature chama `askJevSystemOne` direto.
+  **Limites do JEV:** 64 mil tokens por requisição (`maxInputTokens`) e 32 mil para o estado com uma pergunta
+  (`maxQuestionTokens`), conferidos pelo próprio JEV: a estimativa local não barra a chamada, e a recusa por tamanho
+  vira uma mensagem com os dois limites. Nos demais provedores a estimativa continua barrando antes da chamada. Essa
+  regra entra por `patches/@nandobfer__integracoes.patch` (`patchedDependencies` do `pnpm-workspace.yaml`) sobre a
+  v0.29.2; ao subir a biblioteca para a v0.29.3 ou posterior, remova o patch.
+  - Cada configuração ganhou `modality` opcional (`text` | `decision`). Ausente vale texto e o JEV é sempre decisão, então
+    as configurações salvas antes continuam valendo, sem migração (`withSavedModality`).
+  - Regras puras em `src/features/ai/model-modality.ts` (`modalityOf`, `isDecisionChoice`, `primaryModalityAllowed`,
+    `normalizeModality`: com decisão, limpa variante, agente, temperatura e máximo de tokens) e conferência ao salvar
+    em `src/features/ai/server/decision-catalog.ts`, que consulta o catálogo da modalidade escolhida. O Sentinela usa os
+    mesmos módulos.
+  - O seletor é o `ProviderModelCard` com `modalities`: selo "Decisão" na lista; trocar de provedor limpa o modelo e
+    redefine a modalidade.
+  - Consumo sem duplicar: o JEV é registrado só pela lib. Em Tags e Estimar prazos, os outros modelos de decisão também
+    ganham a linha em `ai_usage_logs`, como os de texto (é dela que saem as execuções do Catalogador e do Orçamentista).
 - **Uso do JEV**: `askJevSystemOne` exige contexto `tracking` (feature + referência opcional) e
   grava uma única linha em `ai_usage_logs` antes do processamento de negócio, inclusive para tags
   avulsas do portal. Registra o modelo efetivo, entrada/saída, total, duração e resultado da
@@ -486,7 +506,7 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
   passo; OpenCode Go: medidor da resposta; demais: `null`), usado por `streamAi`, pelo Agente Opex e
   pelo motor Opex dos rotineiros (`@nandobfer/integracoes/modules/integrations/ia/ai/provider-cost`, puro).
 - `streamAi` com o JEV termina em `error` (o JEV não gera texto).
-- **JEV**: não passa pelo `streamAi` (não gera texto); quem o usa chama `askJevSystemOne` direto.
+- **Modelos de decisão** (JEV incluso): não passam pelo `streamAi` (não geram texto); as features chamam `decide()`.
 - Não há saída estruturada garantida pelo OpenCode: features que precisarem de JSON validam com Zod.
 - **Exceção — sessões longas**: o desenvolvimento agêntico usa o cliente oficial `@opencode/client`
   (`@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client` + eventos normalizados em `opencode-events.ts`) porque precisa
@@ -808,7 +828,7 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
 Agente que responde no WhatsApp do dono com a personalidade dele. Entra em `AI_TABS` e no `AGENT_CATALOG` logo
 depois do Maddox (ícone `MessagesSquare`, rótulo "Secretário"). Sub-abas por `secao`: Geral, Critérios,
 Simulação, Personalidade, Memórias, Conversas e Avisos (contador de perguntas pendentes). Provedores só de
-`OPEX_PROVIDER_IDS` (quem decide o assunto aceita também o JEV); feature `secretary-agent` em `ai_feature_settings` (`GET/PUT /api/ai/features/secretary-agent`).
+`OPEX_PROVIDER_IDS` (quem decide o assunto aceita também o JEV e os outros modelos de decisão); feature `secretary-agent` em `ai_feature_settings` (`GET/PUT /api/ai/features/secretary-agent`).
 Consumo com origem `secretary-agent` (`secretary-decision` na decisão do assunto, `secretary-analysis` na análise
 de personalidade e `secretary-simulation` na Simulação); para provedores que não
 informam custo, o custo é estimado pela tabela de preços da aba Geral. A chave `secretario` entra no aprendizado
@@ -1048,7 +1068,7 @@ compartilhado continua com nome neutro: a tarefa em Markdown (`task-context-prom
 
 O módulo **Serviços** (`modules/services.md`) reusa as configurações existentes em vez de ter uma
 feature própria: o **título/resumo** saem da feature **"Orçamentos"** (provedores de texto + o mesmo
-`streamAi`) e as **tags** da feature **"Tags de tarefas"** (`generateTagsForInput`, texto ou JEV).
+`streamAi`) e as **tags** da feature **"Tags de tarefas"** (`generateTagsForInput`, modelo de texto ou de decisão).
 Roda em segundo plano (`runAfterResponse`) e registra o consumo em `ai_consumption_logs` (origem
 `service-ai`, `subject: service:{id}`) e uma linha em `ai_usage_logs`. Falha vira `aiStatus: "error"`
 com "Gerar novamente" (`POST /api/services/[id]/ai`).
@@ -1056,14 +1076,15 @@ com "Gerar novamente" (`POST /api/services/[id]/ai`).
 ## Feature "Tags de tarefas"
 
 - Configuração em `ai_feature_settings` (`feature: "task-tags"`), schema Zod `taskTagsSettingsSchema`:
-  ativa, provedor (texto ou **JEV**), modelo, agente/variante/amostragem, instruções, **máximo de
-  tags por tarefa** (`maxTags`), limiar do JEV (`jevThreshold`) e a **taxonomia fechada** (`taxonomy`:
+  ativa, provedor, modelo (de texto ou de **decisão**, em `modality`), agente/variante/amostragem, instruções, **máximo de
+  tags por tarefa** (`maxTags`), limiar do modelo de decisão (`jevThreshold`) e a **taxonomia fechada** (`taxonomy`:
   lista `{ id, label }`, gerenciada na aba "Tags de tarefas"). Ativar exige provedor, modelo e ao
   menos uma tag; ids repetidos são recusados. Regras ao salvar iguais às demais features (provedor
   conectado; modelo/variante/agente conferidos no catálogo).
 - Geração (`src/features/ai/server/task-tags.ts`): provedores de texto respondem o JSON
-  `{ "tags": [...] }` (validado contra a taxonomia por `parseTaskTags`); o **JEV** recebe uma pergunta
-  `noul` por tag (`buildJevTagQuestions`) e seleciona as que passam do limiar (`selectJevTags`). Ao
+  `{ "tags": [...] }` (validado contra a taxonomia por `parseTaskTags`); o **modelo de decisão** recebe uma pergunta
+  `noul` por tag (`buildJevTagQuestions`) e valem as que passam do limiar (`selectJevTags`). Se nenhuma pergunta for
+  respondida (conteúdo bloqueado pelo provedor), a geração falha e a tarefa não é gravada como "sem tags". Ao
   ativar, dispara em segundo plano o backfill (`runTaskTagsBackfill`); a rotina `ai-task-tags` (Cron,
   3 min) cobre as demais tarefas não concluídas. Cada geração grava em `ai_usage_logs`
   (`feature: "task-tags"`).
@@ -1100,7 +1121,7 @@ com "Gerar novamente" (`POST /api/services/[id]/ai`).
 ## Feature "Estimar prazos" (tarefas semelhantes; provedor configurável)
 
 - Configuração em `ai_feature_settings` (`feature: "estimate-hours"`), schema Zod
-  `estimateHoursSettingsSchema`: ativa, provedor (texto ou **JEV**), modelo, agente/variante
+  `estimateHoursSettingsSchema`: ativa, provedor, modelo (de texto ou de **decisão**, em `modality`), agente/variante
   (OpenCode), temperatura e máximo de tokens (só provedores que amostram), **quantas tarefas
   semelhantes** considerar (`similarLimit`) e instruções. Regras ao salvar iguais às demais features.
 - Usada na 2ª fase do portal (ver `modules/orcamentos.md`) e no botão **Estimar com IA** da **tarefa
@@ -1110,7 +1131,7 @@ com "Gerar novamente" (`POST /api/services/[id]/ai`).
   só considera tarefas **com apontamento** (`TimeLog`) e o prompt injeta a **mediana** como âncora
   (`estimateAnchor`); tarefas sem horas e a estimativa anterior da IA ficam de fora. É uma **única
   chamada** (sem agente/tools): provedores de texto devolvem `{ estimatedHours }` (validado por
-  `parseEstimateHours`) e o **JEV** responde um `score` de 10 níveis de tempo (posição fracionária de
+  `parseEstimateHours`) e o **modelo de decisão** responde um `score` de 10 níveis de tempo (posição fracionária de
   0 a 9) que é **interpolado** para horas entre as âncoras (`mapJevEstimateScore`); `saveDraftEstimate`
   grava as horas **e o modelo** que as gerou; o núcleo é compartilhado (`server/estimate-hours.ts`)
   entre o rascunho e a tarefa existente. O cálculo exibido ao cliente (`H × fator × custo/hora`) é do

@@ -10,17 +10,17 @@ import { SimulationBlock } from "./SimulationBlock"
 const BAND_VARIANT: Record<JevBand, "success" | "secondary" | "warning"> = { yes: "success", no: "secondary", unsure: "warning" }
 const item = { initial: { opacity: 0, y: 4 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0 }, transition: { duration: 0.18 } }
 
-/** Decisão do assunto: quem decidiu (modelo ou JEV), o assunto e, com o JEV, cada pergunta com a probabilidade e a faixa. */
+/** Decisão do assunto: quem decidiu, o assunto e, com um modelo de decisão, cada pergunta com a probabilidade e a faixa. */
 export function JevAnswersBlock({ subject }: { subject: SubjectTrace }) {
     return (
         <SimulationBlock icon={Scale} title="Decisão do assunto">
             <p className="text-sm">
-                {subject.decider === "jev" ? "JEV" : "Modelo de texto"} · <span className="font-mono text-xs text-muted-foreground">{subject.model}</span>
+                {subject.decider === "decision" ? "Modelo de decisão" : "Modelo de texto"} · <span className="font-mono text-xs text-muted-foreground">{subject.model}</span>
             </p>
             {subject.decision.topic && <p className="text-sm">Assunto: <strong>{subject.decision.topic}</strong></p>}
             {subject.decision.reason && <p className="text-xs text-muted-foreground">{subject.decision.reason}</p>}
             {subject.answers.length > 0 && (
-                <ul className="space-y-1 text-sm" aria-label="Perguntas ao JEV">
+                <ul className="space-y-1 text-sm" aria-label="Perguntas ao modelo de decisão">
                     <AnimatePresence initial={false}>
                         {subject.answers.map((answer) => (
                             <motion.li key={`${answer.kind}-${answer.id}`} {...item} className="flex items-center justify-between gap-2">

@@ -10,7 +10,7 @@ Página do agente: `/agente-secretario`, com as abas **Conversas** (padrão, for
 Memórias (`?aba=visao-geral|historico|memorias`; links por `secretaryPagePath` e `SECRETARY_PAGE_TABS` em `links.ts`).
 Decisão do dono no planejamento da OPE-207: a aba e a conversa aberta ficam em query string (`?aba=`, `?conversa=`), no
 mesmo padrão de todas as páginas de agente (`AgentPage`) e da aba de Integrações, e não em segmentos de caminho.
-O custo da Visão geral inclui turno, análise e decisões de assunto (modelo de texto ou JEV), mas não Simulação.
+O custo da Visão geral inclui turno, análise e decisões de assunto (modelo de texto ou de decisão), mas não Simulação.
 O painel separa **Mensagens em pausa** (mensagens barradas) de **Intervenções do dono** (mensagens do dono
 registradas como assunção da conversa no WhatsApp).
 
@@ -43,10 +43,11 @@ Feature `secretary-agent` em `ai_feature_settings` (`loadFeature`/`persistFeatur
    mensagens curtas (`splitMessages`, até 4 partes) e marcar como lida (só ao enviar).
 7. **Pausa quando o dono responde pelo celular**: 30 min naquela conversa.
 8. **Limites**: 20 respostas por conversa por hora e orçamento diário de US$ 2 (dia de São Paulo). O orçamento soma
-   as respostas (`secretary-agent`) e a decisão do assunto (`secretary-decision`, por modelo de texto em
-   `ai_consumption_logs` ou pelo JEV em `ai_usage_logs`; `spentTodayUsd`). A análise e a simulação ficam de fora.
+   as respostas (`secretary-agent`) e a decisão do assunto (`secretary-decision`: o JEV em
+   `ai_usage_logs`; os modelos de texto e os outros de decisão em `ai_consumption_logs`; cada chamada fica numa
+   coleção só, `spentTodayUsd`). A análise e a simulação ficam de fora.
 9. **Preços estimados**: com o agente ligado, todo modelo de texto em uso (principal, mídia, análise e decisão do
-   assunto; o JEV tem tarifa fixa) de provedor que não
+   assunto; modelo de decisão fica de fora, porque o `decide()` já traz o custo) de provedor que não
    informa o custo (fora de `opencode-go` e `command-code`) exige o preço em US$ por 1M de tokens de entrada e
    saída. O custo do passo é o informado pelo provedor ou, sem ele, `estimateCostUsd` pela tabela.
 
@@ -80,15 +81,18 @@ Validação: "Só os escolhidos" exige ao menos uma conversa e "Só os assuntos 
   bloqueado" e o "sempre" vira o assunto liberado "Assunto liberado" **mantendo "Qualquer assunto"** (o agente não
   fica mudo). O efeito antigo de o assunto "sempre" responder quem estava fora deixou de existir.
 - **Quem decide o assunto** (`decision.model`): "Mesmo do agente", outro modelo de texto (`OPEX_PROVIDER_IDS` ou um provedor
-  customizado, papel `decision` da lista compartilhada, aceito também no schema e nas ferramentas, OPE-250) ou o
-  **JEV** (`decideSubject`). Só é chamado quando há assunto bloqueado ou "Só os assuntos liberados" e quem enviou
-  passou na etapa 1. Com modelo de texto: saída estruturada com os ids que bateram, o tópico e o motivo. Com o JEV:
-  uma pergunta `noul` por assunto (estado: a mensagem e as 5 anteriores), faixas sim ≥ 70%, não ≤ 30%, incerto no
-  meio, e a política "na dúvida, fica quieto" (bloqueado com sim ou incerto bloqueia; no modo "Só os liberados", só
+  customizado, papel `decision` da lista compartilhada, aceito também no schema e nas ferramentas, OPE-250) ou um
+  **modelo de decisão** de Gemini, OpenAI, Vercel AI Gateway ou JEV (`decideSubject`, OPE-269). Só é chamado quando
+  há assunto bloqueado ou "Só os assuntos liberados" e quem enviou passou na etapa 1. Com modelo de texto: saída estruturada com os ids que bateram, o tópico e o motivo. Com modelo
+  de decisão, pela chamada única `decide()` da lib (prazo de 30 s): uma pergunta `noul` por assunto
+  (estado: a mensagem e as 5 anteriores), faixas sim ≥ 70%, não ≤ 30%, incerto no meio, e a política "na dúvida, fica quieto" (bloqueado com sim ou incerto bloqueia; no modo "Só os liberados", só
   o sim libera; `jev-subjects.ts`). Falha do decisor vira a decisão "erro" e o agente não responde. Consumo com a
   origem/feature `secretary-decision`, que conta no orçamento diário. O tópico (ou o nome do assunto que bateu, no
-   JEV) alimenta "assuntos mais frequentes".
-   O JEV pode ser selecionado em “Outro modelo ou o JEV” quando sua integração está conectada.
+  modelo de decisão) alimenta "assuntos mais frequentes".
+  Em "Outro modelo", o seletor é o mesmo da aba Sentinela: os modelos de decisão têm o selo "Decisão" e a escolha
+  grava `decision.model.modality` (`text` | `decision`; o mesmo id pode existir nas duas, ex.: `gpt-6-luna`). A
+  configuração salva antes da OPE-269 continua valendo, sem migração: sem a marca é texto, e o JEV é sempre decisão. As
+  "Faixas do modelo de decisão" aparecem para qualquer um deles. "Mesmo do agente" é sempre texto.
 - O **Registro de decisões** saiu daqui para a aba Decisões (OPE-197), porque crescia sem limite.
 - Seleção de contatos/grupos com foto e busca (`ConversationPickerField`, com "Sincronizar contatos e conversas" ao
   lado quando a lista está vazia). **Os escolhidos ficam no topo da lista de opções** (OPE-197, decisões do dono de
@@ -130,14 +134,14 @@ esquerda e coluna lateral (320 px) com os dados de cada resposta.
   marcam como lida, não gravam decisão e não gravam memória no Engramind (a ferramenta `remember` da simulação só
   acumula o fato, que volta ao navegador e entra no contexto das próximas mensagens até Reiniciar).
 - Coluna lateral: **Decisão** (responderia / não responderia, regra e motivo), **Passo a passo dos critérios**
-  (`CriteriaFlow` com ✓/✗/—), **Decisão do assunto** (modelo ou JEV, o modelo usado, o assunto e, com o JEV, cada
+  (`CriteriaFlow` com ✓/✗/—), **Decisão do assunto** (quem decidiu, o modelo usado, o assunto e, com modelo de decisão, cada
   pergunta com a probabilidade e a faixa), **Limites e pausa** da conversa real (informativo: a simulação não aplica),
   **Personalidade aplicada** (base + variante), **Memórias** (contagem do contexto e as que gravaria), **Pergunta ao
   dono** (nada é enviado), **Contato** (o que o agente recebeu: nome, número e, em grupo, o autor) e **Custo desta
   mensagem**. O contato vem do cache `evolution_contacts` da instância escolhida; em grupo, o autor simulado é
   "Participante do grupo".
 - Quando não responderia, o chat mostra uma linha discreta: "O Secretário não responderia: <motivo>".
-- Custo real (modelo e JEV) com a origem `secretary-simulation`, somado pelo assunto da simulação e **fora** do
+- Custo real (modelos de texto e de decisão) com a origem `secretary-simulation`, somado pelo assunto da simulação e **fora** do
   orçamento diário. Só texto (sem mídia).
 - Falhas de inferência retornam `502 SECRETARY_PROVIDER_ERROR`, com diagnóstico curto no toast e na coluna lateral.
 
@@ -168,7 +172,7 @@ Sem fila nem worker: o webhook chama `handleIncomingMessage` (em `runAfterRespon
 - Mensagens que o próprio Opex envia (respostas do agente e a mensagem de teste da integração) ficam em
   `secretary_sent` e não pausam a conversa quando voltam como `fromMe`.
 - As chamadas de IA do turno (mídia, decisão do assunto e resposta) são gravadas com o token do turno como
-  assunto; a decisão registrada leva a soma (`costUsd`, texto + JEV), que vira o custo da execução em `agent_runs`.
+  assunto; a decisão registrada leva a soma (`costUsd`, texto + decisão), que vira o custo da execução em `agent_runs`.
 - Consumo em `ai_consumption_logs` com origem `secretary-agent` (`secretary-decision` na decisão do assunto,
   `secretary-analysis` na análise e `secretary-simulation` na Simulação).
 - **Com quem fala** (porta `contact()` do `planSecretaryReply`): nome do contato no cache `evolution_contacts`
@@ -378,7 +382,8 @@ serviço `server/agent-tools.ts`, com as funções puras `settings-patch.ts` (pa
   ObjectId: conversa sem contato no cache aparece pelo número (`+55…`), "Grupo fora dos contatos" ou "Contato sem
   nome". Só lê: não testa provedor ao vivo, não liga, não desliga nem envia mensagem. A pergunta pendente leva uma
   `ref` opaca só para responder/descartar (a descrição proíbe mostrá-la). Também de leitura:
-  `list_secretary_model_options` (provedores do papel e modelos do catálogo; o JEV só em quem decide o assunto),
+  `list_secretary_model_options` (provedores do papel e modelos do catálogo; em quem decide o assunto, também os de decisão,
+  com a modalidade de cada um),
   `find_secretary_conversations` (busca fuse.js por nome ou número, com estado e listas) e
   `get_secretary_personality` (blocos com o texto, variantes pela conversa e as últimas versões).
 - **Alterar**: toda gravação carrega, aplica o patch, valida com `secretarySettingsSchema` (as regras da tela: ligar
@@ -387,7 +392,8 @@ serviço `server/agent-tools.ts`, com as funções puras `settings-patch.ts` (pa
   (auditoria com antes/depois e `ai-feature-updated`, que atualiza a aba). Recusa sem gravar nada, com o que falta
   (`SECRETARY_SETTINGS_INVALID`, "… Nada foi alterado."); sem diferença, não grava. Provedor e modelo são conferidos
   no catálogo (identificador ou nome; grava o identificador): provedor sem chave, modelo inexistente ou variante
-  inválida são recusados — regra só das ferramentas (a tela já só oferece a lista; a rota `PUT` não mudou).
+  inválida são recusados, e em `decisionModel` o id que existe como texto e como decisão pede a `modality` (o
+  retrato mostra "(decisão)" no resumo do modelo) — regra só das ferramentas (a tela já só oferece a lista; a rota `PUT` não mudou).
   Conversas entram pelo nome ou número, resolvidas entre as conversas da instância; nome ambíguo é recusado com os
   candidatos (nome e número). Assuntos são achados pelo nome sem caixa/acento (o id vem de `subjectIdOf`); um nome
   (novo ou de renomear) que já existe na outra lista — ou em outro assunto da mesma — é recusado (o mesmo assunto não

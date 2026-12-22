@@ -291,12 +291,13 @@ Não existe agente novo ("Agente Sonhador" descartado): o Mentor é o veículo.
   1.500, até 8 evidências); casos inválidos ou acima da proteção folgada de 100 por execução saem e são
   contados em `digestDiscarded` (chip "N casos descartados" na execução). Lista vazia → `skipped`.
 - **Funil por caso** (em sequência; cada caso em `adversarial_mentor_run_cases`):
-  - **Decisor** (rigor): JEV (pergunta `noul` `lesson`) ou provedor de texto (`{score, reason}`), origem
+  - **Decisor** (rigor): modelo de decisão (pergunta `noul` `lesson`; Gemini, OpenAI, Vercel AI Gateway ou JEV, por
+    `decide()`, OPE-269) ou de texto (`{score, reason}`), conforme `modality`, origem
     `adversarial-mentor-decision`, sobre o estado do caso (`buildCaseState`). **Rigor da curadoria**:
     Generoso 35%, Receptivo 50%, **Equilibrado 65%** (padrão), Seletivo 80%, Implacável 90%; abaixo do
     limiar, o caso fica `skipped`.
   - **Triador**: escolhe **UMA lista por caso** entre os destinos que valem (`adversarial`,
-    `developer-global`, `developer-central`), pela natureza da lição (OPE-132); JEV (`choice`) ou texto
+    `developer-global`, `developer-central`), pela natureza da lição (OPE-132); modelo de decisão (`choice`) ou de texto
     (`{target, confidence, reason}`), origem `adversarial-mentor-router`. Com um destino só, não é chamado.
     **Uma execução grava em quantas listas precisar**: casos diferentes caem em listas diferentes.
   - **Redator** (`mentor/operations.ts`, origem `adversarial-mentor-writer`): recebe a lista de destino
@@ -320,12 +321,13 @@ Não existe agente novo ("Agente Sonhador" descartado): o Mentor é o veículo.
     `Mentor · <tarefa>` e auditoria `MemoriaAgente` com `ator: agente:mentor`, execução, mesa, tarefa,
     destino e operação. Uma operação que falha (ex.: 409 de versão) fica registrada nela; as demais seguem.
     Depois de cada caso aplicado, a lista do destino é relida para o próximo caso.
-- **Orçamento** (`digest.budgetUsd`, padrão US$ 0,30, faixa 0,01–20): conferido depois de cada chamada; passar
+- **Orçamento** (`digest.budgetUsd`, padrão US$ 0,30, faixa 0,01–20): conferido depois de cada chamada, antes
+  de ler a resposta (uma recusa ou uma resposta inválida também é cobrada); passar
   dele interrompe a execução (`failed`, `abortReason: "budget"`, "Orçamento de US$ X excedido"), mantendo o
   que já foi aplicado. **Prazo total** (`MENTOR_RUN_MAX_MS`, 60 min): uma etapa que não responde (Engramind,
   banco, provedor) faz a execução falhar com o motivo, para o batimento e libera a fila da mesa; o que ainda
   rodar em segundo plano não grava nem aplica mais nada. Em qualquer interrupção (orçamento, prazo, erro),
-  os casos ainda pendentes viram `failed` "Não processado: <motivo>" (nunca ficam "Aguardando"). O custo do JEV não é somado (a resposta não traz custo).
+  os casos ainda pendentes viram `failed` "Não processado: <motivo>" (nunca ficam "Aguardando"). O custo dos modelos de decisão, inclusive o do JEV, também entra na soma (OPE-269).
 - **Execução** (`adversarial_mentor_runs`, `kind: "learning"`): mesa, código, `completedAt`,
   `completionKind`, `attempt`/`retryOf`, transcrição (`originalChars`, `sentChars`, `compacted`, `level`,
   `aboveThreshold`, `eventCount`, `forkCount`), `digestModel`, `caseCount`, `operationCounts` (por operação e
@@ -406,7 +408,7 @@ lista) e o redator configurados.
   failed | discarded`) com o erro. Ler o plano **não** grava nada.
 - **Fila** (`reorg-queue.ts`): uma reorganização por vez (`globalThis.__opexMentorReorg`), com o slot
   reservado de forma síncrona antes de qualquer `await` (dois cliques/abas não iniciam duas); a segunda
-  recebe 409 `MENTOR_REORG_RUNNING`. Todas as chamadas de IA da revisão (inclusive o JEV do Triador)
+  recebe 409 `MENTOR_REORG_RUNNING`. Todas as chamadas de IA da revisão (inclusive o modelo de decisão do Triador)
   respeitam o tempo máximo configurado. Cancelar (`AbortController`) interrompe a revisão e mantém o que já
   foi revisado, sem aprovação. Reinício do app marca a execução em andamento como `failed`. Cada item
   revisado publica `adversarial-mentor-reorg-updated` (`{ reorgId }`) em `private-app`; a aba também
@@ -474,8 +476,8 @@ lista) e o redator configurados.
   `ai_feature_settings`; coleções `adversarial_mentor_runs` e `adversarial_mentor_run_cases` (`mentorDb`),
   `adversarial_mentor_reorganizations` e `adversarial_mentor_reorg_items` (`reorgDb`).
 - Consumo `adversarial-agent`/`adversarial-mentor-digest`/`adversarial-mentor-decision`/`adversarial-mentor-router`/
-  `adversarial-mentor-writer`/`adversarial-mentor-reorg-router`/`adversarial-mentor-reorg-writer` (o JEV
-  registra o uso com a feature `adversarial-mentor-decision` ou `adversarial-mentor-router`).
+  `adversarial-mentor-writer`/`adversarial-mentor-reorg-router`/`adversarial-mentor-reorg-writer` (os
+  modelos de decisão registram com a mesma origem: o JEV em `ai_usage_logs`, os outros em `ai_consumption_logs`).
 - Memórias em `agent_memories` com `agentId: "adversarial"`.
 - Mesas com `stage` `adversarial_review`/`adversarial_blocked` e `pendingTurn.action`
   `adversarial-*`; eventos `adversarial-verdict` em `agentic_events`.

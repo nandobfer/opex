@@ -2,6 +2,7 @@ import { z } from "zod"
 import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { DomainError } from "@/lib/api/route"
 import { getAiProvider, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { MODEL_MODALITIES, type ModelModality } from "@/features/ai/model-modality"
 import { SECRETARY_MODE_LABELS, SECRETARY_MODES } from "@/features/secretary-agent/constants"
 import { DECISION_PROVIDER_IDS, noticeAnswerSchema } from "@/features/secretary-agent/schemas"
 import { applyAudiencePatch, applyGeneralPatch, removeSubject, SUBJECT_LIST_LABELS, upsertSubject, type GeneralPatch, type SecondaryModelInput } from "@/features/secretary-agent/settings-patch"
@@ -39,24 +40,26 @@ const NAMES_RULE = "Fale com o dono sempre pelos nomes (provedor, modelo, instâ
 const conversation = z.string().trim().min(1).max(120).describe("Conversa pelo nome do contato/grupo ou pelo número (veja find_secretary_conversations)")
 const conversations = z.array(conversation).max(50).optional()
 const providerName = (id: string) => getAiProvider(id as (typeof OPEX_PROVIDER_IDS)[number]).name
-const secondaryModel = (providers: readonly [AiProviderId, ...AiProviderId[]], label: string) =>
-    z
-        .object({
-            sameAsAgent: z.boolean().describe('true = "Mesmo do agente"'),
-            provider: aiProviderIdIn(providers).optional().describe("Provedor, fixo ou customizado `custom-<slug>` (obrigatório com sameAsAgent=false)"),
-            model: z.string().trim().min(1).max(200).optional().describe("Modelo: identificador ou nome do catálogo (list_secretary_model_options)"),
-            variant: z.string().trim().min(1).max(60).nullish(),
-        })
-        .optional()
-        .describe(label)
+const secondaryModelObject = (providers: readonly [AiProviderId, ...AiProviderId[]]) =>
+    z.object({
+        sameAsAgent: z.boolean().describe('true = "Mesmo do agente"'),
+        provider: aiProviderIdIn(providers).optional().describe("Provedor, fixo ou customizado `custom-<slug>` (obrigatório com sameAsAgent=false)"),
+        model: z.string().trim().min(1).max(200).optional().describe("Modelo: identificador ou nome do catálogo (list_secretary_model_options)"),
+        variant: z.string().trim().min(1).max(60).nullish(),
+    })
+const secondaryModel = (providers: readonly [AiProviderId, ...AiProviderId[]], label: string) => secondaryModelObject(providers).optional().describe(label)
+const deciderModel = secondaryModelObject(DECISION_PROVIDER_IDS)
+    .extend({ modality: z.enum(MODEL_MODALITIES).optional().describe("text = modelo de texto; decision = modelo de decisão (perguntas com probabilidade). Só é preciso quando o modelo existe nas duas (list_secretary_model_options)") })
+    .optional()
+    .describe("Quem decide o assunto (modelo de texto ou de decisão)")
 const subjectList = z.enum(["blocked", "allowed"]).describe("blocked = assuntos bloqueados (nunca responde); allowed = assuntos liberados")
 
-async function resolveSecondary(role: SecretaryModelRole, input: z.infer<ReturnType<typeof secondaryModel>>): Promise<SecondaryModelInput | undefined> {
+async function resolveSecondary(role: SecretaryModelRole, input: (NonNullable<z.infer<ReturnType<typeof secondaryModel>>> & { modality?: ModelModality }) | undefined): Promise<SecondaryModelInput | undefined> {
     if (!input) return undefined
     if (input.sameAsAgent) return { sameAsAgent: true }
     if (!input.provider || !input.model) throw new DomainError(400, 'Informe o provedor e o modelo, ou use "Mesmo do agente" (sameAsAgent=true).', "VALIDATION_ERROR")
-    const resolved = await resolveSecretaryModel(role, { provider: input.provider, model: input.model, variant: input.variant })
-    return { sameAsAgent: false, provider: resolved.provider, model: resolved.model, variant: resolved.variant }
+    const resolved = await resolveSecretaryModel(role, { provider: input.provider, model: input.model, variant: input.variant, modality: input.modality })
+    return { sameAsAgent: false, provider: resolved.provider, model: resolved.model, variant: resolved.variant, modality: resolved.modality }
 }
 
 const describeList = (items: string[] | undefined, verb: string) => (items?.length ? [`${verb} ${items.join(", ")}`] : [])
@@ -76,7 +79,7 @@ export const secretaryTools = [
         group: "secretary",
         label: "Modelos do Secretário",
         risk: "read",
-        description: "Provedores aceitos num papel do Secretário (com configurado/conectado) e, informando o provedor, os modelos do catálogo (identificador, nome e variantes). O JEV só vale em quem decide o assunto.",
+        description: "Provedores aceitos num papel do Secretário (com configurado/conectado) e, informando o provedor, os modelos do catálogo (identificador, nome e variantes). Quem decide o assunto também aceita modelos de decisão (inclusive o JEV, que só vale nesse papel): a lista traz a modalidade de cada modelo (text ou decision).",
         input: z.object({
             role: z.enum(["main", "media", "analysis", "decision"]).default("main").describe("main = agente; media = mídia; analysis = análise; decision = quem decide o assunto"),
             provider: aiProviderIdIn(DECISION_PROVIDER_IDS).optional(),
@@ -172,7 +175,7 @@ export const secretaryTools = [
             transcribeAudio: z.boolean().optional(),
             mediaModel: secondaryModel(OPEX_PROVIDER_IDS, "Modelo de mídia"),
             analysisModel: secondaryModel(OPEX_PROVIDER_IDS, "Modelo da análise de personalidade"),
-            decisionModel: secondaryModel(DECISION_PROVIDER_IDS, "Quem decide o assunto (texto ou o JEV)"),
+            decisionModel: deciderModel,
             groupingSeconds: z.number().optional().describe("Agrupar mensagens (s, 0 a 120)"),
             delayMinSeconds: z.number().optional().describe("Atraso mínimo (s, 0 a 120)"),
             delayMaxSeconds: z.number().optional().describe("Atraso máximo (s, 0 a 180)"),

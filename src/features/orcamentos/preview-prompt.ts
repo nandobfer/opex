@@ -8,8 +8,8 @@ import { draftEstimateSchema, draftPreviewSchema, type DraftPreview } from "./sc
  * 1. **Prévia**: a IA lê a descrição do cliente e devolve `title`, `taskType`, `priority`,
  *    `summary` e `technicalSpec`.
  * 2. **Estimativa**: a IA recebe a prévia, o pedido e as tarefas semelhantes (com o **tempo de
- *    execução observado**) e devolve `{ estimatedHours }` numa única chamada — sem agente; o JEV
- *    entra como um `score` fracionário interpolado para horas.
+ *    execução observado**) e devolve `{ estimatedHours }` numa única chamada — sem agente; o modelo
+ *    de decisão entra como um `score` fracionário interpolado para horas.
  */
 
 export interface BudgetPreviewInput {
@@ -160,7 +160,7 @@ export function buildBudgetEstimatePrompt(preview: DraftPreview, input: BudgetPr
     return parts.filter(Boolean).join("\n\n")
 }
 
-// ── Estimativa via JEV (decisão estruturada: um `score` fracionário interpolado) ──
+// ── Estimativa por modelo de decisão (decisão estruturada: um `score` fracionário interpolado) ──
 
 export const JEV_ESTIMATE_QUESTION_ID = "estimated_hours"
 
@@ -196,7 +196,7 @@ export function buildJevEstimateQuestions(): Record<string, JevQuestion> {
 }
 
 /**
- * Mapeia o `score` do JEV (posição fracionária de 0 a N-1) para horas por **interpolação linear**
+ * Mapeia o `score` do modelo de decisão (posição fracionária de 0 a N-1) para horas por **interpolação linear**
  * entre as âncoras dos níveis — sem arredondar para o teto da faixa (o `score` é a média ponderada
  * das probabilidades e pode cair entre dois níveis).
  */

@@ -17,7 +17,7 @@ export const DECISION_FIXED_PROVIDER_IDS = [...OPEX_PROVIDER_IDS, "jev"] as cons
  * - `text`: geram texto, inclusive o OpenCode (Arquiteto, digestor e redator do Mentor, provisionamento dos rotineiros);
  * - `apiText`: só inferência por API, que aceita as ferramentas do app (Agente Opex, motor Opex dos rotineiros, Secretário);
  * - `any`: todos, inclusive o JEV (decisor e Triador do Mentor);
- * - `decision`: os de `apiText` e o JEV (quem decide o assunto no Secretário).
+ * - `decision`: os de `apiText` e o JEV (quem decide o assunto no Secretário, com modelo de texto ou de decisão).
  */
 export type AiProviderRole = "text" | "apiText" | "any" | "decision"
 

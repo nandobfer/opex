@@ -3,6 +3,7 @@ import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { getAgentMemory, listAgentMemories, moveAgentMemory, updateAgentMemory, type AgentMemoryWriteOptions } from "@/features/ai/server/agent-memory-service"
+import { isDecisionChoice } from "@/features/ai/model-modality"
 import type { MemoryDto } from "@/features/ai/types"
 import {
     MENTOR_MEMORY_SOURCE,
@@ -26,7 +27,7 @@ import { enabledTargets, type MentorReorgApplyInput, type MentorReorgDiscardInpu
 import type { MentorReorgDto, MentorReorgItemDto, MentorReorgListDto, MentorReorgPreviewDto, MentorReorgSummaryDto } from "../../mentor/types"
 import { listCentralOptions } from "../central-options"
 import { MentorReorg, MentorReorgItem, reorgDb, type IMentorReorg, type IMentorReorgItem } from "./reorg-models"
-import { generate, log, targetTextMax, type StepUsage } from "./steps"
+import { askDecision, generate, log, targetTextMax, type StepUsage } from "./steps"
 
 /**
  * Reorganização do acervo do Agente Mentor (OPE-132): lê todas as memórias que o Mentor enxerga e,
@@ -131,16 +132,13 @@ async function routeMemory(input: ReviewInput): Promise<{ destination: ReorgList
     if (!provider || !model) throw new DomainError(400, "Configure o provedor e o modelo do Triador para revisar o acervo", "MENTOR_REORG_ROUTER_MISSING")
     const summaries = Object.fromEntries(options.map((option) => [option.value, (input.acervo.get(option.value) ?? []).map((item) => item.resumo).filter((resumo) => resumo !== memory.resumo)]))
     const state = buildReorgRouterState({ texto: memory.texto, resumo: memory.resumo }, origin.label, summaries)
-    const tracking = { feature: MENTOR_REORG_ROUTER_CONSUMPTION_ORIGIN, subject: input.subject }
     let value: string
     let confidence: number | null
     let reason: string | null
-    if (provider === "jev") {
-        const { askJevSystemOne } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/jev")
-        const signal = AbortSignal.any([input.signal, AbortSignal.timeout(settings.timeoutSeconds * 1000)])
-        const response = await askJevSystemOne({ model, state, questions: buildJevReorgRouterQuestions(options, instructions), signal, tracking })
-        const answer = response.answers?.target
-        if (!answer || answer.type !== "choice") throw new Error("O JEV não respondeu a pergunta do Triador da reorganização")
+    if (isDecisionChoice(settings.router)) {
+        const answers = await askDecision({ provider: settings.router.provider, model, state, questions: buildJevReorgRouterQuestions(options, instructions), timeoutSeconds: settings.timeoutSeconds, origin: MENTOR_REORG_ROUTER_CONSUMPTION_ORIGIN, subject: input.subject, signal: input.signal }, input.usage)
+        const answer = answers.target
+        if (!answer || answer.type !== "choice") throw new Error("O modelo de decisão não respondeu a pergunta do Triador da reorganização")
         value = answer.choice
         confidence = answer.confidence
         reason = null

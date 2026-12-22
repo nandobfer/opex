@@ -19,6 +19,7 @@ import { getAiProvider, type AiProviderId } from "@nandobfer/integracoes/modules
 import { DEFAULT_ESTIMATE_HOURS_INSTRUCTIONS } from "../../constants"
 import { DEFAULT_ESTIMATE_HOURS_SETTINGS, estimateHoursSettingsSchema, type EstimateHoursSettings } from "../../schemas"
 import { useEstimateHoursSettings, useSaveEstimateHoursSettings } from "../../hooks/useAi"
+import { MODALITY_MODEL_NAMES, modalityOf, MODEL_MODALITIES } from "../../model-modality"
 import { useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
 import { ProviderModelCard } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard"
 import { useFeatureSection, type FeatureSectionProps } from "../shared/feature-section"
@@ -27,9 +28,9 @@ import { TemperatureInput } from "@nandobfer/integracoes/modules/integrations/ia
 const noticeMotion = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: { duration: 0.2 } }
 
 /**
- * Aba "Estimar prazos": provedor (texto ou JEV), modelo, instruções e quantas tarefas semelhantes
+ * Aba "Estimar prazos": provedor, modelo (de texto ou de decisão), instruções e quantas tarefas semelhantes
  * embasar a estimativa. A estimativa usa as tags da tarefa (feature "Tags de tarefas") para buscar
- * o histórico; com JEV, um `score` de esforço é mapeado para horas.
+ * o histórico; com um modelo de decisão, um `score` de esforço é mapeado para horas.
  */
 export function EstimateHoursSection({ ref, onStateChange }: FeatureSectionProps) {
     const query = useEstimateHoursSettings()
@@ -39,7 +40,9 @@ export function EstimateHoursSection({ ref, onStateChange }: FeatureSectionProps
     const dirty = form.formState.isDirty
     const errors = form.formState.errors
     const provider = useWatch({ control: form.control, name: "provider" })
-    const sampling = provider ? getAiProvider(provider).supportsSampling : false
+    const modality = useWatch({ control: form.control, name: "modality" })
+    const decision = modalityOf(provider, modality) === "decision"
+    const sampling = provider && !decision ? getAiProvider(provider).supportsSampling : false
 
     useEffect(() => {
         if (query.data) form.reset(query.data.settings)
@@ -56,6 +59,8 @@ export function EstimateHoursSection({ ref, onStateChange }: FeatureSectionProps
         form.setValue("model", null, { shouldDirty: true, shouldValidate: true })
         form.setValue("variant", null, { shouldDirty: true })
         form.setValue("agent", null, { shouldDirty: true })
+        // O JEV só tem decisão; nos outros, a modalidade vem do modelo escolhido.
+        form.setValue("modality", modalityOf(next, null), { shouldDirty: true })
     }
 
     return (
@@ -79,7 +84,7 @@ export function EstimateHoursSection({ ref, onStateChange }: FeatureSectionProps
                 </CardContent>
             </Card>
 
-            <ProviderModelCard form={form} providers={providers} onProviderChange={changeProvider} />
+            <ProviderModelCard form={form} providers={providers} onProviderChange={changeProvider} names={MODALITY_MODEL_NAMES} modalities={MODEL_MODALITIES} />
 
             <Card>
                 <CardHeader>

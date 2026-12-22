@@ -33,6 +33,12 @@ const lookups: SecretaryViewLookups = {
 }
 
 describe("retrato do Secretário", () => {
+    it("quem decide por modelo de decisão aparece com \"(decisão)\" e o nome do catálogo de decisão (OPE-269)", () => {
+        const decision = { model: { sameAsAgent: false, provider: "gemini" as const, model: "gemini-decision-2", agent: null, variant: null, modality: "decision" as const } }
+        const names = { ...lookups, modelName: (_provider: string, model: string, modality: string) => (modality === "decision" ? "Gemini Decision 2" : model) }
+        expect(buildSecretaryView({ ...settings, decision }, names).models.subjectDecision.summary).toBe("Google Gemini · Gemini Decision 2 (decisão)")
+    })
+
     it("usa nomes de provedor, modelo, instância, conversas e assuntos", () => {
         const view = buildSecretaryView(settings, lookups)
         expect(view).toMatchObject({

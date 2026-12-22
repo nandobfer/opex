@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdSchema, aiTextProviderIdSchema } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { addFallbackIssues, fallbackListSchema } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
+import { addModalityIssue, modelModalitySchema } from "./model-modality"
 import { DEFAULT_TASK_TAXONOMY, MAX_TASK_TAGS, MAX_TAXONOMY_TAGS, TASK_TAG_ID_MAX, TASK_TAG_LABEL_MAX } from "@/features/tasks/tags"
 import {
     DEFAULT_TASK_SUMMARY_INSTRUCTIONS,
@@ -83,12 +84,14 @@ export const DEFAULT_BUDGET_PREVIEW_SETTINGS: BudgetPreviewSettings = {
     instructions: DEFAULT_BUDGET_PREVIEW_INSTRUCTIONS,
 }
 
-/** Configuração da feature "Estimar prazos" — estima as horas por tarefas semelhantes (texto ou JEV). */
+/** Configuração da feature "Estimar prazos" — estima as horas por tarefas semelhantes (modelo de texto ou de decisão). */
 export const estimateHoursSettingsSchema = z
     .object({
         enabled: z.boolean(),
         provider: aiProviderIdSchema.nullable(),
         model: z.string().trim().max(200).nullable(),
+        /** Modalidade do modelo (OPE-269): texto ou decisão (ausente = texto; o JEV é sempre decisão). */
+        modality: modelModalitySchema,
         agent: z.string().trim().max(100).nullable(),
         variant: z.string().trim().max(50).nullable(),
         temperature: z.number({ error: "Informe um número" }).min(0, "Mínimo 0").max(2, "Máximo 2").nullable(),
@@ -97,6 +100,7 @@ export const estimateHoursSettingsSchema = z
         similarLimit: z.number({ error: "Informe um número" }).int("Use um número inteiro").min(1, "Mínimo 1").max(20, "Máximo 20"),
     })
     .superRefine((value, ctx) => {
+        addModalityIssue(ctx, value, ["model"])
         if (!value.enabled) return
         if (!value.provider) ctx.addIssue({ code: "custom", path: ["provider"], message: "Selecione o provedor" })
         if (!value.model) ctx.addIssue({ code: "custom", path: ["model"], message: "Selecione o modelo" })
@@ -123,14 +127,16 @@ export const taskTagDefSchema = z.object({
 })
 
 /**
- * Configuração da feature "Tags de tarefas" — provedor (texto ou JEV), modelo e a **taxonomia
- * fechada** de tags. Com JEV, cada tag vira uma pergunta `noul` e vale o `jevThreshold`.
+ * Configuração da feature "Tags de tarefas" — provedor, modelo (de texto ou de decisão) e a **taxonomia
+ * fechada** de tags. Com um modelo de decisão, cada tag vira uma pergunta `noul` e vale o `jevThreshold`.
  */
 export const taskTagsSettingsSchema = z
     .object({
         enabled: z.boolean(),
         provider: aiProviderIdSchema.nullable(),
         model: z.string().trim().max(200).nullable(),
+        /** Modalidade do modelo (OPE-269): texto ou decisão (ausente = texto; o JEV é sempre decisão). */
+        modality: modelModalitySchema,
         agent: z.string().trim().max(100).nullable(),
         variant: z.string().trim().max(50).nullable(),
         temperature: z.number({ error: "Informe um número" }).min(0, "Mínimo 0").max(2, "Máximo 2").nullable(),
@@ -141,6 +147,7 @@ export const taskTagsSettingsSchema = z
         taxonomy: z.array(taskTagDefSchema).max(MAX_TAXONOMY_TAGS, `Máximo ${MAX_TAXONOMY_TAGS} tags`),
     })
     .superRefine((value, ctx) => {
+        addModalityIssue(ctx, value, ["model"])
         if (!value.enabled) return
         if (!value.provider) ctx.addIssue({ code: "custom", path: ["provider"], message: "Selecione o provedor" })
         if (!value.model) ctx.addIssue({ code: "custom", path: ["model"], message: "Selecione o modelo" })

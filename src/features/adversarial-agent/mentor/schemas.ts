@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdSchema, aiTextProviderIdSchema } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { csvList, isoDate, objectIdCsv, pageQuery } from "@/lib/list/query"
+import { addModalityIssue, modelModalitySchema } from "@/features/ai/model-modality"
 import { MEMORY_TEXT_MAX } from "@/features/ai/memory-text"
 import {
     DEFAULT_MENTOR_WRITER_INSTRUCTIONS,
@@ -64,13 +65,14 @@ export const mentorSettingsSchema = z
                 .min(MENTOR_DIGEST_TIMEOUT_MIN, `Mínimo ${MENTOR_DIGEST_TIMEOUT_MIN}`)
                 .max(MENTOR_DIGEST_TIMEOUT_MAX, `Máximo ${MENTOR_DIGEST_TIMEOUT_MAX}`),
         }),
-        /** Decide se vale gravar: JEV (pergunta `noul`) ou qualquer provedor de texto (JSON com a nota). */
-        decider: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields }),
+        /** Decide se vale gravar: modelo de decisão (pergunta `noul`) ou de texto (JSON com a nota). `modality` ausente = texto (o JEV é sempre decisão; OPE-269). */
+        decider: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields, modality: modelModalitySchema }),
         level: z.enum(MENTOR_LEVELS),
-        /** Triador (OPE-97): escolhe a lista de destino de cada caso — JEV (pergunta `choice`) ou qualquer provedor de texto. */
+        /** Triador (OPE-97): escolhe a lista de destino de cada caso — modelo de decisão (pergunta `choice`) ou de texto. */
         router: z.object({
             provider: aiProviderIdSchema.nullable(),
             ...modelFields,
+            modality: modelModalitySchema,
             instructions: z.string().trim().max(8000, "Até 8.000 caracteres"),
         }),
         /** Listas em que o Mentor pode gravar (ao menos uma). */
@@ -92,6 +94,8 @@ export const mentorSettingsSchema = z
         if (value.decider.provider && !value.decider.model) ctx.addIssue({ code: "custom", path: ["decider", "model"], message: "Selecione o modelo" })
         if (value.writer.provider && !value.writer.model) ctx.addIssue({ code: "custom", path: ["writer", "model"], message: "Selecione o modelo" })
         if (value.router.provider && !value.router.model) ctx.addIssue({ code: "custom", path: ["router", "model"], message: "Selecione o modelo" })
+        addModalityIssue(ctx, value.decider, ["decider", "model"])
+        addModalityIssue(ctx, value.router, ["router", "model"])
         const targets = enabledTargets(value.targets)
         if (!targets.length) ctx.addIssue({ code: "custom", path: ["targets"], message: "Escolha ao menos um destino" })
         if (!value.enabled) return

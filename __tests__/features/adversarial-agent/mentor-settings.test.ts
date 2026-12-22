@@ -30,8 +30,15 @@ describe('configuração do Triador e dos destinos', () => {
     delete legacy.router
     delete legacy.targets
     const migrated = mentorSettingsSchema.parse(withMentorDefaults(legacy))
-    expect(migrated.router).toEqual({ provider: 'jev', model: 'jev-latest', variant: null, instructions: '' })
+    expect(migrated.router).toEqual({ provider: 'jev', model: 'jev-latest', variant: null, instructions: '', modality: 'decision' })
     expect(migrated.targets).toEqual({ adversarial: true, 'developer-global': true, 'developer-central': true })
+  })
+
+  it('decisor e Triador salvos com o JEV viram decisão; decisão em provedor que não a tem é recusada (OPE-269)', () => {
+    const migrated = mentorSettingsSchema.parse(withMentorDefaults(enabled({ router: { provider: 'gemini', model: 'flash', variant: null, instructions: '' } })))
+    expect([migrated.decider.modality, migrated.router.modality]).toEqual(['decision', 'text'])
+    const wrong = mentorSettingsSchema.safeParse(enabled({ decider: { provider: 'anthropic', model: 'claude', variant: null, modality: 'decision' } }))
+    expect(wrong.error?.issues.map((issue) => issue.message)).toContain('Este provedor não tem modelo desta modalidade')
   })
 
   it('o Triador salvo prevalece sobre o decisor', () => {

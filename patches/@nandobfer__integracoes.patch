@@ -1,0 +1,108 @@
+diff --git a/dist/integrations/ia/ai/decide.js b/dist/integrations/ia/ai/decide.js
+index 16d99a1..73815bc 100644
+--- a/dist/integrations/ia/ai/decide.js
++++ b/dist/integrations/ia/ai/decide.js
+@@ -202,7 +202,8 @@ export async function decide(input) {
+     catch (error) {
+         throw new AiProviderError(decisionErrorMessage(error, label));
+     }
+-    assertDecisionLimits(capabilities, input, label);
++    // O JEV conta os tokens e recusa sem cobrar (`max_tokens_exceeded`): a estimativa local barraria entradas que ele aceita.
++    assertDecisionLimits(input.provider === "jev" && capabilities ? { ...capabilities, maxInputTokens: null } : capabilities, input, label);
+     if (input.provider === "jev")
+         return decideWithJev(input, capabilities ?? JEV_DECISION_CAPABILITIES);
+     const { experimental_decide, Experimental_DecisionRefusalError } = await import("ai");
+diff --git a/dist/integrations/ia/ai/decision-models.d.ts b/dist/integrations/ia/ai/decision-models.d.ts
+index 180add3..0eb2853 100644
+--- a/dist/integrations/ia/ai/decision-models.d.ts
++++ b/dist/integrations/ia/ai/decision-models.d.ts
+@@ -14,8 +14,19 @@ export interface AiDecisionModelSpec extends AiDecisionCapabilities {
+ export declare const GEMINI_DECISION_MODELS: readonly AiDecisionModelSpec[];
+ /** OpenAI (`POST v1/decisions`). O mesmo id também é modelo de texto: a modalidade vai marcada na escolha. */
+ export declare const OPENAI_DECISION_MODELS: readonly AiDecisionModelSpec[];
+-/** JEV (TypeSafe, `POST v1/systemone`): os modelos vêm da API; os limites valem para todos. */
+-export declare const JEV_DECISION_CAPABILITIES: AiDecisionCapabilities;
++/**
++ * JEV (TypeSafe, `POST v1/systemone`): os modelos vêm da API; os limites valem para todos (docs.typesafe.ai/models,
++ * conferido em 2026-12-22): 64 mil tokens por requisição e 32 mil para o estado + uma pergunta.
++ */
++export declare const JEV_DECISION_CAPABILITIES: {
++    maxInputTokens: number;
++    maxQuestionTokens: number;
++    maxQuestions: null;
++    questionTypes: ("noul" | "score" | "choice")[];
++    confidence: true;
++    inputPricePerMillionUsd: number;
++    requestPriceUsd: null;
++};
+ /** Modelo de decisão no formato do catálogo. */
+ export declare function toDecisionModel(spec: AiDecisionModelSpec): AiModelDto;
+ /**
+diff --git a/dist/integrations/ia/ai/decision-models.js b/dist/integrations/ia/ai/decision-models.js
+index cf12eb6..13746e7 100644
+--- a/dist/integrations/ia/ai/decision-models.js
++++ b/dist/integrations/ia/ai/decision-models.js
+@@ -44,9 +44,13 @@ export const OPENAI_DECISION_MODELS = [
+         source: "GET ai-gateway.vercel.sh/v1/models (openai/gpt-6-luna-decisions), conferido em 2026-12-21",
+     },
+ ];
+-/** JEV (TypeSafe, `POST v1/systemone`): os modelos vêm da API; os limites valem para todos. */
++/**
++ * JEV (TypeSafe, `POST v1/systemone`): os modelos vêm da API; os limites valem para todos (docs.typesafe.ai/models,
++ * conferido em 2026-12-22): 64 mil tokens por requisição e 32 mil para o estado + uma pergunta.
++ */
+ export const JEV_DECISION_CAPABILITIES = {
+-    maxInputTokens: 32_000,
++    maxInputTokens: 64_000,
++    maxQuestionTokens: 32_000,
+     maxQuestions: null,
+     questionTypes: ALL_TYPES,
+     confidence: true,
+diff --git a/dist/integrations/ia/ai/jev.js b/dist/integrations/ia/ai/jev.js
+index 1565a74..9fb4131 100644
+--- a/dist/integrations/ia/ai/jev.js
++++ b/dist/integrations/ia/ai/jev.js
+@@ -12,6 +12,8 @@ import { JEV_DECISION_CAPABILITIES } from "./decision-models.js";
+  */
+ export const JEV_API_URL = "https://api.typesafe.ai/v1";
+ const LABEL = "JEV";
++const thousands = (tokens) => `${tokens / 1000} mil`;
++const CONTEXT_EXCEEDED = `A entrada passa do limite do JEV: ${thousands(JEV_DECISION_CAPABILITIES.maxInputTokens)} tokens por requisição e ${thousands(JEV_DECISION_CAPABILITIES.maxQuestionTokens)} para o estado com uma pergunta`;
+ export function toJevModel(raw) {
+     return {
+         id: raw.name,
+@@ -19,7 +21,7 @@ export function toJevModel(raw) {
+         // O JEV não expõe variantes por modelo.
+         variants: [],
+         group: null,
+-        contextWindow: JEV_DECISION_CAPABILITIES.maxInputTokens,
++        contextWindow: JEV_DECISION_CAPABILITIES.maxQuestionTokens,
+         free: false,
+         // O JEV só tem modelos de decisão (OPE-268).
+         modality: "decision",
+@@ -87,6 +89,9 @@ export async function askJevSystemOne(input) {
+         }
+         if (res.status === 401 || res.status === 403)
+             throw new AiProviderError(`O JEV recusou a API key (HTTP ${res.status})`);
++        // Só o código do erro é lido: o corpo pode trazer trechos do estado enviado e nunca vai para a mensagem.
++        if (res.status === 400 && (await res.text().catch(() => "")).includes("max_tokens_exceeded"))
++            throw new AiProviderError(CONTEXT_EXCEEDED);
+         if (res.status === 400 || res.status === 422)
+             throw new AiProviderError(`O JEV recusou a requisição (HTTP ${res.status}): confira o modelo e as perguntas`);
+         if (!res.ok)
+diff --git a/dist/integrations/ia/ai/providers.d.ts b/dist/integrations/ia/ai/providers.d.ts
+index 485906b..658ed07 100644
+--- a/dist/integrations/ia/ai/providers.d.ts
++++ b/dist/integrations/ia/ai/providers.d.ts
+@@ -70,8 +70,10 @@ export declare const AI_DECISION_QUESTION_TYPES: readonly ["noul", "score", "cho
+ export type AiDecisionQuestionType = (typeof AI_DECISION_QUESTION_TYPES)[number];
+ /** Capacidades de um modelo de decisão; limite ou preço desconhecido = `null`. */
+ export interface AiDecisionCapabilities {
+-    /** Tamanho máximo da entrada (estado + perguntas), em tokens. */
++    /** Tamanho máximo da entrada (estado + todas as perguntas), em tokens. */
+     maxInputTokens: number | null;
++    /** Tamanho máximo do estado + uma única pergunta, em tokens (só o JEV tem os dois limites). */
++    maxQuestionTokens?: number | null;
+     /** Perguntas por chamada. */
+     maxQuestions: number | null;
+     questionTypes: AiDecisionQuestionType[];

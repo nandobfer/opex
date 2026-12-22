@@ -1,4 +1,5 @@
 import type { ZodError } from "zod"
+import { modalityOf, type ModelModality } from "@/features/ai/model-modality"
 import { secretarySettingsSchema, type SecretaryCriteria, type SecretarySettings, type SubjectRule } from "./schemas"
 
 /**
@@ -25,6 +26,8 @@ export interface SecondaryModelInput {
     provider?: string | null
     model?: string | null
     variant?: string | null
+    /** Só em quem decide o assunto: modelo de texto ou de decisão (ausente = texto; o JEV é sempre decisão). */
+    modality?: ModelModality
 }
 
 export interface GeneralPatch {
@@ -46,6 +49,11 @@ function secondary<T extends SecondaryRef>(current: T, input: SecondaryModelInpu
     return { ...current, sameAsAgent: false, provider: (input.provider ?? null) as T["provider"], model: input.model ?? null, variant: input.variant ?? null, agent: null }
 }
 
+function decisionModel(current: SecretarySettings["decision"]["model"], input: SecondaryModelInput | undefined): SecretarySettings["decision"]["model"] {
+    const next = secondary(current, input)
+    return input && !input.sameAsAgent ? { ...next, modality: modalityOf(input.provider, input.modality) } : next
+}
+
 export function applyGeneralPatch(settings: SecretarySettings, patch: GeneralPatch): SecretarySettings {
     const pricing = { ...settings.pricing }
     for (const price of patch.prices ?? []) pricing[`${price.provider}/${price.model}`] = { inputPerMTok: price.inputPerMTok, outputPerMTok: price.outputPerMTok }
@@ -58,7 +66,7 @@ export function applyGeneralPatch(settings: SecretarySettings, patch: GeneralPat
             model: secondary(settings.media.model, patch.media?.model),
         },
         analysis: { model: secondary(settings.analysis.model, patch.analysisModel) },
-        decision: { model: secondary(settings.decision.model, patch.decisionModel) },
+        decision: { model: decisionModel(settings.decision.model, patch.decisionModel) },
         human: { ...settings.human, ...patch.human },
         pauseMinutes: patch.pauseMinutes ?? settings.pauseMinutes,
         limits: { ...settings.limits, ...patch.limits },

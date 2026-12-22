@@ -3,11 +3,12 @@ import { AiUsageLog } from "@nandobfer/integracoes/modules/integrations/ia/model
 import { DomainError } from "@/lib/api/route"
 import { loggerFor } from "@/lib/logger"
 import { integrationDebug } from "@/lib/integrations/server"
-import { askJevSystemOne } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
+import { decide } from "@nandobfer/integracoes/modules/integrations/ia/ai/decide"
 import { describeAiError, streamAi, type AiStreamEvent, type AiUsage } from "@nandobfer/integracoes/modules/integrations/ia/ai/stream"
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { generateTagsForInput } from "@/features/ai/server/task-tags"
 import { availabilityOfEstimateHours, loadEstimateHoursSettings } from "@/features/ai/server/settings"
+import { isDecisionChoice } from "@/features/ai/model-modality"
 import type { EstimateHoursSettings } from "@/features/ai/schemas"
 import type { DraftPreview } from "../schemas"
 import {
@@ -25,8 +26,8 @@ import { findSimilarTasks } from "./similar"
 /**
  * Núcleo da estimativa por IA (SOMENTE servidor), **agnóstico de onde a estimativa será gravada**:
  * garante as tags da tarefa (feature "Tags de tarefas"), pré-busca as tarefas semelhantes por tags
- * (com fallback por tipo/projeto) e estima o esforço numa **única chamada** (provedor de texto ou
- * JEV) — sem agente/tools. É usado pelo **rascunho** (portal do cliente + prévia do dono) e pela
+ * (com fallback por tipo/projeto) e estima o esforço numa **única chamada** (modelo de texto ou
+ * de decisão) — sem agente/tools. É usado pelo **rascunho** (portal do cliente + prévia do dono) e pela
  * **tarefa existente** (aba Estimativa da página da tarefa).
  *
  * O `streamAi` é reusado e a saída (JSON) é validada com Zod antes de ser entregue pelo evento
@@ -65,7 +66,7 @@ export async function requireEstimateSettings(): Promise<ResolvedEstimateSetting
     return { ...settings, provider: settings.provider, model: settings.model }
 }
 
-/** Registra o uso de IA (o JEV já é registrado na camada HTTP; provedores de texto entram aqui). */
+/** Registra o uso de IA (o JEV já é registrado na camada HTTP; os demais modelos, de texto ou de decisão, entram aqui). */
 export async function logUsage(feature: string, settings: { provider: string; model: string }, subject: string, ok: boolean, error: string | null, startedAt: number, usage: AiUsage | null): Promise<void> {
     if (settings.provider === "jev") return
     try {
@@ -131,12 +132,15 @@ export async function* estimateHours(prepared: PreparedEstimateHours, hooks: { o
 
         // 3) Estimativa: uma única chamada.
         let hours: number
-        if (settings.provider === "jev") {
-            yield { type: "notice", message: "Estimando com o JEV…" }
-            const response = await askJevSystemOne({ model: settings.model, state: prompt, questions: buildJevEstimateQuestions(), signal, tracking: { feature: "estimate-hours", subject: prepared.subject } })
-            const answer = response.answers?.[JEV_ESTIMATE_QUESTION_ID]
-            if (!answer || answer.type !== "score") throw new Error("O JEV não devolveu a estimativa")
+        let usage: AiUsage | null = null
+        if (isDecisionChoice(settings)) {
+            yield { type: "notice", message: "Estimando com o modelo de decisão…" }
+            const response = await decide({ provider: settings.provider, model: settings.model, state: prompt, questions: buildJevEstimateQuestions(), signal, tracking: { feature: "estimate-hours", subject: prepared.subject } })
+            const answer = response.answers[JEV_ESTIMATE_QUESTION_ID]
+            if (!answer || answer.type !== "score") throw new Error("O modelo de decisão não devolveu a estimativa")
             hours = mapJevEstimateScore(answer.score)
+            const { inputTokens, outputTokens } = response.usage
+            usage = { inputTokens, outputTokens, totalTokens: inputTokens === null ? null : inputTokens + (outputTokens ?? 0), costUsd: response.costUsd }
         } else {
             const instructions = buildBudgetEstimateInstructions(settings.instructions)
             let text = ""
@@ -177,10 +181,10 @@ export async function* estimateHours(prepared: PreparedEstimateHours, hooks: { o
                 return
             }
             hours = parsed
+            usage = last?.type === "done" ? last.usage : null
         }
 
         dbg.success(`[orcamentos] estimativa de ${prepared.subject} concluída (${hours} h)`)
-        const usage = last?.type === "done" ? last.usage : null
         yield { type: "estimated", hours, model: `${settings.provider}/${settings.model}`, tags, usage }
     } catch (error) {
         const message = describeAiError(error)

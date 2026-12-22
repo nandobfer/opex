@@ -76,7 +76,7 @@ Em segundo plano (`runAfterResponse` → `generateServiceAi`), sem bloquear o fo
 
 - **título/resumo** pelas configurações da feature **"Orçamentos"** (provedores de texto, via
   `streamAi`, com consumo em `ai_consumption_logs` na origem `service-ai`);
-- **tags** pela feature **"Tags de tarefas"** (`generateTagsForInput`, texto ou JEV);
+- **tags** pela feature **"Tags de tarefas"** (`generateTagsForInput`, modelo de texto ou de decisão);
 - grava título/resumo/tags + hashes e `aiStatus: "done"`; em falha, `aiStatus: "error"` + `aiError` e
   o botão **"Gerar novamente"** (`POST /api/services/[id]/ai`);
 - **título e resumo** continuam editáveis manualmente na edição (campos opcionais acima do painel de IA);

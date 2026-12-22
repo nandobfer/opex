@@ -3,6 +3,7 @@ import { aiProviderIdSchema, aiTextProviderIdSchema } from "@nandobfer/integraco
 import { isAiDecisionProviderId, isAiTextProviderId, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { addFallbackIssues, fallbackListSchema, type ModelChoice } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 import { csvList, isoDate, objectIdCsv, pageQuery } from "@/lib/list/query"
+import { addModalityIssue, MODEL_MODALITIES, modalityOf, modelModalitySchema, primaryModalityAllowed, type ModelModality } from "@/features/ai/model-modality"
 import { splitModelRef } from "@/features/ai/model-ref"
 import {
     CALIBRATION_SAMPLE_DEFAULT,
@@ -95,9 +96,8 @@ export const DEFAULT_CENTRAL_SENTINEL: CentralSentinel = {
 
 export type SentinelModelPart = "writer" | "scorer"
 
-/** Modalidade do modelo (OPE-268): texto (`streamAi`) ou decisão (`decide`, perguntas tipadas com probabilidade). */
-export const MODEL_MODALITIES = ["text", "decision"] as const
-export type ModelModality = (typeof MODEL_MODALITIES)[number]
+/** Modalidade do modelo (OPE-268): regras compartilhadas com os demais consumidores em `features/ai/model-modality`. */
+export { MODEL_MODALITIES, modalityOf, primaryModalityAllowed, type ModelModality }
 
 /** Modalidades oferecidas a quem dá a nota (o redator só texto). */
 export const SCORER_MODALITIES: readonly ModelModality[] = MODEL_MODALITIES
@@ -109,9 +109,6 @@ export interface SentinelModelRef {
     variant: string | null
     modality: ModelModality
 }
-
-/** O JEV só tem modelos de decisão: sem marcação (configuração de antes da OPE-268), vale decisão. */
-export const modalityOf = (provider: string, modality: string | null | undefined): ModelModality => (provider === "jev" || modality === "decision" ? "decision" : "text")
 
 /** Separa `provedor/modelo` no PRIMEIRO `/` (ids do Vercel AI Gateway têm `/` depois do provedor). */
 export { splitModelRef }
@@ -129,9 +126,6 @@ export function fallbackProviderAllowed(part: SentinelModelPart, provider: strin
 }
 
 export const FALLBACK_PROVIDER_MESSAGE = "Provedor não permitido para este modelo"
-
-/** Modelo principal: decisão só nos provedores que têm modelos de decisão (os provedores do principal são os de antes). */
-export const primaryModalityAllowed = (provider: string, modality: ModelModality) => modality !== "decision" || isAiDecisionProviderId(provider)
 
 /** `provedor/modelo` do modelo principal de uma parte (ou `null` sem modelo). */
 const primaryChoice = (config: { provider: string | null; model: string | null; variant: string | null }) => ({ model: config.provider && config.model ? `${config.provider}/${config.model}` : null, variant: config.variant })
@@ -162,7 +156,7 @@ const instructionsSchema = z.string().trim().max(8000, "Até 8.000 caracteres")
 export const sentinelExecutionSchema = z.object({
     writer: z.object({ provider: aiTextProviderIdSchema.nullable(), ...modelFields, fallbacks: fallbackListSchema }),
     /** `modality` (OPE-268): o modelo principal da nota é de texto ou de decisão (ausente = texto; o JEV é sempre decisão). */
-    scorer: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields, modality: z.enum(MODEL_MODALITIES).optional(), fallbacks: fallbackListSchema }),
+    scorer: z.object({ provider: aiProviderIdSchema.nullable(), ...modelFields, modality: modelModalitySchema, fallbacks: fallbackListSchema }),
     timeoutSeconds: timeoutSchema,
     instructions: instructionsSchema,
 })
@@ -177,9 +171,7 @@ export type SentinelRunSettings = SentinelExecutionSettings
 function addExecutionIssues(ctx: z.RefinementCtx, execution: SentinelExecution, value: SentinelExecutionSettings, required: boolean): void {
     if (value.writer.provider && !value.writer.model) ctx.addIssue({ code: "custom", path: [execution, "writer", "model"], message: "Selecione o modelo" })
     if (value.scorer.provider && !value.scorer.model) ctx.addIssue({ code: "custom", path: [execution, "scorer", "model"], message: "Selecione o modelo" })
-    if (value.scorer.provider && !primaryModalityAllowed(value.scorer.provider, modalityOf(value.scorer.provider, value.scorer.modality))) {
-        ctx.addIssue({ code: "custom", path: [execution, "scorer", "model"], message: "Este provedor não tem modelo desta modalidade" })
-    }
+    addModalityIssue(ctx, value.scorer, [execution, "scorer", "model"])
     for (const part of ["writer", "scorer"] as const) {
         addFallbackIssues(ctx, value[part].fallbacks, part === "scorer" ? scorerPrimaryChoice(value.scorer) : primaryChoice(value[part]), [execution, part, "fallbacks"])
         addProviderIssues(ctx, [execution], part, value[part].fallbacks)

@@ -1,4 +1,4 @@
-import type { ZodType } from "zod"
+import { z, type ZodType } from "zod"
 import { DomainError } from "@/lib/api/route"
 import { runAfterResponse } from "@/lib/after-response"
 import { listAiSkills } from "@nandobfer/integracoes/modules/integrations/ia/ai/catalog"
@@ -14,7 +14,9 @@ import {
     type LoadedAgentSettings,
 } from "@nandobfer/integracoes/ia/agents/server"
 import { normalizeTaxonomy } from "@/features/tasks/tags"
+import { modalityOf, normalizeModality, withSavedModality } from "../model-modality"
 import { resolveRefinementSkill } from "../refinement-skill"
+import { assertDecisionModels } from "./decision-catalog"
 import { normalizeFallbacks, type ModelChoice } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 import {
     DEFAULT_BUDGET_PREVIEW_SETTINGS,
@@ -73,6 +75,12 @@ export function assertCatalog(settings: ProviderSettings, fallbacks: readonly Mo
     return assertAgentCatalog(settings, fallbacks)
 }
 
+/** Confere o modelo no catálogo da modalidade escolhida (OPE-269): decisão no de decisão, texto na conferência comum. */
+export async function assertModelCatalog(settings: ProviderSettings & { modality?: string | null }): Promise<void> {
+    if (!settings.provider || modalityOf(settings.provider, settings.modality) === "text") return assertCatalog(settings)
+    if (settings.model) await assertDecisionModels(settings.enabled, [{ provider: settings.provider, model: settings.model }])
+}
+
 const normalizeProvider = normalizeProviderFields
 
 export function normalizeTaskSummarySettings(input: TaskSummarySettings): TaskSummarySettings {
@@ -115,13 +123,13 @@ export async function saveTaskSummarySettings(input: TaskSummarySettings, actorI
     return getTaskSummarySettings()
 }
 
-// ── Tags de tarefas (provider configurável; JEV pela taxonomia fechada) ──────
+// ── Tags de tarefas (modelo de texto ou de decisão, pela taxonomia fechada) ──
 
 export async function loadTaskTagsSettings(): Promise<{ settings: TaskTagsSettings; isDefault: boolean; updatedAt: Date | null }> {
-    return loadFeature(TASK_TAGS_FEATURE, taskTagsSettingsSchema, DEFAULT_TASK_TAGS_SETTINGS)
+    return loadFeature<TaskTagsSettings>(TASK_TAGS_FEATURE, z.preprocess(withSavedModality, taskTagsSettingsSchema), DEFAULT_TASK_TAGS_SETTINGS)
 }
 
-/** A feature pode ser usada agora (qualquer provedor conectado, texto ou JEV). */
+/** A feature pode ser usada agora (qualquer provedor conectado, modelo de texto ou de decisão). */
 export async function availabilityOfTaskTags(settings: TaskTagsSettings): Promise<AiFeatureAvailability> {
     return availability(settings, '"Tags de tarefas"')
 }
@@ -133,7 +141,7 @@ export async function getTaskTagsSettings(): Promise<TaskTagsSettingsDto> {
 
 /** Campos que não se aplicam ao provedor viram vazios; a taxonomia é normalizada (ids/duplicatas). */
 export function normalizeTaskTagsSettings(input: TaskTagsSettings): TaskTagsSettings {
-    const normalized = normalizeProvider(input)
+    const normalized = normalizeModality(normalizeProvider(input))
     return { ...normalized, taxonomy: normalizeTaxonomy(normalized.taxonomy) }
 }
 
@@ -147,7 +155,7 @@ function scheduleTaskTagsBackfill(): void {
 
 export async function saveTaskTagsSettings(input: TaskTagsSettings, actorId: string): Promise<TaskTagsSettingsDto> {
     const next = normalizeTaskTagsSettings(input)
-    await assertCatalog(next)
+    await assertModelCatalog(next)
     const before = await loadTaskTagsSettings()
     await persistFeature(TASK_TAGS_FEATURE, next, actorId, before)
     if (next.enabled && !before.settings.enabled) scheduleTaskTagsBackfill()
@@ -184,10 +192,10 @@ export async function saveBudgetPreviewSettings(input: BudgetPreviewSettings, ac
 // ── Estimar prazos (agente OpenCode que consulta o banco) ────────────────────
 
 export async function loadEstimateHoursSettings(): Promise<{ settings: EstimateHoursSettings; isDefault: boolean; updatedAt: Date | null }> {
-    return loadFeature(ESTIMATE_HOURS_FEATURE, estimateHoursSettingsSchema, DEFAULT_ESTIMATE_HOURS_SETTINGS)
+    return loadFeature<EstimateHoursSettings>(ESTIMATE_HOURS_FEATURE, z.preprocess(withSavedModality, estimateHoursSettingsSchema), DEFAULT_ESTIMATE_HOURS_SETTINGS)
 }
 
-/** A feature pode usar provedores de texto ou o JEV (decisão estruturada). */
+/** A feature pode usar modelos de texto ou de decisão (resposta estruturada). */
 export async function availabilityOfEstimateHours(settings: EstimateHoursSettings): Promise<AiFeatureAvailability> {
     return availability(settings, '"Estimar prazos"')
 }
@@ -198,12 +206,12 @@ export async function getEstimateHoursSettings(): Promise<EstimateHoursSettingsD
 }
 
 export function normalizeEstimateHoursSettings(input: EstimateHoursSettings): EstimateHoursSettings {
-    return normalizeProvider(input)
+    return normalizeModality(normalizeProvider(input))
 }
 
 export async function saveEstimateHoursSettings(input: EstimateHoursSettings, actorId: string): Promise<EstimateHoursSettingsDto> {
     const next = normalizeEstimateHoursSettings(input)
-    await assertCatalog(next)
+    await assertModelCatalog(next)
     const before = await loadEstimateHoursSettings()
     await persistFeature(ESTIMATE_HOURS_FEATURE, next, actorId, before)
     return getEstimateHoursSettings()

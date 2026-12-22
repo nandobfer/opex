@@ -291,7 +291,7 @@ describe('consulta e alteração', () => {
     expect(decision.providers.map((item) => item.provider)).toEqual(['opencode-go', 'jev', 'custom-groq'])
     mocks.models.mockClear()
     const catalog = (await run('list_secretary_model_options', { role: 'decision', provider: 'custom-groq' })) as { role: string; models: unknown[] }
-    expect(mocks.models).toHaveBeenCalledWith('custom-groq')
+    expect(mocks.models).toHaveBeenCalledWith('custom-groq', undefined)
     expect(catalog).toMatchObject({ role: 'quem decide o assunto', models: [{ id: 'kimi-k2', name: 'Kimi K2', variants: ['high'] }] })
     mocks.store = configured
     await run('update_secretary_settings', {
@@ -303,6 +303,52 @@ describe('consulta e alteração', () => {
     expect(saved.decision.model).toMatchObject({ sameAsAgent: false, provider: 'custom-groq', model: 'kimi-k2' })
     expect(() => run('list_secretary_model_options', { role: 'main', provider: 'opencode' })).toThrow('Provedor de IA inválido')
     await expect(run('list_secretary_model_options', { role: 'media', provider: 'jev' })).rejects.toThrow('não é aceito para a mídia')
+  })
+
+  describe('modelos de decisão de quem decide o assunto (OPE-269)', () => {
+    const entry = (id: string, name: string) => ({ id, name, variants: [], group: null, contextWindow: null, free: false })
+    beforeEach(() => {
+      mocks.store = configured
+      mocks.statuses.mockResolvedValue(['openai', 'jev', 'anthropic'].map((id) => ({ id, name: id, configured: true, connected: true })))
+      mocks.models.mockImplementation(async (provider: string, options?: { kind?: string }) => {
+        if (provider === 'jev') return options?.kind === 'decision' ? [entry('jev-1', 'JEV 1')] : []
+        if (provider === 'openai') return options?.kind === 'decision' ? [entry('gpt-6-luna', 'GPT-6 Luna'), entry('gpt-decide', 'GPT Decide')] : [entry('gpt-6-luna', 'GPT-6 Luna')]
+        return [entry('claude', 'Claude')]
+      })
+    })
+    const saved = () => (mocks.store as typeof configured).decision.model
+    const save = (decisionModel: Record<string, unknown>) => run('update_secretary_settings', { decisionModel: { sameAsAgent: false, ...decisionModel } })
+
+    it('a listagem traz a modalidade de cada modelo; os outros papéis só veem texto', async () => {
+      const list = (await run('list_secretary_model_options', { role: 'decision', provider: 'openai' })) as { models: unknown[] }
+      expect(list.models).toEqual([
+        { id: 'gpt-6-luna', name: 'GPT-6 Luna', modality: 'text' },
+        { id: 'gpt-6-luna', name: 'GPT-6 Luna', modality: 'decision' },
+        { id: 'gpt-decide', name: 'GPT Decide', modality: 'decision' },
+      ])
+      const main = (await run('list_secretary_model_options', { role: 'main', provider: 'openai' })) as { models: unknown[] }
+      expect(main.models).toEqual([{ id: 'gpt-6-luna', name: 'GPT-6 Luna' }])
+    })
+
+    it('id que existe nas duas modalidades é recusado sem a escolha; com ela, grava', async () => {
+      await expect(save({ provider: 'openai', model: 'gpt-6-luna' })).rejects.toThrow('como modelo de texto e como modelo de decisão')
+      expect(mocks.persist).not.toHaveBeenCalled()
+      await save({ provider: 'openai', model: 'gpt-6-luna', modality: 'decision' })
+      expect(saved()).toMatchObject({ provider: 'openai', model: 'gpt-6-luna', modality: 'decision' })
+    })
+
+    it('id de uma modalidade só dispensa a escolha; o JEV grava como antes', async () => {
+      await save({ provider: 'openai', model: 'GPT Decide' })
+      expect(saved()).toMatchObject({ model: 'gpt-decide', modality: 'decision' })
+      await save({ provider: 'jev', model: 'JEV 1' })
+      expect(saved()).toMatchObject({ provider: 'jev', model: 'jev-1', modality: 'decision' })
+    })
+
+    it('modelo inexistente e decisão em provedor que não a tem são recusados', async () => {
+      await expect(save({ provider: 'openai', model: 'gpt-x', modality: 'decision' })).rejects.toThrow('O modelo "gpt-x" não existe')
+      await expect(save({ provider: 'anthropic', model: 'claude', modality: 'decision' })).rejects.toThrow('não tem modelos de decisão')
+      expect(mocks.persist).not.toHaveBeenCalled()
+    })
   })
 
   it('find_secretary_conversations: busca pelo nome com estado e listas, sem JID', async () => {

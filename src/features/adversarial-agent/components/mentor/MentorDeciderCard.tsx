@@ -14,13 +14,13 @@ import { MentorModelFields } from "./MentorModelFields"
 const MARKS = MENTOR_LEVELS.map((level, index) => ({ value: index, label: MENTOR_LEVEL_DEFS[level].label }))
 const percent = (value: number) => `${Math.round(value * 100)}%`
 
-/** Decisor (JEV ou provedor de texto) e o rigor da curadoria: a nota mínima para virar memória. */
+/** Decisor (modelo de decisão ou de texto) e o rigor da curadoria: a nota mínima para virar memória. */
 export function MentorDeciderCard({ form, providers }: { form: UseFormReturn<MentorSettings>; providers: AiProviderStatusDto[] }) {
     return (
         <Card>
             <CardHeader>
                 <CardTitle className="text-base">Decisor e rigor da curadoria</CardTitle>
-                <CardDescription>O decisor dá uma nota de 0 a 100% para &ldquo;este caso deve virar regra permanente do revisor ou do desenvolvedor?&rdquo;. Com o JEV, é a probabilidade da resposta estruturada; com um provedor de texto, a nota que ele devolve. Só segue para o Triador e o redator a partir do limiar do nível.</CardDescription>
+                <CardDescription>O decisor dá uma nota de 0 a 100% para &ldquo;este caso deve virar regra permanente do revisor ou do desenvolvedor?&rdquo;. Com um modelo de decisão, é a probabilidade da resposta estruturada; com um modelo de texto, a nota que ele devolve. Só segue para o Triador e o redator a partir do limiar do nível.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
                 <MentorModelFields form={form} part="decider" providerIds={anyProviderChoices(providers)} providers={providers} />

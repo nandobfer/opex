@@ -2,6 +2,7 @@ import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { getLocalUser } from "@/lib/local-user"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import type { WorkbenchNoticeMemoryRef } from "@/features/agentic/types"
+import { isDecisionChoice } from "@/features/ai/model-modality"
 import { noticeMemoryRef } from "@/features/ai/memory-notice"
 import {
     MENTOR_AUDIT_ENTITY,
@@ -36,7 +37,7 @@ import { sanitizeMemoryText, type SanitizeContext } from "../../mentor/sanitize"
 import type { MentorSettings } from "../../mentor/schemas"
 import { applyOperation, type ApplyContext } from "./apply"
 import { MentorRun, MentorRunCase, mentorDb, type IMentorCaseOperation, type IMentorRun, type IMentorRunCase } from "./models"
-import { centralOf, generate, listWriterMemories, log, targetTextMax, type StepUsage } from "./steps"
+import { askDecision, centralOf, generate, listWriterMemories, log, targetTextMax, type StepUsage } from "./steps"
 import { loadWorkbenchTranscript, type LoadedTranscript } from "./transcript"
 
 /**
@@ -90,18 +91,19 @@ export function assertBudget(usage: StepUsage, budgetUsd: number): void {
     if (usage.costUsd > budgetUsd) throw new MentorBudgetExceeded(budgetUsd, usage.costUsd)
 }
 
-/** Nota do decisor (0 a 1) e o motivo. */
+/** Nota do decisor (0 a 1) e o motivo. O orçamento é conferido antes de ler a resposta: uma recusa também é cobrada. */
 async function decide(settings: MentorSettings, state: Record<string, unknown>, subject: string, usage: StepUsage): Promise<{ score: number; reason: string | null }> {
     const { provider, model, variant } = settings.decider
     if (!provider || !model) throw new Error("O decisor do Agente Mentor não tem provedor e modelo configurados")
-    if (provider === "jev") {
-        const { askJevSystemOne } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/jev")
-        const response = await askJevSystemOne({ model, state, questions: buildJevMentorQuestions(), signal: AbortSignal.timeout(settings.timeoutSeconds * 1000), tracking: { feature: MENTOR_DECISION_CONSUMPTION_ORIGIN, subject } })
-        const answer = response.answers?.lesson
-        if (!answer || answer.type !== "noul") throw new Error("O JEV não respondeu a pergunta do Agente Mentor")
+    if (isDecisionChoice(settings.decider)) {
+        const answers = await askDecision({ provider: settings.decider.provider, model, state, questions: buildJevMentorQuestions(), timeoutSeconds: settings.timeoutSeconds, origin: MENTOR_DECISION_CONSUMPTION_ORIGIN, subject }, usage)
+        assertBudget(usage, settings.digest.budgetUsd)
+        const answer = answers.lesson
+        if (!answer || answer.type !== "noul") throw new Error("O modelo de decisão não respondeu a pergunta do Agente Mentor")
         return { score: answer.noul, reason: null }
     }
     const text = await generate({ provider, model, variant, instructions: MENTOR_DECIDER_INSTRUCTIONS, prompt: buildDeciderPrompt(state), timeoutSeconds: settings.timeoutSeconds, origin: MENTOR_DECISION_CONSUMPTION_ORIGIN, subject }, usage)
+    assertBudget(usage, settings.digest.budgetUsd)
     const parsed = parseDeciderAnswer(text)
     if (!parsed) throw new Error("O decisor do Agente Mentor respondeu sem o JSON esperado")
     return { score: parsed.score, reason: parsed.reason || null }
@@ -114,16 +116,17 @@ async function route(settings: MentorSettings, state: Record<string, unknown>, l
     const { provider, model, variant, instructions } = settings.router
     if (!provider || !model) throw new Error("O Triador do Agente Mentor não tem provedor e modelo configurados")
     const routerState = buildRouterState(state, lists)
-    if (provider === "jev") {
-        const { askJevSystemOne } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/jev")
-        const response = await askJevSystemOne({ model, state: routerState, questions: buildJevRouterQuestions(targets, instructions), signal: AbortSignal.timeout(settings.timeoutSeconds * 1000), tracking: { feature: MENTOR_ROUTER_CONSUMPTION_ORIGIN, subject } })
-        const answer = response.answers?.target
-        if (!answer || answer.type !== "choice") throw new Error("O JEV não respondeu a pergunta do Triador do Agente Mentor")
+    if (isDecisionChoice(settings.router)) {
+        const answers = await askDecision({ provider: settings.router.provider, model, state: routerState, questions: buildJevRouterQuestions(targets, instructions), timeoutSeconds: settings.timeoutSeconds, origin: MENTOR_ROUTER_CONSUMPTION_ORIGIN, subject }, usage)
+        assertBudget(usage, settings.digest.budgetUsd)
+        const answer = answers.target
+        if (!answer || answer.type !== "choice") throw new Error("O modelo de decisão não respondeu a pergunta do Triador do Agente Mentor")
         const target = routerChoiceOf(answer.choice, targets)
         if (!target) throw new Error(`O Triador do Agente Mentor escolheu um destino desligado ("${answer.choice}")`)
         return { target, confidence: answer.confidence, reason: null }
     }
     const text = await generate({ provider, model, variant, instructions: buildRouterInstructions(targets, instructions), prompt: buildRouterPrompt(routerState), timeoutSeconds: settings.timeoutSeconds, origin: MENTOR_ROUTER_CONSUMPTION_ORIGIN, subject }, usage)
+    assertBudget(usage, settings.digest.budgetUsd)
     const parsed = parseRouterAnswer(text, targets)
     if (!parsed) throw new Error("O Triador do Agente Mentor respondeu sem um destino válido")
     return { target: parsed.target, confidence: parsed.confidence, reason: parsed.reason || null }
@@ -196,14 +199,12 @@ async function processCase(ctx: CaseContext, doc: IMentorRunCase, item: MentorDi
     try {
         const state = buildCaseState(item, { code: ctx.input.taskCode, title: ctx.input.taskTitle })
         const decision = await decide(settings, state, subject, usage)
-        assertBudget(usage, budget)
         await setCase(doc._id, { score: decision.score, deciderReason: decision.reason })
         if (!passesThreshold(decision.score, settings.level)) {
             await setCase(doc._id, { status: "skipped" })
             return { status: "skipped", operations: [] }
         }
         const routed = await route(settings, state, await ctx.lists.summaries(), subject, usage)
-        assertBudget(usage, budget)
         const target = routed.target
         await setCase(doc._id, { target, centralId: centralOf(target, ctx.input.centralId), routerConfidence: routed.confidence, routerReason: routed.reason })
         const { provider, model, variant, instructions } = settings.writer
