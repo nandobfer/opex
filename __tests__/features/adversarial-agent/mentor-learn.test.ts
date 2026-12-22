@@ -174,6 +174,51 @@ describe('aprendizado na conclusão da mesa', () => {
       expect(mocks.decide).toHaveBeenCalledTimes(1)
       expect(mocks.create).not.toHaveBeenCalled()
     })
+
+    describe('resposta cobrada e sem uso acima do orçamento não deixa a fila seguir', () => {
+      const refusal = (costUsd: number) => ({ model: 'm', answers: {}, refused: ['lesson'], usage: {}, costUsd })
+      const cheap = (s: MentorSettings): MentorSettings => ({ ...s, digest: { ...s.digest, budgetUsd: 0.5 } })
+      const expectBudgetStop = (doc: Record<string, unknown>) => {
+        expect(doc).toMatchObject({ status: 'failed', abortReason: 'budget' })
+        expect(cases().docs).toMatchObject([{ status: 'failed', error: 'Não processado: orçamento excedido' }, { status: 'failed', error: 'Não processado: orçamento excedido' }])
+        expect(mocks.create).not.toHaveBeenCalled()
+      }
+
+      it('recusa no decisor', async () => {
+        mocks.decide.mockResolvedValue(refusal(1))
+        mocks.streamAi.mockReturnValueOnce(reply({ cases: [lesson(), lesson()] }))
+        const doc = await learn(cheap(settings(decision)))
+        expectBudgetStop(doc)
+        expect(doc.costUsd).toBeCloseTo(1.01)
+        expect(mocks.decide).toHaveBeenCalledTimes(1)
+      })
+
+      it('recusa no Triador', async () => {
+        mocks.decide.mockResolvedValueOnce(score(0.9)).mockResolvedValue(refusal(1))
+        mocks.streamAi.mockReturnValueOnce(reply({ cases: [lesson(), lesson()] }))
+        expectBudgetStop(await learn(cheap(settings(decision))))
+        expect(mocks.decide).toHaveBeenCalledTimes(2)
+        expect(mocks.streamAi).toHaveBeenCalledTimes(1)
+      })
+
+      it('modelo de texto sem o JSON esperado, no decisor e no Triador', async () => {
+        mocks.streamAi.mockReturnValueOnce(reply({ cases: [lesson(), lesson()] })).mockReturnValueOnce(reply('não sei', 1))
+        expectBudgetStop(await learn(cheap(settings())))
+        expect(mocks.streamAi).toHaveBeenCalledTimes(2)
+
+        cases().docs.length = 0
+        mocks.streamAi.mockReturnValueOnce(reply({ cases: [lesson(), lesson()] })).mockReturnValueOnce(reply({ score: 0.9 })).mockReturnValueOnce(reply('não sei', 1))
+        expectBudgetStop(await learn(cheap(settings()), TARGETS, input({ completedAt: new Date('2026-11-14T00:00:00Z') })))
+        expect(mocks.streamAi).toHaveBeenCalledTimes(5)
+      })
+
+      it('recusa dentro do orçamento falha só o caso e a fila continua', async () => {
+        mocks.decide.mockResolvedValueOnce(refusal(0.01)).mockResolvedValueOnce(score(0.1))
+        mocks.streamAi.mockReturnValueOnce(reply({ cases: [lesson(), lesson()] }))
+        await learn(cheap(settings(decision)))
+        expect(cases().docs.map((item) => item.status)).toEqual(['failed', 'skipped'])
+      })
+    })
   })
 
   it('fundir arquiva as absorvidas; arquivar memória obsoleta usa a versão lida; a arquivada não aparece ao redator', async () => {

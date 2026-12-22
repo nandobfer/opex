@@ -321,7 +321,8 @@ Não existe agente novo ("Agente Sonhador" descartado): o Mentor é o veículo.
     `Mentor · <tarefa>` e auditoria `MemoriaAgente` com `ator: agente:mentor`, execução, mesa, tarefa,
     destino e operação. Uma operação que falha (ex.: 409 de versão) fica registrada nela; as demais seguem.
     Depois de cada caso aplicado, a lista do destino é relida para o próximo caso.
-- **Orçamento** (`digest.budgetUsd`, padrão US$ 0,30, faixa 0,01–20): conferido depois de cada chamada; passar
+- **Orçamento** (`digest.budgetUsd`, padrão US$ 0,30, faixa 0,01–20): conferido depois de cada chamada, antes
+  de ler a resposta (uma recusa ou uma resposta inválida também é cobrada); passar
   dele interrompe a execução (`failed`, `abortReason: "budget"`, "Orçamento de US$ X excedido"), mantendo o
   que já foi aplicado. **Prazo total** (`MENTOR_RUN_MAX_MS`, 60 min): uma etapa que não responde (Engramind,
   banco, provedor) faz a execução falhar com o motivo, para o batimento e libera a fila da mesa; o que ainda
