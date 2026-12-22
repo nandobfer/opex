@@ -1,6 +1,6 @@
 import Fuse from "fuse.js"
 import { DomainError } from "@/lib/api/route"
-import { getAiProviderStatuses, listAiModels } from "@nandobfer/integracoes/modules/integrations/ia/ai/catalog"
+import { getAiProviderStatuses, listAiModels, supportsDecisionModels } from "@nandobfer/integracoes/modules/integrations/ia/ai/catalog"
 import { AiProviderError } from "@nandobfer/integracoes/modules/integrations/ia/ai/errors"
 import { getAiProvider, isAiProviderId, type AiModelDto, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { getIntegrationDef } from "@/features/integrations/registry/definitions"
@@ -13,6 +13,7 @@ import { listInstances } from "@/features/evolution-api/server/instances"
 import type { EvolutionContactDto } from "@/features/evolution-api/types"
 import { blockKeyOf, isFixedBlock, normalizePersonality, type PersonalityBlock, type PersonalitySnapshot } from "../personality"
 import { personalitySchema, secretarySettingsSchema, variantSchema, type SecretarySettings } from "../schemas"
+import { modalityOf, primaryModalityAllowed, MODALITY_MESSAGE, type ModelModality } from "@/features/ai/model-modality"
 import { isProviderForRole, statusesFor, type AiProviderRole } from "@/features/ai/provider-choices"
 import { formatSettingsIssues, normalizeName } from "../settings-patch"
 import { buildPersonalityView, buildSecretaryView, summarizePersonality, type PendingQuestionView } from "../settings-view"
@@ -46,9 +47,11 @@ async function evolutionConfigured(): Promise<boolean> {
     }
 }
 
-async function catalogOf(provider: string): Promise<AiModelDto[]> {
+const catalogOptions = (modality: ModelModality) => (modality === "decision" ? ({ kind: "decision" } as const) : undefined)
+
+async function catalogOf(provider: string, modality: ModelModality): Promise<AiModelDto[]> {
     if (!isAiProviderId(provider)) return []
-    return listAiModels(provider).catch(() => [])
+    return listAiModels(provider, catalogOptions(modality)).catch(() => [])
 }
 
 function settingsJids(settings: SecretarySettings, snapshot?: PersonalitySnapshot): string[] {
@@ -83,13 +86,18 @@ export async function getSecretaryOverview() {
         loadPersonality(),
         pendingQuestions(),
     ])
-    const providers = [settings.main.provider, settings.media.model.provider, settings.analysis.model.provider, settings.decision.model.provider, ...Object.keys(settings.pricing).map((key) => key.split("/")[0] ?? "")]
-    const catalogs = new Map(await Promise.all([...new Set(providers.filter((id): id is string => Boolean(id)))].map(async (id) => [id, await catalogOf(id)] as const)))
+    const decider = settings.decision.model
+    const deciderModality = modalityOf(decider.provider, decider.modality)
+    const textProviders = [settings.main.provider, settings.media.model.provider, settings.analysis.model.provider, deciderModality === "text" ? decider.provider : null, ...Object.keys(settings.pricing).map((key) => key.split("/")[0] ?? "")]
+    const [catalogs, decisionCatalog] = await Promise.all([
+        Promise.all([...new Set(textProviders.filter((id): id is string => Boolean(id)))].map(async (id) => [id, await catalogOf(id, "text")] as const)).then((entries) => new Map(entries)),
+        decider.provider && deciderModality === "decision" ? catalogOf(decider.provider, "decision") : Promise.resolve<AiModelDto[]>([]),
+    ])
     const nameOf = await nameResolver(settingsJids(settings, personality.snapshot), settings.instance)
     const instance = instances?.instances.find((item) => item.name === settings.instance) ?? null
     const view = buildSecretaryView(settings, {
         providerName: (id) => (isAiProviderId(id) ? getAiProvider(id).name : id),
-        modelName: (provider, model) => catalogs.get(provider)?.find((item) => item.id === model)?.name ?? null,
+        modelName: (provider, model, modality) => (modality === "decision" ? decisionCatalog : catalogs.get(provider))?.find((item) => item.id === model)?.name ?? null,
         nameOf,
         instance,
         providerStatus: (id) => statuses.find((item) => item.id === id) ?? null,
@@ -106,23 +114,30 @@ export async function getSecretaryOverview() {
 /** Papel na lista compartilhada de provedores: quem decide aceita o JEV; os outros, os do Agente Opex (com os customizados). */
 const providerRoleOf = (role: SecretaryModelRole): AiProviderRole => (role === "decision" ? "decision" : "apiText")
 
-/** Provedores e, com um provedor, os modelos do catálogo aceitos no papel. */
+/** Modalidades que o papel aceita no provedor: só quem decide aceita decisão, e o JEV só tem decisão. */
+function modalitiesOf(role: SecretaryModelRole, provider: AiProviderId): ModelModality[] {
+    if (role !== "decision") return ["text"]
+    if (provider === "jev") return ["decision"]
+    return supportsDecisionModels(provider) ? ["text", "decision"] : ["text"]
+}
+
+/** Provedores e, com um provedor, os modelos do catálogo aceitos no papel (em quem decide, com a modalidade de cada um). */
 export async function secretaryModelOptions(role: SecretaryModelRole, provider?: string) {
     const providerRole = providerRoleOf(role)
     const statuses = await getAiProviderStatuses()
     const providers = statusesFor(providerRole, statuses).map((item) => ({ provider: item.id, name: item.name, configured: item.configured, connected: item.connected }))
     if (!provider) return { role: ROLE_LABELS[role], providers }
     if (!isProviderForRole(providerRole, provider) || !isAiProviderId(provider)) throw new DomainError(400, `Provedor ${provider} não é aceito para ${ROLE_LABELS[role]}. Aceitos: ${providers.map((item) => item.name).join(", ")}.`, "SECRETARY_PROVIDER_INVALID")
-    const models = await loadCatalog(provider)
-    return { role: ROLE_LABELS[role], provider: getAiProvider(provider).name, models: models.map((item) => ({ id: item.id, name: item.name, ...(item.variants.length ? { variants: item.variants } : {}) })) }
+    const lists = await Promise.all(modalitiesOf(role, provider).map(async (modality) => (await loadCatalog(provider, modality)).map((item) => ({ item, modality }))))
+    return { role: ROLE_LABELS[role], provider: getAiProvider(provider).name, models: lists.flat().map(({ item, modality }) => ({ id: item.id, name: item.name, ...(role === "decision" ? { modality } : {}), ...(item.variants.length ? { variants: item.variants } : {}) })) }
 }
 
-async function loadCatalog(provider: AiProviderId): Promise<AiModelDto[]> {
+async function loadCatalog(provider: AiProviderId, modality: ModelModality): Promise<AiModelDto[]> {
     const name = getAiProvider(provider).name
     const status = (await getAiProviderStatuses()).find((item) => item.id === provider)
     if (!status?.configured) throw new DomainError(409, `${name} não está configurado: cadastre a chave em Integrações › Provedores de IA › ${name} antes de escolher um modelo dele.`, "AI_PROVIDER_NOT_CONFIGURED")
     try {
-        return await listAiModels(provider)
+        return await listAiModels(provider, catalogOptions(modality))
     } catch (error) {
         if (error instanceof AiProviderError) throw new DomainError(502, `Não foi possível ler os modelos de ${name}: ${error.message}`, "AI_PROVIDER_ERROR")
         throw error
@@ -131,23 +146,32 @@ async function loadCatalog(provider: AiProviderId): Promise<AiModelDto[]> {
 
 /**
  * Confere provedor, modelo (pelo identificador ou pelo nome do catálogo) e variante de um papel. Devolve o
- * identificador do catálogo (o que a tela grava). Provedor sem chave, modelo inexistente ou variante inválida são
- * recusados com o motivo.
+ * identificador do catálogo (o que a tela grava) e a modalidade. Provedor sem chave, modelo inexistente ou variante
+ * inválida são recusados com o motivo; em quem decide o assunto, um modelo que existe como texto e como decisão é
+ * recusado pedindo a modalidade.
  */
-export async function resolveSecretaryModel(role: SecretaryModelRole, input: { provider: string; model: string; variant?: string | null }) {
+export async function resolveSecretaryModel(role: SecretaryModelRole, input: { provider: string; model: string; variant?: string | null; modality?: ModelModality }) {
     if (!isProviderForRole(providerRoleOf(role), input.provider) || !isAiProviderId(input.provider)) {
         throw new DomainError(400, `Provedor ${input.provider} não é aceito para ${ROLE_LABELS[role]}. Use list_secretary_model_options para ver os aceitos.`, "SECRETARY_PROVIDER_INVALID")
     }
     const provider = input.provider
-    const models = await loadCatalog(provider)
-    const wanted = normalizeName(input.model)
-    const model = models.find((item) => item.id === input.model) ?? models.find((item) => normalizeName(item.id) === wanted || normalizeName(item.name) === wanted)
     const name = getAiProvider(provider).name
-    if (!model) throw new DomainError(400, `O modelo "${input.model}" não existe no ${name}. Use list_secretary_model_options com o provedor para ver os modelos disponíveis.`, "AI_MODEL_NOT_FOUND")
+    if (role === "decision" && input.modality && !primaryModalityAllowed(provider, input.modality)) throw new DomainError(400, `${MODALITY_MESSAGE}: ${name} não tem modelos de decisão.`, "SECRETARY_MODALITY_INVALID")
+    const modalities = role === "decision" && input.modality ? [modalityOf(provider, input.modality)] : modalitiesOf(role, provider)
+    const models = (await Promise.all(modalities.map(async (modality) => (await loadCatalog(provider, modality)).map((item) => ({ item, modality }))))).flat()
+    const wanted = normalizeName(input.model)
+    const byId = models.filter(({ item }) => item.id === input.model)
+    const matches = byId.length ? byId : models.filter(({ item }) => normalizeName(item.id) === wanted || normalizeName(item.name) === wanted)
+    const found = matches[0]
+    if (found && matches.some((match) => match.modality !== found.modality)) {
+        throw new DomainError(409, `O modelo "${input.model}" existe no ${name} como modelo de texto e como modelo de decisão. Pergunte ao dono qual usar e informe modality ("text" ou "decision").`, "SECRETARY_MODALITY_AMBIGUOUS")
+    }
+    const model = found?.item
+    if (!found || !model) throw new DomainError(400, `O modelo "${input.model}" não existe no ${name}. Use list_secretary_model_options com o provedor para ver os modelos disponíveis.`, "AI_MODEL_NOT_FOUND")
     if (input.variant && !model.variants.includes(input.variant)) {
         throw new DomainError(400, `${getAiProvider(provider).variantLabel} "${input.variant}" não existe no modelo ${model.name}${model.variants.length ? ` (disponíveis: ${model.variants.join(", ")})` : " (o modelo não tem variantes)"}.`, "AI_VARIANT_NOT_FOUND")
     }
-    return { provider, model: model.id, modelName: model.name, providerName: name, variant: input.variant ?? null }
+    return { provider, model: model.id, modelName: model.name, providerName: name, variant: input.variant ?? null, modality: found.modality }
 }
 
 /**

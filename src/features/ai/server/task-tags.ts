@@ -6,12 +6,13 @@ import { loggerFor } from "@/lib/logger"
 import type { CronJobScope } from "@nandobfer/integracoes"
 import { integrationDebug } from "@/lib/integrations/server"
 import { AiProviderError } from "@nandobfer/integracoes/modules/integrations/ia/ai/errors"
-import { askJevSystemOne } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
+import { decide } from "@nandobfer/integracoes/modules/integrations/ia/ai/decide"
 import { isAiTextProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { streamAi, type AiStreamEvent } from "@nandobfer/integracoes/modules/integrations/ia/ai/stream"
 import { concludedColumnKeys, getTask, publishTasksUpdated } from "@/features/tasks/server/service"
 import type { TaskTagDef } from "@/features/tasks/tags"
 import { buildJevTagQuestions, buildTaskTagsInstructions, buildTaskTagsPrompt, needsTags, parseTaskTags, selectJevTags, taskTagsSourceHash, type TaskTagsInput, type TaskTagsSource } from "../task-tags"
+import { isDecisionChoice } from "../model-modality"
 import type { TaskTagsSettings } from "../schemas"
 import { TASK_TAGS_CONSUMPTION_ORIGIN } from "../constants"
 import { availabilityOfTaskTags, loadTaskTagsSettings } from "./settings"
@@ -46,7 +47,16 @@ export async function prepareTaskTags(taskId: string): Promise<PreparedTaskTags>
     }
 }
 
-async function logUsage(feature: string, provider: string, model: string, taskId: string, ok: boolean, error: string | null, startedAt: number, usage: { inputTokens?: number | null; outputTokens?: number | null; totalTokens?: number | null; costUsd?: number | null } | null): Promise<void> {
+interface TagsUsage {
+    inputTokens?: number | null
+    outputTokens?: number | null
+    totalTokens?: number | null
+    costUsd?: number | null
+}
+
+/** Registra o uso da geração (o JEV já é registrado pela biblioteca a cada chamada). */
+async function logUsage(feature: string, provider: string, model: string, taskId: string, ok: boolean, error: string | null, startedAt: number, usage: TagsUsage | null): Promise<void> {
+    if (provider === "jev") return
     try {
         await dbConnect()
         await AiUsageLog.create({
@@ -67,12 +77,14 @@ async function logUsage(feature: string, provider: string, model: string, taskId
     }
 }
 
-/** Resolve as tags: JEV (uma pergunta `noul` por tag) ou provedor de texto (JSON validado). */
-async function resolveTags(prepared: PreparedTaskTags): Promise<{ tags: string[]; streamed: AiStreamEvent | null }> {
+/** Resolve as tags: modelo de decisão (uma pergunta `noul` por tag) ou de texto (JSON validado). */
+async function resolveTags(prepared: PreparedTaskTags): Promise<{ tags: string[]; usage: TagsUsage | null }> {
     const { settings, taxonomy, input } = prepared
-    if (settings.provider === "jev") {
-        const response = await askJevSystemOne({ model: settings.model, state: buildTaskTagsPrompt(input), questions: buildJevTagQuestions(taxonomy), tracking: { feature: "task-tags", subject: prepared.taskId || null } })
-        return { tags: selectJevTags(response.answers, taxonomy, settings.jevThreshold, settings.maxTags), streamed: null }
+    if (isDecisionChoice(settings)) {
+        const response = await decide({ provider: settings.provider, model: settings.model, state: buildTaskTagsPrompt(input), questions: buildJevTagQuestions(taxonomy), tracking: { feature: "task-tags", subject: prepared.taskId || null } })
+        // Nenhuma resposta (conteúdo bloqueado pelo provedor): falha, e não uma tarefa classificada "sem tags".
+        if (Object.keys(response.answers).length === 0) throw new AiProviderError("O modelo de decisão não respondeu nenhuma pergunta das tags")
+        return { tags: selectJevTags(response.answers, taxonomy, settings.jevThreshold, settings.maxTags), usage: { ...response.usage, costUsd: response.costUsd } }
     }
     if (settings.provider && isAiTextProviderId(settings.provider)) {
         let text = ""
@@ -95,7 +107,7 @@ async function resolveTags(prepared: PreparedTaskTags): Promise<{ tags: string[]
         if (last?.type === "error") throw new AiProviderError(last.message)
         const tags = parseTaskTags(text, taxonomy, settings.maxTags)
         if (tags === null) throw new AiProviderError("A IA não devolveu tags válidas")
-        return { tags, streamed: last }
+        return { tags, usage: last?.type === "done" ? last.usage : null }
     }
     throw new AiProviderError("Provedor não suportado para tags de tarefas")
 }
@@ -109,14 +121,14 @@ export async function runTaskTags(prepared: PreparedTaskTags): Promise<string[]>
         resolved = await resolveTags(prepared)
     } catch (error) {
         // A falha também fica no uso (Agente Catalogador: % de falhas das gerações de tags).
-        if (prepared.settings.provider !== "jev") await logUsage("task-tags", prepared.settings.provider, prepared.settings.model, prepared.taskId, false, error instanceof Error ? error.message : String(error), startedAt, null)
+        await logUsage("task-tags", prepared.settings.provider, prepared.settings.model, prepared.taskId, false, error instanceof Error ? error.message : String(error), startedAt, null)
         throw error
     }
-    const { tags, streamed } = resolved
+    const { tags, usage } = resolved
     await dbConnect()
     await DevTask.updateOne({ _id: prepared.taskId }, { $set: { tags, tagsSourceHash: taskTagsSourceHash(prepared.source), tagsUpdatedAt: new Date() } }, { timestamps: false })
     await publishTasksUpdated([prepared.taskId])
-    if (prepared.settings.provider !== "jev") await logUsage("task-tags", prepared.settings.provider, prepared.settings.model, prepared.taskId, true, null, startedAt, streamed?.type === "done" ? streamed.usage : null)
+    await logUsage("task-tags", prepared.settings.provider, prepared.settings.model, prepared.taskId, true, null, startedAt, usage)
     dbg.success(`[tags-tarefas] ${prepared.taskCode} concluído (${tags.length} tag(s))`)
     return tags
 }

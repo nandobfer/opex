@@ -1,5 +1,6 @@
 import { memoryChannelOf } from "@/features/ai/agents"
 import { listAgentMemories } from "@/features/ai/server/agent-memory-service"
+import type { DecideInput, DecisionAnswer } from "@nandobfer/integracoes/modules/integrations/ia/ai/decide"
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { loggerFor } from "@/lib/logger"
 import type { MentorTarget } from "../../mentor/constants"
@@ -8,7 +9,7 @@ import type { WriterMemory } from "../../mentor/operations"
 /**
  * Etapas compartilhadas do pipeline do Mentor (execuções e reorganização do acervo): geração de texto
  * pelo provedor configurado, limites do canal e leitura das memórias de uma lista. Os imports pesados
- * (`streamAi`) continuam sob demanda.
+ * (`streamAi`, `decide`) continuam sob demanda.
  */
 
 export const log = loggerFor({ module: "adversarial-agent", feature: "mentor" })
@@ -69,4 +70,23 @@ export async function generate(
         if (event.type === "done") usage.costUsd += event.usage.costUsd ?? 0
     }
     return text
+}
+
+/** Pergunta ao modelo de decisão (com o prazo da etapa) e soma o custo ao gasto da execução, inclusive o do JEV. */
+export async function askDecision(
+    request: Pick<DecideInput, "provider" | "model" | "state" | "questions" | "signal"> & { timeoutSeconds: number; origin: string; subject: string },
+    usage: StepUsage,
+): Promise<Record<string, DecisionAnswer | undefined>> {
+    const { decide } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/decide")
+    const timeout = AbortSignal.timeout(request.timeoutSeconds * 1000)
+    const response = await decide({
+        provider: request.provider,
+        model: request.model,
+        state: request.state,
+        questions: request.questions,
+        signal: request.signal ? AbortSignal.any([request.signal, timeout]) : timeout,
+        tracking: { feature: request.origin, subject: request.subject },
+    })
+    usage.costUsd += response.costUsd ?? 0
+    return response.answers
 }

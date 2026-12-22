@@ -1,5 +1,6 @@
 import { z } from "zod"
-import { assertCatalog, availability, loadFeature, persistFeature } from "@/features/ai/server/settings"
+import { normalizeModality, withSavedModality } from "@/features/ai/model-modality"
+import { assertModelCatalog, availability, loadFeature, persistFeature } from "@/features/ai/server/settings"
 import type { AiFeatureAvailability } from "@/features/ai/types"
 import { MENTOR_FEATURE } from "../../mentor/constants"
 import { DEFAULT_MENTOR_SETTINGS, effectiveTargets, mentorSettingsSchema, type MentorSettings } from "../../mentor/schemas"
@@ -23,8 +24,8 @@ export function withMentorDefaults(saved: unknown): unknown {
         ...value,
         scope: { ...defaults.scope, ...(value.scope ?? {}) },
         digest: value.digest ? { ...defaults.digest, ...value.digest } : { ...defaults.digest, provider: writer.provider, model: writer.model, variant: writer.variant },
-        decider: { ...defaults.decider, ...(value.decider ?? {}) },
-        router: value.router ? { ...defaults.router, ...value.router } : { ...defaults.router, ...(value.decider ?? {}), instructions: "" },
+        decider: withSavedModality({ ...defaults.decider, ...(value.decider ?? {}) }),
+        router: withSavedModality(value.router ? { ...defaults.router, ...value.router } : { ...defaults.router, ...(value.decider ?? {}), instructions: "" }),
         targets: { ...defaults.targets, ...(value.targets ?? {}) },
         writer,
     }
@@ -67,17 +68,17 @@ export function normalizeMentorSettings(input: MentorSettings): MentorSettings {
         ...input,
         scope: { all: input.scope.all, centralIds: input.scope.all ? [] : [...new Set(input.scope.centralIds)] },
         digest: model(input.digest),
-        decider: model(input.decider),
-        router: model(input.router),
+        decider: normalizeModality(model(input.decider)),
+        router: normalizeModality(model(input.router)),
         writer: model(input.writer),
     }
 }
 
-/** Salva conferindo no catálogo os modelos do digestor, do decisor, do Triador e do redator. */
+/** Salva conferindo no catálogo (de texto ou de decisão) os modelos do digestor, do decisor, do Triador e do redator. */
 export async function saveMentorSettings(input: MentorSettings, actorId: string): Promise<MentorSettingsDto> {
     const next = normalizeMentorSettings(input)
     for (const part of [next.digest, next.decider, next.router, next.writer]) {
-        if (part.provider) await assertCatalog({ enabled: next.enabled, provider: part.provider, model: part.model, agent: null, variant: part.variant, temperature: null, maxOutputTokens: null })
+        if (part.provider) await assertModelCatalog({ enabled: next.enabled, provider: part.provider, model: part.model, modality: "modality" in part ? part.modality : null, agent: null, variant: part.variant, temperature: null, maxOutputTokens: null })
     }
     const before = await loadMentorSettings()
     await persistFeature(MENTOR_FEATURE, next, actorId, before)

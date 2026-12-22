@@ -19,6 +19,7 @@ import { getAiProvider, type AiProviderId } from "@nandobfer/integracoes/modules
 import { DEFAULT_TASK_TAGS_INSTRUCTIONS } from "../../constants"
 import { DEFAULT_TASK_TAGS_SETTINGS, taskTagsSettingsSchema, type TaskTagsSettings } from "../../schemas"
 import { useSaveTaskTagsSettings, useTaskTagsSettings } from "../../hooks/useAi"
+import { MODALITY_MODEL_NAMES, modalityOf, MODEL_MODALITIES } from "../../model-modality"
 import { useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
 import { ProviderModelCard } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard"
 import { useFeatureSection, type FeatureSectionProps } from "../shared/feature-section"
@@ -28,20 +29,22 @@ import { TemperatureInput } from "@nandobfer/integracoes/modules/integrations/ia
 const noticeMotion = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: { duration: 0.2 } }
 
 /**
- * Aba "Tags de tarefas": provedor (texto ou JEV), modelo, instruções e a **taxonomia fechada**.
- * A IA gera as tags das tarefas (e das prévias do portal) a partir dessa taxonomia; com JEV cada
- * tag vira uma pergunta `noul` e vale o limiar (`jevThreshold`).
+ * Aba "Tags de tarefas": provedor, modelo (de texto ou de decisão), instruções e a **taxonomia fechada**.
+ * A IA gera as tags das tarefas (e das prévias do portal) a partir dessa taxonomia; com um modelo de
+ * decisão, cada tag vira uma pergunta `noul` e vale o limiar (`jevThreshold`).
  */
 export function TaskTagsSection({ ref, onStateChange }: FeatureSectionProps) {
     const query = useTaskTagsSettings()
     const save = useSaveTaskTagsSettings()
-    // A tags pode usar o JEV (decisão estruturada), então a lista inclui os três provedores.
+    // As tags aceitam modelos de decisão: a lista inclui o JEV.
     const { providers } = useAiProviderStatuses(true)
     const form = useForm<TaskTagsSettings>({ resolver: zodResolver(taskTagsSettingsSchema), mode: "onChange", defaultValues: DEFAULT_TASK_TAGS_SETTINGS })
     const dirty = form.formState.isDirty
     const errors = form.formState.errors
     const provider = useWatch({ control: form.control, name: "provider" })
-    const slots = provider ? getAiProvider(provider).supportsSampling : false
+    const modality = useWatch({ control: form.control, name: "modality" })
+    const decision = modalityOf(provider, modality) === "decision"
+    const slots = provider && !decision ? getAiProvider(provider).supportsSampling : false
 
     useEffect(() => {
         if (query.data) form.reset(query.data.settings)
@@ -58,6 +61,8 @@ export function TaskTagsSection({ ref, onStateChange }: FeatureSectionProps) {
         form.setValue("model", null, { shouldDirty: true, shouldValidate: true })
         form.setValue("variant", null, { shouldDirty: true })
         form.setValue("agent", null, { shouldDirty: true })
+        // O JEV só tem decisão; nos outros, a modalidade vem do modelo escolhido.
+        form.setValue("modality", modalityOf(next, null), { shouldDirty: true })
     }
     const taxonomyError = errors.taxonomy ? "Verifique a taxonomia: há ids repetidos ou vazios." : undefined
 
@@ -82,12 +87,12 @@ export function TaskTagsSection({ ref, onStateChange }: FeatureSectionProps) {
                 </CardContent>
             </Card>
 
-            <ProviderModelCard form={form} providers={providers} onProviderChange={changeProvider} />
+            <ProviderModelCard form={form} providers={providers} onProviderChange={changeProvider} names={MODALITY_MODEL_NAMES} modalities={MODEL_MODALITIES} />
 
             <Card>
                 <CardHeader>
                     <CardTitle className="text-base">Taxonomia</CardTitle>
-                    <CardDescription>Lista fechada de tags. A IA escolhe apenas entre elas; o JEV usa cada uma como uma pergunta sim/não.</CardDescription>
+                    <CardDescription>Lista fechada de tags. A IA escolhe apenas entre elas; um modelo de decisão usa cada uma como uma pergunta sim/não.</CardDescription>
                 </CardHeader>
                 <CardContent>
                     <Controller control={form.control} name="taxonomy" render={({ field }) => <TaxonomyEditor value={field.value} onChange={field.onChange} />} />
@@ -110,9 +115,9 @@ export function TaskTagsSection({ ref, onStateChange }: FeatureSectionProps) {
                             />
                         </Field>
                         <AnimatePresence initial={false}>
-                            {provider === "jev" && (
-                                <motion.div key="jev-threshold" {...noticeMotion} className="overflow-hidden">
-                                    <Field id="ai-task-tags-threshold" label="Limiar do JEV (probabilidade)" error={errors.jevThreshold?.message}>
+                            {decision && (
+                                <motion.div key="decision-threshold" {...noticeMotion} className="overflow-hidden">
+                                    <Field id="ai-task-tags-threshold" label="Limiar do modelo de decisão (probabilidade)" error={errors.jevThreshold?.message}>
                                         <Controller
                                             control={form.control}
                                             name="jevThreshold"

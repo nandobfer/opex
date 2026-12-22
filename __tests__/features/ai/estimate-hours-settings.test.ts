@@ -96,4 +96,22 @@ describe("salvar", () => {
         await expect(saveEstimateHoursSettings(settings({ agent: "build" }), "local")).rejects.toMatchObject({ code: "AI_AGENT_NOT_FOUND" })
         expect(mocks.updateOne).not.toHaveBeenCalled()
     })
+
+    it("modelo de decisão é conferido no catálogo de decisão e grava a modalidade, sem os campos de texto", async () => {
+        mocks.statuses.mockResolvedValue([{ id: "gemini", integrationId: "ai_gemini", name: "Gemini", configured: true, connected: true }])
+        mocks.models.mockImplementation(async (_provider: string, options?: { kind?: string }) => [{ id: options?.kind === "decision" ? "gemini-decision-2" : "gemini-3-flash", name: "x", variants: [], group: null, contextWindow: null, free: false }])
+        const decision = { provider: "gemini" as const, model: "gemini-decision-2", modality: "decision" as const, temperature: 1, maxOutputTokens: 512, variant: "high" }
+        await saveEstimateHoursSettings(settings(decision), "local")
+        expect(mocks.updateOne).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ $set: expect.objectContaining({ settings: expect.objectContaining({ model: "gemini-decision-2", modality: "decision", temperature: null, maxOutputTokens: null, variant: null }) }) }), { upsert: true })
+        mocks.updateOne.mockClear()
+        // O id da outra modalidade não serve, nos dois sentidos.
+        await expect(saveEstimateHoursSettings(settings({ ...decision, model: "gemini-3-flash" }), "local")).rejects.toMatchObject({ code: "AI_MODEL_NOT_FOUND" })
+        await expect(saveEstimateHoursSettings(settings({ provider: "gemini", model: "gemini-decision-2" }), "local")).rejects.toMatchObject({ code: "AI_MODEL_NOT_FOUND" })
+        expect(mocks.updateOne).not.toHaveBeenCalled()
+    })
+
+    it("configuração salva só com o JEV é lida como decisão", async () => {
+        mocks.doc = { settings: { ...settings({ provider: "jev", model: "jev-latest" }) }, updatedAt: new Date() }
+        expect((await getEstimateHoursSettings()).settings).toMatchObject({ provider: "jev", model: "jev-latest", modality: "decision" })
+    })
 })

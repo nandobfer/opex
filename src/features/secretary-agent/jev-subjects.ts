@@ -1,9 +1,10 @@
-import type { JevAnswer, JevQuestion } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
+import type { DecisionAnswer } from "@nandobfer/integracoes/modules/integrations/ia/ai/decide"
+import type { JevQuestion } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
 import type { SubjectDecision } from "./criteria"
 import type { SecretaryCriteria, SubjectRule } from "./schemas"
 
 /**
- * Decisão do assunto pelo JEV (PURO): cada assunto vira uma pergunta `noul` ("a mensagem trata disto?") e a
+ * Decisão do assunto por um modelo de decisão (PURO): cada assunto vira uma pergunta `noul` ("a mensagem trata disto?") e a
  * probabilidade de "sim" cai numa faixa. Política "na dúvida, fica quieto" (plano v3 da OPE-192): um assunto
  * bloqueado com sim OU incerto bloqueia; no modo "Só os assuntos liberados", só o sim libera.
  */
@@ -46,12 +47,12 @@ export function buildJevSubjectQuestions(criteria: SecretaryCriteria): Record<st
     return out
 }
 
-/** Respostas do JEV → assuntos que bateram, pela política "na dúvida, fica quieto". Resposta faltando lança. */
-export function interpretJevSubjects(criteria: SecretaryCriteria, answers: Record<string, JevAnswer> | undefined): { decision: SubjectDecision; answers: SubjectAnswer[] } {
+/** Respostas do modelo de decisão → assuntos que bateram, pela política "na dúvida, fica quieto". Resposta faltando lança. */
+export function interpretJevSubjects(criteria: SecretaryCriteria, answers: Record<string, DecisionAnswer> | undefined): { decision: SubjectDecision; answers: SubjectAnswer[] } {
     const rows: SubjectAnswer[] = []
     const read = (kind: SubjectAnswer["kind"], rule: SubjectRule) => {
         const answer = answers?.[keyOf(kind, rule.id)]
-        if (!answer || answer.type !== "noul") throw new Error(`O JEV não respondeu a pergunta do assunto "${rule.name}"`)
+        if (!answer || answer.type !== "noul") throw new Error(`O modelo de decisão não respondeu a pergunta do assunto "${rule.name}"`)
         rows.push({ id: rule.id, kind, name: rule.name, value: answer.noul, band: jevBandOf(answer.noul) })
     }
     criteria.subjects.blocked.forEach((rule) => read("blocked", rule))

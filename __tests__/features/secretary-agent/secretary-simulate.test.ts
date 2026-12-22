@@ -80,7 +80,7 @@ describe("simulateSecretary", () => {
 
     it("devolve o rastro de quando não responderia, com passos e assunto, e limites informativos", async () => {
         mocks.pausedUntil = new Date(Date.now() + 60_000)
-        mocks.decideSubject.mockResolvedValueOnce({ decider: "jev", provider: "jev", model: "jev-1", decision: { blocked: ["dinheiro"], allowed: [], topic: "Dinheiro", reason: null }, answers: [{ id: "dinheiro", kind: "blocked", name: "Dinheiro", value: 0.9, band: "yes" }] })
+        mocks.decideSubject.mockResolvedValueOnce({ decider: "decision", provider: "jev", model: "jev-1", decision: { blocked: ["dinheiro"], allowed: [], topic: "Dinheiro", reason: null }, answers: [{ id: "dinheiro", kind: "blocked", name: "Dinheiro", value: 0.9, band: "yes" }] })
         const result = await simulateSecretary(simulateSchema.parse({ settings: settings({ criteria: { ...DEFAULT_SECRETARY_SETTINGS.criteria, subjects: { mode: "any", blocked: [MONEY], allowed: [] } } }), jid: CONTACT, message: "me empresta 50?" }))
         expect(result.replies).toEqual([])
         expect(result.decision).toMatchObject({ decision: "skip", rule: "subject-blocked", label: "Não responderia" })

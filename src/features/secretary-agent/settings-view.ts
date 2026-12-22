@@ -1,4 +1,5 @@
 import { EVOLUTION_STATE_LABELS, type EvolutionConnectionState } from "@/features/evolution-api/constants"
+import { modalityOf, type ModelModality } from "@/features/ai/model-modality"
 import { SECRETARY_MODE_LABELS } from "./constants"
 import { describeCriteria } from "./criteria-describe"
 import { FIXED_BLOCKS, isFixedBlock, type PersonalitySnapshot } from "./personality"
@@ -13,8 +14,8 @@ import { secretaryReadiness } from "./settings-patch"
 
 export interface SecretaryViewLookups {
     providerName: (provider: string) => string
-    /** Nome do modelo no catálogo do provedor (`null` = fora do catálogo ou catálogo indisponível). */
-    modelName: (provider: string, model: string) => string | null
+    /** Nome do modelo no catálogo (de texto ou de decisão) do provedor (`null` = fora do catálogo ou catálogo indisponível). */
+    modelName: (provider: string, model: string, modality: ModelModality) => string | null
     /** Nome da conversa (contato ou grupo), sem o JID. */
     nameOf: (jid: string) => string
     instance: { name: string; profileName: string | null; number: string | null; state: EvolutionConnectionState } | null
@@ -33,14 +34,17 @@ export interface PendingQuestionView {
     askedAt: string
 }
 
-type ModelRef = { provider: string | null; model: string | null; variant: string | null }
+type ModelRef = { provider: string | null; model: string | null; variant: string | null; modality?: ModelModality }
 const yesNo = (value: boolean) => (value ? "Sim" : "Não")
 
 function modelLabel(ref: ModelRef, lookups: SecretaryViewLookups) {
     if (!ref.provider) return { provider: null, model: null, summary: "Não escolhido" }
     const provider = lookups.providerName(ref.provider)
-    const model = ref.model ? (lookups.modelName(ref.provider, ref.model) ?? ref.model) : null
-    return { provider, model, ...(ref.variant ? { variant: ref.variant } : {}), summary: model ? `${provider} · ${model}${ref.variant ? ` (${ref.variant})` : ""}` : `${provider} · modelo não escolhido` }
+    const modality = modalityOf(ref.provider, ref.modality)
+    const model = ref.model ? (lookups.modelName(ref.provider, ref.model, modality) ?? ref.model) : null
+    // O JEV só tem decisão: fica sem a marca, como no Sentinela.
+    const detail = modality === "decision" && ref.provider !== "jev" ? " (decisão)" : ref.variant ? ` (${ref.variant})` : ""
+    return { provider, model, ...(ref.variant ? { variant: ref.variant } : {}), summary: model ? `${provider} · ${model}${detail}` : `${provider} · modelo não escolhido` }
 }
 
 function secondaryLabel(ref: ModelRef & { sameAsAgent: boolean }, lookups: SecretaryViewLookups) {
@@ -67,7 +71,7 @@ export function buildSecretaryView(settings: SecretarySettings, lookups: Secreta
         const at = key.indexOf("/")
         if (at <= 0) return []
         const provider = key.slice(0, at), model = key.slice(at + 1)
-        return [{ model: `${lookups.modelName(provider, model) ?? model} (${lookups.providerName(provider)})`, inputPerMTok: price.inputPerMTok, outputPerMTok: price.outputPerMTok }]
+        return [{ model: `${lookups.modelName(provider, model, "text") ?? model} (${lookups.providerName(provider)})`, inputPerMTok: price.inputPerMTok, outputPerMTok: price.outputPerMTok }]
     })
     const instance = settings.instance
         ? lookups.instance && lookups.instance.name === settings.instance

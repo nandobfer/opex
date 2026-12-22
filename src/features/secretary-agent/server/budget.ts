@@ -5,7 +5,7 @@ import { startOfDayIn } from "../limits"
 
 /**
  * Gasto de hoje (fuso de São Paulo) que conta no orçamento diário: as respostas e a decisão do assunto, por modelo de
- * texto (`ai_consumption_logs`) ou pelo JEV (`ai_usage_logs`, feature `secretary-decision`). A análise e a simulação
+ * texto ou de decisão (`ai_consumption_logs`) ou pelo JEV (`ai_usage_logs`, feature `secretary-decision`). A análise e a simulação
  * ficam de fora.
  */
 export async function spentTodayUsd(now: Date): Promise<number> {

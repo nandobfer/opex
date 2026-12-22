@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   recordAudit: vi.fn(async () => undefined),
   publishAppEvent: vi.fn(async () => undefined),
   streamAi: vi.fn(),
-  askJev: vi.fn(),
+  decide: vi.fn(),
   list: vi.fn(),
   get: vi.fn(),
   create: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock('@/lib/db', () => ({ dbConnect: async () => undefined, recordAudit: mock
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publishAppEvent }))
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local', name: 'Eu' }), LOCAL_USER_ID: 'local' }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({ streamAi: mocks.streamAi }))
-vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/jev', () => ({ askJevSystemOne: mocks.askJev }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/decide', () => ({ decide: mocks.decide }))
 vi.mock('@/features/ai/server/memory-settings', () => ({ memoryLimitsFor: mocks.limits }))
 vi.mock('@/features/ai/server/agent-memory-service', () => ({ listAgentMemories: mocks.list, getAgentMemory: mocks.get, createAgentMemory: mocks.create, updateAgentMemory: mocks.update, moveAgentMemory: mocks.move }))
 vi.mock('@/features/adversarial-agent/server/central-options', () => ({ listCentralOptions: async () => [{ id: 'c1', projectName: 'App' }] }))
@@ -318,9 +318,19 @@ describe('correções da rodada 1 do adversário (OPE-132)', () => {
     expect(mocks.update).toHaveBeenCalled()
   })
 
+  it('Triador com modelo de decisão escolhe a lista por decide()', async () => {
+    mocks.list.mockImplementation(async (agent: string) => (agent === 'adversarial' ? [memory('m_a', 'Confira providers')] : []))
+    mocks.decide.mockResolvedValueOnce({ model: 'm', answers: { target: { type: 'choice', choice: 'developer-global', confidence: 0.9 } }, usage: {}, costUsd: 0.002 })
+    mocks.streamAi.mockReturnValueOnce(reply({ action: 'rewrite', text: 'Confira se o provider está acima do componente.' }))
+    const reorg = await plan(settings({ router: { provider: 'openai', model: 'gpt-6-luna', variant: null, instructions: '', modality: 'decision' } }))
+    expect((reorg.items as { action: string }[])[0]!.action).toBe('move')
+    expect(mocks.decide).toHaveBeenCalledWith(expect.objectContaining({ provider: 'openai', model: 'gpt-6-luna' }))
+    expect(mocks.streamAi).toHaveBeenCalledTimes(1)
+  })
+
   it('F3: JEV que não responde respeita o tempo máximo da chamada e libera a fila', async () => {
     mocks.list.mockImplementation(async (agent: string) => (agent === 'adversarial' ? [memory('m_a', 'Regra')] : []))
-    mocks.askJev.mockImplementation(({ signal }: { signal: AbortSignal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(Object.assign(new Error('O JEV não respondeu no tempo máximo'), { name: 'AbortError' })))))
+    mocks.decide.mockImplementation(({ signal }: { signal: AbortSignal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(Object.assign(new Error('O JEV não respondeu no tempo máximo'), { name: 'AbortError' })))))
     const reorg = await plan(settings({ timeoutSeconds: 0.01, router: { provider: 'jev', model: 'jev-latest', variant: null, instructions: '' } }))
     expect(reorg.status).toBe('ready')
     expect((reorg.items[0] as { error: string | null }).error).toContain('tempo máximo')

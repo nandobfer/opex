@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { OPEX_PROVIDER_IDS } from "@/features/opex-agent/constants"
+import { addModalityIssue, isDecisionChoice, modelModalitySchema, withSavedModality } from "@/features/ai/model-modality"
 import { DECISION_FIXED_PROVIDER_IDS } from "@/features/ai/provider-choices"
 import { csvList, isoDate, pageQuery } from "@/lib/list/query"
 import { SECRETARY_DECISIONS, SECRETARY_DEFAULTS, SECRETARY_MODES } from "./constants"
@@ -36,8 +37,11 @@ export type SecretarySecondaryModel = z.infer<typeof secondaryModelSchema>
 /** Provedores de quem decide o assunto: os de texto do Agente Opex e o JEV (decisão tipada, sem gerar texto). */
 export const DECISION_PROVIDER_IDS = DECISION_FIXED_PROVIDER_IDS
 export type SecretaryDecisionProvider = (typeof DECISION_PROVIDER_IDS)[number] | `custom-${string}`
-/** Os provedores customizados (`custom-<slug>`) também decidem, como modelo de texto (OPE-250). */
-export const decisionModelSchema = secondaryModelSchema.extend({ provider: aiProviderIdIn(DECISION_PROVIDER_IDS).nullable() })
+/**
+ * Os provedores customizados (`custom-<slug>`) também decidem, como modelo de texto (OPE-250). `modality` diz se o
+ * modelo é de texto ou de decisão (OPE-269; ausente = texto; o JEV é sempre decisão).
+ */
+export const decisionModelSchema = secondaryModelSchema.extend({ provider: aiProviderIdIn(DECISION_PROVIDER_IDS).nullable(), modality: modelModalitySchema })
 export type SecretaryDecisionModel = z.infer<typeof decisionModelSchema>
 
 export const tokenPriceSchema = z.object({
@@ -100,7 +104,7 @@ const baseSettingsSchema = z.object({
     }),
     pricing: z.record(z.string(), tokenPriceSchema),
     analysis: z.object({ model: secondaryModelSchema }),
-    /** Quem decide o assunto: "Mesmo do agente", outro modelo de texto ou o JEV. */
+    /** Quem decide o assunto: "Mesmo do agente" ou outro modelo, de texto ou de decisão. */
     decision: z.object({ model: decisionModelSchema }),
     criteria: criteriaSchema,
 })
@@ -109,15 +113,15 @@ export type SecretarySettingsShape = z.infer<typeof baseSettingsSchema>
 type ModelRole = "main" | "media" | "analysis" | "decision"
 
 /**
- * Modelos de texto em uso (principal, mídia, análise e decisão do assunto), resolvendo "Mesmo do agente". O JEV fica
- * de fora: tem tarifa fixa e não precisa de preço na tabela.
+ * Modelos de texto em uso (principal, mídia, análise e decisão do assunto), resolvendo "Mesmo do agente". O modelo
+ * de decisão fica de fora: o custo dele vem calculado da chamada e não precisa de preço na tabela.
  */
 export function modelsInUse(settings: Pick<SecretarySettingsShape, "main" | "media" | "analysis"> & { decision?: SecretarySettingsShape["decision"] }): { role: ModelRole; provider: string; model: string }[] {
     const out: { role: ModelRole; provider: string; model: string }[] = []
     if (settings.main.provider && settings.main.model) out.push({ role: "main", provider: settings.main.provider, model: settings.main.model })
-    const refs: [ModelRole, { sameAsAgent: boolean; provider: string | null; model: string | null } | undefined][] = [["media", settings.media.model], ["analysis", settings.analysis.model], ["decision", settings.decision?.model]]
+    const refs: [ModelRole, { sameAsAgent: boolean; provider: string | null; model: string | null; modality?: string } | undefined][] = [["media", settings.media.model], ["analysis", settings.analysis.model], ["decision", settings.decision?.model]]
     for (const [role, ref] of refs) {
-        if (ref && !ref.sameAsAgent && ref.provider && ref.provider !== "jev" && ref.model) out.push({ role, provider: ref.provider, model: ref.model })
+        if (ref && !ref.sameAsAgent && ref.provider && ref.model && !isDecisionChoice(ref)) out.push({ role, provider: ref.provider, model: ref.model })
     }
     return out
 }
@@ -133,6 +137,7 @@ export const secretarySettingsSchema = baseSettingsSchema.superRefine((value, ct
         const ref = role === "media" ? value.media.model : role === "analysis" ? value.analysis.model : value.decision.model
         if (!ref.sameAsAgent && (!ref.provider || !ref.model)) ctx.addIssue({ code: "custom", path: [role, "model", "model"], message: "Escolha o provedor e o modelo, ou use o mesmo do agente" })
     }
+    if (!value.decision.model.sameAsAgent) addModalityIssue(ctx, value.decision.model, ["decision", "model", "model"])
     if (value.criteria.subjects.mode === "only" && value.criteria.subjects.allowed.length === 0) {
         ctx.addIssue({ code: "custom", path: ["criteria", "subjects", "allowed"], message: "Cadastre ao menos um assunto liberado, ou responda sobre qualquer assunto" })
     }
@@ -217,6 +222,7 @@ export function withSecretaryDefaults(saved: unknown): unknown {
         const current = value[key]
         return base && typeof base === "object" && !Array.isArray(base) && current && typeof current === "object" ? { ...base, ...current } : (current ?? base)
     }
+    const decision = merge("decision") as { model?: unknown }
     const criteria = (migrateLegacyCriteria(value.criteria) ?? {}) as Record<string, unknown>
     const section = (key: "audience" | "subjects") => ({ ...DEFAULT_SECRETARY_SETTINGS.criteria[key], ...((criteria[key] as object | undefined) ?? {}) })
     return {
@@ -227,7 +233,7 @@ export function withSecretaryDefaults(saved: unknown): unknown {
         human: merge("human"),
         limits: merge("limits"),
         analysis: merge("analysis"),
-        decision: merge("decision"),
+        decision: { ...decision, model: withSavedModality(decision.model) },
         criteria: { audience: section("audience"), subjects: section("subjects") },
     }
 }

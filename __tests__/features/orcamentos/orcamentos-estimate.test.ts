@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
     stream: vi.fn(),
-    jev: vi.fn(),
+    decide: vi.fn(),
     tags: vi.fn(),
     similar: vi.fn(),
     saveEstimate: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock("@/lib/db/models/Project", () => ({ Project: { findById: () => ({ lean: 
 vi.mock("@/lib/api/route", () => ({ DomainError: class DomainError extends Error implements Err { status: number; code?: string; constructor(status: number, message: string, code?: string) { super(message); this.status = status; this.code = code } } }))
 vi.mock("@nandobfer/integracoes/modules/server/debug", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({ integrationDebug: () => ({ step: vi.fn(), info: vi.fn(), success: vi.fn(), error: vi.fn(), warn: vi.fn(), request: vi.fn(), response: vi.fn() }) }))()) as Record<string, unknown>) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/stream", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({ streamAi: mocks.stream, describeAiError: (error: unknown) => (error instanceof Error ? error.message : String(error)) }))()) as Record<string, unknown>) }))
-vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/jev", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({ askJevSystemOne: mocks.jev }))()) as Record<string, unknown>) }))
+vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/decide", () => ({ decide: mocks.decide }))
 vi.mock("@/features/ai/server/task-tags", () => ({ generateTagsForInput: mocks.tags }))
 vi.mock("@/features/ai/server/settings", () => ({ loadEstimateHoursSettings: mocks.loadEstimate, availabilityOfEstimateHours: mocks.availability }))
 vi.mock("@/features/orcamentos/server/similar", () => ({ findSimilarTasks: mocks.similar }))
@@ -81,16 +81,35 @@ describe("runBudgetEstimate (uma chamada, sem agente)", () => {
     })
 
     it("usa o score fracionário do JEV interpolado para horas", async () => {
-        mocks.jev.mockResolvedValue({ answers: { estimated_hours: { type: "score", score: 2, confidence: 1, legend: {}, probabilities: {} } } })
+        mocks.decide.mockResolvedValue({ answers: { estimated_hours: { type: "score", score: 2, confidence: 1, legend: {}, probabilities: {} } }, usage: { inputTokens: 100, outputTokens: null }, costUsd: 0.001 })
         const events = await collect(prepared({ settings: settings({ provider: "jev", model: "jev-latest" }) as PreparedBudgetEstimate["settings"] }))
-        expect(mocks.jev).toHaveBeenCalledOnce()
-        expect(mocks.jev).toHaveBeenCalledWith(expect.objectContaining({ tracking: { feature: "estimate-hours", subject: "c1:d1" } }))
+        expect(mocks.decide).toHaveBeenCalledOnce()
+        expect(mocks.decide).toHaveBeenCalledWith(expect.objectContaining({ tracking: { feature: "estimate-hours", subject: "c1:d1" } }))
         expect(mocks.usage).not.toHaveBeenCalled()
         expect(events.find((event) => event.type === "done")).toMatchObject({ type: "done", estimate: { hours: 0.25 } })
     })
 
+    it("a mesma nota dá as mesmas horas em outro modelo de decisão, com o uso registrado uma vez", async () => {
+        mocks.decide.mockResolvedValue({ answers: { estimated_hours: { type: "score", score: 2, confidence: null } }, usage: { inputTokens: 100, outputTokens: null }, costUsd: 0.001 })
+        const events = await collect(prepared({ settings: settings({ provider: "gemini", model: "gemini-decision-2", modality: "decision" }) as PreparedBudgetEstimate["settings"] }))
+        expect(mocks.decide).toHaveBeenCalledWith(expect.objectContaining({ provider: "gemini", model: "gemini-decision-2" }))
+        expect(events.find((event) => event.type === "done")).toMatchObject({ type: "done", estimate: { hours: 0.25 } })
+        expect(events).toContainEqual({ type: "notice", message: "Estimando com o modelo de decisão…" })
+        expect(mocks.stream).not.toHaveBeenCalled()
+        expect(mocks.usage).toHaveBeenCalledOnce()
+        expect(mocks.usage).toHaveBeenCalledWith(expect.objectContaining({ feature: "estimate-hours", provider: "gemini", ok: true, totalTokens: 100, costUsd: 0.001 }))
+    })
+
+    it("sem a nota (conteúdo bloqueado), vira erro e nada é gravado", async () => {
+        mocks.decide.mockResolvedValue({ answers: {}, usage: { inputTokens: null, outputTokens: null }, costUsd: 0 })
+        const events = await collect(prepared({ settings: settings({ provider: "gemini", model: "gemini-decision-2", modality: "decision" }) as PreparedBudgetEstimate["settings"] }))
+        expect(events.find((event) => event.type === "error")).toMatchObject({ message: "O modelo de decisão não devolveu a estimativa" })
+        expect(mocks.saveEstimate).not.toHaveBeenCalled()
+        expect(mocks.usage).toHaveBeenCalledWith(expect.objectContaining({ ok: false }))
+    })
+
     it("falha ao salvar após resposta JEV não cria outro log na feature", async () => {
-        mocks.jev.mockResolvedValue({ answers: { estimated_hours: { type: "score", score: 2 } }, usage: { input_tokens: 100, output_tokens: 20 } })
+        mocks.decide.mockResolvedValue({ answers: { estimated_hours: { type: "score", score: 2 } }, usage: { inputTokens: 100, outputTokens: 20 }, costUsd: 0.001 })
         mocks.saveEstimate.mockRejectedValueOnce(new Error("Falha ao salvar"))
         const events = await collect(prepared({ settings: settings({ provider: "jev", model: "jev-latest" }) as PreparedBudgetEstimate["settings"] }))
         expect(events.find((event) => event.type === "error")).toMatchObject({ message: "Falha ao salvar" })

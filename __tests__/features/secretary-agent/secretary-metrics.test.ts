@@ -23,7 +23,7 @@ describe("secretaryMetrics", () => {
             expect.objectContaining({ id: "owner-takeovers", value: 1 }),
         ]))
     })
-    it("soma os custos do turno, da análise e do decisor de texto ou JEV, mas não da simulação", async () => {
+    it("soma os custos do turno, da análise e do decisor (texto, decisão ou JEV), mas não da simulação", async () => {
         const from = new Date("2026-10-01")
         const to = new Date("2026-10-31")
         mocks.text.mockResolvedValueOnce([{ cost: 1.5 }])

@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   publish: vi.fn(),
   getTask: vi.fn(),
   stream: vi.fn(),
-  jev: vi.fn(),
+  decide: vi.fn(),
   usage: vi.fn(),
   docs: [] as Array<Record<string, unknown>>,
 }))
@@ -19,7 +19,7 @@ vi.mock("@nandobfer/integracoes/modules/integrations/ia/models/AiUsageLog", asyn
 vi.mock('@/lib/db/models/DevTask', () => ({ DevTask: { find: mocks.find, updateOne: mocks.updateOne } }))
 vi.mock("@nandobfer/integracoes/modules/server/debug", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({ integrationDebug: () => ({ step: vi.fn(), info: vi.fn(), success: vi.fn(), error: vi.fn(), warn: vi.fn(), request: vi.fn(), response: vi.fn() }) }))()) as Record<string, unknown>) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/stream", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({ streamAi: mocks.stream }))()) as Record<string, unknown>) }))
-vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/jev", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({ askJevSystemOne: mocks.jev }))()) as Record<string, unknown>) }))
+vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/decide", () => ({ decide: mocks.decide }))
 vi.mock('@/features/ai/server/settings', () => ({ loadTaskTagsSettings: mocks.loadSettings, availabilityOfTaskTags: mocks.availability }))
 vi.mock('@/features/tasks/server/service', () => ({ concludedColumnKeys: mocks.concluded, getTask: mocks.getTask, publishTasksUpdated: mocks.publish }))
 
@@ -59,18 +59,44 @@ describe('generateTaskTags', () => {
 
   it('gera pelo JEV (uma pergunta noul por tag, acima do limiar)', async () => {
     mocks.loadSettings.mockResolvedValue({ settings: settings({ provider: 'jev', model: 'jev-latest', jevThreshold: 0.5 }), isDefault: false, updatedAt: new Date() })
-    mocks.jev.mockResolvedValue({ answers: { tag_tarefas: { type: 'noul', noul: 0.9 }, tag_horas: { type: 'noul', noul: 0.2 } } })
+    mocks.decide.mockResolvedValue({ answers: { tag_tarefas: { type: 'noul', noul: 0.9 }, tag_horas: { type: 'noul', noul: 0.2 } } })
     expect(await generateTaskTags('a')).toEqual(['tarefas'])
-    expect(mocks.jev).toHaveBeenCalledOnce()
-    expect(mocks.jev).toHaveBeenCalledWith(expect.objectContaining({ tracking: { feature: 'task-tags', subject: 'a' } }))
+    expect(mocks.decide).toHaveBeenCalledOnce()
+    expect(mocks.decide).toHaveBeenCalledWith(expect.objectContaining({ provider: 'jev', model: 'jev-latest', tracking: { feature: 'task-tags', subject: 'a' } }))
     expect(mocks.usage).not.toHaveBeenCalled()
+  })
+
+  it('modelo de decisão de outro provedor: mesmo limiar, máximo de tags e uma linha de uso por geração', async () => {
+    const decision = { provider: 'gemini' as const, model: 'gemini-decision-2', modality: 'decision' as const, jevThreshold: 0.5 }
+    mocks.loadSettings.mockResolvedValue({ settings: settings({ ...decision, maxTags: 1 }), isDefault: false, updatedAt: new Date() })
+    mocks.decide.mockResolvedValue({ answers: { tag_tarefas: { type: 'noul', noul: 0.7 }, tag_horas: { type: 'noul', noul: 0.9 } }, usage: { inputTokens: 100, outputTokens: null }, costUsd: 0.002 })
+    expect(await generateTaskTags('a')).toEqual(['horas'])
+    expect(mocks.decide).toHaveBeenCalledWith(expect.objectContaining({ provider: 'gemini', model: 'gemini-decision-2' }))
+    expect(mocks.stream).not.toHaveBeenCalled()
+    expect(mocks.usage).toHaveBeenCalledOnce()
+    expect(mocks.usage).toHaveBeenCalledWith(expect.objectContaining({ feature: 'task-tags', provider: 'gemini', ok: true, inputTokens: 100, costUsd: 0.002 }))
+  })
+
+  it.each(['gemini', 'jev'] as const)('nenhuma resposta (%s) é falha: a tarefa não é gravada como "sem tags"', async (provider) => {
+    mocks.loadSettings.mockResolvedValue({ settings: settings({ provider, model: 'm', modality: 'decision' }), isDefault: false, updatedAt: new Date() })
+    mocks.decide.mockResolvedValue({ answers: {}, usage: {}, costUsd: 0 })
+    expect(await generateTaskTags('a')).toBeNull()
+    expect(mocks.updateOne).not.toHaveBeenCalled()
+    if (provider === 'gemini') expect(mocks.usage).toHaveBeenCalledWith(expect.objectContaining({ ok: false }))
+  })
+
+  it('respostas todas abaixo do limiar gravam a tarefa sem tags', async () => {
+    mocks.loadSettings.mockResolvedValue({ settings: settings({ provider: 'gemini', model: 'm', modality: 'decision' }), isDefault: false, updatedAt: new Date() })
+    mocks.decide.mockResolvedValue({ answers: { tag_tarefas: { type: 'noul', noul: 0.01 } }, usage: {}, costUsd: 0 })
+    expect(await generateTaskTags('a')).toEqual([])
+    expect(mocks.updateOne).toHaveBeenCalledOnce()
   })
 
   it('tags avulsas do portal também enviam contexto para o registro centralizado', async () => {
     mocks.loadSettings.mockResolvedValue({ settings: settings({ provider: 'jev', model: 'jev-latest' }) })
-    mocks.jev.mockResolvedValue({ answers: { tag_tarefas: { type: 'noul', noul: 0.9 } } })
+    mocks.decide.mockResolvedValue({ answers: { tag_tarefas: { type: 'noul', noul: 0.9 } } })
     expect(await generateTagsForInput({ title: 'Rodapé', description: 'Corpo', taskType: 'bugfix', projectName: null, summary: null }, 'client:draft')).toEqual(['tarefas'])
-    expect(mocks.jev).toHaveBeenCalledWith(expect.objectContaining({ tracking: { feature: 'task-tags', subject: 'client:draft' } }))
+    expect(mocks.decide).toHaveBeenCalledWith(expect.objectContaining({ tracking: { feature: 'task-tags', subject: 'client:draft' } }))
     expect(mocks.usage).not.toHaveBeenCalled()
   })
 })

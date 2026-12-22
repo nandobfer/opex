@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   publishAppEvent: vi.fn(async () => undefined),
   publishWorkbenchEvent: vi.fn(),
   streamAi: vi.fn(),
-  askJev: vi.fn(),
+  decide: vi.fn(),
   list: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
@@ -24,7 +24,7 @@ vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.recordAudit,
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publishAppEvent }))
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local', name: 'Eu' }), LOCAL_USER_ID: 'local' }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', () => ({ streamAi: mocks.streamAi }))
-vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/jev', () => ({ askJevSystemOne: mocks.askJev }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/decide', () => ({ decide: mocks.decide }))
 vi.mock('@/features/agentic/server/hub', () => ({ prepareHub: vi.fn(async () => undefined), publishWorkbenchEvent: mocks.publishWorkbenchEvent, flushWorkbenchEvents: vi.fn(async () => undefined) }))
 vi.mock('@/features/ai/server/memory-settings', () => ({ memoryLimitsFor: mocks.limitsFor }))
 vi.mock('@/features/ai/server/agent-memory-service', () => ({ listAgentMemories: mocks.list, createAgentMemory: mocks.create, updateAgentMemory: mocks.update, resolveCategory: vi.fn(async (value: string) => (value === 'PROJECT_RULES' ? value : Promise.reject(new Error('fora')))) }))
@@ -137,6 +137,43 @@ describe('aprendizado na conclusão da mesa', () => {
     expect(JSON.stringify(notice)).not.toContain(GLOBAL_RULE)
     // Eventos de tempo real com payload mínimo.
     for (const call of mocks.publishAppEvent.mock.calls as unknown as [string, Record<string, unknown>][]) expect(Object.keys(call[1]).every((key) => key === 'runId')).toBe(true)
+  })
+
+  describe('decisor e Triador com modelo de decisão (OPE-269)', () => {
+    const decision = { decider: { provider: 'gemini' as const, model: 'gemini-decision-2', variant: null, modality: 'decision' as const }, router: { provider: 'jev' as const, model: 'jev-latest', variant: null, instructions: '' } }
+    const score = (noul: number, costUsd = 0.02) => ({ model: 'm', answers: { lesson: { type: 'noul', noul } }, usage: {}, costUsd })
+    const choice = (value: string, costUsd = 0.03) => ({ model: 'm', answers: { target: { type: 'choice', choice: value, confidence: 0.8 } }, usage: {}, costUsd })
+
+    it('decide e roteia por decide() e soma o custo das duas chamadas (inclusive a do JEV) na execução', async () => {
+      mocks.decide.mockResolvedValueOnce(score(0.9)).mockResolvedValueOnce(choice('developer-global'))
+      mocks.streamAi.mockReturnValueOnce(reply({ cases: [lesson()] }, 0.05)).mockReturnValueOnce(reply({ operations: [{ op: 'create', text: GLOBAL_RULE, category: 'PROJECT_RULES', reason: 'nova' }] }))
+      const doc = await learn(settings(decision))
+      expect(doc).toMatchObject({ status: 'learned', targetCounts: { 'developer-global': 1 } })
+      expect(mocks.decide.mock.calls.map((call) => call[0])).toEqual([
+        expect.objectContaining({ provider: 'gemini', model: 'gemini-decision-2', tracking: { feature: 'adversarial-mentor-decision', subject: 'OPE-746' } }),
+        expect.objectContaining({ provider: 'jev', model: 'jev-latest' }),
+      ])
+      expect(doc.costUsd).toBeCloseTo(0.11)
+    })
+
+    it('destino desligado é recusado e o caso falha sem gravar', async () => {
+      mocks.decide.mockResolvedValueOnce(score(0.9)).mockResolvedValueOnce(choice('developer-central'))
+      mocks.streamAi.mockReturnValueOnce(reply({ cases: [lesson()] }))
+      await learn(settings(decision), ['adversarial', 'developer-global'])
+      expect(cases().docs[0]).toMatchObject({ status: 'failed' })
+      expect(mocks.create).not.toHaveBeenCalled()
+    })
+
+    it('o custo da decisão estoura o orçamento e interrompe a execução', async () => {
+      mocks.decide.mockResolvedValueOnce(score(0.9, 1))
+      mocks.streamAi.mockReturnValueOnce(reply({ cases: [lesson()] }, 0.01))
+      const base = settings(decision)
+      const doc = await learn({ ...base, digest: { ...base.digest, budgetUsd: 0.5 } })
+      expect(doc.costUsd).toBeCloseTo(1.01)
+      expect(doc.status).not.toBe('learned')
+      expect(mocks.decide).toHaveBeenCalledTimes(1)
+      expect(mocks.create).not.toHaveBeenCalled()
+    })
   })
 
   it('fundir arquiva as absorvidas; arquivar memória obsoleta usa a versão lida; a arquivada não aparece ao redator', async () => {

@@ -3,12 +3,13 @@ import { z } from "zod"
 import { TASK_TYPE_LABELS, type TaskType } from "@/features/tasks/constants"
 import { filterKnownTags, type TaskTagDef } from "@/features/tasks/tags"
 import { extractModelJsonText } from "@/lib/ai/model-json"
-import type { JevAnswer, JevQuestion } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
+import type { DecisionAnswer } from "@nandobfer/integracoes/modules/integrations/ia/ai/decide"
+import type { JevQuestion } from "@nandobfer/integracoes/modules/integrations/ia/ai/jev"
 import type { TaskTagsSettings } from "./schemas"
 
 /**
  * Entrada da feature "Tags de tarefas" (módulo PURO): instruções (prompt de sistema + contrato
- * JSON contra a taxonomia), prompt com a tarefa, parsers da saída em texto e das respostas do JEV
+ * JSON contra a taxonomia), prompt com a tarefa, parsers da saída em texto e das respostas de decisão
  * (uma pergunta `noul` por tag), hash da fonte e detecção de tags desatualizadas.
  */
 
@@ -89,7 +90,7 @@ export function parseTaskTags(text: string, taxonomy: readonly TaskTagDef[], max
     }
 }
 
-/** Id da pergunta `noul` de uma tag (o id do JEV é nosso; o modelo não o vê). */
+/** Id da pergunta `noul` de uma tag (o id é nosso; o modelo não o vê). */
 export const jevTagQuestionId = (tagId: string) => `tag_${tagId.replace(/-/g, "_")}`
 
 /** Uma questão `noul` por tag da taxonomia ("a tarefa envolve <tag>?"). */
@@ -102,7 +103,7 @@ export function buildJevTagQuestions(taxonomy: readonly TaskTagDef[]): Record<st
 }
 
 /** Tags cuja probabilidade (`noul`) alcançou o limiar, ordenadas por probabilidade. */
-export function selectJevTags(answers: Record<string, JevAnswer> | undefined, taxonomy: readonly TaskTagDef[], threshold: number, maxTags: number): string[] {
+export function selectJevTags(answers: Record<string, DecisionAnswer> | undefined, taxonomy: readonly TaskTagDef[], threshold: number, maxTags: number): string[] {
     const scored: { id: string; value: number }[] = []
     for (const tag of taxonomy) {
         const answer = answers?.[jevTagQuestionId(tag.id)]
