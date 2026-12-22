@@ -1,8 +1,8 @@
 # Módulo: Deploy (CI/CD, GitHub Actions)
 
 Objetivo: entregar o Opex em produção automaticamente a cada push na `main`, construindo a imagem
-Docker **no runner do GitHub** (sem sobrecarregar o servidor), transferindo-a e recriando o serviço
-via Compose. O pipeline vive em `.github/workflows/ci-cd.yml`; a etapa remota é orquestrada por
+Docker **no runner do GitHub** (sem sobrecarregar o servidor) e recriando o serviço via Compose por um
+runner self-hosted no próprio servidor. O pipeline vive em `.github/workflows/ci-cd.yml`; o deploy é feito por
 `scripts/deploy-production.ts`.
 
 ## Visão geral do pipeline
@@ -14,7 +14,7 @@ na `main` sem repeti-la, com dois jobs encadeados.
 |---|---|---|---|
 | `vitest` | `Vitest` | só `pull_request` | instala com pnpm e roda `pnpm test` (suíte Vitest completa em 4 shards) |
 | `build` | `Build image` | só `push`/`workflow_dispatch` na `main`, sem esperar o `vitest` | constrói a imagem com Buildx (com QEMU se a plataforma divergir), exporta `opex-image.tar.gz` + checksum e publica como artefato |
-| `deploy` | `Deploy production` | só `push`/`workflow_dispatch` na `main`, após `build` | baixa o artefato, valida o checksum local, transfere por SCP e executa `scripts/deploy-production.ts` |
+| `deploy` | `Deploy production` | só `push`/`workflow_dispatch` na `main`, após `build` | no runner self-hosted do servidor: baixa o artefato, valida o checksum e executa `scripts/deploy-production.ts` |
 
 - **CI bloqueante em PR:** o job `vitest` roda em todo pull request. Para impedir o merge com CI
   falhando, o repositório deve ter a proteção de branch na `main` exigindo o status check do job
@@ -95,29 +95,37 @@ na `main` sem repeti-la, com dois jobs encadeados.
 
 ## Deploy no servidor
 
-O job `deploy` prepara a chave SSH e o `known_hosts` (de **GitHub Secrets**), valida o checksum
-local e roda `npx tsx scripts/deploy-production.ts`. Ele **não usa pnpm**: o `setup-node` roda com
+O job roda no **runner self-hosted** do servidor (labels `self-hosted` e `deploy-srv`), um serviço por
+repositório no ambiente gerenciado "GitHub Runner" do Opex. O runner conecta no GitHub por HTTPS de saída e usa o
+Docker rootless do host; o diretório de produção é montado nele no mesmo caminho. Não há SSH de entrada nem
+credencial de deploy. Com o runner fora do ar, o job espera na fila.
+
+O runner tem acesso ao Docker do servidor, então só o job `deploy` o usa, só na `main`. Isso não basta contra PR
+de fork, cujo autor pode editar o workflow: o repositório também exige aprovação para rodar workflows de **todo
+colaborador externo** (Settings → Actions → General). Não afrouxe essa regra nem aprove um PR de fork que mexa em
+`.github/workflows` sem revisar.
+
+O job `deploy` valida o checksum e roda `node scripts/deploy-production.ts` (TypeScript nativo do Node). Ele **não usa pnpm**: o `setup-node` roda com
 `package-manager-cache: false` para não detectar o `packageManager` do `package.json` e exigir o
 binário do pnpm (que não é instalado nesse job). O script (`scripts/deploy-production.ts`) faz,
 em ordem, e falha na primeira inconsistência:
 
-1. **Pré-requisitos locais:** confere que a chave, o `known_hosts`, o arquivo da imagem e os
-   arquivos de Compose existem antes de tocar no servidor.
-2. **Pré-verificações remotas:** via SSH, confere `docker`, `docker compose`, a presença do `.env`
-   no diretório de produção e as redes externas exigidas (ver "Redes externas").
+1. **Arquivos do job:** confere que o arquivo da imagem e os arquivos de Compose existem.
+2. **Pré-verificações:** confere `docker`, `docker compose`, a presença do `.env` no diretório de
+   produção e as redes externas exigidas (ver "Redes externas").
 3. **Arquitetura:** compara `docker info` do servidor com a arquitetura derivada de
    `DEPLOY_PLATFORM` (`x86_64`/`aarch64`).
-4. **Diretório de release:** `mkdir -p` do diretório remoto.
-5. **Transferência:** SCP da imagem e dos arquivos `docker-compose.yml` +
-   `docker-compose.deploy.yml` para o diretório remoto.
-6. **Checksum:** `sha256sum -c` da imagem no servidor.
+4. **Diretório de release:** `mkdir -p` do diretório de produção.
+5. **Checksum:** `sha256sum -c` da imagem.
+6. **Configuração:** copia `docker-compose.yml` + `docker-compose.deploy.yml` para o diretório de
+   produção.
 7. **`docker load`** da imagem e conferência de que ela existe (`docker image inspect`).
 8. **Atualização:** `docker compose up -d --no-build --pull never app`, com `OPEX_IMAGE=<repo>:<tag>`
    e o override `docker-compose.deploy.yml` (que fixa a imagem e `pull_policy: never`). Portas,
    redes, limites e o `.env` do `docker-compose.yml` são preservados.
 9. **Confirmação:** o container recriado usa exatamente a imagem do commit
    (`docker inspect .Config.Image`).
-10. **Healthcheck:** `curl` periódico (remoto) na URL configurada, com tentativas limitadas.
+10. **Healthcheck:** `curl` periódico, no servidor, na URL configurada, com tentativas limitadas.
 11. **Limpeza:** remove apenas o arquivo da imagem daquela execução (best-effort).
 
 Em falha, o script informa a **imagem anterior** em execução (para rollback) e encerra com código
@@ -147,20 +155,12 @@ repositório: ele roda como projeto Compose próprio (`/home/burgos/mcp/playwrig
 
 ## Configuração (GitHub)
 
-**Secrets** (Settings → Secrets and variables → Actions → *Environments* `production`):
-
-| Secret | Conteúdo |
-|---|---|
-| `DEPLOY_SSH_KEY` | chave privada SSH do usuário de deploy |
-| `DEPLOY_KNOWN_HOSTS` | linha de `known_hosts` do servidor (host key conferida) |
-| `DEPLOY_HOST` | host/IP do servidor |
-| `DEPLOY_SSH_USER` | usuário SSH (dono do Docker rootless) |
+O deploy não usa Secrets.
 
 **Variables** (recomendado no environment `production`):
 
 | Variable | Padrão | Descrição |
 |---|---|---|
-| `DEPLOY_SSH_PORT` | `22` | porta SSH |
 | `DEPLOY_REMOTE_DIR` | — | diretório de produção (ex.: `/srv/opex`) |
 | `DEPLOY_PROJECT_NAME` | — | nome do projeto Compose atual (ex.: `opex-3100`) |
 | `DEPLOY_SERVICE` | `app` | serviço Compose a recriar |
@@ -176,17 +176,17 @@ repositório: ele roda como projeto Compose próprio (`/home/burgos/mcp/playwrig
   recriar o serviço apontando `OPEX_IMAGE` para ela com o mesmo `docker compose up -d --no-build
   --pull never app`. Rollback da imagem **não** desfaz migrações de banco.
 - O pipeline **não provisiona** MongoDB, Soketi, redes externas nem o `.env`; isso é preparado uma
-  vez no servidor. Requer Docker rootless acessível pelo usuário SSH.
+  vez no servidor. Requer o runner self-hosted no ar.
 
 ## Limitações e decisões
 
 - Sem zero downtime: o serviço único é recriado (breve indisponibilidade).
-- Sem registry de imagens: a transferência é feita por SCP e o artefato tem retenção curta
+- Sem registry de imagens: a imagem chega ao servidor como artefato do GitHub, que tem retenção curta
   (3 dias) no GitHub.
 - A imagem é construída no runner (aborda o requisito de não sobrecarregar o servidor); o servidor
   apenas importa e reinicia.
 - Não há integração configurada na tela `/integracoes` para o deploy: é infraestrutura de CI/CD,
-  não um serviço do app. Credenciais ficam em GitHub Secrets, nunca no repositório.
+  não um serviço do app.
 
 ## Estratégia de merge (OPE-96)
 

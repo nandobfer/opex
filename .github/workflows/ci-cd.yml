@@ -3,7 +3,7 @@ name: CI/CD
 # CI (testes Vitest) roda só em pull request, com a suíte dividida em shards: é o check bloqueante do merge.
 # Localmente, a IA roda só os testes afetados pela mudança (AGENTS.md, seção 6).
 # CD (build + deploy) roda apenas para a main e não repete a suíte, porque o merge já entra com o CI verde.
-# Constrói a imagem no runner, exporta, transfere por SCP e recria o serviço no servidor de produção.
+# Constrói a imagem no runner, exporta e recria o serviço pelo runner self-hosted do servidor de produção.
 on:
   push:
     branches: [main]
@@ -107,7 +107,9 @@ jobs:
     name: Deploy production
     needs: build
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    # Runner self-hosted no próprio servidor (ambiente "GitHub Runner" do Opex): sem SSH de entrada.
+    # Só este job, só na main: ele tem acesso ao Docker do servidor.
+    runs-on: [self-hosted, deploy-srv]
     timeout-minutes: 30
     environment:
       name: production
@@ -117,6 +119,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: Baixar o artefato da imagem
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
@@ -132,19 +136,6 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
-      - name: Preparar credenciais SSH
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-        run: |
-          install -d -m 700 "$HOME/.ssh"
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"
-          chmod 600 "$HOME/.ssh/deploy_key"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          chmod 644 "$HOME/.ssh/known_hosts"
-          echo "DEPLOY_SSH_KEY=$HOME/.ssh/deploy_key" >> "$GITHUB_ENV"
-          echo "DEPLOY_KNOWN_HOSTS=$HOME/.ssh/known_hosts" >> "$GITHUB_ENV"
-
       - name: Validar o artefato
         run: |
           sha256sum -c opex-image.tar.gz.sha256
@@ -152,9 +143,6 @@ jobs:
 
       - name: Executar o deploy
         env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
-          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT || '22' }}
           DEPLOY_REMOTE_DIR: ${{ vars.DEPLOY_REMOTE_DIR }}
           DEPLOY_PROJECT_NAME: ${{ vars.DEPLOY_PROJECT_NAME }}
           DEPLOY_SERVICE: ${{ vars.DEPLOY_SERVICE || 'app' }}
@@ -163,4 +151,4 @@ jobs:
           DEPLOY_IMAGE_ARCHIVE: ${{ github.workspace }}/opex-image.tar.gz
           DEPLOY_PLATFORM: ${{ vars.DEPLOY_PLATFORM || 'linux/amd64' }}
           DEPLOY_HEALTHCHECK_URL: ${{ vars.DEPLOY_HEALTHCHECK_URL }}
-        run: npx --yes tsx scripts/deploy-production.ts
+        run: node scripts/deploy-production.ts

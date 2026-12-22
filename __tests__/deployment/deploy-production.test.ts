@@ -27,11 +27,6 @@ const CONTAINER = 'container123'
 
 function baseConfig(overrides: Partial<DeployConfig> = {}): DeployConfig {
   return {
-    host: 'deploy.example.com',
-    user: 'deploy',
-    port: 22,
-    sshKeyPath: '/tmp/opex-key',
-    knownHostsPath: '/tmp/opex-known-hosts',
     remoteDir: '/srv/opex',
     projectName: 'opex-3100',
     service: 'app',
@@ -52,7 +47,7 @@ function baseConfig(overrides: Partial<DeployConfig> = {}): DeployConfig {
   }
 }
 
-function remoteCommand(call: Call): string {
+function shellCommand(call: Call): string {
   return call.args[call.args.length - 1] ?? ''
 }
 
@@ -67,8 +62,8 @@ function createHarness(override?: (call: Call) => ExecResult | undefined): Harne
     const custom = override?.(call)
     if (custom) return custom
 
-    if (file === 'ssh') {
-      const command = remoteCommand(call)
+    if (file === 'bash') {
+      const command = shellCommand(call)
       if (command.includes('docker info')) return { status: 0, stdout: 'x86_64\n', stderr: '' }
       if (command.includes('docker image inspect')) return { status: 0, stdout: 'sha256:loaded\n', stderr: '' }
       if (command.includes('docker inspect --format')) return { status: 0, stdout: `${IMAGE}\n`, stderr: '' }
@@ -91,7 +86,7 @@ function createHarness(override?: (call: Call) => ExecResult | undefined): Harne
 }
 
 function commands(calls: Call[]): string[] {
-  return calls.filter((call) => call.file === 'ssh').map(remoteCommand)
+  return calls.filter((call) => call.file === 'bash').map(shellCommand)
 }
 
 function findCommand(calls: Call[], needle: string): string | undefined {
@@ -100,10 +95,6 @@ function findCommand(calls: Call[], needle: string): string | undefined {
 
 describe('readConfig', () => {
   const baseEnv = {
-    DEPLOY_HOST: 'deploy.example.com',
-    DEPLOY_SSH_USER: 'deploy',
-    DEPLOY_SSH_KEY: '/tmp/key',
-    DEPLOY_KNOWN_HOSTS: '/tmp/known_hosts',
     DEPLOY_REMOTE_DIR: '/srv/opex',
     DEPLOY_PROJECT_NAME: 'opex-3100',
     DEPLOY_IMAGE_TAG: 'abc123',
@@ -114,7 +105,6 @@ describe('readConfig', () => {
 
   it('preenche defaults e deriva a arquitetura da plataforma', () => {
     const config = readConfig({ ...baseEnv })
-    expect(config.port).toBe(22)
     expect(config.service).toBe('app')
     expect(config.imageRepository).toBe('opex')
     expect(config.platform).toBe('linux/amd64')
@@ -158,23 +148,20 @@ describe('runDeploy', () => {
       'Pré-verificações no servidor',
       'Verificando a arquitetura do servidor',
       'Preparando o diretório de release',
-      'Transferindo imagem e arquivos de configuração',
       'Conferindo o checksum da imagem',
+      'Copiando os arquivos de configuração',
       'Importando a imagem (docker load)',
       'Confirmando a imagem importada',
       'Atualizando o serviço',
       'Confirmando a imagem do container',
       'Verificando a disponibilidade (healthcheck)',
-      'Removendo temporários remotos',
+      'Removendo o arquivo da imagem',
     ])
 
-    // O SCP leva a imagem e os dois arquivos de compose para o diretório remoto.
-    const scp = harness.calls.find((call) => call.file === 'scp')
-    expect(scp).toBeDefined()
-    expect(scp?.args).toContain('/tmp/opex-image.tar.gz')
-    expect(scp?.args).toContain('docker-compose.yml')
-    expect(scp?.args).toContain('docker-compose.deploy.yml')
-    expect(scp?.args[scp.args.length - 1]).toBe('deploy@deploy.example.com:/srv/opex/')
+    // Só os arquivos de compose vão para o diretório de produção; nada passa por SSH/SCP.
+    const copy = harness.calls.find((call) => call.file === 'cp')
+    expect(copy?.args).toEqual(['--', 'docker-compose.yml', 'docker-compose.deploy.yml', '/srv/opex/'])
+    expect(harness.calls.every((call) => ['bash', 'cp'].includes(call.file))).toBe(true)
 
     // O compose é atualizado sem build e sem pull, com a imagem do commit.
     const up = findCommand(harness.calls, 'up -d')
@@ -191,11 +178,11 @@ describe('runDeploy', () => {
     const curls = commands(harness.calls).filter((command) => command.includes('curl -fsS'))
     expect(curls).toHaveLength(1)
 
-    // Os temporários remotos foram removidos ao final.
-    expect(findCommand(harness.calls, 'rm -f')).toContain('/srv/opex/opex-image.tar.gz')
+    // O arquivo da imagem foi removido ao final.
+    expect(findCommand(harness.calls, 'rm -f')).toContain('/tmp/opex-image.tar.gz')
   })
 
-  it('interrompe antes de qualquer comando remoto quando falta arquivo local', () => {
+  it('interrompe antes de qualquer comando quando falta arquivo local', () => {
     const harness = createHarness()
     expect(() =>
       runDeploy(baseConfig(), {
@@ -208,21 +195,21 @@ describe('runDeploy', () => {
     expect(harness.calls).toHaveLength(0)
   })
 
-  it('recusa arquitetura divergente antes de transferir', () => {
+  it('recusa arquitetura divergente antes de copiar', () => {
     const harness = createHarness((call) => {
-      if (call.file === 'ssh' && remoteCommand(call).includes('docker info')) {
+      if (call.file === 'bash' && shellCommand(call).includes('docker info')) {
         return { status: 0, stdout: 'aarch64\n', stderr: '' }
       }
       return undefined
     })
 
     expect(() => harness.run()).toThrowError(DeployError)
-    expect(harness.calls.some((call) => call.file === 'scp')).toBe(false)
+    expect(harness.calls.some((call) => call.file === 'cp')).toBe(false)
   })
 
   it('não importa nem atualiza quando o checksum falha', () => {
     const harness = createHarness((call) => {
-      if (call.file === 'ssh' && remoteCommand(call).includes('sha256sum -c')) {
+      if (call.file === 'bash' && shellCommand(call).includes('sha256sum -c')) {
         return { status: 1, stdout: '', stderr: 'checksum divergente' }
       }
       return undefined
@@ -233,9 +220,9 @@ describe('runDeploy', () => {
     expect(findCommand(harness.calls, 'up -d')).toBeUndefined()
   })
 
-  it('não atualiza o serviço quando o SCP falha', () => {
+  it('não atualiza o serviço quando a cópia da configuração falha', () => {
     const harness = createHarness((call) =>
-      call.file === 'scp' ? { status: 1, stdout: '', stderr: 'conexão recusada' } : undefined,
+      call.file === 'cp' ? { status: 1, stdout: '', stderr: 'permissão negada' } : undefined,
     )
 
     expect(() => harness.run()).toThrowError(DeployError)
@@ -244,7 +231,7 @@ describe('runDeploy', () => {
 
   it('não atualiza o serviço quando o docker load falha', () => {
     const harness = createHarness((call) => {
-      if (call.file === 'ssh' && remoteCommand(call).includes('docker load')) {
+      if (call.file === 'bash' && shellCommand(call).includes('docker load')) {
         return { status: 1, stdout: '', stderr: 'formato inválido' }
       }
       return undefined
@@ -256,7 +243,7 @@ describe('runDeploy', () => {
 
   it('falha quando o container não usa a imagem recém-importada', () => {
     const harness = createHarness((call) => {
-      if (call.file === 'ssh' && remoteCommand(call).includes('docker inspect --format')) {
+      if (call.file === 'bash' && shellCommand(call).includes('docker inspect --format')) {
         return { status: 0, stdout: 'opex:antiga\n', stderr: '' }
       }
       return undefined
@@ -267,7 +254,7 @@ describe('runDeploy', () => {
 
   it('esgota as tentativas do healthcheck e falha', () => {
     const harness = createHarness((call) => {
-      if (call.file === 'ssh' && remoteCommand(call).includes('curl -fsS')) {
+      if (call.file === 'bash' && shellCommand(call).includes('curl -fsS')) {
         return { status: 1, stdout: '', stderr: 'sem resposta' }
       }
       return undefined
@@ -279,7 +266,7 @@ describe('runDeploy', () => {
 
   it('mantém o deploy bem-sucedido mesmo se a limpeza falhar', () => {
     const harness = createHarness((call) => {
-      if (call.file === 'ssh' && remoteCommand(call).includes('rm -f')) {
+      if (call.file === 'bash' && shellCommand(call).includes('rm -f')) {
         return { status: 1, stdout: '', stderr: 'permissão negada' }
       }
       return undefined
@@ -291,7 +278,7 @@ describe('runDeploy', () => {
 
   it('inclui a imagem anterior na mensagem de falha para rollback', () => {
     const harness = createHarness((call) => {
-      if (call.file === 'ssh' && remoteCommand(call).includes('up -d')) {
+      if (call.file === 'bash' && shellCommand(call).includes('up -d')) {
         return { status: 1, stdout: '', stderr: 'erro ao recriar' }
       }
       return undefined
