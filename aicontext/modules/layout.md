@@ -3,6 +3,24 @@
 Casca única do app: sidebar + conteúdo (**sem cabeçalho**). O acesso é protegido por login por
 senha única (ver `modules/auth.md`): a tela `/login` fica **fora do shell**.
 
+## Umami no app do dono
+
+Com a telemetria de produção ativa (ver `deployment.md`), o layout `(app)` verifica a sessão assinada do
+dono antes de montar `AdminAnalytics`. Só em `https://opex.nandoburgos.dev` o navegador carrega
+`https://analytics.nandoburgos.dev/script.js` (site público `010e7d53-b0ec-4af7-b3f9-ade19b997385`).
+Login e portal, inclusive a pré-visualização do dono, ficam de fora. O envio cessa ao sair do layout ou
+expirar a sessão. A indisponibilidade do script não impede usar o app.
+
+- Visualizações manuais a cada mudança de caminho. Páginas conhecidas usam nomes fixos; detalhes de tarefas
+  e mesas viram `/tarefas/detalhe` e `/desenvolvimento/mesa`, e outras seções se agrupam pela raiz. Caminhos
+  desconhecidos ficam de fora. Mudar apenas filtros ou fragmento não gera nova visualização.
+- O interceptor do axios registra só POSTs confirmados com `success: true`: `task_create`, `task_move`,
+  `workbench_start`, `workbench_refine`, `workbench_implement` e `workbench_approve`. São ações aceitas pela API,
+  inclusive quando aguardam vaga. A execução posterior do agente tem métricas próprias.
+- A coleta automática fica desligada. Antes de enviar, o filtro reconstrói cada evento apenas com site, host,
+  URL de caminho fixo e nome permitido, sem título, referência, query, hash, IDs de entidades, tokens, dados da
+  requisição ou da resposta. Sem identificação de usuário ou gravação de sessão.
+
 ## Estrutura
 
 - `src/app/layout.tsx` (raiz): `<html class="dark">`, fonte Inter, `PusherConfigBridge`,

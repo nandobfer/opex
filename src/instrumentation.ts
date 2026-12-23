@@ -1,3 +1,5 @@
+import { productionTelemetryEnabled } from "@/lib/telemetry/production"
+
 /**
  * Instrumentation do Next.js — executa uma vez quando o servidor inicia.
  *
@@ -14,6 +16,11 @@
  */
 export async function register() {
     if (process.env.NEXT_RUNTIME === "nodejs") {
+        if (productionTelemetryEnabled()) {
+            const { startMetricsServer } = await import("@/lib/telemetry/metrics-server")
+            startMetricsServer()
+        }
+
         // Central de integrações (`@nandobfer/integracoes`): o runtime do Opex é configurado no import.
         const { startCronScheduler } = await import("@/lib/integrations/scheduler")
         startCronScheduler()
