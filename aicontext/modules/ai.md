@@ -497,7 +497,7 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
 - **OpenCode Go**: temperatura e máximo de tokens; a variante é o esforço de raciocínio **do próprio
   modelo** (lista do catálogo do Go, inclusive `none`, `xhigh` e `max`), passado pela opção `reasoning`
   da AI SDK; fora de `OPENCODE_GO_REASONING_LEVELS` é ignorada. O pedido aceita `session` (id estável
-  da conversa para o `x-opencode-session`); sem ele, cada geração ganha um id próprio. Custo = o
+  da conversa para o `x-opencode-session` do Go e o `CommandCode-Session-Id` do Command Code); sem ele, cada geração ganha um id próprio. Custo = o
   informado pelo Go (ver "OpenCode Go"). Erros da AI SDK são classificados pelo `statusCode` (nunca
   pelo texto): 401 chave recusada, 403 acesso negado (plano ou região Global), 429 limite do plano —
   mensagens pt-BR sem a chave (`opencode-go-errors.ts`).
@@ -655,6 +655,10 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
 - **Endpoints** (`@nandobfer/integracoes/modules/integrations/ia/ai/endpoints`): base `https://api.commandcode.ai/provider/v1` com `POST
   /chat/completions`, `/responses` e `/messages`; toda chamada leva `Authorization: Bearer <chave>` e o
   `User-Agent` `COMMAND_CODE_USER_AGENT`. Mandar um modelo para o endpoint errado dá 400.
+- **Sessão obrigatória** (lib `v0.29.4`): toda geração e o teste de chave levam `CommandCode-Session-Id`, um valor
+  estável por conversa. Sem ele, os planos GOAT, Pro e Max recebem `400 session_id_required` desde 23/12/2026 às 23:59
+  UTC. O valor é o `session` do pedido (o mesmo do `x-opencode-session` do Go); ausente, um id novo por geração. O
+  OpenCode do host não precisa de ajuste: já manda `x-session-id`, que a API aceita.
 - **Catálogo** (`command-code-models.ts`, puro): `GET /models` (rotas por modelo, `supported_endpoints`) e `GET
   /models?view=client` (grupo, `inputModalities`, `reasoningEfforts`, preços), **públicos**, unidos pelo id, com
   cache de 2 min. Sem a visão de cliente, lista só pelas rotas (aviso no log). Rota de cada modelo pela preferência
