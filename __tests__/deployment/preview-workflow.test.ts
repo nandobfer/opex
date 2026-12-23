@@ -13,7 +13,10 @@ const workflow = parse(
   readFileSync(new URL('../../.github/workflows/preview.yml', import.meta.url), 'utf8'),
 ) as { jobs?: Record<string, Job> }
 const jobs = workflow.jobs ?? {}
-const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { scripts: Record<string, string> }
+const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+  scripts: Record<string, string>
+  dependencies: Record<string, string>
+}
 
 const runs = (job: Job | undefined) => (job?.steps ?? []).map((step) => step.run ?? '')
 
@@ -45,7 +48,8 @@ describe('workflow Preview: testes em paralelo com o build', () => {
     }
   })
 
-  it('o build de produção usa Webpack', () => {
+  it('o build de produção usa Webpack, com o Next em versão exata', () => {
     expect(pkg.scripts.build).toBe('next build --webpack')
+    expect(pkg.dependencies.next).toMatch(/^\d+\.\d+\.\d+$/)
   })
 })
