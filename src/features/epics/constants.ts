@@ -53,6 +53,7 @@ export const EPIC_ERROR = {
     dependencyNotFound: "DEPENDENCY_NOT_FOUND",
     locked: "EPIC_LOCKED",
     auditFailed: "EPIC_AUDIT_FAILED",
+    structureChanged: "EPIC_STRUCTURE_CHANGED",
 } as const
 
 export const EPIC_ROOT_NOT_EXECUTABLE_MESSAGE = "A tarefa principal de um épico não abre mesa nem entra na fila: inicie as tarefas do épico"

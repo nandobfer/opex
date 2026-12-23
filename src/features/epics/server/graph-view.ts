@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDependency, TaskRelationSync, type ITaskRelationSync } from "@/lib/db/models/Epic"
@@ -13,6 +12,7 @@ import { dependencyStatesFor, toTaskRef } from "./gate"
 import { relationState } from "./relation-sync"
 import { childSync, epicDivergences, loadContext, loadEpicData, toSummary, type EpicContext, type EpicData } from "./service"
 import { loadNodeStates, type LeanTask, type NodeState } from "./states"
+import { structureRevision } from "./structure"
 
 /**
  * Leitura do grafo (OPE-273). Só o banco local, em lote para todos os épicos pedidos: o número de consultas não cresce com
@@ -183,12 +183,6 @@ function linkOf(dependency: DependencyStateDto, sources: GraphSources): Dependen
         sync: relationState(relation, hasIssues),
         syncError: relation?.error ?? null,
     }
-}
-
-/** Impressão da estrutura editável: as filhas e o que cada uma espera. Progresso, ordem e posição não entram. */
-export function structureRevision(childIds: readonly string[], dependencies: ReadonlyMap<string, readonly Pick<DependencyStateDto, "blockerKey">[]>): string {
-    const lines = [...childIds].sort().map((id) => `${id}<${(dependencies.get(id) ?? []).map((item) => item.blockerKey).sort().join(",")}`)
-    return createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 24)
 }
 
 function buildGraph(item: EpicData, sources: GraphSources): EpicGraphData {

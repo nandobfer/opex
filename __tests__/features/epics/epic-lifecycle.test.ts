@@ -24,7 +24,7 @@ vi.mock('@/lib/pusher/channels', () => ({ appChannel: () => 'private-app', publi
 vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () => Promise<unknown>) => void mocks.pending.push(task()) }))
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({}) }))
 vi.mock('@/lib/integrations/server', () => ({ integrationDebug: vi.fn() }))
-vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: mocks.queue }))
+vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: mocks.queue, queuePlacements: async () => new Map() }))
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: async () => ({ settings: { columns: { queue: 'todo', onStart: 'doing', onPr: null, onDone: 'done' } } }) }))
 vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchTaskMoved: async () => {}, watchTaskArchived: async () => {}, watchTargetDeleted: async () => {} }))
 vi.mock('@/features/github/server/events', () => ({ publishGithubUpdated: vi.fn() }))
@@ -80,8 +80,9 @@ vi.mock('@/lib/db/models/Orcamento', async () => {
 
 import { Epic, EpicLock, EpicOperation, TaskDelivery, TaskDependency, TaskRelationSync } from '@/lib/db/models/Epic'
 import { conversionPlan } from '@/features/epics/conversion'
-import { convertEpicSchema, createEpicSchema, type CreateEpicInput } from '@/features/epics/schemas'
+import { convertEpicSchema, createEpicSchema, saveStructureSchema, type CreateEpicInput } from '@/features/epics/schemas'
 import { linkChildren } from '@/features/epics/server/children'
+import { getEpicGraph } from '@/features/epics/server/graph-view'
 import { previewConversion } from '@/features/epics/server/conversion-preview'
 import { resumeOperation, startOperation } from '@/features/epics/server/operations'
 import { archiveEpic, concludeEpic, getEpic, listEpics, reopenEpic } from '@/features/epics/server/service'
@@ -844,5 +845,98 @@ describe('sincronização e reconciliação', () => {
     expect(detail.divergences).toEqual([])
     expect(detail.checkError).toContain('GitHub indisponível')
     expect(detail.children).toHaveLength(2)
+  })
+})
+
+describe('edição estrutural do grafo', () => {
+  const setup = async () => {
+    const epicId = await seedTask('OPE-1', { kind: 'epic' })
+    await model(Epic).create({ taskId: epicId, color: '#8000FF', icon: 'target', columnKey: 'todo', columnName: 'Campanhas', status: 'active', concludedAt: null, archivedAt: null, checkedAt: null, checkError: null })
+    const [a, b, c] = [await seedTask('OPE-2', { epicId }), await seedTask('OPE-3', { epicId, epicOrder: 1 }), await seedTask('OPE-4', { epicId, epicOrder: 2 })]
+    await model(TaskDependency).create({ taskId: b, blockerKey: `task:${a}`, blockerTaskId: a, blockerIssue: null, blockerLabel: 'OPE-2', exception: { reason: 'Combinado', by: ACTOR, at: new Date() } })
+    return { epicId, a: a!, b: b!, c: c! }
+  }
+  const blockersOf = (taskId: string) => model(TaskDependency).docs.filter((doc) => doc.taskId === taskId).map((doc) => String(doc.blockerKey)).sort()
+  const revisionOf = async (epicId: string) => (await getEpicGraph(epicId)).structureRevision
+  const save = async (epicId: string, fields: Record<string, unknown>, revision?: string) => {
+    const input = saveStructureSchema.parse({ key: 'op-grafo-1', revision: revision ?? (await revisionOf(epicId)), children: [], dependencies: [], changes: [], ...fields })
+    const result = await startOperation({ kind: 'structure', epicId, input }, ACTOR, { wait: true })
+    await settle()
+    return result
+  }
+
+  it('grava várias dependências de uma vez e preserva a exceção do que não mudou', async () => {
+    const { epicId, a, b, c } = await setup()
+    const result = await save(epicId, { changes: [{ taskId: c, added: [`task:${b}`], removed: [] }, { taskId: b, added: [], removed: [] }] })
+    expect(result.status).toBe('done')
+    expect(blockersOf(c)).toEqual([`task:${b}`])
+    expect(blockersOf(b)).toEqual([`task:${a}`])
+    expect(model(TaskDependency).docs.find((doc) => doc.taskId === b)?.exception).toMatchObject({ reason: 'Combinado' })
+  })
+
+  it('inverter uma ligação é conferido pelo resultado final, não passo a passo', async () => {
+    const { epicId, a, b } = await setup()
+    await save(epicId, { changes: [{ taskId: a, added: [`task:${b}`], removed: [] }, { taskId: b, added: [], removed: [`task:${a}`] }] })
+    expect(blockersOf(a)).toEqual([`task:${b}`])
+    expect(blockersOf(b)).toEqual([])
+  })
+
+  it('cria a tarefa já bloqueada e usa o id dela como pré-requisito de outra', async () => {
+    const { epicId, b, c } = await setup()
+    const result = await save(epicId, { children: [{ kind: 'new', key: 'n1', title: 'Nova entrega' }], dependencies: [{ blocked: 'n1', blocker: `task:${b}` }], changes: [{ taskId: c, added: ['item:n1'], removed: [] }] })
+    expect(result.status).toBe('done')
+    const created = tasks().find((doc) => doc.title === 'Nova entrega')!
+    expect(created.epicId).toBe(epicId)
+    expect(blockersOf(String(created._id))).toEqual([`task:${b}`])
+    expect(blockersOf(c)).toEqual([`task:${String(created._id)}`])
+    // As que já existiam não mudam de lugar.
+    expect([byCode('OPE-2').epicOrder, byCode('OPE-3').epicOrder, byCode('OPE-4').epicOrder]).toEqual([0, 1, 2])
+  })
+
+  it('repetir o envio com a mesma chave não duplica nada', async () => {
+    const { epicId, a } = await setup()
+    const revision = await revisionOf(epicId)
+    const fields = { children: [{ kind: 'new', key: 'n1', title: 'Nova entrega' }], dependencies: [{ blocked: 'n1', blocker: `task:${a}` }] }
+    await save(epicId, fields, revision)
+    await save(epicId, fields, revision)
+    expect(tasks().filter((doc) => doc.title === 'Nova entrega')).toHaveLength(1)
+  })
+
+  it('recusa sobre estrutura que mudou, sem gravar', async () => {
+    const { epicId, a, b, c } = await setup()
+    const revision = await revisionOf(epicId)
+    await applyTaskLinks(c, { blockers: [`task:${a}`] }, ACTOR)
+    await expect(save(epicId, { changes: [{ taskId: c, added: [`task:${b}`], removed: [] }] }, revision)).rejects.toMatchObject({ code: 'EPIC_STRUCTURE_CHANGED' })
+    expect(blockersOf(c)).toEqual([`task:${a}`])
+    expect(model(EpicOperation).docs).toHaveLength(0)
+  })
+
+  it('recusa ciclo que passa por outro épico', async () => {
+    const { epicId, a, c } = await setup()
+    const outside = await seedTask('OPE-9')
+    await applyTaskLinks(outside, { blockers: [`task:${c}`] }, ACTOR)
+    await expect(save(epicId, { changes: [{ taskId: c, added: [`task:${a}`], removed: [] }, { taskId: a, added: [`task:${outside}`], removed: [] }] })).rejects.toThrow(/ciclo/)
+    expect(blockersOf(a)).toEqual([])
+  })
+
+  it('não edita tarefa de fora do épico', async () => {
+    const { epicId, a } = await setup()
+    const outside = await seedTask('OPE-9')
+    const result = await save(epicId, { changes: [{ taskId: outside, added: [`task:${a}`], removed: [] }] })
+    expect(result.items.find((item) => item.key === 'links')?.status).toBe('failed')
+    expect(blockersOf(outside)).toEqual([])
+  })
+
+  it('retoma depois de a criação falhar no GitHub: a dependência alterada só entra no fim', async () => {
+    const { epicId, c } = await setup()
+    mocks.github.fail('GitHub fora do ar')
+    const first = await save(epicId, { children: [{ kind: 'new', key: 'n1', title: 'Nova entrega' }], changes: [{ taskId: c, added: ['item:n1'], removed: [] }] })
+    expect(first.status).toBe('failed')
+    mocks.github.fail(null)
+    expect(blockersOf(c)).toEqual([])
+    const resumed = await resumeOperation('op-grafo-1', { wait: true })
+    await settle()
+    expect(resumed.status).toBe('done')
+    expect(blockersOf(c)).toHaveLength(1)
   })
 })

@@ -6,7 +6,7 @@ import { Schema, model, models, type Model } from "mongoose"
  * - `task_dependencies`: bloqueios entre tarefas (ou por uma issue externa) — o Opex é a fonte de verdade;
  * - `task_deliveries`: PRs conhecidos de cada tarefa/issue bloqueadora (fatos; a prova é calculada na leitura);
  * - `task_relation_sync`: estado desejado de cada sub-issue/bloqueio no GitHub e a situação do envio;
- * - `epic_operations`: criação e conversão retomáveis (chave de idempotência + resultado por item);
+ * - `epic_operations`: criação, conversão e edição estrutural retomáveis (chave de idempotência + resultado por item);
  * - `epic_locks`: trava com prazo das gravações que conferem ciclo (a prévia e a produção usam o mesmo banco).
  */
 
@@ -235,7 +235,7 @@ export interface IEpicOperationItem {
 export interface IEpicOperation {
     /** Chave de idempotência gerada pelo assistente. */
     key: string
-    kind: "create" | "convert"
+    kind: "create" | "convert" | "structure"
     status: EpicOperationStatus
     /** Pedido validado, para retomar exatamente o que foi revisado. */
     payload: unknown

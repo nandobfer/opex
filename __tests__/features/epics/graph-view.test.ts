@@ -46,7 +46,8 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 import { Epic, TaskDelivery, TaskDependency, TaskRelationSync } from '@/lib/db/models/Epic'
 import { nodeStateOf } from '@/features/epics/graph/delivery-state'
 import { listEpicGallery } from '@/features/epics/server/gallery'
-import { getEpicGraph, structureRevision } from '@/features/epics/server/graph-view'
+import { getEpicGraph } from '@/features/epics/server/graph-view'
+import { structureRevision } from '@/features/epics/server/structure'
 
 const memory = (value: unknown) => value as MemoryModel
 const epicModels = [Epic, TaskDelivery, TaskDependency, TaskRelationSync].map(memory)

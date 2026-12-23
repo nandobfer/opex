@@ -78,6 +78,27 @@ function refinePlan(value: { children: EpicChildInput[]; dependencies: EpicDepen
 export const createEpicSchema = epicIdentitySchema.extend(planShape).superRefine(refinePlan)
 export type CreateEpicInput = z.infer<typeof createEpicSchema>
 
+/** Edição visual da estrutura: tarefas novas ou vinculadas e o que muda nas dependências das que já estão no épico. */
+export const saveStructureSchema = z
+    .object({
+        ...planShape,
+        /** `structureRevision` do grafo em que o rascunho foi feito. */
+        revision: z.string().regex(/^[a-f0-9]{24}$/, "Revisão inválida"),
+        changes: z
+            .array(z.object({ taskId: epicIdSchema, added: z.array(epicDependencyInputSchema.shape.blocker).max(TASK_MAX_BLOCKERS), removed: z.array(blockerKeySchema).max(TASK_MAX_BLOCKERS) }))
+            .max(EPIC_MAX_CHILDREN),
+    })
+    .superRefine((value, ctx) => {
+        refinePlan(value, ctx)
+        const keys = new Set(value.children.map((child) => child.key))
+        if (!value.children.length && !value.changes.length) ctx.addIssue({ code: "custom", message: "Nada para salvar", path: ["changes"] })
+        if (new Set(value.changes.map((change) => change.taskId)).size !== value.changes.length) ctx.addIssue({ code: "custom", message: "Há tarefas repetidas na lista", path: ["changes"] })
+        for (const [index, change] of value.changes.entries()) {
+            if (change.added.some((blocker) => blocker.startsWith("item:") && !keys.has(blocker.slice(5)))) ctx.addIssue({ code: "custom", message: "Dependência de uma tarefa que não está na lista", path: ["changes", index] })
+        }
+    })
+export type SaveStructureInput = z.infer<typeof saveStructureSchema>
+
 /** Conversão de uma tarefa existente em épico. */
 export const convertEpicSchema = epicAppearanceSchema
     .extend({

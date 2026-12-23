@@ -14,9 +14,9 @@ import { deleteColumn } from "@/features/tasks/server/columns"
 import { EPIC_AUDIT_ENTITY, EPIC_ERROR } from "../constants"
 import { topologicalOrder } from "../dependency-graph"
 import { taskKey } from "../keys"
-import type { ConvertEpicInput, CreateEpicInput, EpicChildInput } from "../schemas"
+import type { ConvertEpicInput, CreateEpicInput, EpicChildInput, SaveStructureInput } from "../schemas"
 import type { EpicOperationDto } from "../types"
-import { linkChildren, loadEpic, reorderChildren } from "./children"
+import { assertChildCapacity, linkChildren, loadActiveEpic, loadEpic, reorderChildren } from "./children"
 import { assertConvertible, convertRoot } from "./convert"
 import { listDependencies } from "./dependencies"
 import { publishEpicUpdated } from "./events"
@@ -25,16 +25,20 @@ import { childItem, ROOT_ITEM } from "./open-operations"
 import { checkEpicPlan, childLabel } from "./plan"
 import { pushTaskRelations } from "./relation-sync"
 import { ensureEpicColumn } from "./service"
+import { applyDependencyChanges, assertStructureRevision } from "./structure"
 import { applyTaskLinks } from "./task-links"
 
 /**
- * Criação e conversão retomáveis. O pedido revisado fica gravado com uma chave de idempotência e cada item guarda o
+ * Criação, conversão e edição estrutural retomáveis. O pedido revisado fica gravado com uma chave de idempotência e cada item guarda o
  * próprio resultado: repetir o envio (ou "Tentar novamente") continua de onde parou, sem duplicar tarefa nem issue.
  */
 
 const LEASE_MS = 3 * 60_000
 
-type OperationInput = { kind: "create"; input: CreateEpicInput } | { kind: "convert"; input: ConvertEpicInput }
+/** Item da edição estrutural que grava as dependências das tarefas que já eram do épico. */
+const LINKS_ITEM = "links"
+
+type OperationInput = { kind: "create"; input: CreateEpicInput } | { kind: "convert"; input: ConvertEpicInput } | { kind: "structure"; epicId: string; input: SaveStructureInput }
 
 const active = (doc: Pick<IEpicOperation, "status" | "leaseUntil">) => doc.status === "running" && Boolean(doc.leaseUntil) && new Date(doc.leaseUntil!).getTime() > Date.now()
 
@@ -65,17 +69,20 @@ export async function getOperation(key: string): Promise<EpicOperationDto> {
 
 /** Confere o pedido inteiro e monta os itens. */
 async function plan({ kind, input }: OperationInput, rootId: string): Promise<IEpicOperationItem[]> {
-    const project = kind === "create" ? await Project.findById(input.projectId).lean() : null
-    if (kind === "create") {
-        if (!project) throw new DomainError(400, "Projeto inválido", "PROJECT_NOT_FOUND")
+    if (kind === "create" && !(await Project.exists({ _id: input.projectId }))) throw new DomainError(400, "Projeto inválido", "PROJECT_NOT_FOUND")
+    if (kind !== "convert") {
         const projectIds = [...new Set(input.children.flatMap((child) => (child.kind === "new" && child.projectId ? [child.projectId] : [])))]
         if (projectIds.length && (await Project.countDocuments({ _id: { $in: projectIds } })) !== projectIds.length) throw new DomainError(400, "Projeto inválido", "PROJECT_NOT_FOUND")
     }
-    const root = kind === "convert" ? await assertConvertible(input) : null
-    const title = root ? `${root.code} · ${root.title}` : (input as CreateEpicInput).title
+    const root = kind === "convert" ? await assertConvertible(input) : kind === "structure" ? (await loadActiveEpic(rootId)).root : null
+    if (kind === "structure") {
+        await assertStructureRevision(rootId, input.revision)
+        await assertChildCapacity(rootId, input.children.length)
+    }
+    const title = kind === "structure" ? "Conferência da estrutura" : root ? `${root.code} · ${root.title}` : (input as CreateEpicInput).title
     const { codes } = await checkEpicPlan(taskKey(rootId), root?.code ?? "O épico", input)
     const item = (key: string, label: string, taskId: string | null): IEpicOperationItem => ({ key, label, status: "pending", taskId, startedAt: null, error: null })
-    return [item(ROOT_ITEM, title, rootId), ...input.children.map((child) => item(childItem(child.key), childLabel(child, codes), child.kind === "new" ? new Types.ObjectId().toHexString() : child.kind === "task" ? child.taskId : null))]
+    return [item(ROOT_ITEM, title, rootId), ...input.children.map((child) => item(childItem(child.key), childLabel(child, codes), child.kind === "new" ? new Types.ObjectId().toHexString() : child.kind === "task" ? child.taskId : null)), ...(kind === "structure" && input.changes.length ? [item(LINKS_ITEM, "Dependências alteradas", null)] : [])]
 }
 
 /** O processo perdeu a vez (outro retomou a operação). */
@@ -166,17 +173,15 @@ async function createRoot(input: CreateEpicInput, rootId: string, previousStart:
     }
 }
 
-/** Bloqueadoras de um item, já como tarefas/issues reais. */
-function blockersOf(child: EpicChildInput, { input }: OperationInput, progress: Progress): string[] {
-    return input.dependencies
-        .filter((item) => item.blocked === child.key)
-        .map((item) => {
-            if (!item.blocker.startsWith("item:")) return item.blocker
-            const blocker = progress.find(childItem(item.blocker.slice(5)))
-            if (blocker.status !== "done" || !blocker.taskId) throw new DomainError(409, `Depende de "${blocker.label}", que ainda não foi concluída nesta operação`, EPIC_ERROR.dependencyInvalid)
-            return taskKey(blocker.taskId)
-        })
+/** Bloqueadora já como tarefa/issue real. */
+function realBlocker(blocker: string, progress: Progress): string {
+    if (!blocker.startsWith("item:")) return blocker
+    const item = progress.find(childItem(blocker.slice(5)))
+    if (item.status !== "done" || !item.taskId) throw new DomainError(409, `Depende de "${item.label}", que ainda não foi concluída nesta operação`, EPIC_ERROR.dependencyInvalid)
+    return taskKey(item.taskId)
 }
+
+const blockersOf = (child: EpicChildInput, { input }: OperationInput, progress: Progress): string[] => input.dependencies.filter((item) => item.blocked === child.key).map((item) => realBlocker(item.blocker, progress))
 
 async function runChild(child: EpicChildInput, operation: OperationInput, epicId: string, progress: Progress, item: IEpicOperationItem, previousStart: Date | null, actorId: string): Promise<void> {
     const { epic, root } = await loadEpic(epicId)
@@ -194,12 +199,13 @@ async function runChild(child: EpicChildInput, operation: OperationInput, epicId
 }
 
 async function execute(doc: IEpicOperation): Promise<void> {
-    const operation = { kind: doc.kind, input: doc.payload } as OperationInput
     const rootId = doc.epicTaskId!
+    const operation = { kind: doc.kind, input: doc.payload, epicId: rootId } as OperationInput
     const { actorId } = doc
     const progress = progressOf(doc)
     try {
         const rootReady = await runItem(progress, ROOT_ITEM, async (_, previousStart) => {
+            if (operation.kind === "structure") return assertStructureRevision(rootId, operation.input.revision)
             if (operation.kind === "create") await createRoot(operation.input, rootId, previousStart, actorId)
             else await convertRoot(operation.input, actorId)
             const root = await DevTask.findById(rootId).select({ code: 1, title: 1 }).lean()
@@ -213,7 +219,20 @@ async function execute(doc: IEpicOperation): Promise<void> {
             for (const key of topologicalOrder([...children.keys()], edges)) {
                 await runItem(progress, childItem(key), (item, previousStart) => runChild(children.get(key)!, operation, rootId, progress, item, previousStart, actorId))
             }
-            const order = operation.input.children.flatMap((child) => {
+            if (operation.kind === "structure" && operation.input.changes.length) {
+                const { children: added, changes, revision } = operation.input
+                await runItem(progress, LINKS_ITEM, (_, previousStart) =>
+                    applyDependencyChanges(
+                        rootId,
+                        changes.map((change) => ({ ...change, added: change.added.map((blocker) => realBlocker(blocker, progress)) })),
+                        actorId,
+                        // Os itens anteriores (ou uma tentativa interrompida) já mudaram a estrutura: aí vale só a diferença pedida.
+                        added.length || previousStart ? null : revision,
+                    ),
+                )
+            }
+            // Na edição estrutural as novas já entram no fim da ordem atual.
+            const order = operation.kind === "structure" ? [] : operation.input.children.flatMap((child) => {
                 const item = progress.find(childItem(child.key))
                 return item.status === "done" && item.taskId ? [item.taskId] : []
             })
@@ -253,7 +272,7 @@ export async function startOperation(operation: OperationInput, actorId: string,
     const { key } = operation.input
     const existing = await load(key)
     if (existing) {
-        if (existing.kind !== operation.kind) throw new DomainError(409, "Esta chave já foi usada em outra operação", "EPIC_OPERATION_KEY")
+        if (existing.kind !== operation.kind || (operation.kind === "structure" && existing.epicTaskId !== operation.epicId)) throw new DomainError(409, "Esta chave já foi usada em outra operação", "EPIC_OPERATION_KEY")
         if (existing.status === "done" || active(existing)) return toDto(existing)
         const rootReady = existing.items.find((item) => item.key === ROOT_ITEM)?.status === "done"
         // Nada foi criado ainda: vale o pedido corrigido. Depois disso, retoma exatamente o que foi revisado.
@@ -262,7 +281,7 @@ export async function startOperation(operation: OperationInput, actorId: string,
         const claimed = await claim(key, items ? { payload: operation.input, items: items.map((item) => (item.key === ROOT_ITEM ? { ...item, startedAt: start } : item)) } : {})
         return claimed ? run(key, options) : getOperation(key)
     }
-    const epicTaskId = operation.kind === "create" ? new Types.ObjectId().toHexString() : operation.input.taskId
+    const epicTaskId = operation.kind === "create" ? new Types.ObjectId().toHexString() : operation.kind === "structure" ? operation.epicId : operation.input.taskId
     const items = await plan(operation, epicTaskId)
     try {
         await EpicOperation.create({ key, kind: operation.kind, status: "running", payload: operation.input, epicTaskId, items, error: null, actorId, leaseUntil: new Date(Date.now() + LEASE_MS) })

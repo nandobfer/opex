@@ -6,6 +6,7 @@ import { issueRefKey, parseBlockerKey, taskKey } from "../keys"
 import type { EpicChildInput, EpicDependencyInput } from "../schemas"
 import { taskIdsByIssue } from "./dependencies"
 import { assertLinkChange, loadLinkGraph } from "./graph"
+import type { DependencyChange } from "./structure"
 
 /** Conferência completa de um pedido do assistente (criação ou conversão), antes de criar qualquer coisa. */
 
@@ -13,6 +14,8 @@ export interface EpicPlanInput {
     children: readonly EpicChildInput[]
     dependencies: readonly EpicDependencyInput[]
     transfer?: boolean
+    /** Mudanças nas dependências de tarefas que já são do épico (edição estrutural). */
+    changes?: readonly DependencyChange[]
 }
 
 export const childLabel = (child: EpicChildInput, codes: ReadonlyMap<string, string>) => (child.kind === "new" ? child.title : child.kind === "task" ? (codes.get(child.taskId) ?? child.taskId) : `${child.repo}#${child.number}`)
@@ -26,8 +29,9 @@ export interface CheckedPlan {
 
 export async function checkEpicPlan(rootNode: string, rootLabel: string, plan: EpicPlanInput): Promise<CheckedPlan> {
     const issueRefs = plan.children.flatMap((child) => (child.kind === "issue" ? [{ repo: child.repo, number: child.number }] : []))
-    const blockerIssues = plan.dependencies.flatMap((item) => {
-        const ref = parseBlockerKey(item.blocker)
+    const changes = plan.changes ?? []
+    const blockerIssues = [...plan.dependencies.map((item) => item.blocker), ...changes.flatMap((change) => change.added)].flatMap((blocker) => {
+        const ref = parseBlockerKey(blocker)
         return ref?.kind === "issue" ? [ref] : []
     })
     const taskByIssue = await taskIdsByIssue([...issueRefs, ...blockerIssues])
@@ -60,8 +64,13 @@ export async function checkEpicPlan(rootNode: string, rootLabel: string, plan: E
         const taskId = taskByIssue.get(issueRefKey(ref))
         return taskId ? taskKey(taskId) : issueRefKey(ref)
     }
-    const added = plan.dependencies.map((item): DependencyEdge => ({ blocked: nodes.get(item.blocked)!, blocker: blockerNode(item.blocker) })).filter((edge) => !current.has(`${edge.blocked}|${edge.blocker}`))
+    const removed = changes.flatMap((change) => change.removed.map((blocker): DependencyEdge => ({ blocked: taskKey(change.taskId), blocker })))
+    const wanted = [
+        ...plan.dependencies.map((item): DependencyEdge => ({ blocked: nodes.get(item.blocked)!, blocker: blockerNode(item.blocker) })),
+        ...changes.flatMap((change) => change.added.map((blocker): DependencyEdge => ({ blocked: taskKey(change.taskId), blocker: blockerNode(blocker) }))),
+    ]
+    const added = wanted.filter((edge) => !current.has(`${edge.blocked}|${edge.blocker}`))
     const labels = new Map([[rootNode, rootLabel], ...plan.children.map((child): [string, string] => [nodes.get(child.key)!, childLabel(child, codes)])])
-    await assertLinkChange(graph, { memberships: [...nodes.values()].map((child) => ({ child, epic: rootNode })), added }, labels)
+    await assertLinkChange(graph, { memberships: [...nodes.values()].map((child) => ({ child, epic: rootNode })), added, removed }, labels)
     return { codes, taskIds }
 }
