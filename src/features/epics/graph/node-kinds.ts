@@ -28,7 +28,7 @@ export interface NodeKindDefinition {
 
 export const NODE_KINDS: Record<EpicNodeKind, NodeKindDefinition> = {
     epic: { label: "Épico", width: 280, height: 132, executable: false, countsInProgress: false, canBlock: false, tabs: ["visao-geral", "dependencias", "historico"] },
-    delivery: { label: "Entrega", width: 260, height: 124, executable: true, countsInProgress: true, canBlock: true, tabs: EPIC_PANEL_TABS },
+    delivery: { label: "Entrega", width: 264, height: 148, executable: true, countsInProgress: true, canBlock: true, tabs: EPIC_PANEL_TABS },
     external: { label: "Externa", width: 220, height: 88, executable: false, countsInProgress: false, canBlock: true, tabs: ["visao-geral", "dependencias"] },
 }
 
