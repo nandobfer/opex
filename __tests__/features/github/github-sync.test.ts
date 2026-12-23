@@ -185,7 +185,7 @@ describe('importação interrompida (OPE-272)', () => {
     mocks.abandonedReservations.mockResolvedValue([6, 7])
     mocks.githubRequest.mockImplementation(async (path: string) => {
       if (path.endsWith('/6')) throw new Error('404')
-      return { number: 7, title: 'Bug', body: 'Corpo', user: { login: 'ana' }, html_url: 'https://github.com/o/app/issues/7', state: 'open', labels: [], updated_at: '2026-10-05T10:00:00Z' }
+      return { number: 7, title: 'Bug', body: 'Corpo', user: { login: 'ana' }, html_url: 'https://github.com/o/app/issues/7', state: 'open', labels: [], created_at: '2026-10-01T10:00:00Z', updated_at: '2026-10-05T10:00:00Z' }
     })
     mocks.findIssueLink.mockResolvedValue({ taskId: 't9', reservedAt: new Date('2026-10-05') })
     createsTask('OPE-9')
@@ -196,7 +196,7 @@ describe('importação interrompida (OPE-272)', () => {
   })
 
   it('a issue que ficou para depois é relida mesmo com o cursor já adiante dela', async () => {
-    const raw = (number: number, day: string) => ({ number, title: `Issue ${number}`, body: 'Corpo', user: { login: 'ana' }, html_url: `https://github.com/o/app/issues/${number}`, state: 'open', labels: [], updated_at: `2026-10-${day}T10:00:00Z` })
+    const raw = (number: number, day: string) => ({ number, title: `Issue ${number}`, body: 'Corpo', user: { login: 'ana' }, html_url: `https://github.com/o/app/issues/${number}`, state: 'open', labels: [], created_at: '2026-10-01T10:00:00Z', updated_at: `2026-10-${day}T10:00:00Z` })
     await mocks.models.project.create({ repo: 'o/app', enabled: true, entryColumnKey: 'todo', closedColumnKey: null, initialImportAt: new Date('2026-10-01'), since: new Date('2026-10-01'), etag: null })
     const saved = () => mocks.models.project.docs[0]!
     mocks.findIssueLink.mockResolvedValue(null)
@@ -226,7 +226,7 @@ describe('importação interrompida (OPE-272)', () => {
     expect(mocks.models.project.docs[0]).toMatchObject({ pendingIssues: [], lastSync: { ok: true } })
   })
 
-  const rawIssue = (repo: string, state = 'open') => ({ number: 7, title: `Issue de ${repo}`, body: 'Corpo', user: { login: 'ana' }, html_url: `https://github.com/${repo}/issues/7`, state, labels: [], updated_at: '2026-10-05T10:00:00Z' })
+  const rawIssue = (repo: string, state = 'open') => ({ number: 7, title: `Issue de ${repo}`, body: 'Corpo', user: { login: 'ana' }, html_url: `https://github.com/${repo}/issues/7`, state, labels: [], created_at: '2026-10-01T10:00:00Z', updated_at: '2026-10-05T10:00:00Z' })
   const seedProject = (fields: Record<string, unknown> = {}) => mocks.models.project.create({ repo: 'o/app', enabled: true, entryColumnKey: 'todo', closedColumnKey: null, initialImportAt: new Date('2026-10-01'), since: new Date('2026-10-01'), etag: 'e1', ...fields })
 
   it.each([['ausente', null], ['incompleto', { number: 7 }]])('corpo %s na releitura mantém a issue esperando, e o ciclo seguinte a importa', async (_, body) => {
@@ -240,6 +240,45 @@ describe('importação interrompida (OPE-272)', () => {
     expect(mocks.debugWarn).toHaveBeenCalledWith(expect.stringContaining('o/app#7: ainda não importada'))
 
     mocks.githubRequest.mockResolvedValueOnce(rawIssue('o/app'))
+    expect(await syncGithubIssues()).toContain('1 tarefa(s) nova(s)')
+    expect(mocks.models.project.docs[0]).toMatchObject({ pendingIssues: [] })
+  })
+
+  const without = (...fields: string[]) => Object.fromEntries(Object.entries(rawIssue('o/app', 'closed')).filter(([field]) => !fields.includes(field)))
+
+  it.each<[string, Record<string, unknown>]>([
+    ['sem título, descrição e estado', without('title', 'body', 'state')],
+    ['sem título', without('title')],
+    ['sem descrição', without('body')],
+    ['sem estado', without('state')],
+    ['sem labels', without('labels')],
+    ['com label sem nome', { ...rawIssue('o/app', 'closed'), labels: [{ id: 1 }] }],
+    ['sem data de criação', without('created_at')],
+    ['sem data de alteração', without('updated_at')],
+    ['de outra issue', { ...rawIssue('o/app', 'closed'), number: 8 }],
+  ])('resposta parcial na releitura (%s) não importa nada; a completa importa a issue fechada na coluna certa', async (_, partial) => {
+    await seedProject({ pendingIssues: [7], closedColumnKey: 'done' })
+    mocks.findIssueLink.mockResolvedValue(null)
+    createsTask('OPE-9')
+    mocks.githubRequestFull.mockResolvedValue({ notModified: true })
+    mocks.githubRequest.mockResolvedValueOnce(partial)
+    expect(await syncGithubIssues()).toContain('aguardando para importar (#7)')
+    expect(mocks.reserveIssueLink).not.toHaveBeenCalled()
+    expect(mocks.createTaskFromIssue).not.toHaveBeenCalled()
+    expect(mocks.models.project.docs[0]).toMatchObject({ pendingIssues: [7] })
+
+    mocks.githubRequest.mockResolvedValueOnce(rawIssue('o/app', 'closed'))
+    expect(await syncGithubIssues()).toContain('1 tarefa(s) nova(s)')
+    expect(mocks.createTaskFromIssue.mock.calls[0]![0]).toMatchObject({ title: 'Issue de o/app', description: 'Corpo', columnId: 'done' })
+    expect(mocks.models.project.docs[0]).toMatchObject({ pendingIssues: [] })
+  })
+
+  it('issue sem descrição (body nulo) é uma resposta completa', async () => {
+    await seedProject({ pendingIssues: [7] })
+    mocks.findIssueLink.mockResolvedValue(null)
+    createsTask('OPE-9')
+    mocks.githubRequestFull.mockResolvedValue({ notModified: true })
+    mocks.githubRequest.mockResolvedValueOnce({ ...rawIssue('o/app'), body: null })
     expect(await syncGithubIssues()).toContain('1 tarefa(s) nova(s)')
     expect(mocks.models.project.docs[0]).toMatchObject({ pendingIssues: [] })
   })

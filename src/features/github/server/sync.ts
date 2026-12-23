@@ -10,7 +10,7 @@ import { awaitsOpenOperation } from "@/features/epics/server/open-operations"
 import { TaskClaimLostError, type TaskClaim } from "@/features/tasks/server/claim"
 import { createTaskFromIssue } from "@/features/tasks/server/service"
 import { GithubError, githubPaginate, githubRequest, githubRequestFull } from "../client"
-import { columnForIssueState, mapPriority, issueTaskType, mapTaskType, mentionsIssue, taskDescriptionFromIssue, toIssueLite, type GithubIssueLite } from "../logic"
+import { columnForIssueState, isCompleteIssue, mapPriority, issueTaskType, mapTaskType, mentionsIssue, taskDescriptionFromIssue, toIssueLite, type GithubIssueLite } from "../logic"
 import type { GithubMappingDto } from "../types"
 import { errorMessage } from "./errors"
 import { abandonedReservations, completeIssueReservation, createIssueLink, findIssueLink, releaseIssueReservation, renewIssueReservation, reserveIssueLink, updateIssueState } from "./issue-links"
@@ -174,9 +174,10 @@ async function recheckWaiting(project: ProjectDoc, mapping: GithubMappingDto, re
         // Já conferida neste ciclo.
         if (read.has(number)) continue
         try {
-            const issue = toIssueLite(await githubRequest<unknown>(`/repos/${project.repo}/issues/${number}`, { label: `reler issue ${project.repo}#${number}` }))
-            // Resposta 2xx sem corpo legível não diz nada sobre a issue: ela continua esperando.
-            if (!issue) throw new GithubError("O GitHub respondeu sem os dados da issue", "UNAVAILABLE")
+            const raw = await githubRequest<unknown>(`/repos/${project.repo}/issues/${number}`, { label: `reler issue ${project.repo}#${number}` })
+            const issue = isCompleteIssue(raw, number) ? toIssueLite(raw) : null
+            // Resposta 2xx sem corpo legível ou parcial não diz o que a issue é: ela continua esperando.
+            if (!issue) throw new GithubError("O GitHub respondeu sem todos os dados da issue", "UNAVAILABLE")
             if (await processIssue(project, issue, mapping, result)) waiting.delete(number)
             else waiting.add(number)
         } catch (error) {

@@ -34,6 +34,26 @@ export interface GithubIssueLite {
     isPullRequest: boolean
 }
 
+/**
+ * A resposta é a issue `number` com tudo o que a importação usa? `toIssueLite` completa o que falta com valores padrão
+ * (aberta, sem descrição), o que não serve para decidir por uma resposta parcial. `body: null` é uma issue sem descrição;
+ * `type` e `state_reason` não existem em todas as versões do GitHub.
+ */
+export function isCompleteIssue(raw: unknown, number: number): boolean {
+    if (!isObj(raw)) return false
+    const isDate = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value))
+    return (
+        raw.number === number &&
+        str(raw.title) !== null &&
+        (raw.body === null || typeof raw.body === "string") &&
+        (raw.state === "open" || raw.state === "closed") &&
+        Array.isArray(raw.labels) &&
+        raw.labels.every((label) => str(isObj(label) ? label.name : label) !== null) &&
+        isDate(raw.created_at) &&
+        isDate(raw.updated_at)
+    )
+}
+
 /** Issue da API REST (`/repos/{repo}/issues`). `null` se não tiver o mínimo. */
 export function toIssueLite(raw: unknown): GithubIssueLite | null {
     if (!isObj(raw) || typeof raw.number !== "number") return null
