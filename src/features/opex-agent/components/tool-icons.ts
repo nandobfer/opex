@@ -1,4 +1,4 @@
-import { AlarmClock, Eye, Globe, Repeat, BookOpen, Terminal, Bot, Boxes, Brain, BrainCircuit, Cable, CalendarClock, Clock, Compass, FolderGit2, GitPullRequest, LayoutDashboard, Network, ListTodo, PanelsTopLeft, Palette, Paperclip, Plug, PlugZap, Puzzle, Receipt, Rocket, Server, Sparkles, SquareTerminal, Users, Wallet, Workflow, Wrench, Blocks, Hammer, MessageCircle, FileText, type LucideIcon } from "lucide-react"
+import { AlarmClock, Eye, Globe, Repeat, BookOpen, Terminal, Bot, Boxes, Brain, BrainCircuit, Cable, CalendarClock, Clock, Compass, FolderGit2, GitPullRequest, LayoutDashboard, Network, ListTodo, PanelsTopLeft, Palette, Paperclip, Plug, PlugZap, Puzzle, Receipt, Rocket, Server, Sparkles, SquareTerminal, Users, Wallet, Workflow, Wrench, Blocks, Hammer, Layers, MessageCircle, FileText, type LucideIcon } from "lucide-react"
 import type { OpexToolGroup } from "../constants"
 import type { OpexClientToolGroup } from "../client-tools"
 import { OPEX_MCP_TOOL_GROUP } from "../mcp"
@@ -13,6 +13,7 @@ export const OPEX_TOOL_GROUP_ICONS: Record<OpexToolGroup, LucideIcon> = {
     documents: FileText,
     memories: Brain,
     tasks: ListTodo,
+    epics: Layers,
     previews: Sparkles,
     time: Clock,
     workbenches: Workflow,

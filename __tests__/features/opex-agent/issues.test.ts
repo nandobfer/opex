@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getTask: vi.fn(async (_id: string): Promise<unknown> => ({})),
   active: new Set<string>(),
   recordAudit: vi.fn(async () => {}),
+  blocksFor: vi.fn(async (_ids: string[]) => new Map<string, { label: string; message: string }[]>()),
 }))
 
 vi.mock('ai', () => ({ dynamicTool: (def: unknown) => def }))
@@ -33,6 +34,8 @@ vi.mock('@/features/opex-agent/server/issue-graph', async (original) => ({
     active: (task: { id: string }) => mocks.active.has(task.id),
   }),
 }))
+vi.mock('@/features/epics/server/gate', async (original) => ({ ...(await original<object>()), blocksFor: mocks.blocksFor }))
+vi.mock('@/features/epics/server/dependencies', async (original) => ({ ...(await original<object>()), getTaskDependencies: async () => ({ enforced: false, blocked: false, blockers: [], unlocks: [] }) }))
 vi.mock('@/lib/db', async (original) => ({ ...(await original<object>()), recordAudit: mocks.recordAudit }))
 
 import { GithubError, graphqlUrlOf } from '@/features/github/client'
@@ -346,6 +349,17 @@ describe('rank_ready_tasks', () => {
     expect((other.ranking as { code: string }[]).map((row) => row.code)).toEqual(['OUT-901'])
     const all = await run('rank_ready_tasks')({ limit: 50 })
     expect((all.ranking as { code: string }[]).map((row) => row.code)).not.toContain('OPX-902')
+  })
+
+  it('filha de épico segue o portão do Opex, e a tarefa principal nunca é indicada', async () => {
+    mocks.blocksFor.mockResolvedValueOnce(new Map([['t89', [{ label: 'OPX-786', message: 'Sem merge comprovado' }]]]))
+    mocks.listTasks.mockResolvedValue({ tasks: [linked(89, 'Tarefas e Agenda', { epicId: 'e1' }), linked(88, 'Movimentação', { epicId: 'e1' }), linked(118, 'Épico', { id: 'e1', kind: 'epic' })] })
+    const ranking = (await run('rank_ready_tasks')({ projectIds: ['p1'] })).ranking as { code: string; verdict: string; blockedInOpex?: unknown }[]
+    const row = (code: string) => ranking.find((item) => item.code === code)
+    // No GitHub a #89 estaria pronta (código mesclado) e a #88 bloqueada: vale a trava do Opex.
+    expect(row('CRM-89')).toMatchObject({ verdict: 'blocked', blockedInOpex: [{ label: 'OPX-786' }] })
+    expect(row('CRM-88')).toMatchObject({ verdict: 'ready' })
+    expect(row('CRM-118')?.verdict ?? 'epic').toBe('epic')
   })
 
   it('carrega o grafo em lote (uma consulta por nível)', async () => {

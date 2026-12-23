@@ -3,6 +3,8 @@ import { GithubError, githubGraphql, githubPaginate, githubRequest } from "@/fea
 import { getBoard } from "@/features/tasks/server/columns"
 import { listTasks } from "@/features/tasks/server/service"
 import type { TaskDto } from "@/features/tasks/types"
+import { blocksFor } from "@/features/epics/server/gate"
+import type { BridgeResult } from "@/features/epics/server/issue-bridge"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { OPEX_GITHUB_AUDIT_ENTITY } from "../../constants"
 import {
@@ -106,6 +108,9 @@ function rejected(what: string) {
         throw error
     }
 }
+
+/** Relação gravada no Opex: o GitHub recebe em seguida; a falha é reenviada pela rotina. */
+const nativeResult = ({ sync, error }: BridgeResult) => ({ savedInOpex: true, githubSync: sync, ...(error ? { warning: `Gravado no Opex; o envio ao GitHub falhou e será repetido: ${error}` } : {}) })
 
 interface RestIssue {
     number: number
@@ -335,7 +340,7 @@ const readTools = [
         label: "Qual tarefa começar",
         risk: "read",
         description:
-            "Ranqueia as tarefas abertas do Opex (não arquivadas e fora da coluna de conclusão do projeto) pelo que dá para começar agora: lê as dependências formais da issue de cada uma (bloqueada por / bloqueia), a entrega de cada dependência e quantas issues cada tarefa destrava. Veredito: ready, partial (só falta o que está em andamento), unknown, blocked, delivered (já entregue) ou epic. Também aponta gargalos sem responsável nem tarefa, issues entregues mas não fechadas, tarefas já entregues e títulos parecidos (possíveis duplicadas). Use para \"qual tarefa começo?\".",
+            "Ranqueia as tarefas abertas do Opex (não arquivadas e fora da coluna de conclusão do projeto) pelo que dá para começar agora: lê as dependências formais da issue de cada uma (bloqueada por / bloqueia), a entrega de cada dependência e quantas issues cada tarefa destrava. Veredito: ready, partial (só falta o que está em andamento), unknown, blocked, delivered (já entregue) ou epic. Filha de épico segue a trava do Opex (merge comprovado ou exceção; blockedInOpex traz o motivo). Também aponta gargalos sem responsável nem tarefa, issues entregues mas não fechadas, tarefas já entregues e títulos parecidos (possíveis duplicadas). Use para \"qual tarefa começo?\".",
         input: z.object({
             projectIds: z.array(z.string()).max(20).optional().describe("Só estes projetos (de get_task_options)"),
             columns: z.array(z.string()).max(20).optional().describe("Só estas colunas (chaves do quadro, de get_task_options)"),
@@ -375,6 +380,10 @@ const readTools = [
             const blockingOf = (key: string) => relationKeys(graph.nodes.get(key)?.blocking ?? [])
             const label = (key: string, baseRepo: string) => issueLabel(key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1)), baseRepo)
 
+            // Filha de épico: vale o portão do Opex (merge comprovado ou exceção), o mesmo que decide se a mesa abre.
+            const gated = candidates.filter((task) => task.epicId)
+            const gate = gated.length ? await blocksFor(gated.map((task) => task.id)) : new Map()
+
             const rows = [...byIssue.entries()]
                 .map(([key, task]) => {
                     const node = graph.nodes.get(key)
@@ -382,7 +391,8 @@ const readTools = [
                     const number = Number(key.slice(key.lastIndexOf("#") + 1))
                     const own = delivery(key)
                     const blockers = relationKeys(node?.blockedBy ?? [])
-                    const verdict: Verdict = node ? verdictOf(own.state, node.subIssues.total > 0, blockers.map((item) => delivery(item).state), mode) : "unknown"
+                    const issueVerdict: Verdict = node ? verdictOf(own.state, node.subIssues.total > 0, blockers.map((item) => delivery(item).state), mode) : "unknown"
+                    const verdict: Verdict = task.kind === "epic" ? "epic" : !task.epicId || issueVerdict === "delivered" ? issueVerdict : gate.has(task.id) ? (issueVerdict === "partial" ? "partial" : "blocked") : "ready"
                     const unlocks = unlocksOf(key, blockingOf, resolved)
                     return { key, task, node, repoName, number, own, blockers, verdict, unlocks }
                 })
@@ -409,6 +419,7 @@ const readTools = [
                 waitingOn: row.blockers.filter((item) => !resolved(item)).map((item) => related(graph, board.linked, delivery, item, row.repoName, mode)),
                 resolvedBlockers: row.blockers.filter(resolved).map((item) => `${label(item, row.repoName)} (${delivery(item).state})`),
                 unlocks: { direct: row.unlocks.direct.map((item) => label(item, row.repoName)), total: row.unlocks.total.length, all: row.unlocks.total.slice(0, 20).map((item) => label(item, row.repoName)) },
+                ...(gate.has(row.task.id) ? { blockedInOpex: gate.get(row.task.id) } : {}),
                 ...(row.node ? {} : { note: "Issue não carregada (sem acesso ou excluída)" }),
             }))
 
@@ -594,13 +605,18 @@ const writeTools = [
         label: "Adicionar dependência",
         risk: "write",
         confirmByDefault: true,
-        description: "Registra no GitHub que uma issue é bloqueada por outra (relação formal \"bloqueada por\").",
+        description: "Registra que uma issue é bloqueada por outra (relação formal \"bloqueada por\"). Se a issue bloqueada tem tarefa no Opex, a dependência é gravada na tarefa e enviada ao GitHub; sem tarefa, vai direto ao GitHub.",
         input: relationInput,
         summarize: (input) => `Marcar ${input.repo}#${input.number} como bloqueada por ${input.blockedByRepo ?? input.repo}#${input.blockedBy}`,
         execute: async ({ repo: rawRepo, number, blockedBy, blockedByRepo }, context) => {
             const repoName = parseRepo(rawRepo)
             const blockerRepo = blockedByRepo ? parseRepo(blockedByRepo) : repoName
             if (blockerRepo === repoName && blockedBy === number) throw new OpexToolError("Uma issue não pode bloquear a si mesma.")
+            const task = await findIssueTask(repoName, number)
+            if (task) {
+                const { addIssueBlocker } = await import("@/features/epics/server/issue-bridge")
+                return { ok: true, issue: `${repoName}#${number}`, blockedBy: `${blockerRepo}#${blockedBy}`, ...nativeResult(await addIssueBlocker(task.id, { repo: blockerRepo, number: blockedBy }, context.actorId)) }
+            }
             const id = await issueDbId(blockerRepo, blockedBy, context.signal)
             await withContext(`Issue ${repoName}#${number}`, () => githubRequest(`/repos/${repoName}/issues/${number}/dependencies/blocked_by`, { method: "POST", body: { issue_id: id }, signal: context.signal, label: "opex: adicionar dependência" })).catch(rejected("Dependência"))
             await auditRelation(context.actorId, repoName, AcaoAuditoria.CRIAR, { issue: number, bloqueadaPor: `${blockerRepo}#${blockedBy}` })
@@ -618,6 +634,12 @@ const writeTools = [
         execute: async ({ repo: rawRepo, number, blockedBy, blockedByRepo }, context) => {
             const repoName = parseRepo(rawRepo)
             const blockerRepo = blockedByRepo ? parseRepo(blockedByRepo) : repoName
+            const task = await findIssueTask(repoName, number)
+            if (task) {
+                const { removeIssueBlocker } = await import("@/features/epics/server/issue-bridge")
+                const native = await removeIssueBlocker(task.id, { repo: blockerRepo, number: blockedBy }, context.actorId)
+                if (native) return { ok: true, issue: `${repoName}#${number}`, removedBlockedBy: `${blockerRepo}#${blockedBy}`, ...nativeResult(native) }
+            }
             const id = await issueDbId(blockerRepo, blockedBy, context.signal)
             await withContext(`Dependência de ${repoName}#${number}`, () => githubRequest(`/repos/${repoName}/issues/${number}/dependencies/blocked_by/${id}`, { method: "DELETE", signal: context.signal, label: "opex: remover dependência" }))
             await auditRelation(context.actorId, repoName, AcaoAuditoria.EXCLUIR, { issue: number, bloqueadaPor: `${blockerRepo}#${blockedBy}` })
@@ -630,12 +652,18 @@ const writeTools = [
         label: "Adicionar sub-issue",
         risk: "write",
         confirmByDefault: true,
-        description: "Coloca uma issue como sub-issue de um épico no GitHub (replaceParent=true troca o épico atual dela).",
+        description: "Coloca uma issue como sub-issue de um épico (replaceParent=true troca o épico atual dela). Se as duas têm tarefa e o pai é épico no Opex, o vínculo é gravado no Opex e enviado ao GitHub; para trazer ao épico uma issue sem tarefa, prefira import_epic_issues.",
         input: subIssueInput.extend({ replaceParent: z.boolean().optional() }),
         summarize: (input) => `Colocar ${input.subIssueRepo ?? input.repo}#${input.subIssue} como sub-issue de ${input.repo}#${input.parent}`,
         execute: async ({ repo: rawRepo, parent, subIssue, subIssueRepo, replaceParent }, context) => {
             const repoName = parseRepo(rawRepo)
             const childRepo = subIssueRepo ? parseRepo(subIssueRepo) : repoName
+            const [root, child] = await Promise.all([findIssueTask(repoName, parent), findIssueTask(childRepo, subIssue)])
+            if (root && child) {
+                const { addIssueChild } = await import("@/features/epics/server/issue-bridge")
+                const native = await addIssueChild(root.id, child.id, context.actorId, { transfer: replaceParent })
+                if (native) return { ok: true, parent: `${repoName}#${parent}`, subIssue: `${childRepo}#${subIssue}`, ...nativeResult(native) }
+            }
             const id = await issueDbId(childRepo, subIssue, context.signal)
             await withContext(`Épico ${repoName}#${parent}`, () =>
                 githubRequest(`/repos/${repoName}/issues/${parent}/sub_issues`, { method: "POST", body: { sub_issue_id: id, ...(replaceParent ? { replace_parent: true } : {}) }, signal: context.signal, label: "opex: adicionar sub-issue" }),
@@ -655,6 +683,12 @@ const writeTools = [
         execute: async ({ repo: rawRepo, parent, subIssue, subIssueRepo }, context) => {
             const repoName = parseRepo(rawRepo)
             const childRepo = subIssueRepo ? parseRepo(subIssueRepo) : repoName
+            const [root, child] = await Promise.all([findIssueTask(repoName, parent), findIssueTask(childRepo, subIssue)])
+            if (root && child) {
+                const { removeIssueChild } = await import("@/features/epics/server/issue-bridge")
+                const native = await removeIssueChild(root.id, child.id, context.actorId)
+                if (native) return { ok: true, parent: `${repoName}#${parent}`, removedSubIssue: `${childRepo}#${subIssue}`, ...nativeResult(native) }
+            }
             const id = await issueDbId(childRepo, subIssue, context.signal)
             await withContext(`Épico ${repoName}#${parent}`, () => githubRequest(`/repos/${repoName}/issues/${parent}/sub_issue`, { method: "DELETE", body: { sub_issue_id: id }, signal: context.signal, label: "opex: remover sub-issue" }))
             await auditRelation(context.actorId, repoName, AcaoAuditoria.EXCLUIR, { epico: parent, subIssue: `${childRepo}#${subIssue}` })

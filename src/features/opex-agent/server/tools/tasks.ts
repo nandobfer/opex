@@ -25,9 +25,10 @@ import {
 import type { TaskDto } from "@/features/tasks/types"
 import { DomainError } from "@/lib/api/route"
 import { runAfterResponse } from "@/lib/after-response"
+import { EPIC_ERROR } from "@/features/epics/constants"
 import { getLocalUser } from "@/lib/local-user"
 import { chatFilesToAttachments } from "./files"
-import { clipText, collectFeatureStream, isObjectId, objectIdSchema, resolveTask, slimTask, taskRefSchema } from "./helpers"
+import { clipText, collectFeatureStream, isObjectId, objectIdSchema, resolveBlockerKeys, resolveTask, slimTask, taskRefSchema } from "./helpers"
 import { contextSessionId, defineTool, OpexToolError } from "./define"
 
 const LIST_LIMIT_MAX = 200
@@ -35,6 +36,15 @@ const LIST_LIMIT_MAX = 200
 export const SET_CLIENT_BATCH_MAX = 200
 
 const CLIENT_ID_DESCRIPTION = "Cliente de orçamento da tarefa (id de list_clients); precisa estar ativo e ter o projeto da tarefa em projectIds"
+
+const EPIC_DESCRIPTION = "Épico da tarefa (código ou id da tarefa principal)"
+const BLOCKED_BY_DESCRIPTION = "Lista completa do que bloqueia a tarefa (códigos, ids ou dono/repo#N); em filha de épico trava o início até o merge comprovado"
+
+/** Trocar ou tirar do épico pede confirmação: só pelas ferramentas próprias. */
+async function assertEpicChange(id: string, epicId: string | null): Promise<void> {
+    const current = (await getTask(id)).epicId ?? null
+    if (current && current !== epicId) throw new DomainError(409, epicId ? "A tarefa já é de outro épico: use transfer_epic_tasks" : "Para tirar a tarefa do épico, use unlink_epic_tasks", EPIC_ERROR.childOtherEpic)
+}
 
 interface BatchFailure {
     task: string
@@ -152,11 +162,13 @@ export const taskTools = [
         group: "tasks",
         label: "Ler tarefa",
         risk: "read",
-        description: "Detalhes completos de uma tarefa: descrição, especificação técnica, comentários, histórico, horas apontadas, estimativa e issue do GitHub.",
+        description: "Detalhes completos de uma tarefa: descrição, especificação técnica, comentários, histórico, horas apontadas, estimativa, épico, dependências (com o motivo do que falta) e issue do GitHub.",
         input: z.object({ task: taskRefSchema }),
         execute: async ({ task }) => {
             const { id } = await resolveTask(task)
             const detail = await getTask(id)
+            const { getTaskDependencies } = await import("@/features/epics/server/dependencies")
+            const dependencies = await getTaskDependencies(id).catch(() => null)
             return {
                 ...slimTask(detail),
                 description: clipText(detail.description, 12_000),
@@ -169,6 +181,16 @@ export const taskTools = [
                 timeLogs: detail.timeLogs.slice(-30),
                 totalMinutesLogged: detail.totalTimeLogged,
                 attachmentsCount: detail.attachmentsCount,
+                ...(dependencies
+                    ? {
+                          dependencies: {
+                              enforced: dependencies.enforced,
+                              blocked: dependencies.blocked,
+                              blockedBy: dependencies.blockers.map(({ label, satisfied, via, message }) => ({ label, satisfied, via, message })),
+                              unlocks: dependencies.unlocks.map((item) => item.task.code),
+                          },
+                      }
+                    : {}),
             }
         },
     }),
@@ -193,11 +215,13 @@ export const taskTools = [
                 .describe('Só no tipo plugin: scope "owner" (app do dono; servidor + interface) ou "client" (portal de um cliente; só interface, com clientId) e, opcionalmente, pluginId de um plugin existente a alterar (list_plugins)'),
             chatFileIds: z.array(z.string()).max(50).optional().describe("fileIds de arquivos do chat a anexar (ex.: prints do problema)"),
             clientId: objectIdSchema.optional().describe(CLIENT_ID_DESCRIPTION),
+            epic: taskRefSchema.optional().describe(EPIC_DESCRIPTION),
+            blockedBy: z.array(taskRefSchema).max(50).optional().describe(BLOCKED_BY_DESCRIPTION),
         }),
         summarize: (input) => `Criar a tarefa "${input.title}" (com issue no GitHub)${input.clientId ? " com cliente" : ""}${input.chatFileIds?.length ? ` com ${input.chatFileIds.length} anexo(s)` : ""}`,
-        execute: async ({ chatFileIds, clientId, ...input }, context) => {
+        execute: async ({ chatFileIds, clientId, epic, blockedBy, ...input }, context) => {
             const columnId = input.columnId ?? (await firstBoardColumnKey())
-            const parsed = createTaskSchema.parse({ ...input, columnId })
+            const parsed = createTaskSchema.parse({ ...input, columnId, ...(epic ? { epicId: (await resolveTask(epic)).id } : {}), ...(blockedBy?.length ? { blockers: await resolveBlockerKeys(blockedBy) } : {}) })
             // O cliente é validado ANTES da issue: cliente inválido não deixa issue órfã no GitHub.
             const client = clientId ? await assertAssignableClient(clientId, parsed.projectId) : null
             const created = client
@@ -227,10 +251,15 @@ export const taskTools = [
             projectId: z.string().optional(),
             agenticFlow: z.enum(TASK_AGENTIC_FLOWS).nullable().optional(),
             clientId: objectIdSchema.nullable().optional().describe(`${CLIENT_ID_DESCRIPTION}; null remove o cliente`),
+            epic: taskRefSchema.nullable().optional().describe(`${EPIC_DESCRIPTION}, para uma tarefa que ainda não tem épico; para trocar use transfer_epic_tasks e para tirar, unlink_epic_tasks`),
+            blockedBy: z.array(taskRefSchema).max(50).optional().describe(BLOCKED_BY_DESCRIPTION),
         }),
         summarize: (input) => `Editar a tarefa ${input.task}${input.clientId === null ? " (remover o cliente)" : input.clientId ? " (definir o cliente)" : ""}`,
-        execute: async ({ task, clientId, ...rest }, context) => {
+        execute: async ({ task, clientId, epic, blockedBy, ...fields }, context) => {
             const { id } = await resolveTask(task)
+            const epicId = epic ? (await resolveTask(epic)).id : epic
+            if (epicId !== undefined) await assertEpicChange(id, epicId)
+            const rest = { ...fields, ...(epicId === undefined ? {} : { epicId }), ...(blockedBy === undefined ? {} : { blockers: await resolveBlockerKeys(blockedBy) }) }
             const hasTaskFields = Object.values(rest).some((value) => value !== undefined)
             const parsed = hasTaskFields || clientId === undefined ? updateTaskSchema.parse(rest) : null
             if (clientId) {

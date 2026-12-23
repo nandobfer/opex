@@ -58,6 +58,8 @@ vi.mock("@/features/orcamentos/server/tag-views", () => ({ resolveTagViews: asyn
 import { addClientComment, approveDraft, createDraft, getClientOptions, getClientTask, getDraft, listClientTasks, saveDraftEstimate, saveDraftPreview, setClientTaskPriority, setDraftCorrection } from "@/features/orcamentos/server/portal"
 import type { ClienteOrcamentoDoc } from "@/features/orcamentos/server/token"
 import type { MemoryModel } from "../../helpers/memory-model"
+import { Epic } from "@/lib/db/models/Epic"
+import { getBoard } from "@/features/tasks/server/columns"
 
 const projects = () => mocks.projects as MemoryModel
 const clients = () => mocks.clients as MemoryModel
@@ -93,6 +95,22 @@ describe("portal do cliente", () => {
         const options = await getClientOptions(client)
         expect(options.projects).toHaveLength(1)
         expect(options.projects[0]).toMatchObject({ repo: "acme/app", ownerAvatarUrl: "https://avatars.githubusercontent.com/u/1", description: "App do Acme", private: true })
+    })
+
+    it("épicos são internos: a coluna do épico só aparece com tarefa do cliente nela e os dados não vão na tarefa", async () => {
+        const column = (key: string) => ({ key, name: key, color: "#808080", icon: "inbox" as const, description: null, wipLimit: null })
+        vi.mocked(getBoard).mockResolvedValue({ columns: ["todo", "epic-a", "epic-b"].map(column), layout: ["todo", "epic-a", "epic-b"] })
+        const epics = Epic as unknown as MemoryModel
+        epics.docs.length = 0
+        for (const columnKey of ["epic-a", "epic-b"]) await epics.create({ taskId: columnKey, columnKey })
+        await (mocks.devTasks as MemoryModel).create({ clientId: String(client._id), columnId: "epic-b" })
+        const { board } = await getClientOptions(client)
+        expect(board.layout).toEqual(["todo", "epic-b"])
+        expect(board.columns.map((item) => item.key)).toEqual(["todo", "epic-b"])
+
+        mocks.listTasksForClient.mockResolvedValue({ tasks: [{ id: "t1", title: "Filha", tags: [], estimate: null, kind: "task", epicId: "e1", epicOrder: 2 }], fetchedAt: "" })
+        const [task] = (await listClientTasks(client, false)).tasks
+        expect(["kind", "epicId", "epicOrder"].filter((key) => key in task!)).toEqual([])
     })
 
     it("enriquece o rascunho com o repositório do GitHub", async () => {
