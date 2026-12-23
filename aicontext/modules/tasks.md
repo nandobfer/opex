@@ -32,6 +32,8 @@ de uma central de desenvolvimento: o card que entra nela pode abrir a mesa da ta
   a tarefa **não escolhe** e a mesa usa o padrão da central (`environment.publishPreview` — OPE-79).
   A migração `backfill-task-agentic-flow` grava `"preview"` nas tarefas anteriores que não tinham o
   campo, preservando o fluxo que já valia. Ver `modules/agentic-dev.md`.
+- `DevTask` também guarda o épico (OPE-272): `kind` (`"epic"` = tarefa principal), `epicId` e `epicOrder`. As dependências ficam
+  em `task_dependencies`. Regras, telas e rotas em `modules/epics.md`.
 - `TaskComment` (`task_comments`): `{ taskId, content, authorType, authorName, createdAt }`. A origem
   do comentário (`authorType: "owner" | "client"`) e o nome exibido (`authorName`: o dono vindo de
   `APP_OWNER_NAME`/`getLocalUser()`, ou o nome do cliente no portal) permitem marcar quem comentou;
@@ -122,7 +124,7 @@ semeado na primeira leitura (`ensureBoard`).
 - `columns.ts` (`COLUMN_AUDIT_ENTITY = "ColunaTarefas"`): `ensureBoard` (semeia o quadro padrão —
   A Fazer / Em Andamento / Concluído — na primeira execução, já em hex), `getBoard`, `createColumn`,
   `updateColumn`, `deleteColumn` (só vazia, que não seja coluna de entrada de um projeto —
-  `COLUMN_IN_USE` — nem coluna da fila de uma central — `COLUMN_QUEUE_IN_USE`), `reorderColumns`
+  `COLUMN_IN_USE` —, da fila de uma central — `COLUMN_QUEUE_IN_USE` — nem de um épico — `COLUMN_OF_EPIC`), `reorderColumns`
   (409 `COLUMNS_CHANGED` se a ordem não bate). Publica `task-columns-updated`.
 
 ### APIs do app
@@ -172,7 +174,7 @@ semeado na primeira leitura (`ensureBoard`).
   abre `/tarefas/previa` — o fluxo de prévia por IA do portal do cliente, agora para o dono (ver
   "Prévia de tarefa (dono)"). Sem repositório vinculado, fica desabilitado como **Nova tarefa**.
 - **Filtros** (`TaskFiltersBar`, sobre `ListFilters`): busca (código exato, senão título tolerante a
-  erro com fuse.js), **Repositório**, **Coluna**, **Tags**, Prioridade, Tipo, Ordenar cards e, no fim, o
+  erro com fuse.js), **Repositório**, **Coluna**, **Tags**, **Épico**, Prioridade, Tipo, Ordenar cards e, no fim, o
   switch **Arquivadas** (`FilterSwitch` de `src/components/list/FilterSwitch.tsx`, compartilhado com a rede do Engramind: ícone + "Mostrar" + `Switch` do projeto, `h-10` com o fundo do
   card; **desligado por padrão**; ligado faz uma nova busca com `includeArchived` e mostra o chip
   "Arquivadas: mostrando"; OPE-100, port do MT-30 sem o switch de issues fechadas, que no Opex não
@@ -227,8 +229,10 @@ semeado na primeira leitura (`ensureBoard`).
   altura natural, com a página rolando quando não couber —, o mínimo interno da lista de cards deixa
   de valer no celular (`max-md:min-h-0`) para não estourar os `80vh`, e cada coluna usa a
   **largura da tela** (`85vw`, máx. 300px) em vez dos 290px do desktop.
+- **Épicos no quadro** (OPE-272): coluna do épico com a tarefa principal fixa no topo, progresso, criação rápida e opção de
+  recolher; os cards mostram o épico e o selo "Bloqueada" (ver `modules/epics.md`, "Interface").
 - **Tabela** (`TaskTable`): Código, Issue, Título (com a prévia do **resumo de IA**, as **tags** e a
-  **estimativa real** de horas e, com cliente, o faturamento sob o título), Coluna ("Mover para…"), Prioridade,
+  **estimativa real** de horas e, com cliente, o faturamento sob o título), Épico (a primeira coluna a sumir quando falta largura), Coluna ("Mover para…"), Prioridade,
   Tipo, Repositório, Atualizada; ordenação por coluna (salva); virtualizada acima de 50; rola com
   a página (`usePageVirtualizer`). Na célula do código, o **motivo de espera** de uma mesa é o
   mesmo **link para a mesa** do card do kanban. A tabela é a apresentação de **desktop**.
@@ -257,7 +261,8 @@ descrição em **campo Markdown** (`MarkdownField`: abas **Escrever / Visualizar
 **negrito**, itálico, cabeçalho, link, imagem, lista, citação e código) e os metadados em
 **autocomplete com chips**
   (`SearchPicker` + `FieldTrigger`): **Repositório** (`GithubRepoLabel`, só os vinculados), **Coluna**,
-  **Tipo** e **Prioridade**. A **especificação técnica saiu do formulário** (será gerada de forma agêntica; o
+  **Tipo** e **Prioridade**. O formulário traz ainda **Épico** e **Dependências**
+  (OPE-272, ver `modules/epics.md`). A **especificação técnica saiu do formulário** (será gerada de forma agêntica; o
   campo continua no modelo e na API). Schema do formulário: `taskFormSchema` (= `taskInputSchema` sem
   `technicalSpec`). O mesmo `MarkdownField` é reusado no portal do cliente (`modules/orcamentos.md`).
   O seletor de **Repositório** lista as opções **por uso recente** (`modules/repository-recency.md`),

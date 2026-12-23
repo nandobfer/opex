@@ -16,6 +16,7 @@ import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { useTaskBoard } from "@/features/tasks/hooks/useTaskBoard"
 import { useTaskList } from "@/features/tasks/hooks/useTasks"
+import { useEpics } from "@/features/epics/components/EpicsProvider"
 import { useRepoIndex } from "@/features/github/components/RepoIndexProvider"
 import { centralSettingsPath, AGENTIC_CENTRALS_HREF } from "../../constants"
 import { ALL_CENTRALS_ID } from "../../dev-center-central"
@@ -81,6 +82,7 @@ export function TasksPane({ central, centrals, activeTaskId, onSelectCentral, cl
     const scope = useMemo(() => central ? [central] : centrals, [central, centrals])
     const ids = useMemo(() => scope.map((item) => item.id), [scope])
     const { workbenches, queue } = useCentralsTaskState(ids)
+    const { blocks } = useEpics()
     const repoIndex = useRepoIndex()
     const centralOf = useMemo(() => centralsByProject(centrals), [centrals])
     const { value: filters, setValue: setFilters, reset } = usePersistentState(DEV_CENTER_FILTERS_KEY, devCenterFiltersSchema, DEFAULT_DEV_CENTER_FILTERS)
@@ -196,6 +198,7 @@ export function TasksPane({ central, centrals, activeTaskId, onSelectCentral, cl
                                                 central={task.project ? centralOf.get(task.project.id) : undefined}
                                                 workbench={stages.get(task.id)}
                                                 queueItem={queued.get(task.id)}
+                                                blocks={blocks[task.id]}
                                                 active={task.id === activeTaskId}
                                                 compact={compact}
                                             />

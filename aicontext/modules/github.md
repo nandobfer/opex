@@ -51,7 +51,10 @@ vence"). Sincroniza **título, descrição, tipo, prioridade e coluna ↔ aberta
   304 não gasta limite).
 - Issue **nova** → cria a **tarefa** na coluna de entrada (ou na coluna de conclusão, se a issue já
   vier fechada), com tipo/prioridade do mapeamento e a descrição **verbatim** (sem rodapé). Issue que
-  uma tarefa do projeto **já cita** (URL, `owner/repo#N` ou `#N` — `mentionsIssue`) só ganha o vínculo.
+  uma tarefa do projeto **já cita** (URL, `owner/repo#N` ou `#N` — `mentionsIssue`) só ganha o vínculo. A tarefa
+  principal de um épico fica fora dessa busca: o índice dela cita as issues de todas as filhas (OPE-272).
+- **Épicos** (OPE-272): fechar ou reabrir a issue da tarefa principal não muda a coluna dela, e o estado só é enviado ao
+  concluir, reabrir ou reconciliar o épico. Sub-issues e bloqueios são enviados pelo módulo de épicos (`modules/epics.md`).
 - **Criação de tarefa** (`POST /api/tasks`, `server/task-issue.ts`): cria a issue no repositório
   escolhido **antes** de persistir a tarefa; **falha do GitHub bloqueia** a criação. O vínculo já
   nasce com a marca d'água.

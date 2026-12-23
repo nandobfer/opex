@@ -199,6 +199,10 @@ efetiva**. Ao mover um card para essa coluna, a tarefa do projeto entra na fila 
   move a tarefa e arquiva o PR quando a vaga chega. A fila global de build permanece independente.
 - A fila é **derivada** (`DevTask` do projeto na coluna, não arquivadas e sem mesa) — não há coleção
   própria. `GET /api/agentic/centrals/[id]/queue` devolve a fila para a tela.
+- **Épicos** (OPE-272): a tarefa principal nunca entra na fila. A filha com pré-requisito pendente aparece com o motivo e
+  **sem posição**; a fila a pula, sem segurar as demais, até o merge ser comprovado. Abrir a mesa ou o refinamento na mão
+  passa pelo mesmo portão (`assertTaskStartable`, 409 `TASK_BLOCKED`), e a tela inicial desabilita os botões com o motivo. O
+  merge do PR grava a branch de destino (`pr.baseRef`) e a entrega (`recordWorkbenchMerge`). Ver `modules/epics.md`.
 - **Gatilhos**: mudança de coluna da tarefa (criar/atualizar/mover/lote) avisa a central; concluir
   ou excluir uma mesa libera a vaga; mudar a config da central reavalia a fila. A rotina interna
   **`agentic-queue-pump`** (1 min, Crons) cobre reinícios e vagas liberadas fora do processo.

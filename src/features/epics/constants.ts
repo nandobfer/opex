@@ -60,6 +60,9 @@ export const DEPENDENCY_REASONS = {
 } as const
 export type DependencyReason = keyof typeof DEPENDENCY_REASONS
 
+/** Por que a tarefa não pode começar (recusa do servidor e botões da mesa). */
+export const blockedMessage = (blocks: readonly { label: string; message: string }[]) => `Tarefa bloqueada por ${blocks.map((block) => `${block.label} (${block.message.charAt(0).toLowerCase()}${block.message.slice(1)})`).join("; ")}`
+
 export type RelationSyncState = "synced" | "pending" | "stale" | "divergent" | "error" | "none"
 
 export const SYNC_STATE_LABELS: Record<RelationSyncState, string> = {

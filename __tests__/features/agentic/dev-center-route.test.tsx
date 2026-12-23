@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('next/navigation', () => ({ useParams: () => mocks.params }))
+vi.mock('@/features/epics/components/EpicsProvider', () => ({ EpicsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</> }))
 vi.mock('@/features/github/components/RepoIndexProvider', () => ({
   RepoIndexProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))

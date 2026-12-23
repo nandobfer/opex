@@ -2,7 +2,7 @@ import { DomainError } from "@/lib/api/route"
 import { dbConnect } from "@/lib/db"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDependency, type ITaskDependency } from "@/lib/db/models/Epic"
-import { DEPENDENCY_REASONS, EPIC_ERROR, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "../constants"
+import { blockedMessage, DEPENDENCY_REASONS, EPIC_ERROR, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "../constants"
 import type { DependencyStateDto, TaskBlockDto, TaskRefDto } from "../types"
 import { loadNodeStates, type LeanTask, type NodeState } from "./states"
 
@@ -53,8 +53,6 @@ export async function blocksFor(childIds: readonly string[]): Promise<Map<string
     }
     return result
 }
-
-export const blockedMessage = (blocks: readonly TaskBlockDto[]) => `Tarefa bloqueada por ${blocks.map((block) => `${block.label} (${block.message.charAt(0).toLowerCase()}${block.message.slice(1)})`).join("; ")}`
 
 export async function isEpicRoot(taskId: string): Promise<boolean> {
     await dbConnect()

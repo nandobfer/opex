@@ -26,6 +26,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 }))
 
 import { TasksPane } from '@/features/agentic/components/dev-center/TasksPane'
+import { EpicsProvider } from '@/features/epics/components/EpicsProvider'
 
 const TASK = 'a'.repeat(24)
 const ok = (data: unknown) => ({ data: { success: true, data } })
@@ -96,6 +97,25 @@ describe('summary na lista da Central de desenvolvimento', () => {
   it('tarefa sem summary não renderiza a linha de resumo', async () => {
     await renderPane({ summary: null })
     expect(screen.queryByText(SUMMARY)).toBeNull()
+  })
+})
+
+describe('tarefa bloqueada na lista da Central (OPE-272)', () => {
+  it('a filha com pré-requisito pendente aparece como bloqueada', async () => {
+    mocks.get.mockImplementation(async (url: string) => {
+      if (url === '/tasks') return ok({ tasks: [task()], fetchedAt: new Date().toISOString() })
+      if (url === '/tasks/columns') return ok(board)
+      if (url === '/epics') return ok({ epics: [], blocks: { [TASK]: [{ label: 'OPE-32', message: 'Nenhum PR mergeado encontrado' }] }, available: [], fetchedAt: new Date().toISOString() })
+      return ok([])
+    })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <EpicsProvider>
+          <TasksPane central={central} centrals={[central]} activeTaskId={null} onSelectCentral={() => {}} />
+        </EpicsProvider>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByLabelText('Bloqueada por OPE-32')).toBeTruthy()
   })
 })
 
