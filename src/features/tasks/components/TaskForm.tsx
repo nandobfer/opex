@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, type ReactNode } from "react"
+import { useEffect, useMemo, type ReactNode } from "react"
 import { Controller, useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { Loader2 } from "lucide-react"
@@ -13,7 +13,6 @@ import { Input } from "@/components/ui/input"
 import { MarkdownField, type MarkdownUploads } from "@/components/ui/markdown-field"
 import { SearchPicker } from "@/components/ui/search-picker"
 import type { BoardColumnView } from "../board"
-import { TASK_PRIORITIES, TASK_PRIORITY_LABELS, TASK_TYPES, TASK_TYPE_LABELS, type TaskPriority, type TaskType } from "../constants"
 import { taskFormSchema, type TaskFormValues } from "../schemas"
 import type { ProjectRef, TaskDetailDto, TaskDto } from "../types"
 import { useEpics } from "@/features/epics/components/EpicsProvider"
@@ -21,9 +20,8 @@ import { DependenciesField, type KnownBlocker } from "@/features/epics/component
 import { EpicPicker } from "@/features/epics/components/fields/EpicPicker"
 import { GithubRepoLabel } from "@/features/github/components/shared"
 import { repoLabelOption, useRepoIndex } from "@/features/github/components/RepoIndexProvider"
-import { useOwnerRepoRecents } from "@/features/repository-recency/hooks"
-import { orderByRecency } from "@/features/repository-recency/ordering"
-import { ColumnBadge, TaskPriorityBadge, TaskTypeBadge } from "./TaskBadges"
+import { ProjectPicker, TaskPriorityPicker, TaskTypePicker } from "./fields/TaskOptionPickers"
+import { ColumnBadge } from "./TaskBadges"
 import { TaskPluginTargetFields } from "./TaskPluginTargetFields"
 
 interface TaskFormProps {
@@ -50,10 +48,6 @@ interface TaskFormProps {
     /** Colar/arrastar mídia na descrição (envia e insere a referência do anexo). */
     uploads?: MarkdownUploads
 }
-
-type TypeOption = { value: string; label: string }
-const typeOptions: TypeOption[] = [{ value: "", label: "Sem tipo" }, ...TASK_TYPES.map((type) => ({ value: type, label: TASK_TYPE_LABELS[type] }))]
-const priorityOptions: TypeOption[] = TASK_PRIORITIES.map((priority) => ({ value: priority, label: TASK_PRIORITY_LABELS[priority] }))
 
 const NO_TASKS: readonly TaskDto[] = []
 
@@ -116,9 +110,6 @@ export function TaskForm({ mode, task, projects, columns, defaultColumnKey, defa
     const project = useMemo(() => projects.find((item) => item.id === projectId) ?? null, [projects, projectId])
     const column = useMemo(() => columns.find((item) => item.key === columnId) ?? null, [columns, columnId])
     const repoIndex = useRepoIndex()
-    const { recents, record } = useOwnerRepoRecents()
-    // Só a lista do seletor é reordenada: o reset do formulário continua usando `projects`.
-    const orderProjects = useCallback((items: readonly ProjectRef[]) => orderByRecency(items, recents, (item) => item.id), [recents])
 
     const repoField = (
         <Field id="task-repo" label="Repositório" error={errors.projectId?.message}>
@@ -128,25 +119,7 @@ export function TaskForm({ mode, task, projects, columns, defaultColumnKey, defa
                 <Controller
                     control={form.control}
                     name="projectId"
-                    render={({ field }) => (
-                        <SearchPicker
-                            trigger={<FieldTrigger id="task-repo" placeholder="Escolha o repositório" invalid={Boolean(errors.projectId)} value={project ? <GithubRepoLabel repo={repoLabelOption(project.repo, repoIndex)} /> : undefined} />}
-                            items={projects}
-                            orderItems={orderProjects}
-                            getKey={(item) => item.id}
-                            searchKeys={["repo", "name", "sigla"]}
-                            renderItem={(item) => <GithubRepoLabel repo={repoLabelOption(item.repo, repoIndex)} />}
-                            onPick={(item) => {
-                                field.onChange(item.id)
-                                record(item.id)
-                            }}
-                            matchTriggerWidth
-                            searchLabel="Buscar repositório"
-                            listLabel="Repositórios vinculados"
-                            emptyText="Nenhum repositório vinculado: vincule um em Integrações › GitHub"
-                            emptySearchText="Nenhum repositório encontrado"
-                        />
-                    )}
+                    render={({ field }) => <ProjectPicker id="task-repo" projects={projects} value={field.value} onChange={field.onChange} invalid={Boolean(errors.projectId)} />}
                 />
             )}
         </Field>
@@ -208,23 +181,14 @@ export function TaskForm({ mode, task, projects, columns, defaultColumnKey, defa
                         control={form.control}
                         name="taskType"
                         render={({ field }) => (
-                            <SearchPicker
-                                trigger={<FieldTrigger id="task-type" placeholder="Sem tipo" value={taskType ? <TaskTypeBadge type={taskType} long /> : undefined} />}
-                                items={typeOptions}
-                                getKey={(item) => item.value || "none"}
-                                searchKeys={["label"]}
-                                renderItem={(item) => (item.value ? <TaskTypeBadge type={item.value as TaskType} long /> : <span className="text-sm text-muted-foreground">Sem tipo</span>)}
-                                onPick={(item) => {
-                                    const next = item.value === "" ? null : (item.value as TaskType)
+                            <TaskTypePicker
+                                id="task-type"
+                                value={taskType ?? null}
+                                onChange={(next) => {
                                     field.onChange(next)
                                     // Tipo Plugin (OPE-172): nasce no escopo do dono; os demais tipos não têm alvo.
                                     form.setValue("pluginTarget", next === "plugin" ? (form.getValues("pluginTarget") ?? { scope: "owner", clientId: null, pluginId: null }) : null, { shouldValidate: true })
                                 }}
-                                matchTriggerWidth
-                                searchLabel="Buscar tipo"
-                                listLabel="Tipos"
-                                emptyText="Nenhum tipo"
-                                emptySearchText="Nenhum tipo encontrado"
                             />
                         )}
                     />
@@ -234,21 +198,7 @@ export function TaskForm({ mode, task, projects, columns, defaultColumnKey, defa
                     <Controller
                         control={form.control}
                         name="priority"
-                        render={({ field }) => (
-                            <SearchPicker
-                                trigger={<FieldTrigger id="task-priority" placeholder="Prioridade" value={<TaskPriorityBadge priority={priority ?? "medium"} />} />}
-                                items={priorityOptions}
-                                getKey={(item) => item.value}
-                                searchKeys={["label"]}
-                                renderItem={(item) => <TaskPriorityBadge priority={item.value as TaskPriority} />}
-                                onPick={(item) => field.onChange(item.value as TaskPriority)}
-                                matchTriggerWidth
-                                searchLabel="Buscar prioridade"
-                                listLabel="Prioridades"
-                                emptyText="Nenhuma prioridade"
-                                emptySearchText="Nenhuma prioridade encontrada"
-                            />
-                        )}
+                        render={({ field }) => <TaskPriorityPicker id="task-priority" value={priority ?? "medium"} onChange={field.onChange} />}
                     />
                 </Field>
 

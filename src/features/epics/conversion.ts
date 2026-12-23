@@ -67,8 +67,12 @@ export function conversionPlan(preview: Pick<ConversionPreviewDto, "candidates">
     }
 }
 
-/** Filhas que ficarão bloqueadas depois da conversão, com o motivo de cada bloqueio. */
-export function blockedAfterConversion(preview: Pick<ConversionPreviewDto, "candidates" | "blockers">, plan: Pick<ConversionPlan, "children" | "dependencies">): { key: string; label: string; reasons: string[] }[] {
+/** Filhas que ficarão bloqueadas depois da conversão, com o motivo de cada bloqueio. `nameOf`: rótulo das bloqueadoras acrescentadas à mão. */
+export function blockedAfterConversion(
+    preview: Pick<ConversionPreviewDto, "candidates" | "blockers">,
+    plan: { children: readonly { key: string }[]; dependencies: readonly EpicDependencyInput[] },
+    nameOf: (blocker: string) => string = (blocker) => blocker,
+): { key: string; label: string; reasons: string[] }[] {
     const byKey = new Map(preview.candidates.map((candidate) => [candidate.key, candidate]))
     return plan.children.flatMap((child) => {
         const candidate = byKey.get(child.key)
@@ -78,7 +82,7 @@ export function blockedAfterConversion(preview: Pick<ConversionPreviewDto, "cand
             .flatMap((item) => {
                 const state = preview.blockers[blockerNode(item.blocker, preview.candidates)]
                 if (state?.satisfied) return []
-                const label = candidate.dependencies.find((dependency) => dependency.blocker === item.blocker || blockerNode(dependency.blocker, preview.candidates) === item.blocker)?.label ?? item.blocker
+                const label = candidate.dependencies.find((dependency) => dependency.blocker === item.blocker || blockerNode(dependency.blocker, preview.candidates) === item.blocker)?.label ?? nameOf(item.blocker)
                 return [`${label}: ${state?.message ?? "entrega ainda não verificada"}`]
             })
         return reasons.length ? [{ key: child.key, label: candidate.task?.code ?? `${candidate.issue!.repo}#${candidate.issue!.number}`, reasons }] : []
