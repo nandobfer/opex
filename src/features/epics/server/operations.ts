@@ -136,7 +136,9 @@ async function createReserved(id: string, input: CreateTaskInput, previousStart:
         throw new DomainError(409, `A issue ${project.repo}#${orphan!.number}, criada por esta operação, já está vinculada a ${link.taskCode ?? "outra tarefa"}`, EPIC_ERROR.childInvalid)
     }
     if (!existing) {
-        await createTaskWithIssue(input, actorId, { id, epicRoot, issue: orphan ?? undefined })
+        // Descrição editada na issue enquanto a operação estava parada: vale a da pessoa.
+        const description = orphan?.editedDescription ?? input.description
+        await createTaskWithIssue({ ...input, description }, actorId, { id, epicRoot, issue: orphan ?? undefined })
         // O pedido pode ter sido corrigido depois que a issue nasceu.
         if (orphan) await pushTaskToIssue(id)
         return { taskId: id, adopted: false }

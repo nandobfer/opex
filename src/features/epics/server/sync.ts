@@ -3,6 +3,7 @@ import { dbConnect } from "@/lib/db"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDependency, TaskRelationSync, type ITaskRelationSync, type RelationKind } from "@/lib/db/models/Epic"
 import { GithubIssueLink } from "@/lib/db/models/Github"
+import { logger } from "@/lib/logger"
 import { errorMessage } from "@/features/github/server/errors"
 import { pushTaskToIssue } from "@/features/github/server/task-sync"
 import { blockedByRelationKey, issueRefKey, parseBlockerKey, subIssueRelationKey, taskKey, type IssueKeyRef } from "../keys"
@@ -10,7 +11,7 @@ import type { ReconcileEpicInput } from "../schemas"
 import type { EpicDetailDto, TaskDependenciesDto } from "../types"
 import { linkChildren, loadEpic, unlinkChildren } from "./children"
 import { epicDeliveryKeys, pendingDeliveryKeys, refreshDeliveries } from "./deliveries"
-import { getTaskDependencies, listDependencies, taskIdsByIssue } from "./dependencies"
+import { deliverPendingExceptionAudits, getTaskDependencies, listDependencies, taskIdsByIssue } from "./dependencies"
 import { publishEpicUpdated } from "./events"
 import { readIssueRelations, type IssueRelations, type RelatedIssue } from "./github-relations"
 import { importIssue } from "./import"
@@ -245,6 +246,10 @@ const PENDING_GRACE_MS = 60_000
 export async function runEpicsSync(): Promise<string> {
     await dbConnect()
     const now = Date.now()
+    const audits = await deliverPendingExceptionAudits().catch((error: unknown) => {
+        logger.warn({ err: error }, "[epicos] Registros de exceção ainda não entregues à auditoria")
+        return 0
+    })
     const due = await TaskRelationSync.find({ $or: [{ status: "error", nextAttemptAt: { $lte: new Date(now) } }, { status: "pending", updatedAt: { $lte: new Date(now - PENDING_GRACE_MS) } }] }).select({ key: 1 }).lean()
     const { sent, failed } = await pushRelations(due.map((doc) => doc.key))
     const epicIds = (await Epic.find({ status: "active" }).select({ taskId: 1 }).lean()).map((epic) => epic.taskId)
@@ -253,6 +258,7 @@ export async function runEpicsSync(): Promise<string> {
     const compared = await compareEpics(epicIds, standalone)
     const deliveries = await refreshDeliveries(await pendingDeliveryKeys())
     const parts = [`${epicIds.length} épico(s) conferido(s)`, `${sent} relação(ões) enviada(s)`, `${deliveries.checked} entrega(s) consultada(s)`]
+    if (audits) parts.push(`${audits} registro(s) de exceção entregue(s) à auditoria`)
     if (failed) parts.push(`${failed} envio(s) com falha`)
     if (deliveries.failed) parts.push(`${deliveries.failed} entrega(s) sem resposta`)
     if (compared.error) parts.push(`comparação com falha: ${compared.error}`)

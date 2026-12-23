@@ -23,6 +23,8 @@ interface FakeIssue {
     createdAt: string
     title: string
     body: string
+    /** Versões da descrição, da mais nova para a mais antiga (vazio = nunca editada); `null` = apagada do histórico. */
+    edits: (string | null)[]
     state: "OPEN" | "CLOSED"
     stateReason: string | null
     parent: string | null
@@ -106,12 +108,19 @@ export function fakeGithub() {
             else unreadable.delete(key)
         },
         addIssue(repo: string, number: number, fields: Partial<Pick<FakeIssue, "title" | "body" | "state" | "stateReason">> = {}) {
-            const issue: FakeIssue = { repo: repo.toLowerCase(), number, databaseId: number * 1000 + issues.size, createdAt: new Date().toISOString(), title: `Issue ${number}`, body: "", state: "OPEN", stateReason: null, parent: null, blockedBy: new Set(), ...fields }
+            const issue: FakeIssue = { repo: repo.toLowerCase(), number, databaseId: number * 1000 + issues.size, createdAt: new Date().toISOString(), title: `Issue ${number}`, body: "", edits: [], state: "OPEN", stateReason: null, parent: null, blockedBy: new Set(), ...fields }
             issues.set(keyOf(repo, number), issue)
             return issue
         },
         addPr(repo: string, pr: FakePr) {
             pulls.set(repo.toLowerCase(), [...(pulls.get(repo.toLowerCase()) ?? []).filter((item) => item.number !== pr.number), pr])
+        },
+        /** Alguém edita a descrição no GitHub; `erase` apaga a versão original do histórico. */
+        editBody(key: string, body: string, { erase = false } = {}) {
+            const issue = issues.get(key)!
+            issue.edits = [body, ...(issue.edits.length ? issue.edits : [issue.body])]
+            if (erase) issue.edits[issue.edits.length - 1] = null
+            issue.body = body
         },
         setParent(child: string, parent: string | null) {
             issues.get(child)!.parent = parent
@@ -138,6 +147,8 @@ export function fakeGithub() {
                     ? {
                           ...lite(keyOf(repo, number)),
                           body: issue.body,
+                          viewerDidAuthor: true,
+                          userContentEdits: { totalCount: issue.edits.length, nodes: issue.edits.slice(-1).map((diff) => ({ deletedAt: diff === null ? "2026-12-10T10:00:00Z" : null, diff })) },
                           databaseId: issue.databaseId,
                           parent: issue.parent ? lite(issue.parent) : null,
                           blockedBy: broken === "blockedBy" ? null : { nodes: [...issue.blockedBy].map(lite) },

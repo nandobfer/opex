@@ -62,6 +62,17 @@ export interface IDependencyException {
     at: Date
 }
 
+/** Registro de auditoria "aplicada" de uma exceção, gravado junto com ela até ser entregue. */
+export interface IExceptionAudit {
+    /** Id do registro na auditoria: entregar duas vezes não o duplica. */
+    id: string
+    userId: string
+    taskId: string
+    at: Date
+    antes: Record<string, unknown>
+    depois: Record<string, unknown>
+}
+
 export interface ITaskDependency {
     /** Tarefa que fica bloqueada. */
     taskId: string
@@ -72,6 +83,8 @@ export interface ITaskDependency {
     /** Código e título no momento do vínculo (legível mesmo se a bloqueadora for excluída). */
     blockerLabel: string
     exception: IDependencyException | null
+    /** Entrega pendente da auditoria da última decisão; `null` = nada a entregar. */
+    exceptionAudit?: IExceptionAudit | null
     createdAt: Date
     updatedAt: Date
 }
@@ -94,6 +107,7 @@ const TaskDependencySchema = new Schema<ITaskDependency>(
         blockerIssue: { type: ExternalIssueSchema, default: null },
         blockerLabel: { type: String, default: "" },
         exception: { type: DependencyExceptionSchema, default: null },
+        exceptionAudit: { type: Schema.Types.Mixed, default: null },
     },
     { collection: "task_dependencies", versionKey: false, timestamps: true },
 )

@@ -9,9 +9,10 @@ import type { TaskDto } from "@/features/tasks/types"
 import { assertAttachmentsLinkable, linkAttachmentsToTask } from "@/features/tasks/attachments/server/service"
 import type { AttachmentActor } from "@/features/tasks/attachments/server/actor"
 import { githubRequest } from "../client"
-import { issueTaskMarker, reservedTaskOfIssue, reverseLabels } from "../logic"
+import { issueTaskMarker, NO_TASK_MARKER, reservedTaskOfIssue, reverseLabels, taskDescriptionFromIssue } from "../logic"
 import { toGithubDomainError } from "./errors"
 import { createIssueLink } from "./issue-links"
+import { CLOCK_SLACK_MS, originalMarks } from "./issue-marks"
 import { getMapping } from "./mappings"
 
 /**
@@ -41,19 +42,36 @@ async function createGithubIssue(repo: string, body: { title: string; body: stri
 const PAGE = 100
 const MAX_PAGES = 10
 
+type ListedIssue = RawIssue & { body: string | null; created_at: string; pull_request?: unknown }
+
+export interface ReservedIssue extends RawIssue {
+    /** Descrição atual, quando alguém a editou no GitHub e a marca saiu dela. */
+    editedDescription?: string
+}
+
 /**
  * Issue que uma tentativa anterior criou para a tarefa reservada e cuja resposta se perdeu. É achada só pela marca gravada
- * nela: título e horário não provam a autoria.
+ * nela (título e horário não provam a autoria): na descrição atual ou, se alguém a editou, na versão original.
  */
-export async function findReservedIssue(repo: string, taskId: string, since: Date): Promise<RawIssue | null> {
-    // Folga para a diferença entre os relógios: só limita até onde procurar.
-    const from = since.getTime() - 10 * 60_000
+export async function findReservedIssue(repo: string, taskId: string, since: Date): Promise<ReservedIssue | null> {
+    // Só limita até onde procurar.
+    const from = since.getTime() - CLOCK_SLACK_MS
+    const unmarked = new Map<number, ListedIssue>()
     for (let page = 1; page <= MAX_PAGES; page++) {
-        const issues = (await githubRequest<(RawIssue & { body: string | null; created_at: string; pull_request?: unknown })[]>(`/repos/${repo}/issues?state=all&sort=created&direction=desc&per_page=${PAGE}&page=${page}`, { label: `issues recentes de ${repo}` }).catch(toGithubDomainError)) ?? []
+        const issues = (await githubRequest<ListedIssue[]>(`/repos/${repo}/issues?state=all&sort=created&direction=desc&per_page=${PAGE}&page=${page}`, { label: `issues recentes de ${repo}` }).catch(toGithubDomainError)) ?? []
         const found = issues.find((issue) => !issue.pull_request && reservedTaskOfIssue(issue.body) === taskId)
         if (found) return found
-        if (issues.length < PAGE || new Date(issues.at(-1)!.created_at).getTime() < from) return null
+        for (const issue of issues) if (!issue.pull_request && !reservedTaskOfIssue(issue.body) && new Date(issue.created_at).getTime() >= from) unmarked.set(issue.number, issue)
+        if (issues.length < PAGE || new Date(issues.at(-1)!.created_at).getTime() < from) break
     }
+    const marks = await originalMarks(repo, [...unmarked.keys()]).catch(toGithubDomainError)
+    for (const [number, mark] of marks) {
+        const issue = unmarked.get(number)!
+        if (mark.taskId === taskId) return { ...issue, editedDescription: taskDescriptionFromIssue(issue.body) }
+    }
+    // Criar outra aqui poderia duplicar a issue: a decisão fica com a pessoa.
+    const unknown = [...marks].filter(([, mark]) => mark.unknown).map(([number]) => `#${number}`)
+    if (unknown.length) throw new DomainError(409, `Não dá para saber se ${unknown.join(", ")} de ${repo} já é a issue deste item: a versão original da descrição foi apagada. Se for, acrescente ${issueTaskMarker(taskId)} à descrição dela; se não for, acrescente ${NO_TASK_MARKER}. Depois tente de novo`, "GITHUB_ISSUE_UNCERTAIN")
     return null
 }
 

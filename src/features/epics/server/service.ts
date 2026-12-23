@@ -4,6 +4,7 @@ import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskRelationSync, type IEpic, type ITaskRelationSync } from "@/lib/db/models/Epic"
 import { Project } from "@/lib/db/models/Project"
+import { logger } from "@/lib/logger"
 import { DEFAULT_COLUMN_COLOR, normalizeColor } from "@/lib/colors"
 import type { ColumnIcon } from "@/features/tasks/board"
 import { assertColumnUnused, createColumn, deleteColumn, getBoard, updateColumn } from "@/features/tasks/server/columns"
@@ -16,6 +17,7 @@ import type { CloseEpicInput, UpdateEpicInput } from "../schemas"
 import type { DependencyStateDto, EpicChildDto, EpicDetailDto, EpicDivergenceDto, EpicListDto, EpicSummaryDto, TaskBlockDto } from "../types"
 import { loadEpic, type EpicRoot } from "./children"
 import { publishEpicUpdated } from "./events"
+import { withLinksLock } from "./lock"
 import { dependencyStatesFor, toTaskRef } from "./gate"
 import { relationState, worstState } from "./relation-sync"
 import { loadNodeStates, type LeanTask, type NodeState } from "./states"
@@ -292,21 +294,42 @@ async function closeColumn(loaded: EpicRoot, input: CloseEpicInput, plan: Awaite
     return false
 }
 
+async function assertConcludable(epicId: string): Promise<void> {
+    const { status, progress } = await getEpic(epicId)
+    if (status !== "active") throw new DomainError(409, "O épico não está ativo", EPIC_ERROR.notActive)
+    if (!progress.total) throw new DomainError(409, "O épico não tem tarefas para concluir", "EPIC_EMPTY")
+    if (!progress.complete) throw new DomainError(409, `Ainda ${progress.total - progress.concluded === 1 ? "falta 1 tarefa" : `faltam ${progress.total - progress.concluded} tarefas`} para concluir o épico`, "EPIC_NOT_COMPLETE")
+}
+
+/** Põe o épico ativo de volta na coluna dele (recriada, se já tinha saído). */
+async function restoreColumn(epicId: string, actorId: string): Promise<void> {
+    const { epic } = await loadEpic(epicId)
+    if (epic.status !== "active") return
+    const columnKey = await ensureEpicColumn(epic, actorId)
+    await Epic.updateOne({ taskId: epicId }, { $set: { columnKey } })
+    await moveTask(epicId, { targetColumn: columnKey }, actorId, { epic: true })
+}
+
 /**
  * Conclui o épico. O quadro muda primeiro e a situação por último: se a coluna não puder sair, o épico continua ativo e a
- * mesma ação pode ser repetida, retomando do que já foi movido.
+ * mesma ação pode ser repetida, retomando do que já foi movido. A situação só muda com as filhas conferidas de novo, na
+ * trava da filiação: se entrou uma tarefa pendente no caminho, o épico segue ativo e volta para a coluna dele.
  */
 export async function concludeEpic(epicId: string, input: CloseEpicInput, actorId: string): Promise<EpicDetailDto> {
     const loaded = await loadEpic(epicId)
-    if (loaded.epic.status !== "active") throw new DomainError(409, "O épico não está ativo", EPIC_ERROR.notActive)
-    const { progress } = await getEpic(epicId)
-    if (!progress.total) throw new DomainError(409, "O épico não tem tarefas para concluir", "EPIC_EMPTY")
-    if (!progress.complete) throw new DomainError(409, `Ainda ${progress.total - progress.concluded === 1 ? "falta 1 tarefa" : `faltam ${progress.total - progress.concluded} tarefas`} para concluir o épico`, "EPIC_NOT_COMPLETE")
+    await assertConcludable(epicId)
     const project = await Project.findById(loaded.root.projectId).lean()
     const plan = await planClose(loaded, input, project?.closedColumnKey ?? null)
     const colunaRemovida = await closeColumn(loaded, input, plan, actorId)
-    const saved = await Epic.updateOne({ taskId: epicId, status: "active" }, { $set: { status: "concluded", concludedAt: new Date() } })
-    if (!saved.matchedCount) throw new DomainError(409, "O épico não está ativo", EPIC_ERROR.notActive)
+    try {
+        await withLinksLock(async () => {
+            await assertConcludable(epicId)
+            await Epic.updateOne({ taskId: epicId }, { $set: { status: "concluded", concludedAt: new Date() } })
+        })
+    } catch (error) {
+        await restoreColumn(epicId, actorId).catch((cause: unknown) => logger.warn({ err: cause, epicId }, "[epicos] O épico não concluído ficou sem a coluna dele"))
+        throw error
+    }
     await audit(loaded.root, actorId, { situacao: "ativo" }, { situacao: "concluído", colunaRemovida })
     await pushTaskToIssue(epicId, { state: "closed" })
     await publishEpicUpdated(epicId, "concluded")

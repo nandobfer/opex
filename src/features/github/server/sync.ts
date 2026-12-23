@@ -5,12 +5,13 @@ import { Project, type IProject } from "@/lib/db/models/Project"
 import { TaskBoardColumn } from "@/lib/db/models/TaskBoard"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { integrationDebug } from "@/lib/integrations/server"
-import { createTaskFromIssue } from "@/features/tasks/server/service"
+import { createTaskFromIssue, deleteTask } from "@/features/tasks/server/service"
 import { githubPaginate, githubRequest, githubRequestFull } from "../client"
 import { columnForIssueState, mapPriority, issueTaskType, mapTaskType, mentionsIssue, reservedTaskOfIssue, taskDescriptionFromIssue, toIssueLite, type GithubIssueLite } from "../logic"
 import type { GithubMappingDto } from "../types"
 import { errorMessage } from "./errors"
-import { abandonedReservations, completeIssueReservation, createIssueLink, findIssueLink, releaseIssueReservation, reserveIssueLink, updateIssueState } from "./issue-links"
+import { abandonedReservations, completeIssueReservation, createIssueLink, findIssueLink, releaseIssueReservation, renewIssueReservation, reserveIssueLink, updateIssueState } from "./issue-links"
+import { CLOCK_SLACK_MS, originalMarks } from "./issue-marks"
 import { getMapping } from "./mappings"
 import { reconcileTaskIssue } from "./task-sync"
 import { publishGithubUpdated } from "./events"
@@ -36,6 +37,21 @@ interface LinkSyncResult {
 
 type ProjectDoc = IProject & { _id: unknown }
 
+/** A issue nasceu de uma operação de épico ainda em aberto? Sem a marca na descrição (alguém a editou), vale a do histórico. */
+async function belongsToOpenOperation(repo: string, issue: GithubIssueLite): Promise<boolean> {
+    const createdAt = issue.createdAt ? new Date(issue.createdAt).getTime() : Date.now()
+    const marked = reservedTaskOfIssue(issue.body)
+    const open = await EpicOperation.find({ status: { $ne: "done" } }).select({ items: 1, createdAt: 1 }).lean()
+    // Folga para a diferença entre os relógios.
+    const candidates = open.filter((operation) => new Date(operation.createdAt).getTime() - CLOCK_SLACK_MS <= createdAt)
+    if (!candidates.length) return false
+    const original = marked ? null : (await originalMarks(repo, [issue.number])).get(issue.number)
+    // Sem como saber, a issue espera: importá-la poderia tomar a de um item da operação.
+    if (original?.unknown) return true
+    const reserved = marked ?? original?.taskId
+    return Boolean(reserved && candidates.some((operation) => operation.items.some((item) => item.taskId === reserved)))
+}
+
 /** Processa uma issue de um projeto (exportado para testes). */
 export async function processIssue(project: ProjectDoc, issue: GithubIssueLite, mapping: GithubMappingDto, result: LinkSyncResult): Promise<void> {
     if (issue.isPullRequest) return
@@ -53,8 +69,7 @@ export async function processIssue(project: ProjectDoc, issue: GithubIssueLite, 
     }
 
     // Issue recém-criada por uma operação de épico ainda em aberto: quem a vincula é a própria operação.
-    const reserved = reservedTaskOfIssue(issue.body)
-    if (reserved && (await EpicOperation.exists({ "items.taskId": reserved, status: { $ne: "done" } }))) return
+    if (await belongsToOpenOperation(project.repo, issue)) return
 
     // A tarefa principal de um épico cita as issues de todas as filhas no índice: ela nunca captura o vínculo de uma delas.
     const tasks = await DevTask.find({ projectId: String(project._id), kind: { $ne: "epic" } })
@@ -100,26 +115,48 @@ export interface LinkedTask {
  * antes: dois importadores simultâneos geram uma tarefa só, e uma importação interrompida é retomada com o mesmo id.
  */
 export async function createLinkedTask(project: ProjectDoc, issue: GithubIssueLite, mapping: GithubMappingDto, options: ImportIssueOptions = {}): Promise<LinkedTask> {
-    const { taskId, status } = await reserveIssueLink({
-        repo: project.repo,
+    const { repo } = project
+    const fields = {
+        repo,
         number: issue.number,
         url: issue.htmlUrl,
         state: issue.state,
         stateReason: issue.stateReason,
         issueUpdatedAt: issue.updatedAt ? new Date(issue.updatedAt) : null,
-        origin: "github",
-    })
-    if (status !== "mine") return { taskId, created: false, pending: status === "pending" }
-    const recovered = await DevTask.findById(taskId).select({ code: 1 }).lean()
-    if (recovered) {
-        await completeIssueReservation(project.repo, issue.number, recovered.code)
-        return { taskId, created: false, pending: false }
+        origin: "github" as const,
     }
+    const { taskId, status, token } = await reserveIssueLink(fields)
+    if (status !== "mine") return { taskId, created: false, pending: status === "pending" }
+    const codeOf = async () => (await DevTask.findById(taskId).select({ code: 1 }).lean())?.code
+
+    /** Fecha o vínculo da tarefa gravada. Se a reserva mudou de mãos no caminho, vale a tarefa de quem ficou com a issue. */
+    const settle = async (code: string, created: boolean): Promise<LinkedTask> => {
+        if (await completeIssueReservation(repo, issue.number, token, code)) return { taskId, created, pending: false }
+        let link = await findIssueLink(repo, issue.number)
+        if (!link) {
+            try {
+                await createIssueLink({ ...fields, taskId, taskCode: code })
+                return { taskId, created, pending: false }
+            } catch (error) {
+                if ((error as { code?: number }).code !== 11000) throw error
+                link = await findIssueLink(repo, issue.number)
+            }
+        }
+        // Mesma tarefa: quem assumiu a reserva a encontra gravada e conclui.
+        if (!link || link.taskId === taskId) return { taskId, created, pending: false }
+        await deleteTask(taskId, options.actorId ?? "system")
+        return { taskId: link.taskId, created: false, pending: Boolean(link.reservedAt) }
+    }
+
+    const recovered = await codeOf()
+    if (recovered) return settle(recovered, false)
     const type = mapTaskType(issue, mapping.typeRules)
     const priority = mapPriority(issue, mapping.priorityRules)
     const entry = options.openColumnId ?? project.entryColumnKey
     const columnId = columnForIssueState(issue.state, project.closedColumnKey ?? null, entry, entry) ?? entry
     const links = options.epicId || options.blockers?.length ? { epicId: options.epicId ?? null, blockers: options.blockers ?? [] } : {}
+    if (!(await renewIssueReservation(repo, issue.number, token))) return { taskId, created: false, pending: true }
+    let code: string
     try {
         const task = await createTaskFromIssue(
             {
@@ -133,13 +170,15 @@ export async function createLinkedTask(project: ProjectDoc, issue: GithubIssueLi
             },
             { id: taskId, ...(options.actorId ? { actorId: options.actorId } : {}) },
         )
-        await completeIssueReservation(project.repo, issue.number, task.code)
+        code = task.code
     } catch (error) {
-        // Com a tarefa gravada, a reserva fica: a próxima leitura só conclui o vínculo.
-        if (!(await DevTask.exists({ _id: taskId }))) await releaseIssueReservation(project.repo, issue.number, taskId)
+        // Com a tarefa gravada (por esta tentativa ou por quem assumiu a reserva), só falta o vínculo.
+        const saved = await codeOf()
+        if (saved) await settle(saved, false)
+        else await releaseIssueReservation(repo, issue.number, token)
         throw error
     }
-    return { taskId, created: true, pending: false }
+    return settle(code, true)
 }
 
 /** Conclui importações interrompidas: a issue delas pode não mudar mais e nunca voltar na leitura incremental. */

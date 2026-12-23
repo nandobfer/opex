@@ -37,8 +37,10 @@ administrativas e **não** liberam.
 - Bloqueadora que é **épico** libera quando ele está concluído e **todas** as filhas têm merge comprovado. A filha cancelada
   ou arquivada sem merge sai do progresso, mas aqui continua pendente até uma decisão auditada (exceção ou desvincular a filha).
 - Pré-requisito cancelado, excluído ou sem PR possível (tarefa de plugin) só libera com **exceção**: por dependência, com
-  motivo, auditada e **só pela interface do dono**. Agentes não criam exceções. A auditoria é
-  gravada antes; se ela falhar, a exceção não é aplicada (503 `EPIC_AUDIT_FAILED`).
+  motivo, auditada e **só pela interface do dono**. Agentes não criam exceções. A auditoria
+  recebe a decisão **pedida** antes (se falhar, nada é aplicado: 503 `EPIC_AUDIT_FAILED`) e, depois, **aplicada** ou o motivo de
+  não ter sido (dependência alterada no meio: 409). O registro "aplicada" é gravado junto com a exceção (`exceptionAudit`) e, se
+  a entrega falhar, a rotina `epics-sync` o entrega sem repetir. Excluir tarefa espera a decisão em andamento.
 - Os motivos exibidos estão em `DEPENDENCY_REASONS` (`constants.ts`). Dado ausente, antigo ou com erro mantém o bloqueio.
 
 ### Portão de início (`server/gate.ts`)
@@ -46,7 +48,8 @@ administrativas e **não** liberam.
 `assertTaskStartable(taskId)` recusa a raiz e a filha com dependência pendente (409 `TASK_BLOCKED`, com `blocks`). Lê
 **somente o banco local**, porque roda dentro da trava de vagas da central. É chamado antes de a mesa existir, nos dois únicos
 pontos que a criam (`startWorkbenchInCentral` e `openRefinementInCentral`), e na **reabertura** de mesa concluída (também
-quando a que esperou vaga é liberada). A conferência e a gravação ocorrem sob a trava dos vínculos (`withStartableTask`).
+quando a que esperou vaga é liberada). A conferência e a gravação ocorrem sob a trava dos vínculos (`withStartableTask`);
+na reabertura, essa gravação única já tira a mesa de "Concluída" e a põe em planejamento, e os efeitos na tarefa vêm depois.
 `launchTurn` e retomada recusam só a raiz: a filha com mesa em andamento segue, e uma dependência nova apenas avisa. A filha
 bloqueada ainda pode ser refinada pela página da tarefa.
 
@@ -63,6 +66,8 @@ percentual nem pode ser concluído.
 - Nos dois, remover a coluna é opcional e pede o destino dos cards que restarem. O quadro muda primeiro e a situação do épico
   por último: se um card chegar à coluna no meio, ela e a raiz ficam como estavam, o épico segue ativo e a ação pode ser
   repetida. A auditoria registra se a coluna saiu de fato.
+- Ao concluir, as filhas são conferidas de novo na trava dos vínculos, junto com a mudança da situação. Se uma tarefa pendente
+  entrou no épico no meio, ele segue ativo e volta para a coluna dele (recriada, se já tinha saído).
 - **Reabrir**: volta a ativo e recria a coluna, se ela foi removida.
 - Concluído ou arquivado, o épico não aceita mudanças nas filhas (409 `EPIC_NOT_ACTIVE`).
 
@@ -72,6 +77,11 @@ As duas são **retomáveis**: o pedido revisado fica em `epic_operations` com um
 e o resultado por item. Repetir o envio ou usar "Tentar novamente" continua de onde parou, sem duplicar tarefa nem issue. Cada
 item reserva o id da tarefa, e a issue criada leva esse id numa marca invisível (`<!-- opex-tarefa:<id> -->`): se a resposta do
 GitHub se perder, a issue é reconhecida pela marca, nunca pelo título. A marca não aparece na descrição da tarefa.
+
+Se alguém editar a descrição e a marca sumir, ela é lida da versão original no histórico de edições do GitHub
+(`github/server/issue-marks.ts`), e o texto da pessoa vale para a tarefa. Com a versão original apagada não dá para saber: a
+operação para (409 `GITHUB_ISSUE_UNCERTAIN`) sem criar outra issue, a rotina do GitHub não a importa, e a mensagem diz qual
+marca acrescentar à descrição para confirmar que a issue é ou não é daquele item.
 
 Importar uma issue (épico ou rotina do GitHub) passa pela mesma reserva por repositório e número (`modules/github.md`).
 
@@ -89,8 +99,8 @@ Importar uma issue (épico ou rotina do GitHub) passa pela mesma reserva por rep
 
 - Cada mutação grava o **estado desejado** em `task_relation_sync` e o envio roda após a resposta, aplicando só a diferença
   lida antes. A falha não desfaz a mudança no Opex: é repetida com espera crescente (1 a 60 min).
-- Rotina **`epics-sync`** (5 min, Integrações › Crons): reenvia falhas, compara os dois lados e consulta as entregas que faltam
-  comprovar. Não roda sozinha na prévia.
+- Rotina **`epics-sync`** (5 min, Integrações › Crons): reenvia falhas, compara os dois lados, consulta as entregas que faltam
+  comprovar e entrega à auditoria os registros de exceção pendentes. Não roda sozinha na prévia.
 - **Divergências** (relação que só existe no GitHub, que foi apagada lá, ou issue da raiz fechada/reaberta por lá) esperam
   decisão na página do épico: aplicar o Opex ou trazer do GitHub (`divergences.ts`). O Opex não apaga nem recria sozinho.
 - Fechar a issue da raiz no GitHub **não** conclui o épico, e `pushTaskToIssue` só envia o estado da raiz quando informado.

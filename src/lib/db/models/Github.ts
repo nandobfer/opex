@@ -51,6 +51,8 @@ export interface IGithubIssueLink {
     issueUpdatedAt: Date | null
     /** Importação em andamento: a issue já tem dono, mas a tarefa `taskId` ainda não foi gravada. `null` = vínculo pronto. */
     reservedAt?: Date | null
+    /** Quem está com a importação agora (muda a cada retomada): só ele conclui ou desfaz a reserva. */
+    reservedBy?: string | null
     /** De onde veio a última alteração sincronizada. */
     lastOrigin: "opex" | "github" | null
     createdAt: Date
@@ -69,6 +71,7 @@ const GithubIssueLinkSchema = new Schema<IGithubIssueLink>(
         notice: { type: String, default: null },
         issueUpdatedAt: { type: Date, default: null },
         reservedAt: { type: Date, default: null },
+        reservedBy: { type: String, default: null },
         lastOrigin: { type: String, default: null },
     },
     { collection: "github_issue_links", versionKey: false, timestamps: true },

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { Types } from "mongoose"
 import { dbConnect } from "@/lib/db"
 import { GithubIssueLink, type IGithubIssueLink } from "@/lib/db/models/Github"
@@ -70,6 +71,8 @@ export interface IssueReservation {
     taskId: string
     /** `mine`: importe agora; `pending`: outro importador está nela; `linked`: já tem tarefa. */
     status: "mine" | "pending" | "linked"
+    /** Identifica esta aquisição (`mine`): quem perde a reserva não mexe na de quem a assumiu. */
+    token: string
 }
 
 /**
@@ -79,29 +82,36 @@ export interface IssueReservation {
 export async function reserveIssueLink(input: Omit<NewIssueLink, "taskId" | "taskCode">): Promise<IssueReservation> {
     await dbConnect()
     const taskId = new Types.ObjectId().toHexString()
+    const token = randomUUID()
     const { state, stateReason, origin, ...fields } = input
     try {
-        await GithubIssueLink.create({ ...fields, taskId, taskCode: null, issueState: state, issueStateReason: stateReason, notice: null, issueUpdatedAt: input.issueUpdatedAt ?? null, lastOrigin: origin ?? "opex", reservedAt: new Date() })
-        return { taskId, status: "mine" }
+        await GithubIssueLink.create({ ...fields, taskId, taskCode: null, issueState: state, issueStateReason: stateReason, notice: null, issueUpdatedAt: input.issueUpdatedAt ?? null, lastOrigin: origin ?? "opex", reservedAt: new Date(), reservedBy: token })
+        return { taskId, status: "mine", token }
     } catch (error) {
         if ((error as { code?: number }).code !== 11000) throw error
     }
     const link = await findIssueLink(input.repo, input.number)
     // Desfeita entre a gravação recusada e a leitura: a próxima tentativa começa do zero.
-    if (!link) return { taskId: "", status: "pending" }
-    if (!link.reservedAt) return { taskId: link.taskId, status: "linked" }
-    if (!isStale(link.reservedAt)) return { taskId: link.taskId, status: "pending" }
-    const taken = await GithubIssueLink.updateOne({ repo: input.repo, number: input.number, reservedAt: link.reservedAt }, { $set: { reservedAt: new Date() } })
-    return { taskId: link.taskId, status: taken.matchedCount ? "mine" : "pending" }
+    if (!link) return { taskId: "", status: "pending", token }
+    if (!link.reservedAt) return { taskId: link.taskId, status: "linked", token }
+    if (!isStale(link.reservedAt)) return { taskId: link.taskId, status: "pending", token }
+    const taken = await GithubIssueLink.updateOne({ repo: input.repo, number: input.number, taskId: link.taskId, reservedAt: link.reservedAt }, { $set: { reservedAt: new Date(), reservedBy: token } })
+    return { taskId: link.taskId, status: taken.matchedCount ? "mine" : "pending", token }
 }
 
-export async function completeIssueReservation(repo: string, number: number, taskCode: string): Promise<void> {
-    await GithubIssueLink.updateOne({ repo, number }, { $set: { taskCode, reservedAt: null } })
+/** Renova a reserva imediatamente antes de gravar a tarefa. `false`: outro importador a assumiu. */
+export async function renewIssueReservation(repo: string, number: number, token: string): Promise<boolean> {
+    return (await GithubIssueLink.updateOne({ repo, number, reservedBy: token }, { $set: { reservedAt: new Date() } })).matchedCount > 0
 }
 
-/** Desfaz a reserva de uma importação que falhou sem criar a tarefa. */
-export async function releaseIssueReservation(repo: string, number: number, taskId: string): Promise<void> {
-    await GithubIssueLink.deleteOne({ repo, number, taskId, reservedAt: { $ne: null } })
+/** Conclui o vínculo. `false`: a reserva já não é desta aquisição. */
+export async function completeIssueReservation(repo: string, number: number, token: string, taskCode: string): Promise<boolean> {
+    return (await GithubIssueLink.updateOne({ repo, number, reservedBy: token }, { $set: { taskCode, reservedAt: null, reservedBy: null } })).matchedCount > 0
+}
+
+/** Desfaz a própria reserva quando a importação falha sem criar a tarefa. */
+export async function releaseIssueReservation(repo: string, number: number, token: string): Promise<void> {
+    await GithubIssueLink.deleteOne({ repo, number, reservedBy: token })
 }
 
 /** Issues do repositório cuja importação foi interrompida no meio. */

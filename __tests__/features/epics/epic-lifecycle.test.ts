@@ -89,7 +89,7 @@ import { reconcileEpic, runEpicsSync, syncEpic } from '@/features/epics/server/s
 import { importIssue } from '@/features/epics/server/import'
 import { discoverSubIssues } from '@/features/epics/server/sub-issues'
 import { applyTaskLinks } from '@/features/epics/server/task-links'
-import { reservedTaskOfIssue, toIssueLite } from '@/features/github/logic'
+import { issueTaskMarker, NO_TASK_MARKER, reservedTaskOfIssue, toIssueLite } from '@/features/github/logic'
 import { processIssue } from '@/features/github/server/sync'
 import { deleteTask, moveTask } from '@/features/tasks/server/service'
 
@@ -241,6 +241,54 @@ describe('criação do épico', () => {
     expect(tasks()).toHaveLength(3)
   })
 
+  /** A issue da "Segunda" nasce, mas a resposta se perde e a operação para. */
+  const lostIssue = async () => {
+    let posts = 0
+    mocks.github.loseResponseWhen(() => ++posts === 3)
+    expect((await createEpic()).status).toBe('failed')
+    mocks.github.loseResponseWhen(null)
+    const issue = [...mocks.github.issues.values()].find((item) => item.title === 'Segunda')!
+    return { number: issue.number, key: `${REPO}#${issue.number}`, taskId: reservedTaskOfIssue(issue.body)! }
+  }
+
+  it('descrição editada na issue antes da retomada: ela é reconhecida pelo histórico e o texto da pessoa vale', async () => {
+    const { number, key, taskId } = await lostIssue()
+    mocks.github.editBody(key, 'Texto da pessoa')
+    expect(await syncIssue(number)).toEqual({ created: 0, linked: 0, updated: 0 })
+    const resumed = await resumeOperation('op-create-1', { wait: true })
+    await settle()
+    expect(resumed.status).toBe('done')
+    expect(mocks.github.issues.size).toBe(3)
+    expect(mocks.models.link!.docs.find((doc) => doc.number === number)).toMatchObject({ taskId })
+    expect(tasks().find((doc) => String(doc._id) === taskId)).toMatchObject({ description: 'Texto da pessoa' })
+  })
+
+  it('sem a versão original no histórico, não cria outra issue até a pessoa dizer se aquela é a do item', async () => {
+    const { number, key, taskId } = await lostIssue()
+    mocks.github.editBody(key, 'Texto da pessoa', { erase: true })
+    expect((await syncIssue(number)).created).toBe(0)
+    const stuck = await resumeOperation('op-create-1', { wait: true })
+    expect(stuck.status).toBe('failed')
+    expect(JSON.stringify(stuck.items)).toContain(`#${number}`)
+    expect(mocks.github.issues.size).toBe(3)
+
+    mocks.github.editBody(key, `Texto da pessoa\n\n${issueTaskMarker(taskId)}`)
+    expect((await resumeOperation('op-create-1', { wait: true })).status).toBe('done')
+    await settle()
+    expect(mocks.github.issues.size).toBe(3)
+    expect(tasks()).toHaveLength(3)
+  })
+
+  it('a pessoa diz que a issue não é do item: ela é importada à parte e a operação segue com uma nova', async () => {
+    const { number, key, taskId } = await lostIssue()
+    mocks.github.editBody(key, `Outra coisa\n\n${NO_TASK_MARKER}`, { erase: true })
+    expect((await syncIssue(number)).created).toBe(1)
+    expect((await resumeOperation('op-create-1', { wait: true })).status).toBe('done')
+    await settle()
+    expect(mocks.github.issues.size).toBe(4)
+    expect(mocks.models.link!.docs.find((doc) => doc.taskId === taskId)!.number).not.toBe(number)
+  })
+
   it('homônima importada pela rotina não é adotada no lugar da entrega', async () => {
     let posts = 0
     mocks.github.failWhen((path) => path === `/repos/${REPO}/issues` && ++posts === 3)
@@ -303,8 +351,10 @@ describe('importação de issues', () => {
   it('queda entre a tarefa e o vínculo: a próxima leitura conclui, sem uma segunda tarefa', async () => {
     mocks.github.addIssue(REPO, 30, { title: 'Só no GitHub' })
     const update = mocks.models.link!.updateOne
-    mocks.models.link!.updateOne = async () => {
-      throw new Error('queda')
+    // A renovação da reserva passa; só a conclusão do vínculo falha.
+    mocks.models.link!.updateOne = async (...args) => {
+      if ((args[1] as { $set?: { reservedAt?: unknown } }).$set?.reservedAt === null) throw new Error('queda')
+      return update(...args)
     }
     await expect(syncIssue(30)).rejects.toThrow('queda')
     mocks.models.link!.updateOne = update
@@ -314,6 +364,57 @@ describe('importação de issues', () => {
     await settle()
     expect(tasks()).toHaveLength(1)
     expect(linkOf(30)[0]).toMatchObject({ taskCode: tasks()[0]!.code, reservedAt: null })
+  })
+
+  const importHere = () => importIssue({ repo: REPO, number: 30 }, { openColumnId: 'backlog' }, ACTOR)
+
+  it('importação lenta que falha não apaga a reserva de quem a assumiu', async () => {
+    mocks.github.addIssue(REPO, 30, { title: 'Só no GitHub' })
+    const { create } = mocks.models.task!
+    let finish = () => {}
+    const paused = new Promise<void>((resolve) => (finish = resolve))
+    let second: ReturnType<typeof importHere> | null = null
+    try {
+      mocks.models.task!.create = async () => {
+        // A primeira passou do prazo: a segunda assume a reserva e para no meio da gravação.
+        linkOf(30)[0]!.reservedAt = new Date(0)
+        await new Promise<void>((reached) => {
+          mocks.models.task!.create = async (doc) => {
+            reached()
+            await paused
+            return create(doc)
+          }
+          second = importHere()
+        })
+        throw new Error('queda')
+      }
+      await expect(syncIssue(30)).rejects.toThrow('queda')
+      expect(linkOf(30)).toHaveLength(1)
+      expect((await syncIssue(30)).created).toBe(0)
+      finish()
+      expect(await second!).toMatchObject({ created: true })
+    } finally {
+      mocks.models.task!.create = create
+    }
+    await settle()
+    expect(tasks()).toHaveLength(1)
+    expect(linkOf(30)[0]).toMatchObject({ taskId: String(tasks()[0]!._id), reservedAt: null, reservedBy: null })
+  })
+
+  it('importação lenta que volta depois de outra concluir não grava a tarefa de novo', async () => {
+    mocks.github.addIssue(REPO, 30, { title: 'Só no GitHub' })
+    const link = mocks.models.link!
+    const { updateOne } = link
+    link.updateOne = async (...args) => {
+      link.updateOne = updateOne
+      linkOf(30)[0]!.reservedAt = new Date(0)
+      expect((await importHere()).created).toBe(true)
+      return updateOne(...args)
+    }
+    expect((await syncIssue(30)).created).toBe(0)
+    await settle()
+    expect(tasks()).toHaveLength(1)
+    expect(linkOf(30)[0]).toMatchObject({ taskId: String(tasks()[0]!._id), reservedAt: null })
   })
 })
 
@@ -382,6 +483,30 @@ describe('ciclo de vida', () => {
     expect(byCode('APP-70').columnId).toBe('backlog')
     expect(mocks.github.issues.get(`${REPO}#${issue!.number}`)!.state).toBe('CLOSED')
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ situacao: 'concluído', colunaRemovida: true }) }))
+  })
+
+  it('tarefa pendente vinculada durante a conclusão: o épico segue ativo, na coluna dele', async () => {
+    const epicId = (await createEpic()).epicTaskId!
+    for (const child of (await getEpic(epicId)).children) await moveTask(child.task.id, { targetColumn: 'done' }, ACTOR)
+    const column = mocks.models.column!
+    const remove = column.deleteOne
+    column.deleteOne = async (filter) => {
+      column.deleteOne = remove
+      const removed = await remove(filter)
+      await linkChildren(epicId, [await seedTask('APP-71')], ACTOR)
+      return removed
+    }
+    await expect(concludeEpic(epicId, { removeColumn: true }, ACTOR)).rejects.toMatchObject({ code: 'EPIC_NOT_COMPLETE' })
+    await settle()
+    const epic = await getEpic(epicId)
+    expect(epic).toMatchObject({ status: 'active', progress: { total: 3, concluded: 2 } })
+    expect(column.docs.some((item) => item.key === epic.columnKey)).toBe(true)
+    expect(byCode(epic.code).columnId).toBe(epic.columnKey)
+    expect(mocks.github.issues.get(`${REPO}#${epic.issue!.number}`)!.state).toBe('OPEN')
+
+    await moveTask(idOf('APP-71'), { targetColumn: 'done' }, ACTOR)
+    expect(await concludeEpic(epicId, { removeColumn: true }, ACTOR)).toMatchObject({ status: 'concluded' })
+    await expect(linkChildren(epicId, [await seedTask('APP-72')], ACTOR)).rejects.toMatchObject({ code: 'EPIC_NOT_ACTIVE' })
   })
 
   it('só conclui com todas as filhas concluídas; a coluna sai e as filhas mantêm o vínculo', async () => {

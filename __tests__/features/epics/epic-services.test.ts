@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   models: {} as Record<string, MemoryModel>,
   pending: [] as Promise<unknown>[],
   audit: vi.fn(),
-  auditStrict: vi.fn<(entry: { antes: { excecao: string | null }; depois: { excecao: string | null } }) => Promise<void>>(async () => undefined),
+  auditStrict: vi.fn<(entry: { id?: string; antes: { excecao: string | null }; depois: { excecao: string | null; situacao: string } }) => Promise<void>>(async () => undefined),
   publish: vi.fn(),
   tasksUpdated: vi.fn(),
   queue: vi.fn(),
@@ -50,7 +50,7 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 
 import { Epic, EpicLock, TaskDelivery, TaskDependency, TaskRelationSync } from '@/lib/db/models/Epic'
 import { linkChildren, reorderChildren, unlinkChildren } from '@/features/epics/server/children'
-import { getTaskDependencies, releaseDeletedTask, setDependencyException } from '@/features/epics/server/dependencies'
+import { deliverPendingExceptionAudits, getTaskDependencies, releaseDeletedTask, setDependencyException } from '@/features/epics/server/dependencies'
 import { recordWorkbenchMerge, refreshDeliveries } from '@/features/epics/server/deliveries'
 import { assertTaskStartable, withStartableTask } from '@/features/epics/server/gate'
 import { pushRelations } from '@/features/epics/server/relation-sync'
@@ -250,6 +250,7 @@ describe('troca de dependências durante um início', () => {
 
 describe('exceção manual e auditoria', () => {
   const owner = { id: ACTOR, name: 'Dono' }
+  const dependencies = TaskDependency as unknown as MemoryModel
   const seed = async () => {
     const root = await epic('APP-1')
     const [first, child] = [await task('APP-2', { epicId: root }), await task('APP-3', { epicId: root })]
@@ -259,6 +260,8 @@ describe('exceção manual e auditoria', () => {
     return { child, dependency: (await getTaskDependencies(child)).blockers[0]!.id }
   }
 
+  const outcomes = () => mocks.auditStrict.mock.calls.map(([entry]) => entry.depois.situacao)
+
   it('sem o registro da decisão, a filha continua bloqueada e a fila não acorda', async () => {
     const { child, dependency } = await seed()
     mocks.auditStrict.mockRejectedValueOnce(new Error('banco fora'))
@@ -267,7 +270,7 @@ describe('exceção manual e auditoria', () => {
     expect(mocks.queue).not.toHaveBeenCalled()
   })
 
-  it('a falha ao gravar a exceção fica registrada como decisão não aplicada', async () => {
+  it('a falha ao gravar a exceção não deixa registro de decisão aplicada', async () => {
     const { child, dependency } = await seed()
     const update = TaskDependency.updateOne
     TaskDependency.updateOne = (async () => {
@@ -278,18 +281,71 @@ describe('exceção manual e auditoria', () => {
     } finally {
       TaskDependency.updateOne = update
     }
-    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ entidadeId: child, depois: expect.objectContaining({ excecao: null, motivo: expect.stringContaining('não foi aplicada') }) }))
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ entidadeId: child, depois: expect.objectContaining({ situacao: expect.stringContaining('sem confirmação') }) }))
+    expect(outcomes()).toEqual(['pedida'])
     await expect(assertTaskStartable(child)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
   })
 
   it('decisões simultâneas são registradas uma por vez, na ordem em que valem', async () => {
     const { child, dependency } = await seed()
     await Promise.all([setDependencyException(child, dependency, 'Primeiro motivo', owner), setDependencyException(child, dependency, 'Segundo motivo', owner)])
-    const [one, two] = mocks.auditStrict.mock.calls.map(([entry]) => entry)
+    expect(outcomes()).toEqual(['pedida', 'aplicada', 'pedida', 'aplicada'])
+    const [one, two] = mocks.auditStrict.mock.calls.map(([entry]) => entry).filter((entry) => entry.depois.situacao === 'aplicada')
     expect(one!.antes.excecao).toBeNull()
     expect(two!.antes.excecao).toBe(one!.depois.excecao)
     const current = (await getTaskDependencies(child)).blockers[0]!
     expect(`${current.label}: ${current.exception!.reason}`).toBe(two!.depois.excecao)
+  })
+
+  it('dependência apagada durante a decisão: recusa, e a trilha diz que não foi aplicada', async () => {
+    const { child, dependency } = await seed()
+    mocks.auditStrict.mockImplementationOnce(async () => {
+      dependencies.docs.length = 0
+    })
+    await expect(setDependencyException(child, dependency, 'Entregue por fora', owner)).rejects.toMatchObject({ status: 409 })
+    expect(outcomes()).toEqual(['pedida'])
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ situacao: expect.stringContaining('não aplicada') }) }))
+    expect(mocks.queue).not.toHaveBeenCalled()
+  })
+
+  it('excluir a bloqueadora espera a decisão em andamento', async () => {
+    const { child, dependency } = await seed()
+    const first = String(dependencies.docs[0]!.blockerTaskId)
+    let release: Promise<void> | null = null
+    mocks.auditStrict.mockImplementationOnce(async () => {
+      release = releaseDeletedTask(taskDoc(first) as never)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(dependencies.docs[0]!.blockerTaskId).toBe(first)
+    })
+    await setDependencyException(child, dependency, 'Entregue por fora', owner)
+    await release
+    await settle()
+    expect(outcomes()).toEqual(['pedida', 'aplicada'])
+    expect(dependencies.docs[0]).toMatchObject({ blockerKey: 'issue:o/app#2', exception: { reason: 'Entregue por fora' } })
+  })
+
+  it('o registro final que falhou é entregue depois pela rotina, com o mesmo id', async () => {
+    const { child, dependency } = await seed()
+    mocks.auditStrict.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('banco fora'))
+    await setDependencyException(child, dependency, 'Entregue por fora', owner)
+    await expect(assertTaskStartable(child)).resolves.toBeUndefined()
+    // Já gravado numa entrega cuja resposta se perdeu: a chave repetida conta como entregue.
+    mocks.auditStrict.mockRejectedValueOnce(Object.assign(new Error('E11000'), { code: 11000 }))
+    expect(await deliverPendingExceptionAudits()).toBe(1)
+    expect(await deliverPendingExceptionAudits()).toBe(0)
+    const [first, second] = mocks.auditStrict.mock.calls.map(([entry]) => entry).filter((entry) => entry.depois.situacao === 'aplicada')
+    expect(first!.id).toBeTruthy()
+    expect(second!.id).toBe(first!.id)
+  })
+
+  it('remover a dependência entrega antes o registro pendente dela', async () => {
+    const { child, dependency } = await seed()
+    mocks.auditStrict.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('banco fora'))
+    await setDependencyException(child, dependency, 'Entregue por fora', owner)
+    await applyTaskLinks(child, { blockers: [] }, ACTOR)
+    await settle()
+    expect(outcomes()).toEqual(['pedida', 'aplicada', 'aplicada'])
+    expect(dependencies.docs).toHaveLength(0)
   })
 })
 
@@ -444,6 +500,15 @@ describe('criação e exclusão de tarefa', () => {
     await links.rollback()
     expect((TaskDependency as unknown as MemoryModel).docs).toHaveLength(0)
     await settle()
+  })
+
+  it('épico concluído entre a conferência e a gravação: a tarefa nova não entra nele', async () => {
+    const root = await epic('APP-1')
+    const links = await prepareNewTaskLinks('e'.repeat(24), { epicId: root, blockers: [] }, ACTOR)
+    ;(Epic as unknown as MemoryModel).docs[0]!.status = 'concluded'
+    const create = vi.fn(async () => null as never)
+    await expect(links.save(create)).rejects.toMatchObject({ code: 'EPIC_NOT_ACTIVE' })
+    expect(create).not.toHaveBeenCalled()
   })
 
   it('excluir a bloqueadora não libera a dependente: passa a esperar pela issue', async () => {

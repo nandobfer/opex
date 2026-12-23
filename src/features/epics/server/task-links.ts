@@ -21,6 +21,8 @@ const NEW_TASK_LABEL = "A nova tarefa"
 export interface NewTaskLinks {
     epicId: string | null
     epicOrder: number
+    /** Grava a tarefa na trava dos vínculos, com o épico ainda ativo. */
+    save: <T>(create: () => Promise<T>) => Promise<T>
     rollback: () => Promise<void>
     commit: () => Promise<void>
 }
@@ -54,9 +56,16 @@ export async function prepareNewTaskLinks(id: string, input: { epicId: string | 
     return {
         epicId: input.epicId,
         epicOrder,
-        rollback: async () => {
-            await TaskDependency.deleteMany({ taskId: id })
-        },
+        save: (create) =>
+            withLinksLock(async () => {
+                if (input.epicId) await loadActiveEpic(input.epicId)
+                return create()
+            }),
+        rollback: () =>
+            withLinksLock(async () => {
+                // O mesmo id pode ter sido gravado por outra tentativa: as dependências já são da tarefa dela.
+                if (!(await DevTask.exists({ _id: id }))) await TaskDependency.deleteMany({ taskId: id })
+            }),
         commit: async () => {
             const task = await DevTask.findById(id).select({ code: 1 }).lean()
             if (!task) return

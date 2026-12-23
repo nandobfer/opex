@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   reserveIssueLink: vi.fn(),
   completeIssueReservation: vi.fn(),
   releaseIssueReservation: vi.fn(),
+  renewIssueReservation: vi.fn(),
+  deleteTask: vi.fn(),
   abandonedReservations: vi.fn(),
   githubRequest: vi.fn(),
   githubRequestFull: vi.fn(),
@@ -20,8 +22,8 @@ vi.mock('@/lib/db', () => ({ dbConnect: vi.fn() }))
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: vi.fn(async () => ({ token: 't' })) }))
 vi.mock('@/lib/integrations/server', () => ({ integrationDebug: () => ({ request: vi.fn(), response: vi.fn(), error: vi.fn(), warn: vi.fn() }) }))
 vi.mock('@/features/github/client', () => ({ githubPaginate: vi.fn(), githubRequest: mocks.githubRequest, githubRequestFull: mocks.githubRequestFull }))
-vi.mock('@/features/tasks/server/service', () => ({ createTaskFromIssue: mocks.createTaskFromIssue }))
-vi.mock('@/features/github/server/issue-links', () => ({ findIssueLink: mocks.findIssueLink, createIssueLink: mocks.createIssueLink, reserveIssueLink: mocks.reserveIssueLink, completeIssueReservation: mocks.completeIssueReservation, releaseIssueReservation: mocks.releaseIssueReservation, abandonedReservations: mocks.abandonedReservations, updateIssueState: mocks.updateIssueState }))
+vi.mock('@/features/tasks/server/service', () => ({ createTaskFromIssue: mocks.createTaskFromIssue, deleteTask: mocks.deleteTask }))
+vi.mock('@/features/github/server/issue-links', () => ({ findIssueLink: mocks.findIssueLink, createIssueLink: mocks.createIssueLink, reserveIssueLink: mocks.reserveIssueLink, completeIssueReservation: mocks.completeIssueReservation, releaseIssueReservation: mocks.releaseIssueReservation, renewIssueReservation: mocks.renewIssueReservation, abandonedReservations: mocks.abandonedReservations, updateIssueState: mocks.updateIssueState }))
 vi.mock('@/features/github/server/mappings', () => ({ getMapping: vi.fn(async () => mapping) }))
 vi.mock('@/features/github/server/task-sync', () => ({ reconcileTaskIssue: mocks.reconcileTaskIssue }))
 vi.mock('@/features/github/server/events', () => ({ publishGithubUpdated: mocks.publishGithubUpdated }))
@@ -71,7 +73,9 @@ const result = () => ({ created: 0, linked: 0, updated: 0 })
 beforeEach(() => {
   vi.clearAllMocks()
   for (const model of Object.values(mocks.models)) model.docs.length = 0
-  mocks.reserveIssueLink.mockResolvedValue({ taskId: 't9', status: 'mine' })
+  mocks.reserveIssueLink.mockResolvedValue({ taskId: 't9', status: 'mine', token: 'k1' })
+  mocks.renewIssueReservation.mockResolvedValue(true)
+  mocks.completeIssueReservation.mockResolvedValue(true)
 })
 
 describe('processIssue', () => {
@@ -97,7 +101,7 @@ describe('processIssue', () => {
 
     expect(mocks.reserveIssueLink).toHaveBeenCalledWith(expect.objectContaining({ repo: 'o/app', number: 7, origin: 'github', issueUpdatedAt: new Date('2026-10-05T10:00:00Z') }))
     expect(mocks.createTaskFromIssue).toHaveBeenCalledWith(expect.objectContaining({ title: 'Bug', description: 'Corpo da issue', columnId: 'todo' }), { id: 't9' })
-    expect(mocks.completeIssueReservation).toHaveBeenCalledWith('o/app', 7, 'APP-9')
+    expect(mocks.completeIssueReservation).toHaveBeenCalledWith('o/app', 7, 'k1', 'APP-9')
     expect(out.created).toBe(1)
   })
 
@@ -117,7 +121,26 @@ describe('processIssue', () => {
     mocks.createTaskFromIssue.mockRejectedValue(new Error('coluna inválida'))
 
     await expect(processIssue(project, issue(), mapping, result())).rejects.toThrow('coluna inválida')
-    expect(mocks.releaseIssueReservation).toHaveBeenCalledWith('o/app', 7, 't9')
+    expect(mocks.releaseIssueReservation).toHaveBeenCalledWith('o/app', 7, 'k1')
+  })
+
+  it('reserva assumida por outro importador antes da gravação: não cria a tarefa', async () => {
+    mocks.findIssueLink.mockResolvedValue(null)
+    mocks.renewIssueReservation.mockResolvedValue(false)
+    const out = result()
+    await processIssue(project, issue(), mapping, out)
+    expect(mocks.createTaskFromIssue).not.toHaveBeenCalled()
+    expect(out.created).toBe(0)
+  })
+
+  it('a issue ficou com outra tarefa durante a gravação: a repetida é desfeita', async () => {
+    mocks.findIssueLink.mockResolvedValueOnce(null).mockResolvedValue({ taskId: 't8', reservedAt: null })
+    mocks.createTaskFromIssue.mockResolvedValue({ id: 't9', code: 'APP-9' })
+    mocks.completeIssueReservation.mockResolvedValue(false)
+    const out = result()
+    await processIssue(project, issue(), mapping, out)
+    expect(mocks.deleteTask).toHaveBeenCalledWith('t9', 'system')
+    expect(out.created).toBe(0)
   })
 
   it('issue citada por uma tarefa existente: só vincula', async () => {
@@ -153,7 +176,7 @@ describe('importação interrompida (OPE-272)', () => {
     mocks.createTaskFromIssue.mockResolvedValue({ id: 't9', code: 'OPE-9' })
 
     expect(await syncGithubIssues()).toContain('1 tarefa(s) nova(s)')
-    expect(mocks.completeIssueReservation).toHaveBeenCalledWith('o/app', 7, 'OPE-9')
+    expect(mocks.completeIssueReservation).toHaveBeenCalledWith('o/app', 7, 'k1', 'OPE-9')
     expect(mocks.models.project.docs.find((doc) => String(doc._id) === String(_id))).toMatchObject({ etag: 'novo', lastSync: { ok: true } })
   })
 })

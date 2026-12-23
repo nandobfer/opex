@@ -123,8 +123,8 @@ function metricEvent(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId"
     void import("@/features/agent-metrics/server/record").then(({ recordWorkbenchEvent }) => recordWorkbenchEvent(doc, type, data, at)).catch(() => undefined)
 }
 
-async function update(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, set: Record<string, unknown>, extra: Record<string, unknown> = {}, filter: Record<string, unknown> = {}): Promise<boolean> {
-    const result = await AgenticWorkbench.updateOne({ _id: doc._id, ...filter }, { $set: set, ...extra })
+async function update(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, set: Record<string, unknown>, extra: Record<string, unknown> = {}, filter: Record<string, unknown> = {}, guard: (write: () => Promise<{ modifiedCount: number }>) => Promise<{ modifiedCount: number }> = (write) => write()): Promise<boolean> {
+    const result = await guard(async () => AgenticWorkbench.updateOne({ _id: doc._id, ...filter }, { $set: set, ...extra }))
     // Gravação condicional que não casou (OPE-266: reserva do turno perdida): nada mudou, sem efeitos.
     if (Object.keys(filter).length && result.modifiedCount !== 1) return false
     // Observações do Agente Opex (OPE-194): etapa nova ou execução que falhou/foi interrompida. O fato fica
@@ -375,7 +375,7 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
         }
         const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ centralId: doc.centralId, pendingTurn: { $ne: null }, _id: { $ne: doc._id } })])
         if (!othersWaiting && occupied < config.maxConcurrent) {
-            await launchTurn(flags.reopen ? await applyReopen(loaded) : loaded, turn, options)
+            await launchTurn(loaded, turn, { ...options, reopen: flags.reopen })
             return true
         }
         const pendingTurn: IPendingTurn = {
@@ -432,17 +432,18 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
     }
     // Reabertura que esperou vaga: a tarefa pode ter ganhado uma dependência no caminho (OPE-272). Ela sai da espera, para
     // não segurar as outras mesas, e o pedido fica registrado na mesa.
-    const blocked = pending.action === "reopen" ? await startRefusal(doc.taskId) : null
-    if (blocked) {
+    const reopening = pending.action === "reopen"
+    const dropBlocked = async (reason: string): Promise<"dropped"> => {
         await update(doc, { pendingTurn: null })
         await prepareHub(id)
-        publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `Reabertura cancelada. ${blocked}. Reabra a mesa quando a tarefa estiver liberada.${pending.feedback ? ` Pedido: ${pending.feedback}` : ""}` })
-        centralLogger(doc.centralId, doc.taskCode).warn("Reabertura descartada: tarefa bloqueada", { workbenchId: id, motivo: blocked })
+        publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `Reabertura cancelada. ${reason}. Reabra a mesa quando a tarefa estiver liberada.${pending.feedback ? ` Pedido: ${pending.feedback}` : ""}` })
+        centralLogger(doc.centralId, doc.taskCode).warn("Reabertura descartada: tarefa bloqueada", { workbenchId: id, motivo: reason })
         return "dropped"
     }
+    const blocked = reopening ? await startRefusal(doc.taskId) : null
+    if (blocked) return dropBlocked(blocked)
     await assertAgenticReady(loaded.config)
     await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { pendingTurn: null } })
-    let reopened = false
     try {
         // Voltar a refinar (OPE-137) não é um turno da mesa: com a vaga, a mesa entra em "Refinando".
         if (pending.action === "continue-refinement" || pending.action === "restart-refinement") {
@@ -456,20 +457,21 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
             centralLogger(doc.centralId, doc.taskCode).info("Vaga liberada: Gerar a prévia", { workbenchId: id })
             return "started"
         }
-        const ready = pending.reopen ? await applyReopen(loaded) : loaded
-        reopened = Boolean(pending.reopen)
         await launchTurn(
-            ready,
+            loaded,
             { stage: asStage(pending.stage), text: pending.text, ...(pending.fileIds?.length ? { fileIds: pending.fileIds } : {}) },
             {
                 ...(pending.userText ? { userText: pending.userText } : {}),
                 ...(pending.feedback !== null ? { feedback: pending.feedback } : {}),
                 ...(pending.extraSet ? { extraSet: pending.extraSet } : {}),
+                ...(reopening ? { reopen: true } : {}),
             },
         )
     } catch (error) {
-        // Mantém o lugar na fila (mesmo `queuedAt`) e a reabertura não repete os efeitos já aplicados.
-        await AgenticWorkbench.updateOne({ _id: doc._id, pendingTurn: null }, { $set: { pendingTurn: { ...pending, reopen: pending.reopen && !reopened } } })
+        // O bloqueio entrou entre a conferência acima e a gravação do turno.
+        if (reopening && error instanceof DomainError && error.code === EPIC_ERROR.taskBlocked) return dropBlocked(error.message)
+        // Mantém o lugar na fila (mesmo `queuedAt`): o turno não começou e nada da reabertura foi aplicado.
+        await AgenticWorkbench.updateOne({ _id: doc._id, pendingTurn: null }, { $set: { pendingTurn: pending } })
         throw error
     }
     centralLogger(doc.centralId, doc.taskCode).info(`Vaga liberada: ${PENDING_TURN_LABELS[pending.action as PendingTurnAction] ?? pending.action}`, { workbenchId: id })
@@ -915,6 +917,11 @@ interface LaunchOptions {
      * gravar `runState: running` com esse filtro inicia o turno; o outro recebe 409 WORKBENCH_BUSY.
      */
     claim?: Record<string, unknown>
+    /**
+     * Reabertura de mesa concluída (OPE-272): a gravação que tira a mesa de "Concluída" confere as dependências sob a
+     * trava dos vínculos. Recusada, nada muda; os efeitos na tarefa vêm depois dela.
+     */
+    reopen?: boolean
 }
 
 /**
@@ -973,7 +980,11 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
     }
     await prepareHub(id)
     const shown = turn.attach ? [] : await fileDtosFor(turn.fileIds)
-    if (options.userText || shown.length) publishWorkbenchEvent(id, { type: "user", text: options.userText ?? "Arquivos anexados", ...(shown.length ? { files: shown } : {}) })
+    const announce = () => {
+        if (options.userText || shown.length) publishWorkbenchEvent(id, { type: "user", text: options.userText ?? "Arquivos anexados", ...(shown.length ? { files: shown } : {}) })
+    }
+    // A reabertura ainda pode ser recusada na gravação: o texto só entra na mesa depois dela.
+    if (!options.reopen) announce()
     const controller = new AbortController()
     const chainStartedAt = new Date()
     const set: Record<string, unknown> = {
@@ -987,7 +998,10 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         ...(options.feedback !== undefined ? { pendingFeedback: options.feedback } : {}),
         ...options.extraSet,
         ...(claimId ? { turnClaim: null } : {}),
+        // Reabrir dispensa a pergunta sobre os forks em aberto (eles seguem utilizáveis).
+        ...(options.reopen ? { pr: null, completedAt: null, previewBackup: null, forksDonePrompt: null, manualCompletion: null } : {}),
     }
+    const pastPr = options.reopen && loaded.doc.pr ? { $push: { pastPrs: loaded.doc.pr } } : {}
     const begin = async (): Promise<void> => {
         if (claimId) {
             // Turno reservado (OPE-266): nunca sobrescreve um turno já ativo neste processo (o de quem tomou a reserva).
@@ -1000,7 +1014,7 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         try {
             // Com reserva, a transição inteira (etapa, estado, SHAs) é uma única gravação condicionada a ela, que também a
             // consome (OPE-266): se falhar, nada mudou e a mesa segue em `merging_pr` + `failed`, elegível à reconferência.
-            started = await update(loaded.doc, set, {}, claimId ? { "turnClaim.id": claimId } : {})
+            started = await update(loaded.doc, set, pastPr, claimId ? { "turnClaim.id": claimId } : {}, options.reopen ? (write) => withStartableTask(loaded.doc.taskId, write) : undefined)
         } catch (error) {
             clearWorkbenchActive(id, controller)
             if (claimId) await releaseTurnClaim(loaded.doc, claimId)
@@ -1016,6 +1030,10 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
     // reserva vencida nunca faz a dona atual desistir (ela entra depois que a vencida perde a condição e sai do hub).
     if (claimId) await serializeTurnStart(id, begin)
     else await begin()
+    if (options.reopen) {
+        announce()
+        await afterReopen(id, loaded)
+    }
     // Saíu do refinamento para o planejamento (OPE-137): a conversa do Agente Refinador não é mais retomada.
     if (isRefinementStage(asStage(loaded.doc.stage)) && turn.stage === "planning") {
         await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { refinementPending: null } })
@@ -2746,17 +2764,15 @@ export async function reopen(id: string, feedback: string, fileIds?: string[]): 
     return getWorkbench(id)
 }
 
-/** Efeitos da reabertura de uma mesa concluída (rodam imediatamente antes do turno de planejamento). */
-async function applyReopen(loaded: Loaded): Promise<Loaded> {
-    const id = String(loaded.doc._id)
-    const pastPr = loaded.doc.pr ? { $push: { pastPrs: loaded.doc.pr } } : {}
-    // Reabrir dispensa a pergunta sobre os forks em aberto (eles seguem utilizáveis).
-    // Portão dos épicos (OPE-272): conferência e reabertura sob a mesma trava, como na abertura da mesa.
-    await withStartableTask(loaded.doc.taskId, () => AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { pr: null, completedAt: null, previewBackup: null, forksDonePrompt: null, manualCompletion: null }, ...pastPr }))
+/** Registro e efeitos da reabertura, com a mesa já em planejamento: uma falha aqui não segura o turno. */
+async function afterReopen(id: string, loaded: Loaded): Promise<void> {
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, reaberta: true } })
     metricEvent(loaded.doc, METRIC_EVENT.reopened)
-    await applyReopenEffects(id, loaded)
-    return { ...loaded, doc: { ...loaded.doc, pr: null } }
+    try {
+        await applyReopenEffects(id, loaded)
+    } catch (error) {
+        centralLogger(loaded.doc.centralId, loaded.doc.taskCode).warn("Falha nos efeitos da reabertura", { workbenchId: id, error: errorText(error) })
+    }
 }
 
 // ---------------------------------------------------------------------------

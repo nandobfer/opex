@@ -106,6 +106,8 @@ export async function linkChildren(epicId: string, taskIds: readonly string[], a
     await (options.allowInactive ? loadEpic(epicId) : loadActiveEpic(epicId))
     const ids = [...new Set(taskIds)]
     const { changes, skipped } = await withLinksLock(async () => {
+        // De novo na trava: a conclusão do épico confere as filhas e muda a situação nela.
+        if (!options.allowInactive) await loadActiveEpic(epicId)
         const tasks = new Map((await DevTask.find({ _id: { $in: ids } }).lean()).map((task) => [String(task._id), task as LeanTask]))
         const missing = ids.filter((id) => !tasks.has(id))
         if (missing.length) throw new DomainError(400, "Uma das tarefas não existe mais", EPIC_ERROR.childInvalid)
@@ -134,6 +136,7 @@ export async function linkChildren(epicId: string, taskIds: readonly string[], a
 export async function unlinkChildren(epicId: string, taskIds: readonly string[], actorId: string): Promise<{ unlinked: string[] }> {
     await loadActiveEpic(epicId)
     const changes = await withLinksLock(async () => {
+        await loadActiveEpic(epicId)
         const tasks = (await DevTask.find({ _id: { $in: [...new Set(taskIds)] }, epicId }).lean()) as LeanTask[]
         for (const task of tasks) await writeMembership(String(task._id), null, 0)
         return tasks.map((task): MembershipChange => ({ task, from: epicId, to: null }))

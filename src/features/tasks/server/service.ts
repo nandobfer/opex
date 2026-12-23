@@ -449,7 +449,7 @@ export async function createTask(input: CreateTaskInput, options: CreateTaskOpti
     const links = input.epicId || input.blockers?.length ? await (await taskLinks()).prepareNewTaskLinks(id, { epicId: input.epicId ?? null, blockers: input.blockers ?? [] }, options.actorId) : null
     const code = await nextProjectCode(project)
     const order = options.order ?? (await endOrder(input.columnId))
-    const task = await DevTask.create({
+    const save = () => DevTask.create({
         _id: id,
         kind: options.epicRoot ? "epic" : "task",
         epicId: links?.epicId ?? null,
@@ -469,7 +469,8 @@ export async function createTask(input: CreateTaskInput, options: CreateTaskOpti
         tags: options.tags ?? [],
         tagsSourceHash: options.tags ? taskTagsSourceHash({ title: input.title, description: input.description?.trim() || null }) : null,
         estimate: options.estimate ? { ...options.estimate, generatedAt: new Date() } : null,
-    }).catch(async (error: unknown) => {
+    })
+    const task = await (links ? links.save(save) : save()).catch(async (error: unknown) => {
         await links?.rollback()
         throw error
     })
