@@ -7,6 +7,7 @@ import { integrationDebug } from "@/lib/integrations/server"
 import { createTaskFromIssue } from "@/features/tasks/server/service"
 import { githubPaginate, githubRequestFull } from "../client"
 import { columnForIssueState, mapPriority, issueTaskType, mapTaskType, mentionsIssue, taskDescriptionFromIssue, toIssueLite, type GithubIssueLite } from "../logic"
+import type { TaskDto } from "@/features/tasks/types"
 import type { GithubMappingDto } from "../types"
 import { errorMessage } from "./errors"
 import { createIssueLink, findIssueLink, updateIssueState } from "./issue-links"
@@ -46,7 +47,8 @@ export async function processIssue(project: ProjectDoc, issue: GithubIssueLite, 
         return
     }
 
-    const tasks = await DevTask.find({ projectId: String(project._id) })
+    // A tarefa principal de um épico cita as issues de todas as filhas no índice: ela nunca captura o vínculo de uma delas.
+    const tasks = await DevTask.find({ projectId: String(project._id), kind: { $ne: "epic" } })
         .select({ code: 1, title: 1, description: 1, technicalSpec: 1 })
         .lean()
     const cited = tasks.find((task) => mentionsIssue([task.title, task.description, task.technicalSpec].filter(Boolean).join("\n"), project.repo, issue.number))
@@ -66,17 +68,37 @@ export async function processIssue(project: ProjectDoc, issue: GithubIssueLite, 
         return
     }
 
+    await createLinkedTask(project, issue, mapping)
+    result.created++
+}
+
+export interface ImportIssueOptions {
+    /** Coluna da issue aberta (padrão: a de entrada do projeto). */
+    openColumnId?: string
+    epicId?: string | null
+    blockers?: string[]
+    actorId?: string
+}
+
+/** Cria a tarefa de uma issue ainda sem vínculo (rotina de sincronização e importação dos épicos). */
+export async function createLinkedTask(project: ProjectDoc, issue: GithubIssueLite, mapping: GithubMappingDto, options: ImportIssueOptions = {}): Promise<TaskDto> {
     const type = mapTaskType(issue, mapping.typeRules)
     const priority = mapPriority(issue, mapping.priorityRules)
-    const columnId = columnForIssueState(issue.state, project.closedColumnKey ?? null, project.entryColumnKey, project.entryColumnKey) ?? project.entryColumnKey
-    const task = await createTaskFromIssue({
-        title: issue.title,
-        description: taskDescriptionFromIssue(issue.body),
-        projectId: String(project._id),
-        columnId,
-        taskType: issueTaskType(type.value, null),
-        priority: priority.value,
-    })
+    const entry = options.openColumnId ?? project.entryColumnKey
+    const columnId = columnForIssueState(issue.state, project.closedColumnKey ?? null, entry, entry) ?? entry
+    const links = options.epicId || options.blockers?.length ? { epicId: options.epicId ?? null, blockers: options.blockers ?? [] } : {}
+    const task = await createTaskFromIssue(
+        {
+            title: issue.title,
+            description: taskDescriptionFromIssue(issue.body),
+            projectId: String(project._id),
+            columnId,
+            taskType: issueTaskType(type.value, null),
+            priority: priority.value,
+            ...links,
+        },
+        ...(options.actorId ? ([options.actorId] as const) : []),
+    )
     await createIssueLink({
         repo: project.repo,
         number: issue.number,
@@ -88,7 +110,7 @@ export async function processIssue(project: ProjectDoc, issue: GithubIssueLite, 
         issueUpdatedAt: issue.updatedAt ? new Date(issue.updatedAt) : null,
         origin: "github",
     })
-    result.created++
+    return task
 }
 
 async function fetchIssues(project: ProjectDoc): Promise<{ issues: GithubIssueLite[]; since: Date | null; etag: string | null; initial: boolean; notModified: boolean }> {

@@ -132,7 +132,6 @@ export interface EpicListDto {
 }
 
 export interface EpicOperationDto {
-    id: string
     key: string
     kind: "create" | "convert"
     status: EpicOperationStatus
@@ -142,6 +141,54 @@ export interface EpicOperationDto {
     error: string | null
     /** Outro processo ainda está executando. */
     running: boolean
+}
+
+/** De onde veio uma candidata da conversão. */
+export type ConversionOrigin = "sub_issue" | "index" | "declares" | "blocking" | "mention" | "column"
+
+export interface ConversionDependencyDto {
+    /** Outra candidata (`item:<key>`) ou uma tarefa/issue de fora. */
+    blocker: string
+    label: string
+    sources: ("opex" | "github" | "index" | "text")[]
+}
+
+export interface ConversionCandidateDto {
+    /** Identificador do item na conversão. */
+    key: string
+    task: TaskRefDto | null
+    issue: ExternalIssueDto | null
+    title: string
+    projectName: string | null
+    columnName: string | null
+    concluded: boolean
+    /** Apelido na tabela do índice (`P05`). */
+    alias: string | null
+    origins: ConversionOrigin[]
+    selected: boolean
+    /** Épico atual (entrar neste é uma transferência). */
+    currentEpic: { id: string; code: string } | null
+    /** Impede a seleção. */
+    conflict: string | null
+    dependencies: ConversionDependencyDto[]
+    /** Dependências escritas que não viraram tarefa: ligação manual. */
+    unresolved: string[]
+}
+
+export interface ConversionPreviewDto {
+    task: TaskRefDto
+    issue: ExternalIssueDto | null
+    projectId: string
+    projectName: string | null
+    suggestion: { color: string; icon: ColumnIcon; columnName: string; column: { mode: "new" } | { mode: "existing"; key: string } | { mode: "none" }; concluded: boolean }
+    /** Colunas do quadro; `conflict` impede usá-la como a do épico. */
+    columns: { key: string; name: string; conflict: string | null }[]
+    candidates: ConversionCandidateDto[]
+    /** Situação de cada bloqueadora citada (`task:`/`issue:`): o que ficará bloqueado e por quê. */
+    blockers: Record<string, { satisfied: boolean; message: string | null }>
+    /** Impedem a conversão. */
+    problems: string[]
+    warnings: string[]
 }
 
 /** Payload de `epic-updated`. */

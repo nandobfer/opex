@@ -143,8 +143,8 @@ export async function unlinkChildren(epicId: string, taskIds: readonly string[],
 }
 
 /** Nova ordem das tarefas do épico (as que faltarem na lista ficam no fim, na ordem atual). */
-export async function reorderChildren(epicId: string, order: readonly string[], actorId: string): Promise<void> {
-    const { root } = await loadActiveEpic(epicId)
+export async function reorderChildren(epicId: string, order: readonly string[], actorId: string, options: Pick<LinkChildrenOptions, "allowInactive"> = {}): Promise<void> {
+    const { root } = await (options.allowInactive ? loadEpic(epicId) : loadActiveEpic(epicId))
     await withLinksLock(async () => {
         const children = (await DevTask.find({ epicId }).sort({ epicOrder: 1 }).lean()).map((task) => String(task._id))
         const known = new Set(children)

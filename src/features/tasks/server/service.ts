@@ -830,6 +830,6 @@ export async function publishTasksUpdated(ids: string[]): Promise<void> {
 // ── Uso por rotinas (sync do GitHub) ───────────────────────────────────────
 
 /** Cria a tarefa a partir de uma issue do GitHub (rotina). Devolve o DTO criado. */
-export async function createTaskFromIssue(input: { title: string; description: string; projectId: string; columnId: string; taskType: TaskType | null; priority: TaskPriority }): Promise<TaskDto> {
-    return createTask({ ...input, taskType: input.taskType, priority: input.priority }, { actorId: "system", origin: "github" })
+export async function createTaskFromIssue(input: { title: string; description: string; projectId: string; columnId: string; taskType: TaskType | null; priority: TaskPriority; epicId?: string | null; blockers?: string[] }, actorId = "system"): Promise<TaskDto> {
+    return createTask({ ...input, taskType: input.taskType, priority: input.priority }, { actorId, origin: "github" })
 }

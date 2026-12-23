@@ -22,7 +22,7 @@ import { getMapping } from "./mappings"
 
 type IssueState = "open" | "closed"
 
-interface RawIssue {
+export interface RawIssue {
     number: number
     html_url: string
     state: IssueState
@@ -38,6 +38,13 @@ async function createGithubIssue(repo: string, body: { title: string; body: stri
     }
 }
 
+/** Issues do repositório com o mesmo título criadas a partir de `since`: a criação cuja resposta se perdeu. */
+export async function findCreatedIssues(repo: string, title: string, since: Date): Promise<RawIssue[]> {
+    const from = since.getTime() - 60_000
+    const recent = await githubRequest<(RawIssue & { title: string; created_at: string; pull_request?: unknown })[]>(`/repos/${repo}/issues?state=all&sort=created&direction=desc&per_page=100`, { label: `issues recentes de ${repo}` }).catch(toGithubDomainError)
+    return (recent ?? []).filter((issue) => !issue.pull_request && issue.title.trim() === title.trim() && new Date(issue.created_at).getTime() >= from)
+}
+
 /**
  * Cria a tarefa e a issue vinculada. Falha do GitHub bloqueia a criação (`DomainError`).
  * `options.attachments` são os anexos enviados no formulário **antes** de a tarefa existir: eles são
@@ -48,7 +55,7 @@ async function createGithubIssue(repo: string, body: { title: string; body: stri
 export async function createTaskWithIssue(
     input: CreateTaskInput,
     actorId: string,
-    options: Omit<CreateTaskOptions, "actorId"> & { attachments?: { ids: readonly string[]; actor: AttachmentActor } } = {},
+    options: Omit<CreateTaskOptions, "actorId"> & { attachments?: { ids: readonly string[]; actor: AttachmentActor }; /** Issue já criada numa tentativa anterior. */ issue?: RawIssue } = {},
 ): Promise<TaskDto> {
     await dbConnect()
     const project = await Project.findById(input.projectId).lean()
@@ -60,9 +67,13 @@ export async function createTaskWithIssue(
     // Alvo do plugin (OPE-172) conferido antes da issue: um 400 depois dela deixaria uma issue órfã no GitHub.
     await assertPluginTargetNotArchived(resolvePluginTarget(input.taskType ?? null, input.pluginTarget ?? null, options.clientId ?? null))
 
+    const linked = Boolean(input.epicId || input.blockers?.length)
+    // Épico e dependências também são conferidos antes da issue, pelo mesmo motivo.
+    if (linked) await (await import("@/features/epics/server/task-links")).assertNewTaskLinks({ epicId: input.epicId, blockers: input.blockers })
+
     const mapping = await getMapping()
     const labels = reverseLabels(input.taskType ?? null, input.priority ?? null, mapping)
-    const issue = await createGithubIssue(project.repo, { title: input.title, body: input.description?.trim() || "", labels })
+    const issue = options.issue ?? (await createGithubIssue(project.repo, { title: input.title, body: input.description?.trim() || "", labels }))
 
     const task = await createTask(input, { actorId, ...options })
     await createIssueLink({
@@ -77,6 +88,13 @@ export async function createTaskWithIssue(
         origin: "opex",
     })
     if (attachments) await linkAttachmentsToTask(attachments.actor, attachments.ids, task.id)
+    // O envio disparado pela criação pode ter rodado antes de a issue estar vinculada.
+    if (linked) {
+        runAfterResponse("epics-relations", async () => {
+            const { pushTaskRelations } = await import("@/features/epics/server/relation-sync")
+            await pushTaskRelations(task.id)
+        })
+    }
     runAfterResponse("task-summary", async () => {
         const { generateTaskSummary } = await import("@/features/ai/server/task-summary")
         await generateTaskSummary(task.id)

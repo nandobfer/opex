@@ -20,6 +20,7 @@ interface FakeIssue {
     repo: string
     number: number
     databaseId: number
+    createdAt: string
     title: string
     body: string
     state: "OPEN" | "CLOSED"
@@ -85,7 +86,7 @@ export function fakeGithub() {
             failAt = test
         },
         addIssue(repo: string, number: number, fields: Partial<Pick<FakeIssue, "title" | "body" | "state" | "stateReason">> = {}) {
-            const issue: FakeIssue = { repo: repo.toLowerCase(), number, databaseId: number * 1000 + issues.size, title: `Issue ${number}`, body: "", state: "OPEN", stateReason: null, parent: null, blockedBy: new Set(), ...fields }
+            const issue: FakeIssue = { repo: repo.toLowerCase(), number, databaseId: number * 1000 + issues.size, createdAt: new Date().toISOString(), title: `Issue ${number}`, body: "", state: "OPEN", stateReason: null, parent: null, blockedBy: new Set(), ...fields }
             issues.set(keyOf(repo, number), issue)
             return issue
         },
@@ -134,10 +135,11 @@ export function fakeGithub() {
             const method = options.method ?? "GET"
             calls.push({ path, method, body: options.body })
             if (failure || failAt?.(path)) throw new FakeGithubError(failure ?? "GitHub indisponível", "UNAVAILABLE", 502)
-            const match = /^\/repos\/([^/]+\/[^/]+)\/issues(?:\/(\d+))?(?:\/(.+))?$/.exec(path)
+            const match = /^\/repos\/([^/]+\/[^/]+)\/issues(?:\/(\d+))?(?:\/(.+?))?(?:\?.*)?$/.exec(path)
             if (!match) throw new Error(`Chamada não simulada: ${method} ${path}`)
             const repo = match[1]!.toLowerCase()
-            const raw = (issue: FakeIssue) => ({ number: issue.number, html_url: `https://github.com/${repo}/issues/${issue.number}`, title: issue.title, body: issue.body, state: issue.state.toLowerCase(), state_reason: issue.stateReason?.toLowerCase() ?? null, updated_at: "2026-12-10T10:00:00Z", labels: [] })
+            const raw = (issue: FakeIssue) => ({ number: issue.number, html_url: `https://github.com/${repo}/issues/${issue.number}`, title: issue.title, body: issue.body, state: issue.state.toLowerCase(), state_reason: issue.stateReason?.toLowerCase() ?? null, created_at: issue.createdAt, updated_at: "2026-12-10T10:00:00Z", labels: [], user: { login: "dono" } })
+            if (!match[2] && method === "GET") return [...issues.values()].filter((issue) => issue.repo === repo).map(raw)
             if (!match[2] && method === "POST") return raw(github.addIssue(repo, ++sequence, { title: String(options.body?.title ?? ""), body: String(options.body?.body ?? "") }))
             const key = keyOf(repo, Number(match[2]))
             const issue = issues.get(key)

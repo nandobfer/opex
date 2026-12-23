@@ -107,16 +107,12 @@ export async function updateColumn(key: string, input: ColumnInput, actorId: str
     return dto
 }
 
-/** Só exclui coluna vazia e que não seja coluna de entrada de um projeto. */
-export async function deleteColumn(key: string, actorId: string): Promise<void> {
-    await dbConnect()
-    const column = await TaskBoardColumn.findOne({ key }).lean()
-    if (!column) throw new DomainError(404, "Coluna não encontrada", "COLUMN_NOT_FOUND")
-    if (await Epic.exists({ columnKey: key })) throw new DomainError(409, `A coluna "${column.name}" é de um épico: conclua ou arquive o épico para removê-la`, "COLUMN_OF_EPIC")
+/** Recusa a remoção de uma coluna usada por um projeto ou pela fila (global ou de uma central). */
+export async function assertColumnUnused(key: string, name: string): Promise<void> {
     if ((await TaskBoardColumn.countDocuments({})) <= 1) throw new DomainError(409, "O quadro precisa de ao menos uma coluna", "LAST_COLUMN")
     const repos = (await Project.find({ $or: [{ entryColumnKey: key }, { closedColumnKey: key }] }).select({ repo: 1 }).lean()).map((project) => project.repo)
     if (repos.length > 0) {
-        throw new DomainError(409, `A coluna é usada por ${repos.join(", ")}: ajuste o vínculo do GitHub antes de excluí-la`, "COLUMN_IN_USE")
+        throw new DomainError(409, `A coluna "${name}" é usada por ${repos.join(", ")}: ajuste o vínculo do GitHub antes de excluí-la`, "COLUMN_IN_USE")
     }
     // A coluna pode ser a fila **global** (aba Agente Desenvolvedor) ou a de uma central que a
     // personaliza ou herda dela (OPE-79).
@@ -130,6 +126,15 @@ export async function deleteColumn(key: string, actorId: string): Promise<void> 
         if (queueCentrals.length > 0) parts.push(`inicia a mesa de ${queueCentrals.join(", ")}`)
         throw new DomainError(409, `A coluna ${parts.join(" e ")}: troque a coluna da fila antes de excluí-la`, "COLUMN_QUEUE_IN_USE")
     }
+}
+
+/** Só exclui coluna vazia e que não seja coluna de entrada de um projeto. */
+export async function deleteColumn(key: string, actorId: string): Promise<void> {
+    await dbConnect()
+    const column = await TaskBoardColumn.findOne({ key }).lean()
+    if (!column) throw new DomainError(404, "Coluna não encontrada", "COLUMN_NOT_FOUND")
+    if (await Epic.exists({ columnKey: key })) throw new DomainError(409, `A coluna "${column.name}" é de um épico: conclua ou arquive o épico para removê-la`, "COLUMN_OF_EPIC")
+    await assertColumnUnused(key, column.name)
     const inside = await DevTask.find({ columnId: key }).select({ code: 1 }).limit(5).lean()
     const count = await DevTask.countDocuments({ columnId: key })
     if (count > 0) {
