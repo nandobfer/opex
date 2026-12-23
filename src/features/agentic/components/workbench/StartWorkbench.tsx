@@ -4,6 +4,8 @@ import { useState } from "react"
 import { Info, ListOrdered, Loader2, Play, Wand2 } from "lucide-react"
 import { ReasonButton } from "@/components/ui/reason-button"
 import type { ModelVariantValue } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/model-picker/ModelVariantFields"
+import { useEpics } from "@/features/epics/components/EpicsProvider"
+import { blockedMessage, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "@/features/epics/constants"
 import { useTaskDetail } from "@/features/tasks/hooks/useTasks"
 import { useRefinementRealtime, useTaskRefinement } from "@/features/refinement/hooks/useRefinement"
 import { useAdversarialSettings } from "@/features/adversarial-agent/hooks/useAdversarial"
@@ -40,6 +42,7 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
     // Seção "Agente Adversário" só quando a revisão adversária vai rodar nas mesas desta central (OPE-187).
     const adversary = adversarialSettings && adversaryAppliesTo(adversarialSettings, central.id) ? adversarialSettings.agent : null
     const queue = useCentralQueue(central.id)
+    const epics = useEpics()
     const start = useStartWorkbench()
     const refine = useRefineWorkbench()
     const [text, setText] = useState("")
@@ -49,10 +52,13 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
     const agentic = !central.config.enabled ? "A central está desativada" : availability && !availability.available ? availability.reason : null
     const otherProject = task.data && task.data.project?.id !== central.projectId ? `A tarefa não é do projeto ${central.projectName}` : null
     const queueItem = queue.data?.find((item) => item.taskId === taskId) ?? null
+    // Épicos (OPE-272): a tarefa principal não abre mesa e a filha espera os pré-requisitos (o servidor recusa do mesmo jeito).
+    const pendingBlocks = epics.blocks[taskId] ?? queueItem?.blocks ?? []
+    const epicBlock = task.data?.kind === "epic" ? EPIC_ROOT_NOT_EXECUTABLE_MESSAGE : pendingBlocks.length ? blockedMessage(pendingBlocks) : null
     const existing = refinementState.data?.refinement ?? null
     const blockInput = {
         agentic: agentic ?? null,
-        otherProject,
+        otherProject: otherProject ?? epicBlock,
         upload: attachments.blockReason ?? null,
         refinement: refinementState.data
             ? { available: refinementState.data.availability.available, reason: refinementState.data.availability.reason, existing: existing ? { concluded: existing.concluded, running: existing.runState === "running", liveChat: existing.liveChat } : null }
@@ -62,7 +68,7 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
     const pending = start.isPending || refine.isPending || !task.data
     const planBlock = openPlanBlockReason(blockInput)
     const refineBlock = startRefineBlockReason(blockInput)
-    const notice = agentic ?? otherProject
+    const notice = agentic ?? otherProject ?? epicBlock
 
     /** Troca local de um papel: com modelo vira a escolha da abertura; "Padrão da central" remove a troca. */
     const setRoleModel = (role: WorkbenchModelRole, input: ModelVariantValue) => {
@@ -98,7 +104,7 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
                 <p className="text-sm text-muted-foreground">
                     A mesa trabalha no diretório <span className="font-mono text-foreground">{central.config.sessionDirectory}</span>: refine a tarefa com o Agente Refinador ou comece direto pelo plano. Você revisa o plano antes de qualquer alteração no código.
                 </p>
-                {queueItem && (
+                {queueItem?.position && (
                     <p className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs text-primary">
                         <ListOrdered className="h-3.5 w-3.5" aria-hidden /> Na fila da central — posição {queueItem.position}. A mesa abre {existing && !existing.concluded ? "em Refinando " : ""}quando uma vaga liberar.
                     </p>

@@ -1,14 +1,18 @@
 "use client"
 
 import type { ReactNode } from "react"
+import Link from "next/link"
 import { motion } from "framer-motion"
-import { CalendarClock, Clock, Github, Package, Tag, UserPen } from "lucide-react"
+import { CalendarClock, Clock, Github, Package, Tag, Target, UserPen } from "lucide-react"
 import { Card, CardContent } from "@/components/ui/card"
 import { fadeUp } from "@/components/motion/presets"
 import { GithubRepoLabel } from "@/features/github/components/shared"
 import { repoLabelOption, useRepoIndex } from "@/features/github/components/RepoIndexProvider"
 import { formatDateTime, formatMinutes } from "../../format"
-import type { TaskPriority } from "../../constants"
+import { EpicBadge } from "@/features/epics/components/EpicBadge"
+import { TaskAvailabilityBadge } from "@/features/epics/components/EpicTaskBadges"
+import { useEpics } from "@/features/epics/components/EpicsProvider"
+import { taskPath, type TaskPriority } from "../../constants"
 import type { TaskDetailDto } from "../../types"
 import { TaskTypeBadge } from "../TaskBadges"
 import { TaskTagsBadge } from "../TaskTagsBadge"
@@ -31,13 +35,17 @@ function Row({ icon: Icon, label, children }: { icon: typeof Clock; label: strin
 
 interface TaskDetailSidebarProps {
     task: TaskDetailDto
+    /** Dependências da tarefa, logo abaixo das propriedades. */
+    links?: ReactNode
     updating: boolean
     onUpdate: (priority: TaskPriority) => void
 }
 
 /** Propriedades da tarefa (coluna lateral); prioridade editável na hora. */
-export function TaskDetailSidebar({ task, updating, onUpdate }: TaskDetailSidebarProps) {
+export function TaskDetailSidebar({ task, links, updating, onUpdate }: TaskDetailSidebarProps) {
     const repoIndex = useRepoIndex()
+    const { byId } = useEpics()
+    const epic = task.epicId ? byId.get(task.epicId) : undefined
     return (
         <motion.aside variants={fadeUp} initial="hidden" animate="visible" transition={{ delay: 0.05 }}>
             <div className="space-y-4">
@@ -50,6 +58,14 @@ export function TaskDetailSidebar({ task, updating, onUpdate }: TaskDetailSideba
                                     <TaskTypeBadge type={task.taskType} long />
                                 </span>
                             </Row>
+                            {epic && (
+                                <Row icon={Target} label="Épico">
+                                    <Link href={taskPath(epic)} className="inline-flex max-w-full flex-col items-start gap-1 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                                        <EpicBadge epic={epic} long />
+                                    </Link>
+                                    <TaskAvailabilityBadge taskId={task.id} className="mt-1.5" />
+                                </Row>
+                            )}
                             <Row icon={Tag} label="Tags">
                                 {(task.tags?.length ?? 0) > 0 ? <TaskTagsBadge tags={task.tags} max={99} /> : <span className="text-muted-foreground">—</span>}
                             </Row>
@@ -68,6 +84,7 @@ export function TaskDetailSidebar({ task, updating, onUpdate }: TaskDetailSideba
                         </dl>
                     </CardContent>
                 </Card>
+                {links}
                 <TaskClientCard task={task} />
                 <TaskEstimateCard task={task} />
                 {/* Slot `task.sidebar` (OPE-172): cards de plugins abaixo dos da tarefa. */}

@@ -49,6 +49,7 @@ horas, com um módulo de **Integrações** para guardar credenciais e configurar
 | `modules/dashboard.md` | Dashboards | Página inicial (`/dashboard`, acima de Tarefas): KPIs e gráficos de tarefas, financeiro, horas agênticas e central de desenvolvimento, período global e tempo real |
 | `modules/auth.md` | Login, usuários e sessão | O dono (`ADMIN_*`), usuários de cliente (scrypt), cookie assinado com tipo de sessão, guarda do middleware, entrada do portal por URL e logout |
 | `modules/tasks.md` | Tarefas | Kanban/tabela locais, colunas configuráveis, projetos (repositórios), lote, página da tarefa |
+| `modules/epics.md` | Épicos | Épicos e dependências: tarefa principal, filhas, coluna própria, trava de início por merge comprovado, criação/conversão retomáveis e sincronização com sub-issues e bloqueios do GitHub |
 | `modules/repository-recency.md` | Repositórios usados recentemente | Ordenação "selecionado recentemente" dos seletores de repositório (filtros, formulário de tarefa e prévia) do dono e do portal |
 | `modules/time.md` | Controle de horas | Controle de horas agêntico: períodos das mesas (abre/pausa/fecha), uso (tokens/custo), Horas agênticas (`/tarefas/horas`, somente leitura) |
 | `modules/integrations.md` | Integrações e agendador | Central na biblioteca `@nandobfer/integracoes` (registro, adaptadores, extensões, rotas e página catch-all); Pusher, API interna (OpenAPI + tokens de sistema), Crons, GitHub, SMTP e Storage S3; abas na página da integração; Google Drive em desenvolvimento |
@@ -94,6 +95,7 @@ Novos módulos ganham um arquivo aqui quando forem implementados, conforme o flu
 | Modo Vim nos campos de texto (atalhos, selo, números de linha) | `modules/editor-mode.md` |
 | Tempo real (Pusher) | `use-sempre-que-desenvolver.md`, seção "Tempo real" + `modules/integrations.md` |
 | Issues do GitHub viram tarefas | `modules/github.md` |
+| Épicos, dependências e tarefas bloqueadas | `modules/epics.md` |
 | Murais dos agentes rotineiros (entidade, ferramentas, isolamento, ponte) | `modules/murals.md` |
 | Plugins (kernel, versões, slots, tarefa do tipo Plugin) | `modules/plugins.md` + `modules/agentic-dev.md`, "Mesa Plugin" |
 | Trazer recursos do My Tasks (o que falta e o que já existe) | `my-tasks-port-ope-80.md` |

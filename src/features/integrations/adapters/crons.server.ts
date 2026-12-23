@@ -9,6 +9,7 @@ import {
     BUILDER_MACHINE_CLEANUP_JOB_ID,
     ENGRAMIND_PENDING_WRITES_JOB_ID,
     ENVIRONMENTS_REGISTRY_CLEANUP_JOB_ID,
+    EPICS_SYNC_JOB_ID,
     GITHUB_ISSUE_SYNC_JOB_ID,
     HOST_METRICS_JOB_ID,
     OPENCODE_ACCOUNTS_JOB_ID,
@@ -69,6 +70,7 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
         const result = await (await import("@/features/engramind/server/pending-writes")).flushPendingWrites()
         return `${result.done} gravada(s), ${result.failed} descartada(s), ${result.remaining} pendente(s)`
     },
+    [EPICS_SYNC_JOB_ID]: async () => (await import("@/features/epics/server/sync")).runEpicsSync(),
     // Builder Machine (só faz algo com a integração ativa) — ver aicontext/modules/builder-machine.md.
     [BUILDER_MACHINE_CLEANUP_JOB_ID]: async () => (await import("@/features/local-docker/server/cleanup")).runBuilderMachineCleanup(),
     // Limpezas de sessões sem interação há X dias (`retentionDays` da rotina) — ver aicontext/modules/integrations.md.

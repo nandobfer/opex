@@ -51,7 +51,23 @@ vence"). Sincroniza **título, descrição, tipo, prioridade e coluna ↔ aberta
   304 não gasta limite).
 - Issue **nova** → cria a **tarefa** na coluna de entrada (ou na coluna de conclusão, se a issue já
   vier fechada), com tipo/prioridade do mapeamento e a descrição **verbatim** (sem rodapé). Issue que
-  uma tarefa do projeto **já cita** (URL, `owner/repo#N` ou `#N` — `mentionsIssue`) só ganha o vínculo.
+  uma tarefa do projeto **já cita** (URL, `owner/repo#N` ou `#N` — `mentionsIssue`) só ganha o vínculo. A tarefa
+  principal de um épico fica fora dessa busca: o índice dela cita as issues de todas as filhas (OPE-272).
+- **Uma issue, uma tarefa** (OPE-272): antes de criar a tarefa, o importador reserva a issue em `github_issue_links` (índice
+  único por repositório e número, `reservedAt`). Dois importadores simultâneos geram uma tarefa só; a importação interrompida é
+  retomada pela rotina depois de 2 min, com o mesmo id de tarefa. Cada aquisição tem um identificador (`reservedBy`): quem perdeu
+  a reserva não grava a tarefa, não conclui nem apaga a reserva de quem a assumiu. Falha recuperável **devolve** a reserva
+  (`reservedBy: null`) e mantém o id; ela só é apagada quando uma regra recusou a criação e nenhum outro importador passou por ela.
+  A posse (`tasks/server/claim.ts`) é conferida antes de gravar, e o vínculo é concluído antes da auditoria, do evento e da fila:
+  tarefa publicada nunca é desfeita pela importação.
+- **Issue deixada para depois** (OPE-272): a que espera uma operação de épico ou outro importador fica em `Project.pendingIssues`
+  e é relida a cada ciclo, mesmo com o cursor (`since`) já adiante e com 304. O resultado da rotina mostra quais aguardam. Issue
+  apagada sai da lista; a que falha ao ser relida, ou volta sem algum dado usado na importação (`isCompleteIssue`),
+  continua nela sem parar o repositório.
+- O ciclo só grava cursor, pendências e resultado se o vínculo ainda for o lido no início (`repo` e `initialImportAt`): trocar de
+  repositório no meio da leitura descarta a posição do antigo.
+- **Épicos** (OPE-272): fechar ou reabrir a issue da tarefa principal não muda a coluna dela, e o estado só é enviado ao
+  concluir, reabrir ou reconciliar o épico. Sub-issues e bloqueios são enviados pelo módulo de épicos (`modules/epics.md`).
 - **Criação de tarefa** (`POST /api/tasks`, `server/task-issue.ts`): cria a issue no repositório
   escolhido **antes** de persistir a tarefa; **falha do GitHub bloqueia** a criação. O vínculo já
   nasce com a marca d'água.

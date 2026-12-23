@@ -34,6 +34,26 @@ export interface GithubIssueLite {
     isPullRequest: boolean
 }
 
+/**
+ * A resposta é a issue `number` com tudo o que a importação usa? `toIssueLite` completa o que falta com valores padrão
+ * (aberta, sem descrição), o que não serve para decidir por uma resposta parcial. `body: null` é uma issue sem descrição;
+ * `type` e `state_reason` não existem em todas as versões do GitHub.
+ */
+export function isCompleteIssue(raw: unknown, number: number): boolean {
+    if (!isObj(raw)) return false
+    const isDate = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value))
+    return (
+        raw.number === number &&
+        str(raw.title) !== null &&
+        (raw.body === null || typeof raw.body === "string") &&
+        (raw.state === "open" || raw.state === "closed") &&
+        Array.isArray(raw.labels) &&
+        raw.labels.every((label) => str(isObj(label) ? label.name : label) !== null) &&
+        isDate(raw.created_at) &&
+        isDate(raw.updated_at)
+    )
+}
+
 /** Issue da API REST (`/repos/{repo}/issues`). `null` se não tiver o mínimo. */
 export function toIssueLite(raw: unknown): GithubIssueLite | null {
     if (!isObj(raw) || typeof raw.number !== "number") return null
@@ -186,8 +206,19 @@ export function mapPriority(issue: Pick<GithubIssueLite, "labels">, rules: reado
  * exige que os dois lados tenham o mesmo texto — a proveniência fica no botão "Abrir issue".
  */
 export function taskDescriptionFromIssue(body: string | null | undefined): string {
-    return (body ?? "").trim()
+    return (body ?? "").replace(TASK_MARKER, "").trim()
 }
+
+const TASK_MARKER = /<!-- opex-tarefa:([a-f0-9]{24}) -->/g
+
+/** Marca invisível que identifica, na própria issue, a tarefa reservada que a criou (uma por item da operação). */
+export const issueTaskMarker = (taskId: string) => `<!-- opex-tarefa:${taskId} -->`
+
+/** Marca de quem confirma, na descrição, que a issue não nasceu de nenhuma operação do Opex. */
+export const NO_TASK_MARKER = issueTaskMarker("0".repeat(24))
+
+/** Tarefa reservada que criou a issue, ou `null`. */
+export const reservedTaskOfIssue = (body: string | null | undefined): string | null => [...(body ?? "").matchAll(TASK_MARKER)].at(-1)?.[1] ?? null
 
 // ---------------------------------------------------------------------------
 // Mapeamento reverso (tarefa → issue)

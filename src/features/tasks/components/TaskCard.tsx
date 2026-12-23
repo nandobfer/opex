@@ -17,6 +17,7 @@ import { TaskProjectRepoLabel } from "./TaskProjectRepoLabel"
 import { ArchivedBadge, IssueNoticeBadge, TaskPriorityIcon, TaskTypeBadge } from "./TaskBadges"
 import { TaskTagsBadge } from "./TaskTagsBadge"
 import { EstimateBadge } from "./EstimateBadge"
+import { EpicTaskBadges } from "@/features/epics/components/EpicTaskBadges"
 import { KANBAN_CARD_CLASS } from "./board-layout"
 
 /** Seleção do card: checkbox (aparece ao passar o mouse; sempre visível quando há seleção). */
@@ -116,6 +117,7 @@ export function TaskCardView({ task, moving = false, dragging = false, selection
                     {task.summary}
                 </p>
             )}
+            <EpicTaskBadges task={task} className="mb-2" />
             {waiting && <WorkbenchWaitingLink taskId={task.id} taskCode={task.code} item={waiting} className="mb-2" />}
             {task.project && (
                 <div className="mb-2 text-[11px] text-muted-foreground">
@@ -147,7 +149,8 @@ interface SortableTaskCardProps {
     task: TaskDto
     columnKey: string
     moving: boolean
-    selection: CardSelection
+    /** Ausente na tarefa principal de um épico, que não arrasta nem entra na seleção. */
+    selection?: CardSelection
     /** Outro card selecionado está sendo arrastado junto com este: fica esmaecido. */
     hidden?: boolean
     /** Anima a troca de posição (desligado durante o arraste, que usa as transformações do dnd-kit). */
@@ -160,7 +163,7 @@ interface SortableTaskCardProps {
  * o Framer Motion anima entrada/saída e a acomodação depois de soltar.
  */
 export function SortableTaskCard({ task, columnKey, moving, selection, hidden = false, layoutEnabled, onOpen }: SortableTaskCardProps) {
-    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id, data: { type: "card", key: columnKey } })
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id, data: { type: "card", key: columnKey }, disabled: task.kind === "epic" ? { draggable: true } : undefined })
     return (
         <div ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform), transition }} className="relative" data-testid={`task-card-${task.id}`}>
             {isDragging && <div className="absolute inset-0 rounded-md border-2 border-dashed border-primary/60 bg-primary/5" aria-hidden />}

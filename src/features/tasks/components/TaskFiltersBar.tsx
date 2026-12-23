@@ -1,14 +1,14 @@
 "use client"
 
 import { useMemo, type Dispatch, type SetStateAction } from "react"
-import { Archive, Flag, Github, Layers, ListChecks, Shapes, Tag } from "lucide-react"
+import { Archive, Flag, Github, Layers, ListChecks, Shapes, Tag, Target } from "lucide-react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { CadastroMultiSelect } from "@/components/list/CadastroMultiSelect"
 import { FilterGroup } from "@/components/list/FilterGroup"
 import { FilterSwitch } from "@/components/list/FilterSwitch"
 import { ListFilters } from "@/components/list/ListFilters"
 import { TASK_PRIORITIES, TASK_PRIORITY_LABELS, TASK_SORT_KEYS, TASK_SORT_LABELS, TASK_TYPES, TASK_TYPE_LABELS, type TaskPriority, type TaskSortKey, type TaskType } from "../constants"
-import { DEFAULT_TASK_FILTERS, TASK_FILTER_KEYS, taskRepoOptions, type TaskFilters } from "../filters"
+import { DEFAULT_TASK_FILTERS, NO_EPIC_FILTER, TASK_FILTER_KEYS, taskRepoOptions, type TaskFilters } from "../filters"
 import type { TaskDto, TaskOptionsDto } from "../types"
 import type { BoardColumnView } from "../board"
 import { GithubRepoLabel } from "@/features/github/components/shared"
@@ -17,6 +17,8 @@ import { activeTaskFilterChips } from "../filter-chips"
 import { useOwnerRepoRecents } from "@/features/repository-recency/hooks"
 import { newlySelected, orderByRecency } from "@/features/repository-recency/ordering"
 import { useTaskTaxonomy } from "./TaskTaxonomyProvider"
+import { EpicBadge } from "@/features/epics/components/EpicBadge"
+import { useEpics } from "@/features/epics/components/EpicsProvider"
 import { ColumnBadge } from "./TaskBadges"
 
 interface TaskFiltersBarProps {
@@ -44,14 +46,18 @@ export function TaskFiltersBar({ filters, setFilters, total, tasks, options, col
     const taxonomy = useTaskTaxonomy()
     const tagById = useMemo(() => new Map(taxonomy.map((tag) => [tag.id, tag.label])), [taxonomy])
 
+    const { epics, byId: epicById } = useEpics()
+    const epicOptions = useMemo(() => [{ value: NO_EPIC_FILTER, label: "Sem épico" }, ...epics.filter((epic) => epic.status !== "archived" || filters.showArchived || filters.epics.includes(epic.id)).map((epic) => ({ value: epic.id, label: `${epic.code} ${epic.title}` }))], [epics, filters.showArchived, filters.epics])
+
     const chips = useMemo(() => {
         const ctx = {
             projects: new Map(repoOptions.map((option) => [option.value, option.label])),
             columns: new Map(columns.map((column) => [column.key, column.label])),
             tags: tagById,
+            epics: new Map(epics.map((epic) => [epic.id, `${epic.code} ${epic.title}`])),
         }
         return activeTaskFilterChips(filters, ctx).map(({ remove, ...chip }) => ({ ...chip, onRemove: () => setFilters((prev) => ({ ...prev, ...remove })) }))
-    }, [filters, repoOptions, columns, tagById, setFilters])
+    }, [filters, repoOptions, columns, tagById, epics, setFilters])
 
     const clear = () => setFilters((prev) => ({ ...prev, ...Object.fromEntries(TASK_FILTER_KEYS.map((key) => [key, DEFAULT_TASK_FILTERS[key]])) }) as TaskFilters)
 
@@ -131,6 +137,21 @@ export function TaskFiltersBar({ filters, setFilters, total, tasks, options, col
                     }}
                     searchable
                     searchPlaceholder="Buscar repositório..."
+                />
+            </FilterGroup>
+            <FilterGroup label="Épico" className={COL}>
+                <CadastroMultiSelect
+                    icon={Target}
+                    placeholder="Todos"
+                    options={epicOptions}
+                    renderLabel={(option) => {
+                        const epic = epicById.get(option.value)
+                        return epic ? <EpicBadge epic={epic} long className="border-none bg-transparent px-0 text-xs" /> : option.label
+                    }}
+                    selected={filters.epics}
+                    onSelect={set("epics")}
+                    searchable
+                    searchPlaceholder="Buscar épico..."
                 />
             </FilterGroup>
             <FilterGroup label="Coluna" className={COL}>

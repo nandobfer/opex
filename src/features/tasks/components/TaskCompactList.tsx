@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { usePageVirtualizer } from "@/hooks/usePageVirtualizer"
 import { cn } from "@/lib/utils"
+import { useEpics } from "@/features/epics/components/EpicsProvider"
 import type { TaskFilters, TaskTableColumn } from "../filters"
 import type { TaskDto } from "../types"
 import { BULK_BAR_CLEARANCE } from "./TaskBulkBar"
@@ -27,8 +28,9 @@ const CARD_ESTIMATE = 132
  */
 export function TaskCompactList({ tasks, columns, sort, onSortChange, movingId, updatingId, selection, onMove, onUpdate, onOpen }: TaskTableProps) {
     const layout = useMemo(() => columns.map((column) => column.key), [columns])
-    const rows = useMemo(() => sortTaskRows(tasks, sort, layout), [tasks, sort, layout])
-    const orderedIds = useMemo(() => rows.map((task) => task.id), [rows])
+    const { byId: epics } = useEpics()
+    const rows = useMemo(() => sortTaskRows(tasks, sort, layout, epics), [tasks, sort, layout, epics])
+    const orderedIds = useMemo(() => rows.filter((task) => task.kind !== "epic").map((task) => task.id), [rows])
     const headerState = selection.stateOf(orderedIds)
     const virtualize = rows.length > VIRTUALIZE_ABOVE
     const { anchorRef, virtualizer, items, padTop, padBottom } = usePageVirtualizer({ count: virtualize ? rows.length : 0, estimateSize: CARD_ESTIMATE, overscan: 6 })
@@ -57,7 +59,7 @@ export function TaskCompactList({ tasks, columns, sort, onSortChange, movingId, 
                         checked={headerState}
                         onToggle={() => selection.setMany(orderedIds, headerState !== true)}
                         label={headerState === true ? "Desmarcar todas" : "Selecionar todas"}
-                        disabled={rows.length === 0}
+                        disabled={orderedIds.length === 0}
                     />
                     <span className="text-xs text-muted-foreground">
                         {rows.length} {rows.length === 1 ? "tarefa" : "tarefas"}

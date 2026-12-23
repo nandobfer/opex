@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { issueRefKey, parseIssueRef, taskKey } from "@/features/epics/keys"
+import { blockerKeySchema } from "@/features/tasks/schemas"
 import { listTasks } from "@/features/tasks/server/service"
 import type { TaskDto } from "@/features/tasks/types"
 import { OpexToolError } from "./define"
@@ -32,6 +34,22 @@ export async function resolveTask(ref: string): Promise<{ id: string; task: Task
     return { id: found.id, task: found }
 }
 
+/** Ids das tarefas pedidas, na ordem (qualquer uma não encontrada recusa a lista). */
+export async function resolveTaskIds(refs: readonly string[]): Promise<string[]> {
+    const codes = refs.some((ref) => !OBJECT_ID.test(ref.trim()) && !ISSUE_CODE.test(ref.trim())) ? new Map((await listTasks(true)).tasks.map((task) => [task.code.toLowerCase(), task.id])) : null
+    return Promise.all(refs.map(async (ref) => codes?.get(ref.trim().toLowerCase()) ?? (await resolveTask(ref)).id))
+}
+
+/** Bloqueadoras no formato gravado: código ou id vira `task:`, `dono/repo#N` ou URL vira `issue:`. */
+export async function resolveBlockerKeys(refs: readonly string[]): Promise<string[]> {
+    const keys = refs.map((ref) => {
+        const issue = parseIssueRef(ref)
+        return issue ? issueRefKey(issue) : blockerKeySchema.safeParse(ref.trim()).success ? ref.trim() : null
+    })
+    const ids = await resolveTaskIds(refs.filter((_, index) => keys[index] === null))
+    return [...new Set(keys.map((key) => key ?? taskKey(ids.shift()!)))]
+}
+
 /** Tarefa da lista em formato enxuto para o modelo. */
 export function slimTask(task: TaskDto) {
     return {
@@ -48,6 +66,8 @@ export function slimTask(task: TaskDto) {
         tags: task.tags ?? [],
         estimateHours: task.estimate?.hours ?? null,
         archived: task.archived,
+        ...(task.kind === "epic" ? { isEpic: true } : {}),
+        ...(task.epicId ? { epicId: task.epicId } : {}),
         issue: task.issue?.url ?? null,
         agenticFlow: task.agenticFlow,
         updatedAt: task.updatedAt,

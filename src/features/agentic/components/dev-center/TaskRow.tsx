@@ -7,6 +7,8 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { cn } from "@/lib/utils"
 import { columnDotStyle, type BoardColumnView } from "@/features/tasks/board"
 import type { TaskDto } from "@/features/tasks/types"
+import { TaskBlockedBadge } from "@/features/epics/components/TaskBlockedBadge"
+import type { TaskBlockDto } from "@/features/epics/types"
 import { workbenchPath } from "../../constants"
 import { productColorProps, taskProductLabel } from "../../dev-center-product"
 import { workbenchUserWaitReason } from "../../logic"
@@ -23,6 +25,8 @@ interface TaskRowProps {
     central: CentralDto | undefined
     workbench: WorkbenchSummaryDto | undefined
     queueItem: QueueItemDto | undefined
+    /** Pré-requisitos pendentes da filha de épico (OPE-272). */
+    blocks?: readonly TaskBlockDto[]
     active: boolean
     /**
      * Celular (`< lg`, OPE-166): no toque não há dica, então o motivo da espera vira texto abaixo do código e
@@ -52,7 +56,7 @@ function ColumnDot({ column }: { column: BoardColumnView }) {
  * Card de uma tarefa na lista da Central de desenvolvimento: bullet da coluna (dica com o nome),
  * código e selos da mesa; abaixo, o repositório na cor da central, o título e o resumo.
  */
-export function TaskRow({ task, column, central, workbench, queueItem, active, compact = false }: TaskRowProps) {
+export function TaskRow({ task, column, central, workbench, queueItem, blocks = [], active, compact = false }: TaskRowProps) {
     // Warning quando a mesa está parada aguardando o usuário (build_queued, espera por vaga e done não contam).
     const waitingFor = workbench
         ? workbenchUserWaitReason({ stage: workbench.stage, runState: workbench.runState, pendingPermissions: workbench.pendingPermissions, pendingForms: workbench.pendingForms, waitingSlot: Boolean(workbench.slotQueue) })
@@ -80,13 +84,19 @@ export function TaskRow({ task, column, central, workbench, queueItem, active, c
                         <WorkbenchStageBadge stage={workbench.stage} runState={workbench.runState} running={workbench.runState === "running" && waitingFor === null} />
                     )
                 ) : (
-                    queueItem && <QueueBadge position={queueItem.position} />
+                    queueItem?.position && <QueueBadge position={queueItem.position} />
                 )}
+                {!workbench && blocks.length > 0 && <TaskBlockedBadge blocks={blocks} />}
             </span>
             {compact && waitingFor && (
                 <span className="flex min-w-0 items-center gap-1 text-[11px] text-warning" data-testid="task-waiting-reason">
                     <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden />
                     <span className="truncate">{waitingFor}</span>
+                </span>
+            )}
+            {compact && !workbench && blocks.length > 0 && (
+                <span className="truncate text-[11px] text-warning" data-testid="task-blocked-reason">
+                    Bloqueada por {blocks.map((block) => block.label).join(", ")}
                 </span>
             )}
             {columnLabel ? (

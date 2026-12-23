@@ -35,8 +35,11 @@ export interface PushResult {
     error?: string
 }
 
-/** Envia a tarefa (título, descrição, tipo/prioridade como labels e aberta/fechada) para a issue. */
-export async function pushTaskToIssue(taskId: string): Promise<PushResult> {
+/**
+ * Envia a tarefa (título, descrição, tipo/prioridade como labels e aberta/fechada) para a issue. A tarefa principal de
+ * um épico não tem o estado derivado da coluna: ele só vai quando informado (concluir, reabrir ou reconciliar o épico).
+ */
+export async function pushTaskToIssue(taskId: string, options: { state?: IssueState } = {}): Promise<PushResult> {
     await dbConnect()
     const link = await findIssueLinkByTaskId(taskId)
     if (!link) return { pushed: false }
@@ -46,18 +49,18 @@ export async function pushTaskToIssue(taskId: string): Promise<PushResult> {
     if (!project) return { pushed: false }
 
     const mapping = await getMapping()
-    const state = issueStateForColumn(task.columnId, project.closedColumnKey ?? null)
+    const state = options.state ?? (task.kind === "epic" ? undefined : issueStateForColumn(task.columnId, project.closedColumnKey ?? null))
     const labels = reverseLabels((task.taskType as TaskType | null) ?? null, (task.priority as TaskPriority) ?? "medium", mapping)
 
     try {
         const issue = await githubRequest<RawIssue>(`/repos/${project.repo}/issues/${link.number}`, {
             method: "PATCH",
-            body: { title: task.title, body: task.description ?? "", labels, state },
+            body: { title: task.title, body: task.description ?? "", labels, ...(state ? { state } : {}) },
             label: `atualizar issue #${link.number} de ${project.repo}`,
         })
         await recordIssueWatermark(project.repo, link.number, {
             issueUpdatedAt: issue.updated_at ? new Date(issue.updated_at) : null,
-            issueState: issue.state ?? state,
+            issueState: issue.state ?? state ?? link.issueState,
             issueStateReason: issue.state_reason ?? null,
             notice: null,
             origin: "opex",
@@ -89,7 +92,8 @@ export async function applyIssueToTask(project: ProjectDoc, issue: GithubIssueLi
         "system",
         { origin: "github", publish: false },
     )
-    const target = columnForIssueState(issue.state, project.closedColumnKey ?? null, project.entryColumnKey, task.columnId)
+    // Fechar ou reabrir a issue de um épico não muda o épico: vira divergência na página dele (OPE-272).
+    const target = task.kind === "epic" ? null : columnForIssueState(issue.state, project.closedColumnKey ?? null, project.entryColumnKey, task.columnId)
     if (target && target !== task.columnId) await moveTask(link.taskId, { targetColumn: target }, "system", { origin: "github", publish: false })
 
     await publishTasksUpdated([link.taskId])

@@ -233,7 +233,7 @@ cada cliente existente, preservando os **tokens/URLs** já em uso. Tarefas pedid
 | `PATCH/DELETE .../clients/[id]/users/[userId]` | Edita / remove o vínculo do usuário (dono) |
 | `POST .../clients/[id]/users/[userId]/token` | Regenera o token próprio do usuário (dono) |
 | `GET /api/cliente/session` | Cliente selecionado, usuário, papel e clientes do usuário |
-| `GET /api/cliente/options` | Nome do cliente, repositórios permitidos e quadro |
+| `GET /api/cliente/options` | Nome do cliente, repositórios permitidos e quadro (a coluna de um épico só aparece se houver tarefa do cliente nela; os campos de épico nunca saem no DTO — OPE-272) |
 | `GET /api/cliente/tasks[?includeArchived=true]` | Tarefas que o cliente solicitou |
 | `GET /api/cliente/tasks/[id]` | Detalhe na visão do cliente |
 | `GET/POST /api/cliente/repo-recents` | Repositórios usados recentemente pelo usuário (ver `modules/repository-recency.md`) |

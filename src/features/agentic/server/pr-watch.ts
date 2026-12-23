@@ -195,7 +195,7 @@ export async function watchPullRequests(): Promise<string> {
                 report.step("PR mergeado no GitHub", "success")
                 await report.finish("action", "PR mergeado → concluindo a mesa")
                 log.success(`PR #${pr.number} mergeado`, { workbenchId: id })
-                await handlePrMerged(id, { mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha })
+                await handlePrMerged(id, { mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha, baseRef: pull.base?.ref ?? null })
                 merged++
                 continue
             }

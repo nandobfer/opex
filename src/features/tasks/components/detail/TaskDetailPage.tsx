@@ -1,10 +1,10 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
-import { ArrowLeft, FileSearch, Pencil, RefreshCw, Trash2 } from "lucide-react"
+import { ArrowLeft, FileSearch, Pencil, RefreshCw, Target, Trash2 } from "lucide-react"
 import {
     AlertDialog,
     AlertDialogAction,
@@ -24,8 +24,12 @@ import { ErrorState } from "@/components/feedback/ErrorState"
 import { apiErrorCode, apiErrorMessage } from "@/lib/api"
 import { TASKS_PATH } from "../../constants"
 import { useTaskBoard } from "../../hooks/useTaskBoard"
-import { useDeleteTask, useTaskDetail, useTaskOptions, useTasksRealtime, useUpdateTask } from "../../hooks/useTasks"
+import { useDeleteTask, useTaskDetail, useTaskList, useTaskOptions, useTasksRealtime, useUpdateTask } from "../../hooks/useTasks"
 import { useTaskMoveFlow } from "../../hooks/useTaskMoveFlow"
+import { EpicPanel } from "@/features/epics/components/detail/EpicPanel"
+import { TaskDependenciesCard } from "@/features/epics/components/detail/TaskDependenciesCard"
+import { epicConvertPath } from "@/features/epics/constants"
+import { useTaskDependencies } from "@/features/epics/hooks/useTaskDependencies"
 import { TimerIndicator } from "@/features/time/components/TimerIndicator"
 import { TaskSummaryButton } from "@/features/ai/components/task-summary/TaskSummaryButton"
 import { RefineTaskButton } from "@/features/refinement/components/RefineTaskButton"
@@ -33,11 +37,11 @@ import { RefinementPanel } from "@/features/refinement/components/RefinementPane
 import { WorkbenchButton } from "@/features/agentic/components/WorkbenchButton"
 import { ArchivedBadge, IssueNoticeBadge, TaskTypeBadge } from "../TaskBadges"
 import { TaskColumnMenu } from "../TaskColumnMenu"
-import { TaskForm } from "../TaskForm"
 import { TaskTagsBadge } from "../TaskTagsBadge"
 import { TaskAttachmentsTab } from "../../attachments/components/TaskAttachmentsTab"
 import { useOwnerAttachmentClient, useTaskDescriptionUploads } from "../../attachments/hooks"
 import { TaskDetailSidebar } from "./TaskDetailSidebar"
+import { TaskEditForm } from "./TaskEditForm"
 import { TaskSummaryCard } from "./TaskSummaryCard"
 import { TaskDetailTabs, type TaskDetailTabId } from "./TaskDetailTabs"
 import { TaskLineCommentsProvider } from "./line-comments/LineCommentsContext"
@@ -62,6 +66,10 @@ export function TaskDetailPage({ id }: { id: string }) {
     const [startRefinement, setStartRefinement] = useState(false)
     const clearStartRefinement = useCallback(() => setStartRefinement(false), [])
     const task = query.data
+    const isEpic = task?.kind === "epic"
+    const taskList = useTaskList(false)
+    const dependencies = useTaskDependencies(id, !query.isError)
+    const blockers = useMemo(() => dependencies.data?.blockers.map((item) => ({ key: item.blockerKey, label: item.label, title: item.task?.title ?? item.issue?.title ?? null })), [dependencies.data])
     const projects = options.data?.projects ?? []
 
     const view = query.isLoading ? "loading" : query.isError ? (apiErrorCode(query.error) === "TASK_NOT_FOUND" ? "missing" : "error") : "ready"
@@ -117,9 +125,17 @@ export function TaskDetailPage({ id }: { id: string }) {
                                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                                     <TimerIndicator />
                                     <TaskColumnMenu task={task} columns={board.columns} moving={flow.movingId === task.id} onMove={(current, column) => flow.move(current, column)} size="default" />
-                                    <RefineTaskButton taskId={task.id} onOpen={() => { setTab("spec"); setStartRefinement(true) }} />
+                                    {/* A tarefa principal de um épico não é executada: sem refinamento nem mesa. */}
+                                    {!isEpic && <RefineTaskButton taskId={task.id} onOpen={() => { setTab("spec"); setStartRefinement(true) }} />}
                                     <TaskSummaryButton taskId={task.id} taskCode={task.code} />
-                                    <WorkbenchButton taskId={task.id} projectId={task.project?.id ?? null} />
+                                    {!isEpic && <WorkbenchButton taskId={task.id} projectId={task.project?.id ?? null} />}
+                                    {!isEpic && !task.epicId && !task.archived && (
+                                        <Button asChild variant="outline" size="icon" className="h-9 w-9">
+                                            <Link href={epicConvertPath(task.id)} aria-label="Converter em épico" title="Converter em épico">
+                                                <Target className="h-4 w-4" aria-hidden />
+                                            </Link>
+                                        </Button>
+                                    )}
                                     {task.issue && <IssueIconButton url={task.issue.url} repo={task.issue.repo} number={task.issue.number} />}
                                     <Button type="button" variant="outline" size="icon" className="h-9 w-9" onClick={() => setEditing(true)} aria-label="Editar tarefa" title="Editar tarefa">
                                         <Pencil className="h-4 w-4" aria-hidden />
@@ -135,27 +151,20 @@ export function TaskDetailPage({ id }: { id: string }) {
 
                             <div className="grid items-start gap-4 lg:grid-cols-[1fr_320px]">
                                 <div className="min-w-0 space-y-4">
+                                    {isEpic && <EpicPanel epicId={task.id} columns={board.columns} tasks={taskList.data?.tasks ?? []} />}
                                     <Card className="min-w-0">
                                         <CardContent className="space-y-4 pt-4">
                                             {editing ? (
-                                                <TaskForm
-                                                    mode="edit"
+                                                <TaskEditForm
                                                     task={task}
                                                     projects={projects}
                                                     columns={board.columns}
-                                                    submitting={update.isPending}
+                                                    tasks={taskList.data?.tasks}
+                                                    blockers={blockers}
                                                     uploading={descriptionUploads.active > 0}
                                                     attachments={<TaskAttachmentsTab task={task} />}
                                                     uploads={descriptionUploads.media}
-                                                    onCancel={() => setEditing(false)}
-                                                    onSubmit={async (values) => {
-                                                        try {
-                                                            await update.mutateAsync({ task, body: values, success: `Tarefa ${task.code} salva` })
-                                                            setEditing(false)
-                                                        } catch {
-                                                            // Toast já mostrado; o formulário fica aberto para corrigir.
-                                                        }
-                                                    }}
+                                                    onClose={() => setEditing(false)}
                                                 />
                                             ) : (
                                                 <TaskLineCommentsProvider task={task} onTab={setTab}>
@@ -163,14 +172,14 @@ export function TaskDetailPage({ id }: { id: string }) {
                                                         task={task}
                                                         value={tab}
                                                         onValueChange={setTab}
-                                                        specSlot={<RefinementPanel taskId={task.id} taskCode={task.code} autoStart={startRefinement} onAutoStarted={clearStartRefinement} />}
+                                                        specSlot={isEpic ? undefined : <RefinementPanel taskId={task.id} taskCode={task.code} autoStart={startRefinement} onAutoStarted={clearStartRefinement} />}
                                                     />
                                                 </TaskLineCommentsProvider>
                                             )}
                                         </CardContent>
                                     </Card>
                                 </div>
-                                <TaskDetailSidebar task={task} updating={update.isPending} onUpdate={(priority) => update.mutate({ task, body: { priority }, patch: { priority }, success: `${task.code} com prioridade ${priority}` })} />
+                                <TaskDetailSidebar task={task} links={<TaskDependenciesCard taskId={task.id} onEdit={() => setEditing(true)} />} updating={update.isPending} onUpdate={(priority) => update.mutate({ task, body: { priority }, patch: { priority }, success: `${task.code} com prioridade ${priority}` })} />
                             </div>
                         </div>
                     )}

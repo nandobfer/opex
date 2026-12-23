@@ -30,6 +30,8 @@ import type { TaskDto } from "../types"
 import { ColumnIconView } from "./column-icons"
 import { TaskCardView } from "./TaskCard"
 import { columnSortableId, TaskColumn, type ColumnActions } from "./TaskColumn"
+import { useEpics } from "@/features/epics/components/EpicsProvider"
+import { useCollapsedEpicColumns } from "@/features/epics/hooks/useCollapsedEpicColumns"
 import { cn } from "@/lib/utils"
 import { CONTENT_BLEED_X } from "@/features/layout/content-padding"
 import { KANBAN_BOARD_CLASS } from "./board-layout"
@@ -44,7 +46,8 @@ interface TaskBoardProps {
     movingId: string | null
     selection: TaskSelection
     actions: ColumnActions
-    onMove: (task: TaskDto, column: string, order?: number) => void
+    /** `false` = a mudança ficou esperando uma resposta: o card volta ao lugar. */
+    onMove: (task: TaskDto, column: string, order?: number) => boolean | void
     /** Arrastou um card selecionado com outros: move todos os selecionados. */
     onMoveMany: (tasks: TaskDto[], column: string) => void
     /** Nova ordem das colunas visíveis. */
@@ -70,15 +73,21 @@ export function TaskBoard({ tasks, columns, rawCounts, sort, movingId, selection
         useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
     )
 
+    const { byColumn } = useEpics()
+    const { collapsed, toggle: toggleCollapse } = useCollapsedEpicColumns()
+    const isCollapsed = useCallback((key: string) => collapsed.has(key) && byColumn.has(key), [collapsed, byColumn])
+    const columnActions = useMemo(() => ({ ...actions, onToggleCollapse: toggleCollapse }), [actions, toggleCollapse])
+
     const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
     const baseItems = useMemo<ColumnItems>(() => {
         const grouped: Record<string, TaskDto[]> = {}
         for (const column of columns) grouped[column.key] = []
-        for (const task of tasks) grouped[columnKeyOf(task)]?.push(task)
+        // A tarefa principal fica fixa no topo da coluna do épico (`EpicRootCard`), fora da lista de cards.
+        for (const task of tasks) if (byColumn.get(columnKeyOf(task))?.id !== task.id) grouped[columnKeyOf(task)]?.push(task)
         const result: Record<string, string[]> = {}
         for (const column of columns) result[column.key] = sortTasks(grouped[column.key]!, sort, (task) => boardOrderOf(task)).map((task) => task.id)
         return result
-    }, [tasks, columns, sort])
+    }, [tasks, columns, sort, byColumn])
 
     const settling = useRef(false)
     useEffect(() => {
@@ -144,7 +153,8 @@ export function TaskBoard({ tasks, columns, rawCounts, sort, movingId, selection
         if (!over || !activeTask || group.length > 1 || String(active.id).startsWith("col:")) return
         const from = containerOf(String(active.id))
         const to = containerOf(String(over.id))
-        if (!from || !to || from === to) return
+        // Na coluna recolhida o card só entra ao soltar (desmontá-lo no meio do arraste cancelaria o toque).
+        if (!from || !to || from === to || isCollapsed(to)) return
         const translated = active.rect.current.translated
         const below = Boolean(translated && translated.top > over.rect.top + over.rect.height / 2)
         setDragItems((prev) => moveBetweenColumns(prev ?? baseItems, String(active.id), from, to, String(over.id), below))
@@ -185,9 +195,12 @@ export function TaskBoard({ tasks, columns, rawCounts, sort, movingId, selection
             setDragItems(null)
             return
         }
+        if (onMove(dragged, target, result.order) === false) {
+            setDragItems(null)
+            return
+        }
         settling.current = true
         setDragItems(result.items)
-        onMove(dragged, target, result.order)
     }
 
     const onDragCancel = () => {
@@ -214,7 +227,8 @@ export function TaskBoard({ tasks, columns, rawCounts, sort, movingId, selection
                                     movingId={movingId}
                                     selection={selection}
                                     draggingIds={draggingIds}
-                                    actions={actions}
+                                    actions={columnActions}
+                                    collapsed={isCollapsed(column.key)}
                                     onOpen={onOpen}
                                 />
                             ))}

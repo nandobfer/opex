@@ -393,6 +393,7 @@ risco (os catálogos são distintos).
 | Mesas de trabalho | `list_workbenches`, `get_workbench`, `get_workbench_output`, `start_workbench`, `revise_plan`, `implement`, `request_correction`, `submit_pr_feedback`, `reopen_workbench`, `approve_workbench`, `retry_workbench`, `reconnect_workbench`, `cancel_workbench_wait`, `interrupt_workbench`*, `complete_workbench`* (concluir sem PR, com motivo) e `set_workbench_stage` (definir etapa de espera, confirmação por padrão; ambas pela mesma `setWorkbenchStage` da tela — `get_workbench` traz `settableStages`), `set_workbench_model` (papel `planning`/`implementation`/`adversarial`/`build`/`pr`/`fork`, vale no próximo turno; `adversarial` = Agente Adversário, base na aba dele — OPE-187), `reply_workbench_permission`, `reply_workbench_form`, `delete_workbench`* |
 | Centrais | `list_centrals`, `get_central`, `create_central`, `update_central`, `test_central`, `delete_central`*, `get_agentic_settings`, `update_agentic_settings` |
 | Issues e dependências | `get_issue`, `list_issues`, `get_issue_dependencies`, `rank_ready_tasks` (qual tarefa começar), `add_issue_dependency`†, `add_sub_issue`†, `update_issue`†, `remove_issue_dependency`*, `remove_sub_issue`* — detalhes abaixo |
+| Épicos (OPE-272) | `list_epics`, `get_epic`, `list_epic_available_tasks`, `preview_epic_conversion`, `create_epic`, `resume_epic_operation`, `update_epic`, `import_epic_issues`, `link_epic_tasks`, `set_task_dependencies`, `sync_epic`, `reopen_epic`, `convert_to_epic`*, `unlink_epic_tasks`*, `transfer_epic_tasks`*, `conclude_epic`*, `archive_epic`* — os mesmos serviços da tela. Não há ferramenta de exceção de dependência: só o dono libera, pela interface. Ver `modules/epics.md` |
 | Repositórios GitHub | `list_repositories`, `get_repo_tree`, `read_repo_file`, `search_repo_code`, `list_branches`, `list_commits`, `get_commit`, `compare_refs`, `create_branch`†, `write_repo_file`†, `delete_repo_file`*, `delete_branch`* — detalhes abaixo |
 | Integrações | `list_integrations`, `get_integration` (sem segredos), `update_integration`* (grava segredos, nunca lê), `test_integration` |
 | Rotinas | `list_routines` (sem o `cronSecret`), `run_routine` |
@@ -582,6 +583,11 @@ integração GitHub (Issues: leitura; escrita para registrar relações). Só no
   (`confirmByDefault`; `replaceParent` troca o épico), `remove_issue_dependency` e `remove_sub_issue`
   (destrutivas). Usam o `id` numérico da issue (REST `dependencies/blocked_by` e `sub_issues`); recusam
   PR e bloqueio de si mesma.
+- **Relações pelo Opex** (OPE-272, `src/features/epics/server/issue-bridge.ts`): quando a issue já tem tarefa, a dependência é
+  gravada no Opex (com ciclo e limite conferidos) e enviada ao GitHub; a sub-issue também, se o pai é épico no Opex. A resposta
+  traz `savedInOpex` e `githubSync`. Sem tarefa, vai direto ao GitHub. `rank_ready_tasks` segue o portão do Opex nas filhas
+  de épico (`blockedInOpex` traz o motivo). `create_task`/`update_task` aceitam `epic` e `blockedBy`; trocar ou tirar do épico só
+  por `transfer_epic_tasks`/`unlink_epic_tasks`, que pedem confirmação.
 - **`update_issue`** (OPE-141, porte do MT-28 do my-tasks; `risk: "write"`, `confirmByDefault`, por token
   exige `mcp:owner:destructive`): edita o **título** (1–256), o **corpo** (Markdown até 65.536
   caracteres, substitui o atual; o Opex não tem rodapé de tarefa no corpo) e as **labels** de qualquer

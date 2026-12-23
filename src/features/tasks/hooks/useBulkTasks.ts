@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
+import { EPICS_QUERY_KEY } from "@/features/epics/constants"
 import type { BulkTaskAction, BulkTaskResult, BulkTasksInput } from "../schemas"
 import type { TaskDto } from "../types"
 import { patchTasksInCache, TASKS_QUERY_KEY } from "./useTasks"
@@ -85,6 +86,7 @@ export function useBulkTasks() {
 
             setProgress(null)
             void queryClient.invalidateQueries({ queryKey: [TASKS_QUERY_KEY] })
+            void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY] })
 
             const ok = results.filter((result) => result.ok)
             const failedResults = results.filter((result) => !result.ok)

@@ -3,6 +3,7 @@ import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Project } from "@/lib/db/models/Project"
 import { AgenticCentral } from "@/lib/db/models/Agentic"
+import { Epic } from "@/lib/db/models/Epic"
 import { TaskBoardColumn, TaskBoardLayout, type ITaskBoardColumn } from "@/lib/db/models/TaskBoard"
 import { appChannel, publishToChannels } from "@/lib/pusher/channels"
 import { randomId } from "@/lib/random-id"
@@ -99,20 +100,19 @@ export async function updateColumn(key: string, input: ColumnInput, actorId: str
     if (!before) throw new DomainError(404, "Coluna não encontrada", "COLUMN_NOT_FOUND")
     const after = await TaskBoardColumn.findOneAndUpdate({ key }, { $set: fields(input) }, { returnDocument: "after" }).lean()
     const dto = toDto(after ?? before)
+    // A coluna do épico e o épico têm a mesma identidade (OPE-272).
+    await Epic.updateOne({ columnKey: key }, { $set: { columnName: dto.name, color: dto.color, icon: dto.icon } })
     await recordAudit({ userId: actorId, entidade: COLUMN_AUDIT_ENTITY, entidadeId: key, acao: AcaoAuditoria.ATUALIZAR, antes: { ...toDto(before) }, depois: { ...dto } })
     await publishColumnsUpdated()
     return dto
 }
 
-/** Só exclui coluna vazia e que não seja coluna de entrada de um projeto. */
-export async function deleteColumn(key: string, actorId: string): Promise<void> {
-    await dbConnect()
-    const column = await TaskBoardColumn.findOne({ key }).lean()
-    if (!column) throw new DomainError(404, "Coluna não encontrada", "COLUMN_NOT_FOUND")
+/** Recusa a remoção de uma coluna usada por um projeto ou pela fila (global ou de uma central). */
+export async function assertColumnUnused(key: string, name: string): Promise<void> {
     if ((await TaskBoardColumn.countDocuments({})) <= 1) throw new DomainError(409, "O quadro precisa de ao menos uma coluna", "LAST_COLUMN")
     const repos = (await Project.find({ $or: [{ entryColumnKey: key }, { closedColumnKey: key }] }).select({ repo: 1 }).lean()).map((project) => project.repo)
     if (repos.length > 0) {
-        throw new DomainError(409, `A coluna é usada por ${repos.join(", ")}: ajuste o vínculo do GitHub antes de excluí-la`, "COLUMN_IN_USE")
+        throw new DomainError(409, `A coluna "${name}" é usada por ${repos.join(", ")}: ajuste o vínculo do GitHub antes de excluí-la`, "COLUMN_IN_USE")
     }
     // A coluna pode ser a fila **global** (aba Agente Desenvolvedor) ou a de uma central que a
     // personaliza ou herda dela (OPE-79).
@@ -126,6 +126,15 @@ export async function deleteColumn(key: string, actorId: string): Promise<void> 
         if (queueCentrals.length > 0) parts.push(`inicia a mesa de ${queueCentrals.join(", ")}`)
         throw new DomainError(409, `A coluna ${parts.join(" e ")}: troque a coluna da fila antes de excluí-la`, "COLUMN_QUEUE_IN_USE")
     }
+}
+
+/** Só exclui coluna vazia e que não seja coluna de entrada de um projeto. */
+export async function deleteColumn(key: string, actorId: string): Promise<void> {
+    await dbConnect()
+    const column = await TaskBoardColumn.findOne({ key }).lean()
+    if (!column) throw new DomainError(404, "Coluna não encontrada", "COLUMN_NOT_FOUND")
+    if (await Epic.exists({ columnKey: key })) throw new DomainError(409, `A coluna "${column.name}" é de um épico: conclua ou arquive o épico para removê-la`, "COLUMN_OF_EPIC")
+    await assertColumnUnused(key, column.name)
     const inside = await DevTask.find({ columnId: key }).select({ code: 1 }).limit(5).lean()
     const count = await DevTask.countDocuments({ columnId: key })
     if (count > 0) {
@@ -136,7 +145,14 @@ export async function deleteColumn(key: string, actorId: string): Promise<void> 
             "COLUMN_NOT_EMPTY",
         )
     }
+    const { layout } = await getBoard()
     await TaskBoardColumn.deleteOne({ key })
+    // Um card pode ter entrado entre a contagem e a exclusão: ele não pode ficar numa coluna que não existe.
+    if (await DevTask.exists({ columnId: key })) {
+        await TaskBoardColumn.create(column)
+        await saveLayout(layout)
+        throw new DomainError(409, "Uma tarefa acabou de entrar nesta coluna: mova-a antes de excluir a coluna", "COLUMN_NOT_EMPTY")
+    }
     const board = await getBoard()
     await saveLayout(board.layout)
     await recordAudit({ userId: actorId, entidade: COLUMN_AUDIT_ENTITY, entidadeId: key, acao: AcaoAuditoria.EXCLUIR, antes: { ...toDto(column) } })

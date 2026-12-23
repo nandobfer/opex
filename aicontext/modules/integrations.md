@@ -401,7 +401,8 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
   `opencode-go-usage-updated` só quando os percentuais ou os resets mudam; ver `modules/opencode-quota.md`),
   `command-code-usage-refresh` (5 min, ligada, OPE-190 — relê pela API da CLI do Command Code a conta de cada chave
   em uso e publica `command-code-usage-updated` só quando os percentuais ou os resets mudam; sem chave em uso, não
-  chama a API; ver `modules/opencode-quota.md`, "Assinatura Command Code") e
+  chama a API; ver `modules/opencode-quota.md`, "Assinatura Command Code"), `epics-sync` (5 min, ligada, OPE-272 — reenvia
+  relações de épicos ao GitHub, detecta divergências e consulta entregas; ver `modules/epics.md`) e
   `builder-machine-cleanup` (diária às 03:00, **nasce desligada**; ligada
   ao ativar a Builder Machine — ver `modules/builder-machine.md`) e `environments-registry-cleanup`
   (diária às 04:00, **nasce desligada** — mantém as últimas tags de cada ambiente no registry; ver

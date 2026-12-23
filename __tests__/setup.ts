@@ -72,6 +72,20 @@ vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
   workbenchSentinelSummary: vi.fn(async (_id: string, executions: { triage: boolean; review: boolean }) => ({ applies: executions.triage || executions.review, executions, triage: null, review: null })),
 }))
 
+// Épicos (OPE-272): sem épicos por padrão — o portão libera, nenhuma entrega é registrada e as coleções ficam em
+// memória. Os testes dos épicos usam o portão e as entregas reais (`vi.unmock`).
+vi.mock('@/lib/db/models/Epic', async () => {
+  const { memoryModel } = await import('./helpers/memory-model')
+  return { Epic: memoryModel(), TaskDependency: memoryModel(), TaskDelivery: memoryModel(), TaskRelationSync: memoryModel(), EpicOperation: memoryModel(), EpicLock: memoryModel() }
+})
+vi.mock('@/features/epics/server/gate', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>
+  return { ...actual, isEpicRoot: vi.fn(async () => false), assertNotEpicRoot: vi.fn(async () => undefined), assertTaskStartable: vi.fn(async () => undefined), withStartableTask: vi.fn(async (_taskId: string, create: () => Promise<unknown>) => create()) }
+})
+vi.mock('@/features/epics/server/deliveries', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>
+  return { ...actual, recordWorkbenchMerge: vi.fn(async () => undefined) }
+})
 // O Framer Motion usa as animações nativas do happy-dom: quando um componente desmonta no meio
 // da animação, o cancelamento rejeita uma promise fora do teste ("AbortError: The animation
 // was canceled.") e o Vitest derruba o run inteiro. `skipAnimations` faz o motion ir direto ao

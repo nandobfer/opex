@@ -38,6 +38,9 @@ import type { TaskDto } from "../types"
 import { ColumnFormDialog } from "./ColumnFormDialog"
 import { TaskCreationActions } from "./TaskCreationActions"
 import { TaskBulkBar } from "./TaskBulkBar"
+import { EpicMoveDialog } from "@/features/epics/components/dialogs/EpicMoveDialog"
+import { useEpics } from "@/features/epics/components/EpicsProvider"
+import { useEpicMoveGuard } from "@/features/epics/hooks/useEpicMoveGuard"
 import { useIsMobile } from "@/hooks/useMediaQuery"
 import { TaskBoard } from "./TaskBoard"
 import { TaskCompactList } from "./TaskCompactList"
@@ -64,6 +67,8 @@ export function TasksPage() {
     const allColumns = board.columns
     useTasksRealtime()
     const flow = useTaskMoveFlow(allColumns)
+    const { byColumn } = useEpics()
+    const { guard, dialog: epicMove } = useEpicMoveGuard()
     const columnMutations = useColumnMutations()
     const update = useUpdateTask()
 
@@ -84,9 +89,10 @@ export function TasksPage() {
     }, [visible, columns, filters.view])
     const rawCounts = useMemo(() => {
         const counts: Record<string, number> = {}
-        for (const task of tasks) counts[columnKeyOf(task)] = (counts[columnKeyOf(task)] ?? 0) + 1
+        // A tarefa principal fixa no topo da coluna do épico não conta.
+        for (const task of tasks) if (byColumn.get(columnKeyOf(task))?.id !== task.id) counts[columnKeyOf(task)] = (counts[columnKeyOf(task)] ?? 0) + 1
         return counts
-    }, [tasks])
+    }, [tasks, byColumn])
 
     // Colunas: criar/editar (diálogo) e excluir (confirmação).
     const [columnForm, setColumnForm] = useState<{ column: TaskColumnDto | null; afterKey: string | null } | null>(null)
@@ -115,10 +121,13 @@ export function TasksPage() {
     // Tarefa: criar na página própria (/tarefas/nova); editar/excluir na página da tarefa.
 
     // Seleção (tabela e kanban): só as tarefas visíveis.
-    const visibleIds = useMemo(() => shown.map((task) => task.id), [shown])
+    const visibleIds = useMemo(() => shown.filter((task) => task.kind !== "epic").map((task) => task.id), [shown])
     const selection = useTaskSelection(visibleIds)
     const selectedTasks = useMemo(() => shown.filter((task) => selection.selected.has(task.id)), [shown, selection.selected])
     const bulk = useTaskBulkActions(selection.remove, allColumns)
+    // Para a coluna de um épico, pergunta antes se a tarefa também passa a fazer parte dele.
+    const move = (task: TaskDto, target: string, order?: number) => guard([task], target, () => flow.move(task, target, order))
+    const moveMany = (selected: TaskDto[], target: string) => void guard(selected, target, () => bulk.move(selected, target))
     const updatingId = update.isPending ? (update.variables?.task.id ?? null) : null
 
     // Esc limpa a seleção (exceto com diálogo/menu aberto, que tratam o próprio Esc).
@@ -222,8 +231,8 @@ export function TasksPage() {
                                 movingId={flow.movingId}
                                 selection={selection}
                                 actions={columnActions}
-                                onMove={flow.move}
-                                onMoveMany={bulk.move}
+                                onMove={move}
+                                onMoveMany={moveMany}
                                 onReorderColumns={reorderColumns}
                                 onOpen={open}
                             />
@@ -239,7 +248,7 @@ export function TasksPage() {
                                 movingId={flow.movingId}
                                 updatingId={updatingId}
                                 selection={selection}
-                                onMove={(task, column) => flow.move(task, column)}
+                                onMove={(task, column) => void move(task, column)}
                                 onUpdate={(task, change) => update.mutate({ task, body: change, patch: change, success: `${task.code} com prioridade ${change.priority}` })}
                                 onOpen={open}
                             />
@@ -252,7 +261,7 @@ export function TasksPage() {
                                 movingId={flow.movingId}
                                 updatingId={updatingId}
                                 selection={selection}
-                                onMove={(task, column) => flow.move(task, column)}
+                                onMove={(task, column) => void move(task, column)}
                                 onUpdate={(task, change) => update.mutate({ task, body: change, patch: change, success: `${task.code} com prioridade ${change.priority}` })}
                                 onOpen={open}
                             />
@@ -265,12 +274,14 @@ export function TasksPage() {
                     tasks={selectedTasks}
                     columns={allColumns}
                     progress={bulk.progress}
-                    onMove={(column) => bulk.move(selectedTasks, column)}
+                    onMove={(column) => moveMany(selectedTasks, column)}
                     onPriority={(priority) => bulk.prioritize(selectedTasks, priority)}
                     onArchive={(value) => bulk.archive(selectedTasks, value)}
                     onClear={selection.clear}
                 />
             )}
+
+            <EpicMoveDialog {...epicMove} />
 
             <ColumnFormDialog
                 open={columnForm !== null}

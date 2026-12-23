@@ -57,6 +57,8 @@ export interface IWorkbenchPr {
     state: "open" | "closed" | "merged"
     mergedAt: Date | null
     mergeCommitSha: string | null
+    /** Branch de destino em que o PR foi mergeado (OPE-272: prova de entrega para quem depende da tarefa). */
+    baseRef?: string | null
     /** Maior id de revisão já tratado (as novas pedem replanejamento). */
     lastReviewId: number
     /** Maior id de comentário (conversa ou linha) já tratado; os novos com `@opex` voltam ao planejamento. */

@@ -20,6 +20,8 @@ import type { TaskFilters, TaskTableColumn } from "../filters"
 import type { TaskSelection } from "../hooks/useTaskSelection"
 import type { TaskDto } from "../types"
 import { IssueLinkButton } from "@/features/github/components/shared"
+import { useEpics } from "@/features/epics/components/EpicsProvider"
+import { EpicTaskBadges } from "@/features/epics/components/EpicTaskBadges"
 import { TaskProjectRepoLabel } from "./TaskProjectRepoLabel"
 import { ArchivedBadge, IssueNoticeBadge, TaskTypeBadge } from "./TaskBadges"
 import { TaskTagsBadge } from "./TaskTagsBadge"
@@ -36,6 +38,7 @@ export const TASK_TABLE_ROW_HEIGHT = 64
 /** Sem rolagem horizontal: a tabela ocupa a largura e as colunas menos importantes somem em telas estreitas. */
 export const TASK_TABLE_RESPONSIVE: Partial<Record<TaskTableColumn, string>> = {
     issue: "hidden sm:table-cell",
+    epic: "hidden xl:table-cell",
     priority: "hidden md:table-cell",
     type: "hidden lg:table-cell",
     project: "hidden lg:table-cell",
@@ -52,7 +55,7 @@ const hide = (column: TaskTableColumn) => TASK_TABLE_RESPONSIVE[column] ?? ""
 
 const text = (value: string | null | undefined) => (value ?? "").toLocaleLowerCase("pt-BR")
 
-function compare(a: TaskDto, b: TaskDto, column: TaskTableColumn, columnIndex: (task: TaskDto) => number): number {
+function compare(a: TaskDto, b: TaskDto, column: TaskTableColumn, columnIndex: (task: TaskDto) => number, epicCode: (task: TaskDto) => string): number {
     switch (column) {
         case "code":
             return a.code.localeCompare(b.code, "pt-BR", { numeric: true })
@@ -60,6 +63,12 @@ function compare(a: TaskDto, b: TaskDto, column: TaskTableColumn, columnIndex: (
             return (a.issue?.number ?? Number.MAX_SAFE_INTEGER) - (b.issue?.number ?? Number.MAX_SAFE_INTEGER)
         case "title":
             return text(a.title).localeCompare(text(b.title), "pt-BR")
+        case "epic": {
+            // Sem épico por último; dentro do épico, a tarefa principal e depois a ordem definida nele.
+            const [left, right] = [epicCode(a), epicCode(b)]
+            if (left !== right) return !left ? 1 : !right ? -1 : left.localeCompare(right, "pt-BR", { numeric: true })
+            return (a.kind === "epic" ? -1 : (a.epicOrder ?? 0)) - (b.kind === "epic" ? -1 : (b.epicOrder ?? 0))
+        }
         case "column":
             return columnIndex(a) - columnIndex(b)
         case "priority":
@@ -73,11 +82,12 @@ function compare(a: TaskDto, b: TaskDto, column: TaskTableColumn, columnIndex: (
     }
 }
 
-/** `layout` = ordem das colunas do quadro (Coluna ordena por ela). */
-export function sortTaskRows(tasks: readonly TaskDto[], sort: TaskFilters["tableSort"], layout: readonly string[] = []): TaskDto[] {
+/** `layout` = ordem das colunas do quadro (Coluna ordena por ela); `epicCodes` = tarefa principal → código. */
+export function sortTaskRows(tasks: readonly TaskDto[], sort: TaskFilters["tableSort"], layout: readonly string[] = [], epicCodes: ReadonlyMap<string, { code: string }> = new Map()): TaskDto[] {
     const factor = sort.direction === "asc" ? 1 : -1
     const columnIndex = (task: TaskDto) => layout.indexOf(columnKeyOf(task))
-    return [...tasks].sort((a, b) => compare(a, b, sort.column, columnIndex) * factor || a.code.localeCompare(b.code, "pt-BR", { numeric: true }))
+    const epicCode = (task: TaskDto) => (task.kind === "epic" ? task.code : task.epicId ? (epicCodes.get(task.epicId)?.code ?? "") : "")
+    return [...tasks].sort((a, b) => compare(a, b, sort.column, columnIndex, epicCode) * factor || a.code.localeCompare(b.code, "pt-BR", { numeric: true }))
 }
 
 export interface TaskTableProps {
@@ -97,8 +107,9 @@ export interface TaskTableProps {
 /** Tabela das tarefas: seleção, ordenável, coluna/prioridade editáveis na linha, virtualizada acima de 50. */
 export function TaskTable({ tasks, columns, sort, onSortChange, movingId, updatingId, selection, onMove, onUpdate, onOpen }: TaskTableProps) {
     const layout = useMemo(() => columns.map((column) => column.key), [columns])
-    const rows = useMemo(() => sortTaskRows(tasks, sort, layout), [tasks, sort, layout])
-    const orderedIds = useMemo(() => rows.map((task) => task.id), [rows])
+    const { byId: epics } = useEpics()
+    const rows = useMemo(() => sortTaskRows(tasks, sort, layout, epics), [tasks, sort, layout, epics])
+    const orderedIds = useMemo(() => rows.filter((task) => task.kind !== "epic").map((task) => task.id), [rows])
     const headerState = selection.stateOf(orderedIds)
     const timer = useTimer()
     const progress = useWorkbenchProgress()
@@ -147,7 +158,7 @@ export function TaskTable({ tasks, columns, sort, onSortChange, movingId, updati
                 )}
             >
                 <td className="px-3 py-2">
-                    <SelectionCheckbox checked={selected} onToggle={(event) => selection.toggle(task.id, { shift: event.shiftKey, ordered: orderedIds })} label={`Selecionar ${task.code}`} />
+                    {task.kind !== "epic" && <SelectionCheckbox checked={selected} onToggle={(event) => selection.toggle(task.id, { shift: event.shiftKey, ordered: orderedIds })} label={`Selecionar ${task.code}`} />}
                 </td>
                 <td className="px-3 py-2 font-mono text-xs font-semibold text-primary">
                     <span className="flex items-center gap-1.5">{task.code}</span>
@@ -184,6 +195,9 @@ export function TaskTable({ tasks, columns, sort, onSortChange, movingId, updati
                         {(task.tags?.length ?? 0) > 0 && <TaskTagsBadge tags={task.tags} max={3} />}
                     </div>
                 </td>
+                <td className={cn("px-3 py-2", hide("epic"))}>
+                    <EpicTaskBadges task={task} />
+                </td>
                 <td className="px-3 py-2">
                     <TaskColumnMenu task={task} columns={columns} moving={movingId === task.id} onMove={onMove} />
                 </td>
@@ -214,7 +228,7 @@ export function TaskTable({ tasks, columns, sort, onSortChange, movingId, updati
                                     checked={headerState}
                                     onToggle={() => selection.setMany(orderedIds, headerState !== true)}
                                     label={headerState === true ? "Desmarcar todas" : "Selecionar todas"}
-                                    disabled={rows.length === 0}
+                                    disabled={orderedIds.length === 0}
                                 />
                             </th>
                             {COLUMNS.map((column) => {

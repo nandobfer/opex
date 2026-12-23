@@ -11,6 +11,9 @@ export const KANBAN_BOARD_CLASS = "flex min-h-0 flex-1 gap-3 overflow-x-auto pb-
 /** Coluna: 290px no desktop; no celular, quase a largura da tela com altura fixa de 80vh. */
 export const KANBAN_COLUMN_CLASS = "flex w-[290px] max-md:h-[80vh] max-md:w-[85vw] max-md:max-w-[300px] flex-col rounded-lg border border-t-4 bg-muted/40 p-2"
 
+/** Coluna de épico recolhida: só a faixa com o nome, o total e o progresso. */
+export const KANBAN_COLLAPSED_COLUMN_CLASS = "flex w-12 max-md:h-[80vh] flex-col items-center gap-1 rounded-lg border border-t-4 bg-muted/40 px-1 py-2"
+
 /** Cabeçalho da coluna: título + contador e a faixa de seleção/descrição. */
 export const KANBAN_COLUMN_HEADER_CLASS = "mb-2 flex flex-col gap-1.5 border-b px-1 pb-2"
 

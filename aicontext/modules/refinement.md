@@ -139,7 +139,8 @@ de texto). A entrada durável `opex-refinement` passa a levar só o
 - **Disponibilidade** do botão (`GET /api/tasks/[id]/refinement`, campo `availability`):
   feature ativa + OpenCode conectado; tarefa com repositório (projeto) vinculado; e uma **central de
   desenvolvimento ativa** para o projeto. Sem central ou com a central desativada, o botão fica
-  **bloqueado com o motivo** (a sessão nunca usa o diretório da integração OpenCode).
+  **bloqueado com o motivo** (a sessão nunca usa o diretório da integração OpenCode). A tarefa principal de um épico não é
+  refinada; a filha bloqueada pode ser, pela página da tarefa (OPE-272).
 
 ## Fluxo do refinamento
 

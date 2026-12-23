@@ -1,6 +1,7 @@
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
 import { DevTask } from "@/lib/db/models/DevTask"
+import { Epic } from "@/lib/db/models/Epic"
 import { OrcamentoDraft, type IOrcamentoDraftPreview } from "@/lib/db/models/Orcamento"
 import { Project } from "@/lib/db/models/Project"
 import { createTaskWithIssue } from "@/features/github/server/task-issue"
@@ -8,6 +9,7 @@ import { moveAttachmentsToTask } from "@/features/tasks/attachments/server/servi
 import type { TaskDetailDto, TaskDto } from "@/features/tasks/types"
 import type { TaskPriority } from "@/features/tasks/constants"
 import { addComment, getTask, listTasksForClient, updateTask } from "@/features/tasks/server/service"
+import type { TaskBoardDto } from "@/features/tasks/board"
 import { getBoard } from "@/features/tasks/server/columns"
 import type { CreateTaskInput } from "@/features/tasks/schemas"
 import { DRAFT_AUDIT_ENTITY } from "../constants"
@@ -48,13 +50,16 @@ function toClienteEstimate(estimate: TaskDto["estimate"]): ClienteTaskEstimateDt
     return estimate ? { clientHours: estimate.clientHours, billingBrl: estimate.billingBrl } : null
 }
 
-/** Tarefa na visão do cliente (lista): remove as horas reais/fator/custo/modelo, as tags e o fluxo da mesa (internos). */
+/** Tarefa na visão do cliente (lista): remove as horas reais/fator/custo/modelo, as tags, o fluxo da mesa e o épico (internos). */
 export function toClienteTaskDto(task: TaskDto): ClienteTaskDto {
-    const { tags, agenticFlow, planAfterRefinement, pluginTarget, ...rest } = task
+    const { tags, agenticFlow, planAfterRefinement, pluginTarget, kind, epicId, epicOrder, ...rest } = task
     void tags
     void agenticFlow
     void planAfterRefinement
     void pluginTarget
+    void kind
+    void epicId
+    void epicOrder
     return { ...rest, estimate: toClienteEstimate(task.estimate) }
 }
 
@@ -112,8 +117,18 @@ export async function setClientTaskPriority(client: ClienteOrcamentoDoc, id: str
     await updateTask(id, { priority }, actorId, { origin: "client" })
 }
 
+/** Coluna de épico só aparece ao cliente quando uma tarefa dele está nela (o épico em si é interno). */
+async function clientBoard(clientId: string): Promise<TaskBoardDto> {
+    const board = await getBoard()
+    const epicColumns = (await Epic.find({ columnKey: { $ne: null } }).select({ columnKey: 1 }).lean()).flatMap((epic) => (epic.columnKey ? [epic.columnKey] : []))
+    if (!epicColumns.length) return board
+    const used = new Set((await DevTask.find({ clientId, columnId: { $in: epicColumns } }).select({ columnId: 1 }).lean()).map((task) => task.columnId))
+    const hidden = new Set(epicColumns.filter((key) => !used.has(key)))
+    return { columns: board.columns.filter((column) => !hidden.has(column.key)), layout: board.layout.filter((key) => !hidden.has(key)) }
+}
+
 export async function getClientOptions(client: ClienteOrcamentoDoc): Promise<ClientePortalOptionsDto> {
-    const [projects, board, index] = await Promise.all([clientProjects(client), getBoard(), githubRepoIndex()])
+    const [projects, board, index] = await Promise.all([clientProjects(client), clientBoard(String(client._id)), githubRepoIndex()])
     return { clientName: client.name, projects: projects.map((project) => withGithubData(project, index)), board }
 }
 

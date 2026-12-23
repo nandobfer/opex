@@ -9,6 +9,7 @@ export const TABLE_COLUMN_LABELS: Record<TaskTableColumn, string> = {
     code: "Código",
     issue: "Issue",
     title: "Título",
+    epic: "Épico",
     column: "Coluna",
     priority: "Prioridade",
     type: "Tipo",
@@ -17,12 +18,13 @@ export const TABLE_COLUMN_LABELS: Record<TaskTableColumn, string> = {
 }
 
 /** Ordem das colunas na tabela e no menu de ordenação. */
-export const TABLE_COLUMN_ORDER: readonly TaskTableColumn[] = ["code", "issue", "title", "column", "priority", "type", "project", "updatedAt"]
+export const TABLE_COLUMN_ORDER: readonly TaskTableColumn[] = ["code", "issue", "title", "epic", "column", "priority", "type", "project", "updatedAt"]
 
 /** Larguras fixas de cada coluna (só a tabela desktop usa). */
 export const TABLE_COLUMN_WIDTHS: Partial<Record<TaskTableColumn, string>> = {
     code: "w-[96px] md:w-[110px]",
     issue: "w-[84px]",
+    epic: "w-[190px]",
     column: "w-[150px] md:w-[200px] xl:w-[240px]",
     priority: "w-[125px]",
     type: "w-[100px]",

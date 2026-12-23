@@ -28,6 +28,7 @@ import {
     prepareHub,
     publishWorkbenchEvent,
 } from "@/features/agentic/server/hub"
+import { EPIC_ERROR, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "@/features/epics/constants"
 import { getTask } from "@/features/tasks/server/service"
 import { updateTask } from "@/features/tasks/server/service"
 import { availabilityOfTaskRefinement, loadTaskRefinementSettings } from "@/features/ai/server/settings"
@@ -174,6 +175,7 @@ interface ResolvedCentral {
 
 /** Central de desenvolvimento do projeto da tarefa (diretório das sessões). Bloqueia sem central. */
 async function resolveCentral(task: Awaited<ReturnType<typeof getTask>>): Promise<ResolvedCentral> {
+    if (task.kind === "epic") throw new DomainError(409, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE, EPIC_ERROR.rootNotExecutable)
     if (!task.project?.id) throw new DomainError(400, "A tarefa não tem repositório (projeto) vinculado", "TASK_WITHOUT_PROJECT")
     await dbConnect()
     const central = await AgenticCentral.findOne({ projectId: task.project.id }).lean()
@@ -184,6 +186,7 @@ async function resolveCentral(task: Awaited<ReturnType<typeof getTask>>): Promis
 }
 
 async function availabilityFor(task: Awaited<ReturnType<typeof getTask>>, link: LinkedWorkbench | null = null): Promise<RefinementAvailability> {
+    if (task.kind === "epic") return { available: false, reason: EPIC_ROOT_NOT_EXECUTABLE_MESSAGE, centralId: null, sessionDirectory: null }
     if (pastRefinement(link)) return { available: false, reason: REFINEMENT_WORKBENCH_ADVANCED_REASON, centralId: link.centralId, sessionDirectory: null }
     const { settings } = await loadTaskRefinementSettings()
     const feature = await availabilityOfTaskRefinement(settings)

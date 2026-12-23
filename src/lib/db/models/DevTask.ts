@@ -66,6 +66,12 @@ export interface IDevTask {
      * segue o padrão da central (`environment.planAfterRefinement`).
      */
     planAfterRefinement: boolean | null
+    /** `"epic"` = tarefa principal de um épico (OPE-272): nunca abre mesa nem entra na fila. */
+    kind: "task" | "epic"
+    /** Épico da tarefa (id da tarefa principal) ou `null`; independe da coluna. */
+    epicId: string | null
+    /** Ordem da tarefa dentro do épico. */
+    epicOrder: number
     createdAt: Date
     updatedAt: Date
 }
@@ -106,6 +112,9 @@ const DevTaskSchema = new Schema<IDevTask>(
         estimate: { type: TaskEstimateSchema, default: null },
         agenticFlow: { type: String, default: null },
         planAfterRefinement: { type: Boolean, default: null },
+        kind: { type: String, default: "task" },
+        epicId: { type: String, default: null, index: true },
+        epicOrder: { type: Number, default: 0 },
     },
     { collection: "dev_tasks", versionKey: false, timestamps: true },
 )

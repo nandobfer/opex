@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { framerMotionMock } from '../../helpers/framer-motion'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 
-const mocks = vi.hoisted(() => ({ mutate: vi.fn(), refine: vi.fn(), useTaskDetail: vi.fn(), updateTask: vi.fn(), refinement: vi.fn(), adversarial: vi.fn() }))
+const mocks = vi.hoisted(() => ({ mutate: vi.fn(), refine: vi.fn(), useTaskDetail: vi.fn(), updateTask: vi.fn(), refinement: vi.fn(), adversarial: vi.fn(), queue: vi.fn() }))
 
 /** Modelos do catálogo do OpenCode (o popover usa a busca e a variante). */
 const MODELS = [
@@ -60,7 +60,7 @@ vi.mock('@/features/agentic/hooks/useAgentic', () => ({
   useStartWorkbench: () => ({ mutate: mocks.mutate, isPending: false }),
   useRefineWorkbench: () => ({ mutate: mocks.refine, isPending: false }),
   useAgenticSettings: () => ({ data: { settings: AGENTIC_SETTINGS, availability: { available: true, reason: null } } }),
-  useCentralQueue: () => ({ data: [] }),
+  useCentralQueue: () => ({ data: mocks.queue() ?? [] }),
 }))
 // Agente Refinador (OPE-137): disponível e sem refinamento, salvo quando o caso define outro estado.
 vi.mock('@/features/refinement/hooks/useRefinement', () => ({ useTaskRefinement: mocks.refinement, useRefinementRealtime: vi.fn() }))
@@ -127,6 +127,7 @@ const adversarialSettings = (patch: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.queue.mockReturnValue([])
   mocks.refinement.mockReturnValue(refinementState())
   mocks.adversarial.mockReturnValue(adversarialSettings({ enabled: false }))
 })
@@ -161,6 +162,24 @@ describe('StartWorkbench', () => {
     const button = screen.getByRole('button', { name: /Abrir mesa e gerar o plano/ })
     expect(button.getAttribute('aria-disabled')).toBe('true')
     expect(screen.getByText(/A tarefa não é do projeto Portal/)).toBeTruthy()
+  })
+})
+
+describe('StartWorkbench · épicos (OPE-272)', () => {
+  const buttons = () => [/Abrir mesa e gerar o plano/, /Refinar tarefa/].map((name) => screen.getByRole('button', { name }).getAttribute('aria-disabled'))
+
+  it('a tarefa principal do épico não abre mesa nem refinamento', () => {
+    renderStart({}, { kind: 'epic' })
+    expect(buttons()).toEqual(['true', 'true'])
+    expect(screen.getByText(/A tarefa principal de um épico não abre mesa/)).toBeTruthy()
+  })
+
+  it('a filha bloqueada mostra o que falta, sem posição na fila', () => {
+    mocks.queue.mockReturnValue([{ taskId: 't1', code: 'OPE-10', title: 'x', columnId: 'col', position: null, blocks: [{ label: 'OPE-9', message: 'Nenhum PR mergeado encontrado' }] }])
+    renderStart()
+    expect(buttons()).toEqual(['true', 'true'])
+    expect(screen.getByText('Tarefa bloqueada por OPE-9 (nenhum PR mergeado encontrado)')).toBeTruthy()
+    expect(screen.queryByText(/Na fila da central/)).toBeNull()
   })
 })
 
