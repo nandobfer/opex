@@ -4,6 +4,7 @@ import { COLUMN_ICON_KEYS, COLUMN_KEY_PATTERN } from "@/features/tasks/board"
 import { TASK_PRIORITIES, TASK_TYPES } from "@/features/tasks/constants"
 import { blockerKeySchema } from "@/features/tasks/schemas"
 import { EPIC_COLUMN_NAME_MAX, EPIC_MAX_CHILDREN, EPIC_NAME_MAX, EXCEPTION_REASON_MAX, EXCEPTION_REASON_MIN, TASK_MAX_BLOCKERS } from "./constants"
+import { parseIssueRef } from "./keys"
 
 /** Contratos dos épicos: os mesmos schemas valem na tela, na API e nas ferramentas dos agentes. */
 
@@ -114,6 +115,9 @@ export type ReconcileEpicInput = z.infer<typeof reconcileEpicSchema>
 export const importEpicIssuesSchema = z.object({ issues: z.array(z.string().trim().min(1).max(300)).min(1, "Informe ao menos uma issue").max(EPIC_MAX_CHILDREN), transfer: z.boolean().optional() })
 
 export const conversionPreviewSchema = z.object({ taskId: epicIdSchema })
+
+/** Issue que organiza as entregas como sub-issues (`dono/nome#12` ou a URL). */
+export const subIssuesSchema = z.object({ issue: z.string().trim().max(300).refine((value) => parseIssueRef(value) !== null, "Informe dono/repo#123 ou a URL da issue") })
 
 /** Lista completa de bloqueadoras de uma tarefa. */
 export const setDependenciesSchema = z.object({ blockers: z.array(blockerKeySchema).max(TASK_MAX_BLOCKERS, `No máximo ${TASK_MAX_BLOCKERS} dependências por tarefa`) })

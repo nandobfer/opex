@@ -186,8 +186,16 @@ export function mapPriority(issue: Pick<GithubIssueLite, "labels">, rules: reado
  * exige que os dois lados tenham o mesmo texto — a proveniência fica no botão "Abrir issue".
  */
 export function taskDescriptionFromIssue(body: string | null | undefined): string {
-    return (body ?? "").trim()
+    return (body ?? "").replace(TASK_MARKER, "").trim()
 }
+
+const TASK_MARKER = /<!-- opex-tarefa:([a-f0-9]{24}) -->/g
+
+/** Marca invisível que identifica, na própria issue, a tarefa reservada que a criou (uma por item da operação). */
+export const issueTaskMarker = (taskId: string) => `<!-- opex-tarefa:${taskId} -->`
+
+/** Tarefa reservada que criou a issue, ou `null`. */
+export const reservedTaskOfIssue = (body: string | null | undefined): string | null => [...(body ?? "").matchAll(TASK_MARKER)].at(-1)?.[1] ?? null
 
 // ---------------------------------------------------------------------------
 // Mapeamento reverso (tarefa → issue)

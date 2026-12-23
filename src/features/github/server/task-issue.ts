@@ -9,7 +9,7 @@ import type { TaskDto } from "@/features/tasks/types"
 import { assertAttachmentsLinkable, linkAttachmentsToTask } from "@/features/tasks/attachments/server/service"
 import type { AttachmentActor } from "@/features/tasks/attachments/server/actor"
 import { githubRequest } from "../client"
-import { reverseLabels } from "../logic"
+import { issueTaskMarker, reservedTaskOfIssue, reverseLabels } from "../logic"
 import { toGithubDomainError } from "./errors"
 import { createIssueLink } from "./issue-links"
 import { getMapping } from "./mappings"
@@ -38,11 +38,23 @@ async function createGithubIssue(repo: string, body: { title: string; body: stri
     }
 }
 
-/** Issues do repositório com o mesmo título criadas a partir de `since`: a criação cuja resposta se perdeu. */
-export async function findCreatedIssues(repo: string, title: string, since: Date): Promise<RawIssue[]> {
-    const from = since.getTime() - 60_000
-    const recent = await githubRequest<(RawIssue & { title: string; created_at: string; pull_request?: unknown })[]>(`/repos/${repo}/issues?state=all&sort=created&direction=desc&per_page=100`, { label: `issues recentes de ${repo}` }).catch(toGithubDomainError)
-    return (recent ?? []).filter((issue) => !issue.pull_request && issue.title.trim() === title.trim() && new Date(issue.created_at).getTime() >= from)
+const PAGE = 100
+const MAX_PAGES = 10
+
+/**
+ * Issue que uma tentativa anterior criou para a tarefa reservada e cuja resposta se perdeu. É achada só pela marca gravada
+ * nela: título e horário não provam a autoria.
+ */
+export async function findReservedIssue(repo: string, taskId: string, since: Date): Promise<RawIssue | null> {
+    // Folga para a diferença entre os relógios: só limita até onde procurar.
+    const from = since.getTime() - 10 * 60_000
+    for (let page = 1; page <= MAX_PAGES; page++) {
+        const issues = (await githubRequest<(RawIssue & { body: string | null; created_at: string; pull_request?: unknown })[]>(`/repos/${repo}/issues?state=all&sort=created&direction=desc&per_page=${PAGE}&page=${page}`, { label: `issues recentes de ${repo}` }).catch(toGithubDomainError)) ?? []
+        const found = issues.find((issue) => !issue.pull_request && reservedTaskOfIssue(issue.body) === taskId)
+        if (found) return found
+        if (issues.length < PAGE || new Date(issues.at(-1)!.created_at).getTime() < from) return null
+    }
+    return null
 }
 
 /**
@@ -73,7 +85,9 @@ export async function createTaskWithIssue(
 
     const mapping = await getMapping()
     const labels = reverseLabels(input.taskType ?? null, input.priority ?? null, mapping)
-    const issue = options.issue ?? (await createGithubIssue(project.repo, { title: input.title, body: input.description?.trim() || "", labels }))
+    // Com id reservado, a issue leva a marca dele: é como uma nova tentativa a reconhece.
+    const body = [input.description?.trim(), options.id ? issueTaskMarker(options.id) : null].filter(Boolean).join("\n\n")
+    const issue = options.issue ?? (await createGithubIssue(project.repo, { title: input.title, body, labels }))
 
     const task = await createTask(input, { actorId, ...options })
     await createIssueLink({

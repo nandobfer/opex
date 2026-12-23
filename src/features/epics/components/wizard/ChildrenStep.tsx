@@ -16,6 +16,7 @@ import { addChildren, draftChildLabel, issueChild, newChild, removeChild, update
 import { useEpics } from "../EpicsProvider"
 import { TaskMultiPicker } from "../fields/TaskMultiPicker"
 import { DraftChildRow } from "./DraftChildRow"
+import { SubIssuesPanel } from "./SubIssuesPanel"
 
 interface ChildrenStepProps {
     draft: EpicDraft
@@ -90,6 +91,7 @@ export function ChildrenStep({ draft, onChange, projects, tasks, rootTaskId }: C
                     placeholder="Código, título ou dono/repo#123"
                 />
             </Field>
+            {!rootTaskId && <SubIssuesPanel draft={draft} onChange={onChange} />}
             {children.length === 0 ? (
                 <EmptyState icon={ListPlus} title="Nenhuma entrega ainda" description="O épico pode começar vazio: as entregas também entram depois, pela página dele ou pela coluna." />
             ) : (

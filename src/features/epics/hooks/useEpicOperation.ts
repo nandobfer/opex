@@ -5,7 +5,7 @@ import { toast } from "sonner"
 import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import type { ConvertEpicInput, CreateEpicInput } from "../schemas"
-import type { ConversionPreviewDto, EpicOperationDto } from "../types"
+import type { ConversionPreviewDto, EpicOperationDto, SubIssuesDto } from "../types"
 import { EPICS_QUERY_KEY, epicOperationKey, refreshEpics } from "./useEpics"
 
 const POLL_MS = 1500
@@ -41,6 +41,19 @@ export function useEpicOperationMutations() {
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível continuar")),
     })
     return { start, resume }
+}
+
+/** Sub-issues de uma issue (`dono/nome#12`), para escolher na criação. */
+export function useSubIssues(issue: string | null) {
+    return useQuery({
+        queryKey: [EPICS_QUERY_KEY, "sub-issues", issue],
+        queryFn: async () => unwrapApi((await api.post<ApiResponse<SubIssuesDto>>("/epics/sub-issues", { issue })).data),
+        enabled: issue !== null,
+        retry: false,
+        staleTime: Infinity,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+    })
 }
 
 /** Prévia da conversão (só leitura). */

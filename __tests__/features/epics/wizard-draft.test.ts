@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { EPIC_MAX_CHILDREN } from "@/features/epics/constants"
 import { taskKey } from "@/features/epics/keys"
 import type { ConversionCandidateDto, ConversionPreviewDto } from "@/features/epics/types"
 import {
@@ -11,6 +12,7 @@ import {
     draftPending,
     emptyDraft,
     epicDraftSchema,
+    includeCandidates,
     issueChild,
     newChild,
     removeChild,
@@ -30,6 +32,24 @@ function filled(): EpicDraft {
     const draft = emptyDraft(KEY)
     return { ...draft, identity: { ...draft.identity, title: "Novo editor", projectId: id("a"), columnName: "Novo editor" } }
 }
+
+describe("sub-issues escolhidas na criação", () => {
+    const preview = () => ({ candidates: [candidate("1", { githubParent: "o/app#40" }), candidate("2", { dependencies: [{ blocker: `item:${id("1")}`, label: "OPE-1", sources: ["github"] }] as ConversionCandidateDto["dependencies"] }), candidate("3", { conflict: "Arquivada" })] })
+
+    it("inclui as pedidas com as dependências, sem repetir nem aceitar as que têm impedimento", () => {
+        const draft = addChildren(filled(), [task("1")])
+        const next = includeCandidates(draft, preview(), [id("1"), id("2"), id("3")])
+        expect(next.children.map((child) => child.key)).toEqual([id("1"), id("2")])
+        expect(includeCandidates(filled(), preview(), [id("1"), id("2")])).toMatchObject({ children: [{ githubParent: "o/app#40" }, {}], dependencies: [{ blocked: id("2"), blocker: `item:${id("1")}` }] })
+    })
+
+    it("para no limite de entregas do épico", () => {
+        const many = Array.from({ length: EPIC_MAX_CHILDREN - 1 }, (_, index) => newChild(`nova-${index}`, `Entrega ${index}`))
+        const next = includeCandidates(addChildren(filled(), many), preview(), [id("1"), id("2")])
+        expect(next.children).toHaveLength(EPIC_MAX_CHILDREN)
+        expect(next.children.at(-1)!.key).toBe(id("1"))
+    })
+})
 
 const candidate = (digit: string, patch: Partial<ConversionCandidateDto> = {}): ConversionCandidateDto => ({
     key: id(digit),

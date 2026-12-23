@@ -48,6 +48,9 @@ export function fakeGithub() {
     const calls: { path: string; method: string; body: unknown }[] = []
     let failure: string | null = null
     let failAt: ((path: string) => boolean) | null = null
+    let loseAt: ((path: string, method: string) => boolean) | null = null
+    const hidden = new Set<string>()
+    const unreadable = new Map<string, "blockedBy" | "subIssues">()
     let sequence = 9000
 
     const byDatabaseId = (id: number) => [...issues.values()].find((issue) => issue.databaseId === id)
@@ -77,6 +80,9 @@ export function fakeGithub() {
             calls.length = 0
             failure = null
             failAt = null
+            loseAt = null
+            hidden.clear()
+            unreadable.clear()
             sequence = 9000
         },
         fail(message: string | null) {
@@ -84,6 +90,20 @@ export function fakeGithub() {
         },
         failWhen(test: ((path: string) => boolean) | null) {
             failAt = test
+        },
+        /** A escrita acontece, mas a resposta se perde (queda de conexão). */
+        loseResponseWhen(test: ((path: string, method: string) => boolean) | null) {
+            loseAt = test
+        },
+        /** Issue que o token não enxerga: volta nula, como no GraphQL do GitHub. */
+        hide(key: string, value = true) {
+            if (value) hidden.add(key)
+            else hidden.delete(key)
+        },
+        /** Resposta parcial: a lista da issue volta nula, com um erro junto dos dados. */
+        breakList(key: string, field: "blockedBy" | "subIssues" | null) {
+            if (field) unreadable.set(key, field)
+            else unreadable.delete(key)
         },
         addIssue(repo: string, number: number, fields: Partial<Pick<FakeIssue, "title" | "body" | "state" | "stateReason">> = {}) {
             const issue: FakeIssue = { repo: repo.toLowerCase(), number, databaseId: number * 1000 + issues.size, createdAt: new Date().toISOString(), title: `Issue ${number}`, body: "", state: "OPEN", stateReason: null, parent: null, blockedBy: new Set(), ...fields }
@@ -102,14 +122,17 @@ export function fakeGithub() {
         parentOf: (key: string) => issues.get(key)?.parent ?? null,
         blockersOf: (key: string) => [...(issues.get(key)?.blockedBy ?? [])],
 
-        async graphql(query: string, variables: { owner?: string; name?: string } = {}) {
+        async graphql(query: string, variables: { owner?: string; name?: string } = {}, options: { onErrors?: (errors: { message: string; path: string[] }[]) => void } = {}) {
             calls.push({ path: "graphql", method: "POST", body: { query, variables } })
             if (failure) throw new FakeGithubError(failure, "UNAVAILABLE", 502)
             const repo = `${variables.owner}/${variables.name}`.toLowerCase()
             const repository: Record<string, unknown> = { defaultBranchRef: { name: "main" } }
             for (const match of query.matchAll(/i(\d+): issue\(number: \d+\)/g)) {
                 const number = Number(match[1])
-                const issue = issues.get(keyOf(repo, number))
+                const key = keyOf(repo, number)
+                const issue = hidden.has(key) ? undefined : issues.get(key)
+                const broken = unreadable.get(key)
+                if (issue && broken) options.onErrors?.([{ message: "Something went wrong", path: ["repository", `i${number}`, broken] }])
                 const own = pulls.get(repo) ?? []
                 repository[`i${number}`] = issue
                     ? {
@@ -117,8 +140,8 @@ export function fakeGithub() {
                           body: issue.body,
                           databaseId: issue.databaseId,
                           parent: issue.parent ? lite(issue.parent) : null,
-                          blockedBy: { nodes: [...issue.blockedBy].map(lite) },
-                          subIssues: { nodes: [...issues.entries()].filter(([, item]) => item.parent === keyOf(repo, number)).map(([key]) => lite(key)) },
+                          blockedBy: broken === "blockedBy" ? null : { nodes: [...issue.blockedBy].map(lite) },
+                          subIssues: broken === "subIssues" ? null : { nodes: [...issues.entries()].filter(([, item]) => item.parent === keyOf(repo, number)).map(([key]) => lite(key)) },
                           closedByPullRequestsReferences: { nodes: own.filter((pr) => pr.closes?.includes(number)).map((pr) => rawPr(repo, pr)) },
                           timelineItems: { nodes: own.filter((pr) => pr.mentions?.includes(number)).map((pr) => ({ source: rawPr(repo, pr) })) },
                       }
@@ -140,7 +163,11 @@ export function fakeGithub() {
             const repo = match[1]!.toLowerCase()
             const raw = (issue: FakeIssue) => ({ number: issue.number, html_url: `https://github.com/${repo}/issues/${issue.number}`, title: issue.title, body: issue.body, state: issue.state.toLowerCase(), state_reason: issue.stateReason?.toLowerCase() ?? null, created_at: issue.createdAt, updated_at: "2026-12-10T10:00:00Z", labels: [], user: { login: "dono" } })
             if (!match[2] && method === "GET") return [...issues.values()].filter((issue) => issue.repo === repo).map(raw)
-            if (!match[2] && method === "POST") return raw(github.addIssue(repo, ++sequence, { title: String(options.body?.title ?? ""), body: String(options.body?.body ?? "") }))
+            if (!match[2] && method === "POST") {
+                const created = github.addIssue(repo, ++sequence, { title: String(options.body?.title ?? ""), body: String(options.body?.body ?? "") })
+                if (loseAt?.(path, method)) throw new FakeGithubError("Tempo esgotado", "UNAVAILABLE", 504)
+                return raw(created)
+            }
             const key = keyOf(repo, Number(match[2]))
             const issue = issues.get(key)
             if (!issue) throw new FakeGithubError("Não encontrado", "NOT_FOUND", 404)

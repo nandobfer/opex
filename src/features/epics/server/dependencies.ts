@@ -1,9 +1,10 @@
 import { DomainError } from "@/lib/api/route"
-import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
+import { AcaoAuditoria, dbConnect, recordAudit, recordAuditStrict } from "@/lib/db"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask, type IDevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDelivery, TaskDependency, TaskRelationSync, type IExternalIssue, type ITaskDependency } from "@/lib/db/models/Epic"
 import { GithubIssueLink } from "@/lib/db/models/Github"
+import { logger } from "@/lib/logger"
 import { TASK_AUDIT_ENTITY } from "@/features/tasks/server/service"
 import { toGithubDomainError } from "@/features/github/server/errors"
 import { EPIC_ERROR } from "../constants"
@@ -14,6 +15,7 @@ import { refreshDeliveriesLater } from "./deliveries"
 import { publishDependenciesUpdated, publishEpicUpdated, wakeQueues } from "./events"
 import { dependencyStatesFor, toDependencyState, toTaskRef } from "./gate"
 import { readIssueRelations } from "./github-relations"
+import { withLinksLock } from "./lock"
 import { pushRelationsLater, relationState, wantRelations, type RelationWish } from "./relation-sync"
 import { loadNodeStates, type LeanTask } from "./states"
 
@@ -21,12 +23,12 @@ import { loadNodeStates, type LeanTask } from "./states"
 
 export type ResolvedBlocker = Pick<ITaskDependency, "blockerKey" | "blockerTaskId" | "blockerIssue" | "blockerLabel">
 
-/** Tarefa de cada issue (`issue:<repo>#<n>` → id), sem diferenciar maiúsculas no repositório. */
+/** Tarefa de cada issue (`issue:<repo>#<n>` → id), sem diferenciar maiúsculas no repositório nem contar importação em andamento. */
 export async function taskIdsByIssue(refs: readonly IssueKeyRef[]): Promise<Map<string, string>> {
     if (!refs.length) return new Map()
     const wanted = new Set(refs.map(issueRefKey))
     const links = await GithubIssueLink.find({ number: { $in: [...new Set(refs.map((ref) => ref.number))] } }).lean()
-    return new Map(links.filter((link) => link.taskId && wanted.has(issueRefKey(link))).map((link) => [issueRefKey(link), link.taskId]))
+    return new Map(links.filter((link) => link.taskId && !link.reservedAt && wanted.has(issueRefKey(link))).map((link) => [issueRefKey(link), link.taskId]))
 }
 
 /**
@@ -94,10 +96,13 @@ export function diffBlockers(taskId: string, current: readonly ITaskDependency[]
     return { added, removed, addedEdges: added.map(edge), removedEdges: removed.map(edge) }
 }
 
-/** Grava a diferença (dentro da trava, já conferida). */
+/**
+ * Grava a diferença (dentro da trava, já conferida). As novas entram antes de as antigas saírem: quem lê fora da trava, ou
+ * depois de uma falha entre as duas gravações, vê bloqueios a mais, nunca a tarefa livre.
+ */
 export async function writeBlockers(taskId: string, diff: BlockerDiff): Promise<void> {
-    if (diff.removed.length) await TaskDependency.deleteMany({ taskId, blockerKey: { $in: diff.removed.map((item) => item.blockerKey) } })
     if (diff.added.length) await TaskDependency.insertMany(diff.added.map((item) => ({ taskId, ...item, exception: null })))
+    if (diff.removed.length) await TaskDependency.deleteMany({ taskId, blockerKey: { $in: diff.removed.map((item) => item.blockerKey) } })
 }
 
 /** Efeitos depois de gravar: envio ao GitHub, consulta das entregas novas, auditoria, eventos e fila. */
@@ -166,26 +171,33 @@ export async function getTaskDependencies(taskId: string): Promise<TaskDependenc
 
 /**
  * Exceção manual de UMA dependência: libera a filha mesmo sem o merge comprovado. Só a interface do dono chama; vale só
- * para filhas de épico (na avulsa a dependência não trava nada).
+ * para filhas de épico (na avulsa a dependência não trava nada). A auditoria é gravada **antes** e é obrigatória: sem ela
+ * a decisão não é aplicada. Tudo na trava do portão, então decisões simultâneas são registradas uma por vez.
  */
 export async function setDependencyException(taskId: string, dependencyId: string, reason: string | null, actor: { id: string; name: string }): Promise<TaskDependenciesDto> {
-    await dbConnect()
-    const task = await DevTask.findById(taskId).lean()
-    if (!task) throw new DomainError(404, "Tarefa não encontrada", "TASK_NOT_FOUND")
-    if (task.kind === "epic" || !task.epicId) throw new DomainError(400, "A exceção vale só para tarefas de um épico", EPIC_ERROR.childInvalid)
-    const dependency = await TaskDependency.findOne({ _id: dependencyId, taskId }).lean()
-    if (!dependency) throw new DomainError(404, "Dependência não encontrada", EPIC_ERROR.dependencyNotFound)
-    await TaskDependency.updateOne({ _id: dependencyId, taskId }, { $set: { exception: reason ? { reason, by: actor.name, at: new Date() } : null } })
-    await recordAudit({
-        userId: actor.id,
-        entidade: TASK_AUDIT_ENTITY,
-        entidadeId: taskId,
-        acao: AcaoAuditoria.ATUALIZAR,
-        antes: { codigo: task.code, excecao: dependency.exception ? `${dependency.blockerLabel}: ${dependency.exception.reason}` : null },
-        depois: { codigo: task.code, excecao: reason ? `${dependency.blockerLabel}: ${reason}` : null },
+    const epicId = await withLinksLock(async () => {
+        const task = await DevTask.findById(taskId).lean()
+        if (!task) throw new DomainError(404, "Tarefa não encontrada", "TASK_NOT_FOUND")
+        if (task.kind === "epic" || !task.epicId) throw new DomainError(400, "A exceção vale só para tarefas de um épico", EPIC_ERROR.childInvalid)
+        const dependency = await TaskDependency.findOne({ _id: dependencyId, taskId }).lean()
+        if (!dependency) throw new DomainError(404, "Dependência não encontrada", EPIC_ERROR.dependencyNotFound)
+        const previous = dependency.exception ? `${dependency.blockerLabel}: ${dependency.exception.reason}` : null
+        const next = reason ? `${dependency.blockerLabel}: ${reason}` : null
+        const audit = { userId: actor.id, entidade: TASK_AUDIT_ENTITY, entidadeId: taskId, acao: AcaoAuditoria.ATUALIZAR }
+        await recordAuditStrict({ ...audit, antes: { codigo: task.code, excecao: previous }, depois: { codigo: task.code, excecao: next } }).catch((error: unknown) => {
+            logger.error({ err: error, taskId, dependencyId }, "[epicos] Exceção não aplicada: a auditoria falhou")
+            throw new DomainError(503, "Não foi possível registrar a decisão na auditoria, então ela não foi aplicada. Tente de novo.", EPIC_ERROR.auditFailed)
+        })
+        try {
+            await TaskDependency.updateOne({ _id: dependencyId, taskId }, { $set: { exception: reason ? { reason, by: actor.name, at: new Date() } : null } })
+        } catch (error) {
+            await recordAudit({ ...audit, antes: { codigo: task.code, excecao: next }, depois: { codigo: task.code, excecao: previous, motivo: "A gravação falhou: a decisão não foi aplicada" } })
+            throw error
+        }
+        return task.epicId
     })
     await publishDependenciesUpdated([taskId])
-    await publishEpicUpdated(task.epicId, "updated")
+    await publishEpicUpdated(epicId, "updated")
     if (reason) wakeQueues([taskId])
     return getTaskDependencies(taskId)
 }

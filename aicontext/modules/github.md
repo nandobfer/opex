@@ -53,6 +53,9 @@ vence"). Sincroniza **título, descrição, tipo, prioridade e coluna ↔ aberta
   vier fechada), com tipo/prioridade do mapeamento e a descrição **verbatim** (sem rodapé). Issue que
   uma tarefa do projeto **já cita** (URL, `owner/repo#N` ou `#N` — `mentionsIssue`) só ganha o vínculo. A tarefa
   principal de um épico fica fora dessa busca: o índice dela cita as issues de todas as filhas (OPE-272).
+- **Uma issue, uma tarefa** (OPE-272): antes de criar a tarefa, o importador reserva a issue em `github_issue_links` (índice
+  único por repositório e número, `reservedAt`). Dois importadores simultâneos geram uma tarefa só; a importação interrompida é
+  retomada pela rotina depois de 2 min, com o mesmo id de tarefa. Issue que falha ao ser retomada não para o repositório.
 - **Épicos** (OPE-272): fechar ou reabrir a issue da tarefa principal não muda a coluna dela, e o estado só é enviado ao
   concluir, reabrir ou reconciliar o épico. Sub-issues e bloqueios são enviados pelo módulo de épicos (`modules/epics.md`).
 - **Criação de tarefa** (`POST /api/tasks`, `server/task-issue.ts`): cria a issue no repositório

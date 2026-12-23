@@ -166,15 +166,22 @@ export function graphqlUrlOf(apiUrl: string): string {
     return /\/api\/v3$/.test(base) ? base.replace(/\/v3$/, "/graphql") : `${base}/graphql`
 }
 
+export interface GithubGraphqlError {
+    type?: string
+    message?: string
+    path?: (string | number)[]
+}
+
 /** Consulta GraphQL. Erros do GraphQL (resposta 200 com `errors`) viram `GithubError`. */
-export async function githubGraphql<T>(query: string, variables: Record<string, unknown> = {}, options: Pick<GithubRequestOptions, "signal" | "label"> = {}): Promise<T> {
+export async function githubGraphql<T>(query: string, variables: Record<string, unknown> = {}, { onErrors, ...options }: Pick<GithubRequestOptions, "signal" | "label"> & { /** Resposta parcial: os erros que vieram junto com os dados. */ onErrors?: (errors: GithubGraphqlError[]) => void } = {}): Promise<T> {
     const url = graphqlUrlOf(await githubBaseUrl())
-    const body = await githubRequest<{ data?: T | null; errors?: { type?: string; message?: string }[] }>(url, { ...options, method: "POST", body: { query, variables } })
+    const body = await githubRequest<{ data?: T | null; errors?: GithubGraphqlError[] }>(url, { ...options, method: "POST", body: { query, variables } })
     const errors = body?.errors ?? []
     if (errors.length && !body?.data) {
         const first = errors[0]!
         throw new GithubError(first.type === "NOT_FOUND" ? "Não encontrado no GitHub (ou o token não tem acesso)" : `O GitHub recusou a consulta: ${first.message ?? "erro no GraphQL"}`, first.type === "NOT_FOUND" ? "NOT_FOUND" : "REJECTED")
     }
+    if (errors.length) onErrors?.(errors)
     return body!.data as T
 }
 

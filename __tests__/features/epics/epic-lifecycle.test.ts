@@ -53,7 +53,14 @@ vi.mock('@/lib/db/models/TaskBoard', async () => {
 })
 vi.mock('@/lib/db/models/Github', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
-  mocks.models.link = memoryModel()
+  const link = memoryModel()
+  const create = link.create
+  // Índice único de repositório + número: é ele que decide entre dois importadores.
+  link.create = async (doc) => {
+    if (link.docs.some((item) => item.repo === doc.repo && item.number === doc.number)) throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 })
+    return create(doc)
+  }
+  mocks.models.link = link
   return { GithubIssueLink: mocks.models.link, GithubMapping: memoryModel() }
 })
 vi.mock('@/lib/db/models/Agentic', async () => {
@@ -79,7 +86,11 @@ import { previewConversion } from '@/features/epics/server/conversion-preview'
 import { resumeOperation, startOperation } from '@/features/epics/server/operations'
 import { archiveEpic, concludeEpic, getEpic, listEpics, reopenEpic } from '@/features/epics/server/service'
 import { reconcileEpic, runEpicsSync, syncEpic } from '@/features/epics/server/sync'
+import { importIssue } from '@/features/epics/server/import'
+import { discoverSubIssues } from '@/features/epics/server/sub-issues'
 import { applyTaskLinks } from '@/features/epics/server/task-links'
+import { reservedTaskOfIssue, toIssueLite } from '@/features/github/logic'
+import { processIssue } from '@/features/github/server/sync'
 import { deleteTask, moveTask } from '@/features/tasks/server/service'
 
 const epicModels = [Epic, EpicLock, EpicOperation, TaskDelivery, TaskDependency, TaskRelationSync] as unknown as MemoryModel[]
@@ -104,6 +115,14 @@ const seedTask = async (code: string, fields: Record<string, unknown> = {}, issu
     await mocks.models.link!.create({ repo: REPO, number, url: `https://github.com/${REPO}/issues/${number}`, taskId: id, taskCode: code, issueState: issue.state === 'CLOSED' ? 'closed' : 'open', issueStateReason: null })
   }
   return id
+}
+
+/** A rotina do GitHub lendo uma issue. */
+const syncIssue = async (number: number) => {
+  const result = { created: 0, linked: 0, updated: 0 }
+  const issue = toIssueLite(await mocks.github.request(`/repos/${REPO}/issues/${number}`))!
+  await processIssue(mocks.models.project!.docs[0] as never, issue, { typeRules: [], priorityRules: [] } as never, result)
+  return result
 }
 
 const createInput = (fields: Partial<Record<keyof CreateEpicInput, unknown>> = {}) =>
@@ -201,6 +220,57 @@ describe('criação do épico', () => {
     expect((await getEpic(resumed.epicTaskId!)).children.map((child) => [child.task.title, child.blocked])).toEqual([['Segunda', true], ['Primeira', false]])
   })
 
+  it('resposta perdida: a retomada usa a issue da própria operação, e não uma homônima criada por outra pessoa', async () => {
+    let posts = 0
+    mocks.github.loseResponseWhen(() => ++posts === 3)
+    expect((await createEpic()).status).toBe('failed')
+    mocks.github.loseResponseWhen(null)
+    // A mais recente com o mesmo título, no mesmo intervalo.
+    mocks.github.addIssue(REPO, 9500, { title: 'Segunda' })
+    // A rotina do GitHub não importa a issue de uma operação em aberto.
+    const own = [...mocks.github.issues.values()].find((issue) => issue.title === 'Segunda' && issue.number !== 9500)!
+    expect(await syncIssue(own.number)).toEqual({ created: 0, linked: 0, updated: 0 })
+
+    const resumed = await resumeOperation('op-create-1', { wait: true })
+    await settle()
+    expect(resumed.status).toBe('done')
+    const second = (await getEpic(resumed.epicTaskId!)).children.find((child) => child.task.title === 'Segunda')!
+    expect(second.issue!.number).toBe(own.number)
+    expect(mocks.models.link!.docs.some((doc) => doc.number === 9500)).toBe(false)
+    expect(mocks.github.issues.size).toBe(4)
+    expect(tasks()).toHaveLength(3)
+  })
+
+  it('homônima importada pela rotina não é adotada no lugar da entrega', async () => {
+    let posts = 0
+    mocks.github.failWhen((path) => path === `/repos/${REPO}/issues` && ++posts === 3)
+    expect((await createEpic()).status).toBe('failed')
+    mocks.github.failWhen(null)
+    mocks.github.addIssue(REPO, 500, { title: 'Segunda' })
+    expect((await syncIssue(500)).created).toBe(1)
+    const resumed = await resumeOperation('op-create-1', { wait: true })
+    await settle()
+    const imported = mocks.models.link!.docs.find((doc) => doc.number === 500)!.taskId
+    expect((await getEpic(resumed.epicTaskId!)).children.map((child) => child.task.id)).not.toContain(imported)
+    expect(tasks().find((doc) => String(doc._id) === imported)!.epicId ?? null).toBeNull()
+    expect(tasks()).toHaveLength(4)
+  })
+
+  it('entregas com o mesmo título continuam distintas quando as duas respostas se perdem', async () => {
+    let posts = 0
+    mocks.github.loseResponseWhen(() => ++posts > 1)
+    const children = [{ kind: 'new', key: 'x', title: 'Igual' }, { kind: 'new', key: 'y', title: 'Igual' }]
+    expect((await createEpic({ children, dependencies: [] })).status).toBe('failed')
+    mocks.github.loseResponseWhen(null)
+    const resumed = await resumeOperation('op-create-1', { wait: true })
+    await settle()
+    expect(resumed.status).toBe('done')
+    expect(mocks.github.issues.size).toBe(3)
+    const detail = await getEpic(resumed.epicTaskId!)
+    expect(new Set(detail.children.map((child) => child.issue!.number)).size).toBe(2)
+    for (const child of detail.children) expect(reservedTaskOfIssue(mocks.github.issues.get(`${REPO}#${child.issue!.number}`)!.body)).toBe(child.task.id)
+  })
+
   it('sem a tarefa principal não sobra coluna nem épico', async () => {
     mocks.github.failWhen((path) => path === `/repos/${REPO}/issues`)
     expect(await createEpic()).toMatchObject({ status: 'failed', epicTaskId: null })
@@ -216,7 +286,104 @@ describe('criação do épico', () => {
   })
 })
 
+describe('importação de issues', () => {
+  const linkOf = (number: number) => mocks.models.link!.docs.filter((doc) => doc.number === number)
+
+  it('importação do épico e rotina do GitHub ao mesmo tempo geram uma tarefa só', async () => {
+    mocks.github.addIssue(REPO, 30, { title: 'Só no GitHub' })
+    const [imported, routine] = await Promise.all([importIssue({ repo: REPO, number: 30 }, { openColumnId: 'backlog' }, ACTOR), syncIssue(30)])
+    await settle()
+    expect(tasks()).toHaveLength(1)
+    expect(Number(imported.created) + routine.created).toBe(1)
+    expect(linkOf(30)).toHaveLength(1)
+    expect(linkOf(30)[0]).toMatchObject({ taskId: String(tasks()[0]!._id), taskCode: tasks()[0]!.code, reservedAt: null })
+    expect(imported.taskId).toBe(String(tasks()[0]!._id))
+  })
+
+  it('queda entre a tarefa e o vínculo: a próxima leitura conclui, sem uma segunda tarefa', async () => {
+    mocks.github.addIssue(REPO, 30, { title: 'Só no GitHub' })
+    const update = mocks.models.link!.updateOne
+    mocks.models.link!.updateOne = async () => {
+      throw new Error('queda')
+    }
+    await expect(syncIssue(30)).rejects.toThrow('queda')
+    mocks.models.link!.updateOne = update
+    expect(tasks()).toHaveLength(1)
+    linkOf(30)[0]!.reservedAt = new Date(0)
+    expect(await importIssue({ repo: REPO, number: 30 }, { openColumnId: 'backlog' }, ACTOR)).toEqual({ taskId: String(tasks()[0]!._id), created: false })
+    await settle()
+    expect(tasks()).toHaveLength(1)
+    expect(linkOf(30)[0]).toMatchObject({ taskCode: tasks()[0]!.code, reservedAt: null })
+  })
+})
+
+describe('sub-issues na criação', () => {
+  it('traz a tarefa de cada uma, o épico atual, os bloqueios e o que impede a escolha', async () => {
+    const other = (await createEpic()).epicTaskId!
+    mocks.github.addIssue(REPO, 40, { title: 'Organizador' })
+    await seedTask('APP-41')
+    const taken = await seedTask('APP-42')
+    await linkChildren(other, [taken], ACTOR)
+    await settle()
+    mocks.github.addIssue(REPO, 43, { title: 'Só no GitHub' })
+    mocks.github.addIssue('x/fora', 5, { title: 'Repositório sem projeto' })
+    for (const key of [`${REPO}#41`, `${REPO}#42`, `${REPO}#43`, 'x/fora#5']) mocks.github.setParent(key, `${REPO}#40`)
+    mocks.github.block(`${REPO}#43`, `${REPO}#41`)
+    const [count, writes] = [tasks().length, mocks.github.writes().length]
+
+    const { issue, candidates, warnings } = await discoverSubIssues({ repo: REPO, number: 40 })
+    const of = (number: number) => candidates.find((item) => item.issue!.number === number)!
+    expect(issue).toMatchObject({ number: 40, title: 'Organizador' })
+    expect(of(41)).toMatchObject({ task: { code: 'APP-41' }, selected: true, conflict: null, githubParent: `${REPO}#40` })
+    expect(of(42)).toMatchObject({ selected: false, currentEpic: { id: other } })
+    expect(of(43)).toMatchObject({ task: null, selected: true, dependencies: [{ blocker: `item:${of(41).key}`, label: 'APP-41', sources: ['github'] }] })
+    expect(of(5)).toMatchObject({ selected: false, conflict: expect.stringContaining('não está vinculado') })
+    expect(warnings).toEqual([])
+    expect(tasks()).toHaveLength(count)
+    expect(mocks.github.writes()).toHaveLength(writes)
+  })
+
+  it('avisa quando a lista ou os bloqueios vieram incompletos e recusa a issue sem acesso', async () => {
+    mocks.github.addIssue(REPO, 40, { title: 'Organizador' })
+    mocks.github.addIssue(REPO, 41, { title: 'Uma' })
+    mocks.github.setParent(`${REPO}#41`, `${REPO}#40`)
+    mocks.github.breakList(`${REPO}#41`, 'blockedBy')
+    expect((await discoverSubIssues({ repo: REPO, number: 40 })).warnings.join(' ')).toContain(`bloqueios de ${REPO}#41`)
+    mocks.github.breakList(`${REPO}#40`, 'subIssues')
+    expect((await discoverSubIssues({ repo: REPO, number: 40 })).warnings.join(' ')).toContain('incompleta')
+    mocks.github.hide(`${REPO}#40`)
+    await expect(discoverSubIssues({ repo: REPO, number: 40 })).rejects.toMatchObject({ status: 404 })
+  })
+})
+
 describe('ciclo de vida', () => {
+  it('card que entra na coluna durante a conclusão: nada é concluído e a mesma ação pode ser repetida', async () => {
+    const epicId = (await createEpic()).epicTaskId!
+    for (const child of (await getEpic(epicId)).children) await moveTask(child.task.id, { targetColumn: 'done' }, ACTOR)
+    const { columnKey, issue, code } = await getEpic(epicId)
+    const column = mocks.models.column!
+    const remove = column.deleteOne
+    column.deleteOne = async (filter) => {
+      column.deleteOne = remove
+      await seedTask('APP-70', { columnId: columnKey })
+      return remove(filter)
+    }
+    mocks.audit.mockClear()
+    await expect(concludeEpic(epicId, { removeColumn: true }, ACTOR)).rejects.toMatchObject({ code: 'COLUMN_NOT_EMPTY' })
+    await settle()
+    expect(await getEpic(epicId)).toMatchObject({ status: 'active', columnKey })
+    expect(byCode(code).columnId).toBe(columnKey)
+    expect(column.docs.some((item) => item.key === columnKey)).toBe(true)
+    expect(mocks.github.issues.get(`${REPO}#${issue!.number}`)!.state).toBe('OPEN')
+    expect(mocks.audit.mock.calls.some(([entry]) => entry.depois?.situacao === 'concluído')).toBe(false)
+
+    expect(await concludeEpic(epicId, { removeColumn: true, moveRemainingTo: 'backlog' }, ACTOR)).toMatchObject({ status: 'concluded', columnKey: null })
+    await settle()
+    expect(byCode('APP-70').columnId).toBe('backlog')
+    expect(mocks.github.issues.get(`${REPO}#${issue!.number}`)!.state).toBe('CLOSED')
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ situacao: 'concluído', colunaRemovida: true }) }))
+  })
+
   it('só conclui com todas as filhas concluídas; a coluna sai e as filhas mantêm o vínculo', async () => {
     const epicId = (await createEpic()).epicTaskId!
     await expect(concludeEpic(epicId, { removeColumn: true }, ACTOR)).rejects.toMatchObject({ code: 'EPIC_NOT_COMPLETE' })
@@ -443,6 +610,34 @@ describe('sincronização e reconciliação', () => {
     expect(detail.sync).toBe('synced')
     expect(detail.children.find((child) => child.task.id === second.task.id)!.blocked).toBe(false)
     expect(mocks.queue).toHaveBeenCalledWith([second.task.id])
+  })
+
+  it('issue sem acesso: só o épico dela fica sem conferência nova, com o motivo', async () => {
+    const { epicId, second } = await setup()
+    const otherId = (await createEpic({ key: 'op-create-2', title: 'Outro', columnName: 'Outro' })).epicTaskId!
+    const doc = (id: string) => model(Epic).docs.find((item) => item.taskId === id)!
+    await runEpicsSync()
+    const old = new Date('2026-12-01T10:00:00Z')
+    for (const id of [epicId, otherId]) doc(id).checkedAt = old
+    mocks.github.hide(ref(second))
+    expect(await runEpicsSync()).toContain('leitura incompleta')
+    expect(doc(epicId)).toMatchObject({ checkedAt: old, checkError: expect.stringContaining(ref(second)) })
+    expect(doc(otherId).checkError).toBeNull()
+    expect(new Date(doc(otherId).checkedAt as Date).getTime()).toBeGreaterThan(old.getTime())
+    expect((await getEpic(epicId)).divergences).toEqual([])
+
+    mocks.github.hide(ref(second), false)
+    expect((await syncEpic(epicId)).checkError).toBeNull()
+  })
+
+  it('lista de bloqueios não lida não vira relação apagada', async () => {
+    const { epicId, second } = await setup()
+    mocks.github.breakList(ref(second), 'blockedBy')
+    const detail = await syncEpic(epicId)
+    expect(detail.divergences).toEqual([])
+    expect(detail.checkError).toContain(ref(second))
+    mocks.github.breakList(ref(second), null)
+    expect((await syncEpic(epicId))).toMatchObject({ checkError: null, sync: 'synced' })
   })
 
   it('GitHub fora do ar não apaga nem inventa divergência', async () => {

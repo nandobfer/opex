@@ -11,7 +11,8 @@ o GitHub recebe a filiação (sub-issues) e os bloqueios (`blocked by`). Código
   épico (409 `EPIC_ROOT_COLUMN`) e ela só é excluída sem filhas (409 `EPIC_HAS_CHILDREN`).
 - **Filha**: `DevTask.epicId` (id da raiz) e `epicOrder`. Pertence a **um** épico, no máximo 100 por épico, e épico não fica
   dentro de épico. O vínculo **não depende da coluna**: mover a filha não a tira do épico, e estar na coluna não a vincula.
-  Entrar vindo de outro épico é uma **transferência**, sempre confirmada (409 `EPIC_CHILD_OTHER_EPIC`).
+  Entrar vindo de outro épico é uma **transferência**, sempre confirmada: o pedido informa o épico de origem que a tela
+  mostrou (`transferFrom`) e o servidor recusa se ele não for o atual (409 `EPIC_CHILD_OTHER_EPIC`).
 - **Dependências** (`task_dependencies`, no máximo 50 por tarefa): a bloqueadora é uma tarefa (`task:<id>`) ou uma issue
   externa (`issue:<repo>#<n>`). Ciclos são recusados com o caminho; o vínculo filha → épico entra na conta. Excluir a
   bloqueadora não libera ninguém: a dependência passa a apontar para a issue dela ou fica como `deleted:<id>`.
@@ -19,7 +20,8 @@ o GitHub recebe a filiação (sub-issues) e os bloqueios (`blocked by`). Código
 - **Épico ativo sempre tem coluna.** A coluna e o épico têm a mesma identidade (nome, cor e ícone): editar um lado atualiza o
   outro. A coluna de um épico não pode ser excluída pelo quadro (409 `COLUMN_OF_EPIC`).
 - As gravações que conferem ciclo e filiação passam pela trava `epic_locks`, no banco e com prazo, porque a prévia e a
-  produção usam a mesma base (409 `EPIC_LOCKED`). Mudança de vínculo não altera o `updatedAt` da tarefa: ela não pode
+  produção usam a mesma base (409 `EPIC_LOCKED`). Na troca de bloqueadoras, as novas entram antes de as antigas saírem: a
+  tarefa nunca aparece livre no meio. Mudança de vínculo não altera o `updatedAt` da tarefa: ela não pode
   vencer uma edição real feita na issue (last-write-wins).
 
 ### Prova de entrega (`delivery-proof.ts`, puro)
@@ -32,18 +34,21 @@ administrativas e **não** liberam.
   título. Semelhança de título não vale.
 - `task_deliveries` guarda **fatos** (os PRs lidos); a prova é calculada na leitura, então trocar a branch de destino
   reavalia tudo. Merge já comprovado não se perde numa leitura parcial ou com erro.
-- Bloqueadora que é **épico** libera quando ele está concluído e todas as filhas que contam têm merge comprovado.
+- Bloqueadora que é **épico** libera quando ele está concluído e **todas** as filhas têm merge comprovado. A filha cancelada
+  ou arquivada sem merge sai do progresso, mas aqui continua pendente até uma decisão auditada (exceção ou desvincular a filha).
 - Pré-requisito cancelado, excluído ou sem PR possível (tarefa de plugin) só libera com **exceção**: por dependência, com
-  motivo, auditada e **só pela interface do dono**. Agentes não criam exceções.
+  motivo, auditada e **só pela interface do dono**. Agentes não criam exceções. A auditoria é
+  gravada antes; se ela falhar, a exceção não é aplicada (503 `EPIC_AUDIT_FAILED`).
 - Os motivos exibidos estão em `DEPENDENCY_REASONS` (`constants.ts`). Dado ausente, antigo ou com erro mantém o bloqueio.
 
 ### Portão de início (`server/gate.ts`)
 
 `assertTaskStartable(taskId)` recusa a raiz e a filha com dependência pendente (409 `TASK_BLOCKED`, com `blocks`). Lê
 **somente o banco local**, porque roda dentro da trava de vagas da central. É chamado antes de a mesa existir, nos dois únicos
-pontos que a criam (`startWorkbenchInCentral` e `openRefinementInCentral`). `launchTurn`, reabertura e retomada recusam só
-a raiz: a filha com mesa em andamento segue, e uma dependência nova apenas avisa. A filha bloqueada ainda pode ser refinada
-pela página da tarefa.
+pontos que a criam (`startWorkbenchInCentral` e `openRefinementInCentral`), e na **reabertura** de mesa concluída (também
+quando a que esperou vaga é liberada). A conferência e a gravação ocorrem sob a trava dos vínculos (`withStartableTask`).
+`launchTurn` e retomada recusam só a raiz: a filha com mesa em andamento segue, e uma dependência nova apenas avisa. A filha
+bloqueada ainda pode ser refinada pela página da tarefa.
 
 ### Progresso (`progress.ts`, puro)
 
@@ -55,18 +60,24 @@ percentual nem pode ser concluído.
 
 - **Concluir**: exige todas as filhas que contam concluídas; fecha a issue da raiz e a leva à coluna de conclusão do projeto.
 - **Arquivar**: a raiz sai das listas; as filhas mantêm vínculo e coluna.
-- Nos dois, remover a coluna é opcional e pede o destino dos cards que restarem. A remoção é conferida antes de mudar algo.
+- Nos dois, remover a coluna é opcional e pede o destino dos cards que restarem. O quadro muda primeiro e a situação do épico
+  por último: se um card chegar à coluna no meio, ela e a raiz ficam como estavam, o épico segue ativo e a ação pode ser
+  repetida. A auditoria registra se a coluna saiu de fato.
 - **Reabrir**: volta a ativo e recria a coluna, se ela foi removida.
 - Concluído ou arquivado, o épico não aceita mudanças nas filhas (409 `EPIC_NOT_ACTIVE`).
 
 ## Criação e conversão (`server/operations.ts`)
 
 As duas são **retomáveis**: o pedido revisado fica em `epic_operations` com uma chave de idempotência gerada pelo assistente
-e o resultado por item. Repetir o envio ou usar "Tentar novamente" continua de onde parou, sem duplicar tarefa nem issue (a
-issue cuja resposta se perdeu é procurada antes de criar outra).
+e o resultado por item. Repetir o envio ou usar "Tentar novamente" continua de onde parou, sem duplicar tarefa nem issue. Cada
+item reserva o id da tarefa, e a issue criada leva esse id numa marca invisível (`<!-- opex-tarefa:<id> -->`): se a resposta do
+GitHub se perder, a issue é reconhecida pela marca, nunca pelo título. A marca não aparece na descrição da tarefa.
+
+Importar uma issue (épico ou rotina do GitHub) passa pela mesma reserva por repositório e número (`modules/github.md`).
 
 - **Criar** (`/tarefas/epicos/novo`): identidade, tarefas (novas, existentes ou issues), dependências e revisão. O rascunho
-  fica no navegador.
+  fica no navegador. Em Tarefas dá para informar uma issue e **trazer as sub-issues** dela (`server/sub-issues.ts`, só
+  leitura): lista com busca, escolha, impedimentos, bloqueios entre elas e, na revisão, as que mudam de pai no GitHub.
 - **Converter** (`/tarefas/epicos/converter/[id]`): a prévia (`server/conversion-preview.ts`) é só leitura e mostra a
   **origem** de cada candidata. Sub-issue, índice da tarefa principal e texto que declara o épico comprovam a filiação e vêm
   marcadas; só bloqueio, só citação ou só a mesma coluna não bastam. `index-parser.ts` lê tabelas com apelidos (`P05`) e
@@ -83,6 +94,8 @@ issue cuja resposta se perdeu é procurada antes de criar outra).
 - **Divergências** (relação que só existe no GitHub, que foi apagada lá, ou issue da raiz fechada/reaberta por lá) esperam
   decisão na página do épico: aplicar o Opex ou trazer do GitHub (`divergences.ts`). O Opex não apaga nem recria sozinho.
 - Fechar a issue da raiz no GitHub **não** conclui o épico, e `pushTaskToIssue` só envia o estado da raiz quando informado.
+- **Leitura incompleta**: issue sem acesso ou resposta parcial não conta como conferida. A última conferência válida é
+  mantida, o épico mostra quais issues não foram lidas, e nenhuma divergência é criada nem resolvida a partir do que faltou.
 - Situações: sincronizado, envio pendente, desatualizado (30 min sem comparar), divergente, erro e sem issue.
 
 ## Interface
@@ -107,13 +120,15 @@ issue cuja resposta se perdeu é procurada antes de criar outra).
 | `POST /api/epics/[id]/import` | Traz issues para o épico |
 | `POST /api/epics/[id]/{conclude,reopen,archive}` | Ciclo de vida |
 | `POST /api/epics/[id]/sync` · `/reconcile` | Sincroniza agora · decide uma divergência |
+| `POST /api/epics/sub-issues` | Sub-issues de uma issue, para o assistente (só leitura) |
 | `POST /api/epics/conversion/preview` · `/api/epics/conversion` | Prévia (só leitura) · conversão |
 | `GET/POST /api/epics/operations/[key]` | Andamento · retomada |
 | `GET/PUT /api/tasks/[id]/dependencies` | Dependências · grava a lista completa |
 | `POST /api/tasks/[id]/dependencies/sync` | Verifica de novo |
 | `PUT/DELETE /api/tasks/[id]/dependencies/[dependencyId]/exception` | Libera com motivo · remove a exceção |
 
-`POST /api/tasks` e `PATCH /api/tasks/[id]` aceitam `epicId` e `blockers`. São rotas do dono, fora da API pública por token.
+`POST /api/tasks` e `PATCH /api/tasks/[id]` aceitam `epicId` e `blockers` (na edição, `transferFrom` confirma a
+troca de épico). São rotas do dono, fora da API pública por token.
 
 **Tempo real** (`private-app`): `epic-updated` (`{ epicId, change }`) e `task-dependencies-updated` (`{ taskIds }`). Uma
 entrega comprovada também acorda as filas das centrais.

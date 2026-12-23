@@ -4,6 +4,7 @@ import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDependency, type ITaskDependency } from "@/lib/db/models/Epic"
 import { blockedMessage, DEPENDENCY_REASONS, EPIC_ERROR, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "../constants"
 import type { DependencyStateDto, TaskBlockDto, TaskRefDto } from "../types"
+import { withLinksLock } from "./lock"
 import { loadNodeStates, type LeanTask, type NodeState } from "./states"
 
 /**
@@ -59,7 +60,7 @@ export async function isEpicRoot(taskId: string): Promise<boolean> {
     return Boolean(await DevTask.exists({ _id: taskId, kind: "epic" }))
 }
 
-/** Mesa existente (reabertura, retomada, nova tentativa): só a tarefa principal é recusada; a filha em andamento segue. */
+/** Mesa em andamento (retomada, nova tentativa): só a tarefa principal é recusada; a filha segue. Reabrir passa pelo portão. */
 export async function assertNotEpicRoot(taskId: string): Promise<void> {
     if (await isEpicRoot(taskId)) throw new DomainError(409, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE, EPIC_ERROR.rootNotExecutable)
 }
@@ -73,4 +74,15 @@ export async function assertTaskStartable(taskId: string): Promise<void> {
     if (!task.epicId) return
     const blocks = (await blocksFor([taskId])).get(taskId)
     if (blocks) throw new DomainError(409, blockedMessage(blocks), EPIC_ERROR.taskBlocked, { blocks })
+}
+
+/**
+ * Confere o portão e abre a mesa sob a mesma trava que grava filiação, dependências e exceções: nada muda entre a
+ * conferência e a criação. `create` deve ser curto (só a gravação da mesa).
+ */
+export async function withStartableTask<T>(taskId: string, create: () => Promise<T>): Promise<T> {
+    return withLinksLock(async () => {
+        await assertTaskStartable(taskId)
+        return create()
+    })
 }

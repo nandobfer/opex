@@ -80,7 +80,7 @@ vi.mock('@/lib/db/models/Epic', async () => {
 })
 vi.mock('@/features/epics/server/gate', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>
-  return { ...actual, isEpicRoot: vi.fn(async () => false), assertNotEpicRoot: vi.fn(async () => undefined), assertTaskStartable: vi.fn(async () => undefined) }
+  return { ...actual, isEpicRoot: vi.fn(async () => false), assertNotEpicRoot: vi.fn(async () => undefined), assertTaskStartable: vi.fn(async () => undefined), withStartableTask: vi.fn(async (_taskId: string, create: () => Promise<unknown>) => create()) }
 })
 vi.mock('@/features/epics/server/deliveries', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>

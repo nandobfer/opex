@@ -85,13 +85,17 @@ export function relationExists(kind: RelationKind, issue: IssueRelations, target
     return kind === "sub_issue" ? Boolean(issue.parent && issueRefKey(issue.parent) === wanted) : issue.blockedBy.some((item) => issueRefKey(item) === wanted)
 }
 
+/** Dá para confiar que a relação não existe? (Só se a lista dela veio inteira.) */
+export const relationReadable = (kind: RelationKind, issue: IssueRelations): boolean => (kind === "sub_issue" ? issue.complete.parent : issue.complete.blockedBy)
+
 async function apply(doc: ITaskRelationSync, issue: IssueKeyRef, target: IssueKeyRef, relations: ReadonlyMap<string, IssueRelations>): Promise<void> {
     const own = relations.get(issueRefKey(issue))
     if (!own) {
         if (doc.desired === "absent") return
         throw new Error(`Issue ${issue.repo}#${issue.number} não encontrada (ou o token não tem acesso)`)
     }
-    if (relationExists(doc.kind, own, target) === (doc.desired === "present")) return
+    const exists = relationExists(doc.kind, own, target)
+    if (doc.desired === "present" ? exists : !exists && relationReadable(doc.kind, own)) return
     if (doc.kind === "sub_issue") {
         if (doc.desired === "present") await addSubIssue(target, own.databaseId)
         else await removeSubIssue(target, own.databaseId)

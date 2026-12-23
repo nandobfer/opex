@@ -1,16 +1,16 @@
 import { dbConnect } from "@/lib/db"
 import { DevTask } from "@/lib/db/models/DevTask"
+import { EpicOperation } from "@/lib/db/models/Epic"
 import { Project, type IProject } from "@/lib/db/models/Project"
 import { TaskBoardColumn } from "@/lib/db/models/TaskBoard"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { integrationDebug } from "@/lib/integrations/server"
 import { createTaskFromIssue } from "@/features/tasks/server/service"
-import { githubPaginate, githubRequestFull } from "../client"
-import { columnForIssueState, mapPriority, issueTaskType, mapTaskType, mentionsIssue, taskDescriptionFromIssue, toIssueLite, type GithubIssueLite } from "../logic"
-import type { TaskDto } from "@/features/tasks/types"
+import { githubPaginate, githubRequest, githubRequestFull } from "../client"
+import { columnForIssueState, mapPriority, issueTaskType, mapTaskType, mentionsIssue, reservedTaskOfIssue, taskDescriptionFromIssue, toIssueLite, type GithubIssueLite } from "../logic"
 import type { GithubMappingDto } from "../types"
 import { errorMessage } from "./errors"
-import { createIssueLink, findIssueLink, updateIssueState } from "./issue-links"
+import { abandonedReservations, completeIssueReservation, createIssueLink, findIssueLink, releaseIssueReservation, reserveIssueLink, updateIssueState } from "./issue-links"
 import { getMapping } from "./mappings"
 import { reconcileTaskIssue } from "./task-sync"
 import { publishGithubUpdated } from "./events"
@@ -40,12 +40,21 @@ type ProjectDoc = IProject & { _id: unknown }
 export async function processIssue(project: ProjectDoc, issue: GithubIssueLite, mapping: GithubMappingDto, result: LinkSyncResult): Promise<void> {
     if (issue.isPullRequest) return
     const existingLink = await findIssueLink(project.repo, issue.number)
+    // Importação interrompida (ou em andamento em outro lugar): a reserva decide quem continua.
+    if (existingLink?.reservedAt) {
+        if ((await createLinkedTask(project, issue, mapping)).created) result.created++
+        return
+    }
     if (existingLink) {
         // Vinculada: last-write-wins (puxa da issue ou empurra a tarefa).
         const status = await reconcileTaskIssue(project, issue, existingLink, mapping)
         if (status !== "applied" && status !== "pushed" && (await updateIssueState(project.repo, issue.number, issue.state, issue.stateReason))) result.updated++
         return
     }
+
+    // Issue recém-criada por uma operação de épico ainda em aberto: quem a vincula é a própria operação.
+    const reserved = reservedTaskOfIssue(issue.body)
+    if (reserved && (await EpicOperation.exists({ "items.taskId": reserved, status: { $ne: "done" } }))) return
 
     // A tarefa principal de um épico cita as issues de todas as filhas no índice: ela nunca captura o vínculo de uma delas.
     const tasks = await DevTask.find({ projectId: String(project._id), kind: { $ne: "epic" } })
@@ -68,8 +77,7 @@ export async function processIssue(project: ProjectDoc, issue: GithubIssueLite, 
         return
     }
 
-    await createLinkedTask(project, issue, mapping)
-    result.created++
+    if ((await createLinkedTask(project, issue, mapping)).created) result.created++
 }
 
 export interface ImportIssueOptions {
@@ -80,37 +88,71 @@ export interface ImportIssueOptions {
     actorId?: string
 }
 
-/** Cria a tarefa de uma issue ainda sem vínculo (rotina de sincronização e importação dos épicos). */
-export async function createLinkedTask(project: ProjectDoc, issue: GithubIssueLite, mapping: GithubMappingDto, options: ImportIssueOptions = {}): Promise<TaskDto> {
-    const type = mapTaskType(issue, mapping.typeRules)
-    const priority = mapPriority(issue, mapping.priorityRules)
-    const entry = options.openColumnId ?? project.entryColumnKey
-    const columnId = columnForIssueState(issue.state, project.closedColumnKey ?? null, entry, entry) ?? entry
-    const links = options.epicId || options.blockers?.length ? { epicId: options.epicId ?? null, blockers: options.blockers ?? [] } : {}
-    const task = await createTaskFromIssue(
-        {
-            title: issue.title,
-            description: taskDescriptionFromIssue(issue.body),
-            projectId: String(project._id),
-            columnId,
-            taskType: issueTaskType(type.value, null),
-            priority: priority.value,
-            ...links,
-        },
-        ...(options.actorId ? ([options.actorId] as const) : []),
-    )
-    await createIssueLink({
+export interface LinkedTask {
+    taskId: string
+    created: boolean
+    /** Outro importador está com a issue agora: a tarefa ainda não existe. */
+    pending: boolean
+}
+
+/**
+ * Cria a tarefa de uma issue ainda sem vínculo (rotina de sincronização e importação dos épicos). A issue é reservada
+ * antes: dois importadores simultâneos geram uma tarefa só, e uma importação interrompida é retomada com o mesmo id.
+ */
+export async function createLinkedTask(project: ProjectDoc, issue: GithubIssueLite, mapping: GithubMappingDto, options: ImportIssueOptions = {}): Promise<LinkedTask> {
+    const { taskId, status } = await reserveIssueLink({
         repo: project.repo,
         number: issue.number,
         url: issue.htmlUrl,
-        taskId: task.id,
-        taskCode: task.code,
         state: issue.state,
         stateReason: issue.stateReason,
         issueUpdatedAt: issue.updatedAt ? new Date(issue.updatedAt) : null,
         origin: "github",
     })
-    return task
+    if (status !== "mine") return { taskId, created: false, pending: status === "pending" }
+    const recovered = await DevTask.findById(taskId).select({ code: 1 }).lean()
+    if (recovered) {
+        await completeIssueReservation(project.repo, issue.number, recovered.code)
+        return { taskId, created: false, pending: false }
+    }
+    const type = mapTaskType(issue, mapping.typeRules)
+    const priority = mapPriority(issue, mapping.priorityRules)
+    const entry = options.openColumnId ?? project.entryColumnKey
+    const columnId = columnForIssueState(issue.state, project.closedColumnKey ?? null, entry, entry) ?? entry
+    const links = options.epicId || options.blockers?.length ? { epicId: options.epicId ?? null, blockers: options.blockers ?? [] } : {}
+    try {
+        const task = await createTaskFromIssue(
+            {
+                title: issue.title,
+                description: taskDescriptionFromIssue(issue.body),
+                projectId: String(project._id),
+                columnId,
+                taskType: issueTaskType(type.value, null),
+                priority: priority.value,
+                ...links,
+            },
+            { id: taskId, ...(options.actorId ? { actorId: options.actorId } : {}) },
+        )
+        await completeIssueReservation(project.repo, issue.number, task.code)
+    } catch (error) {
+        // Com a tarefa gravada, a reserva fica: a próxima leitura só conclui o vínculo.
+        if (!(await DevTask.exists({ _id: taskId }))) await releaseIssueReservation(project.repo, issue.number, taskId)
+        throw error
+    }
+    return { taskId, created: true, pending: false }
+}
+
+/** Conclui importações interrompidas: a issue delas pode não mudar mais e nunca voltar na leitura incremental. */
+async function recoverAbandoned(project: ProjectDoc, mapping: GithubMappingDto, result: LinkSyncResult): Promise<void> {
+    for (const number of await abandonedReservations(project.repo)) {
+        try {
+            const issue = toIssueLite(await githubRequest<unknown>(`/repos/${project.repo}/issues/${number}`, { label: `retomar issue ${project.repo}#${number}` }))
+            if (issue) await processIssue(project, issue, mapping, result)
+        } catch (error) {
+            // Uma issue apagada ou sem acesso não pode parar a leitura do repositório inteiro.
+            integrationDebug("github").warn(`${project.repo}#${number}: importação interrompida ainda não concluída (${errorMessage(error)})`)
+        }
+    }
 }
 
 async function fetchIssues(project: ProjectDoc): Promise<{ issues: GithubIssueLite[]; since: Date | null; etag: string | null; initial: boolean; notModified: boolean }> {
@@ -149,6 +191,7 @@ export async function syncGithubIssues(): Promise<string> {
             if (!columns.has(project.entryColumnKey)) throw new Error("a coluna de entrada não existe mais (edite o vínculo)")
             const fetched = await fetchIssues(project)
             for (const issue of fetched.issues) await processIssue(project, issue, mapping, result)
+            await recoverAbandoned(project, mapping, result)
             const parts = [
                 fetched.notModified ? "sem mudanças" : `${fetched.issues.filter((issue) => !issue.isPullRequest).length} issue(s) lida(s)`,
                 result.created ? `${result.created} tarefa(s) nova(s)` : null,

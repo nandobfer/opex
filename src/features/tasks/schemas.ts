@@ -105,6 +105,8 @@ export const updateTaskSchema = taskInputSchema
         agenticFlow: z.enum(TASK_AGENTIC_FLOWS).nullable().optional(),
         /** "Gerar plano após refinar" só desta tarefa (OPE-137); `null` segue o padrão da central. */
         planAfterRefinement: z.boolean().nullable().optional(),
+        /** Troca de um épico por outro: o épico de origem que a pessoa confirmou (409 sem ele ou se já mudou). */
+        transferFrom: objectId.nullable().optional(),
     })
     .refine((value) => Object.values(value).some((item) => item !== undefined), "Nada para atualizar")
 export type UpdateTaskInput = z.infer<typeof updateTaskSchema>

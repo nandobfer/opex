@@ -37,11 +37,11 @@ import { RefinementPanel } from "@/features/refinement/components/RefinementPane
 import { WorkbenchButton } from "@/features/agentic/components/WorkbenchButton"
 import { ArchivedBadge, IssueNoticeBadge, TaskTypeBadge } from "../TaskBadges"
 import { TaskColumnMenu } from "../TaskColumnMenu"
-import { TaskForm } from "../TaskForm"
 import { TaskTagsBadge } from "../TaskTagsBadge"
 import { TaskAttachmentsTab } from "../../attachments/components/TaskAttachmentsTab"
 import { useOwnerAttachmentClient, useTaskDescriptionUploads } from "../../attachments/hooks"
 import { TaskDetailSidebar } from "./TaskDetailSidebar"
+import { TaskEditForm } from "./TaskEditForm"
 import { TaskSummaryCard } from "./TaskSummaryCard"
 import { TaskDetailTabs, type TaskDetailTabId } from "./TaskDetailTabs"
 import { TaskLineCommentsProvider } from "./line-comments/LineCommentsContext"
@@ -155,26 +155,16 @@ export function TaskDetailPage({ id }: { id: string }) {
                                     <Card className="min-w-0">
                                         <CardContent className="space-y-4 pt-4">
                                             {editing ? (
-                                                <TaskForm
-                                                    mode="edit"
+                                                <TaskEditForm
                                                     task={task}
                                                     projects={projects}
                                                     columns={board.columns}
                                                     tasks={taskList.data?.tasks}
                                                     blockers={blockers}
-                                                    submitting={update.isPending}
                                                     uploading={descriptionUploads.active > 0}
                                                     attachments={<TaskAttachmentsTab task={task} />}
                                                     uploads={descriptionUploads.media}
-                                                    onCancel={() => setEditing(false)}
-                                                    onSubmit={async (values) => {
-                                                        try {
-                                                            await update.mutateAsync({ task, body: values, success: `Tarefa ${task.code} salva` })
-                                                            setEditing(false)
-                                                        } catch {
-                                                            // Toast já mostrado; o formulário fica aberto para corrigir.
-                                                        }
-                                                    }}
+                                                    onClose={() => setEditing(false)}
                                                 />
                                             ) : (
                                                 <TaskLineCommentsProvider task={task} onTab={setTab}>

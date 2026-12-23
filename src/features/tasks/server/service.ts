@@ -493,7 +493,7 @@ export async function updateTask(id: string, input: UpdateTaskInput, actorId: st
     if (!task) throw new DomainError(404, "Tarefa não encontrada", "TASK_NOT_FOUND")
     if (input.columnId !== undefined && input.columnId !== task.columnId) assertNotRootChange(task, options)
     // Vínculos primeiro: uma recusa (ciclo, épico inválido) não deixa a edição pela metade.
-    if (input.epicId !== undefined || input.blockers !== undefined) await (await taskLinks()).applyTaskLinks(id, { epicId: input.epicId, blockers: input.blockers }, actorId)
+    if (input.epicId !== undefined || input.blockers !== undefined) await (await taskLinks()).applyTaskLinks(id, { epicId: input.epicId, blockers: input.blockers, transferFrom: input.transferFrom }, actorId)
 
     const before: Record<string, unknown> = { codigo: task.code, titulo: task.title }
     const after: Record<string, unknown> = { codigo: task.code }
@@ -830,6 +830,6 @@ export async function publishTasksUpdated(ids: string[]): Promise<void> {
 // ── Uso por rotinas (sync do GitHub) ───────────────────────────────────────
 
 /** Cria a tarefa a partir de uma issue do GitHub (rotina). Devolve o DTO criado. */
-export async function createTaskFromIssue(input: { title: string; description: string; projectId: string; columnId: string; taskType: TaskType | null; priority: TaskPriority; epicId?: string | null; blockers?: string[] }, actorId = "system"): Promise<TaskDto> {
-    return createTask({ ...input, taskType: input.taskType, priority: input.priority }, { actorId, origin: "github" })
+export async function createTaskFromIssue(input: { title: string; description: string; projectId: string; columnId: string; taskType: TaskType | null; priority: TaskPriority; epicId?: string | null; blockers?: string[] }, options: { id?: string; actorId?: string } = {}): Promise<TaskDto> {
+    return createTask({ ...input, taskType: input.taskType, priority: input.priority }, { ...options, actorId: options.actorId ?? "system", origin: "github" })
 }

@@ -72,6 +72,8 @@ vi.mock('@/features/tasks/server/service', () => ({ getTask: mocks.task, moveTas
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
+import { DomainError } from '@/lib/api/route'
+import { assertTaskStartable } from '@/features/epics/server/gate'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { cancelWait, handlePrConflict, handlePrMerged, implement, reopen, revisePlan, startPendingTurn, startWorkbench } from '@/features/agentic/server/workflow'
 
@@ -283,6 +285,39 @@ describe('reabrir mesa concluída', () => {
     expect(state(id).stage).toBe('planning')
     expect(state(id).pr).toBeNull()
     expect(state(id).pastPrs).toHaveLength(1)
+  })
+})
+
+describe('dependências de épico ao reabrir (OPE-272)', () => {
+  const block = () => vi.mocked(assertTaskStartable).mockRejectedValueOnce(new DomainError(409, 'Bloqueada por OPE-9', 'TASK_BLOCKED'))
+
+  it('filha com dependência pendente não reabre', async () => {
+    const id = await workbench({ stage: 'done', pr: { ...PR, state: 'merged' } })
+    block()
+    await expect(reopen(id, 'Ajustar o texto')).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    expect(state(id)).toMatchObject({ stage: 'done', pendingTurn: null, pr: { state: 'merged' } })
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('dependência criada durante a espera por vaga: a reabertura sai da espera, com o pedido registrado', async () => {
+    const busy = await occupySlot()
+    const id = await workbench({ stage: 'done', pr: { ...PR, state: 'merged' } })
+    await reopen(id, 'Ajustar o texto')
+    expect(state(id).pendingTurn).not.toBeNull()
+    model.docs.splice(model.docs.findIndex((doc) => String(doc._id) === busy), 1)
+    block()
+    expect(await startPendingTurn(id)).toBe('dropped')
+    expect(state(id)).toMatchObject({ stage: 'done', pendingTurn: null, pr: { state: 'merged' } })
+    expect(state(id).pastPrs).toHaveLength(0)
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    expect(mocks.publish).toHaveBeenCalledWith(id, expect.objectContaining({ type: 'notice', level: 'warn', message: expect.stringMatching(/Bloqueada por OPE-9.*Ajustar o texto/) }))
+  })
+
+  it('mesa em andamento segue: a dependência nova não segura a próxima etapa', async () => {
+    const id = await workbench({ stage: 'plan_review', pendingTurn: { action: 'implement', stage: 'implementing', text: 'x', userText: null, feedback: null, extraSet: null, reopen: false, fromStage: 'plan_review', queuedAt: new Date() } })
+    vi.mocked(assertTaskStartable).mockClear()
+    expect(await startPendingTurn(id)).toBe('started')
+    expect(assertTaskStartable).not.toHaveBeenCalled()
   })
 })
 

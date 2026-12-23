@@ -2,7 +2,7 @@ import { z } from "zod"
 import { DEFAULT_COLUMN_COLOR } from "@/lib/colors"
 import { COLUMN_ICON_KEYS } from "@/features/tasks/board"
 import { TASK_PRIORITIES, TASK_TYPES } from "@/features/tasks/constants"
-import { DEFAULT_EPIC_ICON } from "./constants"
+import { DEFAULT_EPIC_ICON, EPIC_MAX_CHILDREN } from "./constants"
 import { conversionPlan } from "./conversion"
 import { dependencyIssueMessage, validateDependencies, type DependencyEdge } from "./dependency-graph"
 import { issueRefKey, parseBlockerKey, taskKey, type IssueKeyRef } from "./keys"
@@ -13,6 +13,9 @@ import type { ConversionCandidateDto, ConversionPreviewDto } from "./types"
  * Rascunho do assistente de épicos (módulo puro). Os campos aceitam valores incompletos: a validação de verdade é a dos
  * schemas da API, aplicada em `draftPending` e na montagem do pedido.
  */
+
+/** Issue de fora do Opex da qual ela é sub-issue hoje: entrar no épico muda o pai no GitHub. */
+const githubParent = z.string().optional()
 
 const draftChildSchema = z.discriminatedUnion("kind", [
     z.object({
@@ -25,8 +28,8 @@ const draftChildSchema = z.discriminatedUnion("kind", [
         taskType: z.enum(TASK_TYPES).exclude(["plugin"]).nullable(),
         priority: z.enum(TASK_PRIORITIES),
     }),
-    z.object({ kind: z.literal("task"), key: z.string(), taskId: z.string(), code: z.string(), title: z.string(), epicCode: z.string().nullable() }),
-    z.object({ kind: z.literal("issue"), key: z.string(), repo: z.string(), number: z.number(), title: z.string() }),
+    z.object({ kind: z.literal("task"), key: z.string(), taskId: z.string(), code: z.string(), title: z.string(), epicCode: z.string().nullable(), githubParent }),
+    z.object({ kind: z.literal("issue"), key: z.string(), repo: z.string(), number: z.number(), title: z.string(), githubParent }),
 ])
 export type DraftChild = z.infer<typeof draftChildSchema>
 export type NewDraftChild = Extract<DraftChild, { kind: "new" }>
@@ -75,10 +78,12 @@ export function emptyDraft(key: string): EpicDraft {
 
 export const newChild = (key: string, title: string): NewDraftChild => ({ kind: "new", key, title, description: "", projectId: null, taskType: null, priority: "medium" })
 
-const candidateChild = (candidate: ConversionCandidateDto): DraftChild =>
-    candidate.task
-        ? { kind: "task", key: candidate.key, taskId: candidate.task.id, code: candidate.task.code, title: candidate.title, epicCode: candidate.currentEpic?.code ?? null }
-        : { kind: "issue", key: candidate.key, repo: candidate.issue!.repo, number: candidate.issue!.number, title: candidate.title }
+const candidateChild = (candidate: ConversionCandidateDto): DraftChild => {
+    const parent = candidate.githubParent ? { githubParent: candidate.githubParent } : {}
+    return candidate.task
+        ? { kind: "task", key: candidate.key, taskId: candidate.task.id, code: candidate.task.code, title: candidate.title, epicCode: candidate.currentEpic?.code ?? null, ...parent }
+        : { kind: "issue", key: candidate.key, repo: candidate.issue!.repo, number: candidate.issue!.number, title: candidate.title, ...parent }
+}
 
 /** Rascunho inicial da conversão: a sugestão da prévia. */
 export function draftFromPreview(preview: ConversionPreviewDto, key: string): EpicDraft {
@@ -147,8 +152,10 @@ export const updateNewChild = (draft: EpicDraft, key: string, patch: Partial<Omi
     children: draft.children.map((child) => (child.key === key && child.kind === "new" ? { ...child, ...patch } : child)),
 })
 
-/** Marca ou desmarca uma candidata da conversão. */
-export function toggleCandidate(draft: EpicDraft, preview: ConversionPreviewDto, key: string): EpicDraft {
+type Candidates = Pick<ConversionPreviewDto, "candidates">
+
+/** Marca ou desmarca uma candidata (da conversão ou das sub-issues de uma issue). */
+export function toggleCandidate(draft: EpicDraft, preview: Candidates, key: string): EpicDraft {
     const candidate = preview.candidates.find((item) => item.key === key)
     if (!candidate) return draft
     // A mesma tarefa pode ter entrado pela busca, com outra identificação.
@@ -157,6 +164,18 @@ export function toggleCandidate(draft: EpicDraft, preview: ConversionPreviewDto,
     if (present) return removeChild(draft, present.key)
     if (candidate.conflict) return draft
     return addChildren(draft, [child], conversionPlan(preview, [key]).dependencies)
+}
+
+/** Acrescenta várias candidatas de uma vez, até o limite do épico, com as dependências conhecidas delas. */
+export function includeCandidates(draft: EpicDraft, preview: Candidates, keys: readonly string[]): EpicDraft {
+    const present = new Set(draft.children.map(childNode))
+    const byKey = new Map(preview.candidates.map((candidate) => [candidate.key, candidate]))
+    const chosen = keys.flatMap((key) => {
+        const candidate = byKey.get(key)
+        return candidate && !candidate.conflict && !present.has(childNode(candidateChild(candidate))) ? [candidate] : []
+    })
+    const fitting = chosen.slice(0, Math.max(0, EPIC_MAX_CHILDREN - draft.children.length))
+    return addChildren(draft, fitting.map(candidateChild), conversionPlan(preview, fitting.map((candidate) => candidate.key)).dependencies)
 }
 
 export function setChildBlockers(draft: EpicDraft, key: string, blockers: readonly string[]): EpicDraft {

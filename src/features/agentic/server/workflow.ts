@@ -11,7 +11,8 @@ import { getOpencodeClient, runOpencodeShell, type OpencodeClient } from "@nando
 import { getLocalUser } from "@/lib/local-user"
 import { buildTaskContextPrompt } from "@/features/ai/task-context-prompt"
 import { getTask, moveTask } from "@/features/tasks/server/service"
-import { assertNotEpicRoot, assertTaskStartable, isEpicRoot } from "@/features/epics/server/gate"
+import { EPIC_ERROR } from "@/features/epics/constants"
+import { assertNotEpicRoot, assertTaskStartable, isEpicRoot, withStartableTask } from "@/features/epics/server/gate"
 import { githubRequest } from "@/features/github/client"
 import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-state"
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
@@ -402,6 +403,17 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
     })
 }
 
+/** Motivo de o portão recusar o início da tarefa agora, ou `null`. Outras falhas são repassadas. */
+async function startRefusal(taskId: string): Promise<string | null> {
+    try {
+        await assertTaskStartable(taskId)
+        return null
+    } catch (error) {
+        if (error instanceof DomainError && error.code === EPIC_ERROR.taskBlocked) return error.message
+        throw error
+    }
+}
+
 /**
  * Lança a retomada que aguardava vaga (chamado pelo motor da central, dentro de `runInCentral`, já
  * com vaga). `dropped` quando a espera não vale mais (a mesa mudou de etapa ou já está executando).
@@ -416,6 +428,16 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
         await update(doc, { pendingTurn: null })
         await restoreSentinelAfterDroppedWait(id, pending)
         centralLogger(doc.centralId, doc.taskCode).warn("Espera por vaga descartada: a mesa mudou de etapa", { workbenchId: id })
+        return "dropped"
+    }
+    // Reabertura que esperou vaga: a tarefa pode ter ganhado uma dependência no caminho (OPE-272). Ela sai da espera, para
+    // não segurar as outras mesas, e o pedido fica registrado na mesa.
+    const blocked = pending.action === "reopen" ? await startRefusal(doc.taskId) : null
+    if (blocked) {
+        await update(doc, { pendingTurn: null })
+        await prepareHub(id)
+        publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `Reabertura cancelada. ${blocked}. Reabra a mesa quando a tarefa estiver liberada.${pending.feedback ? ` Pedido: ${pending.feedback}` : ""}` })
+        centralLogger(doc.centralId, doc.taskCode).warn("Reabertura descartada: tarefa bloqueada", { workbenchId: id, motivo: blocked })
         return "dropped"
     }
     await assertAgenticReady(loaded.config)
@@ -2110,25 +2132,27 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
     const chosenModels = Object.fromEntries((Object.entries(overrides) as [WorkbenchModelRole, ModelOverride][]).map(([role, value]) => [WORKBENCH_MODEL_ROLE_INFO[role].label, describeModel(value)]))
     const hasModels = Object.keys(chosenModels).length > 0
 
-    // Portão dos épicos (OPE-272): conferido imediatamente antes de a mesa existir.
-    await assertTaskStartable(taskId)
+    const kindFields = (await pluginFlow()).workbenchKindFor(task)
     let doc: IAgenticWorkbench
     try {
+        // Portão dos épicos (OPE-272): a conferência e a criação da mesa ficam sob a mesma trava.
         doc = (
-            await AgenticWorkbench.create({
-                centralId,
-                taskId,
-                taskCode: task.code,
-                taskTitle: task.title,
-                stage: "planning",
-                runState: "idle",
-                composeProject: composeProjectFor(central.projectName, task.code),
-                agenticFlow,
-                planAfterRefinement,
-                // Tarefa do tipo Plugin (OPE-172): a mesa segue o fluxo de versões de plugin.
-                ...(await pluginFlow()).workbenchKindFor(task),
-                ...(hasModels ? { modelOverrides: overrides } : {}),
-            })
+            await withStartableTask(taskId, () =>
+                AgenticWorkbench.create({
+                    centralId,
+                    taskId,
+                    taskCode: task.code,
+                    taskTitle: task.title,
+                    stage: "planning",
+                    runState: "idle",
+                    composeProject: composeProjectFor(central.projectName, task.code),
+                    agenticFlow,
+                    planAfterRefinement,
+                    // Tarefa do tipo Plugin (OPE-172): a mesa segue o fluxo de versões de plugin.
+                    ...kindFields,
+                    ...(hasModels ? { modelOverrides: overrides } : {}),
+                }),
+            )
         ).toObject()
     } catch (error) {
         if ((error as { code?: number }).code === 11000) throw new DomainError(409, "Esta tarefa já tem uma mesa de trabalho", "WORKBENCH_EXISTS")
@@ -2230,25 +2254,28 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
     const agenticFlow = resolveCentralFlow(config.environment.publishPreview, task.agenticFlow)
     const planAfterRefinement = resolvePlanAfterRefinement(config.environment.planAfterRefinement, task.planAfterRefinement)
     const hasModels = Object.keys(overrides).length > 0
-    await assertTaskStartable(taskId)
+    const kindFields = (await pluginFlow()).workbenchKindFor(task)
     let doc: IAgenticWorkbench
     try {
+        // Portão dos épicos (OPE-272): a conferência e a criação da mesa ficam sob a mesma trava.
         doc = (
-            await AgenticWorkbench.create({
-                centralId,
-                taskId,
-                taskCode: task.code,
-                taskTitle: task.title,
-                stage: concluded ? "spec_ready" : "refining",
-                runState: concluded ? "idle" : "running",
-                composeProject: composeProjectFor(central.projectName, task.code),
-                agenticFlow,
-                refinementPhase: true,
-                planAfterRefinement,
-                ...(await pluginFlow()).workbenchKindFor(task),
-                refinementId: snapshot?.id ?? null,
-                ...(hasModels ? { modelOverrides: overrides } : {}),
-            })
+            await withStartableTask(taskId, () =>
+                AgenticWorkbench.create({
+                    centralId,
+                    taskId,
+                    taskCode: task.code,
+                    taskTitle: task.title,
+                    stage: concluded ? "spec_ready" : "refining",
+                    runState: concluded ? "idle" : "running",
+                    composeProject: composeProjectFor(central.projectName, task.code),
+                    agenticFlow,
+                    refinementPhase: true,
+                    planAfterRefinement,
+                    ...kindFields,
+                    refinementId: snapshot?.id ?? null,
+                    ...(hasModels ? { modelOverrides: overrides } : {}),
+                }),
+            )
         ).toObject()
     } catch (error) {
         if ((error as { code?: number }).code === 11000) throw new DomainError(409, "Esta tarefa já tem uma mesa de trabalho", "WORKBENCH_EXISTS")
@@ -2699,7 +2726,8 @@ export async function submitPrFeedback(id: string, feedback: string, fileIds?: s
 export async function reopen(id: string, feedback: string, fileIds?: string[]): Promise<WorkbenchDto> {
     const loaded = await loadAll(id)
     assertAction(loaded.doc, "reopen")
-    await assertNotEpicRoot(loaded.doc.taskId)
+    // Reabrir começa um planejamento novo: vale o mesmo portão da abertura (OPE-272).
+    await assertTaskStartable(loaded.doc.taskId)
     const files = await loadClaimableFiles(fileIds, id)
     if (isPluginDoc(loaded.doc) && loaded.doc.plugin) {
         // Mesa Plugin reaberta (OPE-172): a nova rodada parte da stable atual, numa pasta de trabalho nova.
@@ -2723,7 +2751,8 @@ async function applyReopen(loaded: Loaded): Promise<Loaded> {
     const id = String(loaded.doc._id)
     const pastPr = loaded.doc.pr ? { $push: { pastPrs: loaded.doc.pr } } : {}
     // Reabrir dispensa a pergunta sobre os forks em aberto (eles seguem utilizáveis).
-    await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { pr: null, completedAt: null, previewBackup: null, forksDonePrompt: null, manualCompletion: null }, ...pastPr })
+    // Portão dos épicos (OPE-272): conferência e reabertura sob a mesma trava, como na abertura da mesa.
+    await withStartableTask(loaded.doc.taskId, () => AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { pr: null, completedAt: null, previewBackup: null, forksDonePrompt: null, manualCompletion: null }, ...pastPr }))
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, reaberta: true } })
     metricEvent(loaded.doc, METRIC_EVENT.reopened)
     await applyReopenEffects(id, loaded)

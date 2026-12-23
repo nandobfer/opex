@@ -14,7 +14,7 @@ import { getTaskDependencies, listDependencies, taskIdsByIssue } from "./depende
 import { publishEpicUpdated } from "./events"
 import { readIssueRelations, type IssueRelations, type RelatedIssue } from "./github-relations"
 import { importIssue } from "./import"
-import { publishRelationsChanged, pushRelations, relationExists, wantRelations, type RelationWish } from "./relation-sync"
+import { publishRelationsChanged, pushRelations, relationExists, relationReadable, wantRelations, type RelationWish } from "./relation-sync"
 import { concludeEpic, getEpic, reopenEpic } from "./service"
 import { applyTaskLinks } from "./task-links"
 
@@ -42,6 +42,7 @@ async function compareExpected(item: Expected, doc: ITaskRelationSync | undefine
     // Pendente ou com erro: quem resolve é o envio. Issue ilegível: não dá para afirmar nada.
     if (!own || doc?.status === "pending" || doc?.status === "error") return false
     const exists = relationExists(item.kind, own, item.target)
+    if (!exists && !relationReadable(item.kind, own)) return false
     if (!doc || doc.desired === "absent") {
         wishes.push({ kind: item.kind, taskId: item.taskId, targetKey: item.targetKey, targetLabel: item.targetLabel, desired: "present" })
         return false
@@ -62,8 +63,17 @@ async function recordExtra(item: Expected): Promise<boolean> {
     return created.matchedCount === 0
 }
 
-/** Compara as filhas dos épicos e as dependências das tarefas pedidas com o GitHub. Lança se o GitHub não responder. */
-export async function compareRelations(epicIds: readonly string[], extraTaskIds: readonly string[] = []): Promise<{ changed: number }> {
+interface Comparison {
+    changed: number
+    /** Issues que não puderam ser lidas por inteiro, por épico. */
+    unread: Map<string, string[]>
+}
+
+/**
+ * Compara as filhas dos épicos e as dependências das tarefas pedidas com o GitHub. Só conclui sobre o que foi lido por
+ * inteiro; o resto volta em `unread`. Lança se o GitHub não responder.
+ */
+export async function compareRelations(epicIds: readonly string[], extraTaskIds: readonly string[] = []): Promise<Comparison> {
     // Opex antes do GitHub: uma mudança feita no meio é descartada na gravação, e não lida como divergência.
     const children = epicIds.length ? await DevTask.find({ epicId: { $in: [...epicIds] } }).select({ epicId: 1, code: 1 }).lean() : []
     const taskIds = [...new Set([...children.map((child) => String(child._id)), ...extraTaskIds])]
@@ -91,8 +101,16 @@ export async function compareRelations(epicIds: readonly string[], extraTaskIds:
     }
 
     const readable = [...epicIds, ...taskIds].flatMap((id) => issueOf.get(id) ?? [])
-    if (!readable.length) return { changed: 0 }
+    const unread = new Map<string, string[]>()
+    if (!readable.length) return { changed: 0, unread }
     const relations = await readIssueRelations(readable)
+    const check = (epicId: string, taskId: string, fields: ("parent" | "blockedBy" | "subIssues")[]) => {
+        const issue = issueOf.get(taskId)
+        const read = issue && relations.get(issueRefKey(issue))
+        if (issue && !(read && fields.every((field) => read.complete[field]))) unread.set(epicId, [...(unread.get(epicId) ?? []), `${issue.repo}#${issue.number}`])
+    }
+    for (const epicId of epicIds) check(epicId, epicId, ["subIssues"])
+    for (const child of children) check(child.epicId!, String(child._id), ["parent", "blockedBy"])
     const expectedKeys = new Set(expected.map((item) => item.key))
     const changed: Pick<ITaskRelationSync, "kind" | "taskId" | "targetKey">[] = []
     const wishes: RelationWish[] = []
@@ -126,21 +144,26 @@ export async function compareRelations(epicIds: readonly string[], extraTaskIds:
     for (const doc of docs) {
         if (doc.status !== "divergent" || doc.divergence !== "extra_on_github" || seen.has(doc.key)) continue
         const source = doc.kind === "sub_issue" ? doc.targetIssue : doc.issue
-        if (!source || !relations.has(issueRefKey(source))) continue
+        if (!source || !relations.get(issueRefKey(source))?.complete[doc.kind === "sub_issue" ? "subIssues" : "blockedBy"]) continue
         await TaskRelationSync.deleteOne({ key: doc.key, status: "divergent", updatedAt: doc.updatedAt })
         changed.push(doc)
     }
     if (wishes.length) await pushRelations(await wantRelations(wishes))
     if (changed.length) await publishRelationsChanged(changed)
-    return { changed: changed.length + wishes.length }
+    return { changed: changed.length + wishes.length, unread }
 }
 
-/** Compara e registra o resultado em cada épico. Nunca lança. */
+const UNREAD_SHOWN = 5
+const unreadMessage = (issues: readonly string[]) => `Leitura incompleta no GitHub (sem acesso ou resposta parcial): ${issues.slice(0, UNREAD_SHOWN).join(", ")}${issues.length > UNREAD_SHOWN ? ` e mais ${issues.length - UNREAD_SHOWN}` : ""}`
+
+/** Compara e registra o resultado em cada épico: só o lido por inteiro conta como conferido. Nunca lança. */
 async function compareEpics(epicIds: readonly string[], extraTaskIds: readonly string[] = []): Promise<{ changed: number; error: string | null }> {
     try {
-        const { changed } = await compareRelations(epicIds, extraTaskIds)
-        if (epicIds.length) await Epic.updateMany({ taskId: { $in: [...epicIds] } }, { $set: { checkedAt: new Date(), checkError: null } })
-        return { changed, error: null }
+        const { changed, unread } = await compareRelations(epicIds, extraTaskIds)
+        const complete = epicIds.filter((id) => !unread.has(id))
+        if (complete.length) await Epic.updateMany({ taskId: { $in: complete } }, { $set: { checkedAt: new Date(), checkError: null } })
+        for (const [taskId, issues] of unread) await Epic.updateOne({ taskId }, { $set: { checkError: unreadMessage(issues) } })
+        return { changed, error: unread.size ? `${unread.size} épico(s) com leitura incompleta` : null }
     } catch (error) {
         const message = errorMessage(error)
         if (epicIds.length) await Epic.updateMany({ taskId: { $in: [...epicIds] } }, { $set: { checkError: message } })

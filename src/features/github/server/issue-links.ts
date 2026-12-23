@@ -1,3 +1,4 @@
+import { Types } from "mongoose"
 import { dbConnect } from "@/lib/db"
 import { GithubIssueLink, type IGithubIssueLink } from "@/lib/db/models/Github"
 import { logger } from "@/lib/logger"
@@ -57,6 +58,56 @@ export async function createIssueLink(input: NewIssueLink): Promise<void> {
         issueUpdatedAt: input.issueUpdatedAt ?? null,
         lastOrigin: input.origin ?? "opex",
     })
+}
+
+/** Reserva sem conclusão depois disto é de um processo interrompido: outro importador pode assumir. */
+export const ISSUE_RESERVATION_STALE_MS = 2 * 60_000
+
+const isStale = (reservedAt: Date) => new Date(reservedAt).getTime() <= Date.now() - ISSUE_RESERVATION_STALE_MS
+
+export interface IssueReservation {
+    /** Tarefa da issue (a reservada para quem importa ou a que já existe). */
+    taskId: string
+    /** `mine`: importe agora; `pending`: outro importador está nela; `linked`: já tem tarefa. */
+    status: "mine" | "pending" | "linked"
+}
+
+/**
+ * Reserva a issue para importação **antes** de a tarefa existir. O índice único (repositório + número) deixa um só
+ * importador passar, e a reserva abandonada é assumida com o mesmo id de tarefa, então retomar não duplica nada.
+ */
+export async function reserveIssueLink(input: Omit<NewIssueLink, "taskId" | "taskCode">): Promise<IssueReservation> {
+    await dbConnect()
+    const taskId = new Types.ObjectId().toHexString()
+    const { state, stateReason, origin, ...fields } = input
+    try {
+        await GithubIssueLink.create({ ...fields, taskId, taskCode: null, issueState: state, issueStateReason: stateReason, notice: null, issueUpdatedAt: input.issueUpdatedAt ?? null, lastOrigin: origin ?? "opex", reservedAt: new Date() })
+        return { taskId, status: "mine" }
+    } catch (error) {
+        if ((error as { code?: number }).code !== 11000) throw error
+    }
+    const link = await findIssueLink(input.repo, input.number)
+    // Desfeita entre a gravação recusada e a leitura: a próxima tentativa começa do zero.
+    if (!link) return { taskId: "", status: "pending" }
+    if (!link.reservedAt) return { taskId: link.taskId, status: "linked" }
+    if (!isStale(link.reservedAt)) return { taskId: link.taskId, status: "pending" }
+    const taken = await GithubIssueLink.updateOne({ repo: input.repo, number: input.number, reservedAt: link.reservedAt }, { $set: { reservedAt: new Date() } })
+    return { taskId: link.taskId, status: taken.matchedCount ? "mine" : "pending" }
+}
+
+export async function completeIssueReservation(repo: string, number: number, taskCode: string): Promise<void> {
+    await GithubIssueLink.updateOne({ repo, number }, { $set: { taskCode, reservedAt: null } })
+}
+
+/** Desfaz a reserva de uma importação que falhou sem criar a tarefa. */
+export async function releaseIssueReservation(repo: string, number: number, taskId: string): Promise<void> {
+    await GithubIssueLink.deleteOne({ repo, number, taskId, reservedAt: { $ne: null } })
+}
+
+/** Issues do repositório cuja importação foi interrompida no meio. */
+export async function abandonedReservations(repo: string): Promise<number[]> {
+    const links = await GithubIssueLink.find({ repo, reservedAt: { $lte: new Date(Date.now() - ISSUE_RESERVATION_STALE_MS) } }).lean()
+    return links.map((link) => link.number)
 }
 
 /** Atualiza a marca d'água (e o estado/aviso) do vínculo após um push/pull. */

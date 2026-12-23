@@ -270,7 +270,7 @@ export async function previewConversion(taskId: string): Promise<ConversionPrevi
     return preview
 }
 
-async function epicCodesOf(ids: readonly string[]): Promise<Map<string, string>> {
+export async function epicCodesOf(ids: readonly string[]): Promise<Map<string, string>> {
     if (!ids.length) return new Map()
     return new Map((await DevTask.find({ _id: { $in: [...new Set(ids)] } }).select({ code: 1 }).lean()).map((task) => [String(task._id), task.code]))
 }

@@ -175,6 +175,15 @@ export interface ConversionCandidateDto {
     dependencies: ConversionDependencyDto[]
     /** Dependências escritas que não viraram tarefa: ligação manual. */
     unresolved: string[]
+    /** Sub-issue escolhida na criação: a issue de fora do Opex que é o pai dela hoje (deixa de ser). */
+    githubParent?: string | null
+}
+
+/** Sub-issues de uma issue, no assistente de criação. */
+export interface SubIssuesDto {
+    issue: ExternalIssueDto
+    candidates: ConversionCandidateDto[]
+    warnings: string[]
 }
 
 export interface ConversionPreviewDto {

@@ -66,8 +66,11 @@ export async function prepareNewTaskLinks(id: string, input: { epicId: string | 
     }
 }
 
-/** Troca o épico e/ou a lista de bloqueadoras de uma tarefa existente. */
-export async function applyTaskLinks(id: string, input: { epicId?: string | null; blockers?: readonly string[] }, actorId: string): Promise<void> {
+/**
+ * Troca o épico e/ou a lista de bloqueadoras de uma tarefa existente. Trocar um épico por outro é uma transferência:
+ * `transferFrom` traz o épico de origem que a pessoa confirmou, e precisa ser o atual.
+ */
+export async function applyTaskLinks(id: string, input: { epicId?: string | null; blockers?: readonly string[]; transferFrom?: string | null }, actorId: string): Promise<void> {
     await dbConnect()
     const known = input.blockers === undefined ? [] : await listDependencies(id)
     const blockers = input.blockers === undefined ? null : await resolveBlockers(input.blockers, known)
@@ -80,6 +83,7 @@ export async function applyTaskLinks(id: string, input: { epicId?: string | null
         const joins = to !== from
         if (joins) {
             if (task.kind === "epic" || to === id) throw new DomainError(400, "Um épico não pode ficar dentro de outro", EPIC_ERROR.childInvalid)
+            if (from && to && input.transferFrom !== from) throw new DomainError(409, `${task.code} já pertence a outro épico: confirme a transferência`, EPIC_ERROR.childOtherEpic, { taskIds: [id], epicId: from })
             if (from) await loadActiveEpic(from)
             if (to) {
                 await loadActiveEpic(to)

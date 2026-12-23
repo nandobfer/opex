@@ -145,7 +145,14 @@ export async function deleteColumn(key: string, actorId: string): Promise<void> 
             "COLUMN_NOT_EMPTY",
         )
     }
+    const { layout } = await getBoard()
     await TaskBoardColumn.deleteOne({ key })
+    // Um card pode ter entrado entre a contagem e a exclusão: ele não pode ficar numa coluna que não existe.
+    if (await DevTask.exists({ columnId: key })) {
+        await TaskBoardColumn.create(column)
+        await saveLayout(layout)
+        throw new DomainError(409, "Uma tarefa acabou de entrar nesta coluna: mova-a antes de excluir a coluna", "COLUMN_NOT_EMPTY")
+    }
     const board = await getBoard()
     await saveLayout(board.layout)
     await recordAudit({ userId: actorId, entidade: COLUMN_AUDIT_ENTITY, entidadeId: key, acao: AcaoAuditoria.EXCLUIR, antes: { ...toDto(column) } })

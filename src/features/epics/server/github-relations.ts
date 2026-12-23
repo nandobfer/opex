@@ -1,4 +1,4 @@
-import { GithubError, githubGraphql, githubRequest } from "@/features/github/client"
+import { GithubError, githubGraphql, githubRequest, type GithubGraphqlError } from "@/features/github/client"
 import { issueRefKey, type IssueKeyRef } from "../keys"
 
 /** Relações formais do GitHub (sub-issue e "bloqueada por"): leitura em lote e escrita. Somente servidor. */
@@ -16,7 +16,11 @@ export interface IssueRelations extends RelatedIssue {
     parent: RelatedIssue | null
     blockedBy: RelatedIssue[]
     subIssues: RelatedIssue[]
+    /** O que foi lido por inteiro. Numa resposta parcial, a ausência de uma relação não prova nada. */
+    complete: Record<RelationField, boolean>
 }
+
+type RelationField = "parent" | "blockedBy" | "subIssues"
 
 const BATCH = 20
 const LITE = "number title url state stateReason repository { nameWithOwner }"
@@ -30,11 +34,16 @@ interface RawLite {
     repository: { nameWithOwner: string }
 }
 
+interface RawList {
+    nodes: (RawLite | null)[] | null
+    pageInfo?: { hasNextPage: boolean }
+}
+
 interface RawIssue extends RawLite {
     databaseId: number
     parent: RawLite | null
-    blockedBy?: { nodes: (RawLite | null)[] }
-    subIssues?: { nodes: (RawLite | null)[] }
+    blockedBy?: RawList | null
+    subIssues?: RawList | null
 }
 
 const toRelated = (raw: RawLite): RelatedIssue => ({
@@ -46,7 +55,9 @@ const toRelated = (raw: RawLite): RelatedIssue => ({
     stateReason: raw.stateReason?.toLowerCase() ?? null,
 })
 
-const relatedList = (nodes: (RawLite | null)[] | undefined) => (nodes ?? []).filter((node): node is RawLite => node !== null).map(toRelated)
+const relatedList = (list: RawList | null | undefined) => (list?.nodes ?? []).filter((node): node is RawLite => node !== null).map(toRelated)
+
+const listComplete = (list: RawList | null | undefined) => Boolean(list?.nodes) && !list!.nodes!.includes(null) && !list!.pageInfo?.hasNextPage
 
 /** Números por repositório, sem repetir. */
 export function groupByRepo(refs: readonly IssueKeyRef[]): Map<string, number[]> {
@@ -65,14 +76,17 @@ export async function readIssueRelations(refs: readonly IssueKeyRef[]): Promise<
         const [owner, name] = repo.split("/")
         for (let start = 0; start < numbers.length; start += BATCH) {
             const chunk = numbers.slice(start, start + BATCH)
-            const fields = `databaseId ${LITE} parent { ${LITE} } blockedBy(first: 50) { nodes { ${LITE} } } subIssues(first: 100) { nodes { ${LITE} } }`
+            const fields = `databaseId ${LITE} parent { ${LITE} } blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ${LITE} } } subIssues(first: 100) { pageInfo { hasNextPage } nodes { ${LITE} } }`
             const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${chunk.map((number) => `i${number}: issue(number: ${number}) { ${fields} }`).join("\n")} } }`
-            const data = await githubGraphql<{ repository: Record<string, RawIssue | null> | null }>(query, { owner, name }, { label: "épicos: relações" })
+            const errors: GithubGraphqlError[] = []
+            const data = await githubGraphql<{ repository: Record<string, RawIssue | null> | null }>(query, { owner, name }, { label: "épicos: relações", onErrors: (items) => errors.push(...items) })
             for (const number of chunk) {
                 const raw = data?.repository?.[`i${number}`]
                 if (!raw) continue
+                const failed = (field: RelationField) => errors.some((error) => error.path?.[1] === `i${number}` && error.path[2] === field)
+                const complete = { parent: !failed("parent"), blockedBy: !failed("blockedBy") && listComplete(raw.blockedBy), subIssues: !failed("subIssues") && listComplete(raw.subIssues) }
                 // A chave é a da issue pedida (transferida, ela responde com outro repositório).
-                result.set(issueRefKey({ repo, number }), { ...toRelated(raw), databaseId: raw.databaseId, parent: raw.parent ? toRelated(raw.parent) : null, blockedBy: relatedList(raw.blockedBy?.nodes), subIssues: relatedList(raw.subIssues?.nodes) })
+                result.set(issueRefKey({ repo, number }), { ...toRelated(raw), databaseId: raw.databaseId, parent: raw.parent ? toRelated(raw.parent) : null, blockedBy: relatedList(raw.blockedBy), subIssues: relatedList(raw.subIssues), complete })
             }
         }
     }

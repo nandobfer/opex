@@ -7,7 +7,6 @@ import { parseCentralConfig } from "@/features/agentic/logic"
 import { DEPENDENCY_REASONS } from "../constants"
 import { proofOf, type DeliveryProof } from "../delivery-proof"
 import { issueRefKey, parseBlockerKey, taskKey } from "../keys"
-import { countsInProgress } from "../progress"
 
 /**
  * Situação das tarefas e issues envolvidas nas dependências. Lê **somente o banco local** (nunca o GitHub): é usada
@@ -40,12 +39,14 @@ export async function targetBranchesByProject(projectIds: readonly string[]): Pr
 
 const undelivered = (reason: keyof typeof DEPENDENCY_REASONS): DeliveryProof => ({ delivered: false, reason, message: DEPENDENCY_REASONS[reason], pr: null })
 
-/** Um épico entrega quando está concluído e todas as filhas que contam têm merge comprovado. */
+/**
+ * Um épico entrega quando está concluído e **todas** as filhas têm merge comprovado. A cancelada ou arquivada sem merge sai
+ * do progresso, mas aqui continua pendente: libera só com uma decisão auditada (exceção na dependência ou desvincular a filha).
+ */
 function epicProof(epic: IEpic | undefined, children: readonly NodeState[]): DeliveryProof {
     if (epic?.status !== "concluded" && !epic?.concludedAt) return undelivered("epic_open")
-    const counted = children.filter((child) => countsInProgress({ concluded: child.concluded, delivered: child.proof.delivered, archived: child.task?.archived === true, cancelled: child.cancelled }))
-    if (!counted.length || counted.some((child) => !child.proof.delivered)) return undelivered("epic_unproven")
-    const last = counted.map((child) => child.proof).findLast((proof) => proof.delivered)
+    if (!children.length || children.some((child) => !child.proof.delivered)) return undelivered("epic_unproven")
+    const last = children.map((child) => child.proof).findLast((proof) => proof.delivered)
     return last?.delivered ? { delivered: true, pr: last.pr } : undelivered("epic_unproven")
 }
 

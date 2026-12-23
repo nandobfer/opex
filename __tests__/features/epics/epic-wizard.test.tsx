@@ -1,15 +1,16 @@
 /** @vitest-environment happy-dom */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ConversionPreviewDto, EpicOperationDto } from "@/features/epics/types"
+import type { ConversionCandidateDto, ConversionPreviewDto, EpicOperationDto } from "@/features/epics/types"
 import { addChildren, emptyDraft, EPIC_DRAFT_STORAGE_KEY, newChild, type EpicDraft } from "@/features/epics/wizard-draft"
 
-const mocks = vi.hoisted(() => ({ push: vi.fn(), start: vi.fn(), resume: vi.fn(), operation: { data: undefined as unknown, isError: false, error: null as unknown, refetch: vi.fn() } }))
+const mocks = vi.hoisted(() => ({ push: vi.fn(), start: vi.fn(), resume: vi.fn(), operation: { data: undefined as unknown, isError: false, error: null as unknown, refetch: vi.fn() }, subIssues: vi.fn() }))
 
 vi.mock("framer-motion", async () => (await import("../../helpers/framer-motion")).framerMotionMock())
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }))
 vi.mock("@/features/epics/hooks/useEpicOperation", () => ({
     useEpicOperation: () => mocks.operation,
+    useSubIssues: mocks.subIssues,
     useEpicOperationMutations: () => ({ start: { mutateAsync: mocks.start, isPending: false }, resume: { mutate: mocks.resume, isPending: false } }),
 }))
 vi.mock("@/features/epics/components/wizard/IdentityStep", () => ({ IdentityStep: () => <p>Etapa de identificação</p> }))
@@ -44,6 +45,7 @@ beforeEach(() => {
     vi.clearAllMocks()
     mocks.operation.data = undefined
     mocks.operation.isError = false
+    mocks.subIssues.mockReturnValue({ data: undefined, isFetching: false, isError: false, error: null, refetch: vi.fn() })
 })
 afterEach(cleanup)
 
@@ -76,6 +78,57 @@ describe("assistente de épicos", () => {
         fireEvent.click(screen.getByRole("button", { name: "Criar épico" }))
         await waitFor(() => expect(stored()?.submitted).toBe(true))
         expect(mocks.start).toHaveBeenCalledWith({ kind: "create", input: expect.objectContaining({ key: KEY, title: "Novo editor", dependencies: [{ blocked: "nova-2", blocker: "item:nova-1" }] }) })
+    })
+
+    it("traz as sub-issues de uma issue, com busca, escolha e revisão dos vínculos", async () => {
+        const sub = (number: number, title: string, patch: Partial<ConversionCandidateDto> = {}): ConversionCandidateDto => ({
+            key: `cand-${number}`,
+            task: null,
+            issue: { repo: "o/app", number, title, state: "open", url: `https://github.com/o/app/issues/${number}` } as ConversionCandidateDto["issue"],
+            title,
+            projectName: "Opex",
+            columnName: null,
+            concluded: false,
+            alias: null,
+            origins: ["sub-issue"] as unknown as ConversionCandidateDto["origins"],
+            selected: true,
+            currentEpic: null,
+            conflict: null,
+            githubParent: "o/app#40",
+            dependencies: [],
+            ...patch,
+        })
+        const data = {
+            issue: { repo: "o/app", number: 40, title: "Organizador" },
+            candidates: [sub(41, "Modelos"), sub(42, "Tela", { dependencies: [{ blocker: "item:cand-41", label: "o/app#41", sources: ["github"] }] as ConversionCandidateDto["dependencies"] }), sub(43, "Fora do Opex", { selected: false, conflict: "O repositório não está vinculado a um projeto" })],
+            warnings: ["A lista pode estar incompleta"],
+        }
+        mocks.subIssues.mockImplementation((issue: string | null) => ({ data: issue ? data : undefined, isFetching: false, isError: false, error: null, refetch: vi.fn() }))
+        store(draft({ step: 1 }))
+        show()
+        const input = await screen.findByLabelText("Trazer as sub-issues de uma issue")
+        fireEvent.change(input, { target: { value: "sem número" } })
+        fireEvent.keyDown(input, { key: "Enter" })
+        expect(screen.getByText("Informe dono/repo#123 ou a URL da issue")).toBeTruthy()
+        fireEvent.change(input, { target: { value: "https://github.com/o/app/issues/40" } })
+        fireEvent.keyDown(input, { key: "Enter" })
+        expect(mocks.subIssues).toHaveBeenLastCalledWith("o/app#40")
+        expect(screen.getByText("A lista pode estar incompleta")).toBeTruthy()
+        expect(screen.getByText("Depende de o/app#41")).toBeTruthy()
+        expect(screen.getByRole("checkbox", { name: "Incluir o/app#43" }).hasAttribute("disabled")).toBe(true)
+
+        fireEvent.change(screen.getByLabelText("Buscar nas sub-issues"), { target: { value: "Tela" } })
+        await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Incluir o/app#41" })).toBeNull())
+        fireEvent.change(screen.getByLabelText("Buscar nas sub-issues"), { target: { value: "" } })
+        fireEvent.click(await screen.findByRole("button", { name: /Incluir 2 disponíveis/ }))
+        await waitFor(() => expect(stored()?.children.map((child) => child.key)).toEqual(["cand-41", "cand-42"]))
+        expect(stored()?.dependencies).toEqual([{ blocked: "cand-42", blocker: "item:cand-41" }])
+
+        cleanup()
+        store({ ...stored()!, step: 3 })
+        show()
+        const moving = await screen.findByRole("region", { name: "Sub-issues que mudam de pai" })
+        expect(within(moving).getAllByText("deixa de ser sub-issue de o/app#40")).toHaveLength(2)
     })
 
     it("dependência em ciclo impede chegar à revisão", async () => {

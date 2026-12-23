@@ -26,6 +26,7 @@ export function ReviewStep({ draft, projects, known, transfers, onTransferChange
     const imported = children.filter((child) => child.kind === "issue").length
     const blocked = preview ? blockedAfterConversion(preview, draft, nameOf) : []
     const columnText = column.mode === "none" ? "Sem coluna" : `${column.mode === "existing" ? "Usa a coluna" : "Cria a coluna"} "${identity.columnName}"`
+    const reparented = children.flatMap((child) => (child.kind !== "new" && child.githubParent ? [{ label: draftChildLabel(child), parent: child.githubParent }] : []))
     const effects = [
         preview ? `${preview.task.code} vira a tarefa principal do épico` : `Cria a tarefa principal${project ? ` e a issue em ${project.repo}` : ""}`,
         columnText,
@@ -86,6 +87,20 @@ export function ReviewStep({ draft, projects, known, transfers, onTransferChange
                         {blocked.map((item) => (
                             <li key={item.key} className="break-words">
                                 <span className="font-mono font-semibold">{item.label}</span> <span className="text-muted-foreground">{item.reasons.join("; ")}</span>
+                            </li>
+                        ))}
+                    </ul>
+                </section>
+            )}
+            {reparented.length > 0 && (
+                <section aria-label="Sub-issues que mudam de pai" className="space-y-1.5 rounded-md border border-warning/40 bg-warning/10 p-3">
+                    <h3 className="flex items-center gap-2 text-xs font-semibold">
+                        <AlertTriangle className="h-3.5 w-3.5 text-warning" aria-hidden /> Mudam de pai no GitHub ({reparented.length})
+                    </h3>
+                    <ul className="space-y-1 text-xs">
+                        {reparented.map((item) => (
+                            <li key={item.label} className="break-words">
+                                <span className="font-mono font-semibold">{item.label}</span> <span className="text-muted-foreground">deixa de ser sub-issue de {item.parent}</span>
                             </li>
                         ))}
                     </ul>

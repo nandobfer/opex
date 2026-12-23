@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   models: {} as Record<string, MemoryModel>,
   pending: [] as Promise<unknown>[],
   audit: vi.fn(),
+  auditStrict: vi.fn<(entry: { antes: { excecao: string | null }; depois: { excecao: string | null } }) => Promise<void>>(async () => undefined),
   publish: vi.fn(),
   tasksUpdated: vi.fn(),
   queue: vi.fn(),
@@ -14,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.unmock('@/features/epics/server/gate')
 vi.unmock('@/features/epics/server/deliveries')
-vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', MOVER: 'MOVER', EXCLUIR: 'EXCLUIR' } }))
+vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, recordAuditStrict: mocks.auditStrict, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', MOVER: 'MOVER', EXCLUIR: 'EXCLUIR' } }))
 vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
 vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () => Promise<unknown>) => void mocks.pending.push(task()) }))
@@ -51,7 +52,7 @@ import { Epic, EpicLock, TaskDelivery, TaskDependency, TaskRelationSync } from '
 import { linkChildren, reorderChildren, unlinkChildren } from '@/features/epics/server/children'
 import { getTaskDependencies, releaseDeletedTask, setDependencyException } from '@/features/epics/server/dependencies'
 import { recordWorkbenchMerge, refreshDeliveries } from '@/features/epics/server/deliveries'
-import { assertTaskStartable } from '@/features/epics/server/gate'
+import { assertTaskStartable, withStartableTask } from '@/features/epics/server/gate'
 import { pushRelations } from '@/features/epics/server/relation-sync'
 import { applyTaskLinks, assertNewTaskLinks, prepareNewTaskLinks } from '@/features/epics/server/task-links'
 
@@ -195,7 +196,140 @@ describe('portão de início', () => {
   })
 })
 
+describe('troca de dependências durante um início', () => {
+  const seed = async () => {
+    const root = await epic('APP-1')
+    const [a, b, child] = [await task('APP-2', { epicId: root }), await task('APP-3', { epicId: root }), await task('APP-4', { epicId: root })]
+    await applyTaskLinks(child, { blockers: [`task:${a}`] }, ACTOR)
+    await settle()
+    return { b, child }
+  }
+
+  it('trocar A por B nunca deixa a filha sem bloqueio entre as gravações', async () => {
+    const { b, child } = await seed()
+    const remove = TaskDependency.deleteMany
+    let during: unknown = null
+    TaskDependency.deleteMany = (async (filter: Record<string, unknown>) => {
+      during = await assertTaskStartable(child).then(() => 'livre', (error: { code: string }) => error.code)
+      return (remove as unknown as (filter: unknown) => Promise<unknown>)(filter)
+    }) as never
+    try {
+      await applyTaskLinks(child, { blockers: [`task:${b}`] }, ACTOR)
+    } finally {
+      TaskDependency.deleteMany = remove
+    }
+    await settle()
+    expect(during).toBe('TASK_BLOCKED')
+    expect((await getTaskDependencies(child)).blockers.map((item) => item.blockerKey)).toEqual([`task:${b}`])
+  })
+
+  it('a dependência nova espera a mesa que está sendo criada', async () => {
+    const root = await epic('APP-1')
+    const [first, child] = [await task('APP-2', { epicId: root }), await task('APP-3', { epicId: root })]
+    const order: string[] = []
+    let release = () => {}
+    const creating = new Promise<void>((resolve) => (release = resolve))
+    const opening = withStartableTask(child, async () => {
+      await creating
+      order.push('mesa')
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const linking = applyTaskLinks(child, { blockers: [`task:${first}`] }, ACTOR).then(() => order.push('dependência'))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect((TaskDependency as unknown as MemoryModel).docs).toHaveLength(0)
+    release()
+    await Promise.all([opening, linking])
+    await settle()
+    expect(order).toEqual(['mesa', 'dependência'])
+    // Com a dependência gravada, uma nova abertura não chega a criar a mesa.
+    const create = vi.fn(async () => undefined)
+    await expect(withStartableTask(child, create)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    expect(create).not.toHaveBeenCalled()
+  })
+})
+
+describe('exceção manual e auditoria', () => {
+  const owner = { id: ACTOR, name: 'Dono' }
+  const seed = async () => {
+    const root = await epic('APP-1')
+    const [first, child] = [await task('APP-2', { epicId: root }), await task('APP-3', { epicId: root })]
+    await applyTaskLinks(child, { blockers: [`task:${first}`] }, ACTOR)
+    await settle()
+    mocks.queue.mockClear()
+    return { child, dependency: (await getTaskDependencies(child)).blockers[0]!.id }
+  }
+
+  it('sem o registro da decisão, a filha continua bloqueada e a fila não acorda', async () => {
+    const { child, dependency } = await seed()
+    mocks.auditStrict.mockRejectedValueOnce(new Error('banco fora'))
+    await expect(setDependencyException(child, dependency, 'Entregue por fora', owner)).rejects.toMatchObject({ code: 'EPIC_AUDIT_FAILED', status: 503 })
+    await expect(assertTaskStartable(child)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    expect(mocks.queue).not.toHaveBeenCalled()
+  })
+
+  it('a falha ao gravar a exceção fica registrada como decisão não aplicada', async () => {
+    const { child, dependency } = await seed()
+    const update = TaskDependency.updateOne
+    TaskDependency.updateOne = (async () => {
+      throw new Error('queda')
+    }) as never
+    try {
+      await expect(setDependencyException(child, dependency, 'Entregue por fora', owner)).rejects.toThrow('queda')
+    } finally {
+      TaskDependency.updateOne = update
+    }
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ entidadeId: child, depois: expect.objectContaining({ excecao: null, motivo: expect.stringContaining('não foi aplicada') }) }))
+    await expect(assertTaskStartable(child)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+  })
+
+  it('decisões simultâneas são registradas uma por vez, na ordem em que valem', async () => {
+    const { child, dependency } = await seed()
+    await Promise.all([setDependencyException(child, dependency, 'Primeiro motivo', owner), setDependencyException(child, dependency, 'Segundo motivo', owner)])
+    const [one, two] = mocks.auditStrict.mock.calls.map(([entry]) => entry)
+    expect(one!.antes.excecao).toBeNull()
+    expect(two!.antes.excecao).toBe(one!.depois.excecao)
+    const current = (await getTaskDependencies(child)).blockers[0]!
+    expect(`${current.label}: ${current.exception!.reason}`).toBe(two!.depois.excecao)
+  })
+})
+
+describe('entrega de um épico', () => {
+  it('filha cancelada sem merge mantém o dependente bloqueado até uma decisão', async () => {
+    const [done, next] = [await epic('APP-1', 'concluded'), await epic('APP-9')]
+    const delivered = await task('APP-2', { epicId: done, columnId: 'done' })
+    const cancelled = await task('APP-3', { epicId: done, columnId: 'done' })
+    Object.assign(mocks.models.link!.docs.find((doc) => doc.taskId === cancelled)!, { issueState: 'closed', issueStateReason: 'not_planned' })
+    const child = await task('APP-4', { epicId: next })
+    await applyTaskLinks(child, { blockers: [`task:${done}`] }, ACTOR)
+    await recordWorkbenchMerge(delivered, { url: `https://github.com/${REPO}/pull/50`, number: 50, mergedAt: new Date(), mergeCommitSha: 'abc', baseRef: 'main' })
+    await settle()
+    const [blocker] = (await getTaskDependencies(child)).blockers
+    expect(blocker).toMatchObject({ satisfied: false, reason: 'epic_unproven' })
+    await expect(assertTaskStartable(child)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+
+    await setDependencyException(child, blocker!.id, 'A entrega cancelada não faz falta', { id: ACTOR, name: 'Dono' })
+    await expect(assertTaskStartable(child)).resolves.toBeUndefined()
+    await settle()
+  })
+})
+
 describe('filiação e dependências', () => {
+  it('trocar o épico pela edição exige a confirmação do épico de origem atual', async () => {
+    const [one, two, three] = [await epic('APP-1'), await epic('APP-8'), await epic('APP-9')]
+    const child = await task('APP-2')
+    await applyTaskLinks(child, { epicId: one }, ACTOR)
+    await expect(applyTaskLinks(child, { epicId: two }, ACTOR)).rejects.toMatchObject({ code: 'EPIC_CHILD_OTHER_EPIC', status: 409 })
+    // Confirmação de uma tela antiga: a origem mostrada já não é a atual.
+    await expect(applyTaskLinks(child, { epicId: two, transferFrom: three }, ACTOR)).rejects.toMatchObject({ code: 'EPIC_CHILD_OTHER_EPIC' })
+    expect(taskDoc(child).epicId).toBe(one)
+    await applyTaskLinks(child, { epicId: two, transferFrom: one }, ACTOR)
+    await settle()
+    expect(taskDoc(child).epicId).toBe(two)
+    await applyTaskLinks(child, { epicId: null }, ACTOR)
+    await settle()
+    expect(taskDoc(child).epicId).toBeNull()
+  })
+
   it('vincula, envia a sub-issue uma vez só e não muda coluna nem a data da tarefa', async () => {
     const root = await epic('APP-1')
     const child = await task('APP-2', { columnId: 'doing' })

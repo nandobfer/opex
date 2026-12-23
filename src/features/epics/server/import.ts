@@ -12,6 +12,10 @@ import { taskIdsByIssue } from "./dependencies"
 
 /** Importação de issues que ainda não têm tarefa no Opex. */
 
+/** Espera curta quando a rotina do GitHub está importando a mesma issue. */
+const PENDING_ATTEMPTS = 10
+const PENDING_WAIT_MS = 300
+
 export interface ImportOptions {
     /** Coluna da issue aberta; `null` recusa a aberta (épico sem coluna). */
     openColumnId: string | null
@@ -29,8 +33,15 @@ export async function importIssue(ref: IssueKeyRef, options: ImportOptions, acto
     const issue = toIssueLite(await githubRequest<unknown>(`/repos/${project.repo}/issues/${ref.number}`, { label: `ler issue ${label}` }).catch(toGithubDomainError))
     if (!issue || issue.isPullRequest) throw new DomainError(400, `${label} não é uma issue`, EPIC_ERROR.childInvalid)
     if (issue.state === "open" && !options.openColumnId) throw new DomainError(400, `${label} está aberta: escolha uma coluna para o épico`, EPIC_ERROR.childInvalid)
-    const task = await createLinkedTask(project, issue, await getMapping(), { openColumnId: options.openColumnId ?? undefined, epicId: options.epicId, blockers: options.blockers, actorId })
-    return { taskId: task.id, created: true }
+    const mapping = await getMapping()
+    const create = () => createLinkedTask(project, issue, mapping, { openColumnId: options.openColumnId ?? undefined, epicId: options.epicId, blockers: options.blockers, actorId })
+    let task = await create()
+    for (let attempt = 0; task.pending && attempt < PENDING_ATTEMPTS; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, PENDING_WAIT_MS))
+        task = await create()
+    }
+    if (task.pending) throw new DomainError(409, `${label} está sendo importada agora. Tente novamente em instantes`, EPIC_ERROR.locked)
+    return { taskId: task.taskId, created: task.created }
 }
 
 /** Importa (ou só vincula, se já houver tarefa) as issues pedidas ao épico. */

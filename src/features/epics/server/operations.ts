@@ -7,7 +7,8 @@ import { Epic, EpicOperation, type IEpicOperation, type IEpicOperationItem } fro
 import { Project } from "@/lib/db/models/Project"
 import { logger } from "@/lib/logger"
 import { createIssueLink, findIssueLink, findIssueLinkByTaskId } from "@/features/github/server/issue-links"
-import { createTaskWithIssue, findCreatedIssues, type RawIssue } from "@/features/github/server/task-issue"
+import { createTaskWithIssue, findReservedIssue } from "@/features/github/server/task-issue"
+import { pushTaskToIssue } from "@/features/github/server/task-sync"
 import type { CreateTaskInput } from "@/features/tasks/schemas"
 import { deleteColumn } from "@/features/tasks/server/columns"
 import { EPIC_AUDIT_ENTITY, EPIC_ERROR } from "../constants"
@@ -119,28 +120,25 @@ async function runItem(progress: Progress, key: string, run: (item: IEpicOperati
 }
 
 /**
- * Cria a tarefa com a issue para o id reservado. Numa nova tentativa, procura antes a issue que a anterior pode ter
- * criado sem conseguir registrar; se a sincronização já a importou, a tarefa importada é a usada.
+ * Cria a tarefa com a issue para o id reservado. Numa nova tentativa, procura antes a issue marcada com esse id, que a
+ * anterior pode ter criado sem conseguir registrar; se ela já foi importada, a tarefa importada é a usada.
  */
 async function createReserved(id: string, input: CreateTaskInput, previousStart: Date | null, actorId: string, epicRoot: boolean): Promise<{ taskId: string; adopted: boolean }> {
     const project = await Project.findById(input.projectId).lean()
     if (!project) throw new DomainError(400, "Projeto inválido", "PROJECT_NOT_FOUND")
     const existing = await DevTask.findById(id).select({ code: 1 }).lean()
     if (existing && (await findIssueLinkByTaskId(id))) return { taskId: id, adopted: false }
-    let orphan: RawIssue | undefined
-    if (previousStart) {
-        for (const issue of await findCreatedIssues(project.repo, input.title, previousStart)) {
-            const link = await findIssueLink(project.repo, issue.number)
-            if (!link) {
-                orphan = issue
-                break
-            }
-            const imported = existing || epicRoot ? null : await DevTask.findById(link.taskId).select({ createdAt: 1, epicId: 1, title: 1 }).lean()
-            if (imported && !imported.epicId && imported.title.trim() === input.title.trim() && new Date(imported.createdAt) >= previousStart) return { taskId: link.taskId, adopted: true }
-        }
+    const orphan = previousStart ? await findReservedIssue(project.repo, id, previousStart) : null
+    const link = orphan ? await findIssueLink(project.repo, orphan.number) : null
+    if (link) {
+        const imported = existing || epicRoot || !link.taskId ? null : await DevTask.findById(link.taskId).select({ epicId: 1 }).lean()
+        if (imported && (!imported.epicId || imported.epicId === input.epicId)) return { taskId: link.taskId, adopted: true }
+        throw new DomainError(409, `A issue ${project.repo}#${orphan!.number}, criada por esta operação, já está vinculada a ${link.taskCode ?? "outra tarefa"}`, EPIC_ERROR.childInvalid)
     }
     if (!existing) {
-        await createTaskWithIssue(input, actorId, { id, epicRoot, issue: orphan })
+        await createTaskWithIssue(input, actorId, { id, epicRoot, issue: orphan ?? undefined })
+        // O pedido pode ter sido corrigido depois que a issue nasceu.
+        if (orphan) await pushTaskToIssue(id)
         return { taskId: id, adopted: false }
     }
     if (orphan) {
