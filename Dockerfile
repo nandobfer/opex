@@ -48,7 +48,7 @@ ENV NEXT_PUBLIC_PUSHER_URL=$NEXT_PUBLIC_PUSHER_URL
 # Placeholders de build: evitam exigir segredos reais na imagem.
 ENV MONGODB_URI="mongodb://localhost:27017/dummy"
 ENV NEXT_TELEMETRY_DISABLED=1
-# Heap do Node para o `next build` (a memória nativa do Turbopack fica fora dele). O tsc do TypeScript 7 é um binário nativo, fora desse heap.
+# Heap do Node para o `next build` (webpack). O tsc do TypeScript 7 é um binário nativo, fora desse heap.
 ENV NODE_OPTIONS=--max-old-space-size=4096
 # O type check sai do `next build` (next.config.ts) e roda em processo próprio depois dele: somado ao
 # compilador dentro do mesmo build, ele estourava a memória do runner de 2 vCPU (cannot allocate

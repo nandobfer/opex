@@ -40,14 +40,16 @@ na `main` sem repeti-la, com dois jobs encadeados.
 - A tag é o SHA completo do commit (`opex:<sha>`), o que torna cada imagem imutável e permite
   rollback por tag.
 - A imagem é salva com `docker save | gzip -9` e acompanhada do arquivo `opex-image.tar.gz.sha256`.
-- **O build de produção usa Turbopack** (`"build": "next build"` no `package.json`, o mesmo script do `Dockerfile`, do
-  `Build image` e da prévia) e **exige Next 16.5 ou mais novo**. Na 16.4.5 a compilação passava dos 16 GB do runner e o
-  build era morto (`cannot allocate memory`, OPE-207), por isso ele usou Webpack de 28/11 a 23/12/2026. Medição de
-  23/12/2026 no runner (memória da máquina inteira): 16.5.3 com Turbopack, ~163 s e 10,3 a 10,6 GB; 16.4.5 com Webpack,
-  ~370 s e 7,8 a 8,6 GB. A memória do Turbopack é nativa e não respeita `NODE_OPTIONS=--max-old-space-size`. Se o build
-  voltar a ser morto, meça antes de trocar; a alternativa é `next build --webpack`, que exige os `import()` do
-  `src/instrumentation.ts` dentro de `if (process.env.NEXT_RUNTIME === "nodejs")` e nenhum `createRequire` importado de
-  `node:module`.
+- **O build de produção usa Webpack** (`"build": "next build --webpack"` no `package.json`, o mesmo script do
+  `Dockerfile`, do `Build image` e da prévia); o `next dev` segue com Turbopack. Medição de 23/12/2026 no runner, com o
+  Next 16.5.3: Webpack em 183 s, pico de 9,0 GB, standalone de 199 MB e 34 MB em `.next/server/chunks`; Turbopack em 130 a
+  172 s, pico de ~10 GB, standalone de 1.129 MB e 1.311 MB em `chunks` (imagem de 1,6 GB contra 560 MB). O Turbopack da
+  16.5 já cabe na memória do runner (na 16.4.5 era morto, OPE-207), mas o ganho de tempo não paga a imagem.
+  `turbopackChunking`, `turbopackScopeHoisting: false` e `turbopackMinifyBeforeChunking: false` não resolveram, e com
+  `turbopackServerSideNestedAsyncChunking` o runner foi encerrado durante a compilação. Antes de trocar, meça de novo o
+  tempo **e** o tamanho do standalone.
+- **Cuidados com o Webpack:** os `import()` do `src/instrumentation.ts` ficam dentro de
+  `if (process.env.NEXT_RUNTIME === "nodejs")`, e nenhum código de servidor importa `createRequire` de `node:module`.
 - **Leitura do disco com caminho dinâmico** leva `/* turbopackIgnore: true */` (ex.: `opex-agent/server/app-docs.ts`): sem
   ele o Turbopack avisa "Dynamic filesystem access causes tracing of the whole project" e copia o repositório inteiro para
   o standalone. A pasta lida precisa então ir para a imagem pelo `Dockerfile`, como a `aicontext/`.

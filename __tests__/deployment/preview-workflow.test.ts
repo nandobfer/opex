@@ -48,10 +48,8 @@ describe('workflow Preview: testes em paralelo com o build', () => {
     }
   })
 
-  it('o build de produção usa Turbopack, com o Next em versão exata a partir da 16.5 (antes estourava a memória do runner)', () => {
-    expect(pkg.scripts.build).toBe('next build')
+  it('o build de produção usa Webpack, com o Next em versão exata', () => {
+    expect(pkg.scripts.build).toBe('next build --webpack')
     expect(pkg.dependencies.next).toMatch(/^\d+\.\d+\.\d+$/)
-    const [major, minor] = pkg.dependencies.next.split('.').map(Number)
-    expect(major > 16 || (major === 16 && minor >= 5)).toBe(true)
   })
 })
