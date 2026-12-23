@@ -1,0 +1,60 @@
+/** Vocabulário dos épicos (OPE-272). Módulo PURO (cliente e servidor). */
+
+export const EPIC_AUDIT_ENTITY = "Epico"
+
+/** Evento Pusher (`private-app`) quando um épico muda. Payload: `{ epicId, change }`. */
+export const EPIC_UPDATED_EVENT = "epic-updated"
+/** Evento Pusher (`private-app`) quando dependências ou provas de entrega mudam. Payload: `{ taskIds }`. */
+export const TASK_DEPENDENCIES_UPDATED_EVENT = "task-dependencies-updated"
+
+export type EpicChange = "created" | "updated" | "children" | "concluded" | "reopened" | "archived" | "sync" | "operation"
+
+/** Limites do GitHub, conferidos antes de gravar. */
+export const EPIC_MAX_CHILDREN = 100
+export const TASK_MAX_BLOCKERS = 50
+
+export const EPIC_NAME_MAX = 200
+export const EPIC_COLUMN_NAME_MAX = 40
+export const EXCEPTION_REASON_MIN = 5
+export const EXCEPTION_REASON_MAX = 500
+
+export const DEFAULT_EPIC_ICON = "target" as const
+
+export const EPIC_NEW_PATH = "/tarefas/epicos/novo"
+export const epicConvertPath = (taskId: string) => `/tarefas/epicos/converter/${taskId}`
+
+export const EPIC_ERROR = {
+    rootNotExecutable: "EPIC_ROOT_NOT_EXECUTABLE",
+    taskBlocked: "TASK_BLOCKED",
+} as const
+
+export const EPIC_ROOT_NOT_EXECUTABLE_MESSAGE = "A tarefa principal de um épico não abre mesa nem entra na fila: inicie as tarefas do épico"
+
+/** Situação de uma dependência para o portão de início. */
+export const DEPENDENCY_REASONS = {
+    no_data: "Entrega ainda não verificada no GitHub",
+    check_error: "Não foi possível verificar a entrega no GitHub",
+    no_pr: "Nenhum PR mergeado encontrado",
+    open_pr: "PR aberto, ainda sem merge",
+    wrong_branch: "PR mergeado em outra branch",
+    cancelled: "Pré-requisito cancelado: remova, troque ou libere com uma exceção",
+    deleted: "Pré-requisito excluído: remova a dependência ou libere com uma exceção",
+    no_pr_possible: "Entrega sem PR: libere com uma exceção",
+    epic_open: "Épico ainda não concluído",
+    epic_unproven: "Épico com entregas sem merge comprovado",
+} as const
+export type DependencyReason = keyof typeof DEPENDENCY_REASONS
+
+export type RelationSyncState = "synced" | "pending" | "stale" | "divergent" | "error" | "none"
+
+export const SYNC_STATE_LABELS: Record<RelationSyncState, string> = {
+    synced: "Sincronizado",
+    pending: "Envio pendente",
+    stale: "Desatualizado",
+    divergent: "Divergente",
+    error: "Erro no envio",
+    none: "Sem issue",
+}
+
+/** Sem comparar com o GitHub há mais que isso, o épico aparece como desatualizado. */
+export const EPIC_SYNC_STALE_MS = 30 * 60_000

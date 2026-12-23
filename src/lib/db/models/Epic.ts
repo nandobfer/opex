@@ -1,0 +1,285 @@
+import { Schema, model, models, type Model } from "mongoose"
+
+/**
+ * Épicos (OPE-272), ver `aicontext/modules/epics.md`:
+ * - `epics`: um documento por épico, ancorado na tarefa principal (`dev_tasks` com `kind: "epic"`);
+ * - `task_dependencies`: bloqueios entre tarefas (ou por uma issue externa) — o Opex é a fonte de verdade;
+ * - `task_deliveries`: PRs conhecidos de cada tarefa/issue bloqueadora (fatos; a prova é calculada na leitura);
+ * - `task_relation_sync`: estado desejado de cada sub-issue/bloqueio no GitHub e a situação do envio;
+ * - `epic_operations`: criação e conversão retomáveis (chave de idempotência + resultado por item);
+ * - `epic_locks`: trava com prazo das gravações que conferem ciclo (a prévia e a produção usam o mesmo banco).
+ */
+
+export type EpicStatus = "active" | "concluded" | "archived"
+
+export interface IEpic {
+    /** Tarefa principal (raiz). */
+    taskId: string
+    color: string
+    icon: string
+    /** Coluna própria no quadro; `null` = sem coluna (só épico concluído ou arquivado). */
+    columnKey: string | null
+    /** Nome da coluna, para recriá-la ao reabrir. */
+    columnName: string
+    status: EpicStatus
+    concludedAt: Date | null
+    archivedAt: Date | null
+    /** Última comparação com o GitHub (sub-issues e bloqueios). */
+    checkedAt: Date | null
+    checkError: string | null
+    createdAt: Date
+    updatedAt: Date
+}
+
+const EpicSchema = new Schema<IEpic>(
+    {
+        taskId: { type: String, required: true, unique: true },
+        color: { type: String, required: true },
+        icon: { type: String, required: true },
+        columnKey: { type: String, default: null, index: true },
+        columnName: { type: String, required: true },
+        status: { type: String, default: "active", index: true },
+        concludedAt: { type: Date, default: null },
+        archivedAt: { type: Date, default: null },
+        checkedAt: { type: Date, default: null },
+        checkError: { type: String, default: null },
+    },
+    { collection: "epics", versionKey: false, timestamps: true },
+)
+
+/** Issue do GitHub sem tarefa no Opex (bloqueadora externa). */
+export interface IExternalIssue {
+    repo: string
+    number: number
+    url: string
+    title: string
+}
+
+/** Liberação manual de UMA dependência (só pela interface do dono). */
+export interface IDependencyException {
+    reason: string
+    by: string
+    at: Date
+}
+
+export interface ITaskDependency {
+    /** Tarefa que fica bloqueada. */
+    taskId: string
+    /** Identidade da bloqueadora: `task:<id>`, `issue:<repo>#<n>` ou `deleted:<id>`. */
+    blockerKey: string
+    blockerTaskId: string | null
+    blockerIssue: IExternalIssue | null
+    /** Código e título no momento do vínculo (legível mesmo se a bloqueadora for excluída). */
+    blockerLabel: string
+    exception: IDependencyException | null
+    createdAt: Date
+    updatedAt: Date
+}
+
+const ExternalIssueSchema = new Schema<IExternalIssue>(
+    { repo: { type: String, required: true }, number: { type: Number, required: true }, url: { type: String, required: true }, title: { type: String, default: "" } },
+    { _id: false },
+)
+
+const DependencyExceptionSchema = new Schema<IDependencyException>(
+    { reason: { type: String, required: true }, by: { type: String, required: true }, at: { type: Date, required: true } },
+    { _id: false },
+)
+
+const TaskDependencySchema = new Schema<ITaskDependency>(
+    {
+        taskId: { type: String, required: true },
+        blockerKey: { type: String, required: true, index: true },
+        blockerTaskId: { type: String, default: null, index: true },
+        blockerIssue: { type: ExternalIssueSchema, default: null },
+        blockerLabel: { type: String, default: "" },
+        exception: { type: DependencyExceptionSchema, default: null },
+    },
+    { collection: "task_dependencies", versionKey: false, timestamps: true },
+)
+TaskDependencySchema.index({ taskId: 1, blockerKey: 1 }, { unique: true })
+
+export interface IDeliveryPr {
+    repo: string
+    number: number
+    url: string
+    title: string
+    state: "open" | "closed" | "merged"
+    baseRef: string
+    mergeSha: string | null
+    mergedAt: Date | null
+    /** Como o PR foi ligado à entrega: mesa, fecha a issue ou código da tarefa no título. */
+    via: "workbench" | "closes" | "code"
+}
+
+export interface ITaskDelivery {
+    /** `task:<id>` ou `issue:<repo>#<n>` (a mesma identidade de `ITaskDependency.blockerKey`). */
+    key: string
+    prs: IDeliveryPr[]
+    /** Branch padrão do repositório (usada quando não há central). */
+    defaultBranch: string | null
+    /** Estado da issue na última consulta (só bloqueadora externa). */
+    issueState: "open" | "closed" | null
+    issueStateReason: string | null
+    checkedAt: Date | null
+    error: string | null
+    updatedAt: Date
+}
+
+const DeliveryPrSchema = new Schema<IDeliveryPr>(
+    {
+        repo: { type: String, required: true },
+        number: { type: Number, required: true },
+        url: { type: String, required: true },
+        title: { type: String, default: "" },
+        state: { type: String, required: true },
+        baseRef: { type: String, default: "" },
+        mergeSha: { type: String, default: null },
+        mergedAt: { type: Date, default: null },
+        via: { type: String, required: true },
+    },
+    { _id: false },
+)
+
+const TaskDeliverySchema = new Schema<ITaskDelivery>(
+    {
+        key: { type: String, required: true, unique: true },
+        prs: { type: [DeliveryPrSchema], default: [] },
+        defaultBranch: { type: String, default: null },
+        issueState: { type: String, default: null },
+        issueStateReason: { type: String, default: null },
+        checkedAt: { type: Date, default: null },
+        error: { type: String, default: null },
+    },
+    { collection: "task_deliveries", versionKey: false, timestamps: true },
+)
+
+export type RelationKind = "sub_issue" | "blocked_by"
+export type RelationSyncStatus = "synced" | "pending" | "error" | "divergent"
+
+export interface ITaskRelationSync {
+    /** `sub_issue:<filha>-><raiz>` ou `blocked_by:<bloqueada>-><blockerKey>`. */
+    key: string
+    kind: RelationKind
+    /** Filha (sub_issue) ou bloqueada (blocked_by). */
+    taskId: string
+    /** Raiz (sub_issue: `task:<id>`) ou bloqueadora (blocked_by). */
+    targetKey: string
+    targetLabel: string
+    /** Como a relação deve ficar no GitHub. */
+    desired: "present" | "absent"
+    status: RelationSyncStatus
+    /** Só em `divergent`: falta no GitHub ou só existe lá. */
+    divergence: "missing_on_github" | "extra_on_github" | null
+    /** Issues gravadas para desfazer a relação mesmo depois de a tarefa ser excluída. */
+    issue: { repo: string; number: number } | null
+    targetIssue: { repo: string; number: number } | null
+    error: string | null
+    attempts: number
+    nextAttemptAt: Date | null
+    syncedAt: Date | null
+    createdAt: Date
+    updatedAt: Date
+}
+
+const IssueRefSchema = new Schema<{ repo: string; number: number }>({ repo: { type: String, required: true }, number: { type: Number, required: true } }, { _id: false })
+
+const TaskRelationSyncSchema = new Schema<ITaskRelationSync>(
+    {
+        key: { type: String, required: true, unique: true },
+        kind: { type: String, required: true },
+        taskId: { type: String, required: true, index: true },
+        targetKey: { type: String, required: true, index: true },
+        targetLabel: { type: String, default: "" },
+        desired: { type: String, required: true },
+        status: { type: String, required: true, index: true },
+        divergence: { type: String, default: null },
+        issue: { type: IssueRefSchema, default: null },
+        targetIssue: { type: IssueRefSchema, default: null },
+        error: { type: String, default: null },
+        attempts: { type: Number, default: 0 },
+        nextAttemptAt: { type: Date, default: null },
+        syncedAt: { type: Date, default: null },
+    },
+    { collection: "task_relation_sync", versionKey: false, timestamps: true },
+)
+
+export type EpicOperationStatus = "running" | "done" | "failed"
+export type EpicOperationItemStatus = "pending" | "done" | "failed"
+
+export interface IEpicOperationItem {
+    key: string
+    label: string
+    status: EpicOperationItemStatus
+    /** Tarefa criada ou vinculada pelo item. */
+    taskId: string | null
+    /** A chamada que cria a issue começou (uma nova tentativa procura a issue antes de criar outra). */
+    startedAt: Date | null
+    error: string | null
+}
+
+export interface IEpicOperation {
+    /** Chave de idempotência gerada pelo assistente. */
+    key: string
+    kind: "create" | "convert"
+    status: EpicOperationStatus
+    /** Pedido validado, para retomar exatamente o que foi revisado. */
+    payload: unknown
+    epicTaskId: string | null
+    items: IEpicOperationItem[]
+    error: string | null
+    actorId: string
+    /** Processo que está executando; vencido, a operação pode ser retomada. */
+    leaseUntil: Date | null
+    createdAt: Date
+    updatedAt: Date
+}
+
+const EpicOperationItemSchema = new Schema<IEpicOperationItem>(
+    {
+        key: { type: String, required: true },
+        label: { type: String, default: "" },
+        status: { type: String, default: "pending" },
+        taskId: { type: String, default: null },
+        startedAt: { type: Date, default: null },
+        error: { type: String, default: null },
+    },
+    { _id: false },
+)
+
+const EpicOperationSchema = new Schema<IEpicOperation>(
+    {
+        key: { type: String, required: true, unique: true },
+        kind: { type: String, required: true },
+        status: { type: String, required: true },
+        payload: { type: Schema.Types.Mixed, required: true },
+        epicTaskId: { type: String, default: null, index: true },
+        items: { type: [EpicOperationItemSchema], default: [] },
+        error: { type: String, default: null },
+        actorId: { type: String, required: true },
+        leaseUntil: { type: Date, default: null },
+    },
+    { collection: "epic_operations", versionKey: false, timestamps: true, minimize: false },
+)
+
+export interface IEpicLock {
+    _id: string
+    holder: string
+    expiresAt: Date
+}
+
+const EpicLockSchema = new Schema<IEpicLock>(
+    { _id: { type: String, required: true }, holder: { type: String, required: true }, expiresAt: { type: Date, required: true } },
+    { collection: "epic_locks", versionKey: false },
+)
+
+if (process.env.NODE_ENV === "development") {
+    for (const name of ["Epic", "TaskDependency", "TaskDelivery", "TaskRelationSync", "EpicOperation", "EpicLock"]) delete models[name]
+}
+
+export const Epic: Model<IEpic> = (models.Epic as Model<IEpic>) || model<IEpic>("Epic", EpicSchema)
+export const TaskDependency: Model<ITaskDependency> = (models.TaskDependency as Model<ITaskDependency>) || model<ITaskDependency>("TaskDependency", TaskDependencySchema)
+export const TaskDelivery: Model<ITaskDelivery> = (models.TaskDelivery as Model<ITaskDelivery>) || model<ITaskDelivery>("TaskDelivery", TaskDeliverySchema)
+export const TaskRelationSync: Model<ITaskRelationSync> = (models.TaskRelationSync as Model<ITaskRelationSync>) || model<ITaskRelationSync>("TaskRelationSync", TaskRelationSyncSchema)
+export const EpicOperation: Model<IEpicOperation> = (models.EpicOperation as Model<IEpicOperation>) || model<IEpicOperation>("EpicOperation", EpicOperationSchema)
+export const EpicLock: Model<IEpicLock> = (models.EpicLock as Model<IEpicLock>) || model<IEpicLock>("EpicLock", EpicLockSchema)
