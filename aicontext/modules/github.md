@@ -62,7 +62,9 @@ vence"). Sincroniza **título, descrição, tipo, prioridade e coluna ↔ aberta
   tarefa publicada nunca é desfeita pela importação.
 - **Issue deixada para depois** (OPE-272): a que espera uma operação de épico ou outro importador fica em `Project.pendingIssues`
   e é relida a cada ciclo, mesmo com o cursor (`since`) já adiante e com 304. O resultado da rotina mostra quais aguardam. Issue
-  apagada sai da lista, e a que falha ao ser relida não para o repositório.
+  apagada sai da lista; a que falha ao ser relida, ou volta sem corpo legível, continua nela sem parar o repositório.
+- O ciclo só grava cursor, pendências e resultado se o vínculo ainda for o lido no início (`repo` e `initialImportAt`): trocar de
+  repositório no meio da leitura descarta a posição do antigo.
 - **Épicos** (OPE-272): fechar ou reabrir a issue da tarefa principal não muda a coluna dela, e o estado só é enviado ao
   concluir, reabrir ou reconciliar o épico. Sub-issues e bloqueios são enviados pelo módulo de épicos (`modules/epics.md`).
 - **Criação de tarefa** (`POST /api/tasks`, `server/task-issue.ts`): cria a issue no repositório

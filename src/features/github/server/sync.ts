@@ -9,7 +9,7 @@ import { logger } from "@/lib/logger"
 import { awaitsOpenOperation } from "@/features/epics/server/open-operations"
 import { TaskClaimLostError, type TaskClaim } from "@/features/tasks/server/claim"
 import { createTaskFromIssue } from "@/features/tasks/server/service"
-import { githubPaginate, githubRequest, githubRequestFull } from "../client"
+import { GithubError, githubPaginate, githubRequest, githubRequestFull } from "../client"
 import { columnForIssueState, mapPriority, issueTaskType, mapTaskType, mentionsIssue, taskDescriptionFromIssue, toIssueLite, type GithubIssueLite } from "../logic"
 import type { GithubMappingDto } from "../types"
 import { errorMessage } from "./errors"
@@ -175,7 +175,9 @@ async function recheckWaiting(project: ProjectDoc, mapping: GithubMappingDto, re
         if (read.has(number)) continue
         try {
             const issue = toIssueLite(await githubRequest<unknown>(`/repos/${project.repo}/issues/${number}`, { label: `reler issue ${project.repo}#${number}` }))
-            if (!issue || (await processIssue(project, issue, mapping, result))) waiting.delete(number)
+            // Resposta 2xx sem corpo legível não diz nada sobre a issue: ela continua esperando.
+            if (!issue) throw new GithubError("O GitHub respondeu sem os dados da issue", "UNAVAILABLE")
+            if (await processIssue(project, issue, mapping, result)) waiting.delete(number)
             else waiting.add(number)
         } catch (error) {
             // Uma issue apagada ou sem acesso não pode parar a leitura do repositório inteiro.
@@ -201,6 +203,15 @@ async function fetchIssues(project: ProjectDoc): Promise<{ issues: GithubIssueLi
     const issues = raw.map(toIssueLite).filter((issue): issue is GithubIssueLite => issue !== null)
     const latest = issues.reduce<Date>((max, issue) => (issue.updatedAt && new Date(issue.updatedAt) > max ? new Date(issue.updatedAt) : max), new Date(since))
     return { issues, since: latest, etag: first.etag, initial: false, notModified: false }
+}
+
+/**
+ * Grava o resultado do ciclo só se o vínculo ainda é o lido no início. Trocar de repositório mantém o `_id` e zera
+ * `initialImportAt`: o cursor e as pendências de um repositório nunca valem para outro. `false`: descartado.
+ */
+async function saveCycle(project: ProjectDoc, fields: Partial<IProject>): Promise<boolean> {
+    const saved = await Project.updateOne({ _id: project._id, repo: project.repo, initialImportAt: project.initialImportAt ?? null }, { $set: fields })
+    return saved.matchedCount > 0
 }
 
 export async function syncGithubIssues(): Promise<string> {
@@ -235,14 +246,11 @@ export async function syncGithubIssues(): Promise<string> {
                 waiting.size ? `${waiting.size} aguardando para importar (${[...waiting].map((number) => `#${number}`).join(", ")})` : null,
             ].filter(Boolean)
             const message = `${fetched.initial ? "Importação inicial: " : ""}${parts.join("; ")}`
-            await Project.updateOne(
-                { _id: project._id },
-                { $set: { since: fetched.since, etag: fetched.etag, pendingIssues: [...waiting], ...(fetched.initial ? { initialImportAt: new Date() } : {}), lastSync: { at: new Date(), ok: true, message } } },
-            )
-            summary.push(`${project.repo}: ${message}`)
+            const saved = await saveCycle(project, { since: fetched.since, etag: fetched.etag, pendingIssues: [...waiting], ...(fetched.initial ? { initialImportAt: new Date() } : {}), lastSync: { at: new Date(), ok: true, message } })
+            summary.push(`${project.repo}: ${message}${saved ? "" : " (vínculo alterado durante a leitura: posição não gravada)"}`)
         } catch (error) {
             const message = errorMessage(error)
-            await Project.updateOne({ _id: project._id }, { $set: { lastSync: { at: new Date(), ok: false, message } } })
+            await saveCycle(project, { lastSync: { at: new Date(), ok: false, message } })
             dbg.warn(`${project.repo}: ${message}`)
             summary.push(`${project.repo}: falhou (${message})`)
         }

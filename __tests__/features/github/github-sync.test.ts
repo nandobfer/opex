@@ -9,19 +9,21 @@ const mocks = vi.hoisted(() => ({
   renewIssueReservation: vi.fn(),
   abandonedReservations: vi.fn(async (): Promise<number[]> => []),
   awaitsOpenOperation: vi.fn(async (_project: unknown, _issue: { number: number }) => false),
+  githubPaginate: vi.fn(),
   githubRequest: vi.fn(),
   githubRequestFull: vi.fn(),
   updateIssueState: vi.fn(),
   createTaskFromIssue: vi.fn(),
   reconcileTaskIssue: vi.fn(),
   publishGithubUpdated: vi.fn(),
+  debugWarn: vi.fn(),
   models: {} as Record<string, { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }>,
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn() }))
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: vi.fn(async () => ({ token: 't' })) }))
-vi.mock('@/lib/integrations/server', () => ({ integrationDebug: () => ({ request: vi.fn(), response: vi.fn(), error: vi.fn(), warn: vi.fn() }) }))
-vi.mock('@/features/github/client', () => ({ githubPaginate: vi.fn(), githubRequest: mocks.githubRequest, githubRequestFull: mocks.githubRequestFull }))
+vi.mock('@/lib/integrations/server', () => ({ integrationDebug: () => ({ request: vi.fn(), response: vi.fn(), error: vi.fn(), warn: mocks.debugWarn }) }))
+vi.mock('@/features/github/client', () => ({ GithubError: class extends Error {}, githubPaginate: mocks.githubPaginate, githubRequest: mocks.githubRequest, githubRequestFull: mocks.githubRequestFull }))
 vi.mock('@/features/tasks/server/service', () => ({ createTaskFromIssue: mocks.createTaskFromIssue }))
 vi.mock('@/features/epics/server/open-operations', () => ({ awaitsOpenOperation: mocks.awaitsOpenOperation }))
 vi.mock('@/features/github/server/issue-links', () => ({ findIssueLink: mocks.findIssueLink, createIssueLink: mocks.createIssueLink, reserveIssueLink: mocks.reserveIssueLink, completeIssueReservation: mocks.completeIssueReservation, releaseIssueReservation: mocks.releaseIssueReservation, renewIssueReservation: mocks.renewIssueReservation, abandonedReservations: mocks.abandonedReservations, updateIssueState: mocks.updateIssueState }))
@@ -222,6 +224,68 @@ describe('importação interrompida (OPE-272)', () => {
     mocks.githubRequest.mockRejectedValue(Object.assign(new Error('Gone'), { status: 410 }))
     await syncGithubIssues()
     expect(mocks.models.project.docs[0]).toMatchObject({ pendingIssues: [], lastSync: { ok: true } })
+  })
+
+  const rawIssue = (repo: string, state = 'open') => ({ number: 7, title: `Issue de ${repo}`, body: 'Corpo', user: { login: 'ana' }, html_url: `https://github.com/${repo}/issues/7`, state, labels: [], updated_at: '2026-10-05T10:00:00Z' })
+  const seedProject = (fields: Record<string, unknown> = {}) => mocks.models.project.create({ repo: 'o/app', enabled: true, entryColumnKey: 'todo', closedColumnKey: null, initialImportAt: new Date('2026-10-01'), since: new Date('2026-10-01'), etag: 'e1', ...fields })
+
+  it.each([['ausente', null], ['incompleto', { number: 7 }]])('corpo %s na releitura mantém a issue esperando, e o ciclo seguinte a importa', async (_, body) => {
+    await seedProject({ pendingIssues: [7] })
+    mocks.findIssueLink.mockResolvedValue(null)
+    createsTask('OPE-9')
+    mocks.githubRequestFull.mockResolvedValue({ notModified: true })
+    mocks.githubRequest.mockResolvedValueOnce(body)
+    expect(await syncGithubIssues()).toContain('aguardando para importar (#7)')
+    expect(mocks.models.project.docs[0]).toMatchObject({ pendingIssues: [7] })
+    expect(mocks.debugWarn).toHaveBeenCalledWith(expect.stringContaining('o/app#7: ainda não importada'))
+
+    mocks.githubRequest.mockResolvedValueOnce(rawIssue('o/app'))
+    expect(await syncGithubIssues()).toContain('1 tarefa(s) nova(s)')
+    expect(mocks.models.project.docs[0]).toMatchObject({ pendingIssues: [] })
+  })
+
+  /** O que `updateLink` grava ao trocar de repositório. */
+  const switchRepo = (repo: string) => Object.assign(mocks.models.project.docs[0]!, { repo, initialImportAt: null, since: null, etag: null, pendingIssues: [], lastSync: null })
+
+  it('troca de repositório durante o ciclo: o cursor e as pendências do antigo não passam para o novo', async () => {
+    await seedProject()
+    mocks.findIssueLink.mockResolvedValue(null)
+    mocks.awaitsOpenOperation.mockImplementationOnce(async () => {
+      switchRepo('o/novo')
+      return true
+    })
+    mocks.githubRequestFull.mockResolvedValue({ notModified: false, data: [rawIssue('o/app')], next: null, etag: 'e2' })
+    expect(await syncGithubIssues()).toContain('vínculo alterado durante a leitura')
+    expect(mocks.models.project.docs[0]).toMatchObject({ repo: 'o/novo', initialImportAt: null, since: null, etag: null, pendingIssues: [], lastSync: null })
+
+    // A #7 do repositório novo está fechada: a importação inicial só lê as abertas.
+    mocks.githubPaginate.mockResolvedValue([])
+    mocks.githubRequest.mockResolvedValue(rawIssue('o/novo', 'closed'))
+    await syncGithubIssues()
+    expect(mocks.githubRequest).not.toHaveBeenCalled()
+    expect(mocks.createTaskFromIssue).not.toHaveBeenCalled()
+    expect(mocks.models.project.docs[0]!.initialImportAt).toBeInstanceOf(Date)
+  })
+
+  it('ida e volta ao mesmo repositório durante o ciclo também descarta a leitura antiga', async () => {
+    await seedProject()
+    mocks.githubRequestFull.mockImplementation(async () => {
+      switchRepo('o/novo')
+      switchRepo('o/app')
+      return { notModified: false, data: [], next: null, etag: 'e2' }
+    })
+    await syncGithubIssues()
+    expect(mocks.models.project.docs[0]).toMatchObject({ repo: 'o/app', initialImportAt: null, since: null, etag: null })
+  })
+
+  it('erro de leitura do repositório antigo não aparece no vínculo novo', async () => {
+    await seedProject()
+    mocks.githubRequestFull.mockImplementation(async () => {
+      switchRepo('o/novo')
+      throw new Error('fora do ar')
+    })
+    expect(await syncGithubIssues()).toContain('o/app: falhou')
+    expect(mocks.models.project.docs[0]).toMatchObject({ repo: 'o/novo', lastSync: null })
   })
 })
 
