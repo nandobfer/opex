@@ -1,3 +1,5 @@
+import { taskCodeSlug } from "@/features/tasks/route-ref"
+
 /** Vocabulário dos épicos (OPE-272). Módulo PURO (cliente e servidor). */
 
 export const EPIC_AUDIT_ENTITY = "Epico"
@@ -24,6 +26,18 @@ export const DEFAULT_EPIC_ICON = "target" as const
 
 export const EPIC_NEW_PATH = "/tarefas/epicos/novo"
 export const epicConvertPath = (taskId: string) => `/tarefas/epicos/converter/${taskId}`
+
+/** Tarefas já na visualização Épicos. */
+export const EPIC_GALLERY_PATH = "/tarefas?visao=epicos"
+
+/** Grafo do épico pelo código, com a tarefa selecionada e a aba do painel quando informadas. */
+export function epicGraphPath(epic: { code: string }, focus: { task?: string | null; tab?: string | null } = {}): string {
+    const query = new URLSearchParams()
+    if (focus.task) query.set("tarefa", focus.task.toLowerCase())
+    if (focus.tab) query.set("aba", focus.tab)
+    const text = query.toString()
+    return `/tarefas/epicos/${taskCodeSlug(epic.code)}${text ? `?${text}` : ""}`
+}
 
 export const EPIC_ERROR = {
     rootNotExecutable: "EPIC_ROOT_NOT_EXECUTABLE",

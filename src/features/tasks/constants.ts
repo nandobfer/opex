@@ -79,8 +79,10 @@ export const TASK_SORT_LABELS: Record<TaskSortKey, string> = {
     oldest: "Mais antigas",
 }
 
-export const TASK_VIEW_MODES = ["kanban", "table"] as const
+/** `epics` (OPE-273) só existe na área do dono: o portal usa `BASE_TASK_VIEW_MODES`. */
+export const TASK_VIEW_MODES = ["kanban", "table", "epics"] as const
 export type TaskViewMode = (typeof TASK_VIEW_MODES)[number]
+export const BASE_TASK_VIEW_MODES = ["kanban", "table"] as const satisfies readonly TaskViewMode[]
 
 /**
  * Fluxo de execução escolhido para a mesa de trabalho da tarefa (estado inicial da mesa).

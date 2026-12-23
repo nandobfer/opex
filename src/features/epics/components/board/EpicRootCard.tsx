@@ -1,10 +1,11 @@
 "use client"
 
 import Link from "next/link"
-import { CheckCircle2 } from "lucide-react"
+import { CheckCircle2, Workflow } from "lucide-react"
 import { KANBAN_CARD_CLASS } from "@/features/tasks/components/board-layout"
 import { taskPath } from "@/features/tasks/constants"
 import { cn } from "@/lib/utils"
+import { epicGraphPath } from "../../constants"
 import type { EpicSummaryDto } from "../../types"
 import { EpicCounters } from "../EpicCounters"
 import { EpicProgressBar } from "../EpicProgressBar"
@@ -15,21 +16,29 @@ export function EpicRootCard({ epic }: { epic: EpicSummaryDto }) {
     const { progress } = epic
     const attention = epic.sync !== "synced" && epic.sync !== "none"
     return (
-        <Link
-            href={taskPath(epic)}
-            aria-label={`Abrir o épico ${epic.code}: ${epic.title}`}
-            data-testid={`epic-root-${epic.id}`}
-            style={{ borderColor: epic.color }}
-            className={cn(KANBAN_CARD_CLASS, "mb-2 block shrink-0 border-l-4 transition-colors hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring")}
-        >
-            <span className="mb-1 flex items-center gap-1.5">
+        <div data-testid={`epic-root-${epic.id}`} style={{ borderColor: epic.color }} className={cn(KANBAN_CARD_CLASS, "relative mb-2 shrink-0 border-l-4 transition-colors hover:bg-muted/50")}>
+            <div className="mb-1 flex items-center gap-1.5">
                 <span className="font-mono text-[11px] font-semibold text-primary">{epic.code}</span>
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Épico</span>
                 {attention && <EpicSyncBadge state={epic.sync} className="ml-auto" />}
-            </span>
-            <span className="mb-2 line-clamp-2 block text-xs font-semibold leading-snug" title={epic.title}>
+                {/* Acima do link que cobre o card: os dois são irmãos, nunca um dentro do outro. */}
+                <Link
+                    href={epicGraphPath(epic)}
+                    aria-label={`Ver o grafo do épico ${epic.code}`}
+                    title="Ver o grafo"
+                    className={cn("relative z-10 -my-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring", !attention && "ml-auto")}
+                >
+                    <Workflow className="h-3.5 w-3.5" aria-hidden />
+                </Link>
+            </div>
+            <Link
+                href={taskPath(epic)}
+                aria-label={`Abrir o épico ${epic.code}: ${epic.title}`}
+                title={epic.title}
+                className="mb-2 line-clamp-2 text-xs font-semibold leading-snug outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            >
                 {epic.title}
-            </span>
+            </Link>
             {progress.total > 0 ? <EpicProgressBar progress={progress} color={epic.color} /> : <span className="block text-[11px] text-muted-foreground">Nenhuma tarefa ainda</span>}
             <EpicCounters progress={progress} className="mt-1.5" />
             {progress.complete && epic.status === "active" && (
@@ -37,6 +46,6 @@ export function EpicRootCard({ epic }: { epic: EpicSummaryDto }) {
                     <CheckCircle2 className="h-3 w-3" aria-hidden /> Tudo pronto: conclua o épico
                 </span>
             )}
-        </Link>
+        </div>
     )
 }

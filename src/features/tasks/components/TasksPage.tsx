@@ -1,6 +1,7 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react"
+import dynamic from "next/dynamic"
 import { PluginSlot } from "@/features/plugins/client/PluginSlot"
 import { useRouter } from "next/navigation"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
@@ -27,7 +28,7 @@ import { usePersistentState } from "@/hooks/usePersistentState"
 import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { columnKeyOf, mergeVisibleOrder, type TaskColumnDto } from "../board"
-import { TASK_NEW_PATH, taskPath } from "../constants"
+import { TASK_NEW_PATH, TASK_VIEW_MODES, taskPath, type TaskViewMode } from "../constants"
 import { applyTaskFilters, countActiveFilters, DEFAULT_TASK_FILTERS, knownColumns, TASK_FILTER_KEYS, TASK_FILTERS_STORAGE_KEY, taskFiltersSchema, visibleColumns, type TaskFilters } from "../filters"
 import { useColumnMutations, useTaskBoard } from "../hooks/useTaskBoard"
 import { TASKS_QUERY_KEY, useTaskList, useTaskOptions, useTasksRealtime, useUpdateTask } from "../hooks/useTasks"
@@ -39,6 +40,8 @@ import { ColumnFormDialog } from "./ColumnFormDialog"
 import { TaskCreationActions } from "./TaskCreationActions"
 import { TaskBulkBar } from "./TaskBulkBar"
 import { EpicMoveDialog } from "@/features/epics/components/dialogs/EpicMoveDialog"
+import { EpicGallerySkeleton } from "@/features/epics/components/gallery/EpicGallerySkeleton"
+import { EPICS_QUERY_KEY } from "@/features/epics/constants"
 import { useEpics } from "@/features/epics/components/EpicsProvider"
 import { useEpicMoveGuard } from "@/features/epics/hooks/useEpicMoveGuard"
 import { useIsMobile } from "@/hooks/useMediaQuery"
@@ -51,15 +54,25 @@ import { TaskViewSwitch } from "./TaskViewSwitch"
 
 const swap = { initial: { opacity: 0, y: 8 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: -8 }, transition: { duration: 0.2 } }
 
+/** Sob demanda: o cálculo do grafo só carrega para quem abre a galeria. */
+const EpicGallery = dynamic(() => import("@/features/epics/components/gallery/EpicGallery").then((module) => module.EpicGallery), { ssr: false, loading: () => <EpicGallerySkeleton /> })
+
 /**
- * Tarefas dO Opex: kanban (arrastar muda a coluna) ou tabela, com filtros salvos no navegador.
+ * Tarefas dO Opex: kanban (arrastar muda a coluna), tabela ou galeria de épicos, com filtros salvos no navegador.
  * Atualiza sozinha pelo Pusher e pelo botão Atualizar; criar/editar em formulário próprio.
  */
-export function TasksPage() {
+export function TasksPage({ initialView }: { initialView?: TaskViewMode } = {}) {
     const router = useRouter()
     const reduceMotion = useReducedMotion()
     const queryClient = useQueryClient()
     const { value: storedFilters, setValue: setFilters, ready } = usePersistentState<TaskFilters>(TASK_FILTERS_STORAGE_KEY, taskFiltersSchema, DEFAULT_TASK_FILTERS)
+
+    // Visualização pedida pela URL: vira a preferência e sai do endereço, para não prender a troca seguinte.
+    useLayoutEffect(() => {
+        if (!initialView) return
+        setFilters((prev) => ({ ...prev, view: initialView }))
+        router.replace("/tarefas", { scroll: false })
+    }, [initialView, setFilters, router])
 
     const list = useTaskList(storedFilters.showArchived, ready)
     const options = useTaskOptions(ready)
@@ -145,13 +158,18 @@ export function TasksPage() {
     }, [hasSelection, clearSelection])
 
     const refreshing = list.isFetching || options.isFetching
-    const refresh = useCallback(() => void queryClient.invalidateQueries({ queryKey: [TASKS_QUERY_KEY] }), [queryClient])
+    const refresh = useCallback(() => {
+        void queryClient.invalidateQueries({ queryKey: [TASKS_QUERY_KEY] })
+        void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY] })
+    }, [queryClient])
     const open = useCallback((task: TaskDto) => router.push(taskPath(task)), [router])
     const clearFilters = () => setFilters((prev) => ({ ...prev, ...Object.fromEntries(TASK_FILTER_KEYS.map((key) => [key, DEFAULT_TASK_FILTERS[key]])) }) as TaskFilters)
 
     const projects = options.data?.projects ?? []
     const filtering = countActiveFilters(filters) > 0
-    const view = !ready || list.isLoading ? "loading" : list.isError ? "error" : shown.length === 0 && (filtering || filters.view === "table") ? "empty" : filters.view
+    // A galeria tem consulta, filtros e estados próprios.
+    const gallery = ready && filters.view === "epics"
+    const view = gallery ? "epics" : !ready || list.isLoading ? "loading" : list.isError ? "error" : shown.length === 0 && (filtering || filters.view === "table") ? "empty" : filters.view
     // O skeleton do kanban usa a mesma altura do quadro (colunas até o fim da página).
     const kanbanLayout = view === "kanban" || (view === "loading" && filters.view === "kanban")
     const isMobile = useIsMobile()
@@ -176,17 +194,17 @@ export function TasksPage() {
                     <div>
                         <h1 className="flex items-baseline gap-2 text-lg font-semibold md:text-2xl">
                             Tarefas
-                            {list.data && <AnimatedNumber value={shown.length} className="font-mono text-sm font-normal text-muted-foreground tabular-nums" />}
+                            {list.data && !gallery && <AnimatedNumber value={shown.length} className="font-mono text-sm font-normal text-muted-foreground tabular-nums" />}
                         </h1>
                         <p className="text-sm text-muted-foreground">
-                            Suas tarefas
+                            {gallery ? "Seus épicos" : "Suas tarefas"}
                             {list.data?.fetchedAt && <> · atualizado às {format(new Date(list.data.fetchedAt), "HH:mm:ss", { locale: ptBR })}</>}
                         </p>
                     </div>
                 </div>
                 <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
                     <TimerIndicator fullWidth />
-                    <TaskViewSwitch value={filters.view} onChange={(next) => setFilters((prev) => ({ ...prev, view: next }))} className="w-full md:w-auto" />
+                    <TaskViewSwitch value={filters.view} modes={TASK_VIEW_MODES} onChange={(next) => setFilters((prev) => ({ ...prev, view: next }))} className="w-full md:w-auto" />
                     <TaskCreationActions enabled={ready} />
                     <Button type="button" variant="outline" size="sm" className="h-9 gap-2" onClick={refresh} disabled={refreshing} aria-label="Atualizar tarefas">
                         <motion.span animate={{ rotate: refreshing ? 360 : 0 }} transition={refreshing ? { repeat: Infinity, duration: 0.9, ease: "linear" } : { duration: 0.2 }} className="inline-flex">
@@ -201,7 +219,7 @@ export function TasksPage() {
             <PluginSlot name="tasks.header" props={{}} className="grid shrink-0 gap-4 md:grid-cols-2" skeletonClassName="h-20" />
 
             <AnimatePresence initial={false}>
-                {ready && (
+                {ready && !gallery && (
                     <motion.div key="filters" {...swap}>
                         <TaskFiltersBar filters={filters} setFilters={setFilters} total={shown.length} tasks={tasks} options={options.data} columns={allColumns} />
                     </motion.div>
@@ -210,6 +228,7 @@ export function TasksPage() {
 
             <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={view} {...swap} className={cn(kanbanLayout && "flex min-h-0 flex-col md:flex-1 md:basis-0")}>
+                    {view === "epics" && <EpicGallery />}
                     {view === "loading" && <TasksSkeleton kanban={filters.view === "kanban"} columns={columns} mobile={isMobile} />}
                     {view === "error" && <ErrorState title="Não foi possível carregar as tarefas" description={apiErrorMessage(list.error, "Tente novamente.")} onRetry={refresh} />}
                     {view === "empty" && (
@@ -269,7 +288,7 @@ export function TasksPage() {
                 </motion.div>
             </AnimatePresence>
 
-            {view !== "loading" && (
+            {view !== "loading" && !gallery && (
                 <TaskBulkBar
                     tasks={selectedTasks}
                     columns={allColumns}

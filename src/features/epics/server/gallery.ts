@@ -8,10 +8,11 @@ import { loadAllEpics } from "./service"
 export async function listEpicGallery(): Promise<EpicGalleryDto> {
     const graphs = await buildEpicGraphs(await loadAllEpics())
     return {
-        items: graphs.map(({ epic: { issue: _, ...epic }, nodes, edges, lastActivityAt }): EpicGalleryItemDto => {
+        items: graphs.map(({ epic, nodes, edges, lastActivityAt }): EpicGalleryItemDto => {
             const deliveries = nodes.filter((node) => node.kind === "delivery")
+            const { issue: _, ...summary } = epic
             return {
-                ...epic,
+                ...summary,
                 running: deliveries.filter((node) => node.workbench?.running).length,
                 attention: deliveries.filter((node) => needsAttention(nodeStateOf(node))).length,
                 lastActivityAt,
