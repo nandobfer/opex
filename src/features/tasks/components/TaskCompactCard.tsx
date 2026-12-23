@@ -21,6 +21,7 @@ import { EstimateBadge } from "./EstimateBadge"
 import { TaskColumnMenu } from "./TaskColumnMenu"
 import { TaskPriorityMenu } from "./TaskPriorityMenu"
 import { TaskTagsBadge } from "./TaskTagsBadge"
+import { EpicTaskBadges } from "@/features/epics/components/EpicTaskBadges"
 import { COMPACT_CARD_CLASS } from "./board-layout"
 
 interface TaskCompactCardProps {
@@ -78,11 +79,13 @@ export function TaskCompactCard({ task, columns, moving, updating, ordered, sele
             )}
         >
             <div className="flex items-center gap-2">
-                <SelectionCheckbox
-                    checked={selected}
-                    onToggle={(event) => selection.toggle(task.id, { shift: event.shiftKey, ordered })}
-                    label={`Selecionar ${task.code}`}
-                />
+                {task.kind !== "epic" && (
+                    <SelectionCheckbox
+                        checked={selected}
+                        onToggle={(event) => selection.toggle(task.id, { shift: event.shiftKey, ordered })}
+                        label={`Selecionar ${task.code}`}
+                    />
+                )}
                 <span className="font-mono text-xs font-semibold text-primary">{task.code}</span>
                 <span className="ml-auto flex shrink-0 items-center gap-1">
                     {running && <RunningClock startTime={running.startTime} className="text-[10px] font-semibold text-success" />}
@@ -102,6 +105,7 @@ export function TaskCompactCard({ task, columns, moving, updating, ordered, sele
             {waiting && <WorkbenchWaitingLink taskId={task.id} taskCode={task.code} item={waiting} className="mt-2" />}
 
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <EpicTaskBadges task={task} />
                 <EstimateBadge estimate={task.estimate} />
                 <TaskTypeBadge type={task.taskType} />
                 <TaskTagsBadge tags={task.tags ?? []} max={3} />

@@ -8,6 +8,7 @@ import type { ApiResponse } from "@/lib/types/api"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { TASK_COLUMNS_UPDATED_EVENT, TASKS_UPDATED_EVENT } from "../constants"
+import { EPICS_QUERY_KEY } from "@/features/epics/constants"
 import { clipLine, lineHash } from "@/lib/markdown/lines"
 import { LINE_QUOTE_MAX, OPTIMISTIC_COMMENT_PREFIX } from "../line-comments/format"
 import type { CommentInput, CreateTaskInput, UpdateTaskInput } from "../schemas"
@@ -108,6 +109,7 @@ export function useMoveTask() {
         onSettled: (_data, _error, { task }) => {
             void queryClient.invalidateQueries({ queryKey: [TASKS_QUERY_KEY, "list"] })
             void queryClient.invalidateQueries({ queryKey: taskDetailKey(task.id) })
+            void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY] })
         },
     })
 }
@@ -153,6 +155,7 @@ export function useUpdateTask() {
         onSettled: (_data, _error, { task }) => {
             void queryClient.invalidateQueries({ queryKey: [TASKS_QUERY_KEY, "list"] })
             void queryClient.invalidateQueries({ queryKey: taskDetailKey(task.id) })
+            void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY] })
         },
     })
 }
@@ -203,6 +206,7 @@ export function useCreateTask() {
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível criar a tarefa")),
         onSuccess: (task) => {
             void queryClient.invalidateQueries({ queryKey: [TASKS_QUERY_KEY, "list"] })
+            void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY] })
             toast.success(`Tarefa ${task.code} criada`)
         },
     })
@@ -216,6 +220,7 @@ export function useDeleteTask() {
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível excluir a tarefa")),
         onSuccess: (_data, task) => {
             void queryClient.invalidateQueries({ queryKey: [TASKS_QUERY_KEY] })
+            void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY] })
             toast.success(`Tarefa ${task.code} excluída`)
         },
     })

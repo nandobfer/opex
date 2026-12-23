@@ -1,6 +1,8 @@
 /** Vocabulário dos épicos (OPE-272). Módulo PURO (cliente e servidor). */
 
 export const EPIC_AUDIT_ENTITY = "Epico"
+/** Raiz das consultas de épicos no cache do cliente. */
+export const EPICS_QUERY_KEY = "epics"
 
 /** Evento Pusher (`private-app`) quando um épico muda. Payload: `{ epicId, change }`. */
 export const EPIC_UPDATED_EVENT = "epic-updated"

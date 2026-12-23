@@ -128,6 +128,8 @@ export interface EpicListDto {
     epics: EpicSummaryDto[]
     /** Tarefa → bloqueios que impedem o início. */
     blocks: Record<string, TaskBlockDto[]>
+    /** Filhas abertas, sem mesa e sem pré-requisito pendente. */
+    available: string[]
     fetchedAt: string
 }
 

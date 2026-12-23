@@ -37,6 +37,9 @@ export interface EpicProgress {
  */
 export const countsInProgress = (child: Pick<EpicChildState, "concluded" | "delivered" | "archived" | "cancelled">) => (child.cancelled ? child.delivered : child.concluded || !child.archived)
 
+/** Pode começar agora: conta no progresso, está aberta, sem mesa e sem pré-requisito pendente. */
+export const isAvailable = (child: EpicChildState) => countsInProgress(child) && !child.concluded && !child.active && !child.blocked
+
 export function epicProgress(children: readonly EpicChildState[]): EpicProgress {
     const counted = children.filter(countsInProgress)
     const concluded = counted.filter((child) => child.concluded).length

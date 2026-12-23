@@ -11,7 +11,7 @@ import { moveTask, setTaskArchived, updateTask } from "@/features/tasks/server/s
 import { pushTaskToIssue } from "@/features/github/server/task-sync"
 import { EPIC_AUDIT_ENTITY, EPIC_ERROR, EPIC_SYNC_STALE_MS, type RelationSyncState } from "../constants"
 import { blockedByRelationKey, subIssueRelationKey, taskKey } from "../keys"
-import { countsInProgress, epicProgress, type EpicChildState } from "../progress"
+import { countsInProgress, epicProgress, isAvailable, type EpicChildState } from "../progress"
 import type { CloseEpicInput, UpdateEpicInput } from "../schemas"
 import type { DependencyStateDto, EpicChildDto, EpicDetailDto, EpicDivergenceDto, EpicListDto, EpicSummaryDto, TaskBlockDto } from "../types"
 import { loadEpic, type EpicRoot } from "./children"
@@ -161,7 +161,10 @@ export async function listEpics(): Promise<EpicListDto> {
         const pending = pendingBlocks(dependencies)
         if (pending.length) blocks[taskId] = pending
     }
-    return { epics: items.map((item) => toSummary(item, context)), blocks, fetchedAt: new Date().toISOString() }
+    const available = items
+        .filter((item) => item.epic.status === "active")
+        .flatMap((item) => item.children.filter((child) => isAvailable(childState(child, context))).map((child) => String(child._id)))
+    return { epics: items.map((item) => toSummary(item, context)), blocks, available, fetchedAt: new Date().toISOString() }
 }
 
 const divergenceMessage = (relation: ITaskRelationSync) =>

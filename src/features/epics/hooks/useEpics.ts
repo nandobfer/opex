@@ -8,13 +8,14 @@ import type { ApiResponse } from "@/lib/types/api"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { patchTasksInCache, TASKS_QUERY_KEY } from "@/features/tasks/hooks/useTasks"
-import { EPIC_UPDATED_EVENT, TASK_DEPENDENCIES_UPDATED_EVENT } from "../constants"
+import { TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
+import { EPIC_UPDATED_EVENT, EPICS_QUERY_KEY, TASK_DEPENDENCIES_UPDATED_EVENT } from "../constants"
 import type { CloseEpicInput, ReconcileEpicInput, UpdateEpicInput } from "../schemas"
 import type { EpicDetailDto, EpicListDto, EpicSummaryDto, EpicUpdatedEvent, TaskBlockDto, TaskDependenciesUpdatedEvent } from "../types"
 
 /** Épicos: consultas, mutações e tempo real. */
 
-export const EPICS_QUERY_KEY = "epics"
+export { EPICS_QUERY_KEY }
 export const epicListKey = [EPICS_QUERY_KEY, "list"] as const
 export const epicDetailKey = (id: string) => [EPICS_QUERY_KEY, "detail", id] as const
 export const epicOperationKey = (key: string) => [EPICS_QUERY_KEY, "operation", key] as const
@@ -22,6 +23,7 @@ export const taskDependenciesKey = (taskId: string) => [EPICS_QUERY_KEY, "depend
 
 const NO_EPICS: EpicSummaryDto[] = []
 const NO_BLOCKS: Record<string, TaskBlockDto[]> = {}
+const NO_IDS: string[] = []
 
 export function useEpicList(enabled = true) {
     const query = useQuery({
@@ -33,7 +35,9 @@ export function useEpicList(enabled = true) {
     const epics = query.data?.epics ?? NO_EPICS
     const byId = useMemo(() => new Map(epics.map((epic) => [epic.id, epic])), [epics])
     const byColumn = useMemo(() => new Map(epics.flatMap((epic) => (epic.columnKey ? [[epic.columnKey, epic] as const] : []))), [epics])
-    return { ...query, epics, byId, byColumn, blocks: query.data?.blocks ?? NO_BLOCKS }
+    const availableIds = query.data?.available ?? NO_IDS
+    const available = useMemo(() => new Set(availableIds), [availableIds])
+    return { ...query, epics, byId, byColumn, available, blocks: query.data?.blocks ?? NO_BLOCKS }
 }
 
 export function useEpicDetail(id: string, enabled = true) {
@@ -61,9 +65,16 @@ export function useEpicsRealtime(): void {
             void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "detail"] })
             for (const id of event?.taskIds ?? []) void queryClient.invalidateQueries({ queryKey: taskDependenciesKey(id) })
         }
+        // Mover, arquivar ou excluir uma tarefa muda o progresso do épico dela.
+        const onTasks = () => {
+            void queryClient.invalidateQueries({ queryKey: epicListKey })
+            void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "detail"] })
+        }
+        channel.bind(TASKS_UPDATED_EVENT, onTasks)
         channel.bind(EPIC_UPDATED_EVENT, onEpic)
         channel.bind(TASK_DEPENDENCIES_UPDATED_EVENT, onDependencies)
         return () => {
+            channel.unbind(TASKS_UPDATED_EVENT, onTasks)
             channel.unbind(EPIC_UPDATED_EVENT, onEpic)
             channel.unbind(TASK_DEPENDENCIES_UPDATED_EVENT, onDependencies)
             releaseChannel(name)

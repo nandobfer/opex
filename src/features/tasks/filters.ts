@@ -19,13 +19,18 @@ export interface TaskFilters {
     types: TaskType[]
     /** Ids de tags (taxonomia da feature "Tags de tarefas"). */
     tags: string[]
+    /** Ids das tarefas principais; `NO_EPIC_FILTER` = tarefas sem épico. */
+    epics: string[]
     showArchived: boolean
     view: TaskViewMode
     sort: TaskSortKey
     tableSort: { column: TaskTableColumn; direction: "asc" | "desc" }
 }
 
-export const TASK_TABLE_COLUMNS = ["code", "issue", "title", "column", "priority", "type", "project", "updatedAt"] as const
+/** Opção "Sem épico" do filtro Épico. */
+export const NO_EPIC_FILTER = "none"
+
+export const TASK_TABLE_COLUMNS = ["code", "issue", "title", "epic", "column", "priority", "type", "project", "updatedAt"] as const
 export type TaskTableColumn = (typeof TASK_TABLE_COLUMNS)[number]
 
 export const DEFAULT_TASK_FILTERS: TaskFilters = {
@@ -35,6 +40,7 @@ export const DEFAULT_TASK_FILTERS: TaskFilters = {
     priorities: [],
     types: [],
     tags: [],
+    epics: [],
     showArchived: false,
     view: "kanban",
     sort: "priority",
@@ -42,7 +48,7 @@ export const DEFAULT_TASK_FILTERS: TaskFilters = {
 }
 
 /** Campos que contam como "filtro" (Limpar zera só estes; visão e ordenação ficam). */
-export const TASK_FILTER_KEYS = ["search", "projects", "columns", "priorities", "types", "tags", "showArchived"] as const
+export const TASK_FILTER_KEYS = ["search", "projects", "columns", "priorities", "types", "tags", "epics", "showArchived"] as const
 
 const list = <T extends string>(values: readonly T[]) => z.array(z.enum(values as unknown as [T, ...T[]])).catch([])
 
@@ -54,6 +60,7 @@ export const taskFiltersSchema = z.object({
     priorities: list(TASK_PRIORITIES),
     types: list(TASK_TYPES),
     tags: z.array(z.string().max(TASK_TAG_ID_MAX)).catch([]),
+    epics: z.array(z.string().max(24)).catch([]),
     showArchived: z.boolean().catch(false),
     view: z.enum(TASK_VIEW_MODES).catch(DEFAULT_TASK_FILTERS.view),
     sort: z.enum(TASK_SORT_KEYS).catch(DEFAULT_TASK_FILTERS.sort),
@@ -86,6 +93,10 @@ export interface FilterableTask {
     taskType: TaskType | null
     /** Tags (ausente na visão do cliente, que não expõe tags). */
     tags?: string[]
+    /** Épico (ausente na visão do cliente). */
+    id?: string
+    kind?: "task" | "epic"
+    epicId?: string | null
     columnId: string
     project: ProjectRef | null
 }
@@ -103,6 +114,13 @@ export function taskRepoOptions(projects: readonly ProjectRef[], tasks: readonly
         .sort((a, b) => a.label.localeCompare(b.label, "pt-BR"))
 }
 
+/** O filtro Épico traz a tarefa principal e as filhas, em qualquer coluna. */
+function matchesEpic(task: FilterableTask, epics: readonly string[]): boolean {
+    if (epics.length === 0) return true
+    if (task.kind === "epic") return epics.includes(task.id ?? "")
+    return epics.includes(task.epicId ?? NO_EPIC_FILTER)
+}
+
 const includesOrAll = <T>(selected: readonly T[], value: T) => selected.length === 0 || selected.includes(value)
 
 /**
@@ -118,7 +136,8 @@ export function applyTaskFilters<T extends FilterableTask>(tasks: readonly T[], 
             (options.ignoreColumn || includesOrAll(filters.columns, columnKeyOf(task))) &&
             includesOrAll(filters.priorities, task.priority) &&
             (filters.types.length === 0 || (task.taskType !== null && filters.types.includes(task.taskType))) &&
-            (filters.tags.length === 0 || (task.tags ?? []).some((id) => filters.tags.includes(id))),
+            (filters.tags.length === 0 || (task.tags ?? []).some((id) => filters.tags.includes(id))) &&
+            matchesEpic(task, filters.epics),
     )
 
     const term = filters.search.trim()

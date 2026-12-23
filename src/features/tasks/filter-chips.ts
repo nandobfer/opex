@@ -1,5 +1,5 @@
 import { TASK_PRIORITY_LABELS, TASK_SORT_LABELS, TASK_TYPE_LABELS } from "./constants"
-import { DEFAULT_TASK_FILTERS, type TaskFilters } from "./filters"
+import { DEFAULT_TASK_FILTERS, NO_EPIC_FILTER, type TaskFilters } from "./filters"
 
 /**
  * Chips do resumo dos filtros de Tarefas (`ListFilters` recolhido). Módulo puro: recebe os nomes
@@ -22,6 +22,8 @@ export interface TaskFilterChipContext {
     columns: ReadonlyMap<string, string>
     /** id → rótulo (tags). */
     tags: ReadonlyMap<string, string>
+    /** id → código e título (épicos). */
+    epics?: ReadonlyMap<string, string>
 }
 
 /** Valores além deste limite viram "N selecionados" (a lista completa fica no `title`). */
@@ -48,6 +50,7 @@ export function activeTaskFilterChips(filters: TaskFilters, ctx: TaskFilterChipC
     chips.push(multi("priorities", "Prioridade", filters.priorities.map((value) => TASK_PRIORITY_LABELS[value])))
     chips.push(multi("types", "Tipo", filters.types.map((value) => TASK_TYPE_LABELS[value])))
     chips.push(multi("tags", "Tags", filters.tags.map((id) => nameOf(ctx.tags, id))))
+    chips.push(multi("epics", "Épico", filters.epics.map((id) => (id === NO_EPIC_FILTER ? "Sem épico" : nameOf(ctx.epics ?? new Map(), id)))))
     if (filters.showArchived) chips.push({ key: "showArchived", label: "Arquivadas: mostrando", title: "Mostrando tarefas arquivadas", remove: { showArchived: false } })
     if (filters.sort !== DEFAULT_TASK_FILTERS.sort) {
         const label = `Ordem: ${TASK_SORT_LABELS[filters.sort]}`

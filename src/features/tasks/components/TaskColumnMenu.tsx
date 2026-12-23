@@ -20,6 +20,8 @@ interface TaskColumnMenuProps {
 /** Coluna atual da tarefa com "Mover para…". */
 export function TaskColumnMenu({ task, columns, moving, onMove, size = "sm", className }: TaskColumnMenuProps) {
     const current = columns.find((column) => column.key === task.columnId)
+    // A tarefa principal acompanha o épico: a coluna muda ao concluir, reabrir ou arquivar.
+    if (task.kind === "epic") return current ? <ColumnBadge column={current} className={className} /> : null
     return (
         <span className={cn("inline-flex min-w-0 items-center gap-1.5", className)}>
             <DropdownMenu>
