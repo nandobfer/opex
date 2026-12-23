@@ -264,8 +264,10 @@ export interface QueueItemDto {
     code: string
     title: string
     columnId: string
-    /** 1-based, na ordem do card na coluna da fila. */
-    position: number
+    /** 1-based, na ordem do card na coluna da fila; `null` quando a tarefa está bloqueada (não disputa vaga). */
+    position: number | null
+    /** Filha de épico com pré-requisitos pendentes (OPE-272): a fila a pula até liberar. */
+    blocks: { label: string; message: string }[]
 }
 
 /** Linha do stream da mesa (NDJSON). `seq` existe nos eventos gravados; os transitórios não têm. */

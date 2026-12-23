@@ -11,6 +11,7 @@ import { getOpencodeClient, runOpencodeShell, type OpencodeClient } from "@nando
 import { getLocalUser } from "@/lib/local-user"
 import { buildTaskContextPrompt } from "@/features/ai/task-context-prompt"
 import { getTask, moveTask } from "@/features/tasks/server/service"
+import { assertNotEpicRoot, assertTaskStartable, isEpicRoot } from "@/features/epics/server/gate"
 import { githubRequest } from "@/features/github/client"
 import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-state"
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
@@ -411,7 +412,7 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
     const { doc } = loaded
     const pending = doc.pendingTurn
     if (!pending) return "dropped"
-    if (doc.deletionRequestedAt || asStage(doc.stage) !== pending.fromStage || isWorkbenchActive(id)) {
+    if (doc.deletionRequestedAt || asStage(doc.stage) !== pending.fromStage || isWorkbenchActive(id) || (await isEpicRoot(doc.taskId))) {
         await update(doc, { pendingTurn: null })
         await restoreSentinelAfterDroppedWait(id, pending)
         centralLogger(doc.centralId, doc.taskCode).warn("Espera por vaga descartada: a mesa mudou de etapa", { workbenchId: id })
@@ -934,6 +935,8 @@ async function releaseTurnClaim(doc: IAgenticWorkbench, claimId: string): Promis
 async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions = {}): Promise<void> {
     const id = String(loaded.doc._id)
     if (isWorkbenchActive(id)) throw new DomainError(409, "O agente já está trabalhando nesta mesa", "WORKBENCH_BUSY")
+    // Tarefa principal de épico (OPE-272) não executa: só a reconexão e a limpeza do que já existia.
+    if (!turn.attach && !options.bypassLimit && turn.stage !== "finishing") await assertNotEpicRoot(loaded.doc.taskId)
     // Reserva identificada (OPE-266): não muda o `runState` (a leitura da mesa não a vê como turno órfão) e só
     // quem a detém faz a transição; uma reserva abandonada (processo caiu) expira em TURN_CLAIM_TTL_MS.
     const claimId = options.claim ? await claimTurn(loaded.doc, options.claim) : null
@@ -1838,7 +1841,7 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
                 // O bloco JSON do agente não basta: o merge é confirmado no GitHub antes de concluir.
                 throw new Error(`O GitHub não confirmou o merge do PR #${pr.number}. Verifique se ele ainda tem bloqueios (verificações, revisões obrigatórias ou regras de branch).${recheck}`)
             }
-            const merged: IWorkbenchPr = { ...pr, state: "merged", mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha, mergeRecheckAt: null }
+            const merged: IWorkbenchPr = { ...pr, state: "merged", mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha, baseRef: pull.base?.ref ?? null, mergeRecheckAt: null }
             const headBranch = pull.head?.ref ?? null
             if (config.git.autoMerge && doc.branch && headBranch === doc.branch) {
                 await update(doc, { pr: merged })
@@ -2107,6 +2110,8 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
     const chosenModels = Object.fromEntries((Object.entries(overrides) as [WorkbenchModelRole, ModelOverride][]).map(([role, value]) => [WORKBENCH_MODEL_ROLE_INFO[role].label, describeModel(value)]))
     const hasModels = Object.keys(chosenModels).length > 0
 
+    // Portão dos épicos (OPE-272): conferido imediatamente antes de a mesa existir.
+    await assertTaskStartable(taskId)
     let doc: IAgenticWorkbench
     try {
         doc = (
@@ -2185,6 +2190,8 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
     if (existing) throw new DomainError(409, "Esta tarefa já tem uma mesa de trabalho", "WORKBENCH_EXISTS", { workbenchId: String(existing._id) })
     const task = await getTask(taskId)
     if (task.project?.id !== central.projectId) throw new DomainError(400, `A tarefa ${task.code} não é do projeto ${central.projectName}`, "TASK_OTHER_PROJECT")
+    // Antes de guardar o pedido sem vaga: raiz de épico e tarefa bloqueada não entram na fila (OPE-272).
+    await assertTaskStartable(taskId)
     const refinement = await refinementModule()
     const state = await refinement.getRefinementState(taskId)
     if (!state.availability.available) throw new DomainError(409, state.availability.reason ?? "Refinar tarefa indisponível", "REFINEMENT_UNAVAILABLE")
@@ -2223,6 +2230,7 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
     const agenticFlow = resolveCentralFlow(config.environment.publishPreview, task.agenticFlow)
     const planAfterRefinement = resolvePlanAfterRefinement(config.environment.planAfterRefinement, task.planAfterRefinement)
     const hasModels = Object.keys(overrides).length > 0
+    await assertTaskStartable(taskId)
     let doc: IAgenticWorkbench
     try {
         doc = (
@@ -2691,6 +2699,7 @@ export async function submitPrFeedback(id: string, feedback: string, fileIds?: s
 export async function reopen(id: string, feedback: string, fileIds?: string[]): Promise<WorkbenchDto> {
     const loaded = await loadAll(id)
     assertAction(loaded.doc, "reopen")
+    await assertNotEpicRoot(loaded.doc.taskId)
     const files = await loadClaimableFiles(fileIds, id)
     if (isPluginDoc(loaded.doc) && loaded.doc.plugin) {
         // Mesa Plugin reaberta (OPE-172): a nova rodada parte da stable atual, numa pasta de trabalho nova.
@@ -3297,7 +3306,7 @@ export async function handleMergeRecheck(id: string, pull: GithubPullMergeState)
     if (pull.merged) {
         // A marca só sai depois da transição durável da conclusão: uma falha no meio mantém a mesa elegível
         // à próxima varredura (que conclui de novo, sem reenviar o merge).
-        await handlePrMerged(id, { mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha })
+        await handlePrMerged(id, { mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha, baseRef: pull.base?.ref ?? null })
         await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "pr.mergeRecheckAt": null } })
         return "merged"
     }
@@ -3420,6 +3429,10 @@ async function afterMerge(loaded: Loaded, pr: IWorkbenchPr): Promise<TurnPlan | 
     await update(doc, { pr })
     publishWorkbenchEvent(id, { type: "notice", level: "success", message: `PR #${pr.number} mergeado` })
 
+    // Prova de entrega (OPE-272): libera as tarefas que dependiam desta. A rotina `epics-sync` recupera uma falha aqui.
+    await import("@/features/epics/server/deliveries")
+        .then(({ recordWorkbenchMerge }) => recordWorkbenchMerge(doc.taskId, pr))
+        .catch((error: unknown) => centralLogger(doc.centralId, doc.taskCode).warn("Falha ao registrar a entrega do PR", { workbenchId: id, error: errorText(error) }))
     await applyDoneEffects(loaded)
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: doc.taskCode, prMergeado: pr.url } })
 
@@ -3452,7 +3465,7 @@ async function applyDoneEffects(loaded: Loaded): Promise<void> {
 }
 
 /** PR mergeado: tarefa para Validação, timer parado e limpeza (conforme a central). */
-export async function handlePrMerged(id: string, merge: { mergedAt: Date; mergeCommitSha: string | null }): Promise<void> {
+export async function handlePrMerged(id: string, merge: { mergedAt: Date; mergeCommitSha: string | null; baseRef?: string | null }): Promise<void> {
     const loaded = await loadAll(id)
     const { doc } = loaded
     if (doc.deletionRequestedAt) return
@@ -3462,7 +3475,7 @@ export async function handlePrMerged(id: string, merge: { mergedAt: Date; mergeC
         await update(doc, { pendingTurn: null })
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: "O PR foi mergeado: a espera por vaga foi descartada." })
     }
-    const pr: IWorkbenchPr = { ...doc.pr!, state: "merged", mergedAt: merge.mergedAt, mergeCommitSha: merge.mergeCommitSha }
+    const pr: IWorkbenchPr = { ...doc.pr!, state: "merged", mergedAt: merge.mergedAt, mergeCommitSha: merge.mergeCommitSha, baseRef: merge.baseRef ?? null }
     const next = await afterMerge(loaded, pr)
     if (next) {
         try {

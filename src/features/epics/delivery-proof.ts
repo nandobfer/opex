@@ -61,6 +61,16 @@ export function matchesTaskCode(title: string, code: string | null | undefined):
     return new RegExp(`(^|[^\\w-])${code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(title)
 }
 
+/**
+ * O corpo do PR declara que fecha a issue? O GitHub só cria essa ligação quando o PR mira a branch padrão; com outra
+ * branch de destino na central, a declaração só existe no texto.
+ */
+export function declaresClosing(body: string | null | undefined, repo: string, number: number): boolean {
+    if (!body) return false
+    const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    return new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b:?\\s+(?:${escaped}#|#|https://github\\.com/${escaped}/issues/)${number}(?!\\d)`, "i").test(body)
+}
+
 /** Junta os PRs conhecidos com os lidos agora: um merge comprovado nunca é perdido por uma leitura parcial. */
 export function mergeDeliveryPrs<T extends DeliveryPrFact>(known: readonly T[], read: readonly T[]): T[] {
     const byKey = new Map<string, T>()

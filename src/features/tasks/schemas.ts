@@ -58,6 +58,9 @@ const refinePluginTarget = (value: { taskType?: string | null; pluginTarget?: Ta
     if (issue) ctx.addIssue({ code: "custom", message: issue.message, path: issue.path.split(".") })
 }
 
+/** Bloqueadora de uma tarefa (OPE-272): outra tarefa, uma issue externa ou uma tarefa já excluída (só para manter). */
+export const blockerKeySchema = z.string().regex(/^(?:task:[a-f0-9]{24}|deleted:[a-f0-9]{24}|issue:[\w.-]+\/[\w.-]+#\d+)$/i, "Dependência inválida")
+
 /** Tarefa (criar/editar). Mesmo schema no formulário e na API. */
 export const taskInputSchema = z.object({
     title: z.string().trim().min(1, "Informe o título").max(200, "Máximo de 200 caracteres"),
@@ -69,6 +72,10 @@ export const taskInputSchema = z.object({
     priority: z.enum(TASK_PRIORITIES).optional(),
     /** Só no tipo Plugin (OPE-172). */
     pluginTarget: taskPluginTargetSchema.nullable().optional(),
+    /** Épico da tarefa (id da tarefa principal); `null` desvincula. */
+    epicId: objectId.nullable().optional(),
+    /** Lista completa do que bloqueia a tarefa (ausente = não muda). */
+    blockers: z.array(blockerKeySchema).max(50, "No máximo 50 dependências por tarefa").optional(),
 })
 export type TaskInput = z.infer<typeof taskInputSchema>
 

@@ -79,9 +79,9 @@ export function validateDependencies({ existing, added, epicOf = new Map() }: Va
     for (const edge of added) {
         const id = `${edge.blocked}|${edge.blocker}`
         if (edge.blocked === edge.blocker) issues.push({ code: "self", edge })
-        else if (seen.has(id)) issues.push({ code: "duplicate", edge })
         else if (epicOf.get(edge.blocked) === edge.blocker) issues.push({ code: "root_blocks_child", edge })
         else if (epicOf.get(edge.blocker) === edge.blocked) issues.push({ code: "child_blocks_root", edge })
+        else if (seen.has(id)) issues.push({ code: "duplicate", edge })
         else {
             const path = findCycle(accepted, edge)
             if (path) {
@@ -93,6 +93,49 @@ export function validateDependencies({ existing, added, epicOf = new Map() }: Va
         }
     }
     return issues
+}
+
+export interface LinkGraph {
+    /** Dependências gravadas. */
+    dependencies: readonly DependencyEdge[]
+    /** Nó da filha → nó da raiz. */
+    epicOf: ReadonlyMap<string, string>
+}
+
+export interface LinkChange {
+    /** Filiações novas, trocadas ou removidas (`epic: null`). */
+    memberships?: readonly { child: string; epic: string | null }[]
+    added?: readonly DependencyEdge[]
+    removed?: readonly DependencyEdge[]
+}
+
+/**
+ * Confere filiações e dependências juntas, contra o resultado final. O épico só conclui depois das filhas, então a
+ * filiação entra no grafo como "a raiz depende da filha": isso pega a filha que espera, por outro caminho, o próprio épico.
+ */
+export function validateLinkChange(graph: LinkGraph, change: LinkChange): DependencyIssue[] {
+    const removed = new Set((change.removed ?? []).map((edge) => `${edge.blocked}|${edge.blocker}`))
+    const dependencies = graph.dependencies.filter((edge) => !removed.has(`${edge.blocked}|${edge.blocker}`))
+    const epicOf = new Map(graph.epicOf)
+    const joining: { child: string; epic: string }[] = []
+    for (const { child, epic } of change.memberships ?? []) {
+        if (epic === epicOf.get(child)) continue
+        epicOf.delete(child)
+        if (epic) joining.push({ child, epic })
+    }
+    const issues: DependencyIssue[] = []
+    const edges: DependencyEdge[] = [...dependencies, ...[...epicOf].map(([child, epic]) => ({ blocked: epic, blocker: child }))]
+    for (const { child, epic } of joining) {
+        const membership = { blocked: epic, blocker: child }
+        if (dependencies.some((edge) => edge.blocked === child && edge.blocker === epic)) issues.push({ code: "root_blocks_child", edge: { blocked: child, blocker: epic } })
+        else {
+            const path = findCycle(edges, membership)
+            if (path) issues.push({ code: "cycle", edge: membership, path })
+        }
+        epicOf.set(child, epic)
+        edges.push(membership)
+    }
+    return [...issues, ...validateDependencies({ existing: edges, added: change.added ?? [], epicOf })]
 }
 
 /** Mensagem pt-BR de um problema (`label` dá o nome legível de cada nó). */

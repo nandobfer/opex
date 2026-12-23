@@ -54,6 +54,11 @@ export interface TaskDto {
     agenticFlow: TaskAgenticFlow | null
     /** "Gerar plano após refinar" só desta tarefa (OPE-137); `null` segue o padrão da central. */
     planAfterRefinement: boolean | null
+    /** `"epic"` = tarefa principal de um épico (OPE-272). Ausente no portal do cliente, como os dois campos abaixo. */
+    kind?: "task" | "epic"
+    /** Épico da tarefa (id da tarefa principal). */
+    epicId?: string | null
+    epicOrder?: number
 }
 
 export interface TaskIssueRef {

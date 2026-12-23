@@ -4,6 +4,8 @@ import { AgenticCentral, AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { DomainError } from "@/lib/api/route"
 import { logger } from "@/lib/logger"
+import { EPIC_ERROR } from "@/features/epics/constants"
+import { blocksFor } from "@/features/epics/server/gate"
 import { parseCentralConfig, resolveCentralColumns } from "../logic"
 import type { AgenticColumns, CentralConfig } from "../schemas"
 import type { QueueItemDto } from "../types"
@@ -21,7 +23,7 @@ import { startPendingTurn, startWorkbenchFromQueue } from "./workflow"
  */
 
 /** Erros que não devem travar a fila (a tarefa não é mais candidata: segue para a próxima). */
-const SKIP_CODES = new Set(["WORKBENCH_EXISTS", "TASK_OTHER_PROJECT", "TASK_NOT_FOUND", "CENTRAL_NOT_FOUND", "REFINEMENT_UNAVAILABLE"])
+const SKIP_CODES = new Set<string>(["WORKBENCH_EXISTS", "TASK_OTHER_PROJECT", "TASK_NOT_FOUND", "CENTRAL_NOT_FOUND", "REFINEMENT_UNAVAILABLE", EPIC_ERROR.rootNotExecutable, EPIC_ERROR.taskBlocked])
 
 interface LoadedCentral {
     projectId: string
@@ -40,16 +42,23 @@ async function loadCentral(centralId: string): Promise<LoadedCentral | null> {
     return { projectId: doc.projectId, config, columns: resolveCentralColumns(settings.columns, config.columns) }
 }
 
-/** Tarefas aguardando na fila, na ordem dos cards no kanban; a posição é 1-based. */
+/**
+ * Tarefas aguardando na fila, na ordem dos cards no kanban; a posição é 1-based. A tarefa principal de um épico nunca
+ * entra; a filha bloqueada aparece com o motivo, sem posição (OPE-272).
+ */
 async function waitingTasks(centralId: string, projectId: string, columnKey: string): Promise<QueueItemDto[]> {
     const [tasks, workbenches] = await Promise.all([
-        DevTask.find({ projectId, columnId: columnKey, archived: { $ne: true } }).sort({ order: 1, createdAt: 1 }).lean(),
+        DevTask.find({ projectId, columnId: columnKey, archived: { $ne: true }, kind: { $ne: "epic" } }).sort({ order: 1, createdAt: 1 }).lean(),
         AgenticWorkbench.find({ centralId }).select({ taskId: 1 }).lean(),
     ])
     const started = new Set(workbenches.map((item) => item.taskId))
-    return tasks
-        .filter((task) => !started.has(String(task._id)))
-        .map((task, index) => ({ taskId: String(task._id), code: task.code, title: task.title, columnId: task.columnId, position: index + 1 }))
+    const waiting = tasks.filter((task) => !started.has(String(task._id)))
+    const blocks = await blocksFor(waiting.filter((task) => task.epicId).map((task) => String(task._id)))
+    let position = 0
+    return waiting.map((task) => {
+        const own = blocks.get(String(task._id)) ?? []
+        return { taskId: String(task._id), code: task.code, title: task.title, columnId: task.columnId, position: own.length ? null : ++position, blocks: own }
+    })
 }
 
 /** Fila de uma central (para a tela). Vazia quando não há coluna da fila configurada. */
@@ -97,6 +106,7 @@ async function runPump(centralId: string): Promise<void> {
         if (open >= central.config.maxConcurrent) return
         for (const item of await waitingTasks(centralId, central.projectId, columnKey)) {
             if (open >= central.config.maxConcurrent) break
+            if (item.blocks.length) continue
             try {
                 await startWorkbenchFromQueue(centralId, item.taskId)
                 open++

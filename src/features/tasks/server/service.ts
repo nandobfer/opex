@@ -1,3 +1,4 @@
+import { Types } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { resolvePluginTarget } from "../plugin-target"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
@@ -15,6 +16,7 @@ import { getBoard } from "./columns"
 import { formatLineComment, parseLineComment, TASK_COMMENT_MAX } from "../line-comments/format"
 import { type BulkTaskResult, type BulkTasksInput, type CommentInput, type CreateTaskInput, type MoveTaskInput, type UpdateTaskEstimateInput, type UpdateTaskInput } from "../schemas"
 import type { ProjectRef, TaskDetailDto, TaskDto, TaskEstimate, TaskHistoryEntry, TaskListDto, TaskOptionsDto, TaskTimeLog } from "../types"
+import { EPIC_ERROR, EPIC_ROOT_COLUMN_MESSAGE, EPIC_ROOT_DELETE_MESSAGE } from "@/features/epics/constants"
 import { computeClientEstimate } from "@/features/orcamentos/logic"
 import { CLIENTE_TASKS_UPDATED_EVENT } from "@/features/orcamentos/constants"
 import { taskTagsSourceHash } from "@/features/ai/task-tags"
@@ -67,6 +69,9 @@ export function toTaskDto(task: IDevTask & { _id: unknown }, project: IProject |
         agenticFlow: (task.agenticFlow as TaskAgenticFlow | null) ?? null,
         planAfterRefinement: typeof task.planAfterRefinement === "boolean" ? task.planAfterRefinement : null,
         pluginTarget: task.taskType === "plugin" && task.pluginTarget ? { scope: task.pluginTarget.scope, clientId: task.pluginTarget.clientId ?? null, pluginId: task.pluginTarget.pluginId ?? null } : null,
+        kind: task.kind === "epic" ? "epic" : "task",
+        epicId: task.epicId ?? null,
+        epicOrder: task.epicOrder ?? 0,
         createdAt: task.createdAt ? new Date(task.createdAt).toISOString() : null,
         updatedAt: task.updatedAt ? new Date(task.updatedAt).toISOString() : null,
     }
@@ -84,6 +89,8 @@ const FIELD_LABELS: Record<string, string> = {
     cliente: "cliente",
     fluxo: "fluxo da mesa",
     anexo: "anexos",
+    epico: "épico",
+    dependencias: "dependências",
 }
 
 const ACTION_LABELS: Record<string, string> = {
@@ -381,6 +388,14 @@ export async function nextProjectCode(project: IProject): Promise<string> {
     return `${project.sigla}-${seq}`
 }
 
+/** A coluna e o arquivamento da tarefa principal de um épico só mudam pelo próprio épico (OPE-272). */
+function assertNotRootChange(task: Pick<IDevTask, "kind">, options: { epic?: boolean }): void {
+    if (task.kind === "epic" && !options.epic) throw new DomainError(409, EPIC_ROOT_COLUMN_MESSAGE, EPIC_ERROR.rootColumn)
+}
+
+/** Vínculos com épico e dependências (sob demanda: só quem usa épicos carrega o módulo). */
+const taskLinks = () => import("@/features/epics/server/task-links")
+
 export interface CreateTaskOptions {
     /** Id do usuário para a auditoria (padrão: rotinas usam "system"). */
     actorId: string
@@ -394,6 +409,10 @@ export interface CreateTaskOptions {
     estimate?: TaskEstimateInput
     /** Tags já conhecidas (ex.: vindas do portal, para não gerar de novo). */
     tags?: string[]
+    /** Tarefa principal de um épico (só o serviço de épicos). */
+    epicRoot?: boolean
+    /** Id já reservado (operações retomáveis dos épicos). */
+    id?: string
 }
 
 /** Estimativa gravada na tarefa ao aprovar a prévia do portal. */
@@ -425,9 +444,16 @@ export async function createTask(input: CreateTaskInput, options: CreateTaskOpti
     await assertColumn(input.columnId)
     const pluginTarget = resolvePluginTarget(input.taskType ?? null, input.pluginTarget ?? null, options.clientId ?? null)
     await assertPluginTargetNotArchived(pluginTarget)
+    // As dependências são gravadas antes da tarefa: a fila nunca vê uma filha ainda sem os bloqueios dela.
+    const id = options.id ?? new Types.ObjectId().toHexString()
+    const links = input.epicId || input.blockers?.length ? await (await taskLinks()).prepareNewTaskLinks(id, { epicId: input.epicId ?? null, blockers: input.blockers ?? [] }, options.actorId) : null
     const code = await nextProjectCode(project)
     const order = options.order ?? (await endOrder(input.columnId))
     const task = await DevTask.create({
+        _id: id,
+        kind: options.epicRoot ? "epic" : "task",
+        epicId: links?.epicId ?? null,
+        epicOrder: links?.epicOrder ?? 0,
         code,
         projectId: input.projectId,
         columnId: input.columnId,
@@ -443,6 +469,9 @@ export async function createTask(input: CreateTaskInput, options: CreateTaskOpti
         tags: options.tags ?? [],
         tagsSourceHash: options.tags ? taskTagsSourceHash({ title: input.title, description: input.description?.trim() || null }) : null,
         estimate: options.estimate ? { ...options.estimate, generatedAt: new Date() } : null,
+    }).catch(async (error: unknown) => {
+        await links?.rollback()
+        throw error
     })
     await recordAudit({
         userId: options.actorId,
@@ -451,16 +480,20 @@ export async function createTask(input: CreateTaskInput, options: CreateTaskOpti
         acao: AcaoAuditoria.CRIAR,
         depois: { codigo: code, titulo: task.title, projeto: project.name, coluna: input.columnId, ...(options.origin && options.origin !== "opex" ? { origem: options.origin } : {}) },
     })
+    await links?.commit()
     await publishTasksUpdated([String(task._id)])
     notifyAgenticQueue([String(task._id)])
     return toTaskDto(task.toObject(), project)
 }
 
-export async function updateTask(id: string, input: UpdateTaskInput, actorId: string, options: { publish?: boolean; origin?: "opex" | "github" | "client" } = {}): Promise<void> {
+export async function updateTask(id: string, input: UpdateTaskInput, actorId: string, options: { publish?: boolean; origin?: "opex" | "github" | "client"; epic?: boolean } = {}): Promise<void> {
     assertTaskId(id)
     await dbConnect()
     const task = await DevTask.findById(id).lean()
     if (!task) throw new DomainError(404, "Tarefa não encontrada", "TASK_NOT_FOUND")
+    if (input.columnId !== undefined && input.columnId !== task.columnId) assertNotRootChange(task, options)
+    // Vínculos primeiro: uma recusa (ciclo, épico inválido) não deixa a edição pela metade.
+    if (input.epicId !== undefined || input.blockers !== undefined) await (await taskLinks()).applyTaskLinks(id, { epicId: input.epicId, blockers: input.blockers }, actorId)
 
     const before: Record<string, unknown> = { codigo: task.code, titulo: task.title }
     const after: Record<string, unknown> = { codigo: task.code }
@@ -630,12 +663,13 @@ export async function setTaskClient(id: string, clientId: string | null, actorId
 }
 
 /** Mover a tarefa de coluna (e, opcionalmente, posição). */
-export async function moveTask(id: string, input: MoveTaskInput, actorId: string, options: { publish?: boolean; origin?: "opex" | "github" } = {}): Promise<TaskDto | null> {
+export async function moveTask(id: string, input: MoveTaskInput, actorId: string, options: { publish?: boolean; origin?: "opex" | "github"; epic?: boolean } = {}): Promise<TaskDto | null> {
     assertTaskId(id)
     await dbConnect()
     const task = await DevTask.findById(id).lean()
     if (!task) throw new DomainError(404, "Tarefa não encontrada", "TASK_NOT_FOUND")
     if (input.targetColumn === task.columnId && input.order === undefined) return null
+    if (input.targetColumn !== task.columnId) assertNotRootChange(task, options)
     await assertColumn(input.targetColumn)
     const order = input.order ?? (input.targetColumn === task.columnId ? task.order : await endOrder(input.targetColumn, id))
 
@@ -659,11 +693,12 @@ export async function moveTask(id: string, input: MoveTaskInput, actorId: string
     return updated ? toTaskDto(updated, project) : null
 }
 
-export async function setTaskArchived(id: string, archive: boolean, actorId: string, options: { publish?: boolean } = {}): Promise<void> {
+export async function setTaskArchived(id: string, archive: boolean, actorId: string, options: { publish?: boolean; epic?: boolean } = {}): Promise<void> {
     assertTaskId(id)
     await dbConnect()
     const task = await DevTask.findById(id).lean()
     if (!task) throw new DomainError(404, "Tarefa não encontrada", "TASK_NOT_FOUND")
+    assertNotRootChange(task, options)
     await DevTask.updateOne({ _id: id }, { $set: { archived: archive } })
     if (archive && !task.archived) await recordTaskWatchFact((events) => events.watchTaskArchived({ id, code: task.code }))
     await recordAudit({
@@ -690,6 +725,9 @@ export async function deleteTask(id: string, actorId: string): Promise<void> {
     await dbConnect()
     const task = await DevTask.findById(id).lean()
     if (!task) throw new DomainError(404, "Tarefa não encontrada", "TASK_NOT_FOUND")
+    if (task.kind === "epic" && (await DevTask.exists({ epicId: id }))) throw new DomainError(409, EPIC_ROOT_DELETE_MESSAGE, EPIC_ERROR.rootHasChildren)
+    // Quem dependia dela continua bloqueado: a dependência passa a apontar para a issue ou fica como excluída.
+    await (await taskLinks()).releaseDeletedTask(task)
     await Promise.all([DevTask.deleteOne({ _id: id }), TaskComment.deleteMany({ taskId: id }), TimeLog.deleteMany({ taskId: id })])
     await recordTaskWatchFact((events) => events.watchTargetDeleted("task", id, task.code))
     const { GithubIssueLink } = await import("@/lib/db/models/Github")

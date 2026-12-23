@@ -26,9 +26,22 @@ export const epicConvertPath = (taskId: string) => `/tarefas/epicos/converter/${
 export const EPIC_ERROR = {
     rootNotExecutable: "EPIC_ROOT_NOT_EXECUTABLE",
     taskBlocked: "TASK_BLOCKED",
+    rootColumn: "EPIC_ROOT_COLUMN",
+    rootHasChildren: "EPIC_HAS_CHILDREN",
+    notFound: "EPIC_NOT_FOUND",
+    notActive: "EPIC_NOT_ACTIVE",
+    childInvalid: "EPIC_CHILD_INVALID",
+    childOtherEpic: "EPIC_CHILD_OTHER_EPIC",
+    tooManyChildren: "EPIC_TOO_MANY_CHILDREN",
+    dependencyInvalid: "DEPENDENCY_INVALID",
+    dependencyNotFound: "DEPENDENCY_NOT_FOUND",
+    locked: "EPIC_LOCKED",
 } as const
 
 export const EPIC_ROOT_NOT_EXECUTABLE_MESSAGE = "A tarefa principal de um épico não abre mesa nem entra na fila: inicie as tarefas do épico"
+
+export const EPIC_ROOT_COLUMN_MESSAGE = "A tarefa principal acompanha o épico: conclua, reabra ou arquive pela página do épico"
+export const EPIC_ROOT_DELETE_MESSAGE = "O épico ainda tem tarefas: desvincule-as ou arquive o épico antes de excluir a tarefa principal"
 
 /** Situação de uma dependência para o portão de início. */
 export const DEPENDENCY_REASONS = {

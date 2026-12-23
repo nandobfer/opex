@@ -136,10 +136,10 @@ describe('watchPullRequests', () => {
   })
 
   it('PR mergeado conclui a mesa com o commit do merge', async () => {
-    mocks.request.mockResolvedValue({ state: 'closed', merged: true, merged_at: '2026-10-09T10:00:00Z', merge_commit_sha: 'abc' })
+    mocks.request.mockResolvedValue({ state: 'closed', merged: true, merged_at: '2026-10-09T10:00:00Z', merge_commit_sha: 'abc', base: { ref: 'main', sha: 'b1' } })
     await watchPullRequests()
     expect(mocks.request).toHaveBeenCalledWith('/repos/org/app/pulls/7')
-    expect(mocks.merged).toHaveBeenCalledWith('w1', { mergedAt: new Date('2026-10-09T10:00:00Z'), mergeCommitSha: 'abc' })
+    expect(mocks.merged).toHaveBeenCalledWith('w1', { mergedAt: new Date('2026-10-09T10:00:00Z'), mergeCommitSha: 'abc', baseRef: 'main' })
     expect(mocks.feedback).not.toHaveBeenCalled()
   })
 

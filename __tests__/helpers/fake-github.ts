@@ -1,0 +1,166 @@
+/**
+ * GitHub simulado com estado (issues, sub-issues, bloqueios e PRs) para os testes dos épicos: responde às consultas
+ * GraphQL por apelido (`i12: issue(number: 12)`, `p7: pullRequest(number: 7)`) e às escritas REST das relações. Nunca
+ * usa a rede. Use em `vi.mock('@/features/github/client', …)` com `clientMock()`.
+ */
+
+export interface FakePr {
+    number: number
+    title?: string
+    body?: string
+    state?: "OPEN" | "CLOSED" | "MERGED"
+    baseRef?: string
+    /** Issues que o GitHub liga ao PR como "fecha". */
+    closes?: number[]
+    /** Issues citadas pelo PR (linha do tempo). */
+    mentions?: number[]
+}
+
+interface FakeIssue {
+    repo: string
+    number: number
+    databaseId: number
+    title: string
+    body: string
+    state: "OPEN" | "CLOSED"
+    stateReason: string | null
+    parent: string | null
+    blockedBy: Set<string>
+}
+
+class FakeGithubError extends Error {
+    constructor(
+        message: string,
+        readonly code: string,
+        readonly status: number | null = null,
+    ) {
+        super(message)
+        this.name = "GithubError"
+    }
+}
+
+const keyOf = (repo: string, number: number) => `${repo.toLowerCase()}#${number}`
+
+export function fakeGithub() {
+    const issues = new Map<string, FakeIssue>()
+    const pulls = new Map<string, FakePr[]>()
+    const calls: { path: string; method: string; body: unknown }[] = []
+    let failure: string | null = null
+    let failAt: ((path: string) => boolean) | null = null
+    let sequence = 9000
+
+    const byDatabaseId = (id: number) => [...issues.values()].find((issue) => issue.databaseId === id)
+    const lite = (key: string) => {
+        const issue = issues.get(key)
+        return issue ? { number: issue.number, title: issue.title, url: `https://github.com/${issue.repo}/issues/${issue.number}`, state: issue.state, stateReason: issue.stateReason, repository: { nameWithOwner: issue.repo } } : null
+    }
+    const rawPr = (repo: string, pr: FakePr) => ({
+        number: pr.number,
+        title: pr.title ?? `PR ${pr.number}`,
+        body: pr.body ?? "",
+        url: `https://github.com/${repo}/pull/${pr.number}`,
+        state: pr.state ?? "MERGED",
+        mergedAt: (pr.state ?? "MERGED") === "MERGED" ? "2026-12-01T10:00:00Z" : null,
+        baseRefName: pr.baseRef ?? "main",
+        mergeCommit: (pr.state ?? "MERGED") === "MERGED" ? { oid: `sha${pr.number}` } : null,
+        repository: { nameWithOwner: repo },
+    })
+
+    const github = {
+        issues,
+        calls,
+        writes: () => calls.filter((call) => call.method !== "GET" && call.path !== "graphql"),
+        reset() {
+            issues.clear()
+            pulls.clear()
+            calls.length = 0
+            failure = null
+            failAt = null
+            sequence = 9000
+        },
+        fail(message: string | null) {
+            failure = message
+        },
+        failWhen(test: ((path: string) => boolean) | null) {
+            failAt = test
+        },
+        addIssue(repo: string, number: number, fields: Partial<Pick<FakeIssue, "title" | "body" | "state" | "stateReason">> = {}) {
+            const issue: FakeIssue = { repo: repo.toLowerCase(), number, databaseId: number * 1000 + issues.size, title: `Issue ${number}`, body: "", state: "OPEN", stateReason: null, parent: null, blockedBy: new Set(), ...fields }
+            issues.set(keyOf(repo, number), issue)
+            return issue
+        },
+        addPr(repo: string, pr: FakePr) {
+            pulls.set(repo.toLowerCase(), [...(pulls.get(repo.toLowerCase()) ?? []).filter((item) => item.number !== pr.number), pr])
+        },
+        setParent(child: string, parent: string | null) {
+            issues.get(child)!.parent = parent
+        },
+        block(blocked: string, blocker: string) {
+            issues.get(blocked)!.blockedBy.add(blocker)
+        },
+        parentOf: (key: string) => issues.get(key)?.parent ?? null,
+        blockersOf: (key: string) => [...(issues.get(key)?.blockedBy ?? [])],
+
+        async graphql(query: string, variables: { owner?: string; name?: string } = {}) {
+            calls.push({ path: "graphql", method: "POST", body: { query, variables } })
+            if (failure) throw new FakeGithubError(failure, "UNAVAILABLE", 502)
+            const repo = `${variables.owner}/${variables.name}`.toLowerCase()
+            const repository: Record<string, unknown> = { defaultBranchRef: { name: "main" } }
+            for (const match of query.matchAll(/i(\d+): issue\(number: \d+\)/g)) {
+                const number = Number(match[1])
+                const issue = issues.get(keyOf(repo, number))
+                const own = pulls.get(repo) ?? []
+                repository[`i${number}`] = issue
+                    ? {
+                          ...lite(keyOf(repo, number)),
+                          body: issue.body,
+                          databaseId: issue.databaseId,
+                          parent: issue.parent ? lite(issue.parent) : null,
+                          blockedBy: { nodes: [...issue.blockedBy].map(lite) },
+                          subIssues: { nodes: [...issues.entries()].filter(([, item]) => item.parent === keyOf(repo, number)).map(([key]) => lite(key)) },
+                          closedByPullRequestsReferences: { nodes: own.filter((pr) => pr.closes?.includes(number)).map((pr) => rawPr(repo, pr)) },
+                          timelineItems: { nodes: own.filter((pr) => pr.mentions?.includes(number)).map((pr) => ({ source: rawPr(repo, pr) })) },
+                      }
+                    : null
+            }
+            for (const match of query.matchAll(/p(\d+): pullRequest\(number: \d+\)/g)) {
+                const pr = (pulls.get(repo) ?? []).find((item) => item.number === Number(match[1]))
+                repository[`p${match[1]}`] = pr ? rawPr(repo, pr) : null
+            }
+            return { repository }
+        },
+
+        async request(path: string, options: { method?: string; body?: Record<string, unknown> } = {}) {
+            const method = options.method ?? "GET"
+            calls.push({ path, method, body: options.body })
+            if (failure || failAt?.(path)) throw new FakeGithubError(failure ?? "GitHub indisponível", "UNAVAILABLE", 502)
+            const match = /^\/repos\/([^/]+\/[^/]+)\/issues(?:\/(\d+))?(?:\/(.+))?$/.exec(path)
+            if (!match) throw new Error(`Chamada não simulada: ${method} ${path}`)
+            const repo = match[1]!.toLowerCase()
+            const raw = (issue: FakeIssue) => ({ number: issue.number, html_url: `https://github.com/${repo}/issues/${issue.number}`, title: issue.title, body: issue.body, state: issue.state.toLowerCase(), state_reason: issue.stateReason?.toLowerCase() ?? null, updated_at: "2026-12-10T10:00:00Z", labels: [] })
+            if (!match[2] && method === "POST") return raw(github.addIssue(repo, ++sequence, { title: String(options.body?.title ?? ""), body: String(options.body?.body ?? "") }))
+            const key = keyOf(repo, Number(match[2]))
+            const issue = issues.get(key)
+            if (!issue) throw new FakeGithubError("Não encontrado", "NOT_FOUND", 404)
+            const action = match[3] ?? ""
+            if (action === "sub_issues") byDatabaseId(Number(options.body?.sub_issue_id))!.parent = key
+            else if (action === "sub_issue") byDatabaseId(Number(options.body?.sub_issue_id))!.parent = null
+            else if (action === "dependencies/blocked_by") {
+                const blocker = byDatabaseId(Number(options.body?.issue_id))!
+                issue.blockedBy.add(keyOf(blocker.repo, blocker.number))
+            } else if (action.startsWith("dependencies/blocked_by/")) {
+                const blocker = byDatabaseId(Number(action.split("/").at(-1)))!
+                issue.blockedBy.delete(keyOf(blocker.repo, blocker.number))
+            } else if (!action && method === "PATCH") {
+                if (options.body?.state) issue.state = options.body.state === "closed" ? "CLOSED" : "OPEN"
+                issue.stateReason = issue.state === "CLOSED" ? String(options.body?.state_reason ?? "completed").toUpperCase() : null
+            }
+            return raw(issue)
+        },
+
+        clientMock: () => ({ GithubError: FakeGithubError, githubGraphql: github.graphql, githubRequest: github.request, getGithubToken: async () => "token" }),
+    }
+    return github
+}
+
+export type FakeGithub = ReturnType<typeof fakeGithub>
