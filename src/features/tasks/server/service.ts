@@ -12,6 +12,7 @@ import { runAfterResponse } from "@/lib/after-response"
 import { appChannel, publishToChannels } from "@/lib/pusher/channels"
 import { clientChannel } from "@/lib/pusher/channel-names"
 import { planAfterRefinementLabel, TASK_AGENTIC_FLOW_INHERIT_LABEL, TASK_AGENTIC_FLOW_LABELS, TASK_PRIORITY_LABELS, TASK_TYPE_LABELS, TASKS_UPDATED_EVENT, type TaskAgenticFlow, type TaskPriority, type TaskType } from "../constants"
+import { assertClaim, TaskClaimLostError, type TaskClaim } from "./claim"
 import { getBoard } from "./columns"
 import { formatLineComment, parseLineComment, TASK_COMMENT_MAX } from "../line-comments/format"
 import { type BulkTaskResult, type BulkTasksInput, type CommentInput, type CreateTaskInput, type MoveTaskInput, type UpdateTaskEstimateInput, type UpdateTaskInput } from "../schemas"
@@ -411,8 +412,10 @@ export interface CreateTaskOptions {
     tags?: string[]
     /** Tarefa principal de um épico (só o serviço de épicos). */
     epicRoot?: boolean
-    /** Id já reservado (operações retomáveis dos épicos). */
+    /** Id já reservado (operações retomáveis dos épicos e importação de issues). */
     id?: string
+    /** Posse do id reservado, conferida na gravação: sem ela a tarefa não é publicada. */
+    claim?: TaskClaim
 }
 
 /** Estimativa gravada na tarefa ao aprovar a prévia do portal. */
@@ -446,10 +449,10 @@ export async function createTask(input: CreateTaskInput, options: CreateTaskOpti
     await assertPluginTargetNotArchived(pluginTarget)
     // As dependências são gravadas antes da tarefa: a fila nunca vê uma filha ainda sem os bloqueios dela.
     const id = options.id ?? new Types.ObjectId().toHexString()
-    const links = input.epicId || input.blockers?.length ? await (await taskLinks()).prepareNewTaskLinks(id, { epicId: input.epicId ?? null, blockers: input.blockers ?? [] }, options.actorId) : null
+    const links = input.epicId || input.blockers?.length ? await (await taskLinks()).prepareNewTaskLinks(id, { epicId: input.epicId ?? null, blockers: input.blockers ?? [] }, options.actorId, options.claim) : null
     const code = await nextProjectCode(project)
     const order = options.order ?? (await endOrder(input.columnId))
-    const save = () => DevTask.create({
+    const write = () => DevTask.create({
         _id: id,
         kind: options.epicRoot ? "epic" : "task",
         epicId: links?.epicId ?? null,
@@ -470,8 +473,19 @@ export async function createTask(input: CreateTaskInput, options: CreateTaskOpti
         tagsSourceHash: options.tags ? taskTagsSourceHash({ title: input.title, description: input.description?.trim() || null }) : null,
         estimate: options.estimate ? { ...options.estimate, generatedAt: new Date() } : null,
     })
+    const save = async () => {
+        await assertClaim(options.claim)
+        const created = await write()
+        if (options.claim && !(await options.claim.complete(code))) {
+            // Ainda sem auditoria, evento nem fila: ninguém a recebeu.
+            await DevTask.deleteOne({ _id: id, code })
+            throw new TaskClaimLostError()
+        }
+        return created
+    }
     const task = await (links ? links.save(save) : save()).catch(async (error: unknown) => {
-        await links?.rollback()
+        // Se outro processo assumiu o id, as dependências gravadas para ele são da tarefa que ele está criando.
+        if (links && (!options.claim || (await options.claim.renew().catch(() => false)))) await links.rollback()
         throw error
     })
     await recordAudit({
@@ -831,6 +845,6 @@ export async function publishTasksUpdated(ids: string[]): Promise<void> {
 // ── Uso por rotinas (sync do GitHub) ───────────────────────────────────────
 
 /** Cria a tarefa a partir de uma issue do GitHub (rotina). Devolve o DTO criado. */
-export async function createTaskFromIssue(input: { title: string; description: string; projectId: string; columnId: string; taskType: TaskType | null; priority: TaskPriority; epicId?: string | null; blockers?: string[] }, options: { id?: string; actorId?: string } = {}): Promise<TaskDto> {
+export async function createTaskFromIssue(input: { title: string; description: string; projectId: string; columnId: string; taskType: TaskType | null; priority: TaskPriority; epicId?: string | null; blockers?: string[] }, options: { id?: string; actorId?: string; claim?: TaskClaim } = {}): Promise<TaskDto> {
     return createTask({ ...input, taskType: input.taskType, priority: input.priority }, { ...options, actorId: options.actorId ?? "system", origin: "github" })
 }

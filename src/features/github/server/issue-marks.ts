@@ -13,14 +13,16 @@ const BATCH = 20
 
 interface RawHistory {
     body: string
-    viewerDidAuthor: boolean
     /** Da edição mais nova para a mais antiga: a última é o texto original. */
     userContentEdits: { totalCount: number; nodes: ({ deletedAt: string | null; diff: string | null } | null)[] | null } | null
 }
 
 export interface OriginalMark {
     taskId: string | null
-    /** Criada pela conta do token e com a versão original apagada do histórico: não dá para saber de qual tarefa é. */
+    /**
+     * Versão original apagada do histórico: não dá para saber de qual tarefa é. Vale para qualquer autor, porque a conta da
+     * integração pode ter mudado desde a criação; só uma marca na descrição desfaz a dúvida.
+     */
     unknown: boolean
 }
 
@@ -28,7 +30,8 @@ function toMark(raw: RawHistory): OriginalMark {
     if (raw.userContentEdits?.totalCount === 0) return { taskId: reservedTaskOfIssue(raw.body), unknown: false }
     const original = raw.userContentEdits?.nodes?.at(-1)
     const text = original && !original.deletedAt ? original.diff : null
-    return { taskId: reservedTaskOfIssue(text) ?? reservedTaskOfIssue(raw.body), unknown: text === null && raw.viewerDidAuthor }
+    const taskId = reservedTaskOfIssue(text) ?? reservedTaskOfIssue(raw.body)
+    return { taskId, unknown: text === null && !taskId }
 }
 
 /** Marca original de cada issue. Issue que não existe mais fica de fora; leitura parcial vira erro. */
@@ -38,7 +41,7 @@ export async function originalMarks(repo: string, numbers: readonly number[]): P
     for (let start = 0; start < numbers.length; start += BATCH) {
         const chunk = numbers.slice(start, start + BATCH)
         const errors: GithubGraphqlError[] = []
-        const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${chunk.map((number) => `i${number}: issue(number: ${number}) { body viewerDidAuthor userContentEdits(last: 1) { totalCount nodes { deletedAt diff } } }`).join("\n")} } }`
+        const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${chunk.map((number) => `i${number}: issue(number: ${number}) { body userContentEdits(last: 1) { totalCount nodes { deletedAt diff } } }`).join("\n")} } }`
         const data = await githubGraphql<{ repository: Record<string, RawHistory | null> | null }>(query, { owner, name }, { label: `histórico das issues de ${repo}`, onErrors: (items) => errors.push(...items) })
         if (!data.repository || errors.some((error) => error.type !== "NOT_FOUND")) throw new GithubError(`Não foi possível ler o histórico das issues de ${repo}. Tente de novo.`, "UNAVAILABLE")
         for (const number of chunk) {

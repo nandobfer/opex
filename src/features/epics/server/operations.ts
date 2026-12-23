@@ -21,6 +21,7 @@ import { assertConvertible, convertRoot } from "./convert"
 import { listDependencies } from "./dependencies"
 import { publishEpicUpdated } from "./events"
 import { importIssue } from "./import"
+import { childItem, ROOT_ITEM } from "./open-operations"
 import { checkEpicPlan, childLabel } from "./plan"
 import { pushTaskRelations } from "./relation-sync"
 import { ensureEpicColumn } from "./service"
@@ -32,8 +33,6 @@ import { applyTaskLinks } from "./task-links"
  */
 
 const LEASE_MS = 3 * 60_000
-const ROOT_ITEM = "epic"
-const childItem = (key: string) => `child:${key}`
 
 type OperationInput = { kind: "create"; input: CreateEpicInput } | { kind: "convert"; input: ConvertEpicInput }
 

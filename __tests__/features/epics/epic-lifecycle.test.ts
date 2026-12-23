@@ -118,10 +118,10 @@ const seedTask = async (code: string, fields: Record<string, unknown> = {}, issu
 }
 
 /** A rotina do GitHub lendo uma issue. */
-const syncIssue = async (number: number) => {
+const syncIssue = async (number: number, project = mocks.models.project!.docs[0]!) => {
   const result = { created: 0, linked: 0, updated: 0 }
-  const issue = toIssueLite(await mocks.github.request(`/repos/${REPO}/issues/${number}`))!
-  await processIssue(mocks.models.project!.docs[0] as never, issue, { typeRules: [], priorityRules: [] } as never, result)
+  const issue = toIssueLite(await mocks.github.request(`/repos/${project.repo}/issues/${number}`))!
+  await processIssue(project as never, issue, { typeRules: [], priorityRules: [] } as never, result)
   return result
 }
 
@@ -263,9 +263,10 @@ describe('criação do épico', () => {
     expect(tasks().find((doc) => String(doc._id) === taskId)).toMatchObject({ description: 'Texto da pessoa' })
   })
 
-  it('sem a versão original no histórico, não cria outra issue até a pessoa dizer se aquela é a do item', async () => {
+  it.each([['a mesma conta', false], ['o token já de outra conta', true]])('sem a versão original no histórico e com %s, não cria outra issue até a pessoa dizer se aquela é a do item', async (_, switched) => {
     const { number, key, taskId } = await lostIssue()
     mocks.github.editBody(key, 'Texto da pessoa', { erase: true })
+    if (switched) mocks.github.switchAccount()
     expect((await syncIssue(number)).created).toBe(0)
     const stuck = await resumeOperation('op-create-1', { wait: true })
     expect(stuck.status).toBe('failed')
@@ -287,6 +288,14 @@ describe('criação do épico', () => {
     await settle()
     expect(mocks.github.issues.size).toBe(4)
     expect(mocks.models.link!.docs.find((doc) => doc.taskId === taskId)!.number).not.toBe(number)
+  })
+
+  it('operação em aberto não segura a issue sem histórico de outro repositório', async () => {
+    await lostIssue()
+    const other = await mocks.models.project!.create({ name: 'site', repo: 'o/site', sigla: 'SIT', closedColumnKey: 'done', entryColumnKey: 'todo', enabled: true, taskSeq: 0 })
+    mocks.github.addIssue('o/site', 60, { title: 'De outro repositório' })
+    mocks.github.editBody('o/site#60', 'Texto novo', { erase: true })
+    expect((await syncIssue(60, other as never)).created).toBe(1)
   })
 
   it('homônima importada pela rotina não é adotada no lugar da entrega', async () => {
@@ -356,9 +365,14 @@ describe('importação de issues', () => {
       if ((args[1] as { $set?: { reservedAt?: unknown } }).$set?.reservedAt === null) throw new Error('queda')
       return update(...args)
     }
-    await expect(syncIssue(30)).rejects.toThrow('queda')
-    mocks.models.link!.updateOne = update
+    try {
+      // A tarefa já existe com o id reservado: ela vale, e só o vínculo fica para depois.
+      expect((await syncIssue(30)).created).toBe(1)
+    } finally {
+      mocks.models.link!.updateOne = update
+    }
     expect(tasks()).toHaveLength(1)
+    expect(linkOf(30)[0]!.reservedAt).not.toBeNull()
     linkOf(30)[0]!.reservedAt = new Date(0)
     expect(await importIssue({ repo: REPO, number: 30 }, { openColumnId: 'backlog' }, ACTOR)).toEqual({ taskId: String(tasks()[0]!._id), created: false })
     await settle()
@@ -415,6 +429,62 @@ describe('importação de issues', () => {
     await settle()
     expect(tasks()).toHaveLength(1)
     expect(linkOf(30)[0]).toMatchObject({ taskId: String(tasks()[0]!._id), reservedAt: null })
+  })
+
+  it('três importadores: o que volta por último não duplica nem apaga a tarefa já publicada', async () => {
+    mocks.github.addIssue(REPO, 30, { title: 'Só no GitHub' })
+    const model = mocks.models.task!
+    const { create, deleteOne } = model
+    // O `_id` é único, como no Mongo.
+    const insert: typeof create = async (doc) => {
+      if (tasks().some((item) => String(item._id) === String(doc._id))) throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 })
+      return create(doc)
+    }
+    const removed = vi.fn(deleteOne)
+    model.deleteOne = removed
+    model.create = async (doc) => {
+      // A já conferiu a reserva e parou antes de gravar; B a assume e falha; C a assume e conclui.
+      linkOf(30)[0]!.reservedAt = new Date(0)
+      model.create = async () => {
+        throw new Error('queda')
+      }
+      await expect(importHere()).rejects.toThrow('queda')
+      model.create = insert
+      expect(await importHere()).toEqual({ taskId: String(doc._id), created: true })
+      tasks()[0]!.comments = [{ text: 'Comentário já feito' }]
+      return insert(doc)
+    }
+    try {
+      expect((await syncIssue(30)).created).toBe(0)
+    } finally {
+      Object.assign(model, { create, deleteOne })
+    }
+    await settle()
+    expect(tasks()).toHaveLength(1)
+    expect(tasks()[0]).toMatchObject({ comments: [{ text: 'Comentário já feito' }] })
+    expect(removed).not.toHaveBeenCalled()
+    expect(linkOf(30)[0]).toMatchObject({ taskId: String(tasks()[0]!._id), taskCode: tasks()[0]!.code, reservedAt: null })
+  })
+
+  it('a issue passou a outra tarefa durante a gravação: a nova sai sem ter sido publicada', async () => {
+    mocks.github.addIssue(REPO, 30, { title: 'Só no GitHub' })
+    const { create } = mocks.models.task!
+    mocks.models.task!.create = async (doc) => {
+      Object.assign(linkOf(30)[0]!, { taskId: 'outra', reservedAt: null, reservedBy: null })
+      return create(doc)
+    }
+    mocks.audit.mockClear()
+    mocks.queue.mockClear()
+    try {
+      expect((await syncIssue(30)).created).toBe(0)
+    } finally {
+      mocks.models.task!.create = create
+    }
+    await settle()
+    expect(tasks()).toHaveLength(0)
+    expect(mocks.audit).not.toHaveBeenCalled()
+    expect(mocks.queue).not.toHaveBeenCalled()
+    expect(linkOf(30)[0]).toMatchObject({ taskId: 'outra' })
   })
 })
 

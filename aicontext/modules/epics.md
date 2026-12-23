@@ -41,6 +41,7 @@ administrativas e **não** liberam.
   recebe a decisão **pedida** antes (se falhar, nada é aplicado: 503 `EPIC_AUDIT_FAILED`) e, depois, **aplicada** ou o motivo de
   não ter sido (dependência alterada no meio: 409). O registro "aplicada" é gravado junto com a exceção (`exceptionAudit`) e, se
   a entrega falhar, a rotina `epics-sync` o entrega sem repetir. Excluir tarefa espera a decisão em andamento.
+- Editar as bloqueadoras entrega **antes** os registros pendentes das que saem: se a auditoria falhar, nada da edição é gravado.
 - Os motivos exibidos estão em `DEPENDENCY_REASONS` (`constants.ts`). Dado ausente, antigo ou com erro mantém o bloqueio.
 
 ### Portão de início (`server/gate.ts`)
@@ -79,9 +80,13 @@ item reserva o id da tarefa, e a issue criada leva esse id numa marca invisível
 GitHub se perder, a issue é reconhecida pela marca, nunca pelo título. A marca não aparece na descrição da tarefa.
 
 Se alguém editar a descrição e a marca sumir, ela é lida da versão original no histórico de edições do GitHub
-(`github/server/issue-marks.ts`), e o texto da pessoa vale para a tarefa. Com a versão original apagada não dá para saber: a
-operação para (409 `GITHUB_ISSUE_UNCERTAIN`) sem criar outra issue, a rotina do GitHub não a importa, e a mensagem diz qual
-marca acrescentar à descrição para confirmar que a issue é ou não é daquele item.
+(`github/server/issue-marks.ts`), e o texto da pessoa vale para a tarefa. Com a versão original apagada não dá para saber,
+seja quem for o autor (a conta da integração pode ter mudado): a operação para (409 `GITHUB_ISSUE_UNCERTAIN`) sem criar outra
+issue, e a mensagem diz qual marca acrescentar à descrição para confirmar que a issue é ou não é daquele item.
+
+Enquanto houver operação em aberto, a rotina do GitHub deixa para depois a issue que pode ser de um item dela
+(`server/open-operations.ts`): a marcada com o id de um item ou, sem marca, a do **mesmo repositório** criada depois do início do
+item e cuja origem não dá para excluir. Ela é relida a cada ciclo (`modules/github.md`).
 
 Importar uma issue (épico ou rotina do GitHub) passa pela mesma reserva por repositório e número (`modules/github.md`).
 

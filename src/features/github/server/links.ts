@@ -120,7 +120,7 @@ export async function updateLink(id: string, input: RepoLinkValues, actorId: str
                 closedColumnKey: input.closedColumnKey,
                 enabled: input.enabled,
                 // Outro repositório: recomeça da importação das issues abertas.
-                ...(repoChanged ? { initialImportAt: null, since: null, etag: null } : {}),
+                ...(repoChanged ? { initialImportAt: null, since: null, etag: null, pendingIssues: [] } : {}),
             },
         },
     )

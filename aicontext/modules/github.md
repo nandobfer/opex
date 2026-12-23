@@ -56,7 +56,13 @@ vence"). Sincroniza **título, descrição, tipo, prioridade e coluna ↔ aberta
 - **Uma issue, uma tarefa** (OPE-272): antes de criar a tarefa, o importador reserva a issue em `github_issue_links` (índice
   único por repositório e número, `reservedAt`). Dois importadores simultâneos geram uma tarefa só; a importação interrompida é
   retomada pela rotina depois de 2 min, com o mesmo id de tarefa. Cada aquisição tem um identificador (`reservedBy`): quem perdeu
-  a reserva não grava a tarefa, não conclui nem apaga a reserva de quem a assumiu. Issue que falha ao ser retomada não para o repositório.
+  a reserva não grava a tarefa, não conclui nem apaga a reserva de quem a assumiu. Falha recuperável **devolve** a reserva
+  (`reservedBy: null`) e mantém o id; ela só é apagada quando uma regra recusou a criação e nenhum outro importador passou por ela.
+  A posse (`tasks/server/claim.ts`) é conferida antes de gravar, e o vínculo é concluído antes da auditoria, do evento e da fila:
+  tarefa publicada nunca é desfeita pela importação.
+- **Issue deixada para depois** (OPE-272): a que espera uma operação de épico ou outro importador fica em `Project.pendingIssues`
+  e é relida a cada ciclo, mesmo com o cursor (`since`) já adiante e com 304. O resultado da rotina mostra quais aguardam. Issue
+  apagada sai da lista, e a que falha ao ser relida não para o repositório.
 - **Épicos** (OPE-272): fechar ou reabrir a issue da tarefa principal não muda a coluna dela, e o estado só é enviado ao
   concluir, reabrir ou reconciliar o épico. Sub-issues e bloqueios são enviados pelo módulo de épicos (`modules/epics.md`).
 - **Criação de tarefa** (`POST /api/tasks`, `server/task-issue.ts`): cria a issue no repositório

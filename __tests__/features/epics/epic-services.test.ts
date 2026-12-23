@@ -347,6 +347,27 @@ describe('exceção manual e auditoria', () => {
     expect(outcomes()).toEqual(['pedida', 'aplicada', 'aplicada'])
     expect(dependencies.docs).toHaveLength(0)
   })
+
+  it('trocar a bloqueadora com a auditoria fora não grava nada, e repetir gera todos os efeitos', async () => {
+    const { child, dependency } = await seed()
+    const other = await task('APP-4', { epicId: taskDoc(child).epicId })
+    const before = String(dependencies.docs[0]!.blockerKey)
+    mocks.auditStrict.mockResolvedValueOnce(undefined).mockRejectedValue(new Error('banco fora'))
+    try {
+      await setDependencyException(child, dependency, 'Entregue por fora', owner)
+      await expect(applyTaskLinks(child, { blockers: [`task:${other}`] }, ACTOR)).rejects.toThrow()
+      expect(dependencies.docs.map((doc) => doc.blockerKey)).toEqual([before])
+      await expect(assertTaskStartable(child)).resolves.toBeUndefined()
+    } finally {
+      mocks.auditStrict.mockReset().mockResolvedValue(undefined)
+    }
+    mocks.audit.mockClear()
+    await applyTaskLinks(child, { blockers: [`task:${other}`] }, ACTOR)
+    await settle()
+    expect(dependencies.docs.map((doc) => doc.blockerKey)).toEqual([`task:${other}`])
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ entidadeId: child }))
+    expect(mocks.github.blockersOf(`${REPO}#3`)).toEqual([`${REPO}#4`])
+  })
 })
 
 describe('entrega de um épico', () => {

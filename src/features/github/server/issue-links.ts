@@ -77,7 +77,8 @@ export interface IssueReservation {
 
 /**
  * Reserva a issue para importação **antes** de a tarefa existir. O índice único (repositório + número) deixa um só
- * importador passar, e a reserva abandonada é assumida com o mesmo id de tarefa, então retomar não duplica nada.
+ * importador passar, e a reserva abandonada ou devolvida é assumida com o mesmo id de tarefa: mesmo que o importador
+ * anterior volte, os dois gravariam a mesma tarefa, e a segunda gravação é recusada.
  */
 export async function reserveIssueLink(input: Omit<NewIssueLink, "taskId" | "taskCode">): Promise<IssueReservation> {
     await dbConnect()
@@ -94,8 +95,8 @@ export async function reserveIssueLink(input: Omit<NewIssueLink, "taskId" | "tas
     // Desfeita entre a gravação recusada e a leitura: a próxima tentativa começa do zero.
     if (!link) return { taskId: "", status: "pending", token }
     if (!link.reservedAt) return { taskId: link.taskId, status: "linked", token }
-    if (!isStale(link.reservedAt)) return { taskId: link.taskId, status: "pending", token }
-    const taken = await GithubIssueLink.updateOne({ repo: input.repo, number: input.number, taskId: link.taskId, reservedAt: link.reservedAt }, { $set: { reservedAt: new Date(), reservedBy: token } })
+    if (link.reservedBy && !isStale(link.reservedAt)) return { taskId: link.taskId, status: "pending", token }
+    const taken = await GithubIssueLink.updateOne({ repo: input.repo, number: input.number, taskId: link.taskId, reservedAt: link.reservedAt, reservedBy: link.reservedBy ?? null }, { $set: { reservedAt: new Date(), reservedBy: token, contested: true } })
     return { taskId: link.taskId, status: taken.matchedCount ? "mine" : "pending", token }
 }
 
@@ -109,14 +110,18 @@ export async function completeIssueReservation(repo: string, number: number, tok
     return (await GithubIssueLink.updateOne({ repo, number, reservedBy: token }, { $set: { taskCode, reservedAt: null, reservedBy: null } })).matchedCount > 0
 }
 
-/** Desfaz a própria reserva quando a importação falha sem criar a tarefa. */
-export async function releaseIssueReservation(repo: string, number: number, token: string): Promise<void> {
-    await GithubIssueLink.deleteOne({ repo, number, reservedBy: token })
+/**
+ * Devolve a própria reserva quando a importação falha sem criar a tarefa. O id reservado é mantido para a próxima tentativa.
+ * Só some a reserva **recusada** por uma regra (nada chegou a ser gravado) que nunca passou por outro importador.
+ */
+export async function releaseIssueReservation(repo: string, number: number, token: string, refused: boolean): Promise<void> {
+    if (refused && (await GithubIssueLink.deleteOne({ repo, number, reservedBy: token, contested: { $ne: true } })).deletedCount) return
+    await GithubIssueLink.updateOne({ repo, number, reservedBy: token }, { $set: { reservedBy: null } })
 }
 
-/** Issues do repositório cuja importação foi interrompida no meio. */
+/** Issues do repositório cuja importação foi interrompida no meio (a devolvida espera quem a pediu tentar de novo). */
 export async function abandonedReservations(repo: string): Promise<number[]> {
-    const links = await GithubIssueLink.find({ repo, reservedAt: { $lte: new Date(Date.now() - ISSUE_RESERVATION_STALE_MS) } }).lean()
+    const links = await GithubIssueLink.find({ repo, reservedBy: { $ne: null }, reservedAt: { $lte: new Date(Date.now() - ISSUE_RESERVATION_STALE_MS) } }).lean()
     return links.map((link) => link.number)
 }
 

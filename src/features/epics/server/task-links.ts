@@ -3,6 +3,7 @@ import { dbConnect } from "@/lib/db"
 import { DevTask, type IDevTask } from "@/lib/db/models/DevTask"
 import { TaskDependency } from "@/lib/db/models/Epic"
 import { EPIC_ERROR } from "../constants"
+import { assertClaim, type TaskClaim } from "@/features/tasks/server/claim"
 import { taskKey } from "../keys"
 import { afterMembershipChanged, assertChildCapacity, loadActiveEpic, nextChildOrder, writeMembership } from "./children"
 import { afterBlockersChanged, diffBlockers, listDependencies, releaseDeletedTask, resolveBlockers, writeBlockers } from "./dependencies"
@@ -41,11 +42,13 @@ export async function assertNewTaskLinks(input: { epicId?: string | null; blocke
 }
 
 /** Grava as dependências **antes** de a tarefa existir; `commit` faz os efeitos depois de ela ser criada. */
-export async function prepareNewTaskLinks(id: string, input: { epicId: string | null; blockers: readonly string[] }, actorId: string): Promise<NewTaskLinks> {
+export async function prepareNewTaskLinks(id: string, input: { epicId: string | null; blockers: readonly string[] }, actorId: string, claim?: TaskClaim): Promise<NewTaskLinks> {
     if (input.epicId) await loadActiveEpic(input.epicId)
     const blockers = await resolveBlockers(input.blockers)
     const node = taskKey(id)
     const { diff, epicOrder } = await withLinksLock(async () => {
+        // Sem a posse do id, estas dependências já são da tarefa de quem a assumiu.
+        await assertClaim(claim)
         if (input.epicId) await assertChildCapacity(input.epicId, 1)
         // Retomada de uma operação interrompida: o que já foi gravado para este id é mantido.
         const current = diffBlockers(id, await listDependencies(id), blockers)

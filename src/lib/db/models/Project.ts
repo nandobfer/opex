@@ -26,6 +26,8 @@ export interface IProject {
     initialImportAt: Date | null
     since: Date | null
     etag: string | null
+    /** Issues lidas que a rotina deixou para depois: são relidas a cada ciclo, mesmo que o cursor já tenha passado delas. */
+    pendingIssues?: number[]
     lastSync: IProjectSync | null
     createdAt: Date
     updatedAt: Date
@@ -44,6 +46,7 @@ const ProjectSchema = new Schema<IProject>(
         initialImportAt: { type: Date, default: null },
         since: { type: Date, default: null },
         etag: { type: String, default: null },
+        pendingIssues: { type: [Number], default: [] },
         lastSync: { type: Schema.Types.Mixed, default: null },
     },
     { collection: "projects", versionKey: false, timestamps: true },

@@ -99,14 +99,13 @@ export function diffBlockers(taskId: string, current: readonly ITaskDependency[]
 
 /**
  * Grava a diferença (dentro da trava, já conferida). As novas entram antes de as antigas saírem: quem lê fora da trava, ou
- * depois de uma falha entre as duas gravações, vê bloqueios a mais, nunca a tarefa livre.
+ * depois de uma falha entre as duas gravações, vê bloqueios a mais, nunca a tarefa livre. Os registros de auditoria das que
+ * saem são entregues antes de tudo: se a auditoria falhar, nada da edição foi gravado.
  */
 export async function writeBlockers(taskId: string, diff: BlockerDiff): Promise<void> {
+    await deliverExceptionAudits(diff.removed)
     if (diff.added.length) await TaskDependency.insertMany(diff.added.map((item) => ({ taskId, ...item, exception: null })))
-    if (diff.removed.length) {
-        await deliverExceptionAudits(diff.removed)
-        await TaskDependency.deleteMany({ taskId, blockerKey: { $in: diff.removed.map((item) => item.blockerKey) } })
-    }
+    if (diff.removed.length) await TaskDependency.deleteMany({ taskId, blockerKey: { $in: diff.removed.map((item) => item.blockerKey) } })
 }
 
 /** Efeitos depois de gravar: envio ao GitHub, consulta das entregas novas, auditoria, eventos e fila. */

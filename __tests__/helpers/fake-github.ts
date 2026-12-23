@@ -53,6 +53,7 @@ export function fakeGithub() {
     let loseAt: ((path: string, method: string) => boolean) | null = null
     const hidden = new Set<string>()
     const unreadable = new Map<string, "blockedBy" | "subIssues">()
+    let otherAccount = false
     let sequence = 9000
 
     const byDatabaseId = (id: number) => [...issues.values()].find((issue) => issue.databaseId === id)
@@ -85,6 +86,7 @@ export function fakeGithub() {
             loseAt = null
             hidden.clear()
             unreadable.clear()
+            otherAccount = false
             sequence = 9000
         },
         fail(message: string | null) {
@@ -96,6 +98,10 @@ export function fakeGithub() {
         /** A escrita acontece, mas a resposta se perde (queda de conexão). */
         loseResponseWhen(test: ((path: string, method: string) => boolean) | null) {
             loseAt = test
+        },
+        /** O token da integração passa a ser de outra conta: as issues já criadas não são mais "dela". */
+        switchAccount() {
+            otherAccount = true
         },
         /** Issue que o token não enxerga: volta nula, como no GraphQL do GitHub. */
         hide(key: string, value = true) {
@@ -147,7 +153,7 @@ export function fakeGithub() {
                     ? {
                           ...lite(keyOf(repo, number)),
                           body: issue.body,
-                          viewerDidAuthor: true,
+                          viewerDidAuthor: !otherAccount,
                           userContentEdits: { totalCount: issue.edits.length, nodes: issue.edits.slice(-1).map((diff) => ({ deletedAt: diff === null ? "2026-12-10T10:00:00Z" : null, diff })) },
                           databaseId: issue.databaseId,
                           parent: issue.parent ? lite(issue.parent) : null,

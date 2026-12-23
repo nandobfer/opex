@@ -53,6 +53,8 @@ export interface IGithubIssueLink {
     reservedAt?: Date | null
     /** Quem está com a importação agora (muda a cada retomada): só ele conclui ou desfaz a reserva. */
     reservedBy?: string | null
+    /** Mais de um importador já esteve com a reserva: um deles ainda pode voltar, então o id da tarefa não muda mais. */
+    contested?: boolean
     /** De onde veio a última alteração sincronizada. */
     lastOrigin: "opex" | "github" | null
     createdAt: Date
@@ -72,6 +74,7 @@ const GithubIssueLinkSchema = new Schema<IGithubIssueLink>(
         issueUpdatedAt: { type: Date, default: null },
         reservedAt: { type: Date, default: null },
         reservedBy: { type: String, default: null },
+        contested: { type: Boolean, default: false },
         lastOrigin: { type: String, default: null },
     },
     { collection: "github_issue_links", versionKey: false, timestamps: true },

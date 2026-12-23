@@ -7,8 +7,8 @@ const mocks = vi.hoisted(() => ({
   completeIssueReservation: vi.fn(),
   releaseIssueReservation: vi.fn(),
   renewIssueReservation: vi.fn(),
-  deleteTask: vi.fn(),
-  abandonedReservations: vi.fn(),
+  abandonedReservations: vi.fn(async (): Promise<number[]> => []),
+  awaitsOpenOperation: vi.fn(async (_project: unknown, _issue: { number: number }) => false),
   githubRequest: vi.fn(),
   githubRequestFull: vi.fn(),
   updateIssueState: vi.fn(),
@@ -22,7 +22,8 @@ vi.mock('@/lib/db', () => ({ dbConnect: vi.fn() }))
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: vi.fn(async () => ({ token: 't' })) }))
 vi.mock('@/lib/integrations/server', () => ({ integrationDebug: () => ({ request: vi.fn(), response: vi.fn(), error: vi.fn(), warn: vi.fn() }) }))
 vi.mock('@/features/github/client', () => ({ githubPaginate: vi.fn(), githubRequest: mocks.githubRequest, githubRequestFull: mocks.githubRequestFull }))
-vi.mock('@/features/tasks/server/service', () => ({ createTaskFromIssue: mocks.createTaskFromIssue, deleteTask: mocks.deleteTask }))
+vi.mock('@/features/tasks/server/service', () => ({ createTaskFromIssue: mocks.createTaskFromIssue }))
+vi.mock('@/features/epics/server/open-operations', () => ({ awaitsOpenOperation: mocks.awaitsOpenOperation }))
 vi.mock('@/features/github/server/issue-links', () => ({ findIssueLink: mocks.findIssueLink, createIssueLink: mocks.createIssueLink, reserveIssueLink: mocks.reserveIssueLink, completeIssueReservation: mocks.completeIssueReservation, releaseIssueReservation: mocks.releaseIssueReservation, renewIssueReservation: mocks.renewIssueReservation, abandonedReservations: mocks.abandonedReservations, updateIssueState: mocks.updateIssueState }))
 vi.mock('@/features/github/server/mappings', () => ({ getMapping: vi.fn(async () => mapping) }))
 vi.mock('@/features/github/server/task-sync', () => ({ reconcileTaskIssue: mocks.reconcileTaskIssue }))
@@ -46,6 +47,7 @@ function memoryModelStub() {
 import { processIssue, syncGithubIssues } from '@/features/github/server/sync'
 import { DEFAULT_PRIORITY_RULES, DEFAULT_TYPE_RULES, type GithubIssueLite } from '@/features/github/logic'
 import type { GithubMappingDto } from '@/features/github/types'
+import { TaskClaimLostError, type TaskClaim } from '@/features/tasks/server/claim'
 
 const mapping: GithubMappingDto = { typeRules: DEFAULT_TYPE_RULES, priorityRules: DEFAULT_PRIORITY_RULES, isDefault: true }
 const project = { _id: 'p1', repo: 'o/app', entryColumnKey: 'todo', closedColumnKey: null } as never
@@ -68,6 +70,13 @@ const issue = (overrides: Partial<GithubIssueLite> = {}): GithubIssueLite => ({
   ...overrides,
 })
 
+/** O `createTask` real confere a posse antes de gravar e conclui o vínculo antes de publicar. */
+const createsTask = (code: string) =>
+  mocks.createTaskFromIssue.mockImplementation(async (_input: unknown, { id, claim }: { id: string; claim: TaskClaim }) => {
+    if (!(await claim.renew()) || !(await claim.complete(code))) throw new TaskClaimLostError()
+    return { id, code }
+  })
+
 const result = () => ({ created: 0, linked: 0, updated: 0 })
 
 beforeEach(() => {
@@ -76,6 +85,8 @@ beforeEach(() => {
   mocks.reserveIssueLink.mockResolvedValue({ taskId: 't9', status: 'mine', token: 'k1' })
   mocks.renewIssueReservation.mockResolvedValue(true)
   mocks.completeIssueReservation.mockResolvedValue(true)
+  mocks.abandonedReservations.mockResolvedValue([])
+  mocks.awaitsOpenOperation.mockResolvedValue(false)
 })
 
 describe('processIssue', () => {
@@ -94,13 +105,13 @@ describe('processIssue', () => {
 
   it('issue nova não citada: cria a tarefa com a descrição verbatim e o vínculo do GitHub', async () => {
     mocks.findIssueLink.mockResolvedValue(null)
-    mocks.createTaskFromIssue.mockResolvedValue({ id: 't9', code: 'APP-9' })
+    createsTask('APP-9')
     const out = result()
 
     await processIssue(project, issue(), mapping, out)
 
     expect(mocks.reserveIssueLink).toHaveBeenCalledWith(expect.objectContaining({ repo: 'o/app', number: 7, origin: 'github', issueUpdatedAt: new Date('2026-10-05T10:00:00Z') }))
-    expect(mocks.createTaskFromIssue).toHaveBeenCalledWith(expect.objectContaining({ title: 'Bug', description: 'Corpo da issue', columnId: 'todo' }), { id: 't9' })
+    expect(mocks.createTaskFromIssue).toHaveBeenCalledWith(expect.objectContaining({ title: 'Bug', description: 'Corpo da issue', columnId: 'todo' }), expect.objectContaining({ id: 't9' }))
     expect(mocks.completeIssueReservation).toHaveBeenCalledWith('o/app', 7, 'k1', 'APP-9')
     expect(out.created).toBe(1)
   })
@@ -110,36 +121,38 @@ describe('processIssue', () => {
     mocks.reserveIssueLink.mockResolvedValue({ taskId: 't8', status: 'pending' })
     const out = result()
 
-    await processIssue(project, issue(), mapping, out)
+    // `false`: a issue ficou para depois e precisa ser relida.
+    expect(await processIssue(project, issue(), mapping, out)).toBe(false)
 
     expect(mocks.createTaskFromIssue).not.toHaveBeenCalled()
     expect(out.created).toBe(0)
   })
 
-  it('falha antes de a tarefa existir desfaz a reserva', async () => {
+  it('falha antes de a tarefa existir devolve a reserva', async () => {
     mocks.findIssueLink.mockResolvedValue(null)
     mocks.createTaskFromIssue.mockRejectedValue(new Error('coluna inválida'))
 
     await expect(processIssue(project, issue(), mapping, result())).rejects.toThrow('coluna inválida')
-    expect(mocks.releaseIssueReservation).toHaveBeenCalledWith('o/app', 7, 'k1')
+    expect(mocks.releaseIssueReservation).toHaveBeenCalledWith('o/app', 7, 'k1', false)
   })
 
   it('reserva assumida por outro importador antes da gravação: não cria a tarefa', async () => {
     mocks.findIssueLink.mockResolvedValue(null)
     mocks.renewIssueReservation.mockResolvedValue(false)
+    createsTask('APP-9')
     const out = result()
-    await processIssue(project, issue(), mapping, out)
-    expect(mocks.createTaskFromIssue).not.toHaveBeenCalled()
+    expect(await processIssue(project, issue(), mapping, out)).toBe(false)
+    expect(mocks.completeIssueReservation).not.toHaveBeenCalled()
+    expect(mocks.releaseIssueReservation).not.toHaveBeenCalled()
     expect(out.created).toBe(0)
   })
 
-  it('a issue ficou com outra tarefa durante a gravação: a repetida é desfeita', async () => {
+  it('a issue ficou com outra tarefa durante a gravação: a posse é negada e nada é contado', async () => {
     mocks.findIssueLink.mockResolvedValueOnce(null).mockResolvedValue({ taskId: 't8', reservedAt: null })
-    mocks.createTaskFromIssue.mockResolvedValue({ id: 't9', code: 'APP-9' })
+    createsTask('APP-9')
     mocks.completeIssueReservation.mockResolvedValue(false)
     const out = result()
-    await processIssue(project, issue(), mapping, out)
-    expect(mocks.deleteTask).toHaveBeenCalledWith('t9', 'system')
+    expect(await processIssue(project, issue(), mapping, out)).toBe(false)
     expect(out.created).toBe(0)
   })
 
@@ -173,11 +186,42 @@ describe('importação interrompida (OPE-272)', () => {
       return { number: 7, title: 'Bug', body: 'Corpo', user: { login: 'ana' }, html_url: 'https://github.com/o/app/issues/7', state: 'open', labels: [], updated_at: '2026-10-05T10:00:00Z' }
     })
     mocks.findIssueLink.mockResolvedValue({ taskId: 't9', reservedAt: new Date('2026-10-05') })
-    mocks.createTaskFromIssue.mockResolvedValue({ id: 't9', code: 'OPE-9' })
+    createsTask('OPE-9')
 
     expect(await syncGithubIssues()).toContain('1 tarefa(s) nova(s)')
     expect(mocks.completeIssueReservation).toHaveBeenCalledWith('o/app', 7, 'k1', 'OPE-9')
-    expect(mocks.models.project.docs.find((doc) => String(doc._id) === String(_id))).toMatchObject({ etag: 'novo', lastSync: { ok: true } })
+    expect(mocks.models.project.docs.find((doc) => String(doc._id) === String(_id))).toMatchObject({ etag: 'novo', pendingIssues: [6], lastSync: { ok: true } })
+  })
+
+  it('a issue que ficou para depois é relida mesmo com o cursor já adiante dela', async () => {
+    const raw = (number: number, day: string) => ({ number, title: `Issue ${number}`, body: 'Corpo', user: { login: 'ana' }, html_url: `https://github.com/o/app/issues/${number}`, state: 'open', labels: [], updated_at: `2026-10-${day}T10:00:00Z` })
+    await mocks.models.project.create({ repo: 'o/app', enabled: true, entryColumnKey: 'todo', closedColumnKey: null, initialImportAt: new Date('2026-10-01'), since: new Date('2026-10-01'), etag: null })
+    const saved = () => mocks.models.project.docs[0]!
+    mocks.findIssueLink.mockResolvedValue(null)
+    createsTask('OPE-9')
+    mocks.awaitsOpenOperation.mockImplementation(async (_project, item) => item.number === 7)
+    mocks.githubRequestFull.mockResolvedValueOnce({ notModified: false, data: [raw(7, '05'), raw(8, '06')], next: null, etag: 'e1' })
+    expect(await syncGithubIssues()).toContain('aguardando para importar (#7)')
+    expect(saved()).toMatchObject({ since: new Date('2026-10-06T10:00:00Z'), pendingIssues: [7] })
+    expect(mocks.createTaskFromIssue).toHaveBeenCalledTimes(1)
+    // Já lida neste ciclo: não é pedida de novo.
+    expect(mocks.githubRequest).not.toHaveBeenCalled()
+
+    // A operação terminou, e a issue não mudou mais no GitHub (304).
+    mocks.awaitsOpenOperation.mockResolvedValue(false)
+    mocks.githubRequestFull.mockResolvedValue({ notModified: true })
+    mocks.githubRequest.mockResolvedValue(raw(7, '05'))
+    expect(await syncGithubIssues()).toContain('1 tarefa(s) nova(s)')
+    expect(mocks.createTaskFromIssue.mock.calls[1]![0]).toMatchObject({ title: 'Issue 7' })
+    expect(saved()).toMatchObject({ pendingIssues: [] })
+  })
+
+  it('issue apagada sai da lista de espera', async () => {
+    await mocks.models.project.create({ repo: 'o/app', enabled: true, entryColumnKey: 'todo', closedColumnKey: null, initialImportAt: new Date('2026-10-01'), since: new Date('2026-10-01'), etag: null, pendingIssues: [7] })
+    mocks.githubRequestFull.mockResolvedValue({ notModified: true })
+    mocks.githubRequest.mockRejectedValue(Object.assign(new Error('Gone'), { status: 410 }))
+    await syncGithubIssues()
+    expect(mocks.models.project.docs[0]).toMatchObject({ pendingIssues: [], lastSync: { ok: true } })
   })
 })
 
