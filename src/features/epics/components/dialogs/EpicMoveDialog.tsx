@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef } from "react"
+import { useState } from "react"
 import { Loader2 } from "lucide-react"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
@@ -19,9 +19,9 @@ interface EpicMoveDialogProps {
 export function EpicMoveDialog({ question, linking, onLinkAndMove, onMoveOnly, onCancel }: EpicMoveDialogProps) {
     const { byId } = useEpics()
     // Mantém o texto durante a animação de saída.
-    const last = useRef(question)
-    if (question) last.current = question
-    const shown = question ?? last.current
+    const [last, setLast] = useState(question)
+    if (question && question !== last) setLast(question)
+    const shown = question ?? last
     if (!shown) return null
     const { epic, outsiders, transfers } = shown
     const one = outsiders.length === 1

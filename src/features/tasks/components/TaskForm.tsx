@@ -15,7 +15,10 @@ import { SearchPicker } from "@/components/ui/search-picker"
 import type { BoardColumnView } from "../board"
 import { TASK_PRIORITIES, TASK_PRIORITY_LABELS, TASK_TYPES, TASK_TYPE_LABELS, type TaskPriority, type TaskType } from "../constants"
 import { taskFormSchema, type TaskFormValues } from "../schemas"
-import type { ProjectRef, TaskDetailDto } from "../types"
+import type { ProjectRef, TaskDetailDto, TaskDto } from "../types"
+import { useEpics } from "@/features/epics/components/EpicsProvider"
+import { DependenciesField, type KnownBlocker } from "@/features/epics/components/fields/DependenciesField"
+import { EpicPicker } from "@/features/epics/components/fields/EpicPicker"
 import { GithubRepoLabel } from "@/features/github/components/shared"
 import { repoLabelOption, useRepoIndex } from "@/features/github/components/RepoIndexProvider"
 import { useOwnerRepoRecents } from "@/features/repository-recency/hooks"
@@ -31,6 +34,12 @@ interface TaskFormProps {
     columns: readonly BoardColumnView[]
     /** Coluna inicial da nova tarefa. */
     defaultColumnKey?: string
+    /** Épico inicial da nova tarefa. */
+    defaultEpicId?: string | null
+    /** Tarefas que podem ser escolhidas como dependência. */
+    tasks?: readonly TaskDto[]
+    /** Dependências atuais da tarefa em edição (ausente = ainda carregando: o campo não aparece nem é enviado). */
+    blockers?: readonly KnownBlocker[]
     submitting: boolean
     /** Anexos em envio: salvar agora perderia a mídia colada na descrição. */
     uploading?: boolean
@@ -46,7 +55,9 @@ type TypeOption = { value: string; label: string }
 const typeOptions: TypeOption[] = [{ value: "", label: "Sem tipo" }, ...TASK_TYPES.map((type) => ({ value: type, label: TASK_TYPE_LABELS[type] }))]
 const priorityOptions: TypeOption[] = TASK_PRIORITIES.map((priority) => ({ value: priority, label: TASK_PRIORITY_LABELS[priority] }))
 
-const emptyValues = (projectId: string, columnKey: string): TaskFormValues => ({
+const NO_TASKS: readonly TaskDto[] = []
+
+const emptyValues = (projectId: string, columnKey: string, epicId: string | null = null): TaskFormValues => ({
     title: "",
     projectId,
     columnId: columnKey,
@@ -54,6 +65,8 @@ const emptyValues = (projectId: string, columnKey: string): TaskFormValues => ({
     taskType: null,
     priority: "medium",
     pluginTarget: null,
+    epicId,
+    blockers: [],
 })
 
 /**
@@ -61,11 +74,16 @@ const emptyValues = (projectId: string, columnKey: string): TaskFormValues => ({
  * pré-visualização e metadados (repositório, coluna, tipo e prioridade) em autocomplete com chips.
  * Sem o campo de especificação técnica.
  */
-export function TaskForm({ mode, task, projects, columns, defaultColumnKey, submitting, uploading = false, onSubmit, onCancel, attachments, uploads }: TaskFormProps) {
+export function TaskForm({ mode, task, projects, columns, defaultColumnKey, defaultEpicId = null, tasks = NO_TASKS, blockers, submitting, uploading = false, onSubmit, onCancel, attachments, uploads }: TaskFormProps) {
+    const { epics, byId: epicById } = useEpics()
+    const initialEpic = defaultEpicId ? epicById.get(defaultEpicId) : undefined
+    const initialProjectId = initialEpic?.projectId ?? projects[0]?.id ?? ""
+    const initialColumnKey = initialEpic?.columnKey ?? defaultColumnKey ?? columns[0]?.key ?? ""
+    const isRoot = task?.kind === "epic"
     const form = useForm<TaskFormValues>({
         resolver: zodResolver(taskFormSchema),
         mode: "onChange",
-        defaultValues: emptyValues(projects[0]?.id ?? "", defaultColumnKey ?? columns[0]?.key ?? ""),
+        defaultValues: emptyValues(initialProjectId, initialColumnKey, initialEpic?.id),
     })
 
     useEffect(() => {
@@ -79,14 +97,22 @@ export function TaskForm({ mode, task, projects, columns, defaultColumnKey, subm
                       taskType: task.taskType,
                       priority: task.priority,
                       pluginTarget: task.pluginTarget,
+                      epicId: task.epicId ?? null,
+                      blockers: blockers?.map((item) => item.key),
                   }
-                : emptyValues(projects[0]?.id ?? "", defaultColumnKey ?? columns[0]?.key ?? ""),
+                : emptyValues(initialProjectId, initialColumnKey, initialEpic?.id),
         )
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [task?.id, mode, projects, columns, defaultColumnKey])
+    }, [task?.id, mode, projects, columns, defaultColumnKey, initialEpic?.id])
+
+    // As dependências chegam por outra consulta: entram quando carregam, sem desfazer o que já foi escolhido.
+    const blockersReady = mode === "create" || blockers !== undefined
+    useEffect(() => {
+        if (mode === "edit" && blockers && form.getValues("blockers") === undefined) form.resetField("blockers", { defaultValue: blockers.map((item) => item.key) })
+    }, [mode, blockers, form])
 
     const errors = form.formState.errors
-    const [projectId, columnId, taskType, priority] = useWatch({ control: form.control, name: ["projectId", "columnId", "taskType", "priority"] })
+    const [projectId, columnId, taskType, priority, epicId] = useWatch({ control: form.control, name: ["projectId", "columnId", "taskType", "priority", "epicId"] })
     const project = useMemo(() => projects.find((item) => item.id === projectId) ?? null, [projects, projectId])
     const column = useMemo(() => columns.find((item) => item.key === columnId) ?? null, [columns, columnId])
     const repoIndex = useRepoIndex()
@@ -158,14 +184,15 @@ export function TaskForm({ mode, task, projects, columns, defaultColumnKey, subm
                     <Controller
                         control={form.control}
                         name="columnId"
-                        render={({ field }) => (
+                        render={() => (
                             <SearchPicker
-                                trigger={<FieldTrigger id="task-column" placeholder="Escolha a coluna" invalid={Boolean(errors.columnId)} value={column ? <ColumnBadge column={column} /> : undefined} />}
+                                disabled={isRoot}
+                                trigger={<FieldTrigger id="task-column" placeholder="Escolha a coluna" disabled={isRoot} title={isRoot ? "A tarefa principal acompanha o épico" : undefined} invalid={Boolean(errors.columnId)} value={column ? <ColumnBadge column={column} /> : undefined} />}
                                 items={columns}
                                 getKey={(item) => item.key}
                                 searchKeys={["label"]}
                                 renderItem={(item) => <ColumnBadge column={item} />}
-                                onPick={(item) => field.onChange(item.key)}
+                                onPick={(item) => form.setValue("columnId", item.key, { shouldDirty: true, shouldValidate: true })}
                                 matchTriggerWidth
                                 searchLabel="Buscar coluna"
                                 listLabel="Colunas"
@@ -224,6 +251,39 @@ export function TaskForm({ mode, task, projects, columns, defaultColumnKey, subm
                         )}
                     />
                 </Field>
+
+                {!isRoot && (
+                    <Field id="task-epic" label="Épico" error={errors.epicId?.message}>
+                        <Controller
+                            control={form.control}
+                            name="epicId"
+                            render={({ field }) => (
+                                <EpicPicker
+                                    id="task-epic"
+                                    epics={epics}
+                                    value={field.value ?? null}
+                                    invalid={Boolean(errors.epicId)}
+                                    onChange={(next) => {
+                                        field.onChange(next)
+                                        // Na criação, a tarefa nasce na coluna do épico, salvo escolha própria.
+                                        const target = next ? epicById.get(next)?.columnKey : null
+                                        if (mode === "create" && target && !form.getFieldState("columnId").isDirty) form.setValue("columnId", target, { shouldValidate: true })
+                                    }}
+                                />
+                            )}
+                        />
+                    </Field>
+                )}
+
+                {blockersReady && (
+                    <Field id="task-blockers" label="Depende de" error={errors.blockers?.message}>
+                        <Controller
+                            control={form.control}
+                            name="blockers"
+                            render={({ field }) => <DependenciesField id="task-blockers" value={field.value ?? []} onChange={field.onChange} tasks={tasks} known={blockers} taskId={task?.id} epicId={epicId} />}
+                        />
+                    </Field>
+                )}
             </div>
 
             {taskType === "plugin" && <TaskPluginTargetFields control={form.control} errors={errors} />}

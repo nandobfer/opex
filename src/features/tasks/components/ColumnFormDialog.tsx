@@ -1,22 +1,22 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect } from "react"
 import { motion } from "framer-motion"
 import { Controller, useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { Loader2, Search } from "lucide-react"
+import { Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Field } from "@/components/ui/field"
 import { FORM_GRID } from "@/components/ui/form-grid"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { cn } from "@/lib/utils"
 import { DEFAULT_COLUMN_COLOR, normalizeColor } from "@/lib/colors"
 import { ColorPaletteField } from "@/features/color-palette/components/ColorPaletteField"
-import { COLUMN_ICON_KEYS, type TaskColumnDto } from "../board"
+import type { TaskColumnDto } from "../board"
 import { columnInputSchema, type ColumnInput } from "../schemas"
-import { COLUMN_ICONS, ColumnIconView } from "./column-icons"
+import { ColumnIconField } from "./ColumnIconField"
+import { ColumnIconView } from "./column-icons"
 
 interface ColumnFormDialogProps {
     open: boolean
@@ -29,39 +29,25 @@ interface ColumnFormDialogProps {
 
 const EMPTY: ColumnInput = { name: "", color: DEFAULT_COLUMN_COLOR, icon: "star", description: "", wipLimit: null }
 
-const normalize = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
-
 /** Criar/editar coluna do quadro: nome, cor, ícone, descrição e limite (WIP). */
 export function ColumnFormDialog({ open, column, submitting, onSubmit, onClose }: ColumnFormDialogProps) {
     const form = useForm<ColumnInput>({ resolver: zodResolver(columnInputSchema), mode: "onChange", defaultValues: EMPTY })
-    const [iconSearch, setIconSearch] = useState("")
 
     useEffect(() => {
         if (!open) return
         form.reset(column ? { name: column.name, color: normalizeColor(column.color) ?? DEFAULT_COLUMN_COLOR, icon: column.icon, description: column.description ?? "", wipLimit: column.wipLimit } : EMPTY)
     }, [open, column, form])
 
-    const close = () => {
-        setIconSearch("")
-        onClose()
-    }
-
-    const icons = useMemo(() => {
-        const term = normalize(iconSearch.trim())
-        return COLUMN_ICON_KEYS.filter((key) => !term || normalize(COLUMN_ICONS[key].label).includes(term) || key.includes(term))
-    }, [iconSearch])
-
     const [color, icon, name] = useWatch({ control: form.control, name: ["color", "icon", "name"] })
     const errors = form.formState.errors
 
     return (
-        <Dialog open={open} onOpenChange={(next) => !next && !submitting && close()}>
+        <Dialog open={open} onOpenChange={(next) => !next && !submitting && onClose()}>
             <DialogContent className="sm:max-w-xl">
                 <form
                     className="space-y-5"
                     onSubmit={form.handleSubmit(async (values) => {
                         await onSubmit(values)
-                        setIconSearch("")
                     })}
                 >
                     <DialogHeader>
@@ -101,38 +87,8 @@ export function ColumnFormDialog({ open, column, submitting, onSubmit, onClose }
                     </Field>
 
                     <Field id="column-icon-search" label="Ícone">
-                        <div className="space-y-2">
-                            <div className="relative">
-                                <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground opacity-60" aria-hidden />
-                                <Input id="column-icon-search" placeholder="Buscar ícone..." value={iconSearch} onChange={(event) => setIconSearch(event.target.value)} className="h-9 pl-8" />
-                            </div>
-                            <Controller
-                                control={form.control}
-                                name="icon"
-                                render={({ field }) => (
-                                    <div role="radiogroup" aria-label="Ícone" className="grid max-h-[132px] grid-cols-8 gap-1 overflow-y-auto">
-                                        {icons.length === 0 && <p className="col-span-8 py-3 text-center text-xs text-muted-foreground">Nenhum ícone encontrado</p>}
-                                        {icons.map((key) => (
-                                            <button
-                                                key={key}
-                                                type="button"
-                                                role="radio"
-                                                aria-checked={field.value === key}
-                                                aria-label={COLUMN_ICONS[key].label}
-                                                title={COLUMN_ICONS[key].label}
-                                                onClick={() => field.onChange(key)}
-                                                className={cn(
-                                                    "flex h-9 items-center justify-center rounded-md border transition-colors hover:border-primary hover:text-primary",
-                                                    field.value === key ? "border-primary bg-primary/15 text-primary" : "text-muted-foreground",
-                                                )}
-                                            >
-                                                <ColumnIconView icon={key} className="h-4 w-4" />
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            />
-                        </div>
+                        {/* A busca recomeça vazia a cada abertura: o diálogo desmonta o conteúdo ao fechar. */}
+                        <Controller control={form.control} name="icon" render={({ field }) => <ColumnIconField id="column-icon-search" value={field.value} onChange={field.onChange} />} />
                     </Field>
 
                     <Field id="column-description" label="Descrição (opcional)" error={errors.description?.message}>
@@ -140,7 +96,7 @@ export function ColumnFormDialog({ open, column, submitting, onSubmit, onClose }
                     </Field>
 
                     <DialogFooter>
-                        <Button type="button" variant="ghost" onClick={close} disabled={submitting}>
+                        <Button type="button" variant="ghost" onClick={onClose} disabled={submitting}>
                             Cancelar
                         </Button>
                         <Button type="submit" disabled={submitting || !form.formState.isValid}>
