@@ -40,20 +40,22 @@ na `main` sem repeti-la, com dois jobs encadeados.
 - A tag é o SHA completo do commit (`opex:<sha>`), o que torna cada imagem imutável e permite
   rollback por tag.
 - A imagem é salva com `docker save | gzip -9` e acompanhada do arquivo `opex-image.tar.gz.sha256`.
-- **O build de produção usa Webpack** (`"build": "next build --webpack"` no `package.json`, o mesmo
-  script do `Dockerfile`, do `Build image` e da prévia). Com o Turbopack, a compilação no runner
-  (4 vCPU / 16 GB) crescia muito mais rápido que o código — 64 s (06/11/2026) → 85 s (21/11) → 2,6 min →
-  4,5 min (28/11) com ~40% a mais de código — e o pico de memória já tinha estourado a RAM (OPE-207); no
-  Zaturno a medição foi Webpack 334 s / ~6,8 GB contra Turbopack 783 s / ~25 GB. O `next dev` segue com
-  Turbopack. Para voltar, basta tirar o `--webpack` do script.
-- Histórico (Turbopack): a versão do `next` é fixada
-  exatamente no `package.json` (hoje `16.4.5`): o `16.1.4` derrubava o build com o panic interno
-  do Turbopack `Dependency tracking is disabled so invalidation is not allowed`
-  ([vercel/next.js#85496](https://github.com/vercel/next.js/issues/85496)) na geração das rotas —
-  os testes passavam e só o job `Build image` falhava, de forma determinística. Se o panic voltar
-  numa versão fixada, o caminho de contenção é `next build --webpack` (o defeito é exclusivo do
-  Turbopack; a flag existe no Next 16) e, para achar o gatilho, `next build --debug-build-paths`
-  com um recorte de rotas.
+- **O build de produção usa Turbopack** (`"build": "next build"` no `package.json`, o mesmo script do `Dockerfile`, do
+  `Build image` e da prévia) e **exige Next 16.5 ou mais novo**. Na 16.4.5 a compilação passava dos 16 GB do runner e o
+  build era morto (`cannot allocate memory`, OPE-207), por isso ele usou Webpack de 28/11 a 23/12/2026. Medição de
+  23/12/2026 no runner (memória da máquina inteira): 16.5.3 com Turbopack, ~163 s e 10,3 a 10,6 GB; 16.4.5 com Webpack,
+  ~370 s e 7,8 a 8,6 GB. A memória do Turbopack é nativa e não respeita `NODE_OPTIONS=--max-old-space-size`. Se o build
+  voltar a ser morto, meça antes de trocar; a alternativa é `next build --webpack`, que exige os `import()` do
+  `src/instrumentation.ts` dentro de `if (process.env.NEXT_RUNTIME === "nodejs")` e nenhum `createRequire` importado de
+  `node:module`.
+- **Leitura do disco com caminho dinâmico** leva `/* turbopackIgnore: true */` (ex.: `opex-agent/server/app-docs.ts`): sem
+  ele o Turbopack avisa "Dynamic filesystem access causes tracing of the whole project" e copia o repositório inteiro para
+  o standalone. A pasta lida precisa então ir para a imagem pelo `Dockerfile`, como a `aicontext/`.
+- **Versão do Next:** exata no `package.json`. O Dependabot (`.github/dependabot.yml`) abre um Pull Request quando sai uma
+  estável nova; o merge é manual, depois dos testes. Na `16.1.4` o Turbopack derrubava o build com o panic `Dependency
+  tracking is disabled so invalidation is not allowed` ([vercel/next.js#85496](https://github.com/vercel/next.js/issues/85496)):
+  os testes passavam e só o `Build image` falhava. Para achar o gatilho de um caso assim, use
+  `next build --debug-build-paths` com um recorte de rotas.
 - **Prévia por GitHub Action (`.github/workflows/preview.yml`):** os testes (`vitest`, 4 shards,
   `fail-fast`) e o build da imagem (`preview`, "Build e artefato") são jobs **paralelos**. O artefato
   `preview-<tentativa>` sai do job de build, mas o `scripts/preview-github.ts` só o baixa quando o run

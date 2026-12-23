@@ -6,11 +6,12 @@ import { OpexToolError } from "./tools/define"
 /**
  * Leitura da documentação do app (`aicontext/**.md`) para o Agente Opex. Só arquivos `.md` dentro
  * da pasta (o caminho real é conferido: symlink para fora é recusado). Na imagem Docker a pasta é
- * copiada para `/app/aicontext` (Dockerfile, estágio runner).
+ * copiada para `/app/aicontext` (Dockerfile, estágio runner), por isso o rastreamento do build é ignorado aqui: sem o
+ * `turbopackIgnore`, o caminho dinâmico levaria o projeto inteiro para o standalone.
  */
 
 export function appDocsRoot(): string {
-    return path.join(process.cwd(), APP_DOCS_DIR)
+    return path.join(/* turbopackIgnore: true */ process.cwd(), APP_DOCS_DIR)
 }
 
 const UNAVAILABLE = "Documentação do app indisponível nesta instalação (pasta aicontext/ ausente)."
@@ -51,12 +52,12 @@ export async function readAppDoc(input: string): Promise<AppDocFile> {
     const root = await realRoot()
     let real: string
     try {
-        real = await fs.realpath(path.join(root, relative))
+        real = await fs.realpath(path.join(/* turbopackIgnore: true */ root, relative))
     } catch {
         throw new OpexToolError(`Documento não encontrado: ${relative}. Veja os disponíveis com list_app_docs.`)
     }
     if (!inside(root, real)) throw new OpexToolError(`Caminho fora da documentação do app: ${relative}`)
-    return { path: relative, content: await fs.readFile(real, "utf8") }
+    return { path: relative, content: await fs.readFile(/* turbopackIgnore: true */ real, "utf8") }
 }
 
 /** Todos os documentos (para busca). */
