@@ -53,6 +53,12 @@ describe('listWorkbenchesInProgress', () => {
     expect(item).toMatchObject({ taskCode: 'OPX-1', stage: 'plan_review', runState: 'idle', running: false, waitingFor: 'Aguardando revisão do plano' })
   })
 
+  it('pergunta do refinamento aparece como resposta pendente, como na Central', async () => {
+    await workbench({ stage: 'refining', runState: 'idle', refinementPending: { forms: 1, permissions: 0 } })
+    const [item] = await listWorkbenchesInProgress()
+    expect(item).toMatchObject({ running: false, waitingFor: 'Aguardando você responder uma pergunta' })
+  })
+
   it('mesa executando com turno vivo sai como trabalho em andamento (sem motivo)', async () => {
     const id = await workbench({ stage: 'implementing', runState: 'running' })
     mocks.active.add(id)

@@ -101,6 +101,14 @@ export function deliveryStateOf(node: StateInput): DeliveryState {
     return { id: "available", label: "Disponível", tone: "available", action: "start", ...none }
 }
 
+/** Estado de qualquer nó. A externa não se inicia por este épico: sem mesa nem bloqueio, só está em aberto. */
+export function nodeStateOf(node: GraphNodeDto): DeliveryState {
+    const state = deliveryStateOf(node)
+    if (node.kind !== "external") return state
+    if (node.delivered) return { ...state, id: "delivered", label: "Entregue", tone: "done", action: "view-delivery", warning: null }
+    return state.id === "available" ? { ...state, label: node.key.startsWith("deleted:") ? "Excluída" : "Em aberto", tone: "muted", action: "view-dependencies" } : state
+}
+
 /** Terminou para o épico: concluída, cancelada ou arquivada. */
 export const isFinished = (node: Pick<GraphNodeDto, "concluded" | "cancelled" | "archived">) => node.concluded || node.cancelled || node.archived
 

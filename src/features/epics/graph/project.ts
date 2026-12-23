@@ -1,4 +1,4 @@
-import { deliveryStateOf } from "./delivery-state"
+import { nodeStateOf } from "./delivery-state"
 import { relationId } from "./relations"
 import type { GraphEdgeDto, GraphNodeDto, MiniGraphDto } from "./types"
 
@@ -43,7 +43,7 @@ export function projectEdges(rootKey: string, nodes: readonly Pick<GraphNodeDto,
 /** Grafo mínimo para a miniatura da galeria (sem títulos nem detalhes). */
 export function miniGraph(nodes: readonly GraphNodeDto[], edges: readonly GraphEdgeDto[]): MiniGraphDto {
     return {
-        nodes: nodes.map((node) => ({ key: node.key, kind: node.kind, tone: node.kind === "epic" ? "muted" : deliveryStateOf(node).tone })),
+        nodes: nodes.map((node) => ({ key: node.key, kind: node.kind, tone: node.kind === "epic" ? "muted" : nodeStateOf(node).tone })),
         edges: edges.map(({ source, target }) => ({ source, target })),
     }
 }
