@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/consumption', () => ({ recordAiConsumption: vi.fn(async () => {}) }))
 
-import { BACKGROUND_POLL_MS, runAgentTurn, type TurnEvent } from '@/lib/ai/opencode-run'
+import { BACKGROUND_POLL_MS, runAgentTurn, steerAgentTurn, type TurnEvent, type TurnHooks } from '@/lib/ai/opencode-run'
 import type { OpencodeClient } from '@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client'
 
 const ev = (type: string, data: Record<string, unknown> = {}) => ({ type, data: { sessionID: 's1', ...data } })
@@ -93,7 +93,7 @@ const synthetic = (created: number) => ({ id: `y${created}`, type: 'synthetic', 
 
 const base = (signal = new AbortController().signal, timeoutMs = 60_000, extra: { attach?: boolean; startedAt?: number } = {}) => ({ id: 'r1', sessionId: 's1', stage: 'Planejando', title: 'Planejando', agent: { agent: 'plan', model: null, variant: null }, text: 'Planeje', timeoutMs, signal, ...extra })
 
-function start(fake: ReturnType<typeof fakeClient>, request = base(), extra: { onSegment?: () => void } = {}) {
+function start(fake: ReturnType<typeof fakeClient>, request = base(), extra: Pick<TurnHooks, 'onSegment' | 'onAccepted' | 'onInboxDelivered'> = {}) {
   const published: TurnEvent[] = []
   const pieces: string[] = []
   let done = false
@@ -358,5 +358,46 @@ describe('turno com trabalho em segundo plano', () => {
     const result = await turn.promise
     expect(result).toMatchObject({ outcome: 'succeeded', text: 'Texto' })
     expect(turn.published.some((event) => event.type === 'notice' && event.level === 'warn')).toBe(true)
+  })
+})
+
+describe('mensagem no meio da execução (OPE-280)', () => {
+  it('avisa quando o prompt foi aceito e quando a mensagem foi entregue, com o id do envio', async () => {
+    const fake = fakeClient()
+    const onAccepted = vi.fn()
+    const onInboxDelivered = vi.fn()
+    const turn = start(fake, base(), { onAccepted, onInboxDelivered })
+    await fake.push()
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(await steerAgentTurn('r1', 'mais isto', [], 'msg_1')).toBe(true)
+    expect(fake.raw.session.prompt).toHaveBeenLastCalledWith({ sessionID: 's1', text: 'mais isto', delivery: 'steer', id: 'msg_1' })
+    await fake.push(ev('session.inbox.delivered', { inboxID: 'msg_1' }), ev('session.execution.succeeded'))
+    expect(onInboxDelivered).toHaveBeenCalledWith('msg_1')
+    expect(await turn.promise).toMatchObject({ outcome: 'succeeded' })
+  })
+
+  it('o turno não fecha com um envio a caminho; depois dele, recusa mensagens', async () => {
+    const fake = fakeClient()
+    const turn = start(fake)
+    await fake.push()
+    let arrive: () => void = () => {}
+    fake.raw.session.prompt.mockImplementationOnce(() => new Promise<void>((resolve) => (arrive = resolve)))
+    const sending = steerAgentTurn('r1', 'no fim', [], 'msg_1')
+    await fake.push(ev('session.execution.succeeded'))
+    expect(turn.isDone()).toBe(false)
+    arrive()
+    await sending
+    expect(await turn.promise).toMatchObject({ outcome: 'succeeded' })
+    expect(await steerAgentTurn('r1', 'tarde')).toBe(false)
+  })
+
+  it('sem o id, o envio das mesas continua igual', async () => {
+    const fake = fakeClient()
+    const turn = start(fake)
+    await fake.push()
+    await steerAgentTurn('r1', 'olá')
+    expect(fake.raw.session.prompt).toHaveBeenLastCalledWith({ sessionID: 's1', text: 'olá', delivery: 'steer' })
+    await fake.push(ev('session.execution.succeeded'))
+    await turn.promise
   })
 })

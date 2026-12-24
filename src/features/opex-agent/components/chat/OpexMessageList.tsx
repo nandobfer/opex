@@ -4,26 +4,12 @@ import { useEffect, useLayoutEffect } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { ArrowDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { OpexLiveMessage, OpexMessageDto } from "../../types"
+import { chatItemKey, type ChatItem } from "../../chat-items"
 import { VirtualStack } from "@/components/list/VirtualStack"
 import { useStickToBottom } from "@/hooks/useStickToBottom"
 import { AssistantMessage, UserMessage } from "./OpexMessageItem"
 import { useOpexScope } from "../OpexScopeProvider"
 import { backgroundLabel } from "@/features/agentic/background-label"
-
-export type ChatItem = { kind: "message"; message: OpexMessageDto } | { kind: "live"; live: OpexLiveMessage; streaming: boolean }
-
-/** Junta as mensagens gravadas e a resposta ao vivo (ou a recém-terminada, até a gravada chegar). */
-export function buildChatItems(messages: readonly OpexMessageDto[], live: OpexLiveMessage | null, settled: OpexLiveMessage | null): ChatItem[] {
-    const items: ChatItem[] = messages.map((message) => ({ kind: "message", message }))
-    const known = new Set(messages.map((message) => message.id))
-    if (live && !known.has(live.id)) items.push({ kind: "live", live, streaming: true })
-    else if (!live && settled && !known.has(settled.id)) items.push({ kind: "live", live: settled, streaming: false })
-    return items
-}
-
-/** A resposta ao vivo e a gravada têm o mesmo id: a troca não remonta nem reanima o balão. */
-export const chatItemKey = (item: ChatItem): string => (item.kind === "live" ? item.live.id : item.message.id)
 
 interface OpexMessageListProps {
     items: ChatItem[]

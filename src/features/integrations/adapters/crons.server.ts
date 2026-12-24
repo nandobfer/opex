@@ -98,6 +98,8 @@ export const OPEX_SCHEDULER_TICK_HOOKS = [
     { failureMessage: "[scheduler] Falha nos jobs do Agente Opex", run: async (now: Date) => (await import("@/features/opex-agent/server/jobs")).runDueOpexJobs(now) },
     // Agente Opex: observações de evento vencidas e entregas pendentes (OPE-194) — só lê as observações.
     { failureMessage: "[scheduler] Falha nas observações do Agente Opex", run: async (now: Date) => (await import("@/features/opex-agent/server/watches")).runDueOpexWatches(now) },
+    // Agentes Opex e Maddox: mensagens enviadas durante a execução que ficaram sem turno (OPE-280) — só lê as pendentes.
+    { failureMessage: "[scheduler] Falha ao retomar as mensagens pendentes dos chats dos agentes", run: async (now: Date) => (await import("@/features/opex-agent/server/steer")).recoverPendingSteers(now) },
     // Builder Machine: confere/reabre o túnel do PC (só com a integração ativa). Ver aicontext/modules/builder-machine.md.
     { failureMessage: "[scheduler] Falha ao conferir o túnel da Builder Machine", run: async (now: Date) => (await import("@/features/local-docker/server/health")).runLocalDockerHealth(now) },
     // Ambientes: retoma deploys interrompidos e reabre os repasses das portas no PC quando o túnel volta. Ver aicontext/modules/environments.md.

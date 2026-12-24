@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('ai', () => ({
   isLoopFinished: () => () => false,
+  experimental_createSteering: () => ({ steer: async () => true }),
   dynamicTool: (def: unknown) => def,
   streamText: (options: unknown) => {
     mocks.streamText(options)
@@ -537,16 +538,21 @@ describe('runner do Agente Opex', () => {
     expect(messages().docs).toHaveLength(0)
   })
 
-  it('sessão respondendo recusa outra mensagem (409)', async () => {
+  it('OPE-280: mensagem com o agente respondendo é aceita e, se o turno acaba sem recebê-la, abre o turno seguinte uma vez só', async () => {
     const sessionId = await newSession()
     let release: () => void = () => {}
     // Turno que só termina quando liberado.
     mocks.gate = new Promise<void>((resolve) => (release = resolve))
     mocks.parts = [{ type: 'finish', finishReason: 'stop', totalUsage: {} }]
     await sendMessage(sessionId, { text: 'Primeira' }, 'local')
-    await expect(sendMessage(sessionId, { text: 'Segunda' }, 'local')).rejects.toMatchObject({ status: 409, code: 'OPEX_SESSION_BUSY' })
+    const second = await sendMessage(sessionId, { text: 'Segunda' }, 'local')
+    expect(second.steer).toMatchObject({ state: 'pending' })
     release()
+    await vi.waitFor(() => expect(messages().docs.filter((doc) => doc.role === 'assistant')).toHaveLength(2))
     await vi.waitFor(() => expect(isTurnActive(sessionId)).toBe(false))
+    await vi.waitFor(() => expect(mocks.refreshSessionTitle).toHaveBeenCalledTimes(2))
+    expect(mocks.streamText).toHaveBeenCalledTimes(2)
+    expect(messages().docs.find((doc) => String(doc._id) === second.id)).toMatchObject({ steer: { state: 'turn' } })
   })
 })
 
@@ -672,6 +678,8 @@ describe('prévia de plugin no turno do dono (OPE-172)', () => {
     mocks.responseMessages = [{ role: 'assistant', content: 'Ok.' }]
     await queueFollowUp(sessionId, { kind: 'confirmation', text: 'O usuário CONFIRMOU', previewPlugins: ['relogio'] })
     await vi.waitFor(() => expect(toolPreviews).toEqual([['relogio']]))
+    // O turno termina antes do próximo teste: senão ele chama o modelo no meio dele.
+    await vi.waitFor(() => expect(mocks.refreshSessionTitle).toHaveBeenCalled())
   })
 
   it('sem prévia na continuação, o catálogo é o da versão estável', async () => {
@@ -681,6 +689,8 @@ describe('prévia de plugin no turno do dono (OPE-172)', () => {
     mocks.responseMessages = [{ role: 'assistant', content: 'Ok.' }]
     await queueFollowUp(sessionId, { kind: 'confirmation', text: 'O usuário CONFIRMOU' })
     await vi.waitFor(() => expect(toolPreviews).toEqual([[]]))
+    // O turno termina antes do próximo teste: senão ele chama o modelo no meio dele.
+    await vi.waitFor(() => expect(mocks.refreshSessionTitle).toHaveBeenCalled())
   })
 })
 

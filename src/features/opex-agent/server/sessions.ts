@@ -7,7 +7,7 @@ import { OPEX_DEFAULT_TITLE, agentAuditEntity, agentSessionEvents } from "../con
 import { opexFileKind, opexFilePath } from "../files"
 import { normalizeOpexParts } from "../live-message"
 import type { OpexFileDto, OpexMessageDto, OpexSessionDetailDto, OpexSessionDto } from "../types"
-import { forgetSession, isTurnActive } from "./hub"
+import { forgetSession, isTurnActive, isTurnStarting } from "./hub"
 import { OWNER_SCOPE, agentOf, sessionFilterOf, type OpexServerScope } from "./scope"
 import { OpexJob, OpexMessage, OpexPendingAction, OpexSession, OpexWatch, type IOpexFileRef, type IOpexMessage, type IOpexSession } from "@/lib/db/models/Opex"
 import { OPEX_WATCH_ACTIVE_STATUSES, OPEX_WATCH_RETENTION_MS } from "../watches"
@@ -55,8 +55,16 @@ export function toMessageDto(doc: MessageDoc): OpexMessageDto {
         usage: doc.usage ?? null,
         durationMs: doc.durationMs ?? null,
         model: doc.model ?? null,
+        ...(doc.steer ? { steer: { turnId: doc.steer.turnId, state: doc.steer.state, error: doc.steer.error ?? null } } : {}),
+        ...(doc.clientId ? { clientId: doc.clientId } : {}),
         createdAt: new Date(doc.createdAt).toISOString(),
     }
+}
+
+/** Mensagens da conversa: a entregue no meio de uma resposta (OPE-280) já aparece dentro dela, no ponto do envio. */
+function toConversation(docs: readonly MessageDoc[]): OpexMessageDto[] {
+    const ids = new Set(docs.map((doc) => doc._id.toString()))
+    return docs.filter((doc) => doc.steer?.state !== "delivered" || !ids.has(doc.steer.turnId)).map(toMessageDto)
 }
 
 export function assertSessionId(id: string): void {
@@ -93,7 +101,8 @@ async function publishSessionDeleted(session: Pick<IOpexSession, "clientId" | "u
 async function reconcile(doc: SessionDoc): Promise<SessionDoc> {
     // No Maddox, "aguardando confirmação" também depende do turno vivo (o pedido está no OpenCode).
     const live = doc.status === "running" || (doc.agent === "maddox" && doc.status === "awaiting_confirmation")
-    if (!live || isTurnActive(doc._id.toString())) return doc
+    const id = doc._id.toString()
+    if (!live || isTurnActive(id) || isTurnStarting(id)) return doc
     const lastError = "A resposta foi interrompida (o servidor reiniciou durante o turno)."
     await OpexSession.updateOne({ _id: doc._id, status: doc.status }, { $set: { status: "error", lastError, pendingRequests: [] } })
     // Agente Maddox: a execução pode continuar no OpenCode sem ninguém acompanhando; interrompe lá também.
@@ -131,7 +140,7 @@ export async function listSessions(scope: OpexServerScope = OWNER_SCOPE): Promis
 export async function getSessionDetail(id: string, scope: OpexServerScope = OWNER_SCOPE): Promise<OpexSessionDetailDto> {
     const session = await loadSession(id, scope)
     const messages = await OpexMessage.find({ sessionId: session._id }).sort({ seq: 1 }).select({ modelMessages: 0 }).lean<MessageDoc[]>()
-    return { session: toSessionDto(session), messages: messages.map(toMessageDto) }
+    return { session: toSessionDto(session), messages: toConversation(messages) }
 }
 
 /**
@@ -144,7 +153,7 @@ export async function getSessionTranscript(id: string): Promise<OpexSessionDetai
     const session = await OpexSession.findById(id).lean<SessionDoc>()
     if (!session) throw new DomainError(404, "Conversa não encontrada (pode ter sido removida pela retenção)", "OPEX_SESSION_NOT_FOUND")
     const messages = await OpexMessage.find({ sessionId: session._id }).sort({ seq: 1 }).select({ modelMessages: 0 }).lean<MessageDoc[]>()
-    return { session: toSessionDto(session), messages: messages.map(toMessageDto), clientId: session.clientId ?? null }
+    return { session: toSessionDto(session), messages: toConversation(messages), clientId: session.clientId ?? null }
 }
 
 export async function createSession(actorId: string, scope: OpexServerScope = OWNER_SCOPE, extra?: Partial<Pick<IOpexSession, "modelOverride">>): Promise<OpexSessionDto> {

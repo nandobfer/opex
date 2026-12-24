@@ -37,6 +37,12 @@ export function moveDraft(drafts: ComposerDrafts, from: string, to: string): Com
     return setDraft(setDraft(drafts, from, ""), to, text)
 }
 
+/** Texto devolvido por um envio que falhou, antes do que foi digitado depois dele. */
+export function joinDrafts(returned: string, current: string): string {
+    if (!returned || current.trim() === returned.trim()) return current || returned
+    return (current.trim() ? `${returned}\n${current}` : returned).slice(0, OPEX_MESSAGE_MAX)
+}
+
 /** Mantém a "Nova sessão" e as sessões que ainda existem. */
 export function pruneDrafts(drafts: ComposerDrafts, sessions: readonly Pick<OpexSessionDto, "id">[]): ComposerDrafts {
     const known = new Set(sessions.map((session) => session.id))
@@ -59,6 +65,11 @@ export function readComposerDraft(tabsKey: string, id: string): string {
 
 export function saveComposerDraft(tabsKey: string, id: string, text: string) {
     update(tabsKey, (drafts) => setDraft(drafts, id, text))
+}
+
+/** Envio que falhou com o chat já desmontado: o texto volta para o rascunho da aba. */
+export function restoreComposerDraft(tabsKey: string, id: string, text: string) {
+    update(tabsKey, (drafts) => setDraft(drafts, id, joinDrafts(text, drafts[id] ?? "")))
 }
 
 export function moveComposerDraft(tabsKey: string, from: string, to: string) {

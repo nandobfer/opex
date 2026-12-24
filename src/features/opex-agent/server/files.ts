@@ -168,6 +168,11 @@ export async function claimOpexFiles(sessionId: string, messageId: Types.ObjectI
     return ids.map((id) => byId.get(id)!)
 }
 
+/** A mensagem não chegou a ser gravada: os arquivos voltam a pendentes, para irem no próximo envio. */
+export async function releaseOpexFiles(messageId: Types.ObjectId): Promise<void> {
+    await OpexFile.updateMany({ messageId }, { $set: { pending: true, messageId: null } })
+}
+
 /** Marcadores do histórico para os arquivos da mensagem. */
 export function fileMarkers(files: readonly IOpexFileRef[]): OpexFileMarker[] {
     return files.map((file) => ({ type: "opex-file", fileId: file.id, weight: opexFileWeight(opexFileKind(file.mediaType, file.name), file.size) }))

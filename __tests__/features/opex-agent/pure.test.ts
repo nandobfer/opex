@@ -9,7 +9,7 @@ import { closeTab, openTab, pruneTabs, OPEX_DRAFT_TAB } from '@/features/opex-ag
 import { composerDraftsKey, moveDraft, pruneDrafts, setDraft } from '@/features/opex-agent/hooks/useComposerDraft'
 import { buildAgentUiScope } from '@/features/opex-agent/components/OpexScopeProvider'
 import { reduceStream, splitLines } from '@/features/opex-agent/hooks/useOpexStream'
-import { buildChatItems } from '@/features/opex-agent/components/chat/OpexMessageList'
+import { buildChatItems } from '@/features/opex-agent/chat-items'
 import { searchSessions } from '@/features/opex-agent/components/OpexSessionsPanel'
 import { ignoresGlobalShortcut, isNewSessionShortcut, isOpexShortcut } from '@/features/opex-agent/constants'
 import { DEFAULT_OPEX_AGENT_SETTINGS, opexAgentSettingsSchema } from '@/features/opex-agent/schemas'

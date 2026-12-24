@@ -5,6 +5,7 @@ import type { OpexProviderId } from "../constants"
 import { modelFileKinds, type OpexFileKind } from "../files"
 import { planHistoryCut, stableHistory, type HistoryCut, type MemorySnapshotState, type StoredTurnRow } from "../history"
 import { resolveFileMarkers } from "./files"
+import { inModelHistory } from "./steer"
 import { nowContext } from "./tools/context"
 import { promptChanges, promptStateOf, type PromptState } from "./turn-metrics"
 
@@ -14,7 +15,7 @@ import { promptChanges, promptStateOf, type PromptState } from "./turn-metrics"
  */
 
 /** Tipos de arquivo que o modelo lê: no OpenCode Go e no Command Code vêm do catálogo (por modelo); nos demais, do provedor. */
-async function acceptedFileKinds(provider: OpexProviderId, model: string, signal?: AbortSignal): Promise<ReadonlySet<OpexFileKind> | undefined> {
+export async function acceptedFileKinds(provider: OpexProviderId, model: string, signal?: AbortSignal): Promise<ReadonlySet<OpexFileKind> | undefined> {
     if (provider === "opencode-go") {
         const { opencodeGoModelInputs } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/opencode-go")
         return modelFileKinds(await opencodeGoModelInputs(model, signal))
@@ -60,7 +61,7 @@ export interface TurnHistory {
     cut: HistoryCut | null
 }
 
-type StoredRow = Pick<IOpexMessage, "role" | "modelMessages" | "seq" | "model"> & { _id: Types.ObjectId; turnContext?: string | null }
+type StoredRow = Pick<IOpexMessage, "role" | "modelMessages" | "seq" | "model" | "steer"> & { _id: Types.ObjectId; turnContext?: string | null }
 
 /**
  * Histórico do turno com o prefixo estável (D9): nota de contexto gravada na mensagem do usuário do turno, corte com
@@ -68,7 +69,10 @@ type StoredRow = Pick<IOpexMessage, "role" | "modelMessages" | "seq" | "model"> 
  */
 export async function loadTurnHistory(sessionId: string, summary: string, provider: OpexProviderId, model: string, options: LoadHistoryOptions = {}): Promise<TurnHistory> {
     const id = new Types.ObjectId(sessionId)
-    const stored = await OpexMessage.find({ sessionId: id }).sort({ seq: 1 }).select({ role: 1, modelMessages: 1, seq: 1, model: 1, turnContext: 1 }).lean<StoredRow[]>()
+    const all = await OpexMessage.find({ sessionId: id }).sort({ seq: 1 }).select({ role: 1, modelMessages: 1, seq: 1, model: 1, turnContext: 1, steer: 1 }).lean<StoredRow[]>()
+    // Mensagens enviadas durante a execução (OPE-280): as que esperam ficam de fora e as entregues já vêm na resposta que as recebeu.
+    const replyIds = new Set(all.filter((item) => item.role === "assistant").map((item) => item._id.toString()))
+    const stored = all.filter((item) => inModelHistory(item, replyIds))
     const rows: StoredTurnRow[] = stored.map((item) => ({ role: item.role, seq: item.seq, model: item.model ?? null, turnContext: item.turnContext ?? null, modelMessages: parseModelMessages(item.modelMessages) }))
     const last = stored.findLastIndex((item) => item.role === "user")
     if (options.turnContext !== false && last >= 0 && !stored[last]!.turnContext) {

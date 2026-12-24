@@ -1,0 +1,368 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/features/engramind/server/instance', async () => (await import('../../helpers/engramind-instance')).instanceMock())
+import { memoryModel, type Doc } from '../../helpers/memory-model'
+import type { TurnHooks, TurnRequest } from '@/lib/ai/opencode-run'
+
+/** OPE-280: mensagem enviada com o Agente Maddox trabalhando, pela caixa de entrada (steer) do OpenCode. */
+
+type Outcome = { outcome: 'succeeded' | 'failed' | 'interrupted'; message?: string; failure?: 'model'; limited?: boolean }
+type Scenario = (hooks: TurnHooks, request: TurnRequest) => Promise<Outcome>
+interface InboxCall {
+  text: string
+  files: readonly { uri: string }[]
+  id: string
+}
+
+const mocks = vi.hoisted(() => ({
+  scenario: null as unknown,
+  requests: [] as unknown[],
+  /** O que cada envio de steer faz (`true` = aceito pelo OpenCode). */
+  steer: null as null | (() => Promise<boolean>),
+  steered: [] as unknown[],
+  /** Itens da caixa de entrada e mensagens da sessão do OpenCode. */
+  inbox: new Set<string>(),
+  sessionMessages: new Set<string>(),
+  offline: false,
+  active: {} as Record<string, unknown>,
+  interrupt: vi.fn(async () => {}),
+  gate: null as null | Promise<void>,
+  refreshTitle: vi.fn(async () => {}),
+}))
+
+vi.mock('@/lib/ai/opencode-run', () => ({
+  runAgentTurn: async (_client: unknown, request: TurnRequest, hooks: TurnHooks) => {
+    mocks.requests.push(request)
+    const result = await (mocks.scenario as Scenario)(hooks, request)
+    return { text: '', message: null, costUsd: 0, durationMs: 5, ...result }
+  },
+  steerAgentTurn: async (_id: string, text: string, files: readonly { uri: string }[], id: string) => {
+    mocks.steered.push({ text, files, id })
+    const accepted = mocks.steer ? await mocks.steer() : true
+    if (accepted) mocks.inbox.add(id)
+    return accepted
+  },
+}))
+const notFound = (tag: string) => Object.assign(new Error(tag), { _tag: tag })
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({
+  getOpencodeClient: async () => ({
+    permission: { reply: async () => {} },
+    session: {
+      active: async () => mocks.active,
+      interrupt: mocks.interrupt,
+      inbox: {
+        cancel: async ({ inboxID }: { inboxID: string }) => {
+          if (mocks.offline) throw new Error('sem conexão')
+          if (!mocks.inbox.delete(inboxID)) throw notFound('SessionInboxNotFoundError')
+        },
+        list: async () => {
+          if (mocks.offline) throw new Error('sem conexão')
+          return [...mocks.inbox].map((id) => ({ id }))
+        },
+      },
+      message: {
+        get: async ({ messageID }: { messageID: string }) => {
+          if (!mocks.sessionMessages.has(messageID)) throw notFound('MessageNotFoundError')
+          return { id: messageID }
+        },
+      },
+    },
+  }),
+}))
+vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ opexPublicUrl: 'http://opex:3100' }) }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/catalog', () => ({ listAiModels: async () => [{ id: 'anthropic/claude', name: 'Claude', variants: [] }, { id: 'openai/gpt', name: 'GPT', variants: [] }] }))
+vi.mock('@/lib/db', () => ({ dbConnect: async () => {}, recordAudit: async () => {}, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', EXECUTAR: 'EXECUTAR', ABORTAR: 'ABORTAR' } }))
+vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: async () => {}, publishToChannels: async () => {} }))
+vi.mock('@/lib/storage/s3', () => ({ getFileObject: async () => ({ body: new Blob(['png']).stream() }), getUploadUrl: vi.fn(), headFile: vi.fn(), copyFile: vi.fn(), deleteFile: vi.fn(), storageErrorInfo: () => ({ kind: 'unavailable' }) }))
+
+function opexModel() {
+  const model = memoryModel()
+  const base = model.findOneAndUpdate
+  return Object.assign(model, {
+    createIndexes: async () => {},
+    findOneAndUpdate: (filter: Doc, update: Doc, options?: { new?: boolean }) => ({
+      lean: async () => {
+        const [found] = (await model.find(filter).lean()) as Doc[]
+        if (!found) return null
+        const before = { ...found }
+        const after = await base(filter, update).lean()
+        return options?.new === false ? before : after
+      },
+    }),
+    findByIdAndUpdate: (id: string, update: Doc) => base({ _id: id }, update),
+    updateMany: async (filter: Doc, update: Doc) => {
+      const found = (await model.find(filter).lean()) as Doc[]
+      for (const doc of found) await model.updateOne({ _id: doc._id }, update)
+      return { modifiedCount: found.length }
+    },
+  })
+}
+const store = vi.hoisted(() => ({ sessions: null as unknown, messages: null as unknown, files: null as unknown }))
+vi.mock('@/lib/db/models/Opex', () => {
+  store.sessions = opexModel()
+  store.messages = opexModel()
+  store.files = opexModel()
+  return { OpexSession: store.sessions, OpexMessage: store.messages, OpexPendingAction: opexModel(), OpexFile: store.files, OpexJob: opexModel() }
+})
+vi.mock('@/features/auth/server/context', () => ({ clientActorFor: vi.fn() }))
+vi.mock('@/features/maddox-agent/server/settings', () => ({
+  loadMaddoxSettings: async () => ({
+    settings: {
+      enabled: true,
+      color: null,
+      main: { model: 'anthropic/claude', variant: null, fallbacks: [{ model: 'openai/gpt', variant: null }] },
+      title: { model: null, variant: null },
+      instructions: 'Seja o Maddox',
+      titleInstructions: 'Título',
+      disabledTools: [],
+      confirmationOverrides: {},
+      files: { maxPerMessage: 5, maxSizeMb: 10 },
+      mcpBaseUrl: 'http://opex.local',
+    },
+    isDefault: false,
+    updatedAt: null,
+  }),
+  maddoxAvailability: async () => ({ available: true, reason: null }),
+}))
+vi.mock('@/features/maddox-agent/server/opencode-session', () => ({
+  ensureMaddoxMcp: async () => ((await mocks.gate), { ok: true, error: null }),
+  maddoxDirectory: async () => '/home/dono',
+  createOpencodeSession: async () => 'ses_oc',
+  applySessionSetup: async () => {},
+  opencodeSessionExists: async () => true,
+  removeOpencodeSession: async () => {},
+  interruptOpencodeSession: async () => {},
+}))
+vi.mock('@/features/maddox-agent/server/scope-tools', () => ({ maddoxPermissionsFor: async () => [] }))
+vi.mock('@/features/maddox-agent/server/client-config', () => ({ assertClientMaddoxEnabled: vi.fn(async () => ({ enabled: true, disabledTools: [] })) }))
+vi.mock('@/features/opex-agent/server/titler', () => ({ refreshSessionTitleWith: mocks.refreshTitle }))
+vi.mock('@/features/ai/server/agent-memory-context', async () => (await import('../../helpers/memory-context')).memoryContextModule({ 'agentes/maddox/global': ['Memória global'] }))
+vi.mock('@/features/ai/server/self-memory/settings', async () => (await import('../../helpers/memory-context')).selfMemorySettingsModule())
+vi.mock('@/features/opex-agent/server/tools/registry', () => ({ findOpexTool: () => undefined }))
+vi.mock('@/features/opex-agent/server/client-tools/registry', () => ({ findOpexClientServerTool: () => undefined }))
+
+import { interruptMaddoxSession, sendMaddoxMessage } from '@/features/maddox-agent/server/runner'
+import { decideMaddoxPermission } from '@/features/maddox-agent/server/requests'
+import { MADDOX_OWNER_SCOPE } from '@/features/maddox-agent/server/sessions'
+import { isTurnActive } from '@/features/opex-agent/server/hub'
+import { recoverPendingSteers } from '@/features/opex-agent/server/steer'
+
+type Model = ReturnType<typeof opexModel>
+const sessions = () => store.sessions as Model
+const messages = () => store.messages as Model
+const steered = () => mocks.steered as InboxCall[]
+const requests = () => mocks.requests as TurnRequest[]
+const send = (sessionId: string, text: string, extra: { fileIds?: string[] } = {}) => sendMaddoxMessage(sessionId, { text, ...extra }, 'local', MADDOX_OWNER_SCOPE)
+const steerOf = (id: string) => messages().docs.find((doc) => String(doc._id) === id)?.steer as { state: string; inboxId?: string | null } | undefined
+const replies = () => messages().docs.filter((doc) => doc.role === 'assistant')
+const idle = (sessionId: string, count = 1) =>
+  vi.waitFor(() => {
+    expect(replies()).toHaveLength(count)
+    expect(isTurnActive(sessionId)).toBe(false)
+  }, 10_000)
+/** O OpenCode entrega ao modelo o que está na caixa de entrada. */
+const deliverAll = async (hooks: TurnHooks) => {
+  for (const id of [...mocks.inbox]) {
+    mocks.inbox.delete(id)
+    mocks.sessionMessages.add(id)
+    await hooks.onInboxDelivered?.(id)
+  }
+}
+const deferred = () => {
+  let resolve: () => void = () => {}
+  const promise = new Promise<void>((done) => (resolve = done))
+  return { promise, resolve }
+}
+
+async function newSession(extra: Doc = {}): Promise<string> {
+  const doc = await sessions().create({ title: 'Nova sessão', summary: '', titleSource: 'auto', status: 'idle', nextSeq: 1, messageCount: 0, lastMessageAt: new Date(), clientId: null, userId: 'local', agent: 'maddox', opencodeSessionId: 'ses_oc', modelOverride: null, pendingRequests: [], ...extra })
+  return String(doc._id)
+}
+
+vi.setConfig({ testTimeout: 20_000 })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  Object.assign(mocks, { requests: [], steered: [], steer: null, offline: false, active: {}, gate: null })
+  mocks.inbox.clear()
+  mocks.sessionMessages.clear()
+  for (const model of [sessions(), messages(), store.files as Model]) model.docs.splice(0)
+})
+
+describe('mensagem durante a execução (Agente Maddox)', () => {
+  it('entra no turno em andamento, na ordem, e fica dentro da resposta', async () => {
+    const sessionId = await newSession()
+    const ids: string[] = []
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      hooks.publish?.({ type: 'text', text: 'Olhando.' })
+      ids.push((await send(sessionId, 'só o CRM')).id, (await send(sessionId, 'e ordene')).id)
+      await vi.waitFor(() => expect(steered()).toHaveLength(2))
+      await deliverAll(hooks)
+      hooks.publish?.({ type: 'text', text: 'Feito.' })
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await send(sessionId, 'Liste as tarefas')
+    await idle(sessionId)
+    expect(requests()).toHaveLength(1)
+    expect(steered().map((item) => item.text)).toEqual(['só o CRM', 'e ordene'])
+    expect(steered().every((item) => item.id.startsWith('msg_'))).toBe(true)
+    expect((replies()[0]!.parts as { type: string }[]).map((part) => part.type)).toEqual(['text', 'steer', 'steer', 'text'])
+    expect(ids.map((id) => steerOf(id)?.state)).toEqual(['delivered', 'delivered'])
+  })
+
+  it('anexo vai junto da mensagem', async () => {
+    const sessionId = await newSession()
+    const { Types } = await import('mongoose')
+    const file = await (store.files as Model).create({ sessionId: new Types.ObjectId(sessionId), name: 'tela.png', mediaType: 'image/png', size: 3, key: 'k', pending: true, ready: true, messageId: null })
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      await send(sessionId, 'veja', { fileIds: [String(file._id)] })
+      await vi.waitFor(() => expect(steered()).toHaveLength(1))
+      await deliverAll(hooks)
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await send(sessionId, 'Oi')
+    await idle(sessionId)
+    expect(steered()[0]!.files[0]!.uri).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('enviada na preparação do turno: espera o OpenCode aceitar o prompt e só então entra', async () => {
+    const sessionId = await newSession()
+    const gate = deferred()
+    mocks.gate = gate.promise
+    let before = -1
+    mocks.scenario = (async (hooks) => {
+      before = steered().length
+      hooks.onAccepted?.()
+      await vi.waitFor(() => expect(steered()).toHaveLength(1))
+      await deliverAll(hooks)
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await send(sessionId, 'Primeira')
+    const second = await send(sessionId, 'Segunda')
+    expect(steerOf(second.id)).toMatchObject({ state: 'pending' })
+    gate.resolve()
+    await idle(sessionId)
+    expect(before).toBe(0)
+    expect(requests().map((item) => item.text)).toEqual(['Primeira'])
+    expect(steerOf(second.id)).toMatchObject({ state: 'delivered' })
+  })
+
+  it('troca de modelo: a não entregue sai da caixa e entra na execução do fallback, uma vez', async () => {
+    const sessionId = await newSession()
+    let run = 0
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      if (run++ === 0) {
+        await send(sessionId, 'mais isto')
+        await vi.waitFor(() => expect(mocks.inbox.size).toBe(1))
+        return { outcome: 'failed', message: 'Limite de uso', failure: 'model', limited: true }
+      }
+      await vi.waitFor(() => expect(steered()).toHaveLength(2))
+      expect(mocks.inbox.size).toBe(1)
+      await deliverAll(hooks)
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await send(sessionId, 'Oi')
+    await idle(sessionId)
+    expect(requests().map((item) => item.agent.model)).toEqual(['anthropic/claude', 'openai/gpt'])
+    expect(mocks.sessionMessages.size).toBe(1)
+    expect(messages().docs.find((doc) => doc.text === 'mais isto')!.steer).toMatchObject({ state: 'delivered' })
+  })
+
+  it('aguardando confirmação: aceita sem decidir o card e entrega depois da decisão', async () => {
+    const sessionId = await newSession()
+    const decided = deferred()
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      await hooks.onPermission?.({ id: 'p1', action: 'bash', resources: ['rm -rf build'], message: null, toolCallId: null } as never)
+      await decided.promise
+      await hooks.onPermissionClosed?.('p1')
+      await vi.waitFor(() => expect(mocks.inbox.size).toBe(1))
+      await deliverAll(hooks)
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await send(sessionId, 'Limpe')
+    await vi.waitFor(() => expect(sessions().docs[0]).toMatchObject({ status: 'awaiting_confirmation' }))
+    const second = await send(sessionId, 'sim, pode')
+    expect(sessions().docs[0]).toMatchObject({ status: 'awaiting_confirmation', pendingRequests: [expect.objectContaining({ id: 'p1' })] })
+    expect(steerOf(second.id)?.state).toBe('pending')
+    await decideMaddoxPermission('p1', 'confirm', 'local', MADDOX_OWNER_SCOPE)
+    decided.resolve()
+    await idle(sessionId)
+    expect(steerOf(second.id)?.state).toBe('delivered')
+  })
+})
+
+describe('mensagem não entregue até o fim da execução', () => {
+  it('sai da caixa de entrada e abre um turno só, com todas na ordem', async () => {
+    const sessionId = await newSession()
+    let run = 0
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      if (run++ > 0) return { outcome: 'succeeded' }
+      await send(sessionId, 'segunda')
+      await send(sessionId, 'terceira')
+      await vi.waitFor(() => expect(mocks.inbox.size).toBe(2))
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await send(sessionId, 'primeira')
+    await idle(sessionId, 2)
+    expect(mocks.inbox.size).toBe(0)
+    expect(requests().map((item) => item.text)).toEqual(['primeira', 'segunda\n\nterceira'])
+    expect(messages().docs.filter((doc) => doc.steer).map((doc) => (doc.steer as { state: string }).state)).toEqual(['turn', 'turn'])
+  })
+
+  it('Parar: a pendente é respondida no turno seguinte', async () => {
+    const sessionId = await newSession()
+    let run = 0
+    mocks.scenario = (async (hooks, request) => {
+      hooks.onAccepted?.()
+      if (run++ > 0) return { outcome: 'succeeded' }
+      await send(sessionId, 'na verdade, isto')
+      await interruptMaddoxSession(sessionId, MADDOX_OWNER_SCOPE)
+      expect(request.signal.aborted).toBe(true)
+      return { outcome: 'interrupted' }
+    }) satisfies Scenario
+    await send(sessionId, 'Oi')
+    await idle(sessionId, 2)
+    expect(replies().map((doc) => doc.status)).toEqual(['interrupted', 'complete'])
+    expect(requests()[1]!.text).toBe('na verdade, isto')
+  })
+
+  it('o envio ficou sem resposta mas chegou à sessão: não repete o texto', async () => {
+    const sessionId = await newSession()
+    let run = 0
+    mocks.steer = async () => {
+      // O OpenCode recebeu e acordou a sessão, mas a resposta HTTP se perdeu.
+      mocks.sessionMessages.add(steered().at(-1)!.id)
+      mocks.active = { ses_oc: { type: 'running' } }
+      throw new Error('conexão caiu')
+    }
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      if (run++ > 0) return { outcome: 'succeeded' }
+      await send(sessionId, 'texto único')
+      await vi.waitFor(() => expect(steered()).toHaveLength(1))
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await send(sessionId, 'Oi')
+    await idle(sessionId, 2)
+    // A execução que ninguém acompanhava para, e o turno seguinte pede a resposta.
+    expect(mocks.interrupt).toHaveBeenCalledWith({ sessionID: 'ses_oc' })
+    expect(requests()[1]!.text).not.toContain('texto único')
+    expect(requests()[1]!.text).toContain('Responda às mensagens acima')
+  })
+
+  it('servidor reiniciado: o tick tira a mensagem da caixa antes de reenviá-la', async () => {
+    const { Types } = await import('mongoose')
+    const sessionId = await newSession({ status: 'running', nextSeq: 2 })
+    mocks.inbox.add('msg_velha')
+    await messages().create({ sessionId: new Types.ObjectId(sessionId), seq: 1, role: 'user', kind: 'message', text: 'esperava', files: [], parts: [], modelMessages: '[]', status: 'complete', steer: { turnId: 'x', state: 'pending', origin: 'app', inboxId: 'msg_velha' }, createdAt: new Date(Date.now() - 60_000) })
+    mocks.scenario = (async () => ({ outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(mocks.inbox.size).toBe(0)
+    expect(requests().map((item) => item.text)).toEqual(['esperava'])
+  })
+})

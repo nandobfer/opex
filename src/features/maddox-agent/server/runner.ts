@@ -5,11 +5,12 @@ import { memoriesSection, memoryCacheNotice } from "@/features/ai/memories-promp
 import { selfMemoryInstructions } from "@/features/ai/self-memory"
 import { findOpexClientTool } from "@/features/opex-agent/client-tools"
 import { OPEX_FILE_CONTENT_MAX_BYTES } from "@/features/opex-agent/constants"
-import { closePendingRequests, closeRunningTools, partsText } from "@/features/opex-agent/live-message"
-import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, publishLine, takeFollowUp, abortTurn, type OpexFollowUp } from "@/features/opex-agent/server/hub"
+import { closePendingRequests, closeRunningTools, dropPendingSteers, partsText } from "@/features/opex-agent/live-message"
+import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, markTurnStarting, publishLine, setSteerSink, takeFollowUp, abortTurn, withSessionLock, type OpexFollowUp } from "@/features/opex-agent/server/hub"
 import { claimOpexFiles, readOpexFileBytes, type OpexFileDoc } from "@/features/opex-agent/server/files"
 import { OWNER_SCOPE, sessionScopeOf, withAgent, type OpexServerScope } from "@/features/opex-agent/server/scope"
 import { loadSession, loadSessionRaw, opexDb, publishSessionUpdated, toMessageDto } from "@/features/opex-agent/server/sessions"
+import { acceptSteer, findSentMessage, loadWaitingSteers, markSteersAbsorbed, markSteersFailed, settleDeliveredSteers, type ChatMessageInput, type SteerDoc } from "@/features/opex-agent/server/steer"
 import { refreshSessionTitleWith } from "@/features/opex-agent/server/titler"
 import { redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
 import type { OpexTool } from "@/features/opex-agent/server/tools/define"
@@ -38,6 +39,7 @@ import { assertClientMaddoxEnabled } from "./client-config"
 import { setPendingRequest } from "./requests"
 import { applySessionSetup, createOpencodeSession, ensureMaddoxMcp, maddoxDirectory, opencodeSessionExists } from "./opencode-session"
 import { maddoxPermissionsFor } from "./scope-tools"
+import { createOpencodeSteering, reclaimInboxItem, type OpencodeSteering } from "./steering"
 import { resolveTurnModel } from "./runner-model"
 export { resolveTurnModel }
 import { loadMaddoxSettings, maddoxAvailability } from "./settings"
@@ -119,55 +121,146 @@ export function toolInputForDisplay(card: ToolCard, event: { input?: string | nu
     return stringifyForDisplay(redactToolInput(card.tool, event.rawInput, { strict: true }))
 }
 
+const sessionBusy = () => new DomainError(409, "O agente ainda está respondendo nesta sessão: aguarde ou pare a resposta", "OPEX_SESSION_BUSY")
+const isBusy = (error: unknown) => error instanceof DomainError && error.code === "OPEX_SESSION_BUSY"
+
 async function startTurn(sessionId: string, followUp: OpexFollowUp, scope: OpexServerScope): Promise<OpexMessageDto> {
+    return withSessionLock(sessionId, () => startTurnLocked(sessionId, followUp, scope))
+}
+
+/** Configuração do turno, com o acesso do portal e a disponibilidade do Maddox conferidos. */
+async function turnSettings(scope: OpexServerScope): Promise<MaddoxAgentSettings> {
     if (scope.kind === "client") await assertClientMaddoxEnabled(scope.actor)
     const settings = (await loadMaddoxSettings()).settings
     const availability = await maddoxAvailability(settings)
     if (!availability.available) throw new DomainError(409, availability.reason ?? "O Agente Maddox não está disponível", "MADDOX_UNAVAILABLE")
-    await loadSession(sessionId, scope)
-    const now = new Date()
-    const claimed = await OpexSession.findOneAndUpdate(
-        { _id: sessionId, agent: "maddox", status: { $nin: ["running", "awaiting_confirmation"] } },
-        { $set: { status: "running", lastError: null, lastMessageAt: now, pendingRequests: [] }, $inc: { nextSeq: 2, messageCount: 2 } },
-        { new: false },
-    ).lean()
-    if (!claimed || isTurnActive(sessionId)) {
-        if (claimed) await OpexSession.updateOne({ _id: sessionId }, { $inc: { nextSeq: -2, messageCount: -2 } })
-        throw new DomainError(409, "O agente ainda está respondendo nesta sessão: aguarde ou pare a resposta", "OPEX_SESSION_BUSY")
-    }
-    const userId = new Types.ObjectId()
-    let files: IOpexFileRef[]
-    try {
-        files = await claimOpexFiles(sessionId, userId, followUp.fileIds ?? [], settings.files)
-    } catch (error) {
-        await OpexSession.updateOne({ _id: sessionId }, { $set: { status: claimed.status, lastError: claimed.lastError }, $inc: { nextSeq: -2, messageCount: -2 } })
-        throw error
-    }
-    const assistantId = new Types.ObjectId()
-    const controller = new AbortController()
-    beginTurn(sessionId, assistantId.toString(), controller)
-    const text = followUp.display ?? followUp.text
-    const userDoc = await OpexMessage.create({
-        _id: userId,
-        sessionId: new Types.ObjectId(sessionId),
-        seq: claimed.nextSeq,
-        role: "user",
-        kind: followUp.kind,
-        text,
-        files,
-        parts: [],
-        modelMessages: "[]",
-        status: "complete",
-    })
-    await publishSessionUpdated(sessionId)
-    void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq + 1, controller, settings, scope, text: followUp.text, displayText: text, files })
-    return toMessageDto(userDoc.toObject() as IOpexMessage & { _id: Types.ObjectId })
+    return settings
 }
 
-export async function sendMaddoxMessage(sessionId: string, input: { text: string; fileIds?: string[] }, actorId: string, scope: OpexServerScope = OWNER_SCOPE): Promise<OpexMessageDto> {
+const steerInput = (doc: SteerDoc): TurnInput => ({ text: doc.text, displayText: doc.text, files: doc.files ?? [], inboxId: doc.steer.inboxId ?? null })
+
+/**
+ * Início do turno com a sessão já travada. As mensagens enviadas durante uma execução e ainda sem resposta (OPE-280)
+ * entram antes da mensagem nova, na ordem do envio.
+ */
+async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, scope: OpexServerScope, clientId?: string): Promise<OpexMessageDto> {
+    const settings = await turnSettings(scope)
+    await loadSession(sessionId, scope)
+    const now = new Date()
+    const started = markTurnStarting(sessionId)
+    try {
+        const claimed = await OpexSession.findOneAndUpdate(
+            { _id: sessionId, agent: "maddox", status: { $nin: ["running", "awaiting_confirmation"] } },
+            { $set: { status: "running", lastError: null, lastMessageAt: now, pendingRequests: [] }, $inc: { nextSeq: 2, messageCount: 2 } },
+            { new: false },
+        ).lean()
+        if (!claimed || isTurnActive(sessionId)) {
+            if (claimed) await OpexSession.updateOne({ _id: sessionId }, { $inc: { nextSeq: -2, messageCount: -2 } })
+            throw sessionBusy()
+        }
+        const userId = new Types.ObjectId()
+        let files: IOpexFileRef[]
+        let waiting: SteerDoc[]
+        try {
+            waiting = await loadWaitingSteers(sessionId, { failed: followUp.kind === "message" })
+            files = await claimOpexFiles(sessionId, userId, followUp.fileIds ?? [], settings.files)
+        } catch (error) {
+            await OpexSession.updateOne({ _id: sessionId }, { $set: { status: claimed.status, lastError: claimed.lastError }, $inc: { nextSeq: -2, messageCount: -2 } })
+            throw error
+        }
+        const assistantId = new Types.ObjectId()
+        const controller = new AbortController()
+        beginTurn(
+            sessionId,
+            assistantId.toString(),
+            controller,
+            waiting.map((doc) => doc._id.toString()),
+        )
+        const text = followUp.display ?? followUp.text
+        const userDoc = await OpexMessage.create({
+            _id: userId,
+            sessionId: new Types.ObjectId(sessionId),
+            seq: claimed.nextSeq,
+            role: "user",
+            kind: followUp.kind,
+            text,
+            files,
+            parts: [],
+            modelMessages: "[]",
+            status: "complete",
+            ...(clientId ? { clientId } : {}),
+        })
+        await markSteersAbsorbed(waiting)
+        await publishSessionUpdated(sessionId)
+        void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq + 1, controller, settings, scope, inputs: [...waiting.map(steerInput), { text: followUp.text, displayText: text, files, inboxId: null }] })
+        return toMessageDto(userDoc.toObject() as IOpexMessage & { _id: Types.ObjectId })
+    } finally {
+        started()
+    }
+}
+
+/**
+ * Turno das mensagens enviadas durante a execução e não entregues até o fim dela (OPE-280): um turno só, com todas, na
+ * ordem do envio. Se ele não pode começar, o motivo fica na mensagem; falha de infraestrutura as deixa para o agendador.
+ */
+async function startPendingLocked(sessionId: string): Promise<boolean> {
+    const waiting = await loadWaitingSteers(sessionId)
+    if (!waiting.length || isTurnActive(sessionId)) return false
+    const started = markTurnStarting(sessionId)
+    try {
+        const scope = maddoxScope(await sessionScopeOf(await loadSessionRaw(sessionId)))
+        const settings = await turnSettings(scope)
+        const claimed = await OpexSession.findOneAndUpdate(
+            { _id: sessionId, agent: "maddox", status: { $nin: ["running", "awaiting_confirmation"] } },
+            { $set: { status: "running", lastError: null, lastMessageAt: new Date(), pendingRequests: [] }, $inc: { nextSeq: 1, messageCount: 1 } },
+            { new: false },
+        ).lean()
+        if (!claimed) return false
+        const assistantId = new Types.ObjectId()
+        const controller = new AbortController()
+        await markSteersAbsorbed(waiting)
+        beginTurn(
+            sessionId,
+            assistantId.toString(),
+            controller,
+            waiting.map((doc) => doc._id.toString()),
+        )
+        void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq, controller, settings, scope, inputs: waiting.map(steerInput) })
+        return true
+    } catch (error) {
+        log.warn({ sessionId, err: error instanceof Error ? error.message : error }, "[maddox] não foi possível responder às mensagens que esperavam")
+        if (error instanceof DomainError) await markSteersFailed(waiting, error.message)
+        return false
+    } finally {
+        started()
+    }
+}
+
+/** Retomada pelo agendador: mensagens que ficaram sem turno (o servidor reiniciou). */
+export async function resumeMaddoxPendingSteers(sessionId: string): Promise<boolean> {
+    const started = await withSessionLock(sessionId, () => startPendingLocked(sessionId))
+    await publishSessionUpdated(sessionId)
+    return started
+}
+
+/**
+ * Mensagem do usuário: abre um turno ou, com o agente trabalhando (inclusive aguardando uma confirmação), entra no turno
+ * em andamento entre as etapas (steer, OPE-280). Repetir o envio com a mesma chave devolve a mensagem já gravada.
+ */
+export async function sendMaddoxMessage(sessionId: string, input: ChatMessageInput, actorId: string, scope: OpexServerScope = OWNER_SCOPE): Promise<OpexMessageDto> {
     await opexDb()
     void actorId
-    return startTurn(sessionId, { kind: "message", text: input.text, fileIds: input.fileIds ?? [] }, maddoxScope(scope))
+    const chatScope = maddoxScope(scope)
+    return withSessionLock(sessionId, async () => {
+        await loadSession(sessionId, chatScope)
+        const sent = await findSentMessage(sessionId, input.clientId)
+        if (sent) return sent
+        if (isTurnActive(sessionId)) {
+            if (chatScope.kind === "client") await assertClientMaddoxEnabled(chatScope.actor)
+            return acceptSteer(sessionId, input, (await loadMaddoxSettings()).settings.files)
+        }
+        return startTurnLocked(sessionId, { kind: "message", text: input.text, fileIds: input.fileIds ?? [] }, chatScope, input.clientId)
+    })
 }
 
 /**
@@ -189,17 +282,32 @@ export async function queueMaddoxFollowUp(sessionId: string, followUp: OpexFollo
         return null
     })
     if (!scope) return
-    await startTurn(sessionId, followUp, maddoxScope(scope)).catch((error: unknown) =>
-        log.warn({ sessionId, err: error instanceof Error ? error.message : error }, "[maddox] não foi possível continuar a sessão"),
-    )
+    await startTurn(sessionId, followUp, maddoxScope(scope)).catch((error: unknown) => {
+        // Outro turno começou enquanto este esperava a vez (ex.: o das mensagens pendentes): volta para a fila.
+        if (isBusy(error) && isTurnActive(sessionId)) return enqueueFollowUp(sessionId, followUp)
+        log.warn({ sessionId, err: error instanceof Error ? error.message : error }, "[maddox] não foi possível continuar a sessão")
+    })
 }
 
 export async function interruptMaddoxSession(sessionId: string, scope: OpexServerScope = OWNER_SCOPE): Promise<void> {
     await loadSession(sessionId, maddoxScope(scope))
-    if (!abortTurn(sessionId, INTERRUPTED)) {
+    if (abortTurn(sessionId, INTERRUPTED)) return
+    // Sem turno na memória: ele pode estar começando agora (a trava espera por ele) ou a sessão ficou presa.
+    await withSessionLock(sessionId, async () => {
+        if (abortTurn(sessionId, INTERRUPTED)) return
         await OpexSession.updateOne({ _id: sessionId, status: { $in: ["running", "awaiting_confirmation"] } }, { $set: { status: "idle", pendingRequests: [] } })
-        await publishSessionUpdated(sessionId)
-    }
+    })
+    await publishSessionUpdated(sessionId)
+}
+
+interface TurnInput {
+    /** Texto enviado ao modelo. */
+    text: string
+    /** Texto exibido no chat (título e resumo usam este). */
+    displayText: string
+    files: IOpexFileRef[]
+    /** Item que pode ter ficado na caixa de entrada do OpenCode (mensagem que esperava, OPE-280). */
+    inboxId: string | null
 }
 
 interface TurnArgs {
@@ -209,11 +317,8 @@ interface TurnArgs {
     controller: AbortController
     settings: MaddoxAgentSettings
     scope: OpexServerScope
-    /** Texto enviado ao modelo. */
-    text: string
-    /** Texto exibido no chat (título e resumo usam este). */
-    displayText: string
-    files: IOpexFileRef[]
+    /** Mensagens que abrem o turno, na ordem: as que esperavam (OPE-280) e a nova. */
+    inputs: TurnInput[]
 }
 
 /** Arquivos da mensagem: conteúdo como `data:` URI até o teto; acima disso, só a referência no texto. */
@@ -238,6 +343,30 @@ async function turnFiles(files: readonly IOpexFileRef[]): Promise<{ uris: { uri:
         references.push(`- ${file.name} (fileId ${file.id}, ${file.mediaType}, ${file.size} bytes)${delivered ? "" : " — só referência (grande demais ou indisponível)"}`)
     }
     return { uris, references }
+}
+
+/** Texto e arquivos de uma mensagem no formato do OpenCode. */
+async function promptOf(text: string, files: readonly IOpexFileRef[]): Promise<{ text: string; uris: { uri: string; name: string }[] }> {
+    const { uris, references } = await turnFiles(files)
+    return { text: references.length ? `${text}${text ? "\n\n" : ""}Arquivos enviados nesta mensagem:\n${references.join("\n")}` : text, uris }
+}
+
+/**
+ * Mensagem do turno: as que o abrem, na ordem. A que ficou na caixa de entrada do OpenCode sai de lá antes (senão iria
+ * duas vezes); a que já chegou à sessão não é repetida.
+ */
+async function openingPrompt(client: OpencodeClient, ocSessionId: string, inputs: readonly TurnInput[]): Promise<{ text: string; uris: { uri: string; name: string }[] }> {
+    const texts: string[] = []
+    const uris: { uri: string; name: string }[] = []
+    for (const input of inputs) {
+        const state = input.inboxId ? await reclaimInboxItem(client, ocSessionId, input.inboxId) : "reclaimed"
+        if (state === "unknown") throw new DomainError(502, "Não foi possível conferir no OpenCode a mensagem que esperava resposta", "OPENCODE_UNAVAILABLE")
+        if (state === "delivered") continue
+        const prompt = await promptOf(input.text, input.files)
+        texts.push(prompt.text)
+        uris.push(...prompt.uris)
+    }
+    return { text: texts.length ? texts.join("\n\n") : "Responda às mensagens acima que ficaram sem resposta.", uris }
 }
 
 /** Sessão do OpenCode da conversa (cria na primeira vez ou se foi removida no host). */
@@ -265,6 +394,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     const toolNames: string[] = []
     const toolStarts = new Map<string, number>()
     let recheck: ReturnType<typeof setInterval> | null = null
+    let steering: OpencodeSteering | null = null
 
     try {
         const session = await loadSession(sessionId, scope)
@@ -286,7 +416,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         const ocSessionId = await opencodeSessionFor(client, session, directory, permissions)
         const { agentMemoryContext } = await import("@/features/ai/server/agent-memory-context")
         const { buildMemoryFocus } = await import("@/features/ai/memory-focus")
-        const memories = await agentMemoryContext("maddox", maddoxMemoryTurn(scope), { focus: buildMemoryFocus("maddox", { kind: "message", text: args.text }) })
+        const memories = await agentMemoryContext("maddox", maddoxMemoryTurn(scope), { focus: buildMemoryFocus("maddox", { kind: "message", text: args.inputs.map((input) => input.text).join("\n\n") }) })
         const cacheNotice = memoryCacheNotice(memories)
         if (cacheNotice) publishLine(sessionId, { type: "text-delta", text: `> ${cacheNotice}\n\n` })
         const { selfMemoryEnabled } = await import("@/features/ai/server/self-memory/settings")
@@ -307,8 +437,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         const sessionPermissions = memoryRead ? [...permissions, ...selfRules] : permissions
         const counts = memories.source === "none" ? null : { titles: memories.counts.titles, overflow: memories.counts.overflow }
         await applySessionSetup(client, ocSessionId, { permissions: sessionPermissions, instructions: maddoxInstructionsFor(settings, scope, memories.block, notices, { selfMemory, memoryRead, counts }) })
-        const { uris, references } = await turnFiles(args.files)
-        const prompt = references.length ? `${args.text}${args.text ? "\n\n" : ""}Arquivos enviados nesta mensagem:\n${references.join("\n")}` : args.text
+        const { text: prompt, uris } = await openingPrompt(client, ocSessionId, args.inputs)
 
         // Portal: revalida o ator durante o turno; perdeu o acesso → interrompe (as ferramentas nativas também param).
         if (scope.kind === "client") {
@@ -400,13 +529,18 @@ async function executeTurn(args: TurnArgs): Promise<void> {
             await setPendingRequest(sessionId, null, id)
         }
 
+        // Mensagens enviadas durante a execução (OPE-280): as que chegaram na preparação esperam o OpenCode aceitar o prompt.
+        const steer = createOpencodeSteering({ client, sessionId, opencodeSessionId: ocSessionId, turnId: `maddox:${sessionId}`, promptOf })
+        steering = steer
+        setSteerSink(sessionId, controller, steer.sink)
+
         // Corrente de fallback (OPE-181): o modelo do turno (o da sessão ou o padrão) e, atrás dele, os fallbacks do modelo padrão.
         let tries = 0
         const result = await runWithFallback(
             { agent: null, model, variant, fallbacks: settings.main.fallbacks ?? [] },
             prompt,
-            (turnAgent, body) =>
-                runAgentTurn(
+            async (turnAgent, body) => {
+                const outcome = await runAgentTurn(
                     client,
                     {
                         id: `maddox:${sessionId}`,
@@ -437,8 +571,14 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                                 totalTokens: (usage.totalTokens ?? 0) + tokens.input + tokens.output + tokens.reasoning,
                             }
                         },
+                        onAccepted: steer.open,
+                        onInboxDelivered: steer.delivered,
                     },
-                ),
+                )
+                // Na troca de modelo, as não entregues esperam a execução voltar.
+                await steer.close()
+                return outcome
+            },
             {
                 signal: controller.signal,
                 resumeText: (reason, body) => `A resposta anterior não terminou (${reason}). Retome de onde parou e responda à mensagem abaixo.\n\n${body}`,
@@ -466,6 +606,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         }
     } finally {
         if (recheck) clearInterval(recheck)
+        await steering?.close().catch((closeError: unknown) => log.warn({ err: closeError, sessionId }, "[maddox] falha ao recolher as mensagens não entregues"))
     }
 
     await finishTurn(args, { startedAt, status, error, usage, model, variant, toolNames })
@@ -482,9 +623,27 @@ interface TurnOutcome {
 }
 
 async function finishTurn(args: TurnArgs, outcome: TurnOutcome): Promise<void> {
-    const { sessionId, assistantId, controller, settings, scope } = args
+    const { sessionId } = args
+    // Com a sessão travada: nenhuma mensagem é aceita entre gravar a resposta e abrir o turno das que esperavam.
+    const text = await withSessionLock(sessionId, async () => {
+        const saved = await saveReply(args, outcome)
+        // Antes do título (uma chamada de IA): quem escreveu durante a execução não espera por ele.
+        await startPendingLocked(sessionId).catch((startError: unknown) => log.error({ err: startError, sessionId }, "[maddox] falha ao abrir o turno das mensagens pendentes; nova tentativa no tick"))
+        return saved
+    })
+    await publishSessionUpdated(sessionId)
+    await refreshTitle(args, outcome, text)
+    // Com outro turno já em andamento, a fila é dele.
+    if (isTurnActive(sessionId)) return
+    const next = takeFollowUp(sessionId)
+    if (next) await queueMaddoxFollowUp(sessionId, next)
+}
+
+/** Grava a resposta e encerra o turno na memória; devolve o texto dela. */
+async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<string> {
+    const { sessionId, assistantId, controller } = args
     const { status, error } = outcome
-    let parts: OpexPart[] = closePendingRequests(liveMessageOf(sessionId)?.parts ?? [])
+    let parts: OpexPart[] = closePendingRequests(dropPendingSteers(liveMessageOf(sessionId)?.parts ?? []))
     if (status !== "complete") parts = closeRunningTools(parts, error ?? "Turno encerrado")
     const text = partsText(parts)
     const usage = outcome.usage.totalTokens ? outcome.usage : null
@@ -504,6 +663,7 @@ async function finishTurn(args: TurnArgs, outcome: TurnOutcome): Promise<void> {
             durationMs: Date.now() - outcome.startedAt,
             model: outcome.model ? `${outcome.model}${outcome.variant ? ` (${outcome.variant})` : ""}` : null,
         })
+        await settleDeliveredSteers(parts)
         const sessionStatus: OpexSessionStatus = status === "error" ? "error" : "idle"
         await OpexSession.updateOne({ _id: sessionId }, { $set: { status: sessionStatus, lastError: status === "error" ? error : null, lastMessageAt: new Date(), pendingRequests: [] } })
     } catch (persistError) {
@@ -511,9 +671,12 @@ async function finishTurn(args: TurnArgs, outcome: TurnOutcome): Promise<void> {
         await OpexSession.updateOne({ _id: sessionId }, { $set: { status: "error", lastError: "Não foi possível gravar a resposta", pendingRequests: [] } }).catch(() => undefined)
     }
     endTurn(sessionId, controller, { type: "turn-end", messageId: assistantId.toString(), status, error })
-    await publishSessionUpdated(sessionId)
+    return text
+}
 
-    // Título e resumo: decide pelo conteúdo produzido (inclusive em turnos iniciados por aviso/retomada).
+/** Título e resumo: decide pelo conteúdo produzido (inclusive em turnos iniciados por aviso/retomada). */
+async function refreshTitle(args: TurnArgs, { status, toolNames }: TurnOutcome, text: string): Promise<void> {
+    const { sessionId, settings, scope } = args
     if (status !== "interrupted" || text) {
         const title = settings.title.model ? settings.title : settings.main
         await refreshSessionTitleWith(
@@ -525,11 +688,9 @@ async function finishTurn(args: TurnArgs, outcome: TurnOutcome): Promise<void> {
                 instructions: settings.titleInstructions,
                 origin: scope.kind === "client" ? MADDOX_CLIENT_TITLE_CONSUMPTION_ORIGIN : MADDOX_TITLE_CONSUMPTION_ORIGIN,
             },
-            { userText: args.displayText, assistantText: text, tools: outcome.toolNames },
+            { userText: args.inputs.map((input) => input.displayText).join("\n\n"), assistantText: text, tools: toolNames },
         ).catch((titleError: unknown) => log.warn({ err: titleError, sessionId }, "[maddox] falha no subagente de título"))
     } else {
         log.info({ sessionId }, "[maddox] título não atualizado: turno interrompido sem resposta")
     }
-    const next = takeFollowUp(sessionId)
-    if (next) await queueMaddoxFollowUp(sessionId, next)
 }

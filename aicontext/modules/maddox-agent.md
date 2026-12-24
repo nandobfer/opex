@@ -109,6 +109,15 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
 8. Fim: grava a resposta (partes, modelo, tokens somados dos passos), situação da sessão, título e
    resumo (subagente pelo OpenCode, `refreshSessionTitleWith`; decide pelo conteúdo do turno, inclusive
    em turnos iniciados por aviso/retomada) e a fila de follow-ups.
+9. **Mensagem durante a execução (steer, OPE-280)**: regras comuns em `opex-agent.md`, "Mensagem durante a execução". A
+   entrega (`server/steering.ts`) usa a caixa de entrada do OpenCode (`steerAgentTurn` com `delivery: "steer"` e um id
+   próprio, gravado em `steer.inboxId` antes do envio), confirmada por `session.inbox.delivered`:
+   - só começa depois que o OpenCode aceita o prompt do turno (`onAccepted`); na preparação e na troca de modelo ela espera;
+   - com um card de confirmação aberto, é aceita e entregue **depois** da decisão; o texto não conta como resposta;
+   - no fim da execução, a não entregue é **retirada da caixa** (`reclaimInboxItem`) antes de abrir o turno seguinte, senão
+     seria respondida duas vezes. Se já tinha chegado à sessão, o turno seguinte pede a resposta sem repetir o texto; sem
+     conseguir conferir no OpenCode, ele termina com erro em vez de arriscar duplicar;
+   - o turno não fecha com um envio a caminho.
 - Tempo limite do turno: 24 h (um pedido de permissão pode esperar). Parar interrompe a sessão do
   OpenCode. Servidor reiniciado com a sessão "respondendo"/"aguardando": vira erro com aviso e a
   sessão do OpenCode é interrompida.
@@ -239,7 +248,7 @@ auditado (`ClienteOrcamentoMaddoxAgent`) e publica `maddox-client-config-updated
 
 `__tests__/features/maddox-agent/`: `pure` (permissões, catálogo sem jobs, nomes do MCP, cor e
 contraste, troca de agente, atalhos, protocolo MCP, linhas ao vivo, eventos do OpenCode e escolha do
-modelo), `runner` (turno no OpenCode, permissão pendente e Confirmar, modelo fora do catálogo,
+modelo), `steer` (OPE-280: entrega, preparação, fallback, confirmação, Parar, envio sem resposta e reinício), `runner` (turno no OpenCode, permissão pendente e Confirmar, modelo fora do catálogo,
 indisponível, 404 entre agentes, turno iniciado por aviso atualizando o título), `mcp-server`
 (execução real, sessão desconhecida, subagente, escopo cruzado, ferramenta desligada, jobs fora,
 revalidação do portal, segredo), `client-config` (padrão desligado, auditoria/eventos, nomes fora do

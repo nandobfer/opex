@@ -3,7 +3,7 @@ import type { OpexJobStatus, OpexJobUnit, OpexJobWhen } from "@/features/opex-ag
 import type { OpexMcpAuthMode, OpexMcpOauthStatus, OpexMcpToolInfo, OpexMcpTransport } from "@/features/opex-agent/mcp"
 import type { McpApprovalDto } from "@/features/opex-agent/mcp-approval"
 import type { EncryptedSecret } from "@/lib/crypto/secretBox"
-import type { OpexConfirmationStatus, OpexMessageKind, OpexMessageStatus, OpexMessageWatchRef, OpexPart, OpexSessionStatus, OpexUsageDto } from "@/features/opex-agent/types"
+import type { OpexConfirmationStatus, OpexMessageKind, OpexMessageStatus, OpexMessageWatchRef, OpexPart, OpexSessionStatus, OpexSteerState, OpexUsageDto } from "@/features/opex-agent/types"
 import type { OpexWatchCondition, OpexWatchOutcome, OpexWatchStatus, OpexWatchTarget } from "@/features/opex-agent/watches"
 
 /**
@@ -71,6 +71,19 @@ export interface IOpexFileRef {
     size: number
 }
 
+/** Mensagem enviada durante a execução (OPE-280): gravada antes de ser entregue ao modelo. */
+export interface IOpexMessageSteer {
+    /** Resposta (mensagem do assistente) em andamento quando a mensagem foi enviada. */
+    turnId: string
+    state: OpexSteerState
+    /** Agente Maddox: item na caixa de entrada do OpenCode, enquanto a entrega não foi confirmada. */
+    inboxId?: string | null
+    /** Instância que aceitou a mensagem: o agendador do app não retoma as de uma prévia. */
+    origin: "app" | "preview"
+    /** Motivo de o turno seguinte não ter começado (`failed`). */
+    error?: string | null
+}
+
 export interface IOpexMessage {
     sessionId: Types.ObjectId
     seq: number
@@ -97,6 +110,10 @@ export interface IOpexMessage {
     turnContext?: string | null
     /** Métricas do turno das ferramentas sob demanda e do cache (D10); fora do DTO. */
     toolStats?: OpexTurnToolStats | null
+    /** Enviada durante a execução (OPE-280); ausente nas demais. */
+    steer?: IOpexMessageSteer | null
+    /** Chave de envio do navegador (OPE-280). */
+    clientId?: string | null
     createdAt: Date
 }
 
@@ -219,12 +236,16 @@ const OpexMessageSchema = new Schema<IOpexMessage>(
         model: { type: String, default: null },
         turnContext: { type: String, default: undefined },
         toolStats: { type: Schema.Types.Mixed, default: undefined },
+        steer: { type: Schema.Types.Mixed, default: undefined },
+        clientId: { type: String, default: undefined },
     },
     { collection: "opex_messages", versionKey: false, timestamps: { createdAt: true, updatedAt: false } },
 )
 OpexMessageSchema.index({ sessionId: 1, seq: 1 }, { unique: true })
 // Recuperação da entrega de observações: a mensagem que já acordou o agente (OPE-194).
 OpexMessageSchema.index({ "watch.ids": 1 }, { sparse: true })
+// Mensagens enviadas durante a execução e ainda não entregues (OPE-280): a recuperação do tick só lê estas.
+OpexMessageSchema.index({ "steer.state": 1, createdAt: 1 }, { partialFilterExpression: { "steer.state": "pending" }, name: "steer_pending" })
 
 const OpexPendingActionSchema = new Schema<IOpexPendingAction>(
     {

@@ -7,10 +7,10 @@ import { Button } from "@/components/ui/button"
 import { Markdown } from "@/components/ui/markdown"
 import { cn } from "@/lib/utils"
 import type { OpexMessageDto, OpexPart } from "../../types"
-import { OpexMessageFiles } from "./OpexMessageFiles"
 import { OpexToolCard } from "./OpexToolCard"
 import { OpexFileCard } from "./OpexFileCard"
 import { OpexFormPart } from "./OpexFormPart"
+import { SteerBubble, SteerNote, UserBubble } from "./OpexUserMessage"
 import { useOpexScope } from "../OpexScopeProvider"
 
 const bubble = { initial: { opacity: 0, y: 8 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.2, ease: "easeOut" as const } }
@@ -40,8 +40,8 @@ export function UserMessage({ message }: { message: OpexMessageDto }) {
                     <span className="truncate">Job agendado{message.job?.title ? ` · ${message.job.title}` : ""}</span>
                 </span>
             )}
-            <OpexMessageFiles files={message.files ?? []} />
-            {message.text && <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm border border-primary/30 bg-primary/15 px-3.5 py-2 text-sm text-foreground">{message.text}</div>}
+            <UserBubble text={message.text} files={message.files ?? []} />
+            {message.steer && <SteerNote state={message.steer.state} error={message.steer.error} />}
         </motion.div>
     )
 }
@@ -60,7 +60,10 @@ interface AssistantMessageProps {
 }
 
 function AssistantMessageView({ parts, streaming, thinking, waiting, message, onDecide, deciding, onRetry }: AssistantMessageProps) {
-    const empty = parts.length === 0
+    // Mensagem do usuário ainda não entregue (OPE-280) não conta como o fim da resposta: o texto segue acima dela.
+    const lastIndex = parts.findLastIndex((part) => part.type !== "steer" || part.state !== "pending")
+    const lastType = parts[lastIndex]?.type
+    const idle = lastType === undefined || lastType === "steer"
     const AgentIcon = useOpexScope().agent.icon
     return (
         <motion.div {...bubble} className="flex gap-2.5 pb-4">
@@ -69,10 +72,11 @@ function AssistantMessageView({ parts, streaming, thinking, waiting, message, on
             </span>
             <div className="min-w-0 flex-1 space-y-2">
                 {parts.map((part, index) => {
-                    const last = index === parts.length - 1
+                    const last = index === lastIndex
                     if (part.type === "text") return <StreamingText key={index} text={part.text} cursor={Boolean(streaming && last && !thinking)} />
                     if (part.type === "reasoning") return <Reasoning key={index} text={part.text} active={Boolean(streaming && last && thinking)} />
                     if (part.type === "form") return <OpexFormPart key={part.id} part={part} live={Boolean(streaming)} />
+                    if (part.type === "steer") return <SteerBubble key={part.id} text={part.text} files={part.files} state={part.state} />
                     // Arquivos entregues (OPE-222): o card da ferramenta continua e os cartões vêm logo depois.
                     if (!part.files?.length) return <OpexToolCard key={part.id} part={part} onDecide={onDecide} deciding={deciding} />
                     return (
@@ -88,7 +92,7 @@ function AssistantMessageView({ parts, streaming, thinking, waiting, message, on
                     {streaming && waiting ? (
                         <ThinkingIndicator key="background" label={waiting} />
                     ) : (
-                        streaming && (empty || (thinking && parts.at(-1)?.type !== "reasoning")) && <ThinkingIndicator key="thinking" />
+                        streaming && (idle || (thinking && lastType !== "reasoning")) && <ThinkingIndicator key="thinking" />
                     )}
                 </AnimatePresence>
                 {message && <MessageFooter message={message} onRetry={onRetry} />}

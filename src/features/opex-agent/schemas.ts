@@ -117,6 +117,11 @@ export const sendOpexMessageSchema = z
     .object({
         text: messageText.default(""),
         fileIds: z.array(objectId).max(OPEX_FILES_PER_MESSAGE_MAX, `Até ${OPEX_FILES_PER_MESSAGE_MAX} arquivos`).default([]),
+        /** Chave de envio do navegador: repetir o envio com a mesma chave devolve a mensagem já gravada (OPE-280). */
+        clientId: z
+            .string()
+            .regex(/^[A-Za-z0-9_-]{8,64}$/, "Chave de envio inválida")
+            .optional(),
     })
     .refine((value) => value.text.length > 0 || value.fileIds.length > 0, { message: "Escreva uma mensagem ou anexe um arquivo", path: ["text"] })
 export type SendOpexMessageInput = z.infer<typeof sendOpexMessageSchema>

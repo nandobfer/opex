@@ -126,6 +126,10 @@ export interface TurnHooks {
     heartbeat?: () => void | Promise<void>
     /** Reconexão (`attach`): a sessão respondeu e o acompanhamento começou. */
     onAttached?: () => void
+    /** O OpenCode aceitou a mensagem do turno: a partir daqui um `steerAgentTurn` entra depois dela (OPE-280). */
+    onAccepted?: () => void
+    /** Um item da caixa de entrada da sessão foi entregue ao modelo (o `inboxId` de um `steerAgentTurn`). */
+    onInboxDelivered?: (inboxId: string) => void | Promise<void>
 }
 
 export interface TurnResult {
@@ -263,6 +267,8 @@ interface LiveTurn {
     client: OpencodeClient
     sessionId: string
     finished: () => boolean
+    /** Envios de `steerAgentTurn` ainda sem resposta do OpenCode: o turno não fecha com sucesso antes deles. */
+    sending: Set<Promise<unknown>>
 }
 const globalLive = globalThis as unknown as { __opencodeLiveTurns?: Map<string, LiveTurn> }
 const liveTurns = (globalLive.__opencodeLiveTurns ??= new Map())
@@ -277,12 +283,19 @@ export function isAgentTurnLive(id: string): boolean {
  * Mensagem do usuário no meio da execução em andamento (`delivery: "steer"`): entra como contexto do
  * turno atual, sem interromper nem abrir turno novo. `false` = não há turno vivo com esse id (terminou
  * ou está trocando de etapa) e nada foi enviado. `files`: anexos da mensagem (`data:` URI), como no turno.
+ * `inboxId`: id do item na caixa de entrada (`msg_…`), para acompanhar a entrega (`onInboxDelivered`).
  */
-export async function steerAgentTurn(id: string, text: string, files: readonly { uri: string; name: string }[] = []): Promise<boolean> {
+export async function steerAgentTurn(id: string, text: string, files: readonly { uri: string; name: string }[] = [], inboxId?: string): Promise<boolean> {
     const live = liveTurns.get(id)
     if (!live || live.finished()) return false
     const attached = files.length ? { files: files.map((file) => ({ uri: file.uri, name: file.name })) } : {}
-    await live.client.session.prompt({ sessionID: live.sessionId, text, delivery: "steer", ...attached })
+    const sending = live.client.session.prompt({ sessionID: live.sessionId, text, delivery: "steer", ...attached, ...(inboxId ? { id: inboxId } : {}) })
+    live.sending.add(sending)
+    try {
+        await sending
+    } finally {
+        live.sending.delete(sending)
+    }
     return true
 }
 
@@ -408,7 +421,7 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
         resolveEnd(end)
     }
 
-    const live: LiveTurn = { client, sessionId, finished: () => finished }
+    const live: LiveTurn = { client, sessionId, finished: () => finished, sending: new Set() }
     liveTurns.set(request.id, live)
 
     // Espera pelo trabalho em segundo plano (OPE-216): a execução terminou, mas a sessão ainda tem
@@ -459,6 +472,7 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
             // Reconexão ainda sem eventos: uma leitura sem resposta não prova que o trabalho acabou.
             if (attach && !connected && !work.complete) return
             // O job acabou e a sessão não acordou: depois de leituras seguidas sem nada, o turno fecha.
+            if (live.sending.size) return
             if (++quietReads >= QUIET_READS_TO_FINISH) {
                 quietFinish = true
                 stopWaiting()
@@ -485,7 +499,10 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
         }
     }
     /** Fim de uma execução com sucesso: termina o turno só com a sessão quieta. */
-    const settleOrWait = async () => {
+    const settleOrWait = async (): Promise<void> => {
+        // Mensagem a caminho da sessão: fechar agora deixaria a execução que ela abre sem ninguém acompanhando.
+        if (live.sending.size) await Promise.race([Promise.allSettled([...live.sending]), sleep(BACKGROUND_REQUEST_TIMEOUT_MS)])
+        const sentBefore = new Set(live.sending)
         let work = await sessionBackgroundWork(client, sessionId)
         let running = !hasBackgroundWork(work) && (await ownRunning())
         if (running) {
@@ -504,6 +521,8 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
             enterWaiting(work)
             return
         }
+        // Um envio começou durante as leituras: confere de novo (o que não respondeu no prazo não segura o turno).
+        if ([...live.sending].some((item) => !sentBefore.has(item))) return settleOrWait()
         if (waiting) stopWaiting()
         finish({ outcome: "succeeded", message: null })
     }
@@ -524,7 +543,7 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
     const handle = async (raw: unknown) => {
         const event = normalizeOpencodeEvent(raw, sessionId)
         if (!event) return
-        if (event.kind !== "text") textBoundary = true
+        if (event.kind !== "text" && event.kind !== "inbox-delivered") textBoundary = true
         switch (event.kind) {
             case "text": {
                 const newBlock = event.block ? event.block !== lastTextBlock : textBoundary
@@ -607,6 +626,9 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
                 break
             case "job":
                 if (waiting) await pollWaiting(false)
+                break
+            case "inbox-delivered":
+                await hooks.onInboxDelivered?.(event.id)
                 break
             case "end":
                 // Desistência por limite: o fim (interrompido) que vier é o da interrupção pedida aqui.
@@ -724,6 +746,7 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
             try {
                 const files = request.files?.length ? { files: request.files.map((file) => ({ uri: file.uri, name: file.name })) } : {}
                 await client.session.prompt({ sessionID: sessionId, text: request.text, ...files })
+                hooks.onAccepted?.()
             } catch (error) {
                 finish({ outcome: "failed", message: `O OpenCode recusou a mensagem: ${message(error)}`, failure: "model" })
             }

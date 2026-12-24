@@ -81,6 +81,8 @@ export type OpencodeSessionEvent =
     | { kind: "form"; form: OpencodeFormDto }
     | { kind: "form-closed"; id: string }
     | { kind: "moved"; directory: string }
+    /** Item da caixa de entrada entregue ao modelo (ex.: mensagem enviada no meio da execução, OPE-280). */
+    | { kind: "inbox-delivered"; id: string }
     /** Começo de uma execução da sessão (o OpenCode acorda a sessão com o resultado de um subagente, OPE-216). */
     | { kind: "start" }
     /** Job em segundo plano (subagente, comando de terminal…) mudou de estado (OpenCode 2.4). */
@@ -258,6 +260,10 @@ export function normalizeOpencodeEvent(event: unknown, sessionId: string): Openc
         case "form.replied":
         case "form.cancelled":
             return id ? { kind: "form-closed", id } : null
+        case "session.inbox.delivered": {
+            const inboxId = str(data.inboxID)
+            return inboxId ? { kind: "inbox-delivered", id: inboxId } : null
+        }
         case "session.moved": {
             const location = isObj(data.location) ? data.location : {}
             const directory = str(location.directory)
