@@ -19,7 +19,13 @@ const mocks = vi.hoisted(() => ({
   flow: null as unknown,
 }))
 
-vi.mock('framer-motion', async () => (await import('../../helpers/framer-motion')).framerMotionMock())
+vi.mock('framer-motion', async () => ({
+  ...(await import('../../helpers/framer-motion')).framerMotionMock(),
+  // `useMaximizedFrame` espera a promise dos controles.
+  animate: () => Object.assign(Promise.resolve(), { stop: () => undefined }),
+}))
+// Seletor de modelos: tem testes próprios e depende do catálogo de provedores.
+vi.mock('@/features/agentic/components/workbench/StartWorkbenchModelSettings', () => ({ StartWorkbenchModelSettings: () => <span>Modelo padrão</span> }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push, replace: vi.fn() }), usePathname: () => '/tarefas/epicos/ope-1', useSearchParams: () => new URLSearchParams(mocks.search) }))
 vi.mock('@/lib/api', async (original) => ({ ...(await original<typeof import('@/lib/api')>()), api: { get: mocks.get, post: mocks.post, put: mocks.put } }))
 vi.mock('@/lib/pusher/client', () => ({ isPusherClientAvailable: () => false, acquireChannel: vi.fn(), releaseChannel: vi.fn() }))
@@ -170,6 +176,47 @@ describe('painel e menu', () => {
     fireEvent.click(within(screen.getByTestId(`rf-node-${graph.nodes[0]!.key}`)).getByRole('button', { name: /^Ações de/ }))
     expect(items()).toContain('Criar tarefa no épico')
     expect(items()).not.toContain('Iniciar mesa')
+  })
+})
+
+describe('foco e quadro', () => {
+  it('a URL devolve a mesma tarefa e a mesma aba', () => {
+    mocks.search = 'tarefa=b&aba=dependencias'
+    window.history.replaceState(null, '', '/tarefas/epicos/ope-1?tarefa=b&aba=dependencias')
+    mount(<EpicGraphScreen graph={smallGraph()} />)
+    expect(card(B).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('tab', { name: 'Dependências' }).getAttribute('aria-selected')).toBe('true')
+    expect(mocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ nodes: [{ id: B }] }))
+  })
+
+  it('Esc restaura o quadro maximizado', () => {
+    mount(<EpicGraphScreen graph={smallGraph()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Maximizar' }))
+    expect(screen.getByRole('button', { name: 'Restaurar tamanho' })).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: 'Maximizar' })).toBeTruthy()
+  })
+})
+
+describe('início da mesa', () => {
+  it('confirma antes de abrir e, sem vaga, oferece a fila da central', async () => {
+    const central = { id: 'central', projectId: 'amostra', projectName: 'Amostra', config: { enabled: true, columns: { queue: 'todo' }, environment: { publishPreview: false }, models: {} } }
+    const settings = { settings: { columns: { queue: 'todo' }, models: {} }, availability: { available: true, reason: null } }
+    mocks.get.mockImplementation((url: string) => {
+      if (url.includes('/centrals')) return Promise.resolve({ data: { success: true, data: [central] } })
+      if (url.includes('/settings')) return Promise.resolve({ data: { success: true, data: settings } })
+      if (url.startsWith('/tasks/')) return Promise.resolve({ data: { success: true, data: { id: 'a', code: 'A', agenticFlow: null } } })
+      return new Promise(() => undefined)
+    })
+    mocks.post.mockRejectedValue(Object.assign(new Error('409'), { isAxiosError: true, response: { status: 409, data: { success: false, error: 'Sem vaga', code: 'CENTRAL_BUSY' } } }))
+    mount(<EpicGraphScreen graph={smallGraph()} />)
+    fireEvent.click(within(screen.getByTestId(`rf-node-${A}`)).getByRole('button', { name: 'Iniciar mesa' }))
+    const dialog = screen.getByRole('dialog')
+    expect(mocks.post).not.toHaveBeenCalled()
+    await waitFor(() => expect(within(dialog).getByText('Amostra')).toBeTruthy())
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Iniciar mesa' }))
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Colocar na fila' })).toBeTruthy())
+    expect(mocks.post.mock.calls[0]![1]).toMatchObject({ centralId: 'central', taskId: 'a' })
   })
 })
 

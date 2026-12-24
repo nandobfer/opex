@@ -159,7 +159,7 @@ semeado na primeira leitura (`ensureBoard`).
 
 - Cabeçalho: título com total animado, "atualizado às HH:mm:ss", o indicador **Trabalhos em
   andamento** (`TimerIndicator`), **Nova prévia**, **Nova tarefa**, **Kanban |
-  Tabela** (`TaskViewSwitch`) e **Atualizar**. O antigo atalho **Horas agênticas** saiu do cabeçalho
+  Tabela | Épicos** (`TaskViewSwitch`; Épicos só no app do dono, ver `modules/epics.md`, "Grafo interativo") e **Atualizar**. O antigo atalho **Horas agênticas** saiu do cabeçalho
   (a tela continua no menu). No **celular** (`< md`) as ações empilham em **linhas inteiras**: o
   indicador sozinho (o **botão** ocupa a linha inteira, não só o contêiner), os dois botões de criação
   lado a lado, o seletor de visualização e **Atualizar** cada um na sua linha; no desktop seguem numa

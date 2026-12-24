@@ -1,4 +1,4 @@
-# Módulo: Épicos e dependências (OPE-272)
+# Módulo: Épicos, dependências e grafo (OPE-272, OPE-273)
 
 Um **épico** é uma tarefa principal que organiza outras. Ele tem coluna própria no quadro, progresso calculado pelas
 tarefas filhas e dependências que **travam o início** até a entrega anterior ser comprovada. O Opex é a fonte de verdade;
@@ -123,13 +123,76 @@ Importar uma issue (épico ou rotina do GitHub) passa pela mesma reserva por rep
   **Abrir mesa** e **Refinar tarefa** com o motivo. O mesmo vale para a raiz.
 - `EpicsProvider` (layouts de `/tarefas` e `/desenvolvimento`) compartilha épicos e bloqueios. Fora dele, cards e formulário
   funcionam sem épicos.
+- **Visualização Épicos e grafo**: ver "Grafo interativo".
 - **Portal do cliente**: nada de épico é exposto (ver `modules/orcamentos.md`).
+
+## Grafo interativo (OPE-273)
+
+Terceira visualização de `/tarefas`, só do dono: a galeria em `/tarefas?visao=epicos` e o grafo de cada épico em
+`/tarefas/epicos/ope-271?tarefa=ope-273&aba=dependencias` (`epicGraphPath`). O nó selecionado e a aba ficam na URL, então
+voltar de uma mesa devolve o mesmo foco. O portal continua com Kanban | Tabela: `TaskViewSwitch` só mostra Épicos quando a tela
+pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as provas de entrega e as mesas reais.
+
+### Regras puras (`graph/`)
+
+- **Tipos de nó** (`node-kinds.ts`): `epic` (raiz, nunca executável), `delivery` e `external` (pré-requisito de fora do épico,
+  aparece uma vez e não conta no progresso). O registro declara tamanho, abas e capacidades (`executable`, `countsInProgress`,
+  `canBlock`). Tipo novo entra ali e no mapa de componentes do canvas.
+- **Relações** (`relations.ts`): `membership` (filiação, não editável), `code_dependency` (a única editável e a única que muda
+  a prontidão) e `analysis_origin` (só o contrato, nada a emite). Ligação redundante (A → C quando já há A → B → C) fica mais
+  discreta, nunca escondida.
+- **Estado** (`delivery-state.ts`): o fim da entrega vence a mesa, que vence a fila, o bloqueio e o disponível. Etapa nova de
+  mesa sem entrada em `STAGE_STATES` é erro de tipo. Cada estado define a ação principal do cartão.
+- **Ações** (`actions.ts`): uma lista só alimenta cartão, menu, painel e lista do celular, com apenas o que vale para o nó.
+- **Layout** (`layout.ts`): Dagre da esquerda para a direita. Só é refeito quando nós, ligações ou o recolhimento mudam.
+- **Recolher entregues** troca por um nó só as que não bloqueiam mais ninguém. Concluída sem merge comprovado continua visível
+  enquanto bloquear.
+
+### Tela (`components/graph/`)
+
+- Nós e ligações sem mudança mantêm o **mesmo objeto**. Hover, seleção e nível de zoom ficam no `graph-store`, lidos dentro do
+  cartão: levá-los para `data` faz o React Flow medir tudo de novo e o canvas pisca.
+- **A câmera só se move por ação da pessoa** ou na primeira abertura (na frente de trabalho, se o épico inteiro ficar ilegível).
+  Evento de tempo real nunca muda câmera, seleção nem posição.
+- **Posições, recolhimento, foco e minimapa** ficam no navegador, por épico (`opex:epicos:grafo:<id>:v1`). Posição não é
+  dependência e nunca é enviada ao servidor.
+- **Teclado**: setas andam pelas dependências, Enter abre, Shift+F10 abre o menu, Esc fecha. "Adicionar pré-requisito" é a
+  alternativa ao arraste.
+- **Celular**: Grafo | Lista (agrupada por camada) e painel em folha de baixo com duas alturas.
+- **Maximizar** e **Tela cheia** são botões separados. Na tela cheia, menus e diálogos abrem dentro do quadro
+  (`PortalContainerProvider`) e as falhas aparecem nele, porque o toast fica fora.
+- **Iniciar mesa** confirma central, fluxo e modelo. Sem vaga (`CENTRAL_BUSY`), oferece a coluna de fila da central.
+- **Amostra** em `/tarefas/epicos/amostra`: 24 tarefas com 58 dependências, 50 e 100. Só no desenvolvimento e na prévia (404 em
+  produção), sem ler nem gravar nada.
+
+### Editar estrutura
+
+- O **rascunho** (`graph/draft.ts`, `opex:epicos:rascunho:<id>:v1`) é uma lista de operações com desfazer/refazer, reaplicada
+  sobre cada leitura nova. A tarefa nova só nasce, no Opex e no GitHub, ao salvar.
+- `PUT /api/epics/[id]/structure` recebe a **diferença** por tarefa, a `revision` lida e a chave de idempotência. Se a estrutura
+  mudou, responde 409 `EPIC_STRUCTURE_CHANGED`: o rascunho continua, sobre a versão atual, e pede conferência.
+- As ligações entram numa só passagem pela trava, conferidas contra o resultado final, com as inclusões antes das remoções.
+- É uma operação retomável (`epic_operations`): uma falha no meio aparece na barra de edição com "Tentar novamente", e reenviar
+  com a mesma chave não duplica. Falha no GitHub não desfaz o Opex.
+
+### Tempo real e medição
+
+- Nenhum evento novo: a tela relê em `epic-updated`, `task-dependencies-updated`, `tasks-updated`, `task-columns-updated` e
+  `agentic-updated`, no máximo uma vez a cada 600 ms.
+- `epic_graph.load` (até ficar interativo, ou erro) e `epic_graph.relayout` vão em lotes de até 20 para `epic_graph_metrics`:
+  contadores por hora, 90 dias, com ambiente, versão, resultado e faixas de nós, ligações e duração. O schema recusa qualquer
+  outro campo. A reorganização é amostrada em 25%.
+- **Versão**: a do ambiente cadastrado em Ambientes cujo `healthUrl` tem o mesmo endereço do acesso. Sem ele fica `null` (não
+  identificada). É o caso enquanto a produção do Opex sair só pelo GitHub Actions e não estiver cadastrada.
 
 ## APIs
 
 | Rota | Descrição |
 |---|---|
 | `GET/POST /api/epics` | Lista (épicos, bloqueios e disponíveis) · cria (operação retomável) |
+| `GET /api/epics/gallery` · `GET /api/epics/[id]/graph` | Galeria · nós, relações e mesas (só banco local, em lote) |
+| `PUT /api/epics/[id]/structure` | Grava a edição do grafo (operação retomável) |
+| `POST /api/epics/graph-metrics` | Lote de medições do grafo |
 | `GET/PATCH /api/epics/[id]` | Detalhe · edita título, descrição, prioridade e identidade |
 | `POST/PUT/DELETE /api/epics/[id]/children` | Vincula (`transfer` confirma) · reordena · desvincula |
 | `POST /api/epics/[id]/import` | Traz issues para o épico |
@@ -159,4 +222,5 @@ Ver `modules/opex-agent.md`.
 
 `__tests__/features/epics/`: `epic-rules` (ciclos, prova e progresso), `index-parser`, `epic-services` (portão, vínculos,
 envio e entregas), `epic-lifecycle` (criação, retomada, conversão, reconciliação e ciclo de vida), `epic-tools`,
-`wizard-draft` e `epic-wizard`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`.
+`wizard-draft` e `epic-wizard`. Do grafo: `graph-rules`, `graph-view` (leituras), `graph-draft`, `epic-gallery`,
+`epic-graph-screen` e `graph-metrics`; os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`.
