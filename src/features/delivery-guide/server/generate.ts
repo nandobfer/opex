@@ -175,7 +175,10 @@ export async function runDeliveryGuide(guide: IDeliveryGuide, context: GuideRunC
             // Uma correção só; se ela falhar, vale a primeira resposta, sem os itens que não passaram na conferência.
             const corrected = parseGuide(await ask(buildContentRepairPrompt({ unconfirmed, technical })).catch(() => ""))
             const rejected = [...new Set(unconfirmed.flatMap((entry) => entry.names))]
-            if (corrected.ok) checked = (await check(corrected.items)).map((entry) => ({ ...entry, unconfirmed: [...new Set([...entry.unconfirmed, ...rejectedStillCited(entry.item, rejected)])] }))
+            if (corrected.ok) {
+                const raw = corrected.items
+                checked = (await check(raw)).map((entry, index) => ({ ...entry, unconfirmed: [...new Set([...entry.unconfirmed, ...rejectedStillCited(raw[index]!, entry.unconfirmed, rejected)])] }))
+            }
         }
         // Instrução que manda usar um controle que não existe não ajuda ninguém: o item sai e o guia fica incompleto.
         const items = checked.filter((entry) => !entry.unconfirmed.length).map((entry) => entry.item)

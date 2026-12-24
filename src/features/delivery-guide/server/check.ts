@@ -46,17 +46,52 @@ export interface CheckedItem {
     unconfirmed: string[]
 }
 
+/** Texto que apresenta um controle logo antes do nome: aspas, "clique em", "escolha", "botão"... */
+const CONTROL_LEAD_IN = new RegExp(
+    [
+        `["'“‘«\`*]$`,
+        String.raw`(?<!\p{L})(?:cli(?:que|car|cando)|toque|tocar|aperte|apertar|pressione|pressionar|acione|acionar)(?: (?:em|n?[oa]s?|sobre))? $`,
+        String.raw`(?<!\p{L})(?:escolha|escolher|selecione|selecionar|marque|marcar|abra|abrir|use|usar) $`,
+        String.raw`(?<!\p{L})(?:bot(?:ão|ões)|abas?|menus?|op(?:ção|ções)|campos?|links?|ícones?|atalhos?)(?: de)? $`,
+        // Segundo alvo do mesmo clique: "Clique em Aplicar e depois em ...".
+        String.raw`(?<!\p{L})(?:clique|clicar|toque|tocar)(?!\p{L})[^.!?\n]* em $`,
+    ].join("|"),
+    "iu",
+)
+
+function wholeWord(name: string, flags: string): RegExp {
+    return new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, flags)
+}
+
+/** O texto cita `name` como controle da tela? A mesma expressão em texto corrido ("para salvar alterações") não conta. */
+function citesControl(text: string, name: string): boolean {
+    const single = controlNeedle(name) === null
+    const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
+    for (const match of text.matchAll(wholeWord(label, single ? "gu" : "giu"))) {
+        const before = text.slice(0, match.index)
+        // Símbolo ("+", "×") não aparece em texto corrido.
+        if (CONTROL_LEAD_IN.test(before) || !/[\p{L}\p{N}]/u.test(label)) return true
+        // Nome de controle vem com inicial maiúscula. Uma letra só no começo da frase pode ser o artigo "A".
+        if (/^\P{L}*\p{Lu}/u.test(match[0]) && !(single && /(?:^|[.!?:]\s+|\n)$/.test(before))) return true
+    }
+    return false
+}
+
 /**
  * Nomes já recusados que as instruções do item corrigido ainda citam. Tirar o nome só de `controls` não basta: o passo
  * continuaria mandando usar o que não existe. O resultado esperado fica de fora ("o botão X não aparece mais" é válido).
  */
-export function rejectedStillCited(item: Pick<DeliveryGuideItem, "where" | "requirements" | "steps">, rejected: readonly string[]): string[] {
+export function rejectedStillCited(item: Pick<RawGuideItem, "where" | "requirements" | "steps" | "controls">, unconfirmed: readonly string[], rejected: readonly string[]): string[] {
     const text = [item.where, ...item.requirements, ...item.steps].join("\n").normalize("NFC")
+    const confirmed = item.controls.filter((name) => !unconfirmed.includes(name)).flatMap((name) => controlNeedle(name)?.normalize("NFC") ?? [])
     return rejected.filter((name) => {
-        const needle = controlNeedle(name)
-        const literal = (needle ?? name.trim()).normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-        // Palavra inteira; nome de uma letra só diferencia maiúsculas, para "A" não casar com o artigo.
-        return new RegExp(`(?<![\\p{L}\\p{N}])${literal}(?![\\p{L}\\p{N}])`, needle ? "iu" : "u").test(text)
+        const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
+        // Controle confirmado que contém o nome recusado ("Salvar alterações do pedido") não é citação dele.
+        const longer = confirmed.filter((control) => control.length > label.length && wholeWord(label, "iu").test(control))
+        return citesControl(
+            longer.reduce((rest, control) => rest.replace(wholeWord(control, "giu"), "…"), text),
+            name,
+        )
     })
 }
 

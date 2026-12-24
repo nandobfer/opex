@@ -81,6 +81,11 @@ apaga os guias).
   inexistente, em `controls` ou ainda nas instruções (`rejectedStillCited`: onde encontrar, pré-requisitos e passos),
   **sai da lista** e conta em `omitted`: a aba mostra "Guia incompleto" com Tentar novamente (se a nova
   tentativa falhar, os itens válidos continuam). Sem nenhuma mudança válida, é falha.
+  - Nas instruções, o nome recusado só conta quando aparece **como controle**: com inicial maiúscula, entre aspas ou logo
+    depois de "clique em", "escolha", "botão", "opção"... A mesma expressão em texto corrido ("Clique em Aplicar para
+    salvar alterações") não tira a mudança, nem um controle confirmado cujo nome contém o recusado. No começo da frase a
+    maiúscula é ambígua e conta como citação: o dono ainda pode tentar novamente. Espaços repetidos já chegam unidos
+    (`schemas.ts`).
 - **Abrir na prévia** (`preview-link.ts`, `view-state.ts`): prévia saudável, guia da versão atual e caminho interno sem
   outro domínio, `//`, `..`, `/api` ou parâmetro. No plugin, o botão abre a tela dele e um aviso lembra de ligar a prévia.
 

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { checkItems, controlNeedle } from '@/features/delivery-guide/server/check'
+import { checkItems, controlNeedle, rejectedStillCited } from '@/features/delivery-guide/server/check'
 import { EMPTY_REVISION, isRecoverablePr, parseRevision, readPublishedRevision, readRevision } from '@/features/delivery-guide/server/revision'
 import { PREVIEW_BACKUP_FILE } from '@/features/agentic/preview-backup'
 import { isAllowedGuideCommand } from '@/features/delivery-guide/permission-policy'
@@ -198,5 +198,44 @@ describe('conferência do guia no código congelado', () => {
     expect(controlNeedle('“Forks (2)”')).toBe('Forks')
     expect(controlNeedle('Entregue (N)')).toBe('Entregue')
     expect(controlNeedle('X')).toBeNull()
+  })
+})
+
+describe('nome recusado ainda citado na correção', () => {
+  const cited = (step: string, name = 'Salvar alterações', controls: string[] = ['Aplicar']) =>
+    rejectedStillCited({ where: 'Tela de edição, no topo', requirements: [], steps: [step], controls }, [], [name]).length > 0
+
+  it.each([
+    ['Clique em Salvar alterações'],
+    ['Clique em salvar alterações'],
+    ['Clique no botão salvar alterações'],
+    ['Escolha salvar alterações'],
+    ['Veja a opção de salvar alterações'],
+    ['Confira “salvar alterações” no rodapé'],
+    ['Clique em Aplicar e depois em salvar alterações'],
+    ['Clique em Aplicar; Salvar alterações fica ao lado'],
+    ['Clique em SALVAR ALTERAÇÕES'],
+  ])('cita o controle: %s', (step) => expect(cited(step)).toBe(true))
+
+  it.each([
+    ['Clique em Aplicar para salvar alterações'],
+    ['Clique no botão Aplicar para salvar alterações'],
+    ['Mude o nome e clique em Aplicar: isso deve salvar alterações feitas na tela'],
+    ['Tente sair sem salvar alterações'],
+  ])('texto corrido: %s', (step) => expect(cited(step)).toBe(false))
+
+  it('controle confirmado que contém o nome recusado não conta; o recusado ao lado dele conta', () => {
+    const controls = ['Salvar alterações do pedido']
+    expect(cited('Clique em Salvar alterações do pedido', 'Salvar alterações', controls)).toBe(false)
+    expect(cited('Clique em Salvar alterações do pedido e em Salvar alterações', 'Salvar alterações', controls)).toBe(true)
+    // Confirmar um nome mais curto não libera o recusado.
+    expect(cited('Clique em Salvar alterações', 'Salvar alterações', ['Salvar'])).toBe(true)
+  })
+
+  it('nome de uma letra ou símbolo', () => {
+    expect(cited('A lista aparece. A primeira linha é a nova', 'A')).toBe(false)
+    expect(cited('Clique em A', 'A')).toBe(true)
+    expect(cited('Veja o painel B', 'B')).toBe(true)
+    expect(cited('O + fica no topo', '+')).toBe(true)
   })
 })

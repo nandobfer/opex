@@ -220,6 +220,30 @@ describe('conferência e correção', () => {
     expect(dto.items.map((item) => item.title)).toEqual(['Válida'])
   })
 
+  it.each([
+    ['dois espaços', 'Exportar  seleção'],
+    ['espaço que não quebra', 'Exportar\u00a0seleção'],
+    ['quebra de linha', 'Exportar \n seleção'],
+  ])('o mesmo rótulo com %s continua reconhecido: a leitura da resposta já junta os espaços, como a tela', async (_case, label) => {
+    const invented = entry('Exportação', ['Exportar seleção'])
+    mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Válida', ['Existe']), invented] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Válida', ['Existe']), { ...invented, steps: [`Clique em ${label}`], controls: [] }] })))
+    mocks.host.mockResolvedValue(onlyFirst)
+    await ensureDeliveryGuide(id)
+    const dto = await getDeliveryGuide(id)
+    expect(dto).toMatchObject({ state: 'done', omitted: 1, canGenerate: true })
+    expect(dto.items.map((item) => item.title)).toEqual(['Válida'])
+  })
+
+  it.each([
+    ['fica quando só usa a expressão em texto corrido e o botão citado existe', 'Clique em Aplicar para salvar alterações', ['Aplicar'], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
+    ['sai quando ainda manda clicar no botão inventado', 'Clique em Aplicar e depois em Salvar alterações', ['Aplicar'], { state: 'failed', items: [] }],
+  ])('mudança corrigida %s', async (_case, step, controls, expected) => {
+    mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Edição', ['Salvar alterações'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Edição', controls), steps: [step] }] })))
+    mocks.host.mockImplementation(async (_client: unknown, _directory: unknown, command: string) => ({ exitCode: 0, output: command.includes('Aplicar') ? 'OK c 0 0\nDONE\n' : 'DONE\n' }))
+    await ensureDeliveryGuide(id)
+    expect(await getDeliveryGuide(id)).toMatchObject(expected)
+  })
+
   it('correção que troca mesmo o nome fica no guia, inclusive se o resultado esperado disser que o antigo sumiu', async () => {
     const fixed = { ...entry('Exportação', ['Exportar']), expected: 'O botão “Exportar seleção” não aparece mais' }
     mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Exportação', ['Exportar seleção'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [fixed] })))
