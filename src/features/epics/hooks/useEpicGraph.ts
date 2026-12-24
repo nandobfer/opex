@@ -11,6 +11,7 @@ import { agenticKey } from "@/features/agentic/hooks/useAgentic"
 import { workbenchEventTarget } from "@/features/agentic/realtime-invalidation"
 import { TASK_COLUMNS_UPDATED_EVENT, TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
 import { EPIC_UPDATED_EVENT, EPICS_QUERY_KEY, TASK_DEPENDENCIES_UPDATED_EVENT } from "../constants"
+import { EPIC_EXECUTION_UPDATED_EVENT } from "../execution/constants"
 import type { EpicGalleryDto, EpicGraphDto } from "../graph/types"
 
 /** Galeria e grafo de épicos: consultas e tempo real. */
@@ -39,7 +40,7 @@ export function useEpicGraph(id: string, enabled = true) {
     })
 }
 
-const EVENTS = [EPIC_UPDATED_EVENT, TASK_DEPENDENCIES_UPDATED_EVENT, TASKS_UPDATED_EVENT, TASK_COLUMNS_UPDATED_EVENT, AGENTIC_UPDATED_EVENT] as const
+const EVENTS = [EPIC_UPDATED_EVENT, TASK_DEPENDENCIES_UPDATED_EVENT, TASKS_UPDATED_EVENT, TASK_COLUMNS_UPDATED_EVENT, AGENTIC_UPDATED_EVENT, EPIC_EXECUTION_UPDATED_EVENT] as const
 
 /** Relê a galeria, o grafo e a mesa do painel quando tarefas, vínculos ou mesas mudam. A reconexão é tratada pelo provider. */
 export function useEpicGraphRealtime(enabled = true): void {
@@ -55,7 +56,7 @@ export function useEpicGraphRealtime(enabled = true): void {
             timer ??= setTimeout(() => {
                 timer = null
                 void queryClient.invalidateQueries({ queryKey: epicGalleryKey })
-                void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "graph"] })
+                for (const scope of ["graph", "execution", "metrics"]) void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, scope] })
                 for (const queryKey of workbenches.values()) void queryClient.invalidateQueries({ queryKey })
                 workbenches.clear()
             }, GRAPH_REFRESH_WINDOW_MS)

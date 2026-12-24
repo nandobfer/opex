@@ -3,6 +3,7 @@ import type { EpicExecutionMode, EpicExecutionState } from "@/lib/db/models/Epic
 import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import type { EpicExecutionChange, HoldReason } from "./constants"
 import type { IneligibleReason } from "./eligibility"
+import type { EpicMetrics } from "./metrics"
 
 /** Contrato da execução de um épico (OPE-274). */
 
@@ -54,4 +55,10 @@ export interface EpicExecutionDto extends EpicExecutionSummaryDto {
 export interface EpicExecutionEvent {
     epicId: string
     kind: EpicExecutionChange
+}
+
+/** Painel de indicadores (`GET /api/epics/[id]/metrics`). */
+export interface EpicMetricsDto extends EpicMetrics {
+    epicId: string
+    fetchedAt: string
 }

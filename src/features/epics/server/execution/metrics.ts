@@ -3,15 +3,11 @@ import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { TaskDelivery } from "@/lib/db/models/Epic"
 import { TimeLog } from "@/lib/db/models/TimeLog"
 import { COUNTED_RUN } from "@/features/agent-metrics/server/exclusions"
-import { epicMetrics, type EpicMetrics } from "../../execution/metrics"
+import { epicMetrics } from "../../execution/metrics"
+import type { EpicMetricsDto } from "../../execution/types"
 import { wavesOf } from "../../graph/waves"
 import { parseBlockerKey } from "../../keys"
 import { loadExecutionSnapshot } from "./snapshot"
-
-export interface EpicMetricsDto extends EpicMetrics {
-    epicId: string
-    fetchedAt: string
-}
 
 interface RunGroup {
     _id: { taskId: string; kind: string }
