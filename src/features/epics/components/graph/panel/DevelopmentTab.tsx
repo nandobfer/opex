@@ -80,7 +80,7 @@ export function DevelopmentTab({ node, readOnly }: { node: GraphNodeDto; readOnl
                     )}
                 </>
             )}
-            {queue && <PanelField label="Fila da central">{queue.position ? `Posição ${queue.position}` : "Na fila, à espera dos pré-requisitos"}</PanelField>}
+            {queue && <PanelField label="Fila da central">{queue.position ? `Posição ${queue.position}` : queue.hold ? queue.hold.label : "Na fila, à espera dos pré-requisitos"}</PanelField>}
             {workbench?.previewUrl && (
                 <PanelField label="Ambiente">
                     <OutsideLink href={workbench.previewUrl}>{workbench.previewUrl}</OutsideLink>

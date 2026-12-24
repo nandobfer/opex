@@ -10,6 +10,7 @@ import { toGithubDomainError } from "@/features/github/server/errors"
 import { pushTaskToIssue } from "@/features/github/server/task-sync"
 import { getBoard, updateColumn } from "@/features/tasks/server/columns"
 import { moveTask } from "@/features/tasks/server/service"
+import { executionOf } from "../execution/eligibility"
 import { EPIC_ERROR } from "../constants"
 import { issueRefKey, taskKey } from "../keys"
 import { countsInProgress } from "../progress"
@@ -105,7 +106,7 @@ export async function convertRoot(input: ConvertEpicInput, actorId: string): Pro
     const existing = await Epic.findOne({ taskId: id }).lean()
     await Epic.updateOne(
         { taskId: id },
-        { $set: { color: input.color, icon: input.icon, columnName: input.columnName, columnKey, status: input.concluded ? "concluded" : "active", concludedAt: input.concluded ? (existing?.concludedAt ?? new Date()) : null, archivedAt: null } },
+        { $set: { color: input.color, icon: input.icon, columnName: input.columnName, columnKey, status: input.concluded ? "concluded" : "active", concludedAt: input.concluded ? (existing?.concludedAt ?? new Date()) : null, archivedAt: null }, ...(input.execution ? { $setOnInsert: { execution: { ...executionOf({ execution: null }), ...input.execution } } } : {}) },
         { upsert: true },
     )
     // Sem mexer no `updatedAt`: a conversão não pode vencer uma edição real feita na issue.

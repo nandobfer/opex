@@ -87,7 +87,7 @@ describe("rascunho do assistente de épicos", () => {
         const draft = emptyDraft(KEY)
         expect(epicDraftSchema.safeParse(draft).success).toBe(true)
         expect(draftPending(draft, "create", [], 0)[0]).toEqual(expect.arrayContaining(["Título", "Repositório", "Nome da coluna"]))
-        expect(draftPending(filled(), "create", [], 0)).toEqual([[], [], [], []])
+        expect(draftPending(filled(), "create", [], 0)).toEqual([[], [], [], [], []])
     })
 
     it("monta o pedido na ordem da lista, com entrega nova, tarefa e issue", () => {
@@ -128,8 +128,8 @@ describe("rascunho do assistente de épicos", () => {
         const draft = addChildren(filled(), [task("b", "OPE-90"), task("c")])
         expect(transfersOf(draft, none)).toEqual([{ key: id("b"), label: "OPE-b", from: "OPE-90" }])
         expect(transfersOf(draft, () => null)).toEqual([])
-        expect(draftPending(draft, "create", [], 1)[3]).toEqual(["Confirmação da transferência"])
-        expect(draftPending({ ...draft, transfer: true }, "create", [], 1)[3]).toEqual([])
+        expect(draftPending(draft, "create", [], 1)[4]).toEqual(["Confirmação da transferência"])
+        expect(draftPending({ ...draft, transfer: true }, "create", [], 1)[4]).toEqual([])
     })
 })
 

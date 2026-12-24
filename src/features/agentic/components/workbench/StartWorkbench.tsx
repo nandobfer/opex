@@ -104,6 +104,11 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
                 <p className="text-sm text-muted-foreground">
                     A mesa trabalha no diretório <span className="font-mono text-foreground">{central.config.sessionDirectory}</span>: refine a tarefa com o Agente Refinador ou comece direto pelo plano. Você revisa o plano antes de qualquer alteração no código.
                 </p>
+                {queueItem?.hold && (
+                    <p role="status" className="text-xs text-muted-foreground">
+                        {queueItem.hold.label}. Você ainda pode abrir esta mesa à mão.
+                    </p>
+                )}
                 {queueItem?.position && (
                     <p className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs text-primary">
                         <ListOrdered className="h-3.5 w-3.5" aria-hidden /> Na fila da central — posição {queueItem.position}. A mesa abre {existing && !existing.concluded ? "em Refinando " : ""}quando uma vaga liberar.

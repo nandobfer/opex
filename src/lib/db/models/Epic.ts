@@ -12,6 +12,41 @@ import { Schema, model, models, type Model } from "mongoose"
 
 export type EpicStatus = "active" | "concluded" | "archived"
 
+export type EpicExecutionMode = "manual" | "assisted" | "automatic"
+export type EpicExecutionState = "idle" | "running" | "paused"
+
+/** Como o épico é conduzido (OPE-274). Ausente em épicos anteriores: os padrões entram na leitura (`executionOf`). */
+export interface IEpicExecution {
+    mode: EpicExecutionMode
+    /** Teto de tarefas em execução ao mesmo tempo na execução automática; `null` = só o limite da central. */
+    maxParallel: number | null
+    /** Fluxo das filhas sem escolha própria; `null` = o da central. */
+    flow: "preview" | "auto_pr" | null
+    state: EpicExecutionState
+    /** Execução automática em curso (muda a cada "Iniciar épico"). */
+    runId: string | null
+    /** Última mudança de estado. */
+    by: string | null
+    at: Date | null
+    reason: string | null
+    /** Entregas disponíveis na última conferência (modo assistido); `null` = ainda não conferidas. */
+    suggestedTaskIds: string[] | null
+    /** Aviso de entrega liberada ainda não publicado, gravado junto com `suggestedTaskIds`. `key` identifica as repetições. */
+    releaseNotice?: { key: string; taskIds: string[] } | null
+}
+
+/** Um ciclo de desenvolvimento: abre na criação ou ao retomar e fecha ao concluir ou arquivar. */
+export interface IEpicCycle {
+    number: number
+    startedAt: Date
+    endedAt: Date | null
+    /** Quem abriu o ciclo e por quê. */
+    by: string | null
+    reason: string | null
+    /** Filhas entregues até o fechamento. */
+    deliveredTaskIds: string[]
+}
+
 export interface IEpic {
     /** Tarefa principal (raiz). */
     taskId: string
@@ -27,6 +62,8 @@ export interface IEpic {
     /** Última comparação com o GitHub (sub-issues e bloqueios). */
     checkedAt: Date | null
     checkError: string | null
+    execution?: IEpicExecution | null
+    cycles?: IEpicCycle[]
     createdAt: Date
     updatedAt: Date
 }
@@ -43,6 +80,8 @@ const EpicSchema = new Schema<IEpic>(
         archivedAt: { type: Date, default: null },
         checkedAt: { type: Date, default: null },
         checkError: { type: String, default: null },
+        execution: { type: Schema.Types.Mixed, default: null },
+        cycles: { type: [Schema.Types.Mixed] as unknown as IEpicCycle[], default: [] },
     },
     { collection: "epics", versionKey: false, timestamps: true },
 )

@@ -1,6 +1,7 @@
 import type { WorkbenchArchitectDto } from "@/features/architect-agent/types"
 import type { WorkbenchSentinelDto } from "@/features/sentinel-agent/types"
 import type { AiAgentId } from "@/features/ai/agents"
+import type { HoldReason } from "@/features/epics/execution/constants"
 import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import type { OpencodeFormDto, OpencodePermissionDto } from "@/lib/ai/opencode-events"
 import type { ChatFileDto } from "@/lib/chat-files/kind"
@@ -270,6 +271,8 @@ export interface QueueItemDto {
     position: number | null
     /** Filha de épico com pré-requisitos pendentes (OPE-272): a fila a pula até liberar. */
     blocks: { label: string; message: string }[]
+    /** Posta na fila pelo épico e segurada por ele (OPE-274): fica sem posição e não segura as demais. */
+    hold: { reason: HoldReason; label: string } | null
 }
 
 /** Linha do stream da mesa (NDJSON). `seq` existe nos eventos gravados; os transitórios não têm. */

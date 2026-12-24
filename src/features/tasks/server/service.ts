@@ -678,18 +678,20 @@ export async function setTaskClient(id: string, clientId: string | null, actorId
 }
 
 /** Mover a tarefa de coluna (e, opcionalmente, posição). */
-export async function moveTask(id: string, input: MoveTaskInput, actorId: string, options: { publish?: boolean; origin?: "opex" | "github"; epic?: boolean } = {}): Promise<TaskDto | null> {
+export async function moveTask(id: string, input: MoveTaskInput, actorId: string, options: { publish?: boolean; origin?: "opex" | "github"; epic?: boolean; /** `false` = a mudança de coluna não vai para a issue. */ syncIssue?: boolean; /** Só move se o card ainda estiver nesta coluna; se já saiu, devolve `null` sem mexer nele. */ fromColumn?: string } = {}): Promise<TaskDto | null> {
     assertTaskId(id)
     await dbConnect()
     const task = await DevTask.findById(id).lean()
     if (!task) throw new DomainError(404, "Tarefa não encontrada", "TASK_NOT_FOUND")
     if (input.targetColumn === task.columnId && input.order === undefined) return null
+    if (options.fromColumn !== undefined && task.columnId !== options.fromColumn) return null
     if (input.targetColumn !== task.columnId) assertNotRootChange(task, options)
     await assertColumn(input.targetColumn)
     const order = input.order ?? (input.targetColumn === task.columnId ? task.order : await endOrder(input.targetColumn, id))
 
     const columnNames = new Map((await getBoard()).columns.map((column) => [column.key, column.name]))
-    await DevTask.updateOne({ _id: id }, { $set: { columnId: input.targetColumn, order } })
+    const moved = await DevTask.updateOne({ _id: id, ...(options.fromColumn !== undefined ? { columnId: options.fromColumn } : {}) }, { $set: { columnId: input.targetColumn, order } })
+    if (options.fromColumn !== undefined && !moved.matchedCount) return null
     // Observações do Agente Opex (OPE-194): o fato fica gravado logo depois da mudança de coluna.
     if (input.targetColumn !== task.columnId) await recordTaskWatchFact((events) => events.watchTaskMoved({ id, code: task.code, projectId: task.projectId }, task.columnId, input.targetColumn))
     await recordAudit({
@@ -702,7 +704,7 @@ export async function moveTask(id: string, input: MoveTaskInput, actorId: string
     })
     if (options.publish !== false) await publishTasksUpdated([id])
     if (options.publish !== false && input.targetColumn !== task.columnId) notifyAgenticQueue([id])
-    if (options.origin !== "github" && input.targetColumn !== task.columnId) await syncGithubIssue(id)
+    if (options.origin !== "github" && options.syncIssue !== false && input.targetColumn !== task.columnId) await syncGithubIssue(id)
     const updated = await DevTask.findById(id).lean()
     const project = updated ? await Project.findById(updated.projectId).lean() : null
     return updated ? toTaskDto(updated, project) : null

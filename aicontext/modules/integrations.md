@@ -387,7 +387,7 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
   mesas de trabalho — ver `modules/agentic-dev.md`) e `ai-task-summary` (a cada 2 min, resumos de
   IA das tarefas não concluídas — ver `modules/ai.md`). O agendamento das internas é editável na tela; só não se
   removem.
-- Também são internas `agentic-queue-pump` (1 min — filas das centrais, fila global do build e
+- Também são internas `agentic-queue-pump` (1 min — execução dos épicos, filas das centrais, fila global do build e
   exclusões pendentes de sessões do OpenCode das mesas e dos refinamentos), `ai-task-tags` (3 min),
   `ai-task-tags-concluded` (60 min, **desligada por padrão**) e `task-attachments-cleanup` (30 min —
   remove uploads de anexo abandonados no storage e conclui remoções físicas pendentes; ver

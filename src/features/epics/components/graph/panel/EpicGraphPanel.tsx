@@ -1,16 +1,21 @@
 "use client"
 
 import { useState } from "react"
+import Link from "next/link"
 import { motion } from "framer-motion"
 import { ChevronDown, ChevronUp, MoreHorizontal, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { cn } from "@/lib/utils"
+import type { AttentionItem } from "../../../execution/attention"
+import type { EpicTaskExecutionDto } from "../../../execution/types"
 import type { GraphAction, GraphActionId } from "../../../graph/actions"
 import { nodeStateOf } from "../../../graph/delivery-state"
 import { NODE_KINDS, tabFor, type EpicPanelTab } from "../../../graph/node-kinds"
 import type { GraphEdgeDto, GraphNodeDto } from "../../../graph/types"
 import type { EpicSummaryDto } from "../../../types"
+import { TaskExecutionNotice } from "../../execution/TaskExecutionNotice"
+import { EpicMetricsTab } from "../../metrics/EpicMetricsTab"
 import { StateLabel } from "../NodeShell"
 import { DependenciesTab } from "./DependenciesTab"
 import { DevelopmentTab } from "./DevelopmentTab"
@@ -27,6 +32,10 @@ export interface EpicGraphPanelProps {
     tab: EpicPanelTab
     editing: boolean
     readOnly: boolean
+    /** Situação da entrega na execução do épico. */
+    execution: EpicTaskExecutionDto | null
+    /** O que espera o dono neste nó. */
+    attention: AttentionItem | null
     onTab: (tab: EpicPanelTab) => void
     onAction: (key: string, action: GraphActionId) => void
     onMenu: (key: string, point: { x: number; y: number }) => void
@@ -36,9 +45,9 @@ export interface EpicGraphPanelProps {
 }
 
 /** A tarefa só do rascunho e a issue sem tarefa não têm mesa nem histórico para ler. */
-const tabsOf = (node: GraphNodeDto, readOnly: boolean) => NODE_KINDS[node.kind].tabs.filter((tab) => tab !== "historico" || (Boolean(node.task) && !readOnly)).filter((tab) => tab !== "desenvolvimento" || Boolean(node.task))
+const tabsOf = (node: GraphNodeDto, readOnly: boolean) => NODE_KINDS[node.kind].tabs.filter((tab) => tab !== "historico" || (Boolean(node.task) && !readOnly)).filter((tab) => tab !== "desenvolvimento" || Boolean(node.task)).filter((tab) => tab !== "metricas" || !readOnly)
 
-function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, onTab, onAction, onMenu, onNavigate, onRemoveEdge }: Omit<EpicGraphPanelProps, "onClose">) {
+function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, execution, attention, onTab, onAction, onMenu, onNavigate, onRemoveEdge }: Omit<EpicGraphPanelProps, "onClose">) {
     const state = nodeStateOf(node)
     const primary = actions.find((action) => action.group === "primary")
     const tabs = tabsOf(node, readOnly)
@@ -55,6 +64,15 @@ function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, 
                     {node.projectName && <span className="truncate text-xs text-muted-foreground">{node.projectName}</span>}
                 </div>
                 {state.warning && <p className="text-xs text-warning">{state.warning}</p>}
+                {execution && !readOnly && <TaskExecutionNotice epicId={epic.id} label={node.label} task={execution} />}
+                {attention?.kind === "divergence" && attention.action.href && (
+                    <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
+                        {attention.detail}.{" "}
+                        <Link href={attention.action.href} className="font-medium text-primary hover:underline">
+                            {attention.action.label}
+                        </Link>
+                    </p>
+                )}
                 {actions.length > 0 && (
                     <div className="flex items-center gap-2">
                         {primary && (
@@ -84,6 +102,8 @@ function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, 
                     <OverviewTab node={node} epic={epic} readOnly={readOnly} />
                 ) : current === "dependencias" ? (
                     <DependenciesTab node={node} nodes={nodes} edges={edges} editing={editing} onNavigate={onNavigate} onRemove={onRemoveEdge} onAdd={add} />
+                ) : current === "metricas" ? (
+                    <EpicMetricsTab epicId={epic.id} />
                 ) : current === "desenvolvimento" ? (
                     <DevelopmentTab node={node} readOnly={readOnly} />
                 ) : (

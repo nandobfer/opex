@@ -48,10 +48,10 @@ export const GRAPH_ACTION_LABELS: Record<GraphActionId, string> = {
     transfer: "Transferir para outro épico",
     unlink: "Desvincular do épico",
     archive: "Arquivar tarefa",
-    "edit-epic": "Nome, cor e ícone",
+    "edit-epic": "Editar o épico",
     "sync-epic": "Sincronizar com o GitHub",
     "conclude-epic": "Concluir épico",
-    "reopen-epic": "Reabrir épico",
+    "reopen-epic": "Retomar desenvolvimento",
 }
 
 export type GraphActionGroup = "primary" | "open" | "view" | "structure" | "epic" | "danger"
@@ -64,7 +64,7 @@ export interface GraphAction {
     confirm: boolean
 }
 
-const CONFIRMED: ReadonlySet<GraphActionId> = new Set(["transfer", "unlink", "archive", "conclude-epic"])
+const CONFIRMED: ReadonlySet<GraphActionId> = new Set(["transfer", "unlink", "archive", "conclude-epic", "reopen-epic"])
 const action = (id: GraphActionId, group: GraphActionGroup): GraphAction => ({ id, label: GRAPH_ACTION_LABELS[id], group, confirm: CONFIRMED.has(id) })
 
 export interface ActionContext {

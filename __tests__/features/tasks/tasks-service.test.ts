@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MemoryModel } from '../../helpers/memory-model'
 
 const mocks = vi.hoisted(() => ({
   recordAudit: vi.fn(),
@@ -157,6 +158,26 @@ describe('editar, mover e arquivar', () => {
     expect(moved).toMatchObject({ columnId: 'doing', order: 0 })
     expect(mocks.recordAudit).toHaveBeenCalledWith(expect.objectContaining({ acao: 'MOVER' }))
     expect(await moveTask(a.id, { targetColumn: 'doing' }, 'local')).toBeNull()
+  })
+
+  it('com a coluna esperada, não desfaz a mudança que outra pessoa fez no meio do caminho', async () => {
+    const pid = await seedProject()
+    const a = await create(pid)
+    mocks.recordAudit.mockClear()
+    const layout = mocks.models.layout as unknown as MemoryModel
+    const findOne = layout.findOne
+    // O dono arrasta o card depois da leitura da tarefa e antes da gravação.
+    const race = vi.spyOn(layout, 'findOne').mockImplementation((filter) => {
+      ;(mocks.models.devTask.docs[0] as { columnId: string }).columnId = 'done'
+      return findOne(filter)
+    })
+    expect(await moveTask(a.id, { targetColumn: 'doing' }, 'local', { fromColumn: 'todo' })).toBeNull()
+    expect(race).toHaveBeenCalled()
+    race.mockRestore()
+    expect(await getTask(a.id)).toMatchObject({ columnId: 'done' })
+    expect(mocks.recordAudit).not.toHaveBeenCalled()
+    expect(await moveTask(a.id, { targetColumn: 'doing' }, 'local', { fromColumn: 'todo' })).toBeNull()
+    expect(await moveTask(a.id, { targetColumn: 'doing' }, 'local', { fromColumn: 'done' })).toMatchObject({ columnId: 'doing' })
   })
 
   it('arquivar e excluir limpam comentários e horas', async () => {

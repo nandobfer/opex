@@ -1,17 +1,25 @@
 import { z } from "zod"
-import { TASK_PRIORITIES, TASK_TYPES } from "@/features/tasks/constants"
+import { TASK_AGENTIC_FLOWS, TASK_PRIORITIES, TASK_TYPES } from "@/features/tasks/constants"
 import { COLUMN_ICON_KEYS } from "@/features/tasks/board"
 import { listTasks } from "@/features/tasks/server/service"
 import { EPIC_MAX_CHILDREN, TASK_MAX_BLOCKERS } from "@/features/epics/constants"
 import { blockedAfterConversion, blockerNode, candidateKey, candidateNode, conversionPlan, CONVERSION_ORIGIN_LABELS, suggestColumnName } from "@/features/epics/conversion"
+import { ATTENTION_LABELS, attentionItems } from "@/features/epics/execution/attention"
+import { EPIC_EXECUTION_MODES, HOLD_REASONS, MAX_PARALLEL_MAX, MAX_PARALLEL_MIN, PAUSE_REASON_MAX } from "@/features/epics/execution/constants"
+import { CENTRAL_PROBLEMS, INELIGIBLE_LABELS } from "@/features/epics/execution/eligibility"
+import { updateEpicExecutionSchema } from "@/features/epics/execution/schemas"
+import type { EpicExecutionDto } from "@/features/epics/execution/types"
 import { issueRefKey, parseBlockerKey, parseIssueRef, taskKey } from "@/features/epics/keys"
 import { convertEpicSchema, createEpicSchema, updateEpicSchema, type EpicChildInput, type EpicDependencyInput } from "@/features/epics/schemas"
 import { linkChildren, unlinkChildren } from "@/features/epics/server/children"
 import { previewConversion } from "@/features/epics/server/conversion-preview"
 import { getTaskDependencies, taskIdsByIssue } from "@/features/epics/server/dependencies"
+import { configureEpicExecution, pauseEpicExecution, resumeEpicExecution, startEpicExecution, startEpicTasks } from "@/features/epics/server/execution/commands"
+import { getEpicExecution } from "@/features/epics/server/execution/view"
+import { getEpicGraph } from "@/features/epics/server/graph-view"
 import { importEpicIssues } from "@/features/epics/server/import"
 import { resumeOperation, startOperation } from "@/features/epics/server/operations"
-import { archiveEpic, availableChildren, concludeEpic, getEpic, listEpics, reopenEpic, updateEpic } from "@/features/epics/server/service"
+import { archiveEpic, concludeEpic, getEpic, listEpics, reopenEpic, updateEpic } from "@/features/epics/server/service"
 import { syncEpic } from "@/features/epics/server/sync"
 import { applyTaskLinks } from "@/features/epics/server/task-links"
 import type { ConversionPreviewDto, EpicChildDto, EpicDetailDto, EpicOperationDto, EpicSummaryDto, TaskDependenciesDto } from "@/features/epics/types"
@@ -105,6 +113,30 @@ async function linkResult(epicId: string, result: Awaited<ReturnType<typeof link
         skipped: label(result.skipped),
         ...(result.activeBlocked.length ? { warning: `Com mesa em andamento e pré-requisitos pendentes (nada foi interrompido): ${label(result.activeBlocked).join(", ")}` } : {}),
         progress: epic.progress,
+    }
+}
+
+async function executionResult(epicId: string, run: (epicId: string) => Promise<EpicExecutionDto>) {
+    const execution = await run(epicId)
+    const { epic, nodes, divergences } = await getEpicGraph(epicId)
+    const { code, status, progress } = epic
+    const codes = new Map(nodes.flatMap((node) => (node.task ? [[node.task.id, node.task.code] as const] : [])))
+    // A mesma lista "Precisa de mim" da tela.
+    const attention = attentionItems({ nodes, tasks: execution.tasks, divergences: divergences.length })
+    return {
+        epic: code,
+        status,
+        mode: execution.mode,
+        state: execution.state,
+        ...(execution.reason ? { reason: execution.reason } : {}),
+        maxParallel: execution.maxParallel ?? "só o limite da central",
+        flow: execution.flow ?? "padrão da central",
+        running: execution.running,
+        queued: execution.queued,
+        next: execution.eligible.map((id) => codes.get(id) ?? id),
+        waiting: execution.tasks.flatMap((task) => (task.ineligible && task.ineligible !== "finished" && task.ineligible !== "not_counted" ? [{ task: codes.get(task.taskId) ?? task.taskId, why: task.dispatch?.hold ? HOLD_REASONS[task.dispatch.hold] : INELIGIBLE_LABELS[task.ineligible] }] : [])),
+        needsOwner: attention.map((item) => ({ task: item.label, kind: item.kind, what: ATTENTION_LABELS[item.kind], detail: item.detail, action: item.action.label, ...(item.action.href ? { link: item.action.href } : {}) })),
+        progress,
     }
 }
 
@@ -229,14 +261,32 @@ const readTools = [
         group: "epics",
         label: "Tarefas disponíveis do épico",
         risk: "read",
-        description: "Tarefas de épico que podem começar agora: abertas, sem mesa e com todos os pré-requisitos comprovados (merge na branch de destino) ou liberados por exceção. Sem epic, procura em todos os épicos ativos.",
+        description: "Tarefas de épico que podem começar agora: abertas, sem mesa e com todos os pré-requisitos comprovados (merge na branch de destino) ou liberados por exceção. Com epic, vêm na ordem recomendada, e withoutCentral traz as que só esperam a central do projeto (com o motivo); sem epic, procura em todos os épicos ativos.",
         input: z.object({ epic: epicRef.optional() }),
         execute: async ({ epic }) => {
-            if (epic) return { tasks: (await availableChildren(await epicIdOf(epic))).map(slimChild) }
+            if (epic) {
+                const id = await epicIdOf(epic)
+                const [{ eligible, tasks }, { children }] = await Promise.all([getEpicExecution(id), getEpic(id)])
+                const byId = new Map(children.map((child) => [child.task.id, child]))
+                const withoutCentral = tasks.flatMap(({ taskId, ineligible }) => {
+                    const child = byId.get(taskId)
+                    return child && ineligible && CENTRAL_PROBLEMS.has(ineligible) ? [{ code: child.task.code, reason: INELIGIBLE_LABELS[ineligible] }] : []
+                })
+                return { tasks: eligible.flatMap((taskId) => byId.get(taskId) ?? []).map(slimChild), ...(withoutCentral.length ? { withoutCentral } : {}) }
+            }
             const [{ available }, { tasks }] = await Promise.all([listEpics(), listTasks(false)])
             const ids = new Set(available)
             return { tasks: tasks.filter((task) => ids.has(task.id)).map(slimTask) }
         },
+    }),
+    defineTool({
+        name: "get_epic_execution",
+        group: "epics",
+        label: "Execução do épico",
+        risk: "read",
+        description: "Como o épico está sendo conduzido: modo, limite em paralelo, estado (não iniciada, em execução, pausada), quantas tarefas estão executando, a ordem recomendada das próximas, por que cada uma das outras não pode começar e, em needsOwner, o que espera uma ação do dono (plano, pergunta, prévia, PR, falha...) com o link.",
+        input: z.object({ epic: epicRef }),
+        execute: async ({ epic }) => executionResult(await epicIdOf(epic), getEpicExecution),
     }),
     defineTool({
         name: "preview_epic_conversion",
@@ -368,19 +418,75 @@ const writeTools = [
         execute: async ({ epic }) => slimEpic(await syncEpic(await epicIdOf(epic))),
     }),
     defineTool({
-        name: "reopen_epic",
+        name: "configure_epic_execution",
         group: "epics",
-        label: "Reabrir épico",
+        label: "Configurar execução do épico",
         risk: "write",
-        description: "Reabre um épico concluído ou arquivado; a coluna removida é recriada.",
-        input: z.object({ epic: epicRef }),
-        summarize: (input) => `Reabrir o épico ${input.epic}`,
-        execute: async ({ epic }, context) => slimSummary(await reopenEpic(await epicIdOf(epic), context.actorId)),
+        description:
+            "Muda como o épico conduz as entregas: mode (manual, assisted = sugere e avisa, automatic = abre as mesas depois de start_epic_execution), maxParallel (quantas tarefas a execução automática mantém ao mesmo tempo, 1 a 10; null = só o limite da central) e flow (fluxo das tarefas sem escolha própria; null = padrão da central). Nunca inicia nada; tirar do automático com a execução em curso a pausa. Envie só o que muda.",
+        input: z.object({ epic: epicRef, mode: z.enum(EPIC_EXECUTION_MODES).optional(), maxParallel: z.number().int().min(MAX_PARALLEL_MIN).max(MAX_PARALLEL_MAX).nullable().optional(), flow: z.enum(TASK_AGENTIC_FLOWS).nullable().optional() }),
+        summarize: (input) => `Configurar a execução do épico ${input.epic}`,
+        execute: async ({ epic, ...rest }, context) => executionResult(await epicIdOf(epic), (id) => configureEpicExecution(id, updateEpicExecutionSchema.parse(rest), context.actorId, "agente")),
+    }),
+    defineTool({
+        name: "pause_epic_execution",
+        group: "epics",
+        label: "Pausar execução do épico",
+        risk: "write",
+        description: "Pausa a execução automática: nenhuma mesa nova é aberta pelo épico. As mesas em andamento continuam e o dono ainda pode abrir mesas à mão.",
+        input: z.object({ epic: epicRef, reason: z.string().max(PAUSE_REASON_MAX).optional() }),
+        summarize: (input) => `Pausar a execução do épico ${input.epic}`,
+        execute: async ({ epic, reason }, context) => executionResult(await epicIdOf(epic), (id) => pauseEpicExecution(id, reason?.trim() || null, context.actorId, "agente")),
     }),
 ]
 
 /** Sempre com confirmação por padrão. */
 const confirmedTools = [
+    defineTool({
+        name: "start_epic_tasks",
+        group: "epics",
+        label: "Iniciar tarefas do épico",
+        risk: "destructive",
+        description: "Põe entregas disponíveis do épico na fila da central: cada uma abre a mesa quando houver vaga. Sem tasks, inicia todas as disponíveis. Tarefa bloqueada é recusada. Veja antes get_epic_execution.",
+        input: z.object({ epic: epicRef, tasks: taskRefs.optional().describe("Padrão: todas as disponíveis") }),
+        summarize: (input) => `Iniciar ${input.tasks ? input.tasks.join(", ") : "todas as entregas disponíveis"} do épico ${input.epic} (abre mesas de desenvolvimento)`,
+        execute: async ({ epic, tasks }, context) =>
+            executionResult(await epicIdOf(epic), async (id) => {
+                const ids = tasks ? await resolveTaskIds(tasks) : (await getEpicExecution(id)).eligible
+                if (!ids.length) throw new OpexToolError("Nenhuma entrega do épico pode começar agora: veja os motivos em get_epic_execution.")
+                return startEpicTasks(id, ids, context.actorId, "agente")
+            }),
+    }),
+    defineTool({
+        name: "start_epic_execution",
+        group: "epics",
+        label: "Iniciar épico",
+        risk: "destructive",
+        description: "Liga a execução automática do épico (modo automatic): o Opex abre as mesas das entregas liberadas, até o limite do épico e as vagas da central, e segue conforme os merges são comprovados.",
+        input: z.object({ epic: epicRef }),
+        summarize: (input) => `Iniciar a execução automática do épico ${input.epic} (abre mesas de desenvolvimento)`,
+        execute: async ({ epic }, context) => executionResult(await epicIdOf(epic), (id) => startEpicExecution(id, context.actorId, "agente")),
+    }),
+    defineTool({
+        name: "resume_epic_execution",
+        group: "epics",
+        label: "Retomar execução do épico",
+        risk: "destructive",
+        description: "Retoma a execução automática pausada: as mesas das entregas liberadas voltam a ser abertas.",
+        input: z.object({ epic: epicRef }),
+        summarize: (input) => `Retomar a execução automática do épico ${input.epic} (abre mesas de desenvolvimento)`,
+        execute: async ({ epic }, context) => executionResult(await epicIdOf(epic), (id) => resumeEpicExecution(id, context.actorId, "agente")),
+    }),
+    defineTool({
+        name: "reopen_epic",
+        group: "epics",
+        label: "Retomar desenvolvimento do épico",
+        risk: "destructive",
+        description: "Reabre um épico concluído ou arquivado num ciclo novo: a issue principal reabre e a coluna removida é recriada. A execução automática volta desligada.",
+        input: z.object({ epic: epicRef, reason: z.string().max(PAUSE_REASON_MAX).optional() }),
+        summarize: (input) => `Retomar o desenvolvimento do épico ${input.epic} num ciclo novo`,
+        execute: async ({ epic, reason }, context) => slimSummary(await reopenEpic(await epicIdOf(epic), context.actorId, reason?.trim() || null, "agente")),
+    }),
     defineTool({
         name: "convert_to_epic",
         group: "epics",

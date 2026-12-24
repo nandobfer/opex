@@ -27,8 +27,11 @@ function matchValue(actual: unknown, expected: unknown): boolean {
         const inList = (value: unknown) => (ops.$in as unknown[]).some((item) => item === value || (item != null && value != null && typeof item !== "boolean" && String(item) === String(value)))
         if ("$elemMatch" in ops) return Array.isArray(actual) && actual.some((item) => matches(item as Doc, ops.$elemMatch as Doc))
         if ("$in" in ops && !(Array.isArray(actual) ? actual.some(inList) : (ops.$in as unknown[]).some(same))) return false
-        if ("$nin" in ops && (ops.$nin as unknown[]).includes(actual)) return false
-        if ("$ne" in ops && (actual ?? null) === ops.$ne) return false
+        // Objeto é comparado pelo conteúdo (`{}`), como no Mongo.
+        const isObject = (value: unknown) => value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype
+        if ("$nin" in ops && (ops.$nin as unknown[]).some((item) => item === actual || (isObject(item) && isObject(actual) && JSON.stringify(item) === JSON.stringify(actual)))) return false
+        // Campo array: nenhum elemento pode ser o valor (como no Mongo).
+        if ("$ne" in ops && ((actual ?? null) === ops.$ne || (Array.isArray(actual) && actual.includes(ops.$ne)))) return false
         if ("$exists" in ops) {
             const present = actual !== undefined && actual !== null
             if (Boolean(ops.$exists) !== present) return false
@@ -203,7 +206,7 @@ export function memoryModel() {
             return { matchedCount: 1, upsertedCount: 0, modifiedCount: 1 }
         }
         if (options?.upsert) {
-            const doc: Doc = { _id: fakeId(), ...Object.fromEntries(Object.entries(filter).filter(([, value]) => typeof value !== "object" || value === null)) }
+            const doc: Doc = { _id: fakeId(), createdAt: new Date(), updatedAt: new Date(), ...Object.fromEntries(Object.entries(filter).filter(([, value]) => typeof value !== "object" || value === null)) }
             applyUpdate(doc, update, true)
             docs.push(doc)
             return { matchedCount: 0, upsertedCount: 1, modifiedCount: 0 }

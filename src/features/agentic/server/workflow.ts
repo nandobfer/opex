@@ -13,6 +13,7 @@ import { getLocalUser } from "@/lib/local-user"
 import { buildTaskContextPrompt } from "@/features/ai/task-context-prompt"
 import { getTask, moveTask } from "@/features/tasks/server/service"
 import { EPIC_ERROR } from "@/features/epics/constants"
+import { epicFlowOf } from "@/features/epics/server/execution/dispatches"
 import { assertNotEpicRoot, assertTaskStartable, isEpicRoot, withStartableTask } from "@/features/epics/server/gate"
 import { githubRequest } from "@/features/github/client"
 import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-state"
@@ -154,6 +155,8 @@ async function update(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId
         const change = { stage: typeof set.stage === "string" ? set.stage : null, previousStage, runState, error: typeof set.error === "string" ? set.error : null }
         await import("@/features/opex-agent/server/watch-events").then(({ watchWorkbenchChanged }) => watchWorkbenchChanged(String(doc._id), change)).catch(() => undefined)
     }
+    // A falha libera a posição da mesa no limite do épico (OPE-274).
+    if (runState === "failed" || runState === "interrupted") void import("@/features/epics/server/execution/reconcile").then((execution) => execution.reconcileTaskEpic(doc.taskId)).catch(() => undefined)
     // Tempo por etapa (Agente Desenvolvedor): cada entrada de etapa fica registrada com o horário.
     if (typeof set.stage === "string") metricEvent(doc, METRIC_EVENT.stageEntered, { stage: set.stage })
     // O apontamento agêntico acompanha o estado da mesa (abre/atualiza/fecha o período).
@@ -329,9 +332,13 @@ async function assertAgenticReady(config: CentralConfig): Promise<void> {
 }
 
 /** Abre a próxima mesa da fila da central (import dinâmico evita o ciclo estático com `queue.ts`). */
-function pumpQueue(centralId: string): void {
+function pumpQueue(doc: Pick<IAgenticWorkbench, "centralId" | "taskId">): void {
     void import("./queue")
-        .then((queue) => queue.pumpCentralQueue(centralId))
+        .then((queue) => queue.pumpCentralQueue(doc.centralId))
+        .catch(() => undefined)
+    // A mesa pode ter liberado uma posição do limite do épico dela (OPE-274).
+    void import("@/features/epics/server/execution/reconcile")
+        .then((execution) => execution.reconcileTaskEpic(doc.taskId))
         .catch(() => undefined)
 }
 
@@ -561,7 +568,7 @@ export async function cancelWait(id: string): Promise<WorkbenchDto> {
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Espera por vaga cancelada ("${label}").` })
         centralLogger(doc.centralId, doc.taskCode).info("Espera por vaga cancelada pelo usuário", { workbenchId: id })
         // A próxima retomada da fila pode ter ganhado a vez.
-        pumpQueue(doc.centralId)
+        pumpQueue(doc)
         return getWorkbench(id)
     })
 }
@@ -679,7 +686,7 @@ async function afterPluginImplementation(loaded: Loaded): Promise<TurnPlan | nul
     }
     await update(doc, { stage: "preview", runState: "idle", error: null })
     publishWorkbenchEvent(id, { type: "notice", level: "success", message: `Versão ${published.number} publicada na prévia ao vivo. Ligue a prévia para ver em ${published.previewUrl} e aprove.` })
-    pumpQueue(doc.centralId)
+    pumpQueue(doc)
     return null
 }
 
@@ -1540,7 +1547,7 @@ async function afterBuild(client: OpencodeClient, loaded: Loaded): Promise<TurnP
     // O agente pode ter corrigido o código durante o build: confere de novo a versão do guia da entrega.
     await update(doc, { stage: "preview", runState: "idle", previewUrl, previewHealthy: healthy }, { $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
     refreshDeliveryGuide(id)
-    pumpQueue(doc.centralId)
+    pumpQueue(doc)
     return null
 }
 
@@ -1698,7 +1705,7 @@ async function adversarialTurn(loaded: Loaded, turn: TurnPlan, controller: Abort
             notice("warn", outcome.message)
             await update(doc, { stage: "adversarial_blocked", runState: "idle", error: null })
             // Aguardando o usuário não ocupa vaga: a próxima mesa da central pode executar.
-            pumpQueue(doc.centralId)
+            pumpQueue(doc)
             return null
         case "failed":
         case "interrupted":
@@ -1816,7 +1823,7 @@ async function sentinelTriageTurn(loaded: Loaded, step: TurnPlan, controller: Ab
     }
     await update(doc, { stage: "plan_review", runState: "idle", error: null })
     // Plano pronto não ocupa vaga: a próxima mesa da central pode executar.
-    pumpQueue(doc.centralId)
+    pumpQueue(doc)
     return null
 }
 
@@ -1873,7 +1880,7 @@ async function sentinelReviewTurn(loaded: Loaded, turn: TurnPlan, controller: Ab
     if (outcome.kind === "blocked") {
         await update(doc, { stage: "sentinel_blocked", runState: "idle", error: null })
         // Aguardando o dono não ocupa vaga: a próxima mesa da central pode executar.
-        pumpQueue(doc.centralId)
+        pumpQueue(doc)
         return null
     }
     return afterSentinel(fresh, turn.text)
@@ -1940,7 +1947,7 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             // (agora só leitura): o contador zera na mesma gravação (F18) e a avaliação fica no histórico.
             else await update(doc, { stage: "plan_review", runState: "idle", pendingFeedback: null, ...(doc.sentinel ? { "sentinel.autoImplementNext": false, "sentinel.pendingDecisions": 0 } : {}) })
             // Plano pronto não ocupa vaga: a próxima mesa da central pode executar.
-            if (!triage) pumpQueue(doc.centralId)
+            if (!triage) pumpQueue(doc)
             // Agente Arquiteto: diagrama do plano pronto, para a análise do plano (em paralelo; nunca atrasa a mesa).
             runAfterResponse("architect-plan-ready", async () => (await architectModule()).onPlanReady(id))
             return triage ? { stage: "plan_triage", text: "" } : null
@@ -1968,7 +1975,7 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             notice("success", keep ? `PR #${pr.number} atualizado` : `PR #${pr.number} aberto: ${pr.url}`)
             await update(doc, { stage: "pr_open", runState: "idle", pr }, guideCheckPending())
             refreshDeliveryGuide(id)
-            pumpQueue(doc.centralId)
+            pumpQueue(doc)
             const prColumn = loaded.columns.onPr
             if (prColumn) {
                 try {
@@ -1991,7 +1998,7 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             // Volta a acompanhar o PR; a prévia aprovada deixa de valer para o código novo, quando havia uma.
             await update(doc, { stage: "pr_open", runState: "idle", ...(doc.previewHealthy ? { previewHealthy: false } : {}) }, guideCheckPending())
             refreshDeliveryGuide(id)
-            pumpQueue(doc.centralId)
+            pumpQueue(doc)
             return null
         }
         case "fixing_ci": {
@@ -2006,7 +2013,7 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             await update(doc, { stage: "pr_open", runState: "idle", ...(!rerun && doc.previewHealthy ? { previewHealthy: false } : {}) }, guideCheckPending())
             refreshDeliveryGuide(id)
             await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: doc.taskCode, pr: doc.pr?.url ?? null, ciCorrigido: rerun ? "reexecução" : (parsed.data.sha ?? "push") } })
-            pumpQueue(doc.centralId)
+            pumpQueue(doc)
             return null
         }
         case "merging_pr": {
@@ -2124,7 +2131,7 @@ async function completeWorkbench(doc: IAgenticWorkbench): Promise<void> {
     } catch (error) {
         centralLogger(doc.centralId, doc.taskCode).warn("Falha ao tratar os forks na conclusão da mesa", { workbenchId: String(doc._id), error: errorText(error) })
     }
-    pumpQueue(doc.centralId)
+    pumpQueue(doc)
     // Agente Mentor (OPE-165): aprende UMA vez por conclusão, em segundo plano e depois de a mesa ficar `done`.
     void notifyMentorDone(doc, completedAt).catch((error) => centralLogger(doc.centralId, doc.taskCode).warn("Agente Mentor: aprendizado não enfileirado", { workbenchId: String(doc._id), error: errorText(error) }))
 }
@@ -2282,11 +2289,11 @@ export async function startWorkbenchFromQueue(centralId: string, taskId: string)
         await openRefinementInCentral(centralId, taskId, {}, "queue")
         return
     }
-    await startWorkbenchInCentral(centralId, taskId)
+    await startWorkbenchInCentral(centralId, taskId, undefined, undefined, undefined, "queue")
 }
 
 /** Chamado pelo motor já dentro da decisão serializada de vagas da central (sem trocas de modelo: elas vêm da abertura pela tela). */
-export async function startWorkbenchInCentral(centralId: string, taskId: string, text?: string, fileIds?: string[], modelOverrides?: StartWorkbenchModelsInput): Promise<WorkbenchDto> {
+export async function startWorkbenchInCentral(centralId: string, taskId: string, text?: string, fileIds?: string[], modelOverrides?: StartWorkbenchModelsInput, origin: "manual" | "queue" = "manual"): Promise<WorkbenchDto> {
     const { doc: central, config } = await loadCentral(centralId)
     await dbConnect()
     const files = await loadClaimableFiles(fileIds, null)
@@ -2305,7 +2312,7 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
     // `environment.publishPreview`. O fluxo resolvido é gravado na mesa (não muda depois).
     const { settings } = await loadAgenticSettings()
     const columns = resolveCentralColumns(settings.columns, config.columns)
-    const agenticFlow = resolveCentralFlow(config.environment.publishPreview, task.agenticFlow)
+    const agenticFlow = resolveCentralFlow(config.environment.publishPreview, task.agenticFlow, await epicFlowOf(task.epicId))
     const planAfterRefinement = resolvePlanAfterRefinement(config.environment.planAfterRefinement, task.planAfterRefinement)
     // Trocas de modelo escolhidas na etapa inicial (OPE-134): conferidas no OpenCode ANTES de criar a
     // mesa; um modelo/variante inválido devolve 400 sem deixar mesa aberta.
@@ -2333,6 +2340,7 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
                     ...kindFields,
                     ...(hasModels ? { modelOverrides: overrides } : {}),
                 }),
+                origin,
             )
         ).toObject()
     } catch (error) {
@@ -2432,7 +2440,7 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
         }
     }
 
-    const agenticFlow = resolveCentralFlow(config.environment.publishPreview, task.agenticFlow)
+    const agenticFlow = resolveCentralFlow(config.environment.publishPreview, task.agenticFlow, await epicFlowOf(task.epicId))
     const planAfterRefinement = resolvePlanAfterRefinement(config.environment.planAfterRefinement, task.planAfterRefinement)
     const hasModels = Object.keys(overrides).length > 0
     const kindFields = (await pluginFlow()).workbenchKindFor(task)
@@ -2456,6 +2464,7 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
                     refinementId: snapshot?.id ?? null,
                     ...(hasModels ? { modelOverrides: overrides } : {}),
                 }),
+                origin,
             )
         ).toObject()
     } catch (error) {
@@ -2884,7 +2893,7 @@ export async function sentinelSkip(id: string): Promise<WorkbenchDto> {
         // Sem a triagem desta versão, nenhuma decisão pendente vale (F9).
         await (await sentinelModule()).clearPendingDecisions(id)
         await update(doc, { stage: "plan_review", runState: "idle", error: null })
-        pumpQueue(doc.centralId)
+        pumpQueue(doc)
         return getWorkbench(id)
     }
     // Conferência interrompida: a mesa ainda ocupa a vaga e segue direto (Adversário, fila do build, build no GitHub ou PR).
@@ -2995,7 +3004,7 @@ export async function setWorkbenchStage(id: string, input: SetWorkbenchStageInpu
     if (target === "done") await completeManually({ ...loaded, doc }, reason, from)
     else {
         await update(doc, { stage: target, runState: "idle", error: null, pendingTurn: null, buildQueuedAt: null, ...(discovered ? { pr: discovered } : {}) })
-        pumpQueue(doc.centralId)
+        pumpQueue(doc)
         if (discovered) await linkDiscoveredPr(loaded, discovered, notice)
     }
     // Espera descartada: a avaliação do Sentinela volta a aguardar o dono e o ciclo D10 não implementa sozinho
@@ -3452,7 +3461,7 @@ async function finalizeDeletion(doc: IAgenticWorkbench): Promise<void> {
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.EXCLUIR, antes: { tarefa: doc.taskCode, etapa: doc.stage, limpezaAmbiente: Boolean(doc.deletionRequestedAt) } })
     centralLogger(doc.centralId, doc.taskCode).warn("Mesa de trabalho excluída", { workbenchId: id, limpezaAmbiente: Boolean(doc.deletionRequestedAt) })
     await publishAgentic({ centralId: doc.centralId, workbenchId: id, taskId: doc.taskId })
-    pumpQueue(doc.centralId)
+    pumpQueue(doc)
     pumpBuildQueue()
 }
 

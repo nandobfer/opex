@@ -19,12 +19,24 @@ export interface GraphInteraction {
     mode: FocusMode
     level: ZoomLevel
     editing: boolean
+    /** Escolha de entregas para iniciar; `null` = fora desse modo. */
+    picking: GraphPicking | null
 }
+
+export interface GraphPicking {
+    /** Entregas que podem ser iniciadas agora. */
+    allowed: ReadonlySet<string>
+    chosen: ReadonlySet<string>
+}
+
+export type PickState = "off" | "chosen" | "available" | "unavailable"
+
+export const pickStateOf = (picking: GraphPicking | null, key: string): PickState => (!picking ? "off" : picking.chosen.has(key) ? "chosen" : picking.allowed.has(key) ? "available" : "unavailable")
 
 export type NodeHighlight = "none" | "self" | "related" | "dimmed"
 type EdgeLike = Pick<GraphEdgeDto, "id" | "source" | "target">
 
-const INITIAL: GraphInteraction = { hovered: null, selected: null, cursor: null, mode: "direct", level: "near", editing: false }
+const INITIAL: GraphInteraction = { hovered: null, selected: null, cursor: null, mode: "direct", level: "near", editing: false, picking: null }
 
 export interface GraphStore {
     get: () => GraphInteraction

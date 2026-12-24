@@ -195,7 +195,7 @@ export function useEpicMutations(epicId: string) {
     })
     const conclude = useMutation({ mutationFn: (input: CloseEpicInput) => post("conclude", input), onSuccess: onDone("Épico concluído"), onError: onError("Não foi possível concluir o épico"), onSettled })
     const archive = useMutation({ mutationFn: (input: CloseEpicInput) => post("archive", input), onSuccess: onDone("Épico arquivado"), onError: onError("Não foi possível arquivar o épico"), onSettled })
-    const reopen = useMutation({ mutationFn: () => post("reopen"), onSuccess: onDone("Épico reaberto"), onError: onError("Não foi possível reabrir o épico"), onSettled })
+    const reopen = useMutation({ mutationFn: (reason: string | undefined) => post("reopen", reason ? { reason } : {}), onSuccess: onDone("Desenvolvimento retomado"), onError: onError("Não foi possível reabrir o épico"), onSettled })
     const reconcile = useMutation({ mutationFn: (input: ReconcileEpicInput) => post("reconcile", input), onSuccess: onDone("Divergência resolvida"), onError: onError("Não foi possível reconciliar"), onSettled })
     const sync = useMutation({
         mutationFn: () => post("sync"),

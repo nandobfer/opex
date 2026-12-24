@@ -13,6 +13,7 @@ import { workbenchPath } from "../../constants"
 import { productColorProps, taskProductLabel } from "../../dev-center-product"
 import { workbenchUserWaitReason } from "../../logic"
 import type { CentralDto, QueueItemDto, WorkbenchSummaryDto } from "../../types"
+import { HoldBadge } from "../HoldBadge"
 import { QueueBadge } from "../QueueBadge"
 import { ForksOpenBadge } from "../workbench/ForkStatusBadge"
 import { WorkbenchStageBadge } from "../WorkbenchStageBadge"
@@ -86,6 +87,7 @@ export function TaskRow({ task, column, central, workbench, queueItem, blocks = 
                 ) : (
                     queueItem?.position && <QueueBadge position={queueItem.position} />
                 )}
+                {!workbench && queueItem?.hold && <HoldBadge hold={queueItem.hold} />}
                 {!workbench && blocks.length > 0 && <TaskBlockedBadge blocks={blocks} />}
             </span>
             {compact && waitingFor && (
