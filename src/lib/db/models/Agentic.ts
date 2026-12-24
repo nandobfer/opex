@@ -212,6 +212,11 @@ export interface IAgenticWorkbench {
         statePath?: string
         dumpRequired?: boolean
         job?: string
+        /**
+         * `false` = `job` só foi reservado e o comando com certeza não foi enviado ao host; `true` = o envio pode ter ocorrido
+         * (OPE-281). Ausente em mesas antigas, que contam como enviado.
+         */
+        jobSent?: boolean
         port?: number
         docker?: { prefix: string; files?: string[] } | null
         prepared?: boolean

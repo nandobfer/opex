@@ -302,6 +302,42 @@ describe('turno com trabalho em segundo plano', () => {
     expect(await turn.promise).toMatchObject({ outcome: 'succeeded', text: '# Plano' })
   })
 
+  it('OPE-281: OpenCode que some na espera, antes de os eventos chegarem: a reconexão não fecha como concluída', async () => {
+    vi.useFakeTimers()
+    const fake = fakeClient({ attach: true })
+    fake.state.info = { id: 's1', time: {} }
+    fake.state.jobs = [{ id: 'j1', kind: 'subagent' }]
+    Object.assign(fake.raw.event, { subscribe: (opts: { signal: AbortSignal }) => (async function* () { await new Promise((resolve) => opts.signal.addEventListener('abort', resolve)) })() })
+    const turn = start(fake, base(new AbortController().signal, 60_000, { attach: true, startedAt: 1 }))
+    await vi.advanceTimersByTimeAsync(100)
+    const down = async () => Promise.reject(new Error('fora do ar'))
+    Object.assign(fake.raw.session, { active: down, list: down, inbox: { list: down } })
+    Object.assign((fake.raw as unknown as { experimental: { job: object } }).experimental.job, { list: down })
+    await vi.advanceTimersByTimeAsync(BACKGROUND_POLL_MS * 4)
+    expect(await turn.promise).toMatchObject({ outcome: 'failed', unattached: true })
+  })
+
+  it('OPE-281: eventos caem antes de chegar e as pendências não respondem: a reconexão não fecha como concluída', async () => {
+    const fake = fakeClient({ attach: true })
+    fake.state.info = { id: 's1', time: {} }
+    fake.state.active = { s1: { type: 'running' } }
+    const down = async () => Promise.reject(new Error('fora do ar'))
+    Object.assign(fake.raw.event, {
+      subscribe: () => {
+        throw new Error('stream caiu')
+      },
+    })
+    const turn = start(fake, base(new AbortController().signal, 60_000, { attach: true, startedAt: 1 }))
+    // Depois da consulta (sessão em execução), a execução que disparou o subagente termina e as leituras das pendências caem.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(fake.raw.session.get).toHaveBeenCalledTimes(1)
+    fake.state.info = { id: 's1', outcome: 'succeeded', time: { idle: 40 } }
+    fake.state.active = {}
+    Object.assign(fake.raw.session, { list: down, inbox: { list: down } })
+    Object.assign((fake.raw as unknown as { experimental: { job: object } }).experimental.job, { list: down })
+    expect(await turn.promise).toMatchObject({ outcome: 'failed', unattached: true })
+  }, 10_000)
+
   it('sem a API de jobs (host antigo), conta os subagentes filhos em execução', async () => {
     const fake = fakeClient({ withJobs: false })
     const turn = start(fake)

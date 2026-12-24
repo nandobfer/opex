@@ -218,11 +218,11 @@ export function createSshRunner(load: SshTargetLoader, debug: Debug = builderDeb
     const run: HostRunner = async (command, timeoutMs = 30_000, options = {}) => {
         if (options.detached && options.secretEnv && Object.keys(options.secretEnv).length) throw new Error("Variáveis secretas não podem ir num comando destacado (o job grava o script em disco)")
         if (options.detached) {
-            const { onOutput, signal, redactedAs, jobId, pollMs, follow, onFollowing, keep } = options
+            const { onOutput, signal, redactedAs, jobId, pollMs, follow, beforeStart, onFollowing, keep } = options
             const pinned = await load()
             const pinnedRun = createSshRunner(async () => pinned, debug)
             const short: HostRunner = (cmd, timeout, inner) => pinnedRun(cmd, timeout, { ...inner, detached: false })
-            const result = await runDetached(short, command, { id: jobId, timeoutMs, onOutput, signal, redactedAs, pollMs, follow, onFollowing, keep })
+            const result = await runDetached(short, command, { id: jobId, timeoutMs, onOutput, signal, redactedAs, pollMs, follow, beforeStart, onFollowing, keep })
             const line = `exit ${result.exitCode ?? "?"}${result.output ? ` — ${clip(lastLine(result.output), 300)}` : ""}`
             if (result.exitCode === 0) debug.response(line)
             else debug.warn(line)

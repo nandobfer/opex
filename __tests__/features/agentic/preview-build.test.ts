@@ -35,6 +35,13 @@ describe('retomada e limpeza do job', () => {
     expect(run.mock.calls[0]![2]).toMatchObject({ keep: true, follow: true })
   })
 
+  it('repassa o aviso de envio ao executor', async () => {
+    const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: '' }))
+    const beforeStart = vi.fn(async () => undefined)
+    await runPreviewBuild({ run: 'x', jobId: 'build-4', timeoutMs: 1_000, signal: new AbortController().signal, onOutput: vi.fn(), beforeStart }, run)
+    expect(run.mock.calls[0]![2]).toMatchObject({ beforeStart })
+  })
+
   it('a limpeza apaga a pasta do job e nunca lança', async () => {
     const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: '' }))
     await releasePreviewBuild('build-3', run)

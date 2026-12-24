@@ -1341,6 +1341,10 @@ async function buildTurn(
         onAttached()
         return afterBuild(client, loaded)
     }
+    // O app reiniciou depois de reservar o job e antes de mandá-lo ao host (OPE-281): o comando ainda não rodou, então o
+    // primeiro envio acontece agora. Sem o OpenCode, a retomada tenta de novo com a reserva intacta.
+    let unsentJob = resumeJob !== null && saved?.jobSent === false
+    if (unsentJob && (await probeReconnect(sessionId, stepStart(doc))).outcome === "transient") throw new AttachUnavailableError()
     let step: BuildAgentStep | null = null
     // Reconexão sem comando no host: o agente estava preparando ou corrigindo (acompanha o turno dele).
     if (turn.attach && !resumeJob) step = { kind: needsPrepare && !saved?.prepared ? "prepare" : "fix", text: "", attach: true }
@@ -1401,9 +1405,9 @@ async function buildTurn(
             commands = previewBuildCommands(config, ctx, port, docker)
         }
         const jobId = resumeJob ?? newJobId("build")
-        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
-        const resuming = resumeJob !== null
-        let following = !resuming
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, ...(resumeJob ? {} : { "previewBuild.jobSent": false }), heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
+        const resuming = resumeJob !== null && !unsentJob
+        let following = resumeJob === null
         if (resuming) {
             restartBuildSection(id)
         } else {
@@ -1411,6 +1415,7 @@ async function buildTurn(
             notice("info", `Rodando o build da prévia${remote ? " no GitHub Action" : ""} (saída ao vivo na aba Build): ${commands.command}`)
         }
         resumeJob = null
+        unsentJob = false
         log.step(`${WORKBENCH_STAGE_LABELS.building}: ${remote ? "script da prévia remota" : "docker compose"}`, { workbenchId: id, jobId })
         const timeoutMinutes = remote ? remotePreviewTimeoutMinutes(config.environment.buildTimeoutMinutes) : config.environment.buildTimeoutMinutes
         // GitHub Action (OPE-214): a saída do workflow vem da API (o script só espera o run em silêncio).
@@ -1424,6 +1429,11 @@ async function buildTurn(
                 signal: controller.signal,
                 onOutput: (chunk) => (follower ? follower.output(chunk) : appendBuildOutput(id, chunk)),
                 follow: resuming,
+                // Daqui em diante o envio pode ter ocorrido: uma retomada só acompanha o job, nunca o inicia de novo.
+                beforeStart: async () => {
+                    const marked = await AgenticWorkbench.updateOne({ _id: doc._id, "previewBuild.job": jobId, "previewBuild.jobSent": false }, { $set: { "previewBuild.jobSent": true } })
+                    if (!marked.matchedCount) throw new Error("O build da mesa mudou antes de o comando ser enviado ao host")
+                },
                 onFollowing: () => {
                     following = true
                     onAttached()
@@ -1436,10 +1446,12 @@ async function buildTurn(
             if (!following) throw new AttachUnavailableError(errorText(error))
             throw error
         }
+        // O host recusou o início: não houve o que acompanhar, mas o desfecho é conhecido.
+        onAttached()
         const remoteFailure = follower ? await follower.finish() : null
         appendBuildOutput(id, buildExitLine(run.exitCode))
         const passed = run.exitCode === 0 && !controller.signal.aborted
-        await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true } } : {}), $unset: { "previewBuild.job": 1 } })
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobSent": 1 } })
         // Só depois da gravação: até ela, o resultado no host é a única prova de que o build terminou.
         void releasePreviewBuild(jobId)
         if (controller.signal.aborted) {

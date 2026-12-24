@@ -25,6 +25,8 @@ export interface PreviewBuildInput {
     onOutput: (chunk: string) => void
     /** Retomada: só acompanha o job já iniciado, nunca roda o comando de novo. */
     follow?: boolean
+    /** Logo antes de o comando ser enviado ao host (não vale para `follow`). */
+    beforeStart?: () => Promise<void>
     /** O host respondeu: o acompanhamento começou. */
     onFollowing?: () => void
     /** Sinal de vida da mesa enquanto o build roda (o turno do agente não está em andamento). */
@@ -53,7 +55,7 @@ export async function runPreviewBuild(input: PreviewBuildInput, runner?: HostRun
     const beat = input.heartbeat ? setInterval(() => void input.heartbeat?.().catch(() => undefined), HEARTBEAT_MS) : null
     beat?.unref?.()
     try {
-        const result = await run(input.run, input.timeoutMs, { detached: true, jobId: input.jobId, pollMs: POLL_MS, signal: input.signal, onOutput: input.onOutput, keep: true, ...(input.follow ? { follow: true } : {}), onFollowing: input.onFollowing })
+        const result = await run(input.run, input.timeoutMs, { detached: true, jobId: input.jobId, pollMs: POLL_MS, signal: input.signal, onOutput: input.onOutput, keep: true, ...(input.follow ? { follow: true } : {}), beforeStart: input.beforeStart, onFollowing: input.onFollowing })
         return { exitCode: result.exitCode, tail: outputTail(result.output) }
     } finally {
         if (beat) clearInterval(beat)

@@ -16,9 +16,14 @@ export interface BackgroundWork {
     inbox: number
     /** `false` = nenhuma leitura respondeu (o chamador trata como sessão quieta). */
     ok: boolean
+    /**
+     * `false` = alguma leitura ficou sem resposta: as contagens podem estar incompletas e zero não prova que a sessão está
+     * quieta (OPE-281). Um host antigo, sem a rota, respondeu: não conta como falta de leitura.
+     */
+    complete: boolean
 }
 
-export const NO_BACKGROUND_WORK: BackgroundWork = { subagents: 0, shells: 0, other: 0, inbox: 0, ok: true }
+export const NO_BACKGROUND_WORK: BackgroundWork = { subagents: 0, shells: 0, other: 0, inbox: 0, ok: true, complete: true }
 
 export const hasBackgroundWork = (work: BackgroundWork) => work.subagents + work.shells + work.other + work.inbox > 0
 
@@ -54,6 +59,12 @@ function timed<T>(call: (options: RequestOptions) => Promise<T>, ms = BACKGROUND
         timer.unref?.()
     })
     return Promise.race([call({ signal: AbortSignal.timeout(ms) }), deadline]).finally(() => clearTimeout(timer))
+}
+
+/** O host respondeu que não tem a rota (versão antiga), em vez de não ter respondido. */
+function isMissingRoute(error: unknown): boolean {
+    const { reason, cause } = (error ?? {}) as { reason?: unknown; cause?: { status?: unknown } }
+    return reason === "UnsupportedContentType" || (reason === "UnexpectedStatus" && cause?.status === 404)
 }
 
 /** API de jobs do OpenCode 2.4 (`experimental.job`); ausente num host/cliente antigo. */
@@ -115,7 +126,7 @@ async function activeChildren(client: OpencodeClient, sessionId: string): Promis
 
 /** Lê o que ainda está em andamento na sessão. Nunca lança. */
 export async function sessionBackgroundWork(client: OpencodeClient, sessionId: string): Promise<BackgroundWork> {
-    const work: BackgroundWork = { subagents: 0, shells: 0, other: 0, inbox: 0, ok: false }
+    const work: BackgroundWork = { subagents: 0, shells: 0, other: 0, inbox: 0, ok: false, complete: true }
     let jobsRead = false
     try {
         const jobs = await runningJobs(client, sessionId)
@@ -128,8 +139,9 @@ export async function sessionBackgroundWork(client: OpencodeClient, sessionId: s
                 else work.other++
             }
         }
-    } catch {
-        // API de jobs indisponível: tenta pelos subagentes.
+    } catch (error) {
+        // API de jobs indisponível: tenta pelos subagentes (que não mostram os comandos de terminal).
+        if (!isMissingRoute(error)) work.complete = false
     }
     if (!jobsRead) {
         try {
@@ -137,14 +149,16 @@ export async function sessionBackgroundWork(client: OpencodeClient, sessionId: s
             work.ok = true
         } catch {
             // sem leitura dos subagentes
+            work.complete = false
         }
     }
     try {
         const inbox = await timed((options) => client.session.inbox.list({ sessionID: sessionId }, options))
         work.inbox = Array.isArray(inbox) ? inbox.length : 0
         work.ok = true
-    } catch {
+    } catch (error) {
         // sem leitura da caixa de entrada
+        if (!isMissingRoute(error)) work.complete = false
     }
     return work
 }

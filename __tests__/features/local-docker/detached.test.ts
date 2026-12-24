@@ -134,6 +134,16 @@ describe('runDetached', () => {
     expect(onFollowing).toHaveBeenCalledTimes(2)
   })
 
+  it('avisa logo antes de enviar o comando; se o aviso falhar, nada vai ao host', async () => {
+    const host = fakeHost({ output: Buffer.from('ok\n'), exitAfterPolls: 1 })
+    const seen: number[] = []
+    await runDetached(host.run, 'docker build .', { id: 'job-11', timeoutMs: 60_000, pollMs: 1, beforeStart: async () => void seen.push(host.calls.length) })
+    expect(seen).toEqual([0])
+    const run = vi.fn<HostRunner>()
+    await expect(runDetached(run, 'docker build .', { id: 'job-12', timeoutMs: 60_000, pollMs: 1, beforeStart: async () => Promise.reject(new Error('mongo fora')) })).rejects.toThrow('mongo fora')
+    expect(run).not.toHaveBeenCalled()
+  })
+
   it('acompanhamento sem a pasta do job: fim desconhecido, sem iniciar o comando', async () => {
     const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: 'missing=1\n' }))
     expect(await runDetached(run, 'docker build .', { id: 'job-9', timeoutMs: 60_000, pollMs: 1, follow: true, keep: true })).toMatchObject({ exitCode: null, outcomeUnknown: true })

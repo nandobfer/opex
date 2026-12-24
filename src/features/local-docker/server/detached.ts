@@ -20,6 +20,8 @@ export interface DetachedOptions {
     pollMs?: number
     /** Só acompanha o job `id`, que já foi iniciado: nunca inicia o comando. Sem a pasta dele no host, o fim é desconhecido. */
     follow?: boolean
+    /** Chamado logo antes da primeira chamada que pode iniciar o comando; se falhar, nada é enviado ao host. */
+    beforeStart?: () => Promise<void>
     /** O host respondeu à primeira consulta do job. */
     onFollowing?: () => void
     /** Mantém a pasta do job no fim: quem chamou a apaga (`detachedCleanupCommand`) depois de gravar o resultado. */
@@ -46,6 +48,7 @@ export async function runDetached(run: HostRunner, command: string, options: Det
     const id = options.id ?? newJobId()
     const pollMs = options.pollMs ?? 1_500
     if (!options.follow) {
+        await options.beforeStart?.()
         const started = await run(detachedStartCommand(id, command, options.timeoutMs / 1000), 30_000, { redactedAs: `[job ${id}] ${options.redactedAs ?? command}`, retryOnLost: true })
         if (started.exitCode !== 0 || !started.output.includes("started")) {
             // Recusa do host (código de saída) = não iniciou; sem código (o canal venceu sem resposta) ou sem a confirmação com

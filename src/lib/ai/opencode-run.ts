@@ -237,7 +237,9 @@ export async function probeAttachSession(client: OpencodeClient, sessionId: stri
     if (running) return { kind: "running" }
     // Parada, mas com subagentes/comandos rodando ou entrega pendente: o turno ainda não acabou.
     const background = await sessionBackgroundWork(client, sessionId)
-    if (background.ok && hasBackgroundWork(background)) return { kind: "running", background }
+    if (hasBackgroundWork(background)) return { kind: "running", background }
+    // Sem a leitura completa não dá para saber se a sessão está quieta: o desfecho gravado pode ser só o anúncio da espera.
+    if (!background.complete) return { kind: "unavailable" }
     if (info.outcome && (info.time?.idle ?? 0) >= startedAt) {
         return { kind: "finished", outcome: info.outcome, message: info.outcome === "failed" ? "O agente terminou com erro" : info.outcome === "interrupted" ? "Interrompido" : null }
     }
@@ -454,6 +456,8 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
                 return
             }
             if (!fromTimer || !waiting || finished || interruptRequested) return
+            // Reconexão ainda sem eventos: uma leitura sem resposta não prova que o trabalho acabou.
+            if (attach && !connected && !work.complete) return
             // O job acabou e a sessão não acordou: depois de leituras seguidas sem nada, o turno fecha.
             if (++quietReads >= QUIET_READS_TO_FINISH) {
                 quietFinish = true
@@ -491,6 +495,10 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
             running = !hasBackgroundWork(work) && (await ownRunning())
         }
         if (finished) return
+        if (attach && !connected && !work.complete && !hasBackgroundWork(work)) {
+            finishUnattached()
+            return
+        }
         if (!work.ok) publish({ type: "notice", level: "warn", message: "Não foi possível conferir o trabalho em segundo plano da sessão do OpenCode; o turno foi dado como concluído" })
         if (work.ok && (hasBackgroundWork(work) || running)) {
             enterWaiting(work)
@@ -504,6 +512,11 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
     let readyResolve: () => void = () => undefined
     const ready = new Promise<void>((resolve) => {
         readyResolve = resolve
+    })
+    /** Os eventos do OpenCode já chegaram alguma vez neste turno. */
+    let connected = false
+    void ready.then(() => {
+        connected = true
     })
     let attachTimer: ReturnType<typeof setTimeout> | null = null
     const finishUnattached = () => finish(request.signal.aborted ? { outcome: "interrupted", message: "Interrompido" } : { outcome: "failed", message: "Não foi possível falar com o OpenCode para reconectar", unattached: true })

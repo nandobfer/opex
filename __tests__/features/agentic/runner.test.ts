@@ -105,6 +105,7 @@ describe('runAgentTurn', () => {
 
 /** Cliente falso para a reconexão: estado remoto (`get`/`active`) + histórico de mensagens. */
 function attachClient(options: { active?: boolean; idle?: number; outcome?: 'succeeded' | 'failed' | 'interrupted'; messages?: unknown[]; events?: Raw[]; forms?: unknown[]; permissions?: unknown[] } = {}) {
+  let running = options.active ?? false
   const client = {
     session: {
       switchAgent: vi.fn().mockResolvedValue(undefined),
@@ -112,9 +113,10 @@ function attachClient(options: { active?: boolean; idle?: number; outcome?: 'suc
       prompt: vi.fn().mockResolvedValue(undefined),
       interrupt: vi.fn().mockResolvedValue({}),
       get: vi.fn().mockResolvedValue({ time: { created: 0, updated: 0, idle: options.idle ?? 0 }, outcome: options.outcome, location: { directory: '/repo' } }),
-      active: vi.fn().mockResolvedValue(options.active ? { s1: { type: 'running' } } : {}),
+      active: vi.fn(async () => (running ? { s1: { type: 'running' } } : {})),
       form: { list: vi.fn().mockResolvedValue(options.forms ?? []) },
-      ...noBackgroundReads(),
+      list: vi.fn().mockResolvedValue({ data: [] }),
+      inbox: { list: vi.fn().mockResolvedValue([]) },
     },
     message: { list: vi.fn().mockResolvedValue({ data: options.messages ?? [], cursor: {} }) },
     permission: { list: vi.fn().mockResolvedValue(options.permissions ?? []) },
@@ -123,7 +125,10 @@ function attachClient(options: { active?: boolean; idle?: number; outcome?: 'suc
         (async function* () {
           opts.onActivity?.()
           yield { type: 'server.connected', data: {} }
-          for (const event of options.events ?? []) yield event
+          for (const event of options.events ?? []) {
+            if (event.type.startsWith('session.execution.')) running = false
+            yield event
+          }
         })(),
     },
   }

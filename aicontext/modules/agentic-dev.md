@@ -399,7 +399,10 @@ descartar o shell) e cada trecho da saída vai ao vivo para a aba **Build (N)** 
   remove o job: se a conexão cair antes do teste de saúde, a retomada segue direto para ele, sem outro build.
   O resultado fica na pasta do job no host até essa gravação (`keep`; depois, `releasePreviewBuild` a apaga). A
   retomada **só acompanha** (`follow`): nunca inicia o comando. Se a pasta do job sumiu, o fim é desconhecido e a mesa
-  para com o motivo.
+  para com o motivo. Exceção: `previewBuild.jobSent: false`, gravado junto com a reserva do job, prova que o comando ainda
+  não foi enviado ao host; aí a retomada faz o **primeiro envio**, com o mesmo `jobId`. `jobSent` vira `true` logo antes da
+  chamada que inicia o comando (`beforeStart`): dali em diante, ou sem o campo (mesas antigas), o envio conta como
+  incerto e só há acompanhamento.
 - **Registro** (`agentic_builds`, `server/build-logs.ts`): um documento por build com número, status
   (`running`/`succeeded`/`unhealthy`/`failed`/`interrupted`), método, porta, máquina local, comandos
   executados e o log (teto de 2 MB guardando o final). O log é gravado em lote (1 s) e é **melhor
@@ -1806,7 +1809,9 @@ subagentes: o turno **espera**.
   Sem conseguir ler as pendências, o turno termina como antes, com aviso.
 - **Reconectar**: sessão parada, mas com jobs rodando ou entrega pendente, conta como **em andamento**
   (`probeAttachSession` → `running` com `background`); o acompanhamento começa na espera. O texto
-  recuperado do histórico é o da execução final.
+  recuperado do histórico é o da execução final. Se a leitura dos jobs ou da caixa de entrada ficar **sem resposta** e
+  nada pendente tiver sido visto, o estado é indisponível (nova tentativa), nunca "parada" nem "terminou"
+  (`BackgroundWork.complete`; OPE-281). Um host antigo que responde não ter a rota não conta como falta de resposta.
 - **Host antigo** (sem `experimental.job`): os subagentes são as subsessões em toda a árvore de `parentID`
   (até 4 níveis, descendo também pelos filhos ociosos) que estão em `session.active`; comandos em segundo
   plano não são vistos.
