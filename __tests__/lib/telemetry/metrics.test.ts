@@ -1,0 +1,64 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { NextRequest } from 'next/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DomainError, withRoute } from '@/lib/api/route'
+import { telemetry } from '@/lib/telemetry/metrics'
+import { serveMetrics } from '@/lib/telemetry/metrics-server'
+
+vi.mock('@/lib/logger', () => ({ logApiError: vi.fn(), logger: { error: vi.fn() } }))
+
+function scrape(remoteAddress?: string, url = '/metrics', method = 'GET') {
+  const req = { socket: { remoteAddress }, url, method, headers: { 'x-forwarded-for': '192.168.176.10', 'x-real-ip': '192.168.176.10' } }
+  const res = { writeHead: vi.fn().mockReturnThis(), end: vi.fn() }
+  serveMetrics(req as unknown as IncomingMessage, res as unknown as ServerResponse)
+  return { status: res.writeHead.mock.calls[0][0], headers: res.writeHead.mock.calls[0][1], body: res.end.mock.calls[0][0] }
+}
+
+describe('Prometheus privado', () => {
+  beforeEach(() => { telemetry.opexApiMetrics = new Map() })
+  afterEach(() => {
+    delete telemetry.opexApiMetrics
+    vi.restoreAllMocks()
+  })
+
+  it.each(['127.0.0.1', '192.168.176.11', '::ffff:192.168.176.100', undefined])('recusa socket %s mesmo com headers do coletor', (ip) => {
+    expect(scrape(ip)).toMatchObject({ status: 403, body: undefined })
+  })
+
+  it('limita caminho e método e aceita IPv4 mapeado', () => {
+    const ip = '::ffff:192.168.176.10'
+    expect(scrape(ip, '/metrics?token=privado').status).toBe(404)
+    expect(scrape(ip, '/metrics', 'POST').status).toBe(405)
+    const { status, body, headers } = scrape(ip)
+    expect(status).toBe(200)
+    expect(headers['Content-Type']).toContain('text/plain; version=0.0.4')
+    expect(body).toMatch(/process_resident_memory_bytes [1-9]\d+/)
+    expect(body).toMatch(/process_cpu_seconds_total \d+/)
+    expect(body.endsWith('\n')).toBe(true)
+  })
+
+  it('conta respostas reais de withRoute, erros de domínio e exceções com duração cumulativa e rótulos fechados', async () => {
+    const route = withRoute(async ({ req }) => {
+      if (req.method === 'DELETE') throw new Error('privado')
+      if (req.method === 'PATCH') throw new DomainError(409, 'privado')
+      return new Response(null, { status: 201 })
+    })
+    const run = (method: string, path: string) => route(new NextRequest(`https://example.org/api/${path}?token=privado`, { method }), { params: Promise.resolve({}) })
+    vi.spyOn(performance, 'now').mockReturnValueOnce(100).mockReturnValueOnce(300)
+    expect((await run('POST', 'tasks/privado/move')).status).toBe(201)
+    expect((await run('PATCH', 'tasks/privado')).status).toBe(409)
+    expect((await run('DELETE', 'privado')).status).toBe(500)
+    await run('POST', 'agentic/workbenches/privado/actions/implement')
+    await run('POST', 'agentic/workbenches/privado/actions/privado')
+    const { body } = scrape('192.168.176.10')
+    expect(body).toContain('opex_api_requests_total{operation="task_move",result="ok"} 1')
+    expect(body).toContain('opex_api_requests_total{operation="tasks",result="client_error"} 1')
+    expect(body).toContain('opex_api_requests_total{operation="other",result="server_error"} 1')
+    expect(body).toContain('opex_api_request_duration_seconds_bucket{operation="task_move",le="0.1"} 0')
+    expect(body).toContain('opex_api_request_duration_seconds_bucket{operation="task_move",le="0.25"} 1')
+    expect(body).toContain('opex_api_request_duration_seconds_sum{operation="task_move"} 0.2')
+    expect(body).toContain('opex_api_request_duration_seconds_count{operation="workbench_implement"} 1')
+    expect(body).toContain('opex_api_request_duration_seconds_bucket{operation="workbenches",le="+Inf"} 1')
+    expect(body).not.toContain('privado')
+  })
+})

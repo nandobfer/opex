@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server"
 import type { ZodType } from "zod"
 import { logApiError } from "@/lib/logger"
+import { startApiMeasurement } from "@/lib/telemetry/metrics"
 import { fail, validationError } from "./responses"
 
 /**
@@ -23,14 +24,20 @@ export interface RouteArgs<P extends Record<string, string | string[]>> {
  */
 export function withRoute<P extends Record<string, string | string[]> = Record<string, never>>(handler: (args: RouteArgs<P>) => Promise<Response>) {
     return async (req: NextRequest, context: { params: Promise<P> }) => {
+        const measure = startApiMeasurement()
+        let response: Response
         try {
             const params = context?.params ? await context.params : ({} as P)
-            return await handler({ req, params })
+            response = await handler({ req, params })
         } catch (error) {
-            if (error instanceof DomainError) return fail(error.status, error.message, error.code, error.details)
-            logApiError({ route: req.nextUrl?.pathname ?? "", method: req.method, error })
-            return fail(500, "Erro interno. Tente novamente.")
+            if (error instanceof DomainError) response = fail(error.status, error.message, error.code, error.details)
+            else {
+                logApiError({ route: req.nextUrl?.pathname ?? "", method: req.method, error })
+                response = fail(500, "Erro interno. Tente novamente.")
+            }
         }
+        measure?.(req.method, req.nextUrl?.pathname ?? "", response.status)
+        return response
     }
 }
 

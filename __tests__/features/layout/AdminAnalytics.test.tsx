@@ -1,0 +1,103 @@
+/** @vitest-environment happy-dom */
+
+import { cleanup, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import AppLayout from '@/app/(app)/layout'
+import { AdminAnalytics } from '@/features/layout/components/AdminAnalytics'
+import { api } from '@/lib/api'
+
+const session = vi.hoisted(() => vi.fn())
+vi.mock('@/features/auth/server/context', () => ({ sessionFromCookies: session }))
+vi.mock('@/features/layout/components/AppLayoutShell', () => ({ AppLayoutShell: () => null }))
+vi.mock('@/lib/telemetry/production', () => ({ productionTelemetryEnabled: () => true }))
+vi.mock('next/navigation', () => ({ usePathname: () => window.location.pathname }))
+
+const origin = 'https://opex.nandoburgos.dev'
+const expiresAt = Date.now() + 60_000
+const track = vi.fn(async () => undefined)
+const page = { website: '010e7d53-b0ec-4af7-b3f9-ade19b997385', hostname: 'opex.nandoburgos.dev', url: `${origin}/tarefas/detalhe` }
+const navigate = (url: string) => window.happyDOM.setURL(url)
+
+// Adapter em memória: exercita o interceptor do axios sem acesso à rede.
+function post(path: string, success = true) {
+  return api.post(path, { title: 'privado' }, {
+    adapter: async (config) => ({ config, data: { success, data: { id: 'privado' } }, headers: {}, status: 200, statusText: 'OK' }),
+  })
+}
+
+describe('Umami do dono', () => {
+  beforeEach(() => {
+    navigate(`${origin}/tarefas/privado?token=privado#privado`)
+    document.title = 'privado'
+    vi.spyOn(document.head, 'appendChild').mockImplementation((node) => node)
+  })
+  afterEach(() => {
+    cleanup()
+    delete window.umami
+    delete window.opexBeforeSend
+    vi.restoreAllMocks()
+    vi.clearAllMocks()
+  })
+
+  it.each([null, { kind: 'client', exp: expiresAt / 1000 }])('não carrega script sem sessão admin: %j', async (value) => {
+    session.mockResolvedValue(value)
+    render(await AppLayout({ children: null }))
+    expect(document.head.appendChild).not.toHaveBeenCalled()
+  })
+
+  it.each(['https://outro.example/tarefas', `${origin}/cliente?t=privado`, `${origin}/login`, `${origin}/privado`])('ignora %s', (url) => {
+    navigate(url)
+    render(<AdminAnalytics expiresAt={expiresAt} />)
+    expect(document.head.appendChild).not.toHaveBeenCalled()
+  })
+
+  it('carrega só o script manual e refaz o payload antes do envio, inclusive após navegação', async () => {
+    session.mockResolvedValue({ kind: 'admin', exp: expiresAt / 1000 })
+    const view = render(await AppLayout({ children: null }))
+    const script = vi.mocked(document.head.appendChild).mock.calls[0][0] as HTMLScriptElement
+    expect(script.src).toBe('https://analytics.nandoburgos.dev/script.js')
+    expect(script.dataset).toMatchObject({ websiteId: page.website, domains: page.hostname, autoTrack: 'false', beforeSend: 'opexBeforeSend' })
+    expect(script.referrerPolicy).toBe('no-referrer')
+    window.umami = { track }
+    script.dispatchEvent(new Event('load'))
+    expect(track).toHaveBeenCalledWith(page)
+    const raw = { name: 'task_create', url: window.location.href, title: document.title, id: 'privado', data: { token: 'privado' }, referrer: 'privado' }
+    expect(window.opexBeforeSend?.('event', raw)).toEqual({ ...page, name: 'task_create' })
+    expect(window.opexBeforeSend?.('event', { name: 'privado' })).toBeNull()
+    expect(window.opexBeforeSend?.('identify', raw)).toBeNull()
+    navigate(`${origin}/desenvolvimento/privado?token=privado`)
+    view.rerender(await AppLayout({ children: null }))
+    expect(track).toHaveBeenLastCalledWith({ ...page, url: `${origin}/desenvolvimento/mesa` })
+    navigate(`${origin}/cliente?t=privado`)
+    expect(window.opexBeforeSend?.('event', raw)).toBeNull()
+  })
+
+  it('só registra ações aceitas, sem corpo, IDs ou ação livre, e desliga na saída', async () => {
+    window.umami = { track }
+    const view = render(<AdminAnalytics expiresAt={expiresAt} />)
+    track.mockClear()
+    await post('/tasks')
+    await post('/tasks/privado/move')
+    await post('/agentic/workbenches')
+    await post('/agentic/workbenches/refine')
+    await post('/agentic/workbenches/privado/actions/implement')
+    await post('/agentic/workbenches/privado/actions/approve')
+    await post('/agentic/workbenches/privado/actions/privado')
+    await post('/tasks', false)
+    view.unmount()
+    await post('/tasks')
+    expect(track.mock.calls).toEqual(['task_create', 'task_move', 'workbench_start', 'workbench_refine', 'workbench_implement', 'workbench_approve'].map((name) => [{ ...page, name }]))
+    expect(window.opexBeforeSend?.('event', {})).toBeNull()
+  })
+
+  it('ignora falha do coletor e interrompe o envio na expiração', async () => {
+    window.umami = { track }
+    render(<AdminAnalytics expiresAt={expiresAt} />)
+    track.mockImplementationOnce(() => { throw new Error('bloqueado') })
+    await expect(post('/tasks')).resolves.toMatchObject({ status: 200 })
+    vi.spyOn(Date, 'now').mockReturnValue(expiresAt)
+    await post('/tasks')
+    expect(track).toHaveBeenCalledTimes(2)
+    expect(window.opexBeforeSend?.('event', {})).toBeNull()
+  })
+})

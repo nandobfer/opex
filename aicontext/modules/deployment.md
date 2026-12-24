@@ -5,6 +5,25 @@ Docker **no runner do GitHub** (sem sobrecarregar o servidor) e recriando o serv
 runner self-hosted no próprio servidor. O pipeline vive em `.github/workflows/ci-cd.yml`; o deploy é feito por
 `scripts/deploy-production.ts`.
 
+## Telemetria de produção
+
+Só o override `docker-compose.deploy.yml` liga `OPEX_PRODUCTION_TELEMETRY=1` no `app` e soma a rede externa
+`prometheus-network` às redes do arquivo base. A rede precisa existir no host antes do deploy. A chave vale
+em `NODE_ENV=production` e fica sem efeito em prévias (`OPEX_PREVIEW=1`). Também habilita a coleta do Umami
+no layout do dono (ver `layout.md`).
+
+- `src/instrumentation.ts` abre um servidor HTTP no próprio processo Node. O alvo é
+  `http://opex-7000-app-1:9464/metrics` pela rede Docker, sem publicação da porta no host ou rota no Next.
+  Só atende `GET /metrics` do socket `192.168.176.10` (inclusive `::ffff:192.168.176.10`); ignora cabeçalhos
+  de encaminhamento. Se o IP do Prometheus mudar, atualize a permissão em `src/lib/telemetry/metrics-server.ts`.
+- `opex_api_requests_total` conta chamadas de `withRoute` por `operation` e `result` (`ok`, `client_error`
+  para 4xx, `server_error` para 5xx). O histograma `opex_api_request_duration_seconds` mede até a produção da
+  resposta, sem esperar a transferência de um stream ou um trabalho assíncrono. As seis operações nomeadas
+  são as de `layout.md`; demais rotas se agrupam em `tasks`, `workbenches` e `other`. Sem parâmetros, IDs ou
+  mensagens de erro. Contadores em memória reiniciam com o processo.
+- Recursos do processo: `process_cpu_seconds_total`, `process_resident_memory_bytes`, `nodejs_heap_size_used_bytes`
+  e `opex_process_uptime_seconds`. Coleta sob demanda, sem acesso ao banco.
+
 ## Visão geral do pipeline
 
 Workflow `CI/CD` (`.github/workflows/ci-cd.yml`): o CI roda a suíte só em pull request e o CD roda
