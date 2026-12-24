@@ -214,6 +214,7 @@ describe('conferência e correção', () => {
     ['como ação no começo da frase e manda selecioná-lo', { steps: ['Para exportar seleção, selecione-o no menu de ações'] }],
     ['como ação e remete a ele sem dizer o nome', { steps: ['Para exportar seleção, clique na opção correspondente no menu de ações'] }],
     ['como ação de uma tecla que manda não pressionar', { steps: ['Não pressione Escape para exportar seleção; confira se o foco volta ao botão de abertura'] }],
+    ['como ação de uma tecla negada com "então"', { steps: ['Para exportar seleção, evite então pressionar Escape; confira se o foco volta ao botão de abertura'] }],
     ['como ação e só cita uma tecla para descartá-la', { steps: ['Para exportar seleção, sem usar Enter, selecione-o no menu de ações'] }],
   ])('correção que tira o nome inventado só de "controls" e o mantém %s: a mudança também sai', async (_case, patch) => {
     const invented = entry('Exportação', ['Exportar seleção'])
@@ -252,6 +253,17 @@ describe('conferência e correção', () => {
   ])('mudança corrigida %s', async (_case, step, controls, expected) => {
     mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Edição', ['Salvar alterações'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Edição', controls), steps: [step] }] })))
     mocks.host.mockImplementation(async (_client: unknown, _directory: unknown, command: string) => ({ exitCode: 0, output: command.includes('Aplicar') ? 'OK c 0 0\nDONE\n' : 'DONE\n' }))
+    await ensureDeliveryGuide(id)
+    expect(await getDeliveryGuide(id)).toMatchObject(expected)
+  })
+
+  it.each([
+    ['fica quando o código tem o ícone de fechar', 'OK x 0\nDONE\n', { state: 'done', omitted: 0, items: [{ title: 'Painel' }] }],
+    ['sai quando o código não tem', 'DONE\n', { state: 'failed', items: [] }],
+  ])('mudança corrigida que manda tocar no X %s', async (_case, output, expected) => {
+    const steps = ['Em vez de pressionar Escape para fechar painel, toque no X no canto superior direito']
+    mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Painel', ['Fechar painel'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Painel', []), steps }] })))
+    mocks.host.mockImplementation(async (_client: unknown, _directory: unknown, command: string) => ({ exitCode: 0, output: command.includes('OK x 0') ? output : 'DONE\n' }))
     await ensureDeliveryGuide(id)
     expect(await getDeliveryGuide(id)).toMatchObject(expected)
   })

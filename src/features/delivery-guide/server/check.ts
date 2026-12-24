@@ -18,13 +18,21 @@ export function controlNeedle(control: string): string | null {
     return clean.length >= 2 ? clean : null
 }
 
+/** "X" é curto demais para procurar como nome: o que o prova é um ícone de fechar, com o X e "Close"/"Fechar" no mesmo arquivo. */
+const CLOSE_ICON_GREP = `-E --all-match -e ${shellQuote("<(X|XIcon|XMark|XMarkIcon|IconX|CloseIcon)([ />]|$)|&times;|×")} -e ${shellQuote("[Cc]lose|[Ff]echar")}`
+const CLOSE_ICON_NAME = /^["'“‘«]?[Xx×]["'”’»]?$/
+/** Como as instruções citam esse ícone: "no X", "em “X”", "no botão X", "no ícone de fechar". "Eixo X" não é ele. */
+const CLOSE_ICON = String.raw`(?:(?<=(?<!\p{L})(?:n?o|em|botão|ícone) ["'“‘«]?)[X×]|(?<=(?:botão|ícone) ["'“‘«]?)(?:de |para )?[Ff]echar)`
+
 export function checkCommand(tree: string, items: readonly RawGuideItem[]): string {
     const lines: string[] = []
     items.forEach((item, index) => {
         item.controls.forEach((control, position) => {
             const needle = controlNeedle(control)
             if (needle) lines.push(`if git grep -I -i -F -q -e ${shellQuote(needle)} ${tree} -- ${CODE_ONLY}; then echo "OK c ${index} ${position}"; fi`)
+            else if (CLOSE_ICON_NAME.test(control.trim())) lines.push(`if git grep -I -q ${CLOSE_ICON_GREP} ${tree} -- ${CODE_ONLY}; then echo "OK c ${index} ${position}"; fi`)
         })
+        if (new RegExp(CLOSE_ICON, "u").test(instructionsOf(item))) lines.push(`if git grep -I -q ${CLOSE_ICON_GREP} ${tree} -- ${CODE_ONLY}; then echo "OK x ${index}"; fi`)
         const path = safePreviewPath(item.route?.path)
         if (!item.route || !path) return
         const file = item.route.file
@@ -44,6 +52,12 @@ export function checkCommand(tree: string, items: readonly RawGuideItem[]): stri
 export interface CheckedItem {
     item: DeliveryGuideItem
     unconfirmed: string[]
+    /** As instruções citam o X de fechar e o código tem um. */
+    closeIcon: boolean
+}
+
+function instructionsOf(item: Pick<RawGuideItem, "where" | "requirements" | "steps">): string {
+    return [item.where, ...item.requirements, ...item.steps].join("\n").normalize("NFC")
 }
 
 /** O que pode vir entre a palavra que pede um verbo e a expressão: "não", ou outra ação ligada a ela ("validar e "). */
@@ -84,8 +98,15 @@ const CONTROL_REFERENCE = (() => {
 
 /** Negação que alcança o que vem logo depois: "sem usar", "não é preciso clicar em", "em vez de". */
 const NEGATION = String.raw`(?<!\p{L})(?:[Ss]em|[Nn]ão|[Nn]unca|[Nn]em|[Ee]vite|[Ee]m vez de|[Aa]o invés de)`
-/** Palavras entre a negação e o verbo ("não é preciso clicar"); "e" começa outra ordem: "sem sair e clique em". */
-const NEGATED_GAP = String.raw`(?: (?!(?:e|mas|então|depois) )[^\s.,;:!?]+){0,2}`
+/**
+ * Palavras entre a negação e o verbo ("não é preciso clicar"). "e" e "então" só começam outra ordem se o verbo seguinte não for
+ * infinitivo: "sem sair e então clique em" manda clicar; "evite então pressionar" e "evite sair e pressionar" continuam negando.
+ */
+const NEGATED_GAP = (() => {
+    const infinitive = String.raw`\p{L}+[aei]r(?!\p{L})`
+    const adverb = `(?: (?:então|depois)(?= ${infinitive}))?`
+    return String.raw`(?:${adverb} (?!(?:e|mas|então|depois) (?!(?:(?:então|depois) )?${infinitive}))[^\s.,;:!?]+){0,2}${adverb}`
+})()
 /** Quantas vezes, como ou por quanto tempo: "pressione uma vez a tecla Esc". */
 const FREQUENCY = String.raw`(?:,? (?:(?:mais )?uma vez|outra vez|[\p{L}\d]+ vezes|de novo|novamente|só|apenas|somente|então|também|\p{L}+mente|por [\p{L}\d]+ (?:segundos?|instantes?)),?){0,2}`
 
@@ -112,10 +133,10 @@ function wholeWord(name: string, flags: string): RegExp {
  * controle usar: "Para X, ..." exige um confirmado ou uma tecla a acionar, e "selecione-o" ou "a opção correspondente" sem um
  * confirmado antes remetem ao nome recusado.
  */
-function citesControl(text: string, name: string, confirmed: readonly string[]): boolean {
+function citesControl(text: string, name: string, confirmed: readonly string[], closeIcon: boolean): boolean {
     const single = controlNeedle(name) === null
     const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
-    const controls = confirmed.map((control) => control.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+    const controls = [...confirmed.map((control) => control.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), ...(closeIcon ? [CLOSE_ICON] : [])].join("|")
     // "ao lado do botão Aplicar" só localiza e "sem usar Aplicar" descarta: nenhum diz que é Aplicar o controle a usar.
     const discarded = String.raw`${NEGATION}(?:${NEGATED_GAP} (?:clic|cliqu|toc|toqu|apert|pression|acion|us|utiliz|escolh|selecion|marc|marqu|abr)\p{L}*)?(?: (?:em|n?[oa]))?(?: (?:botão|aba|menu|opção|campo|link|ícone))? ["'“‘«]?`
     const identified = new RegExp(String.raw`(?<!${discarded})(?<!(?:lado|abaixo|embaixo|acima|cima|perto|longe|dentro|fora|direita|esquerda|antes|depois) d[eoa] (?:(?:botão|aba|menu|opção|campo|link|ícone) )?["'“‘«]?)(?<![\p{L}\p{N}])(?:${controls})(?![\p{L}\p{N}])`, "u")
@@ -147,8 +168,8 @@ function citesControl(text: string, name: string, confirmed: readonly string[]):
  * Nomes já recusados que as instruções do item corrigido ainda citam. Tirar o nome só de `controls` não basta: o passo
  * continuaria mandando usar o que não existe. O resultado esperado fica de fora ("o botão X não aparece mais" é válido).
  */
-export function rejectedStillCited(item: Pick<RawGuideItem, "where" | "requirements" | "steps" | "controls">, unconfirmed: readonly string[], rejected: readonly string[]): string[] {
-    const text = [item.where, ...item.requirements, ...item.steps].join("\n").normalize("NFC")
+export function rejectedStillCited(item: Pick<RawGuideItem, "where" | "requirements" | "steps" | "controls">, unconfirmed: readonly string[], rejected: readonly string[], closeIcon = false): string[] {
+    const text = instructionsOf(item)
     const confirmed = item.controls.filter((name) => !unconfirmed.includes(name)).flatMap((name) => controlNeedle(name)?.normalize("NFC") ?? [])
     return rejected.filter((name) => {
         const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
@@ -158,6 +179,7 @@ export function rejectedStillCited(item: Pick<RawGuideItem, "where" | "requireme
             longer.reduce((rest, control) => rest.replace(wholeWord(control, "giu"), "…"), text),
             name,
             [...confirmed, "…"],
+            closeIcon,
         )
     })
 }
@@ -169,6 +191,6 @@ export async function checkItems(client: HostShellClient, input: { directory: st
     return input.items.map((item, index) => {
         const unconfirmed = item.controls.filter((_, position) => !found.has(`OK c ${index} ${position}`))
         const routed = !input.plugin && !unconfirmed.length && found.has(`OK r ${index}`)
-        return { item: { title: item.title, where: item.where, requirements: item.requirements, steps: item.steps, expected: item.expected, previewPath: routed ? safePreviewPath(item.route?.path) : null }, unconfirmed }
+        return { item: { title: item.title, where: item.where, requirements: item.requirements, steps: item.steps, expected: item.expected, previewPath: routed ? safePreviewPath(item.route?.path) : null }, unconfirmed, closeIcon: found.has(`OK x ${index}`) }
     })
 }

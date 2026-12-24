@@ -89,6 +89,7 @@ apaga os guias).
   - Mesmo em texto corrido, a instrução precisa **dizer qual controle usar**. "Para X, ..." exige um controle confirmado (ou
     uma tecla que o passo mande acionar: "pressione Escape") na frase ou nos passos seguintes; "ao lado de Aplicar" só
     localiza e "sem usar Aplicar" descarta, então não servem. A tecla nunca é antecedente de pronome.
+    O X de fechar vale como controle quando o código tem um ícone de fechar (o X e "Close"/"Fechar" no mesmo arquivo).
     "Não pressione Escape para X" exige que o mesmo passo ou um seguinte mande usar outra tecla ou controle confirmado. "Selecione-o", "clique nele",
     "use esse botão" e "a opção correspondente" retomam o controle confirmado citado antes, no mesmo passo; sem ele, remetem
     ao nome recusado e contam. O lugar da ação ("neste campo") não muda nada.

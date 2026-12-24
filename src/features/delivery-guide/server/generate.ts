@@ -177,7 +177,7 @@ export async function runDeliveryGuide(guide: IDeliveryGuide, context: GuideRunC
             const rejected = [...new Set(unconfirmed.flatMap((entry) => entry.names))]
             if (corrected.ok) {
                 const raw = corrected.items
-                checked = (await check(raw)).map((entry, index) => ({ ...entry, unconfirmed: [...new Set([...entry.unconfirmed, ...rejectedStillCited(raw[index]!, entry.unconfirmed, rejected)])] }))
+                checked = (await check(raw)).map((entry, index) => ({ ...entry, unconfirmed: [...new Set([...entry.unconfirmed, ...rejectedStillCited(raw[index]!, entry.unconfirmed, rejected, entry.closeIcon)])] }))
             }
         }
         // Instrução que manda usar um controle que não existe não ajuda ninguém: o item sai e o guia fica incompleto.

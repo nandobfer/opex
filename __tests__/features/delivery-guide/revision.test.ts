@@ -166,6 +166,15 @@ describe('conferência do guia no código congelado', () => {
     expect(bad).toMatchObject({ item: { previewPath: null }, unconfirmed: ['Botão inventado'] })
   })
 
+  it('o X de fechar só vale com um ícone de fechar no código, não com qualquer X', async () => {
+    const items = [item({ controls: ['X'], steps: ['Toque no X'] }), item({ controls: [], steps: ['Toque no ícone de fechar'] }), item({ controls: [], steps: ['Confira o eixo X'] })]
+    const closeIcons = async () => (await check(items)).map((entry) => [entry.closeIcon, entry.unconfirmed])
+    write('src/icone.tsx', 'export const Eixo = () => <X className="h-4" />\n')
+    expect(await closeIcons()).toEqual([[false, ['X']], [false, []], [false, []]])
+    write('src/folha.tsx', '<Dialog.Close>\n  <X className="h-4" />\n</Dialog.Close>\n')
+    expect(await closeIcons()).toEqual([[true, []], [true, []], [false, []]])
+  })
+
   it('não confirma rota de outra página, com parâmetro, inexistente ou de plugin', async () => {
     write('src/app/tarefas/[id]/page.tsx', 'export default function P() { return null }\n')
     const file = 'src/app/tarefas/page.tsx'
@@ -202,8 +211,8 @@ describe('conferência do guia no código congelado', () => {
 })
 
 describe('nome recusado ainda citado na correção', () => {
-  const cited = (step: string | string[], name = 'Salvar alterações', controls: string[] = ['Aplicar']) =>
-    rejectedStillCited({ where: 'Tela de edição, no topo', requirements: [], steps: [step].flat(), controls }, [], [name]).length > 0
+  const cited = (step: string | string[], name = 'Salvar alterações', controls: string[] = ['Aplicar'], closeIcon = false) =>
+    rejectedStillCited({ where: 'Tela de edição, no topo', requirements: [], steps: [step].flat(), controls }, [], [name], closeIcon).length > 0
 
   it.each([
     ['Clique em Salvar alterações'],
@@ -311,6 +320,40 @@ describe('nome recusado ainda citado na correção', () => {
     ['Ao salvar alterações, a lista atualiza'],
     ['Clique em Aplicar para não salvar alterações'],
   ])('texto corrido: %s', (step) => expect(cited(step)).toBe(false))
+
+  it.each([
+    ['Em vez de pressionar Escape para fechar painel, toque no X no canto superior direito'],
+    ['Não pressione Escape para fechar painel; toque em “X”'],
+    ['Para fechar painel, toque no ícone de fechar'],
+    ['Para fechar painel, localize o X no canto e toque nele'],
+  ])('X de fechar encontrado no código serve de alternativa: %s', (step) => {
+    expect(cited(step, 'Fechar painel', [], true)).toBe(false)
+    expect(cited(step, 'Fechar painel', [], false)).toBe(true)
+  })
+
+  it.each([
+    ['Não pressione Escape para fechar painel; confira se o foco volta ao botão de abertura'],
+    ['Não pressione Escape para fechar painel e não toque no X'],
+    ['Em vez de tocar no X para fechar painel, confira o foco'],
+    ['Não pressione Escape para fechar painel; confira o X no canto'],
+    ['Para fechar painel, confira o eixo X'],
+    ['Toque no ícone de fechar painel'],
+  ])('X de fechar encontrado no código, mas sem mandar usá-lo: %s', (step) => {
+    expect(cited(step, 'Fechar painel', [], true)).toBe(true)
+  })
+
+  it.each([
+    ['evite então pressionar Escape', true],
+    ['evite depois pressionar Escape', true],
+    ['não convém então pressionar Escape', true],
+    ['evite sair e pressionar Escape', true],
+    ['evite sair e então pressionar Escape', true],
+    ['confira o nome sem sair e então pressione Escape', false],
+    ['confira o nome sem sair então pressione Escape', false],
+    ['confira o nome sem pressa e depois pressione Escape', false],
+  ])('negação e "então": %s', (order, expected) => {
+    expect(cited(`Para fechar painel, ${order}; confira se o foco volta ao botão de abertura`, 'Fechar painel', [])).toBe(expected)
+  })
 
   it('o controle confirmado pode vir no passo seguinte; sem nenhum, a finalidade remete ao nome recusado', () => {
     expect(cited(['Para salvar alterações, preencha o nome', 'Clique em Aplicar'])).toBe(false)
