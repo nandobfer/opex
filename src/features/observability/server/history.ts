@@ -1,13 +1,13 @@
 import { TELEMETRY_BUCKETS } from "@nandobfer/integracoes/telemetria"
 import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
 import { ObservabilityHour, ObservabilityState, type IObservabilityHour, type IObservabilityRow, type IObservabilityState } from "@/lib/db/models/Observability"
-import { TelemetryRollup, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
+import { TelemetryFlush, TelemetryRollup, type ITelemetryFlush, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
 import { PANEL_FEATURE, READ_TIMEOUT_MS, SDK_DELAY_MS, type ObservabilityEnvironment } from "../constants"
 import type { CoverageSegment } from "../logic/coverage"
 import { PROJECT_METRICS, operationIdentity, type MetricLayer } from "../project-metrics"
 import type { GapDto, OperationRow } from "../types"
 import { readLive } from "./live"
-import type { ReadWindow } from "./scope"
+import { hourFormat, type ReadWindow } from "./scope"
 
 export interface TimedRow {
     at: number
@@ -60,14 +60,27 @@ function sdkRow(rollup: ITelemetryRollup): OperationRow {
     }
 }
 
+/**
+ * Até onde as medições do SDK estão gravadas com certeza. Tempo decorrido não confirma nada: numa falha, os contadores ficam na
+ * memória do processo. Sem o registro (ambiente que ainda roda uma versão anterior a ele), vale a última gravação conhecida.
+ */
+async function sdkSavedUntil(environment: ObservabilityEnvironment): Promise<number> {
+    const flush = await TelemetryFlush.findById(environment).maxTimeMS(READ_TIMEOUT_MS).lean<ITelemetryFlush>()
+    if (flush) return flush.savedUntil.getTime()
+    const [last] = await TelemetryRollup.find({ environment, kind: "operation" }).sort({ hour: -1 }).select({ lastAt: 1 }).limit(1).maxTimeMS(READ_TIMEOUT_MS).lean<ITelemetryRollup[]>()
+    return last?.lastAt.getTime() ?? 0
+}
+
 /** Operações do SDK: só o MongoDB. O que o Prometheus tem delas serve de conferência na integração Telemetria. */
-async function readSdk(environment: ObservabilityEnvironment, { from, to }: ReadWindow): Promise<{ rows: TimedRow[]; savedAt: number }> {
+async function readSdk(environment: ObservabilityEnvironment, { from, to }: ReadWindow): Promise<{ rows: TimedRow[]; savedUntil: number }> {
+    // Antes dos contadores: uma gravação entre as duas leituras não pode avançar o corte sem trazer o que ela gravou.
+    const savedUntil = await sdkSavedUntil(environment)
     const rollups = await TelemetryRollup.find({ environment, kind: "operation", hour: { $gte: new Date(from), $lt: new Date(to) } })
         .maxTimeMS(READ_TIMEOUT_MS)
         .lean<ITelemetryRollup[]>()
     return {
         rows: rollups.map((rollup) => ({ at: rollup.hour.getTime(), releaseId: rollup.buildId ?? null, row: sdkRow(rollup) })),
-        savedAt: rollups.reduce((last, { lastAt }) => Math.max(last, lastAt.getTime()), 0),
+        savedUntil,
     }
 }
 
@@ -91,8 +104,14 @@ export async function readMeasurements(project: string, environment: Observabili
         production && window.to > (until ?? 0) ? readLive(project, until, now) : null,
     ])
     if (live) for (const layer of ["operation", "request"] as const) result.until[layer] = Math.min(window.to, live.until)
-    // Cada gravação leva tudo o que foi medido até ela. Sem gravação recente, nada foi medido desde então.
-    if (sdk) result.until.operation = Math.min(window.to, Math.max(sdk.savedAt, now - SDK_DELAY_MS))
+    if (sdk) {
+        result.until.operation = Math.min(window.to, sdk.savedUntil)
+        if (window.to - sdk.savedUntil > SDK_DELAY_MS) {
+            result.segments.push({ startAt: Math.max(window.from, sdk.savedUntil), endAt: window.to, ratio: null, unsaved: "operation" })
+            const since = sdk.savedUntil > 0 ? `só têm gravação confirmada até ${hourFormat.format(sdk.savedUntil)}: o que veio depois pode faltar` : "ainda não têm gravação confirmada neste ambiente: podem faltar"
+            result.gaps.push({ kind: "coverage", message: `As ações do produto ${since} nos números.` })
+        }
+    }
     for (const item of sdk?.rows ?? []) (item.row.feature === PANEL_FEATURE ? result.panel : result.rows).push(item)
     if (!production) {
         result.segments.push({ startAt: window.from, endAt: window.to, ratio: null })

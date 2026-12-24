@@ -77,6 +77,7 @@ export const db = {
   states: memoryModel(),
   grants: memoryModel(),
   rollups: rollupModel(),
+  flushes: memoryModel(),
   telemetryReleases: memoryModel(),
   tasks: memoryModel(),
   deliveries: memoryModel(),
@@ -235,6 +236,14 @@ export function resetObservability(): void {
   prometheus.reset()
   Object.assign(github, { size: 0, failure: null, calls: 0 })
   umami.failure = null
+  // Gravação do SDK em dia. O teste que precisa de atraso usa `confirmFlush`.
+  for (const environment of ['production', 'preview', 'development']) confirmFlush(Infinity, environment)
+}
+
+/** Até onde os contadores do SDK estão gravados; `null` = sem registro. */
+export function confirmFlush(until: number | null, environment = 'production'): void {
+  const others = db.flushes.docs.filter(({ _id }) => _id !== environment)
+  db.flushes.docs.splice(0, Infinity, ...others, ...(until === null ? [] : [{ _id: environment, savedUntil: new Date(Math.min(until, 8.64e15)) }]))
 }
 
 /** Build do Opex no ar a partir dos instantes informados. */

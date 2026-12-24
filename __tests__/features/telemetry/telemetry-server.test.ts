@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined) }))
 vi.mock('@/lib/db/models/Telemetry', async () => {
   const { memoryModel: create } = await import('../../helpers/memory-model')
-  Object.assign(mocks.models, { TelemetryRollup: create(), TelemetryRelease: create(), TelemetryCatalog: create(), TelemetryProject: create(), TelemetrySource: create() })
+  Object.assign(mocks.models, { TelemetryRollup: create(), TelemetryFlush: create(), TelemetryRelease: create(), TelemetryCatalog: create(), TelemetryProject: create(), TelemetrySource: create() })
   return mocks.models
 })
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ prometheusUrl: 'http://prometheus:9090' }) }))
@@ -191,6 +191,33 @@ describe('resumos por hora', () => {
     const { rollups, transport } = telemetry.drain()
     expect(rollups).toHaveLength(1)
     expect(transport).toEqual([])
+  })
+
+  it('o corte confirmado só avança quando todos os contadores entraram', async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 24, 14, minute))
+    const saved = () => memory('TelemetryFlush').docs.map(({ _id, savedUntil }) => [_id, savedUntil])
+    // Sem nada na memória, não há medição por gravar.
+    await flushTelemetry(at(15))
+    expect(saved()).toEqual([['development', at(15)]])
+    expect(mocks.publish).not.toHaveBeenCalled()
+    await send(batch([signal(), signal({ outcome: 'cancelled' })]))
+    const write = vi.spyOn(models.TelemetryRollup, 'bulkWrite')
+    write.mockRejectedValueOnce(new Error('sem banco'))
+    await expect(flushTelemetry(at(18))).rejects.toThrow('sem banco')
+    write.mockRejectedValueOnce(Object.assign(new Error('parcial'), { writeErrors: [{ index: 1 }] }))
+    await expect(flushTelemetry(at(19))).rejects.toThrow('parcial')
+    expect(saved()).toEqual([['development', at(15)]])
+    write.mockRestore()
+    await flushTelemetry(at(20))
+    expect(saved()).toEqual([['development', at(20)]])
+  })
+
+  it('se só o corte falhar, os contadores já gravados não voltam para a memória', async () => {
+    await send(batch())
+    vi.spyOn(models.TelemetryFlush, 'updateOne').mockRejectedValueOnce(new Error('sem banco'))
+    await expect(flushTelemetry()).rejects.toThrow('sem banco')
+    expect(telemetry.drain().rollups).toEqual([])
+    expect(memory('TelemetryRollup').docs.find((doc) => doc.kind === 'operation')).toMatchObject({ count: 1 })
   })
 
   it('o ciclo do servidor não lança quando o banco falha e roda sem requisição', async () => {

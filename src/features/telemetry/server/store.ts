@@ -2,7 +2,7 @@ import type { AnyBulkWriteOperation } from "mongoose"
 import type { TelemetryEnvironment, TelemetryReleaseRef } from "@nandobfer/integracoes/telemetria"
 import type { TelemetryDrain, TelemetryRollup as Rollup, TelemetryTransport } from "@nandobfer/integracoes/telemetria/server"
 import { dbConnect } from "@/lib/db"
-import { TelemetryCatalog, TelemetryRelease, TelemetryRollup, type ITelemetryRelease, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
+import { TelemetryCatalog, TelemetryFlush, TelemetryRelease, TelemetryRollup, type ITelemetryRelease, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
 import { currentRelease } from "@/lib/telemetry/release"
@@ -57,19 +57,24 @@ function unsavedPart(drain: TelemetryDrain, error: unknown): TelemetryDrain {
     }
 }
 
-/** Grava os contadores acumulados na memória. Na falha, eles voltam para a próxima gravação. */
+/**
+ * Grava os contadores acumulados na memória. Na falha, eles voltam para a próxima gravação e `savedUntil` não avança. Sem nada
+ * a gravar, ele avança: não houve medição desde a gravação anterior.
+ */
 export async function flushTelemetry(now = new Date()): Promise<void> {
     const drain = telemetry.drain()
-    if (drain.rollups.length + drain.transport.length === 0) return
+    const pending = drain.rollups.length + drain.transport.length > 0
     const environment = telemetryEnvironment()
     try {
         await dbConnect()
-        await TelemetryRollup.bulkWrite([...drain.rollups.map((item) => operationWrite(environment, now, item)), ...drain.transport.map((item) => transportWrite(environment, now, item))], { ordered: false })
+        if (pending) await TelemetryRollup.bulkWrite([...drain.rollups.map((item) => operationWrite(environment, now, item)), ...drain.transport.map((item) => transportWrite(environment, now, item))], { ordered: false })
     } catch (error) {
         telemetry.restore(unsavedPart(drain, error))
         throw error
     }
-    await publishAppEvent(TELEMETRY_UPDATED_EVENT, { environment })
+    // Fora do `try`: os contadores já entraram, e devolvê-los contaria duas vezes.
+    await TelemetryFlush.updateOne({ _id: environment }, { $max: { savedUntil: now } }, { upsert: true })
+    if (pending) await publishAppEvent(TELEMETRY_UPDATED_EVENT, { environment })
 }
 
 /** Registra a versão em execução, desde `now` (início do processo), e as operações que ela sabe medir. */

@@ -7,7 +7,7 @@ import { telemetry } from "@/lib/telemetry/server"
 import { DAY_MS, EVIDENCE_RETENTION_DAYS, MAX_OPERATIONS, MAX_POINTS, OBSERVABILITY_TIMEZONE, PAGE_SIZE, READ_TIMEOUT_MS, type ObservabilityEnvironment, type ObservabilityQuery } from "../constants"
 import { bucketIndex, timeBuckets } from "../logic/buckets"
 import { compareOperations, compareStats } from "../logic/compare"
-import { COVERAGE_HINTS, coverageOf, stateOf, type CoverageSegment } from "../logic/coverage"
+import { COVERAGE_HINTS, coverageOf, hasUnsaved, stateOf, type CoverageSegment } from "../logic/coverage"
 import { groupByOperation, operationDto, statsOf } from "../logic/merge"
 import { errorTypeLabel, PROJECT_METRICS, type MetricLayer } from "../project-metrics"
 import type { ObservabilityReadInput } from "../schemas"
@@ -141,7 +141,7 @@ async function series(context: ReadContext): Promise<ReadResult<SeriesDto>> {
                 layer,
                 points: buckets.map(({ startAt, endAt }, index) => {
                     const stats = statsOf(ofLayer(grouped[index], layer))
-                    return { at: new Date(startAt).toISOString(), until: new Date(Math.max(startAt, Math.min(endAt, measurements.until[layer]))).toISOString(), count: stats.count, errors: stats.attempts === 0 && stats.unclassified > 0 ? null : stats.errors, errorRate: stats.errorRate, averageMs: stats.averageMs, p95Ms: stats.p95?.ms ?? null, coverage: coverageOf(segments[index], startAt, endAt, stats.count).state }
+                    return { at: new Date(startAt).toISOString(), until: new Date(Math.max(startAt, Math.min(endAt, measurements.until[layer]))).toISOString(), count: stats.count, errors: stats.attempts === 0 && stats.unclassified > 0 ? null : stats.errors, errorRate: stats.errorRate, averageMs: stats.averageMs, p95Ms: stats.p95?.ms ?? null, coverage: coverageOf(segments[index].filter(({ unsaved }) => unsaved === undefined || unsaved === layer), startAt, endAt, stats.count).state }
                 }),
             })),
         },
@@ -189,7 +189,7 @@ function releaseSide(context: ReadContext, releaseId: string, rows: readonly Tim
     const parts = spans.map(({ from, to }) => ({ share: (to - from) / length, ...coverageOf(measurements.segments, from, to, 0) }))
     const ratio = parts.some((part) => part.ratio === null) ? null : parts.reduce((sum, part) => sum + part.share * (part.ratio ?? 0), 0)
     return {
-        dto: { label: context.history.label(releaseId) ?? releaseId, from: new Date(spans[0].from).toISOString(), to: new Date(spans[spans.length - 1].to).toISOString(), releaseId, coverage: { state: stateOf(ratio, total(own), { proven: parts.every(({ state }) => state === "unused") }), ratio } },
+        dto: { label: context.history.label(releaseId) ?? releaseId, from: new Date(spans[0].from).toISOString(), to: new Date(spans[spans.length - 1].to).toISOString(), releaseId, coverage: { state: stateOf(ratio, total(own), { proven: parts.every(({ state }) => state === "unused"), unsaved: spans.some(({ from, to }) => hasUnsaved(measurements.segments, from, to)) }), ratio } },
         rows: own,
     }
 }

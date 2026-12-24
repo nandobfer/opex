@@ -20,7 +20,7 @@ import type { EvidenceDto, SeriesDto } from '@/features/observability/types'
 import { observabilityTools } from '@/features/opex-agent/server/tools/observability'
 import { flushEvidence, recordEvidence } from '@/lib/telemetry/evidence'
 import { telemetry } from '@/lib/telemetry/server'
-import { addDelivery, addOpexRelease, addRollup, addTask, DAY, db, github, HOUR, MINUTE, prometheus, resetObservability, sha, taskId } from '../../helpers/observability'
+import { addDelivery, addOpexRelease, addRollup, addTask, confirmFlush, DAY, db, github, HOUR, MINUTE, prometheus, resetObservability, sha, taskId } from '../../helpers/observability'
 
 /** Contrato de leitura (D26), vínculos, ocorrências, concessões e MCP (OPE-276). */
 
@@ -173,6 +173,7 @@ describe('leitura', () => {
     const late = NOW + 20 * MINUTE + 45_000
     const at = (seconds: number) => NOW + 20 * MINUTE + seconds * 1_000
     addRollup(NOW, { operation: 'tasks.list.read', count: 3, buildId: 'b2', lastAt: at(30) })
+    confirmFlush(at(30))
     prometheus.request(at(-60), { result: 'server', times: 2 })
     prometheus.request(at(20), { result: 'server' })
     for (const [seconds, ref] of [[-60, 'medida00'], [20, 'depois00']] as const) recordEvidence({ operation: 'api.tasks', durationMs: 90, errorType: 'server', status: 500, ref, at: at(seconds) })
@@ -181,7 +182,7 @@ describe('leitura', () => {
     const ask = (query: 'series' | 'evidence', now: number, extra: object = {}) => runObservabilityRead({ query, project: 'opex', ...extra } as ObservabilityReadInput & { query: typeof query }, owner, now)
     const points = async (now: number) => Object.fromEntries(((await ask('series', now, { period: '24h' })).data as SeriesDto).layers.map(({ layer, points: list }) => [layer, list]))
     const { request, operation } = await points(late)
-    // O Prometheus é lido até o último minuto inteiro; o SDK, até a última gravação.
+    // O Prometheus é lido até o último minuto inteiro; o SDK, até a última gravação confirmada.
     expect(request!.at(-1)).toMatchObject({ at: iso(NOW), until: iso(at(0)), errors: 2 })
     expect(operation!.at(-1)).toMatchObject({ at: iso(NOW), until: iso(at(30)), count: 3 })
     expect(request!.at(-2)).toMatchObject({ at: iso(NOW - HOUR), until: iso(NOW) })
@@ -193,12 +194,74 @@ describe('leitura', () => {
 
   it('sem nada lido ainda, o ponto termina onde começa', async () => {
     await seed()
+    confirmFlush(NOW)
     const last = async (now: number) => (await runObservabilityRead({ query: 'series', project: 'opex', period: '24h' }, owner, now)).data.layers.map(({ layer, points }) => [layer, points.at(-1)!.at, points.at(-1)!.until])
-    // Um trecho com menos de duas coletas não é consultado, e o SDK ainda pode ter medições por gravar.
+    // Um trecho com menos de duas coletas não é consultado, e o SDK só confirmou até a hora cheia.
     expect(await last(NOW + 50_000)).toEqual([['operation', iso(NOW), iso(NOW)], ['request', iso(NOW), iso(NOW)]])
     clearLiveCache()
     prometheus.failure = new TelemetrySourceError('transport', 'O Prometheus não respondeu')
-    expect(await last(NOW + 20 * MINUTE)).toEqual([['operation', iso(NOW), iso(NOW + 19 * MINUTE)], ['request', iso(NOW), iso(NOW)]])
+    expect(await last(NOW + 20 * MINUTE)).toEqual([['operation', iso(NOW), iso(NOW)], ['request', iso(NOW), iso(NOW)]])
+  })
+
+  describe('gravação dos contadores do SDK com falha', () => {
+    const at = (minute: number) => NOW + minute * MINUTE
+    const ask = <Q extends ObservabilityReadInput['query']>(query: Q, extra: object = {}, now = at(20)) => runObservabilityRead({ query, project: 'opex', ...extra } as ObservabilityReadInput & { query: Q }, owner, now)
+    const lastPoint = async () => {
+      const { data, gaps } = await ask('series', { period: '24h' })
+      const points = Object.fromEntries((data as SeriesDto).layers.map(({ layer, points: list }) => [layer, list.at(-1)!]))
+      return { operation: points.operation!, request: points.request!, gaps }
+    }
+
+    it('o corte fica na última gravação confirmada, e a ocorrência já salva não entra no trecho do ponto', async () => {
+      await seed()
+      addRollup(NOW, { operation: 'tasks.list.read', count: 3, buildId: 'b2', lastAt: at(15) })
+      confirmFlush(at(15))
+      // A falha das 14h18 está em Evidências, mas o contador dela voltou para a memória.
+      for (const [minute, ref] of [[10, 'gravada0'], [18, 'pendente']] as const) recordEvidence({ operation: 'tasks.list.read', durationMs: 90, errorType: 'server', ref, at: at(minute) })
+      await flushEvidence()
+      for (const doc of db.evidence.docs) doc.environment = 'production'
+      const { operation, request, gaps } = await lastPoint()
+      expect(operation).toMatchObject({ at: iso(NOW), until: iso(at(15)), count: 3, coverage: 'partial' })
+      const { data } = await ask('evidence', { from: operation.at, to: operation.until })
+      expect((data as EvidenceDto).items.map(({ ref }) => ref)).toEqual(['gravada0'])
+      expect(gaps).toEqual([expect.objectContaining({ kind: 'coverage' }), expect.objectContaining({ kind: 'coverage', message: 'As ações do produto só têm gravação confirmada até 24/12, 09:15: o que veio depois pode faltar nos números.' })])
+      // As chamadas HTTP vêm do Prometheus: a falha do SDK não as afeta.
+      expect(request).toMatchObject({ until: iso(at(20)), coverage: 'unused' })
+    })
+
+    it('uma gravação parcial não avança o corte', async () => {
+      await seed()
+      addRollup(NOW, { operation: 'tasks.list.read', count: 3, buildId: 'b2', lastAt: at(19) })
+      confirmFlush(at(15))
+      expect((await lastPoint()).operation).toMatchObject({ until: iso(at(15)), count: 3 })
+    })
+
+    it('com a gravação em dia, nada é sinalizado, mesmo sem uso; um período anterior à falha também não', async () => {
+      await seed()
+      confirmFlush(at(20) - 15_000)
+      expect(await lastPoint()).toMatchObject({ operation: { until: iso(at(20) - 15_000), count: 0, coverage: 'unused' }, gaps: [] })
+      confirmFlush(NOW - HOUR)
+      expect((await ask('operations', { from: iso(NOW - 12 * HOUR), to: iso(NOW - HOUR) })).gaps).toEqual([])
+      expect((await ask('operations', { period: '24h' })).coverage.state).toBe('partial')
+    })
+
+    it('na comparação entre versões, só o lado com medições pendentes fica parcial', async () => {
+      await seed()
+      confirmFlush(NOW - HOUR)
+      const { data } = await ask('compare', { compareBy: 'release', a: 'b1', b: 'b2' }, NOW)
+      expect(data).toMatchObject({ a: { coverage: { state: 'ok' } }, b: { coverage: { state: 'partial' } } })
+    })
+
+    it('sem registro do corte, vale a última gravação conhecida; sem nenhuma, nada é dado como medido', async () => {
+      await seed()
+      addRollup(NOW, { operation: 'tasks.list.read', count: 3, buildId: 'b2', lastAt: at(12) })
+      confirmFlush(null)
+      expect((await lastPoint()).operation).toMatchObject({ until: iso(at(12)) })
+      confirmFlush(null, 'preview')
+      const { data, gaps } = await ask('series', { environment: 'preview' })
+      expect((data as SeriesDto).layers[0]!.points.at(-1)).toMatchObject({ at: iso(NOW), until: iso(NOW), coverage: 'unknown' })
+      expect(gaps.map(({ message }) => message).join()).toContain('ainda não têm gravação confirmada neste ambiente')
+    })
   })
 
   it('entre períodos, o filtro de versão vale nos dois lados', async () => {

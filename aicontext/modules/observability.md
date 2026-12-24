@@ -52,6 +52,12 @@ Prometheus sem mapa aparece na lista de projetos, sem página.
 A leitura usa as horas fechadas e completa com o Prometheus **a partir da última hora consolidada**, até 48 h. Sem sobreposição,
 o total não muda quando uma hora é fechada.
 
+**Gravação confirmada das ações do produto.** O corte é o `savedUntil` de `telemetry_flushes`, que só avança quando todos os
+contadores entram (ver `telemetry.md`). Tempo decorrido e `lastAt` não servem: numa falha, total ou parcial, os contadores voltam
+para a memória enquanto as ocorrências, gravadas à parte, já aparecem em Evidências. Com mais de 1 min de atraso
+(`SDK_DELAY_MS`), o trecho vira lacuna e a cobertura das ações deixa de ser "Coleta completa" ou "Sem uso". Um ambiente sem esse
+registro usa a última gravação conhecida.
+
 ## Números
 
 - **Taxa de erro** = erros ÷ (concluídas + erros). Canceladas ficam à parte. A tela mostra sempre a base ("3 de 120").
@@ -148,8 +154,8 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 - **Período** (`PeriodFilter`): até agora (`?periodo=`) ou um intervalo (`?de=&ate=`, ISO), que vale em todas as abas e no
   detalhe. Clicar num ponto do gráfico, ou arrastar sobre ele, preenche o intervalo e mantém os outros filtros; escolher um período pronto o desfaz.
   Cada ponto da série traz `until`, o fim do que ele mediu, e o intervalo termina ali: nunca traz o que ainda não estava no
-  gráfico. Na hora corrente, as chamadas HTTP vão até o último minuto inteiro lido do Prometheus, e as operações do SDK, até a
-  última gravação no MongoDB. Um ponto ainda sem medições avisa em vez de abrir um intervalo vazio.
+  gráfico. Na hora corrente, as chamadas HTTP vão até o último minuto inteiro lido do Prometheus, e as ações do
+  produto, até a última gravação confirmada (`savedUntil` de `telemetry_flushes`). Um ponto ainda sem medições avisa em vez de abrir um intervalo vazio.
   Os campos usam o fuso das medições, e não o do navegador. O gesto é o `onSelectRange` dos gráficos compartilhados
   (`src/components/metrics/charts/use-range-selection.tsx`).
 - **Detalhe da operação**: painel sobre a página (`?detalhe=`), com entrada própria no histórico; o Voltar do navegador o fecha.

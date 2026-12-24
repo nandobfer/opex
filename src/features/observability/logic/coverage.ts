@@ -1,4 +1,5 @@
 import { BLIND_TOLERANCE_MS, MIN_COVERAGE } from "../constants"
+import type { MetricLayer } from "../project-metrics"
 import type { CoverageDto, CoverageState } from "../types"
 
 /** Trecho com a cobertura conhecida. `ratio: null` = o ambiente não tem alvo no Prometheus. */
@@ -9,25 +10,32 @@ export interface CoverageSegment {
     expired?: boolean
     /** O alvo respondeu, mas uma métrica esperada não apareceu. */
     missing?: boolean
+    /** Medições desta camada ainda sem gravação confirmada. Não muda a fração coletada, só impede afirmar que está completa. */
+    unsaved?: MetricLayer
 }
 
 /**
  * Situação de um trecho. Zero medições só é "sem uso" quando a coleta comprova o zero no trecho inteiro (`proven`); faltando
  * uma parte, o uso dela é desconhecido.
  */
-export function stateOf(ratio: number | null, count: number, { expired = false, proven = ratio === 1 } = {}): CoverageState {
+export function stateOf(ratio: number | null, count: number, { expired = false, proven = ratio === 1, unsaved = false } = {}): CoverageState {
     if (expired) return "expired"
-    if (ratio === null) return count > 0 ? "ok" : "unknown"
+    if (ratio === null) return count === 0 ? "unknown" : unsaved ? "partial" : "ok"
     if (ratio <= 0) return count > 0 ? "partial" : "uncollected"
-    if (ratio < MIN_COVERAGE) return "partial"
+    if (ratio < MIN_COVERAGE || unsaved) return "partial"
     if (count > 0) return "ok"
     return proven ? "unused" : "partial"
 }
 
+/** Há medições sem gravação confirmada no trecho. */
+export const hasUnsaved = (segments: readonly CoverageSegment[], from: number, to: number) => segments.some(({ unsaved, startAt, endAt }) => unsaved !== undefined && startAt < to && endAt > from)
+
 /** Cobertura do período inteiro, ponderada pelo tempo. O que não tem trecho conta como não coletado. */
-export function coverageOf(segments: readonly CoverageSegment[], from: number, to: number, count: number): CoverageDto {
+export function coverageOf(all: readonly CoverageSegment[], from: number, to: number, count: number): CoverageDto {
     if (to <= from) return { state: "unknown", ratio: null }
-    if (segments.length > 0 && segments.every(({ ratio }) => ratio === null)) return { state: stateOf(null, count), ratio: null }
+    const unsaved = hasUnsaved(all, from, to)
+    const segments = all.filter((segment) => segment.unsaved === undefined)
+    if (segments.length > 0 && segments.every(({ ratio }) => ratio === null)) return { state: stateOf(null, count, { unsaved }), ratio: null }
     let collected = 0
     let expired = 0
     let known = 0
@@ -41,7 +49,7 @@ export function coverageOf(segments: readonly CoverageSegment[], from: number, t
     }
     if (to - from - known > BLIND_TOLERANCE_MS) proven = false
     const ratio = Math.min(1, collected / (to - from))
-    return { state: stateOf(ratio, count, { expired: ratio === 0 && expired > 0 && count === 0, proven }), ratio }
+    return { state: stateOf(ratio, count, { expired: ratio === 0 && expired > 0 && count === 0, proven, unsaved }), ratio }
 }
 
 export const COVERAGE_LABELS: Record<CoverageState, string> = {

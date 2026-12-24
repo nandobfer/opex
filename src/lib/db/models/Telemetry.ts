@@ -70,6 +70,16 @@ const TelemetryRollupSchema = new Schema<ITelemetryRollup>(
 TelemetryRollupSchema.index({ environment: 1, hour: 1 })
 TelemetryRollupSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
 
+/** Até onde os contadores de um ambiente estão gravados por inteiro. */
+export interface ITelemetryFlush {
+    /** Ambiente. */
+    _id: TelemetryEnvironment
+    /** Avança só quando tudo o que foi medido até aqui entrou em `telemetry_rollups`. */
+    savedUntil: Date
+}
+
+const TelemetryFlushSchema = new Schema<ITelemetryFlush>({ _id: { type: String, required: true }, savedUntil: { type: Date, required: true } }, { collection: "telemetry_flushes", versionKey: false })
+
 /** Versão executada num ambiente. */
 export interface ITelemetryRelease {
     /** `ambiente|build`. */
@@ -184,6 +194,7 @@ const TelemetrySourceSchema = new Schema<ITelemetrySource>(
 )
 
 export const TelemetryRollup: Model<ITelemetryRollup> = (models.TelemetryRollup as Model<ITelemetryRollup>) || model<ITelemetryRollup>("TelemetryRollup", TelemetryRollupSchema)
+export const TelemetryFlush: Model<ITelemetryFlush> = (models.TelemetryFlush as Model<ITelemetryFlush>) || model<ITelemetryFlush>("TelemetryFlush", TelemetryFlushSchema)
 export const TelemetryRelease: Model<ITelemetryRelease> = (models.TelemetryRelease as Model<ITelemetryRelease>) || model<ITelemetryRelease>("TelemetryRelease", TelemetryReleaseSchema)
 export const TelemetryCatalog: Model<ITelemetryCatalog> = (models.TelemetryCatalog as Model<ITelemetryCatalog>) || model<ITelemetryCatalog>("TelemetryCatalog", TelemetryCatalogSchema)
 export const TelemetryProject: Model<ITelemetryProject> = (models.TelemetryProject as Model<ITelemetryProject>) || model<ITelemetryProject>("TelemetryProject", TelemetryProjectSchema)

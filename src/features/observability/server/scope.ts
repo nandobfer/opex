@@ -47,7 +47,7 @@ export function resolveWindow(input: Pick<ObservabilityReadInput, "period" | "fr
     return window
 }
 
-const hourFormat = new Intl.DateTimeFormat("pt-BR", { timeZone: OBSERVABILITY_TIMEZONE, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+export const hourFormat = new Intl.DateTimeFormat("pt-BR", { timeZone: OBSERVABILITY_TIMEZONE, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
 
 /**
  * Parte do período que os resumos por hora respondem por inteiro. Uma hora só entra se couber toda: a que o início corta ficaria
