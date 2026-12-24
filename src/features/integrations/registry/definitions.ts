@@ -7,6 +7,8 @@ import { internalApiIntegration } from "@nandobfer/integracoes/internal-api"
 import { pusherIntegration } from "@nandobfer/integracoes/pusher"
 import { smtpIntegration } from "@nandobfer/integracoes/smtp"
 import { storageS3Integration } from "@nandobfer/integracoes/storage-s3"
+import { telemetriaIntegration } from "@nandobfer/integracoes/telemetria/integration"
+import { PROMETHEUS_URL, UMAMI_URL } from "@/features/telemetry/constants"
 import { PUBLIC_API_SPEC_PATH } from "@/lib/public-api/paths"
 import { OPEX_CRON_JOBS, SESSION_CLEANUP_JOB_IDS } from "./jobs"
 import { OPEX_CONSUMPTION_ORIGIN_LABELS } from "./origin-labels"
@@ -195,6 +197,7 @@ export const OPEX_INTEGRATIONS: readonly IntegrationDefinition[] = [
     // Cotação do dólar e Preços de modelos como abas de "Provedores de IA" (OPE-263).
     ...aiCostIntegrations({ inProvidersHub: true }),
     gotenberg,
+    telemetriaIntegration({ description: "Uso, erros e tempo das operações do Opex, com a situação do Prometheus e do Umami", prometheusUrl: PROMETHEUS_URL, umamiUrl: UMAMI_URL }),
     googleDrive,
 ]
 
@@ -225,6 +228,7 @@ export const INTEGRATION_IDS = [
     "fx_ptax",
     "models_dev",
     "gotenberg",
+    "telemetria",
 ] as const
 
 export type IntegrationId = (typeof INTEGRATION_IDS)[number]

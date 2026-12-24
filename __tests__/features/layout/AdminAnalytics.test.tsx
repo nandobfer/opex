@@ -1,21 +1,29 @@
 /** @vitest-environment happy-dom */
 
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, render as renderView } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createTelemetryClient, type TelemetryClient } from '@nandobfer/integracoes/telemetria/browser'
+import { TelemetryProvider } from '@nandobfer/integracoes/telemetria/react'
 import AppLayout from '@/app/(app)/layout'
 import { AdminAnalytics } from '@/features/layout/components/AdminAnalytics'
+import { TELEMETRY_CATALOG } from '@/features/telemetry/catalog'
 import { api } from '@/lib/api'
 
-const session = vi.hoisted(() => vi.fn())
+const { session, config } = vi.hoisted(() => ({ session: vi.fn(), config: { environment: 'production', enabled: true, sampleRate: 1 } }))
 vi.mock('@/features/auth/server/context', () => ({ sessionFromCookies: session }))
 vi.mock('@/features/layout/components/AppLayoutShell', () => ({ AppLayoutShell: () => null }))
-vi.mock('@/lib/telemetry/production', () => ({ productionTelemetryEnabled: () => true }))
+vi.mock('@/lib/telemetry/production', () => ({ productionTelemetryEnabled: () => true, telemetryEnvironment: () => 'production' }))
+vi.mock('@/features/telemetry/hooks/useTelemetryData', () => ({ useTelemetryConfig: () => ({ data: config, dataUpdatedAt: 0 }), useTelemetryRealtime: () => undefined }))
 vi.mock('next/navigation', () => ({ usePathname: () => window.location.pathname }))
 
 const origin = 'https://opex.nandoburgos.dev'
 const expiresAt = Date.now() + 60_000
 const track = vi.fn(async () => undefined)
 const page = { website: '010e7d53-b0ec-4af7-b3f9-ade19b997385', hostname: 'opex.nandoburgos.dev', url: `${origin}/tarefas/detalhe` }
+let client: TelemetryClient
+const Provider = ({ children }: { children: ReactNode }) => <TelemetryProvider client={client}>{children}</TelemetryProvider>
+const render = (ui: ReactNode) => renderView(ui, { wrapper: Provider })
 const navigate = (url: string) => window.happyDOM.setURL(url)
 
 // Adapter em memória: exercita o interceptor do axios sem acesso à rede.
@@ -27,6 +35,8 @@ function post(path: string, success = true) {
 
 describe('Umami do dono', () => {
   beforeEach(() => {
+    Object.assign(config, { enabled: true, sampleRate: 1 })
+    client = createTelemetryClient({ catalog: TELEMETRY_CATALOG, endpoint: '/api/telemetry', enabled: true })
     navigate(`${origin}/tarefas/privado?token=privado#privado`)
     document.title = 'privado'
     vi.spyOn(document.head, 'appendChild').mockImplementation((node) => node)
@@ -43,6 +53,27 @@ describe('Umami do dono', () => {
     session.mockResolvedValue(value)
     render(await AppLayout({ children: null }))
     expect(document.head.appendChild).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a coleta desligada', { enabled: false }],
+    ['a interação fora da amostra', { sampleRate: 0 }],
+  ])('com %s, nada vai ao Umami', async (_name, change) => {
+    Object.assign(config, change)
+    session.mockResolvedValue({ kind: 'admin', exp: expiresAt / 1000 })
+    window.umami = { track }
+    renderView(await AppLayout({ children: null }))
+    await post('/tasks')
+    expect(track).not.toHaveBeenCalled()
+  })
+
+  it('evento do catálogo vai só com o nome, depois de concluído', () => {
+    window.umami = { track }
+    render(<AdminAnalytics expiresAt={expiresAt} />)
+    track.mockClear()
+    client.record('tasks.list.filter', { outcome: 'error', errorType: 'network', durationMs: 5 })
+    client.record('tasks.list.filter', { outcome: 'ok', durationMs: 5 })
+    expect(track.mock.calls).toEqual([[{ ...page, name: 'task_filter_apply' }]])
   })
 
   it.each(['https://outro.example/tarefas', `${origin}/cliente?t=privado`, `${origin}/login`, `${origin}/privado`])('ignora %s', (url) => {

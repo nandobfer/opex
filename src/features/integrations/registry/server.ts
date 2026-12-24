@@ -3,6 +3,7 @@ import { pusherServer } from "@nandobfer/integracoes/pusher/server"
 import { smtpServer } from "@nandobfer/integracoes/smtp/server"
 import { storageS3Server } from "@nandobfer/integracoes/storage-s3/server"
 import { gotenbergServer } from "@nandobfer/integracoes/gotenberg/server"
+import { telemetriaServer } from "@nandobfer/integracoes/telemetria/integration/server"
 import { aiCostServerAdapters, aiServerAdapters } from "@nandobfer/integracoes/ia/server"
 import { cronsAdapter, OPEX_SCHEDULER_TICK_HOOKS } from "../adapters/crons.server"
 import { githubAdapter } from "../adapters/github.server"
@@ -29,6 +30,7 @@ export const OPEX_SERVER_ADAPTERS: readonly IntegrationServerAdapter[] = [
     evolutionAdapter,
     ...aiCostServerAdapters(),
     gotenbergServer(),
+    telemetriaServer(),
 ] as IntegrationServerAdapter[]
 
 export { OPEX_SCHEDULER_TICK_HOOKS }

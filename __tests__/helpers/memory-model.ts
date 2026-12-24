@@ -93,12 +93,13 @@ function unsetPath(doc: Doc, path: string): void {
 }
 
 function applyUpdate(doc: Doc, update: Doc, inserting: boolean): void {
-    const ops = update as { $set?: Doc; $setOnInsert?: Doc; $addToSet?: Doc; $inc?: Record<string, number>; $unset?: Doc; $pull?: Doc; $push?: Doc }
-    if (!ops.$set && !ops.$setOnInsert && !ops.$addToSet && !ops.$inc && !ops.$unset && !ops.$pull && !ops.$push) Object.assign(doc, update)
+    const ops = update as { $set?: Doc; $setOnInsert?: Doc; $addToSet?: Doc; $inc?: Record<string, number>; $unset?: Doc; $pull?: Doc; $push?: Doc; $max?: Doc }
+    if (!ops.$set && !ops.$setOnInsert && !ops.$addToSet && !ops.$inc && !ops.$unset && !ops.$pull && !ops.$push && !ops.$max) Object.assign(doc, update)
     for (const [key, value] of Object.entries(ops.$set ?? {})) setPath(doc, key, value)
     if (inserting && ops.$setOnInsert) Object.assign(doc, ops.$setOnInsert)
     // Caminho com pontos (`usage.inputTokens`) como o Mongo: soma no campo aninhado.
     for (const [key, value] of Object.entries(ops.$inc ?? {})) setPath(doc, key, ((getPath(doc, key) as number | null | undefined) ?? 0) + value)
+    for (const [key, value] of Object.entries(ops.$max ?? {})) if (doc[key] == null || (doc[key] as number) < (value as number)) doc[key] = value
     for (const key of Object.keys(ops.$unset ?? {})) unsetPath(doc, key)
     for (const [key, value] of Object.entries(ops.$push ?? {})) {
         // `{ $each: [...] }` acrescenta todos, como no Mongo.
@@ -175,6 +176,20 @@ export function memoryModel() {
         }
         return found[0] ?? null
     }
+    const updateOne = async (filter: Doc, update: Doc, options?: { upsert?: boolean }) => {
+        const found = docs.find((doc) => matches(doc, filter))
+        if (found) {
+            applyUpdate(found, update, false)
+            return { matchedCount: 1, upsertedCount: 0, modifiedCount: 1 }
+        }
+        if (options?.upsert) {
+            const doc: Doc = { _id: fakeId(), ...Object.fromEntries(Object.entries(filter).filter(([, value]) => typeof value !== "object" || value === null)) }
+            applyUpdate(doc, update, true)
+            docs.push(doc)
+            return { matchedCount: 0, upsertedCount: 1, modifiedCount: 0 }
+        }
+        return { matchedCount: 0, upsertedCount: 0, modifiedCount: 0 }
+    }
     return {
         docs,
         find: (filter: Doc = {}) => query(() => docs.filter((doc) => matches(doc, filter))),
@@ -208,19 +223,9 @@ export function memoryModel() {
             docs.push(...created)
             return created.map((doc) => ({ ...doc }))
         },
-        updateOne: async (filter: Doc, update: Doc, options?: { upsert?: boolean }) => {
-            const found = docs.find((doc) => matches(doc, filter))
-            if (found) {
-                applyUpdate(found, update, false)
-                return { matchedCount: 1, upsertedCount: 0, modifiedCount: 1 }
-            }
-            if (options?.upsert) {
-                const doc: Doc = { _id: fakeId(), ...Object.fromEntries(Object.entries(filter).filter(([, value]) => typeof value !== "object" || value === null)) }
-                applyUpdate(doc, update, true)
-                docs.push(doc)
-                return { matchedCount: 0, upsertedCount: 1, modifiedCount: 0 }
-            }
-            return { matchedCount: 0, upsertedCount: 0, modifiedCount: 0 }
+        updateOne,
+        bulkWrite: async (operations: { updateOne: { filter: Doc; update: Doc; upsert?: boolean } }[]) => {
+            for (const { updateOne: item } of operations) await updateOne(item.filter, item.update, { upsert: item.upsert })
         },
         updateMany: async (filter: Doc, update: Doc) => {
             const found = docs.filter((item) => matches(item, filter))

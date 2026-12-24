@@ -1,0 +1,93 @@
+import type { TelemetryEnvironment, TelemetryErrorType, TelemetrySettings, TelemetrySide } from "@nandobfer/integracoes/telemetria"
+
+export interface TelemetryConfigDto extends TelemetrySettings {
+    environment: TelemetryEnvironment
+}
+
+/** Situação de uma fonte de sinais. */
+export type TelemetrySourceState = "receiving" | "off" | "unused" | "denied" | "transport" | "unconfigured" | "unchecked" | "not_applicable"
+
+export interface TelemetrySourceDto {
+    id: "app" | "prometheus" | "umami"
+    state: TelemetrySourceState
+    /** O que fazer ou o que aconteceu, em uma frase. */
+    message: string | null
+    /** Último sinal recebido (app) ou última coleta (Prometheus). */
+    lastAt: string | null
+    /** Última verificação da fonte externa. */
+    checkedAt: string | null
+}
+
+export interface TelemetryReleaseDto {
+    version: string | null
+    buildId: string | null
+    commit: string | null
+    startedAt: string | null
+}
+
+export interface TelemetryOperationDto {
+    name: string
+    label: string
+    description: string | null
+    side: TelemetrySide
+    /** Medições recebidas no período. */
+    count: number
+    /** Total estimado sem a amostragem. */
+    estimated: number
+    ok: number
+    error: number
+    cancelled: number
+    errors: { type: TelemetryErrorType; count: number }[]
+    averageMs: number | null
+    /** Limite superior da faixa do percentil 95, em ms; `null` sem medições. */
+    p95Ms: number | null
+    /** O percentil 95 passou da última faixa: `p95Ms` é o piso. */
+    p95Above: boolean
+    lastAt: string | null
+    /** Contagem no Prometheus no mesmo período; `null` = não verificada. */
+    prometheus: number | null
+    /** Evento correspondente no Umami e a contagem em 7 dias; `null` = a operação não gera evento. */
+    umami: { event: string; count: number | null } | null
+}
+
+export interface TelemetryTransportDto {
+    batches: number
+    dropped: number
+    failed: number
+    rejected: number
+    limited: number
+    sends: number
+    /** Tempo médio de um envio, em ms. */
+    averageSendMs: number | null
+}
+
+export interface TelemetryDiagnosticsDto {
+    environment: TelemetryEnvironment
+    /** Ambiente deste processo. */
+    currentEnvironment: TelemetryEnvironment
+    settings: TelemetrySettings
+    hours: number
+    sources: TelemetrySourceDto[]
+    operations: TelemetryOperationDto[]
+    transport: TelemetryTransportDto
+    /** Versões com medições no período, da mais recente para a mais antiga. */
+    releases: (TelemetryReleaseDto & { count: number })[]
+}
+
+export interface TelemetryProjectDto {
+    id: string
+    name: string
+    /** Alvo cadastrado no Prometheus; `null` = sem cadastro ou nunca verificado. */
+    prometheus: { up: boolean; lastScrapeAt: string | null; checkedAt: string; sdk: boolean; enabled: boolean | null } | null
+    /** Site cadastrado no Umami. */
+    umami: { domain: string | null; pageviews: number; events: number; checkedAt: string } | null
+    version: string | null
+    commit: string | null
+}
+
+export interface TelemetryCoverageDto {
+    days: number
+    checkedAt: string | null
+    sources: { id: "prometheus" | "umami"; state: TelemetrySourceState; message: string | null; checkedAt: string | null }[]
+    projects: TelemetryProjectDto[]
+}

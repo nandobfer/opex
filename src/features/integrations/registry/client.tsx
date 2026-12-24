@@ -43,6 +43,7 @@ import { ClienteConfigPage } from "@/features/orcamentos/components/clients/Clie
 import { BuilderMachineEditorForm } from "@/features/local-docker/components/BuilderMachineEditorForm"
 import { EngramindEditorForm } from "@/features/engramind/components/integration/EngramindEditorForm"
 import { EvolutionEditorForm } from "@/features/evolution-api/components/EvolutionEditorForm"
+import { TelemetryEditorForm } from "@/features/telemetry/components/TelemetryEditorForm"
 import { ApiTokensCard } from "@/features/integrations/components/internal-api/ApiTokensCard"
 import { integrationsRegistry } from "./definitions"
 
@@ -123,6 +124,7 @@ export const OPEX_CLIENT_ADAPTERS: readonly IntegrationClientAdapter[] = [
     editor("builder_machine", BuilderMachineEditorForm),
     editor("engramind", (props) => <EngramindEditorForm {...props} onExplore={props.onExplore ?? noop} />),
     editor("evolution-api", EvolutionEditorForm),
+    editor("telemetria", TelemetryEditorForm),
 ]
 
 /** Pusher do app (contagem de referências por canal) para a central. */

@@ -20,6 +20,9 @@ export async function register() {
             const { startMetricsServer } = await import("@/lib/telemetry/metrics-server")
             startMetricsServer()
         }
+        // Telemetria (OPE-275): aplica a configuração salva e grava os resumos, em qualquer ambiente.
+        const { startTelemetry } = await import("@/features/telemetry/server/boot")
+        startTelemetry()
 
         // Central de integrações (`@nandobfer/integracoes`): o runtime do Opex é configurado no import.
         const { startCronScheduler } = await import("@/lib/integrations/scheduler")

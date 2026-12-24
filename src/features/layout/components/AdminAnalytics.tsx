@@ -2,7 +2,9 @@
 
 import { useEffect } from "react"
 import { usePathname } from "next/navigation"
+import { useTelemetry } from "@nandobfer/integracoes/telemetria/react"
 import { normalizePath } from "@/features/auth/paths"
+import { TELEMETRY_CATALOG, telemetryPageScope } from "@/features/telemetry/catalog"
 import { api } from "@/lib/api"
 import { isMutationName, mutationName } from "@/lib/telemetry/operations"
 
@@ -37,9 +39,12 @@ declare global {
     }
 }
 
+const catalogEvents = new Set(TELEMETRY_CATALOG.operations.flatMap(({ event }) => event ?? []))
+const isKnownEvent = (name: unknown): name is string => isMutationName(name) || catalogEvents.has(name as string)
+
 function safeEvent(expiresAt: number, name?: unknown): EventPayload | null {
     if (window.location.origin !== origin || Date.now() >= expiresAt) return null
-    if (name !== undefined && !isMutationName(name)) return null
+    if (name !== undefined && !isKnownEvent(name)) return null
     const page = pageName(normalizePath(window.location.pathname))
     return page ? { website, hostname, url: `${origin}${page}`, ...(name && { name }) } : null
 }
@@ -53,9 +58,13 @@ async function track(expiresAt: number, name?: string) {
     }
 }
 
-/** Montado apenas com sessão do dono. O rastreamento automático incluiria título e origem da visita. */
+/**
+ * Montado apenas com sessão do dono e a coleta ligada; segue a amostragem do SDK. O rastreamento automático incluiria
+ * título e origem da visita.
+ */
 export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
     const pathname = usePathname()
+    const telemetry = useTelemetry()
     const knownPage = Boolean(pageName(pathname))
     useEffect(() => {
         if (!knownPage || !safeEvent(expiresAt)) return
@@ -70,7 +79,9 @@ export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
             script.dataset.excludeSearch = "true"
             script.dataset.excludeHash = "true"
             script.dataset.beforeSend = "opexBeforeSend"
-            script.onload = () => void track(expiresAt)
+            script.onload = () => {
+                if (telemetry.sampled(telemetryPageScope(window.location.pathname))) void track(expiresAt)
+            }
             document.head.appendChild(script)
         }
 
@@ -78,22 +89,24 @@ export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
         const interceptor = api.interceptors.response.use((response) => {
             if (active && response.data?.success === true) {
                 const name = mutationName(response.config.method ?? "", response.config.url ?? "")
-                if (name) void track(expiresAt, name)
+                if (name && telemetry.sampled()) void track(expiresAt, name)
             }
             return response
         })
+        const stopEvents = telemetry.onEvent((name) => void track(expiresAt, name))
         return () => {
             active = false
+            stopEvents()
             api.interceptors.response.eject(interceptor)
             script.onload = null
             script.remove()
             // O script pode continuar em memória depois de navegar para o portal ou sair.
             window.opexBeforeSend = () => null
         }
-    }, [expiresAt, knownPage])
+    }, [expiresAt, knownPage, telemetry])
 
     useEffect(() => {
-        void track(expiresAt)
-    }, [pathname, expiresAt])
+        if (telemetry.sampled(telemetryPageScope(pathname))) void track(expiresAt)
+    }, [pathname, expiresAt, telemetry])
     return null
 }
