@@ -308,8 +308,10 @@ Medir nunca faz parte da reconciliação: não regrava o épico, não segura a t
   conta é refeita com ela e só a diferença entra nos contadores, que podem diminuir. Depois dos 7 dias, ela conta apenas como `missed`.
 - **Repetição e falha:** cada contador guarda o recibo da contagem (`receipts`, id aleatório): repetir depois de uma queda não duplica. A
   contagem que falha ou demora cede a vez e vai por último na passada seguinte.
-- **Contadores fora do ar:** mudanças iguais se juntam numa contagem só. A partir de 200 (`HOLD_COUNTS_MAX`), as novas entram na de
-  outra hora com o mesmo ambiente, build, modo, evento e motivo: quantidade e duração continuam exatas, a hora fica aproximada.
+- **Contadores fora do ar:** mudanças iguais da mesma hora se juntam numa contagem só, e a hora fica exata enquanto a conta ainda puder
+  ser refeita. Com mais de 200 pendentes (`HOLD_COUNTS_MAX`), as de antes desses 7 dias se juntam às de outra hora com o mesmo
+  ambiente, build, modo, evento e motivo (`compactHoldCounts`): quantidade e duração continuam exatas, a hora fica aproximada. Um
+  desconto pendente nunca muda de hora.
 - **Observação recusada pelo banco:** fica na memória até ser gravada, com o horário original. Perde-se se o Opex reiniciar antes ou
   se passarem de 10.000 pendentes (as mais antigas saem, com aviso no log).
 

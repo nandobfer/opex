@@ -12,7 +12,7 @@ import { applyHoldCounts, executionMetricKey, metricOrigin } from "./telemetry"
  * observação que chega depois da conta a refaz, e só a diferença é somada. Nada disto toca no épico nem na trava dos vínculos.
  */
 
-/** Contagens guardadas antes de as novas se juntarem às de outra hora. */
+/** Contagens guardadas antes de as definitivas se juntarem às de outra hora. */
 export const HOLD_COUNTS_MAX = 200
 /** Contagens enviadas ao mesmo tempo: com os contadores fora do ar, as outras continuam abertas e se juntam. */
 const SEALED_MAX = HOLD_COUNTS_MAX / 2
@@ -80,13 +80,32 @@ const withoutHour = ({ metric }: HoldChange) => [metric.environment, metric.vers
 export function addHoldCounts(counts: readonly IEpicHoldCount[], changes: readonly HoldChange[]): IEpicHoldCount[] {
     const result = counts.map((item) => ({ ...item }))
     for (const { metric, count, durationMs } of changes) {
-        const same = result.find((item) => !item.sealed && item.metric._id === metric._id)
-        // Registro cheio (contadores fora do ar por muitas horas): quantidade e duração se mantêm, só a hora fica aproximada. A correção
-        // só entra em outra hora que tenha de onde descontar.
-        const fits = (item: IEpicHoldCount) => !item.sealed && withoutHour(item) === withoutHour({ metric, count, durationMs }) && item.count + count >= 0 && item.durationMs + durationMs >= 0
-        const target = same ?? (result.length >= HOLD_COUNTS_MAX ? result.find(fits) : undefined)
+        const target = result.find((item) => !item.sealed && item.metric._id === metric._id)
         if (target) Object.assign(target, { count: target.count + count, durationMs: target.durationMs + durationMs })
         else result.push({ id: randomUUID(), metric, count, durationMs, sealed: false })
+    }
+    return result
+}
+
+/**
+ * Registro cheio (contadores fora do ar por dias): junta as contagens de horas diferentes, mantendo quantidade e duração. Só as de antes
+ * de `base`, que a conta não refaz mais: a correção desconta na hora original. O desconto pendente também fica na hora dele.
+ */
+export function compactHoldCounts(counts: readonly IEpicHoldCount[], base: Date | null): IEpicHoldCount[] {
+    if (!base || counts.length <= HOLD_COUNTS_MAX) return [...counts]
+    const result: IEpicHoldCount[] = []
+    const merged = new Map<string, IEpicHoldCount>()
+    for (const item of counts) {
+        const settled = !item.sealed && item.count >= 0 && item.durationMs >= 0 && item.metric.hour.getTime() + HOUR_MS <= base.getTime()
+        const target = settled ? merged.get(withoutHour(item)) : undefined
+        if (target) {
+            target.count += item.count
+            target.durationMs += item.durationMs
+            continue
+        }
+        const copy = { ...item }
+        result.push(copy)
+        if (settled) merged.set(withoutHour(item), copy)
     }
     return result
 }
@@ -174,7 +193,7 @@ async function drainLedger(epicId: string, horizon: Date, until: number): Promis
         base = { at, holds }
     }
 
-    const pending = addHoldCounts(ledger?.counts ?? [], folded.changes)
+    const pending = compactHoldCounts(addHoldCounts(ledger?.counts ?? [], folded.changes), base.at)
     const sent = new Set(pending.filter((item) => item.sealed).map((item) => item.metric._id))
     // Uma contagem enviada por contador: enquanto ela não entra, as novas se juntam na seguinte.
     let room = SEALED_MAX - pending.filter((item) => item.sealed).length

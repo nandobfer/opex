@@ -117,7 +117,7 @@ import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
 import { withStartableTask } from '@/features/epics/server/gate'
 import { changeTaskExecution, configureEpicExecution, pauseEpicExecution, resumeEpicExecution, startEpicExecution, startEpicTasks } from '@/features/epics/server/execution/commands'
 import { reconcileEpicExecution, reconcileRunningEpics, reconcileTaskEpic } from '@/features/epics/server/execution/reconcile'
-import { addHoldCounts, DRAIN_BUDGET_MS, drainHoldCounts, HOLD_COUNTS_MAX, HOLD_KEEP_MS, HOLD_SETTLE_MS } from '@/features/epics/server/execution/holds'
+import { addHoldCounts, compactHoldCounts, DRAIN_BUDGET_MS, drainHoldCounts, HOLD_COUNTS_MAX, HOLD_KEEP_MS, HOLD_SETTLE_MS } from '@/features/epics/server/execution/holds'
 import { OBSERVE_BUDGET_MS, observeRunningEpics } from '@/features/epics/server/execution/observe'
 import { executionMetricKey } from '@/features/epics/server/execution/telemetry'
 import { getEpicExecution } from '@/features/epics/server/execution/view'
@@ -822,13 +822,19 @@ describe('telemetria das esperas', () => {
       expect(observations()).toEqual([])
     })
 
-    it('registro cheio: a correção não deixa negativa a contagem de outra hora', () => {
-      const at = (hour: number) => executionMetricKey({ mode: 'automatic', event: 'unheld', reason: 'retry' }, new Date(Date.now() + hour * HOUR))
-      const full = addHoldCounts([], Array.from({ length: HOLD_COUNTS_MAX }, (_, hour) => ({ metric: at(hour), count: 1, durationMs: hour === 5 ? HOUR : MINUTE })))
-      const fixed = addHoldCounts(full, [{ metric: at(-1), count: 0, durationMs: -30 * MINUTE }])
-      expect(fixed).toHaveLength(HOLD_COUNTS_MAX)
-      expect(fixed[5]).toMatchObject({ count: 1, durationMs: 30 * MINUTE })
-      expect(addHoldCounts(full, [{ metric: at(-1), count: -2, durationMs: 0 }]).at(-1)).toMatchObject({ metric: at(-1), count: -2 })
+    it('registro cheio: só as contagens que a conta não refaz mais se juntam, e um desconto nunca muda de hora', () => {
+      const base = new Date()
+      const at = (hour: number) => executionMetricKey({ mode: 'automatic', event: 'unheld', reason: 'retry' }, new Date(base.getTime() + hour * HOUR))
+      const item = (hour: number, durationMs = MINUTE, sealed = false) => ({ ...addHoldCounts([], [{ metric: at(hour), count: 1, durationMs }])[0]!, sealed })
+      const recent = Array.from({ length: HOLD_COUNTS_MAX }, (_, hour) => item(hour))
+      const full = [item(-5, MINUTE, true), item(-4), item(-3, -MINUTE), item(-2), item(-1), ...recent]
+      const compacted = compactHoldCounts(full, base)
+      expect(compacted.slice(0, 3).map(({ metric, count, durationMs }) => [metric._id, count, durationMs])).toEqual([[at(-5)._id, 1, MINUTE], [at(-4)._id, 3, 3 * MINUTE], [at(-3)._id, 1, -MINUTE]])
+      expect(compacted.slice(3)).toEqual(recent)
+      // A hora em que o histórico começa ainda pode ser corrigida.
+      expect(compactHoldCounts(full, new Date(base.getTime() - 1))).toHaveLength(full.length - 1)
+      expect(compactHoldCounts(full, null)).toEqual(full)
+      expect(compactHoldCounts(full.slice(0, HOLD_COUNTS_MAX), base)).toHaveLength(HOLD_COUNTS_MAX)
     })
 
     it('antes de marcar um lote cheio: o que chega depois, mesmo mais antigo, não o faz contar de novo', async () => {
@@ -1088,10 +1094,9 @@ describe('telemetria das esperas', () => {
     it('contadores fora do ar por muitas horas: o registro não cresce sem limite e nada se perde na volta', async () => {
       const down = metricsDown()
       await waitForSlot()
-      await alternate(250, HOUR, async () => {
-        await drainHoldCounts()
-        expect(ledger()?.counts.length ?? 0).toBeLessThanOrEqual(HOLD_COUNTS_MAX + 4)
-      })
+      await alternate(250, HOUR, drainHoldCounts)
+      // Duas por hora no período que ainda pode ser refeito, as já enviadas e uma de cada tipo com o resto.
+      expect(ledger().counts.length).toBeLessThanOrEqual(2 * (HOLD_KEEP_MS / HOUR + 2) + HOLD_COUNTS_MAX / 2 + 4)
       expect(mocks.models.metric!.docs).toEqual([])
       down.mockRestore()
       for (let i = 0; i < 5; i += 1) await count()
@@ -1231,7 +1236,7 @@ describe('telemetria das esperas', () => {
 
     describe('observação gravada depois de a do outro já ter sido contada', () => {
       /** 10h00 sem vaga; 10h01 este processo vê a central desativada e a gravação demora; 10h03 o outro vê a pausa, já contada. */
-      const lateDisabled = async () => {
+      const pauseSeenFirst = async () => {
         await waitForSlot()
         const slow = holdWrites()
         pass(MINUTE)
@@ -1244,6 +1249,10 @@ describe('telemetria das esperas', () => {
         const epic = (Epic as unknown as MemoryModel).docs[0]!
         epic.execution = { ...(epic.execution as object), state: 'paused' }
         await (await otherProcess()).observeRunningEpics()
+        return slow
+      }
+      const lateDisabled = async () => {
+        const slow = await pauseSeenFirst()
         await countNow()
         expect(counted('unheld', 'central_slots')).toEqual({ count: 1, totalMs: 3 * MINUTE })
         expect(counted('held', 'epic_paused').count).toBe(1)
@@ -1295,6 +1304,29 @@ describe('telemetria das esperas', () => {
         down.mockRestore()
         await count()
         expectCorrected()
+      })
+
+      it('contada com o registro cheio: o desconto sai da hora que recebeu a espera, e a outra não muda', async () => {
+        const hours = Array.from({ length: HOLD_COUNTS_MAX }, (_, i) => new Date(Date.now() - (HOLD_COUNTS_MAX - i) * HOUR))
+        const counts = hours.map((hour) => ({ metric: executionMetricKey({ mode: 'automatic', event: 'unheld', reason: 'central_slots' }, hour), count: 1, durationMs: MINUTE }))
+        await mocks.models.ledger!.create({ _id: epicId, rev: 'cheio', at: null, base: { at: null, holds: {} }, folded: [], holds: {}, waiting: 0, counts: addHoldCounts([], counts) })
+        const now = Math.floor(Date.now() / HOUR) * HOUR
+        const byHour = () => Object.fromEntries(mocks.models.metric!.docs.filter((doc) => doc.event === 'unheld' && doc.reason === 'central_slots').map((doc) => [(doc.hour as Date).getTime(), [doc.count, doc.totalMs]]))
+        const others = Object.fromEntries(hours.map((hour) => [hour.getTime(), [1, MINUTE]]))
+        // Contadores fora do ar quando a espera de 3 min entra na conta.
+        const down = metricsDown()
+        const slow = await pauseSeenFirst()
+        await countNow()
+        expect(byHour()).toEqual({})
+        down.mockRestore()
+        for (let i = 0; i < 4; i += 1) await countNow()
+        expect(ledger().counts).toEqual([])
+        expect(byHour()).toEqual({ ...others, [now]: [1, 3 * MINUTE] })
+        slow.release()
+        await count()
+        await count()
+        expect(byHour()).toEqual({ ...others, [now]: [1, MINUTE] })
+        expect(counted('unheld', 'central_disabled')).toEqual({ count: 1, totalMs: 2 * MINUTE })
       })
 
       it('dias depois, com parte do histórico já apagada, a conta ainda é refeita', async () => {
