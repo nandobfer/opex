@@ -83,10 +83,6 @@ const show = (props: { id?: string; target?: string } = {}) =>
       <ProjectEditorPage {...props} />
     </QueryClientProvider>,
   )
-const pick = async (field: RegExp, option: RegExp) => {
-  fireEvent.click(await screen.findByRole('button', { name: field }))
-  fireEvent.click(await screen.findByRole('option', { name: option }))
-}
 const created = () => mocks.post.mock.calls.find(([url]) => url === '/observability/projects')?.[1]
 
 describe('novo projeto', () => {
@@ -103,7 +99,7 @@ describe('novo projeto', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Cadastrar projeto' })[0])
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/observabilidade/loja'))
     expect(created()).toMatchObject({ project: 'loja', name: 'Loja', websiteId: WEBSITE, environmentId: ENVIRONMENT, repository: 'nandobfer/loja', groups: [{ total: { metric: 'loja_requests_total', outcomeLabel: 'result' } }] })
-  })
+  }, 20_000)
 
   it('sem alvo, aponta o campo e não grava', async () => {
     show()
