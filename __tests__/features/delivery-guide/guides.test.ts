@@ -213,6 +213,7 @@ describe('conferência e correção', () => {
     ['depois de um "para" de direção', { steps: ['Vá direto para exportar seleção no rodapé e clique nele'] }],
     ['como ação no começo da frase e manda selecioná-lo', { steps: ['Para exportar seleção, selecione-o no menu de ações'] }],
     ['como ação e remete a ele sem dizer o nome', { steps: ['Para exportar seleção, clique na opção correspondente no menu de ações'] }],
+    ['como ação e só cita uma tecla para descartá-la', { steps: ['Para exportar seleção, sem usar Enter, selecione-o no menu de ações'] }],
   ])('correção que tira o nome inventado só de "controls" e o mantém %s: a mudança também sai', async (_case, patch) => {
     const invented = entry('Exportação', ['Exportar seleção'])
     const evasive = { ...invented, steps: ['Abra a lista'], controls: [], ...patch }
@@ -242,6 +243,8 @@ describe('conferência e correção', () => {
     ['fica quando só usa a expressão em texto corrido e o botão citado existe', 'Clique em Aplicar para salvar alterações', ['Aplicar'], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
     ['fica quando a ação traz só o lugar dela ("neste campo")', 'Clique em Aplicar para salvar alterações neste campo', ['Aplicar'], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
     ['fica quando o pronome retoma o controle confirmado', 'Para salvar alterações, localize a opção Aplicar e selecione-a', ['Aplicar'], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
+    ['fica quando manda pressionar Esc, sem controle na tela', 'Para salvar alterações, pressione Esc', [], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
+    ['fica quando manda pressionar Escape, sem controle na tela', 'Para salvar alterações, pressione Escape', [], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
     ['sai quando ainda manda clicar no botão inventado', 'Clique em Aplicar e depois em Salvar alterações', ['Aplicar'], { state: 'failed', items: [] }],
   ])('mudança corrigida %s', async (_case, step, controls, expected) => {
     mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Edição', ['Salvar alterações'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Edição', controls), steps: [step] }] })))

@@ -82,8 +82,20 @@ const CONTROL_REFERENCE = (() => {
     return new RegExp(String.raw`(?<!\p{L})(?:${orders.join("|")})(?!\p{L})`, "giu")
 })()
 
-/** Tecla identifica a ação sem depender de controle na tela: "Para salvar alterações, pressione Enter". */
-const KEYS = String.raw`Enter|Esc|Tab|(?:Ctrl|Cmd|Alt|Shift)(?: ?\+ ?[\p{L}\p{N}]+)+`
+/** Negação que alcança o que vem logo depois: "sem usar", "não é preciso clicar em", "em vez de". */
+const NEGATION = String.raw`(?<!\p{L})(?:[Ss]em|[Nn]ão|[Nn]unca|[Nn]em|[Ee]vite|[Ee]m vez de|[Aa]o invés de)`
+
+/**
+ * Tecla que o passo manda acionar: "Para salvar alterações, pressione Enter". Identifica a ação sem depender de controle na
+ * tela, mas não é um controle que "selecione-o" possa retomar.
+ */
+const USE_KEY = (() => {
+    const key = String.raw`Enter|Return|Esc|Escape|Tab|Espaço|Delete|Backspace|F\d{1,2}|(?:Ctrl|Control|Cmd|Command|Alt|Option|Shift)(?: ?\+ ?[\p{L}\p{N}]+)+`
+    const press = String.raw`(?:(?:pression|apert|tecl|us|utiliz|acion|toc|toqu|segur|digit|cliqu|clic)(?:e|ar|ando)|dê|dar|dando)(?: (?:em|um|n?[oa]s?))?(?: (?:teclas?|atalho|combinação))?`
+    return String.raw`(?<!\p{L})(?:${press}|com|(?:com [oa]s?|pel[oa]s?) (?:teclas?|atalho|combinação)) ["'“‘«]?(?:${key})(?![\p{L}\p{N}])`
+})()
+const ORDERS_KEY = new RegExp(String.raw`(?<!${NEGATION}(?: [^\s.,;:!?]+){0,2} )${USE_KEY}`, "iu")
+const KEY_PURPOSE = new RegExp(String.raw`${USE_KEY}["'”’»]? (?:para|ao)${ACTION_TAIL}`, "iu")
 
 function wholeWord(name: string, flags: string): RegExp {
     return new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, flags)
@@ -93,15 +105,16 @@ function wholeWord(name: string, flags: string): RegExp {
  * O texto cita `name` como controle da tela? Na dúvida, sim: não há lista de verbos que cubra todo jeito de mandar usar um
  * controle, e publicar um botão que não existe é pior do que omitir a mudança. Só não conta a expressão em minúsculas que é
  * claramente a ação ("Clique em Aplicar para salvar alterações", com Aplicar em `confirmed`). E a instrução precisa dizer qual
- * controle usar: "Para X, ..." exige um confirmado, e "selecione-o" ou "a opção correspondente" sem um confirmado antes
- * remetem ao nome recusado.
+ * controle usar: "Para X, ..." exige um confirmado ou uma tecla a acionar, e "selecione-o" ou "a opção correspondente" sem um
+ * confirmado antes remetem ao nome recusado.
  */
 function citesControl(text: string, name: string, confirmed: readonly string[]): boolean {
     const single = controlNeedle(name) === null
     const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
-    const controls = [...confirmed.map((control) => control.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), KEYS].join("|")
-    // "ao lado do botão Aplicar" só localiza; não diz que é Aplicar o controle a usar.
-    const identified = new RegExp(String.raw`(?<!(?:lado|abaixo|embaixo|acima|cima|perto|longe|dentro|fora|direita|esquerda|antes|depois) d[eoa] (?:(?:botão|aba|menu|opção|campo|link|ícone) )?["'“‘«]?)(?<![\p{L}\p{N}])(?:${controls})(?![\p{L}\p{N}])`, "u")
+    const controls = confirmed.map((control) => control.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+    // "ao lado do botão Aplicar" só localiza e "sem usar Aplicar" descarta: nenhum diz que é Aplicar o controle a usar.
+    const discarded = String.raw`${NEGATION}(?:(?: [^\s.,;:!?]+){0,2} (?:clic|cliqu|toc|toqu|apert|pression|acion|us|utiliz|escolh|selecion|marc|marqu|abr)\p{L}*)?(?: (?:em|n?[oa]))?(?: (?:botão|aba|menu|opção|campo|link|ícone))? ["'“‘«]?`
+    const identified = new RegExp(String.raw`(?<!${discarded})(?<!(?:lado|abaixo|embaixo|acima|cima|perto|longe|dentro|fora|direita|esquerda|antes|depois) d[eoa] (?:(?:botão|aba|menu|opção|campo|link|ícone) )?["'“‘«]?)(?<![\p{L}\p{N}])(?:${controls})(?![\p{L}\p{N}])`, "u")
     // Entre o controle e "para" cabe só onde ele fica ("Aplicar no rodapé para..."); outra ação ali muda o sentido do "para".
     const purpose = new RegExp(String.raw`${USE_CONTROL}(?:${controls})["'”’»]?(?: (?:em|n[oa]s?|d[oa]s?) (?:(?! (?:e|ou) )[^.,;:!?\n]){1,40})? (?:[Pp]ara|[Aa]o)${ACTION_TAIL}`, "u")
     for (const match of text.matchAll(wholeWord(label, single ? "gu" : "giu"))) {
@@ -109,9 +122,10 @@ function citesControl(text: string, name: string, confirmed: readonly string[]):
         // Uma letra só no começo da frase pode ser o artigo "A".
         if (single && /\p{L}/u.test(label) && /(?:^|[.!?:]\s+|\n)$/.test(before)) continue
         const opening = PURPOSE_OPENING.exec(before)
-        if (/\p{Lu}/u.test(match[0]) || !(opening || VERB_LEAD.test(before) || purpose.test(before))) return true
+        if (/\p{Lu}/u.test(match[0]) || !(opening || VERB_LEAD.test(before) || purpose.test(before) || KEY_PURPOSE.test(before))) return true
         // O controle pode vir no passo seguinte ("Para salvar alterações, preencha o nome" / "Clique em Aplicar").
-        if (opening?.[1]?.toLowerCase() === "para" && !identified.test(text.slice(opening.index))) return true
+        const instruction = opening?.[1]?.toLowerCase() === "para" ? text.slice(opening.index) : null
+        if (instruction !== null && !identified.test(instruction) && !ORDERS_KEY.test(instruction)) return true
         const rest = text.slice(match.index + match[0].length).split("\n", 1)[0]!
         for (const reference of rest.matchAll(CONTROL_REFERENCE)) if (!identified.test(rest.slice(0, reference.index))) return true
     }

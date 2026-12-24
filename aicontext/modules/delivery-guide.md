@@ -87,7 +87,8 @@ apaga os guias).
     Aplicar para salvar alterações"). "Vá direto para..." é direção e conta. Também não conta dentro de um controle
     confirmado de nome maior.
   - Mesmo em texto corrido, a instrução precisa **dizer qual controle usar**. "Para X, ..." exige um controle confirmado (ou
-    uma tecla) na frase ou nos passos seguintes; "ao lado de Aplicar" só localiza e não serve. "Selecione-o", "clique nele",
+    uma tecla que o passo mande acionar: "pressione Escape") na frase ou nos passos seguintes; "ao lado de Aplicar" só
+    localiza e "sem usar Aplicar" descarta, então não servem. A tecla nunca é antecedente de pronome. "Selecione-o", "clique nele",
     "use esse botão" e "a opção correspondente" retomam o controle confirmado citado antes, no mesmo passo; sem ele, remetem
     ao nome recusado e contam. O lugar da ação ("neste campo") não muda nada.
   - Na dúvida a mudança sai, e o dono ainda pode tentar novamente. Espaços repetidos já chegam unidos (`schemas.ts`).
