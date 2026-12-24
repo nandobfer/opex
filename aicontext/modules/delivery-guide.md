@@ -94,7 +94,9 @@ apaga os guias).
     trecho do componente e import direto) e o "Close"/"Fechar" junto do ícone. X de outra tela, de outro componente do mesmo
     arquivo ou só do componente compartilhado (`ui/`) não serve; import por barril ou `lazy` não é seguido e conta como sem prova.
     O texto precisa dizer de qual parte é o X, pelo título dela na tela e entre aspas ("toque no X da folha “Mais ações”"), em toda
-    menção; o servidor confere que esse título é passado à parte que tem o X (`title="..."`) ou está num cabeçalho dentro dela. "O X
+    menção; o servidor confere que esse título é passado à parte que tem o X (`title="..."`) ou está num cabeçalho dentro dela. Título
+    montado em execução (`Fork ${fork.number}`) vale com a parte variável preenchida ("Fork 2") ou só com a fixa ("Fork"); o que vem
+    só dos dados não tem prova. "O X
     no canto da linha" fica sem prova. E o X só é alternativa a um nome recusado que seja de fechar ("Fechar painel"), não a
     "Cancelar edição". O servidor não confere o efeito do clique.
     "Não pressione Escape para X" exige que o mesmo passo ou um seguinte mande usar outra tecla ou controle confirmado. "Selecione-o", "clique nele",

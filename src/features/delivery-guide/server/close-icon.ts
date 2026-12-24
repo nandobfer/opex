@@ -51,16 +51,54 @@ function ownerTitles(text: string): string[] | null {
     return owners.length && owners.every((owner) => owner !== undefined) ? (owners as string[]) : null
 }
 
+/** Parte do título que só existe em execução, como o número em `Fork ${fork.number}`. */
+const SLOT = "\0"
+/** Conteúdo de uma expressão entre chaves, com até dois níveis dentro dela. */
+const INNER = String.raw`(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*`
+
+/** Textos que a expressão pode valer: ela toda ou os lados de um `? :`, `||` ou `??`. Os de uma comparação não contam. */
+function literals(expression: string): string[] {
+    return [...expression.matchAll(/(?<=(?:^|[?:|])\s*)(?:"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`)/g)]
+        .map((match) => match[1] ?? match[2] ?? match[3]!.replace(new RegExp(String.raw`\$\{${INNER}\}`, "g"), SLOT))
+}
+
+/** O título citado é o escrito no código, com a parte variável preenchida ou só com a parte fixa. */
+function matchesTitle(title: string, written: string): boolean {
+    const fixed = written.replace(/\s+/g, " ").trim().split(SLOT)
+    if (fixed.length === 1) return fixed[0] === title
+    // Sem palavra fixa que identifique a parte (`${nome}`, `${a} de ${b}`), qualquer título serviria.
+    const names = (text: string) => /\p{Lu}|\p{L}{3}/u.test(text)
+    if (!names(fixed.join(SLOT))) return false
+    return new RegExp(`^${fixed.map(escape).join(".*")}$`, "u").test(title) || fixed.some((part) => names(part) && part.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === title)
+}
+
+/** Textos possíveis de um cabeçalho, com as expressões no lugar da parte variável. */
+function headingTexts(text: string): string[] {
+    const expressions = [...text.matchAll(new RegExp(String.raw`\{(${INNER})\}`, "g"))]
+    const written = text.replace(new RegExp(String.raw`\{${INNER}\}`, "g"), SLOT)
+    return written.trim() === SLOT ? literals(expressions[0]![1]!) : [written]
+}
+
 /** O título é o da parte que tem o X: passado a ela por quem a usa, ou escrito num cabeçalho dentro dela. */
 function isTitled(title: string, chain: Chain, bodies: readonly string[]): boolean {
     // Os componentes compartilhados do fim só desenham o X; a parte da tela é o último componente antes deles.
     const part = chain.findLastIndex((link) => !SHARED.test(link.file))
-    const prop = (index: number) => index > 0 && index < chain.length && new RegExp(String.raw`<${escape(chain[index]!.component)}\s[^<]*?(?<=\s)title=\{?["'\x60]${escape(title)}["'\x60]`).test(bodies[index - 1]!)
+    const prop = (index: number) =>
+        index > 0 &&
+        index < chain.length &&
+        [...bodies[index - 1]!.matchAll(new RegExp(String.raw`<${escape(chain[index]!.component)}\s[^<]*?(?<=\s)title=(?:"([^"]*)"|'([^']*)'|\{(${INNER})\})`, "g"))]
+            .flatMap((match) => (match[3] === undefined ? [match[1] ?? match[2]!] : literals(match[3])))
+            .some((written) => matchesTitle(title, written))
     if (prop(part) || prop(part + 1)) return true
     const inner = chain[part + 1]
     const regions = inner ? [...bodies[part]!.matchAll(new RegExp(String.raw`<${escape(inner.component)}(?=[\s>])[\s\S]*?</${escape(inner.component)}>`, "g"))].map(([region]) => region) : [bodies[part]!]
     const word = new RegExp(String.raw`(?<![\p{L}\p{N}])${escape(title)}(?![\p{L}\p{N}])`, "u")
-    return regions.some((region) => [...region.matchAll(/<(\w*Title|h[1-6])(?=[\s>])[\s\S]*?<\/\1>/g)].some(([heading]) => word.test(heading.replace(/<[^>]*>/g, " "))))
+    return regions.some((region) =>
+        [...region.matchAll(/<(\w*Title|h[1-6])(?=[\s>])[\s\S]*?<\/\1>/g)].some(([heading]) => {
+            const text = heading.replace(/<[^>]*>/g, " ")
+            return word.test(text) || headingTexts(text).some((written) => matchesTitle(title, written))
+        }),
+    )
 }
 
 /** `text` são as instruções do item (onde encontrar, pré-requisitos e passos). */

@@ -274,6 +274,20 @@ describe('conferência e correção', () => {
     expect(await getDeliveryGuide(id)).toMatchObject(expected)
   })
 
+  it.each([
+    ['fica, sem pedir correção, quando nomeia a folha', 'da folha “Fork 2”', 1, { state: 'done', omitted: 0, items: [{ title: 'Fork' }] }],
+    ['sai quando fala da linha', 'no canto superior direito da linha', 2, { state: 'failed', items: [] }],
+  ])('mudança com o X de uma folha de título com número %s', async (_case, place, turns, expected) => {
+    const closeIcon = [{ file: 'src/ForkBar.tsx', component: 'ForkBar' }, { file: 'src/Folha.tsx', component: 'Folha' }]
+    const answer = () => succeeded(JSON.stringify({ items: [{ ...entry('Fork', ['X']), steps: [`Toque no X ${place}`], closeIcon }] }))
+    for (let turn = 0; turn < turns; turn++) mocks.runTurn.mockResolvedValueOnce(answer())
+    const sources = { ForkBar: 'import { Folha } from "./Folha"\nexport function ForkBar() {\n  return <Folha title={`Fork ${fork.number}`} />\n}\n', Folha: 'export function Folha() {\n  return <button aria-label="Fechar"><X /></button>\n}\n' }
+    mocks.host.mockImplementation(async (_client: unknown, _directory: unknown, command: string) => ({ exitCode: 0, output: command.startsWith('git show') ? sources[command.includes('ForkBar') ? 'ForkBar' : 'Folha'] : 'DONE\n' }))
+    await ensureDeliveryGuide(id)
+    expect(await getDeliveryGuide(id)).toMatchObject(expected)
+    expect(mocks.runTurn).toHaveBeenCalledTimes(turns)
+  })
+
   it('correção que troca mesmo o nome fica no guia, inclusive se o resultado esperado disser que o antigo sumiu', async () => {
     const fixed = { ...entry('Exportação', ['Exportar']), expected: 'O botão “Exportar seleção” não aparece mais' }
     mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Exportação', ['Exportar seleção'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [fixed] })))

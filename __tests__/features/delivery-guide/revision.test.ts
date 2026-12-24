@@ -174,6 +174,9 @@ describe('conferência do guia no código congelado', () => {
     const dialog = link('src/mesa/StageDialog.tsx', 'StageDialog')
     const panel = 'src/chat/SessionsPanel.tsx'
     const sheet = [mobileBar, actions, shared]
+    const bars = 'src/mesa/Bars.tsx'
+    const via = (component: string) => [link(bars, component), actions, shared]
+    const token = [link('src/mesa/TokenDialog.tsx', 'TokenDialog'), shared]
 
     beforeEach(() => {
       write(shared.file, 'import { X } from "lucide-react"\nconst SheetContent = forwardRef(({ children }, ref) => (\n  <Primitive.Close className="absolute">\n    <X className="h-4" />\n    <span>Close</span>\n  </Primitive.Close>\n))\nconst SheetTitle = () => <h2 />\nexport { SheetContent, SheetTitle }\n')
@@ -181,6 +184,8 @@ describe('conferência do guia no código congelado', () => {
       write(mobileBar.file, 'import { ActionSheet, ActionSheetItem, ActionSheetSection } from "./ActionSheet"\nexport function MobileBar() {\n  return <main><h1>Mesa</h1><ActionSheet open={open} onOpenChange={() => close()} title="Mais ações" /><Outro title="Avisos" /></main>\n}\n\nexport function Items() {\n  return <><ActionSheetItem title="Item" /><ActionSheetSection title="Seção" /></>\n}\n')
       write(panel, 'import { X } from "lucide-react"\nimport { SheetContent } from "@/outra/sheet"\nexport function SessionsPanel({ onClose }) {\n  return <aside><h2 className="Painel"><Icone /> Sessões</h2><SessionRow /><button aria-label="Fechar sessões" onClick={onClose}><X /></button></aside>\n}\n\nfunction SessionRow() {\n  return <form><h3>Linha</h3><button aria-label="Salvar título"><Check /></button></form>\n}\n\nfunction Search({ onClose }) {\n' + '  // busca\n'.repeat(40) + '  return <div><h3>Busca</h3><button aria-label="Limpar busca"><X /></button></div>\n}\n\nfunction Other() {\n  return <SheetContent title="Outra" />\n}\n\nfunction Filters() {\n  return <div><h3>Filtros</h3><FilterChip title="Filtro ativo" /></div>\n}\n\nfunction FilterChip() {\n  return <button aria-label="Fechar filtro"><X /></button>\n}\n')
       write(dialog.file, 'import { SheetContent } from "@/components/ui/sheet"\nexport function StageDialog() {\n  return <><h2>Etapas</h2><Sheet><SheetContent><SheetTitle>Mudar etapa</SheetTitle></SheetContent></Sheet></>\n}\n\nexport function Titled() {\n  return <SheetContent title="Direto" />\n}\n')
+      write(bars, 'import { ActionSheet } from "./ActionSheet"\nexport function ForkBar() {\n  return <main><Outro title={`Aviso ${n}`} /><ActionSheet open={open} onOpenChange={() => set({ open })} title={`Fork ${fork.number}`} testId="fork" /></main>\n}\n\nexport function PlainBar() {\n  return <main><ActionSheet open={open} /><Outro title={`Fork ${n}`} /></main>\n}\n\nexport function DataBar() {\n  return <ActionSheet title={`${name}`} />\n}\n\nexport function PairBar() {\n  return <ActionSheet title={`${a} de ${b}`} />\n}\n\nexport function EditBar() {\n  return <ActionSheet title={kind === "Interno" ? `Editar ${item.name}` : "Novo item"} />\n}\n')
+      write(token[0]!.file, 'import { SheetContent } from "@/components/ui/sheet"\nexport function TokenDialog() {\n  return <SheetContent>{edit ? <SheetTitle>Editar token {token.prefix}</SheetTitle> : <SheetTitle>{done ? "Pronto" : `Rotacionar ${token.prefix}?`}</SheetTitle>}<SheetTitle>{name}</SheetTitle></SheetContent>\n}\n')
       write('src/mesa/ActionSheet.test.tsx', 'export function Fake() {\n  return <div><h2>Falso</h2><button aria-label="Fechar"><X /></button></div>\n}\n')
     })
 
@@ -190,6 +195,22 @@ describe('conferência do guia no código congelado', () => {
       ['a parte que usa outro componente do mesmo arquivo', [link(panel, 'Filters'), link(panel, 'FilterChip')], 'de “Filtro ativo”', true],
       ['o diálogo com o título dentro dele', [dialog, shared], 'do diálogo “Mudar etapa”', true],
       ['o título passado ao componente compartilhado', [link(dialog.file, 'Titled'), shared], 'da janela “Direto”', true],
+      ['a folha com número no título', via('ForkBar'), 'da folha “Fork 2”', true],
+      ['a parte fixa do título com número', via('ForkBar'), 'da folha “Fork”', true],
+      ['o título com nome, num dos lados da condição', via('EditBar'), 'da folha “Editar Relatório”', true],
+      ['o título fixo, no outro lado da condição', via('EditBar'), 'da folha “Novo item”', true],
+      ['o cabeçalho com valor no fim', token, 'do diálogo “Editar token abc”', true],
+      ['o cabeçalho com valor no meio de uma expressão', token, 'do diálogo “Rotacionar abc?”', true],
+      ['outro título com número', via('ForkBar'), 'da folha “Garfo 2”', false],
+      ['um título que só começa igual à parte fixa', via('ForkBar'), 'da folha “Forks”', false],
+      ['o título com número de outro componente da tela', via('ForkBar'), 'da folha “Aviso 2”', false],
+      ['um título com texto antes da parte fixa', via('ForkBar'), 'da folha “Novo Fork 2”', false],
+      ['um cabeçalho com texto depois da parte fixa', token, 'do diálogo “Rotacionar abc? Não”', false],
+      ['a folha sem título, ao lado de outro componente que tem', via('PlainBar'), 'da folha “Fork 2”', false],
+      ['um título que vem só dos dados', via('DataBar'), 'da folha “Fork 2”', false],
+      ['um título sem palavra fixa que o identifique', via('PairBar'), 'da folha “Linha de edição”', false],
+      ['o texto de uma comparação', via('EditBar'), 'da folha “Interno”', false],
+      ['um cabeçalho que vem só dos dados', token, 'do diálogo “Linha em edição”', false],
       ['a folha sem quem lhe dá o título', [actions, shared], 'da folha “Mais ações”', false],
       ['um título fora do diálogo', [dialog, shared], 'do diálogo “Etapas”', false],
       ['o título da tela, e não o da folha', sheet, 'da tela “Mesa”', false],
