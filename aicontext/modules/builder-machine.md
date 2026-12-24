@@ -122,8 +122,8 @@ não existe — ver `modules/opencode-resources.md`.
   `HostShellLostError`/`isShellNotFound`) só faz a consulta ser repetida — o processo segue vivo. O
   mesmo `jobId` reencontra o job já iniciado (início idempotente, sob `flock` quando o host o tem: inícios simultâneos
   rodam o comando uma vez só, e um job já fechado não recomeça), o `signal` cancela (TERM no grupo do processo; antes de cada
-  envio, inclusive da repetição por shell ou conexão perdida, `canSend` confere o cancelamento com o canal pronto e o comando
-  nem é enviado; job ainda sem confirmação do host é fechado mesmo sem ter começado, para um envio atrasado não o rodar) e a
+  envio, inclusive da repetição por shell ou conexão perdida, `canSend` confere o cancelamento com o canal pronto,
+  `skipIfAborted` relê o sinal sem nenhuma espera até o envio, e o comando nem é enviado; job ainda sem confirmação do host é fechado mesmo sem ter começado, para um envio atrasado não o rodar) e a
   pasta do job é apagada no fim. Quem usa `keep` pode encerrar o job com `detachedReleaseCommand`: além de apagar a pasta, ele
   deixa a marca `~/.cache/opex/jobs-done/<id>` (30 dias), consultada sob a mesma trava, e um envio atrasado não roda o comando
   de novo. A limpeza comum não deixa marca, porque um deploy retomado repete o passo com o mesmo id. `onOutput` entrega a saída aos pedaços; `retryOnLost`

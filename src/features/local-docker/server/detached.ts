@@ -64,7 +64,7 @@ export async function runDetached(run: HostRunner, command: string, options: Det
     if (!options.follow) {
         // Cancelado antes do envio: nada é iniciado. O laço abaixo ainda cancela um job do mesmo id que outra chamada tenha iniciado.
         if (await canSend()) {
-            const started = await run(detachedStartCommand(id, command, options.timeoutMs / 1000), 30_000, { redactedAs: `[job ${id}] ${options.redactedAs ?? command}`, retryOnLost: true, canSend }).catch((error: unknown): HostResult => {
+            const started = await run(detachedStartCommand(id, command, options.timeoutMs / 1000), 30_000, { redactedAs: `[job ${id}] ${options.redactedAs ?? command}`, retryOnLost: true, canSend, skipIfAborted: options.signal }).catch((error: unknown): HostResult => {
                 if (!aborted()) throw error
                 return { exitCode: null, output: "" }
             })

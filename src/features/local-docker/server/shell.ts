@@ -21,9 +21,9 @@ export interface HostResult {
      * job venceu ou a pasta dele sumiu. O processo pode seguir no host; quem segura uma reserva por ele não a solta.
      */
     outcomeUnknown?: boolean
-    /** `canSend` recusou o envio com o canal pronto: o comando não foi enviado. */
+    /** `canSend` ou `skipIfAborted` recusou o envio com o canal pronto: o comando não foi enviado. */
     notSent?: boolean
-    /** Resposta da repetição de um comando com `canSend`: a primeira chamada se perdeu e pode ter rodado no host. */
+    /** Resposta da repetição de um comando com `canSend` ou `skipIfAborted`: a primeira chamada se perdeu e pode ter rodado no host. */
     resent?: boolean
 }
 
@@ -63,6 +63,8 @@ export interface HostRunOptions {
     signal?: AbortSignal
     /** Conferido com o canal pronto, logo antes de cada envio (inclusive a repetição do `retryOnLost`): `false` = não envia (`notSent`). */
     canSend?: () => Promise<boolean>
+    /** Conferido sem espera entre ele e o envio, depois do `canSend`: abortado, não envia (`notSent`). Depois do envio não age (ao contrário do `signal`). */
+    skipIfAborted?: AbortSignal
     /**
      * Variáveis secretas (OPE-242: o token do GitHub no modo Clonar): o executor SSH as entrega pela entrada padrão, antes
      * do script, direto para variáveis exportadas: nunca no texto do comando, no arquivo temporário, no debug nem no log.
@@ -165,7 +167,7 @@ async function runWithDebug(builderDebug: HostDebug, command: string, timeoutMs 
             if (!(error instanceof HostShellLostError)) throw error
             const again = await runOnce(builderDebug, command, timeoutMs, options)
             // A primeira chamada chegou ao host: a repetição não pode responder que nada foi enviado.
-            return options.canSend ? { ...again, notSent: false, resent: true } : again
+            return options.canSend || options.skipIfAborted ? { ...again, notSent: false, resent: true } : again
         }
     }
     return runOnce(builderDebug, command, timeoutMs, options)
@@ -173,7 +175,8 @@ async function runWithDebug(builderDebug: HostDebug, command: string, timeoutMs 
 
 async function runOnce(builderDebug: HostDebug, command: string, timeoutMs: number, options: HostRunOptions): Promise<HostResult> {
     const client: OpencodeClient = await getOpencodeClient()
-    if (options.canSend && !(await options.canSend())) return { exitCode: null, output: "", notSent: true }
+    // O sinal é lido depois do último `await`: daqui até o envio não há outra espera em que o Parar possa entrar.
+    if ((options.canSend && !(await options.canSend())) || options.skipIfAborted?.aborted) return { exitCode: null, output: "", notSent: true }
     const shown = options.redactedAs ?? clip(command)
     if (!options.quiet) builderDebug.request(`$ ${shown}`)
     let created: Awaited<ReturnType<OpencodeClient["shell"]["create"]>>

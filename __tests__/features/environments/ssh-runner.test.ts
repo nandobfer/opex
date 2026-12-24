@@ -205,6 +205,23 @@ describe('executor SSH dos ambientes', () => {
     expect(h.commands).toHaveLength(sent + 1)
   })
 
+  it.each([
+    ['no primeiro envio', false, { exitCode: null, output: '', notSent: true }],
+    ['na repetição por conexão perdida', true, { exitCode: null, output: '', notSent: false, resent: true }],
+  ] as const)('sinal abortado entre a aprovação do canSend e o envio (%s): o comando não sai', async (_name, lost, expected) => {
+    if (lost) h.scripts.push({ dropConnection: true })
+    const sent = h.commands.length
+    const controller = new AbortController()
+    const canSend = vi.fn(() => {
+      const answer = Promise.resolve(true)
+      void answer.then(() => controller.abort())
+      return answer
+    })
+    if (lost) canSend.mockResolvedValueOnce(true)
+    await expect(createSshRunner(async () => target())('docker compose up', 30_000, { retryOnLost: true, canSend, skipIfAborted: controller.signal })).resolves.toEqual(expected)
+    expect(h.commands).toHaveLength(sent + (lost ? 1 : 0))
+  })
+
   it('modo destacado passa pelo runDetached com o pr\u00f3prio executor SSH (mesmos jobs no host)', async () => {
     h.detached.mockResolvedValue({ exitCode: 0, output: 'feito' })
     const run = createSshRunner(async () => target())

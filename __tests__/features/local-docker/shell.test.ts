@@ -145,7 +145,41 @@ describe('shell do host', () => {
     expect(mocks.create).toHaveBeenCalledTimes(1)
   })
 
+  /** `canSend` aprova e o Parar chega antes de o executor retomar do `await`. */
+  const approvedThenAborted = (controller: AbortController) => () => {
+    const answer = Promise.resolve(true)
+    void answer.then(() => controller.abort())
+    return answer
+  }
+
+  it('sinal abortado entre a aprovação do canSend e o envio: o comando não é enviado', async () => {
+    const controller = new AbortController()
+    expect(await runOnHost('build', 30_000, { canSend: approvedThenAborted(controller), skipIfAborted: controller.signal })).toEqual({ exitCode: null, output: '', notSent: true })
+    expect(mocks.create).not.toHaveBeenCalled()
+  })
+
+  it('o mesmo na repetição por shell perdido: não repete, e o primeiro envio segue incerto', async () => {
+    mocks.get.mockRejectedValueOnce(notFound())
+    const controller = new AbortController()
+    const canSend = vi.fn(approvedThenAborted(controller)).mockResolvedValueOnce(true)
+    expect(await runOnHost('build', 30_000, { retryOnLost: true, canSend, skipIfAborted: controller.signal })).toEqual({ exitCode: null, output: '', notSent: false, resent: true })
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+  })
+
+  /** A próxima leitura do sinal ainda responde "não abortado", e o Parar chega logo depois dela. */
+  const abortAfterNextRead = (controller: AbortController) => {
+    Object.defineProperty(controller.signal, 'aborted', {
+      configurable: true,
+      get: () => {
+        delete (controller.signal as { aborted?: boolean }).aborted
+        queueMicrotask(() => controller.abort())
+        return false
+      },
+    })
+  }
+
   it.each([
+    ['o sinal, depois da última conferência', () => undefined, async (controller: AbortController) => abortAfterNextRead(controller)],
     ['o sinal', (controller: AbortController) => controller.abort(), async () => undefined],
     ['a intenção gravada antes do sinal', () => undefined, async (controller: AbortController) => controller.abort()],
   ] as const)('job desacoplado: shell do início perdido e Parar (%s) antes da repetição, só cancela e consulta', async (_name, onLost, onRecheck) => {

@@ -195,7 +195,8 @@ async function runOnce(load: SshTargetLoader, debug: Debug, command: string, tim
             if (!options.quiet) debug.warn(`ssh ${who}: ${error instanceof Error ? error.message : String(error)}`)
             throw error
         }
-        if (options.canSend && !(await options.canSend())) return { exitCode: null, output: "", notSent: true }
+        // O sinal é lido depois do último `await`: daqui até o envio não há outra espera em que o Parar possa entrar.
+        if ((options.canSend && !(await options.canSend())) || options.skipIfAborted?.aborted) return { exitCode: null, output: "", notSent: true }
         const wrapped = wrapCommand(command, timeoutMs, options.secretEnv)
         const result = await execOnClient(client, wrapped.command, { deadlineMs: timeoutMs + 10_000, maxOutput: options.maxOutput ?? HOST_OUTPUT_MAX, onOutput: options.onOutput, signal: options.signal, stdin: wrapped.stdin })
         const host: HostResult = { exitCode: result.exitCode, output: result.output, ...(result.truncated ? { truncated: true } : {}) }
@@ -236,7 +237,7 @@ export function createSshRunner(load: SshTargetLoader, debug: Debug = builderDeb
                 if (!(error instanceof HostConnectionLostError)) throw error
                 const again = await runOnce(load, debug, command, timeoutMs, options)
                 // A primeira chamada pode ter chegado ao host: a repetição não pode responder que nada foi enviado.
-                return options.canSend ? { ...again, notSent: false, resent: true } : again
+                return options.canSend || options.skipIfAborted ? { ...again, notSent: false, resent: true } : again
             }
         }
         return runOnce(load, debug, command, timeoutMs, options)
