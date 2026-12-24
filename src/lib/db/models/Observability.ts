@@ -18,20 +18,29 @@ export interface IObservabilityRow {
     limits: number[] | null
 }
 
-/** Uma hora fechada, ou a parte dela em que uma versão esteve no ar. */
+/** Parte de uma hora em que uma versão esteve no ar. */
+export interface IObservabilitySegment {
+    startAt: Date
+    endAt: Date
+    releaseId: string | null
+    /** Fração do trecho com as métricas coletadas (0 a 1). */
+    coverage: number
+    /** Métricas que não apareceram com o alvo respondendo. */
+    missing: string[]
+    /** Só operações com medições. */
+    rows: IObservabilityRow[]
+}
+
+/** Uma hora fechada. Os trechos ficam no mesmo documento: refazer a hora troca todos de uma vez, sem leitura pela metade. */
 export interface IObservabilityHour {
-    /** `projeto|ambiente|início`: gravar de novo substitui, nunca soma. */
+    /** `projeto|ambiente|hora`: gravar de novo substitui, nunca soma. */
     _id: string
     project: string
     environment: Environment
     hour: Date
-    startAt: Date
-    endAt: Date
-    releaseId: string | null
-    /** Fração do trecho em que o alvo respondeu à coleta (0 a 1). */
+    /** Maior cobertura entre os trechos; zero = hora sem coleta. */
     coverage: number
-    /** Só operações com medições. */
-    rows: IObservabilityRow[]
+    segments: IObservabilitySegment[]
     computedAt: Date
     expiresAt: Date
 }
@@ -42,17 +51,13 @@ const ObservabilityHourSchema = new Schema<IObservabilityHour>(
         project: { type: String, required: true },
         environment: { type: String, required: true },
         hour: { type: Date, required: true },
-        startAt: { type: Date, required: true },
-        endAt: { type: Date, required: true },
-        releaseId: { type: String, default: null },
         coverage: { type: Number, required: true },
-        rows: { type: Schema.Types.Mixed, default: [] },
+        segments: { type: Schema.Types.Mixed, required: true },
         computedAt: { type: Date, required: true },
         expiresAt: { type: Date, required: true },
     },
     { collection: "observability_hours", versionKey: false, minimize: false },
 )
-ObservabilityHourSchema.index({ project: 1, environment: 1, startAt: 1 })
 ObservabilityHourSchema.index({ project: 1, environment: 1, hour: 1 })
 ObservabilityHourSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
 

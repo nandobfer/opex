@@ -7,6 +7,8 @@ import { describeOperation } from "./history"
 import { taskRefs, type ReleaseHistory } from "./releases"
 import { measuredOperations, selectedTasks } from "./selection"
 
+/** Decisões devolvidas por vínculo. O histórico completo fica no banco. */
+const HISTORY_LIMIT = 10
 const REASONS = { manual: "Confirmada por você.", hypothesis: "Sugerida pelo sistema e decidida por você." } as const
 
 const toDto = (project: string, history: ReleaseHistory, link: Pick<IOperationLink, "operation" | "taskId">, task: AssociationDto["task"], extra: Pick<AssociationDto, "state" | "reason" | "since" | "history">): AssociationDto => ({
@@ -22,7 +24,7 @@ export function linkDto(project: string, history: ReleaseHistory, link: IOperati
         state: link.state ?? "hypothesis",
         reason: REASONS[link.origin],
         since: link.validFrom?.toISOString() ?? null,
-        history: link.history.map(({ at, action, by }) => ({ at: at.toISOString(), action, by })),
+        history: link.history.slice(-HISTORY_LIMIT).map(({ at, action, by }) => ({ at: at.toISOString(), action, by })),
     })
 }
 

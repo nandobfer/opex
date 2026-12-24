@@ -8,7 +8,10 @@ import { PROJECT_METRICS, operationIdentity, type MetricGroup, type MetricOutcom
 
 /** Trecho lido do Prometheus. */
 export interface CollectedSegment extends TimeSegment {
+    /** Coletas recebidas, descontadas as métricas que não apareceram (0 a 1). */
     coverage: number
+    /** Métricas esperadas que não apareceram, com o alvo respondendo. */
+    missing: string[]
     rows: IObservabilityRow[]
 }
 
@@ -64,8 +67,9 @@ function byOperation(samples: readonly PrometheusSample[], group: MetricGroup): 
     return found
 }
 
-const outcomeOf = (sample: PrometheusSample, { outcomeLabel, outcomes, outcome }: MetricGroup["total"]): MetricOutcome | "unknown" =>
-    outcomeLabel ? (outcomes?.[sample.labels[outcomeLabel] ?? ""] ?? "unknown") : (outcome ?? "ok")
+/** `null` = o projeto não informa o resultado: a medição conta no uso e fica fora da taxa de erro. */
+const outcomeOf = (sample: PrometheusSample, { outcomeLabel, outcomes, outcome }: MetricGroup["total"]): MetricOutcome | "unknown" | null =>
+    outcomeLabel ? (outcomes?.[sample.labels[outcomeLabel] ?? ""] ?? "unknown") : (outcome ?? null)
 
 /** Monta as contagens de um trecho a partir dos aumentos de cada família. */
 function rowsOf(group: MetricGroup, families: { total: PrometheusSample[]; failures: PrometheusSample[]; buckets: PrometheusSample[]; durations: PrometheusSample[] }): IObservabilityRow[] {
@@ -75,11 +79,14 @@ function rowsOf(group: MetricGroup, families: { total: PrometheusSample[]; failu
     return [...byOperation(families.total, group)].flatMap(([value, samples]) => {
         const counts = { ok: 0, cancelled: 0 }
         const errors: Record<string, number> = {}
-        const add = (outcome: MetricOutcome | "unknown", amount: number) => {
+        const add = (outcome: MetricOutcome | "unknown" | null, amount: number) => {
+            if (outcome === null) return
             if (outcome === "ok" || outcome === "cancelled") counts[outcome] += amount
             else errors[outcome] = (errors[outcome] ?? 0) + amount
         }
-        for (const sample of samples) add(outcomeOf(sample, group.total), sample.value)
+        // As séries de falha nascem zeradas junto com as do total: sem elas, não se sabe o que falhou.
+        const known = !group.failures || failures.has(value)
+        for (const sample of samples) add(known ? outcomeOf(sample, group.total) : null, sample.value)
         if (group.failures) {
             for (const sample of failures.get(value) ?? []) {
                 if (sample.value <= 0) continue
@@ -102,7 +109,7 @@ function rowsOf(group: MetricGroup, families: { total: PrometheusSample[]; failu
 /** Lê cobertura e operações de cada trecho. Um trecho sem coleta volta com cobertura 0, nunca com contagem zero inventada. */
 export async function collectSegments(reader: PrometheusReader, project: string, segments: readonly TimeSegment[], signal?: AbortSignal): Promise<CollectedSegment[]> {
     const scope: PrometheusScope = { project, environment: "production" }
-    const collected = new Map<number, { coverage: number; rows: IObservabilityRow[] }>()
+    const collected = new Map<number, Pick<CollectedSegment, "coverage" | "missing" | "rows">>()
     for (const batch of batchesOf(segments)) {
         const read = <T>(run: () => Promise<T>) => withPrometheusSlot(run, signal)
         const increase = (metric: string | undefined, by: (string | undefined)[]) => (metric ? read(() => reader.increase(scope, { metric, by: by.filter((label) => label !== undefined) }, batch, signal)) : Promise.resolve([]))
@@ -121,11 +128,15 @@ export async function collectSegments(reader: PrometheusReader, project: string,
         const step = batch.stepMs ?? batch.endAt - batch.startAt
         for (let endAt = batch.startAt + step; endAt <= batch.endAt; endAt += step) {
             const at = (samples: PrometheusSample[]) => samples.filter((sample) => sample.endAt === endAt)
+            const answered = Math.min(1, coverage.find((item) => item.endAt === endAt)?.ratio ?? 0)
+            // Sem uso, a série existe com aumento zero. Sem série nenhuma, o alvo respondeu mas a métrica não foi medida.
+            const missing = answered > 0 ? groups.filter(({ total }) => at(total).length === 0).map(({ group }) => group.total.metric) : []
             collected.set(endAt, {
-                coverage: Math.min(1, coverage.find((item) => item.endAt === endAt)?.ratio ?? 0),
+                coverage: groups.length > 0 ? answered * (1 - missing.length / groups.length) : answered,
+                missing,
                 rows: groups.flatMap(({ group, total, failures, buckets, durations }) => rowsOf(group, { total: at(total), failures: at(failures), buckets: at(buckets), durations: at(durations) })),
             })
         }
     }
-    return segments.map((segment) => ({ ...segment, ...(collected.get(segment.endAt) ?? { coverage: 0, rows: [] }) }))
+    return segments.map((segment) => ({ ...segment, ...(collected.get(segment.endAt) ?? { coverage: 0, missing: [], rows: [] }) }))
 }

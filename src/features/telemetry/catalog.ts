@@ -8,7 +8,14 @@ export const TELEMETRY_CATALOG = defineTelemetryCatalog([
     { name: "tasks.list.open", feature: "tasks", side: "browser", label: "Abrir a lista de tarefas", description: "Da entrada na tela até a lista aparecer" },
     { name: "tasks.list.read", feature: "tasks", side: "server", label: "Ler as tarefas no servidor", description: "Consulta da lista na API" },
     { name: "tasks.list.filter", feature: "tasks", side: "browser", label: "Filtrar a lista de tarefas", description: "Da mudança do filtro até a lista atualizar", event: "task_filter_apply" },
-    { name: "observability.read", feature: "observability", side: "server", label: "Consultar a observabilidade", description: "Consulta do painel ou de um agente" },
+    // Uma por tipo de consulta (`OBSERVABILITY_QUERIES`): custos muito diferentes não cabem num número só.
+    { name: "observability.projects.read", feature: "observability", side: "server", label: "Consultar os projetos", description: "Situação das fontes, pelo painel ou por um agente" },
+    { name: "observability.overview.read", feature: "observability", side: "server", label: "Consultar a visão geral", description: "Totais e versões, pelo painel ou por um agente" },
+    { name: "observability.series.read", feature: "observability", side: "server", label: "Consultar a evolução", description: "Pontos no tempo, pelo painel ou por um agente" },
+    { name: "observability.operations.read", feature: "observability", side: "server", label: "Consultar as operações", description: "Totais por operação, pelo painel ou por um agente" },
+    { name: "observability.compare.read", feature: "observability", side: "server", label: "Consultar uma comparação", description: "Dois períodos ou versões, pelo painel ou por um agente" },
+    { name: "observability.evidence.read", feature: "observability", side: "server", label: "Consultar as ocorrências", description: "Erros e lentidão, pelo painel ou por um agente" },
+    { name: "observability.associations.read", feature: "observability", side: "server", label: "Consultar as associações", description: "Vínculos com tarefas, pelo painel ou por um agente" },
     { name: "observability.detail.open", feature: "observability", side: "browser", label: "Abrir o detalhe de uma operação", description: "Do clique na operação até o detalhe aparecer" },
 ])
 

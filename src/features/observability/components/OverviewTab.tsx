@@ -24,7 +24,7 @@ const OverviewSkeleton = () => (
     </div>
 )
 
-export function OverviewTab({ project, filters, view, onView, onOpen }: ProjectTabProps) {
+export function OverviewTab({ project, filters, view, onView, onOpen, onRange }: ProjectTabProps) {
     const overview = useObservabilityRead("overview", filters)
     const series = useObservabilityRead("series", filters)
     return (
@@ -38,7 +38,7 @@ export function OverviewTab({ project, filters, view, onView, onOpen }: ProjectT
                             <>
                                 <LayerTabs layers={totals.map(({ layer }) => layer)} value={shown.layer} onChange={(camada) => onView({ camada })} />
                                 <StatsKpis stats={shown.current} previous={shown.previous} />
-                                {points ? <SeriesCharts points={points} resolution={series.data?.window.resolution ?? null} /> : !series.isError && <SeriesChartsSkeleton />}
+                                {points && series.data ? <SeriesCharts points={points} resolution={series.data.window.resolution} until={series.data.window.to} onRange={onRange} /> : !series.isError && <SeriesChartsSkeleton />}
                             </>
                         ) : (
                             <EmptyState icon={ChartNoAxesColumn} title="Nenhuma operação medida" description="Este projeto não expõe métricas de operações." />

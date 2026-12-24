@@ -48,6 +48,7 @@ export const PANEL_FEATURE = "observability"
 
 export const OBSERVABILITY_QUERIES = ["projects", "overview", "series", "operations", "compare", "evidence", "associations"] as const
 export type ObservabilityQuery = (typeof OBSERVABILITY_QUERIES)[number]
+export const QUERY_LABELS: Record<ObservabilityQuery, string> = { projects: "Projetos", overview: "Visão geral", series: "Evolução", operations: "Operações", compare: "Comparação", evidence: "Ocorrências", associations: "Associações" }
 
 export const OBSERVABILITY_ENVIRONMENTS = ["production", "preview", "development"] as const
 export type ObservabilityEnvironment = (typeof OBSERVABILITY_ENVIRONMENTS)[number]

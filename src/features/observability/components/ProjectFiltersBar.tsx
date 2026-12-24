@@ -6,13 +6,13 @@ import { CadastroSearchPicker } from "@/components/list/CadastroSearchPicker"
 import { FilterGroup } from "@/components/list/FilterGroup"
 import { ListFilters } from "@/components/list/ListFilters"
 import { OptionTabs } from "@/components/ui/option-tabs"
-import { ENVIRONMENT_LABELS, OBSERVABILITY_PERIODS } from "../constants"
+import { ENVIRONMENT_LABELS } from "../constants"
 import type { ProjectFilters } from "../filters"
 import { formatMoment } from "../format"
 import type { ObservabilityOptionsDto } from "../types"
 import { FILTER_FIELD } from "./layout"
+import { PeriodFilter } from "./PeriodFilter"
 
-const PERIOD_OPTIONS = OBSERVABILITY_PERIODS.map((value) => ({ value, label: value.replace("d", " dias").replace("h", " h") }))
 const EMPTY: ObservabilityOptionsDto = { environments: ["production"], releases: [], features: [], operations: [], tasks: [], epics: [] }
 
 interface ProjectFiltersBarProps {
@@ -49,9 +49,7 @@ export function ProjectFiltersBar({ filters, options = EMPTY, onChange, onClear 
                 </>
             }
         >
-            <FilterGroup label="Período" className="min-w-[280px] flex-[2]">
-                <OptionTabs aria-label="Período" options={PERIOD_OPTIONS} value={filters.periodo} onChange={(periodo) => onChange({ periodo })} className="h-10 overflow-x-auto" />
-            </FilterGroup>
+            <PeriodFilter filters={filters} onChange={onChange} />
             {environments.length > 1 && (
                 <FilterGroup label="Ambiente" className="min-w-[280px] flex-[2]">
                     {/* As versões são de um ambiente só. */}

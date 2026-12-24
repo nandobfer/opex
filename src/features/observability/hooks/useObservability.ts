@@ -49,7 +49,8 @@ const sameLink = (change: LinkChange) => (item: { operation: string; task: { id:
 export function applyLinkChange(data: AssociationsDto, change: LinkChange): AssociationsDto {
     const matches = sameLink(change)
     const { state } = change
-    return { ...data, items: state ? data.items.map((item) => (matches(item) ? { ...item, state } : item)) : data.items.filter((item) => !matches(item)) }
+    const items = state ? data.items.map((item) => (matches(item) ? { ...item, state } : item)) : data.items.filter((item) => !matches(item))
+    return { ...data, items, total: data.total - (data.items.length - items.length) }
 }
 
 export function applyTaskLinkChange(data: TaskObservabilityDto, project: string, change: LinkChange): TaskObservabilityDto {

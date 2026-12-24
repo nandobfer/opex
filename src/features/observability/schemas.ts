@@ -15,7 +15,7 @@ export const observabilityFiltersSchema = z.object({
     project: observabilityProjectSchema.optional().describe("Id do projeto (ex.: opex). Obrigatório em todas as consultas, menos projects."),
     environment: z.enum(OBSERVABILITY_ENVIRONMENTS).optional().describe("Padrão: production"),
     period: z.enum(OBSERVABILITY_PERIODS).optional().describe("Período até agora. Padrão: 7d. Ignorado quando from e to são informados."),
-    from: instant.optional().describe("Início (ISO 8601); arredondado para a hora cheia"),
+    from: instant.optional().describe("Início (ISO 8601). Os totais são por hora cheia: a janela da resposta diz o que entrou"),
     to: instant.optional().describe("Fim (ISO 8601)"),
     releases: list(releaseId).describe("Ids de versão (associations e overview os devolvem)"),
     features: list(z.string().regex(/^[\w-]{1,40}$/, "Funcionalidade inválida")).describe("Funcionalidades (campo feature das operações)"),
@@ -32,7 +32,7 @@ export const observabilityReadSchema = observabilityFiltersSchema
         a: releaseId.optional().describe("compare por release: versão de referência"),
         b: releaseId.optional().describe("compare por release: versão comparada"),
         kind: z.enum(["error", "slow"]).optional().describe("evidence: só erros ou só lentas"),
-        page: z.coerce.number().int().min(1).max(200).optional().describe("evidence: página, a partir de 1"),
+        page: z.coerce.number().int().min(1).max(200).optional().describe("evidence e associations: página, a partir de 1"),
     })
     .strict()
     .superRefine((input, context) => {

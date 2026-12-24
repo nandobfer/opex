@@ -13,6 +13,19 @@ import { addDelivery, addOpexRelease, addRollup, addTask, DAY, db, github, HOUR,
 const NOW = Date.parse('2026-12-24T12:00:00Z')
 const at = (time: number) => new Date(time)
 const opexHours = () => db.hours.docs.filter(({ project }) => project === 'opex')
+interface Segment {
+  startAt: Date
+  endAt: Date
+  releaseId: string | null
+  coverage: number
+  rows: { count: number }[]
+}
+/** Trechos da hora. Uma hora é sempre um documento só. */
+const segmentsOf = (hour: number) => {
+  const found = opexHours().filter((item) => Number(item.hour) === hour)
+  expect(found).toHaveLength(1)
+  return found[0]!.segments as Segment[]
+}
 const state = (project = 'opex') => db.states.docs.find(({ _id }) => _id === `${project}|production`)!
 
 async function apiTotal(now = NOW, period: '24h' | '7d' | '30d' = '7d'): Promise<StatsDto> {
@@ -58,8 +71,7 @@ describe('consolidação', () => {
     prometheus.request(deploy - 5 * MINUTE, { times: 3 })
     prometheus.request(deploy + 5 * MINUTE, { times: 4 })
     await runObservabilityRollup(at(NOW))
-    const hour = opexHours().filter((item) => Number(item.hour) === NOW - 5 * HOUR)
-    expect(hour.map(({ releaseId, rows }) => [releaseId, (rows as { count: number }[])[0]?.count])).toEqual([['b1', 3], ['b2', 4]])
+    expect(segmentsOf(NOW - 5 * HOUR).map(({ releaseId, rows }) => [releaseId, rows[0]?.count])).toEqual([['b1', 3], ['b2', 4]])
     expect((await apiTotal()).count).toBe(7)
   })
 
@@ -70,9 +82,52 @@ describe('consolidação', () => {
     await runObservabilityRollup(at(NOW))
     addOpexRelease('b2', sha(2), [NOW - 90 * MINUTE])
     await runObservabilityRollup(at(NOW))
-    const hour = opexHours().filter((item) => Number(item.hour) === NOW - 2 * HOUR)
-    expect(hour.map(({ releaseId }) => releaseId).sort()).toEqual(['b1', 'b2'])
+    expect(segmentsOf(NOW - 2 * HOUR).map(({ releaseId }) => releaseId)).toEqual(['b1', 'b2'])
     expect((await apiTotal()).count).toBe(4)
+  })
+
+  it('quem lê enquanto uma hora é refeita vê a divisão antiga ou a nova, nunca as duas', async () => {
+    addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+    addOpexRelease('b2', sha(2), [NOW - 90 * MINUTE])
+    prometheus.request(NOW - 95 * MINUTE, { times: 3 })
+    prometheus.request(NOW - 70 * MINUTE, { times: 2 })
+    await runObservabilityRollup(at(NOW))
+    // O deploy foi corrigido para 10 min antes: os limites dos trechos mudam.
+    db.telemetryReleases.docs.at(-1)!.starts = [at(NOW - 100 * MINUTE)]
+    db.releases.docs.find(({ releaseId }) => releaseId === 'b2')!.starts = [at(NOW - 100 * MINUTE)]
+    const totals: number[] = []
+    const write = db.hours.bulkWrite
+    db.hours.bulkWrite = (async (...args: Parameters<typeof write>) => {
+      totals.push((await apiTotal()).count)
+      const result = await write(...args)
+      totals.push((await apiTotal()).count)
+      return result
+    }) as typeof write
+    try {
+      await runObservabilityRollup(at(NOW))
+    } finally {
+      db.hours.bulkWrite = write
+    }
+    expect(totals.length).toBeGreaterThan(0)
+    expect(new Set(totals)).toEqual(new Set([5]))
+    expect(segmentsOf(NOW - 2 * HOUR).map(({ startAt }) => startAt)).toEqual([at(NOW - 2 * HOUR), at(NOW - 100 * MINUTE)])
+  })
+
+  it('alvo respondendo sem a métrica esperada é falta de coleta, não falta de uso', async () => {
+    addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+    prometheus.request(NOW - 30 * HOUR, { times: 6 })
+    prometheus.absent = ['opex_api_requests_total']
+    await runObservabilityRollup(at(NOW))
+    const read = () => runObservabilityRead({ query: 'operations', project: 'opex', period: '24h' }, { kind: 'owner' }, NOW)
+    const { coverage, gaps } = await read()
+    expect(coverage.state).toBe('uncollected')
+    expect(gaps.map(({ message }) => message).join()).toContain('sem opex_api_requests_total')
+    // A métrica exposta e zerada é que comprova a falta de uso.
+    for (const model of [db.hours, db.states]) model.docs.length = 0
+    prometheus.absent = []
+    clearLiveCache()
+    await runObservabilityRollup(at(NOW))
+    expect((await read()).coverage.state).toBe('unused')
   })
 
   it('hora sem coleta guarda cobertura zero e um Prometheus recriado não apaga o que já foi gravado', async () => {
@@ -80,7 +135,7 @@ describe('consolidação', () => {
     prometheus.request(NOW - 90 * MINUTE, { times: 6 })
     prometheus.down = [{ from: NOW - 10 * HOUR, to: NOW - 9 * HOUR }]
     await runObservabilityRollup(at(NOW))
-    expect(opexHours().find(({ hour }) => Number(hour) === NOW - 10 * HOUR)).toMatchObject({ coverage: 0, rows: [] })
+    expect(opexHours().find(({ hour }) => Number(hour) === NOW - 10 * HOUR)).toMatchObject({ coverage: 0, segments: [{ coverage: 0, rows: [] }] })
     prometheus.events = []
     prometheus.down = [{ from: 0, to: NOW - 30 * MINUTE }]
     await runObservabilityRollup(at(NOW))
@@ -142,6 +197,24 @@ describe('consolidação', () => {
 })
 
 describe('operações de outros projetos', () => {
+  const operations = async (project: string) => (await runObservabilityRead({ query: 'operations', project }, { kind: 'owner' }, NOW)).data.items
+
+  it('contador sem resultado conta o uso, mas não vira "nenhum erro"', async () => {
+    prometheus.add('grimfight', 'grimfight_nginx_http_requests_total', {}, NOW - 5 * HOUR, 1_000)
+    await runObservabilityRollup(at(NOW))
+    expect(await operations('grimfight')).toMatchObject([{ count: 1_000, ok: 0, errors: 0, attempts: 0, unclassified: 1_000, errorRate: null }])
+    const { data } = await runObservabilityRead({ query: 'series', project: 'grimfight', period: '24h' }, { kind: 'owner' }, NOW)
+    expect(data.layers[0]!.points.find(({ count }) => count === 1_000)).toMatchObject({ errors: null, errorRate: null })
+  })
+
+  it('sem a série de falhas, o resultado é desconhecido', async () => {
+    prometheus.add('fomia', 'fomia_operations_total', { operation: 'recipe_cook' }, NOW - 5 * HOUR, 40)
+    prometheus.add('fomia', 'fomia_operation_failures_total', { operation: 'recipe_cook' }, NOW - 5 * HOUR, 4)
+    prometheus.absent = ['fomia_operation_failures_total']
+    await runObservabilityRollup(at(NOW))
+    expect(await operations('fomia')).toMatchObject([{ count: 40, attempts: 0, unclassified: 40, errorRate: null }])
+  })
+
   it('tira as falhas do total que já as inclui e não inventa percentil', async () => {
     const time = NOW - 5 * HOUR
     prometheus.add('fomia', 'fomia_operations_total', { operation: 'recipe_cook' }, time, 40)

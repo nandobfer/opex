@@ -24,7 +24,7 @@ fala com o Prometheus.
 | `tasks.list.open` | Navegador | Da entrada em `/tarefas` até a lista aparecer | — |
 | `tasks.list.read` | Servidor | `GET /api/tasks` | — |
 | `tasks.list.filter` | Navegador | Da mudança do filtro até a lista atualizar | `task_filter_apply` (só quando termina com `ok`) |
-| `observability.read` | Servidor | Consulta do painel ou de um agente | — |
+| `observability.<consulta>.read` | Servidor | Consulta do painel ou de um agente, uma operação por tipo (`OBSERVABILITY_QUERIES`) | — |
 | `observability.detail.open` | Navegador | Do clique na operação até o detalhe aparecer | — |
 
 - Métrica única `app_operation_duration_seconds` (histograma, em segundos; a contagem dá o total), com labels fechadas

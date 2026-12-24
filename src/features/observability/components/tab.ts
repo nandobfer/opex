@@ -12,4 +12,6 @@ export interface ProjectTabProps {
     onView: (patch: Partial<ViewState>) => void
     options: ObservabilityOptionsDto | undefined
     onOpen: (operation: string) => void
+    /** Troca o período da página pelo intervalo escolhido num gráfico (ISO). */
+    onRange: (from: string, to: string) => void
 }

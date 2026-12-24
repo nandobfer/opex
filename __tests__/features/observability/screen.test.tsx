@@ -33,14 +33,14 @@ vi.mock('@/lib/pusher/client', () => ({
 }))
 vi.mock('@nandobfer/integracoes/telemetria/react', () => ({ useTelemetry: () => mocks.telemetry }))
 vi.mock('sonner', () => ({ toast: mocks.toast }))
-vi.mock('@/features/observability/components/SeriesCharts', () => ({ SeriesCharts: () => <div data-testid="series" />, SeriesChartsSkeleton: () => <div /> }))
+vi.mock('@/features/observability/components/SeriesCharts', () => ({ SeriesCharts: ({ onRange }: { onRange: (from: string, to: string) => void }) => <button onClick={() => onRange('2026-12-22T17:00:00.000Z', '2026-12-22T18:00:00.000Z')}>pico das 14h</button>, SeriesChartsSkeleton: () => <div /> }))
 
 import { ProjectPage } from '@/features/observability/components/ProjectPage'
 import { ProjectsPage } from '@/features/observability/components/ProjectsPage'
 import { ReturnLink } from '@/features/observability/components/ReturnLink'
 import { TaskObservabilityTab } from '@/features/observability/components/TaskObservabilityTab'
 
-const stats = (change: Partial<StatsDto> = {}): StatsDto => ({ count: 120, estimated: 120, sampling: 1, ok: 117, attempts: 120, errors: 3, cancelled: 0, errorRate: 0.025, errorTypes: [], averageMs: 250, p50: { ms: 100, above: false }, p95: { ms: 1_000, above: true }, ...change })
+const stats = (change: Partial<StatsDto> = {}): StatsDto => ({ count: 120, estimated: 120, sampling: 1, ok: 117, attempts: 120, errors: 3, cancelled: 0, unclassified: 0, errorRate: 0.025, errorTypes: [], averageMs: 250, p50: { ms: 100, above: false }, p95: { ms: 1_000, above: true }, ...change })
 const operation = (name: string, label: string, change: Partial<OperationDto> = {}): OperationDto => ({ ...stats(), operation: name, label, feature: 'tasks', featureLabel: 'Tarefas', layer: 'request', ...change }) as OperationDto
 const envelope = <T,>(data: T, change: Partial<ObservabilityEnvelope<T>> = {}): ObservabilityEnvelope<T> => ({
   evidenceId: 'obs_0123456789abcdef',
@@ -59,7 +59,7 @@ const envelope = <T,>(data: T, change: Partial<ObservabilityEnvelope<T>> = {}): 
   ...change,
 })
 const association = (change: Partial<AssociationDto> = {}): AssociationDto => ({ operation: 'api.tasks', label: 'API de tarefas', feature: 'tasks', task: { id: 't1', code: 'OPE-1', title: 'Lista de tarefas', epicId: null, epicCode: null }, state: 'hypothesis', reason: 'Foi medida pela primeira vez na versão 1.0.0.', releases: [{ id: 'b2', label: '1.0.0' }], since: null, history: [], ...change })
-const associations = (items: AssociationDto[]) => envelope({ items, changes: [], operations: 3, linked: 0 })
+const associations = (items: AssociationDto[]) => envelope({ items, total: items.length, page: 1, pageSize: 50, changes: [], operations: 3, linked: 0 })
 
 /** Resposta de cada consulta do contrato. */
 let answers: Record<string, unknown>
@@ -90,7 +90,7 @@ beforeEach(() => {
   })
   mocks.get.mockImplementation(async (url: string) => {
     if (url === '/observability/options') return { data: { data: { environments: ['production'], releases: [], features: [], operations: [{ value: 'api.tasks', label: 'API de tarefas', feature: 'tasks' }], tasks: [], epics: [] } } }
-    if (url === '/observability/health') return { data: { data: { read: stats(), detail: stats(), association: { operations: 3, linked: 1 }, lastRunAt: null, consolidatedUntil: null, lastError: null } } }
+    if (url === '/observability/health') return { data: { data: { reads: [{ query: 'series', stats: stats() }], detail: stats(), association: { operations: 3, linked: 1 }, lastRunAt: null, consolidatedUntil: null, lastError: null } } }
     return { data: { data: answers.task } }
   })
 })
@@ -144,6 +144,48 @@ describe('página do projeto', () => {
     expect(await screen.findByText('O Prometheus não respondeu')).toBeTruthy()
     expect(screen.getByText('Parte do período já foi apagada.')).toBeTruthy()
     expect(screen.getByText(/60%/)).toBeTruthy()
+  })
+
+  it('projeto que não informa o resultado não mostra 0% de erro', async () => {
+    answers.operations = envelope({ items: [operation('http.all', 'Requisições', { count: 1_000, ok: 0, errors: 0, attempts: 0, unclassified: 1_000, errorRate: null })], total: 1 })
+    page('?aba=operacoes')
+    const row = (await screen.findByRole('link', { name: 'Requisições' })).closest('tr')!
+    expect(within(row).getByText('sem resultado informado')).toBeTruthy()
+    expect(row.textContent).not.toContain('0%')
+  })
+
+  it('o ponto escolhido no gráfico vira o intervalo de todas as abas e do detalhe', async () => {
+    const interval = { from: '2026-12-22T17:00:00.000Z', to: '2026-12-22T18:00:00.000Z' }
+    answers.overview = envelope({ totals: [{ layer: 'request', current: stats(), previous: stats() }], worsened: [], changes: [], behavior: null, release: null })
+    answers.series = envelope({ layers: [{ layer: 'request', points: [] }] })
+    page('?operacoes=api.tasks')
+    fireEvent.click(await screen.findByRole('button', { name: 'pico das 14h' }))
+    await waitFor(() => expect(asked('overview').at(-1)).toMatchObject({ ...interval, operations: ['api.tasks'] }))
+    expect(asked('overview').at(-1)!.period).toBeUndefined()
+    // No fuso das medições, não no do navegador.
+    expect((screen.getByLabelText('Início do intervalo') as HTMLInputElement).value).toBe('2026-12-22T14:00')
+    fireEvent.click(screen.getByRole('radio', { name: 'Evidências' }))
+    await waitFor(() => expect(asked('evidence').at(-1)).toMatchObject(interval))
+    fireEvent.click(screen.getByRole('radio', { name: 'Operações' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'API de tarefas' }))
+    await screen.findByRole('dialog')
+    await waitFor(() => expect(asked('associations').at(-1)).toMatchObject(interval))
+    expect(asked('operations').at(-1)).toMatchObject(interval)
+  })
+
+  it('o intervalo também se digita; inválido volta ao anterior e um período pronto o desfaz', async () => {
+    page('?de=2026-12-22T17:00:00.000Z&ate=2026-12-22T18:00:00.000Z')
+    const end = () => screen.getByLabelText('Fim do intervalo') as HTMLInputElement
+    fireEvent.change(end(), { target: { value: '2026-12-22T16:30' } })
+    fireEvent.blur(end())
+    await waitFor(() => expect(asked('overview').at(-1)).toMatchObject({ to: '2026-12-22T19:30:00.000Z' }))
+    fireEvent.change(end(), { target: { value: '2026-12-20T10:00' } })
+    fireEvent.blur(end())
+    expect(mocks.toast.error).toHaveBeenCalledWith('O início deve ser antes do fim')
+    expect(end().value).toBe('2026-12-22T16:30')
+    fireEvent.click(screen.getByRole('radio', { name: '30 dias' }))
+    await waitFor(() => expect(asked('overview').at(-1)).toMatchObject({ period: '30d' }))
+    expect(window.location.search).toBe('?periodo=30d')
   })
 
   it('comparação sem base diz "Inconclusivo", nunca "estável"', async () => {
@@ -218,6 +260,14 @@ describe('vínculos na tela', () => {
     await act(async () => finish({ data: { data: { state: 'confirmed' } } }))
     await waitFor(() => expect(mocks.toast.success).toHaveBeenCalledWith('Vínculo confirmado'))
     expect(screen.getByRole('button', { name: 'Desfazer' })).toBeTruthy()
+  })
+
+  it('a página vem do servidor', async () => {
+    answers.associations = envelope({ ...associations([association()]).data, total: 120 })
+    page('?aba=associacoes')
+    expect(await screen.findByText('Página 1 de 3')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Próxima página' }))
+    await waitFor(() => expect(asked('associations').at(-1)).toMatchObject({ page: 2 }))
   })
 
   it('recusa do servidor devolve a hipótese e avisa', async () => {

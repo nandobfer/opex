@@ -15,9 +15,9 @@ import type { CompareDto, CompareSideDto, CoverageDto, EvidenceDto, GapDto, Obse
 import { filterAssociations, listAssociations } from "./associations"
 import { readBehavior } from "./behavior"
 import { describeOperation, readMeasurements, type Measurements, type TimedRow } from "./history"
-import { listProjects } from "./projects"
+import { discoveryEnvironment, listProjects } from "./projects"
 import { ReleaseHistory } from "./releases"
-import { assertProject, previousWindow, resolveWindow, windowAllowed, type ObservabilityScope, type ReadWindow } from "./scope"
+import { assertProject, hourlyWindow, previousWindow, resolveWindow, scopeRange, windowAllowed, type ObservabilityScope, type ReadWindow } from "./scope"
 import { knownOperations, resolveSelection } from "./selection"
 
 /**
@@ -141,7 +141,7 @@ async function series(context: ReadContext): Promise<ReadResult<SeriesDto>> {
                 layer,
                 points: buckets.map(({ startAt, endAt }, index) => {
                     const stats = statsOf(ofLayer(grouped[index], layer))
-                    return { at: new Date(startAt).toISOString(), count: stats.count, errors: stats.errors, errorRate: stats.errorRate, averageMs: stats.averageMs, p95Ms: stats.p95?.ms ?? null, coverage: coverageOf(segments[index], startAt, endAt, stats.count).state }
+                    return { at: new Date(startAt).toISOString(), count: stats.count, errors: stats.attempts === 0 && stats.unclassified > 0 ? null : stats.errors, errorRate: stats.errorRate, averageMs: stats.averageMs, p95Ms: stats.p95?.ms ?? null, coverage: coverageOf(segments[index], startAt, endAt, stats.count).state }
                 }),
             })),
         },
@@ -188,8 +188,9 @@ async function compare(context: ReadContext): Promise<ReadResult<CompareDto>> {
     const byRelease = input.compareBy === "release"
     const previous = previousWindow(window)
     if (!byRelease && !windowAllowed(scope, previous)) throw new DomainError(403, "O período anterior está fora deste acesso", "OUT_OF_SCOPE")
-    // Com o filtro de tarefa, a versão anterior à entrega também precisa aparecer: aqui ele escolhe só as operações.
-    const { measurements, selection, rows } = await measured(context, byRelease ? window : { from: previous.from, to: window.to }, { ignoreReleases: true })
+    // Entre versões, os lados já são as versões: os filtros escolhem só as operações, senão a versão anterior à entrega sumiria.
+    // Entre períodos, todos os filtros valem nos dois lados, como no resto da tela.
+    const { measurements, selection, rows } = await measured(context, byRelease ? window : { from: previous.from, to: window.to }, { ignoreReleases: byRelease })
     const periodSide = (label: string, side: ReadWindow): Side => ({ dto: { label, from: new Date(side.from).toISOString(), to: new Date(side.to).toISOString(), releaseId: null, coverage: projectCoverage(measurements, side) }, rows: rowsOf(inWindow(rows, side)) })
     const [a, b] = byRelease ? [releaseSide(context, input.a ?? "", rows, measurements), releaseSide(context, input.b ?? "", rows, measurements)] : [periodSide("Período anterior", previous), periodSide("Período escolhido", window)]
     const items = compareOperations(a.rows, b.rows, a.dto.coverage, b.dto.coverage)
@@ -259,16 +260,23 @@ async function evidence(context: ReadContext): Promise<ReadResult<EvidenceDto>> 
 async function associations(context: ReadContext): Promise<ReadResult<ObservabilityData["associations"]>> {
     const { project, environment, window, history, input } = context
     const { items, measured: found, linked } = await listAssociations(project, environment, history)
+    const filtered = await filterAssociations(items, input)
     const changes = history.changes(window.from, window.to)
+    const page = input.page ?? 1
+    const gaps = deliveryGaps(changes)
+    if (changes.length > PAGE_SIZE) gaps.push({ kind: "limit", message: `Mostrando as ${PAGE_SIZE} trocas de versão mais recentes de ${changes.length}. Escolha um período menor para ver as demais.` })
     return {
-        data: { items: await filterAssociations(items, input), changes, operations: found.length, linked },
+        data: { items: filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), total: filtered.length, page, pageSize: PAGE_SIZE, changes: changes.slice(0, PAGE_SIZE), operations: found.length, linked },
         rows: [],
         coverage: { state: "unknown", ratio: null },
         approximate: false,
         sources: [mongodb, ...deliverySource(changes)],
-        gaps: deliveryGaps(changes),
+        gaps,
     }
 }
+
+/** Consultas somadas por hora. As demais leem registros com horário exato. */
+const HOURLY: readonly ObservabilityQuery[] = ["overview", "series", "operations", "compare"]
 
 const READERS = { overview, series, operations, compare, evidence, associations } satisfies { [Q in Exclude<ObservabilityQuery, "projects">]: (context: ReadContext) => Promise<ReadResult<ObservabilityData[Q]>> }
 
@@ -289,12 +297,16 @@ async function read(input: ObservabilityReadInput, scope: ObservabilityScope, no
     await dbConnect()
     const generatedAt = new Date(now).toISOString()
     if (input.query === "projects") {
+        const environment = discoveryEnvironment(scope, input.environment)
+        // Aqui o projeto é só um filtro de acesso: quem lista vê apenas o que a concessão inclui.
+        if (scope.kind === "grant") assertProject(scope, input.project ?? scope.projects[0], environment)
+        if (scope.kind === "grant" || input.period || input.from) resolveWindow(input, scope, now)
         const at = { from: now, to: now }
         return {
-            evidenceId: evidenceId(input, at),
+            evidenceId: evidenceId({ ...input, environment }, at),
             query: input.query,
             project: null,
-            environment: null,
+            environment,
             unit: UNIT,
             window: { from: generatedAt, to: generatedAt, timeZone: OBSERVABILITY_TIMEZONE, resolution: null },
             sample: [],
@@ -303,7 +315,7 @@ async function read(input: ObservabilityReadInput, scope: ObservabilityScope, no
             sources: [mongodb],
             gaps: [],
             generatedAt,
-            data: await listProjects(scope, now),
+            data: await listProjects(scope, environment, now),
         }
     }
     const project = input.project ?? ""
@@ -311,10 +323,11 @@ async function read(input: ObservabilityReadInput, scope: ObservabilityScope, no
     // Primeiro o acesso: quem não pode ler não descobre se o projeto existe.
     assertProject(scope, project, environment)
     if (!TELEMETRY_PROJECTS.some(({ id }) => id === project)) throw new DomainError(404, "Projeto sem métricas mapeadas no Opex", "UNKNOWN_PROJECT")
-    const window = resolveWindow(input, scope, now)
-    const history = await ReleaseHistory.load(project, environment, now)
+    const exact = resolveWindow(input, scope, now)
+    const { window, gaps: left } = HOURLY.includes(input.query) ? hourlyWindow(exact, scope, now) : { window: exact, gaps: [] }
+    const history = await ReleaseHistory.load(project, environment, now, scopeRange(scope, now))
     const result: ReadResult<unknown> = await READERS[input.query]({ input, scope, project, environment, window, now, history })
-    const gaps = [...result.gaps]
+    const gaps = [...left, ...result.gaps]
     if (environment !== "production" && project !== "opex") gaps.push({ kind: "unsupported", message: "Só a produção deste projeto é medida." })
     return {
         evidenceId: evidenceId({ ...input, environment }, window),
@@ -344,7 +357,7 @@ export async function runObservabilityRead<Q extends ObservabilityQuery>(input: 
         timer = setTimeout(() => reject(new DomainError(504, "A consulta demorou demais. Escolha um período menor", "TIMEOUT")), READ_TIMEOUT_MS)
     })
     try {
-        return (await telemetry.measure("observability.read", () => Promise.race([read(input, scope, now), timeout]))) as ObservabilityEnvelope<ObservabilityData[Q]>
+        return (await telemetry.measure(`observability.${input.query}.read` as const, () => Promise.race([read(input, scope, now), timeout]))) as ObservabilityEnvelope<ObservabilityData[Q]>
     } finally {
         clearTimeout(timer)
     }

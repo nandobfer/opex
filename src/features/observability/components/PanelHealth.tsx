@@ -5,6 +5,7 @@ import { PanelMessage } from "@/components/metrics/PanelMessage"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { apiErrorMessage } from "@/lib/api"
+import { QUERY_LABELS } from "../constants"
 import { formatCount, formatErrors, formatMoment, formatMs, formatPercentile } from "../format"
 import { usePanelHealth } from "../hooks/useObservability"
 import type { StatsDto } from "../types"
@@ -15,7 +16,7 @@ const speed = (stats: StatsDto) => (stats.count ? `${formatMs(stats.averageMs)} 
 export function PanelHealth({ project }: { project: string }) {
     const { data, isError, error } = usePanelHealth(project)
     const rows = data && [
-        ["Consultas do painel", speed(data.read)],
+        ...(data.reads.length > 0 ? data.reads.map(({ query, stats }) => [`Consulta: ${QUERY_LABELS[query]}`, speed(stats)]) : [["Consultas do painel", "Sem medições nos últimos 7 dias"]]),
         ["Abrir um detalhe", speed(data.detail)],
         ["Operações com entrega confirmada", `${formatCount(data.association.linked)} de ${formatCount(data.association.operations)}`],
         ["Histórico consolidado até", formatMoment(data.consolidatedUntil)],

@@ -78,8 +78,8 @@ export async function readMeasurements(project: string, environment: Observabili
     const [sdk, hours, live] = await Promise.all([
         project === "opex" ? readSdk(environment, window) : [],
         production && until !== null
-            ? ObservabilityHour.find({ project, environment, startAt: { $gte: new Date(window.from), $lt: new Date(Math.min(window.to, until)) } })
-                  .select({ startAt: 1, endAt: 1, releaseId: 1, coverage: 1, rows: 1 })
+            ? ObservabilityHour.find({ project, environment, hour: { $gte: new Date(window.from), $lt: new Date(Math.min(window.to, until)) } })
+                  .select({ segments: 1 })
                   .maxTimeMS(READ_TIMEOUT_MS)
                   .lean<IObservabilityHour[]>()
             : [],
@@ -90,10 +90,13 @@ export async function readMeasurements(project: string, environment: Observabili
         result.segments.push({ startAt: window.from, endAt: window.to, ratio: null })
         return result
     }
-    const recent = (live?.segments ?? []).filter(({ startAt }) => startAt >= window.from && startAt < window.to)
-    const stored = hours.map(({ startAt, endAt, releaseId, coverage, rows }) => ({ startAt: startAt.getTime(), endAt: endAt.getTime(), releaseId, coverage, rows }))
-    for (const { startAt, endAt, releaseId, coverage, rows } of [...stored, ...recent]) {
+    const stored = hours.flatMap(({ segments }) => segments.map(({ startAt, endAt, ...segment }) => ({ ...segment, startAt: startAt.getTime(), endAt: endAt.getTime() })))
+    // Um trecho que passa do fim do período traria medições de depois dele.
+    const segments = [...stored, ...(live?.segments ?? [])].filter(({ startAt, endAt }) => startAt >= window.from && endAt <= window.to)
+    const missing = new Set<string>()
+    for (const { startAt, endAt, releaseId, coverage, missing: absent, rows } of segments) {
         result.segments.push({ startAt, endAt, ratio: coverage })
+        for (const metric of absent) missing.add(metric)
         for (const row of rows) result.rows.push({ at: startAt, releaseId, row: hydrate(project, row) })
         if (rows.length > 0) result.approximate = true
     }
@@ -102,6 +105,7 @@ export async function readMeasurements(project: string, environment: Observabili
         result.segments.push({ startAt: gap.from.getTime(), endAt: gap.to.getTime(), ratio: 0, expired: true })
         result.gaps.push({ kind: "expired", message: "O Prometheus apagou parte do período antes da consolidação. Confira a rotina em Integrações › Crons." })
     }
+    if (missing.size > 0) result.gaps.push({ kind: "coverage", message: `O alvo respondeu, mas sem ${[...missing].join(", ")} em parte do período: não dá para afirmar que não houve uso.` })
     result.prometheus = { state: live?.error ? (stored.length > 0 ? "partial" : "unavailable") : "ok", message: live?.error ?? null }
     if (live?.error) result.gaps.push({ kind: "source", message: `Sem o trecho mais recente: ${live.error}.` })
     if (live?.skipped) result.gaps.push({ kind: "coverage", message: "A consolidação está atrasada: parte do período recente ainda não aparece. Rode a rotina em Integrações › Crons." })

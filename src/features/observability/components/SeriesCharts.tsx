@@ -6,6 +6,7 @@ import { ChartCard } from "@/components/metrics/charts/ChartCard"
 import { TrendLineChart } from "@/components/metrics/charts/TrendLineChart"
 import { SEMANTIC_COLORS } from "@/components/metrics/charts/palette"
 import { Skeleton } from "@/components/ui/skeleton"
+import { HOUR_MS } from "../constants"
 import { formatCount, formatMs, formatPoint, formatRate } from "../format"
 import { COVERAGE_LABELS } from "../logic/coverage"
 import type { CoverageState, SeriesPointDto } from "../types"
@@ -33,7 +34,15 @@ export const SeriesChartsSkeleton = () => (
     </div>
 )
 
-export function SeriesCharts({ points, resolution }: { points: readonly SeriesPointDto[]; resolution: "hour" | "day" | null }) {
+interface SeriesChartsProps {
+    points: readonly SeriesPointDto[]
+    resolution: "hour" | "day" | null
+    /** Fim do período consultado (ISO). */
+    until: string
+    onRange: (from: string, to: string) => void
+}
+
+export function SeriesCharts({ points, resolution, until, onRange }: SeriesChartsProps) {
     const rows = useMemo(
         () =>
             points.map((point) => {
@@ -42,6 +51,12 @@ export function SeriesCharts({ points, resolution }: { points: readonly SeriesPo
             }),
         [points, resolution],
     )
+    const select = (first: number, last: number) => {
+        if (!points[first] || !points[last]) return
+        // O último ponto vai até o fim da hora: parado em "agora", ele ficaria sem nenhuma hora cheia.
+        const end = points[last + 1]?.at ?? new Date(Math.ceil(Date.parse(until) / HOUR_MS) * HOUR_MS).toISOString()
+        onRange(points[first].at, end)
+    }
     const missing = rows.filter(({ count }) => count === null).length
     const footnote = (payload: readonly { payload?: unknown }[]) => {
         const row = payload[0]?.payload as (typeof rows)[number] | undefined
@@ -49,11 +64,11 @@ export function SeriesCharts({ points, resolution }: { points: readonly SeriesPo
     }
     return (
         <div className={CHART_GRID}>
-            <ChartCard title="Medições e erros" description={resolution === "hour" ? "Por hora" : "Por dia"} footer={missing > 0 ? `${missing} de ${rows.length} pontos sem coleta aparecem vazios.` : undefined}>
-                <BarsChart data={rows} xKey="at" series={COUNT_SERIES} config={config(COUNT_SERIES)} height={CHART_HEIGHT} valueFormatter={formatCount} footer={footnote} ariaLabel="Medições e erros ao longo do período" table={{ columns: table(COUNT_SERIES), rows: rows.map((row) => ({ ...row, count: row.count ?? "—", errors: row.errors ?? "—" })) }} />
+            <ChartCard title="Medições e erros" description={`${resolution === "hour" ? "Por hora" : "Por dia"}. Clique num ponto ou arraste para investigar só aquele intervalo.`} footer={missing > 0 ? `${missing} de ${rows.length} pontos sem coleta aparecem vazios.` : undefined}>
+                <BarsChart data={rows} xKey="at" series={COUNT_SERIES} config={config(COUNT_SERIES)} height={CHART_HEIGHT} valueFormatter={formatCount} footer={footnote} onSelectRange={select} ariaLabel="Medições e erros ao longo do período" table={{ columns: table(COUNT_SERIES), rows: rows.map((row) => ({ ...row, count: row.count ?? "—", errors: row.errors ?? "—" })) }} />
             </ChartCard>
             <ChartCard title="Tempo de resposta" description="Média e p95; o p95 só aparece com 100 medições no ponto">
-                <TrendLineChart data={rows} xKey="at" series={TIME_SERIES} config={config(TIME_SERIES)} height={CHART_HEIGHT} valueFormatter={formatMs} footer={footnote} ariaLabel="Tempo médio e p95 ao longo do período" table={{ columns: table(TIME_SERIES), rows: rows.map((row) => ({ ...row, averageMs: formatMs(row.averageMs), p95Ms: formatMs(row.p95Ms) })) }} />
+                <TrendLineChart data={rows} xKey="at" series={TIME_SERIES} config={config(TIME_SERIES)} height={CHART_HEIGHT} valueFormatter={formatMs} footer={footnote} onSelectRange={select} ariaLabel="Tempo médio e p95 ao longo do período" table={{ columns: table(TIME_SERIES), rows: rows.map((row) => ({ ...row, averageMs: formatMs(row.averageMs), p95Ms: formatMs(row.p95Ms) })) }} />
             </ChartCard>
         </div>
     )

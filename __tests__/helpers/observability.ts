@@ -61,18 +61,23 @@ interface CounterEvent {
 
 const API_LIMITS = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]
 
-/** Contadores como eventos no tempo: o aumento de uma janela é a soma dos eventos dentro dela. */
+/**
+ * Contadores como eventos no tempo: o aumento de uma janela é a soma dos eventos dentro dela. Como na fonte real, a série
+ * existe com aumento zero nas horas sem uso; some só quando o alvo não responde ou deixa de expor a métrica (`absent`).
+ */
 class FakePrometheus {
   events: CounterEvent[] = []
   /** Períodos em que o alvo não respondeu à coleta. */
   down: { from: number; to: number }[] = []
+  /** Métricas que o alvo deixou de expor, mesmo respondendo. */
+  absent: string[] = []
   oldest: number | null = null
   failure: Error | null = null
   targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null as string | null }]
   windows: { metric: string; startAt: number; endAt: number }[] = []
 
   reset(): void {
-    Object.assign(this, { events: [], down: [], oldest: null, failure: null, windows: [] })
+    Object.assign(this, { events: [], down: [], absent: [], oldest: null, failure: null, windows: [] })
     this.targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null }]
   }
 
@@ -106,12 +111,13 @@ class FakePrometheus {
           this.windows.push({ metric, startAt: windows.startAt, endAt: windows.endAt })
           return this.ends(windows).flatMap(({ from, to }) => {
             const found = new Map<string, PrometheusSample>()
+            if (this.absent.includes(metric) || this.down.some((item) => item.from <= from && item.to >= to)) return []
             for (const event of this.events) {
-              if (event.project !== scope.project || event.metric !== metric || event.at < from || event.at >= to) continue
+              if (event.project !== scope.project || event.metric !== metric) continue
               const labels = Object.fromEntries(by.map((label) => [label, event.labels[label] ?? '']))
               const key = JSON.stringify(labels)
               const sample = found.get(key) ?? { labels, endAt: to, value: 0 }
-              sample.value += event.value
+              if (event.at >= from && event.at < to) sample.value += event.value
               found.set(key, sample)
             }
             return [...found.values()]

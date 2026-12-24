@@ -30,6 +30,7 @@ export function ProjectPage({ project, name }: { project: string; name: string }
     // Outro filtro ou outra aba começa da primeira página.
     const restart = (change: Partial<PageState>) => patch({ pagina: "1", ...change })
     const filters = toReadFilters(project, state)
+    const range = (de: string, ate: string) => restart({ de, ate })
     const Tab = TABS[state.aba]
 
     return (
@@ -46,9 +47,9 @@ export function ProjectPage({ project, name }: { project: string; name: string }
                 onTabChange={(aba) => restart({ aba: aba as ObservabilityTab })}
                 filters={<ProjectFiltersBar filters={state} options={options} onChange={restart} onClear={() => restart(DEFAULT_PROJECT_FILTERS)} />}
             >
-                <Tab project={project} environment={state.ambiente} filters={filters} filtering={hasFilters(state)} view={state} onView={patch} options={options} onOpen={open} />
+                <Tab project={project} environment={state.ambiente} filters={filters} filtering={hasFilters(state)} view={state} onView={patch} options={options} onOpen={open} onRange={range} />
             </AgentPageFrame>
-            <OperationDetailDialog project={project} operation={operation} filters={filters} options={options} onClose={close} />
+            <OperationDetailDialog project={project} operation={operation} filters={filters} options={options} onRange={range} onClose={close} />
         </>
     )
 }

@@ -38,10 +38,12 @@ Prometheus sem mapa aparece na lista de projetos, sem página.
 4. Fecha as horas pendentes, 5 min depois do fim de cada uma, e refaz as 2 últimas.
 5. Compara no GitHub os commits de cada troca de versão. Uma falha é repetida depois, com espera crescente.
 
-- Uma hora com deploy é dividida no instante da troca, um documento por versão.
-- O `_id` é `projeto|ambiente|início`. Rodar de novo, ou em duas instâncias, substitui e nunca soma.
-- `coverage` é a fração de coletas recebidas. Hora sem coleta é gravada com zero. Se o Prometheus for recriado, uma hora vazia
-  não substitui a que já tinha dados.
+- Uma hora é um documento só. Com deploy no meio, ela tem um trecho por versão (`segments`), divididos no instante da troca.
+- O `_id` é `projeto|ambiente|hora`. Rodar de novo, ou em duas instâncias, substitui e nunca soma. Como os trechos são trocados
+  juntos, quem lê durante a gravação vê a divisão antiga ou a nova, nunca as duas.
+- `coverage` é a fração de coletas recebidas, descontadas as métricas esperadas que não apareceram (`missing`). Contador exposto
+  e parado volta com aumento zero, e isso comprova a falta de uso; sem série nenhuma, é falta de coleta.
+- Hora sem coleta é gravada com zero. Se o Prometheus for recriado, uma hora vazia não substitui a que já tinha dados.
 - O que o Prometheus apagou antes da consolidação vira lacuna em `observability_state.gaps`.
 - Na prévia o agendador não roda (ver `deployment.md`): ela mostra o histórico gravado pela produção.
 
@@ -51,6 +53,11 @@ o total não muda quando uma hora é fechada.
 ## Números
 
 - **Taxa de erro** = erros ÷ (concluídas + erros). Canceladas ficam à parte. A tela mostra sempre a base ("3 de 120").
+- **Sem resultado** (`unclassified`): o projeto conta o uso, mas não diz se deu certo. Entra no total e fica fora da taxa. Com
+  tudo assim, a tela mostra "sem resultado informado", nunca 0%. Vale para contador sem `outcome` nem `outcomeLabel` em
+  `PROJECT_METRICS` e para operação cuja série de falhas não apareceu.
+- **Os totais são por hora cheia.** A hora cortada pelo fim do período fica de fora e vira lacuna; a corrente entra quando o
+  período vai até agora. Sem nenhuma hora cheia, `RANGE_TOO_SHORT`. As ocorrências têm horário exato e usam o período exato.
 - **p50 e p95** saem das faixas somadas do histograma, nunca da média de percentis. Exigem 20 e 100 medições e aparecem como
   faixa ("até 250 ms", "acima de 10 s"). Sem histograma, ou com faixas diferentes no período, só a média.
 - `increase` do Prometheus é aproximado: a resposta traz `approximate`.
@@ -67,7 +74,8 @@ o total não muda quando uma hora é fechada.
 **Comparação** (`logic/compare.ts`): valores dos dois lados, diferença e intervalo de confiança da taxa de erro. O veredito é
 "Piorou", "Melhorou" ou "Inconclusivo", nunca "estável". Com menos de 30 medições em um lado é sempre inconclusivo. Avisa também
 volumes mais de 5 vezes diferentes, cobertura abaixo de 90% e amostragens diferentes. Entre versões, cada lado usa só o tempo em
-que ela esteve no ar no período.
+que ela esteve no ar no período, e os filtros de versão, tarefa e épico escolhem só as operações. Entre períodos, todos os filtros
+valem nos dois lados.
 
 ## Versões, entregas e vínculos
 
@@ -88,7 +96,8 @@ Consultas: `projects`, `overview`, `series`, `operations`, `compare`, `evidence`
 `observabilityReadSchema`: não há PromQL, nome de métrica nem consulta livre.
 
 A resposta traz id da evidência (`obs_…`, igual para a mesma pergunta e janela em qualquer porta), unidade, janela com fuso,
-amostra e amostragem por camada, cobertura, situação das fontes e lacunas (`gaps`).
+amostra e amostragem por camada, cobertura, situação das fontes e lacunas (`gaps`). `evidence` e `associations` devolvem uma
+página por vez (`page`, com `total` e `pageSize`); cada associação traz as 10 decisões mais recentes.
 
 | Quem | Escopo | Período máximo |
 |---|---|---|
@@ -96,8 +105,15 @@ amostra e amostragem por camada, cobertura, situação das fontes e lacunas (`ga
 | Agente Opex e Maddox do dono | `agent`, ferramenta `read_observability` | 90 dias |
 | Sessão do OpenCode no host | `grant`, pelo MCP | 90 dias, dentro da concessão |
 
-O escopo é montado no servidor e nunca vem da entrada. Outros limites: 400 pontos, 100 operações, 50 ocorrências por página, 10 s
-por consulta e 2 consultas simultâneas ao Prometheus.
+O escopo é montado no servidor e nunca vem da entrada. Outros limites: 400 pontos, 100 operações, 50 itens por página, 50 trocas
+de versão, 10 s por consulta e 2 consultas simultâneas ao Prometheus.
+
+Numa concessão:
+
+- Os limites do período são exatos. O pedido é conferido antes de qualquer arredondamento, e nos totais por hora a que começa
+  antes do acesso fica de fora.
+- `projects` também segue o ambiente e o período: a versão mostrada é a que esteve no ar dentro dele, e uma verificação de fora
+  aparece como "não verificado". Sem `environment`, vale a produção ou, se o acesso não a inclui, o primeiro ambiente dele.
 
 **MCP** (`POST /api/observability/mcp`, fora da guarda de sessão): exige `Authorization: Bearer obs_<id>.<segredo>`.
 `issueObservabilityGrant` cria a concessão com projetos, ambientes, período e validade (até 24 h) e devolve o segredo uma única
@@ -115,7 +131,8 @@ não há quem emita concessões: isso é do Agente Prognóstico (E06 do épico O
 
 ## O painel não se mede
 
-`observability.read` e `observability.detail.open` ficam fora dos totais do Opex e aparecem em "Saúde do painel".
+Cada tipo de consulta tem a própria operação (`observability.<consulta>.read`), para uma lenta não sumir na média das leves. Elas e
+`observability.detail.open` ficam fora dos totais do Opex e aparecem em "Saúde do painel", uma linha por tipo.
 `/api/observability/*` não entra em `opex_api_*` nem nas ocorrências, e a página não vai ao Umami. Os filtros usam rota própria
 porque `GET /api/tasks` contaria como `tasks.list.read`.
 
@@ -123,6 +140,10 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 
 - `/observabilidade` (Configurações › Observabilidade): projetos, com Prometheus, Umami, instrumentação e coleta em separado.
 - `/observabilidade/[projeto]`: Visão geral, Operações, Comparar, Evidências e Associações. Filtros e aba ficam na URL.
+- **Período** (`PeriodFilter`): até agora (`?periodo=`) ou um intervalo (`?de=&ate=`, ISO), que vale em todas as abas e no
+  detalhe. Clicar num ponto do gráfico, ou arrastar sobre ele, preenche o intervalo e mantém os outros filtros; escolher um período pronto o desfaz.
+  Os campos usam o fuso das medições, e não o do navegador. O gesto é o `onSelectRange` dos gráficos compartilhados
+  (`src/components/metrics/charts/use-range-selection.tsx`).
 - **Detalhe da operação**: painel sobre a página (`?detalhe=`), com entrada própria no histórico; o Voltar do navegador o fecha.
 - **Tarefa do dono**: aba "Observabilidade", passada por `extraTabs` do `TaskDetailTabs`. O portal usa as mesmas abas sem ela.
   Aberta pelo painel, a tarefa mostra "Voltar à observabilidade" (`?voltar=`, só endereços do painel: `safeReturnPath`).
@@ -146,7 +167,7 @@ Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" 
 
 | Coleção | Conteúdo | Retenção |
 |---|---|---|
-| `observability_hours` | Horas fechadas do Prometheus, por versão | 400 dias |
+| `observability_hours` | Horas fechadas do Prometheus, com um trecho por versão | 400 dias |
 | `observability_releases` | Versões e quando entraram no ar | 400 dias |
 | `observability_diffs` | Commits de cada troca de versão | 400 dias |
 | `observability_operations` | Primeira e última medição de cada operação | 400 dias depois da última |
@@ -161,11 +182,13 @@ Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" 
   resultado; Fomia e Engramind não têm histograma.
 - O histórico começa com o que o Prometheus ainda guardava na primeira execução da rotina.
 - Projeto sem deploy registrado nos Ambientes aparece sem versões.
-- Mudar o nome de uma métrica no projeto exige atualizar `PROJECT_METRICS`; até lá as operações dela somem do painel.
+- Mudar o nome de uma métrica no projeto exige atualizar `PROJECT_METRICS`; até lá o período dela aparece sem coleta, com o nome
+  da métrica que falta.
+- Um contador que só passa a existir no primeiro uso também aparece como falta de coleta até lá: não há como distinguir os casos.
 
 ## Testes
 
 `__tests__/features/observability/`: `logic` (regras puras), `consolidation` (rotina, versões e entregas), `contract` (leitura,
-vínculos, ocorrências, concessões e MCP) e `screen` (telas com os hooks reais). `__tests__/helpers/observability.ts` simula o
+vínculos, ocorrências, concessões e MCP), `screen` (telas com os hooks reais) e `series-charts` (escolha do intervalo no gráfico). `__tests__/helpers/observability.ts` simula o
 Prometheus por eventos no tempo: os totais saem da mesma conta da fonte real. A captura nas rotas fica em
 `__tests__/lib/telemetry/metrics.test.ts`, e os leitores do Prometheus e do Umami são testados na lib.

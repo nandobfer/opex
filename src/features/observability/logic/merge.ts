@@ -45,12 +45,14 @@ export function statsOf(rows: readonly Counters[]): StatsDto {
     const total = sumCounters(rows)
     const errorCount = sum(Object.values(total.errors))
     const attempts = total.ok + errorCount
+    const unclassified = Math.round(total.count - attempts - total.cancelled)
     return {
         count: Math.round(total.count),
         estimated: Math.round(total.estimated),
         ok: Math.round(total.ok),
         errors: Math.round(errorCount),
         cancelled: Math.round(total.cancelled),
+        unclassified: Math.max(0, unclassified),
         attempts: Math.round(attempts),
         errorRate: Math.round(attempts) > 0 ? Math.min(1, errorCount / attempts) : null,
         errorTypes: Object.entries(total.errors)

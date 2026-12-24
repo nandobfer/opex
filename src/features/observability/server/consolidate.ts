@@ -44,22 +44,28 @@ async function saveHours(project: string, collected: readonly CollectedSegment[]
     const segments = collected.filter(({ startAt }) => !kept.has(floorHour(startAt)))
     if (segments.length === 0) return
     const hours = [...new Set(segments.map(({ startAt }) => floorHour(startAt)))]
-    const documents = segments.map(({ startAt, endAt, releaseId, coverage, rows }) => ({
-        _id: `${project}|production|${new Date(startAt).toISOString()}`,
-        project,
-        environment: "production" as const,
-        hour: new Date(floorHour(startAt)),
-        startAt: new Date(startAt),
-        endAt: new Date(endAt),
-        releaseId,
-        coverage,
-        rows,
-        computedAt: now,
-        expiresAt: new Date(startAt + HISTORY_RETENTION_DAYS * DAY_MS),
-    }))
-    await ObservabilityHour.bulkWrite(documents.map(({ _id, ...document }) => ({ replaceOne: { filter: { _id }, replacement: document, upsert: true } })), { ordered: false })
-    // Uma divisão diferente da anterior deixaria trechos sobrepostos.
-    await ObservabilityHour.deleteMany({ project, environment: "production", hour: { $in: hours.map((hour) => new Date(hour)) }, _id: { $nin: documents.map(({ _id }) => _id) } })
+    // Uma hora, um documento: quem lê durante a gravação vê a divisão antiga inteira ou a nova inteira, nunca as duas.
+    await ObservabilityHour.bulkWrite(
+        hours.map((hour) => {
+            const own = segments.filter(({ startAt }) => floorHour(startAt) === hour)
+            return {
+                replaceOne: {
+                    filter: { _id: `${project}|production|${new Date(hour).toISOString()}` },
+                    replacement: {
+                        project,
+                        environment: "production" as const,
+                        hour: new Date(hour),
+                        coverage: Math.max(...own.map(({ coverage }) => coverage)),
+                        segments: own.map(({ startAt, endAt, ...segment }) => ({ ...segment, startAt: new Date(startAt), endAt: new Date(endAt) })),
+                        computedAt: now,
+                        expiresAt: new Date(hour + HISTORY_RETENTION_DAYS * DAY_MS),
+                    },
+                    upsert: true,
+                },
+            }
+        }),
+        { ordered: false },
+    )
 }
 
 interface SeenOperation {

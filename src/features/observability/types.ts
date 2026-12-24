@@ -36,6 +36,8 @@ export interface StatsDto {
     ok: number
     errors: number
     cancelled: number
+    /** Medições sem resultado informado pelo projeto: contam no uso e ficam fora da taxa. */
+    unclassified: number
     /** Concluídas + erros: o denominador da taxa. */
     attempts: number
     /** 0 a 1; `null` sem denominador. */
@@ -152,7 +154,8 @@ export interface SeriesPointDto {
     /** Início do ponto. */
     at: string
     count: number
-    errors: number
+    /** `null` = o projeto não informa o resultado. */
+    errors: number | null
     errorRate: number | null
     averageMs: number | null
     p95Ms: number | null
@@ -261,11 +264,17 @@ export interface AssociationDto {
     reason: string | null
     releases: { id: string; label: string }[]
     since: string | null
+    /** Decisões mais recentes, da mais antiga para a mais nova. */
     history: LinkHistoryDto[]
 }
 
 export interface AssociationsDto {
+    /** Só a página pedida. */
     items: AssociationDto[]
+    total: number
+    page: number
+    pageSize: number
+    /** Das mais recentes para as antigas, até o limite de uma página. */
     changes: ReleaseChangeDto[]
     /** Operações medidas no projeto e quantas têm entrega confirmada. */
     operations: number
@@ -293,7 +302,8 @@ export interface ObservabilityOptionsDto {
 }
 
 export interface PanelHealthDto {
-    read: StatsDto
+    /** Uma linha por tipo de consulta já usado: as pesadas não se escondem atrás das leves. */
+    reads: { query: ObservabilityQuery; stats: StatsDto }[]
     detail: StatsDto
     association: { operations: number; linked: number }
     lastRunAt: string | null

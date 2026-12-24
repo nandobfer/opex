@@ -12,7 +12,7 @@ export type MetricOutcome = "ok" | "cancelled" | "client" | "server" | "failure"
 
 interface CounterDef {
     metric: string
-    /** Label com o resultado. Sem ela, tudo conta como `outcome`. */
+    /** Label com o resultado. Sem ela, tudo conta como `outcome`; sem os dois, o projeto não informa o resultado e não há taxa. */
     outcomeLabel?: string
     outcomes?: Readonly<Record<string, MetricOutcome>>
     outcome?: MetricOutcome
@@ -26,7 +26,7 @@ export interface MetricGroup {
     operationLabel?: string
     single?: string
     total: CounterDef
-    /** Falhas contadas à parte e já incluídas no total. */
+    /** Falhas contadas à parte e já incluídas no total. Sem a série de falhas de uma operação, o resultado dela é desconhecido. */
     failures?: CounterDef
     /** Nome-base do histograma, com `_bucket` e `_sum`. */
     histogram?: string
@@ -81,7 +81,7 @@ export const PROJECT_METRICS: Readonly<Record<string, readonly MetricGroup[]>> =
             },
         },
     ],
-    grimfight: [{ id: "http", layer: "request", single: "all", total: { metric: "grimfight_nginx_http_requests_total", outcome: "ok" }, operations: { all: ["site", "Requisições ao servidor (sem resultado)"] } }],
+    grimfight: [{ id: "http", layer: "request", single: "all", total: { metric: "grimfight_nginx_http_requests_total" }, operations: { all: ["site", "Requisições ao servidor (sem resultado)"] } }],
     monnalisa: [
         {
             id: "http",

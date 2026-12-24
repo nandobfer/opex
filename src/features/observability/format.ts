@@ -21,8 +21,11 @@ export function formatRate(value: number | null): string {
     return `${decimal(value * 100)}%`
 }
 
+/** O projeto não informa o resultado: não se sabe se houve erro. */
+export const withoutOutcome = ({ attempts, unclassified }: Pick<StatsDto, "attempts" | "unclassified">) => attempts === 0 && unclassified > 0
+
 /** "3 de 120": a taxa nunca aparece sem a base. */
-export const formatErrors = ({ errors, attempts }: Pick<StatsDto, "errors" | "attempts">) => `${formatCount(errors)} de ${formatCount(attempts)}`
+export const formatErrors = (stats: Pick<StatsDto, "errors" | "attempts" | "unclassified">) => (withoutOutcome(stats) ? "sem resultado informado" : `${formatCount(stats.errors)} de ${formatCount(stats.attempts)}`)
 
 /** O histograma só diz a faixa em que o percentil caiu. */
 export const formatPercentile = (value: PercentileDto | null) => (value ? `${value.above ? "acima de" : "até"} ${formatMs(value.ms)}` : EMPTY)
@@ -43,3 +46,12 @@ const precise = formatter({ day: "2-digit", month: "2-digit", hour: "2-digit", m
 export const formatPoint = (iso: string, resolution: "hour" | "day" | null) => (resolution === "hour" ? `${hourPoint.format(new Date(iso)).replace(", ", " ")}h` : dayPoint.format(new Date(iso)))
 export const formatMoment = (iso: string | null) => (iso ? moment.format(new Date(iso)).replace(", ", " ") : EMPTY)
 export const formatPreciseMoment = (iso: string) => precise.format(new Date(iso)).replace(", ", " ")
+
+const inputMoment = new Intl.DateTimeFormat("sv-SE", { timeZone: OBSERVABILITY_TIMEZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+/** Valor de `<input type="datetime-local">` no fuso das medições, e a volta. */
+export const toInputMoment = (at: string | number) => inputMoment.format(new Date(at)).replace(" ", "T")
+export function fromInputMoment(value: string): string | null {
+    const guess = Date.parse(`${value}:00Z`)
+    if (Number.isNaN(guess)) return null
+    return new Date(guess + guess - Date.parse(`${toInputMoment(guess)}:00Z`)).toISOString()
+}

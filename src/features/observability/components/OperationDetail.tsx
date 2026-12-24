@@ -38,17 +38,19 @@ interface OperationDetailProps {
     project: string
     operation: string
     filters: ReadFilters
+    onRange: (from: string, to: string) => void
 }
 
-function DetailBody({ project, operation, filters }: OperationDetailProps) {
+function DetailBody({ project, operation, filters, onRange }: OperationDetailProps) {
     const scoped: ReadFilters = { ...filters, features: undefined, operations: [operation] }
     const stats = useObservabilityRead("operations", scoped)
     const series = useObservabilityRead("series", scoped)
     const evidence = useObservabilityRead("evidence", scoped)
     // Todas as entregas da operação, mesmo com um filtro de tarefa ativo.
-    const associations = useObservabilityRead("associations", { project, environment: filters.environment, period: filters.period, operations: [operation] })
+    const associations = useObservabilityRead("associations", { project, environment: filters.environment, period: filters.period, from: filters.from, to: filters.to, operations: [operation] })
     useDetailTelemetry(stats.status, stats.error)
     const links = associations.data?.data.items ?? []
+    const linkTotal = associations.data?.data.total ?? 0
     const occurrences = evidence.data?.data.items.slice(0, EVIDENCE_PREVIEW) ?? []
     const failed = [series, evidence, associations].some(({ isError, data }) => isError && !data)
 
@@ -66,12 +68,19 @@ function DetailBody({ project, operation, filters }: OperationDetailProps) {
             {({ items: [item] }) => (
                 <>
                     {item ? <StatsKpis stats={item} /> : <EmptyState icon={SearchX} title="Sem medições nestes filtros" description="A operação existe, mas não foi medida neste período, versão ou entrega." />}
-                    {item && (series.data ? <SeriesCharts points={series.data.data.layers.find(({ layer }) => layer === item.layer)?.points ?? []} resolution={series.data.window.resolution} /> : !series.isError && <SeriesChartsSkeleton />)}
+                    {item && (series.data ? <SeriesCharts points={series.data.data.layers.find(({ layer }) => layer === item.layer)?.points ?? []} resolution={series.data.window.resolution} until={series.data.window.to} onRange={onRange} /> : !series.isError && <SeriesChartsSkeleton />)}
                     {failed && <p className="text-xs text-muted-foreground">Parte do detalhe não carregou. Feche e abra de novo para tentar outra vez.</p>}
                     <section className="space-y-1">
                         <h3 className="text-sm font-semibold">Entregas</h3>
                         {links.length > 0 ? (
-                            <AssociationList project={project} items={links} title={({ task }) => <DeliveryLink code={task.code} title={task.title} />} />
+                            <>
+                                <AssociationList project={project} items={links} title={({ task }) => <DeliveryLink code={task.code} title={task.title} />} />
+                                {linkTotal > links.length && (
+                                    <p className="text-xs text-muted-foreground">
+                                        Mostrando {links.length} de {linkTotal}. As demais estão na aba Associações, com o filtro desta operação.
+                                    </p>
+                                )}
+                            </>
                         ) : associations.isPending ? (
                             <Skeleton className="h-16 w-full" />
                         ) : (

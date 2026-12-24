@@ -34,7 +34,9 @@ const minus = (b: number | null, a: number | null) => (a === null || b === null 
 function alertsOf(a: StatsDto, b: StatsDto, coverageA: CoverageDto, coverageB: CoverageDto): string[] {
     const alerts: string[] = []
     const smallest = Math.min(a.attempts, b.attempts)
-    if (smallest === 0) alerts.push("Um dos lados não tem medições: não há o que comparar.")
+    if (a.unclassified + b.unclassified > 0) alerts.push("Parte das medições não informa o resultado: a taxa de erro não as considera.")
+    if (Math.min(a.count, b.count) > 0 && smallest === 0) alerts.push("Um dos lados não tem resultado medido: não dá para comparar os erros.")
+    else if (smallest === 0) alerts.push("Um dos lados não tem medições: não há o que comparar.")
     else if (smallest < MIN_SAMPLE_COMPARE) alerts.push(`Poucas medições: um dos lados tem ${smallest} (o mínimo é ${MIN_SAMPLE_COMPARE}).`)
     const largest = Math.max(a.attempts, b.attempts)
     if (smallest > 0 && largest > smallest * MAX_VOLUME_RATIO) alerts.push(`Volumes muito diferentes: ${a.attempts} e ${b.attempts}.`)

@@ -2,6 +2,7 @@ import { TELEMETRY_PROJECTS } from "@/features/telemetry/constants"
 import { DomainError } from "@/lib/api/route"
 import { dbConnect } from "@/lib/db"
 import { ObservabilityState, OperationLink, type IObservabilityState } from "@/lib/db/models/Observability"
+import { OBSERVABILITY_QUERIES } from "../constants"
 import { statsOf } from "../logic/merge"
 import type { PanelHealthDto } from "../types"
 import { readMeasurements } from "./history"
@@ -21,7 +22,7 @@ export async function getPanelHealth(project: string, now = Date.now()): Promise
     const stats = (operation: string) => statsOf(panel.filter(({ row }) => row.operation === operation).map(({ row }) => row))
     const linked = new Set(confirmed)
     return {
-        read: stats("observability.read"),
+        reads: OBSERVABILITY_QUERIES.map((query) => ({ query, stats: stats(`observability.${query}.read`) })).filter((item) => item.stats.count > 0),
         detail: stats("observability.detail.open"),
         association: { operations: measured.length, linked: measured.filter(({ operation }) => linked.has(operation)).length },
         lastRunAt: state?.lastRunAt?.toISOString() ?? null,

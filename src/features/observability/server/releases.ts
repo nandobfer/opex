@@ -10,6 +10,7 @@ import { TelemetryRelease, type ITelemetryRelease } from "@/lib/db/models/Teleme
 import { DAY_MS, HISTORY_RETENTION_DAYS, type ObservabilityEnvironment } from "../constants"
 import { commitPair, releaseName, releaseSpans, sameCommit, spansWithCommit, type CommitDiff, type ReleaseSpan } from "../logic/releases"
 import type { DeliveriesState, DeliveryDto, ReleaseChangeDto, ReleaseDto } from "../types"
+import type { ReadWindow } from "./scope"
 
 const expiry = (from: number) => new Date(from + HISTORY_RETENTION_DAYS * DAY_MS)
 const COMMIT_LENGTH = 12
@@ -188,34 +189,43 @@ export class ReleaseHistory {
         private readonly diffs: ReadonlyMap<string, IObservabilityDiff>,
         private readonly deliveries: readonly MergedDelivery[],
         private readonly tasks: ReadonlyMap<string, TaskRef>,
+        /** Período do acesso: as versões de fora dele não são devolvidas. */
+        private readonly range: ReadWindow | null = null,
     ) {}
 
-    static async load(project: string, environment: ObservabilityEnvironment, now = Date.now()): Promise<ReleaseHistory> {
+    static async load(project: string, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseHistory> {
         const releases = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
         const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
         const repository = TELEMETRY_PROJECTS.find(({ id }) => id === project)?.repository
         // Só a produção tem trocas conferidas: a prévia roda código que ainda não foi mergeado.
         const [diffs, deliveries] = await Promise.all([environment === "production" ? ObservabilityDiff.find({ project }).lean<IObservabilityDiff[]>() : [], repository && spans.length > 0 ? mergedDeliveries(repository) : []])
         const known = new Map(diffs.map((diff) => [diff._id.slice(project.length + 1), diff]))
-        return new ReleaseHistory(releases, spans, known, deliveries, await taskRefs(deliveries.map(({ taskId }) => taskId)))
+        return new ReleaseHistory(releases, spans, known, deliveries, await taskRefs(deliveries.map(({ taskId }) => taskId)), range)
     }
 
-    /** Só a versão no ar, sem as entregas. */
-    static async current(project: string, now = Date.now()): Promise<ReleaseDto | null> {
-        const releases = await ObservabilityRelease.find({ project, environment: "production" }).lean<IObservabilityRelease[]>()
+    private inRange({ startAt, endAt }: ReleaseSpan): boolean {
+        return !this.range || (endAt > this.range.from && startAt < this.range.to)
+    }
+
+    /** Só a versão no ar (no fim do período, quando o acesso tem um), sem as entregas. */
+    static async current(project: string, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseDto | null> {
+        const releases = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
         const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
-        return new ReleaseHistory(releases, spans, new Map(), [], new Map()).current
+        return new ReleaseHistory(releases, spans, new Map(), [], new Map(), range).current
     }
 
     get list(): ReleaseDto[] {
-        const current = this.spans.at(-1)?.id
+        const spans = this.spans.filter((span) => this.inRange(span))
+        const current = spans.at(-1)?.id
+        const { from, to } = this.range ?? { from: -Infinity, to: Infinity }
         return this.releases
+            .filter(({ releaseId }) => !this.range || spans.some(({ id }) => id === releaseId))
             .map((release) => ({
                 id: release.releaseId,
                 label: releaseName({ version: release.version, commit: release.commit, id: release.releaseId }),
                 version: release.version,
                 commit: release.commit,
-                startedAt: [...release.starts].map((at) => new Date(at).toISOString()).sort(),
+                startedAt: release.starts.map((at) => new Date(at)).filter((at) => at.getTime() >= from && at.getTime() < to).map((at) => at.toISOString()).sort(),
                 current: release.releaseId === current,
             }))
             .sort((a, b) => (b.startedAt.at(-1) ?? "").localeCompare(a.startedAt.at(-1) ?? ""))
@@ -271,7 +281,7 @@ export class ReleaseHistory {
     brought(): { taskId: string; releaseId: string }[] {
         return this.spans.flatMap((span, index) => {
             const { diff } = this.diffOf(index)
-            return index > 0 && diff?.state === "ok" ? this.resolve(diff.added).map(({ taskId }) => ({ taskId, releaseId: span.id })) : []
+            return index > 0 && this.inRange(span) && diff?.state === "ok" ? this.resolve(diff.added).map(({ taskId }) => ({ taskId, releaseId: span.id })) : []
         })
     }
 
@@ -281,7 +291,7 @@ export class ReleaseHistory {
         const truncated = [...this.diffs.values()].some((diff) => diff.truncated)
         const own = this.deliveries.filter((item) => item.taskId === taskId)
         const found = own.map(({ sha }) => spansWithCommit(this.spans, diffs, sha))
-        const spans = found.flatMap((item) => item.spans)
+        const spans = found.flatMap((item) => item.spans).filter((span) => this.inRange(span))
         const startedAt = new Map<string, string>()
         for (const span of [...spans].sort((a, b) => b.startAt - a.startAt)) startedAt.set(span.id, new Date(span.startAt).toISOString())
         const unchecked = own.length === 0 || found.some((item) => item.unchecked) || (spans.length === 0 && truncated)
