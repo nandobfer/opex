@@ -234,3 +234,22 @@ export function savedPositions(positions: Readonly<Record<string, Point>>, items
         return real ? [[real, position]] : []
     }))
 }
+
+/**
+ * Volta à edição depois de um envio que parou no meio: o que já foi gravado sai do rascunho (repetir duplicaria a tarefa) e
+ * as referências às tarefas criadas passam a usar o id real.
+ */
+export function rebaseDraft(draft: GraphDraft, items: readonly { key: string; status: string; taskId: string | null }[], revision: string): GraphDraft {
+    const saved = new Map(items.flatMap((item) => (item.status === "done" && item.taskId && item.key.startsWith("child:") ? [[item.key.slice("child:".length), taskKey(item.taskId)] as const] : [])))
+    const real = (key: string) => (isDraftNode(key) ? (saved.get(key.slice(DRAFT_PREFIX.length)) ?? key) : key)
+    const savedKeys = new Set(saved.values())
+    const operations = activeOperations(draft).flatMap((operation): DraftOperation[] => {
+        if (operation.type === "create") return saved.has(operation.id) ? [] : [{ ...operation, after: operation.after && real(operation.after) }]
+        if (operation.type === "link") return savedKeys.has(taskKey(operation.taskId)) ? [] : [{ ...operation, after: operation.after && real(operation.after) }]
+        if (operation.type === "move") return [{ ...operation, key: real(operation.key) }]
+        const [source, target] = [real(operation.source), real(operation.target)]
+        // A tarefa gravada já nasceu com os pré-requisitos dela.
+        return operation.type === "connect" && savedKeys.has(target) ? [] : [{ ...operation, source, target }]
+    })
+    return { revision, operations, cursor: operations.length, operationKey: null }
+}

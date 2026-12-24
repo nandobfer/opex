@@ -138,7 +138,7 @@ function FarContent({ node, state }: { node: GraphNodeDto; state: DeliveryState 
 }
 
 function DeliveryNodeView({ id, data }: NodeProps<CardNode>) {
-    const { store, runAction } = useGraphUi()
+    const { store, runAction, readOnly } = useGraphUi()
     const level = useInteraction(store, (current) => current.get().level)
     const editing = useInteraction(store, (current) => current.get().editing)
     const { node, rank } = data
@@ -178,7 +178,7 @@ function DeliveryNodeView({ id, data }: NodeProps<CardNode>) {
                                     `Falta${node.blockers.length === 1 ? "" : "m"} ${node.blockers.length}`
                                 ) : null}
                             </span>
-                            {action && !editing && (
+                            {action && !editing && !readOnly && (
                                 <button
                                     type="button"
                                     tabIndex={-1}

@@ -71,6 +71,8 @@ export function createGraphStore(initial: Partial<GraphInteraction> = {}): Graph
 export interface GraphUi {
     store: GraphStore
     reducedMotion: boolean
+    /** Amostra: o cartão não oferece ação. */
+    readOnly: boolean
     runAction: (key: string, action: GraphActionId) => void
     /** Coordenadas da janela. */
     openMenu: (key: string, point: { x: number; y: number }) => void
