@@ -43,8 +43,8 @@ const buildsOf = (ranges: readonly ReleaseRange[]) => [...new Set(ranges.flatMap
 
 /**
  * Versões consultadas no Umami. A `tag` leva o build inteiro, então vale qualquer aba com medições no período, por mais antiga
- * que seja. As vagas são, nesta ordem: do build no ar, dos que estiveram no ar no período (primeiro os que têm evento a
- * conferir), das abas antigas com evento a conferir, da mais recente para a mais antiga, e dos builds recentes.
+ * que seja. As vagas são, nesta ordem: do build no ar, dos builds com evento a conferir (primeiro os que estiveram no ar no
+ * período, depois as abas antigas, da medição mais nova para a mais velha) e dos outros, do mais recente para o mais antigo.
  */
 async function umamiBuilds(ranges: readonly ReleaseRange[], endAt: number): Promise<string[]> {
     const measured = await TelemetryRollup.find({ environment: "production", kind: "operation", operation: { $in: eventOperations }, outcome: "ok", hour: { $gt: new Date(diagnosticsStart(endAt)) } })
@@ -54,7 +54,7 @@ async function umamiBuilds(ranges: readonly ReleaseRange[], endAt: number): Prom
     const withEvent = measured.flatMap(({ buildId }) => buildId ?? [])
     const newestFirst = [...ranges].reverse()
     const published = newestFirst.map(({ buildId }) => buildId)
-    return [...new Set([...published.slice(0, 1), ...published.filter((buildId) => withEvent.includes(buildId)), ...published, ...withEvent, ...buildsOf(newestFirst)])].slice(0, UMAMI_RELEASES_LIMIT)
+    return [...new Set([...published.slice(0, 1), ...published.filter((buildId) => withEvent.includes(buildId)), ...withEvent, ...buildsOf(newestFirst)])].slice(0, UMAMI_RELEASES_LIMIT)
 }
 
 /**

@@ -385,7 +385,7 @@ describe('descoberta e cobertura', () => {
 
   describe('versões consultadas no Umami', () => {
     const now = new Date()
-    const rollup = (buildId: string | null, secondsAgo: number, change: object = {}) => ({ kind: 'operation', environment: 'production', side: 'browser', operation: 'tasks.list.filter', outcome: 'ok', buildId, hour: now, lastAt: new Date(now.getTime() - secondsAgo * 1000), count: 1, ...change })
+    const rollup = (buildId: string | null, secondsAgo: number, change: object = {}) => ({ kind: 'operation', environment: 'production', side: 'browser', operation: 'tasks.list.filter', outcome: 'ok', buildId, hour: now, lastAt: new Date(now.getTime() - secondsAgo * 1000), count: 1, estimated: 1, totalMs: 120, buckets: {}, ...change })
     const publish = async (buildId: string, hoursAgo: number) => {
       const at = new Date(now.getTime() - hoursAgo * 3_600_000)
       await models.TelemetryRelease.updateOne({ _id: `production|${buildId}` }, { $set: { environment: 'production', version: buildId, buildId, commit: null, startedAt: at, starts: [at] } }, { upsert: true })
@@ -396,12 +396,12 @@ describe('descoberta e cobertura', () => {
       return mocks.umami.eventsByTag.mock.calls.map(([, tag]) => tag)
     }
 
-    it('abas antigas não tiram a vaga do build no ar nem dos publicados no período', async () => {
+    it('abas antigas não tiram a vaga do build no ar nem dos publicados no período com evento a conferir', async () => {
       await publish('anterior', 5)
       await publish('sem-evento', 3)
       await publish('no-ar', 1)
       memory('TelemetryRollup').docs.push(rollup('anterior', 7200), rollup('no-ar', 3600), ...list(25, 'aba').map((buildId, index) => rollup(buildId, index)).reverse())
-      expect(await consulted()).toEqual(['no-ar', 'anterior', 'sem-evento', ...list(17, 'aba')])
+      expect(await consulted()).toEqual(['no-ar', 'anterior', ...list(18, 'aba')])
     })
 
     it('só ocupa vaga a aba antiga com evento a conferir', async () => {
@@ -416,6 +416,17 @@ describe('descoberta e cobertura', () => {
         rollup('filtrou', 60),
       )
       expect(await consulted()).toEqual(['no-ar', 'filtrou'])
+    })
+
+    it('publicados sem evento não tiram a vaga da aba antiga com evento: a contagem aparece na versão dela', async () => {
+      await publish('aba-antiga', 48)
+      // d0 é o build no ar; os 20 estiveram no ar no período.
+      for (const [index, buildId] of list(20, 'd').entries()) await publish(buildId, index + 1)
+      memory('TelemetryRollup').docs.push(rollup('d0', 0), rollup('aba-antiga', 60))
+      mocks.umami.eventsByTag.mockImplementation(async (_site: string, tag: string) => (tag === 'aba-antiga' ? [{ name: 'task_filter_apply', count: 1 }] : []))
+      expect(await consulted()).toEqual(['d0', 'aba-antiga', ...list(19, 'd').slice(1)])
+      const { releases } = await getTelemetryDiagnostics('production', now)
+      expect(releases.find(({ buildId }) => buildId === 'aba-antiga')!.operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ count: 1, umami: { count: 1 } })
     })
 
     it('com mais publicações do que vagas, ficam o build no ar e os que têm evento a conferir', async () => {

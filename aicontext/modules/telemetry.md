@@ -90,9 +90,9 @@ O Umami recebe o build inteiro, então não depende dessa idade. A verificação
 as vagas nesta ordem (`umamiBuilds`, `server/discovery.ts`):
 
 1. o build no ar;
-2. os builds que estiveram no ar nas últimas 24 h, primeiro os que têm evento a conferir;
+2. os builds que estiveram no ar nas últimas 24 h e têm evento a conferir;
 3. os builds de abas antigas com evento a conferir, das medições mais novas para as mais antigas;
-4. os outros builds recentes.
+4. os outros builds, do mais recente para o mais antigo.
 
 "Evento a conferir" é uma medição concluída (`ok`), nas últimas 24 h, de uma operação que gera evento no Umami. Por versão, o Umami
 conta as últimas 24 h, como as outras fontes; em "Operações", os últimos 7 dias.
