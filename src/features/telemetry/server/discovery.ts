@@ -1,18 +1,20 @@
 import { prometheusReader, TelemetrySourceError, umamiAccessOf, umamiReader, type PrometheusOperation, type PrometheusReader, type PrometheusScope } from "@nandobfer/integracoes/telemetria/integration/server"
 import type { TelemetriaValues } from "@nandobfer/integracoes/telemetria/integration"
+import { OPEX_PROJECT } from "@/features/observability/constants"
+import { listObservedProjects, type ObservedProject } from "@/features/observability/server/registry"
 import { dbConnect } from "@/lib/db"
 import { TelemetryProject, TelemetryRelease, TelemetryRollup, TelemetrySource, type ITelemetryProject, type ITelemetryRelease, type ITelemetryRollup, type ITelemetrySource, type PrometheusOperationCount } from "@/lib/db/models/Telemetry"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
 import { TELEMETRY_CATALOG } from "../catalog"
-import { COVERAGE_DAYS, DIAGNOSTICS_HOURS, TELEMETRY_PROJECTS, TELEMETRY_UPDATED_EVENT, UMAMI_RELEASES_LIMIT, type TelemetryProjectDef } from "../constants"
+import { COVERAGE_DAYS, DIAGNOSTICS_HOURS, TELEMETRY_UPDATED_EVENT, UMAMI_RELEASES_LIMIT } from "../constants"
 import { releaseRanges, type ReleaseRange } from "./release-ranges"
 
-const save = (project: TelemetryProjectDef, change: Partial<ITelemetryProject>) => TelemetryProject.updateOne({ _id: project.id }, { $set: { name: project.name, ...change } }, { upsert: true })
+const save = (project: ObservedProject, change: Partial<ITelemetryProject>) => TelemetryProject.updateOne({ _id: project.id }, { $set: { name: project.name, ...change } }, { upsert: true })
 
 /** Só a produção: o mesmo Prometheus pode coletar um teste do projeto, e os dois não se somam. */
-const scopeOf = (project: TelemetryProjectDef): PrometheusScope => ({ project: project.id, environment: "production" })
+const scopeOf = (project: ObservedProject): PrometheusScope => ({ project: project.id, environment: "production" })
 
 function countsOf(rows: readonly PrometheusOperation[]): PrometheusOperationCount[] {
     const totals = new Map<string, PrometheusOperationCount>()
@@ -86,37 +88,37 @@ async function countsByRelease(reader: PrometheusReader, scope: PrometheusScope,
     return unidentified.length > 0 ? [...releases, { buildId: null, operations: unidentified }] : releases
 }
 
-async function discoverPrometheus(values: TelemetriaValues, checkedAt: Date, ranges: readonly ReleaseRange[]): Promise<void> {
+async function discoverPrometheus(values: TelemetriaValues, checkedAt: Date, projects: readonly ObservedProject[], ranges: readonly ReleaseRange[]): Promise<void> {
     const reader = prometheusReader(values.prometheusUrl)
     const targets = await reader.targets()
     const endAt = checkedAt.getTime()
     const startAt = diagnosticsStart(endAt)
     const found = await Promise.all(
-        TELEMETRY_PROJECTS.map(async (project) => {
+        projects.map(async (project) => {
             const scope = scopeOf(project)
             const registered = targets.filter((item) => item.project === scope.project && item.environment === scope.environment)
             const target = registered.find(({ up }) => up) ?? registered[0]
             if (!target) return { project, prometheus: null }
             const enabled = await reader.collectionEnabled(scope)
             const sdk = enabled !== null
-            const [operations, releases] = sdk ? await Promise.all([reader.operations(scope, { startAt, endAt }).then(countsOf), project.id === "opex" ? countsByRelease(reader, scope, ranges) : []]) : [[], []]
+            const [operations, releases] = sdk ? await Promise.all([reader.operations(scope, { startAt, endAt }).then(countsOf), project.id === OPEX_PROJECT ? countsByRelease(reader, scope, ranges) : []]) : [[], []]
             return { project, prometheus: { up: target.up, lastScrapeAt: target.lastScrapeAt ? new Date(target.lastScrapeAt) : null, sdk, enabled, operations, releases, checkedAt } }
         }),
     )
     await Promise.all(found.map(({ project, prometheus }) => save(project, { prometheus })))
 }
 
-async function discoverUmami(values: TelemetriaValues, checkedAt: Date, ranges: readonly ReleaseRange[]): Promise<void> {
+async function discoverUmami(values: TelemetriaValues, checkedAt: Date, projects: readonly ObservedProject[], ranges: readonly ReleaseRange[]): Promise<void> {
     const reader = umamiReader(umamiAccessOf(values))
     const websites = await reader.websites()
     const endAt = checkedAt.getTime()
     const startAt = endAt - COVERAGE_DAYS * 86_400_000
     const found = await Promise.all(
-        TELEMETRY_PROJECTS.map(async (project) => {
-            const website = websites.find((item) => item.domain === project.domain)
+        projects.map(async (project) => {
+            const website = websites.find((item) => (project.doc.website ? item.id === project.doc.website.id : project.doc.websiteHint !== null && item.domain === project.doc.websiteHint))
             if (!website) return { project, umami: null }
             // O Opex envia o build da aba como `tag`. Por versão vale o período do diagnóstico, para comparar com as medições.
-            const builds = project.id === "opex" ? await umamiBuilds(ranges, endAt) : []
+            const builds = project.id === OPEX_PROJECT ? await umamiBuilds(ranges, endAt) : []
             const [pageviews, events, releases] = await Promise.all([
                 reader.pageviews(website.id, startAt, endAt),
                 reader.events(website.id, startAt, endAt),
@@ -143,7 +145,7 @@ async function check(source: "prometheus" | "umami", checkedAt: Date, run: () =>
 /** "Verificar agora": lê o que o Prometheus e o Umami sabem de cada projeto. */
 export async function discoverTelemetry(now = new Date()): Promise<void> {
     await dbConnect()
-    const [values, ranges] = await Promise.all([getIntegrationConfig("telemetria"), opexRanges(now.getTime())])
-    await Promise.all([check("prometheus", now, () => discoverPrometheus(values, now, ranges)), check("umami", now, () => discoverUmami(values, now, ranges))])
+    const [values, projects, ranges] = await Promise.all([getIntegrationConfig("telemetria"), listObservedProjects(), opexRanges(now.getTime())])
+    await Promise.all([check("prometheus", now, () => discoverPrometheus(values, now, projects, ranges)), check("umami", now, () => discoverUmami(values, now, projects, ranges))])
     await publishAppEvent(TELEMETRY_UPDATED_EVENT, { environment: telemetryEnvironment() })
 }

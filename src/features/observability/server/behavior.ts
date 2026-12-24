@@ -1,8 +1,8 @@
 import { TelemetrySourceError, umamiAccessOf, umamiReader } from "@nandobfer/integracoes/telemetria/integration/server"
-import { ObservabilityState, type IObservabilityState } from "@/lib/db/models/Observability"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { DAY_MS, HOUR_MS, OBSERVABILITY_TIMEZONE } from "../constants"
 import type { BehaviorDto, GapDto } from "../types"
+import type { ObservedProject } from "./registry"
 import type { ReadWindow } from "./scope"
 
 export interface BehaviorRead {
@@ -18,11 +18,10 @@ const MAX_DAYS = 179
 const MAX_EVENTS = 20
 const cache = new Map<string, { at: number; read: Promise<BehaviorRead> }>()
 
-async function load(project: string, { from, to }: ReadWindow, previous: ReadWindow | null): Promise<BehaviorRead> {
+async function load({ doc: { website } }: ObservedProject, { from, to }: ReadWindow, previous: ReadWindow | null): Promise<BehaviorRead> {
     const missing = (message: string): BehaviorRead => ({ data: null, state: "unavailable", message, gaps: [{ kind: "source", message: `Sem dados de comportamento: ${message}` }] })
-    const state = await ObservabilityState.findById(`${project}|production`).select({ umami: 1 }).lean<Pick<IObservabilityState, "umami">>()
-    if (!state?.umami?.websiteId) return missing(state?.umami?.message ?? "O Umami ainda não foi verificado.")
-    const id = state.umami.websiteId
+    if (!website) return missing("nenhum site do Umami escolhido para este projeto.")
+    const { id } = website
     const startAt = Math.max(from, to - MAX_DAYS * DAY_MS)
     const unit = to - startAt <= 48 * HOUR_MS ? "hour" : "day"
     const range = { startAt, endAt: to, unit, timezone: OBSERVABILITY_TIMEZONE } as const
@@ -41,9 +40,9 @@ async function load(project: string, { from, to }: ReadWindow, previous: ReadWin
 }
 
 /** Páginas vistas e eventos do Umami. Uma falha vira lacuna e não derruba o resto da resposta. */
-export function readBehavior(project: string, window: ReadWindow, previous: ReadWindow | null, now: number): Promise<BehaviorRead> {
+export function readBehavior(project: ObservedProject, window: ReadWindow, previous: ReadWindow | null, now: number): Promise<BehaviorRead> {
     const minute = Math.floor(window.to / 60_000)
-    const key = `${project}|${window.from}|${minute}|${previous ? 1 : 0}`
+    const key = `${project.id}|${project.doc.website?.id ?? ""}|${window.from}|${minute}|${previous ? 1 : 0}`
     const saved = cache.get(key)
     if (saved && now >= saved.at && now - saved.at < CACHE_MS) return saved.read
     for (const [item, { at }] of cache) if (now - at >= CACHE_MS) cache.delete(item)

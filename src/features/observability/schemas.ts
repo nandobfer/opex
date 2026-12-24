@@ -3,7 +3,7 @@ import { OBSERVABILITY_ENVIRONMENTS, OBSERVABILITY_PERIODS, OBSERVABILITY_QUERIE
 
 /** Contratos da observabilidade: os mesmos schemas valem na tela, na API, nas ferramentas dos agentes e no MCP. */
 
-export const observabilityProjectSchema = z.string().regex(/^[a-z0-9-]{1,40}$/, "Projeto inválido")
+export const observabilityProjectSchema = z.string().regex(/^[a-z0-9-]{1,60}$/, "Projeto inválido")
 const operationName = z.string().regex(/^[\w.:<>{}/-]{1,100}$/, "Operação inválida")
 const releaseId = z.string().regex(/^[\w.+-]{1,80}$/, "Versão inválida")
 const objectId = z.string().regex(/^[a-f0-9]{24}$/i, "Identificador inválido")
@@ -57,7 +57,7 @@ export type OperationLinkInput = z.input<typeof operationLinkSchema>
 
 export const observabilityGrantSchema = z
     .object({
-        projects: z.array(observabilityProjectSchema).min(1).max(8),
+        projects: z.array(observabilityProjectSchema).min(1).max(50),
         environments: z.array(z.enum(OBSERVABILITY_ENVIRONMENTS)).min(1).default(["production"]),
         from: instant,
         to: instant,

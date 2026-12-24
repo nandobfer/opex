@@ -1,13 +1,14 @@
 import { TELEMETRY_BUCKETS } from "@nandobfer/integracoes/telemetria"
-import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
 import { lossesIn, savedUntil } from "@/features/telemetry/server/flushes"
 import { ObservabilityHour, ObservabilityState, type IObservabilityHour, type IObservabilityRow, type IObservabilityState } from "@/lib/db/models/Observability"
 import { TelemetryRollup, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
-import { PANEL_FEATURE, READ_TIMEOUT_MS, SDK_DELAY_MS, type ObservabilityEnvironment } from "../constants"
+import { OPEX_PROJECT, PANEL_FEATURE, READ_TIMEOUT_MS, SDK_DELAY_MS, type ObservabilityEnvironment } from "../constants"
 import type { CoverageSegment } from "../logic/coverage"
-import { PROJECT_METRICS, operationIdentity, type MetricLayer } from "../project-metrics"
+import { mappingChanges, pausesIn } from "../logic/mapping"
+import type { MetricLayer } from "../metric-types"
 import type { GapDto, OperationRow } from "../types"
 import { readLive } from "./live"
+import type { ObservedProject } from "./registry"
 import { hourFormat, type ReadWindow } from "./scope"
 
 export interface TimedRow {
@@ -31,25 +32,15 @@ export interface Measurements {
     gaps: GapDto[]
 }
 
-/** Nome, funcionalidade e texto atuais de uma operação gravada (`grupo.valor` ou nome do SDK). */
-export function describeOperation(project: string, operation: string): { feature: string; label: string } {
-    const sdk = project === "opex" ? TELEMETRY_CATALOG.get(operation) : undefined
-    if (sdk) return { feature: sdk.feature, label: sdk.label }
-    const separator = operation.indexOf(".")
-    const group = PROJECT_METRICS[project]?.find(({ id }) => id === operation.slice(0, separator))
-    if (group) return operationIdentity(group, operation.slice(separator + 1))
-    return { feature: separator > 0 ? operation.slice(0, separator) : "other", label: operation }
-}
+const hydrate = (project: ObservedProject, row: IObservabilityRow): OperationRow => ({ ...row, ...project.describe(row.operation), estimated: row.estimated ?? row.count })
 
-const hydrate = (project: string, row: IObservabilityRow): OperationRow => ({ ...row, ...describeOperation(project, row.operation), operation: row.operation, estimated: row.count })
-
-function sdkRow(rollup: ITelemetryRollup): OperationRow {
+function sdkRow(project: ObservedProject, rollup: ITelemetryRollup): OperationRow {
     const operation = rollup.operation ?? ""
     const count = rollup.count ?? 0
     const buckets = Array.from({ length: TELEMETRY_BUCKETS.length + 1 }, (_, index) => rollup.buckets?.[String(index)] ?? 0)
     return {
         operation,
-        ...describeOperation("opex", operation),
+        ...project.describe(operation),
         layer: "operation",
         count,
         estimated: rollup.estimated ?? count,
@@ -64,15 +55,15 @@ function sdkRow(rollup: ITelemetryRollup): OperationRow {
 }
 
 /** Operações do SDK: só o MongoDB. O que o Prometheus tem delas serve de conferência na integração Telemetria. */
-async function readSdk(environment: ObservabilityEnvironment, { from, to }: ReadWindow, retry = true): Promise<{ rows: TimedRow[]; confirmed: number }> {
+async function readSdk(project: ObservedProject, environment: ObservabilityEnvironment, { from, to }: ReadWindow, retry = true): Promise<{ rows: TimedRow[]; confirmed: number }> {
     // Antes dos contadores: uma gravação entre as duas leituras não pode avançar o corte sem trazer o que ela gravou.
     const confirmed = await savedUntil(environment)
     const rollups = await TelemetryRollup.find({ environment, kind: "operation", hour: { $gte: new Date(from), $lt: new Date(to) } })
         .maxTimeMS(READ_TIMEOUT_MS)
         .lean<ITelemetryRollup[]>()
-    const rows = rollups.map((rollup) => ({ at: rollup.hour.getTime(), releaseId: rollup.buildId ?? null, row: sdkRow(rollup), beyondCut: rollup.lastAt.getTime() > confirmed }))
+    const rows = rollups.map((rollup) => ({ at: rollup.hour.getTime(), releaseId: rollup.buildId ?? null, row: sdkRow(project, rollup), beyondCut: rollup.lastAt.getTime() > confirmed }))
     // Pode ser só uma gravação que terminou entre as duas leituras. Se persistir, ela entrou pela metade.
-    if (retry && rows.some(({ beyondCut }) => beyondCut)) return readSdk(environment, { from, to }, false)
+    if (retry && rows.some(({ beyondCut }) => beyondCut)) return readSdk(project, environment, { from, to }, false)
     return { rows, confirmed }
 }
 
@@ -101,15 +92,15 @@ export async function unsavedStretches(environment: ObservabilityEnvironment, wi
  * Medições de um projeto no período. O histórico vale até `consolidatedUntil` e o Prometheus só depois dele: a mesma hora
  * nunca vem das duas fontes, mesmo que a rotina avance durante a leitura.
  */
-export async function readMeasurements(project: string, environment: ObservabilityEnvironment, window: ReadWindow, now: number): Promise<Measurements> {
+export async function readMeasurements(project: ObservedProject, environment: ObservabilityEnvironment, window: ReadWindow, now: number): Promise<Measurements> {
     const result: Measurements = { rows: [], panel: [], segments: [], until: { operation: window.to, request: window.to }, approximate: false, prometheus: null, gaps: [] }
-    const production = environment === "production" && PROJECT_METRICS[project] !== undefined
-    const state = production ? await ObservabilityState.findById(`${project}|production`).lean<IObservabilityState>() : null
+    const production = environment === "production" && project.measured
+    const state = production ? await ObservabilityState.findById(`${project.id}|production`).lean<IObservabilityState>() : null
     const until = state?.consolidatedUntil?.getTime() ?? null
     const [sdk, hours, live] = await Promise.all([
-        project === "opex" ? readSdk(environment, window) : null,
+        project.id === OPEX_PROJECT ? readSdk(project, environment, window) : null,
         production && until !== null
-            ? ObservabilityHour.find({ project, environment, hour: { $gte: new Date(window.from), $lt: new Date(Math.min(window.to, until)) } })
+            ? ObservabilityHour.find({ project: project.id, environment, hour: { $gte: new Date(window.from), $lt: new Date(Math.min(window.to, until)) } })
                   .select({ segments: 1 })
                   .maxTimeMS(READ_TIMEOUT_MS)
                   .lean<IObservabilityHour[]>()
@@ -143,6 +134,9 @@ export async function readMeasurements(project: string, environment: Observabili
         result.segments.push({ startAt: gap.from.getTime(), endAt: gap.to.getTime(), ratio: 0, expired: true })
         result.gaps.push({ kind: "expired", message: "O Prometheus apagou parte do período antes da consolidação. Confira a rotina em Integrações › Crons." })
     }
+    const changes = mappingChanges(project.doc.mappings, window)
+    if (changes.length > 0) result.gaps.push({ kind: "mapping", message: `As métricas deste projeto foram escolhidas de outra forma a partir de ${changes.map((at) => hourFormat.format(at)).join(" e ")}. As horas anteriores ficam como eram: os números de antes e de depois podem não ser comparáveis.` })
+    for (const pause of pausesIn(project.pauses, window)) result.gaps.push({ kind: "archived", message: `O projeto esteve arquivado de ${hourFormat.format(pause.from)} a ${hourFormat.format(pause.to)}: nada foi medido nesse trecho.` })
     if (missing.size > 0) result.gaps.push({ kind: "coverage", message: `O alvo respondeu, mas sem ${[...missing].join(", ")} em parte do período: não dá para afirmar que não houve uso.` })
     result.prometheus = { state: live?.error ? (stored.length > 0 ? "partial" : "unavailable") : "ok", message: live?.error ?? null }
     if (live?.error) result.gaps.push({ kind: "source", message: `Sem o trecho mais recente: ${live.error}.` })

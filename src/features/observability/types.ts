@@ -1,10 +1,11 @@
 import type { ObservabilityEnvironment, ObservabilityQuery } from "./constants"
-import type { MetricLayer } from "./project-metrics"
+import type { MetricLayer } from "./metric-types"
 
 /** Contadores de uma operação num trecho de tempo. É o formato gravado e o de toda soma. */
 export interface OperationRow {
     operation: string
     feature: string
+    featureLabel: string
     label: string
     layer: MetricLayer
     count: number
@@ -66,9 +67,12 @@ export interface CoverageDto {
 }
 
 export type SourceId = "mongodb" | "prometheus" | "umami" | "github"
-/** `no_full_hour`: o período não contém nenhuma hora cheia, e as consultas por hora voltam sem totais. */
+/**
+ * `no_full_hour`: o período não contém nenhuma hora cheia, e as consultas por hora voltam sem totais. `mapping`: o mapeamento
+ * mudou no período. `archived`: o projeto esteve arquivado e nada foi medido.
+ */
 export interface GapDto {
-    kind: "no_full_hour" | "coverage" | "expired" | "source" | "sample" | "version" | "delivery" | "association" | "limit" | "unsupported"
+    kind: "no_full_hour" | "coverage" | "expired" | "source" | "sample" | "version" | "delivery" | "association" | "limit" | "unsupported" | "mapping" | "archived"
     message: string
 }
 
@@ -136,10 +140,13 @@ export interface SignalDto {
 export interface ProjectDto {
     id: string
     name: string
-    /** `false`: o Prometheus conhece o alvo, mas o Opex não tem o mapa de métricas dele. */
+    /** `false`: o Prometheus conhece o alvo, mas ele não está cadastrado no Opex. */
     mapped: boolean
+    archivedAt: string | null
     prometheus: SignalDto
     umami: SignalDto
+    /** Ambiente e repositório: de onde vêm as versões e as entregas. */
+    deliveries: SignalDto
     instrumentation: SignalDto
     collection: SignalDto
     release: ReleaseDto | null
@@ -310,6 +317,8 @@ export interface PanelHealthDto {
     /** Uma linha por tipo de consulta já usado: as pesadas não se escondem atrás das leves. */
     reads: { query: ObservabilityQuery; stats: StatsDto }[]
     detail: StatsDto
+    /** Gravações e conferências do cadastro, pela tela ou por um agente. */
+    registry: { save: StatsDto; check: StatsDto }
     association: { operations: number; linked: number }
     lastRunAt: string | null
     consolidatedUntil: string | null
@@ -317,5 +326,5 @@ export interface PanelHealthDto {
 }
 
 export interface TaskObservabilityDto {
-    projects: { id: string; name: string; confirmed: AssociationDto[]; hypotheses: AssociationDto[]; releases: { id: string; label: string; startedAt: string }[]; state: DeliveriesState }[]
+    projects: { id: string; name: string; archived: boolean; confirmed: AssociationDto[]; hypotheses: AssociationDto[]; releases: { id: string; label: string; startedAt: string }[]; state: DeliveriesState }[]
 }

@@ -1,5 +1,5 @@
 import { BLIND_TOLERANCE_MS, MIN_COVERAGE } from "../constants"
-import type { MetricLayer } from "../project-metrics"
+import type { MetricLayer } from "../metric-types"
 import type { CoverageDto, CoverageState } from "../types"
 
 /** Trecho com a cobertura conhecida. `ratio: null` = o ambiente não tem alvo no Prometheus. */

@@ -16,6 +16,8 @@ export const TELEMETRY_CATALOG = defineTelemetryCatalog([
     { name: "observability.compare.read", feature: "observability", side: "server", label: "Consultar uma comparação", description: "Dois períodos ou versões, pelo painel ou por um agente" },
     { name: "observability.evidence.read", feature: "observability", side: "server", label: "Consultar as ocorrências", description: "Erros e lentidão, pelo painel ou por um agente" },
     { name: "observability.associations.read", feature: "observability", side: "server", label: "Consultar as associações", description: "Vínculos com tarefas, pelo painel ou por um agente" },
+    { name: "observability.project.save", feature: "observability", side: "server", label: "Salvar um projeto", description: "Cadastro, edição, arquivamento e restauração, pela tela ou por um agente" },
+    { name: "observability.project.check", feature: "observability", side: "server", label: "Conferir um projeto", description: "Leitura das fontes antes de salvar, pela tela ou por um agente" },
     { name: "observability.detail.open", feature: "observability", side: "browser", label: "Abrir o detalhe de uma operação", description: "Do clique na operação até o detalhe aparecer" },
 ])
 

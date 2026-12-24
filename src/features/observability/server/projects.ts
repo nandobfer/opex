@@ -1,8 +1,7 @@
-import { TELEMETRY_PROJECTS } from "@/features/telemetry/constants"
 import { ObservabilityState, type IObservabilitySignal, type IObservabilityState } from "@/lib/db/models/Observability"
-import { HOUR_MS, type ObservabilityEnvironment } from "../constants"
-import { PROJECT_METRICS } from "../project-metrics"
+import { HOUR_MS, OPEX_PROJECT, type ObservabilityEnvironment } from "../constants"
 import type { ProjectDto, SignalDto } from "../types"
+import { listObservedProjects, type ObservedProject } from "./registry"
 import { ReleaseHistory } from "./releases"
 import { scopeRange, type ObservabilityScope } from "./scope"
 
@@ -14,16 +13,31 @@ const missing = (message: string): SignalDto => ({ state: "missing", message, ch
 const signalOf = (signal: IObservabilitySignal | null | undefined): SignalDto =>
     signal ? { state: signal.state, message: signal.message, checkedAt: signal.checkedAt ? new Date(signal.checkedAt).toISOString() : null } : { state: "unchecked", message: "Ainda não verificado. A rotina roda a cada 15 minutos.", checkedAt: null }
 
-function instrumentationOf(project: string): SignalDto {
-    const groups = PROJECT_METRICS[project]
-    if (!groups) return missing("O Opex ainda não conhece as métricas deste projeto.")
-    if (project === "opex") return { state: "ok", message: "Operações do SDK e métricas da API.", checkedAt: null }
+const NOT_REGISTERED = "O projeto ainda não está cadastrado no Opex."
+
+function instrumentationOf(project: ObservedProject | undefined): SignalDto {
+    if (!project) return missing(NOT_REGISTERED)
+    if (project.id === OPEX_PROJECT) return { state: "ok", message: "Operações do SDK e métricas da API.", checkedAt: null }
+    const { groups, sdk } = project
+    if (sdk) return { state: "ok", message: groups.length ? "Operações do SDK e métricas próprias do projeto." : "Operações do SDK.", checkedAt: null }
+    if (groups.length === 0) return missing("Nenhuma métrica escolhida e nenhuma operação do SDK encontrada. Edite o projeto para escolher.")
     const absent = [...(groups.some(({ operationLabel }) => operationLabel) ? [] : ["operações"]), ...(groups.some(({ histogram, durationSum }) => histogram || durationSum) ? [] : ["tempo"]), ...(groups.some(({ histogram }) => histogram) ? [] : ["percentis"])]
     return { state: "partial", message: `Métricas próprias do projeto, sem o SDK${absent.length ? `. Faltam: ${absent.join(", ")}` : ""}.`, checkedAt: null }
 }
 
-function collectionOf(state: IObservabilityState | undefined, mapped: boolean, now: number): SignalDto {
-    if (!mapped) return missing("Sem consolidação: o projeto não tem métricas mapeadas.")
+/** De onde vêm as versões e as entregas. O deploy do Opex sai pelo GitHub Actions: as versões dele vêm da própria telemetria. */
+function deliveriesOf(project: ObservedProject | undefined): SignalDto {
+    if (!project) return missing(NOT_REGISTERED)
+    const { doc: { environmentId }, repository } = project
+    const versions = project.id === OPEX_PROJECT || environmentId !== null
+    if (versions && repository) return { state: "ok", message: `Versões e entregas de ${repository}.`, checkedAt: null }
+    if (repository) return missing("Sem ambiente do Opex: as medições ficam sem versão.")
+    return missing(versions ? "Sem repositório: não dá para saber o que cada versão trouxe." : "Sem ambiente e sem repositório: as medições ficam sem versão e sem entregas.")
+}
+
+function collectionOf(state: IObservabilityState | undefined, project: ObservedProject | undefined, now: number): SignalDto {
+    if (!project?.measured) return missing("Sem consolidação: o projeto não tem métricas escolhidas.")
+    if (project.archivedAt) return missing("Parada: o projeto está arquivado. O histórico continua disponível.")
     const checkedAt = state?.lastRunAt?.toISOString() ?? null
     if (state?.lastError) return { state: "unavailable", message: state.lastError, checkedAt }
     if (!state?.consolidatedUntil) return { state: "unchecked", message: "O histórico ainda não foi consolidado.", checkedAt }
@@ -35,7 +49,7 @@ function collectionOf(state: IObservabilityState | undefined, mapped: boolean, n
 const unmeasured = (project: string) => ({
     prometheus: missing("Só a produção tem alvo no Prometheus."),
     umami: missing("Só a produção é medida no Umami."),
-    instrumentation: project === "opex" ? ({ state: "partial", message: "Só as operações do SDK.", checkedAt: null } satisfies SignalDto) : missing("Só a produção deste projeto é medida."),
+    instrumentation: project === OPEX_PROJECT ? ({ state: "partial", message: "Só as operações do SDK.", checkedAt: null } satisfies SignalDto) : missing("Só a produção deste projeto é medida."),
     collection: missing("Sem consolidação: só a produção é copiada do Prometheus."),
 })
 
@@ -54,25 +68,28 @@ export async function listProjects(scope: ObservabilityScope, environment: Obser
         return range && at !== null && (at < range.from || at >= range.to) ? { state: "unchecked", message: "A última verificação está fora do período deste acesso.", checkedAt: null } : signal
     }
     const states = environment === "production" ? await ObservabilityState.find({ environment }).lean<IObservabilityState[]>() : []
-    const known = TELEMETRY_PROJECTS.map(({ id, name }) => ({ id, name, mapped: true }))
-    const discovered = states.filter(({ project }) => !known.some(({ id }) => id === project)).map(({ project }) => ({ id: project, name: project, mapped: false }))
+    const observed = await listObservedProjects({ archived: true })
+    const known = observed.map((project) => ({ id: project.id, name: project.name, project }))
+    const discovered = states.filter(({ project }) => !known.some(({ id }) => id === project)).map(({ project }) => ({ id: project, name: project, project: undefined }))
     const visible = [...known, ...discovered].filter(({ id }) => scope.kind !== "grant" || scope.projects.includes(id))
     return Promise.all(
-        visible.map(async ({ id, name, mapped }): Promise<ProjectDto> => {
-            const state = states.find(({ project }) => project === id)
+        visible.map(async ({ id, name, project }): Promise<ProjectDto> => {
+            const state = states.find((item) => item.project === id)
             return {
                 id,
                 name,
-                mapped,
+                mapped: project !== undefined,
+                archivedAt: project?.archivedAt ? new Date(project.archivedAt).toISOString() : null,
+                deliveries: deliveriesOf(project),
                 ...(environment === "production"
                     ? {
                           prometheus: inRange(signalOf(state?.prometheus)),
-                          umami: mapped ? inRange(signalOf(state?.umami)) : missing("Projeto sem site cadastrado no Opex."),
-                          instrumentation: instrumentationOf(id),
-                          collection: inRange(collectionOf(state, mapped, now)),
+                          umami: project ? inRange(signalOf(state?.umami)) : missing(NOT_REGISTERED),
+                          instrumentation: instrumentationOf(project),
+                          collection: inRange(collectionOf(state, project, now)),
                       }
                     : unmeasured(id)),
-                release: mapped ? await ReleaseHistory.current(id, environment, now, range) : null,
+                release: project ? await ReleaseHistory.current(id, environment, now, range) : null,
             }
         }),
     )
