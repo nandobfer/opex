@@ -9,6 +9,9 @@ import type { OpencodeClient } from "@nandobfer/integracoes/modules/integrations
 type Raw = { type: string; data: Record<string, unknown> }
 
 /** Cliente falso: o SSE entrega os eventos depois do prompt. */
+/** Leituras do trabalho em segundo plano sem resposta: a sessão conta como quieta. */
+const noBackgroundReads = () => ({ list: vi.fn().mockRejectedValue(new Error('sem leitura')), inbox: { list: vi.fn().mockRejectedValue(new Error('sem leitura')) } })
+
 function fakeClient(events: Raw[], options: { promptError?: Error } = {}) {
   let release: () => void = () => {}
   const prompted = new Promise<void>((resolve) => {
@@ -31,6 +34,8 @@ function fakeClient(events: Raw[], options: { promptError?: Error } = {}) {
         return {}
       }),
       get: vi.fn().mockResolvedValue(null),
+      active: vi.fn().mockRejectedValue(new Error('sem leitura')),
+      ...noBackgroundReads(),
     },
     event: {
       subscribe: (opts: { onActivity?: () => void; signal?: AbortSignal }) =>
@@ -100,6 +105,7 @@ describe('runAgentTurn', () => {
 
 /** Cliente falso para a reconexão: estado remoto (`get`/`active`) + histórico de mensagens. */
 function attachClient(options: { active?: boolean; idle?: number; outcome?: 'succeeded' | 'failed' | 'interrupted'; messages?: unknown[]; events?: Raw[]; forms?: unknown[]; permissions?: unknown[] } = {}) {
+  let running = options.active ?? false
   const client = {
     session: {
       switchAgent: vi.fn().mockResolvedValue(undefined),
@@ -107,8 +113,10 @@ function attachClient(options: { active?: boolean; idle?: number; outcome?: 'suc
       prompt: vi.fn().mockResolvedValue(undefined),
       interrupt: vi.fn().mockResolvedValue({}),
       get: vi.fn().mockResolvedValue({ time: { created: 0, updated: 0, idle: options.idle ?? 0 }, outcome: options.outcome, location: { directory: '/repo' } }),
-      active: vi.fn().mockResolvedValue(options.active ? { s1: { type: 'running' } } : {}),
+      active: vi.fn(async () => (running ? { s1: { type: 'running' } } : {})),
       form: { list: vi.fn().mockResolvedValue(options.forms ?? []) },
+      list: vi.fn().mockResolvedValue({ data: [] }),
+      inbox: { list: vi.fn().mockResolvedValue([]) },
     },
     message: { list: vi.fn().mockResolvedValue({ data: options.messages ?? [], cursor: {} }) },
     permission: { list: vi.fn().mockResolvedValue(options.permissions ?? []) },
@@ -117,7 +125,10 @@ function attachClient(options: { active?: boolean; idle?: number; outcome?: 'suc
         (async function* () {
           opts.onActivity?.()
           yield { type: 'server.connected', data: {} }
-          for (const event of options.events ?? []) yield event
+          for (const event of options.events ?? []) {
+            if (event.type.startsWith('session.execution.')) running = false
+            yield event
+          }
         })(),
     },
   }
@@ -162,6 +173,42 @@ describe('runAgentTurn (reconexão)', () => {
     const result = await runAgentTurn(client, { ...request(), text: '', attach: true, startedAt: 1000 })
     expect(result).toMatchObject({ outcome: 'failed', message: expect.stringContaining('não existe mais'), failure: 'other' })
     expect(client.session.prompt).not.toHaveBeenCalled()
+  })
+
+  it('OpenCode fora do ar na reconexão: avisa que não chegou a acompanhar, sem fechar o turno', async () => {
+    const client = attachClient({ active: true })
+    client.session.get.mockRejectedValue(new Error('fetch failed'))
+    const onAttached = vi.fn()
+    const result = await runAgentTurn(client, { ...request(), text: '', attach: true, startedAt: 1000 }, { onAttached })
+    expect(result).toMatchObject({ outcome: 'failed', unattached: true })
+    expect(onAttached).not.toHaveBeenCalled()
+    expect(mocks.publish.mock.calls.map(([, payload]) => (payload as { type: string }).type)).not.toContain('turn-end')
+  })
+
+  it('execução terminada cujo histórico não pôde ser lido: não vira um resultado vazio', async () => {
+    const client = attachClient({ active: false, idle: 5000, outcome: 'succeeded' })
+    client.message.list.mockRejectedValue(new Error('fetch failed'))
+    const result = await runAgentTurn(client, { ...request(), text: '', attach: true, startedAt: 1000 })
+    expect(result).toMatchObject({ outcome: 'failed', unattached: true })
+  })
+
+  it('confirma o acompanhamento quando os eventos começam a chegar; sem eles, desiste no prazo', async () => {
+    const onAttached = vi.fn()
+    await runAgentTurn(attachClient({ active: true, events: [ev('session.text.delta', { delta: 'a' }), ev('session.execution.succeeded')] }), { ...request(), text: '', attach: true, startedAt: 1000 }, { onAttached })
+    expect(onAttached).toHaveBeenCalledTimes(1)
+    vi.useFakeTimers()
+    try {
+      const silent = attachClient({ active: true })
+      Object.assign(silent.event, { subscribe: (opts: { signal?: AbortSignal }) => (async function* () { await new Promise((resolve) => opts.signal?.addEventListener('abort', resolve)) })() })
+      const never = vi.fn()
+      const turn = runAgentTurn(silent, { ...request(), text: '', attach: true, startedAt: 1000 }, { onAttached: never })
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(await turn).toMatchObject({ outcome: 'failed', unattached: true })
+      expect(never).not.toHaveBeenCalled()
+      expect(silent.session.interrupt).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('restaura perguntas e permissões que ficaram pendentes durante a queda', async () => {

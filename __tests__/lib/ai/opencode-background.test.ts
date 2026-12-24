@@ -25,7 +25,7 @@ function client(parts: { jobs?: unknown[] | Error; children?: string[]; tree?: R
 describe('sessionBackgroundWork', () => {
   it('conta os jobs rodando por tipo e a caixa de entrada', async () => {
     const work = await sessionBackgroundWork(client({ jobs: [{ id: 'a', kind: 'subagent' }, { id: 'b', kind: 'subagent' }, { id: 'c', kind: 'shell' }, { id: 'd', kind: 'image' }], inbox: [{}] }), 's1')
-    expect(work).toEqual({ subagents: 2, shells: 1, other: 1, inbox: 1, ok: true })
+    expect(work).toEqual({ subagents: 2, shells: 1, other: 1, inbox: 1, ok: true, complete: true })
     expect(hasBackgroundWork(work)).toBe(true)
   })
 
@@ -79,5 +79,28 @@ describe('probeAttachSession com trabalho em segundo plano', () => {
   it('sess\u00e3o parada e quieta segue como terminada', async () => {
     const probe = await probeAttachSession(client({ jobs: [] }), 's1', 0)
     expect(probe).toMatchObject({ kind: 'finished', outcome: 'succeeded' })
+  })
+
+  const down = new Error('Transport: fetch failed')
+  const missingRoute = Object.assign(new Error('UnexpectedStatus: 404'), { reason: 'UnexpectedStatus', cause: { status: 404 } })
+  const idle = { id: 's1', time: { idle: 1 } }
+
+  it.each([
+    ['jobs e caixa de entrada', { jobs: down, inbox: down }],
+    ['só os jobs', { jobs: down, inbox: [] }],
+    ['só a caixa de entrada', { jobs: [], inbox: down }],
+  ])('OPE-281: sem resposta para %s, o estado é indisponível, com ou sem desfecho gravado', async (_name, parts) => {
+    expect(await probeAttachSession(client({ ...parts, info: idle }), 's1', 0)).toEqual({ kind: 'unavailable' })
+    // O desfecho gravado pode ser só o da execução que disparou o subagente.
+    expect(await probeAttachSession(client(parts), 's1', 0)).toEqual({ kind: 'unavailable' })
+  })
+
+  it('OPE-281: pendência vista numa leitura parcial já basta para acompanhar', async () => {
+    expect(await probeAttachSession(client({ jobs: down, inbox: [{}] }), 's1', 0)).toMatchObject({ kind: 'running' })
+  })
+
+  it('OPE-281: host antigo, sem as rotas, respondeu: o estado segue conhecido', async () => {
+    expect(await probeAttachSession(client({ jobs: missingRoute, inbox: missingRoute }), 's1', 0)).toMatchObject({ kind: 'finished' })
+    expect(await probeAttachSession(client({ jobs: missingRoute, inbox: missingRoute, info: idle }), 's1', 0)).toEqual({ kind: 'idle' })
   })
 })

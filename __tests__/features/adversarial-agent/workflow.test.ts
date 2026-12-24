@@ -57,7 +57,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: vi.fn(),
   publishWorkbenchEvent: mocks.publish,
   isWorkbenchActive: mocks.active,
-  markWorkbenchActive: vi.fn(),
+  tryMarkWorkbenchActive: vi.fn(() => true),
   clearWorkbenchActive: vi.fn(),
   abortWorkbenchRun: vi.fn(),
   dropWorkbenchEvents: vi.fn(),
@@ -74,7 +74,7 @@ vi.mock('@/features/agentic/server/build-queue', () => ({ buildQueuePosition: vi
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: mocks.settings, agenticAvailability: vi.fn(async () => ({ available: true, reason: null })) }))
 vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn }))
 // O app roda o comando do build no host (aba Build).
-vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => undefined) }))
 vi.mock('@/features/tasks/server/service', () => ({ getTask: mocks.getTask, moveTask: vi.fn(async () => undefined) }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 vi.mock('@/features/adversarial-agent/server/workflow-hook', () => ({
@@ -261,7 +261,7 @@ describe('reinício e chat durante a revisão', () => {
     const dto = await getWorkbench(wb._id)
     expect(dto.runState).toBe('interrupted')
     expect(dto.error).toContain('revisão adversária foi perdida')
-    expect(mocks.failOrphans).toHaveBeenCalledWith(wb._id, expect.stringContaining('revisão adversária foi perdida'))
+    expect(mocks.failOrphans).toHaveBeenCalledWith(wb._id, expect.stringContaining('revisão adversária foi perdida'), expect.any(Date))
   })
 
   it('outras etapas não mexem nas rodadas do adversário ao reconciliar', async () => {

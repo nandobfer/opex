@@ -1,4 +1,5 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
+import type { IRestartMark, IRunOwner } from "./Agentic"
 
 /**
  * Refinamento de tarefa (Integrações › Agentes › Refinar tarefa):
@@ -23,6 +24,9 @@ export interface ITaskRefinement {
     pendingSessionDeletions: string[]
     /** Instante em que o último turno começou (delimita a reconexão automática e o attach). */
     turnStartedAt: Date | null
+    /** Processo que acompanha o turno e a queda por reinício à espera da retomada (OPE-281). */
+    runOwner?: IRunOwner | null
+    restart?: IRestartMark | null
     /** "Parar" pedido pelo usuário (distingue a interrupção pedida das perdas); desliga a reconexão automática. */
     stopRequestedAt: Date | null
     /** Desfecho da última tentativa de reconexão (estado estável do ciclo automático do cliente). */
@@ -70,6 +74,8 @@ const TaskRefinementSchema = new Schema<ITaskRefinement>(
         activeSkill: { type: Schema.Types.Mixed, default: null },
         pendingSessionDeletions: { type: [String], default: [] },
         turnStartedAt: { type: Date, default: null },
+        runOwner: { type: Schema.Types.Mixed, default: null },
+        restart: { type: Schema.Types.Mixed, default: null },
         stopRequestedAt: { type: Date, default: null },
         reconnect: { type: Schema.Types.Mixed, default: null },
         runState: { type: String, required: true, default: "idle" },

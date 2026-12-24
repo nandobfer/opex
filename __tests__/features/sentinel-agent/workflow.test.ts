@@ -63,7 +63,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: vi.fn(),
   publishWorkbenchEvent: mocks.publish,
   isWorkbenchActive: vi.fn(() => false),
-  markWorkbenchActive: vi.fn(),
+  tryMarkWorkbenchActive: vi.fn(() => true),
   clearWorkbenchActive: vi.fn(),
   abortWorkbenchRun: vi.fn(),
   dropWorkbenchEvents: vi.fn(),
@@ -79,7 +79,7 @@ vi.mock('@/features/agentic/server/queue', () => ({ pumpCentralQueue: vi.fn(asyn
 vi.mock('@/features/agentic/server/build-queue', () => ({ buildQueuePosition: vi.fn(async () => null), buildQueuePositions: vi.fn(async () => new Map()), pumpBuildQueue: vi.fn() }))
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: mocks.settings, agenticAvailability: vi.fn(async () => ({ available: true, reason: null })) }))
 vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn }))
-vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: vi.fn(async () => ({ exitCode: 0, tail: '' })) }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: vi.fn(async () => ({ exitCode: 0, tail: '' })), releasePreviewBuild: vi.fn(async () => undefined) }))
 vi.mock('@/features/tasks/server/service', () => ({ getTask: mocks.getTask, moveTask: vi.fn(async () => undefined) }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 vi.mock('@/features/adversarial-agent/server/workflow-hook', () => ({
@@ -504,7 +504,7 @@ describe('avaliação interrompida (o app reiniciou)', () => {
     const wb = await workbench({ stage: 'plan_triage', runState: 'running', lastPrompt: { text: '' } })
     const dto = await getWorkbench(wb._id)
     expect(dto.runState).toBe('interrupted')
-    expect(mocks.failOrphans).toHaveBeenCalledWith(wb._id, expect.stringContaining('Agente Sentinela'))
+    expect(mocks.failOrphans).toHaveBeenCalledWith(wb._id, expect.stringContaining('Agente Sentinela'), expect.any(Date))
     await sentinelSkip(wb._id)
     await waitFor('plan_review')
   })

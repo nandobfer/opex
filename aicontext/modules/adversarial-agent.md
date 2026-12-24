@@ -50,7 +50,10 @@ desvios e o desvio pendente para em `sentinel_blocked` antes do Adversário (`mo
   `WORKBENCH_ADVERSARIAL_REVIEW`).
 - **Reinício do app durante a revisão**: a reconciliação da mesa (`reconcile`) marca a mesa como
   interrompida e a rodada `running` como **falha** (`failOrphanReviews`: `state/decision: failed`, a
-  sessão vira `pendingSessionDeletion`). Assim o "Tentar novamente" repete a **mesma** rodada.
+  sessão vira `pendingSessionDeletion`). Em seguida o servidor **refaz a rodada sozinho, uma única vez**
+  (OPE-281); se a rodada já tinha terminado e só faltava a mesa avançar, aplica o resultado gravado
+  (`resumeSince`), sem outra revisão. Caindo de novo, a mesa fica parada e o "Tentar novamente" repete a
+  **mesma** rodada. Ver `modules/agentic-dev.md`, "Retomada automática depois de um reinício do Opex".
 - **Exclusão/conclusão**: excluir a mesa durante a revisão aborta o turno (o OpenCode interrompe a
   sessão do adversário e o `finally` da rodada a exclui) e `finalizeDeletion` ainda exclui as sessões
   que rodadas da mesa seguram (`removeWorkbenchReviewSessions`, melhor esforço; as revisões ficam no

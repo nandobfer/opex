@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   startBuildTurn: vi.fn(),
@@ -39,6 +39,7 @@ vi.mock('@/features/agentic/server/build-lease', () => {
   }
 })
 
+import { restartStore } from '@/features/agentic/server/restart-state'
 import { buildQueuePosition, buildQueuePositions, pumpBuildQueue, runExclusiveBuild, waitingBuilds } from '@/features/agentic/server/build-queue'
 
 /** Mesa na fila global do build, com a hora de chegada (define a ordem FIFO). */
@@ -253,5 +254,63 @@ describe('OPE-242 (F8): reserva vencida presa ao job remoto', () => {
     alive = false
     await waiting
     expect(order).toEqual(['previa'])
+  })
+})
+
+describe('OPE-281: build que caiu com o reinício do Opex', () => {
+  const lostBuild = async (previewBuild: Record<string, unknown> = { method: 'local', job: 'build-1' }) => {
+    const { _id } = await mocks.models.workbench.create({ stage: 'building', runState: 'interrupted', restart: { status: 'pending', stage: 'building', at: new Date() }, previewBuild })
+    return String(_id)
+  }
+
+  beforeEach(() => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('OPEX_PREVIEW', '')
+    mocks.isActive.mockReturnValue(false)
+    mocks.startBuildTurn.mockResolvedValue(true)
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    Object.assign(restartStore(), { sweep: null, sweepStartedAt: 0 })
+    restartStore().targets.clear()
+  })
+
+  it('à espera da retomada, segura a fila: não começa um segundo build', async () => {
+    const id = await lostBuild()
+    await queued(new Date('2026-01-01T10:00:00Z'))
+    restartStore().targets.add(`workbench:${id}`)
+    await pumpBuildQueue()
+    expect(mocks.startBuildTurn).not.toHaveBeenCalled()
+    // A retomada desistiu dele: a fila anda.
+    restartStore().targets.clear()
+    await pumpBuildQueue()
+    expect(mocks.startBuildTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('build remoto à espera da retomada não segura a fila local', async () => {
+    const id = await lostBuild({ method: 'github' })
+    await queued(new Date('2026-01-01T10:00:00Z'))
+    restartStore().targets.add(`workbench:${id}`)
+    await pumpBuildQueue()
+    expect(mocks.startBuildTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('espera a varredura do início antes de decidir', async () => {
+    let done: () => void = () => undefined
+    Object.assign(restartStore(), { sweep: new Promise<void>((resolve) => (done = resolve)), sweepStartedAt: Date.now() })
+    await queued(new Date('2026-01-01T10:00:00Z'))
+    const pumping = pumpBuildQueue()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(mocks.startBuildTurn).not.toHaveBeenCalled()
+    done()
+    await pumping
+    expect(mocks.startBuildTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('varredura presa: a fila deixa de esperar depois de 30 s do início dela', async () => {
+    Object.assign(restartStore(), { sweep: new Promise<void>(() => undefined), sweepStartedAt: Date.now() - 30_000 })
+    await queued(new Date('2026-01-01T10:00:00Z'))
+    await pumpBuildQueue()
+    expect(mocks.startBuildTurn).toHaveBeenCalledTimes(1)
   })
 })

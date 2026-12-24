@@ -120,8 +120,13 @@ não existe — ver `modules/opencode-resources.md`.
   `timeout`, saída e código em `~/.cache/opex/jobs/<id>/`) e o app acompanha por consultas curtas, cada
   uma num shell próprio do OpenCode. O OpenCode descartar um shell no meio ("Shell command not found",
   `HostShellLostError`/`isShellNotFound`) só faz a consulta ser repetida — o processo segue vivo. O
-  mesmo `jobId` reencontra o job já iniciado (início idempotente), o `signal` cancela (TERM no grupo do
-  processo) e a pasta do job é apagada no fim. `onOutput` entrega a saída aos pedaços; `retryOnLost`
+  mesmo `jobId` reencontra o job já iniciado (início idempotente, sob `flock` quando o host o tem: inícios simultâneos
+  rodam o comando uma vez só, e um job já fechado não recomeça), o `signal` cancela (TERM no grupo do processo; antes de cada
+  envio, inclusive da repetição por shell ou conexão perdida, `canSend` confere o cancelamento com o canal pronto,
+  `skipIfAborted` relê o sinal sem nenhuma espera até o envio, e o comando nem é enviado; job ainda sem confirmação do host é fechado mesmo sem ter começado, para um envio atrasado não o rodar) e a
+  pasta do job é apagada no fim. Quem usa `keep` pode encerrar o job com `detachedReleaseCommand`: além de apagar a pasta, ele
+  deixa a marca `~/.cache/opex/jobs-done/<id>` (30 dias), consultada sob a mesma trava, e um envio atrasado não roda o comando
+  de novo. A limpeza comum não deixa marca, porque um deploy retomado repete o passo com o mesmo id. `onOutput` entrega a saída aos pedaços; `retryOnLost`
   repete uma leitura sem efeito colateral; `quiet` não escreve no debug. `createHostRunner(debug)` cria
   um executor que escreve no debug de outra integração.
 - **Saída do comando** (`server/shell.ts`, `readAll`): lida do OpenCode em páginas de 64k seguindo o `cursor`
@@ -192,7 +197,8 @@ Tempo real: `local-docker-updated` (`{ kind }`) em `private-app`. Auditoria: ent
 - Host do OpenCode: `~/.ssh/opex_local_ed25519` (+ `.pub`), `~/.ssh/opex_local_known_hosts`,
   `~/.ssh/opex-local.ctl`, `~/.opex-local-docker.sock`, contexto `opex-local`, builder
   `opex-local-builder` (nomes padrão), overrides das CAs em `~/.opex-local/compose/` e as pastas dos
-  jobs desacoplados em `~/.cache/opex/jobs/` (apagadas no fim de cada comando).
+  jobs desacoplados em `~/.cache/opex/jobs/` (apagadas no fim de cada comando) e as marcas dos builds de prévia encerrados em
+  `~/.cache/opex/jobs-done/` (30 dias).
 - PC (WSL): `openssh-server`/`autossh`, a chave em `~/.ssh/authorized_keys`,
   `/etc/systemd/system/opex-control-tunnel.service`, `systemd=true` em `/etc/wsl.conf`,
   `vmIdleTimeout=-1` (e `networkingMode=mirrored`) no `%USERPROFILE%\.wslconfig`, a rede, os apelidos,

@@ -34,7 +34,7 @@ const mocks = vi.hoisted(() => {
         isActive: vi.fn(() => false),
         abort: vi.fn(),
         create: vi.fn(),
-        updateOne: vi.fn(async () => ({})),
+        updateOne: vi.fn(async () => ({ modifiedCount: 1 })),
         probe: vi.fn(),
         liveChat: false,
         deliverLive: vi.fn(async () => undefined),
@@ -69,8 +69,8 @@ vi.mock('@/features/agent-metrics/server/record', () => ({ recordAgentEvent: moc
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.recordAudit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR' } }))
 vi.mock('@/lib/db/models/Refinement', () => ({
     TaskRefinement: {
-        findOne: vi.fn(() => ({ lean: async () => mocks.doc, select: () => ({ lean: async () => mocks.doc }) })),
-        findById: vi.fn(() => ({ lean: async () => mocks.doc })),
+        findOne: vi.fn(() => ({ lean: async () => mocks.doc && { ...mocks.doc }, select: () => ({ lean: async () => mocks.doc && { ...mocks.doc } }) })),
+        findById: vi.fn(() => ({ lean: async () => mocks.doc && { ...mocks.doc } })),
         create: mocks.create,
         updateOne: mocks.updateOne,
         deleteOne: vi.fn(async () => ({})),
@@ -81,7 +81,7 @@ vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client", asy
 vi.mock('@/lib/ai/opencode-run', () => ({ runAgentTurn: mocks.run }))
 vi.mock('@/features/agentic/server/hub', () => ({
     prepareHub: vi.fn(),
-    markWorkbenchActive: vi.fn(),
+    tryMarkWorkbenchActive: vi.fn(() => true),
     clearWorkbenchActive: vi.fn(),
     isWorkbenchActive: mocks.isActive,
     abortWorkbenchRun: mocks.abort,
@@ -115,7 +115,7 @@ vi.mock('@/features/refinement/server/workbench-link', () => ({
     delegateToWorkbench: mocks.delegate,
 }))
 
-import { closeRefinement, continueRefinement, getRefinementState, interruptRefinement, queueRefinementStart, reconnectRefinement, releaseRefinementSession, replyRefinementForm, sendRefinementMessage, startRefinement } from '@/features/refinement/server/service'
+import { closeRefinement, continueRefinement, exhaustRefinementRestart, getRefinementState, interruptRefinement, markLostRefinement, queueRefinementStart, reconnectRefinement, recoverRefinement, releaseRefinementSession, replyRefinementForm, sendRefinementMessage, startRefinement } from '@/features/refinement/server/service'
 
 beforeEach(() => {
     vi.clearAllMocks()
@@ -147,7 +147,7 @@ beforeEach(() => {
     })
     mocks.updateOne.mockImplementation(async (_filter: unknown, update: { $set?: Record<string, unknown> }) => {
         if (mocks.doc && update.$set) Object.assign(mocks.doc, update.$set)
-        return {}
+        return { modifiedCount: 1 }
     })
 })
 
@@ -560,6 +560,90 @@ describe('reconectar', () => {
         await reconnectRefinement('t1')
         expect(mocks.probe).not.toHaveBeenCalled()
         expect(mocks.run).not.toHaveBeenCalled()
+    })
+})
+
+describe('OPE-281: refinamento que caiu com o reinício do Opex', () => {
+    const ID = 'c'.repeat(24)
+    const lost = (patch: Record<string, unknown> = {}) => ({
+        _id: ID,
+        taskId: 't1',
+        taskCode: 'OPX-1',
+        taskTitle: 'x',
+        projectId: 'p1',
+        centralId: 'a'.repeat(24),
+        sessionId: 'sess-1',
+        runState: 'running',
+        runOwner: { id: 'processo-antigo', preview: false },
+        heartbeatAt: new Date(),
+        resolved: false,
+        usage: {},
+        pendingForms: [],
+        pendingPermissions: [],
+        turnStartedAt: new Date(1000),
+        startedAt: new Date(),
+        updatedAt: new Date(),
+        ...patch,
+    })
+
+    it.each([
+        ['sem mesa', null],
+        ['com a mesa em Refinando', { id: 'w1', centralId: 'c1', stage: 'refining', refinementModel: null }],
+    ])('%s: volta a acompanhar a sessão sem reenviar a mensagem', async (_name, link) => {
+        mocks.link = link
+        mocks.doc = lost()
+        await markLostRefinement(ID)
+        expect(mocks.doc).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' } })
+        mocks.run.mockImplementation((_client: unknown, _request: unknown, hooks?: { onAttached?: () => void }) => {
+            hooks?.onAttached?.()
+            return new Promise(() => undefined)
+        })
+        expect(await recoverRefinement(ID)).toBe('resumed')
+        await vi.waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(1))
+        expect(mocks.run.mock.calls[0]![1]).toMatchObject({ attach: true, text: '', sessionId: 'sess-1' })
+        expect(mocks.doc).toMatchObject({ runState: 'running', restart: null, turnStartedAt: new Date(1000) })
+    })
+
+    it('parado pelo usuário não é retomado, nem se o Parar vier durante a espera', async () => {
+        mocks.doc = lost({ stopRequestedAt: new Date() })
+        await markLostRefinement(ID)
+        expect(mocks.doc).toMatchObject({ runState: 'interrupted', restart: null })
+        mocks.doc = lost()
+        await markLostRefinement(ID)
+        await interruptRefinement('t1')
+        expect(await recoverRefinement(ID)).toBe('superseded')
+        expect(mocks.run).not.toHaveBeenCalled()
+    })
+
+    it('OpenCode fora do ar: tenta de novo e, esgotadas as tentativas, para com o motivo', async () => {
+        mocks.doc = lost()
+        mocks.probe.mockResolvedValue({ outcome: 'transient', follow: false, message: null })
+        expect(await recoverRefinement(ID)).toBe('transient')
+        expect(mocks.doc).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' } })
+        await exhaustRefinementRestart(ID)
+        expect(mocks.doc).toMatchObject({ runState: 'interrupted', restart: { status: 'exhausted' } })
+        expect(mocks.doc!.error).toContain('Reconectar')
+    })
+
+    it('sonda boa e OpenCode fora no acompanhamento: volta à espera e é retomado na tentativa seguinte', async () => {
+        mocks.doc = lost()
+        mocks.run.mockResolvedValueOnce({ outcome: 'failed', text: '', message: 'Não foi possível falar com o OpenCode', costUsd: 0, durationMs: 1, unattached: true })
+        expect(await recoverRefinement(ID)).toBe('transient')
+        expect(mocks.doc).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' } })
+        mocks.run.mockImplementation((_client: unknown, _request: unknown, hooks?: { onAttached?: () => void }) => {
+            hooks?.onAttached?.()
+            return new Promise(() => undefined)
+        })
+        expect(await recoverRefinement(ID)).toBe('resumed')
+        expect(mocks.doc).toMatchObject({ runState: 'running', restart: null })
+    })
+
+    it('mesa que já saiu do refinamento: não retoma e mostra o motivo', async () => {
+        mocks.link = { id: 'w1', centralId: 'c1', stage: 'planning', refinementModel: null }
+        mocks.doc = lost()
+        expect(await recoverRefinement(ID)).toBe('nothing')
+        expect(mocks.doc).toMatchObject({ runState: 'interrupted', restart: null })
+        expect(mocks.probe).not.toHaveBeenCalled()
     })
 })
 

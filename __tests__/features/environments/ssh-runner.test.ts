@@ -191,6 +191,37 @@ describe('executor SSH dos ambientes', () => {
     await expect(run('docker ps', 30_000)).rejects.toThrow(/caiu no meio/)
   })
 
+  it('canSend: envio recusado, nenhum comando vai ao servidor', async () => {
+    const sent = h.commands.length
+    await expect(createSshRunner(async () => target())('docker ps', 30_000, { canSend: async () => false })).resolves.toEqual({ exitCode: null, output: '', notSent: true })
+    expect(h.commands).toHaveLength(sent)
+  })
+
+  it('conexão perdida e envio recusado antes da repetição: o comando não é repetido, e o primeiro envio segue incerto', async () => {
+    h.scripts.push({ dropConnection: true })
+    const sent = h.commands.length
+    const canSend = vi.fn(async () => false).mockResolvedValueOnce(true)
+    await expect(createSshRunner(async () => target())('docker compose up', 30_000, { retryOnLost: true, canSend })).resolves.toEqual({ exitCode: null, output: '', notSent: false, resent: true })
+    expect(h.commands).toHaveLength(sent + 1)
+  })
+
+  it.each([
+    ['no primeiro envio', false, { exitCode: null, output: '', notSent: true }],
+    ['na repetição por conexão perdida', true, { exitCode: null, output: '', notSent: false, resent: true }],
+  ] as const)('sinal abortado entre a aprovação do canSend e o envio (%s): o comando não sai', async (_name, lost, expected) => {
+    if (lost) h.scripts.push({ dropConnection: true })
+    const sent = h.commands.length
+    const controller = new AbortController()
+    const canSend = vi.fn(() => {
+      const answer = Promise.resolve(true)
+      void answer.then(() => controller.abort())
+      return answer
+    })
+    if (lost) canSend.mockResolvedValueOnce(true)
+    await expect(createSshRunner(async () => target())('docker compose up', 30_000, { retryOnLost: true, canSend, skipIfAborted: controller.signal })).resolves.toEqual(expected)
+    expect(h.commands).toHaveLength(sent + (lost ? 1 : 0))
+  })
+
   it('modo destacado passa pelo runDetached com o pr\u00f3prio executor SSH (mesmos jobs no host)', async () => {
     h.detached.mockResolvedValue({ exitCode: 0, output: 'feito' })
     const run = createSshRunner(async () => target())

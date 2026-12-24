@@ -3,6 +3,7 @@ import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agenti
 import { logger } from "@/lib/logger"
 import { acquireBuildLease, BUILD_LEASE_TTL_MS, isBuildLeased, newLeaseOwner, releaseBuildLease, renewBuildLease, type LeaseJob } from "./build-lease"
 import { isWorkbenchActive } from "./hub"
+import { restartRecoveryEnabled, restartStore, targetKey, waitRestartSweep } from "./restart-state"
 
 /**
  * Fila **global** do build: uma mesa que termina a implementação entra em `build_queued` e espera a
@@ -102,10 +103,17 @@ export async function runExclusiveBuild<T>(run: () => Promise<T>, options: { pol
 /**
  * Um build está em andamento? Na fila global, conta a mesa `building`/`running` com turno vivo neste processo e os
  * builds externos; em outra fila (servidor dos Ambientes), os builds dela neste processo e a reserva de outro processo.
+ * O build que caiu com o reinício e espera a retomada também conta (OPE-281): o comando dele pode seguir rodando no host.
  */
 export async function isBuildActive(queue: string = OPEX_BUILD_QUEUE): Promise<boolean> {
     if (queue !== OPEX_BUILD_QUEUE) return serverQueue(queue).active > 0 || isBuildLeased(queue)
     if (external().active > 0) return true
+    if (restartRecoveryEnabled()) {
+        await waitRestartSweep()
+        const { targets } = restartStore()
+        const recovering = targets.size ? await AgenticWorkbench.find({ stage: "building", runState: "interrupted", "restart.status": "pending" }).select({ _id: 1, previewBuild: 1 }).lean() : []
+        if (recovering.some((item) => item.previewBuild?.method !== "github" && targets.has(targetKey({ kind: "workbench", id: String(item._id) })))) return true
+    }
     const building = await AgenticWorkbench.find({ stage: "building", runState: "running" }).select({ _id: 1, previewBuild: 1 }).lean()
     return building.some((item) => item.previewBuild?.method !== "github" && isWorkbenchActive(String(item._id)))
 }

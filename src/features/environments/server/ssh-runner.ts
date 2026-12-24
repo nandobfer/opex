@@ -195,6 +195,8 @@ async function runOnce(load: SshTargetLoader, debug: Debug, command: string, tim
             if (!options.quiet) debug.warn(`ssh ${who}: ${error instanceof Error ? error.message : String(error)}`)
             throw error
         }
+        // O sinal é lido depois do último `await`: daqui até o envio não há outra espera em que o Parar possa entrar.
+        if ((options.canSend && !(await options.canSend())) || options.skipIfAborted?.aborted) return { exitCode: null, output: "", notSent: true }
         const wrapped = wrapCommand(command, timeoutMs, options.secretEnv)
         const result = await execOnClient(client, wrapped.command, { deadlineMs: timeoutMs + 10_000, maxOutput: options.maxOutput ?? HOST_OUTPUT_MAX, onOutput: options.onOutput, signal: options.signal, stdin: wrapped.stdin })
         const host: HostResult = { exitCode: result.exitCode, output: result.output, ...(result.truncated ? { truncated: true } : {}) }
@@ -218,11 +220,11 @@ export function createSshRunner(load: SshTargetLoader, debug: Debug = builderDeb
     const run: HostRunner = async (command, timeoutMs = 30_000, options = {}) => {
         if (options.detached && options.secretEnv && Object.keys(options.secretEnv).length) throw new Error("Variáveis secretas não podem ir num comando destacado (o job grava o script em disco)")
         if (options.detached) {
-            const { onOutput, signal, redactedAs, jobId, pollMs } = options
+            const { onOutput, signal, redactedAs, jobId, pollMs, follow, beforeStart, maybeStarted, onFollowing, keep } = options
             const pinned = await load()
             const pinnedRun = createSshRunner(async () => pinned, debug)
             const short: HostRunner = (cmd, timeout, inner) => pinnedRun(cmd, timeout, { ...inner, detached: false })
-            const result = await runDetached(short, command, { id: jobId, timeoutMs, onOutput, signal, redactedAs, pollMs })
+            const result = await runDetached(short, command, { id: jobId, timeoutMs, onOutput, signal, redactedAs, pollMs, follow, beforeStart, maybeStarted, onFollowing, keep })
             const line = `exit ${result.exitCode ?? "?"}${result.output ? ` — ${clip(lastLine(result.output), 300)}` : ""}`
             if (result.exitCode === 0) debug.response(line)
             else debug.warn(line)
@@ -233,7 +235,9 @@ export function createSshRunner(load: SshTargetLoader, debug: Debug = builderDeb
                 return await runOnce(load, debug, command, timeoutMs, options)
             } catch (error) {
                 if (!(error instanceof HostConnectionLostError)) throw error
-                return runOnce(load, debug, command, timeoutMs, options)
+                const again = await runOnce(load, debug, command, timeoutMs, options)
+                // A primeira chamada pode ter chegado ao host: a repetição não pode responder que nada foi enviado.
+                return options.canSend || options.skipIfAborted ? { ...again, notSent: false, resent: true } : again
             }
         }
         return runOnce(load, debug, command, timeoutMs, options)
