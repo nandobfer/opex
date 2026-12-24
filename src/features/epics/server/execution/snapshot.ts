@@ -4,7 +4,8 @@ import type { IEpicExecution } from "@/lib/db/models/Epic"
 import { parseCentralConfig, resolveCentralColumns } from "@/features/agentic/logic"
 import { loadAgenticSettings } from "@/features/agentic/server/settings"
 import { executionOf, ineligibleReason, type EligibilityInput, type IneligibleReason } from "../../execution/eligibility"
-import { planEpic, type PlanningEdge, type PlanningNode } from "../../graph/planning"
+import { planEpic, type PlanningNode } from "../../graph/planning"
+import type { WaveEdge } from "../../graph/waves"
 import { taskKey } from "../../keys"
 import { countsInProgress } from "../../progress"
 import { dependencyStatesFor } from "../gate"
@@ -31,6 +32,8 @@ export interface ChildSnapshot {
     blocked: boolean
     /** Tinha pré-requisito e ele foi entregue. */
     unlocked: boolean
+    /** Merge que comprova a entrega. */
+    mergedAt: string | null
     workbench: { id: string; stage: string } | null
     central: CentralTarget
     /** Encaminhamento mais recente. */
@@ -42,6 +45,8 @@ export interface ExecutionSnapshot extends EpicData {
     execution: IEpicExecution
     children: LeanTask[]
     items: ChildSnapshot[]
+    /** Dependências entre as entregas e das externas para elas. */
+    edges: WaveEdge[]
     /** Na fila ou parados depois das tentativas, inclusive de tarefas que já saíram do épico. */
     open: LeanDispatch[]
     /** Podem começar agora, na ordem recomendada. */
@@ -105,6 +110,7 @@ export async function loadExecutionSnapshot(epicId: string): Promise<ExecutionSn
             cancelled: flags.cancelled,
             blocked,
             unlocked,
+            mergedAt: state?.proof.delivered ? state.proof.pr.mergedAt : null,
             workbench: workbench ? { id: String(workbench._id), stage: workbench.stage } : null,
             central,
             dispatch,
@@ -121,13 +127,14 @@ export async function loadExecutionSnapshot(epicId: string): Promise<ExecutionSn
         }
     })
 
-    const edges = [...dependencies.values()].flat().map((dependency): PlanningEdge => ({ source: dependency.blockerKey, target: taskKey(dependency.taskId), type: "code_dependency", satisfied: dependency.satisfied }))
+    const edges = [...dependencies.values()].flat().map((dependency): WaveEdge => ({ source: dependency.blockerKey, target: taskKey(dependency.taskId), type: "code_dependency", satisfied: dependency.satisfied, via: dependency.via }))
     const byKey = new Map(items.map((item) => [item.node.key, item]))
     const planning = planEpic(items.map((item) => item.node), edges)
     return {
         ...data,
         execution,
         items,
+        edges,
         open: orphans as LeanDispatch[],
         eligible: planning.order.flatMap((key) => {
             const item = byKey.get(key)!
