@@ -1,22 +1,22 @@
 import { createHash } from "node:crypto"
-import { TELEMETRY_PROJECTS } from "@/features/telemetry/constants"
 import { savedUntil } from "@/features/telemetry/server/flushes"
 import { DomainError } from "@/lib/api/route"
 import { dbConnect } from "@/lib/db"
 import { ObservabilityEvidence, type IObservabilityEvidence } from "@/lib/db/models/Observability"
 import { telemetry } from "@/lib/telemetry/server"
-import { DAY_MS, EVIDENCE_RETENTION_DAYS, MAX_OPERATIONS, MAX_POINTS, OBSERVABILITY_TIMEZONE, PAGE_SIZE, READ_TIMEOUT_MS, type ObservabilityEnvironment, type ObservabilityQuery } from "../constants"
+import { DAY_MS, EVIDENCE_RETENTION_DAYS, MAX_OPERATIONS, MAX_POINTS, OBSERVABILITY_TIMEZONE, OPEX_PROJECT, PAGE_SIZE, READ_TIMEOUT_MS, type ObservabilityEnvironment, type ObservabilityQuery } from "../constants"
 import { bucketIndex, timeBuckets } from "../logic/buckets"
 import { compareOperations, compareStats } from "../logic/compare"
 import { COVERAGE_HINTS, coverageOf, hasUnsaved, stateOf, type CoverageSegment } from "../logic/coverage"
 import { groupByOperation, operationDto, statsOf } from "../logic/merge"
-import { errorTypeLabel, PROJECT_METRICS, type MetricLayer } from "../project-metrics"
+import { errorTypeLabel, type MetricLayer } from "../metric-types"
 import type { ObservabilityReadInput } from "../schemas"
 import type { CompareDto, CompareSideDto, CoverageDto, EvidenceDto, GapDto, ObservabilityData, ObservabilityEnvelope, OperationRow, OverviewDto, SeriesDto } from "../types"
 import { listAssociations } from "./associations"
 import { readBehavior } from "./behavior"
-import { describeOperation, readMeasurements, unsavedStretches, type Measurements, type TimedRow } from "./history"
+import { readMeasurements, unsavedStretches, type Measurements, type TimedRow } from "./history"
 import { discoveryEnvironment, listProjects } from "./projects"
+import { requireObservedProject, type ObservedProject } from "./registry"
 import { ReleaseHistory } from "./releases"
 import { assertProject, hourlyWindow, previousWindow, resolveWindow, scopeRange, windowAllowed, type ObservabilityScope, type ReadWindow } from "./scope"
 import { knownOperations, resolveSelection } from "./selection"
@@ -34,7 +34,7 @@ type Sources = ObservabilityEnvelope<unknown>["sources"]
 interface ReadContext {
     input: ObservabilityReadInput
     scope: ObservabilityScope
-    project: string
+    project: ObservedProject
     environment: ObservabilityEnvironment
     window: ReadWindow
     now: number
@@ -68,8 +68,8 @@ function coverageGap(coverage: CoverageDto): GapDto[] {
     return coverage.state === "ok" ? [] : [{ kind: "coverage", message: COVERAGE_HINTS[coverage.state] }]
 }
 
-function layersIn(rows: readonly OperationRow[], project: string): MetricLayer[] {
-    const mapped = new Set<MetricLayer>([...rows.map(({ layer }) => layer), ...(PROJECT_METRICS[project] ?? []).map(({ layer }) => layer), ...(project === "opex" ? (["operation"] as const) : [])])
+function layersIn(rows: readonly OperationRow[], project: ObservedProject): MetricLayer[] {
+    const mapped = new Set<MetricLayer>([...rows.map(({ layer }) => layer), ...project.layers])
     return LAYERS.filter((layer) => mapped.has(layer))
 }
 
@@ -233,10 +233,10 @@ async function evidence(context: ReadContext): Promise<ReadResult<EvidenceDto>> 
     const page = input.page ?? 1
     const empty = { items: [], total: 0, page, pageSize: PAGE_SIZE }
     const unknown: CoverageDto = { state: "unknown", ratio: null }
-    if (project !== "opex") return { data: empty, rows: [], coverage: unknown, approximate: false, sources: [], gaps: [{ kind: "unsupported", message: "Este projeto ainda não grava ocorrências. Só o Opex tem esta lista." }] }
+    if (project.id !== OPEX_PROJECT) return { data: empty, rows: [], coverage: unknown, approximate: false, sources: [], gaps: [{ kind: "unsupported", message: "Este projeto ainda não grava ocorrências. Só o Opex tem esta lista." }] }
     // As ocorrências são gravadas à parte: num trecho sem gravação confirmada, elas aparecem aqui e podem faltar nos totais.
     const [known, selection, unsaved] = await Promise.all([knownOperations(project, environment), resolveSelection(project, input, history), savedUntil(environment).then((confirmed) => unsavedStretches(environment, window, confirmed))])
-    const filter = { project, environment, at: { $gte: new Date(window.from), $lt: new Date(window.to) }, ...(input.kind ? { kind: input.kind } : {}), ...selection.mongo(known) }
+    const filter = { project: project.id, environment, at: { $gte: new Date(window.from), $lt: new Date(window.to) }, ...(input.kind ? { kind: input.kind } : {}), ...selection.mongo(known) }
     const [items, count] = await Promise.all([
         ObservabilityEvidence.find(filter)
             .sort({ at: -1, _id: -1 })
@@ -257,7 +257,7 @@ async function evidence(context: ReadContext): Promise<ReadResult<EvidenceDto>> 
                 ref: item.ref,
                 at: item.at.toISOString(),
                 operation: item.operation,
-                ...describeOperation(project, item.operation),
+                ...project.describe(item.operation),
                 kind: item.kind,
                 errorType: item.errorType,
                 errorLabel: item.errorType ? errorTypeLabel(item.errorType) : null,
@@ -362,11 +362,11 @@ async function read(input: ObservabilityReadInput, scope: ObservabilityScope, no
             data: await listProjects(scope, environment, now),
         }
     }
-    const project = input.project ?? ""
+    const id = input.project ?? ""
     const environment = input.environment ?? "production"
     // Primeiro o acesso: quem não pode ler não descobre se o projeto existe.
-    assertProject(scope, project, environment)
-    if (!TELEMETRY_PROJECTS.some(({ id }) => id === project)) throw new DomainError(404, "Projeto sem métricas mapeadas no Opex", "UNKNOWN_PROJECT")
+    assertProject(scope, id, environment)
+    const project = await requireObservedProject(id)
     const exact = resolveWindow(input, scope, now)
     const { window: hours, gaps: left } = isHourly(input.query) ? hourlyWindow(exact, now) : { window: exact, gaps: [] }
     const window = hours ?? exact
@@ -374,11 +374,11 @@ async function read(input: ObservabilityReadInput, scope: ObservabilityScope, no
     const context: ReadContext = { input, scope, project, environment, window, now, history }
     const result: ReadResult<unknown> = hours === null && isHourly(input.query) ? withoutHours(input.query, context) : await READERS[input.query](context)
     const gaps = [...left, ...result.gaps]
-    if (environment !== "production" && project !== "opex") gaps.push({ kind: "unsupported", message: "Só a produção deste projeto é medida." })
+    if (environment !== "production" && id !== OPEX_PROJECT) gaps.push({ kind: "unsupported", message: "Só a produção deste projeto é medida." })
     return {
         evidenceId: evidenceId({ ...input, environment }, window),
         query: input.query,
-        project,
+        project: id,
         environment,
         unit: UNIT,
         window: { from: new Date(window.from).toISOString(), to: new Date(window.to).toISOString(), timeZone: OBSERVABILITY_TIMEZONE, resolution: result.resolution ?? null },

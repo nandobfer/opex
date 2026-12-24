@@ -1,46 +1,58 @@
+import type { MetricCounter, MetricGroup } from "@/features/observability/metric-types"
+import type { IObservabilityProject } from "@/lib/db/models/Observability"
+
 /**
- * Métricas que cada projeto expõe no Prometheus e o que cada valor significa. Só o que está aqui é consultado: nenhum nome
- * de métrica vem da tela ou de um agente. As operações do SDK (`app_operation_*`) ficam fora: a fonte delas é o MongoDB, e
- * somar as duas contaria em dobro.
+ * Cadastro que ficava no código até a OPE-283: `TELEMETRY_PROJECTS` e `PROJECT_METRICS`. Cópia congelada, usada só pela migração
+ * `seed-observability-projects`. Uma mudança aqui não chega a quem já migrou: o cadastro é editado em `/observabilidade`.
  */
 
-/** `operation` = ação do produto; `request` = chamada HTTP. São medidas diferentes do mesmo uso e nunca se somam. */
-export type MetricLayer = "operation" | "request"
+type Outcome = "ok" | "cancelled" | "client" | "server" | "failure"
 
-/** `ok`, `cancelled` ou o tipo do erro. */
-export type MetricOutcome = "ok" | "cancelled" | "client" | "server" | "failure"
-
-interface CounterDef {
+export interface SeedCounter {
     metric: string
-    /** Label com o resultado. Sem ela, tudo conta como `outcome`; sem os dois, o projeto não informa o resultado e não há taxa. */
     outcomeLabel?: string
-    outcomes?: Readonly<Record<string, MetricOutcome>>
-    outcome?: MetricOutcome
+    outcomes?: Readonly<Record<string, Outcome>>
+    outcome?: Outcome
 }
 
-export interface MetricGroup {
-    /** Prefixo do nome da operação no Opex (`api.tasks`). */
+export interface SeedGroup {
+    /** Preservado: as operações gravadas são `grupo.valor`. */
     id: string
-    layer: MetricLayer
-    /** Label com o nome da operação; ausente = o grupo tem uma operação só, `single`. */
+    layer: "operation" | "request"
     operationLabel?: string
     single?: string
-    total: CounterDef
-    /** Falhas contadas à parte e já incluídas no total. Sem a série de falhas de uma operação, o resultado dela é desconhecido. */
-    failures?: CounterDef
-    /** Nome-base do histograma, com `_bucket` e `_sum`. */
+    total: SeedCounter
+    failures?: SeedCounter
     histogram?: string
-    /** Limites das faixas do histograma, em segundos. */
     limits?: readonly number[]
-    /** Soma das durações, em segundos, quando não há histograma: só dá a média. */
     durationSum?: string
-    /** Funcionalidade e nome exibido de cada operação. Uma operação nova aparece com o próprio nome. */
-    operations?: Readonly<Record<string, readonly [feature: string, label: string]>>
+    operations: Readonly<Record<string, readonly [feature: string, label: string]>>
 }
+
+export interface SeedProject {
+    id: string
+    name: string
+    domain: string
+    /** Slug do ambiente no Opex. */
+    environment: string
+    repository: string
+}
+
+export const SEED_PROJECTS: readonly SeedProject[] = [
+    { id: "opex", name: "Opex", domain: "opex.nandoburgos.dev", environment: "opex-prod-7000", repository: "nandobfer/opex" },
+    { id: "zaturno", name: "Zaturno", domain: "zaturno.com.br", environment: "zaturno", repository: "nandobfer/zaturno-crm" },
+    { id: "grimfight", name: "Grimfight", domain: "grimfight.com.br", environment: "grimfight", repository: "nandobfer/grimfight" },
+    // O código tinha `monnalisa.nandoburgos.dev`; o site do Umami é este.
+    { id: "monnalisa", name: "Monnalisa", domain: "monnalisa.com.br", environment: "monnalisa", repository: "nandobfer/monnalisa" },
+    { id: "fomia", name: "Fomia", domain: "fomia.nandoburgos.dev", environment: "fomia", repository: "nandobfer/fomia" },
+    { id: "dndicas", name: "Dndicas", domain: "dndicas.com.br", environment: "dndicas-prod", repository: "nandobfer/dndicas" },
+    { id: "portfolio", name: "Portfólio", domain: "nandoburgos.dev", environment: "nandoburgos-dev", repository: "nandobfer/portfolio-astro" },
+    { id: "engramind", name: "Engramind", domain: "engramind.nandoburgos.dev", environment: "engramind-8000", repository: "nandobfer/engramind" },
+]
 
 const HTTP_LIMITS = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] as const
 
-export const PROJECT_METRICS: Readonly<Record<string, readonly MetricGroup[]>> = {
+export const SEED_METRICS: Readonly<Record<string, readonly SeedGroup[]>> = {
     opex: [
         {
             id: "api",
@@ -193,7 +205,7 @@ export const PROJECT_METRICS: Readonly<Record<string, readonly MetricGroup[]>> =
     ],
 }
 
-export const FEATURE_LABELS: Readonly<Record<string, string>> = {
+export const SEED_FEATURES: Readonly<Record<string, string>> = {
     api: "API",
     auth: "Autenticação",
     campaigns: "Campanhas",
@@ -220,26 +232,47 @@ export const FEATURE_LABELS: Readonly<Record<string, string>> = {
     workbenches: "Mesas",
 }
 
-export const featureLabel = (feature: string) => FEATURE_LABELS[feature] ?? feature
+const counter = ({ metric, outcomeLabel, outcomes, outcome }: SeedCounter): MetricCounter => ({
+    metric,
+    outcomeLabel: outcomeLabel ?? null,
+    outcomes: Object.entries(outcomes ?? {}).map(([value, meaning]) => ({ value, outcome: meaning })),
+    outcome: outcome ?? null,
+})
 
-export const OUTCOME_LABELS: Readonly<Record<string, string>> = {
-    client: "Pedido recusado (4xx)",
-    server: "Falha no servidor (5xx)",
-    failure: "Falha",
-    validation: "Dados inválidos",
-    unauthorized: "Sem acesso",
-    not_found: "Não encontrado",
-    conflict: "Conflito",
-    rate_limited: "Limite de uso",
-    timeout: "Tempo esgotado",
-    network: "Falha de rede",
-    unknown: "Não identificado",
-}
+const group = (seed: SeedGroup): MetricGroup => ({
+    id: seed.id,
+    layer: seed.layer,
+    operationLabel: seed.operationLabel ?? null,
+    single: seed.single ?? null,
+    total: counter(seed.total),
+    failures: seed.failures ? counter(seed.failures) : null,
+    histogram: seed.histogram ?? null,
+    limits: seed.limits ? [...seed.limits] : null,
+    durationSum: seed.durationSum ?? null,
+})
 
-export const errorTypeLabel = (type: string) => OUTCOME_LABELS[type] ?? type
-
-/** Nome, funcionalidade e texto de uma operação do Prometheus a partir do valor da label. */
-export function operationIdentity(group: MetricGroup, value: string): { name: string; feature: string; label: string } {
-    const [feature, label] = group.operations?.[value] ?? ["other", value]
-    return { name: `${group.id}.${value}`, feature, label }
+/** Documento de um projeto como a migração o cria. */
+export function seedProjectOf(seed: SeedProject, environmentId: string | null, websiteId: string | null, now: Date): Omit<IObservabilityProject, "_id"> {
+    const groups = SEED_METRICS[seed.id] ?? []
+    const operations = groups.flatMap((item) => Object.entries(item.operations).map(([value, [feature, label]]) => ({ operation: `${item.id}.${value}`, feature, label })))
+    return {
+        name: seed.name,
+        website: websiteId ? { id: websiteId, name: seed.name, domain: seed.domain } : null,
+        websiteHint: websiteId ? null : seed.domain,
+        environmentId,
+        environmentSince: null,
+        repository: seed.repository,
+        mappings: [{ effectiveFrom: null, groups: groups.map(group), at: now, by: "migration" }],
+        operations,
+        features: [...new Set([...operations.map(({ feature }) => feature), "other"])].map((id) => ({ id, label: SEED_FEATURES[id] ?? id })),
+        sdk: null,
+        pastRepositories: [],
+        historyAt: null,
+        pauses: [],
+        archivedAt: null,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+        updatedBy: { id: "migration", name: "Migração", via: "migration" },
+    }
 }

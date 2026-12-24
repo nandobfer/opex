@@ -24,6 +24,7 @@ import { ensureAgentFileIndexes } from "./ensure-agent-file-indexes"
 import { candidatadorCurriculoTools } from "./candidatador-curriculo-tools"
 import { seedProjectBootstrapCatalog } from "./project-bootstrap-catalog"
 import { ensureProjectBootstrapIndexes } from "./ensure-project-bootstrap-indexes"
+import { seedObservabilityProjects } from "./seed-observability-projects"
 import { seedOpexEnvironmentServer } from "./seed-opex-environment-server"
 import { copyBuilderToOpexServer } from "./copy-builder-to-opex-server"
 import { ensureEpicIndexes } from "./ensure-epic-indexes"
@@ -70,4 +71,6 @@ registerMigrations(
     { name: "ensure-epic-indexes", run: () => ensureEpicIndexes() },
     // OPE-276: índices da observabilidade dos projetos.
     { name: "ensure-observability-indexes", run: () => ensureObservabilityIndexes() },
+    // OPE-283: os oito projetos e os mapeamentos que ficavam no código (só cria; não altera o que o dono editou).
+    { name: "seed-observability-projects", run: async () => void (await seedObservabilityProjects()) },
 )

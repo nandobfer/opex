@@ -578,8 +578,8 @@ describe('acesso', () => {
     expect((await READ(request('POST', { query: 'overview', project: 'opex', promql: 'up' }), context)).status).toBe(400)
   })
 
-  it('os agentes só têm a ferramenta de leitura, e o escopo não vem da entrada', () => {
-    expect(observabilityTools.map(({ name, risk }) => [name, risk])).toEqual([['read_observability', 'read']])
+  it('o escopo de leitura não vem da entrada', () => {
+    expect(observabilityTools[0]).toMatchObject({ name: 'read_observability', risk: 'read' })
     expect(observabilityTools[0]!.input.safeParse({ query: 'projects', scope: { kind: 'owner' } }).success).toBe(false)
   })
 

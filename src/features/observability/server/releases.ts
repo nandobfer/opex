@@ -1,15 +1,15 @@
 import { Types } from "mongoose"
-import { Environment, EnvironmentDeploy } from "@/features/environments/server/models"
+import { EnvironmentDeploy } from "@/features/environments/server/models"
 import { GithubError, githubGetWithPublicFallback } from "@/features/github/client"
-import { TELEMETRY_PROJECTS, type TelemetryProjectDef } from "@/features/telemetry/constants"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDelivery } from "@/lib/db/models/Epic"
 import { ObservabilityDiff, ObservabilityRelease, type IObservabilityDiff, type IObservabilityRelease } from "@/lib/db/models/Observability"
 import { TelemetryRelease, type ITelemetryRelease } from "@/lib/db/models/Telemetry"
-import { DAY_MS, HISTORY_RETENTION_DAYS, type ObservabilityEnvironment } from "../constants"
+import { DAY_MS, HISTORY_RETENTION_DAYS, OPEX_PROJECT, type ObservabilityEnvironment } from "../constants"
 import { commitPair, releaseName, releaseSpans, sameCommit, spansWithCommit, type CommitDiff, type ReleaseSpan } from "../logic/releases"
 import type { DeliveriesState, DeliveryDto, ReleaseChangeDto, ReleaseDto } from "../types"
+import { listObservedProjects, type ObservedProject } from "./registry"
 import type { ReadWindow } from "./scope"
 
 const expiry = (from: number) => new Date(from + HISTORY_RETENTION_DAYS * DAY_MS)
@@ -22,23 +22,26 @@ type FoundRelease = Pick<IObservabilityRelease, "project" | "environment" | "rel
 
 async function opexReleases(): Promise<FoundRelease[]> {
     const releases = await TelemetryRelease.find({}).lean<ITelemetryRelease[]>()
-    return releases.map(({ environment, buildId, version, commit, startedAt, starts }) => ({ project: "opex", environment, releaseId: buildId, version, commit, starts: starts?.length ? starts : [startedAt], source: "telemetry" }))
+    return releases.map(({ environment, buildId, version, commit, startedAt, starts }) => ({ project: OPEX_PROJECT, environment, releaseId: buildId, version, commit, starts: starts?.length ? starts : [startedAt], source: "telemetry" }))
 }
 
-async function deployedReleases(project: TelemetryProjectDef): Promise<FoundRelease[]> {
-    const environment = await Environment.findOne({ slug: project.environment }).select({ _id: 1 }).lean()
-    if (!environment) return []
-    const deploys = await EnvironmentDeploy.find({ environmentId: String(environment._id), kind: { $in: ["deploy", "move"] }, status: "success", commit: { $ne: null }, finishedAt: { $ne: null } })
+/** Depois de trocar o ambiente valem a versão que estava no ar na troca e os deploys seguintes: as anteriores não são reescritas. */
+async function deployedReleases({ id, doc: { environmentId, environmentSince } }: ObservedProject): Promise<FoundRelease[]> {
+    if (!environmentId) return []
+    const all = await EnvironmentDeploy.find({ environmentId, kind: { $in: ["deploy", "move"] }, status: "success", commit: { $ne: null }, finishedAt: { $ne: null } })
         .select({ commit: 1, version: 1, finishedAt: 1 })
         .sort({ finishedAt: 1 })
         .lean()
+    const since = environmentSince ? new Date(environmentSince) : null
+    const live = since ? all.filter(({ finishedAt }) => finishedAt && finishedAt <= since).at(-1) : undefined
+    const deploys = since ? [...(live ? [{ ...live, finishedAt: since }] : []), ...all.filter(({ finishedAt }) => finishedAt && finishedAt > since)] : all
     const found = new Map<string, FoundRelease>()
     for (const { commit, version, finishedAt } of deploys) {
         if (!commit || !finishedAt) continue
         const releaseId = commit.slice(0, COMMIT_LENGTH)
         const release = found.get(releaseId)
         if (release) release.starts.push(finishedAt)
-        else found.set(releaseId, { project: project.id, environment: "production", releaseId, version: version ?? null, commit, starts: [finishedAt], source: "deploy" })
+        else found.set(releaseId, { project: id, environment: "production", releaseId, version: version ?? null, commit, starts: [finishedAt], source: "deploy" })
     }
     return [...found.values()]
 }
@@ -46,8 +49,8 @@ async function deployedReleases(project: TelemetryProjectDef): Promise<FoundRele
 /** Copia as versões que estiveram no ar. Devolve os projetos em que algo mudou. */
 export async function syncReleases(now: Date): Promise<string[]> {
     const changed: string[] = []
-    for (const project of TELEMETRY_PROJECTS) {
-        const releases = project.id === "opex" ? await opexReleases() : await deployedReleases(project)
+    for (const project of await listObservedProjects()) {
+        const releases = project.id === OPEX_PROJECT ? await opexReleases() : await deployedReleases(project)
         if (releases.length === 0) continue
         const result = await ObservabilityRelease.bulkWrite(
             releases.map(({ starts, ...release }) => ({
@@ -106,11 +109,28 @@ const pairsOf = (spans: readonly ReleaseSpan[]) =>
         return span.commit && span.commit !== base ? [{ base, head: span.commit }] : []
     })
 
+type DiffResult = Pick<IObservabilityDiff, "state" | "added" | "removed" | "truncated" | "message">
+
+/** Confere a troca no repositório atual e, se ela não existir nele, nos anteriores. A falha mostrada é a do atual. */
+async function compareIn(repositories: readonly string[], base: string | null, head: string): Promise<DiffResult> {
+    let failure: string | null = null
+    for (const repository of repositories) {
+        try {
+            return { state: "ok", message: null, ...(await readDiff(repository, base, head)) } as DiffResult
+        } catch (error) {
+            if (!(error instanceof GithubError)) throw error
+            failure ??= error.message
+        }
+    }
+    return { state: "failed", added: [], removed: [], truncated: false, message: failure }
+}
+
 /** Consulta no GitHub as trocas ainda não conferidas, das mais recentes para as antigas. A falha é repetida com espera crescente. */
 export async function syncDiffs(now: Date): Promise<string[]> {
     const changed: string[] = []
     let left = DIFFS_PER_RUN
-    for (const project of TELEMETRY_PROJECTS) {
+    for (const project of await listObservedProjects()) {
+        if (project.repositories.length === 0) continue
         const releases = await ObservabilityRelease.find({ project: project.id, environment: "production" }).lean<IObservabilityRelease[]>()
         const pairs = pairsOf(releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now.getTime())).reverse()
         if (pairs.length === 0) continue
@@ -121,13 +141,7 @@ export async function syncDiffs(now: Date): Promise<string[]> {
             if (previous?.state === "ok") continue
             if (previous && now.getTime() - previous.checkedAt.getTime() < Math.min(DAY_MS, 15 * 60_000 * 2 ** previous.attempts)) continue
             if (left-- <= 0) return changed
-            let result: Pick<IObservabilityDiff, "state" | "added" | "removed" | "truncated" | "message">
-            try {
-                result = { state: "ok", message: null, ...(await readDiff(project.repository, base, head)) } as typeof result
-            } catch (error) {
-                if (!(error instanceof GithubError)) throw error
-                result = { state: "failed", added: [], removed: [], truncated: false, message: error.message }
-            }
+            const result = await compareIn(project.repositories, base, head)
             await ObservabilityDiff.updateOne({ _id: id }, { $set: { project: project.id, ...result, checkedAt: now, expiresAt: expiry(now.getTime()) }, $inc: { attempts: 1 } }, { upsert: true })
             if (result.state === "ok" && !changed.includes(project.id)) changed.push(project.id)
         }
@@ -157,9 +171,24 @@ async function mergedDeliveries(repository: string, task?: string): Promise<Merg
     return [...found.values()]
 }
 
+const deliveriesIn = async (repositories: readonly string[], task?: string) => (await Promise.all(repositories.map((repository) => mergedDeliveries(repository, task)))).flat()
+
+/**
+ * Merges que contam como entrega do projeto. De um repositório anterior, só o que esteve numa versão publicada. `compared` são as
+ * comparações do projeto, quando quem chama já as leu.
+ */
+async function receivedIn({ id, repository }: ObservedProject, deliveries: readonly MergedDelivery[], compared: readonly IObservabilityDiff[] | null = null): Promise<MergedDelivery[]> {
+    const short = ({ sha }: MergedDelivery) => sha.slice(0, COMMIT_LENGTH)
+    const past = deliveries.filter(({ pr }) => pr.repo !== repository)
+    if (past.length === 0) return [...deliveries]
+    const diffs = compared?.filter(({ state }) => state === "ok") ?? (await ObservabilityDiff.find({ project: id, state: "ok", added: { $in: past.map(short) } }).select({ added: 1 }).lean<Pick<IObservabilityDiff, "added">[]>())
+    const published = new Set(diffs.flatMap(({ added }) => added))
+    return deliveries.filter((item) => item.pr.repo === repository || published.has(short(item)))
+}
+
 /** Projetos observados que receberam algum merge da tarefa. */
-export async function projectsWithDelivery(taskId: string): Promise<string[]> {
-    const found = await Promise.all(TELEMETRY_PROJECTS.map(async ({ id, repository }) => ((await mergedDeliveries(repository, taskId)).length > 0 ? [id] : [])))
+export async function projectsWithDelivery(projects: readonly ObservedProject[], taskId: string): Promise<string[]> {
+    const found = await Promise.all(projects.map(async (project) => ((await receivedIn(project, await deliveriesIn(project.repositories, taskId))).length > 0 ? [project.id] : [])))
     return found.flat()
 }
 
@@ -191,16 +220,18 @@ export class ReleaseHistory {
         private readonly tasks: ReadonlyMap<string, TaskRef>,
         /** Período do acesso: as versões de fora dele não são devolvidas. */
         private readonly range: ReadWindow | null = null,
+        /** Todas as comparações do projeto, ou nulo quando não foram lidas. */
+        private readonly compared: readonly IObservabilityDiff[] | null = null,
     ) {}
 
-    static async load(project: string, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseHistory> {
+    static async load(observed: ObservedProject, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseHistory> {
+        const project = observed.id
         const releases = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
         const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
-        const repository = TELEMETRY_PROJECTS.find(({ id }) => id === project)?.repository
         // Só a produção tem trocas conferidas: a prévia roda código que ainda não foi mergeado.
-        const [diffs, deliveries] = await Promise.all([environment === "production" ? ObservabilityDiff.find({ project }).lean<IObservabilityDiff[]>() : [], repository && spans.length > 0 ? mergedDeliveries(repository) : []])
+        const [diffs, deliveries] = await Promise.all([environment === "production" ? ObservabilityDiff.find({ project }).lean<IObservabilityDiff[]>() : [], spans.length > 0 ? deliveriesIn(observed.repositories) : []])
         const known = new Map(diffs.map((diff) => [diff._id.slice(project.length + 1), diff]))
-        return new ReleaseHistory(releases, spans, known, deliveries, await taskRefs(deliveries.map(({ taskId }) => taskId)), range)
+        return new ReleaseHistory(releases, spans, known, deliveries, await taskRefs(deliveries.map(({ taskId }) => taskId)), range, environment === "production" ? diffs : null)
     }
 
     private inRange({ startAt, endAt }: ReleaseSpan): boolean {
@@ -298,7 +329,9 @@ export class ReleaseHistory {
         return { ids: [...startedAt.keys()], startedAt, state: unchecked ? "unchecked" : "ok" }
     }
 
-    get deliveredTasks(): TaskRef[] {
-        return [...this.tasks.values()]
+    /** Tarefas com entrega no projeto. Só os filtros usam: as outras leituras não pagam por esta conferência. */
+    async deliveredTasks(observed: ObservedProject): Promise<TaskRef[]> {
+        const received = new Set((await receivedIn(observed, this.deliveries, this.compared)).map(({ taskId }) => taskId))
+        return [...this.tasks.values()].filter(({ id }) => received.has(id))
     }
 }

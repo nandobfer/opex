@@ -1,13 +1,15 @@
+import { OPEX_PROJECT } from "@/features/observability/constants"
+import { listObservedProjects } from "@/features/observability/server/registry"
 import { Environment } from "@/features/environments/server/models"
 import { dbConnect } from "@/lib/db"
 import { TelemetryProject, TelemetryRelease, TelemetrySource, type ITelemetryProject, type ITelemetryRelease, type ITelemetrySource } from "@/lib/db/models/Telemetry"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
-import { COVERAGE_DAYS, TELEMETRY_PROJECTS } from "../constants"
+import { COVERAGE_DAYS } from "../constants"
 import type { TelemetryCoverageDto, TelemetryProjectDto } from "../types"
 import { iso } from "./sources"
 
 interface DeployedEnvironment {
-    slug: string
+    _id: unknown
     deployedVersion?: string | null
     deployedCommit?: string | null
 }
@@ -16,19 +18,20 @@ interface DeployedEnvironment {
 export async function getTelemetryCoverage(): Promise<TelemetryCoverageDto> {
     await dbConnect()
     const current = telemetryEnvironment()
+    const observed = await listObservedProjects()
     const [saved, sources, environments, release] = await Promise.all([
         TelemetryProject.find({}).lean<ITelemetryProject[]>(),
         TelemetrySource.find({ _id: { $in: [`${current}|prometheus`, `${current}|umami`] } }).lean<ITelemetrySource[]>(),
-        Environment.find({ slug: { $in: TELEMETRY_PROJECTS.map(({ environment }) => environment) } })
-            .select({ slug: 1, deployedVersion: 1, deployedCommit: 1 })
+        Environment.find({ _id: { $in: observed.flatMap(({ doc }) => doc.environmentId ?? []) } })
+            .select({ deployedVersion: 1, deployedCommit: 1 })
             .lean<DeployedEnvironment[]>(),
         // O deploy do Opex sai pelo GitHub Actions, sem registro em Ambientes: vale a versão que iniciou por último.
         TelemetryRelease.findOne({ environment: "production" }).sort({ lastStartedAt: -1 }).lean<ITelemetryRelease | null>(),
     ])
-    const projects = TELEMETRY_PROJECTS.map((definition): TelemetryProjectDto => {
+    const projects = observed.map((definition): TelemetryProjectDto => {
         const { prometheus, umami } = saved.find(({ _id }) => _id === definition.id) ?? {}
-        const deployed = environments.find(({ slug }) => slug === definition.environment)
-        const own = definition.id === "opex" ? release : null
+        const deployed = environments.find(({ _id }) => String(_id) === definition.doc.environmentId)
+        const own = definition.id === OPEX_PROJECT ? release : null
         return {
             id: definition.id,
             name: definition.name,

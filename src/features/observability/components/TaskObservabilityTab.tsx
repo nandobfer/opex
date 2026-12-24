@@ -15,7 +15,7 @@ import type { TaskObservabilityDto } from "../types"
 import { AssociationList } from "./AssociationList"
 
 function ProjectSection({ taskId, item }: { taskId: string; item: TaskObservabilityDto["projects"][number] }) {
-    const { id, name, confirmed, hypotheses, releases, state } = item
+    const { id, name, archived, confirmed, hypotheses, releases, state } = item
     const first = releases[0]
     return (
         <section className="space-y-2">
@@ -35,9 +35,9 @@ function ProjectSection({ taskId, item }: { taskId: string; item: TaskObservabil
                 )}
             </p>
             {confirmed.length + hypotheses.length > 0 ? (
-                <AssociationList project={id} items={[...confirmed, ...hypotheses]} title={({ operation, label }) => <ItemNameLink href={observabilityProjectPath(id, { [DETAIL_PARAM]: operation })}>{label}</ItemNameLink>} />
+                <AssociationList project={id} readOnly={archived} items={[...confirmed, ...hypotheses]} title={({ operation, label }) => <ItemNameLink href={observabilityProjectPath(id, { [DETAIL_PARAM]: operation })}>{label}</ItemNameLink>} />
             ) : (
-                <p className="text-sm text-muted-foreground">Nenhuma operação ligada a esta tarefa. Vincule pela aba Associações do projeto.</p>
+                <p className="text-sm text-muted-foreground">Nenhuma operação ligada a esta tarefa. {archived ? "O projeto está arquivado." : "Vincule pela aba Associações do projeto."}</p>
             )}
         </section>
     )

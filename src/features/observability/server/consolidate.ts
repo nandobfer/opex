@@ -1,17 +1,20 @@
-import { TelemetrySourceError, umamiAccessOf, umamiReader, type PrometheusReader, type PrometheusTarget } from "@nandobfer/integracoes/telemetria/integration/server"
+import { TELEMETRY_OPERATION_METRIC } from "@nandobfer/integracoes/telemetria"
+import { TelemetrySourceError, umamiAccessOf, umamiReader, type PrometheusReader } from "@nandobfer/integracoes/telemetria/integration/server"
 import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
-import { TELEMETRY_PROJECTS } from "@/features/telemetry/constants"
 import { dbConnect } from "@/lib/db"
-import { ObservabilityHour, ObservabilityOperation, ObservabilityRelease, ObservabilityState, type IObservabilityRelease, type IObservabilitySignal, type IObservabilityState } from "@/lib/db/models/Observability"
+import { ObservabilityHour, ObservabilityOperation, ObservabilityProject, ObservabilityRelease, ObservabilityState, type IObservabilityRelease, type IObservabilityState } from "@/lib/db/models/Observability"
 import { TelemetryRollup } from "@/lib/db/models/Telemetry"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { loggerFor } from "@/lib/logger"
 import { publishAppEvent } from "@/lib/pusher/channels"
-import { CLOSE_GRACE_MS, DAY_MS, HISTORY_RETENTION_DAYS, HOUR_MS, OBSERVABILITY_UPDATED_EVENT, PROMETHEUS_RETENTION_DAYS, type ObservabilityEnvironment, type ObservabilityPart } from "../constants"
+import { CLOSE_GRACE_MS, DAY_MS, HISTORY_RETENTION_DAYS, HOUR_MS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, PROMETHEUS_RETENTION_DAYS, type ObservabilityEnvironment, type ObservabilityPart } from "../constants"
 import { releaseSpans } from "../logic/releases"
-import { PROJECT_METRICS } from "../project-metrics"
+import { withoutPauses } from "../logic/mapping"
+import { OTHER_FEATURE } from "../metric-types"
 import { hourSegments } from "./hour-segments"
 import { collectSegments, observabilityReader, withPrometheusSlot, type CollectedSegment } from "./prometheus-source"
+import { listObservedProjects, ObservedProject } from "./registry"
+import { prometheusSignal, signal, stateId, websiteSignal } from "./signals"
 import { syncDiffs, syncReleases } from "./releases"
 
 /**
@@ -31,7 +34,6 @@ const WRITE_OPTIONS = { ordered: false, throwOnValidationError: true } as const
 
 const floorHour = (at: number) => Math.floor(at / HOUR_MS) * HOUR_MS
 const ceilHour = (at: number) => Math.ceil(at / HOUR_MS) * HOUR_MS
-const stateId = (project: string) => `${project}|production`
 
 /** Horas que voltaram sem coleta e já têm dados gravados: o Prometheus foi recriado, e a leitura antiga é a que vale. */
 async function keptHours(project: string, segments: readonly CollectedSegment[]): Promise<Set<number>> {
@@ -105,25 +107,54 @@ async function syncSdkOperations(): Promise<void> {
     ])
     for (const environment of new Set(found.map(({ _id }) => _id.environment))) {
         const own = found.filter(({ _id }) => _id.environment === environment)
-        await saveOperations("opex", environment, new Map(own.map(({ _id, first, last, releaseId }) => [_id.operation, { first: first.getTime(), last: last.getTime(), releaseId }])))
+        await saveOperations(OPEX_PROJECT, environment, new Map(own.map(({ _id, first, last, releaseId }) => [_id.operation, { first: first.getTime(), last: last.getTime(), releaseId }])))
     }
 }
 
+/**
+ * Procura as operações do SDK na última hora. Na primeira vez marca desde quando a métrica é esperada; depois só acrescenta
+ * operações novas. O Opex fica de fora: as dele vêm do MongoDB.
+ */
+async function syncSdk(reader: PrometheusReader, project: ObservedProject, now: Date): Promise<ObservedProject> {
+    if (project.id === OPEX_PROJECT) return project
+    const endAt = Math.floor(now.getTime() / 60_000) * 60_000
+    const samples = await withPrometheusSlot(() => reader.increase({ project: project.id, environment: "production" }, { metric: `${TELEMETRY_OPERATION_METRIC}_count`, by: ["operation", "feature"] }, { startAt: endAt - HOUR_MS, endAt }))
+    const operations = new Map(project.sdk?.operations.map((item) => [item.value, item.feature]))
+    const known = operations.size
+    for (const { labels } of samples) if (/^[\w.:-]{1,80}$/.test(labels.operation ?? "") && !operations.has(labels.operation)) operations.set(labels.operation, labels.feature || OTHER_FEATURE)
+    if (operations.size === known) return project
+    const sdk = { since: project.sdk?.since ?? new Date(floorHour(now.getTime())), operations: [...operations].map(([value, feature]) => ({ value, feature })) }
+    await ObservabilityProject.updateOne({ _id: project.id }, { $set: { sdk } })
+    return new ObservedProject({ ...project.doc, sdk })
+}
+
+/**
+ * Marca no cadastro que o histórico começou, só se ele não mudou desde a leitura. A edição do mapeamento grava no mesmo documento
+ * exigindo que a marca não exista: uma das duas perde, e o que foi lido com o mapeamento anterior nunca vira histórico do novo.
+ */
+const claimHistory = async ({ id, doc }: ObservedProject, now: number) => (await ObservabilityProject.updateOne({ _id: id, version: doc.version }, { $set: { historyAt: new Date(now) } })).matchedCount === 1
+
 /** Fecha as horas pendentes de um projeto. Devolve quantas foram gravadas. */
-async function consolidateProject(reader: PrometheusReader, project: string, oldest: number | null, now: number, deadline: number): Promise<number> {
+async function consolidateProject(reader: PrometheusReader, observed: ObservedProject, oldest: number | null, now: number, deadline: number): Promise<number> {
+    const { id: project, pauses, archivedAt } = observed
     const [state, releases] = await Promise.all([ObservabilityState.findById(stateId(project)).lean<IObservabilityState>(), ObservabilityRelease.find({ project, environment: "production" }).lean<IObservabilityRelease[]>()])
     const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
     const available = ceilHour(Math.max(oldest ?? 0, now - PROMETHEUS_RETENTION_DAYS * DAY_MS))
-    const until = floorHour(now - CLOSE_GRACE_MS)
+    // Arquivado, fecha até a hora em que parou.
+    const until = Math.min(floorHour(now - CLOSE_GRACE_MS), archivedAt ? ceilHour(archivedAt.getTime()) : Infinity)
     const done = state?.consolidatedUntil?.getTime() ?? null
+    if (archivedAt && done !== null && done >= until) return 0
     if (done !== null && done < available) {
-        await ObservabilityState.updateOne({ _id: stateId(project) }, { $push: { gaps: { $each: [{ from: new Date(done), to: new Date(available) }], $slice: -50 } }, $set: { consolidatedUntil: new Date(available) } })
+        await ObservabilityState.updateOne({ _id: stateId(project) }, { $push: { gaps: { $each: withoutPauses({ from: done, to: available }, pauses).map(({ from, to }) => ({ from: new Date(from), to: new Date(to) })), $slice: -50 } }, $set: { consolidatedUntil: new Date(available) } })
     }
     let cursor = done === null ? available : Math.max(available, Math.min(done, until - REDO_HOURS * HOUR_MS))
     let saved = 0
+    let claimed = done !== null
     while (cursor < until && Date.now() < deadline) {
         const end = Math.min(until, cursor + CHUNK_HOURS * HOUR_MS)
-        const segments = await collectSegments(reader, project, hourSegments(spans, cursor, end))
+        const segments = await collectSegments(reader, observed, hourSegments(spans, cursor, end, pauses))
+        claimed ||= await claimHistory(observed, now)
+        if (!claimed) return saved
         await saveHours(project, segments, new Date(now))
         const seen = new Map<string, SeenOperation>()
         for (const { startAt, endAt, releaseId, rows } of segments) for (const { operation } of rows) seen.set(operation, { first: startAt, releaseId, ...seen.get(operation), last: endAt })
@@ -136,27 +167,24 @@ async function consolidateProject(reader: PrometheusReader, project: string, old
     return saved
 }
 
-const signal = (state: IObservabilitySignal["state"], message: string, now: Date): IObservabilitySignal => ({ state, message, checkedAt: now })
-
-const prometheusSignal = (target: PrometheusTarget | undefined, now: Date) => {
-    if (!target) return signal("missing", "O projeto não está entre os alvos do Prometheus.", now)
-    return target.up ? signal("ok", "O alvo responde à coleta.", now) : signal("unavailable", "O Prometheus não alcança o alvo do projeto.", now)
-}
-
-async function checkUmami(now: Date): Promise<void> {
+async function checkUmami(projects: readonly ObservedProject[], now: Date): Promise<void> {
     const save = (project: string, umami: IObservabilityState["umami"]) => ObservabilityState.updateOne({ _id: stateId(project) }, { $set: { project, environment: "production", umami } }, { upsert: true })
     try {
         const websites = await umamiReader(umamiAccessOf(await getIntegrationConfig("telemetria"))).websites()
         await Promise.all(
-            TELEMETRY_PROJECTS.map(({ id, domain }) => {
-                const website = websites.find((item) => item.domain === domain)
-                return save(id, website ? { ...signal("ok", "Site encontrado no Umami.", now), websiteId: website.id } : { ...signal("missing", `Nenhum site com o domínio ${domain} no Umami. Cadastre-o ou corrija o domínio.`, now), websiteId: null })
+            projects.map(async ({ id, doc: { website: chosen, websiteHint } }) => {
+                if (!chosen && !websiteHint) return save(id, websiteSignal(null, now))
+                const website = websites.find((item) => (chosen ? item.id === chosen.id : item.domain === websiteHint))
+                if (!website) return save(id, signal("missing", chosen ? `O site ${chosen.domain} não existe mais no Umami. Edite o projeto e escolha outro.` : `Nenhum site com o domínio ${websiteHint} no Umami. Edite o projeto e escolha o site.`, now))
+                const found = { id: website.id, name: website.name, domain: website.domain ?? website.name }
+                // O filtro protege uma escolha feita pelo dono durante a verificação.
+                if (!chosen || chosen.name !== found.name || chosen.domain !== found.domain) await ObservabilityProject.updateOne({ _id: id, ...(chosen ? { "website.id": chosen.id } : { website: null, websiteHint }) }, { $set: { website: found, websiteHint: null } })
+                return save(id, websiteSignal(found, now))
             }),
         )
     } catch (error) {
         if (!(error instanceof TelemetrySourceError)) throw error
-        // O id do site continua valendo: a falha pode ser passageira.
-        await Promise.all(TELEMETRY_PROJECTS.map(({ id }) => ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { project: id, environment: "production", "umami.state": "unavailable", "umami.message": error.message, "umami.checkedAt": now } }, { upsert: true }).catch(() => save(id, { ...signal("unavailable", error.message, now), websiteId: null }))))
+        await Promise.all(projects.map(({ id }) => save(id, signal("unavailable", error.message, now))))
     }
 }
 
@@ -168,7 +196,9 @@ export async function runObservabilityRollup(now = new Date()): Promise<string> 
 
     for (const project of await syncReleases(now)) mark(project, "releases")
     await syncSdkOperations()
-    await checkUmami(now)
+    const observed = await listObservedProjects({ archived: true })
+    const active = observed.filter(({ archivedAt }) => !archivedAt)
+    await checkUmami(active, now)
 
     let hours = 0
     const failures: string[] = []
@@ -176,31 +206,34 @@ export async function runObservabilityRollup(now = new Date()): Promise<string> 
         const reader = await observabilityReader()
         const targets = (await withPrometheusSlot(() => reader.targets())).filter(({ environment }) => environment === "production")
         const oldest = await withPrometheusSlot(() => reader.oldestSampleAt())
-        const mapped = new Set(TELEMETRY_PROJECTS.map(({ id }) => id))
-        const projects = [...new Set([...mapped, ...targets.map(({ project }) => project)])]
+        const projects = [...new Set([...observed.map(({ id }) => id), ...targets.map(({ project }) => project)])]
         for (const project of projects) {
+            const registered = observed.find(({ id }) => id === project)
             const own = targets.filter((target) => target.project === project)
-            const base = { project, environment: "production", mapped: mapped.has(project), prometheus: prometheusSignal(own.find(({ up }) => up) ?? own[0], now), lastRunAt: now }
+            const base = { project, environment: "production", mapped: registered !== undefined, prometheus: prometheusSignal(own.find(({ up }) => up) ?? own[0], now), lastRunAt: now }
             await ObservabilityState.updateOne({ _id: stateId(project) }, { $set: base }, { upsert: true })
-            if (!PROJECT_METRICS[project]) continue
+            if (!registered) continue
             let lastError: string | null = null
             try {
-                const saved = await consolidateProject(reader, project, oldest, now.getTime(), deadline)
+                const current = registered.archivedAt ? registered : await syncSdk(reader, registered, now)
+                if (!current.measured) continue
+                const saved = await consolidateProject(reader, current, oldest, now.getTime(), deadline)
                 hours += saved
                 if (saved > 0) mark(project, "hours")
             } catch (error) {
                 if (!(error instanceof TelemetrySourceError)) throw error
                 lastError = error.message
                 failures.push(project)
+            } finally {
+                await ObservabilityState.updateOne({ _id: stateId(project) }, { $set: { lastError } })
             }
-            await ObservabilityState.updateOne({ _id: stateId(project) }, { $set: { lastError } })
         }
-        // Um alvo sem mapa que saiu do Prometheus deixa de aparecer.
+        // Um alvo sem cadastro que saiu do Prometheus deixa de aparecer.
         await ObservabilityState.deleteMany({ mapped: false, project: { $nin: projects } })
     } catch (error) {
         if (!(error instanceof TelemetrySourceError)) throw error
         failures.push("Prometheus")
-        await Promise.all(TELEMETRY_PROJECTS.map(({ id }) => ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { project: id, environment: "production", mapped: true, lastRunAt: now, lastError: error.message, prometheus: signal("unavailable", error.message, now) } }, { upsert: true })))
+        await Promise.all(observed.map(({ id }) => ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { project: id, environment: "production", mapped: true, lastRunAt: now, lastError: error.message, prometheus: signal("unavailable", error.message, now) } }, { upsert: true })))
     }
 
     for (const project of await syncDiffs(now)) mark(project, "releases")

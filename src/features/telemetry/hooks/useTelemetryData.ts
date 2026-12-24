@@ -8,6 +8,8 @@ import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
+import { OBSERVABILITY_UPDATED_EVENT } from "@/features/observability/constants"
+import type { ObservabilityUpdatedEvent } from "@/features/observability/types"
 import { TELEMETRY_CONFIG_KEY, TELEMETRY_CONFIG_UPDATED_EVENT, TELEMETRY_QUERY_KEY, TELEMETRY_UPDATED_EVENT } from "../constants"
 import type { TelemetryConfigDto, TelemetryCoverageDto, TelemetryDiagnosticsDto } from "../types"
 
@@ -65,10 +67,20 @@ export function useTelemetryRealtime({ data = false }: { data?: boolean } = {}):
             void queryClient.invalidateQueries({ queryKey: COVERAGE_KEY })
         }
         channel.bind(TELEMETRY_CONFIG_UPDATED_EVENT, onConfig)
-        if (data) channel.bind(TELEMETRY_UPDATED_EVENT, onData)
+        // A cobertura lista os projetos do cadastro da observabilidade.
+        const onProject = (event: ObservabilityUpdatedEvent) => {
+            if (event?.part === "project") void queryClient.invalidateQueries({ queryKey: COVERAGE_KEY })
+        }
+        if (data) {
+            channel.bind(TELEMETRY_UPDATED_EVENT, onData)
+            channel.bind(OBSERVABILITY_UPDATED_EVENT, onProject)
+        }
         return () => {
             channel.unbind(TELEMETRY_CONFIG_UPDATED_EVENT, onConfig)
-            if (data) channel.unbind(TELEMETRY_UPDATED_EVENT, onData)
+            if (data) {
+                channel.unbind(TELEMETRY_UPDATED_EVENT, onData)
+                channel.unbind(OBSERVABILITY_UPDATED_EVENT, onProject)
+            }
             releaseChannel(name)
         }
     }, [queryClient, data])

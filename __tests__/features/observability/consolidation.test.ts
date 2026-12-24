@@ -6,7 +6,7 @@ import { runObservabilityRollup } from '@/features/observability/server/consolid
 import { runObservabilityRead } from '@/features/observability/server/contract'
 import { GithubError } from '@/features/github/client'
 import type { StatsDto } from '@/features/observability/types'
-import { addDelivery, addOpexRelease, addRollup, addTask, DAY, db, github, HOUR, MINUTE, prometheus, resetObservability, sha, taskId, umami } from '../../helpers/observability'
+import { addDelivery, addOpexRelease, addRollup, addTask, DAY, db, github, HOUR, MINUTE, projectDoc, prometheus, resetObservability, sha, taskId, umami } from '../../helpers/observability'
 
 /** Rotina `observability-rollup` (OPE-276): horas fechadas no MongoDB, versões, entregas e situação das fontes. */
 
@@ -142,6 +142,7 @@ describe('consolidação', () => {
   })
 
   it('a hora gravada passa no schema real; recusada, a rotina falha sem avançar', async () => {
+    db.projects.docs.splice(0, Infinity, projectDoc('opex'))
     addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
     prometheus.request(NOW - 3 * HOUR, { times: 8 })
     const write = db.hours.bulkWrite
@@ -204,11 +205,11 @@ describe('consolidação', () => {
     prometheus.targetList.push({ project: 'novo', environment: 'production', instance: 'novo:80', up: false, lastScrapeAt: null })
     await runObservabilityRollup(at(NOW))
     const projects = await runObservabilityRead({ query: 'projects' }, { kind: 'owner' }, NOW)
-    expect(projects.data.map(({ id }) => id)).toEqual(['opex', 'zaturno', 'grimfight', 'monnalisa', 'fomia', 'dndicas', 'portfolio', 'engramind', 'novo'])
+    expect(projects.data.map(({ id }) => id)).toEqual(['dndicas', 'engramind', 'fomia', 'grimfight', 'monnalisa', 'opex', 'portfolio', 'zaturno', 'novo'])
     expect(projects.data.at(-1)).toMatchObject({ mapped: false, prometheus: { state: 'unavailable' }, collection: { state: 'missing' } })
     // Cadastrado não é o mesmo que coletado.
     expect(projects.data.find(({ id }) => id === 'zaturno')).toMatchObject({ prometheus: { state: 'missing' }, umami: { state: 'missing' }, instrumentation: { state: 'partial' } })
-    expect(projects.data[0]).toMatchObject({ prometheus: { state: 'ok' }, umami: { state: 'ok' } })
+    expect(projects.data.find(({ id }) => id === 'opex')).toMatchObject({ prometheus: { state: 'ok' }, umami: { state: 'ok' } })
     prometheus.targetList.pop()
     await runObservabilityRollup(at(NOW))
     expect(db.states.docs.some(({ project }) => project === 'novo')).toBe(false)
@@ -218,7 +219,8 @@ describe('consolidação', () => {
     await runObservabilityRollup(at(NOW))
     umami.failure = new TelemetrySourceError('denied', 'O Umami recusou o acesso')
     await runObservabilityRollup(at(NOW))
-    expect(state().umami).toMatchObject({ state: 'unavailable', websiteId: 'site-opex', message: 'O Umami recusou o acesso' })
+    expect(state().umami).toMatchObject({ state: 'unavailable', message: 'O Umami recusou o acesso' })
+    expect(projectDoc('opex').website).toMatchObject({ id: 'site-opex' })
   })
 
   it('publica só o projeto que mudou, sem dados', async () => {
@@ -294,7 +296,7 @@ describe('versões e entregas', () => {
   })
 
   it('projeto com deploy pelo Opex usa os deploys com sucesso', async () => {
-    db.environments.docs.push({ _id: 'env1', slug: 'zaturno' })
+    projectDoc('zaturno').environmentId = 'env1'
     const deploy = (commit: string | null, status: string, finishedAt: number) => db.deploys.docs.push({ _id: `x${finishedAt}`, environmentId: 'env1', kind: 'deploy', status, commit, version: '2.0.0', finishedAt: at(finishedAt) })
     deploy(sha(1), 'success', NOW - 9 * HOUR)
     deploy(sha(2), 'error', NOW - 8 * HOUR)
