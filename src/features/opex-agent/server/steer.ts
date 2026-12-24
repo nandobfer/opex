@@ -60,9 +60,12 @@ export async function findSentMessage(sessionId: string, clientId: string | unde
     return doc ? toMessageDto(doc) : null
 }
 
-/** Grava a mensagem enviada com o turno em andamento e a repassa a ele. Falha: nada fica gravado e os arquivos voltam. */
-export async function acceptSteer(sessionId: string, input: ChatMessageInput, limits: OpexFilesSettings): Promise<OpexMessageDto> {
-    const turnId = liveMessageOf(sessionId)?.id
+/**
+ * Grava a mensagem enviada com o turno em andamento e a repassa a ele. Falha: nada fica gravado e os arquivos voltam.
+ * `hold`: só entra na fila, porque há mensagem anterior à espera; `turnId`: a resposta a que ela se segue, sem turno vivo.
+ */
+export async function acceptSteer(sessionId: string, input: ChatMessageInput, limits: OpexFilesSettings, options: { hold?: boolean; turnId?: string } = {}): Promise<OpexMessageDto> {
+    const turnId = options.turnId ?? liveMessageOf(sessionId)?.id
     if (!turnId) throw new DomainError(409, "O turno acabou de terminar: envie de novo", "OPEX_SESSION_BUSY")
     const _id = new Types.ObjectId()
     const files = await claimOpexFiles(sessionId, _id, input.fileIds ?? [], limits)
@@ -91,7 +94,7 @@ export async function acceptSteer(sessionId: string, input: ChatMessageInput, li
     }
     const id = _id.toString()
     publishLine(sessionId, { type: "steer", id, clientId: input.clientId ?? null, text: input.text, files: files.map(toFileDto) })
-    pushSteer(sessionId, { id, text: input.text, files, content: userModelContent(input.text, files) })
+    if (!options.hold) pushSteer(sessionId, { id, text: input.text, files, content: userModelContent(input.text, files) })
     await publishSessionUpdated(sessionId)
     return toMessageDto(doc)
 }
@@ -123,6 +126,18 @@ export async function loadWaitingSteers(sessionId: string, options: { failed?: b
     return OpexMessage.find({ sessionId: new Types.ObjectId(sessionId), "steer.state": options.failed ? { $in: ["pending", "failed"] } : "pending" })
         .sort({ seq: 1 })
         .lean<SteerDoc[]>()
+}
+
+/** Há mensagem à espera que não é do turno em andamento (nem enviada durante ele, nem uma das que o abriram)? */
+export async function hasEarlierWaiting(sessionId: string): Promise<boolean> {
+    const turnId = liveMessageOf(sessionId)?.id
+    return (await loadWaitingSteers(sessionId)).some((doc) => doc.steer.turnId !== turnId && doc.steer.absorbedBy !== turnId)
+}
+
+/** A pessoa escreveu de novo, mas o turno ainda não pode abrir: as não respondidas voltam à fila para ir junto. */
+export async function requeueFailedSteers(docs: readonly SteerDoc[]): Promise<void> {
+    const failed = docs.filter((doc) => doc.steer.state === "failed")
+    if (failed.length) await OpexMessage.updateMany({ _id: { $in: failed.map((doc) => doc._id) }, "steer.state": "failed" }, { $set: { "steer.state": "pending", "steer.error": null, "steer.retryAt": null } })
 }
 
 /**

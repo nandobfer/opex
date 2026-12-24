@@ -154,7 +154,7 @@ vi.mock('@/features/ai/server/self-memory/settings', async () => (await import('
 vi.mock('@/features/opex-agent/server/tools/registry', () => ({ findOpexTool: () => undefined }))
 vi.mock('@/features/opex-agent/server/client-tools/registry', () => ({ findOpexClientServerTool: () => undefined }))
 
-import { interruptMaddoxSession, sendMaddoxMessage } from '@/features/maddox-agent/server/runner'
+import { interruptMaddoxSession, queueMaddoxFollowUp, sendMaddoxMessage } from '@/features/maddox-agent/server/runner'
 import { decideMaddoxPermission } from '@/features/maddox-agent/server/requests'
 import { MADDOX_OWNER_SCOPE } from '@/features/maddox-agent/server/sessions'
 import { isTurnActive } from '@/features/opex-agent/server/hub'
@@ -635,7 +635,7 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
   })
 
-  it('mensagem nova com a conferência ainda pendente: a já respondida fica fora do turno e não é respondida de novo', async () => {
+  it('mensagem nova com a conferência ainda pendente: espera na fila, e a já respondida não é respondida de novo', async () => {
     const sessionId = await newSession({ nextSeq: 2 })
     const doc = await stuck(sessionId)
     mocks.scenario = (async (_hooks, request) => {
@@ -646,15 +646,86 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(await recoverPendingSteers()).toBe(1)
     await idle(sessionId)
     const seq = doc.seq
-    mocks.scenario = (async () => ({ outcome: 'failed', message: 'OpenCode caiu' })) satisfies Scenario
-    await send(sessionId, 'e agora?')
-    await idle(sessionId, 2)
-    expect(requests()[1]!.text).toBe('e agora?')
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    const next = await send(sessionId, 'e agora?')
+    expect(next).toMatchObject({ text: 'e agora?', steer: { state: 'pending', turnId: String(replies()[0]!._id) } })
+    expect(isTurnActive(sessionId)).toBe(false)
+    expect(sessions().docs[0]).toMatchObject({ status: 'idle' })
     expect(messages().docs.find((item) => item._id === doc._id)).toMatchObject({ seq, steer: { state: 'pending', absorbedBy: String(replies()[0]!._id) } })
     mocks.offline = false
-    expect(await recoverPendingSteers(later())).toBe(0)
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 2)
     expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
     expect(requests()).toHaveLength(2)
+    expect(requests()[1]!.text).toBe('e agora?')
+  })
+
+  /** A mensagem `esperava` abriu um turno; terminou outra execução, e a conferência do envio dela não respondeu. */
+  const uncertain = async (during?: (sessionId: string) => Promise<unknown>) => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    await stuck(sessionId)
+    mocks.scenario = (async () => {
+      await during?.(sessionId)
+      mocks.offline = true
+      return { outcome: 'succeeded', unacknowledged: true }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    return sessionId
+  }
+
+  it('mensagem nova durante a conferência, e a primeira nunca chegou: nenhuma passa à frente dela, e um turno só leva todas na ordem', async () => {
+    const sessionId = await uncertain((id) => send(id, 'segunda'))
+    await send(sessionId, 'terceira')
+    expect(isTurnActive(sessionId)).toBe(false)
+    expect(requests()).toHaveLength(1)
+    expect(await recoverPendingSteers(later())).toBe(0)
+    mocks.offline = false
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 2)
+    expect(requests()).toHaveLength(2)
+    expect(requests()[1]!.text).toBe('esperava\n\nsegunda\n\nterceira')
+    expect(steered()).toHaveLength(0)
+    expect(messages().docs.filter((doc) => doc.steer).map((doc) => (doc.steer as { state: string }).state)).toEqual(['turn', 'turn', 'turn'])
+    expect(await recoverPendingSteers(later())).toBe(0)
+  })
+
+  it('o OpenCode já voltou quando a mensagem nova chega: ela abre o turno com as anteriores, na ordem', async () => {
+    const sessionId = await uncertain((id) => send(id, 'segunda'))
+    mocks.offline = false
+    await send(sessionId, 'terceira')
+    await idle(sessionId, 2)
+    expect(requests()[1]!.text).toBe('esperava\n\nsegunda\n\nterceira')
+  })
+
+  it('aviso do sistema durante a conferência: abre sozinho, e o que é enviado nesse turno também espera a vez', async () => {
+    const sessionId = await uncertain((id) => send(id, 'segunda'))
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      await send(sessionId, 'terceira')
+      await send(sessionId, 'quarta')
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await queueMaddoxFollowUp(sessionId, { kind: 'notice', text: 'Aviso: deploy concluído' })
+    await idle(sessionId, 2)
+    expect(requests()[1]!.text).toBe('Aviso: deploy concluído')
+    expect(steered()).toHaveLength(0)
+    mocks.offline = false
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 3)
+    expect(requests()[2]!.text).toBe('esperava\n\nsegunda\n\nterceira\n\nquarta')
+  })
+
+  it('a não respondida que iria junto da mensagem nova volta à fila com ela', async () => {
+    const sessionId = await uncertain((id) => send(id, 'segunda'))
+    await messages().updateOne({ text: 'segunda' }, { $set: { 'steer.state': 'failed', 'steer.error': 'parado' } })
+    await send(sessionId, 'terceira')
+    mocks.offline = false
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 2)
+    expect(requests()[1]!.text).toBe('esperava\n\nsegunda\n\nterceira')
   })
 
   it('a execução que terminou era outra: a mensagem não chegou e é respondida no turno seguinte', async () => {

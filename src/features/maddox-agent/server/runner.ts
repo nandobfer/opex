@@ -10,7 +10,7 @@ import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, markT
 import { claimOpexFiles, readOpexFileBytes, type OpexFileDoc } from "@/features/opex-agent/server/files"
 import { OWNER_SCOPE, sessionScopeOf, withAgent, type OpexServerScope } from "@/features/opex-agent/server/scope"
 import { loadSession, loadSessionRaw, opexDb, publishSessionUpdated, toMessageDto } from "@/features/opex-agent/server/sessions"
-import { acceptSteer, confirmAnsweredSteers, confirmReservedSteers, findSentMessage, isPermanentOpeningError, isTransientOpeningFailure, loadAnsweredPrompts, loadWaitingSteers, markSteersFailed, reserveSteers, setSteersInbox, settleDeliveredSteers, settleReservedSteers, type ChatMessageInput, type SteerDoc, type SteerOpening } from "@/features/opex-agent/server/steer"
+import { acceptSteer, confirmAnsweredSteers, confirmReservedSteers, findSentMessage, hasEarlierWaiting, isPermanentOpeningError, isTransientOpeningFailure, loadAnsweredPrompts, loadWaitingSteers, markSteersFailed, requeueFailedSteers, reserveSteers, setSteersInbox, settleDeliveredSteers, settleReservedSteers, type ChatMessageInput, type SteerDoc, type SteerOpening } from "@/features/opex-agent/server/steer"
 import { refreshSessionTitleWith } from "@/features/opex-agent/server/titler"
 import { redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
 import type { OpexTool } from "@/features/opex-agent/server/tools/define"
@@ -178,7 +178,8 @@ async function answeredSteers(session: Pick<SessionDoc, "opencodeSessionId">, do
 
 /**
  * Início do turno com a sessão já travada. As mensagens enviadas durante uma execução e ainda sem resposta (OPE-280)
- * entram antes da mensagem nova, na ordem do envio.
+ * entram antes da mensagem nova, na ordem do envio. Enquanto não dá para saber se uma delas já foi respondida, nada do que a
+ * pessoa enviou depois passa à frente: a mensagem nova também espera na fila (um aviso do sistema abre o turno sozinho).
  */
 async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, scope: OpexServerScope, clientId?: string): Promise<OpexMessageDto> {
     const settings = await turnSettings(scope)
@@ -195,19 +196,30 @@ async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, scope:
             if (claimed) await OpexSession.updateOne({ _id: sessionId }, { $inc: { nextSeq: -2, messageCount: -2 } })
             throw sessionBusy()
         }
+        const unclaim = () => OpexSession.updateOne({ _id: sessionId }, { $set: { status: claimed.status, lastError: claimed.lastError }, $inc: { nextSeq: -2, messageCount: -2 } })
         const userId = new Types.ObjectId()
-        let files: IOpexFileRef[]
+        let files: IOpexFileRef[] = []
+        let pending: SteerDoc[]
         let waiting: SteerDoc[]
+        let uncertain: SteerDoc | undefined
         try {
-            const pending = await loadWaitingSteers(sessionId, { failed: followUp.kind === "message" })
+            pending = await loadWaitingSteers(sessionId, { failed: followUp.kind === "message" })
             // A que já tem resposta gravada fica fora deste turno: abrir com ela perderia a ligação com aquela resposta.
             const { answered, unsure } = await answeredSteers(claimed, pending)
             await confirmAnsweredSteers(answered)
-            waiting = pending.filter((doc) => !answered.includes(doc) && !unsure.includes(doc))
-            files = await claimOpexFiles(sessionId, userId, followUp.fileIds ?? [], settings.files)
+            uncertain = pending.find((doc) => unsure.includes(doc))
+            waiting = (uncertain ? pending.slice(0, pending.indexOf(uncertain)) : pending).filter((doc) => !answered.includes(doc))
+            if (!uncertain || followUp.kind !== "message") files = await claimOpexFiles(sessionId, userId, followUp.fileIds ?? [], settings.files)
         } catch (error) {
-            await OpexSession.updateOne({ _id: sessionId }, { $set: { status: claimed.status, lastError: claimed.lastError }, $inc: { nextSeq: -2, messageCount: -2 } })
+            await unclaim()
             throw error
+        }
+        if (uncertain && followUp.kind === "message") {
+            await unclaim()
+            const held = await acceptSteer(sessionId, { text: followUp.text, fileIds: followUp.fileIds, clientId }, settings.files, { hold: true, turnId: uncertain.steer.absorbedBy ?? uncertain.steer.turnId })
+            await requeueFailedSteers(pending)
+            await publishSessionUpdated(sessionId)
+            return held
         }
         const assistantId = new Types.ObjectId()
         const controller = new AbortController()
@@ -312,7 +324,8 @@ export async function sendMaddoxMessage(sessionId: string, input: ChatMessageInp
         if (sent) return sent
         if (isTurnActive(sessionId)) {
             if (chatScope.kind === "client") await assertClientMaddoxEnabled(chatScope.actor)
-            return acceptSteer(sessionId, input, (await loadMaddoxSettings()).settings.files)
+            // Turno de um aviso, aberto com mensagens anteriores ainda à espera: esta fica atrás delas.
+            return acceptSteer(sessionId, input, (await loadMaddoxSettings()).settings.files, { hold: await hasEarlierWaiting(sessionId) })
         }
         return startTurnLocked(sessionId, { kind: "message", text: input.text, fileIds: input.fileIds ?? [] }, chatScope, input.clientId)
     })
