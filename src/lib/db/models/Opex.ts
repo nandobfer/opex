@@ -80,6 +80,8 @@ export interface IOpexMessageSteer {
     inboxId?: string | null
     /** Resposta do turno que abriu com esta mensagem; com `pending`, o turno ainda não a enviou ao modelo (recuperável). */
     absorbedBy?: string | null
+    /** Turnos que abriram com esta mensagem e falharam antes de o modelo a receber. */
+    attempts?: number
     /** Instância que aceitou a mensagem: o agendador do app não retoma as de uma prévia. */
     origin: "app" | "preview"
     /** Motivo de o turno seguinte não ter começado (`failed`). */

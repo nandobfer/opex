@@ -67,6 +67,8 @@ export interface TurnRequest {
      * os demais (mesas, forks, revisões) recebem só o resumo cortado.
      */
     exposeRawToolInput?: boolean
+    /** Id da mensagem no OpenCode, para conferir depois se ela chegou quando a resposta do envio se perde (OPE-280). */
+    messageId?: string
     /** Arquivos anexados à mensagem (`uri` pode ser `data:<mime>;base64,…`), enviados junto do texto. */
     files?: readonly { uri: string; name: string }[]
     /**
@@ -126,6 +128,8 @@ export interface TurnHooks {
     heartbeat?: () => void | Promise<void>
     /** Reconexão (`attach`): a sessão respondeu e o acompanhamento começou. */
     onAttached?: () => void
+    /** Última conferência, imediatamente antes de enviar a mensagem do turno: lançar encerra o turno sem enviá-la (OPE-280). */
+    beforePrompt?: () => Promise<void>
     /** O OpenCode aceitou a mensagem do turno: a partir daqui um `steerAgentTurn` entra depois dela (OPE-280). */
     onAccepted?: () => void
     /** Um item da caixa de entrada da sessão foi entregue ao modelo (o `inboxId` de um `steerAgentTurn`). */
@@ -739,13 +743,24 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
         }
     }
 
+    /** `beforePrompt` liberou o envio e o turno não foi parado durante a conferência. */
+    const allowed = async (beforePrompt: () => Promise<void>) => {
+        try {
+            await beforePrompt()
+        } catch (error) {
+            finish({ outcome: "failed", message: message(error) })
+        }
+        if (request.signal.aborted) finish({ outcome: "interrupted", message: "Interrompido antes de começar" })
+        return !finished
+    }
+
     try {
         await Promise.race([ready, sleep(READY_TIMEOUT_MS)])
         if (request.signal.aborted) finish({ outcome: "interrupted", message: "Interrompido antes de começar" })
-        else if (!attach) {
+        else if (!attach && (!hooks.beforePrompt || (await allowed(hooks.beforePrompt)))) {
             try {
                 const files = request.files?.length ? { files: request.files.map((file) => ({ uri: file.uri, name: file.name })) } : {}
-                await client.session.prompt({ sessionID: sessionId, text: request.text, ...files })
+                await client.session.prompt({ sessionID: sessionId, text: request.text, ...files, ...(request.messageId ? { id: request.messageId } : {}) })
                 hooks.onAccepted?.()
             } catch (error) {
                 finish({ outcome: "failed", message: `O OpenCode recusou a mensagem: ${message(error)}`, failure: "model" })

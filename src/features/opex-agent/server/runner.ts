@@ -16,7 +16,7 @@ import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, markT
 import { OpexMessage, OpexSession, type IOpexFileRef, type IOpexMessage, type IOpexSession, type OpexTurnToolStats } from "@/lib/db/models/Opex"
 import { claimOpexFiles } from "./files"
 import { createModelSteering, type ModelSteering, type SteeredStep } from "./model-steering"
-import { acceptSteer, confirmReservedSteers, findSentMessage, loadWaitingSteers, markSteerDelivered, markSteersFailed, reserveSteers, settleDeliveredSteers, userModelContent, userTextWithFiles, type ChatMessageInput, type SteerDoc } from "./steer"
+import { acceptSteer, confirmReservedSteers, findSentMessage, isTransientOpeningFailure, loadWaitingSteers, markSteerDelivered, markSteersFailed, reserveSteers, settleDeliveredSteers, settleReservedSteers, userModelContent, userTextWithFiles, type ChatMessageInput, type SteerDoc, type SteerOpening } from "./steer"
 import { addStepCost, type AiStepCost } from "@nandobfer/integracoes/modules/integrations/ia/ai/provider-cost"
 import type { TokenDetails } from "@nandobfer/integracoes/modules/integrations/ia/ai/pricing/types"
 import { tokenDetailsOf, tokensFromUsage } from "@nandobfer/integracoes/modules/integrations/ia/ai/pricing/usage"
@@ -215,7 +215,7 @@ async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, actorI
         if (watch) await recordWatchDelivery(watch)
         await publishSessionUpdated(sessionId)
         const userText = [...waiting.map((doc) => userTextWithFiles(doc.text, doc.files ?? [])), userTextWithFiles(text, files)].join("\n\n")
-        void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq + 1, controller, settings, model, actorId, scope, userText, jobId: followUp.job?.id ?? null, watch })
+        void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq + 1, controller, settings, model, actorId, scope, userText, reserved: waiting.length > 0, jobId: followUp.job?.id ?? null, watch })
         return toMessageDto(userDoc.toObject() as IOpexMessage & { _id: Types.ObjectId })
     } finally {
         started()
@@ -267,11 +267,15 @@ async function startPendingLocked(sessionId: string, previewPlugins?: readonly s
             waiting.map((doc) => doc._id.toString()),
         )
         const userText = waiting.map((doc) => userTextWithFiles(doc.text, doc.files ?? [])).join("\n\n")
-        void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq, controller, settings, model, actorId: actorIdOf(scope), scope, userText, jobId: null })
+        void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq, controller, settings, model, actorId: actorIdOf(scope), scope, userText, reserved: true, jobId: null })
         return true
     } catch (error) {
         log.warn({ err: error, sessionId }, "[opex] não foi possível responder às mensagens que esperavam")
-        if (error instanceof DomainError) await markSteersFailed(waiting, error.message)
+        const passing = await isTransientOpeningFailure(error, async () => {
+            const { settings } = await loadOpexSettings()
+            return { enabled: settings.enabled, provider: settings.main.provider, model: settings.main.model }
+        })
+        if (!passing) await markSteersFailed(waiting, error instanceof Error ? error.message : String(error))
         return false
     } finally {
         started()
@@ -510,6 +514,8 @@ interface TurnArgs {
     actorId: string
     scope: OpexServerScope
     userText: string
+    /** O turno abre com mensagens que esperavam (OPE-280), reservadas até o modelo receber o pedido. */
+    reserved?: boolean
     /** Job agendado que disparou o turno. */
     jobId: string | null
     /** Observações que acordaram o agente (OPE-194): encerradas só quando o turno grava a resposta. */
@@ -693,6 +699,9 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     let settled = false
     // Histórico das etapas concluídas: vale também quando o turno é interrompido ou falha no meio de outra etapa.
     const steps: StepEnd[] = []
+    // As mensagens que abriram o turno só saem da espera quando o modelo recebe o pedido.
+    let accepted = false
+    const denied: { reason: string | null; revoked: boolean } = { reason: null, revoked: false }
     let closedSteps = 0
     let openText = ""
     let openTools: string[] = []
@@ -742,13 +751,14 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         prepared = await prepareModel({ provider: model.provider, model: model.model, variant: model.variant, session: current.providerSession, ...(current.title ? { title: current.title } : {}), signal: controller.signal })
         const meteredModel = prepared
         const cached = usesExplicitPromptCache(model.provider)
-        const denied: { reason: string | null } = { reason: null }
         // Portal: o acesso é conferido no ponto em que a mensagem entra no pedido ao modelo, não só no envio (OPE-280).
         const prepareStep = async ({ messages, experimental_steeringMessages: steered }: { messages: ModelMessage[]; experimental_steeringMessages?: readonly unknown[] }) => {
-            if (steered?.length && scope.kind === "client") {
+            // Na primeira etapa, as mensagens que esperavam vêm no histórico, e os anexos delas já foram baixados.
+            if ((steered?.length || (args.reserved && !accepted)) && scope.kind === "client") {
                 try {
                     await assertClientOpexEnabled(await clientActorFor(scope.actor.userId, String(scope.actor.client._id)))
                 } catch (error) {
+                    denied.revoked = error instanceof DomainError
                     denied.reason = error instanceof DomainError ? error.message : "Não foi possível conferir o acesso ao agente"
                     throw error
                 }
@@ -756,10 +766,9 @@ async function executeTurn(args: TurnArgs): Promise<void> {
             return cached ? { messages: markLastMessageForCache(model.provider, messages) } : {}
         }
         /** Primeira saída do modelo na etapa: ele recebeu o pedido, com as mensagens que entraram nela. */
-        let reserved = true
         const received = async () => {
-            if (reserved) {
-                reserved = false
+            if (!accepted) {
+                accepted = true
                 await confirmReservedSteers(sessionId, assistantId.toString())
             }
             for (const id of steer.confirm()) await markSteerDelivered(sessionId, id)
@@ -783,7 +792,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
             // Turno já encerrado pelo teto técnico: o motor que insiste não escreve no turno seguinte.
             if (settled) break
             if (part.type !== "start-step" && part.type !== "finish-step" && part.type !== "start" && part.type !== "steering-message") recorder.chunk()
-            if (MODEL_OUTPUT_PARTS.has(part.type) || (part.type === "finish-step" && part.finishReason !== "error")) await received()
+            if (MODEL_OUTPUT_PARTS.has(part.type) || ((part.type === "finish-step" || part.type === "finish") && part.finishReason !== "error")) await received()
             switch (part.type) {
                 case "steering-message":
                     steer.taken(part.id, part.stepNumber)
@@ -906,7 +915,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     toolStats = statsOf()
     if (toolStats) log.info({ sessionId, provider: model.provider, model: model.model, ...toolStatsLog(toolStats) }, "[opex] métricas do turno")
 
-    await finishTurn(args, { startedAt, errorMessage, aborted, usage, tokenDetails, cost, responseMessages, partial: partialOf(), toolNames, toolStats, apiKeyId: (prepared as PreparedModel | null)?.apiKeyId ?? null })
+    await finishTurn(args, { startedAt, errorMessage, aborted, usage, tokenDetails, cost, responseMessages, partial: partialOf(), toolNames, toolStats, opening: { accepted, stopped: aborted, denied: denied.revoked ? denied.reason : null }, apiKeyId: (prepared as PreparedModel | null)?.apiKeyId ?? null })
 }
 
 /** Título da conversa com um rotineiro: o subagente de título do Agente Opex; sem modelo dele, o do agente. */
@@ -935,6 +944,8 @@ interface TurnOutcome {
     /** Histórico do turno interrompido ou com erro (OPE-280), antes do texto de reserva. */
     partial: PartialReply
     toolNames: string[]
+    /** Entrega das mensagens que abriram o turno (OPE-280). */
+    opening: Omit<SteerOpening, "error">
     /** Métricas das ferramentas sob demanda e do cache (OPE-267, D10). */
     toolStats?: OpexTurnToolStats | null
     /** Chave de API usada no turno (provedores diretos, OPE-155). */
@@ -946,8 +957,9 @@ async function finishTurn(args: TurnArgs, outcome: TurnOutcome): Promise<void> {
     // Com a sessão travada: nenhuma mensagem é aceita entre gravar a resposta e abrir o turno das que esperavam.
     const { status, error, text, pendingConfirmation } = await withSessionLock(sessionId, async () => {
         const saved = await saveReply(args, outcome)
-        // Antes do título (uma chamada de IA): quem escreveu durante a execução não espera por ele.
-        await startPendingLocked(sessionId, scope.kind === "owner" ? scope.previewPlugins : undefined).catch((startError: unknown) => log.error({ err: startError, sessionId }, "[opex] falha ao abrir o turno das mensagens pendentes; nova tentativa no tick"))
+        // Antes do título (uma chamada de IA): quem escreveu durante a execução não espera por ele. O turno que falhou antes
+        // de o modelo receber as mensagens não reabre na hora: a nova tentativa é do agendador.
+        if (!saved.retryLater) await startPendingLocked(sessionId, scope.kind === "owner" ? scope.previewPlugins : undefined).catch((startError: unknown) => log.error({ err: startError, sessionId }, "[opex] falha ao abrir o turno das mensagens pendentes; nova tentativa no tick"))
         return saved
     })
     await publishSessionUpdated(sessionId)
@@ -963,6 +975,8 @@ interface SavedReply {
     error: string | null
     text: string
     pendingConfirmation: boolean
+    /** As mensagens que abriram o turno voltaram a esperar o agendador. */
+    retryLater: boolean
 }
 
 /** Grava a resposta e encerra o turno na memória. */
@@ -974,6 +988,7 @@ async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<SavedRep
     if (status !== "complete") parts = closeRunningTools(parts, error ?? "Turno encerrado")
     const text = partsText(parts)
     let pendingConfirmation = false
+    let retryLater = Boolean(args.reserved) && !outcome.opening.accepted
     try {
         parts = await refreshConfirmations(parts)
         await settleDeliveredSteers(parts)
@@ -999,7 +1014,7 @@ async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<SavedRep
             model: `${args.model.provider}/${args.model.model}`,
             ...(outcome.toolStats ? { toolStats: outcome.toolStats } : {}),
         })
-        await confirmReservedSteers(sessionId, assistantId.toString())
+        retryLater = await settleReservedSteers(sessionId, assistantId.toString(), { ...outcome.opening, error })
         const pending = parts.some((part) => part.type === "tool" && part.confirmation?.status === "pending")
         pendingConfirmation = pending
         const sessionStatus: OpexSessionStatus = status === "error" ? "error" : pending ? "awaiting_confirmation" : "idle"
@@ -1009,11 +1024,11 @@ async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<SavedRep
         await OpexSession.updateOne({ _id: sessionId }, { $set: { status: "error", lastError: "Não foi possível gravar a resposta" } }).catch(() => undefined)
     }
     endTurn(sessionId, controller, { type: "turn-end", messageId: assistantId.toString(), status, error })
-    return { status, error, text, pendingConfirmation }
+    return { status, error, text, pendingConfirmation, retryLater }
 }
 
 /** Depois da resposta: job, observações, consumo e título. */
-async function afterTurn(args: TurnArgs, outcome: TurnOutcome, { status, error, text, pendingConfirmation }: SavedReply): Promise<void> {
+async function afterTurn(args: TurnArgs, outcome: TurnOutcome, { status, error, text, pendingConfirmation }: Omit<SavedReply, "retryLater">): Promise<void> {
     const { sessionId, assistantId, settings, scope } = args
     if (args.jobId) await settleJobTurn(args.jobId, { status, error, pendingConfirmation })
     // O turno acordado gravou a resposta: só agora as observações viram acordadas.

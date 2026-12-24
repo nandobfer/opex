@@ -93,7 +93,7 @@ const synthetic = (created: number) => ({ id: `y${created}`, type: 'synthetic', 
 
 const base = (signal = new AbortController().signal, timeoutMs = 60_000, extra: { attach?: boolean; startedAt?: number } = {}) => ({ id: 'r1', sessionId: 's1', stage: 'Planejando', title: 'Planejando', agent: { agent: 'plan', model: null, variant: null }, text: 'Planeje', timeoutMs, signal, ...extra })
 
-function start(fake: ReturnType<typeof fakeClient>, request = base(), extra: Pick<TurnHooks, 'onSegment' | 'onAccepted' | 'onInboxDelivered'> = {}) {
+function start(fake: ReturnType<typeof fakeClient>, request = base(), extra: Pick<TurnHooks, 'onSegment' | 'onAccepted' | 'onInboxDelivered' | 'beforePrompt'> = {}) {
   const published: TurnEvent[] = []
   const pieces: string[] = []
   let done = false
@@ -389,6 +389,31 @@ describe('mensagem no meio da execução (OPE-280)', () => {
     await sending
     expect(await turn.promise).toMatchObject({ outcome: 'succeeded' })
     expect(await steerAgentTurn('r1', 'tarde')).toBe(false)
+  })
+
+  it('a última conferência recusa: a mensagem do turno não é enviada', async () => {
+    const fake = fakeClient({ attach: true })
+    const onAccepted = vi.fn()
+    const turn = start(fake, base(), { onAccepted, beforePrompt: async () => Promise.reject(new Error('sem acesso')) })
+    expect(await turn.promise).toMatchObject({ outcome: 'failed', message: 'sem acesso' })
+    expect(fake.raw.session.prompt).not.toHaveBeenCalled()
+    expect(onAccepted).not.toHaveBeenCalled()
+  })
+
+  it('parado durante a última conferência: nada é enviado', async () => {
+    const fake = fakeClient({ attach: true })
+    const controller = new AbortController()
+    const turn = start(fake, base(controller.signal), { beforePrompt: async () => controller.abort() })
+    expect(await turn.promise).toMatchObject({ outcome: 'interrupted' })
+    expect(fake.raw.session.prompt).not.toHaveBeenCalled()
+  })
+
+  it('leva o id da mensagem de abertura quando ele é informado', async () => {
+    const fake = fakeClient()
+    const turn = start(fake, { ...base(), messageId: 'msg_abre' } as ReturnType<typeof base>)
+    await fake.push(ev('session.execution.succeeded'))
+    await turn.promise
+    expect(fake.raw.session.prompt).toHaveBeenCalledWith({ sessionID: 's1', text: 'Planeje', id: 'msg_abre' })
   })
 
   it('sem o id, o envio das mesas continua igual', async () => {

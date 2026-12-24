@@ -118,6 +118,11 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
      seria respondida duas vezes. Se já tinha chegado à sessão, o turno seguinte pede a resposta sem repetir o texto. Sem
      conseguir conferir no OpenCode, o turno das pendentes não abre: elas mantêm `steer.inboxId` e o agendador confere de
      novo no próximo tick. Uma mensagem nova enviada nesse estado termina com erro, sem levar as pendentes embora;
+   - a conferência vale só para a sessão do OpenCode em que foi feita: se a conversa passou a usar outra, a nova recebe o
+     texto e os anexos;
+   - o prompt que abre o turno das pendentes também leva um id próprio (`messageId`, gravado em `steer.inboxId` antes do
+     envio). Se a resposta do envio se perde, a execução é interrompida e o turno seguinte confere se o prompt chegou antes
+     de repeti-lo; a troca de modelo faz a mesma conferência;
    - o turno não fecha com um envio a caminho.
 - Tempo limite do turno: 24 h (um pedido de permissão pode esperar). Parar interrompe a sessão do
   OpenCode. Servidor reiniciado com a sessão "respondendo"/"aguardando": vira erro com aviso e a

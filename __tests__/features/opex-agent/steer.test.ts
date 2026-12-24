@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   /** Roda dentro da ferramenta do turno. */
   onTool: null as null | (() => Promise<unknown>),
   available: true,
+  enabled: true,
+  configured: true,
   assertClientEnabled: vi.fn(async () => ({ enabled: true, disabledTools: [] })),
   clientActorFor: vi.fn(),
   refreshSessionTitle: vi.fn(async () => {}),
@@ -28,6 +30,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/stream', async (impor
   describeAiError: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/consumption', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), recordAiConsumption: async () => {} }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/connection', () => ({ confirmAiProviderConnection: async () => ({ configured: mocks.configured, connected: false, detail: null }) }))
 vi.mock('@/lib/db', () => ({ dbConnect: async () => {}, recordAudit: async () => {}, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR' } }))
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: async () => {}, publishToChannels: async () => {} }))
 vi.mock('@/lib/storage/s3', () => ({ getFileObject: mocks.getFileObject, getUploadUrl: vi.fn(), headFile: vi.fn(), copyFile: vi.fn(), deleteFile: vi.fn(), storageErrorInfo: () => ({ kind: 'unavailable', httpStatus: null, code: null }) }))
@@ -78,7 +81,7 @@ const settings = {
 vi.mock('@/features/ai/server/agent-memory-context', async () => (await import('../../helpers/memory-context')).memoryContextModule({ 'agentes/opex/global': ['Regra global'] }))
 vi.mock('@/features/ai/server/self-memory/settings', async () => (await import('../../helpers/memory-context')).selfMemorySettingsModule())
 vi.mock('@/features/opex-agent/server/settings', () => ({
-  loadOpexSettings: async () => ({ settings, isDefault: false, updatedAt: null }),
+  loadOpexSettings: async () => ({ settings: { ...settings, enabled: mocks.enabled }, isDefault: false, updatedAt: null }),
   opexAvailability: async () => (mocks.available ? { available: true, reason: null } : { available: false, reason: 'Agente desativado' }),
 }))
 vi.mock('@/features/opex-agent/server/titler', () => ({ refreshSessionTitle: mocks.refreshSessionTitle, refreshSessionTitleWith: async () => {} }))
@@ -156,7 +159,7 @@ vi.setConfig({ testTimeout: 20_000 })
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.onTool = null
-  mocks.available = true
+  Object.assign(mocks, { available: true, enabled: true, configured: true })
   mocks.assertClientEnabled.mockResolvedValue({ enabled: true, disabledTools: [] })
   for (const model of [sessions(), messages(), files()]) model.docs.splice(0)
 })
@@ -436,18 +439,94 @@ describe('mensagens que ficaram sem turno', () => {
   it('o turno seguinte não pode começar: o motivo fica na mensagem e ela entra na próxima enviada', async () => {
     const sessionId = await newSession({ nextSeq: 2 })
     const waiting = await pendingDoc(sessionId, 1, 'esperando')
-    mocks.available = false
+    Object.assign(mocks, { available: false, enabled: false })
     const prompts = script([{ text: 'ok' }])
     expect(await recoverPendingSteers()).toBe(0)
     expect(messages().docs[0]!.steer).toMatchObject({ state: 'failed', error: 'Agente desativado' })
     // Não fica tentando a cada minuto.
     expect(await recoverPendingSteers()).toBe(0)
 
-    mocks.available = true
+    Object.assign(mocks, { available: true, enabled: true })
     await sendMessage(sessionId, { text: 'tente agora' }, 'local')
     await turnsDone(sessionId, 1)
     expect(stateOf(String(waiting._id))).toBe('turn')
     expect(seen(prompts[0]!).join('\n')).toMatch(/esperando[\s\S]*tente agora/)
+  })
+
+  it('provedor sem conexão na checagem: a mensagem segue pendente e o tick seguinte a responde', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const waiting = await pendingDoc(sessionId, 1, 'esperando')
+    const prompts = script([{ text: 'ok' }])
+    mocks.available = false
+    expect(await recoverPendingSteers()).toBe(0)
+    expect(stateOf(String(waiting._id))).toBe('pending')
+    mocks.available = true
+    expect(await recoverPendingSteers()).toBe(1)
+    await turnsDone(sessionId, 1)
+    expect(prompts).toHaveLength(1)
+    expect(stateOf(String(waiting._id))).toBe('turn')
+  })
+
+  it('o modelo falha antes de responder ao turno que abriu com ela: volta a esperar, com limite de tentativas', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const waiting = await pendingDoc(sessionId, 1, 'esperando')
+    const steer = () => messages().docs.find((doc) => String(doc._id) === String(waiting._id))!.steer
+    const prompts = script([], () => {
+      throw new Error('provedor fora do ar')
+    })
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      expect(await recoverPendingSteers()).toBe(1)
+      await turnsDone(sessionId, attempt)
+      expect(steer()).toMatchObject(attempt < 3 ? { state: 'pending', attempts: attempt, absorbedBy: null } : { state: 'failed', error: expect.stringContaining('provedor fora do ar') })
+    }
+    expect(replies().map((doc) => doc.status)).toEqual(['error', 'error', 'error'])
+    expect(await recoverPendingSteers()).toBe(0)
+    const calls = prompts.length
+
+    // A próxima mensagem da pessoa leva junto a que ficou sem resposta.
+    const next = script([{ text: 'ok' }])
+    await sendMessage(sessionId, { text: 'tente agora' }, 'local')
+    await turnsDone(sessionId, 4)
+    expect(prompts).toHaveLength(calls)
+    expect(seen(next[0]!).filter((item) => item.includes('esperando'))).toHaveLength(1)
+    expect(stateOf(String(waiting._id))).toBe('turn')
+  })
+
+  it('Parar antes de o modelo responder ao turno que abriu com ela: não volta sozinha e vai junto da próxima', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const waiting = await pendingDoc(sessionId, 1, 'esperando')
+    const reached = deferred()
+    const hold = deferred()
+    const prompts = script([{ text: 'nunca sai' }, { text: 'ok' }], (call) => (call === 0 ? (reached.resolve(), hold.promise) : undefined))
+    expect(await recoverPendingSteers()).toBe(1)
+    await reached.promise
+    await interruptSession(sessionId)
+    hold.resolve()
+    // Turno parado sem texto não passa pelo título: a resposta gravada é o sinal do fim.
+    await vi.waitFor(() => expect(replies().map((doc) => doc.status)).toEqual(['interrupted']), 10_000)
+    await vi.waitFor(() => expect(isTurnActive(sessionId)).toBe(false), 10_000)
+    expect(stateOf(String(waiting._id))).toBe('failed')
+    expect(await recoverPendingSteers()).toBe(0)
+    await sendMessage(sessionId, { text: 'segue' }, 'local')
+    await turnsDone(sessionId, 1)
+    expect(seen(prompts[1]!).join('\n')).toMatch(/esperando[\s\S]*segue/)
+  })
+
+  it('Parar com outra mensagem já enviada: as duas são respondidas em seguida, na ordem', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const waiting = await pendingDoc(sessionId, 1, 'primeira')
+    const reached = deferred()
+    const hold = deferred()
+    const prompts = script([{ text: 'nunca sai' }, { text: 'ok' }], (call) => (call === 0 ? (reached.resolve(), hold.promise) : undefined))
+    expect(await recoverPendingSteers()).toBe(1)
+    await reached.promise
+    const second = await sendMessage(sessionId, { text: 'segunda' }, 'local')
+    await interruptSession(sessionId)
+    hold.resolve()
+    await vi.waitFor(() => expect(replies()).toHaveLength(2), 10_000)
+    await vi.waitFor(() => expect(isTurnActive(sessionId)).toBe(false), 10_000)
+    expect(seen(prompts[1]!).join('\n')).toMatch(/primeira[\s\S]*segunda/)
+    expect([String(waiting._id), second.id].map(stateOf)).toEqual(['turn', 'turn'])
   })
 
   it('aviso do sistema que chega na troca de turno espera a vez e não se perde', async () => {
@@ -484,6 +563,39 @@ describe('portal do cliente', () => {
     await vi.waitFor(() => expect(stateOf(second.id)).toBe('failed'), 10_000)
     expect(isTurnActive(sessionId)).toBe(false)
     expect(prompts).toHaveLength(1)
+  })
+
+  it('acesso revogado enquanto o anexo do turno seguinte é preparado: o modelo não recebe o pedido', async () => {
+    const clientId = new Types.ObjectId()
+    const actor = { userId: 'user-1', isAdmin: false, client: { _id: clientId, name: 'ACME', slug: 'acme' }, user: { _id: 'user-1', name: 'Ana' } }
+    mocks.clientActorFor.mockResolvedValue(actor)
+    const sessionId = await newSession({ clientId, userId: 'user-1', nextSeq: 2 })
+    const _id = new Types.ObjectId()
+    const file = await files().create({ sessionId: new Types.ObjectId(sessionId), name: 'tela.png', mediaType: 'image/png', size: 3, key: 'k', pending: false, ready: true, messageId: _id })
+    const ref = { id: String(file._id), name: 'tela.png', mediaType: 'image/png', size: 3 }
+    await messages().create({
+      _id,
+      sessionId: new Types.ObjectId(sessionId),
+      seq: 1,
+      role: 'user',
+      kind: 'message',
+      text: 'veja',
+      files: [ref],
+      parts: [],
+      modelMessages: JSON.stringify([{ role: 'user', content: [{ type: 'text', text: 'veja' }, { type: 'opex-file', fileId: ref.id, weight: 1 }] }]),
+      status: 'complete',
+      steer: { turnId: 'x', state: 'pending', origin: 'app' },
+      createdAt: new Date(Date.now() - 60_000),
+    })
+    mocks.getFileObject.mockImplementationOnce(async () => {
+      mocks.assertClientEnabled.mockRejectedValue(new DomainError(403, 'sem acesso', 'NO_ACCESS'))
+      return { body: new Blob(['png']).stream() }
+    })
+    const prompts = script([{ text: 'ok' }])
+    expect(await recoverPendingSteers()).toBe(1)
+    await vi.waitFor(() => expect(stateOf(String(_id))).toBe('failed'), 10_000)
+    expect(mocks.getFileObject).toHaveBeenCalled()
+    expect(prompts).toHaveLength(0)
   })
 
   it('acesso revogado durante a resposta: a mensagem é recusada e não fica gravada', async () => {

@@ -19,6 +19,8 @@ const log = loggerFor({ module: "maddox-agent", feature: "steer" })
 /** `reclaimed`: fora do OpenCode, pode ser enviada de novo. `delivered`: já está na sessão. `unknown`: não deu para saber. */
 export type InboxState = "reclaimed" | "delivered" | "unknown"
 
+export const newInboxId = (): string => `msg_${randomUUID().replaceAll("-", "")}`
+
 /** Tira a mensagem da caixa de entrada; se não estiver mais lá, confere se chegou à sessão. */
 export async function reclaimInboxItem(client: OpencodeClient, sessionId: string, inboxId: string): Promise<InboxState> {
     const options = () => ({ signal: AbortSignal.timeout(BACKGROUND_REQUEST_TIMEOUT_MS) })
@@ -31,8 +33,9 @@ export async function reclaimInboxItem(client: OpencodeClient, sessionId: string
     try {
         const items = await client.session.inbox.list({ sessionID: sessionId }, options())
         if (items.some((item) => item.id === inboxId)) return "unknown"
-    } catch {
-        return "unknown"
+    } catch (error) {
+        // Sessão removida no OpenCode: a mensagem não está em lugar nenhum e pode ir para a sessão nova.
+        return isSessionNotFoundError(error) ? "reclaimed" : "unknown"
     }
     try {
         await client.session.message.get({ sessionID: sessionId, messageID: inboxId }, options())
@@ -74,7 +77,7 @@ export function createOpencodeSteering(options: {
     const send = async (entry: OpexSteerEntry): Promise<boolean> => {
         const prompt = await promptOf(entry.text, entry.files)
         if (!accepting) return false
-        const inboxId = `msg_${randomUUID().replaceAll("-", "")}`
+        const inboxId = newInboxId()
         // Gravado antes do envio: se o processo cair no meio, o turno seguinte sabe o que procurar no OpenCode.
         await setSteerInbox(entry.id, inboxId)
         if (!(await authorize()) || !accepting) {

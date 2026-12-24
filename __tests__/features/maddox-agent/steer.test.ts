@@ -23,6 +23,11 @@ const mocks = vi.hoisted(() => ({
   inbox: new Set<string>(),
   sessionMessages: new Set<string>(),
   offline: false,
+  /** Checagem de disponibilidade do agente e provedor configurado. */
+  available: true,
+  configured: true,
+  /** Sessões que existem no OpenCode. */
+  openSessions: new Set<string>(),
   active: {} as Record<string, unknown>,
   interrupt: vi.fn(async () => {}),
   gate: null as null | Promise<void>,
@@ -33,6 +38,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/ai/opencode-run', () => ({
   runAgentTurn: async (_client: unknown, request: TurnRequest, hooks: TurnHooks) => {
+    // Como no runner real: a última conferência vem imediatamente antes do envio.
+    try {
+      await hooks.beforePrompt?.()
+    } catch (error) {
+      return { text: '', costUsd: 0, durationMs: 1, outcome: 'failed', message: (error as Error).message }
+    }
     mocks.requests.push(request)
     const result = await (mocks.scenario as Scenario)(hooks, request)
     return { text: '', message: null, costUsd: 0, durationMs: 5, ...result }
@@ -70,6 +81,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
     },
   }),
 }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/connection', () => ({ confirmAiProviderConnection: async () => ({ configured: mocks.configured, connected: false, detail: null }) }))
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ opexPublicUrl: 'http://opex:3100' }) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/catalog', () => ({ listAiModels: async () => [{ id: 'anthropic/claude', name: 'Claude', variants: [] }, { id: 'openai/gpt', name: 'GPT', variants: [] }] }))
 vi.mock('@/lib/db', () => ({ dbConnect: async () => {}, recordAudit: async () => {}, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', EXECUTAR: 'EXECUTAR', ABORTAR: 'ABORTAR' } }))
@@ -123,14 +135,14 @@ vi.mock('@/features/maddox-agent/server/settings', () => ({
     isDefault: false,
     updatedAt: null,
   }),
-  maddoxAvailability: async () => ({ available: true, reason: null }),
+  maddoxAvailability: async () => (mocks.available ? { available: true, reason: null } : { available: false, reason: 'O OpenCode não respondeu' }),
 }))
 vi.mock('@/features/maddox-agent/server/opencode-session', () => ({
   ensureMaddoxMcp: async () => ((await mocks.gate), { ok: true, error: null }),
   maddoxDirectory: async () => '/home/dono',
-  createOpencodeSession: async () => 'ses_oc',
+  createOpencodeSession: async () => (mocks.openSessions.add('ses_nova'), 'ses_nova'),
   applySessionSetup: async () => {},
-  opencodeSessionExists: async () => true,
+  opencodeSessionExists: async (_client: unknown, id: string) => mocks.openSessions.has(id),
   removeOpencodeSession: async () => {},
   interruptOpencodeSession: async () => {},
 }))
@@ -155,7 +167,7 @@ const messages = () => store.messages as Model
 const steered = () => mocks.steered as InboxCall[]
 const requests = () => mocks.requests as TurnRequest[]
 const send = (sessionId: string, text: string, extra: { fileIds?: string[] } = {}) => sendMaddoxMessage(sessionId, { text, ...extra }, 'local', MADDOX_OWNER_SCOPE)
-const steerOf = (id: string) => messages().docs.find((doc) => String(doc._id) === id)?.steer as { state: string; inboxId?: string | null } | undefined
+const steerOf = (id: string) => messages().docs.find((doc) => String(doc._id) === id)?.steer as { state: string; inboxId?: string | null; absorbedBy?: string | null; attempts?: number } | undefined
 const replies = () => messages().docs.filter((doc) => doc.role === 'assistant')
 const idle = (sessionId: string, count = 1) =>
   vi.waitFor(() => {
@@ -185,7 +197,7 @@ vi.setConfig({ testTimeout: 20_000 })
 
 beforeEach(() => {
   vi.clearAllMocks()
-  Object.assign(mocks, { requests: [], steered: [], steer: null, offline: false, active: {}, gate: null })
+  Object.assign(mocks, { requests: [], steered: [], steer: null, offline: false, available: true, configured: true, openSessions: new Set(['ses_oc']), active: {}, gate: null })
   mocks.assertClientEnabled.mockResolvedValue({ enabled: true, disabledTools: [] })
   mocks.inbox.clear()
   mocks.sessionMessages.clear()
@@ -396,6 +408,106 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(await recoverPendingSteers()).toBe(0)
   })
 
+  it('OpenCode fora do ar já na checagem de disponibilidade: segue pendente e o tick seguinte a responde uma vez', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    mocks.inbox.add('msg_velha')
+    Object.assign(mocks, { available: false, offline: true })
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(0)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', inboxId: 'msg_velha' })
+
+    Object.assign(mocks, { available: true, offline: false })
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(requests().map((item) => item.text)).toEqual(['esperava'])
+    expect(mocks.inbox.size).toBe(0)
+    expect(await recoverPendingSteers()).toBe(0)
+  })
+
+  it('OpenCode não configurado não se resolve sozinho: o motivo fica na mensagem', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    Object.assign(mocks, { available: false, configured: false })
+    expect(await recoverPendingSteers()).toBe(0)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'failed', error: 'O OpenCode não respondeu' })
+  })
+
+  it('a sessão conferida some antes do envio: a sessão nova recebe o texto e o anexo', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    const { Types } = await import('mongoose')
+    const file = await (store.files as Model).create({ sessionId: new Types.ObjectId(sessionId), name: 'tela.png', mediaType: 'image/png', size: 3, key: 'k', pending: false, ready: true, messageId: doc._id })
+    await messages().updateOne({ _id: doc._id }, { $set: { files: [{ id: String(file._id), name: 'tela.png', mediaType: 'image/png', size: 3 }] } })
+    // Entregue na sessão antiga, que não existe mais quando o turno começa.
+    mocks.sessionMessages.add('msg_velha')
+    mocks.openSessions.clear()
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(requests()[0]).toMatchObject({ sessionId: 'ses_nova', text: expect.stringContaining('esperava') })
+    expect(requests()[0]!.files![0]!.uri).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('falha antes de o OpenCode aceitar: gravar o erro não confirma a mensagem, e o tick a reenvia', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    let run = 0
+    mocks.scenario = (async (hooks) => {
+      if (run++ === 0) return { outcome: 'failed', message: 'O OpenCode recusou a mensagem' }
+      hooks.onAccepted?.()
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(replies()[0]!.status).toBe('error')
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', absorbedBy: null, attempts: 1 })
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId, 2)
+    expect(requests().map((item) => item.text)).toEqual(['esperava', 'esperava'])
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+  })
+
+  it('a resposta do envio de abertura se perde, mas ele chegou: a execução solta para e o texto não se repete', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    let run = 0
+    mocks.scenario = (async (hooks, request) => {
+      if (run++ === 0) {
+        mocks.sessionMessages.add(request.messageId!)
+        return { outcome: 'failed', message: 'conexão caiu', failure: 'model' }
+      }
+      hooks.onAccepted?.()
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    // Nem o modelo de fallback recebe o texto outra vez.
+    expect(requests()).toHaveLength(1)
+    expect(mocks.interrupt).toHaveBeenCalledWith({ sessionID: 'ses_oc' }, expect.anything())
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', inboxId: requests()[0]!.messageId })
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId, 2)
+    expect(requests()[1]!.text).toContain('Responda às mensagens acima')
+    expect(requests()[1]!.text).not.toContain('esperava')
+  })
+
+  it('o envio de abertura foi recusado: o modelo de fallback recebe texto e um id novo', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    await stuck(sessionId)
+    let run = 0
+    mocks.scenario = (async (hooks) => {
+      if (run++ === 0) return { outcome: 'failed', message: 'recusou', failure: 'model' }
+      hooks.onAccepted?.()
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(requests()).toHaveLength(2)
+    expect(requests()[1]!.text).toContain('esperava')
+    expect(requests()[1]!.messageId).not.toBe(requests()[0]!.messageId)
+  })
+
   it('até o OpenCode aceitar o prompt, a mensagem que abre o turno continua recuperável', async () => {
     const sessionId = await newSession({ nextSeq: 2 })
     const doc = await stuck(sessionId)
@@ -412,7 +524,9 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', inboxId: 'msg_velha' })
     gate.resolve()
     await idle(sessionId)
-    expect(before).toMatchObject({ state: 'pending', inboxId: 'msg_velha' })
+    // O id do novo envio já está gravado antes de ele sair.
+    expect(requests()[0]!.messageId).toMatch(/^msg_/)
+    expect(before).toMatchObject({ state: 'pending', inboxId: requests()[0]!.messageId })
   })
 
   it('portal: acesso revogado antes da entrega, a mensagem não chega ao OpenCode', async () => {
@@ -435,12 +549,30 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(requests()).toHaveLength(1)
   })
 
+  it('portal: acesso revogado na preparação do turno seguinte, o prompt de abertura não sai', async () => {
+    const { Types } = await import('mongoose')
+    const clientId = new Types.ObjectId()
+    const actor = { userId: 'user-1', isAdmin: false, displayName: 'Ana', client: { _id: clientId, name: 'ACME', slug: 'acme' }, user: { _id: 'user-1', name: 'Ana' } }
+    mocks.clientActorFor.mockResolvedValue(actor)
+    const sessionId = await newSession({ clientId, userId: 'user-1', nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    const gate = deferred()
+    mocks.gate = gate.promise
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    mocks.assertClientEnabled.mockRejectedValue(new DomainError(403, 'sem acesso', 'NO_ACCESS'))
+    gate.resolve()
+    await idle(sessionId)
+    expect(requests()).toHaveLength(0)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'failed', error: 'sem acesso' })
+  })
+
   it('servidor reiniciado: o tick tira a mensagem da caixa antes de reenviá-la', async () => {
     const { Types } = await import('mongoose')
     const sessionId = await newSession({ status: 'running', nextSeq: 2 })
     mocks.inbox.add('msg_velha')
     await messages().create({ sessionId: new Types.ObjectId(sessionId), seq: 1, role: 'user', kind: 'message', text: 'esperava', files: [], parts: [], modelMessages: '[]', status: 'complete', steer: { turnId: 'x', state: 'pending', origin: 'app', inboxId: 'msg_velha' }, createdAt: new Date(Date.now() - 60_000) })
-    mocks.scenario = (async () => ({ outcome: 'succeeded' })) satisfies Scenario
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
     expect(await recoverPendingSteers()).toBe(1)
     await idle(sessionId)
     expect(mocks.inbox.size).toBe(0)

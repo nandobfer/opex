@@ -227,13 +227,21 @@ escopo: editar ou cancelar a mensagem enviada, responder confirmação por texto
   **primeira saída do modelo** na etapa em que entrou: se o provedor falha ou a pessoa para antes disso, ela segue
   pendente e abre o turno seguinte. No Agente Maddox, ver `maddox-agent.md`.
 - **Acesso no ponto da entrega (portal):** além da conferência no envio, o vínculo e a habilitação do agente são relidos
-  imediatamente antes de a mensagem ir ao modelo ou ao OpenCode. Sem acesso, ela não é entregue, o turno seguinte não
-  abre e o motivo aparece na mensagem.
+  imediatamente antes de a mensagem ir ao modelo ou ao OpenCode, inclusive no pedido que **abre** o turno seguinte (depois
+  de preparar os anexos). Sem acesso, ela não é entregue e o motivo aparece na mensagem.
 - **Estados** (`steer.state`): `pending` → `delivered` (o modelo recebeu: faz parte da resposta em andamento), `turn` (abriu
   o turno seguinte ou entrou nele) ou `failed` (o turno seguinte não pôde começar: o motivo aparece na mensagem e ela entra
   junto da próxima enviada). A que abre um turno fica `pending` com `steer.absorbedBy` (a resposta daquele turno) até o
   modelo receber o pedido (`reserveSteers` → `confirmReservedSteers`): se o processo cair na preparação, ela ainda é
   recuperada. Na tela, já aparece como mensagem comum.
+- **Turno que falha antes de o modelo receber o pedido** (`settleReservedSteers`): gravar a resposta de erro não confirma a
+  mensagem. Ela volta a `pending`, depois da resposta que falhou, e o agendador tenta de novo, até 3 turnos
+  (`STEER_OPENING_ATTEMPTS`, contados em `steer.attempts`); no último, vira `failed` com o motivo. Se a pessoa **parou** esse
+  turno, ele não volta sozinho: a mensagem vai junto da próxima enviada (se outra já tinha sido enviada durante ele, as
+  duas são respondidas em seguida).
+- **Provedor fora do ar ao abrir o turno** (`isTransientOpeningFailure`): falha passageira de conexão ou do banco mantém a
+  mensagem `pending` e o agendador tenta no próximo tick. Agente desligado, sem modelo, provedor não configurado ou acesso
+  revogado não se resolvem sozinhos: `failed`.
 - **Nenhuma se perde:** as não entregues até o fim do turno abrem **um** turno só, com todas na ordem do envio, antes do
   subagente de título. Vale também depois de **Parar** e de erro. Servidor reiniciado: o tick do agendador
   (`recoverPendingSteers`, pendentes há mais de 30 s) abre o turno que faltou; a já entregue não é reexecutada. As aceitas
@@ -1240,7 +1248,7 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
 ## Dados
 
 - Modelos em `src/lib/db/models/Opex.ts`: `opex_sessions` (com `clientId`/`userId` do escopo),
-  `opex_messages` (`kind: "job"` + `job`; `kind: "event"` + `watch: { ids, label }`, índice esparso em `watch.ids`; `steer: { turnId, state, inboxId?, absorbedBy?, origin, error? }` e `clientId` das enviadas durante a execução, índice parcial `steer_pending`), `opex_pending_actions`, `opex_jobs` (ver "Jobs"), `opex_watches` (ver "Observação de eventos"; índices `{status, target.kind, target.id}`, `{status, expiresAt}`, `{sessionId, status}`, `{clientId, userId, createdAt:-1}` e TTL `purge_ttl`; migração `ensure-opex-watch-indexes`), `opex_watch_facts` (fatos das transições observadas: `kind`, `targetId`, `source`, `at`, `status` `pending`/`processing`/`done`/`failed`, lease e tentativas; índices `{status, at}` e TTL `purge_ttl`), `opex_mcp_servers` (ver "MCPs"; índice único em `slug`), `opex_skills` (ver "Skills"; índice único em `name`) e `opex_files` (só metadados: sessão, nome, mime,
+  `opex_messages` (`kind: "job"` + `job`; `kind: "event"` + `watch: { ids, label }`, índice esparso em `watch.ids`; `steer: { turnId, state, inboxId?, absorbedBy?, attempts?, origin, error? }` e `clientId` das enviadas durante a execução, índice parcial `steer_pending`), `opex_pending_actions`, `opex_jobs` (ver "Jobs"), `opex_watches` (ver "Observação de eventos"; índices `{status, target.kind, target.id}`, `{status, expiresAt}`, `{sessionId, status}`, `{clientId, userId, createdAt:-1}` e TTL `purge_ttl`; migração `ensure-opex-watch-indexes`), `opex_watch_facts` (fatos das transições observadas: `kind`, `targetId`, `source`, `at`, `status` `pending`/`processing`/`done`/`failed`, lease e tentativas; índices `{status, at}` e TTL `purge_ttl`), `opex_mcp_servers` (ver "MCPs"; índice único em `slug`), `opex_skills` (ver "Skills"; índice único em `name`) e `opex_files` (só metadados: sessão, nome, mime,
   tamanho, `key`/`uploadKey`, `pending`, `ready`, `messageId`). Índices pela migração
   `ensure-opex-indexes`. A configuração do portal fica em `orcamento_clients.opexAgent`
   (`enabled`, `disabledTools`, `enabledOptInTools`, `enabledMcpServers`).

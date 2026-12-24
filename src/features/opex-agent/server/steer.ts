@@ -1,4 +1,5 @@
 import { Types } from "mongoose"
+import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { DomainError } from "@/lib/api/route"
 import { OpexMessage, OpexSession, type IOpexFileRef, type IOpexMessage, type IOpexMessageSteer } from "@/lib/db/models/Opex"
 import { isPreviewInstance } from "@/lib/instance"
@@ -20,6 +21,12 @@ const log = loggerFor({ module: "opex-agent", feature: "steer" })
 
 /** Folga antes de o agendador retomar uma mensagem pendente (o próprio envio ou o fim do turno cuidam das recentes). */
 export const STEER_RECOVERY_AGE_MS = 30_000
+
+/** Turnos seguidos que podem falhar antes de o modelo receber a mensagem; depois disso o motivo fica nela. */
+export const STEER_OPENING_ATTEMPTS = 3
+
+/** Parar no turno que abriu com a mensagem: ele não volta sozinho, e a mensagem vai junto da próxima enviada. */
+const STOPPED_BEFORE_READING = "O turno foi parado antes de o agente ler esta mensagem: ela vai junto da próxima que você enviar"
 
 export type SteerDoc = IOpexMessage & { _id: Types.ObjectId; steer: IOpexMessageSteer }
 
@@ -87,6 +94,11 @@ export async function setSteerInbox(id: string, inboxId: string | null): Promise
     await OpexMessage.updateOne({ _id: id }, { $set: { "steer.inboxId": inboxId } })
 }
 
+/** O mesmo para as mensagens que vão juntas no pedido de abertura do turno: um item só leva todas. */
+export async function setSteersInbox(ids: readonly string[], inboxId: string): Promise<void> {
+    await OpexMessage.updateMany({ _id: { $in: ids } }, { $set: { "steer.inboxId": inboxId } })
+}
+
 /** O modelo recebeu a mensagem: ela passa a fazer parte da resposta em andamento. */
 export async function markSteerDelivered(sessionId: string, id: string): Promise<void> {
     publishLine(sessionId, { type: "steer-state", id, state: "delivered" })
@@ -117,16 +129,80 @@ export async function reserveSteers(docs: readonly Pick<SteerDoc, "_id">[], turn
 
 const reservedBy = (sessionId: string, turnId: string) => ({ sessionId: new Types.ObjectId(sessionId), "steer.absorbedBy": turnId, "steer.state": "pending" as const })
 
-/** O modelo recebeu o pedido do turno (ou a resposta dele foi gravada): as mensagens que o abriram viram mensagens comuns. */
+/** O modelo recebeu o pedido do turno: as mensagens que o abriram viram mensagens comuns. */
 export async function confirmReservedSteers(sessionId: string, turnId: string): Promise<void> {
     await OpexMessage.updateMany(reservedBy(sessionId, turnId), { $set: { "steer.state": "turn", "steer.inboxId": null } }).catch((error: unknown) =>
         log.error({ err: error, sessionId }, "[opex] falha ao confirmar as mensagens que abriram o turno"),
     )
 }
 
-/** O turno terminou sem saber se as mensagens já estavam no OpenCode: voltam a esperar, com o item da caixa de entrada. */
-export async function releaseReservedSteers(sessionId: string, turnId: string): Promise<void> {
-    await OpexMessage.updateMany(reservedBy(sessionId, turnId), { $set: { "steer.absorbedBy": null } })
+/** Como terminou a entrega das mensagens que abriram o turno. */
+export interface SteerOpening {
+    /** O modelo (ou o OpenCode) recebeu o pedido do turno. */
+    accepted: boolean
+    /** O turno foi parado pela pessoa antes disso. */
+    stopped: boolean
+    /** O acesso foi revogado antes disso (portal). */
+    denied: string | null
+    error: string | null
+}
+
+/**
+ * Fim do turno que abriu com mensagens reservadas. Só a aceitação do pedido as tira da espera: gravar uma resposta de erro
+ * não prova que o modelo as recebeu. Sem ela, voltam a esperar (com o item da caixa de entrada), até
+ * `STEER_OPENING_ATTEMPTS` turnos, e passam para depois da resposta que falhou, na ordem do envio. Devolve se quem chama
+ * deve deixar a nova tentativa para o agendador, em vez de abrir outro turno na hora.
+ */
+export async function settleReservedSteers(sessionId: string, turnId: string, opening: SteerOpening): Promise<boolean> {
+    if (opening.accepted) {
+        await confirmReservedSteers(sessionId, turnId)
+        return false
+    }
+    const docs = await loadWaitingSteers(sessionId)
+    const reserved = docs.filter((doc) => doc.steer.absorbedBy === turnId)
+    if (!reserved.length) return false
+    const session = await OpexSession.findOneAndUpdate({ _id: sessionId }, { $inc: { nextSeq: docs.length } }, { new: false }).lean()
+    if (!session) return false
+    // Parado com outra mensagem já enviada durante o turno: as duas abrem o próximo, na ordem.
+    const joinsNext = opening.stopped && !opening.denied && docs.length > reserved.length
+    const refused = opening.denied ?? (opening.stopped && !joinsNext ? STOPPED_BEFORE_READING : null)
+    let retryLater = false
+    for (const [index, doc] of docs.entries()) {
+        const seq = session.nextSeq + index
+        if (doc.steer.absorbedBy !== turnId) {
+            // Enviada durante o turno: só anda junto, para continuar depois das que vieram antes dela.
+            await OpexMessage.updateOne({ _id: doc._id }, { $set: { seq } })
+            continue
+        }
+        const attempts = (doc.steer.attempts ?? 0) + (opening.stopped || opening.denied ? 0 : 1)
+        const reason = refused ?? (attempts >= STEER_OPENING_ATTEMPTS ? `O agente não conseguiu começar a responder: ${opening.error ?? "falha desconhecida"}` : null)
+        if (!reason && !joinsNext) retryLater = true
+        await OpexMessage.updateOne(
+            { _id: doc._id, "steer.state": "pending" },
+            { $set: { seq, "steer.absorbedBy": null, "steer.attempts": attempts, ...(reason ? { "steer.state": "failed", "steer.error": reason } : {}) } },
+        )
+    }
+    return retryLater
+}
+
+const UNAVAILABLE_CODES: ReadonlySet<string> = new Set(["OPEX_UNAVAILABLE", "MADDOX_UNAVAILABLE"])
+
+/**
+ * O turno seguinte não abriu por uma falha passageira (banco, provedor ou OpenCode sem responder)? As mensagens seguem
+ * pendentes. Agente desligado, sem modelo ou sem provedor configurado não se resolve sozinho.
+ */
+export async function isTransientOpeningFailure(error: unknown, agent: () => Promise<{ enabled: boolean; provider: AiProviderId | null; model: string | null }>): Promise<boolean> {
+    if (!(error instanceof DomainError) || error.status >= 500) return true
+    if (!UNAVAILABLE_CODES.has(error.code ?? "")) return false
+    try {
+        const { enabled, provider, model } = await agent()
+        if (!enabled || !provider || !model) return false
+        const { confirmAiProviderConnection } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/connection")
+        // Ligado, com modelo e configurado: só a conexão explica a recusa (mesmo que já tenha voltado).
+        return (await confirmAiProviderConnection(provider)).configured
+    } catch {
+        return true
+    }
 }
 
 /** O turno seguinte não pôde começar: o motivo aparece na mensagem e nada fica tentando para sempre. */
