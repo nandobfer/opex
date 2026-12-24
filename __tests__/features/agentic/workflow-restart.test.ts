@@ -381,6 +381,8 @@ describe('corridas', () => {
     await Promise.all([reconnect(id), reconnect(id), restartStore().sweep])
     await recovered()
     expect(requests()).toHaveLength(1)
+    // A mesma tentativa atende os três: o OpenCode é consultado uma vez só.
+    expect(mocks.probe).toHaveBeenCalledTimes(1)
     expect(row(id).runState).toBe('running')
   })
 
@@ -475,13 +477,25 @@ describe('tentativas', () => {
 })
 
 describe('build da prévia', () => {
-  it('comando ainda no host: retoma a leitura do mesmo job, antes das outras mesas', async () => {
-    const other = await workbench()
-    const id = await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null, job: 'build-abc' } })
+  it('comando ainda no host: retoma a leitura do mesmo job', async () => {
+    await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null, job: 'build-abc' } })
     await settled()
     await vi.waitFor(() => expect(mocks.runBuild).toHaveBeenCalledTimes(1))
     expect(mocks.runBuild.mock.calls[0]![0]).toMatchObject({ jobId: 'build-abc' })
-    expect(outcomes().map((data) => data.id)).toEqual([id, other])
+  })
+
+  it('o build passa na frente das outras mesas, mesmo com todas as posições disputadas', async () => {
+    const release: (() => void)[] = []
+    mocks.probe.mockImplementation(() => new Promise((resolve) => release.push(() => resolve({ outcome: 'nothing', follow: false, message: 'Nada em andamento' }))))
+    for (let index = 0; index < 3; index++) await workbench()
+    await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null, job: 'build-abc' } })
+    await boot()
+    // As outras três ficam presas na consulta: sem a prioridade, o build não teria posição livre.
+    await vi.waitFor(() => expect(mocks.runBuild).toHaveBeenCalledTimes(1))
+    mocks.probe.mockResolvedValue({ outcome: 'nothing', follow: false, message: 'Nada em andamento' })
+    await vi.waitFor(() => expect(release).toHaveLength(3))
+    release.forEach((resolve) => resolve())
+    await recovered()
   })
 
   it('build que passou antes do teste de saúde: segue direto para ele, sem rodar de novo', async () => {

@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ cron: vi.fn(), plugins: vi.fn(), engramind: vi.fn(), metrics: vi.fn() }))
+const mocks = vi.hoisted(() => ({ cron: vi.fn(), plugins: vi.fn(), engramind: vi.fn(), metrics: vi.fn(), restart: vi.fn() }))
 
 vi.mock('@/lib/telemetry/metrics-server', () => ({ startMetricsServer: mocks.metrics }))
+vi.mock('@/features/telemetry/server/boot', () => ({ startTelemetry: vi.fn() }))
+vi.mock('@/features/agentic/server/restart-recovery', () => ({ startRestartRecovery: mocks.restart }))
 vi.mock('@/lib/integrations/scheduler', () => ({ startCronScheduler: mocks.cron }))
 vi.mock('@/features/plugins/server/boot', () => ({ startPluginKernel: mocks.plugins }))
 vi.mock('@/features/engramind/server/memory-network', () => ({ scheduleEngramindStartupCheck: mocks.engramind }))
@@ -41,6 +43,14 @@ describe('instrumentation (register)', () => {
     expect(mocks.cron).toHaveBeenCalledTimes(1)
     expect(mocks.plugins).toHaveBeenCalledTimes(1)
     expect(mocks.engramind).toHaveBeenCalledTimes(1)
+  })
+
+  // A fila de builds espera a varredura: ela precisa existir antes do primeiro tick do agendador (OPE-281).
+  it('começa a retomada das mesas antes do agendador', async () => {
+    process.env.NEXT_RUNTIME = 'nodejs'
+    await register()
+    expect(mocks.restart).toHaveBeenCalledTimes(1)
+    expect(mocks.restart.mock.invocationCallOrder[0]!).toBeLessThan(mocks.cron.mock.invocationCallOrder[0]!)
   })
 
   it('no runtime edge não sobe nada', async () => {

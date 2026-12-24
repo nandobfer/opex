@@ -66,6 +66,7 @@ import { DEFAULT_EXECUTION_SETTINGS, DEFAULT_SENTINEL_POLICY } from '@/features/
 import { runPolicy } from '@/features/sentinel-agent/policy'
 import { evaluatePlan, runPlanTriage } from '@/features/sentinel-agent/server/triage'
 import { evaluateHunks, runDeviationReview } from '@/features/sentinel-agent/server/deviations'
+import { failOrphanEvaluations } from '@/features/sentinel-agent/server/decisions'
 
 // OPE-248: o motor recebe só a configuração da execução (modelos, prazo e instruções) e a política com o limiar dela.
 const settings = {
@@ -545,5 +546,42 @@ describe('OPE-248: execuções separadas e conferência contra o que foi decidid
     shellWith('abc')
     mocks.score.mockResolvedValue(scored(100, 0.1))
     expect(await runReview()).toMatchObject({ kind: 'blocked' })
+  })
+})
+
+describe('OPE-281: avaliação que terminou antes de o Opex reiniciar', () => {
+  const since = () => new Date(Date.now() - 60_000)
+  const triage = (extra: Partial<Parameters<typeof runPlanTriage>[0]> = {}) => runPlanTriage({ workbench, settings, policy, planVersion: 1, planText: PLAN, autoImplement: false, ...extra })
+
+  it('triagem: aplica o resultado gravado; de outra versão do plano, avalia de novo', async () => {
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
+    const first = await triage()
+    const calls = mocks.requests.length
+    const again = await triage({ resumeSince: since() })
+    expect(again).toMatchObject({ kind: first.kind, message: first.message, triageId: (first as { triageId: string }).triageId })
+    expect(mocks.requests).toHaveLength(calls)
+    mocks.queue.push(split([{ excerpt: 'Criar o botão na tela.', summary: 'Botão' }]))
+    await triage({ planVersion: 2, resumeSince: since() })
+    expect(mocks.requests.length).toBeGreaterThan(calls)
+    expect(triageDocs()).toHaveLength(2)
+  })
+
+  it('conferência: aplica o resultado gravado sem ler o diff de novo', async () => {
+    mocks.shell.mockResolvedValue({ exitCode: 0, output: '' })
+    const review = (resumeSince: Date | null) => runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN, resumeSince })
+    const first = await review(null)
+    const calls = mocks.shell.mock.calls.length
+    const again = await review(since())
+    expect(again).toMatchObject({ kind: first.kind, reviewId: (first as { reviewId: string }).reviewId, message: first.message })
+    expect(mocks.shell.mock.calls).toHaveLength(calls)
+    expect(reviewDocs()).toHaveLength(1)
+  })
+
+  it('encerrar a avaliação órfã não derruba a que foi refeita depois', async () => {
+    const boot = new Date()
+    triageDocs().push({ _id: 'velha', workbenchId: 'w1', state: 'running', startedAt: new Date(boot.getTime() - 60_000) }, { _id: 'refeita', workbenchId: 'w1', state: 'running', startedAt: new Date(boot.getTime() + 1_000) })
+    await failOrphanEvaluations('w1', 'O app reiniciou', boot)
+    expect(triageDocs().map((doc) => doc.state)).toEqual(['failed', 'running'])
   })
 })

@@ -311,8 +311,10 @@ centrais). Ao concluir a implementação, a mesa entra na fila em vez de subir d
 - **Tentar novamente** num build que falhou **volta para a fila** (`build_queued`) em vez de subir
   direto. Enquanto aguarda, a mesa fica `idle` (o apontamento de horas não corre) e **não** oferece
   ações além de excluir a mesa.
-- Um build órfão (o app reiniciou no meio) não trava a fila: só conta como build em andamento o
-  turno vivo neste processo; ao ser lida, a mesa órfã vira `interrupted`.
+- Build que caiu com o reinício do Opex: a fila espera a varredura do início (até 30 s) e conta o build
+  **local** como em andamento enquanto ele aguarda a retomada automática, para não subir um segundo build por
+  cima. Retomado, ele segue como turno vivo; se a retomada desiste, a fila anda. Build do GitHub Action não a
+  segura. Ver "Retomada automática depois de um reinício do Opex".
 
 ### Build rodado pelo app e aba "Build (N)" (OPE-88)
 
@@ -393,7 +395,8 @@ descartar o shell) e cada trecho da saída vai ao vivo para a aba **Build (N)** 
 - **Retomada:** o job em execução fica em `previewBuild.job`; **Reconectar** com job retoma a leitura
   do mesmo job (o mesmo `jobId` reencontra o comando no host) e recomeça o log desde o início da seção
   atual (`sectionStart`); sem job, acompanha o turno do agente (preparo ou correção, conforme
-  `previewBuild.prepared`).
+  `previewBuild.prepared`). O build que passou (exit 0) grava `previewBuild.passed` na mesma atualização que
+  remove o job: se a conexão cair antes do teste de saúde, a retomada segue direto para ele, sem outro build.
 - **Registro** (`agentic_builds`, `server/build-logs.ts`): um documento por build com número, status
   (`running`/`succeeded`/`unhealthy`/`failed`/`interrupted`), método, porta, máquina local, comandos
   executados e o log (teto de 2 MB guardando o final). O log é gravado em lote (1 s) e é **melhor
@@ -1116,7 +1119,11 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   `running → falha` da recuperação **não** reinicia a contagem (um ciclo por episódio, chaveado pelo
   `turnStartedAt`) e **nunca** há ciclo automático depois de um **Parar** do usuário
   (`stopRequestedAt` marca a intenção; só uma tentativa manual reconecta).
-- Mesa "executando" sem turno vivo no processo (o app reiniciou) vira `interrupted` ao ser lida.
+- Mesa "executando" sem turno vivo no processo (o app reiniciou) vira `interrupted` ao ser lida e é
+  retomada pelo servidor (ver "Retomada automática depois de um reinício do Opex").
+- **Um acompanhamento por turno**: a retomada do servidor, o ciclo do navegador e o clique em Reconectar dividem a
+  mesma tentativa (`shareReconnect`), e todo início de turno usa `tryMarkWorkbenchActive`, que nunca substitui um
+  turno vivo. Se o usuário usar **Tentar novamente** ou **Parar** no meio da consulta ao OpenCode, a ação dele vence.
 - **Excluir mesa (OPE-68)**: marca a exclusão na mesa (`deletionRequestedAt`), interrompe o turno
   vivo, invalida a prévia remota e roda a **mesma limpeza de ambiente da conclusão** (etapa
   `finishing`, agente de Build) antes de apagar o registro: containers (`docker compose down`, quando
@@ -1284,6 +1291,63 @@ O agente da mesa (qualquer etapa, fork ou fork de fork, depois de falha, reconex
   Sem Storage acessível (ou para o fork somente leitura, sem `curl`), a resposta diz que o arquivo existe
   (nome, tipo, tamanho) e por que não foi entregue. **Pendente de conferência no host:** se o OpenCode
   2.2.1 repassa o conteúdo `image` do MCP ao modelo; se não repassar, a imagem chega só pelo link.
+
+## Retomada automática depois de um reinício do Opex
+
+OPE-281. O acompanhamento de cada turno vive na memória do processo; o agente roda no OpenCode e sobrevive ao deploy.
+Ao iniciar, o servidor volta a acompanhar sozinho as mesas, os refinamentos e os forks que estavam em execução, sem
+tela aberta e **sem reenviar a mensagem**. Regras puras em `restart-recovery.ts`, varredura e tentativas em
+`server/restart-recovery.ts`, estado compartilhado em `server/restart-state.ts`.
+
+**Quem caiu com o reinício.** Todo início de turno grava `runOwner` (`{ id, preview }`, o processo que o acompanha;
+`src/lib/process-id.ts`) e o batimento `heartbeatAt`. Ao achar um `running` sem turno vivo, `reconcile` grava
+`interrupted` e, **na mesma atualização**, `restart: { status: "pending", stage, at }`. Tanto faz quem lê primeiro
+(tela, rotina ou varredura): a marca não depende do texto do erro. Registro sem `runOwner` (anterior à OPE-281)
+conta como reinício.
+
+| Situação | O que acontece |
+|---|---|
+| Turno de outro processo de produção | marcado e retomado |
+| Parado pelo usuário, em exclusão ou aguardando vaga | só `interrupted`, sem retomada |
+| Já estava em falha ou interrompido antes do reinício | não muda |
+| Parado, reconectado à mão e depois perdido no reinício | retomado (Reconectar desfaz o Parar) |
+| Turno de uma prévia do Opex com batimento recente (< 90 s) | não é tocado |
+
+**Varredura.** `startRestartRecovery()` roda uma vez no `register()` de `src/instrumentation.ts`, antes do agendador
+e sem segurar o boot. Só em produção: nunca em desenvolvimento nem na prévia (`OPEX_PREVIEW=1`, mesmo banco). Também
+pega marcas `pending` de reinícios anteriores. No máximo 3 execuções por vez, builds primeiro; a falha de uma não
+impede as demais. Enquanto tenta, a mesa mostra "O Opex reiniciou; reconectando automaticamente…".
+
+| Resultado da consulta ao OpenCode | Mesa |
+|---|---|
+| Agente trabalhando (`attached`) | volta a `running` e acompanha até o fim |
+| Agente terminou na queda (`recovered`) | aplica o resultado uma única vez e segue o fluxo |
+| OpenCode fora do ar (`transient`) | nova tentativa em 5, 10, 20, 40 s e depois 60 s, até 10 (≈ 6 min) |
+| Nada rodando, sem sessão ou central desativada | parada, com o motivo e as ações manuais |
+| Tentativas esgotadas | parada (`restart.status: "exhausted"`), com o motivo; **Reconectar** continua valendo |
+
+**Resultado aplicado uma vez.** `stepStartedAt` marca o início de cada etapa, inclusive das encadeadas (ex.:
+implementação → abrir PR), e é a partir dele que a sessão é consultada: o resultado da etapa anterior não é aplicado à
+seguinte. Plano já gravado antes da queda não vira outra versão.
+
+**Rodadas do Sentinela e do Adversário.** Não têm sessão para reconectar. Se a rodada já tinha terminado, o resultado
+gravado é aplicado; senão a órfã é encerrada e a rodada é refeita **uma única vez** por etapa (`restartRedo`, limpo ao
+mudar de etapa). Se a refeita também cair, a mesa fica parada com **Tentar novamente**.
+
+**Forks.** O fork volta a acompanhar a própria sessão. Não há botão Reconectar no fork: quando a retomada desiste,
+resta **Tentar novamente**.
+
+**Prévia do Opex.** Usa o banco da produção: a leitura de uma mesa alheia parada só a **mostra** como interrompida, sem
+gravar. O Parar pela prévia continua gravando.
+
+**Horas e vagas.** O período de horas é fechado na varredura e reaberto quando a mesa volta. A retomada não disputa
+vaga: a mesa já ocupava a dela.
+
+**Logs** (`module: "agentic-restart"`): uma linha por execução (`kind`, `id`, `code`, `stage`, `outcome`, `attempts`,
+`durationMs`, `reason`) e o resumo no fim.
+
+**Limites.** Queda antes de a mensagem chegar ao OpenCode deixa a mesa parada (reenviar poderia duplicar o pedido).
+Testes e compilação do plugin, que o app roda sem agente, continuam em **Tentar novamente**.
 
 ## Forks da conversa
 
@@ -1925,6 +1989,8 @@ central** (`workflow-flow-mode`) e a chave Gerar prévia da mesa (`workflow-prev
 build rodado pelo app e aba "Build (N)" — Local e GitHub Action, correções, falhas terminais e
 retomada (`workflow-build-logs`), registro do log (`build-log`, `build-logs`), execução no host
 (`preview-build`) e a tela (`BuildLogView`, `WorkbenchView`),
+retomada depois de um reinício (`restart-recovery`, `workflow-restart` e os casos "OPE-281" de `build-queue`, `forks`,
+`refinement/refinement-service`, `adversarial-agent/review` e `sentinel-agent/engine`),
 `__tests__/deployment/preview-github.test.ts` (prévia remota, com e sem o dump obrigatório),
 `__tests__/components/agent-questions.test.tsx` (perguntas com descrição
 das opções) e `__tests__/lib/ai/opencode-events.test.ts`. O OpenCode e o GitHub são sempre mockados.
