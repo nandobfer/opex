@@ -211,6 +211,7 @@ describe('conferência e correção', () => {
     ['no que é preciso', { requirements: ['Ver o botão Exportar seleção'] }],
     ['em minúsculas, sem aspas nem "clique em" antes', { steps: ['Localize exportar seleção no rodapé e clique nele'] }],
     ['depois de um "para" de direção', { steps: ['Vá direto para exportar seleção no rodapé e clique nele'] }],
+    ['como ação no começo da frase e manda selecioná-lo', { steps: ['Para exportar seleção, selecione-o no menu de ações'] }],
   ])('correção que tira o nome inventado só de "controls" e o mantém %s: a mudança também sai', async (_case, patch) => {
     const invented = entry('Exportação', ['Exportar seleção'])
     const evasive = { ...invented, steps: ['Abra a lista'], controls: [], ...patch }

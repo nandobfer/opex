@@ -57,18 +57,22 @@ const PURPOSE_OPENING = new RegExp(String.raw`(?:^|\n|[.!?]\s+)(?:para|ao)${ACTI
 const USE_CONTROL = String.raw`(?<!\p{L})(?:[Cc]li(?:que|car|cando)|[Tt]o(?:que|car)|[Aa]pert(?:e|ar)|[Pp]ression(?:e|ar)|[Aa]cion(?:e|ar)|[Uu]s(?:e|ar)|[Ee]scolh(?:a|er)|[Ss]elecion(?:e|ar)|[Mm]ar(?:que|car))(?: (?:em|n?[oa]))?(?: (?:botão|aba|menu|opção|campo|link|ícone))? ["'“‘«]?`
 
 /**
- * Ordem de operar o controle depois do nome: "e clique nele", "acione-o", "use esse botão". Só o pronome não basta: "neste
+ * Ordem de operar o controle depois do nome: "e clique nele", "selecione-o", "use esse botão". Só o pronome não basta: "neste
  * campo" e "confira os valores nele" dizem onde a ação acontece, e "revise-as" retoma as alterações, não o controle.
  */
 const CONTROL_REFERENCE = (() => {
     const point = "clic|cliqu|toc|toqu|apert|pression"
+    // Lista única: todo verbo daqui vale com pronome ("abra-o", "abra ele", "e o abra") e com o nome do tipo ("abra esse menu").
+    const operate = `${point}|acion|us|utiliz|escolh|selecion|marc|marqu|desmarc|desmarqu|abr|ativ|desativ|habilit|expand|arrast|localiz|encontr|procur`
     const ending = String.raw`(?:a|e|ar|er|ir|ando|endo|indo|á|ê|i)`
     const again = "(?: (?:de novo|novamente|duas vezes|então|depois|também))?"
     const named = "es[st][ea] (?:botão|aba|menu|opção|campo|link|ícone)"
     const orders = [
+        // "nele" só com verbo de clique: "escolha nele outro valor" é lugar.
         `(?:${point})${ending}${again} (?:em cima d|n|em |sobre )(?:el[ea]|${named})`,
-        `(?:${point}|acion|us|utiliz)${ending}-[ln]?[oa]`,
-        `(?:${point}|acion|us|utiliz|escolh|selecion|marc|marqu|abr|ativ)${ending}${again} ${named}`,
+        `(?:${operate})${ending}-[ln]?[oa]`,
+        `(?:${operate})${ending}${again} (?:por )?(?:el[ea]|${named})`,
+        "(?:e|então|depois) [oa] (?:acione|use|utilize|selecione|marque|abra|ative|expanda|localize|encontre|procure)",
     ]
     return new RegExp(String.raw`(?<!\p{L})(?:${orders.join("|")})(?!\p{L})`, "iu")
 })()
