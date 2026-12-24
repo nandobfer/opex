@@ -46,16 +46,11 @@ export interface CheckedItem {
     unconfirmed: string[]
 }
 
-/** Texto que apresenta um controle logo antes do nome: aspas, "clique em", "escolha", "botão"... */
-const CONTROL_LEAD_IN = new RegExp(
-    [
-        `["'“‘«\`*]$`,
-        String.raw`(?<!\p{L})(?:cli(?:que|car|cando)|toque|tocar|aperte|apertar|pressione|pressionar|acione|acionar)(?: (?:em|n?[oa]s?|sobre))? $`,
-        String.raw`(?<!\p{L})(?:escolha|escolher|selecione|selecionar|marque|marcar|abra|abrir|use|usar) $`,
-        String.raw`(?<!\p{L})(?:bot(?:ão|ões)|abas?|menus?|op(?:ção|ções)|campos?|links?|ícones?|atalhos?)(?: de)? $`,
-        // Segundo alvo do mesmo clique: "Clique em Aplicar e depois em ...".
-        String.raw`(?<!\p{L})(?:clique|clicar|toque|tocar)(?!\p{L})[^.!?\n]* em $`,
-    ].join("|"),
+/** Palavras que pedem um verbo em seguida: depois delas, "salvar alterações" é a ação, não o nome de um controle. */
+const VERB_LEAD = String.raw`(?<!\p{L})(?:(?<!(?:vá|ir|vai|volte|voltar|navegue|navegar|role|rolar|passe|passar|mude|mudar|troque|trocar|alterne|alternar|olhe|olhar) )(?:para|ao)|sem|(?:antes|depois|em vez|a fim) de|após|deve[m]?|pode[m]?|poder|vai|vão|consegu(?:e|em|ir)|permit(?:e|em|ir)|precisa[m]?|tente|tentar)(?: (?:não|só|também))?`
+const RUNNING_TEXT = new RegExp(
+    // A segunda forma cobre a ação ligada a outra: "para validar e salvar alterações".
+    String.raw`${VERB_LEAD} (?:\p{L}+[aei]r(?: [^.,;:!?\n]{0,60})? (?:e|ou) )?$`,
     "iu",
 )
 
@@ -63,16 +58,19 @@ function wholeWord(name: string, flags: string): RegExp {
     return new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, flags)
 }
 
-/** O texto cita `name` como controle da tela? A mesma expressão em texto corrido ("para salvar alterações") não conta. */
+/**
+ * O texto cita `name` como controle da tela? Na dúvida, sim: não há lista de verbos que cubra todo jeito de mandar usar um
+ * controle, e publicar um botão que não existe é pior do que omitir a mudança. Só não conta a expressão em minúsculas numa
+ * posição que pede um verbo ("Clique em Aplicar para salvar alterações").
+ */
 function citesControl(text: string, name: string): boolean {
     const single = controlNeedle(name) === null
     const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
     for (const match of text.matchAll(wholeWord(label, single ? "gu" : "giu"))) {
         const before = text.slice(0, match.index)
-        // Símbolo ("+", "×") não aparece em texto corrido.
-        if (CONTROL_LEAD_IN.test(before) || !/[\p{L}\p{N}]/u.test(label)) return true
-        // Nome de controle vem com inicial maiúscula. Uma letra só no começo da frase pode ser o artigo "A".
-        if (/^\P{L}*\p{Lu}/u.test(match[0]) && !(single && /(?:^|[.!?:]\s+|\n)$/.test(before))) return true
+        // Uma letra só no começo da frase pode ser o artigo "A".
+        if (single && /\p{L}/u.test(label) && /(?:^|[.!?:]\s+|\n)$/.test(before)) continue
+        if (/\p{Lu}/u.test(match[0]) || !RUNNING_TEXT.test(before)) return true
     }
     return false
 }

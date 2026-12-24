@@ -215,6 +215,15 @@ describe('nome recusado ainda citado na correção', () => {
     ['Clique em Aplicar e depois em salvar alterações'],
     ['Clique em Aplicar; Salvar alterações fica ao lado'],
     ['Clique em SALVAR ALTERAÇÕES'],
+    ['Localize salvar alterações no rodapé e clique nele'],
+    ['Encontre salvar alterações no topo'],
+    ['Procure por salvar alterações e toque nele'],
+    ['Role até salvar alterações'],
+    ['Vá para salvar alterações'],
+    ['No rodapé, salvar alterações fica à direita'],
+    ['Abra a lista para ver os itens. Localize salvar alterações'],
+    ['Clique em Aplicar para “salvar alterações”'],
+    ['Abra o rodapé para Salvar alterações'],
   ])('cita o controle: %s', (step) => expect(cited(step)).toBe(true))
 
   it.each([
@@ -222,6 +231,11 @@ describe('nome recusado ainda citado na correção', () => {
     ['Clique no botão Aplicar para salvar alterações'],
     ['Mude o nome e clique em Aplicar: isso deve salvar alterações feitas na tela'],
     ['Tente sair sem salvar alterações'],
+    ['Para salvar alterações, clique em Aplicar'],
+    ['Clique em Aplicar para validar os campos e salvar alterações'],
+    ['Feche a tela antes de salvar alterações'],
+    ['Ao salvar alterações, a lista atualiza'],
+    ['Clique em Aplicar para não salvar alterações'],
   ])('texto corrido: %s', (step) => expect(cited(step)).toBe(false))
 
   it('controle confirmado que contém o nome recusado não conta; o recusado ao lado dele conta', () => {
