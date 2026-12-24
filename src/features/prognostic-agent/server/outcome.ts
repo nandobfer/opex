@@ -1,0 +1,55 @@
+import { PrognosticHealth, PrognosticProposal, PrognosticRun, type IPrognosticRun } from "@/lib/db/models/Prognostic"
+import { publishAppEvent } from "@/lib/pusher/channels"
+import { PROGNOSTIC_HEALTH_EVENT } from "../constants"
+import { hostRunCost, opexRunCost } from "./costs"
+
+/** Efeitos de uma análise encerrada: custo, saúde e propostas. Pode ser repetido sem duplicar nada. */
+
+const isDuplicate = (error: unknown) => (error as { code?: number } | null)?.code === 11000
+
+export async function refreshCost(run: Pick<IPrognosticRun, "_id" | "config">): Promise<void> {
+    const id = String(run._id)
+    const current = await PrognosticRun.findById(id).select({ reportedUsd: 1, "usage.steps": 1 }).lean<Pick<IPrognosticRun, "reportedUsd" | "usage"> | null>()
+    // Sem nenhum passo do modelo não houve custo: é zero de fato, não presumido.
+    const cost = !current?.usage?.steps ? { tableUsd: 0, effectiveUsd: 0, estimatedUsd: null, note: "Nenhum uso de IA." } : run.config.settings.engine === "opencode" ? hostRunCost(current.reportedUsd) : await opexRunCost(id)
+    await PrognosticRun.updateOne({ _id: id }, { $set: { cost } })
+}
+
+async function applyHealth(run: IPrognosticRun): Promise<void> {
+    const runId = String(run._id)
+    const at = run.finishedAt ?? new Date()
+    const decisions = new Map(run.health.map((decision) => [decision.taskId, decision]))
+    await Promise.all(
+        run.scope.deliveries.map(async ({ taskId }) => {
+            const id = `${run.epicId}|${taskId}`
+            const decision = decisions.get(taskId)
+            await PrognosticHealth.updateOne({ _id: id }, { $setOnInsert: { epicId: run.epicId, taskId, result: null, lastAttempt: null } }, { upsert: true }).catch((error: unknown) => {
+                if (!isDuplicate(error)) throw error
+            })
+            const reason = decision?.reason || run.message || "A análise terminou sem avaliar esta entrega."
+            // Uma aplicação atrasada nunca passa por cima de uma análise mais nova.
+            await PrognosticHealth.updateOne({ _id: id, $or: [{ lastAttempt: null }, { "lastAttempt.at": { $lte: at } }] }, { $set: { lastAttempt: { runId, status: run.status, at, reason } } })
+            if (run.status !== "completed" || !decision?.state) return
+            await PrognosticHealth.updateOne({ _id: id, $or: [{ result: null }, { "result.at": { $lte: at } }] }, { $set: { result: { state: decision.state, reason: decision.reason, runId, at, windowTo: run.window.to } } })
+        }),
+    )
+}
+
+async function applyProposals(run: IPrognosticRun): Promise<void> {
+    const runId = String(run._id)
+    for (const { fingerprint, ...draft } of run.proposals) {
+        const target = { epicId: run.epicId, fingerprint }
+        await PrognosticProposal.updateOne(target, { $setOnInsert: { ...draft, runId, status: "open", seenIn: [], createdAt: run.finishedAt ?? new Date() } }, { upsert: true }).catch((error: unknown) => {
+            if (!isDuplicate(error)) throw error
+        })
+        await PrognosticProposal.updateOne({ ...target, runId: { $ne: runId } }, { $addToSet: { seenIn: runId } })
+    }
+}
+
+export async function applyOutcome(run: IPrognosticRun): Promise<void> {
+    await refreshCost(run)
+    await applyHealth(run)
+    if (run.status === "completed") await applyProposals(run)
+    await PrognosticRun.updateOne({ _id: run._id }, { $set: { applied: true } })
+    await publishAppEvent(PROGNOSTIC_HEALTH_EVENT, { epicId: run.epicId })
+}

@@ -12,6 +12,13 @@ export interface PrognosticStage {
     outcome: "ok" | "error" | "skipped" | null
 }
 
+export interface PrognosticResources {
+    grantId: string | null
+    mcpName: string | null
+    sessionId: string | null
+    directory: string | null
+}
+
 export interface IPrognosticRun {
     _id: Types.ObjectId
     /** Chave do clique: o pedido repetido devolve esta mesma análise. */
@@ -19,6 +26,8 @@ export interface IPrognosticRun {
     epicId: string
     /** Preenchido só enquanto a análise está ativa: o índice único impede duas no mesmo épico. */
     activeEpicId?: string | null
+    /** Vaga ocupada entre as análises simultâneas, também só enquanto ativa. */
+    activeSlot?: number | null
     status: RunStatus
     stage: RunStage
     message: string | null
@@ -32,16 +41,23 @@ export interface IPrognosticRun {
     steps: RunStepDto[]
     checks: EvidenceCheckDto[]
     report: ReportDto | null
+    /** Sugestões validadas desta análise; a coleção de propostas junta as repetidas. */
+    proposals: ProposalDraft[]
     health: HealthDecision[]
     usage: UsageDto
+    /** Custo informado pelo OpenCode no host, somado por passo. */
+    reportedUsd: number
     cost: RunCostDto
+    /** Leituras já feitas pelo agente, contadas aqui porque o MCP atende em outra requisição. */
+    reads: { read: number; code: number }
     retryOf: string | null
     /** Dono da execução: gravação de outra ativação não vale. */
     activationId: string
     heartbeatAt: Date
-    cancelRequestedAt: Date | null
     /** Recursos temporários a remover, inclusive depois de uma queda do servidor. */
-    resources: { grantId: string | null; mcpName: string | null; sessionId: string | null; directory: string | null }
+    resources: PrognosticResources
+    /** Saúde, propostas e custo já aplicados: o que faltar depois de uma queda é refeito pela limpeza. */
+    applied: boolean
     createdAt: Date
     startedAt: Date
     finishedAt: Date | null
@@ -54,6 +70,7 @@ const PrognosticRunSchema = new Schema<IPrognosticRun>(
         key: { type: String, required: true },
         epicId: { type: String, required: true },
         activeEpicId: { type: String },
+        activeSlot: { type: Number },
         status: { type: String, required: true },
         stage: { type: String, required: true },
         message: { type: String, default: null },
@@ -67,14 +84,17 @@ const PrognosticRunSchema = new Schema<IPrognosticRun>(
         steps: mixed([]),
         checks: mixed([]),
         report: { type: Schema.Types.Mixed, default: null },
+        proposals: mixed([]),
         health: mixed([]),
         usage: { type: Schema.Types.Mixed, required: true },
+        reportedUsd: { type: Number, default: 0 },
         cost: { type: Schema.Types.Mixed, required: true },
+        reads: mixed({ read: 0, code: 0 }),
         retryOf: { type: String, default: null },
         activationId: { type: String, required: true },
         heartbeatAt: { type: Date, required: true },
-        cancelRequestedAt: { type: Date, default: null },
         resources: { type: Schema.Types.Mixed, required: true },
+        applied: { type: Boolean, default: false },
         createdAt: { type: Date, default: () => new Date() },
         startedAt: { type: Date, required: true },
         finishedAt: { type: Date, default: null },
@@ -84,6 +104,7 @@ const PrognosticRunSchema = new Schema<IPrognosticRun>(
 PrognosticRunSchema.index({ key: 1 }, { unique: true })
 // Vale também entre a prévia e a produção, que usam o mesmo banco.
 PrognosticRunSchema.index({ activeEpicId: 1 }, { unique: true, partialFilterExpression: { activeEpicId: { $type: "string" } } })
+PrognosticRunSchema.index({ activeSlot: 1 }, { unique: true, partialFilterExpression: { activeSlot: { $type: "number" } } })
 PrognosticRunSchema.index({ epicId: 1, createdAt: -1 })
 PrognosticRunSchema.index({ status: 1, heartbeatAt: 1 })
 PrognosticRunSchema.index({ createdAt: -1 })
