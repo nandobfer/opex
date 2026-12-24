@@ -1,0 +1,197 @@
+import type { PrometheusReader, PrometheusSample } from '@nandobfer/integracoes/telemetria/integration/server'
+import { memoryModel } from './memory-model'
+
+/** Banco, Prometheus, Umami e GitHub simulados dos testes da observabilidade (OPE-276). */
+
+export const HOUR = 3_600_000
+export const DAY = 24 * HOUR
+export const MINUTE = 60_000
+
+/** `aggregate` responde só à consulta da rotina: primeira e última medição de cada operação do SDK. */
+function rollupModel() {
+  const model = memoryModel()
+  const aggregate = async () => {
+    const found = new Map<string, { _id: { environment: unknown; operation: unknown }; first: Date; last: Date; releaseId: unknown }>()
+    for (const { environment, operation, hour, buildId } of [...model.docs].sort((a, b) => Number(a.hour) - Number(b.hour))) {
+      const key = `${environment}|${operation}`
+      const item = found.get(key) ?? { _id: { environment, operation }, first: hour as Date, last: hour as Date, releaseId: buildId }
+      found.set(key, { ...item, last: hour as Date })
+    }
+    return [...found.values()]
+  }
+  return { ...model, aggregate }
+}
+
+export const db = {
+  hours: memoryModel(),
+  releases: memoryModel(),
+  diffs: memoryModel(),
+  operations: memoryModel(),
+  links: memoryModel(),
+  evidence: memoryModel(),
+  states: memoryModel(),
+  grants: memoryModel(),
+  rollups: rollupModel(),
+  telemetryReleases: memoryModel(),
+  tasks: memoryModel(),
+  deliveries: memoryModel(),
+  workbenches: memoryModel(),
+  environments: memoryModel(),
+  deploys: memoryModel(),
+}
+
+export const observabilityModels = () => ({
+  ObservabilityHour: db.hours,
+  ObservabilityRelease: db.releases,
+  ObservabilityDiff: db.diffs,
+  ObservabilityOperation: db.operations,
+  OperationLink: db.links,
+  ObservabilityEvidence: db.evidence,
+  ObservabilityState: db.states,
+  ObservabilityGrant: db.grants,
+})
+
+interface CounterEvent {
+  project: string
+  at: number
+  metric: string
+  labels: Record<string, string>
+  value: number
+}
+
+const API_LIMITS = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]
+
+/** Contadores como eventos no tempo: o aumento de uma janela é a soma dos eventos dentro dela. */
+class FakePrometheus {
+  events: CounterEvent[] = []
+  /** Períodos em que o alvo não respondeu à coleta. */
+  down: { from: number; to: number }[] = []
+  oldest: number | null = null
+  failure: Error | null = null
+  targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null as string | null }]
+  windows: { metric: string; startAt: number; endAt: number }[] = []
+
+  reset(): void {
+    Object.assign(this, { events: [], down: [], oldest: null, failure: null, windows: [] })
+    this.targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null }]
+  }
+
+  add(project: string, metric: string, labels: Record<string, string>, at: number, value = 1): void {
+    this.events.push({ project, metric, labels, at, value })
+  }
+
+  /** Chamada à API do Opex, com o histograma completo. */
+  request(at: number, { operation = 'tasks', result = 'ok', seconds = 0.08, times = 1 } = {}): void {
+    this.add('opex', 'opex_api_requests_total', { operation, result }, at, times)
+    this.add('opex', 'opex_api_request_duration_seconds_sum', { operation }, at, seconds * times)
+    for (const le of [...API_LIMITS, Infinity]) this.add('opex', 'opex_api_request_duration_seconds_bucket', { operation, le: le === Infinity ? '+Inf' : String(le) }, at, seconds <= le ? times : 0)
+  }
+
+  private ends({ startAt, endAt, stepMs = endAt - startAt }: { startAt: number; endAt: number; stepMs?: number }) {
+    const ends: { from: number; to: number }[] = []
+    for (let to = startAt + stepMs; to <= endAt; to += stepMs) ends.push({ from: to - stepMs, to })
+    return ends
+  }
+
+  reader(): PrometheusReader {
+    const guard = async <T>(value: () => T): Promise<T> => {
+      if (this.failure) throw this.failure
+      return value()
+    }
+    return {
+      targets: () => guard(() => this.targetList),
+      oldestSampleAt: () => guard(() => this.oldest),
+      increase: (scope, { metric, by = [] }, windows) =>
+        guard(() => {
+          this.windows.push({ metric, startAt: windows.startAt, endAt: windows.endAt })
+          return this.ends(windows).flatMap(({ from, to }) => {
+            const found = new Map<string, PrometheusSample>()
+            for (const event of this.events) {
+              if (event.project !== scope.project || event.metric !== metric || event.at < from || event.at >= to) continue
+              const labels = Object.fromEntries(by.map((label) => [label, event.labels[label] ?? '']))
+              const key = JSON.stringify(labels)
+              const sample = found.get(key) ?? { labels, endAt: to, value: 0 }
+              sample.value += event.value
+              found.set(key, sample)
+            }
+            return [...found.values()]
+          })
+        }),
+      coverage: (_scope, windows) =>
+        guard(() =>
+          this.ends(windows).flatMap(({ from, to }) => {
+            const lost = this.down.reduce((sum, item) => sum + Math.max(0, Math.min(to, item.to) - Math.max(from, item.from)), 0)
+            return lost >= to - from ? [] : [{ endAt: to, ratio: 1 - lost / (to - from) }]
+          }),
+        ),
+    } as Partial<PrometheusReader> as PrometheusReader
+  }
+}
+
+export const prometheus = new FakePrometheus()
+
+export const umami = {
+  failure: null as Error | null,
+  reader: () => {
+    const guard = async <T>(value: T): Promise<T> => {
+      if (umami.failure) throw umami.failure
+      return value
+    }
+    return {
+      websites: () => guard([{ id: 'site-opex', name: 'Opex', domain: 'opex.nandoburgos.dev' }]),
+      pageviews: () => guard(40),
+      pageviewSeries: () => guard([]),
+      events: () => guard([]),
+    }
+  },
+}
+
+/** Commits de 40 caracteres com começos diferentes, em ordem linear na `main`. */
+export const sha = (index: number) => `${index}c0de`.repeat(10).slice(0, 40)
+
+export const github = {
+  /** Quantos commits a `main` tem. */
+  size: 0,
+  failure: null as Error | null,
+  calls: 0,
+  async get(path: string): Promise<unknown> {
+    github.calls++
+    if (github.failure) throw github.failure
+    const main = Array.from({ length: github.size }, (_, index) => sha(index + 1))
+    const indexOf = (commit: string) => main.findIndex((item) => item.startsWith(commit) || commit.startsWith(item))
+    const compare = /\/compare\/(\w+)\.\.\.(\w+)/.exec(path)
+    if (!compare) return main.slice(0, indexOf(/sha=(\w+)/.exec(path)![1]!) + 1).map((item) => ({ sha: item }))
+    const [base, head] = [indexOf(compare[1]!), indexOf(compare[2]!)]
+    const commits = main.slice(base + 1, head + 1).map((item) => ({ sha: item }))
+    return { status: head > base ? 'ahead' : head < base ? 'behind' : 'identical', total_commits: commits.length, commits }
+  },
+}
+
+export function resetObservability(): void {
+  for (const model of Object.values(db)) model.docs.length = 0
+  prometheus.reset()
+  Object.assign(github, { size: 0, failure: null, calls: 0 })
+  umami.failure = null
+}
+
+/** Build do Opex no ar a partir dos instantes informados. */
+export function addOpexRelease(buildId: string, commit: string, starts: number[], environment = 'production'): void {
+  const [first] = starts
+  db.telemetryReleases.docs.push({ _id: buildId, environment, buildId, version: '1.0.0', commit, startedAt: new Date(first!), starts: starts.map((at) => new Date(at)) })
+}
+
+export function addTask(id: string, code: string, extra: Record<string, unknown> = {}): void {
+  db.tasks.docs.push({ _id: id, code, title: `Título ${code}`, epicId: null, ...extra })
+}
+
+/** PR mergeado de uma tarefa, pela prova de entrega. */
+export function addDelivery(taskId: string, mergeSha: string, repo = 'nandobfer/opex', number = 1): void {
+  db.deliveries.docs.push({ _id: `d${db.deliveries.docs.length}`, key: `task:${taskId}`, prs: [{ repo, number, url: `https://github.com/${repo}/pull/${number}`, state: 'merged', mergeSha, mergedAt: new Date(0) }] })
+}
+
+/** Resumo do SDK no MongoDB (a fonte das operações do Opex). */
+export function addRollup(hour: number, { operation = 'tasks.create', outcome = 'ok', count = 1, buildId = 'b1', environment = 'production', errorType = null as string | null, bucket = 2 } = {}): void {
+  db.rollups.docs.push({ _id: `r${db.rollups.docs.length}`, kind: 'operation', environment, hour: new Date(hour), operation, outcome, errorType, buildId, count, estimated: count, totalMs: count * 100, buckets: { [bucket]: count } })
+}
+
+export const taskId = (index: number) => index.toString(16).padStart(24, 'a')

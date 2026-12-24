@@ -15,7 +15,7 @@ expirar a sessão. Cada envio leva o build da aba em `tag`, para contar por vers
   (`OpexTelemetryProvider`, ver `telemetry.md`).
 - Visualizações manuais a cada mudança de caminho. Páginas conhecidas usam nomes fixos; detalhes de tarefas
   e mesas viram `/tarefas/detalhe` e `/desenvolvimento/mesa`, e outras seções se agrupam pela raiz. Caminhos
-  desconhecidos ficam de fora. Mudar apenas filtros ou fragmento não gera nova visualização.
+  desconhecidos ficam de fora, e `/observabilidade` também: o painel não entra no que ele mede. Mudar apenas filtros ou fragmento não gera nova visualização.
 - O interceptor do axios registra só POSTs confirmados com `success: true`: `task_create`, `task_move`,
   `workbench_start`, `workbench_refine`, `workbench_implement` e `workbench_approve`. São ações aceitas pela API,
   inclusive quando aguardam vaga. A execução posterior do agente tem métricas próprias.

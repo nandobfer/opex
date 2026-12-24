@@ -294,6 +294,8 @@ sem pedido explícito.
 - Telemetria (OPE-275): `telemetry-updated` (`{ environment }`) em `private-app` a cada gravação dos resumos ou verificação das
   fontes, e `telemetry-config-updated` (`{ environment }`) quando a coleta ou a amostragem muda (ver
   `aicontext/modules/telemetry.md`).
+- Observabilidade (OPE-276): `observability-updated` (`{ project, part: "hours" | "releases" | "links" }`) em `private-app` quando a
+  rotina `observability-rollup` grava horas ou versões e quando o dono decide um vínculo (ver `aicontext/modules/observability.md`).
 - Payloads mínimos (ids e o que mudou), sem dados sensíveis. O cliente reage invalidando ou
   atualizando o cache do TanStack Query, em hooks da feature (`use*Realtime`) com assinatura em
   `useEffect` e cancelamento na desmontagem.

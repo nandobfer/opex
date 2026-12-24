@@ -1,0 +1,289 @@
+import { calls } from '../../helpers/observability-mocks'
+import { NextRequest } from 'next/server'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { POST as MCP } from '@/app/api/observability/mcp/route'
+import { POST as READ } from '@/app/api/observability/read/route'
+import { PUT as LINK } from '@/app/api/observability/links/route'
+import type { ObservabilityReadInput } from '@/features/observability/schemas'
+import { clearBehaviorCache } from '@/features/observability/server/behavior'
+import { runObservabilityRollup } from '@/features/observability/server/consolidate'
+import { runObservabilityRead } from '@/features/observability/server/contract'
+import { issueObservabilityGrant, revokeObservabilityGrant, scopeOfAuthorization } from '@/features/observability/server/grants'
+import { getPanelHealth } from '@/features/observability/server/health'
+import { setOperationLink } from '@/features/observability/server/links'
+import { clearLiveCache } from '@/features/observability/server/live'
+import { getObservabilityOptions } from '@/features/observability/server/options'
+import type { ObservabilityScope } from '@/features/observability/server/scope'
+import { getTaskObservability } from '@/features/observability/server/task'
+import { observabilityTools } from '@/features/opex-agent/server/tools/observability'
+import { flushEvidence, recordEvidence } from '@/lib/telemetry/evidence'
+import { addDelivery, addOpexRelease, addRollup, addTask, DAY, db, github, HOUR, prometheus, resetObservability, sha, taskId } from '../../helpers/observability'
+
+/** Contrato de leitura (D26), vínculos, ocorrências, concessões e MCP (OPE-276). */
+
+const NOW = Date.parse('2026-12-24T12:00:00Z')
+const iso = (time: number) => new Date(time).toISOString()
+const owner: ObservabilityScope = { kind: 'owner' }
+const read = <Q extends ObservabilityReadInput['query']>(input: Omit<ObservabilityReadInput, 'query'> & { query: Q }, scope = owner) => runObservabilityRead({ project: 'opex', ...input }, scope, NOW)
+const link = (operation: string, task: string, state: 'confirmed' | 'rejected' | null) => setOperationLink({ project: 'opex', operation, taskId: task, state, origin: 'manual' }, 'dono', new Date(NOW))
+const code = (expected: string) => expect.objectContaining({ code: expected })
+
+const [T1, T2, T3, EPIC] = [taskId(1), taskId(2), taskId(3), taskId(9)] as [string, string, string, string]
+
+/** b1 por 20 h; b2 trouxe OPE-1 e OPE-2, do épico OPE-9. */
+async function seed(): Promise<void> {
+  github.size = 3
+  addTask(EPIC, 'OPE-9')
+  addTask(T1, 'OPE-1', { epicId: EPIC })
+  addTask(T2, 'OPE-2', { epicId: EPIC })
+  addTask(T3, 'OPE-3')
+  addDelivery(T1, sha(2))
+  addDelivery(T2, sha(3), 'nandobfer/opex', 2)
+  addOpexRelease('b1', sha(1), [NOW - 40 * HOUR])
+  addOpexRelease('b2', sha(3), [NOW - 20 * HOUR])
+  prometheus.oldest = NOW - 2 * DAY
+  addRollup(NOW - 30 * HOUR, { operation: 'tasks.list.read', count: 100, buildId: 'b1' })
+  addRollup(NOW - 10 * HOUR, { operation: 'tasks.list.read', count: 90, buildId: 'b2' })
+  addRollup(NOW - 10 * HOUR, { operation: 'tasks.list.read', outcome: 'error', errorType: 'timeout', count: 10, buildId: 'b2' })
+  addRollup(NOW - 9 * HOUR, { operation: 'tasks.list.filter', count: 30, buildId: 'b2' })
+  prometheus.request(NOW - 9 * HOUR, { times: 50 })
+  await runObservabilityRollup(new Date(NOW))
+}
+
+beforeEach(() => {
+  resetObservability()
+  clearLiveCache()
+  clearBehaviorCache()
+  for (const mock of [calls.publish, calls.audit, calls.log]) mock.mockClear()
+  calls.session = null
+})
+
+describe('leitura', () => {
+  it('a moldura traz unidade, janela, amostra por camada, cobertura e fontes', async () => {
+    await seed()
+    const result = await read({ query: 'overview', period: '24h' })
+    expect(result).toMatchObject({
+      project: 'opex',
+      environment: 'production',
+      unit: { duration: 'ms' },
+      window: { from: iso(NOW - 24 * HOUR), to: iso(NOW), timeZone: 'America/Sao_Paulo' },
+      sample: [{ layer: 'operation', count: 130, sampling: 1 }, { layer: 'request', count: 50 }],
+      coverage: { state: 'ok' },
+      approximate: true,
+    })
+    expect(result.sources.map(({ id, state }) => [id, state])).toEqual([['mongodb', 'ok'], ['prometheus', 'ok'], ['umami', 'ok'], ['github', 'ok']])
+    // Ações do produto e chamadas HTTP nunca viram um total só.
+    expect(result.data.totals.map(({ layer, current }) => [layer, current.count])).toEqual([['operation', 130], ['request', 50]])
+  })
+
+  it('a mesma pergunta tem o mesmo id na tela e no agente, em qualquer ordem dos filtros', async () => {
+    await seed()
+    const [a, b, c] = [await read({ query: 'operations', operations: ['api.tasks', 'tasks.list.read'] }), await read({ query: 'operations', environment: 'production', operations: ['tasks.list.read', 'api.tasks'] }, { kind: 'agent' }), await read({ query: 'operations' })]
+    expect(a.evidenceId).toMatch(/^obs_[a-f0-9]{16}$/)
+    expect(b).toMatchObject({ evidenceId: a.evidenceId, data: a.data })
+    expect(c.evidenceId).not.toBe(a.evidenceId)
+  })
+
+  it('a série soma o mesmo que o total e marca a hora sem coleta', async () => {
+    prometheus.down = [{ from: NOW - 5 * HOUR, to: NOW - 4 * HOUR }]
+    await seed()
+    const { data, window } = await read({ query: 'series', period: '24h' })
+    expect(window.resolution).toBe('hour')
+    const requests = data.layers.find(({ layer }) => layer === 'request')!
+    expect(requests.points).toHaveLength(24)
+    expect(requests.points.reduce((sum, { count }) => sum + count, 0)).toBe(50)
+    const at = (hours: number) => requests.points.find((point) => point.at === iso(NOW - hours * HOUR))?.coverage
+    expect([at(9), at(5), at(3)]).toEqual(['ok', 'uncollected', 'unused'])
+  })
+
+  it('compara versões pelo tempo em que cada uma esteve no ar', async () => {
+    await seed()
+    const { data } = await read({ query: 'compare', compareBy: 'release', a: 'b1', b: 'b2' })
+    expect(data.a).toMatchObject({ releaseId: 'b1', from: iso(NOW - 40 * HOUR), to: iso(NOW - 20 * HOUR) })
+    expect(data.items.find(({ operation }) => operation === 'tasks.list.read')).toMatchObject({ a: { errors: 0, attempts: 100 }, b: { errors: 10, attempts: 100 }, verdict: 'worse' })
+    await expect(read({ query: 'compare', compareBy: 'release', a: 'b1', b: 'b2', period: '24h', from: iso(NOW - 10 * HOUR), to: iso(NOW) })).rejects.toEqual(code('RELEASE_OUT_OF_RANGE'))
+  })
+
+  it('as consultas do próprio painel ficam fora dos totais e aparecem na saúde', async () => {
+    await seed()
+    addRollup(NOW - 3 * HOUR, { operation: 'observability.read', count: 77 })
+    const { data } = await read({ query: 'operations' })
+    expect(data.items.map(({ operation }) => operation).sort()).toEqual(['api.tasks', 'tasks.list.filter', 'tasks.list.read'])
+    expect(await getPanelHealth('opex', NOW)).toMatchObject({ read: { count: 77 }, association: { operations: 3, linked: 0 }, consolidatedUntil: iso(NOW - HOUR) })
+  })
+
+  it('na prévia não há alvo: a cobertura é desconhecida, não zero', async () => {
+    addRollup(NOW - 3 * HOUR, { environment: 'preview', count: 4 })
+    expect(await read({ query: 'operations', environment: 'preview' })).toMatchObject({ coverage: { state: 'ok', ratio: null }, data: { total: 1 } })
+    expect((await read({ query: 'operations', environment: 'development' })).coverage.state).toBe('unknown')
+  })
+
+  it('recusa projeto desconhecido e período largo demais', async () => {
+    await expect(read({ query: 'overview', project: 'outro' })).rejects.toEqual(code('UNKNOWN_PROJECT'))
+    await expect(read({ query: 'overview', period: '400d' }, { kind: 'agent' })).rejects.toEqual(code('RANGE_TOO_WIDE'))
+    await expect(read({ query: 'series', period: '90d', resolution: 'hour' })).rejects.toEqual(code('RANGE_TOO_WIDE'))
+    await expect(read({ query: 'overview', from: iso(NOW + HOUR), to: iso(NOW + 2 * HOUR) })).rejects.toEqual(code('INVALID_RANGE'))
+  })
+})
+
+describe('vínculos', () => {
+  it('hipótese não entra em total nenhum; confirmada, conta só nas versões da entrega', async () => {
+    await seed()
+    const { data } = await read({ query: 'associations' })
+    expect(data.items.map(({ operation, task, state }) => [operation, task.code, state])).toEqual([
+      ['api.tasks', 'OPE-1', 'hypothesis'],
+      ['api.tasks', 'OPE-2', 'hypothesis'],
+      ['tasks.list.filter', 'OPE-1', 'hypothesis'],
+      ['tasks.list.filter', 'OPE-2', 'hypothesis'],
+    ])
+    expect(data.items[0]!.reason).toContain('Outras 1 entregas vieram na mesma versão')
+    const before = await read({ query: 'operations', tasks: [T1] })
+    expect(before.data.total).toBe(0)
+    expect(before.gaps.map(({ message }) => message).join()).toContain('Sem operação confirmada em OPE-1')
+    await link('tasks.list.read', T1, 'confirmed')
+    // A operação já existia na versão anterior; as 100 medições de lá não são da entrega.
+    expect((await read({ query: 'operations', tasks: [T1] })).data.items).toMatchObject([{ operation: 'tasks.list.read', count: 100, errors: 10 }])
+  })
+
+  it('operação dividida por duas entregas do épico conta uma vez', async () => {
+    await seed()
+    await link('tasks.list.read', T1, 'confirmed')
+    await link('tasks.list.read', T2, 'confirmed')
+    expect((await read({ query: 'operations', epics: [EPIC] })).data.items).toMatchObject([{ operation: 'tasks.list.read', count: 100 }])
+    expect((await read({ query: 'operations', tasks: [T3], epics: [EPIC] })).data.total).toBe(0)
+  })
+
+  it('recusada não volta como hipótese; desfeita, volta com o histórico', async () => {
+    await seed()
+    await link('api.tasks', T1, 'rejected')
+    const states = async () => (await read({ query: 'associations', operations: ['api.tasks'], tasks: [T1] })).data.items.map(({ state, history }) => [state, history.map(({ action }) => action)])
+    expect(await states()).toEqual([['rejected', ['rejected']]])
+    await link('api.tasks', T1, null)
+    expect(await states()).toEqual([['hypothesis', ['rejected', 'removed']]])
+  })
+
+  it('grava auditoria e evento, e repetir a mesma decisão não grava de novo', async () => {
+    await seed()
+    calls.publish.mockClear()
+    await link('api.tasks', T1, 'confirmed')
+    await link('api.tasks', T1, 'confirmed')
+    expect(calls.audit).toHaveBeenCalledTimes(1)
+    expect(calls.audit).toHaveBeenCalledWith(expect.objectContaining({ entidade: 'OperationLink', acao: 'CRIAR', depois: { projeto: 'opex', operacao: 'api.tasks', tarefa: 'OPE-1', estado: 'confirmed' } }))
+    expect(calls.publish.mock.calls).toEqual([['observability-updated', { project: 'opex', part: 'links' }]])
+  })
+
+  it('recusa operação inexistente, do próprio painel e tarefa removida', async () => {
+    await seed()
+    await expect(link('nao.existe', T1, 'confirmed')).rejects.toEqual(code('UNKNOWN_OPERATION'))
+    await expect(link('observability.read', T1, 'confirmed')).rejects.toEqual(code('UNKNOWN_OPERATION'))
+    await expect(link('api.tasks', taskId(77), 'confirmed')).rejects.toEqual(code('TASK_NOT_FOUND'))
+  })
+
+  it('a tarefa mostra as versões da entrega e as opções trazem só o que existe', async () => {
+    await seed()
+    await link('tasks.list.read', T1, 'confirmed')
+    const { projects } = await getTaskObservability(T1)
+    expect(projects).toMatchObject([{ id: 'opex', state: 'ok', releases: [{ id: 'b2' }], confirmed: [{ operation: 'tasks.list.read' }] }])
+    expect((await getTaskObservability(T3)).projects).toEqual([])
+    const options = await getObservabilityOptions('opex', 'production')
+    expect(options.tasks.map(({ value }) => value)).toEqual([T2, T1])
+    expect(options.epics.map(({ value }) => value)).toEqual([EPIC])
+    expect(options.operations.some(({ value }) => value.startsWith('observability.'))).toBe(false)
+  })
+})
+
+describe('ocorrências', () => {
+  it('guarda só valores fechados, filtra por entrega e avisa projeto sem a lista', async () => {
+    await seed()
+    recordEvidence({ operation: 'tasks.list.read', durationMs: 90, errorType: 'timeout', releaseId: 'b2', at: NOW - HOUR })
+    recordEvidence({ operation: 'api.other', durationMs: 4_000, errorType: null, status: 200, ref: 'abcd1234', releaseId: 'b2', at: NOW - 2 * HOUR })
+    recordEvidence({ operation: 'api.other', durationMs: 80, errorType: null, at: NOW - 2 * HOUR })
+    await flushEvidence()
+    for (const doc of db.evidence.docs) doc.environment = 'production'
+    expect(Object.keys(db.evidence.docs[0]!).sort()).toEqual(['_id', 'at', 'createdAt', 'durationMs', 'environment', 'errorType', 'expiresAt', 'hour', 'kind', 'operation', 'project', 'ref', 'releaseId', 'status', 'updatedAt'])
+    const all = await read({ query: 'evidence' })
+    expect(all.data.items.map(({ operation, kind, ref, errorLabel }) => [operation, kind, ref, errorLabel])).toEqual([['tasks.list.read', 'error', null, 'Tempo esgotado'], ['api.other', 'slow', 'abcd1234', null]])
+    await link('tasks.list.read', T1, 'confirmed')
+    expect((await read({ query: 'evidence', tasks: [T1] })).data.total).toBe(1)
+    expect((await read({ query: 'evidence', kind: 'slow' })).data.total).toBe(1)
+    expect((await read({ query: 'evidence', project: 'zaturno' })).gaps).toMatchObject([{ kind: 'unsupported' }])
+  })
+
+  it('uma rajada respeita o limite da hora e não deixa os 4xx tomarem o lugar das falhas', async () => {
+    for (let index = 0; index < 300; index++) recordEvidence({ operation: 'api.tasks', durationMs: 5, errorType: 'client', status: 404, at: NOW })
+    for (let index = 0; index < 60; index++) recordEvidence({ operation: 'api.tasks', durationMs: 5, errorType: 'server', status: 500, at: NOW })
+    await flushEvidence()
+    const count = (type: string) => db.evidence.docs.filter(({ errorType }) => errorType === type).length
+    expect([count('server'), count('client')]).toEqual([60, 100])
+    for (let index = 0; index < 300; index++) recordEvidence({ operation: 'api.tasks', durationMs: 5, errorType: 'server', status: 500, at: NOW })
+    await flushEvidence()
+    expect(db.evidence.docs).toHaveLength(200)
+  })
+})
+
+describe('acesso', () => {
+  const issue = (change: object = {}) => issueObservabilityGrant({ projects: ['opex'], environments: ['production'], from: iso(NOW - 2 * DAY), to: iso(NOW), ttlMinutes: 60, issuedBy: 'prognostico', ...change })
+  const mcp = async (authorization: string | null, body: unknown) => {
+    const response = await MCP(new NextRequest('http://opex.local/api/observability/mcp', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(authorization ? { authorization } : {}) } }), { params: Promise.resolve({}) })
+    return { status: response.status, body: await response.json() }
+  }
+  const call = (args: object, name = 'read_observability') => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+
+  it('a rota e o vínculo são só do dono', async () => {
+    const request = (method: string, body: object) => new NextRequest('http://opex.local/api', { method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })
+    const context = { params: Promise.resolve({}) }
+    expect((await READ(request('POST', { query: 'projects' }), context)).status).toBe(401)
+    expect((await LINK(request('PUT', {}), context)).status).toBe(401)
+    calls.session = { kind: 'admin' }
+    expect((await READ(request('POST', { query: 'projects' }), context)).status).toBe(200)
+    expect((await READ(request('POST', { query: 'overview', project: 'opex', promql: 'up' }), context)).status).toBe(400)
+  })
+
+  it('os agentes só têm a ferramenta de leitura, e o escopo não vem da entrada', () => {
+    expect(observabilityTools.map(({ name, risk }) => [name, risk])).toEqual([['read_observability', 'read']])
+    expect(observabilityTools[0]!.input.safeParse({ query: 'projects', scope: { kind: 'owner' } }).success).toBe(false)
+  })
+
+  it('guarda só o hash do segredo e não o registra em lugar nenhum', async () => {
+    const { token } = await issue()
+    const secret = token.split('.')[1]!
+    expect(JSON.stringify([db.grants.docs, calls.audit.mock.calls, calls.log.mock.calls])).not.toContain(secret)
+  })
+
+  it('sem segredo, com segredo errado, vencido ou revogado: 401', async () => {
+    const { id, token } = await issue()
+    const bearer = `Bearer ${token}`
+    const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+    expect((await mcp(null, list)).status).toBe(401)
+    expect((await mcp(`${bearer.slice(0, -4)}xxxx`, list)).status).toBe(401)
+    expect(await scopeOfAuthorization(bearer, Date.now() + 61 * 60_000)).toBeNull()
+    const listed = await mcp(bearer, list)
+    expect(listed.body.result.tools.map(({ name }: { name: string }) => name)).toEqual(['read_observability'])
+    expect(await revokeObservabilityGrant(id, 'dono')).toBe(true)
+    expect((await mcp(bearer, list)).status).toBe(401)
+  })
+
+  it('pedido fora do escopo é recusado, nunca reduzido em silêncio', async () => {
+    await seed()
+    const scope = (await scopeOfAuthorization(`Bearer ${(await issue({ from: iso(NOW - 12 * HOUR) })).token}`))!
+    await expect(read({ query: 'overview', project: 'zaturno' }, scope)).rejects.toEqual(code('OUT_OF_SCOPE'))
+    await expect(read({ query: 'overview', project: 'segredo' }, scope)).rejects.toEqual(code('OUT_OF_SCOPE'))
+    await expect(read({ query: 'overview', environment: 'preview' }, scope)).rejects.toEqual(code('OUT_OF_SCOPE'))
+    await expect(read({ query: 'overview', period: '7d' }, scope)).rejects.toEqual(code('OUT_OF_SCOPE'))
+    await expect(read({ query: 'compare' }, scope)).rejects.toEqual(code('OUT_OF_SCOPE'))
+    const allowed = await read({ query: 'overview' }, scope)
+    expect(allowed.data.totals[0]).toMatchObject({ current: { count: 130 }, previous: { count: 0 } })
+    expect(allowed.gaps.map(({ message }) => message)).toContain('O período anterior está fora do acesso: sem comparação.')
+    expect((await read({ query: 'projects', project: undefined }, scope)).data.map(({ id }) => id)).toEqual(['opex'])
+  })
+
+  it('o MCP devolve a recusa como erro da ferramenta, sem detalhe interno', async () => {
+    const bearer = `Bearer ${(await issue()).token}`
+    const refused = await mcp(bearer, call({ query: 'overview', project: 'zaturno' }))
+    expect(refused.body.result).toMatchObject({ isError: true, content: [{ text: 'OUT_OF_SCOPE: Este acesso não inclui o projeto pedido' }] })
+    const invalid = await mcp(bearer, call({ query: 'overview', project: 'opex', promql: 'up' }))
+    expect(invalid.body.result.isError).toBe(true)
+    expect((await mcp(bearer, call({ query: 'projects' }, 'set_operation_link'))).body.result).toMatchObject({ isError: true })
+    expect((await mcp(bearer, call({ query: 'projects' }))).body.result.isError).toBeFalsy()
+  })
+})

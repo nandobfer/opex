@@ -1,7 +1,7 @@
 /**
  * Coleção em memória com o subconjunto de Mongoose usado pelos serviços da integração GitHub
  * (find/findOne/findById/create/updateOne/updateMany/findOneAndUpdate/deleteOne/exists/
- * countDocuments). Filtros: igualdade, `$in`, `$nin`, `$ne`, `$lte` e `$or` (topo); `$set` e `$unset`
+ * countDocuments/bulkWrite/distinct). Filtros: igualdade, `$in`, `$nin`, `$ne`, comparações, `$elemMatch`, `$and` e `$or` (topo); `$set` e `$unset`
  * aceitam caminhos com pontos (`pr.lastReviewId`) e `sort` aceita campo com pontos.
  */
 
@@ -14,12 +14,18 @@ function matchValue(actual: unknown, expected: unknown): boolean {
     if (expected instanceof RegExp) return typeof actual === "string" && expected.test(actual)
     if (expected && typeof expected === "object" && !Array.isArray(expected) && !(expected instanceof Date)) {
         const ops = expected as Record<string, unknown>
-        const asTime = (value: unknown) => (value instanceof Date ? value.getTime() : new Date(value as string).getTime())
+        // Número e texto que não é data são comparados como estão (`coverage: 0.5`, prefixo de URL).
+        const asTime = (value: unknown) => {
+            if (typeof value === "number") return value
+            if (typeof value === "string" && !/^\d{4}-\d{2}/.test(value)) return value
+            return value instanceof Date ? value.getTime() : new Date(value as string).getTime()
+        }
         const actualTime = actual == null ? null : asTime(actual)
         // ObjectId x string: compara pelo texto (como o Mongo, que converte o id do filtro).
         const same = (value: unknown) => value === actual || (value != null && actual != null && typeof value !== "boolean" && String(value) === String(actual))
         // Campo array: basta um elemento estar na lista (como no Mongo).
         const inList = (value: unknown) => (ops.$in as unknown[]).some((item) => item === value || (item != null && value != null && typeof item !== "boolean" && String(item) === String(value)))
+        if ("$elemMatch" in ops) return Array.isArray(actual) && actual.some((item) => matches(item as Doc, ops.$elemMatch as Doc))
         if ("$in" in ops && !(Array.isArray(actual) ? actual.some(inList) : (ops.$in as unknown[]).some(same))) return false
         if ("$nin" in ops && (ops.$nin as unknown[]).includes(actual)) return false
         if ("$ne" in ops && (actual ?? null) === ops.$ne) return false
@@ -66,7 +72,11 @@ function getPath(doc: Doc, path: string): unknown {
 }
 
 const matches = (doc: Doc, filter: Doc): boolean =>
-    Object.entries(filter).every(([key, value]) => (key === "$or" ? (value as Doc[]).some((branch) => matches(doc, branch)) : matchValue(getPath(doc, key), value)))
+    Object.entries(filter).every(([key, value]) => {
+        if (key === "$or") return (value as Doc[]).some((branch) => matches(doc, branch))
+        if (key === "$and") return (value as Doc[]).every((branch) => matches(doc, branch))
+        return matchValue(getPath(doc, key), value)
+    })
 
 /** Grava um valor num caminho com pontos, criando os objetos intermediários. */
 function setPath(doc: Doc, path: string, value: unknown): void {
@@ -108,7 +118,9 @@ function applyUpdate(doc: Doc, update: Doc, inserting: boolean): void {
     }
     for (const [key, value] of Object.entries(ops.$addToSet ?? {})) {
         const list = Array.isArray(doc[key]) ? (doc[key] as unknown[]) : []
-        if (!list.includes(value)) list.push(value)
+        const each = value !== null && typeof value === "object" && "$each" in (value as Doc) ? (value as { $each: unknown[] }).$each : [value]
+        const known = (item: unknown) => list.some((own) => own === item || (own instanceof Date && item instanceof Date && own.getTime() === item.getTime()))
+        for (const item of each) if (!known(item)) list.push(item)
         doc[key] = list
     }
     for (const [key, value] of Object.entries(ops.$pull ?? {})) {
@@ -145,6 +157,7 @@ function query<T>(result: () => T) {
             return chain
         },
         select: () => chain,
+        maxTimeMS: () => chain,
         limit: (n: number) => {
             max = n
             return chain
@@ -224,9 +237,24 @@ export function memoryModel() {
             return created.map((doc) => ({ ...doc }))
         },
         updateOne,
-        bulkWrite: async (operations: { updateOne: { filter: Doc; update: Doc; upsert?: boolean } }[]) => {
-            for (const { updateOne: item } of operations) await updateOne(item.filter, item.update, { upsert: item.upsert })
+        bulkWrite: async (operations: { updateOne?: { filter: Doc; update: Doc; upsert?: boolean }; replaceOne?: { filter: Doc; replacement: Doc; upsert?: boolean } }[]) => {
+            const total = { upsertedCount: 0, modifiedCount: 0 }
+            for (const { updateOne: item, replaceOne } of operations) {
+                if (replaceOne) {
+                    const index = docs.findIndex((doc) => matches(doc, replaceOne.filter))
+                    const next = { ...replaceOne.filter, ...replaceOne.replacement }
+                    if (index === -1) docs.push(next)
+                    else docs[index] = next
+                    total[index === -1 ? "upsertedCount" : "modifiedCount"]++
+                }
+                if (!item) continue
+                const result = await updateOne(item.filter, item.update, { upsert: item.upsert })
+                total.upsertedCount += result.upsertedCount
+                total.modifiedCount += result.modifiedCount
+            }
+            return total
         },
+        distinct: async (path: string, filter: Doc = {}) => [...new Set(docs.filter((doc) => matches(doc, filter)).flatMap((doc) => getPath(doc, path)))],
         updateMany: async (filter: Doc, update: Doc) => {
             const found = docs.filter((item) => matches(item, filter))
             for (const doc of found) applyUpdate(doc, update, false)
@@ -248,7 +276,7 @@ export function memoryModel() {
             for (let i = docs.length - 1; i >= 0; i--) if (matches(docs[i]!, filter)) docs.splice(i, 1)
         },
         exists: async (filter: Doc) => (docs.some((doc) => matches(doc, filter)) ? { _id: "x" } : null),
-        countDocuments: async (filter: Doc = {}) => docs.filter((doc) => matches(doc, filter)).length,
+        countDocuments: (filter: Doc = {}) => query(() => docs.filter((doc) => matches(doc, filter)).length),
         aggregate: async () => [],
     }
 }

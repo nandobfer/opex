@@ -24,6 +24,8 @@ fala com o Prometheus.
 | `tasks.list.open` | Navegador | Da entrada em `/tarefas` até a lista aparecer | — |
 | `tasks.list.read` | Servidor | `GET /api/tasks` | — |
 | `tasks.list.filter` | Navegador | Da mudança do filtro até a lista atualizar | `task_filter_apply` (só quando termina com `ok`) |
+| `observability.read` | Servidor | Consulta do painel ou de um agente | — |
+| `observability.detail.open` | Navegador | Do clique na operação até o detalhe aparecer | — |
 
 - Métrica única `app_operation_duration_seconds` (histograma, em segundos; a contagem dá o total), com labels fechadas
   `feature`, `operation`, `side`, `outcome` (`ok`, `error`, `cancelled`) e `error_type`. Versão, commit, id, URL e texto nunca
@@ -37,7 +39,10 @@ fala com o Prometheus.
 - Entrar em Tarefas pela visualização Épicos não mede a abertura da lista. Sair antes de a lista aparecer é `cancelled`.
 
 **Operação nova:** declare no catálogo e use `useTelemetry()` (navegador) ou `telemetry.measure`/`telemetry.start` de
-`src/lib/telemetry/server.ts` (servidor). Ela aparece sozinha no diagnóstico.
+`src/lib/telemetry/server.ts` (servidor). Ela aparece sozinha no diagnóstico e na observabilidade.
+
+Erros e operações a partir de 2,5 s também viram ocorrências (`onMeasurement`). O histórico por versão, tarefa e épico fica em
+`observability.md`.
 
 ## Ligar, desligar e amostrar
 
