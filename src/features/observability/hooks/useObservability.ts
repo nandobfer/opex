@@ -9,7 +9,7 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import type { ApiResponse } from "@/lib/types/api"
 import { OBSERVABILITY_QUERY_KEY, OBSERVABILITY_UPDATED_EVENT, type ObservabilityEnvironment, type ObservabilityQuery } from "../constants"
 import type { ReadFilters } from "../filters"
-import type { AssociationsDto, LinkState, ObservabilityData, ObservabilityEnvelope, ObservabilityOptionsDto, PanelHealthDto, TaskObservabilityDto } from "../types"
+import type { AssociationsDto, LinkState, ObservabilityData, ObservabilityEnvelope, ObservabilityOptionsDto, ObservabilityUpdatedEvent, PanelHealthDto, TaskObservabilityDto } from "../types"
 
 /** `[observability, projeto | "all" | "task", tipo, ...]`: o evento de um projeto só relê o que é dele. */
 const ALL = "all"
@@ -100,7 +100,7 @@ export function useObservabilityRealtime(project?: string): void {
         if (!isPusherClientAvailable()) return
         const name = appChannel()
         const channel = acquireChannel(name)
-        const onUpdate = (payload: { project?: string }) => {
+        const onUpdate = (payload: Partial<ObservabilityUpdatedEvent>) => {
             for (const scope of [ALL, TASK]) void queryClient.invalidateQueries({ queryKey: [OBSERVABILITY_QUERY_KEY, scope] })
             if (project && payload.project === project) void queryClient.invalidateQueries({ queryKey: [OBSERVABILITY_QUERY_KEY, project] })
         }

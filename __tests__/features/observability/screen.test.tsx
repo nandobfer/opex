@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AssociationDto, ComparisonDto, ObservabilityEnvelope, OperationDto, ProjectDto, StatsDto } from '@/features/observability/types'
+import type { AssociationDto, ComparisonDto, ObservabilityEnvelope, ObservabilityProjectDetailDto, OperationDto, ProjectDto, StatsDto } from '@/features/observability/types'
 
 /** Telas da observabilidade (OPE-276) com os hooks reais; só o HTTP é simulado. */
 
@@ -61,6 +61,9 @@ const envelope = <T,>(data: T, change: Partial<ObservabilityEnvelope<T>> = {}): 
 const association = (change: Partial<AssociationDto> = {}): AssociationDto => ({ operation: 'api.tasks', label: 'API de tarefas', feature: 'tasks', task: { id: 't1', code: 'OPE-1', title: 'Lista de tarefas', epicId: null, epicCode: null }, state: 'hypothesis', reason: 'Foi medida pela primeira vez na versão 1.0.0.', releases: [{ id: 'b2', label: '1.0.0' }], since: null, history: [], ...change })
 const associations = (items: AssociationDto[]) => envelope({ items, total: items.length, page: 1, pageSize: 50, changes: [], operations: 3, linked: 0 })
 
+const detail = (change: Partial<ObservabilityProjectDetailDto> = {}): ObservabilityProjectDetailDto => ({ id: 'opex', name: 'Opex', website: null, websiteHint: null, environment: null, repository: null, groups: [], sdkNames: [], sdk: null, mappingSince: null, mappingLocked: null, consolidated: true, archivable: true, archivedAt: null, version: 3, updatedAt: '2026-12-24T12:00:00Z', updatedBy: { name: 'dono', via: 'screen' }, ...change })
+let registration: ObservabilityProjectDetailDto
+
 /** Resposta de cada consulta do contrato. */
 let answers: Record<string, unknown>
 const asked = (query: string) => mocks.post.mock.calls.map(([, body]) => body as Record<string, unknown>).filter((body) => body.query === query)
@@ -70,12 +73,13 @@ const show = (ui: ReactNode, path = '/observabilidade/opex') => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
-const page = (search = '') => show(<ProjectPage project="opex" name="Opex" />, `/observabilidade/opex${search}`)
+const page = (search = '') => show(<ProjectPage project="opex" name="Opex" archivedAt={null} />, `/observabilidade/opex${search}`)
 
 beforeEach(() => {
   for (const mock of [mocks.post, mocks.get, mocks.put, mocks.start, ...Object.values(mocks.toast), ...Object.values(mocks.interaction)]) mock.mockReset()
   mocks.start.mockReturnValue(mocks.interaction)
   mocks.handlers.clear()
+  registration = detail()
   answers = {
     overview: envelope({ totals: [], worsened: [], changes: [], behavior: null, release: null }),
     operations: envelope({ items: [operation('api.tasks', 'API de tarefas'), operation('api.other', 'Demais rotas', { count: 900, errorRate: null, errors: 0, attempts: 0, p50: null, p95: null })], total: 2 }),
@@ -90,7 +94,8 @@ beforeEach(() => {
   })
   mocks.get.mockImplementation(async (url: string) => {
     if (url === '/observability/options') return { data: { data: { environments: ['production'], releases: [], features: [], operations: [{ value: 'api.tasks', label: 'API de tarefas', feature: 'tasks' }], tasks: [], epics: [] } } }
-    if (url === '/observability/health') return { data: { data: { reads: [{ query: 'series', stats: stats() }], detail: stats(), association: { operations: 3, linked: 1 }, lastRunAt: null, consolidatedUntil: null, lastError: null } } }
+    if (url === '/observability/health') return { data: { data: { reads: [{ query: 'series', stats: stats() }], detail: stats(), association: { operations: 3, linked: 1 }, lastRunAt: null, consolidatedUntil: null, lastError: null, registry: { save: stats(), check: stats() } } } }
+    if (url === '/observability/projects/opex') return { data: { data: registration } }
     return { data: { data: answers.task } }
   })
 })
@@ -98,14 +103,21 @@ afterEach(cleanup)
 
 describe('lista de projetos', () => {
   const signal = (state: ProjectDto['prometheus']['state'], message: string) => ({ state, message, checkedAt: null })
-  const project = (change: Partial<ProjectDto>): ProjectDto => ({ id: 'opex', name: 'Opex', mapped: true, prometheus: signal('ok', 'O alvo responde.'), umami: signal('missing', 'Nenhum site com o domínio.'), instrumentation: signal('partial', 'Métricas próprias.'), collection: signal('unchecked', 'Ainda não consolidado.'), release: null, ...change })
+  const project = (change: Partial<ProjectDto>): ProjectDto => ({ id: 'opex', name: 'Opex', mapped: true, archivedAt: null, deliveries: signal('ok', 'Versões e entregas.'), prometheus: signal('ok', 'O alvo responde.'), umami: signal('missing', 'Nenhum site com o domínio.'), instrumentation: signal('partial', 'Métricas próprias.'), collection: signal('unchecked', 'Ainda não consolidado.'), release: null, ...change })
 
   it('mostra a situação de cada fonte em separado e só abre projeto com métricas mapeadas', async () => {
-    answers.projects = envelope([project({}), project({ id: 'novo', name: 'novo', mapped: false })])
+    answers.projects = envelope([project({}), project({ id: 'novo', name: 'novo', mapped: false }), project({ id: 'velho', name: 'Velho', archivedAt: '2026-12-20T12:00:00Z' })])
     show(<ProjectsPage />, '/observabilidade')
     expect((await screen.findByRole('link', { name: 'Opex' })).getAttribute('href')).toBe('/observabilidade/opex')
     expect(screen.queryByRole('link', { name: 'novo' })).toBeNull()
-    for (const label of ['Em dia', 'Não encontrado', 'Parcial', 'Não verificado']) expect(screen.getAllByText(label)).toHaveLength(2)
+    for (const label of ['Não encontrado', 'Parcial', 'Não verificado']) expect(screen.getAllByText(label)).toHaveLength(2)
+    expect(screen.getAllByText('Em dia')).toHaveLength(4)
+    expect(screen.getByRole('link', { name: 'Cadastrar novo' }).getAttribute('href')).toBe('/observabilidade/novo?alvo=novo')
+    expect(screen.getByRole('link', { name: 'Adicionar projeto' }).getAttribute('href')).toBe('/observabilidade/novo')
+    expect(screen.queryByText('Velho')).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: 'Arquivados (1)' }))
+    expect((await screen.findByRole('link', { name: 'Velho' })).getAttribute('href')).toBe('/observabilidade/velho')
+    expect(screen.queryByText('Opex')).toBeNull()
   })
 
   it('falha mostra o motivo e permite tentar de novo', async () => {
@@ -310,13 +322,45 @@ describe('vínculos na tela', () => {
   })
 })
 
+describe('projeto arquivado', () => {
+  const zaturno = () => show(<ProjectPage project="zaturno" name="Zaturno" archivedAt={registration.archivedAt} />, '/observabilidade/zaturno?aba=associacoes')
+  beforeEach(() => {
+    const get = mocks.get.getMockImplementation()!
+    mocks.get.mockImplementation(async (url: string) => (url === '/observability/projects/zaturno' ? { data: { data: registration } } : get(url)))
+    const post = mocks.post.getMockImplementation()!
+    mocks.post.mockImplementation(async (url: string, body: { query: string }) => {
+      if (!/archive|restore/.test(url)) return post(url, body)
+      registration = { ...registration, archivedAt: url.endsWith('/archive') ? '2026-12-24T12:00:00Z' : null, version: registration.version + 1 }
+      return { data: { data: registration } }
+    })
+  })
+
+  it('arquivar pede confirmação, avisa na página e deixa os vínculos só para leitura; restaurar desfaz', async () => {
+    registration = detail({ id: 'zaturno', name: 'Zaturno' })
+    zaturno()
+    expect(await screen.findByRole('button', { name: 'Confirmar' })).toBeTruthy()
+    const button = screen.getAllByRole('button', { name: 'Arquivar' })[0]!
+    await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false))
+    fireEvent.click(button)
+    const dialog = await screen.findByRole('alertdialog').catch(() => screen.findByRole('dialog'))
+    expect(within(dialog).getByText('O período arquivado fica como lacuna, mesmo depois de restaurar.')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Arquivar' }))
+    expect(await screen.findByText(/Projeto arquivado em/)).toBeTruthy()
+    expect(mocks.post).toHaveBeenCalledWith('/observability/projects/zaturno/archive', { version: 3 })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirmar' })).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Restaurar' }))
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/observability/projects/zaturno/restore', { version: 4 }))
+    await waitFor(() => expect(screen.queryByText(/Projeto arquivado em/)).toBeNull())
+  })
+})
+
 describe('aba da tarefa', () => {
   it('sem medição convida a abrir o painel; com entrega, mostra versões e vínculos', async () => {
     answers.task = { projects: [] }
     show(<TaskObservabilityTab taskId="t1" />, '/tarefas/ope-1')
     expect((await screen.findByRole('link', { name: 'Abrir a observabilidade' })).getAttribute('href')).toBe('/observabilidade')
     cleanup()
-    answers.task = { projects: [{ id: 'opex', name: 'Opex', state: 'ok', releases: [{ id: 'b2', label: '1.0.0', startedAt: '2026-12-23T12:00:00Z' }], confirmed: [association({ state: 'confirmed' })], hypotheses: [] }] }
+    answers.task = { projects: [{ id: 'opex', name: 'Opex', archived: false, state: 'ok', releases: [{ id: 'b2', label: '1.0.0', startedAt: '2026-12-23T12:00:00Z' }], confirmed: [association({ state: 'confirmed' })], hypotheses: [] }] }
     show(<TaskObservabilityTab taskId="t1" />, '/tarefas/ope-1')
     expect((await screen.findByRole('link', { name: 'Opex' })).getAttribute('href')).toBe('/observabilidade/opex?tarefas=t1')
     expect(screen.getByRole('link', { name: 'API de tarefas' }).getAttribute('href')).toBe('/observabilidade/opex?detalhe=api.tasks')

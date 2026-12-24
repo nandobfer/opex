@@ -226,9 +226,9 @@ describe('entrada, endereços e textos', () => {
     for (const value of [null, '', '//mal.example', 'https://mal.example/observabilidade', '/observabilidade/../tarefas', '/observabilidade\\@mal.example', '/tarefas']) expect(safeReturnPath(value)).toBeNull()
   })
 
-  it('o épico abre o projeto do repositório dele, ou a lista', () => {
-    expect(epicObservabilityPath({ id: 'e1', issue: { repo: 'nandobfer/opex' } })).toBe(observabilityProjectPath('opex', { epicos: 'e1' }))
-    expect(epicObservabilityPath({ id: 'e1', issue: null })).toBe('/observabilidade')
+  it('o épico abre o projeto observado dele, ou a lista', () => {
+    expect(epicObservabilityPath({ id: 'e1', observedProject: { id: 'opex' } })).toBe(observabilityProjectPath('opex', { epicos: 'e1' }))
+    expect(epicObservabilityPath({ id: 'e1', observedProject: null })).toBe('/observabilidade')
   })
 
   it('filtro vazio não vai para o contrato', () => {

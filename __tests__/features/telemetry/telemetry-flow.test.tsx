@@ -34,6 +34,13 @@ vi.mock('@/lib/db/models/Telemetry', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
   return { TelemetryRollup: memoryModel(), TelemetryFlush: memoryModel(), TelemetryLoss: memoryModel(), TelemetryRelease: memoryModel(), TelemetryCatalog: memoryModel(), TelemetryProject: memoryModel(), TelemetrySource: memoryModel() }
 })
+vi.mock('@/lib/db/models/Observability', async () => {
+  const { memoryModel } = await import('../../helpers/memory-model')
+  const { seededProjects } = await import('../../helpers/observability')
+  const ObservabilityProject = memoryModel()
+  ObservabilityProject.docs.push(...seededProjects())
+  return { ObservabilityProject }
+})
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ prometheusUrl: 'http://prometheus:9090', umamiUrl: 'http://umami.local', umamiApiKey: 'chave' }) }))
 vi.mock('@nandobfer/integracoes/server', () => ({ persistence: async () => ({ configs: { list: async () => [] } }) }))
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: vi.fn(async () => undefined) }))

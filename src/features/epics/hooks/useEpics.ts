@@ -9,6 +9,8 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import { appChannel } from "@/lib/pusher/channel-names"
 import { patchTasksInCache, TASKS_QUERY_KEY } from "@/features/tasks/hooks/useTasks"
 import { TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
+import { OBSERVABILITY_UPDATED_EVENT } from "@/features/observability/constants"
+import type { ObservabilityUpdatedEvent } from "@/features/observability/types"
 import { EPIC_UPDATED_EVENT, EPICS_QUERY_KEY, TASK_DEPENDENCIES_UPDATED_EVENT } from "../constants"
 import type { CloseEpicInput, ReconcileEpicInput, UpdateEpicInput } from "../schemas"
 import type { EpicDetailDto, EpicListDto, EpicSummaryDto, EpicUpdatedEvent, TaskBlockDto, TaskDependenciesUpdatedEvent } from "../types"
@@ -70,11 +72,17 @@ export function useEpicsRealtime(): void {
             void queryClient.invalidateQueries({ queryKey: epicListKey })
             void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "detail"] })
         }
+        // O atalho da observabilidade depende do repositório cadastrado no projeto.
+        const onObservability = (event: ObservabilityUpdatedEvent) => {
+            if (event?.part === "project") void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "detail"] })
+        }
         channel.bind(TASKS_UPDATED_EVENT, onTasks)
+        channel.bind(OBSERVABILITY_UPDATED_EVENT, onObservability)
         channel.bind(EPIC_UPDATED_EVENT, onEpic)
         channel.bind(TASK_DEPENDENCIES_UPDATED_EVENT, onDependencies)
         return () => {
             channel.unbind(TASKS_UPDATED_EVENT, onTasks)
+            channel.unbind(OBSERVABILITY_UPDATED_EVENT, onObservability)
             channel.unbind(EPIC_UPDATED_EVENT, onEpic)
             channel.unbind(TASK_DEPENDENCIES_UPDATED_EVENT, onDependencies)
             releaseChannel(name)

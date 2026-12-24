@@ -1,4 +1,4 @@
-import type { ObservabilityEnvironment, ObservabilityQuery } from "./constants"
+import type { ObservabilityEnvironment, ObservabilityPart, ObservabilityQuery } from "./constants"
 import type { MetricLayer } from "./metric-types"
 import type { MetricGroupOutput } from "./project-schemas"
 
@@ -420,4 +420,10 @@ export interface ProjectCheckDto {
     umami: (SourceCheckDto & { pageviews: number; events: { name: string; count: number }[] }) | null
     versions: SourceCheckDto | null
     repository: SourceCheckDto | null
+}
+
+/** Evento `observability-updated`: só o projeto e o que mudou. */
+export interface ObservabilityUpdatedEvent {
+    project: string
+    part: ObservabilityPart
 }

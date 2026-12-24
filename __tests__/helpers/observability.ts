@@ -1,5 +1,6 @@
 import type { Model } from 'mongoose'
-import type { PrometheusReader, PrometheusSample } from '@nandobfer/integracoes/telemetria/integration/server'
+import { SEED_PROJECTS, seedProjectOf } from '@/lib/db/migrations/seed-observability-projects.data'
+import type { PrometheusMetric, PrometheusReader, PrometheusSample } from '@nandobfer/integracoes/telemetria/integration/server'
 import { memoryModel, type Doc, type MemoryModel } from './memory-model'
 
 /** Banco, Prometheus, Umami e GitHub simulados dos testes da observabilidade (OPE-276). */
@@ -68,6 +69,7 @@ function operationModel() {
 }
 
 export const db = {
+  projects: memoryModel(),
   hours: memoryModel(),
   releases: memoryModel(),
   diffs: memoryModel(),
@@ -88,6 +90,7 @@ export const db = {
 }
 
 export const observabilityModels = () => ({
+  ObservabilityProject: db.projects,
   ObservabilityHour: db.hours,
   ObservabilityRelease: db.releases,
   ObservabilityDiff: db.diffs,
@@ -134,9 +137,13 @@ class FakePrometheus {
   failure: Error | null = null
   targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null as string | null }]
   windows: { metric: string; startAt: number; endAt: number }[] = []
+  /** Métricas que a descoberta devolve, por projeto. */
+  exposed: Record<string, PrometheusMetric[]> = {}
+  /** Amostragem do SDK, por instante final da janela. */
+  sampling: (endAt: number) => number = () => 1
 
   reset(): void {
-    Object.assign(this, { events: [], down: [], absent: [], absentIn: [], oldest: null, failure: null, windows: [] })
+    Object.assign(this, { events: [], down: [], absent: [], absentIn: [], oldest: null, failure: null, windows: [], exposed: {}, sampling: () => 1 })
     this.targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null }]
   }
 
@@ -182,6 +189,8 @@ class FakePrometheus {
             return [...found.values()]
           })
         }),
+      metrics: ({ project }) => guard(() => ({ metrics: this.exposed[project] ?? [], truncated: false })),
+      sampleRatio: (_scope, windows) => guard(() => this.ends(windows).map(({ to }) => ({ endAt: to, ratio: this.sampling(to) }))),
       coverage: (_scope, windows) =>
         guard(() =>
           this.ends(windows).flatMap(({ from, to }) => {
@@ -232,8 +241,13 @@ export const github = {
   },
 }
 
+/** Os projetos como a migração os cria, sem site nem ambiente resolvidos. */
+export const seededProjects = (): Doc[] => SEED_PROJECTS.map((seed) => ({ _id: seed.id, ...structuredClone(seedProjectOf(seed, null, null, new Date(0))) }))
+export const projectDoc = (id: string) => db.projects.docs.find(({ _id }) => _id === id)!
+
 export function resetObservability(): void {
   for (const model of Object.values(db)) model.docs.length = 0
+  db.projects.docs.push(...seededProjects())
   prometheus.reset()
   Object.assign(github, { size: 0, failure: null, calls: 0 })
   umami.failure = null
