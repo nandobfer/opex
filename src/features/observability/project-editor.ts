@@ -4,7 +4,7 @@ import { groupOf } from "./logic/groups"
 import { sameGroups } from "./logic/mapping"
 import { suggestGroups, suggestOutcomes } from "./logic/suggest"
 import type { MetricOutcome } from "./metric-types"
-import type { MetricGroupOutput, ObservabilityProjectValues, UpdateObservabilityProjectInput } from "./project-schemas"
+import type { MetricGroupOutput, ObservabilityProjectForm, ObservabilityProjectValues, UpdateObservabilityProjectInput } from "./project-schemas"
 import type { MetricDto, ObservabilityProjectDetailDto } from "./types"
 
 /** Regras puras da página Novo/Editar projeto (OPE-283): seções, valores iniciais e o que cada escolha muda no grupo. */
@@ -25,10 +25,14 @@ export const EMPTY_PROJECT: ObservabilityProjectValues = { project: "", name: ""
 
 export const projectFormValues = ({ id, name, website, environment, repository, groups, sdkNames }: ObservabilityProjectDetailDto): ObservabilityProjectValues => ({ project: id, name, websiteId: website?.id ?? null, environmentId: environment?.id ?? null, repository, groups, sdkNames })
 
-/** Só os campos alterados: "manter o que estou editando" não desfaz o que outra pessoa mudou nos demais. */
-export function changedFields(values: ObservabilityProjectValues, dirty: Partial<Record<keyof ObservabilityProjectValues, unknown>>, version: number): UpdateObservabilityProjectInput {
+/**
+ * Só os campos alterados: "manter o que estou editando" não desfaz o que outra pessoa mudou nos demais. Compara com o que foi
+ * carregado, e não com os campos marcados na última renderização: salvar logo depois de digitar perderia a mudança.
+ */
+export function changedFields(values: ObservabilityProjectValues, current: ObservabilityProjectForm, loaded: ObservabilityProjectValues, version: number): UpdateObservabilityProjectInput {
     const { project: _project, ...fields } = values
-    return { version, ...Object.fromEntries(Object.entries(fields).filter(([field]) => dirty[field as keyof ObservabilityProjectValues])) }
+    const changed = (field: keyof ObservabilityProjectValues) => JSON.stringify(current[field]) !== JSON.stringify(loaded[field])
+    return { version, ...Object.fromEntries(Object.entries(fields).filter(([field]) => changed(field as keyof ObservabilityProjectValues))) }
 }
 
 const interpretation = (groups: readonly MetricGroupOutput[]) => groups.map((group, index) => groupOf(group, group.id ?? `novo${index}`, null))

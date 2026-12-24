@@ -26,7 +26,7 @@ export function OperationNames({ values, names, problem, onChange }: OperationNa
     const unnamed = values.filter(({ value }) => !names.some((item) => item.value === value)).length
     const shown = Math.min(page, Math.ceil(values.length / PAGE_SIZE))
     return (
-        <Disclosure key={invalid ? "invalid" : "ok"} defaultOpen={invalid} label={`Nomes exibidos (${values.length})${unnamed > 0 ? `, ${unnamed} sem nome próprio` : ""}`} openLabel="Ocultar os nomes exibidos">
+        <Disclosure forceOpen={invalid} label={`Nomes exibidos (${values.length})${unnamed > 0 ? `, ${unnamed} sem nome próprio` : ""}`} openLabel="Ocultar os nomes exibidos">
             <p className="pb-2 text-xs text-muted-foreground">Corrigir um nome vale para todo o histórico.</p>
             <ul className="divide-y rounded-md border">
                 {values.slice((shown - 1) * PAGE_SIZE, shown * PAGE_SIZE).map(({ value, exposed }) => {

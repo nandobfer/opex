@@ -85,6 +85,8 @@ export const db = {
   tasks: memoryModel(),
   deliveries: memoryModel(),
   workbenches: memoryModel(),
+  centrals: memoryModel(),
+  repos: memoryModel(),
   environments: memoryModel(),
   deploys: memoryModel(),
 }
@@ -204,15 +206,18 @@ class FakePrometheus {
 
 export const prometheus = new FakePrometheus()
 
+const OPEX_WEBSITE = { id: 'site-opex', name: 'Opex', domain: 'opex.nandoburgos.dev' }
+
 export const umami = {
   failure: null as Error | null,
+  sites: [OPEX_WEBSITE],
   reader: () => {
     const guard = async <T>(value: T): Promise<T> => {
       if (umami.failure) throw umami.failure
       return value
     }
     return {
-      websites: () => guard([{ id: 'site-opex', name: 'Opex', domain: 'opex.nandoburgos.dev' }]),
+      websites: () => guard(umami.sites),
       pageviews: () => guard(40),
       pageviewSeries: () => guard([]),
       events: () => guard([]),
@@ -250,7 +255,7 @@ export function resetObservability(): void {
   db.projects.docs.push(...seededProjects())
   prometheus.reset()
   Object.assign(github, { size: 0, failure: null, calls: 0 })
-  umami.failure = null
+  Object.assign(umami, { failure: null, sites: [OPEX_WEBSITE] })
   // Gravação do SDK em dia. O teste que precisa de atraso usa `confirmFlush`.
   for (const environment of ['production', 'preview', 'development']) confirmFlush(Infinity, environment)
 }

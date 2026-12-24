@@ -8,10 +8,12 @@ import { cn } from "@/lib/utils"
 /**
  * Bloco recolhível: um botão com chevron (`aria-expanded`/`aria-controls`) que mostra ou esconde o conteúdo com a
  * altura animada pelo Framer Motion. Começa fechado; o conteúdo só existe no DOM enquanto aberto.
+ * `forceOpen` abre e mantém aberto enquanto valer (ex.: há um erro dentro); depois, continua aberto até a pessoa fechar.
  */
-export function Disclosure({ label, openLabel, defaultOpen = false, className, children }: { label: string; openLabel?: string; defaultOpen?: boolean; className?: string; children: ReactNode }) {
+export function Disclosure({ label, openLabel, defaultOpen = false, forceOpen = false, className, children }: { label: string; openLabel?: string; defaultOpen?: boolean; forceOpen?: boolean; className?: string; children: ReactNode }) {
     const [open, setOpen] = useState(defaultOpen)
     const panelId = useId()
+    if (forceOpen && !open) setOpen(true)
     return (
         <div className={cn("space-y-2", className)}>
             <button type="button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((value) => !value)} className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground">

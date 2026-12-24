@@ -41,6 +41,7 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
     const [initial] = useState<ObservabilityProjectValues>(() => (detail ? projectFormValues(detail) : target && sources ? { ...EMPTY_PROJECT, project: target, ...suggestLinks(target, sources) } : EMPTY_PROJECT))
     const form = useForm<ObservabilityProjectForm, unknown, ObservabilityProjectValues>({ resolver: zodResolver(observabilityProjectFormSchema), mode: "onChange", defaultValues: initial })
     const [suggested, setSuggested] = useState<ReadonlySet<SuggestedField>>(() => new Set(!detail && initial.project ? LINK_FIELDS.filter((field) => initial[field]) : []))
+    const [loaded, setLoaded] = useState(initial)
     const [version, setVersion] = useState(detail?.version ?? 0)
     // Chaves estáveis dos cards: um grupo novo ainda não tem id.
     const [keys, setKeys] = useState(() => newKeys(initial.groups))
@@ -104,6 +105,7 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
         const values = projectFormValues(next)
         session.markLoaded(next.updatedAt)
         setVersion(next.version)
+        setLoaded(values)
         setKeys(newKeys(values.groups))
         form.reset(values)
     }
@@ -112,7 +114,7 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
         if (section) scrollToSection(projectSectionAnchor(section), { smooth: !reduced, focusInvalid: true })
     }
     const submit = form.handleSubmit((values) => {
-        save.mutate(detail ? { id: detail.id, update: changedFields(values, form.formState.dirtyFields, version) } : { create: values }, {
+        save.mutate(detail ? { id: detail.id, update: changedFields(values, form.getValues(), loaded, version) } : { create: values }, {
             onSuccess: (saved) => {
                 load(saved)
                 if (detail) session.markSaved()

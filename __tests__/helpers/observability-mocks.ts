@@ -10,6 +10,7 @@ const calls = vi.hoisted(() => ({
 export { calls }
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined), recordAudit: calls.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR' } }))
+vi.mock('@/lib/audit/record', () => ({ recordAudit: calls.audit }))
 vi.mock('@/lib/db/models/Observability', async (original) => {
   const { db, observabilityModels, throughMongoose } = await import('./observability')
   const { ObservabilityHour } = await original<typeof import('@/lib/db/models/Observability')>()
@@ -22,7 +23,12 @@ vi.mock('@/lib/db/models/Telemetry', async () => {
 })
 vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (await import('./observability')).db.tasks }))
 vi.mock('@/lib/db/models/Epic', async () => ({ TaskDelivery: (await import('./observability')).db.deliveries }))
-vi.mock('@/lib/db/models/Agentic', async () => ({ AgenticWorkbench: (await import('./observability')).db.workbenches }))
+vi.mock('@/lib/db/models/Agentic', async () => {
+  const { db } = await import('./observability')
+  return { AgenticWorkbench: db.workbenches, AgenticCentral: db.centrals }
+})
+vi.mock('@/lib/db/models/Project', async () => ({ Project: (await import('./observability')).db.repos }))
+vi.mock('@/features/github/server/lookups', () => ({ listGithubRepos: async () => [{ fullName: 'nandobfer/Publico' }] }))
 vi.mock('@/features/environments/server/models', async () => {
   const { db } = await import('./observability')
   return { Environment: db.environments, EnvironmentDeploy: db.deploys }
