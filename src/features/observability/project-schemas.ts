@@ -13,11 +13,13 @@ export const MAX_LABEL_VALUES = 100
 const metricName = z
     .string()
     .trim()
+    .min(1, "Escolha a métrica")
     .regex(/^[a-zA-Z_:][a-zA-Z0-9_:]{0,120}$/, "Informe só o nome da métrica: letras, números e _")
     .refine((name) => !isSdkMetric(name), "As métricas do SDK são reconhecidas sozinhas e não entram no mapeamento")
 const labelName = z
     .string()
     .trim()
+    .min(1, "Escolha o rótulo")
     .regex(/^[a-zA-Z_][a-zA-Z0-9_]{0,60}$/, "Informe só o nome do rótulo: letras, números e _")
 const labelValue = z.string().min(1, "Informe o valor").max(120, "Valor longo demais")
 const shortText = (message: string) => z.string().trim().min(1, message).max(60, "Use até 60 caracteres")

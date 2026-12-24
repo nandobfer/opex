@@ -2,6 +2,7 @@ import { flaggedSections, formStatus, type FormStatus } from "@/components/form-
 import { HOUR_MS, OBSERVABILITY_TIMEZONE } from "./constants"
 import { groupOf } from "./logic/groups"
 import { sameGroups } from "./logic/mapping"
+import { suggestGroups, suggestOutcomes } from "./logic/suggest"
 import type { MetricOutcome } from "./metric-types"
 import type { MetricGroupOutput, ObservabilityProjectValues, UpdateObservabilityProjectInput } from "./project-schemas"
 import type { MetricDto, ObservabilityProjectDetailDto } from "./types"
@@ -40,9 +41,9 @@ export const mappingStartLabel = (now: number) => `hoje, ${hourOf.format(new Dat
 
 /** De onde sai o resultado de um grupo. `fixed` = tudo conta como um resultado só, sem contador de falhas. */
 export type OutcomeSource = "label" | "failures" | "fixed" | "none"
-export const outcomeSourceOf = ({ total, failures }: MetricGroupOutput): OutcomeSource => (failures ? "failures" : total.outcomeLabel ? "label" : total.outcome ? "fixed" : "none")
+export const outcomeSourceOf = ({ total, failures }: MetricGroupOutput): OutcomeSource => (failures ? "failures" : total.outcomeLabel !== null ? "label" : total.outcome ? "fixed" : "none")
 export type TimeSource = "histogram" | "sum" | "none"
-export const timeSourceOf = ({ histogram, durationSum }: MetricGroupOutput): TimeSource => (histogram ? "histogram" : durationSum ? "sum" : "none")
+export const timeSourceOf = ({ histogram, durationSum }: MetricGroupOutput): TimeSource => (histogram !== null ? "histogram" : durationSum !== null ? "sum" : "none")
 
 export const singleId = (metric: string) => metric.replace(/_(?:total|count)$/, "").replace(/[^\w-]/g, "_").slice(0, 40)
 
@@ -70,4 +71,43 @@ export function withOutcome(outcomes: Outcomes, value: string, outcome: MetricOu
 export function labelValues(metric: MetricDto | undefined, label: string | null, saved: readonly string[]): { value: string; exposed: boolean }[] {
     const exposed = metric?.labels.find(({ name }) => name === label)?.values ?? []
     return [...exposed.map((value) => ({ value, exposed: true })), ...saved.filter((value) => !exposed.includes(value)).map((value) => ({ value, exposed: false }))]
+}
+
+const NO_OUTCOME = { outcomeLabel: null, outcomes: [], outcome: null }
+const hasLabel = (metric: MetricDto | undefined, label: string | null) => !label || Boolean(metric?.labels.some(({ name }) => name === label))
+
+/** Grupo de um contador, já com o que os nomes do projeto sugerem. */
+export function groupFor(metric: string, metrics: readonly MetricDto[]): MetricGroupOutput {
+    const suggestion = suggestGroups(metrics).find(({ total }) => total.metric === metric)
+    return suggestion ?? { id: null, layer: "operation", operationLabel: null, single: singleId(metric), total: { metric, ...NO_OUTCOME }, failures: null, histogram: null, durationSum: null, names: [] }
+}
+
+/** Troca o contador. O que já foi escolhido fica se os rótulos existirem na métrica nova (ex.: ela só mudou de nome). */
+export function withCounter(group: MetricGroupOutput, name: string, metrics: readonly MetricDto[]): MetricGroupOutput {
+    const metric = metrics.find((item) => item.name === name && item.type === "counter")
+    if (hasLabel(metric, group.operationLabel) && hasLabel(metric, group.total.outcomeLabel)) return { ...group, total: { ...group.total, metric: name } }
+    return { ...groupFor(name, metrics), id: group.id, names: group.names }
+}
+
+export const withOperationLabel = (group: MetricGroupOutput, label: string | null): Partial<MetricGroupOutput> => ({ operationLabel: label, single: label ? null : (group.single ?? singleId(group.total.metric)) })
+
+export const withOutcomeLabel = (counter: MetricGroupOutput["total"], label: string | null, metric: MetricDto | undefined): MetricGroupOutput["total"] => ({
+    ...counter,
+    ...NO_OUTCOME,
+    outcomeLabel: label,
+    outcomes: suggestOutcomes(metric?.labels.find(({ name }) => name === label)?.values ?? []),
+})
+
+/** Escolha vazia (`""`) é recusada pelo schema: a tela mostra o campo a preencher em vez de salvar pela metade. */
+export function withOutcomeSource(group: MetricGroupOutput, source: OutcomeSource, metrics: readonly MetricDto[]): Partial<MetricGroupOutput> {
+    const metric = group.total.metric
+    const suggestion = groupFor(metric, metrics)
+    if (source === "label") return { failures: null, total: suggestion.total.outcomeLabel && suggestion.total.outcomeLabel !== group.operationLabel ? suggestion.total : { metric, ...NO_OUTCOME, outcomeLabel: "" } }
+    if (source === "failures") return { total: { metric, ...NO_OUTCOME, outcome: "ok" }, failures: suggestion.failures ?? { metric: "", ...NO_OUTCOME, outcome: "failure" } }
+    return { failures: null, total: { metric, ...NO_OUTCOME, outcome: source === "fixed" ? "ok" : null } }
+}
+
+export function withTimeSource(group: MetricGroupOutput, source: TimeSource, metrics: readonly MetricDto[]): Partial<MetricGroupOutput> {
+    const suggestion = groupFor(group.total.metric, metrics)
+    return { histogram: source === "histogram" ? (suggestion.histogram ?? "") : null, durationSum: source === "sum" ? (suggestion.durationSum ?? "") : null }
 }
