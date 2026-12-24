@@ -10,13 +10,18 @@ import type { OpexLiveMessage, OpexPart, OpexStreamLine } from "./types"
  * numa parte só.
  */
 
-export function startLiveMessage(messageId: string, startedAt: string): OpexLiveMessage {
-    return { id: messageId, parts: [], startedAt, thinking: false }
+export function startLiveMessage(messageId: string, startedAt: string, absorbed: readonly string[] = []): OpexLiveMessage {
+    return { id: messageId, parts: [], startedAt, thinking: false, ...(absorbed.length ? { absorbed: [...absorbed] } : {}) }
 }
 
+/**
+ * Mensagem enviada durante a execução e ainda não entregue (OPE-280) não corta o bloco que está sendo escrito: ele
+ * termina acima dela. Depois da entrega, o texto novo já é resposta a ela e começa abaixo.
+ */
 function appendText(parts: OpexPart[], type: "text" | "reasoning", text: string): OpexPart[] {
-    const last = parts.at(-1)
-    if (last && last.type === type) return [...parts.slice(0, -1), { ...last, text: last.text + text }]
+    const index = parts.findLastIndex((part) => part.type !== "steer" || part.state !== "pending")
+    const open = parts[index]
+    if (open && open.type === type) return parts.map((part, position) => (position === index ? { ...open, text: open.text + text } : part))
     return [...parts, { type, text }]
 }
 
@@ -29,7 +34,7 @@ export function applyLiveLine(live: OpexLiveMessage | null, line: OpexStreamLine
         case "snapshot":
             return line.live
         case "turn-start":
-            return startLiveMessage(line.messageId, line.startedAt)
+            return startLiveMessage(line.messageId, line.startedAt, line.absorbed)
         case "turn-end":
             return null
         case "ping":
@@ -64,12 +69,22 @@ export function applyLiveLine(live: OpexLiveMessage | null, line: OpexStreamLine
             return { ...live, thinking: false, parts: [...live.parts, { type: "form", id: line.form.id, form: line.form, status: "pending" }] }
         case "form-status":
             return { ...live, parts: live.parts.map((part) => (part.type === "form" && part.id === line.id ? { ...part, status: line.status } : part)) }
+        case "steer":
+            if (live.parts.some((part) => part.type === "steer" && part.id === line.id)) return live
+            return { ...live, parts: [...live.parts, { type: "steer", id: line.id, ...(line.clientId ? { clientId: line.clientId } : {}), text: line.text, files: line.files, state: "pending" }] }
+        case "steer-state":
+            return { ...live, parts: live.parts.map((part) => (part.type === "steer" && part.id === line.id ? { ...part, state: line.state } : part)) }
         case "background": {
             // Agente Maddox (OPE-216): trabalho em segundo plano que o turno aguarda; zerado = a espera acabou.
             const background = activeBackground(line)
             return { ...live, thinking: background ? false : live.thinking, background }
         }
     }
+}
+
+/** Fim do turno: a mensagem não entregue sai da resposta (fica depois dela, no turno seguinte). */
+export function dropPendingSteers(parts: OpexPart[]): OpexPart[] {
+    return parts.some((part) => part.type === "steer" && part.state === "pending") ? parts.filter((part) => part.type !== "steer" || part.state !== "pending") : parts
 }
 
 /** Confirmações e perguntas ainda abertas quando o turno termina não podem mais ser respondidas. */
@@ -98,8 +113,7 @@ export function normalizeOpexParts(parts: readonly OpexPart[]): OpexPart[] {
 /** Texto final da resposta (para o subagente de título e para o histórico em caso de interrupção). */
 export function partsText(parts: OpexPart[]): string {
     return parts
-        .filter((part): part is Extract<OpexPart, { type: "text" }> => part.type === "text")
-        .map((part) => part.text)
+        .map((part) => (part.type === "text" ? part.text : part.type === "steer" ? "\n\n" : ""))
         .join("")
         .trim()
 }

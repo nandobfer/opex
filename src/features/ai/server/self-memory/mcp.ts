@@ -142,13 +142,15 @@ const resolvers: Resolver[] = [
         const session = await OpexSession.findOne({ opencodeSessionId: id, agent: "maddox" }).lean()
         if (!session) return null
         const { actorIdOf, sessionScopeOf } = await import("@/features/opex-agent/server/scope")
+        const { liveMessageOf } = await import("@/features/opex-agent/server/hub")
         const scope = await sessionScopeOf(session)
         const sessionId = String(session._id)
         return {
             consumer: "maddox",
             turn: scope.kind === "client" ? { kind: "client", clientId: String(scope.actor.client._id) } : { kind: "owner" },
             label: scope.kind === "client" ? `${MEMORY_CONSUMER_DEFS.maddox.label} · ${scope.actor.client.name}` : MEMORY_CONSUMER_DEFS.maddox.label,
-            turnKey: `maddox:${sessionId}:${session.nextSeq ?? 0}`,
+            // O id do turno, e não a posição: uma mensagem enviada durante a execução avança `nextSeq` no meio dele (OPE-280).
+            turnKey: `maddox:${sessionId}:${liveMessageOf(sessionId)?.id ?? session.nextSeq ?? 0}`,
             actorId: actorIdOf(scope),
             auditContext: { sessao: sessionId },
         }
