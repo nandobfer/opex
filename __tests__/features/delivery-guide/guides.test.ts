@@ -238,6 +238,7 @@ describe('conferência e correção', () => {
 
   it.each([
     ['fica quando só usa a expressão em texto corrido e o botão citado existe', 'Clique em Aplicar para salvar alterações', ['Aplicar'], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
+    ['fica quando a ação traz só o lugar dela ("neste campo")', 'Clique em Aplicar para salvar alterações neste campo', ['Aplicar'], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
     ['sai quando ainda manda clicar no botão inventado', 'Clique em Aplicar e depois em Salvar alterações', ['Aplicar'], { state: 'failed', items: [] }],
   ])('mudança corrigida %s', async (_case, step, controls, expected) => {
     mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Edição', ['Salvar alterações'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Edição', controls), steps: [step] }] })))

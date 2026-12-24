@@ -84,8 +84,8 @@ apaga os guias).
   - Nas instruções, o nome recusado conta como citação **por padrão**, com qualquer verbo antes ("localize", "role até").
     Só não conta em texto corrido, em minúsculas e sem aspas: depois de palavra que sempre pede um verbo ("sem", "deve",
     "antes de"...) ou de "para"/"ao" quando abrem a frase ou completam o uso de um controle **confirmado** ("Clique em
-    Aplicar para salvar alterações"). "Vá direto para..." é direção e conta. Se o passo retoma o controle depois
-    ("clique nele", "acione-o", "use esse botão"), conta sempre. Também não conta dentro de um controle confirmado de nome
+    Aplicar para salvar alterações"). "Vá direto para..." é direção e conta. Se o passo depois manda operar o controle
+    ("clique nele", "acione-o", "use esse botão"), conta sempre; só o lugar da ação ("neste campo") não muda nada. Também não conta dentro de um controle confirmado de nome
     maior. Na dúvida a mudança sai, e o dono ainda pode tentar novamente. Espaços repetidos já chegam unidos (`schemas.ts`).
 - **Abrir na prévia** (`preview-link.ts`, `view-state.ts`): prévia saudável, guia da versão atual e caminho interno sem
   outro domínio, `//`, `..`, `/api` ou parâmetro. No plugin, o botão abre a tela dele e um aviso lembra de ligar a prévia.

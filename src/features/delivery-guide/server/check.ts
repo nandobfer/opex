@@ -56,8 +56,22 @@ const VERB_LEAD = new RegExp(String.raw`(?<!\p{L})(?:sem|(?:antes|depois|em vez|
 const PURPOSE_OPENING = new RegExp(String.raw`(?:^|\n|[.!?]\s+)(?:para|ao)${ACTION_TAIL}`, "iu")
 const USE_CONTROL = String.raw`(?<!\p{L})(?:[Cc]li(?:que|car|cando)|[Tt]o(?:que|car)|[Aa]pert(?:e|ar)|[Pp]ression(?:e|ar)|[Aa]cion(?:e|ar)|[Uu]s(?:e|ar)|[Ee]scolh(?:a|er)|[Ss]elecion(?:e|ar)|[Mm]ar(?:que|car))(?: (?:em|n?[oa]))?(?: (?:botão|aba|menu|opção|campo|link|ícone))? ["'“‘«]?`
 
-/** Retomada do controle depois do nome: "e clique nele", "acione-o", "use esse botão". */
-const CONTROL_REFERENCE = /(?<!\p{L})(?:nel[ea]s?|(?:sobre|em) el[ea]s?|n?es[st][ea]s? (?:bot(?:ão|ões)|abas?|menus?|op(?:ção|ções)|campos?|links?|ícones?))(?!\p{L})|\p{L}-[ln]?[oa]s?(?!\p{L})/iu
+/**
+ * Ordem de operar o controle depois do nome: "e clique nele", "acione-o", "use esse botão". Só o pronome não basta: "neste
+ * campo" e "confira os valores nele" dizem onde a ação acontece, e "revise-as" retoma as alterações, não o controle.
+ */
+const CONTROL_REFERENCE = (() => {
+    const point = "clic|cliqu|toc|toqu|apert|pression"
+    const ending = String.raw`(?:a|e|ar|er|ir|ando|endo|indo|á|ê|i)`
+    const again = "(?: (?:de novo|novamente|duas vezes|então|depois|também))?"
+    const named = "es[st][ea] (?:botão|aba|menu|opção|campo|link|ícone)"
+    const orders = [
+        `(?:${point})${ending}${again} (?:em cima d|n|em |sobre )(?:el[ea]|${named})`,
+        `(?:${point}|acion|us|utiliz)${ending}-[ln]?[oa]`,
+        `(?:${point}|acion|us|utiliz|escolh|selecion|marc|marqu|abr|ativ)${ending}${again} ${named}`,
+    ]
+    return new RegExp(String.raw`(?<!\p{L})(?:${orders.join("|")})(?!\p{L})`, "iu")
+})()
 
 function wholeWord(name: string, flags: string): RegExp {
     return new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, flags)
