@@ -51,7 +51,7 @@ export interface TelemetryOperationDto {
     /** O percentil 95 passou da última faixa: `p95Ms` é o piso. */
     p95Above: boolean
     lastAt: string | null
-    /** Contagem no Prometheus no mesmo período; `null` = não verificada. */
+    /** Contagem no Prometheus no mesmo período; `null` = não verificada ou, por versão, sem como atribuir. */
     prometheus: { count: number; errors: number } | null
     /** Evento correspondente no Umami e a contagem em 7 dias; `null` = a operação não gera evento. */
     umami: { event: string; count: number | null } | null

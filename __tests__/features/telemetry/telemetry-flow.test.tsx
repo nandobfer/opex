@@ -1,17 +1,34 @@
 /** @vitest-environment happy-dom */
 
-import { useState, type ReactNode } from 'react'
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * Um filtro de Tarefas do clique ao diagnóstico. Hook, SDK, rota, resumos, texto do Prometheus, rastreador do Umami e
- * leitores são os de produção; só a rede e o banco são simulados, e as duas fontes respondem com o que receberam.
+ * Um filtro de Tarefas do clique ao diagnóstico. Página, SDK, guarda de acesso, rota, resumos, texto do Prometheus,
+ * rastreador do Umami e leitores são os de produção; só a rede, o banco e as consultas da página são simulados, e as duas
+ * fontes respondem com o que receberam.
  */
 
-const mocks = vi.hoisted(() => ({ session: { kind: 'admin', iat: 1 } }))
-vi.mock('next/navigation', () => ({ usePathname: () => '/tarefas' }))
+vi.mock('framer-motion', async () => (await import('../../helpers/framer-motion')).framerMotionMock())
+vi.mock('next/navigation', () => {
+  const router = { push: vi.fn(), replace: vi.fn() }
+  return { usePathname: () => '/tarefas', useRouter: () => router }
+})
+vi.mock('@/features/plugins/hooks/usePlugins', async () => (await import('../../helpers/plugins')).pluginHooksMock())
+vi.mock('@/features/time/components/TimerIndicator', () => ({ TimerIndicator: () => null }))
+vi.mock('@/features/repository-recency/hooks', async (original) => ({ ...(await original<object>()), useOwnerRepoRecents: () => ({ recents: [], record: vi.fn() }) }))
+vi.mock('@/features/tasks/hooks/useTasks', async (original) => {
+  const list = { data: { tasks: [], fetchedAt: '2026-12-24T12:00:00Z' }, isLoading: false, isError: false, isFetching: false, error: null }
+  return { ...(await original<object>()), useTaskList: () => list, useTaskOptions: () => ({ data: { projects: [] }, isFetching: false }), useTasksRealtime: vi.fn() }
+})
+vi.mock('@/features/tasks/hooks/useTaskBoard', async (original) => {
+  const { buildBoardColumns } = await import('@/features/tasks/board')
+  const data = { columns: [{ key: 'todo', name: 'A Fazer', color: 'zinc', icon: 'inbox', description: null, wipLimit: null }], layout: ['todo'] }
+  const columns = buildBoardColumns(data as never)
+  return { ...(await original<object>()), useTaskBoard: () => ({ data, columns }) }
+})
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined) }))
 vi.mock('@/lib/db/models/Telemetry', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
@@ -20,25 +37,30 @@ vi.mock('@/lib/db/models/Telemetry', async () => {
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ prometheusUrl: 'http://prometheus:9090', umamiUrl: 'http://umami.local', umamiApiKey: 'chave' }) }))
 vi.mock('@nandobfer/integracoes/server', () => ({ persistence: async () => ({ configs: { list: async () => [] } }) }))
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: vi.fn(async () => undefined) }))
-vi.mock('@/features/auth/server/context', () => ({ sessionFromRequest: async () => mocks.session }))
 vi.mock('@/lib/logger', () => ({ logApiError: vi.fn(), loggerFor: () => ({ warn: vi.fn() }) }))
 
 import { createTelemetryClient } from '@nandobfer/integracoes/telemetria/browser'
 import { TelemetryProvider } from '@nandobfer/integracoes/telemetria/react'
 import { POST } from '@/app/api/telemetry/route'
 import { AdminAnalytics } from '@/features/layout/components/AdminAnalytics'
-import { DEFAULT_TASK_FILTERS } from '@/features/tasks/filters'
-import { useTaskListTelemetry } from '@/features/tasks/hooks/useTaskListTelemetry'
+import { createSessionToken, SESSION_COOKIE_NAME, type SessionInput } from '@/features/auth/session'
+import { TasksPage } from '@/features/tasks/components/TasksPage'
 import { TELEMETRY_CATALOG } from '@/features/telemetry/catalog'
 import { getTelemetryDiagnostics } from '@/features/telemetry/server/diagnostics'
 import { discoverTelemetry } from '@/features/telemetry/server/discovery'
 import { flushTelemetry, registerTelemetryRelease } from '@/features/telemetry/server/store'
+import * as models from '@/lib/db/models/Telemetry'
 import { telemetry } from '@/lib/telemetry/server'
+import { middleware } from '@/middleware'
 
 const origin = 'https://opex.nandoburgos.dev'
 const site = '010e7d53-b0ec-4af7-b3f9-ade19b997385'
 const tracked: { name?: string }[] = []
 const sent: string[] = []
+const secret = 'segredo-de-teste'
+let cookie = ''
+const DAY = 86_400
+const signIn = async (session: SessionInput, ageInDays = 0) => void (cookie = await createSessionToken(secret, session, Date.now() - ageInDays * DAY * 1000, DAY))
 
 /** Séries que a coleta lê em `/metrics`, com as etiquetas do alvo. O segundo alvo é um teste do mesmo projeto. */
 function scrape() {
@@ -64,42 +86,63 @@ function umami({ pathname }: URL) {
   return [...new Set(names)].map((name) => ({ x: name, y: names.filter((item) => item === name).length }))
 }
 
-/** O POST do navegador chega à rota real. */
+/** O POST do navegador passa pela guarda real e só então chega à rota. */
 const deliver: typeof fetch = async (_url, init) => {
   sent.push(String(init!.body))
   const request = new NextRequest(`${origin}/api/telemetry`, { method: 'POST', body: String(init!.body), headers: { 'content-type': 'application/json' } })
   // O happy-dom descarta `Origin` e `Host` na criação do pedido, como um navegador; aqui quem os define é o teste.
   request.headers.set('origin', origin)
   request.headers.set('host', 'opex.nandoburgos.dev')
-  return POST(request)
+  request.cookies.set(SESSION_COOKIE_NAME, cookie)
+  const guarded = await middleware(request)
+  if (guarded.headers.get('x-middleware-next') !== '1') return guarded
+  const response = await POST(request)
+  if (response.status === 401) expect(request.bodyUsed).toBe(false)
+  return response
 }
 
-const list = { data: {}, isError: false, error: null }
+const RELEASE = { version: '1.2.3', buildId: '1.2.3-abc' }
 
-function openTasks(random: () => number) {
-  const release = { version: '1.2.3', buildId: '1.2.3-abc' }
+function openTasks({ random = () => 0, release = RELEASE }: { random?: () => number; release?: typeof RELEASE } = {}) {
   const client = createTelemetryClient({ catalog: TELEMETRY_CATALOG, endpoint: '/api/telemetry', release, enabled: true, sampleRate: 0.5, random, fetch: deliver })
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <TelemetryProvider client={client}>
-      <AdminAnalytics expiresAt={Date.now() + 60_000} />
-      {children}
-    </TelemetryProvider>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TelemetryProvider client={client}>
+        <AdminAnalytics expiresAt={Date.now() + 60_000} />
+        <TasksPage />
+      </TelemetryProvider>
+    </QueryClientProvider>,
   )
-  const { result } = renderHook(() => {
-    const [filters, setFilters] = useState(DEFAULT_TASK_FILTERS)
-    return useTaskListTelemetry({ ready: true, gallery: true, list, filters, setFilters })
-  }, { wrapper })
-  return { client, apply: result }
+  fireEvent.click(screen.getByRole('button', { name: 'Expandir filtros' }))
+  return client
 }
+
+function choosePriority(label: string) {
+  fireEvent.click(within(screen.getByText('Prioridade', { selector: 'label' }).closest('div')!).getByRole('button'))
+  fireEvent.click(within(screen.getByRole('dialog')).getByText(label))
+}
+
+async function diagnose() {
+  await flushTelemetry()
+  await discoverTelemetry()
+  return getTelemetryDiagnostics()
+}
+
+const FILTER = 'tasks.list.filter'
 
 beforeEach(async () => {
-  for (const [name, value] of Object.entries({ NODE_ENV: 'production', OPEX_PRODUCTION_TELEMETRY: '1', APP_VERSION: '1.2.3', APP_BUILD_ID: '1.2.3-abc' })) vi.stubEnv(name, value)
+  for (const [name, value] of Object.entries({ NODE_ENV: 'production', OPEX_PRODUCTION_TELEMETRY: '1', APP_VERSION: '1.2.3', APP_BUILD_ID: '1.2.3-abc', AUTH_SECRET: secret })) vi.stubEnv(name, value)
   vi.stubGlobal('fetch', async (input: string) => {
     const url = new URL(input)
     return Response.json(url.hostname === 'prometheus' ? { status: 'success', data: prometheus(url) } : umami(url))
   })
   window.happyDOM.setURL(`${origin}/tarefas`)
   window.umami = { track: async (event) => void tracked.push(event) }
+  window.localStorage.clear()
+  tracked.length = 0
+  sent.length = 0
+  await signIn({ kind: 'admin' })
+  for (const model of Object.values(models)) (model as unknown as { docs: unknown[] }).docs.length = 0
   telemetry.configure({ enabled: true, sampleRate: 1 })
   await registerTelemetryRelease(new Date(Date.now() - 60_000))
 })
@@ -110,23 +153,51 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('do filtro ao diagnóstico', () => {
+describe('do filtro da página Tarefas ao diagnóstico', () => {
   it('a mesma interação amostrada chega ao Opex, ao Prometheus e ao Umami; a fora da amostra não chega a nenhum', async () => {
     let draw = 0.9
-    const { client, apply } = openTasks(() => draw)
-    act(() => apply.current((prev) => ({ ...prev, priorities: ['high'] })))
+    const client = openTasks({ random: () => draw })
+    choosePriority('Alta')
     draw = 0.1
-    act(() => apply.current((prev) => ({ ...prev, search: 'privado', priorities: [] })))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Busca' }), { target: { value: 'privado' } })
+    await waitFor(() => expect(client.stats().queued).toBe(1), { timeout: 4_000 })
     await client.flush()
-    await flushTelemetry()
-    await discoverTelemetry()
 
-    const { sources, operations, releases } = await getTelemetryDiagnostics()
+    const { sources, operations, releases } = await diagnose()
     expect(sources.map(({ id, state }) => [id, state])).toEqual([['browser', 'receiving'], ['server', 'unused'], ['prometheus', 'receiving'], ['umami', 'receiving']])
-    const measured = { name: 'tasks.list.filter', count: 1, estimated: 2, ok: 1, error: 0, prometheus: { count: 1, errors: 0 } }
-    expect(operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ ...measured, umami: { event: 'task_filter_apply', count: 1 } })
-    expect(releases).toEqual([expect.objectContaining({ version: '1.2.3', buildId: '1.2.3-abc', operations: [expect.objectContaining(measured)] })])
+    const measured = { name: FILTER, count: 1, estimated: 2, ok: 1, error: 0 }
+    expect(operations.find(({ name }) => name === FILTER)).toMatchObject({ ...measured, prometheus: { count: 1, errors: 0 }, umami: { event: 'task_filter_apply', count: 1 } })
+    expect(releases).toEqual([expect.objectContaining({ ...RELEASE, operations: [expect.objectContaining({ ...measured, prometheus: null })] })])
     expect(sent).toHaveLength(1)
     expect(JSON.stringify([sent, tracked])).not.toContain('privado')
+  })
+
+  it('filtro numa aba aberta antes do deploy fica na versão da aba, e não na do servidor novo', async () => {
+    const previous = { version: '1.2.2', buildId: '1.2.2-old' }
+    await models.TelemetryRelease.updateOne({ _id: `production|${previous.buildId}` }, { $set: { ...previous, environment: 'production', commit: null, startedAt: new Date(Date.now() - 7_200_000), starts: [new Date(Date.now() - 7_200_000)] } }, { upsert: true })
+    const client = openTasks({ release: previous })
+    choosePriority('Alta')
+    await client.flush()
+
+    const { releases, operations } = await diagnose()
+    expect(releases.map(({ buildId }) => buildId)).toEqual([previous.buildId])
+    expect(releases[0]!.operations.find(({ name }) => name === FILTER)).toMatchObject({ count: 1, prometheus: null, umami: { count: null } })
+    expect(operations.find(({ name }) => name === FILTER)!.umami).toEqual({ event: 'task_filter_apply', count: 1 })
+  })
+
+  it.each([
+    ['sessão expirada', { kind: 'admin' }, 2],
+    ['sessão do portal', { kind: 'client', userId: 'u1' }, 0],
+  ] as const)('%s: a guarda recusa o envio e o diagnóstico mostra o motivo, sem depender de outro lote', async (_name, session, ageInDays) => {
+    await signIn(session, ageInDays)
+    const client = openTasks()
+    choosePriority('Alta')
+    await client.flush()
+
+    const { sources, transport, operations } = await diagnose()
+    expect(sent).toHaveLength(1)
+    expect(operations.find(({ name }) => name === FILTER)!.count).toBe(0)
+    expect(transport).toMatchObject({ batches: 0, rejected: 1, rejectedBy: [{ reason: 'unauthorized', count: 1 }] })
+    expect(sources[0]).toMatchObject({ id: 'browser', state: 'denied', message: 'Lotes recusados: 1 (Sem acesso: 1).' })
   })
 })

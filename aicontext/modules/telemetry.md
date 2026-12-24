@@ -49,7 +49,10 @@ fala com o Prometheus.
 
 ## Recepção (`POST /api/telemetry`)
 
-- Só a sessão do dono, na mesma origem. Portal e visitante recebem 401; outra origem, 403. Limites em `docs/telemetria.md` da
+- Só a sessão do dono, na mesma origem. Portal, visitante e sessão expirada recebem 401; outra origem, 403. O middleware deixa
+  este caminho exato passar (`PUBLIC_ROUTES`) porque roda separado dos contadores: a rota confere a sessão **antes de ler o
+  corpo** e conta a recusa, que aparece no diagnóstico mesmo que a aba nunca mais consiga enviar. Pedido sem sessão e de fora da
+  página do app recebe 401 sem ser contado. Limites em `docs/telemetria.md` da
   lib: 16 KB por lote, 30 lotes por minuto por sessão, 500 séries por processo.
 - Operação fora do catálogo ou campo a mais recusa o lote inteiro (400). A sessão só limita a frequência e não é gravada.
 - Fora do `withRoute`, para o envio não virar medição de si mesmo. Falhas, descartes e tempo de envio vão no cabeçalho do lote
@@ -65,14 +68,18 @@ Actions, sem registro em Ambientes, e a versão do `package.json` se repete entr
 
 Versão e commit ficam só no MongoDB. Cada início de processo entra em `starts` de `telemetry_releases`, e `releaseRanges`
 (`server/release-ranges.ts`) calcula os intervalos em que cada build esteve no ar, inclusive ao voltar a um build anterior.
-**Verificar agora** consulta o Prometheus uma vez por intervalo. Duas diferenças esperadas entre as fontes:
+**Verificar agora** consulta o Prometheus uma vez por intervalo.
 
-- O Prometheus atribui a medição à versão que o **servidor** executava; o MongoDB, à versão carregada no **navegador**. Uma aba
-  aberta antes do deploy aparece em versões diferentes.
-- A coleta é a cada 30 s: medições nos últimos segundos antes de um deploy podem faltar, e um intervalo com menos de duas
-  coletas fica sem contagem.
+Em "Versões medidas", a versão de uma operação do **navegador** é a carregada na aba, gravada no MongoDB; a de uma operação do
+**servidor**, a do processo. As fontes externas só aparecem onde comprovam a versão:
 
-O Umami não informa versão, então aparece só no total.
+| Fonte | Operação do servidor | Operação do navegador |
+|---|---|---|
+| Prometheus | Contagem nos intervalos do build | "Só no total": uma aba aberta antes do deploy envia ao servidor novo |
+| Umami | Sem evento | "Só no total": não informa versão |
+
+O total de cada fonte fica em "Operações". A coleta do Prometheus é a cada 30 s: medições nos últimos segundos antes de um
+deploy podem faltar, e um intervalo com menos de duas coletas fica sem contagem.
 
 ## Coleções (`src/lib/db/models/Telemetry.ts`)
 
@@ -140,7 +147,7 @@ Tempo real em `private-app`: `telemetry-updated` (`{ environment }`, a cada grav
 
 ## Testes
 
-`__tests__/features/telemetry/` (`telemetry-server`, `telemetry-screen` e `telemetry-flow`, que leva um filtro da tela
-até o diagnóstico com o SDK e os leitores reais), `__tests__/lib/telemetry/`,
+`__tests__/features/telemetry/` (`telemetry-server`, `telemetry-screen` e `telemetry-flow`, que usa os filtros da
+página Tarefas e segue até o diagnóstico com o SDK, a guarda de acesso, a rota e os leitores reais), `__tests__/lib/telemetry/`,
 `__tests__/features/tasks/use-task-list-telemetry.test.tsx` e `__tests__/features/layout/AdminAnalytics.test.tsx`. O SDK, os
 leitores e o adaptador são testados na lib.

@@ -227,12 +227,21 @@ describe('situação do navegador e do servidor', () => {
   })
 
   it.each([
+    ['sessão expirada', 'denied', () => ((mocks.session = null), send(batch()))],
     ['só outra origem', 'denied', () => send(batch(), { origin: 'https://outro.example' })],
     ['lote fora do contrato', 'transport', () => send('{')],
   ])('sem medição recebida, %s vira %s', async (_name, state, refuse) => {
     await refuse()
     await flushTelemetry()
     expect((await states()).browser).toMatchObject({ state })
+  })
+})
+
+describe('pedido sem sessão de fora do app', () => {
+  it('recebe 401 e não altera o diagnóstico', async () => {
+    mocks.session = null
+    expect((await send(batch(), { origin: 'https://robo.example' })).status).toBe(401)
+    expect(telemetry.drain()).toEqual({ rollups: [], transport: [] })
   })
 })
 
@@ -302,7 +311,7 @@ describe('descoberta e cobertura', () => {
     const deploy = new Date('2026-12-24T09:00:00Z')
     for (const [buildId, at] of [['antigo', new Date('2026-12-20T00:00:00Z')], ['novo', deploy]] as const) await models.TelemetryRelease.updateOne({ _id: `production|${buildId}` }, { $set: { environment: 'production', version: buildId, buildId, commit: null, startedAt: at, starts: [at] } }, { upsert: true })
     mocks.prometheus.targets.mockResolvedValue([{ ...target('opex', false), environment: 'test' }, target('opex', true)])
-    mocks.prometheus.operations.mockImplementation(async (_scope: object, { startAt }: { startAt: number }) => (startAt === deploy.getTime() ? [{ operation: 'tasks.list.filter', outcome: 'error', count: 2 }] : [{ operation: 'tasks.list.filter', outcome: 'ok', count: 5 }]))
+    mocks.prometheus.operations.mockImplementation(async (_scope: object, { startAt }: { startAt: number }) => (startAt === deploy.getTime() ? [{ operation: 'tasks.list.read', outcome: 'error', count: 2 }] : [{ operation: 'tasks.list.read', outcome: 'ok', count: 5 }]))
     await discoverTelemetry(now)
     const scope = { project: 'opex', environment: 'production' }
     const from = now.getTime() - 24 * 3_600_000
@@ -314,6 +323,22 @@ describe('descoberta e cobertura', () => {
     ])
     const { releases } = await getTelemetryDiagnostics('production', now)
     expect(releases.map(({ version, operations }) => [version, operations.map(({ prometheus }) => prometheus)])).toEqual([['novo', [{ count: 2, errors: 2 }]], ['antigo', [{ count: 5, errors: 0 }]]])
+  })
+
+  it('aba da versão anterior enviando depois do deploy: a medição fica na versão da aba e o Prometheus só no total', async () => {
+    const now = new Date()
+    const at = (hour: number) => new Date(now.getTime() - hour * 3_600_000)
+    for (const [buildId, hour] of [['antigo', 5], ['novo', 1]] as const) await models.TelemetryRelease.updateOne({ _id: `production|${buildId}` }, { $set: { environment: 'production', version: buildId, buildId, commit: null, startedAt: at(hour), starts: [at(hour)] } }, { upsert: true })
+    await send(batch([signal()], { release: { version: 'antigo', buildId: 'antigo' } }))
+    await flushTelemetry()
+    // O servidor novo recebeu o lote: no Prometheus, a contagem cai no intervalo dele.
+    mocks.prometheus.operations.mockImplementation(async (_scope: object, { startAt }: { startAt: number }) => (startAt === at(5).getTime() ? [] : [{ operation: 'tasks.list.filter', outcome: 'ok', count: 1 }]))
+    await discoverTelemetry(now)
+    expect(memory('TelemetryProject').docs.find(({ _id }) => _id === 'opex')).toMatchObject({ prometheus: { releases: [{ buildId: 'antigo', operations: [] }, { buildId: 'novo', operations: [] }] } })
+    const { releases, operations } = await getTelemetryDiagnostics('production', now)
+    expect(releases.map(({ buildId }) => buildId)).toEqual(['antigo'])
+    expect(releases[0]!.operations).toEqual([expect.objectContaining({ name: 'tasks.list.filter', count: 1, prometheus: null, umami: { event: 'task_filter_apply', count: null } })])
+    expect(operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ count: 1, prometheus: { count: 1 }, umami: { count: 2 } })
   })
 
   it('séries em zero não contam como recepção', async () => {

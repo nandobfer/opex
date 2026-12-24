@@ -65,7 +65,10 @@ function transportDto(docs: readonly ITelemetryRollup[]): TelemetryTransportDto 
     }
 }
 
-/** As mesmas operações, separadas pela versão que as mediu. */
+/**
+ * As mesmas operações, separadas pela versão que as mediu: a carregada na aba, para as do navegador, e a do processo, para as
+ * do servidor. O Prometheus só comprova a do processo; o Umami, nenhuma.
+ */
 async function releasesOf(environment: TelemetryEnvironment, docs: readonly ITelemetryRollup[], project: ITelemetryProject | undefined): Promise<TelemetryReleaseOperationsDto[]> {
     const external = project?.prometheus?.releases ?? []
     const builds = [...new Set([...docs.map(({ buildId }) => buildId ?? null), ...external.map(({ buildId }) => buildId)])]
@@ -76,7 +79,7 @@ async function releasesOf(environment: TelemetryEnvironment, docs: readonly ITel
             const own = docs.filter((doc) => (doc.buildId ?? null) === buildId)
             const release = known.find((item) => item.buildId === buildId)
             const prometheus = external.find((item) => item.buildId === buildId)?.operations ?? null
-            const operations = TELEMETRY_CATALOG.operations.map((definition) => operationDto(definition, own.filter((doc) => doc.operation === definition.name), { prometheus }))
+            const operations = TELEMETRY_CATALOG.operations.map((definition) => operationDto(definition, own.filter((doc) => doc.operation === definition.name), { prometheus: definition.side === "server" ? prometheus : null }))
             return {
                 version: release?.version ?? own[0]?.version ?? null,
                 buildId,

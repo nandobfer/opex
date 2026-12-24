@@ -12,7 +12,11 @@ const errorsText = ({ errors }: TelemetryOperationDto) => errors.map(({ type, co
 interface ExternalColumns {
     prometheus?: boolean
     umami?: boolean
+    /** Linhas de uma versão: a contagem externa que não comprova a versão aparece só no total. */
+    byRelease?: boolean
 }
+
+const TOTAL_ONLY = <span className="text-xs text-muted-foreground">Só no total</span>
 
 export function OperationRow({ operation, ...columns }: ExternalColumns & { operation: TelemetryOperationDto }) {
     const { count, estimated, ok, error, cancelled, averageMs, p95Ms, p95Above, prometheus, umami } = operation
@@ -59,16 +63,16 @@ export function OperationRow({ operation, ...columns }: ExternalColumns & { oper
             </TableCell>
             {columns.prometheus && (
                 <TableCell className="whitespace-nowrap tabular-nums">
-                    {prometheus === null ? "—" : formatCount(prometheus.count)}
+                    {columns.byRelease && operation.side === "browser" ? TOTAL_ONLY : prometheus === null ? "—" : formatCount(prometheus.count)}
                     {prometheus !== null && prometheus.errors > 0 && <p className="text-xs text-muted-foreground">Erros: {formatCount(prometheus.errors)}</p>}
                 </TableCell>
             )}
-            {columns.umami && <TableCell className="tabular-nums">{umami === null ? "Sem evento" : umami.count === null ? "—" : formatCount(umami.count)}</TableCell>}
+            {columns.umami && <TableCell className="tabular-nums">{umami === null ? "Sem evento" : columns.byRelease ? TOTAL_ONLY : umami.count === null ? "—" : formatCount(umami.count)}</TableCell>}
         </TableRow>
     )
 }
 
-export function OperationsHead({ hours, prometheus, umami }: ExternalColumns & { hours: number }) {
+export function OperationsHead({ hours, prometheus, umami, byRelease }: ExternalColumns & { hours: number }) {
     return (
         <TableHeader>
             <TableRow>
@@ -80,14 +84,14 @@ export function OperationsHead({ hours, prometheus, umami }: ExternalColumns & {
                 {prometheus && (
                     <TableHead>
                         <span className="inline-flex items-center gap-1.5">
-                            Prometheus <InfoTooltip label="a contagem do Prometheus" text={`Medições nas últimas ${hours} horas, na última verificação. O Prometheus estima o total entre coletas, então pequenas diferenças são normais.`} />
+                            Prometheus <InfoTooltip label="a contagem do Prometheus" text={byRelease ? "O Prometheus só comprova a versão do servidor. As operações do navegador aparecem na versão carregada na aba, que pode ser anterior ao deploy, e a contagem delas no Prometheus fica em Operações." : `Medições nas últimas ${hours} horas, na última verificação. O Prometheus estima o total entre coletas, então pequenas diferenças são normais.`} />
                         </span>
                     </TableHead>
                 )}
                 {umami && (
                     <TableHead>
                         <span className="inline-flex items-center gap-1.5">
-                            Umami <InfoTooltip label="a contagem do Umami" text={`Eventos nos últimos ${COVERAGE_DAYS} dias, na última verificação. Só interações concluídas geram evento.`} />
+                            Umami <InfoTooltip label="a contagem do Umami" text={byRelease ? "O Umami não informa a versão. A contagem de eventos fica em Operações." : `Eventos nos últimos ${COVERAGE_DAYS} dias, na última verificação. Só interações concluídas geram evento.`} />
                         </span>
                     </TableHead>
                 )}

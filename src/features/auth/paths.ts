@@ -20,6 +20,8 @@
  *   HMAC (`Engramind-Signature`) com o segredo do webhook da integração;
  * - o **webhook da Evolution API** (`/api/evolution/webhook`, exato), autenticado só pelo header
  *   `x-opex-webhook-secret` com o segredo do webhook da integração;
+ * - a **recepção da telemetria** (`/api/telemetry`, exato, OPE-275): a própria rota exige a sessão do dono e
+ *   responde 401 antes de ler o corpo, porque só ela alcança os contadores que registram a recusa;
  * - a **entrada do portal** (`/cliente`, exato): resolve o token (`?t=`), mostra a seleção de
  *   cliente do usuário logado ou deixa o middleware decidir. As sub-rotas do portal exigem sessão;
  * - o **PWA** (OPE-196, exatos): `/manifest.webmanifest`, `/sw.js` e `/offline` — o Chrome busca o
@@ -54,6 +56,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
     "/api/evolution/webhook",
     // MCP "Mesa do Opex" (OPE-178): segredo derivado + escopo pela sessão do OpenCode (ver `features/agentic/server/workbench-mcp`).
     "/api/agentic/mcp",
+    // Telemetria (OPE-275): a rota confere a sessão do dono e conta a recusa (ver `src/app/api/telemetry/route.ts`).
+    "/api/telemetry",
     // PWA (OPE-196): manifest, service worker e página offline (ver `src/features/pwa/constants.ts`).
     ...PWA_PUBLIC_ROUTES,
 ]

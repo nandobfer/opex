@@ -5,6 +5,7 @@ import { TelemetryProject, TelemetryRelease, TelemetrySource, type ITelemetryPro
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
+import { TELEMETRY_CATALOG } from "../catalog"
 import { COVERAGE_DAYS, DIAGNOSTICS_HOURS, TELEMETRY_PROJECTS, TELEMETRY_UPDATED_EVENT, type TelemetryProjectDef } from "../constants"
 import { releaseRanges } from "./release-ranges"
 
@@ -24,12 +25,17 @@ function countsOf(rows: readonly PrometheusOperation[]): PrometheusOperationCoun
     return [...totals.values()].map(({ operation, count, errors }) => ({ operation, count: Math.round(count), errors: Math.round(errors) }))
 }
 
-/** Contagens de cada versão, somando os intervalos em que ela esteve no ar. Só o Opex registra as próprias versões. */
+const serverOperations = new Set<string>(TELEMETRY_CATALOG.operations.flatMap(({ name, side }) => (side === "server" ? [name] : [])))
+
+/**
+ * Contagens de cada versão, somando os intervalos em que ela esteve no ar. Só o Opex registra as próprias versões. As
+ * operações do navegador ficam fora: uma aba aberta antes do deploy mede com a versão antiga, e o Prometheus não sabe disso.
+ */
 async function countsByRelease(reader: PrometheusReader, project: TelemetryProjectDef, startAt: number, endAt: number) {
     if (project.id !== "opex") return []
     const releases = await TelemetryRelease.find({ environment: "production" }).lean<ITelemetryRelease[]>()
     const rows = await Promise.all(releaseRanges(releases, startAt, endAt).map(async ({ buildId, ...range }) => ({ buildId, rows: await reader.operations(scopeOf(project), range) })))
-    return [...new Set(rows.map(({ buildId }) => buildId))].map((buildId) => ({ buildId, operations: countsOf(rows.filter((item) => item.buildId === buildId).flatMap((item) => item.rows)) }))
+    return [...new Set(rows.map(({ buildId }) => buildId))].map((buildId) => ({ buildId, operations: countsOf(rows.filter((item) => item.buildId === buildId).flatMap((item) => item.rows).filter(({ operation }) => serverOperations.has(operation))) }))
 }
 
 async function discoverPrometheus(values: TelemetriaValues, checkedAt: Date): Promise<void> {

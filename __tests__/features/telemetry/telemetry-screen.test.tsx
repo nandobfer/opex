@@ -124,6 +124,16 @@ describe('aba Diagnóstico', () => {
     expect(versions.getByRole('rowgroup', { name: 'v1.2.3 · abcdef1' }).textContent).toContain('0 (0%)')
   })
 
+  it('por versão, avisa que o Prometheus e o Umami não comprovam a versão do navegador', () => {
+    const read = { ...operation, name: 'tasks.list.read', label: 'Ler as tarefas no servidor', side: 'server' as const, prometheus: { count: 7, errors: 0 }, umami: null }
+    mocks.diagnostics = { data: { ...diagnostics, releases: [{ ...diagnostics.releases[0]!, operations: [{ ...operation, prometheus: null, umami: { event: 'task_filter_apply', count: null } }, read] }] }, isError: false }
+    show('diagnostico')
+    const cells = (region: string, name: RegExp) => within(within(screen.getByRole('region', { name: region })).getByRole('row', { name })).getAllByRole('cell').slice(-2).map(({ textContent }) => textContent)
+    expect(cells('Versões medidas', /Filtrar a lista/)).toEqual(['Só no total', 'Só no total'])
+    expect(cells('Versões medidas', /Ler as tarefas/)).toEqual(['7', 'Sem evento'])
+    expect(cells('Operações', /Filtrar a lista/)).toEqual(['9Erros: 1', '4'])
+  })
+
   it('fora de produção não mostra as contagens do Prometheus e do Umami', () => {
     mocks.diagnostics = { data: { ...diagnostics, environment: 'preview' }, isError: false }
     show('diagnostico')
