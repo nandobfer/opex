@@ -10,6 +10,7 @@ export const OPEX_CONSUMPTION_ORIGIN_LABELS: Record<string, string> = {
     "plugin-version-summary": "Descritivo de versão de plugin",
     "adversarial-agent": "Agente Adversário",
     "architect-agent": "Agente Arquiteto",
+    "delivery-guide": "Guia da entrega (Agente Desenvolvedor)",
     // Agente Sentinela (OPE-232): redator/nota por modelo de texto, nota pelo JEV e calibração; uma origem por execução
     // desde a OPE-248 (as sem execução ficam como o histórico de antes da separação).
     "sentinel-agent": "Agente Sentinela (antes da separação)",

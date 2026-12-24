@@ -1,0 +1,56 @@
+import { PREVIEW_BACKUP_FILE, shellQuote } from "@/features/agentic/preview-backup"
+import { runHostCommandFull, type HostShellClient } from "@/features/sentinel-agent/server/host-shell"
+import { DELIVERY_GUIDE_REVISION_TIMEOUT_MS } from "../constants"
+
+/** Versão do código da mesa (SOMENTE servidor). */
+export interface CodeRevision {
+    /** Impressão digital das mudanças, ou `empty` quando não há nenhuma. */
+    fingerprint: string
+    tree: string
+    base: string
+}
+
+export const EMPTY_REVISION = "empty"
+const MARK = "OPEX_GUIDE_REVISION"
+
+/**
+ * Congela o worktree numa árvore do git com um índice TEMPORÁRIO (não toca em arquivos, índice nem branch) e
+ * calcula a impressão digital das mudanças contra a base. `patch-id --verbatim` ignora commits e números de linha,
+ * mas conta espaços; a segunda parte cobre arquivo vazio e permissão, que o patch-id não vê.
+ */
+export function revisionCommand(worktree: string, baseRef: string): string {
+    const script = [
+        "set -e",
+        `cd ${shellQuote(worktree)}`,
+        'cd "$(git rev-parse --show-toplevel)"',
+        "tmp=$(mktemp -d)",
+        "trap 'rm -rf \"$tmp\"' EXIT",
+        "index=$(git rev-parse --git-path index)",
+        'if [ -f "$index" ]; then cp "$index" "$tmp/index"; fi',
+        'export GIT_INDEX_FILE="$tmp/index"',
+        `git add -A -- . ${shellQuote(`:(exclude,glob)**/${PREVIEW_BACKUP_FILE}`)}`,
+        "tree=$(git write-tree)",
+        `base=$(git merge-base HEAD ${shellQuote(baseRef)})`,
+        'diff="git -c core.quotepath=false -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.algorithm=myers -c diff.context=3 diff --no-ext-diff --no-textconv --no-color --no-renames"',
+        '$diff --binary --full-index "$base" "$tree" > "$tmp/patch"',
+        '$diff --name-status "$base" "$tree" > "$tmp/shape"',
+        `if [ ! -s "$tmp/shape" ]; then echo "${MARK} $base $tree ${EMPTY_REVISION}"; exit 0; fi`,
+        '$diff --summary "$base" "$tree" >> "$tmp/shape"',
+        'git patch-id --verbatim < "$tmp/patch" > "$tmp/id"',
+        'read -r patch rest < "$tmp/id" || true',
+        `echo "${MARK} $base $tree \${patch:-none}-$(git hash-object "$tmp/shape")"`,
+    ].join("\n")
+    return `sh -c ${shellQuote(script)}`
+}
+
+export function parseRevision(output: string): CodeRevision | null {
+    const match = new RegExp(`^${MARK} ([0-9a-f]{40,64}) ([0-9a-f]{40,64}) (\\S+)\\s*$`, "m").exec(output)
+    return match ? { base: match[1]!, tree: match[2]!, fingerprint: match[3]! } : null
+}
+
+export async function readRevision(client: HostShellClient, input: { directory: string; worktree: string; baseRef: string }, signal?: AbortSignal): Promise<CodeRevision> {
+    const result = await runHostCommandFull(client, input.directory, revisionCommand(input.worktree, input.baseRef), { maxBytes: 20_000, timeoutMs: DELIVERY_GUIDE_REVISION_TIMEOUT_MS, signal })
+    const revision = result.exitCode === 0 ? parseRevision(result.output) : null
+    if (!revision) throw new Error("Não foi possível identificar a versão do código da mesa")
+    return revision
+}

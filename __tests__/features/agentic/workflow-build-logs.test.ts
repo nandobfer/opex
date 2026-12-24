@@ -109,6 +109,7 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: vi.fn() }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
+import { ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { reconnect, retry, startBuildTurn } from '@/features/agentic/server/workflow'
@@ -219,6 +220,31 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect(mocks.allocatePort.mock.calls[0]?.[2]).toEqual({ min: 7000, max: 7005 })
     // O turno termina antes do próximo caso (um turno ainda rodando contaminaria o build seguinte).
     await vi.waitFor(() => expect(mocks.settleBuild).toHaveBeenCalled())
+  })
+
+  it('guia da entrega: começa junto com o build e é conferido de novo ao fim, sem segurar a prévia', async () => {
+    // O guia nunca termina: a prévia não pode depender dele.
+    vi.mocked(ensureDeliveryGuide).mockReturnValue(new Promise(() => undefined))
+    let finishBuild: (value: { exitCode: number; tail: string }) => void = () => undefined
+    mocks.runBuild.mockImplementation(() => new Promise((resolve) => (finishBuild = resolve)))
+    const wb = await workbench()
+    await startBuildTurn(String(wb._id))
+    await vi.waitFor(() => expect(mocks.runBuild).toHaveBeenCalled())
+    await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledTimes(1))
+    expect(ensureDeliveryGuide).toHaveBeenCalledWith(String(wb._id))
+    expect(doc().stage).toBe('building')
+    finishBuild({ exitCode: 0, tail: '' })
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledTimes(2))
+  })
+
+  it('guia da entrega que falha não muda o resultado do build', async () => {
+    vi.mocked(ensureDeliveryGuide).mockRejectedValue(new Error('OpenCode fora do ar'))
+    const wb = await workbench()
+    await startBuildTurn(String(wb._id))
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    expect(doc().runState).toBe('idle')
+    expect(doc().error ?? null).toBeNull()
   })
 
   it('prévia sem resposta fecha como "unhealthy"', async () => {

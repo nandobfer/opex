@@ -87,6 +87,7 @@ vi.mock('@/features/ai/server/agent-memory-context', async () => (await import('
 vi.mock('@/features/ai/server/self-memory/settings', async () => (await import('../../helpers/memory-context')).selfMemorySettingsModule())
 vi.mock('@/features/ai/server/self-memory/mcp', async () => (await import('../../helpers/memory-context')).selfMemoryMcpModule())
 
+import { ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 import { implement, startWorkbench, retry } from '@/features/agentic/server/workflow'
@@ -144,6 +145,19 @@ describe('fluxo Publicar prévia (padrão)', () => {
 })
 
 describe('fluxo PR automático', () => {
+  it('guia da entrega: começa junto com "Abrindo o PR" e é conferido ao abrir, sem segurar o PR', async () => {
+    vi.mocked(ensureDeliveryGuide).mockReturnValue(new Promise(() => undefined))
+    let openPr: (value: unknown) => void = () => undefined
+    mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string }) => (request.stage === 'opening_pr' ? new Promise((resolve) => (openPr = resolve)) : succeeded('ok')))
+    const wb = await workbench({ agenticFlow: 'auto_pr' })
+    await implement(wb._id)
+    await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledTimes(1))
+    openPr(succeeded('```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```'))
+    await waitForStage('pr_open')
+    await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledTimes(2))
+  })
+
   it('pula a prévia e abre o PR direto após a implementação', async () => {
     const wb = await workbench({ agenticFlow: 'auto_pr' })
 

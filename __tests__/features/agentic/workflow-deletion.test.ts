@@ -82,6 +82,7 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: mocks.moveTask }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
+import { cleanupDeliveryGuides } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench, type IPreviewBackup } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { deleteWorkbench, retry } from '@/features/agentic/server/workflow'
@@ -222,6 +223,15 @@ describe('exclusão com limpeza de ambiente', () => {
     expect(result).toEqual({ deleted: true })
     expect(model.docs.length).toBe(0)
     expect(mocks.runTurn).not.toHaveBeenCalled()
+    // O guia da entrega (gerações, sessões e registros) sai junto com a mesa.
+    expect(cleanupDeliveryGuides).toHaveBeenCalledWith(String(wb._id))
+  })
+
+  it('falha ao limpar o guia da entrega não impede a exclusão', async () => {
+    vi.mocked(cleanupDeliveryGuides).mockRejectedValueOnce(new Error('OpenCode fora do ar'))
+    const wb = await workbench({ stage: 'plan_review', sessionId: null, sessionDirectory: null, worktreePath: null, branch: null, port: null, previewBuild: null, previewUrl: null, previewHealthy: null })
+    expect(await deleteWorkbench(String(wb._id))).toEqual({ deleted: true })
+    expect(model.docs.length).toBe(0)
   })
 
   it('respeita a central: com a limpeza desligada a mesa sai sem tocar no worktree/branch (e sem backup)', async () => {

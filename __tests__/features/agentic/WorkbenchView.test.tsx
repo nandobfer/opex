@@ -6,8 +6,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { pluginTestEntry, pluginTestRuntime, resetPluginTestRuntime } from '../../helpers/plugins'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
-const mocks = vi.hoisted(() => ({ useTaskDetail: vi.fn(), forks: [] as { id: string }[], builds: [] as { id: string }[], refetch: vi.fn(), rounds: 0, diagrams: 0, learning: 0, sentinel: undefined as unknown, sentinelTab: false }))
+const mocks = vi.hoisted(() => ({ useTaskDetail: vi.fn(), forks: [] as { id: string }[], builds: [] as { id: string }[], refetch: vi.fn(), rounds: 0, diagrams: 0, learning: 0, sentinel: undefined as unknown, sentinelTab: false, guide: undefined as unknown }))
 
+// Guia da entrega (OPE-282).
+vi.mock('@/features/delivery-guide/hooks/useDeliveryGuide', () => ({ useDeliveryGuide: () => ({ data: mocks.guide, isError: false, refetch: vi.fn() }), useGenerateDeliveryGuide: () => ({ mutate: vi.fn(), isPending: false }) }))
 // Slots de plugin (OPE-172).
 vi.mock('@/features/plugins/hooks/usePlugins', async () => (await import('../../helpers/plugins')).pluginHooksMock())
 vi.mock('@/features/plugins/client/PluginContribution', async () => (await import('../../helpers/plugins')).pluginContributionMock())
@@ -79,7 +81,25 @@ beforeEach(() => {
   mocks.learning = 0
   mocks.sentinel = undefined
   mocks.sentinelTab = false
+  mocks.guide = undefined
   mocks.useTaskDetail.mockReturnValue(taskQuery())
+})
+
+describe('WorkbenchView — aba Entregue', () => {
+  const guide = { state: 'done', previous: false, items: [{ title: 'Exportar tarefas', where: 'Topo', requirements: [], steps: ['Clique'], expected: 'Baixa', previewPath: null, unconfirmed: [] }], error: null, model: null, startedAt: null, finishedAt: null, canGenerate: false }
+
+  it('aparece a partir de "Subindo a prévia" e, com o guia pronto, mostra o total sem trocar a aba em uso', () => {
+    const view = render(<WorkbenchView workbench={workbench({ stage: 'plan_review' })} central={central} />)
+    expect(tabNames()).not.toContain('Entregue')
+    view.rerender(<WorkbenchView workbench={workbench({ stage: 'building' })} central={central} />)
+    expect(tabNames()).toContain('Entregue')
+    mocks.guide = guide
+    view.rerender(<WorkbenchView workbench={workbench({ stage: 'preview' })} central={central} />)
+    expect(tab('Entregue (1)').getAttribute('aria-selected')).toBe('false')
+    expect(tab('Saída da IA').getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(tab('Entregue (1)'))
+    expect(screen.getByText('Exportar tarefas')).toBeTruthy()
+  })
 })
 
 describe('WorkbenchView — abas Descrição e Especificação', () => {

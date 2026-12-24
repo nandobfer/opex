@@ -1,0 +1,53 @@
+import { shellQuote } from "@/features/agentic/preview-backup"
+import { runHostCommandFull, type HostShellClient } from "@/features/sentinel-agent/server/host-shell"
+import { nextPageRoute, pathnameOf, safePreviewPath } from "../preview-link"
+import type { RawGuideItem } from "../schemas"
+import type { DeliveryGuideItem } from "../types"
+
+/** Conferência determinística do guia contra a árvore congelada (SOMENTE servidor). */
+
+/** Só o código do app: documentação e testes citam nomes que podem não existir na tela. */
+const CODE_ONLY = ["':(top)'", ...["**/*.md", "**/*.mdx", "**/__tests__/**", "**/*.test.*", "**/*.spec.*"].map((glob) => shellQuote(`:(top,exclude,glob)${glob}`))].join(" ")
+
+/** Nome procurado no código: sem aspas nem contador no fim ("Forks (2)" → "Forks"); `null` = curto demais para provar algo. */
+export function controlNeedle(control: string): string | null {
+    const clean = control
+        .replace(/^["'“”‘’«»`\s]+|["'“”‘’«»`\s]+$/g, "")
+        .replace(/\s*\((?:\d+|N)\)$/i, "")
+        .trim()
+    return clean.length >= 2 ? clean : null
+}
+
+export function checkCommand(tree: string, items: readonly RawGuideItem[]): string {
+    const lines: string[] = []
+    items.forEach((item, index) => {
+        item.controls.forEach((control, position) => {
+            const needle = controlNeedle(control)
+            if (needle) lines.push(`if git grep -I -i -F -q -e ${shellQuote(needle)} ${tree} -- ${CODE_ONLY}; then echo "OK c ${index} ${position}"; fi`)
+        })
+        const path = safePreviewPath(item.route?.path)
+        if (!item.route || !path) return
+        const file = item.route.file
+        const page = nextPageRoute(file)
+        if (page) {
+            if (!page.dynamic && page.path === pathnameOf(path)) lines.push(`if git cat-file -e ${shellQuote(`${tree}:${file}`)} 2>/dev/null; then echo "OK r ${index}"; fi`)
+            return
+        }
+        // Outras stacks: o arquivo indicado precisa declarar o caminho entre aspas. `/` sozinho não prova nada.
+        const pathname = pathnameOf(path)
+        if (pathname !== "/") lines.push(`if git grep -I -F -q ${['"', "'", "`"].map((quote) => `-e ${shellQuote(`${quote}${pathname}${quote}`)}`).join(" ")} ${tree} -- ${shellQuote(`:(top,literal)${file}`)}; then echo "OK r ${index}"; fi`)
+    })
+    return `sh -c ${shellQuote([...lines, "echo DONE"].join("\n"))}`
+}
+
+export async function checkItems(client: HostShellClient, input: { directory: string; tree: string; items: readonly RawGuideItem[]; plugin: boolean }, signal?: AbortSignal): Promise<DeliveryGuideItem[]> {
+    const result = await runHostCommandFull(client, input.directory, checkCommand(input.tree, input.items), { maxBytes: 200_000, timeoutMs: 60_000, signal })
+    if (result.exitCode !== 0 || !/^DONE\s*$/m.test(result.output)) throw new Error("Não foi possível conferir o guia no código da versão")
+    const found = new Set(result.output.split("\n").map((line) => line.trim()))
+    return input.items.map((item, index) => {
+        const unconfirmed = item.controls.filter((_, position) => !found.has(`OK c ${index} ${position}`))
+        // Nome não confirmado põe o item em dúvida: o botão da prévia também sai.
+        const routed = !input.plugin && !unconfirmed.length && found.has(`OK r ${index}`)
+        return { title: item.title, where: item.where, requirements: item.requirements, steps: item.steps, expected: item.expected, previewPath: routed ? safePreviewPath(item.route?.path) : null, unconfirmed }
+    })
+}

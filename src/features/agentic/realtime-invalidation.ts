@@ -17,7 +17,7 @@ export function workbenchEventTarget(payload: unknown): WorkbenchEventTarget | n
 
 /** Consultas `["agentic", tipo, id]` ligadas a uma mesa: por tarefa (`workbench`) ou pelo id da mesa. */
 const BY_TASK = new Set(["workbench"])
-const BY_WORKBENCH = new Set(["forks", "builds"])
+const BY_WORKBENCH = new Set(["forks", "builds", "delivery-guide"])
 
 /**
  * A mesa em fila (vaga ou build) mostra a posição, que muda quando OUTRA mesa avança/libera: ela

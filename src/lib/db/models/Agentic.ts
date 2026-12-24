@@ -254,6 +254,8 @@ export interface IAgenticWorkbench {
      * merge. Não muda `runState` (a leitura da mesa não a trata como turno órfão) e expira sozinha.
      */
     turnClaim?: { id: string; at: Date } | null
+    /** Guia da entrega (OPE-282): guia da última versão conferida do código (`agentic_delivery_guides`) e quando. */
+    deliveryGuide?: { id: string | null; checkedAt: Date; error: string | null } | null
     startedAt: Date
     completedAt: Date | null
     createdAt: Date
@@ -312,6 +314,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         usage: { type: Schema.Types.Mixed, default: () => ({ costUsd: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0 }) },
         heartbeatAt: { type: Date, default: null },
         turnClaim: { type: Schema.Types.Mixed, default: null },
+        deliveryGuide: { type: Schema.Types.Mixed, default: null },
         startedAt: { type: Date, default: () => new Date() },
         completedAt: { type: Date, default: null },
     },
