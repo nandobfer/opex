@@ -397,12 +397,18 @@ descartar o shell) e cada trecho da saída vai ao vivo para a aba **Build (N)** 
   atual (`sectionStart`); sem job, acompanha o turno do agente (preparo ou correção, conforme
   `previewBuild.prepared`). O build que passou (exit 0) grava `previewBuild.passed` na mesma atualização que
   remove o job: se a conexão cair antes do teste de saúde, a retomada segue direto para ele, sem outro build.
-  O resultado fica na pasta do job no host até essa gravação (`keep`; depois, `releasePreviewBuild` a apaga). A
-  retomada **só acompanha** (`follow`): nunca inicia o comando. Se a pasta do job sumiu, o fim é desconhecido e a mesa
-  para com o motivo. Exceção: `previewBuild.jobSent: false`, gravado junto com a reserva do job, prova que o comando ainda
-  não foi enviado ao host; aí a retomada faz o **primeiro envio**, com o mesmo `jobId`. `jobSent` vira `true` logo antes da
-  chamada que inicia o comando (`beforeStart`): dali em diante, ou sem o campo (mesas antigas), o envio conta como
-  incerto e só há acompanhamento.
+  O resultado fica na pasta do job no host até essa gravação (`keep`; depois, `releasePreviewBuild` a apaga).
+  - **Job confirmado:** o job é reservado com `previewBuild.jobConfirmed: false`, que vira `true` quando o host responde que
+    ele começou (`onFollowing`). Com `true`, ou sem o campo (mesas antigas), a retomada **só acompanha** (`follow`) e nunca
+    inicia o comando. Com `false`, ela **repete o início com o mesmo `jobId`**: o host inicia o comando que nunca chegou e
+    ignora o pedido se o job já rodou ou está rodando.
+  - **Fim desconhecido** (`outcomeUnknown`: início sem resposta do host, prazo vencido ou pasta do job sumida): não é falha do
+    build, não aciona a correção do agente, e o job e a pasta dele são preservados. Sem confirmação do início, o app o repete
+    até 3 vezes; depois, a retomada automática volta à espera e as demais execuções param com o motivo, e **Reconectar**
+    confere o mesmo build.
+  - **Parar:** antes de cada envio, `beforeStart` confere no banco se surgiu um Parar desde o começo do turno (gravado antes de
+    o turno ser abortado), e o executor confere o cancelamento de novo com o canal pronto. Cancelado, nada é enviado, e um
+    job do mesmo id que já tenha chegado ao host é encerrado.
 - **Registro** (`agentic_builds`, `server/build-logs.ts`): um documento por build com número, status
   (`running`/`succeeded`/`unhealthy`/`failed`/`interrupted`), método, porta, máquina local, comandos
   executados e o log (teto de 2 MB guardando o final). O log é gravado em lote (1 s) e é **melhor

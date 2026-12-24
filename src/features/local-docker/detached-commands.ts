@@ -21,8 +21,9 @@ export function assertJobId(id: string): string {
 export const jobDir = (id: string) => `"${DETACHED_JOBS_DIR}/${assertJobId(id)}"`
 
 /**
- * Inicia o job (idempotente: com o pidfile já gravado não inicia de novo). O comando vai em base64
- * para `cmd.sh` e roda com `bash` sob `timeout`; ao terminar grava o código em `exit` (atômico).
+ * Inicia o job (idempotente: com o pidfile já gravado, ou com o job já fechado, não inicia de novo). O comando vai em
+ * base64 para `cmd.sh` e roda com `bash` sob `timeout`; ao terminar grava o código em `exit` (atômico). A trava faz dois
+ * inícios simultâneos do mesmo id (um reenvio enquanto o primeiro ainda chega ao host) rodarem o comando uma vez só.
  */
 export function detachedStartCommand(id: string, command: string, timeoutSeconds: number): string {
     const dir = jobDir(id)
@@ -31,7 +32,7 @@ export function detachedStartCommand(id: string, command: string, timeoutSeconds
     const runner = `timeout ${seconds} bash "$0/cmd.sh" > "$0/out" 2>&1; echo $? > "$0/exit.tmp"; mv "$0/exit.tmp" "$0/exit"`
     return [
         `mkdir -p ${dir}`,
-        `if [ -s ${dir}/pid ]; then echo started; else printf %s '${encoded}' | base64 -d > ${dir}/cmd.sh && : > ${dir}/out && (setsid nohup sh -c '${runner}' ${dir} > /dev/null 2>&1 < /dev/null & echo $! > ${dir}/pid) && echo started; fi`,
+        `{ ! command -v flock > /dev/null || flock 9; if [ -s ${dir}/pid ]; then echo started; elif [ -f ${dir}/exit ]; then echo started; else printf %s '${encoded}' | base64 -d > ${dir}/cmd.sh && : > ${dir}/out && (setsid nohup sh -c '${runner}' ${dir} > /dev/null 2>&1 < /dev/null 9>&- & echo $! > ${dir}/pid) && echo started; fi; } 9> ${dir}/lock`,
     ].join(" && ")
 }
 

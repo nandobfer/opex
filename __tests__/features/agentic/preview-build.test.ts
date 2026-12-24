@@ -35,6 +35,28 @@ describe('retomada e limpeza do job', () => {
     expect(run.mock.calls[0]![2]).toMatchObject({ keep: true, follow: true })
   })
 
+  it('início sem confirmação: repete com o mesmo job e, sem resposta, devolve o fim como desconhecido (nunca como falha do build)', async () => {
+    vi.useFakeTimers()
+    try {
+      const run = vi.fn<HostRunner>(async () => ({ exitCode: 1, output: 'sem resposta', outcomeUnknown: true }))
+      const job = runPreviewBuild({ run: 'x', jobId: 'build-5', timeoutMs: 1_000, signal: new AbortController().signal, onOutput: vi.fn() }, run)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(await job).toEqual({ exitCode: null, tail: 'sem resposta', outcomeUnknown: true })
+      expect(run.mock.calls.map(([, , options]) => options?.jobId)).toEqual(['build-5', 'build-5', 'build-5'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('fim desconhecido de um job já confirmado: devolve na hora, sem chamar o início de novo', async () => {
+    const run = vi.fn<HostRunner>(async (_command, _timeout, options) => {
+      options?.onFollowing?.()
+      return { exitCode: null, output: '', outcomeUnknown: true }
+    })
+    expect(await runPreviewBuild({ run: 'x', jobId: 'build-6', timeoutMs: 1_000, signal: new AbortController().signal, onOutput: vi.fn() }, run)).toEqual({ exitCode: null, tail: '', outcomeUnknown: true })
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it('repassa o aviso de envio ao executor', async () => {
     const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: '' }))
     const beforeStart = vi.fn(async () => undefined)

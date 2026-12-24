@@ -191,6 +191,14 @@ describe('executor SSH dos ambientes', () => {
     await expect(run('docker ps', 30_000)).rejects.toThrow(/caiu no meio/)
   })
 
+  it('skipIfAborted: cancelado antes do envio, nenhum comando vai ao servidor', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const sent = h.commands.length
+    await expect(createSshRunner(async () => target())('docker ps', 30_000, { skipIfAborted: controller.signal })).resolves.toEqual({ exitCode: null, output: '', notSent: true })
+    expect(h.commands).toHaveLength(sent)
+  })
+
   it('modo destacado passa pelo runDetached com o pr\u00f3prio executor SSH (mesmos jobs no host)', async () => {
     h.detached.mockResolvedValue({ exitCode: 0, output: 'feito' })
     const run = createSshRunner(async () => target())

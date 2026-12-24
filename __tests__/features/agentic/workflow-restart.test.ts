@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * Retomada automática das mesas depois de um reinício do Opex (OPE-281): varredura do início do servidor, corrida com a
@@ -144,6 +144,9 @@ vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
 
 import { getOpencodeClient } from '@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client'
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
+import type { PreviewBuildInput } from '@/features/agentic/server/preview-build'
+import { runDetached } from '@/features/local-docker/server/detached'
+import type { HostRunner } from '@/features/local-docker/server/shell'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 import { DEFAULT_SENTINEL_SETTINGS } from '@/features/sentinel-agent/schemas'
 import { executionRunSettings, runPolicy } from '@/features/sentinel-agent/policy'
@@ -634,7 +637,10 @@ describe('build da prévia', () => {
   })
 
   it('comando que sumiu do host: para com o motivo, sem rodar outro build nem chamar o agente', async () => {
-    mocks.runBuild.mockResolvedValue({ exitCode: null, tail: 'O comando sumiu do host' })
+    mocks.runBuild.mockImplementation(async (input: PreviewBuildInput) => {
+      input.onFollowing?.()
+      return { exitCode: null, tail: 'O comando sumiu do host', outcomeUnknown: true }
+    })
     const id = await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null, job: 'build-abc' } })
     await settled()
     await vi.waitFor(() => expect(row(id).runState).toBe('failed'))
@@ -655,71 +661,196 @@ describe('build da prévia', () => {
     expect(mocks.runBuild.mock.calls.map(([input]) => (input as Row).jobId)).toEqual(['build-abc', 'build-abc'])
   })
 
-  describe('job reservado antes do reinício', () => {
-    const reserved = { method: 'local', port: 4010, docker: null, job: 'build-abc', jobSent: false }
-    type BuildInput = { jobId: string; follow?: boolean; beforeStart?: () => Promise<void>; onFollowing?: () => void }
+  describe('job reservado, sem confirmação do host', () => {
+    const reserved = { method: 'local', port: 4010, docker: null, job: 'build-abc', jobConfirmed: false }
+    /** Host com os jobs em pasta própria; `loseStarts`: o início chega, mas a resposta se perde (canal sem código de saída). */
+    const fakeHost = (options: { loseStarts?: number; jobs?: Record<string, number | null> } = {}) => {
+      const jobs = new Map<string, number | null>(Object.entries(options.jobs ?? {}))
+      const host = { jobs, starts: [] as string[], runs: [] as string[], cancels: [] as string[], cleanups: [] as string[], lose: options.loseStarts ?? 0 }
+      const short: HostRunner = async (command) => {
+        const id = /opex\/jobs\/([\w-]+)"/.exec(command)![1]!
+        if (command.startsWith('d=')) return { exitCode: 0, output: jobs.has(id) ? `exit=${jobs.get(id) ?? ''}\nsize=0\n---\n` : 'missing=1\n' }
+        if (command.startsWith('rm -rf')) host.cleanups.push(id)
+        else if (command.includes('kill -TERM')) {
+          host.cancels.push(id)
+          if (jobs.has(id)) jobs.set(id, jobs.get(id) ?? 143)
+        } else {
+          host.starts.push(id)
+          if (!jobs.has(id)) {
+            jobs.set(id, null)
+            host.runs.push(id)
+          }
+          if (host.lose-- > 0) return { exitCode: null, output: '' }
+          return { exitCode: 0, output: 'started' }
+        }
+        return { exitCode: 0, output: '' }
+      }
+      const runner: HostRunner = (command, timeoutMs = 1_000, { jobId, ...rest } = {}) => runDetached(short, command, { ...rest, id: jobId, timeoutMs })
+      mocks.runBuild.mockImplementation((input: PreviewBuildInput) => realBuild.runPreviewBuild(input, runner))
+      return host
+    }
+    const build = (id: string) => row(id).previewBuild as Row
+    // Carregado antes: a importação não anda com o relógio simulado.
+    let realBuild: typeof import('@/features/agentic/server/preview-build')
+    beforeAll(async () => void (realBuild = await vi.importActual('@/features/agentic/server/preview-build')))
 
-    it('ainda não enviado ao host: faz o primeiro envio, com o mesmo job, e só então conta como enviado', async () => {
-      const id = await workbench({ stage: 'building', previewBuild: reserved })
-      const sent: unknown[] = []
-      mocks.runBuild.mockImplementation(async (input: BuildInput) => {
-        sent.push((row(id).previewBuild as Row).jobSent)
-        await input.beforeStart?.()
-        sent.push((row(id).previewBuild as Row).jobSent)
-        return buildFollowing(input)
-      })
-      await settled()
-      expect(mocks.runBuild).toHaveBeenCalledTimes(1)
-      expect(mocks.runBuild.mock.calls[0]![0]).toMatchObject({ jobId: 'build-abc', follow: false })
-      expect(sent).toEqual([false, true])
-      expect(row(id)).toMatchObject({ runState: 'running', restart: null })
-      expect(mocks.runTurn).not.toHaveBeenCalled()
+    beforeEach(() => void vi.useFakeTimers())
+    // Encerra o acompanhamento que ficou rodando.
+    afterEach(async () => {
+      for (const controller of mocks.active.values()) controller.abort(new Error('fim do teste'))
+      await vi.advanceTimersByTimeAsync(20_000)
     })
 
-    it('envio incerto (o host caiu na primeira chamada): a tentativa seguinte só acompanha', async () => {
-      vi.useFakeTimers()
-      mocks.runBuild.mockImplementationOnce(async (input: BuildInput) => {
-        await input.beforeStart?.()
-        throw new Error('fetch failed')
-      })
+    it('o Opex caiu antes de o comando chegar ao host: inicia agora, com o mesmo job, e marca a confirmação', async () => {
+      const host = fakeHost()
       const id = await workbench({ stage: 'building', previewBuild: reserved })
       await boot()
       await vi.advanceTimersByTimeAsync(100)
-      expect(row(id)).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' }, previewBuild: { job: 'build-abc', jobSent: true } })
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(mocks.runBuild.mock.calls.map(([input]) => [(input as BuildInput).jobId, (input as BuildInput).follow])).toEqual([['build-abc', false], ['build-abc', true]])
+      expect(host.runs).toEqual(['build-abc'])
+      expect(row(id)).toMatchObject({ runState: 'running', restart: null, previewBuild: { job: 'build-abc', jobConfirmed: true } })
+      expect(mocks.runTurn).not.toHaveBeenCalled()
+      host.jobs.set('build-abc', 0)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(row(id)).toMatchObject({ stage: 'preview', runState: 'idle' })
+      expect(build(id)).not.toHaveProperty('job')
+      expect(build(id)).not.toHaveProperty('jobConfirmed')
+      expect(mocks.releaseBuild).toHaveBeenCalledWith('build-abc')
+    })
+
+    it.each([['ainda rodando', null], ['já terminado', 0]])('o comando chegou ao host antes da queda (%s): reencontra o mesmo, sem rodar outro', async (_name, exit) => {
+      const host = fakeHost({ jobs: { 'build-abc': exit } })
+      const id = await workbench({ stage: 'building', previewBuild: reserved })
+      await boot()
+      await vi.advanceTimersByTimeAsync(100)
+      host.jobs.set('build-abc', 0)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(row(id)).toMatchObject({ stage: 'preview' })
+      expect(host.runs).toEqual([])
+    })
+
+    it('job confirmado cuja pasta sumiu: não roda de novo e mantém a referência', async () => {
+      const host = fakeHost()
+      const id = await workbench({ stage: 'building', previewBuild: { ...reserved, jobConfirmed: true } })
+      await boot()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(host.starts).toEqual([])
+      expect(host.cleanups).toEqual([])
+      expect(row(id)).toMatchObject({ runState: 'failed', previewBuild: { job: 'build-abc' } })
+    })
+
+    it('resposta do início perdida: preserva o job, não chama o agente e a tentativa seguinte reencontra o mesmo build', async () => {
+      const host = fakeHost({ loseStarts: 3 })
+      const id = await workbench({ stage: 'building', previewBuild: reserved })
+      await boot()
+      await vi.advanceTimersByTimeAsync(4_500)
+      expect(row(id)).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' }, previewBuild: reserved })
+      expect(host.cleanups).toEqual([])
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(row(id)).toMatchObject({ runState: 'running', restart: null, previewBuild: { job: 'build-abc', jobConfirmed: true } })
+      expect(new Set(host.starts)).toEqual(new Set(['build-abc']))
+      expect(host.runs).toEqual(['build-abc'])
+      expect(mocks.runTurn).not.toHaveBeenCalled()
+    })
+
+    it('build novo sem confirmação do host: para com o motivo e o job reservado, sem pedir correção nem rodar outro', async () => {
+      const host = fakeHost({ loseStarts: 10 })
+      // O agente terminou a correção durante a queda: o app roda o build de novo, num job novo.
+      mocks.probe.mockResolvedValue({ outcome: 'recovered', follow: true, message: null })
+      mocks.runTurn.mockResolvedValue(succeeded('```json\n{"ok": true}\n```'))
+      const id = await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null } })
+      await boot()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(row(id)).toMatchObject({ runState: 'failed', previewBuild: { job: host.runs[0], jobConfirmed: false } })
+      expect(row(id).error).toContain('não confirmou')
+      expect(host.runs).toHaveLength(1)
+      expect(host.cleanups).toEqual([])
+      expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+      // Reconectar confere o mesmo build.
+      host.lose = 0
+      await reconnect(id)
       expect(row(id).runState).toBe('running')
+      expect(host.runs).toHaveLength(1)
     })
 
     it('OpenCode fora do ar antes do envio: a reserva continua intacta para a tentativa seguinte', async () => {
-      vi.useFakeTimers()
+      const host = fakeHost()
       mocks.probe.mockResolvedValueOnce({ outcome: 'transient', follow: false, message: null })
       const id = await workbench({ stage: 'building', previewBuild: reserved })
       await boot()
       await vi.advanceTimersByTimeAsync(100)
-      expect(mocks.runBuild).not.toHaveBeenCalled()
+      expect(host.starts).toEqual([])
       expect(row(id)).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' }, previewBuild: reserved })
       await vi.advanceTimersByTimeAsync(5_000)
-      expect(mocks.runBuild).toHaveBeenCalledTimes(1)
-      expect(mocks.runBuild.mock.calls[0]![0]).toMatchObject({ jobId: 'build-abc', follow: false })
+      expect(host.runs).toEqual(['build-abc'])
     })
 
-    it('build novo nasce reservado e só é marcado como enviado no envio', async () => {
-      const id = await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null } })
-      // O agente terminou a correção durante a queda: o app roda o build de novo, num job novo.
-      mocks.probe.mockResolvedValue({ outcome: 'recovered', follow: true, message: null })
-      mocks.runTurn.mockResolvedValue(succeeded('```json\n{"ok": true}\n```'))
-      const sent: unknown[] = []
-      mocks.runBuild.mockImplementation(async (input: BuildInput) => {
-        sent.push((row(id).previewBuild as Row).jobSent)
-        await input.beforeStart?.()
-        sent.push((row(id).previewBuild as Row).jobSent)
-        return { exitCode: 0, tail: '' }
+    describe('Parar durante a sondagem', () => {
+      const stopDuringProbe = async () => {
+        let answer: (value: unknown) => void = () => undefined
+        mocks.probe.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+        const id = await workbench({ stage: 'building', previewBuild: reserved })
+        await boot()
+        await vi.advanceTimersByTimeAsync(100)
+        expect(mocks.probe).toHaveBeenCalledTimes(1)
+        return { id, answer: () => answer({ outcome: 'attached', follow: true, message: null }) }
+      }
+
+      it('nenhum comando de início chega ao host', async () => {
+        const host = fakeHost()
+        const { id, answer } = await stopDuringProbe()
+        await interrupt(id)
+        answer()
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(host.starts).toEqual([])
+        expect(row(id)).toMatchObject({ runState: 'interrupted', error: 'Interrompido pelo usuário', restart: null })
+        expect(mocks.runTurn).not.toHaveBeenCalled()
       })
-      await settled()
-      await vi.waitFor(() => expect(row(id)).toMatchObject({ stage: 'preview' }))
-      expect(sent).toEqual([false, true])
-      expect(row(id).previewBuild).not.toHaveProperty('jobSent')
+
+      it('vale desde a gravação da intenção, antes de o turno ser abortado', async () => {
+        const host = fakeHost()
+        const { id, answer } = await stopDuringProbe()
+        // O OpenCode demora a interromper a sessão: o turno só é abortado depois disso.
+        let interrupted: () => void = () => undefined
+        mocks.interrupt.mockImplementationOnce(() => new Promise<undefined>((resolve) => (interrupted = () => resolve(undefined))))
+        const stop = interrupt(id)
+        await vi.advanceTimersByTimeAsync(10)
+        expect(mocks.active.get(id)!.signal.aborted).toBe(false)
+        answer()
+        await vi.advanceTimersByTimeAsync(5_000)
+        interrupted()
+        await stop
+        expect(host.starts).toEqual([])
+        expect(row(id)).toMatchObject({ runState: 'interrupted', error: 'Interrompido pelo usuário' })
+      })
+
+      it('vale também para o Parar gravado logo depois de o turno começar', async () => {
+        const host = fakeHost()
+        const id = await workbench({ stage: 'building', previewBuild: reserved })
+        let stopped = false
+        mocks.publishAgentic.mockImplementation(async () => {
+          if (stopped || !mocks.active.has(id) || row(id).runState !== 'running') return
+          stopped = true
+          await AgenticWorkbench.updateOne({ _id: id }, { $set: { stopRequestedAt: new Date() } })
+        })
+        await boot()
+        await vi.advanceTimersByTimeAsync(5_000)
+        mocks.publishAgentic.mockImplementation(async () => undefined)
+        expect(stopped).toBe(true)
+        expect(host.starts).toEqual([])
+        expect(row(id).runState).toBe('interrupted')
+      })
+
+      it('o comando que já tinha chegado ao host antes da queda é encerrado', async () => {
+        const host = fakeHost({ jobs: { 'build-abc': null } })
+        const { id, answer } = await stopDuringProbe()
+        await interrupt(id)
+        answer()
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(host.starts).toEqual([])
+        expect(host.cancels).toContain('build-abc')
+        expect(host.jobs.get('build-abc')).toBe(143)
+        expect(row(id).runState).toBe('interrupted')
+      })
     })
   })
 

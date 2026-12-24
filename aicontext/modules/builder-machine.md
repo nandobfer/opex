@@ -120,8 +120,9 @@ não existe — ver `modules/opencode-resources.md`.
   `timeout`, saída e código em `~/.cache/opex/jobs/<id>/`) e o app acompanha por consultas curtas, cada
   uma num shell próprio do OpenCode. O OpenCode descartar um shell no meio ("Shell command not found",
   `HostShellLostError`/`isShellNotFound`) só faz a consulta ser repetida — o processo segue vivo. O
-  mesmo `jobId` reencontra o job já iniciado (início idempotente), o `signal` cancela (TERM no grupo do
-  processo) e a pasta do job é apagada no fim. `onOutput` entrega a saída aos pedaços; `retryOnLost`
+  mesmo `jobId` reencontra o job já iniciado (início idempotente, sob `flock` quando o host o tem: inícios simultâneos
+  rodam o comando uma vez só, e um job já fechado não recomeça), o `signal` cancela (TERM no grupo do processo; antes do
+  envio, o comando nem é enviado: `skipIfAborted`) e a pasta do job é apagada no fim. `onOutput` entrega a saída aos pedaços; `retryOnLost`
   repete uma leitura sem efeito colateral; `quiet` não escreve no debug. `createHostRunner(debug)` cria
   um executor que escreve no debug de outra integração.
 - **Saída do comando** (`server/shell.ts`, `readAll`): lida do OpenCode em páginas de 64k seguindo o `cursor`

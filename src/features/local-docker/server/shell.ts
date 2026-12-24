@@ -21,6 +21,8 @@ export interface HostResult {
      * job venceu ou a pasta dele sumiu. O processo pode seguir no host; quem segura uma reserva por ele não a solta.
      */
     outcomeUnknown?: boolean
+    /** `skipIfAborted` já estava cancelado quando o canal ficou pronto: o comando não foi enviado. */
+    notSent?: boolean
 }
 
 export interface HostRunOptions {
@@ -44,9 +46,9 @@ export interface HostRunOptions {
     pollMs?: number
     /** Só acompanha o job `jobId` já iniciado, sem nunca iniciar o comando (ver `detached.ts`). */
     follow?: boolean
-    /** Chamado logo antes de o job desacoplado ser enviado ao host (ver `detached.ts`). */
+    /** Chamado logo antes de o início do job desacoplado ser enviado ao host (ver `detached.ts`). */
     beforeStart?: () => Promise<void>
-    /** O host respondeu à primeira consulta do job desacoplado. */
+    /** O host confirmou o job desacoplado (ver `detached.ts`). */
     onFollowing?: () => void
     /** Mantém no host a pasta do job desacoplado: quem chamou a apaga depois de gravar o resultado. */
     keep?: boolean
@@ -55,6 +57,8 @@ export interface HostRunOptions {
     /** Não escreve no debug da integração (consultas repetitivas do executor desacoplado). */
     quiet?: boolean
     signal?: AbortSignal
+    /** Conferido com o canal pronto, logo antes do envio: cancelado, o comando não é enviado (`notSent`). Depois do envio não age. */
+    skipIfAborted?: AbortSignal
     /**
      * Variáveis secretas (OPE-242: o token do GitHub no modo Clonar): o executor SSH as entrega pela entrada padrão, antes
      * do script, direto para variáveis exportadas: nunca no texto do comando, no arquivo temporário, no debug nem no log.
@@ -155,7 +159,8 @@ async function runWithDebug(builderDebug: HostDebug, command: string, timeoutMs 
             return await runOnce(builderDebug, command, timeoutMs, options)
         } catch (error) {
             if (!(error instanceof HostShellLostError)) throw error
-            return runOnce(builderDebug, command, timeoutMs, options)
+            // A primeira chamada chegou ao host: a repetição não pode responder que nada foi enviado.
+            return runOnce(builderDebug, command, timeoutMs, { ...options, skipIfAborted: undefined })
         }
     }
     return runOnce(builderDebug, command, timeoutMs, options)
@@ -163,6 +168,7 @@ async function runWithDebug(builderDebug: HostDebug, command: string, timeoutMs 
 
 async function runOnce(builderDebug: HostDebug, command: string, timeoutMs: number, options: HostRunOptions): Promise<HostResult> {
     const client: OpencodeClient = await getOpencodeClient()
+    if (options.skipIfAborted?.aborted) return { exitCode: null, output: "", notSent: true }
     const shown = options.redactedAs ?? clip(command)
     if (!options.quiet) builderDebug.request(`$ ${shown}`)
     let created: Awaited<ReturnType<OpencodeClient["shell"]["create"]>>

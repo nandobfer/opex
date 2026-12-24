@@ -1112,7 +1112,7 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
     const log = centralLogger(loaded.doc.centralId, loaded.doc.taskCode)
     await launchInBackground({
         attach: turn.attach === true,
-        run: (onAttached) => executeTurns(id, turn, controller, onAttached),
+        run: (onAttached) => executeTurns(id, turn, controller, onAttached, turn.attach ? (loaded.doc.stopRequestedAt ?? null) : null),
         undo: () => undoAttach(loaded.doc),
         onError: (error) => log.error("Falha inesperada na mesa", error),
         onEnd: () => {
@@ -1123,8 +1123,11 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
     })
 }
 
-/** Executa o turno e os encadeados (implementação → build), mantendo a mesa ativa entre eles. */
-async function executeTurns(id: string, first: TurnPlan, controller: AbortController, onAttached: () => void): Promise<void> {
+/**
+ * Executa o turno e os encadeados (implementação → build), mantendo a mesa ativa entre eles. `priorStop` é o Parar que a
+ * mesa já tinha quando o turno começou: outro valor no banco é um Parar deste turno.
+ */
+async function executeTurns(id: string, first: TurnPlan, controller: AbortController, onAttached: () => void, priorStop: Date | null): Promise<void> {
     let turn: TurnPlan | null = first
     /** Tentativa remota desta rodada de build (a falha dela não invalida uma reserva mais nova). */
     const failedAttempt: { attempt: string | null } = { attempt: null }
@@ -1186,7 +1189,7 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
             const context = await contextPromise
             if (turn.stage === "building") {
                 // O app roda o build (saída ao vivo na aba Build); o agente só prepara e corrige uma falha.
-                next = await buildTurn(client, loaded, turn, sessionId, controller, memories, failedAttempt, context, onAttached)
+                next = await buildTurn(client, loaded, turn, sessionId, controller, priorStop, memories, failedAttempt, context, onAttached)
                 turn = controller.signal.aborted ? null : next
                 continue
             }
@@ -1307,6 +1310,7 @@ async function buildTurn(
     turn: TurnPlan,
     sessionId: string,
     controller: AbortController,
+    priorStop: Date | null,
     memories: DeveloperMemoriesSync | null = null,
     failedAttempt: { attempt: string | null } = { attempt: null },
     context: WorkbenchTurnContext | null = null,
@@ -1341,10 +1345,10 @@ async function buildTurn(
         onAttached()
         return afterBuild(client, loaded)
     }
-    // O app reiniciou depois de reservar o job e antes de mandá-lo ao host (OPE-281): o comando ainda não rodou, então o
-    // primeiro envio acontece agora. Sem o OpenCode, a retomada tenta de novo com a reserva intacta.
-    let unsentJob = resumeJob !== null && saved?.jobSent === false
-    if (unsentJob && (await probeReconnect(sessionId, stepStart(doc))).outcome === "transient") throw new AttachUnavailableError()
+    // O app reiniciou antes de o host confirmar o job reservado (OPE-281): o início é repetido com o mesmo id, e o host o
+    // ignora se o comando já rodou. Sem o OpenCode, a retomada tenta de novo com a reserva intacta.
+    let unconfirmedJob = resumeJob !== null && saved?.jobConfirmed === false
+    if (unconfirmedJob && (await probeReconnect(sessionId, stepStart(doc))).outcome === "transient") throw new AttachUnavailableError()
     let step: BuildAgentStep | null = null
     // Reconexão sem comando no host: o agente estava preparando ou corrigindo (acompanha o turno dele).
     if (turn.attach && !resumeJob) step = { kind: needsPrepare && !saved?.prepared ? "prepare" : "fix", text: "", attach: true }
@@ -1405,9 +1409,10 @@ async function buildTurn(
             commands = previewBuildCommands(config, ctx, port, docker)
         }
         const jobId = resumeJob ?? newJobId("build")
-        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, ...(resumeJob ? {} : { "previewBuild.jobSent": false }), heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
-        const resuming = resumeJob !== null && !unsentJob
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, ...(resumeJob ? {} : { "previewBuild.jobConfirmed": false }), heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
+        const resuming = resumeJob !== null && !unconfirmedJob
         let following = resumeJob === null
+        let confirmed = false
         if (resuming) {
             restartBuildSection(id)
         } else {
@@ -1415,7 +1420,7 @@ async function buildTurn(
             notice("info", `Rodando o build da prévia${remote ? " no GitHub Action" : ""} (saída ao vivo na aba Build): ${commands.command}`)
         }
         resumeJob = null
-        unsentJob = false
+        unconfirmedJob = false
         log.step(`${WORKBENCH_STAGE_LABELS.building}: ${remote ? "script da prévia remota" : "docker compose"}`, { workbenchId: id, jobId })
         const timeoutMinutes = remote ? remotePreviewTimeoutMinutes(config.environment.buildTimeoutMinutes) : config.environment.buildTimeoutMinutes
         // GitHub Action (OPE-214): a saída do workflow vem da API (o script só espera o run em silêncio).
@@ -1429,13 +1434,16 @@ async function buildTurn(
                 signal: controller.signal,
                 onOutput: (chunk) => (follower ? follower.output(chunk) : appendBuildOutput(id, chunk)),
                 follow: resuming,
-                // Daqui em diante o envio pode ter ocorrido: uma retomada só acompanha o job, nunca o inicia de novo.
+                // O Parar grava a intenção antes de abortar o turno: conferida aqui, nenhum comando sai depois dela.
                 beforeStart: async () => {
-                    const marked = await AgenticWorkbench.updateOne({ _id: doc._id, "previewBuild.job": jobId, "previewBuild.jobSent": false }, { $set: { "previewBuild.jobSent": true } })
-                    if (!marked.matchedCount) throw new Error("O build da mesa mudou antes de o comando ser enviado ao host")
+                    const allowed = await AgenticWorkbench.updateOne({ _id: doc._id, runState: "running", "previewBuild.job": jobId, stopRequestedAt: priorStop }, { $set: { heartbeatAt: new Date() } })
+                    if (!allowed.matchedCount) controller.abort(new Error("Interrompido pelo usuário"))
                 },
                 onFollowing: () => {
                     following = true
+                    confirmed = true
+                    // Melhor esforço: sem esta gravação, a retomada só repete o início, que o host reconhece pelo id.
+                    void AgenticWorkbench.updateOne({ _id: doc._id, "previewBuild.job": jobId, "previewBuild.jobConfirmed": false }, { $set: { "previewBuild.jobConfirmed": true } }).catch(() => undefined)
                     onAttached()
                 },
                 heartbeat: hooks.heartbeat,
@@ -1446,14 +1454,23 @@ async function buildTurn(
             if (!following) throw new AttachUnavailableError(errorText(error))
             throw error
         }
+        // O comando pode ter começado sem o host confirmar: o job fica reservado, para a próxima tentativa conferir o mesmo.
+        if (run.outcomeUnknown && !confirmed && !controller.signal.aborted) {
+            follower?.abort()
+            const message = "O host não confirmou se o build da prévia começou. Use Reconectar para conferir o mesmo build, sem rodar outro."
+            throw following ? new Error(message) : new AttachUnavailableError(message)
+        }
         // O host recusou o início: não houve o que acompanhar, mas o desfecho é conhecido.
         onAttached()
         const remoteFailure = follower ? await follower.finish() : null
         appendBuildOutput(id, buildExitLine(run.exitCode))
         const passed = run.exitCode === 0 && !controller.signal.aborted
-        await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobSent": 1 } })
-        // Só depois da gravação: até ela, o resultado no host é a única prova de que o build terminou.
-        void releasePreviewBuild(jobId)
+        // Com o fim desconhecido, o comando pode seguir no host: o job e a pasta dele ficam para o Reconectar.
+        if (!run.outcomeUnknown) {
+            await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobConfirmed": 1 } })
+            // Só depois da gravação: até ela, o resultado no host é a única prova de que o build terminou.
+            void releasePreviewBuild(jobId)
+        }
         if (controller.signal.aborted) {
             const message = errorText(controller.signal.reason ?? "Interrompido")
             await trackBuild(id, () => settleBuild(id, "interrupted", message))

@@ -133,6 +133,13 @@ describe('shell do host', () => {
     expect(result.truncated).toBe(true)
   })
 
+  it('skipIfAborted: cancelado enquanto o cliente do OpenCode era obtido, o comando não é enviado', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    expect(await runOnHost('build', 30_000, { skipIfAborted: controller.signal })).toEqual({ exitCode: null, output: '', notSent: true })
+    expect(mocks.create).not.toHaveBeenCalled()
+  })
+
   it('detached: o comando vai para o executor desacoplado (início, consultas e limpeza em shells curtos)', async () => {
     const commands: string[] = []
     mocks.create.mockImplementation(async ({ command }: { command: string }) => {
