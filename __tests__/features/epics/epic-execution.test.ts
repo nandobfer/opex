@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MemoryModel } from '../../helpers/memory-model'
 
 /** Execução dos épicos (OPE-274) com a fila, o portão e as entregas reais; só a abertura da mesa é simulada. */
@@ -630,6 +630,97 @@ describe('telemetria das esperas', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('o Opex cai com esperas a contar', () => {
+    const execution = () => (Epic as unknown as MemoryModel).docs[0]!.execution as { holds: Record<string, unknown>; holdEvents: unknown[] }
+    const routine = async () => {
+      await mocks.runners[AGENTIC_QUEUE_JOB_ID]!()
+      await settle()
+    }
+    /** Uma entrega sem vaga na central e outra sem posição no épico; uma hora depois, as duas esperas acabam juntas. */
+    const releaseBoth = async () => {
+      setCentral({ maxConcurrent: 1 })
+      await openBench(await task('APP-90', { epicId: null }), 'manual')
+      await task('APP-2')
+      await task('APP-3')
+      await automatic(1)
+      expect([counted('held', 'central_slots').count, counted('held', 'epic_limit').count]).toEqual([1, 1])
+      vi.setSystemTime(Date.now() + 3_600_000)
+      setCentral({ maxConcurrent: 5 })
+      await configureEpicExecution(epicId, { maxParallel: 2 }, ACTOR)
+      await settle()
+      expect(execution().holds).toEqual({})
+    }
+    /** O processo morre sempre que chega ao contador do fim de uma espera. */
+    const countersDown = () => {
+      const write = mocks.models.metric!.updateOne
+      return vi.spyOn(mocks.models.metric!, 'updateOne').mockImplementation(async (filter, update, options) => {
+        if (String(filter._id).includes('|unheld|')) throw new Error('processo encerrado')
+        return write(filter, update, options)
+      })
+    }
+    const expectOnce = () => {
+      for (const reason of ['central_slots', 'epic_limit']) expect(counted('unheld', reason)).toEqual({ count: 1, totalMs: 3_600_000 })
+    }
+
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllEnvs()
+      vi.useRealTimers()
+    })
+
+    it('antes dos contadores: a rotina recupera as duas durações, sem esticar nem repetir', async () => {
+      const down = countersDown()
+      await releaseBoth()
+      expect(counted('unheld', 'central_slots').count + counted('unheld', 'epic_limit').count).toBe(0)
+      down.mockRestore()
+      vi.setSystemTime(Date.now() + 5_400_000)
+      await routine()
+      expectOnce()
+      expect(execution().holdEvents).toEqual([])
+      await routine()
+      expectOnce()
+    })
+
+    it('depois dos contadores: a repetição não soma de novo, nem em outra hora e com outro deploy', async () => {
+      const write = Epic.updateOne.bind(Epic) as unknown as MemoryModel['updateOne']
+      const down = vi.spyOn(Epic as unknown as MemoryModel, 'updateOne').mockImplementation(async (filter, update, options) => {
+        if ('execution.holdEvents' in ((update.$set as object | undefined) ?? {})) throw new Error('processo encerrado')
+        return write(filter, update, options)
+      })
+      await releaseBoth()
+      expectOnce()
+      expect(execution().holdEvents).not.toEqual([])
+      down.mockRestore()
+      vi.setSystemTime(Date.now() + 5_400_000)
+      vi.stubEnv('APP_VERSION', '9.9.9')
+      await routine()
+      expectOnce()
+      expect(counted('held', 'central_slots').count).toBe(1)
+      expect(execution().holdEvents).toEqual([])
+    })
+
+    it('com o épico já encerrado: a rotina termina e conta a espera que ficou aberta', async () => {
+      const [a, b] = [await task('APP-2'), await task('APP-3')]
+      await depends(b, a)
+      await automatic()
+      expect(Object.keys(execution().holds)).toEqual([b])
+      vi.setSystemTime(Date.now() + 3_600_000)
+      // Arquivado, e o processo caiu antes da reconciliação.
+      const epic = (Epic as unknown as MemoryModel).docs[0]!
+      Object.assign(epic, { status: 'archived', execution: { ...execution(), state: 'idle', runId: null } })
+      const down = countersDown()
+      await routine()
+      // Nova queda: já não há espera nem encaminhamento aberto, só o que falta contar.
+      expect(execution()).toMatchObject({ holds: {}, holdEvents: [{ durationMs: 3_600_000 }] })
+      down.mockRestore()
+      vi.setSystemTime(Date.now() + 3_600_000)
+      await routine()
+      expect(counted('unheld', 'dependency')).toEqual({ count: 1, totalMs: 3_600_000 })
+      expect(execution()).toMatchObject({ holds: {}, holdEvents: [] })
+    })
   })
 
   it('com vaga e posição livres, passar pela fila não conta como espera', async () => {

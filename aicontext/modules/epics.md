@@ -294,7 +294,9 @@ execução desligada. "Adicionar trabalho" num épico encerrado passa por essa m
 Cada decisão é auditada na entidade `Epico`, com autor, motivo e `origem` (`tela` ou `agente`). `epic_execution_metrics` soma por hora
 (90 dias) ambiente, build (versão e horário, sem o commit), modo, evento e categoria do motivo, com quantidade e duração. Cada espera
 (pré-requisito, central, falta de vaga na central, pausa, limite do épico, nova tentativa) conta uma vez: `held` quando começa e `unheld`, com a duração, quando termina.
-Nunca ids nem textos.
+As duas mudanças são gravadas em `execution.holdEvents` junto com `holds` e só saem depois de somadas; cada contador guarda o recibo
+do evento (`receipts`, id aleatório), então a rotina repete depois de uma queda sem perder nem duplicar a duração.
+Nunca ids de tarefa ou épico nem textos.
 
 ## APIs
 

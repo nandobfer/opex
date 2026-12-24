@@ -77,7 +77,12 @@ export interface IEpicExecutionMetric {
     reason: string
     count: number
     totalMs: number
+    /** Eventos de espera já somados (`IEpicHoldEvent.id`, aleatório): impede contar de novo depois de uma queda. */
+    receipts?: string[]
 }
+
+/** O que identifica um contador. */
+export type EpicMetricKey = Omit<IEpicExecutionMetric, "count" | "totalMs" | "receipts">
 
 const EpicExecutionMetricSchema = new Schema<IEpicExecutionMetric>(
     {
@@ -90,6 +95,7 @@ const EpicExecutionMetricSchema = new Schema<IEpicExecutionMetric>(
         reason: { type: String, required: true },
         count: { type: Number, default: 0 },
         totalMs: { type: Number, default: 0 },
+        receipts: { type: [String], default: undefined },
     },
     { collection: "epic_execution_metrics", versionKey: false },
 )
