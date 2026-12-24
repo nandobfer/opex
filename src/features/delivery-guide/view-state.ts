@@ -23,8 +23,18 @@ export function isPreviousGuide(input: { stage: WorkbenchStage; turnStartedAt: D
     return (stage === "building" || stage === "opening_pr") && Boolean(turnStartedAt) && new Date(pointer.checkedAt).getTime() < new Date(turnStartedAt!).getTime()
 }
 
-/** Intervalo de releitura da aba: só enquanto há geração ou conferência em andamento. */
-export const guidePollInterval = (guide: DeliveryGuideDto | undefined): number | false => (guide && (guide.state === "generating" || guide.checking) ? DELIVERY_GUIDE_POLL_MS : false)
+/** Intervalo de releitura da aba: só enquanto há geração ou conferência em andamento, ou a resposta é anterior à mesa exibida. */
+export const guidePollInterval = (guide: DeliveryGuideDto | undefined, workbenchTicket: number): number | false =>
+    guide && (guide.state === "generating" || guide.checking || guide.ticket < workbenchTicket) ? DELIVERY_GUIDE_POLL_MS : false
+
+/**
+ * A mesa e o guia vêm de consultas separadas. Se a mesa já traz uma versão publicada depois desta resposta do guia, ele
+ * vale como o da versão anterior (em conferência) até a releitura chegar.
+ */
+export function guideForWorkbench(guide: DeliveryGuideDto, workbenchTicket: number): DeliveryGuideDto {
+    if (guide.ticket >= workbenchTicket) return guide
+    return { ...guide, state: guide.state === "done" ? "done" : "generating", previous: true, checking: true, canGenerate: false }
+}
 
 export const deliveryGuideTabVisible = (stage: WorkbenchStage, guide: DeliveryGuideDto | undefined): boolean => DELIVERY_GUIDE_TAB_STAGES.includes(stage) || Boolean(guide && guide.state !== "none")
 
@@ -36,11 +46,14 @@ export interface GuidePreviewContext {
     kind: "repo" | "plugin"
     previewUrl: string | null
     previewHealthy: boolean | null
+    guideTicket: number
 }
 
 /** Endereço do botão "Abrir na prévia" do item, ou `null` (sem botão). */
-export function guideItemLink(item: Pick<DeliveryGuideItem, "previewPath">, guide: Pick<DeliveryGuideDto, "state" | "previous">, preview: GuidePreviewContext): string | null {
+export function guideItemLink(item: Pick<DeliveryGuideItem, "previewPath">, guide: Pick<DeliveryGuideDto, "state" | "previous" | "ticket">, preview: GuidePreviewContext): string | null {
     if (guide.state !== "done" || guide.previous || !preview.previewUrl || preview.previewHealthy !== true) return null
+    // Números diferentes: uma das duas consultas está atrasada e a prévia pode não ser a versão do guia.
+    if (guide.ticket !== preview.guideTicket) return null
     if (preview.stage === "building" || preview.stage === "finishing" || preview.stage === "done") return null
     // Plugin: a prévia é a própria tela dele dentro do Opex (caminho interno gravado pelo servidor).
     if (preview.kind === "plugin") return preview.previewUrl.startsWith("/") && !preview.previewUrl.startsWith("//") ? preview.previewUrl : null

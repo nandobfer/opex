@@ -16,7 +16,7 @@ import { parseGuide, technicalItems } from "../parse"
 import { decideGuidePermission, DELIVERY_GUIDE_REJECT_MESSAGE, DELIVERY_GUIDE_SESSION_PERMISSIONS } from "../permission-policy"
 import { buildContentRepairPrompt, buildFormatRepairPrompt, buildGuideInstructions, buildGuidePrompt } from "../prompt"
 import type { RawGuideItem } from "../schemas"
-import { checkItems, type CheckedItem } from "./check"
+import { checkItems, rejectedStillCited, type CheckedItem } from "./check"
 import { DeliveryGuide, type IDeliveryGuide } from "./models"
 import { registerRun, releaseRun } from "./registry"
 
@@ -174,7 +174,8 @@ export async function runDeliveryGuide(guide: IDeliveryGuide, context: GuideRunC
         if (unconfirmed.length || technical.length) {
             // Uma correção só; se ela falhar, vale a primeira resposta, sem os itens que não passaram na conferência.
             const corrected = parseGuide(await ask(buildContentRepairPrompt({ unconfirmed, technical })).catch(() => ""))
-            if (corrected.ok) checked = await check(corrected.items)
+            const rejected = [...new Set(unconfirmed.flatMap((entry) => entry.names))]
+            if (corrected.ok) checked = (await check(corrected.items)).map((entry) => ({ ...entry, unconfirmed: [...new Set([...entry.unconfirmed, ...rejectedStillCited(entry.item, rejected)])] }))
         }
         // Instrução que manda usar um controle que não existe não ajuda ninguém: o item sai e o guia fica incompleto.
         const items = checked.filter((entry) => !entry.unconfirmed.length).map((entry) => entry.item)

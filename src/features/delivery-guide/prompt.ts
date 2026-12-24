@@ -82,6 +82,6 @@ export function buildContentRepairPrompt(problems: { unconfirmed: { title: strin
         "A conferência do guia no código encontrou problemas:",
         ...problems.unconfirmed.map((item) => `- "${item.title}": não achei no código da árvore: ${item.names.map((name) => `"${name}"`).join(", ")}`),
         ...problems.technical.map((title) => `- "${title}": o texto cita arquivo ou commit`),
-        "Procure os nomes certos na árvore e devolva o guia completo de novo, com todos os itens, no mesmo formato JSON. Se um nome não existir, tire-o do texto e de \"controls\". Se ele for montado em tempo de execução, mantenha no texto e deixe em \"controls\" só a parte fixa.",
+        "Procure os nomes certos na árvore e devolva o guia completo de novo, com todos os itens, no mesmo formato JSON. Se um nome não existir, tire-o do texto e de \"controls\". Se ele for montado em tempo de execução, cite só a parte fixa, no texto e em \"controls\". O item que ainda mandar usar um dos nomes acima sai do guia, mesmo sem ele em \"controls\".",
     ].join("\n")
 }

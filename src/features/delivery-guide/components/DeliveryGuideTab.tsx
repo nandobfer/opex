@@ -9,21 +9,21 @@ import { apiErrorMessage } from "@/lib/api"
 import type { WorkbenchDto } from "@/features/agentic/types"
 import { useDeliveryGuide, useGenerateDeliveryGuide } from "../hooks/useDeliveryGuide"
 import type { DeliveryGuideDto } from "../types"
-import { deliveryGuideTabLabel, deliveryGuideTabVisible, guideItemLink } from "../view-state"
+import { deliveryGuideTabLabel, deliveryGuideTabVisible, guideForWorkbench, guideItemLink } from "../view-state"
 import { DeliveryGuideItemCard, GUIDE_LIST_CLASS } from "./DeliveryGuideItemCard"
 import { DeliveryGuideNotice, DeliveryGuideSkeleton } from "./DeliveryGuideStates"
 
 /** Rótulo e visibilidade da aba "Entregue (N)" na faixa da mesa. */
 export function useDeliveryGuideTab(workbench: WorkbenchDto): { visible: boolean; label: string } {
-    const guide = useDeliveryGuide(workbench.id).data
+    const guide = useDeliveryGuide(workbench.id, workbench.guideTicket).data
     return { visible: deliveryGuideTabVisible(workbench.stage, guide), label: deliveryGuideTabLabel(guide) }
 }
 
 /** Aba "Entregue": o que mudou nesta versão da mesa, onde encontrar e como conferir. */
 export function DeliveryGuideTab({ workbench }: { workbench: WorkbenchDto }) {
-    const query = useDeliveryGuide(workbench.id)
+    const query = useDeliveryGuide(workbench.id, workbench.guideTicket)
     const generate = useGenerateDeliveryGuide(workbench.id)
-    const guide = query.data
+    const guide = query.data && guideForWorkbench(query.data, workbench.guideTicket)
     return (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
             <AnimatePresence mode="wait" initial={false}>

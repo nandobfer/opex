@@ -113,6 +113,8 @@ async function prepareGuide(workbenchId: string, manual: boolean): Promise<Prepa
         // Outra instância pode mexer no mesmo guia entre a leitura e a gravação: relê e decide de novo.
         for (let round = 0; round < 3; round += 1) {
             const existing = await DeliveryGuide.findOne({ workbenchId, fingerprint: revision.fingerprint }).lean()
+            // Uma conferência mais nova já decidiu sobre esta versão: esta não reserva nem descarta nada por cima dela.
+            if (existing && existing.ticket > ticket) return null
             if (existing && reusable(existing)) {
                 const kept = await DeliveryGuide.updateOne({ _id: existing._id, runId: existing.runId, state: existing.state }, { $max: { ticket } })
                 if (kept.matchedCount === 0) continue
@@ -152,11 +154,12 @@ async function prepareGuide(workbenchId: string, manual: boolean): Promise<Prepa
             }
             if (!guide) continue
             if (!(await setPointer(doc, { id: String(guide._id), error: null }))) {
-                // Uma conferência mais nova assumiu enquanto esta lia o código: a reserva não serve.
-                await DeliveryGuide.updateOne({ _id: guide._id, runId: reservation.runId }, { $set: { state: "superseded", finishedAt: new Date() } })
-                return null
-            }
-            await retireOthers(workbenchId, ticket, guide)
+                // Uma conferência mais nova assumiu a mesa. A reserva só é descartada se ela ainda não a adotou (o número é o desta).
+                await DeliveryGuide.updateOne({ _id: guide._id, runId: reservation.runId, ticket }, { $set: { state: "superseded", finishedAt: new Date() } })
+                // Se foi adotada, continua em geração: a mais nova aponta para esta geração e não a executa. Quem a reservou continua sendo quem executa.
+                guide = await DeliveryGuide.findOneAndUpdate({ _id: guide._id, runId: reservation.runId, state: "generating" }, { $set: { heartbeatAt: new Date() } }, { returnDocument: "after" }).lean()
+                if (!guide) return null
+            } else await retireOthers(workbenchId, ticket, guide)
             if (empty) return null
             const plan = doc.plans?.[(doc.approvedPlanVersion ?? doc.plans.length) - 1]?.text ?? null
             const directories = [...new Set([plugin ? worktree : config.sessionDirectory, worktree].filter((value): value is string => Boolean(value)))]
@@ -193,6 +196,7 @@ function toDto(doc: IAgenticWorkbench, guide: IDeliveryGuide | null): DeliveryGu
     const canGenerate = !doc.deletionRequestedAt && state !== "generating" && !checking && !complete && DELIVERY_GUIDE_TAB_STAGES.includes(stage) && (!CLOSED_STAGES.includes(stage) || settled || isRecoverable(doc))
     return {
         state,
+        ticket,
         previous: Boolean(guide && pointer && isPreviousGuide({ stage, turnStartedAt: doc.turnStartedAt, pointer, ticket })),
         checking,
         items: state === "done" ? (guide?.items ?? []) : [],

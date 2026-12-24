@@ -46,6 +46,20 @@ export interface CheckedItem {
     unconfirmed: string[]
 }
 
+/**
+ * Nomes já recusados que as instruções do item corrigido ainda citam. Tirar o nome só de `controls` não basta: o passo
+ * continuaria mandando usar o que não existe. O resultado esperado fica de fora ("o botão X não aparece mais" é válido).
+ */
+export function rejectedStillCited(item: Pick<DeliveryGuideItem, "where" | "requirements" | "steps">, rejected: readonly string[]): string[] {
+    const text = [item.where, ...item.requirements, ...item.steps].join("\n").normalize("NFC")
+    return rejected.filter((name) => {
+        const needle = controlNeedle(name)
+        const literal = (needle ?? name.trim()).normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        // Palavra inteira; nome de uma letra só diferencia maiúsculas, para "A" não casar com o artigo.
+        return new RegExp(`(?<![\\p{L}\\p{N}])${literal}(?![\\p{L}\\p{N}])`, needle ? "iu" : "u").test(text)
+    })
+}
+
 export async function checkItems(client: HostShellClient, input: { directory: string; tree: string; items: readonly RawGuideItem[]; plugin: boolean }, signal?: AbortSignal): Promise<CheckedItem[]> {
     const result = await runHostCommandFull(client, input.directory, checkCommand(input.tree, input.items), { maxBytes: 200_000, timeoutMs: 60_000, signal })
     if (result.exitCode !== 0 || !/^DONE\s*$/m.test(result.output)) throw new Error("Não foi possível conferir o guia no código da versão")

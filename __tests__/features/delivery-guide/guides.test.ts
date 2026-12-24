@@ -45,6 +45,8 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DeliveryGuide } from '@/features/delivery-guide/server/models'
 import { cleanupDeliveryGuides, ensureDeliveryGuide, getDeliveryGuide, requestDeliveryGuide } from '@/features/delivery-guide/server/guides'
+import { toWorkbenchDto } from '@/features/agentic/server/dto'
+import type { IAgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DELIVERY_GUIDE_SESSION_PERMISSIONS } from '@/features/delivery-guide/permission-policy'
 
 type Docs = { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
@@ -84,7 +86,8 @@ describe('geração', () => {
   it('gera o guia da versão numa sessão própria só de leitura e exclui a sessão', async () => {
     await ensureDeliveryGuide(id)
     const dto = await getDeliveryGuide(id)
-    expect(dto).toMatchObject({ state: 'done', previous: false, error: null, canGenerate: false })
+    // O número acompanha o da mesa: é por ele que a tela liga o guia à prévia.
+    expect(dto).toMatchObject({ state: 'done', previous: false, error: null, canGenerate: false, ticket: benches.docs[0]!.guideTicket })
     expect(dto.items.map((item) => item.title)).toEqual(['Mudança 1', 'Mudança 2'])
     expect(mocks.create.mock.calls[0]![0]).toMatchObject({ location: { directory: '/repo' }, permissions: [...DELIVERY_GUIDE_SESSION_PERMISSIONS] })
     expect(mocks.remove).toHaveBeenCalledWith({ sessionID: 'ses-1' }, expect.anything())
@@ -166,6 +169,21 @@ describe('geração', () => {
   })
 })
 
+describe('ligação com a prévia da mesa', () => {
+  const mesa = () => toWorkbenchDto({ ...benches.docs[0], plans: [], startedAt: new Date(), updatedAt: new Date() } as unknown as IAgenticWorkbench)
+
+  it('a prévia publicada sai com número maior que o da resposta do guia já lida, e os dois voltam a bater na conferência', async () => {
+    await ensureDeliveryGuide(id)
+    const cached = await getDeliveryGuide(id)
+    expect(cached.ticket).toBe(mesa().guideTicket)
+    // Mesma gravação do fim do build (`guideCheckPending`).
+    await AgenticWorkbench.updateOne({ _id: id }, { $set: { stage: 'preview', previewUrl: 'http://h:1', previewHealthy: true }, $inc: { guideTicket: 1 } })
+    expect(mesa().guideTicket).toBeGreaterThan(cached.ticket)
+    await ensureDeliveryGuide(id)
+    expect((await getDeliveryGuide(id)).ticket).toBe(mesa().guideTicket)
+  })
+})
+
 describe('conferência e correção', () => {
   const entry = (title: string, controls: string[]) => ({ title, where: 'Topo', steps: [`Clique em ${controls[0]}`], expected: 'Abre', controls })
   const mixed = JSON.stringify({ items: [entry('Válida', ['Existe']), entry('Inventada', ['Não existe'])] })
@@ -185,6 +203,29 @@ describe('conferência e correção', () => {
     // O gatilho seguinte não gasta outra execução; só o dono pede de novo.
     await ensureDeliveryGuide(id)
     expect(mocks.runTurn).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['nos passos', { steps: ['Clique em “exportar seleção”'] }],
+    ['em onde encontrar', { where: 'Botão Exportar seleção, no topo' }],
+    ['no que é preciso', { requirements: ['Ver o botão Exportar seleção'] }],
+  ])('correção que tira o nome inventado só de "controls" e o mantém %s: a mudança também sai', async (_case, patch) => {
+    const invented = entry('Exportação', ['Exportar seleção'])
+    const evasive = { ...invented, steps: ['Abra a lista'], controls: [], ...patch }
+    mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Válida', ['Existe']), invented] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Válida', ['Existe']), evasive] })))
+    mocks.host.mockResolvedValue(onlyFirst)
+    await ensureDeliveryGuide(id)
+    const dto = await getDeliveryGuide(id)
+    expect(dto).toMatchObject({ state: 'done', omitted: 1, canGenerate: true })
+    expect(dto.items.map((item) => item.title)).toEqual(['Válida'])
+  })
+
+  it('correção que troca mesmo o nome fica no guia, inclusive se o resultado esperado disser que o antigo sumiu', async () => {
+    const fixed = { ...entry('Exportação', ['Exportar']), expected: 'O botão “Exportar seleção” não aparece mais' }
+    mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Exportação', ['Exportar seleção'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [fixed] })))
+    mocks.host.mockResolvedValueOnce({ exitCode: 0, output: 'ok\n' }).mockResolvedValueOnce({ exitCode: 0, output: 'DONE\n' }).mockResolvedValueOnce({ exitCode: 0, output: 'OK c 0 0\nDONE\n' })
+    await ensureDeliveryGuide(id)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', omitted: 0, items: [{ title: 'Exportação' }] })
   })
 
   it('nova tentativa do guia incompleto: completa a lista ou, se falhar, mantém o que já valia', async () => {
@@ -343,6 +384,66 @@ describe('conferências em processos diferentes', () => {
     fail(new Error('sem worktree'))
     await old
     expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, error: null })
+  })
+
+  /** Para a primeira conferência depois de reservar a geração e antes de gravar o ponteiro da mesa. */
+  const pausedBeforePointer = async () => {
+    const paused = deferred<undefined>()
+    const write = AgenticWorkbench.updateOne.bind(AgenticWorkbench) as unknown as (...args: unknown[]) => Promise<unknown>
+    const spy = vi.spyOn(AgenticWorkbench, 'updateOne').mockImplementationOnce((async (...args: unknown[]) => {
+      await paused.promise
+      return write(...args)
+    }) as never)
+    const old = ensureDeliveryGuide(id)
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    expect(guides.docs).toHaveLength(1)
+    return { old, resume: () => paused.resolve(undefined) }
+  }
+
+  it('reserva adotada por uma conferência mais nova da mesma versão: não é descartada e gera uma única vez', async () => {
+    const { old, resume } = await pausedBeforePointer()
+    const { runId } = guides.docs[0]!
+    stage('opening_pr')
+    await ensureDeliveryGuide(id)
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'generating' })
+    resume()
+    await old
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+    expect(guides.docs).toHaveLength(1)
+    expect(guides.docs[0]).toMatchObject({ runId, state: 'done', autoAttempts: 1 })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, items: [{ title: 'Mudança 1' }, { title: 'Mudança 2' }] })
+  })
+
+  it('reserva que ninguém adotou é descartada sem executar o agente', async () => {
+    const { old, resume } = await pausedBeforePointer()
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    // A conferência mais nova só abriu: ainda lê o código quando a antiga volta.
+    const reading = deferred<unknown>()
+    mocks.readRevision.mockReturnValueOnce(reading.promise)
+    const fresh = ensureDeliveryGuide(id)
+    await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(2))
+    resume()
+    await old
+    expect(guides.docs[0]).toMatchObject({ fingerprint: 'v1', state: 'superseded' })
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    reading.resolve(version('v2'))
+    await fresh
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false })
+  })
+
+  it('conferência antiga não reserva por cima do que a mais nova já decidiu para a mesma versão', async () => {
+    const reading = deferred<unknown>()
+    mocks.readRevision.mockReturnValueOnce(reading.promise)
+    mocks.runTurn.mockResolvedValue({ outcome: 'failed', text: '', message: 'sem crédito' })
+    const old = ensureDeliveryGuide(id)
+    await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(1))
+    await ensureDeliveryGuide(id)
+    reading.resolve(version('v1'))
+    await old
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'failed', error: 'sem crédito', canGenerate: true })
   })
 
   it('parada entre gravar a referência e encerrar as outras, não encerra uma geração mais nova', async () => {

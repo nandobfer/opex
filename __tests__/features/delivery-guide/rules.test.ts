@@ -134,8 +134,8 @@ describe('permissões do agente', () => {
 })
 
 describe('aba e botão', () => {
-  const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({ state: 'done', previous: false, checking: false, omitted: 0, items: [{ title: 'A', where: 'B', requirements: [], steps: ['C'], expected: 'D', previewPath: '/tarefas' }], error: null, model: null, startedAt: null, finishedAt: null, canGenerate: false, ...patch })
-  const preview = { stage: 'preview' as const, kind: 'repo' as const, previewUrl: 'http://h:1', previewHealthy: true }
+  const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({ state: 'done', ticket: 1, previous: false, checking: false, omitted: 0, items: [{ title: 'A', where: 'B', requirements: [], steps: ['C'], expected: 'D', previewPath: '/tarefas' }], error: null, model: null, startedAt: null, finishedAt: null, canGenerate: false, ...patch })
+  const preview = { stage: 'preview' as const, kind: 'repo' as const, previewUrl: 'http://h:1', previewHealthy: true, guideTicket: 1 }
 
   it('conta só o guia pronto e aparece a partir da prévia ou quando já existe guia', () => {
     expect(deliveryGuideTabLabel(guide())).toBe('Entregue (1)')

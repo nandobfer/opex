@@ -16,9 +16,10 @@ import { DeliveryGuideTab } from '@/features/delivery-guide/components/DeliveryG
 import type { DeliveryGuideDto } from '@/features/delivery-guide/types'
 import type { WorkbenchDto } from '@/features/agentic/types'
 
-const workbench = (patch: Partial<WorkbenchDto> = {}) => ({ id: 'w1', kind: 'repo', stage: 'preview', previewUrl: 'http://h:4015', previewHealthy: true, ...patch }) as unknown as WorkbenchDto
+const workbench = (patch: Partial<WorkbenchDto> = {}) => ({ id: 'w1', kind: 'repo', stage: 'preview', previewUrl: 'http://h:4015', previewHealthy: true, guideTicket: 1, ...patch }) as unknown as WorkbenchDto
 const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({
   state: 'done',
+  ticket: 1,
   previous: false,
   checking: false,
   omitted: 0,
@@ -74,6 +75,33 @@ describe('aba "Entregue"', () => {
     expect(screen.getByText(/está sendo conferida/)).toBeTruthy()
     expect(screen.queryByRole('link')).toBeNull()
     expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('a mesa já trouxe a prévia nova e a resposta do guia ainda é a antiga: avisa e tira o botão até a releitura', () => {
+    // Guia conferido na V1 (`previous: false` no cache); a mesma tela recebe a mesa com a V2 publicada.
+    const view = show(guide(), workbench({ stage: 'building', guideTicket: 1 }))
+    view.rerender(<DeliveryGuideTab workbench={workbench({ guideTicket: 2 })} />)
+    expect(screen.getByText('Guia da versão anterior')).toBeTruthy()
+    expect(screen.getByText(/está sendo conferida/)).toBeTruthy()
+    expect(screen.getByText('Exportar tarefas')).toBeTruthy()
+    expect(screen.queryByRole('link')).toBeNull()
+    // A releitura confirma o guia da V2.
+    mocks.query = { data: guide({ ticket: 2 }), isError: false }
+    view.rerender(<DeliveryGuideTab workbench={workbench({ guideTicket: 2 })} />)
+    expect(screen.queryByText('Guia da versão anterior')).toBeNull()
+    expect(screen.getAllByRole('link', { name: /Abrir na prévia/ })).toHaveLength(1)
+  })
+
+  it('o guia novo chegou antes da mesa: não abre a prévia antiga com o caminho novo', () => {
+    show(guide({ ticket: 2 }), workbench({ guideTicket: 1 }))
+    expect(screen.getByText('Exportar tarefas')).toBeTruthy()
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('"nenhuma mudança" de uma versão anterior à da mesa não vale para a nova', () => {
+    show(guide({ state: 'empty', items: [] }), workbench({ guideTicket: 2 }))
+    expect(screen.queryByText('Nenhuma mudança para conferir')).toBeNull()
+    expect(screen.getByRole('status').textContent).toContain('Gerando o guia')
   })
 
   it('guia incompleto: diz quantas mudanças ficaram de fora e tenta de novo', () => {

@@ -13,12 +13,12 @@ import { guidePollInterval } from "../view-state"
 export const deliveryGuideKey = (workbenchId: string) => agenticKey("delivery-guide", workbenchId)
 const path = (workbenchId: string) => `/agentic/workbenches/${workbenchId}/delivery-guide`
 
-export const useDeliveryGuide = (workbenchId: string) =>
+export const useDeliveryGuide = (workbenchId: string, workbenchTicket: number) =>
     useQuery({
         queryKey: deliveryGuideKey(workbenchId),
         queryFn: async () => unwrapApi((await api.get<ApiResponse<DeliveryGuideDto>>(path(workbenchId))).data),
         // Geração órfã não publica evento: a releitura é o que a mostra como interrompida.
-        refetchInterval: (query) => guidePollInterval(query.state.data),
+        refetchInterval: (query) => guidePollInterval(query.state.data, workbenchTicket),
     })
 
 export function useGenerateDeliveryGuide(workbenchId: string) {

@@ -14,6 +14,8 @@ export interface DeliveryGuideItem {
 export interface DeliveryGuideDto {
     /** `none`: a mesa ainda não tem guia (nem tentativa). */
     state: Exclude<DeliveryGuideState, "superseded"> | "none"
+    /** Número da mesa (`guideTicket`) quando esta resposta foi montada; comparado com o da prévia exibida. */
+    ticket: number
     /** O guia é de uma versão anterior do código, ou ainda não se sabe se vale para a atual. */
     previous: boolean
     /** A versão publicada está sendo conferida agora. */

@@ -24,6 +24,10 @@ Os pontos que **publicam** uma versão (fim do build, PR aberto, conflito, CI, p
 gravação da publicação (`guideCheckPending`) e só depois disparam a conferência. Até ela terminar, o guia guardado
 aparece como **versão anterior** e sem os botões: a prévia nova nunca abre com o caminho de um guia não conferido.
 
+A mesa e o guia chegam à tela por consultas separadas, então os dois DTOs levam o número (`WorkbenchDto.guideTicket` e
+`DeliveryGuideDto.ticket`). Mesa mais nova que a resposta do guia: `guideForWorkbench` a trata como versão anterior e a aba
+relê até alcançar. O botão só aparece com os números **iguais**.
+
 `ensureDeliveryGuide` nunca lança. A exclusão da mesa chama `cleanupDeliveryGuides` (aborta, exclui as sessões e
 apaga os guias).
 
@@ -48,7 +52,9 @@ apaga os guias).
 - Versão nova aborta a geração da anterior (`superseded`). Toda gravação exige o `runId` da execução: resposta
   atrasada é descartada.
 - **Ordem entre processos** (`guideTicket`): cada conferência recebe o próximo número da mesa ANTES de ler o código, e
-  só a de número mais alto grava o ponteiro. Quem leu uma versão antiga e volta depois descarta a própria reserva; o
+  só a de número mais alto grava o ponteiro. Quem perde a vez descarta a própria reserva, a não ser que uma conferência
+  mais nova da mesma versão já a tenha **adotado** (o número gravado no guia avançou): nesse caso quem reservou executa,
+  uma única vez. Conferência antiga também não reserva sobre um guia que uma mais nova já decidiu. O
   encerramento das outras gerações só alcança guias de números menores. A fila em memória só evita trabalho repetido.
 - Falha: no máximo `DELIVERY_GUIDE_MAX_AUTO_ATTEMPTS` (2) tentativas automáticas por versão. **Tentar novamente** (dono)
   não tem esse limite e é auditado (`DeliveryGuide`).
@@ -72,7 +78,8 @@ apaga os guias).
 - **Conferência no servidor** (`server/check.ts`): cada nome de botão, aba ou menu é procurado na árvore congelada
   (fora de documentação e testes) e a rota precisa bater com o arquivo de página ou estar declarada no arquivo citado.
   Nome não encontrado, ou texto que cita arquivo ou commit, gera **um** pedido de correção. A mudança que ainda citar nome
-  inexistente **sai da lista** e conta em `omitted`: a aba mostra "Guia incompleto" com Tentar novamente (se a nova
+  inexistente, em `controls` ou ainda nas instruções (`rejectedStillCited`: onde encontrar, pré-requisitos e passos),
+  **sai da lista** e conta em `omitted`: a aba mostra "Guia incompleto" com Tentar novamente (se a nova
   tentativa falhar, os itens válidos continuam). Sem nenhuma mudança válida, é falha.
 - **Abrir na prévia** (`preview-link.ts`, `view-state.ts`): prévia saudável, guia da versão atual e caminho interno sem
   outro domínio, `//`, `..`, `/api` ou parâmetro. No plugin, o botão abre a tela dele e um aviso lembra de ligar a prévia.
