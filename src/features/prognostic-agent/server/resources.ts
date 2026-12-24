@@ -5,8 +5,8 @@ import { PrognosticRun, type PrognosticResources } from "@/lib/db/models/Prognos
 import { loggerFor } from "@/lib/logger"
 
 /**
- * Recursos temporários de uma análise no host: concessão, MCP, sessão e pasta. Cada um é gravado antes de existir, então o que
- * sobrar de uma queda ainda é encontrado e removido.
+ * Recursos temporários de uma análise no host: concessão, MCP, sessão e pasta. Cada um é gravado na análise assim que tem
+ * nome, então o que sobrar de uma queda ainda é encontrado e removido.
  */
 
 const log = loggerFor({ feature: "prognostic-agent" })

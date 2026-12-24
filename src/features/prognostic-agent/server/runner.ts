@@ -79,10 +79,12 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
     }
     const runId = String(initial._id)
     const step = (stage: RunStage, kind: "info" | "read" | "model" | "warning", label: string) => addStep(initial, stage, kind, label)
+    let current: RunStage = "collecting"
     const enter = async (stage: RunStage) => {
         signal.throwIfAborted()
         const saved = await startStage(initial, stage)
         if (!saved) throw lost()
+        current = stage
         await step(stage, "info", STAGE_LABELS[stage])
         return saved
     }
@@ -123,7 +125,7 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
                 spent.steps++
                 spent.tokens += delta.totalTokens
                 await addUsage(initial, delta)
-                await step(signal.aborted ? "validating" : "analyzing", "model", `Passo ${spent.steps} do agente`)
+                await step(current, "model", `Passo ${spent.steps} do agente`)
             },
             saveResources: async (patch) => {
                 if (!(await saveResources(initial, patch))) stop(lost())
