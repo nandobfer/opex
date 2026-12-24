@@ -213,6 +213,7 @@ describe('conferência e correção', () => {
     ['depois de um "para" de direção', { steps: ['Vá direto para exportar seleção no rodapé e clique nele'] }],
     ['como ação no começo da frase e manda selecioná-lo', { steps: ['Para exportar seleção, selecione-o no menu de ações'] }],
     ['como ação e remete a ele sem dizer o nome', { steps: ['Para exportar seleção, clique na opção correspondente no menu de ações'] }],
+    ['como ação de uma tecla que manda não pressionar', { steps: ['Não pressione Escape para exportar seleção; confira se o foco volta ao botão de abertura'] }],
     ['como ação e só cita uma tecla para descartá-la', { steps: ['Para exportar seleção, sem usar Enter, selecione-o no menu de ações'] }],
   ])('correção que tira o nome inventado só de "controls" e o mantém %s: a mudança também sai', async (_case, patch) => {
     const invented = entry('Exportação', ['Exportar seleção'])
@@ -245,6 +246,8 @@ describe('conferência e correção', () => {
     ['fica quando o pronome retoma o controle confirmado', 'Para salvar alterações, localize a opção Aplicar e selecione-a', ['Aplicar'], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
     ['fica quando manda pressionar Esc, sem controle na tela', 'Para salvar alterações, pressione Esc', [], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
     ['fica quando manda pressionar Escape, sem controle na tela', 'Para salvar alterações, pressione Escape', [], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
+    ['fica quando manda pressionar uma vez a tecla Esc, sem controle na tela', 'Para salvar alterações, pressione uma vez a tecla Esc', [], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
+    ['fica quando manda pressionar Escape antes da finalidade', 'Pressione Escape para salvar alterações', [], { state: 'done', omitted: 0, items: [{ title: 'Edição' }] }],
     ['sai quando ainda manda clicar no botão inventado', 'Clique em Aplicar e depois em Salvar alterações', ['Aplicar'], { state: 'failed', items: [] }],
   ])('mudança corrigida %s', async (_case, step, controls, expected) => {
     mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Edição', ['Salvar alterações'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Edição', controls), steps: [step] }] })))

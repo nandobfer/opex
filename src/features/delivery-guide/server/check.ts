@@ -84,6 +84,10 @@ const CONTROL_REFERENCE = (() => {
 
 /** Negação que alcança o que vem logo depois: "sem usar", "não é preciso clicar em", "em vez de". */
 const NEGATION = String.raw`(?<!\p{L})(?:[Ss]em|[Nn]ão|[Nn]unca|[Nn]em|[Ee]vite|[Ee]m vez de|[Aa]o invés de)`
+/** Palavras entre a negação e o verbo ("não é preciso clicar"); "e" começa outra ordem: "sem sair e clique em". */
+const NEGATED_GAP = String.raw`(?: (?!(?:e|mas|então|depois) )[^\s.,;:!?]+){0,2}`
+/** Quantas vezes, como ou por quanto tempo: "pressione uma vez a tecla Esc". */
+const FREQUENCY = String.raw`(?:,? (?:(?:mais )?uma vez|outra vez|[\p{L}\d]+ vezes|de novo|novamente|só|apenas|somente|então|também|\p{L}+mente|por [\p{L}\d]+ (?:segundos?|instantes?)),?){0,2}`
 
 /**
  * Tecla que o passo manda acionar: "Para salvar alterações, pressione Enter". Identifica a ação sem depender de controle na
@@ -91,11 +95,11 @@ const NEGATION = String.raw`(?<!\p{L})(?:[Ss]em|[Nn]ão|[Nn]unca|[Nn]em|[Ee]vite
  */
 const USE_KEY = (() => {
     const key = String.raw`Enter|Return|Esc|Escape|Tab|Espaço|Delete|Backspace|F\d{1,2}|(?:Ctrl|Control|Cmd|Command|Alt|Option|Shift)(?: ?\+ ?[\p{L}\p{N}]+)+`
-    const press = String.raw`(?:(?:pression|apert|tecl|us|utiliz|acion|toc|toqu|segur|digit|cliqu|clic)(?:e|ar|ando)|dê|dar|dando)(?: (?:em|um|n?[oa]s?))?(?: (?:teclas?|atalho|combinação))?`
+    const press = String.raw`(?:(?:pression|apert|tecl|us|utiliz|acion|toc|toqu|segur|digit|cliqu|clic)(?:e|ar|ando)|dê|dar|dando)${FREQUENCY}(?: (?:em|um|n?[oa]s?))?(?: (?:teclas?|atalho|combinação))?`
     return String.raw`(?<!\p{L})(?:${press}|com|(?:com [oa]s?|pel[oa]s?) (?:teclas?|atalho|combinação)) ["'“‘«]?(?:${key})(?![\p{L}\p{N}])`
 })()
-const ORDERS_KEY = new RegExp(String.raw`(?<!${NEGATION}(?: [^\s.,;:!?]+){0,2} )${USE_KEY}`, "iu")
-const KEY_PURPOSE = new RegExp(String.raw`${USE_KEY}["'”’»]? (?:para|ao)${ACTION_TAIL}`, "iu")
+const ORDERS_KEY = new RegExp(String.raw`(?<!${NEGATION}${NEGATED_GAP} )${USE_KEY}`, "iu")
+const KEY_PURPOSE = new RegExp(String.raw`${USE_KEY}["'”’»]?${FREQUENCY}(?: (?:em|n[oa]s?|d[oa]s?) (?:(?! (?:e|ou) )[^.,;:!?\n]){1,40})? (?:para|ao)${ACTION_TAIL}`, "iu")
 
 function wholeWord(name: string, flags: string): RegExp {
     return new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, flags)
@@ -113,16 +117,23 @@ function citesControl(text: string, name: string, confirmed: readonly string[]):
     const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
     const controls = confirmed.map((control) => control.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
     // "ao lado do botão Aplicar" só localiza e "sem usar Aplicar" descarta: nenhum diz que é Aplicar o controle a usar.
-    const discarded = String.raw`${NEGATION}(?:(?: [^\s.,;:!?]+){0,2} (?:clic|cliqu|toc|toqu|apert|pression|acion|us|utiliz|escolh|selecion|marc|marqu|abr)\p{L}*)?(?: (?:em|n?[oa]))?(?: (?:botão|aba|menu|opção|campo|link|ícone))? ["'“‘«]?`
+    const discarded = String.raw`${NEGATION}(?:${NEGATED_GAP} (?:clic|cliqu|toc|toqu|apert|pression|acion|us|utiliz|escolh|selecion|marc|marqu|abr)\p{L}*)?(?: (?:em|n?[oa]))?(?: (?:botão|aba|menu|opção|campo|link|ícone))? ["'“‘«]?`
     const identified = new RegExp(String.raw`(?<!${discarded})(?<!(?:lado|abaixo|embaixo|acima|cima|perto|longe|dentro|fora|direita|esquerda|antes|depois) d[eoa] (?:(?:botão|aba|menu|opção|campo|link|ícone) )?["'“‘«]?)(?<![\p{L}\p{N}])(?:${controls})(?![\p{L}\p{N}])`, "u")
     // Entre o controle e "para" cabe só onde ele fica ("Aplicar no rodapé para..."); outra ação ali muda o sentido do "para".
     const purpose = new RegExp(String.raw`${USE_CONTROL}(?:${controls})["'”’»]?(?: (?:em|n[oa]s?|d[oa]s?) (?:(?! (?:e|ou) )[^.,;:!?\n]){1,40})? (?:[Pp]ara|[Aa]o)${ACTION_TAIL}`, "u")
+    const ordersControl = new RegExp(String.raw`(?<!${NEGATION}${NEGATED_GAP} )${USE_CONTROL}(?:${controls})(?![\p{L}\p{N}])`, "u")
     for (const match of text.matchAll(wholeWord(label, single ? "gu" : "giu"))) {
         const before = text.slice(0, match.index)
         // Uma letra só no começo da frase pode ser o artigo "A".
         if (single && /\p{L}/u.test(label) && /(?:^|[.!?:]\s+|\n)$/.test(before)) continue
         const opening = PURPOSE_OPENING.exec(before)
-        if (/\p{Lu}/u.test(match[0]) || !(opening || VERB_LEAD.test(before) || purpose.test(before) || KEY_PURPOSE.test(before))) return true
+        if (/\p{Lu}/u.test(match[0])) return true
+        if (!opening && !VERB_LEAD.test(before)) {
+            if (!purpose.test(before) && !KEY_PURPOSE.test(before)) return true
+            // "Não pressione Escape para fechar painel" só vale se o passo, ou um seguinte, mandar usar outra coisa.
+            const steps = text.slice(before.lastIndexOf("\n") + 1)
+            if (!ordersControl.test(steps) && !ORDERS_KEY.test(steps)) return true
+        }
         // O controle pode vir no passo seguinte ("Para salvar alterações, preencha o nome" / "Clique em Aplicar").
         const instruction = opening?.[1]?.toLowerCase() === "para" ? text.slice(opening.index) : null
         if (instruction !== null && !identified.test(instruction) && !ORDERS_KEY.test(instruction)) return true

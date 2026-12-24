@@ -242,6 +242,12 @@ describe('nome recusado ainda citado na correção', () => {
     ['Para salvar alterações, clique na opção correspondente no menu de ações'],
     ['Para salvar alterações, sem usar Enter, selecione-o no menu de ações'],
     ['Para salvar alterações, sem usar Enter, vá ao menu de ações'],
+    ['Para salvar alterações, não pressione uma vez a tecla Esc'],
+    ['Não pressione Escape para salvar alterações; confira se o foco volta ao botão de abertura'],
+    ['Não pressione Escape para salvar alterações; confira se o foco volta ao botão Aplicar'],
+    ['Preencha o nome e não pressione Enter para salvar alterações'],
+    ['Não clique em Aplicar para salvar alterações'],
+    ['Não clique em Aplicar para salvar alterações e não pressione Enter'],
     ['Para salvar alterações, não é preciso pressionar Enter: vá ao menu de ações'],
     ['Para salvar alterações, confira o campo Enter no menu de ações'],
     ['Para salvar alterações, pressione Enter e selecione-o no menu de ações'],
@@ -288,7 +294,15 @@ describe('nome recusado ainda citado na correção', () => {
     ['Para salvar alterações, dê um Enter'],
     ['Para salvar alterações, termine com Enter'],
     ['Para salvar alterações, aperte as teclas Ctrl+S'],
-    ['Preencha o nome e não pressione Enter para salvar alterações'],
+    ['Preencha o nome e não pressione Enter para salvar alterações; clique em Aplicar'],
+    ['Não clique em Aplicar para salvar alterações; pressione Enter'],
+    ['Preencha sem erro e clique em Aplicar para salvar alterações'],
+    ['Para salvar alterações, pressione uma vez a tecla Esc'],
+    ['Para salvar alterações, pressione duas vezes Esc'],
+    ['Para salvar alterações, pressione, rapidamente, a tecla Esc'],
+    ['Para salvar alterações, confira o nome sem pressa e pressione Esc'],
+    ['Pressione Escape uma vez para salvar alterações'],
+    ['Pressione Enter no teclado para salvar alterações'],
     ['Para salvar alterações sem sair da tela, clique em Aplicar e selecione-o de novo'],
     ['Clique em Aplicar para salvar alterações e clique no botão Voltar'],
     ['Clique em Aplicar para salvar alterações e depois clique em Voltar nesta aba'],
@@ -301,6 +315,8 @@ describe('nome recusado ainda citado na correção', () => {
   it('o controle confirmado pode vir no passo seguinte; sem nenhum, a finalidade remete ao nome recusado', () => {
     expect(cited(['Para salvar alterações, preencha o nome', 'Clique em Aplicar'])).toBe(false)
     expect(cited(['Para salvar alterações, preencha o nome', 'Selecione-o no menu'])).toBe(true)
+    expect(cited(['Não pressione Enter para salvar alterações', 'Clique em Aplicar'])).toBe(false)
+    expect(cited(['Clique em Aplicar', 'Não pressione Enter para salvar alterações'])).toBe(true)
   })
 
   it('controle confirmado que contém o nome recusado não conta; o recusado ao lado dele conta', () => {
