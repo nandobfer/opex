@@ -17,7 +17,7 @@ import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { contextActions, type ActionContext } from "../../graph/actions"
 import { collapseFinished, collapsibleKeys } from "../../graph/collapse"
-import { connectionProblem } from "../../graph/draft"
+import { connectionProblem, disconnectOperation } from "../../graph/draft"
 import { focusOf } from "../../graph/focus"
 import type { Point } from "../../graph/layout"
 import { isEditableLink } from "../../graph/relations"
@@ -190,7 +190,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const removeEdge = useCallback(
         (id: string) => {
             const edge = edges.find((item) => item.id === id)
-            if (edge && isEditableLink(edge.type, nodes.find((node) => node.key === edge.target))) push({ type: "disconnect", source: edge.source, target: edge.target })
+            if (edge && isEditableLink(edge.type, nodes.find((node) => node.key === edge.target))) push(disconnectOperation(edge))
         },
         [edges, nodes, push],
     )

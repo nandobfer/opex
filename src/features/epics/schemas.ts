@@ -84,6 +84,9 @@ function refinePlan(value: { children: EpicChildInput[]; dependencies: EpicDepen
 export const createEpicSchema = epicIdentitySchema.extend(planShape).superRefine(refinePlan)
 export type CreateEpicInput = z.infer<typeof createEpicSchema>
 
+/** Dependência a remover, como a pessoa a viu (`linkVersion`). */
+const removedLinkSchema = z.object({ blocker: blockerKeySchema, version: z.string().regex(/^[a-f0-9]{24}@\d*$/, "Versão da dependência inválida") })
+
 /** Edição visual da estrutura: tarefas novas ou vinculadas e o que muda nas dependências das que já estão no épico. */
 export const saveStructureSchema = z
     .object({
@@ -91,7 +94,7 @@ export const saveStructureSchema = z
         /** `structureRevision` do grafo em que o rascunho foi feito. */
         revision: z.string().regex(/^[a-f0-9]{24}$/, "Revisão inválida"),
         changes: z
-            .array(z.object({ taskId: epicIdSchema, added: z.array(epicDependencyInputSchema.shape.blocker).max(TASK_MAX_BLOCKERS), removed: z.array(blockerKeySchema).max(TASK_MAX_BLOCKERS) }))
+            .array(z.object({ taskId: epicIdSchema, added: z.array(epicDependencyInputSchema.shape.blocker).max(TASK_MAX_BLOCKERS), removed: z.array(removedLinkSchema).max(TASK_MAX_BLOCKERS) }))
             .max(EPIC_MAX_CHILDREN),
     })
     .superRefine((value, ctx) => {

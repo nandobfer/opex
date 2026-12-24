@@ -34,6 +34,7 @@ export function projectEdges(rootKey: string, nodes: readonly Pick<GraphNodeDto,
             reason: null,
             message: null,
             exception: null,
+            version: null,
             sync: node.sync,
             syncError: node.syncError,
         }))

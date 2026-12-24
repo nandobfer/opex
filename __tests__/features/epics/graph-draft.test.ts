@@ -19,6 +19,8 @@ function graphOf(change: Partial<Record<string, Partial<GraphNodeDto>>> = {}, li
   const nodes = [node(ROOT, 'raiz', { kind: 'epic', counted: false }), node(A, 'a'), node(B, 'b', { blockers: [{ key: key(A), label: 'a', message: 'Nenhum PR' }] }), node(C, 'c'), node(X, 'x', { kind: 'external', counted: false })]
   return { epic: { ...sampleGraph(1).epic, id: ROOT, projectId: 'p1' }, nodes, edges: projectEdges(key(ROOT), nodes, [...links, sampleLink(key(X), key(C))]) }
 }
+const VERSION = sampleLink(key(A), key(B)).version
+const cut = (source: string, target: string, version = VERSION): DraftOperation => ({ type: 'disconnect', source: key(source), target: key(target), version })
 const pairs = (result: ReturnType<typeof applyDraft>) => dependencyEdges(result.edges).map((edge) => `${edge.source.slice(5, 6)}>${edge.target.slice(5, 6)}`).sort()
 
 describe('direção da ligação', () => {
@@ -44,7 +46,7 @@ describe('direção da ligação', () => {
 
 describe('desfazer e refazer', () => {
   const first = connectOperation(key(B), key(C))
-  const second: DraftOperation = { type: 'disconnect', source: key(A), target: key(B) }
+  const second: DraftOperation = cut(A, B)
 
   it('volta e avança; uma mudança nova descarta o que foi desfeito', () => {
     const draft = pushOperation(pushOperation(startDraft('r1'), first), second)
@@ -104,13 +106,13 @@ describe('aplicação do rascunho', () => {
     const outside = id('e')
     const add = connectOperation(key(outside), key(A), { code: 'OPE-9', title: 'Fora' })
     expect(applyDraft(graph, [add]).nodes.find((node) => node.key === key(outside))?.kind).toBe('external')
-    expect(applyDraft(graph, [add, { type: 'disconnect', source: key(outside), target: key(A) }]).nodes.some((node) => node.key === key(outside))).toBe(false)
+    expect(applyDraft(graph, [add, cut(outside, A, null)]).nodes.some((node) => node.key === key(outside))).toBe(false)
   })
 
   it('remover e refazer a mesma ligação preserva a exceção e não vira mudança', () => {
     const exception = { reason: 'Liberada', by: 'dono', at: '2026-01-01T00:00:00.000Z' }
     const graph = graphOf({}, [sampleLink(key(A), key(B), { satisfied: true, via: 'exception', exception })])
-    const operations: DraftOperation[] = [{ type: 'disconnect', source: key(A), target: key(B) }, connectOperation(key(A), key(B))]
+    const operations: DraftOperation[] = [cut(A, B), connectOperation(key(A), key(B))]
     const draft = applyDraft(graph, operations)
     expect(dependencyEdges(draft.edges).find((edge) => edge.target === key(B))?.exception).toEqual(exception)
     expect(hasStructuralChange(draftImpact(graph, draft, operations))).toBe(false)
@@ -125,9 +127,19 @@ describe('aplicação do rascunho', () => {
     expect(pairs(draft)).toEqual(['a>b', 'a>c', 'c>b', 'd>c'])
   })
 
+  it('a remoção leva a versão vista; recriada, a dependência fica e a pessoa é avisada', () => {
+    const operations: DraftOperation[] = [{ type: 'link', taskId: X, code: 'x', title: 'Entrega x', epicId: id('9'), after: null }, cut(A, X)]
+    const graph = graphOf({}, [sampleLink(key(A), key(X))])
+    expect(toSaveInput(graph, applyDraft(graph, operations), operations, REVISION, KEY).changes).toEqual([{ taskId: X, added: [], removed: [{ blocker: key(A), version: VERSION }] }])
+    const recreated = graphOf({}, [sampleLink(key(A), key(X), { version: `${id('5')}@` })])
+    const draft = applyDraft(recreated, operations)
+    expect(draft.skipped.map((item) => item.reason)).toEqual([expect.stringContaining('mudou depois')])
+    expect(toSaveInput(recreated, draft, operations, REVISION, KEY).changes).toEqual([])
+  })
+
   it('ligação de saída para tarefa de fora não é removível: não entra no impacto nem no envio', () => {
     const graph = graphOf({}, [sampleLink(key(A), key(B)), sampleLink(key(A), key(X))])
-    const operations: DraftOperation[] = [{ type: 'disconnect', source: key(A), target: key(X) }]
+    const operations: DraftOperation[] = [cut(A, X)]
     const result = applyDraft(graph, operations)
     expect(result.skipped.map((item) => item.reason)).toEqual([expect.stringContaining('épico dela')])
     expect(hasStructuralChange(draftImpact(graph, result, operations))).toBe(false)
@@ -178,7 +190,7 @@ describe('aplicação do rascunho', () => {
 describe('impacto', () => {
   it('diz quem passa a esperar, quem é liberada e a mesa aberta que não será interrompida', () => {
     const graph = graphOf({ a: { workbench: sampleWorkbench('implementing') } })
-    const operations: DraftOperation[] = [{ type: 'disconnect', source: key(A), target: key(B) }, connectOperation(key(B), key(A))]
+    const operations: DraftOperation[] = [cut(A, B), connectOperation(key(B), key(A))]
     const impact = draftImpact(graph, applyDraft(graph, operations), operations)
     expect(impact).toMatchObject({ blocked: ['a'], released: ['b'], activeBlocked: ['a'], added: [{ source: 'b', target: 'a' }], removed: [{ source: 'a', target: 'b', exception: false }] })
   })

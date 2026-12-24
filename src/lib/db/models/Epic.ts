@@ -85,6 +85,11 @@ export interface ITaskDependency {
     exception: IDependencyException | null
     /** Entrega pendente da auditoria da última decisão; `null` = nada a entregar. */
     exceptionAudit?: IExceptionAudit | null
+    /**
+     * Fora de uso por uma edição do grafo (`IStructurePlan.id`): ainda vai entrar ou já saiu. `taskId` e `blockerKey` apontam
+     * para o próprio registro, então nenhuma tarefa a enxerga. Some quando a edição termina.
+     */
+    parked?: string | null
     createdAt: Date
     updatedAt: Date
 }
@@ -108,6 +113,7 @@ const TaskDependencySchema = new Schema<ITaskDependency>(
         blockerLabel: { type: String, default: "" },
         exception: { type: DependencyExceptionSchema, default: null },
         exceptionAudit: { type: Schema.Types.Mixed, default: null },
+        parked: { type: String, default: null },
     },
     { collection: "task_dependencies", versionKey: false, timestamps: true },
 )
@@ -249,11 +255,13 @@ export type IStructureStep =
 
 /** Plano guardado antes da primeira gravação: a retomada confere o que já entrou e entrega os efeitos que faltarem. */
 export interface IStructurePlan {
+    /** Marca as gravações deste plano nos próprios documentos (`parked` e `structurePlans`). */
+    id: string
     at: Date
     tasks: { id: string; code: string; epicId: string | null; links: IStructureLink[]; auditId: string }[]
     steps: IStructureStep[]
-    /** Todas as gravações entraram; faltam só os efeitos (GitHub, auditoria, eventos). */
-    written: boolean
+    /** `ready`: as gravações podem ter começado. `written`: todas entraram; faltam só os efeitos (GitHub, auditoria, eventos). */
+    stage: "planned" | "ready" | "written"
 }
 
 export interface IEpicOperation {

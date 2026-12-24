@@ -180,9 +180,16 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
   mudou, responde 409 `EPIC_STRUCTURE_CHANGED`: o rascunho continua, sobre a versão atual, e pede conferência.
 - As ligações e as tarefas que já existem entram numa só passagem pela trava, conferidas contra o resultado final, com as
   inclusões antes das remoções. As auditorias de exceção pendentes das que saem são entregues antes: se falharem, nada é gravado.
-- O **plano** (`structure` em `epic_operations`) é guardado antes da primeira gravação. A retomada só continua se as tarefas dele
-  estiverem como a própria operação as deixou; se alguém mexeu, entrega os efeitos (GitHub, auditoria, eventos) do que já entrou
-  e responde `EPIC_STRUCTURE_CHANGED`. Uma dependência recriada ou com outra exceção muda a `revision`.
+- Cada **remoção** leva a versão da dependência que a pessoa viu (`version` da aresta, `linkVersion`: id e decisão de exceção),
+  conferida na trava, inclusive nas tarefas que entram no épico, que a `revision` não cobre. Recriada ou com outra exceção, nada
+  da edição é gravado; no rascunho, a remoção fica sem efeito e a pessoa é avisada.
+- O **plano** (`structure` em `epic_operations`) é guardado antes da primeira gravação. Cada gravação deixa a prova no próprio
+  documento, de forma atômica: `parked` em `task_dependencies` (a dependência que ainda vai entrar ou já saiu, fora de uso) e
+  `structurePlans` em `dev_tasks` (vínculo). As provas somem quando a edição termina. Leitura de todas as dependências filtra
+  `parked: null`.
+- A **retomada** só continua se as tarefas do plano estiverem como a própria operação as deixou; se alguém mexeu, entrega os
+  efeitos (GitHub, auditoria, eventos) só do que ela comprovadamente gravou e responde `EPIC_STRUCTURE_CHANGED`. Uma dependência
+  que sumiu por outra edição nunca é atribuída a ela.
 - A **tarefa nova** nasce antes das ligações, já bloqueada. Se ela só couber depois de uma remoção da mesma edição
   (`afterLinks`), nasce depois; outra tarefa não pode esperar por ela nessa edição, e o pedido é recusado antes de gravar.
 - **Transferência**: cada tarefa vinculada leva a origem confirmada (`fromEpicId`, `null` = avulsa; em `/children`, `origins`).

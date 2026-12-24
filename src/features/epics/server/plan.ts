@@ -67,7 +67,7 @@ export async function checkEpicPlan(rootNode: string, rootLabel: string, plan: E
         const taskId = taskByIssue.get(issueRefKey(ref))
         return taskId ? taskKey(taskId) : issueRefKey(ref)
     }
-    const removed = changes.flatMap((change) => change.removed.map((blocker): DependencyEdge => ({ blocked: taskKey(change.taskId), blocker })))
+    const removed = changes.flatMap((change) => change.removed.map(({ blocker }): DependencyEdge => ({ blocked: taskKey(change.taskId), blocker })))
     const wanted = [
         ...plan.dependencies.map((item): DependencyEdge => ({ blocked: nodes.get(item.blocked)!, blocker: blockerNode(item.blocker) })),
         ...changes.flatMap((change) => change.added.map((blocker): DependencyEdge => ({ blocked: taskKey(change.taskId), blocker: blockerNode(blocker) }))),

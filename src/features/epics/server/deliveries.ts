@@ -220,7 +220,7 @@ export function refreshEpicDeliveriesLater(epicId: string): void {
 
 /** O que a rotina confere: épicos ativos e as bloqueadoras das demais tarefas, só o que falta comprovar. */
 export async function pendingDeliveryKeys(): Promise<string[]> {
-    const [epics, dependencies] = await Promise.all([Epic.find({ status: "active" }).select({ taskId: 1 }).lean(), TaskDependency.find({}).select({ taskId: 1, blockerKey: 1 }).lean()])
+    const [epics, dependencies] = await Promise.all([Epic.find({ status: "active" }).select({ taskId: 1 }).lean(), TaskDependency.find({ parked: null }).select({ taskId: 1, blockerKey: 1 }).lean()])
     const open = new Set((await DevTask.find({ _id: { $in: [...new Set(dependencies.map((item) => item.taskId))] }, archived: { $ne: true } }).select({ _id: 1 }).lean()).map((task) => String(task._id)))
     const fromEpics = await epicDeliveryKeys(epics.map((epic) => epic.taskId))
     const fromTasks = await unprovenKeys(dependencies.filter((item) => open.has(item.taskId)).map((item) => item.blockerKey))

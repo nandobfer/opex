@@ -26,7 +26,7 @@ import { childItem, ROOT_ITEM } from "./open-operations"
 import { checkEpicPlan, childLabel } from "./plan"
 import { pushTaskRelations } from "./relation-sync"
 import { ensureEpicColumn } from "./service"
-import { applyStructure, assertStructureRevision } from "./structure"
+import { applyStructure, assertReviewed } from "./structure"
 import { applyTaskLinks } from "./task-links"
 
 /**
@@ -105,7 +105,7 @@ async function plan({ kind, input }: OperationInput, rootId: string): Promise<IE
     }
     const root = kind === "convert" ? await assertConvertible(input) : kind === "structure" ? (await loadActiveEpic(rootId)).root : null
     if (kind === "structure") {
-        await assertStructureRevision(rootId, input.revision)
+        await assertReviewed(rootId, input)
         await assertChildCapacity(rootId, input.children.length)
     }
     const title = kind === "structure" ? "Conferência da estrutura" : root ? `${root.code} · ${root.title}` : (input as CreateEpicInput).title
@@ -272,10 +272,10 @@ async function execute(doc: IEpicOperation): Promise<void> {
     try {
         // Retomada: antes de criar o que falta, a estrutura ainda precisa ser a revisada (fora o que a própria operação criou).
         if (operation.kind === "structure" && !doc.structure && progress.find(ROOT_ITEM).status === "done" && progress.items.some((item) => item.status !== "done")) {
-            await assertStructureRevision(rootId, operation.input.revision, createdIds(operation.input, progress))
+            await assertReviewed(rootId, operation.input, createdIds(operation.input, progress))
         }
         const rootReady = await runItem(progress, ROOT_ITEM, async (_, previousStart) => {
-            if (operation.kind === "structure") return assertStructureRevision(rootId, operation.input.revision)
+            if (operation.kind === "structure") return assertReviewed(rootId, operation.input)
             if (operation.kind === "create") await createRoot(operation.input, rootId, previousStart, actorId)
             else await convertRoot(operation.input, actorId)
             const root = await DevTask.findById(rootId).select({ code: 1, title: 1 }).lean()

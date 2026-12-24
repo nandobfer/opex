@@ -104,6 +104,8 @@ export interface GraphEdgeDto {
     reason: DependencyReason | null
     message: string | null
     exception: { reason: string; by: string; at: string } | null
+    /** Identidade da dependência gravada (`linkVersion`); `null` = filiação ou ligação ainda não salva. */
+    version: string | null
     sync: RelationSyncState
     syncError: string | null
 }

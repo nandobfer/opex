@@ -1,6 +1,6 @@
 import type { WorkbenchStage } from "@/features/agentic/constants"
 import { epicProgress } from "../progress"
-import { taskKey } from "../keys"
+import { linkVersion, taskKey } from "../keys"
 import { hasActiveWorkbench } from "./delivery-state"
 import { projectEdges, type DependencyLink } from "./project"
 import type { EpicGraphDto, GraphNodeDto, GraphWorkbenchDto } from "./types"
@@ -60,7 +60,7 @@ export const sampleWorkbench = (stage: WorkbenchStage, change: Partial<GraphWork
     ...change,
 })
 
-export const sampleLink = (source: string, target: string, change: Partial<DependencyLink> = {}): DependencyLink => ({ source, target, satisfied: false, via: null, reason: "no_pr", message: "Nenhum PR mergeado encontrado", exception: null, sync: "synced", syncError: null, ...change })
+export const sampleLink = (source: string, target: string, change: Partial<DependencyLink> = {}): DependencyLink => ({ source, target, satisfied: false, via: null, reason: "no_pr", message: "Nenhum PR mergeado encontrado", exception: null, version: linkVersion("0".repeat(24), null), sync: "synced", syncError: null, ...change })
 
 /** `count` entregas em camadas de cinco; `links` acrescenta dependências até esse total. */
 export function sampleGraph(count: number, links = 0): EpicGraphDto {

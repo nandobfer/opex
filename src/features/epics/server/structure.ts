@@ -7,8 +7,8 @@ import { TaskDependency, type IStructureLink, type IStructurePlan, type IStructu
 import { publishTasksUpdated, TASK_AUDIT_ENTITY } from "@/features/tasks/server/service"
 import { EPIC_ERROR, TASK_MAX_BLOCKERS } from "../constants"
 import type { DependencyEdge } from "../dependency-graph"
-import { parseBlockerKey, taskKey } from "../keys"
-import { assertChildCapacity, assertOrigins, epicLabel, loadActiveEpic, nextChildOrder, writeMembership } from "./children"
+import { deletedKey, linkVersion, parseBlockerKey, taskKey } from "../keys"
+import { assertChildCapacity, assertOrigins, epicLabel, loadActiveEpic, nextChildOrder } from "./children"
 import { refreshDeliveriesLater, refreshEpicDeliveriesLater } from "./deliveries"
 import { deliverExceptionAudits, diffBlockers, recordAuditOnce, resolveBlockers, type ResolvedBlocker } from "./dependencies"
 import { publishDependenciesUpdated, publishEpicUpdated, wakeQueues } from "./events"
@@ -20,7 +20,7 @@ import { pushRelationsLater, wantRelations, type RelationWish } from "./relation
 
 type RevisionLink = Pick<IStructureLink, "id" | "blockerKey" | "exceptionAt">
 
-const linkToken = (link: RevisionLink) => `${link.blockerKey}@${link.id}@${link.exceptionAt ?? ""}`
+const linkToken = (link: RevisionLink) => `${link.blockerKey}@${linkVersion(link.id, link.exceptionAt)}`
 const linksToken = (links: readonly RevisionLink[]) => links.map(linkToken).sort().join(",")
 
 /**
@@ -45,18 +45,28 @@ const toLink = (item: StoredDependency): IStructureLink => ({ id: item.id, block
 
 const structureChanged = () => new DomainError(409, "A estrutura do épico mudou enquanto você editava. Reveja o rascunho sobre a versão atual.", EPIC_ERROR.structureChanged)
 
-/** Recusa a edição feita sobre uma estrutura que já mudou. `created`: tarefas criadas pela própria operação. */
-export async function assertStructureRevision(epicId: string, revision: string, created: readonly string[] = []): Promise<void> {
+/**
+ * Recusa a edição feita sobre uma estrutura que já mudou. A revisão cobre as filhas; cada dependência a remover é conferida
+ * também por si, porque a tarefa que entra no épico ainda não faz parte dela. `created`: tarefas criadas pela própria operação.
+ */
+export async function assertReviewed(epicId: string, { revision, changes }: { revision: string; changes: readonly DependencyChange[] }, created: readonly string[] = []): Promise<void> {
     const own = new Set(created)
     const childIds = (await DevTask.find({ epicId }).select({ _id: 1 }).lean()).map((task) => String(task._id)).filter((id) => !own.has(id))
     if (structureRevision(childIds, await dependenciesOf(childIds)) !== revision) throw structureChanged()
+    const removing = changes.filter((change) => change.removed.length)
+    const links = await dependenciesOf(removing.map((change) => change.taskId))
+    for (const { taskId, removed } of removing) {
+        const current = new Set((links.get(taskId) ?? []).map((item) => linkToken(toLink(item))))
+        if (removed.some(({ blocker, version }) => !current.has(`${blocker}@${version}`))) throw structureChanged()
+    }
 }
 
 /** Diferença pedida para uma tarefa do épico (e não a lista inteira): o que outra pessoa mudou nela é preservado. */
 export interface DependencyChange {
     taskId: string
     added: readonly string[]
-    removed: readonly string[]
+    /** Com a versão que a pessoa viu (`linkVersion`). */
+    removed: readonly { blocker: string; version: string }[]
 }
 
 export interface StructureRequest {
@@ -71,7 +81,7 @@ export interface StructureRequest {
 /** Confere o resultado final (na trava) e monta as gravações, sem gravar nada. */
 async function planStructure(epicId: string, { revision, created, changes, joining }: StructureRequest, resolved: ReadonlyMap<string, ResolvedBlocker>): Promise<IStructurePlan> {
     await loadActiveEpic(epicId)
-    await assertStructureRevision(epicId, revision, created)
+    await assertReviewed(epicId, { revision, changes: [...changes, ...joining] }, created)
     const ids = [...changes, ...joining].map((item) => item.taskId)
     const tasks = new Map((await DevTask.find({ _id: { $in: ids } }).select({ code: 1, kind: 1, epicId: 1 }).lean()).map((task) => [String(task._id), task]))
     if (changes.some((change) => tasks.get(change.taskId)?.epicId !== epicId)) throw new DomainError(409, "Uma das tarefas não faz mais parte deste épico", EPIC_ERROR.childInvalid)
@@ -87,7 +97,7 @@ async function planStructure(epicId: string, { revision, created, changes, joini
     const diffs = [...changes, ...joining].map((change) => {
         const task = tasks.get(change.taskId)!
         const before = current.get(change.taskId) ?? []
-        const gone = new Set(change.removed)
+        const gone = new Set(change.removed.map((item) => item.blocker))
         const next = [...before.filter((item) => !gone.has(item.blockerKey)), ...change.added.map((key) => resolved.get(key)!)]
         const diff = diffBlockers(change.taskId, before, [...new Map(next.map((item) => [item.blockerKey, item])).values()])
         if (before.length + diff.added.length - diff.removed.length > TASK_MAX_BLOCKERS) throw new DomainError(400, `${task.code}: no máximo ${TASK_MAX_BLOCKERS} dependências por tarefa`, EPIC_ERROR.dependencyInvalid)
@@ -99,8 +109,9 @@ async function planStructure(epicId: string, { revision, created, changes, joini
     const first = joining.length ? await nextChildOrder(epicId) : 0
     const only = ({ blockerKey, blockerTaskId, blockerIssue, blockerLabel }: ResolvedBlocker): ResolvedBlocker => ({ blockerKey, blockerTaskId, blockerIssue, blockerLabel })
     return {
+        id: new Types.ObjectId().toHexString(),
         at: new Date(),
-        written: false,
+        stage: "planned",
         tasks: diffs.map(({ id, task, before }) => ({ id, code: task.code, epicId: task.epicId ?? null, links: before.map(toLink), auditId: new Types.ObjectId().toHexString() })),
         // Inclusões, filiação e só então remoções: no meio do caminho há bloqueios a mais, nunca uma tarefa liberada antes da hora.
         steps: [
@@ -111,30 +122,67 @@ async function planStructure(epicId: string, { revision, created, changes, joini
     }
 }
 
-async function write(epicId: string, steps: readonly IStructureStep[]): Promise<void> {
+/** Aponta para o próprio registro: valores válidos que não são de tarefa nenhuma. */
+const parkedAs = (dependencyId: string, planId: string) => ({ taskId: dependencyId, blockerKey: deletedKey(dependencyId), blockerTaskId: null, parked: planId })
+
+/** Deixa prontas, fora de uso, as dependências que vão entrar. Repetir não duplica: nenhuma gravação do plano começou ainda. */
+async function park(plan: IStructurePlan): Promise<void> {
+    const added = plan.steps.flatMap((step) => (step.type === "add" ? [step] : []))
+    await TaskDependency.deleteMany({ parked: plan.id })
+    if (added.length) await TaskDependency.insertMany(added.map((step) => ({ _id: step.dependencyId, ...parkedAs(step.dependencyId, plan.id), blockerIssue: null, blockerLabel: step.blocker.blockerLabel, exception: null })))
+}
+
+/**
+ * Cada passo é uma gravação atômica que deixa a prova no próprio documento (a coleção não usa transação): a dependência que
+ * entra deixa de estar em `parked`, a que sai passa a estar e a filiação leva o id do plano. Não achar o registro nunca vale
+ * como prova, porque outra edição pode tê-lo removido.
+ */
+async function writeStep(epicId: string, planId: string, step: IStructureStep): Promise<{ matchedCount: number }> {
+    // Sem mexer no `updatedAt`, como em `writeMembership`.
+    if (step.type === "join") return await DevTask.updateOne({ _id: step.taskId, epicId: step.from }, { $set: { epicId, epicOrder: step.order }, $addToSet: { structurePlans: planId } }, { timestamps: false })
+    if (step.type === "add") return await TaskDependency.updateOne({ _id: step.dependencyId, parked: planId }, { $set: { taskId: step.taskId, ...step.blocker, parked: null } })
+    return await TaskDependency.updateOne({ _id: step.dependencyId, taskId: step.taskId, blockerKey: step.blocker.blockerKey }, { $set: parkedAs(step.dependencyId, planId) })
+}
+
+async function write(epicId: string, plan: IStructurePlan, steps: readonly IStructureStep[]): Promise<void> {
     for (const step of steps) {
-        if (step.type === "add") await TaskDependency.insertMany([{ _id: step.dependencyId, taskId: step.taskId, ...step.blocker, exception: null }])
-        else if (step.type === "join") await writeMembership(step.taskId, epicId, step.order)
-        else await TaskDependency.deleteOne({ _id: step.dependencyId })
+        const { matchedCount } = await writeStep(epicId, plan.id, step)
+        if (!matchedCount) throw structureChanged()
     }
+}
+
+/** Efeitos entregues: as provas do plano já não servem. */
+async function clearProofs(plan: IStructurePlan): Promise<void> {
+    await TaskDependency.deleteMany({ parked: plan.id })
+    const joined = plan.steps.flatMap((step) => (step.type === "join" ? [step.taskId] : []))
+    if (joined.length) await DevTask.updateMany({ _id: { $in: joined } }, { $pull: { structurePlans: plan.id } }, { timestamps: false })
 }
 
 interface CurrentState {
     /** Épico de cada tarefa que ainda existe. */
     epicOf: Map<string, string | null>
     links: Map<string, StoredDependency[]>
+    /** Dependências deste plano fora de uso (ainda não entraram ou já saíram). */
+    parked: Set<string>
+    /** Tarefas que este plano vinculou, mesmo que alguém as tenha movido depois. */
+    joined: Set<string>
 }
 
 async function currentState(plan: IStructurePlan): Promise<CurrentState> {
     const ids = plan.tasks.map((task) => task.id)
-    const [tasks, links] = await Promise.all([DevTask.find({ _id: { $in: ids } }).select({ epicId: 1 }).lean(), dependenciesOf(ids)])
-    return { epicOf: new Map(tasks.map((task) => [String(task._id), task.epicId ?? null])), links }
+    const [tasks, links, parked] = await Promise.all([DevTask.find({ _id: { $in: ids } }).select({ epicId: 1, structurePlans: 1 }).lean(), dependenciesOf(ids), TaskDependency.find({ parked: plan.id }).select({ _id: 1 }).lean()])
+    return {
+        epicOf: new Map(tasks.map((task) => [String(task._id), task.epicId ?? null])),
+        links,
+        parked: new Set(parked.map((item) => String(item._id))),
+        joined: new Set(tasks.filter((task) => task.structurePlans?.includes(plan.id)).map((task) => String(task._id))),
+    }
 }
 
-/** Gravações do plano que já estão no banco (as desta operação, reconhecidas pelo id da dependência). */
-function appliedSteps(epicId: string, plan: IStructurePlan, state: CurrentState): IStructureStep[] {
-    const stored = new Set([...state.links.values()].flat().map((item) => item.id))
-    return plan.steps.filter((step) => (step.type === "join" ? state.epicOf.get(step.taskId) === epicId : stored.has(step.dependencyId) === (step.type === "add")))
+/** Gravações que esta operação fez de fato, pela prova que cada uma deixou. */
+function appliedSteps(plan: IStructurePlan, state: CurrentState): IStructureStep[] {
+    if (plan.stage === "planned") return []
+    return plan.steps.filter((step) => (step.type === "join" ? state.joined.has(step.taskId) : state.parked.has(step.dependencyId) === (step.type === "remove")))
 }
 
 /** Na retomada, o banco precisa estar exatamente como a própria operação o deixou, e o que falta ainda precisa ser válido. */
@@ -217,12 +265,12 @@ export async function applyStructure(epicId: string, request: StructureRequest, 
     const requested = saved ? [] : [...new Set([...request.changes, ...request.joining].flatMap((change) => change.added))]
     const resolved = new Map(await Promise.all(requested.map(async (key) => [key, (await resolveBlockers([key]))[0]!] as const)))
     const result = await withLinksLock(async () => {
-        if (saved?.written) return { plan: saved, applied: saved.steps, conflict: null }
+        if (saved?.stage === "written") return { plan: saved, applied: saved.steps, conflict: null }
         let plan = saved
         let applied: IStructureStep[] = []
         if (plan) {
             const state = await currentState(plan)
-            applied = appliedSteps(epicId, plan, state)
+            applied = appliedSteps(plan, state)
             try {
                 await assertResumable(epicId, plan, applied, state)
             } catch (error) {
@@ -236,12 +284,17 @@ export async function applyStructure(epicId: string, request: StructureRequest, 
             if (leaving.length) await deliverExceptionAudits(await TaskDependency.find({ _id: { $in: leaving } }).lean())
             await store(plan)
         }
-        await write(epicId, plan.steps.slice(applied.length))
-        await store({ ...plan, written: true })
+        if (plan.stage === "planned") {
+            await park(plan)
+            plan = { ...plan, stage: "ready" }
+            await store(plan)
+        }
+        await write(epicId, plan, plan.steps.slice(applied.length))
+        await store({ ...plan, stage: "written" })
         return { plan, applied: plan.steps, conflict: null }
     })
     await settle(epicId, result.plan, result.applied, actorId)
-    if (!result.conflict) return
-    await store(null)
-    throw result.conflict
+    if (result.conflict) await store(null)
+    await clearProofs(result.plan)
+    if (result.conflict) throw result.conflict
 }

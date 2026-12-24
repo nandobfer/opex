@@ -6,7 +6,7 @@ import { slotQueuePositions } from "@/features/agentic/server/slots"
 import { workbenchActivity, WORKBENCH_ACTIVITY_FIELDS } from "@/features/agentic/server/workbench-activity"
 import { projectEdges, type DependencyLink } from "../graph/project"
 import type { EpicGraphDto, GraphNodeDto, GraphWorkbenchDto } from "../graph/types"
-import { blockedByRelationKey, parseBlockerKey, taskKey } from "../keys"
+import { blockedByRelationKey, linkVersion, parseBlockerKey, taskKey } from "../keys"
 import { countsInProgress } from "../progress"
 import type { DependencyStateDto } from "../types"
 import { dependencyStatesFor, toTaskRef } from "./gate"
@@ -191,6 +191,7 @@ function linkOf(dependency: DependencyStateDto, sources: GraphSources): Dependen
         reason: dependency.reason,
         message: dependency.message,
         exception: dependency.exception,
+        version: linkVersion(dependency.id, dependency.exception?.at ?? null),
         sync: relationState(relation, hasIssues),
         syncError: relation?.error ?? null,
     }

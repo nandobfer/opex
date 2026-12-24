@@ -20,7 +20,8 @@ const linkSchema = { source: z.string().min(1), target: z.string().min(1) }
 export const draftOperationSchema = z.discriminatedUnion("type", [
     /** `outside`: pré-requisito que ainda não aparece no grafo (tarefa de fora do épico). */
     z.object({ type: z.literal("connect"), ...linkSchema, outside: z.object({ code: z.string(), title: z.string() }).nullable().default(null) }),
-    z.object({ type: z.literal("disconnect"), ...linkSchema }),
+    /** `version`: a dependência que a pessoa viu ao remover; recriada ou com outra decisão, a remoção deixa de valer. */
+    z.object({ type: z.literal("disconnect"), ...linkSchema, version: z.string().nullable().default(null) }),
     /** `after`: a tarefa nova nasce dependendo deste nó. */
     z.object({ type: z.literal("create"), id: z.string().regex(/^[\w-]{1,30}$/), title: z.string().min(1), projectId: z.string().nullable(), after: z.string().nullable() }),
     z.object({ type: z.literal("link"), taskId: z.string(), code: z.string(), title: z.string(), epicId: z.string().nullable(), after: z.string().nullable() }),
@@ -29,6 +30,7 @@ export const draftOperationSchema = z.discriminatedUnion("type", [
 export type DraftOperation = z.infer<typeof draftOperationSchema>
 
 export const connectOperation = (source: string, target: string, outside: { code: string; title: string } | null = null): DraftOperation => ({ type: "connect", source, target, outside })
+export const disconnectOperation = ({ source, target, version }: Pick<GraphEdgeDto, "source" | "target" | "version">): DraftOperation => ({ type: "disconnect", source, target, version })
 
 export const graphDraftSchema = z.object({
     /** Estrutura sobre a qual o rascunho foi revisado. */
@@ -99,7 +101,7 @@ const satisfiedBy = (node: GraphNodeDto | undefined) => Boolean(node && (node.de
 
 function newLink(source: GraphNodeDto | undefined, sourceKey: string, target: string): DependencyLink {
     const satisfied = satisfiedBy(source)
-    return { source: sourceKey, target, satisfied, via: satisfied ? (source?.task?.isEpic ? "epic" : "delivery") : null, reason: null, message: satisfied ? null : "Ainda não foi salva", exception: null, sync: "none", syncError: null }
+    return { source: sourceKey, target, satisfied, via: satisfied ? (source?.task?.isEpic ? "epic" : "delivery") : null, reason: null, message: satisfied ? null : "Ainda não foi salva", exception: null, version: null, sync: "none", syncError: null }
 }
 
 export function applyDraft(graph: EditableGraph, operations: readonly DraftOperation[]): DraftResult {
@@ -128,7 +130,9 @@ export function applyDraft(graph: EditableGraph, operations: readonly DraftOpera
         else if (operation.type === "disconnect") {
             const id = linkId(operation.source, operation.target)
             if (links.has(id) && !isEditableLink("code_dependency", nodes.get(operation.target))) skipped.push({ operation, reason: OUTSIDE_TARGET })
-            else if (!links.delete(id)) skipped.push({ operation, reason: "A dependência já não existe" })
+            else if (!links.has(id)) skipped.push({ operation, reason: "A dependência já não existe" })
+            else if (links.get(id)!.version !== operation.version) skipped.push({ operation, reason: "A dependência mudou depois que você a removeu: confira e remova de novo" })
+            else links.delete(id)
         } else if (operation.type === "create") {
             const key = draftNodeKey(operation.id)
             nodes.set(key, { ...newDelivery(key, "Nova", operation.title, nextOrder()), projectId: operation.projectId ?? graph.epic.projectId })
@@ -207,7 +211,7 @@ export function toSaveInput(graph: EditableGraph, draft: DraftResult, operations
     const added = [...after].filter(([id]) => !before.has(id)).map(([, edge]) => edge)
     const removed = [...before].filter(([id]) => !after.has(id)).map(([, edge]) => edge)
     const blocker = (source: string) => (joiningKeys.has(source) ? `item:${childKeyOf(source)}` : source)
-    const changes = new Map<string, { taskId: string; added: string[]; removed: string[] }>()
+    const changes = new Map<string, SaveStructureInput["changes"][number]>()
     const changeOf = (target: string) => {
         const taskId = target.slice("task:".length)
         const change = changes.get(taskId) ?? { taskId, added: [], removed: [] }
@@ -215,7 +219,7 @@ export function toSaveInput(graph: EditableGraph, draft: DraftResult, operations
         return change
     }
     for (const edge of added) if (!joiningKeys.has(edge.target)) changeOf(edge.target).added.push(blocker(edge.source))
-    for (const edge of removed) changeOf(edge.target).removed.push(edge.source)
+    for (const edge of removed) changeOf(edge.target).removed.push({ blocker: edge.source, version: edge.version ?? "" })
     // Origem que a pessoa viu ao escolher: o servidor recusa se a tarefa tiver mudado de épico depois.
     const origins = new Map(operations.flatMap((operation) => (operation.type === "link" ? [[taskKey(operation.taskId), operation.epicId] as const] : [])))
     const transfer = joining.some((node) => origins.get(node.key))
