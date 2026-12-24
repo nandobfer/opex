@@ -61,7 +61,7 @@ describe('gesto no gráfico', () => {
 })
 
 describe('intervalo do trecho', () => {
-  const point = (at: string, change: Partial<SeriesPointDto> = {}): SeriesPointDto => ({ at, until: new Date(Date.parse(at) + 3_600_000).toISOString(), count: 5, errors: 1, errorRate: 0.2, averageMs: 10, p95Ms: null, coverage: 'ok', ...change })
+  const point = (at: string, change: Partial<SeriesPointDto> = {}): SeriesPointDto => ({ at, until: new Date(Date.parse(at) + 3_600_000).toISOString(), count: 5, errors: 1, errorRate: 0.2, averageMs: 10, p95Ms: null, coverage: 'ok', beyondCut: false, ...change })
   const show = (points: SeriesPointDto[]) => {
     const onRange = vi.fn()
     render(<SeriesCharts points={points} resolution="hour" onRange={onRange} />)
@@ -84,6 +84,15 @@ describe('intervalo do trecho', () => {
     expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('ainda não tem medições'))
     charts.select!(0, 1)
     expect(onRange).toHaveBeenLastCalledWith('2026-12-22T17:00:00.000Z', at)
+  })
+
+  it('ponto que conta medições posteriores ao corte avisa em vez de abrir um intervalo que as omitiria', () => {
+    const onRange = show([point('2026-12-22T17:00:00.000Z'), point('2026-12-22T18:00:00.000Z', { until: '2026-12-22T18:15:00.000Z', beyondCut: true })])
+    for (const [first, last] of [[1, 1], [0, 1]] as const) charts.select!(first, last)
+    expect(onRange).not.toHaveBeenCalled()
+    expect(toast.info).toHaveBeenLastCalledWith(expect.stringContaining('gravação deste trecho está incompleta'))
+    charts.select!(0, 0)
+    expect(onRange).toHaveBeenCalledOnce()
   })
 
   it('erro desconhecido fica vazio, não zero', () => {

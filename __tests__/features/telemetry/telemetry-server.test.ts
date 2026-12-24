@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined) }))
 vi.mock('@/lib/db/models/Telemetry', async () => {
   const { memoryModel: create } = await import('../../helpers/memory-model')
-  Object.assign(mocks.models, { TelemetryRollup: create(), TelemetryFlush: create(), TelemetryRelease: create(), TelemetryCatalog: create(), TelemetryProject: create(), TelemetrySource: create() })
+  Object.assign(mocks.models, { TelemetryRollup: create(), TelemetryFlush: create(), TelemetryLoss: create(), TelemetryRelease: create(), TelemetryCatalog: create(), TelemetryProject: create(), TelemetrySource: create() })
   return mocks.models
 })
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ prometheusUrl: 'http://prometheus:9090' }) }))
@@ -51,6 +51,7 @@ import { getTelemetryDiagnostics } from '@/features/telemetry/server/diagnostics
 import { discoverTelemetry } from '@/features/telemetry/server/discovery'
 import { releaseRanges } from '@/features/telemetry/server/release-ranges'
 import { syncTelemetrySettings } from '@/features/telemetry/server/settings'
+import { forgetFlushes } from '@/features/telemetry/server/flushes'
 import { flushTelemetry, registerTelemetryRelease, releaseAge } from '@/features/telemetry/server/store'
 import { runTelemetryCycle } from '@/features/telemetry/server/boot'
 
@@ -78,6 +79,7 @@ const production = () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  forgetFlushes()
   for (const name of Object.keys(models) as (keyof typeof models)[]) memory(name).docs.length = 0
   telemetry.drain()
   telemetry.configure({ enabled: true, sampleRate: 1 })
@@ -210,6 +212,25 @@ describe('resumos por hora', () => {
     write.mockRestore()
     await flushTelemetry(at(20))
     expect(saved()).toEqual([['development', at(20)]])
+  })
+
+  it('um processo novo registra como perda o trecho desde o último corte, antes de avançar', async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 24, 14, minute))
+    const losses = () => memory('TelemetryLoss').docs.map(({ _id, from, to }) => [_id, from, to])
+    // Sem gravação anterior, não há trecho a proteger.
+    await flushTelemetry(at(10), at(9))
+    await flushTelemetry(at(15), at(9))
+    expect(losses()).toEqual([])
+    forgetFlushes()
+    const mark = vi.spyOn(models.TelemetryLoss, 'updateOne').mockRejectedValueOnce(new Error('sem banco'))
+    await expect(flushTelemetry(at(20), at(19))).rejects.toThrow('sem banco')
+    // Sem o registro da perda, o corte não avança.
+    expect(memory('TelemetryFlush').docs[0]).toMatchObject({ savedUntil: at(15) })
+    mark.mockRestore()
+    await flushTelemetry(at(21), at(19))
+    await flushTelemetry(at(22), at(19))
+    expect(losses()).toEqual([[`development|${at(15).toISOString()}`, at(15), at(19)]])
+    expect(memory('TelemetryFlush').docs[0]).toMatchObject({ savedUntil: at(22) })
   })
 
   it('se só o corte falhar, os contadores já gravados não voltam para a memória', async () => {

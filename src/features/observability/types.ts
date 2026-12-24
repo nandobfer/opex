@@ -156,6 +156,8 @@ export interface SeriesPointDto {
     at: string
     /** Fim do que o ponto mediu: na hora corrente, até onde a fonte foi lida. Igual a `at` = nada foi lido ainda. */
     until: string
+    /** O total já soma medições posteriores a `until`: nenhum intervalo traz só o que o ponto conta. */
+    beyondCut: boolean
     count: number
     /** `null` = o projeto não informa o resultado. */
     errors: number | null

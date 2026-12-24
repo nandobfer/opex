@@ -58,6 +58,13 @@ para a memória enquanto as ocorrências, gravadas à parte, já aparecem em Evi
 (`SDK_DELAY_MS`), o trecho vira lacuna e a cobertura das ações deixa de ser "Coleta completa" ou "Sem uso". Um ambiente sem esse
 registro usa a última gravação conhecida.
 
+- **Reinício**: o trecho entre o último corte e o início do processo novo fica em `telemetry_losses`, porque contadores na memória
+  podem ter se perdido. O corte volta a avançar, mas o trecho continua como lacuna, também em Evidências, e a cobertura das ações
+  nele é parcial (ou desconhecida, sem medições). Todo deploy deixa um trecho desses, em geral curto.
+- **Gravação parcial**: o agregado da hora não separa o que entrou depois do corte. O ponto que já soma algo assim vem com
+  `beyondCut: true` e coleta parcial, mesmo com menos de 1 min de atraso, e a tela avisa em vez de abrir um intervalo que omitiria
+  o que ele conta.
+
 ## Números
 
 - **Taxa de erro** = erros ÷ (concluídas + erros). Canceladas ficam à parte. A tela mostra sempre a base ("3 de 120").
@@ -155,7 +162,7 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
   detalhe. Clicar num ponto do gráfico, ou arrastar sobre ele, preenche o intervalo e mantém os outros filtros; escolher um período pronto o desfaz.
   Cada ponto da série traz `until`, o fim do que ele mediu, e o intervalo termina ali: nunca traz o que ainda não estava no
   gráfico. Na hora corrente, as chamadas HTTP vão até o último minuto inteiro lido do Prometheus, e as ações do
-  produto, até a última gravação confirmada (`savedUntil` de `telemetry_flushes`). Um ponto ainda sem medições avisa em vez de abrir um intervalo vazio.
+  produto, até a última gravação confirmada (`savedUntil` de `telemetry_flushes`). Um ponto ainda sem medições, ou com `beyondCut`, avisa em vez de abrir o intervalo.
   Os campos usam o fuso das medições, e não o do navegador. O gesto é o `onSelectRange` dos gráficos compartilhados
   (`src/components/metrics/charts/use-range-selection.tsx`).
 - **Detalhe da operação**: painel sobre a página (`?detalhe=`), com entrada própria no histórico; o Voltar do navegador o fecha.

@@ -4,6 +4,7 @@
  */
 export async function ensureObservabilityIndexes(): Promise<void> {
     const { ObservabilityDiff, ObservabilityEvidence, ObservabilityGrant, ObservabilityHour, ObservabilityOperation, ObservabilityRelease, OperationLink } = await import("@/lib/db/models/Observability")
+    const { TelemetryLoss } = await import("@/lib/db/models/Telemetry")
     await Promise.all([
         ObservabilityHour.createIndexes(),
         ObservabilityRelease.createIndexes(),
@@ -12,5 +13,6 @@ export async function ensureObservabilityIndexes(): Promise<void> {
         OperationLink.createIndexes(),
         ObservabilityEvidence.createIndexes(),
         ObservabilityGrant.createIndexes(),
+        TelemetryLoss.createIndexes(),
     ])
 }

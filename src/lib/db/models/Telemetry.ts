@@ -80,6 +80,29 @@ export interface ITelemetryFlush {
 
 const TelemetryFlushSchema = new Schema<ITelemetryFlush>({ _id: { type: String, required: true }, savedUntil: { type: Date, required: true } }, { collection: "telemetry_flushes", versionKey: false })
 
+/** Trecho em que um processo pode ter terminado com contadores na memória: da última gravação confirmada ao início do seguinte. */
+export interface ITelemetryLoss {
+    /** `ambiente|início`: repetir o registro do mesmo trecho não o duplica. */
+    _id: string
+    environment: TelemetryEnvironment
+    from: Date
+    to: Date
+    expiresAt: Date
+}
+
+const TelemetryLossSchema = new Schema<ITelemetryLoss>(
+    {
+        _id: { type: String, required: true },
+        environment: { type: String, required: true },
+        from: { type: Date, required: true },
+        to: { type: Date, required: true },
+        expiresAt: { type: Date, required: true },
+    },
+    { collection: "telemetry_losses", versionKey: false },
+)
+TelemetryLossSchema.index({ environment: 1, to: 1 })
+TelemetryLossSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+
 /** Versão executada num ambiente. */
 export interface ITelemetryRelease {
     /** `ambiente|build`. */
@@ -195,6 +218,7 @@ const TelemetrySourceSchema = new Schema<ITelemetrySource>(
 
 export const TelemetryRollup: Model<ITelemetryRollup> = (models.TelemetryRollup as Model<ITelemetryRollup>) || model<ITelemetryRollup>("TelemetryRollup", TelemetryRollupSchema)
 export const TelemetryFlush: Model<ITelemetryFlush> = (models.TelemetryFlush as Model<ITelemetryFlush>) || model<ITelemetryFlush>("TelemetryFlush", TelemetryFlushSchema)
+export const TelemetryLoss: Model<ITelemetryLoss> = (models.TelemetryLoss as Model<ITelemetryLoss>) || model<ITelemetryLoss>("TelemetryLoss", TelemetryLossSchema)
 export const TelemetryRelease: Model<ITelemetryRelease> = (models.TelemetryRelease as Model<ITelemetryRelease>) || model<ITelemetryRelease>("TelemetryRelease", TelemetryReleaseSchema)
 export const TelemetryCatalog: Model<ITelemetryCatalog> = (models.TelemetryCatalog as Model<ITelemetryCatalog>) || model<ITelemetryCatalog>("TelemetryCatalog", TelemetryCatalogSchema)
 export const TelemetryProject: Model<ITelemetryProject> = (models.TelemetryProject as Model<ITelemetryProject>) || model<ITelemetryProject>("TelemetryProject", TelemetryProjectSchema)

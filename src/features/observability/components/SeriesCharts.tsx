@@ -54,7 +54,8 @@ export function SeriesCharts({ points, resolution, onRange }: SeriesChartsProps)
         // O ponto termina onde a fonte dele foi lida: um fim adiante traria o que ainda não estava no gráfico.
         const to = points[last]?.until
         if (!from || !to) return
-        if (Date.parse(to) <= Date.parse(from)) toast.info("Este ponto ainda não tem medições. Escolha um anterior ou aguarde alguns minutos.")
+        if (points.slice(first, last + 1).some(({ beyondCut }) => beyondCut)) toast.info("A gravação deste trecho está incompleta: o intervalo não traria o mesmo que o gráfico conta. Escolha um ponto anterior ou aguarde a próxima gravação.")
+        else if (Date.parse(to) <= Date.parse(from)) toast.info("Este ponto ainda não tem medições. Escolha um anterior ou aguarde alguns minutos.")
         else onRange(from, to)
     }
     const missing = rows.filter(({ count }) => count === null).length

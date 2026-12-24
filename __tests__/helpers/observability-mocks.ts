@@ -18,7 +18,7 @@ vi.mock('@/lib/db/models/Observability', async (original) => {
 })
 vi.mock('@/lib/db/models/Telemetry', async () => {
   const { db } = await import('./observability')
-  return { TelemetryRollup: db.rollups, TelemetryFlush: db.flushes, TelemetryRelease: db.telemetryReleases }
+  return { TelemetryRollup: db.rollups, TelemetryFlush: db.flushes, TelemetryLoss: db.losses, TelemetryRelease: db.telemetryReleases }
 })
 vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (await import('./observability')).db.tasks }))
 vi.mock('@/lib/db/models/Epic', async () => ({ TaskDelivery: (await import('./observability')).db.deliveries }))

@@ -113,6 +113,7 @@ deploy podem faltar.
 |---|---|---|
 | `telemetry_rollups` | Contadores por hora por operação, resultado, erro e build; perdas do transporte | 400 dias em produção, 30 nos demais |
 | `telemetry_flushes` | `savedUntil`: até onde os contadores do ambiente estão gravados por inteiro | Sem expiração |
+| `telemetry_losses` | Trechos em que contadores podem ter se perdido com o fim de um processo (`from`, `to`) | 400 dias em produção, 30 nos demais |
 | `telemetry_releases` | Versões executadas por ambiente | Igual, a partir do último início |
 | `telemetry_catalog` | Operações que cada ambiente sabe medir | Sem expiração |
 | `telemetry_projects` | Última leitura do Prometheus e do Umami por projeto | Sem expiração |
@@ -124,6 +125,10 @@ tudo desde a última que deu certo.
 
 `savedUntil` avança a cada ciclo em que nada ficou por gravar, inclusive sem medições, e para enquanto houver falha. É um por
 ambiente: prévias simultâneas dividem o mesmo.
+
+Um processo novo começa com a memória vazia, e isso não prova que o anterior gravou tudo. Antes de avançar `savedUntil` pela
+primeira vez, ele registra em `telemetry_losses` o trecho entre o último corte e o próprio início (`server/flushes.ts`). Se esse
+registro falhar, o corte não avança.
 
 ## Tela Integrações › Telemetria (`/integracoes/telemetria`)
 

@@ -78,6 +78,7 @@ export const db = {
   grants: memoryModel(),
   rollups: rollupModel(),
   flushes: memoryModel(),
+  losses: memoryModel(),
   telemetryReleases: memoryModel(),
   tasks: memoryModel(),
   deliveries: memoryModel(),

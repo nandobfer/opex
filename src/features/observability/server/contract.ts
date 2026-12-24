@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { TELEMETRY_PROJECTS } from "@/features/telemetry/constants"
+import { savedUntil } from "@/features/telemetry/server/flushes"
 import { DomainError } from "@/lib/api/route"
 import { dbConnect } from "@/lib/db"
 import { ObservabilityEvidence, type IObservabilityEvidence } from "@/lib/db/models/Observability"
@@ -14,7 +15,7 @@ import type { ObservabilityReadInput } from "../schemas"
 import type { CompareDto, CompareSideDto, CoverageDto, EvidenceDto, GapDto, ObservabilityData, ObservabilityEnvelope, OperationRow, OverviewDto, SeriesDto } from "../types"
 import { listAssociations } from "./associations"
 import { readBehavior } from "./behavior"
-import { describeOperation, readMeasurements, type Measurements, type TimedRow } from "./history"
+import { describeOperation, readMeasurements, unsavedStretches, type Measurements, type TimedRow } from "./history"
 import { discoveryEnvironment, listProjects } from "./projects"
 import { ReleaseHistory } from "./releases"
 import { assertProject, hourlyWindow, previousWindow, resolveWindow, scopeRange, windowAllowed, type ObservabilityScope, type ReadWindow } from "./scope"
@@ -128,7 +129,12 @@ async function series(context: ReadContext): Promise<ReadResult<SeriesDto>> {
     const { measurements, selection, rows } = await measured(context, window)
     const current = rowsOf(rows)
     const grouped = buckets.map((): OperationRow[] => [])
-    for (const { at, row } of rows) grouped[bucketIndex(buckets, at)]?.push(row)
+    const beyondCut = new Set<string>()
+    for (const item of rows) {
+        const index = bucketIndex(buckets, item.at)
+        grouped[index]?.push(item.row)
+        if (item.beyondCut) beyondCut.add(`${index}|${item.row.layer}`)
+    }
     const segments = buckets.map((): CoverageSegment[] => [])
     for (const segment of measurements.segments) {
         const first = Math.max(0, bucketIndex(buckets, Math.max(segment.startAt, window.from)))
@@ -141,7 +147,7 @@ async function series(context: ReadContext): Promise<ReadResult<SeriesDto>> {
                 layer,
                 points: buckets.map(({ startAt, endAt }, index) => {
                     const stats = statsOf(ofLayer(grouped[index], layer))
-                    return { at: new Date(startAt).toISOString(), until: new Date(Math.max(startAt, Math.min(endAt, measurements.until[layer]))).toISOString(), count: stats.count, errors: stats.attempts === 0 && stats.unclassified > 0 ? null : stats.errors, errorRate: stats.errorRate, averageMs: stats.averageMs, p95Ms: stats.p95?.ms ?? null, coverage: coverageOf(segments[index].filter(({ unsaved }) => unsaved === undefined || unsaved === layer), startAt, endAt, stats.count).state }
+                    return { at: new Date(startAt).toISOString(), until: new Date(Math.max(startAt, Math.min(endAt, measurements.until[layer]))).toISOString(), beyondCut: measurements.until[layer] < endAt && beyondCut.has(`${index}|${layer}`), count: stats.count, errors: stats.attempts === 0 && stats.unclassified > 0 ? null : stats.errors, errorRate: stats.errorRate, averageMs: stats.averageMs, p95Ms: stats.p95?.ms ?? null, coverage: coverageOf(segments[index].filter(({ unsaved }) => unsaved === undefined || unsaved === layer), startAt, endAt, stats.count).state }
                 }),
             })),
         },
@@ -228,7 +234,8 @@ async function evidence(context: ReadContext): Promise<ReadResult<EvidenceDto>> 
     const empty = { items: [], total: 0, page, pageSize: PAGE_SIZE }
     const unknown: CoverageDto = { state: "unknown", ratio: null }
     if (project !== "opex") return { data: empty, rows: [], coverage: unknown, approximate: false, sources: [], gaps: [{ kind: "unsupported", message: "Este projeto ainda não grava ocorrências. Só o Opex tem esta lista." }] }
-    const [known, selection] = await Promise.all([knownOperations(project, environment), resolveSelection(project, input, history)])
+    // As ocorrências são gravadas à parte: num trecho sem gravação confirmada, elas aparecem aqui e podem faltar nos totais.
+    const [known, selection, unsaved] = await Promise.all([knownOperations(project, environment), resolveSelection(project, input, history), savedUntil(environment).then((confirmed) => unsavedStretches(environment, window, confirmed))])
     const filter = { project, environment, at: { $gte: new Date(window.from), $lt: new Date(window.to) }, ...(input.kind ? { kind: input.kind } : {}), ...selection.mongo(known) }
     const [items, count] = await Promise.all([
         ObservabilityEvidence.find(filter)
@@ -239,7 +246,7 @@ async function evidence(context: ReadContext): Promise<ReadResult<EvidenceDto>> 
             .lean<(IObservabilityEvidence & { _id: unknown })[]>(),
         ObservabilityEvidence.countDocuments(filter).maxTimeMS(READ_TIMEOUT_MS),
     ])
-    const gaps = [...selection.gaps]
+    const gaps = [...selection.gaps, ...unsaved.gaps]
     if (window.from < now - EVIDENCE_RETENTION_DAYS * DAY_MS) gaps.push({ kind: "expired", message: `As ocorrências ficam guardadas por ${EVIDENCE_RETENTION_DAYS} dias.` })
     return {
         data: {

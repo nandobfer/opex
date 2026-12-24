@@ -17,6 +17,8 @@ import { getObservabilityOptions } from '@/features/observability/server/options
 import type { ObservabilityScope } from '@/features/observability/server/scope'
 import { getTaskObservability } from '@/features/observability/server/task'
 import type { EvidenceDto, SeriesDto } from '@/features/observability/types'
+import { forgetFlushes } from '@/features/telemetry/server/flushes'
+import { flushTelemetry } from '@/features/telemetry/server/store'
 import { observabilityTools } from '@/features/opex-agent/server/tools/observability'
 import { flushEvidence, recordEvidence } from '@/lib/telemetry/evidence'
 import { telemetry } from '@/lib/telemetry/server'
@@ -229,11 +231,81 @@ describe('leitura', () => {
       expect(request).toMatchObject({ until: iso(at(20)), coverage: 'unused' })
     })
 
-    it('uma gravação parcial não avança o corte', async () => {
+    it('gravação parcial: o ponto conta o que veio depois do corte, então é parcial e não abre um intervalo que o omitiria', async () => {
       await seed()
-      addRollup(NOW, { operation: 'tasks.list.read', count: 3, buildId: 'b2', lastAt: at(19) })
+      // A falha das 14h18 entrou nos contadores; a gravação de outra operação, no mesmo lote, não.
+      addRollup(NOW, { operation: 'tasks.list.read', outcome: 'error', errorType: 'server', buildId: 'b2', lastAt: at(19) })
+      addRollup(NOW, { operation: 'tasks.list.open', count: 2, buildId: 'b2', lastAt: at(15) })
+      recordEvidence({ operation: 'tasks.list.read', durationMs: 90, errorType: 'server', ref: 'parcial0', at: at(18) })
+      await flushEvidence()
+      for (const doc of db.evidence.docs) doc.environment = 'production'
       confirmFlush(at(15))
-      expect((await lastPoint()).operation).toMatchObject({ until: iso(at(15)), count: 3 })
+      const last = async (operation: string) => {
+        const { data, gaps } = await ask('series', { period: '24h', operations: [operation] })
+        return { point: (data as SeriesDto).layers.find(({ layer }) => layer === 'operation')!.points.at(-1)!, gaps }
+      }
+      const { point, gaps } = await last('tasks.list.read')
+      expect(point).toMatchObject({ until: iso(at(15)), errors: 1, coverage: 'partial', beyondCut: true })
+      expect(gaps.map(({ message }) => message).join()).toContain('só têm gravação confirmada até')
+      // O intervalo até o corte omitiria a falha contada: por isso a tela não o abre.
+      expect(((await ask('evidence', { from: point.at, to: point.until })).data as EvidenceDto).total).toBe(0)
+      expect((await last('tasks.list.open')).point).toMatchObject({ until: iso(at(15)), count: 2, beyondCut: false })
+      // Gravado o resto, o ponto e o detalhe voltam a bater.
+      confirmFlush(at(20))
+      const saved = (await last('tasks.list.read')).point
+      expect(saved).toMatchObject({ until: iso(at(20)), errors: 1, beyondCut: false })
+      expect(((await ask('evidence', { from: saved.at, to: saved.until })).data as EvidenceDto).total).toBe(1)
+    })
+
+    it('gravação parcial recente é sinalizada mesmo com menos de 1 min de atraso', async () => {
+      await seed()
+      addRollup(NOW, { operation: 'tasks.list.read', buildId: 'b2', lastAt: at(20) - 5_000 })
+      confirmFlush(at(20) - 20_000)
+      expect(await lastPoint()).toMatchObject({ operation: { beyondCut: true, coverage: 'partial' }, gaps: [{ kind: 'coverage' }, { kind: 'coverage' }] })
+    })
+
+    it('contadores perdidos num reinício: o corte volta a avançar, mas o trecho continua sinalizado no gráfico e no detalhe', async () => {
+      const environment = 'development'
+      confirmFlush(null, environment)
+      telemetry.drain()
+      telemetry.configure({ enabled: true, sampleRate: 1 })
+      forgetFlushes()
+      try {
+        await flushTelemetry(new Date(at(15)), new Date(NOW))
+        telemetry.start('tasks.list.read').error('server')
+        await flushEvidence()
+        // O SDK usa o relógio real: a ocorrência passa para as 14h18 do cenário.
+        expect(db.evidence.docs).toHaveLength(1)
+        Object.assign(db.evidence.docs[0]!, { at: new Date(at(18)), hour: new Date(NOW) })
+        const write = vi.spyOn(db.rollups, 'bulkWrite').mockRejectedValueOnce(new Error('sem banco'))
+        await expect(flushTelemetry(new Date(at(18)), new Date(NOW))).rejects.toThrow('sem banco')
+        write.mockRestore()
+        // O processo termina com o contador na memória; o novo começa vazio.
+        expect(telemetry.drain().rollups).toHaveLength(1)
+        forgetFlushes()
+        await flushTelemetry(new Date(at(20)), new Date(at(20)))
+      } finally {
+        telemetry.configure({ enabled: false, sampleRate: 1 })
+      }
+      const { data, gaps } = await ask('series', { environment, period: '24h' }, at(20))
+      const point = (data as SeriesDto).layers[0]!.points.at(-1)!
+      expect(point).toMatchObject({ until: iso(at(20)), count: 0, coverage: 'unknown' })
+      const lost = expect.objectContaining({ message: 'As ações do produto podem faltar nos números de 24/12, 09:15 a 24/12, 09:20: o processo reiniciou sem confirmar a gravação.' })
+      expect(gaps).toContainEqual(lost)
+      const detail = await ask('evidence', { environment, from: point.at, to: point.until })
+      expect((detail.data as EvidenceDto).total).toBe(1)
+      expect(detail.gaps).toContainEqual(lost)
+      expect((await ask('evidence', { environment, from: iso(NOW), to: iso(at(15)) })).gaps).toEqual([])
+    })
+
+    it('com medições no ponto, a perda deixa a coleta parcial; as outras horas não mudam', async () => {
+      await seed()
+      confirmFlush(at(20))
+      db.losses.docs.push({ _id: 'perda', environment: 'production', from: new Date(NOW - 30 * MINUTE), to: new Date(NOW - 20 * MINUTE) })
+      addRollup(NOW - HOUR, { operation: 'tasks.list.read', count: 3, buildId: 'b2' })
+      addRollup(NOW, { operation: 'tasks.list.read', count: 3, buildId: 'b2' })
+      const { data } = await ask('series', { period: '24h' })
+      expect((data as SeriesDto).layers.find(({ layer }) => layer === 'operation')!.points.slice(-2).map(({ coverage }) => coverage)).toEqual(['partial', 'ok'])
     })
 
     it('com a gravação em dia, nada é sinalizado, mesmo sem uso; um período anterior à falha também não', async () => {

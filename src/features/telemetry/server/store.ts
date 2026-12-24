@@ -2,19 +2,17 @@ import type { AnyBulkWriteOperation } from "mongoose"
 import type { TelemetryEnvironment, TelemetryReleaseRef } from "@nandobfer/integracoes/telemetria"
 import type { TelemetryDrain, TelemetryRollup as Rollup, TelemetryTransport } from "@nandobfer/integracoes/telemetria/server"
 import { dbConnect } from "@/lib/db"
-import { TelemetryCatalog, TelemetryFlush, TelemetryRelease, TelemetryRollup, type ITelemetryRelease, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
+import { TelemetryCatalog, TelemetryRelease, TelemetryRollup, type ITelemetryRelease, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
 import { currentRelease } from "@/lib/telemetry/release"
 import { telemetry } from "@/lib/telemetry/server"
 import { TELEMETRY_CATALOG } from "../catalog"
 import { TELEMETRY_UPDATED_EVENT } from "../constants"
+import { confirmFlush, expiresAt, readPreviousFlush } from "./flushes"
 import { releaseRanges } from "./release-ranges"
 
-const DAY_MS = 86_400_000
 const MAX_STARTS = 200
-
-const expiresAt = (environment: TelemetryEnvironment, from: number) => new Date(from + (environment === "production" ? 400 : 30) * DAY_MS)
 
 function operationWrite(environment: TelemetryEnvironment, now: Date, rollup: Rollup): AnyBulkWriteOperation<ITelemetryRollup> {
     const { version, buildId } = rollup.release
@@ -59,21 +57,22 @@ function unsavedPart(drain: TelemetryDrain, error: unknown): TelemetryDrain {
 
 /**
  * Grava os contadores acumulados na memória. Na falha, eles voltam para a próxima gravação e `savedUntil` não avança. Sem nada
- * a gravar, ele avança: não houve medição desde a gravação anterior.
+ * a gravar, ele avança: este processo (no ar desde `startedAt`) não mediu nada desde a gravação anterior.
  */
-export async function flushTelemetry(now = new Date()): Promise<void> {
+export async function flushTelemetry(now = new Date(), startedAt = new Date(performance.timeOrigin)): Promise<void> {
     const drain = telemetry.drain()
     const pending = drain.rollups.length + drain.transport.length > 0
     const environment = telemetryEnvironment()
     try {
         await dbConnect()
+        await readPreviousFlush(environment)
         if (pending) await TelemetryRollup.bulkWrite([...drain.rollups.map((item) => operationWrite(environment, now, item)), ...drain.transport.map((item) => transportWrite(environment, now, item))], { ordered: false })
     } catch (error) {
         telemetry.restore(unsavedPart(drain, error))
         throw error
     }
     // Fora do `try`: os contadores já entraram, e devolvê-los contaria duas vezes.
-    await TelemetryFlush.updateOne({ _id: environment }, { $max: { savedUntil: now } }, { upsert: true })
+    await confirmFlush(environment, now, startedAt)
     if (pending) await publishAppEvent(TELEMETRY_UPDATED_EVENT, { environment })
 }
 
