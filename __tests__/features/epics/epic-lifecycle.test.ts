@@ -1070,6 +1070,45 @@ describe('edição estrutural do grafo', () => {
     expect(parked()).toEqual([])
   })
 
+  it.each([
+    ['antes de apagar as dependências', () => vi.spyOn(model(TaskDependency), 'deleteMany')],
+    ['antes de soltar as tarefas vinculadas', () => vi.spyOn(mocks.models.task!, 'updateMany')],
+  ])('conflito com queda %s: a retomada só termina a limpeza', async (_, spyCleanup) => {
+    const { epicId, a, b, c } = await setup()
+    const x = await seedTask('OPE-9')
+    await applyTaskLinks(c, { blockers: [`task:${b}`] }, ACTOR)
+    const update = model(TaskDependency).updateOne
+    let removals = 0
+    // A primeira remoção entra; o processo cai na segunda.
+    const crash = vi.spyOn(model(TaskDependency), 'updateOne').mockImplementation(async (...args) => {
+      if ((args[1] as { $set?: { parked?: string | null } }).$set?.parked && ++removals === 2) throw new Error('queda')
+      return update(...args)
+    })
+    await save(epicId, { children: [{ kind: 'task', key: 'x', taskId: x, fromEpicId: null }], changes: [{ taskId: b, added: [], removed: [seen(b, a)] }, { taskId: c, added: [], removed: [seen(c, b)] }] })
+    crash.mockRestore()
+    expect([parked().length, byCode('OPE-9').structurePlans?.length]).toEqual([1, 1])
+    await recreate(c, b)
+
+    const cleanup = spyCleanup().mockRejectedValueOnce(new Error('queda na limpeza'))
+    expect((await resumeOperation('op-grafo-1', { wait: true })).status).toBe('failed')
+    cleanup.mockRestore()
+    expect(byCode('OPE-9').structurePlans).toHaveLength(1)
+    expect(model(EpicOperation).docs.find((doc) => doc.key === 'op-grafo-1')?.structure).toMatchObject({ stage: 'conflict' })
+    await settle()
+
+    mocks.strictAudit.mockClear()
+    const github = vi.spyOn(model(TaskRelationSync), 'updateOne')
+    const resumed = await resumeOperation('op-grafo-1', { wait: true })
+    expect(resumed.items.find((item) => item.key === 'links')?.error).toContain('mudou enquanto você editava')
+    expect([parked(), byCode('OPE-9').structurePlans]).toEqual([[], []])
+    expect(model(EpicOperation).docs.find((doc) => doc.key === 'op-grafo-1')?.structure).toBeNull()
+    // Nada do lote é entregue de novo nem retomado.
+    expect(mocks.strictAudit).not.toHaveBeenCalled()
+    expect(github).not.toHaveBeenCalled()
+    github.mockRestore()
+    expect([byCode('OPE-9').epicId, blockersOf(b), blockersOf(c)]).toEqual([epicId, [], [`task:${b}`]])
+  })
+
   it('vínculo feito por outra pessoa depois da queda não é atribuído à operação', async () => {
     const { epicId } = await setup()
     const x = await seedTask('OPE-9')

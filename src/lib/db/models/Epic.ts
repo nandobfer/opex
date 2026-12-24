@@ -260,8 +260,11 @@ export interface IStructurePlan {
     at: Date
     tasks: { id: string; code: string; epicId: string | null; links: IStructureLink[]; auditId: string }[]
     steps: IStructureStep[]
-    /** `ready`: as gravações podem ter começado. `written`: todas entraram; faltam só os efeitos (GitHub, auditoria, eventos). */
-    stage: "planned" | "ready" | "written"
+    /**
+     * `ready`: as gravações podem ter começado. `written`: todas entraram; faltam só os efeitos (GitHub, auditoria, eventos).
+     * `conflict`: recusada, com os efeitos já entregues; falta só apagar as provas.
+     */
+    stage: "planned" | "ready" | "written" | "conflict"
 }
 
 export interface IEpicOperation {

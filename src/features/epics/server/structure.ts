@@ -258,10 +258,22 @@ async function settle(epicId: string, plan: IStructurePlan, applied: readonly IS
 }
 
 /**
+ * Fim de uma edição recusada. O plano só é solto depois da limpeza: sem o id dele, as provas ficariam sem quem as apagasse. Se
+ * parar no meio, a retomada repete só isto, sem ler as provas que restaram como passos do lote.
+ */
+async function refuse(plan: IStructurePlan, store: (plan: IStructurePlan | null) => Promise<void>, conflict: DomainError): Promise<never> {
+    if (plan.stage !== "conflict") await store({ ...plan, stage: "conflict" })
+    await clearProofs(plan)
+    await store(null)
+    throw conflict
+}
+
+/**
  * Aplica a edição numa só passagem pela trava. O plano é guardado (`store`) antes da primeira gravação; numa retomada (`saved`)
  * só continua se ninguém mexeu nas tarefas dele. Se alguém mexeu, entrega os efeitos do que entrou e recusa o resto.
  */
 export async function applyStructure(epicId: string, request: StructureRequest, actorId: string, saved: IStructurePlan | null, store: (plan: IStructurePlan | null) => Promise<void>): Promise<void> {
+    if (saved?.stage === "conflict") return await refuse(saved, store, structureChanged())
     const requested = saved ? [] : [...new Set([...request.changes, ...request.joining].flatMap((change) => change.added))]
     const resolved = new Map(await Promise.all(requested.map(async (key) => [key, (await resolveBlockers([key]))[0]!] as const)))
     const result = await withLinksLock(async () => {
@@ -294,7 +306,6 @@ export async function applyStructure(epicId: string, request: StructureRequest, 
         return { plan, applied: plan.steps, conflict: null }
     })
     await settle(epicId, result.plan, result.applied, actorId)
-    if (result.conflict) await store(null)
+    if (result.conflict) await refuse(result.plan, store, result.conflict)
     await clearProofs(result.plan)
-    if (result.conflict) throw result.conflict
 }
