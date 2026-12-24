@@ -2,9 +2,9 @@ import { TELEMETRY_BUCKETS } from "@nandobfer/integracoes/telemetria"
 import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
 import { ObservabilityHour, ObservabilityState, type IObservabilityHour, type IObservabilityRow, type IObservabilityState } from "@/lib/db/models/Observability"
 import { TelemetryRollup, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
-import { PANEL_FEATURE, READ_TIMEOUT_MS, type ObservabilityEnvironment } from "../constants"
+import { PANEL_FEATURE, READ_TIMEOUT_MS, SDK_DELAY_MS, type ObservabilityEnvironment } from "../constants"
 import type { CoverageSegment } from "../logic/coverage"
-import { PROJECT_METRICS, operationIdentity } from "../project-metrics"
+import { PROJECT_METRICS, operationIdentity, type MetricLayer } from "../project-metrics"
 import type { GapDto, OperationRow } from "../types"
 import { readLive } from "./live"
 import type { ReadWindow } from "./scope"
@@ -20,6 +20,8 @@ export interface Measurements {
     /** Operações do próprio painel, fora dos totais. */
     panel: TimedRow[]
     segments: CoverageSegment[]
+    /** Até onde as medições de cada camada foram lidas. O que aconteceu depois ainda não está nos números. */
+    until: Record<MetricLayer, number>
     /** Há contagens estimadas do Prometheus. */
     approximate: boolean
     prometheus: { state: "ok" | "partial" | "unavailable"; message: string | null } | null
@@ -59,11 +61,14 @@ function sdkRow(rollup: ITelemetryRollup): OperationRow {
 }
 
 /** Operações do SDK: só o MongoDB. O que o Prometheus tem delas serve de conferência na integração Telemetria. */
-async function readSdk(environment: ObservabilityEnvironment, { from, to }: ReadWindow): Promise<TimedRow[]> {
+async function readSdk(environment: ObservabilityEnvironment, { from, to }: ReadWindow): Promise<{ rows: TimedRow[]; savedAt: number }> {
     const rollups = await TelemetryRollup.find({ environment, kind: "operation", hour: { $gte: new Date(from), $lt: new Date(to) } })
         .maxTimeMS(READ_TIMEOUT_MS)
         .lean<ITelemetryRollup[]>()
-    return rollups.map((rollup) => ({ at: rollup.hour.getTime(), releaseId: rollup.buildId ?? null, row: sdkRow(rollup) }))
+    return {
+        rows: rollups.map((rollup) => ({ at: rollup.hour.getTime(), releaseId: rollup.buildId ?? null, row: sdkRow(rollup) })),
+        savedAt: rollups.reduce((last, { lastAt }) => Math.max(last, lastAt.getTime()), 0),
+    }
 }
 
 /**
@@ -71,12 +76,12 @@ async function readSdk(environment: ObservabilityEnvironment, { from, to }: Read
  * nunca vem das duas fontes, mesmo que a rotina avance durante a leitura.
  */
 export async function readMeasurements(project: string, environment: ObservabilityEnvironment, window: ReadWindow, now: number): Promise<Measurements> {
-    const result: Measurements = { rows: [], panel: [], segments: [], approximate: false, prometheus: null, gaps: [] }
+    const result: Measurements = { rows: [], panel: [], segments: [], until: { operation: window.to, request: window.to }, approximate: false, prometheus: null, gaps: [] }
     const production = environment === "production" && PROJECT_METRICS[project] !== undefined
     const state = production ? await ObservabilityState.findById(`${project}|production`).lean<IObservabilityState>() : null
     const until = state?.consolidatedUntil?.getTime() ?? null
     const [sdk, hours, live] = await Promise.all([
-        project === "opex" ? readSdk(environment, window) : [],
+        project === "opex" ? readSdk(environment, window) : null,
         production && until !== null
             ? ObservabilityHour.find({ project, environment, hour: { $gte: new Date(window.from), $lt: new Date(Math.min(window.to, until)) } })
                   .select({ segments: 1 })
@@ -85,7 +90,10 @@ export async function readMeasurements(project: string, environment: Observabili
             : [],
         production && window.to > (until ?? 0) ? readLive(project, until, now) : null,
     ])
-    for (const item of sdk) (item.row.feature === PANEL_FEATURE ? result.panel : result.rows).push(item)
+    if (live) for (const layer of ["operation", "request"] as const) result.until[layer] = Math.min(window.to, live.until)
+    // Cada gravação leva tudo o que foi medido até ela. Sem gravação recente, nada foi medido desde então.
+    if (sdk) result.until.operation = Math.min(window.to, Math.max(sdk.savedAt, now - SDK_DELAY_MS))
+    for (const item of sdk?.rows ?? []) (item.row.feature === PANEL_FEATURE ? result.panel : result.rows).push(item)
     if (!production) {
         result.segments.push({ startAt: window.from, endAt: window.to, ratio: null })
         return result

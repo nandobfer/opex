@@ -1,4 +1,5 @@
 import { calls } from '../../helpers/observability-mocks'
+import { TelemetrySourceError } from '@nandobfer/integracoes/telemetria/integration/server'
 import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST as MCP } from '@/app/api/observability/mcp/route'
@@ -15,6 +16,7 @@ import { clearLiveCache } from '@/features/observability/server/live'
 import { getObservabilityOptions } from '@/features/observability/server/options'
 import type { ObservabilityScope } from '@/features/observability/server/scope'
 import { getTaskObservability } from '@/features/observability/server/task'
+import type { EvidenceDto, SeriesDto } from '@/features/observability/types'
 import { observabilityTools } from '@/features/opex-agent/server/tools/observability'
 import { flushEvidence, recordEvidence } from '@/lib/telemetry/evidence'
 import { telemetry } from '@/lib/telemetry/server'
@@ -166,6 +168,39 @@ describe('leitura', () => {
     expect((await read({ query: 'evidence', ...interval })).data.items.map(({ ref }) => ref)).toEqual(['dentro00'])
   })
 
+  it('cada ponto da série diz até onde foi medido, e as ocorrências desse trecho não passam dele', async () => {
+    await seed()
+    const late = NOW + 20 * MINUTE + 45_000
+    const at = (seconds: number) => NOW + 20 * MINUTE + seconds * 1_000
+    addRollup(NOW, { operation: 'tasks.list.read', count: 3, buildId: 'b2', lastAt: at(30) })
+    prometheus.request(at(-60), { result: 'server', times: 2 })
+    prometheus.request(at(20), { result: 'server' })
+    for (const [seconds, ref] of [[-60, 'medida00'], [20, 'depois00']] as const) recordEvidence({ operation: 'api.tasks', durationMs: 90, errorType: 'server', status: 500, ref, at: at(seconds) })
+    await flushEvidence()
+    for (const doc of db.evidence.docs) doc.environment = 'production'
+    const ask = (query: 'series' | 'evidence', now: number, extra: object = {}) => runObservabilityRead({ query, project: 'opex', ...extra } as ObservabilityReadInput & { query: typeof query }, owner, now)
+    const points = async (now: number) => Object.fromEntries(((await ask('series', now, { period: '24h' })).data as SeriesDto).layers.map(({ layer, points: list }) => [layer, list]))
+    const { request, operation } = await points(late)
+    // O Prometheus é lido até o último minuto inteiro; o SDK, até a última gravação.
+    expect(request!.at(-1)).toMatchObject({ at: iso(NOW), until: iso(at(0)), errors: 2 })
+    expect(operation!.at(-1)).toMatchObject({ at: iso(NOW), until: iso(at(30)), count: 3 })
+    expect(request!.at(-2)).toMatchObject({ at: iso(NOW - HOUR), until: iso(NOW) })
+    const { at: from, until: to } = request!.at(-1)!
+    expect(((await ask('evidence', late, { from, to })).data as EvidenceDto).items.map(({ ref }) => ref)).toEqual(['medida00'])
+    // A leitura guardada do Prometheus continua com o corte de quando foi feita.
+    expect((await points(late + 20_000)).request!.at(-1)).toMatchObject({ until: iso(at(0)), errors: 2 })
+  })
+
+  it('sem nada lido ainda, o ponto termina onde começa', async () => {
+    await seed()
+    const last = async (now: number) => (await runObservabilityRead({ query: 'series', project: 'opex', period: '24h' }, owner, now)).data.layers.map(({ layer, points }) => [layer, points.at(-1)!.at, points.at(-1)!.until])
+    // Um trecho com menos de duas coletas não é consultado, e o SDK ainda pode ter medições por gravar.
+    expect(await last(NOW + 50_000)).toEqual([['operation', iso(NOW), iso(NOW)], ['request', iso(NOW), iso(NOW)]])
+    clearLiveCache()
+    prometheus.failure = new TelemetrySourceError('transport', 'O Prometheus não respondeu')
+    expect(await last(NOW + 20 * MINUTE)).toEqual([['operation', iso(NOW), iso(NOW + 19 * MINUTE)], ['request', iso(NOW), iso(NOW)]])
+  })
+
   it('entre períodos, o filtro de versão vale nos dois lados', async () => {
     await seed()
     const sides = async (releases?: string[]) => {
@@ -254,6 +289,64 @@ describe('vínculos', () => {
     const items = pages.flatMap((page) => page.items)
     expect(new Set(items.map(({ operation, task }) => `${operation}|${task.id}`)).size).toBe(62)
     expect(items.map(({ state }) => state)).toEqual([...Array(4).fill('hypothesis'), ...Array(55).fill('confirmed'), ...Array(3).fill('rejected')])
+  })
+
+  it('com muitos pares já decididos, só a página sai do banco', async () => {
+    // b2 trouxe 30 entregas e estreou 40 operações: 1.200 pares, metade já decidida.
+    const ids = Array.from({ length: 28 }, (_, index) => taskId(200 + index))
+    ids.forEach((id, index) => {
+      addTask(id, `OPE-${200 + index}`)
+      addDelivery(id, sha(3), 'nandobfer/opex', 200 + index)
+    })
+    await seed()
+    for (let index = 0; index < 38; index++) db.operations.docs.push({ _id: `opex|production|api.nova${index}`, project: 'opex', environment: 'production', operation: `api.nova${index}`, firstReleaseId: 'b2' })
+    const tasks = [T1, T2, ...ids]
+    const operations = db.operations.docs.filter(({ firstReleaseId }) => firstReleaseId === 'b2').map(({ operation }) => String(operation))
+    expect([tasks.length, operations.length]).toEqual([30, 40])
+    for (const operation of operations) for (const id of tasks.slice(0, 15)) db.links.docs.push({ _id: `opex|${operation}|${id}`, project: 'opex', operation, taskId: id, state: id === T1 ? 'rejected' : 'confirmed', origin: 'manual', validFrom: null, history: [] })
+    let loaded = 0
+    const count = <T extends unknown[]>(docs: T) => {
+      loaded += docs.length
+      return docs
+    }
+    const { find } = db.links
+    const { aggregate } = db.operations
+    db.links.find = (...args) => {
+      const chain = find(...args)
+      const lean = chain.lean
+      chain.lean = async () => count(await lean())
+      return chain
+    }
+    db.operations.aggregate = async (pipeline) => {
+      const result = await aggregate(pipeline)
+      count(result[0]!.items as unknown[])
+      return result
+    }
+    const seen: string[] = []
+    const states: string[] = []
+    for (let page = 1; page <= 24; page++) {
+      loaded = 0
+      const { items, total } = (await read({ query: 'associations', page })).data
+      expect([items.length, total]).toEqual([50, 1_200])
+      expect(loaded).toBeLessThanOrEqual(50)
+      seen.push(...items.map(({ operation, task }) => `${operation} ${task.id}`))
+      states.push(...items.map(({ state }) => state))
+    }
+    Object.assign(db.links, { find })
+    Object.assign(db.operations, { aggregate })
+    expect(new Set(seen).size).toBe(1_200)
+    expect(states).toEqual([...Array(600).fill('hypothesis'), ...Array(560).fill('confirmed'), ...Array(40).fill('rejected')])
+    expect(seen.slice(0, 600)).toEqual([...seen.slice(0, 600)].sort())
+    // O filtro não muda quantas entregas concorrem pela operação.
+    expect((await read({ query: 'associations', operations: ['api.nova0'], tasks: [ids[27]!] })).data).toMatchObject({ total: 1, items: [{ state: 'hypothesis', reason: expect.stringContaining('Outras 29 entregas') }] })
+  })
+
+  it('hipótese só nasce na versão que trouxe a entrega', async () => {
+    await seed()
+    // Estreias na b1 (a primeira conhecida) e antes dela não apontam entrega nenhuma.
+    for (const [operation, firstReleaseId] of [['api.antiga', 'b1'], ['api.anterior', null]] as const) db.operations.docs.push({ _id: operation, project: 'opex', environment: 'production', operation, firstReleaseId })
+    expect((await read({ query: 'associations', operations: ['api.antiga', 'api.anterior', 'tasks.list.read'] })).data).toMatchObject({ items: [], total: 0 })
+    expect((await read({ query: 'associations', operations: ['api.tasks'], releases: ['b1'] })).data.total).toBe(0)
   })
 
   it('operação dividida por duas entregas do épico conta uma vez', async () => {
@@ -404,6 +497,19 @@ describe('acesso', () => {
     const totals = await read({ query: 'operations', operations: ['tasks.list.read'] }, scope)
     expect(totals).toMatchObject({ window: { from: iso(NOW - HOUR) }, data: { items: [{ count: 4 }] } })
     expect(totals.gaps.map(({ message }) => message).join()).toContain('ficou de fora')
+  })
+
+  it('comparar um trecho sem hora cheia exige os dois lados dentro do acesso', async () => {
+    await seed()
+    const [from, to] = [NOW - 2 * HOUR, NOW - 2 * HOUR + 20 * MINUTE]
+    const compare = async (start: number, input: object = {}) => read({ query: 'compare', from: iso(from), to: iso(to), ...input }, (await scopeOfAuthorization(`Bearer ${(await issue({ from: iso(start) })).token}`))!)
+    await expect(compare(from)).rejects.toEqual(code('OUT_OF_SCOPE'))
+    await expect(compare(from - 19 * MINUTE)).rejects.toEqual(code('OUT_OF_SCOPE'))
+    expect(await compare(from - 20 * MINUTE)).toMatchObject({ gaps: [{ kind: 'no_full_hour' }], data: { a: { from: iso(from - 20 * MINUTE), to: iso(from) }, b: { from: iso(from), to: iso(to) }, totals: [], items: [] } })
+    // Entre versões, a que não esteve no ar no trecho também é recusada.
+    await expect(compare(from, { compareBy: 'release', a: 'b1', b: 'b2' })).rejects.toEqual(code('RELEASE_OUT_OF_RANGE'))
+    // As outras consultas não têm lado anterior.
+    expect((await read({ query: 'operations', from: iso(from), to: iso(to) }, (await scopeOfAuthorization(`Bearer ${(await issue({ from: iso(from) })).token}`))!)).gaps).toMatchObject([{ kind: 'no_full_hour' }])
   })
 
   it('a descoberta respeita o ambiente e o período da concessão', async () => {

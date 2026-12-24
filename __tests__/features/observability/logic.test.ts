@@ -6,14 +6,13 @@ import { formatErrors, formatMs, formatPercentile, formatPoints, formatRate, for
 import { bucketIndex, timeBuckets } from '@/features/observability/logic/buckets'
 import { compareOperations, compareStats, wilson } from '@/features/observability/logic/compare'
 import { coverageOf, stateOf } from '@/features/observability/logic/coverage'
-import { hypothesesOf, linkKey } from '@/features/observability/logic/hypotheses'
 import { groupByOperation, statsOf } from '@/features/observability/logic/merge'
 import { bucketsFromCumulative, percentile } from '@/features/observability/logic/percentiles'
 import { commitPair, releaseSpans, sameCommit, spansWithCommit, splitByRelease } from '@/features/observability/logic/releases'
 import { observabilityReadSchema } from '@/features/observability/schemas'
 import type { CoverageDto, OperationRow } from '@/features/observability/types'
 
-/** Regras puras da observabilidade (OPE-276): contagens, percentis, cobertura, versões, comparação e hipóteses. */
+/** Regras puras da observabilidade (OPE-276): contagens, percentis, cobertura, versões e comparação. */
 
 const LIMITS = [0.1, 0.5, 1]
 const row = (change: Partial<OperationRow> = {}): OperationRow => ({
@@ -193,20 +192,6 @@ describe('comparação', () => {
   it('operação de um lado só aparece, e o que piorou vem primeiro', () => {
     const rows = compareOperations([row({ count: 500, ok: 500 })], [row({ count: 500, ok: 400, errors: { server: 100 } }), row({ operation: 'api.nova', count: 9_000, ok: 9_000 })], full, full)
     expect(rows.map(({ operation, verdict, a }) => [operation, verdict, a.count])).toEqual([['api.tasks', 'worse', 500], ['api.nova', 'inconclusive', 0]])
-  })
-})
-
-describe('hipóteses', () => {
-  it('só nasce da versão que trouxe a entrega e conta as concorrentes', () => {
-    const brought = [{ taskId: 't1', releaseId: 'b' }, { taskId: 't2', releaseId: 'b' }, { taskId: 't3', releaseId: 'c' }]
-    expect(hypothesesOf([{ operation: 'x', releaseId: 'b' }, { operation: 'antiga', releaseId: null }], brought, new Set())).toEqual([
-      { operation: 'x', taskId: 't1', releaseId: 'b', candidates: 2 },
-      { operation: 'x', taskId: 't2', releaseId: 'b', candidates: 2 },
-    ])
-  })
-
-  it('par já decidido não volta', () => {
-    expect(hypothesesOf([{ operation: 'x', releaseId: 'b' }], [{ taskId: 't1', releaseId: 'b' }], new Set([linkKey('x', 't1')]))).toEqual([])
   })
 })
 

@@ -15,6 +15,8 @@ vi.mock('@/components/metrics/charts/BarsChart', () => ({
     return null
   },
 }))
+const toast = vi.hoisted(() => ({ info: vi.fn() }))
+vi.mock('sonner', () => ({ toast }))
 vi.mock('@/components/metrics/charts/TrendLineChart', () => ({ TrendLineChart: () => null }))
 
 import { useRangeSelection } from '@/components/metrics/charts/use-range-selection'
@@ -59,23 +61,33 @@ describe('gesto no gráfico', () => {
 })
 
 describe('intervalo do trecho', () => {
-  const point = (at: string, change: Partial<SeriesPointDto> = {}): SeriesPointDto => ({ at, count: 5, errors: 1, errorRate: 0.2, averageMs: 10, p95Ms: null, coverage: 'ok', ...change })
-  const show = (points: SeriesPointDto[], until: string) => {
+  const point = (at: string, change: Partial<SeriesPointDto> = {}): SeriesPointDto => ({ at, until: new Date(Date.parse(at) + 3_600_000).toISOString(), count: 5, errors: 1, errorRate: 0.2, averageMs: 10, p95Ms: null, coverage: 'ok', ...change })
+  const show = (points: SeriesPointDto[]) => {
     const onRange = vi.fn()
-    render(<SeriesCharts points={points} resolution="hour" until={until} onRange={onRange} />)
+    render(<SeriesCharts points={points} resolution="hour" onRange={onRange} />)
     return onRange
   }
 
-  it('vai do começo do primeiro ponto ao fim do último, que na hora corrente é até onde a leitura foi', () => {
-    const onRange = show([point('2026-12-22T16:00:00.000Z'), point('2026-12-22T17:00:00.000Z'), point('2026-12-22T18:00:00.000Z')], '2026-12-22T18:20:00.000Z')
+  it('vai do começo do primeiro ponto ao fim do último, que na hora corrente é até onde a fonte foi lida', () => {
+    const onRange = show([point('2026-12-22T16:00:00.000Z'), point('2026-12-22T17:00:00.000Z'), point('2026-12-22T18:00:00.000Z', { until: '2026-12-22T18:20:00.000Z' })])
     charts.select!(1, 1)
     expect(onRange).toHaveBeenLastCalledWith('2026-12-22T17:00:00.000Z', '2026-12-22T18:00:00.000Z')
     charts.select!(1, 2)
     expect(onRange).toHaveBeenLastCalledWith('2026-12-22T17:00:00.000Z', '2026-12-22T18:20:00.000Z')
   })
 
+  it('ponto ainda sem medições avisa em vez de abrir um intervalo vazio', () => {
+    const at = '2026-12-22T18:00:00.000Z'
+    const onRange = show([point('2026-12-22T17:00:00.000Z'), point(at, { until: at })])
+    charts.select!(1, 1)
+    expect(onRange).not.toHaveBeenCalled()
+    expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('ainda não tem medições'))
+    charts.select!(0, 1)
+    expect(onRange).toHaveBeenLastCalledWith('2026-12-22T17:00:00.000Z', at)
+  })
+
   it('erro desconhecido fica vazio, não zero', () => {
-    show([point('2026-12-22T16:00:00.000Z', { errors: null, errorRate: null })], '2026-12-22T17:00:00.000Z')
+    show([point('2026-12-22T16:00:00.000Z', { errors: null, errorRate: null })])
     expect(charts.rows[0]!.errors).toBeNull()
   })
 })

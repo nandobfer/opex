@@ -35,6 +35,9 @@ export const LIVE_MAX_HOURS = 48
 /** Um trecho menor que isto não tem duas coletas para calcular o aumento. */
 export const MIN_SEGMENT_MS = 2 * 60_000
 
+/** O SDK grava a cada 15 s: o que é mais antigo que isto já está no MongoDB. */
+export const SDK_DELAY_MS = 60_000
+
 export const MIN_SAMPLE_P50 = 20
 export const MIN_SAMPLE_P95 = 100
 export const MIN_SAMPLE_COMPARE = 30

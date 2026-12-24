@@ -69,7 +69,7 @@ function DetailBody({ project, operation, filters, onRange }: OperationDetailPro
             {({ items: [item] }, envelope) => (
                 <>
                     {item ? <StatsKpis stats={item} /> : lacksFullHour(envelope) ? <NoFullHour /> : <EmptyState icon={SearchX} title="Sem medições nestes filtros" description="A operação existe, mas não foi medida neste período, versão ou entrega." />}
-                    {item && (series.data ? <SeriesCharts points={series.data.data.layers.find(({ layer }) => layer === item.layer)?.points ?? []} resolution={series.data.window.resolution} until={series.data.window.to} onRange={onRange} /> : !series.isError && <SeriesChartsSkeleton />)}
+                    {item && (series.data ? <SeriesCharts points={series.data.data.layers.find(({ layer }) => layer === item.layer)?.points ?? []} resolution={series.data.window.resolution} onRange={onRange} /> : !series.isError && <SeriesChartsSkeleton />)}
                     {failed && <p className="text-xs text-muted-foreground">Parte do detalhe não carregou. Feche e abra de novo para tentar outra vez.</p>}
                     <section className="space-y-1">
                         <h3 className="text-sm font-semibold">Entregas</h3>

@@ -141,7 +141,7 @@ async function series(context: ReadContext): Promise<ReadResult<SeriesDto>> {
                 layer,
                 points: buckets.map(({ startAt, endAt }, index) => {
                     const stats = statsOf(ofLayer(grouped[index], layer))
-                    return { at: new Date(startAt).toISOString(), count: stats.count, errors: stats.attempts === 0 && stats.unclassified > 0 ? null : stats.errors, errorRate: stats.errorRate, averageMs: stats.averageMs, p95Ms: stats.p95?.ms ?? null, coverage: coverageOf(segments[index], startAt, endAt, stats.count).state }
+                    return { at: new Date(startAt).toISOString(), until: new Date(Math.max(startAt, Math.min(endAt, measurements.until[layer]))).toISOString(), count: stats.count, errors: stats.attempts === 0 && stats.unclassified > 0 ? null : stats.errors, errorRate: stats.errorRate, averageMs: stats.averageMs, p95Ms: stats.p95?.ms ?? null, coverage: coverageOf(segments[index], startAt, endAt, stats.count).state }
                 }),
             })),
         },
@@ -169,16 +169,27 @@ interface Side {
     rows: OperationRow[]
 }
 
-/** Lado "versão": só o tempo em que ela esteve no ar dentro do período. */
-function releaseSide({ history, window }: ReadContext, releaseId: string, rows: readonly TimedRow[], measurements: Measurements): Side {
+/** O período anterior também precisa caber no acesso, mesmo quando a resposta não tem totais. */
+function assertPrevious(scope: ObservabilityScope, previous: ReadWindow): void {
+    if (!windowAllowed(scope, previous)) throw new DomainError(403, "O período anterior está fora deste acesso", "OUT_OF_SCOPE")
+}
+
+/** Tempo em que a versão esteve no ar dentro do período. */
+function releaseWindows({ history, window }: ReadContext, releaseId: string): ReadWindow[] {
     const spans = history.spans.filter(({ id, startAt, endAt }) => id === releaseId && endAt > window.from && startAt < window.to).map(({ startAt, endAt }) => ({ from: Math.max(startAt, window.from), to: Math.min(endAt, window.to) }))
     if (spans.length === 0) throw new DomainError(400, "Uma das versões não esteve no ar no período escolhido", "RELEASE_OUT_OF_RANGE")
+    return spans
+}
+
+/** Lado "versão": só o tempo em que ela esteve no ar dentro do período. */
+function releaseSide(context: ReadContext, releaseId: string, rows: readonly TimedRow[], measurements: Measurements): Side {
+    const spans = releaseWindows(context, releaseId)
     const own = rowsOf(rows.filter((item) => item.releaseId === releaseId))
     const length = spans.reduce((sum, { from, to }) => sum + to - from, 0)
     const parts = spans.map(({ from, to }) => ({ share: (to - from) / length, ...coverageOf(measurements.segments, from, to, 0) }))
     const ratio = parts.some((part) => part.ratio === null) ? null : parts.reduce((sum, part) => sum + part.share * (part.ratio ?? 0), 0)
     return {
-        dto: { label: history.label(releaseId) ?? releaseId, from: new Date(spans[0].from).toISOString(), to: new Date(spans[spans.length - 1].to).toISOString(), releaseId, coverage: { state: stateOf(ratio, total(own), { proven: parts.every(({ state }) => state === "unused") }), ratio } },
+        dto: { label: context.history.label(releaseId) ?? releaseId, from: new Date(spans[0].from).toISOString(), to: new Date(spans[spans.length - 1].to).toISOString(), releaseId, coverage: { state: stateOf(ratio, total(own), { proven: parts.every(({ state }) => state === "unused") }), ratio } },
         rows: own,
     }
 }
@@ -187,7 +198,7 @@ async function compare(context: ReadContext): Promise<ReadResult<CompareDto>> {
     const { project, window, input, scope } = context
     const byRelease = input.compareBy === "release"
     const previous = previousWindow(window)
-    if (!byRelease && !windowAllowed(scope, previous)) throw new DomainError(403, "O período anterior está fora deste acesso", "OUT_OF_SCOPE")
+    if (!byRelease) assertPrevious(scope, previous)
     // Entre versões, os lados já são as versões: os filtros escolhem só as operações, senão a versão anterior à entrega sumiria.
     // Entre períodos, todos os filtros valem nos dois lados, como no resto da tela.
     const { measurements, selection, rows } = await measured(context, byRelease ? window : { from: previous.from, to: window.to }, { ignoreReleases: byRelease })
@@ -279,19 +290,29 @@ type HourlyQuery = (typeof HOURLY)[number]
 /** Consultas somadas por hora. As demais leem registros com horário exato. */
 const isHourly = (query: ObservabilityQuery): query is HourlyQuery => (HOURLY as readonly ObservabilityQuery[]).includes(query)
 
-/** Resposta de um período sem nenhuma hora cheia: o que não depende dos totais, e nenhum número no lugar deles. */
-function withoutHours(query: HourlyQuery, { input, window, history }: ReadContext): ReadResult<unknown> {
+/** Resposta de um período sem nenhuma hora cheia: as mesmas recusas, o que não depende dos totais e nenhum número no lugar deles. */
+function withoutHours(query: HourlyQuery, context: ReadContext): ReadResult<unknown> {
+    const { input, scope, window, history } = context
     const coverage: CoverageDto = { state: "unknown", ratio: null }
     const side = (label: string, { from, to }: ReadWindow, releaseId: string | null = null): CompareSideDto => ({ label, from: new Date(from).toISOString(), to: new Date(to).toISOString(), releaseId, coverage })
-    const release = (id = "") => side(history.label(id) ?? id, window, id)
-    const [a, b] = input.compareBy === "release" ? [release(input.a), release(input.b)] : [side("Período anterior", previousWindow(window)), side("Período escolhido", window)]
+    const release = (id = "") => {
+        const spans = releaseWindows(context, id)
+        return side(history.label(id) ?? id, { from: spans[0].from, to: spans[spans.length - 1].to }, id)
+    }
+    const compared = (): Pick<CompareDto, "a" | "b"> => {
+        if (input.compareBy === "release") return { a: release(input.a), b: release(input.b) }
+        // Sem totais por hora, o lado anterior não precisa começar numa hora cheia.
+        const previous = { from: window.from - (window.to - window.from), to: window.from }
+        assertPrevious(scope, previous)
+        return { a: side("Período anterior", previous), b: side("Período escolhido", window) }
+    }
     const data = {
-        overview: { totals: [], worsened: [], changes: history.changes(window.from, window.to), behavior: null, release: history.current },
-        series: { layers: [] },
-        operations: { items: [], total: 0 },
-        compare: { a, b, totals: [], items: [] },
-    } satisfies { [Q in HourlyQuery]: ObservabilityData[Q] }
-    return { data: data[query], rows: [], coverage, approximate: false, sources: [mongodb], gaps: [] }
+        overview: () => ({ totals: [], worsened: [], changes: history.changes(window.from, window.to), behavior: null, release: history.current }),
+        series: () => ({ layers: [] }),
+        operations: () => ({ items: [], total: 0 }),
+        compare: () => ({ ...compared(), totals: [], items: [] }),
+    } satisfies { [Q in HourlyQuery]: () => ObservabilityData[Q] }
+    return { data: data[query](), rows: [], coverage, approximate: false, sources: [mongodb], gaps: [] }
 }
 
 const READERS = { overview, series, operations, compare, evidence, associations } satisfies { [Q in Exclude<ObservabilityQuery, "projects">]: (context: ReadContext) => Promise<ReadResult<ObservabilityData[Q]>> }

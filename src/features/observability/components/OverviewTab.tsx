@@ -39,7 +39,7 @@ export function OverviewTab({ project, filters, view, onView, onOpen, onRange }:
                             <>
                                 <LayerTabs layers={totals.map(({ layer }) => layer)} value={shown.layer} onChange={(camada) => onView({ camada })} />
                                 <StatsKpis stats={shown.current} previous={shown.previous} />
-                                {points && series.data ? <SeriesCharts points={points} resolution={series.data.window.resolution} until={series.data.window.to} onRange={onRange} /> : !series.isError && <SeriesChartsSkeleton />}
+                                {points && series.data ? <SeriesCharts points={points} resolution={series.data.window.resolution} onRange={onRange} /> : !series.isError && <SeriesChartsSkeleton />}
                             </>
                         ) : lacksFullHour(envelope) ? (
                             <NoFullHour />

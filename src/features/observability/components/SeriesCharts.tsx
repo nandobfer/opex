@@ -1,6 +1,7 @@
 "use client"
 
 import { useMemo } from "react"
+import { toast } from "sonner"
 import { BarsChart } from "@/components/metrics/charts/BarsChart"
 import { ChartCard } from "@/components/metrics/charts/ChartCard"
 import { TrendLineChart } from "@/components/metrics/charts/TrendLineChart"
@@ -36,12 +37,10 @@ export const SeriesChartsSkeleton = () => (
 interface SeriesChartsProps {
     points: readonly SeriesPointDto[]
     resolution: "hour" | "day" | null
-    /** Fim do período consultado (ISO). */
-    until: string
     onRange: (from: string, to: string) => void
 }
 
-export function SeriesCharts({ points, resolution, until, onRange }: SeriesChartsProps) {
+export function SeriesCharts({ points, resolution, onRange }: SeriesChartsProps) {
     const rows = useMemo(
         () =>
             points.map((point) => {
@@ -51,9 +50,12 @@ export function SeriesCharts({ points, resolution, until, onRange }: SeriesChart
         [points, resolution],
     )
     const select = (first: number, last: number) => {
-        if (!points[first] || !points[last]) return
-        // O último ponto termina onde a leitura parou: um fim adiante traria o que ainda não estava no gráfico.
-        onRange(points[first].at, points[last + 1]?.at ?? until)
+        const from = points[first]?.at
+        // O ponto termina onde a fonte dele foi lida: um fim adiante traria o que ainda não estava no gráfico.
+        const to = points[last]?.until
+        if (!from || !to) return
+        if (Date.parse(to) <= Date.parse(from)) toast.info("Este ponto ainda não tem medições. Escolha um anterior ou aguarde alguns minutos.")
+        else onRange(from, to)
     }
     const missing = rows.filter(({ count }) => count === null).length
     const footnote = (payload: readonly { payload?: unknown }[]) => {

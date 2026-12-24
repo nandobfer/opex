@@ -100,7 +100,7 @@ Consultas: `projects`, `overview`, `series`, `operations`, `compare`, `evidence`
 
 A resposta traz id da evidência (`obs_…`, igual para a mesma pergunta e janela em qualquer porta), unidade, janela com fuso,
 amostra e amostragem por camada, cobertura, situação das fontes e lacunas (`gaps`). `evidence` e `associations` devolvem uma
-página por vez (`page`, com `total` e `pageSize`), cortada no banco. As associações vêm como hipóteses, confirmadas e recusadas,
+página por vez (`page`, com `total` e `pageSize`), cortada no banco, inclusive as hipóteses (`server/hypotheses.ts`). As associações vêm como hipóteses, confirmadas e recusadas,
 cada grupo por operação, com as 10 decisões mais recentes de cada uma.
 
 | Quem | Escopo | Período máximo |
@@ -115,6 +115,8 @@ de versão, 10 s por consulta e 2 consultas simultâneas ao Prometheus.
 Numa concessão:
 
 - Os limites do período são exatos. O pedido é conferido antes de qualquer arredondamento.
+- `compare` entre períodos exige os dois lados dentro do acesso, mesmo quando o trecho não tem hora cheia e a resposta vem sem
+  totais.
 - `projects` também segue o ambiente e o período: a versão mostrada é a que esteve no ar dentro dele, e uma verificação de fora
   aparece como "não verificado". Sem `environment`, vale a produção ou, se o acesso não a inclui, o primeiro ambiente dele.
 
@@ -145,7 +147,9 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 - `/observabilidade/[projeto]`: Visão geral, Operações, Comparar, Evidências e Associações. Filtros e aba ficam na URL.
 - **Período** (`PeriodFilter`): até agora (`?periodo=`) ou um intervalo (`?de=&ate=`, ISO), que vale em todas as abas e no
   detalhe. Clicar num ponto do gráfico, ou arrastar sobre ele, preenche o intervalo e mantém os outros filtros; escolher um período pronto o desfaz.
-  O último ponto termina onde a leitura parou, e não no fim da hora: o intervalo nunca traz o que ainda não estava no gráfico.
+  Cada ponto da série traz `until`, o fim do que ele mediu, e o intervalo termina ali: nunca traz o que ainda não estava no
+  gráfico. Na hora corrente, as chamadas HTTP vão até o último minuto inteiro lido do Prometheus, e as operações do SDK, até a
+  última gravação no MongoDB. Um ponto ainda sem medições avisa em vez de abrir um intervalo vazio.
   Os campos usam o fuso das medições, e não o do navegador. O gesto é o `onSelectRange` dos gráficos compartilhados
   (`src/components/metrics/charts/use-range-selection.tsx`).
 - **Detalhe da operação**: painel sobre a página (`?detalhe=`), com entrada própria no histórico; o Voltar do navegador o fecha.

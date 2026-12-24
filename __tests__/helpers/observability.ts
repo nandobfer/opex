@@ -1,6 +1,6 @@
 import type { Model } from 'mongoose'
 import type { PrometheusReader, PrometheusSample } from '@nandobfer/integracoes/telemetria/integration/server'
-import { memoryModel, type MemoryModel } from './memory-model'
+import { memoryModel, type Doc, type MemoryModel } from './memory-model'
 
 /** Banco, Prometheus, Umami e GitHub simulados dos testes da observabilidade (OPE-276). */
 
@@ -23,11 +23,55 @@ function rollupModel() {
   return { ...model, aggregate }
 }
 
+/** Expressões e estágios da agregação das hipóteses, com a semântica do Mongo. Um estágio fora desta lista falha o teste. */
+function evaluate(doc: Doc, expression: unknown): unknown {
+  if (typeof expression === 'string' && expression.startsWith('$')) return doc[expression.slice(1)]
+  if (expression === null || typeof expression !== 'object' || Array.isArray(expression)) return expression
+  const { $concat, $switch, $eq } = expression as { $concat?: unknown[]; $switch?: { branches: { case: unknown; then: unknown }[]; default: unknown }; $eq?: unknown[] }
+  if ($concat) return $concat.map((part) => evaluate(doc, part)).join('')
+  if ($eq) return evaluate(doc, $eq[0]) === evaluate(doc, $eq[1])
+  if ($switch) return evaluate(doc, $switch.branches.find((branch) => evaluate(doc, branch.case))?.then ?? $switch.default)
+  throw new Error(`Expressão não simulada: ${JSON.stringify(expression)}`)
+}
+
+const collectionOf = (docs: readonly Doc[]) => {
+  const model = memoryModel()
+  model.docs.push(...docs)
+  return model
+}
+
+async function runPipeline(docs: Doc[], pipeline: readonly Record<string, unknown>[], from: Record<string, MemoryModel>): Promise<Doc[]> {
+  let current = docs
+  for (const stage of pipeline) {
+    const [[name, spec]] = Object.entries(stage) as [[string, never]]
+    if (name === '$match') current = await collectionOf(current).find(spec).lean()
+    else if (name === '$sort') current = await collectionOf(current).find().sort(spec).lean()
+    else if (name === '$skip') current = current.slice(spec)
+    else if (name === '$limit') current = current.slice(0, spec)
+    else if (name === '$count') current = current.length > 0 ? [{ [spec]: current.length }] : []
+    else if (name === '$set') current = current.map((doc) => ({ ...doc, ...Object.fromEntries(Object.entries(spec as Doc).map(([key, value]) => [key, evaluate(doc, value)])) }))
+    else if (name === '$project') current = current.map((doc) => Object.fromEntries(Object.entries(spec as Doc).flatMap(([key, value]) => (value === 0 ? [] : [[key, value === 1 ? doc[key] : evaluate(doc, value)]]))))
+    else if (name === '$unwind') current = current.flatMap((doc) => (doc[(spec as string).slice(1)] as unknown[]).map((item) => ({ ...doc, [(spec as string).slice(1)]: item })))
+    else if (name === '$lookup') {
+      const { from: source, localField, foreignField, pipeline: inner, as } = spec as { from: string; localField: string; foreignField: string; pipeline: Record<string, unknown>[]; as: string }
+      const found = new Map((await runPipeline(from[source]!.docs, inner, from)).map((doc) => [doc[foreignField], doc]))
+      current = current.map((doc) => ({ ...doc, [as]: found.has(doc[localField]) ? [found.get(doc[localField])] : [] }))
+    } else if (name === '$facet') current = [Object.fromEntries(await Promise.all(Object.entries(spec as Record<string, Record<string, unknown>[]>).map(async ([key, inner]) => [key, await runPipeline(current, inner, from)])))]
+    else throw new Error(`Estágio não simulado: ${name}`)
+  }
+  return current
+}
+
+function operationModel() {
+  const model = memoryModel()
+  return { ...model, aggregate: (pipeline: Record<string, unknown>[]) => runPipeline(model.docs, pipeline, { operation_links: db.links }) }
+}
+
 export const db = {
   hours: memoryModel(),
   releases: memoryModel(),
   diffs: memoryModel(),
-  operations: memoryModel(),
+  operations: operationModel(),
   links: memoryModel(),
   evidence: memoryModel(),
   states: memoryModel(),
@@ -209,8 +253,8 @@ export function addDelivery(taskId: string, mergeSha: string, repo = 'nandobfer/
 }
 
 /** Resumo do SDK no MongoDB (a fonte das operações do Opex). */
-export function addRollup(hour: number, { operation = 'tasks.create', outcome = 'ok', count = 1, buildId = 'b1', environment = 'production', errorType = null as string | null, bucket = 2 } = {}): void {
-  db.rollups.docs.push({ _id: `r${db.rollups.docs.length}`, kind: 'operation', environment, hour: new Date(hour), operation, outcome, errorType, buildId, count, estimated: count, totalMs: count * 100, buckets: { [bucket]: count } })
+export function addRollup(hour: number, { operation = 'tasks.create', outcome = 'ok', count = 1, buildId = 'b1', environment = 'production', errorType = null as string | null, bucket = 2, lastAt = hour } = {}): void {
+  db.rollups.docs.push({ _id: `r${db.rollups.docs.length}`, kind: 'operation', environment, hour: new Date(hour), operation, outcome, errorType, buildId, count, estimated: count, totalMs: count * 100, buckets: { [bucket]: count }, lastAt: new Date(lastAt) })
 }
 
 export const taskId = (index: number) => index.toString(16).padStart(24, 'a')

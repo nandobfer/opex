@@ -154,6 +154,8 @@ export interface LayerTotalsDto {
 export interface SeriesPointDto {
     /** Início do ponto. */
     at: string
+    /** Fim do que o ponto mediu: na hora corrente, até onde a fonte foi lida. Igual a `at` = nada foi lido ainda. */
+    until: string
     count: number
     /** `null` = o projeto não informa o resultado. */
     errors: number | null

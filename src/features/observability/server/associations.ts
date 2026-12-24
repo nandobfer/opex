@@ -2,10 +2,10 @@ import { Types, type QueryFilter } from "mongoose"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { OperationLink, type IOperationLink } from "@/lib/db/models/Observability"
 import type { ObservabilityEnvironment } from "../constants"
-import { hypothesesOf, linkKey } from "../logic/hypotheses"
 import type { ObservabilityReadInput } from "../schemas"
 import type { AssociationDto } from "../types"
 import { describeOperation } from "./history"
+import { readHypotheses, type Page } from "./hypotheses"
 import { taskRefs, type ReleaseHistory } from "./releases"
 import { measuredOperations, selectedTasks } from "./selection"
 
@@ -52,7 +52,7 @@ async function existingTasks(ids: readonly string[]): Promise<string[]> {
  * não volta como hipótese. Os filtros e a página valem antes da montagem: histórico e dados das tarefas só são lidos para o que
  * vai na resposta. Sem `page`, devolve todos (a aba de uma tarefa, já filtrada por ela).
  */
-export async function listAssociations(project: string, environment: ObservabilityEnvironment, history: ReleaseHistory, filters: AssociationFilters, page?: { skip: number; limit: number }): Promise<{ items: AssociationDto[]; total: number; operations: number; linked: number }> {
+export async function listAssociations(project: string, environment: ObservabilityEnvironment, history: ReleaseHistory, filters: AssociationFilters, page?: Page): Promise<{ items: AssociationDto[]; total: number; operations: number; linked: number }> {
     const chosen = await selectedTasks(filters)
     const scope = { project, ...DECIDED, ...(chosen ? { taskId: { $in: [...chosen] } } : {}) }
     const [measured, confirmed, operations, linkedTasks] = await Promise.all([
@@ -63,30 +63,17 @@ export async function listAssociations(project: string, environment: Observabili
     ])
     const wantedOperation = (operation: string) => has(filters.operations, operation) && has(filters.features, describeOperation(project, operation).feature)
     const wantedTask = (taskId: string) => (!chosen || chosen.has(taskId)) && (!filters.releases?.length || history.releasesOf(taskId).ids.some((id) => has(filters.releases, id)))
-    const brought = history.brought()
-    const broughtTasks = new Set(brought.map(({ taskId }) => taskId).filter(wantedTask))
-    const candidates = measured.filter(({ operation, firstReleaseId }) => firstReleaseId !== null && wantedOperation(operation))
-    const [taken, tasks] = await Promise.all([
-        candidates.length > 0 && broughtTasks.size > 0
-            ? OperationLink.find({ project, ...DECIDED, operation: { $in: candidates.map(({ operation }) => operation) }, taskId: { $in: [...broughtTasks] } }).select({ operation: 1, taskId: 1 }).lean<Pick<IOperationLink, "operation" | "taskId">[]>()
-            : [],
+    const [{ items: guesses, total: guessed }, tasks] = await Promise.all([
+        readHypotheses({ project, environment, operations: measured.map(({ operation }) => operation).filter(wantedOperation), brought: history.brought(), wantedTask }, page),
         existingTasks(linkedTasks.filter(wantedTask)),
     ])
-    const hypotheses = hypothesesOf(
-        candidates.map(({ operation, firstReleaseId }) => ({ operation, releaseId: firstReleaseId })),
-        brought,
-        new Set(taken.map(({ operation, taskId }) => linkKey(operation, taskId))),
-    )
-        .filter(({ taskId }) => broughtTasks.has(taskId))
-        .sort((a, b) => a.operation.localeCompare(b.operation) || a.taskId.localeCompare(b.taskId))
 
     const decided = { project, ...DECIDED, operation: { $in: operations.filter(wantedOperation) }, taskId: { $in: tasks } }
-    const guesses = page ? hypotheses.slice(page.skip, page.skip + page.limit) : hypotheses
     const left = page ? page.limit - guesses.length : null
     const sorted = () => OperationLink.find(decided).select(RECENT).sort({ state: 1, operation: 1, taskId: 1 })
     const [count, links, undone] = await Promise.all([
         OperationLink.countDocuments(decided),
-        left === 0 ? [] : left === null || !page ? sorted().lean<IOperationLink[]>() : sorted().skip(Math.max(0, page.skip - hypotheses.length)).limit(left).lean<IOperationLink[]>(),
+        left === 0 ? [] : left === null || !page ? sorted().lean<IOperationLink[]>() : sorted().skip(Math.max(0, page.skip - guessed)).limit(left).lean<IOperationLink[]>(),
         // Uma decisão desfeita volta como hipótese, com o histórico.
         guesses.length > 0 ? OperationLink.find({ _id: { $in: guesses.map(({ operation, taskId }) => `${project}|${operation}|${taskId}`) } }).select(RECENT).lean<IOperationLink[]>() : [],
     ])
@@ -104,5 +91,5 @@ export async function listAssociations(project: string, environment: Observabili
         }),
     ]
     const linked = new Set(confirmed)
-    return { items, total: hypotheses.length + count, operations: measured.length, linked: measured.filter(({ operation }) => linked.has(operation)).length }
+    return { items, total: guessed + count, operations: measured.length, linked: measured.filter(({ operation }) => linked.has(operation)).length }
 }
