@@ -226,13 +226,35 @@ export async function clearPendingDecisions(workbenchId: string): Promise<void> 
     await setSentinelCounters(workbenchId, { pendingDecisions: 0 })
 }
 
-export async function runPlanTriage(input: { workbench: TriageWorkbench; settings: SentinelRunSettings; policy: SentinelRunPolicy; planVersion: number; planText: string; autoImplement: boolean; signal?: AbortSignal; onText?: SentinelTextSink }): Promise<TriageOutcomeResult> {
+/** Triagem concluída → o que a mesa faz. */
+function triageResult(input: { triageId: string; planVersion: number; implement: boolean; autoImplement: boolean; counts: DecisionCounts; note: string | null; switches: ModelSwitch[]; costUsd: number }): TriageOutcomeResult {
+    const { triageId, counts, note, switches, costUsd, planVersion } = input
+    const suffix = note ? ` ${note}` : ""
+    if (input.implement) return { kind: "implement", triageId, counts, note, switches, costUsd, message: `Agente Sentinela: nada a decidir no plano v${planVersion}${input.autoImplement ? " (decisões dos desvios já aplicadas)" : ""}; a implementação começa sozinha.${suffix}` }
+    if (counts.total === 0) return { kind: "review", triageId, counts, note, switches, costUsd, message: `Agente Sentinela: nada pede sua decisão no plano v${planVersion}.${suffix}` }
+    return { kind: "review", triageId, counts, note, switches, costUsd, message: `Agente Sentinela: ${counts.total} decisão(ões) no plano v${planVersion}${counts.pending ? ` (${counts.pending} sem resposta)` : ""}. Decida nos cards abaixo.${suffix}` }
+}
+
+const triageNote = (stats: PlanEvaluationStats, items: readonly PlanItem[]) => triageCoverageNote({ ...stats, unscored: items.filter((item) => item.score === null).length })
+
+/** Triagem desta versão que terminou antes de o app reiniciar, sem a mesa ter avançado (OPE-281). */
+async function savedTriage(workbenchId: string, planVersion: number, since: Date, autoImplement: boolean): Promise<TriageOutcomeResult | null> {
+    const doc = await SentinelTriage.findOne({ workbenchId, planVersion, state: "done", startedAt: { $gte: since } }).sort({ createdAt: -1 }).lean()
+    if (!doc) return null
+    const counts = decisionCounts(doc.items ?? [])
+    await setSentinelCounters(workbenchId, { pendingDecisions: counts.pending })
+    return triageResult({ triageId: String(doc._id), planVersion, implement: doc.outcome === "auto-approved", autoImplement, counts, note: triageNote(doc.coverage ?? emptyStats(), doc.items ?? []), switches: [], costUsd: doc.costUsd })
+}
+
+export async function runPlanTriage(input: { workbench: TriageWorkbench; settings: SentinelRunSettings; policy: SentinelRunPolicy; planVersion: number; planText: string; autoImplement: boolean; signal?: AbortSignal; onText?: SentinelTextSink; /** Retomada no reinício (OPE-281). */ resumeSince?: Date | null }): Promise<TriageOutcomeResult> {
     const { workbench, settings, policy } = input
     const startedAt = new Date()
     let doc: ISentinelTriage | null = null
     const usage: SentinelUsage = { costUsd: 0 }
     try {
         await sentinelDb()
+        const saved = input.resumeSince ? await savedTriage(workbench.id, input.planVersion, input.resumeSince, input.autoImplement) : null
+        if (saved) return saved
         doc = (
             await SentinelTriage.create({
                 workbenchId: workbench.id,
@@ -258,7 +280,7 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
         const counts = decisionCounts(items)
         const implement = counts.total === 0 && (policy.autoApprove || input.autoImplement)
         const outcome = counts.total === 0 ? (implement ? "auto-approved" : "no-decisions") : "review"
-        const note = triageCoverageNote({ ...stats, unscored: items.filter((item) => item.score === null).length })
+        const note = triageNote(stats, items)
         await SentinelTriage.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, items, coverage: stats, modelSwitches: usage.switches ?? [], modelsUsed: modelsUsedOf(usage), costUsd: usage.costUsd, finishedAt: new Date() } })
         // Motivo da espera na lista de "Trabalhos em andamento", sem consultar esta coleção.
         await setSentinelCounters(workbench.id, { pendingDecisions: counts.pending })
@@ -270,13 +292,7 @@ export async function runPlanTriage(input: { workbench: TriageWorkbench; setting
             depois: { tarefa: workbench.taskCode, triagem: `plano v${input.planVersion}`, itens: items.length, decisoes: counts.total, pendentes: counts.pending, desfecho: TRIAGE_OUTCOME_LABELS[outcome] },
         })
         await publish(workbench.id, String(doc._id))
-        const triageId = String(doc._id)
-        const suffix = note ? ` ${note}` : ""
-        const switches = usage.switches ?? []
-        const costUsd = usage.costUsd
-        if (implement) return { kind: "implement", triageId, counts, note, switches, costUsd, message: `Agente Sentinela: nada a decidir no plano v${input.planVersion}${input.autoImplement ? " (decisões dos desvios já aplicadas)" : ""}; a implementação começa sozinha.${suffix}` }
-        if (counts.total === 0) return { kind: "review", triageId, counts, note, switches, costUsd, message: `Agente Sentinela: nada pede sua decisão no plano v${input.planVersion}.${suffix}` }
-        return { kind: "review", triageId, counts, note, switches, costUsd, message: `Agente Sentinela: ${counts.total} decisão(ões) no plano v${input.planVersion}${counts.pending ? ` (${counts.pending} sem resposta)` : ""}. Decida nos cards abaixo.${suffix}` }
+        return triageResult({ triageId: String(doc._id), planVersion: input.planVersion, implement, autoImplement: input.autoImplement, counts, note, switches: usage.switches ?? [], costUsd: usage.costUsd })
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         log.warn({ workbenchId: workbench.id, reason: message }, "[sentinela] triagem do plano falhou")

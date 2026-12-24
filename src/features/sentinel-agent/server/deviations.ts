@@ -125,6 +125,33 @@ export interface DeviationReviewInput {
     onText?: SentinelTextSink
     /** Rodada criada (OPE-249): a mesa abre o card curto em carregamento na Saída da IA. */
     onStart?: (reviewId: string) => void
+    /** Retomada no reinício (OPE-281): aproveita a conferência concluída desde este instante, se a mesa não chegou a avançar. */
+    resumeSince?: Date | null
+}
+
+/** Conferência concluída → o que a mesa faz. */
+function deviationResult(input: { reviewId: string; blocked: boolean; counts: DeviationCounts; headSha: string | null; note: string | null; switches: ModelSwitch[]; costUsd: number }): DeviationOutcomeResult {
+    const { blocked, note, ...base } = input
+    const { counts } = base
+    const suffix = note ? ` ${note}` : ""
+    if (blocked) return { kind: "blocked", ...base, note, message: `O Agente Sentinela encontrou ${counts.deviations} desvio(s) do plano aprovado. Decida na aba Sentinela.${suffix}` }
+    if (counts.deviations) return { kind: "proceed", ...base, note, message: `Agente Sentinela: ${counts.deviations} desvio(s) sinalizado(s) (modo Só sinalizar); a mesa segue.${suffix}` }
+    if (counts.flagged) return { kind: "proceed", ...base, note, message: `Agente Sentinela: sem desvios; ${counts.flagged} trecho(s) de nota alta na Revisão humana.${suffix}` }
+    return { kind: "proceed", ...base, note, message: note ? `Agente Sentinela: sem desvios entre os trechos avaliados. ${note}` : null }
+}
+
+const unscoredHunks = (hunks: readonly ReviewHunk[]) => hunks.filter((hunk) => hunk.score === null).length
+
+/** Conferência que terminou antes de o app reiniciar, sem a mesa ter avançado (OPE-281). */
+async function savedReview(input: DeviationReviewInput, since: Date): Promise<DeviationOutcomeResult | null> {
+    const doc = await SentinelReview.findOne({ workbenchId: input.workbench.id, state: "done", startedAt: { $gte: since } }).sort({ createdAt: -1 }).lean()
+    if (!doc) return null
+    const hunks = doc.hunks ?? []
+    const counts = deviationCounts(hunks)
+    input.onStart?.(String(doc._id))
+    await setSentinelCounters(input.workbench.id, { pendingDeviations: counts.pending })
+    const note = reviewCoverageNote({ unscored: unscoredHunks(hunks), unreadableFiles: doc.unreadableFiles ?? [] }, doc.truncated)
+    return deviationResult({ reviewId: String(doc._id), blocked: doc.outcome === "blocked", counts, headSha: doc.headSha ?? null, note, switches: [], costUsd: doc.costUsd })
 }
 
 export async function runDeviationReview(input: DeviationReviewInput): Promise<DeviationOutcomeResult> {
@@ -134,6 +161,8 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
     const usage: SentinelUsage = { costUsd: 0 }
     try {
         await sentinelDb()
+        const saved = input.resumeSince ? await savedReview(input, input.resumeSince) : null
+        if (saved) return saved
         doc = (
             await SentinelReview.create({
                 workbenchId: workbench.id,
@@ -178,7 +207,7 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
         const outcome: ReviewOutcome = blocked ? "blocked" : counts.deviations + counts.flagged > 0 ? "flagged" : "clear"
         const truncated = parsed.truncated || diff.truncated
         // Trechos sem nota, arquivos não lidos e o diff cortado ficam contados e avisados, nunca em silêncio (F4).
-        const note = joinNotes(reviewCoverageNote({ unscored: hunks.filter((hunk) => hunk.score === null).length, unreadableFiles: parsed.unreadableFiles }, truncated), explanationMissingNote(missing))
+        const note = joinNotes(reviewCoverageNote({ unscored: unscoredHunks(hunks), unreadableFiles: parsed.unreadableFiles }, truncated), explanationMissingNote(missing))
         await SentinelReview.updateOne({ _id: doc._id }, { $set: { state: "done", outcome, headSha, hunks, truncated, excludedFiles: parsed.excludedFiles, unreadableFiles: parsed.unreadableFiles, modelSwitches: usage.switches ?? [], modelsUsed: modelsUsedOf(usage), costUsd: usage.costUsd, finishedAt: new Date() } })
         // Motivo da espera na lista de "Trabalhos em andamento", sem consultar esta coleção.
         await setSentinelCounters(workbench.id, { pendingDeviations: counts.pending })
@@ -190,14 +219,7 @@ export async function runDeviationReview(input: DeviationReviewInput): Promise<D
             depois: { tarefa: workbench.taskCode, conferencia: input.sinceSha ? "correção" : "implementação", trechos: counts.hunks, desvios: counts.deviations, sinalizados: counts.flagged, desfecho: REVIEW_OUTCOME_LABELS[outcome] },
         })
         await publish(workbench.id, String(doc._id))
-        const reviewId = String(doc._id)
-        const suffix = note ? ` ${note}` : ""
-        const switches = usage.switches ?? []
-        const costUsd = usage.costUsd
-        if (blocked) return { kind: "blocked", reviewId, counts, headSha, note, switches, costUsd, message: `O Agente Sentinela encontrou ${counts.deviations} desvio(s) do plano aprovado. Decida na aba Sentinela.${suffix}` }
-        if (counts.deviations) return { kind: "proceed", reviewId, counts, headSha, note, switches, costUsd, message: `Agente Sentinela: ${counts.deviations} desvio(s) sinalizado(s) (modo Só sinalizar); a mesa segue.${suffix}` }
-        if (counts.flagged) return { kind: "proceed", reviewId, counts, headSha, note, switches, costUsd, message: `Agente Sentinela: sem desvios; ${counts.flagged} trecho(s) de nota alta na Revisão humana.${suffix}` }
-        return { kind: "proceed", reviewId, counts, headSha, note, switches, costUsd, message: note ? `Agente Sentinela: sem desvios entre os trechos avaliados. ${note}` : null }
+        return deviationResult({ reviewId: String(doc._id), blocked, counts, headSha, note, switches: usage.switches ?? [], costUsd: usage.costUsd })
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         log.warn({ workbenchId: workbench.id, reason: message }, "[sentinela] conferência de desvios falhou")

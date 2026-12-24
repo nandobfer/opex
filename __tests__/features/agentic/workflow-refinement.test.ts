@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   queueRefinementStart: vi.fn(async () => ({ refinement: { id: 'r1' } })),
   takeQueued: vi.fn(async () => null),
   release: vi.fn(async () => undefined),
+  reconcileLinked: vi.fn(async () => ({ state: 'stopped' as string, error: null as string | null })),
   queueList: vi.fn(async () => [{ taskId: 't-fila', position: 2 }]),
 }))
 
@@ -60,6 +61,7 @@ vi.mock('@/features/refinement/server/service', () => ({
   queueRefinementStart: mocks.queueRefinementStart,
   takeQueuedRefinementStart: mocks.takeQueued,
   releaseRefinementSession: mocks.release,
+  reconcileLinkedRefinement: mocks.reconcileLinked,
 }))
 // Modelo do Agente Refinador (base do papel "Refinamento" da mesa).
 vi.mock('@/features/ai/server/settings', () => ({ loadTaskRefinementSettings: async () => ({ settings: { agent: 'plan', model: 'anthropic/opus', variant: null } }) }))
@@ -82,7 +84,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: mocks.prepareHub,
   publishWorkbenchEvent: mocks.publish,
   isWorkbenchActive: mocks.isActive,
-  markWorkbenchActive: vi.fn(),
+  tryMarkWorkbenchActive: vi.fn(() => true),
   clearWorkbenchActive: vi.fn(),
   abortWorkbenchRun: vi.fn(),
   dropWorkbenchEvents: vi.fn(),

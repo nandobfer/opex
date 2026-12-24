@@ -53,11 +53,15 @@ import { applyModelOverride, asModelOverride, resolveAgent } from "../logic"
 import { branchNameFor, composeProjectFor, worktreePathFor, type WorkbenchContext } from "../prompts"
 import type { CentralConfig, FormReplyInput, ModelOverrideInput, PermissionReplyInput } from "../schemas"
 import type { ForkDto, ModelChoiceDto, WorkbenchDto, WorkbenchEventPayload } from "../types"
+import { currentRunOwner } from "@/lib/process-id"
+import { classifyLostRun, isAliveElsewhere, isStoppedByUser, RESTART_DISABLED_MESSAGE, RESTART_EXHAUSTED_MESSAGE, RESTART_PENDING_MESSAGE, type RestartOutcome } from "../restart-recovery"
+import { probeReconnect } from "./reconnect"
+import { requestRestartRecovery, restartRecoveryEnabled, runObserver } from "./restart-state"
 import { loadCentral, publishAgentic, repoForProject } from "./centrals"
 import { asRunState, asStage } from "./dto"
 import { applyForkNotes } from "./fork-notes"
 import { syncDeveloperMemories, withDeveloperMemories } from "./developer-memories"
-import { abortWorkbenchRun, clearWorkbenchActive, dropWorkbenchEvents, flushWorkbenchEvents, isWorkbenchActive, markWorkbenchActive, prepareHub, publishWorkbenchEvent } from "./hub"
+import { abortWorkbenchRun, clearWorkbenchActive, dropWorkbenchEvents, flushWorkbenchEvents, isWorkbenchActive, prepareHub, publishWorkbenchEvent, tryMarkWorkbenchActive } from "./hub"
 import { liveChatEnabled, deliverLiveMessage } from "./live-chat"
 import { claimAgenticFiles, deleteForkFiles, fileDtosFor, fileIdsOf, liveAttachments, loadClaimableFiles, promptFilesFor } from "./files"
 import { agenticDownloadDir, withAttachmentsSection } from "../files"
@@ -111,12 +115,25 @@ async function loadFork(workbenchId: string, forkId: string): Promise<IAgenticFo
     return reconcile(doc)
 }
 
-/** Fork "executando" sem turno vivo neste processo (o app reiniciou): vira interrompido. */
+const LOST_FORK = "A execução foi perdida (o app reiniciou durante o turno). Use Tentar novamente."
+
+/**
+ * Fork "executando" sem turno vivo neste processo: vira interrompido. Se caiu com o reinício do Opex, a marca da retomada
+ * automática entra na mesma gravação (OPE-281), como na mesa.
+ */
 async function reconcile(doc: IAgenticFork): Promise<IAgenticFork> {
-    if (doc.runState !== "running" || isWorkbenchActive(String(doc._id))) return doc
-    const error = "A execução foi perdida (o app reiniciou durante o turno). Use Tentar novamente."
-    await AgenticFork.updateOne({ _id: doc._id, runState: "running" }, { $set: { runState: "interrupted", error, pendingForms: [], pendingPermissions: [] } })
-    return { ...doc, runState: "interrupted", error, pendingForms: [], pendingPermissions: [] }
+    const id = String(doc._id)
+    if (doc.runState !== "running" || isWorkbenchActive(id)) return doc
+    const kind = classifyLostRun(doc, runObserver())
+    if (kind === "alive") return doc
+    const restart = kind === "restart" ? { status: "pending" as const, stage: "fork", at: new Date() } : null
+    const set = { runState: "interrupted", error: restart && restartRecoveryEnabled() ? RESTART_PENDING_MESSAGE : LOST_FORK, restart, pendingForms: [], pendingPermissions: [] }
+    if (kind === "foreign") return { ...doc, ...set }
+    // Presa ao turno lido: uma leitura atrasada não interrompe o turno que começou depois dela.
+    const written = await AgenticFork.updateOne({ _id: doc._id, runState: "running", turnStartedAt: doc.turnStartedAt ?? null, "runOwner.id": doc.runOwner?.id ?? null }, { $set: set })
+    if (written.modifiedCount !== 1) return ((await AgenticFork.findById(id).lean()) as unknown as IAgenticFork | null) ?? doc
+    if (restart) requestRestartRecovery({ kind: "fork", id, code: doc.taskCode, stage: `fork ${doc.number}` })
+    return { ...doc, ...set }
 }
 
 function toForkDto(doc: IAgenticFork, model: ModelChoiceDto | null = null, liveChat = false): ForkDto {
@@ -358,19 +375,13 @@ async function forkTurnContext(client: OpencodeClient, fork: IAgenticFork, id: s
     }
 }
 
-/** Executa o turno do fork em segundo plano; no turno de consolidação, extrai o resumo. */
-async function executeForkTurn(id: string, text: string, controller: AbortController, fileIds?: string[]): Promise<void> {
-    const fork = (await AgenticFork.findById(id).lean()) as unknown as IAgenticFork | null
-    if (!fork) return
-    if (!fork.sessionId) throw new Error("O fork não tem uma sessão do OpenCode")
-    const { config } = await loadCentral(fork.centralId)
-    const { settings } = await loadAgenticSettings()
-    // Agente do turno pelo modo atual (Plan = `plan`); modelo e variante: troca deste fork > Fork da mesa >
-    // central > global (relidos a cada mensagem, inclusive na consolidação do resumo).
-    const configured = applyModelOverride(forkBaseAgent(settings, config, await workbenchModelOverrides(fork.workbenchId)), asModelOverride(fork.modelOverride))
-    const agent = { ...configured, agent: forkTurnAgent(effectiveForkMode(fork.mode, fork.readOnly), configured.agent) }
-    const client = await getOpencodeClient()
-    const publish = (event: WorkbenchEventPayload) => publishWorkbenchEvent(id, event)
+/**
+ * Prompt do turno: avisos de uma vez só, memórias, contexto da mesa e anexos. Na reconexão nada disso é montado, porque
+ * nenhuma mensagem é enviada.
+ */
+async function forkPrompt(client: OpencodeClient, fork: IAgenticFork & { sessionId: string }, config: CentralConfig, input: string, controller: AbortController, fileIds?: string[]) {
+    const id = String(fork._id)
+    let text = input
     // Modo trocado durante a conversa: avisa o agente no início da próxima mensagem (uma vez).
     if (fork.pendingModeNote) {
         text = `${fork.pendingModeNote}\n\n${text}`
@@ -395,9 +406,29 @@ async function executeForkTurn(id: string, text: string, controller: AbortContro
     text = withWorkbenchContext(text, await contextPromise)
     // Anexos da mensagem do usuário: conteúdo no prompt e links para baixar (fora do worktree).
     const attachments = fileIds?.length ? await promptFilesFor(fileIds, { downloadDir: agenticDownloadDir(fork.taskCode, fork.number), signal: controller.signal }) : { files: [], section: "" }
-    text = withAttachmentsSection(text, attachments.section)
-    log.info({ forkId: id, workbenchId: fork.workbenchId, agent: agent.agent, model: agent.model }, `Fork ${fork.number} ${fork.taskCode}: turno iniciado`)
+    return { text: withAttachmentsSection(text, attachments.section), files: attachments.files }
+}
+
+/**
+ * Executa o turno do fork em segundo plano; no turno de consolidação, extrai o resumo. Com `attach` (OPE-281), acompanha a
+ * execução que já está na sessão, sem enviar mensagem, e recupera o resultado se ela terminou.
+ */
+async function executeForkTurn(id: string, input: string, controller: AbortController, options: { fileIds?: string[]; attach?: boolean } = {}): Promise<void> {
+    const attach = options.attach === true
+    const fork = (await AgenticFork.findById(id).lean()) as unknown as IAgenticFork | null
+    if (!fork) return
+    if (!fork.sessionId) throw new Error("O fork não tem uma sessão do OpenCode")
+    const { config } = await loadCentral(fork.centralId)
+    const { settings } = await loadAgenticSettings()
+    // Agente do turno pelo modo atual (Plan = `plan`); modelo e variante: troca deste fork > Fork da mesa >
+    // central > global (relidos a cada mensagem, inclusive na consolidação do resumo).
+    const configured = applyModelOverride(forkBaseAgent(settings, config, await workbenchModelOverrides(fork.workbenchId)), asModelOverride(fork.modelOverride))
+    const agent = { ...configured, agent: forkTurnAgent(effectiveForkMode(fork.mode, fork.readOnly), configured.agent) }
+    const client = await getOpencodeClient()
+    const publish = (event: WorkbenchEventPayload) => publishWorkbenchEvent(id, event)
     const sessionId = fork.sessionId
+    const { text, files } = attach ? { text: "", files: [] } : await forkPrompt(client, { ...fork, sessionId }, config, input, controller, options.fileIds)
+    log.info({ forkId: id, workbenchId: fork.workbenchId, agent: agent.agent, model: agent.model, attach }, `Fork ${fork.number} ${fork.taskCode}: turno iniciado`)
     // Modelo/provedor falhou: segue com os modelos de fallback do papel Fork da conversa (só nesta mensagem).
     const result = await runWithFallback(
         agent,
@@ -405,11 +436,13 @@ async function executeForkTurn(id: string, text: string, controller: AbortContro
         (attempt, prompt) =>
             runAgentTurn(
                 client,
-                { id, sessionId, stage: "fork", title: `Fork ${fork.number}`, agent: attempt, text: prompt, timeoutMs: TURN_TIMEOUT_MS, signal: controller.signal, consumption: { origin: AGENTIC_CONSUMPTION_ORIGIN, subject: fork.workbenchId }, files: attachments.files, providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY },
+                { id, sessionId, stage: "fork", title: `Fork ${fork.number}`, agent: attempt, text: prompt, timeoutMs: TURN_TIMEOUT_MS, signal: controller.signal, consumption: { origin: AGENTIC_CONSUMPTION_ORIGIN, subject: fork.workbenchId }, files, providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY, ...(attach ? { attach, startedAt: new Date(fork.turnStartedAt ?? 0).getTime() } : {}) },
                 { ...turnHooks(fork), publish },
             ),
         {
             signal: controller.signal,
+            // Reconectar acompanha a execução existente: nunca troca de modelo.
+            attach,
             resumeText: (reason, original) => `A resposta anterior não terminou (${reason}). Retome de onde parou e responda à mensagem abaixo.\n\n${original}`,
             onSwitch: (change) => {
                 publish({ type: "notice", level: "warn", message: fallbackNotice(change) })
@@ -447,7 +480,7 @@ async function requestForkPreview(fork: IAgenticFork): Promise<void> {
 }
 
 /** Dispara um turno do fork em segundo plano (a rota responde na hora; a saída chega pelo stream). */
-async function launchForkTurn(fork: IAgenticFork, text: string, options: { userText?: string; set?: Record<string, unknown>; fileIds?: string[] } = {}): Promise<void> {
+async function launchForkTurn(fork: IAgenticFork, text: string, options: { userText?: string; set?: Record<string, unknown>; fileIds?: string[]; attach?: boolean } = {}): Promise<void> {
     const id = String(fork._id)
     if (isWorkbenchActive(id)) throw new DomainError(409, "O agente já está respondendo neste fork", "FORK_BUSY")
     await prepareHub(id)
@@ -455,15 +488,21 @@ async function launchForkTurn(fork: IAgenticFork, text: string, options: { userT
     const shown = await fileDtosFor(fileIds)
     if (options.userText) publishWorkbenchEvent(id, { type: "user", text: options.userText, ...(shown.length ? { files: shown } : {}) })
     const controller = new AbortController()
-    markWorkbenchActive(id, controller)
+    // Nunca sobrescreve o turno de outro início que passou pelas mesmas esperas (OPE-281).
+    if (!tryMarkWorkbenchActive(id, controller)) throw new DomainError(409, "O agente já está respondendo neste fork", "FORK_BUSY")
+    const running = { runState: "running", error: null, heartbeatAt: new Date(), runOwner: currentRunOwner(), restart: null }
     try {
-        await AgenticFork.updateOne({ _id: fork._id }, { $set: { ...options.set, runState: "running", error: null, lastPrompt: { text, ...(fileIds ? { fileIds } : {}) }, turnStartedAt: new Date(), heartbeatAt: new Date(), pendingForms: [], pendingPermissions: [] } })
+        if (options.attach) {
+            // Mesmo turno: preserva a mensagem e o início dele. Um Parar ou um turno novo no meio do caminho vence.
+            const claimed = await AgenticFork.updateOne({ _id: fork._id, runState: fork.runState, status: fork.status, sessionId: fork.sessionId, turnStartedAt: fork.turnStartedAt ?? null, stopRequestedAt: fork.stopRequestedAt ?? null }, { $set: running })
+            if (claimed.modifiedCount !== 1) throw new DomainError(409, "O fork mudou enquanto a reconexão começava", "FORK_BUSY")
+        } else await AgenticFork.updateOne({ _id: fork._id }, { $set: { ...options.set, ...running, lastPrompt: { text, ...(fileIds ? { fileIds } : {}) }, turnStartedAt: new Date(), stopRequestedAt: null, pendingForms: [], pendingPermissions: [] } })
     } catch (error) {
         clearWorkbenchActive(id, controller)
         throw error
     }
     await publishFork(fork)
-    void executeForkTurn(id, text, controller, fileIds)
+    void executeForkTurn(id, text, controller, { fileIds, attach: options.attach })
         .catch(async (error) => {
             log.error({ err: errorText(error), forkId: id }, "[agentic-fork] falha inesperada no turno")
             notice(id, "error", errorText(error))
@@ -717,9 +756,80 @@ export async function setForkModel(workbenchId: string, forkId: string, input: M
 }
 
 export async function interruptFork(workbenchId: string, forkId: string): Promise<ForkDto> {
-    const fork = await loadFork(workbenchId, forkId)
-    await stopForkRun(fork, "Interrompido pelo usuário")
+    const found = (await AgenticFork.findById(forkId).lean()) as unknown as IAgenticFork | null
+    if (found?.workbenchId === workbenchId) {
+        // A intenção vem ANTES de abortar: a retomada no reinício nunca religa um fork parado pelo usuário (OPE-281).
+        await AgenticFork.updateOne({ _id: found._id }, { $set: { stopRequestedAt: new Date() } })
+        if (isWorkbenchActive(forkId)) await stopForkRun(found, "Interrompido pelo usuário")
+        else await stopLostFork(found)
+    }
     return getFork(workbenchId, forkId)
+}
+
+/** Parar num fork sem turno vivo neste processo: grava a interrupção e desiste da retomada (OPE-281). */
+async function stopLostFork(fork: IAgenticFork): Promise<void> {
+    if (fork.runState !== "running" && !fork.restart) return
+    if (fork.runState === "running" && fork.sessionId && isAliveElsewhere(fork, runObserver())) {
+        const sessionID = fork.sessionId
+        await getOpencodeClient()
+            .then((client) => client.session.interrupt({ sessionID }))
+            .catch(() => undefined)
+    }
+    await AgenticFork.updateOne({ _id: fork._id, runState: fork.runState }, { $set: { runState: "interrupted", error: LOST_FORK, restart: null, pendingForms: [], pendingPermissions: [] } })
+    await publishFork(fork)
+}
+
+const awaitsRestart = (fork: IAgenticFork): boolean => fork.runState === "interrupted" && fork.restart?.status === "pending" && (fork.status === "active" || fork.status === "integrating") && !isStoppedByUser(fork)
+
+/** Tira o fork da espera da retomada, com o motivo e as ações manuais. `exhausted`: as tentativas acabaram. */
+async function settleRestart(fork: IAgenticFork, message: string, exhausted = false): Promise<void> {
+    const restart = exhausted && fork.restart ? { ...fork.restart, status: "exhausted" as const } : null
+    const settled = await AgenticFork.updateOne({ _id: fork._id, runState: "interrupted", "restart.status": "pending" }, { $set: { restart, error: message } })
+    if (settled.modifiedCount === 1) await publishFork(fork)
+}
+
+async function forkById(id: string): Promise<IAgenticFork> {
+    await dbConnect()
+    const fork = (await AgenticFork.findById(id).lean()) as unknown as IAgenticFork | null
+    if (!fork) throw new DomainError(404, "Fork não encontrado", "FORK_NOT_FOUND")
+    return reconcile(fork)
+}
+
+/** Uma tentativa da retomada automática depois do reinício (OPE-281): acompanha a sessão do fork, sem reenviar a mensagem. */
+export async function recoverFork(id: string): Promise<RestartOutcome> {
+    const fork = await forkById(id)
+    if (isWorkbenchActive(id) || !awaitsRestart(fork)) return "superseded"
+    const { config } = await loadCentral(fork.centralId)
+    if (!config.enabled || !fork.sessionId) {
+        await settleRestart(fork, config.enabled ? LOST_FORK : RESTART_DISABLED_MESSAGE.replace("Reconectar", "Tentar novamente"))
+        return "nothing"
+    }
+    await assertForkReady(config)
+    const probe = await probeReconnect(fork.sessionId, new Date(fork.turnStartedAt ?? 0).getTime())
+    if (!probe.follow) {
+        if (probe.outcome !== "nothing") return "transient"
+        await settleRestart(fork, `O Opex reiniciou durante o turno e não há o que retomar: ${probe.message ?? "o agente não está mais trabalhando"}.`)
+        return "nothing"
+    }
+    try {
+        await launchForkTurn(fork, "", { attach: true })
+        return "resumed"
+    } catch (error) {
+        if (error instanceof DomainError && error.code === "FORK_BUSY") return "superseded"
+        throw error
+    }
+}
+
+/** As tentativas da retomada acabaram: o fork fica parado com o motivo e o "Tentar novamente". */
+export async function exhaustForkRestart(id: string): Promise<void> {
+    const fork = await forkById(id)
+    if (awaitsRestart(fork)) await settleRestart(fork, RESTART_EXHAUSTED_MESSAGE.replace("Reconectar para voltar a acompanhá-lo", "Tentar novamente"), true)
+}
+
+/** Varredura do início do servidor: interrompe e marca o fork que caiu com o processo anterior. */
+export async function markLostFork(id: string): Promise<void> {
+    const fork = await forkById(id)
+    if (fork.runState !== "running") await publishFork(fork)
 }
 
 /** Refaz o último turno que falhou ou foi interrompido (conversa ou consolidação do resumo). */
@@ -872,7 +982,7 @@ export async function concludeForks(workbenchId: string): Promise<number> {
     const forks = (await AgenticFork.find(openForksFilter(workbenchId)).lean()) as unknown as IAgenticFork[]
     for (const fork of forks) {
         const id = String(fork._id)
-        await AgenticFork.updateOne({ _id: fork._id }, { $set: { status: "concluded", runState: "idle", error: null, closedAt: new Date(), pendingForms: [], pendingPermissions: [] } })
+        await AgenticFork.updateOne({ _id: fork._id }, { $set: { status: "concluded", runState: "idle", error: null, restart: null, closedAt: new Date(), pendingForms: [], pendingPermissions: [] } })
         await stopForkRun(fork, "Fork concluído junto com a mesa").catch(() => undefined)
         await finishForkSession(fork)
         await prepareHub(id)

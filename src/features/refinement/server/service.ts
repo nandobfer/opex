@@ -12,8 +12,11 @@ import { publishAppEvent } from "@/lib/pusher/channels"
 import { loggerFor } from "@/lib/logger"
 import { getLocalUser } from "@/lib/local-user"
 import { parseCentralConfig } from "@/features/agentic/logic"
-import { asReconnectOutcome } from "@/features/agentic/reconnect"
+import { asReconnectOutcome, type ReconnectOutcome } from "@/features/agentic/reconnect"
+import { classifyLostRun, isAliveElsewhere, isStoppedByUser, RESTART_EXHAUSTED_MESSAGE, RESTART_PENDING_MESSAGE, type RestartOutcome } from "@/features/agentic/restart-recovery"
 import { probeReconnect } from "@/features/agentic/server/reconnect"
+import { requestRestartRecovery, restartRecoveryEnabled, runObserver, shareReconnect } from "@/features/agentic/server/restart-state"
+import { currentRunOwner } from "@/lib/process-id"
 import { deliverLiveMessage, liveChatEnabled } from "@/features/agentic/server/live-chat"
 import { fallbackNotice, runWithFallback } from "@/features/agentic/server/model-fallback"
 import type { FormReplyInput, PermissionReplyInput } from "@/features/agentic/schemas"
@@ -24,9 +27,9 @@ import {
     dropWorkbenchEvents,
     flushWorkbenchEvents,
     isWorkbenchActive,
-    markWorkbenchActive,
     prepareHub,
     publishWorkbenchEvent,
+    tryMarkWorkbenchActive,
 } from "@/features/agentic/server/hub"
 import { EPIC_ERROR, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "@/features/epics/constants"
 import { getTask } from "@/features/tasks/server/service"
@@ -115,13 +118,37 @@ async function findByTask(taskId: string): Promise<ITaskRefinement | null> {
     return (doc as unknown as ITaskRefinement | null) ?? null
 }
 
-/** Refinamento "executando" sem turno vivo neste processo (o app reiniciou): vira interrompido. */
+const LOST_REFINEMENT = "A execução foi perdida neste app (o app reiniciou durante o turno). Use Reconectar para acompanhar o agente ou Continuar para retomar."
+
+/**
+ * Refinamento "executando" sem turno vivo neste processo: vira interrompido. Se caiu com o reinício do Opex, a marca da
+ * retomada automática entra na mesma gravação (OPE-281), como na mesa.
+ */
 async function reconcile(doc: ITaskRefinement): Promise<ITaskRefinement> {
     const id = String(doc._id)
     if (doc.runState !== "running" || isWorkbenchActive(id)) return doc
-    const error = "A execução foi perdida neste app (o app reiniciou durante o turno). Use Reconectar para acompanhar o agente ou Continuar para retomar."
-    await TaskRefinement.updateOne({ _id: doc._id, runState: "running" }, { $set: { runState: "interrupted", finalizing: false, error, pendingForms: [], pendingPermissions: [] } })
-    return { ...doc, runState: "interrupted", finalizing: false, error, pendingForms: [], pendingPermissions: [] }
+    const kind = classifyLostRun(doc, runObserver())
+    if (kind === "alive") return doc
+    const restart = kind === "restart" ? { status: "pending" as const, stage: "refining", at: new Date() } : null
+    const set = { runState: "interrupted", finalizing: false, error: restart && restartRecoveryEnabled() ? RESTART_PENDING_MESSAGE : LOST_REFINEMENT, restart, pendingForms: [], pendingPermissions: [] }
+    if (kind === "foreign") return { ...doc, ...set }
+    // Presa ao turno lido: uma leitura atrasada não interrompe o turno que começou depois dela.
+    const written = await TaskRefinement.updateOne({ _id: doc._id, runState: "running", turnStartedAt: doc.turnStartedAt ?? null, "runOwner.id": doc.runOwner?.id ?? null }, { $set: set })
+    if (written.modifiedCount !== 1) return ((await TaskRefinement.findById(id).lean()) as unknown as ITaskRefinement | null) ?? doc
+    if (restart) requestRestartRecovery({ kind: "refinement", id, code: doc.taskCode, stage: "refining" })
+    return { ...doc, ...set }
+}
+
+/**
+ * Estado do refinamento para a mesa em "Refinando" (OPE-281): `running` = vivo neste ou em outro processo; `foreign` = a
+ * prévia olhando um turno alheio parado (a mesa também só mostra, sem gravar).
+ */
+export async function reconcileLinkedRefinement(taskId: string): Promise<{ state: "running" | "foreign" | "stopped"; error: string | null }> {
+    const found = await findByTask(taskId)
+    if (!found) return { state: "stopped", error: null }
+    const foreign = found.runState === "running" && !isWorkbenchActive(String(found._id)) && classifyLostRun(found, runObserver()) === "foreign"
+    const doc = await reconcile(found)
+    return { state: doc.runState === "running" ? "running" : foreign ? "foreign" : "stopped", error: doc.error ?? null }
 }
 
 function toRefinementDto(doc: ITaskRefinement, liveChat = false): TaskRefinementDto {
@@ -539,11 +566,12 @@ async function launchTurn(id: string, text: string, options: LaunchOptions = {})
     await prepareHub(id)
     await publishUserInput(id, options.userText, options.fileIds)
     const controller = new AbortController()
-    markWorkbenchActive(id, controller)
+    // Nunca sobrescreve o turno de outro início que passou pelas mesmas esperas (OPE-281).
+    if (!tryMarkWorkbenchActive(id, controller)) throw new DomainError(409, "O agente já está refinando esta tarefa", "REFINEMENT_BUSY")
     try {
         // Turno novo começa um episódio novo: marca o início do turno e limpa a causa da parada e o
         // desfecho da reconexão anterior (o ciclo automático do cliente reinicia do zero).
-        await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "running", resolved: false, closedAt: null, queuedStart: null, finalizing: false, error: null, lastPrompt: { text }, heartbeatAt: new Date(), turnStartedAt: new Date(), stopRequestedAt: null, reconnect: null, pendingForms: [], pendingPermissions: [] } })
+        await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "running", resolved: false, closedAt: null, queuedStart: null, finalizing: false, error: null, lastPrompt: { text }, heartbeatAt: new Date(), turnStartedAt: new Date(), runOwner: currentRunOwner(), restart: null, stopRequestedAt: null, reconnect: null, pendingForms: [], pendingPermissions: [] } })
     } catch (error) {
         clearWorkbenchActive(id, controller)
         throw error
@@ -731,6 +759,20 @@ async function liveFiles(taskCode: string, fileIds: string[]) {
     return liveAttachments(await loadClaimableFiles(fileIds, null), agenticDownloadDir(taskCode))
 }
 
+/** Parar num refinamento sem turno vivo neste processo: grava a interrupção e desiste da retomada (OPE-281). */
+async function stopLostTurn(doc: ITaskRefinement): Promise<void> {
+    if (doc.runState !== "running" && !doc.restart) return
+    // Turno acompanhado por outro processo do mesmo banco: o agente precisa parar no OpenCode.
+    if (doc.runState === "running" && doc.sessionId && isAliveElsewhere(doc, runObserver())) {
+        const sessionID = doc.sessionId
+        await getOpencodeClient()
+            .then((client) => client.session.interrupt({ sessionID }))
+            .catch(() => undefined)
+    }
+    await TaskRefinement.updateOne({ _id: doc._id, runState: doc.runState }, { $set: { runState: "interrupted", finalizing: false, error: LOST_REFINEMENT, restart: null, pendingForms: [], pendingPermissions: [] } })
+    await publishRefinement(doc.taskId)
+}
+
 /** Interrompe o turno em andamento (botão Parar). */
 export async function interruptRefinement(taskId: string): Promise<TaskRefinementStateDto> {
     const doc = await findByTask(taskId)
@@ -740,7 +782,7 @@ export async function interruptRefinement(taskId: string): Promise<TaskRefinemen
     // reconexão automática (ao contrário das perdas por queda/reinício).
     await TaskRefinement.updateOne({ _id: doc._id }, { $set: { stopRequestedAt: new Date() } })
     if (!isWorkbenchActive(id)) {
-        await reconcile(doc)
+        await stopLostTurn(doc)
         return getRefinementState(taskId)
     }
     if (doc.sessionId) await (await getOpencodeClient()).session.interrupt({ sessionID: doc.sessionId }).catch(() => undefined)
@@ -758,10 +800,23 @@ export async function interruptRefinement(taskId: string): Promise<TaskRefinemen
 export async function reconnectRefinement(taskId: string): Promise<TaskRefinementStateDto> {
     const found = await findByTask(taskId)
     if (!found) throw new DomainError(404, "Refinamento não encontrado", "REFINEMENT_NOT_FOUND")
-    const doc = await reconcile(found)
-    const id = String(doc._id)
+    const id = String(found._id)
+    // A tentativa dividida pode ter sido a do servidor, com condições que não valem para o pedido do usuário.
+    if ((await sharedReconnect(id)) === "superseded") await sharedReconnect(id)
+    return getRefinementState(taskId)
+}
+
+/** `active`: já havia turno vivo; `superseded`: outro início venceu a disputa, ou a condição de quem pediu não vale mais. */
+type ReconnectAttempt = ReconnectOutcome | "active" | "superseded"
+
+/** Servidor, navegador e clique dividem a mesma tentativa (OPE-281). */
+const sharedReconnect = (id: string, accepts: (doc: ITaskRefinement) => boolean = () => true): Promise<ReconnectAttempt> => shareReconnect(`refinement:${id}`, () => attemptReconnect(id, accepts))
+
+async function attemptReconnect(id: string, accepts: (doc: ITaskRefinement) => boolean): Promise<ReconnectAttempt> {
+    const doc = await reconcile(await loadRefinement(id))
     // Já há um turno vivo neste processo acompanhando o refinamento: nada a reconectar.
-    if (isWorkbenchActive(id)) return getRefinementState(taskId)
+    if (isWorkbenchActive(id)) return "active"
+    if (!accepts(doc)) return "superseded"
     if (!doc.sessionId) throw new DomainError(409, "Este refinamento não tem uma sessão do OpenCode para reconectar (use Continuar)", "REFINEMENT_NO_SESSION")
     if (doc.runState !== "failed" && doc.runState !== "interrupted") throw new DomainError(409, "O refinamento não está falho nem interrompido para reconectar", "REFINEMENT_INVALID_STATE")
     const task = await getTask(doc.taskId)
@@ -771,20 +826,88 @@ export async function reconnectRefinement(taskId: string): Promise<TaskRefinemen
     const startedAt = doc.turnStartedAt ? new Date(doc.turnStartedAt).getTime() : 0
     const probe = await probeReconnect(doc.sessionId, startedAt)
     await TaskRefinement.updateOne({ _id: doc._id }, { $set: { reconnect: { outcome: probe.outcome, message: probe.message, at: new Date() } } })
+    if (!probe.follow) {
+        // Resposta definitiva: sai da espera da retomada automática com o motivo na tela.
+        if (probe.outcome === "nothing" && doc.restart) await settleRestart(doc, `O Opex reiniciou durante o refinamento e não há o que retomar: ${probe.message ?? "o agente não está mais trabalhando"}.`)
+        else await publishRefinement(doc.taskId)
+        return probe.outcome
+    }
     await publishRefinement(doc.taskId)
-    if (!probe.follow) return getRefinementState(taskId)
-    await launchAttachTurn(id, doc)
-    return getRefinementState(taskId)
+    try {
+        await launchAttachTurn(id, doc)
+        return probe.outcome
+    } catch (error) {
+        if (error instanceof DomainError && error.code === "REFINEMENT_BUSY") return "superseded"
+        throw error
+    }
+}
+
+/** Tira o refinamento da espera da retomada, com o motivo e as ações manuais. `exhausted`: as tentativas acabaram. */
+async function settleRestart(doc: ITaskRefinement, message: string, exhausted = false): Promise<void> {
+    const restart = exhausted && doc.restart ? { ...doc.restart, status: "exhausted" as const } : null
+    const settled = await TaskRefinement.updateOne({ _id: doc._id, runState: "interrupted", "restart.status": "pending" }, { $set: { restart, error: message } })
+    if (settled.modifiedCount === 1) await publishRefinement(doc.taskId)
+}
+
+const awaitsRestart = (doc: ITaskRefinement): boolean => doc.runState === "interrupted" && doc.restart?.status === "pending" && !doc.closedAt && !isStoppedByUser(doc)
+
+/** Motivo definitivo para não retomar. O OpenCode fora do ar não entra aqui: é tentado de novo. */
+async function restartBlockReason(doc: ITaskRefinement): Promise<string | null> {
+    if (pastRefinement(await linkedWorkbench(doc.taskId))) return REFINEMENT_WORKBENCH_ADVANCED_REASON
+    const { settings } = await loadTaskRefinementSettings()
+    if (!settings.enabled) return "o Agente Refinador está desativado"
+    try {
+        await resolveCentral(await getTask(doc.taskId))
+        return null
+    } catch (error) {
+        if (error instanceof DomainError) return error.message
+        throw error
+    }
+}
+
+/** Uma tentativa da retomada automática depois do reinício (OPE-281), com ou sem mesa de trabalho. */
+export async function recoverRefinement(id: string): Promise<RestartOutcome> {
+    const doc = await reconcile(await loadRefinement(id))
+    if (isWorkbenchActive(id) || !awaitsRestart(doc)) return "superseded"
+    if (!doc.sessionId) {
+        await settleRestart(doc, LOST_REFINEMENT)
+        return "nothing"
+    }
+    const blocked = await restartBlockReason(doc)
+    if (blocked) {
+        await settleRestart(doc, `O Opex reiniciou e o refinamento não pôde ser retomado: ${blocked}.`)
+        return "nothing"
+    }
+    const outcome = await sharedReconnect(id, awaitsRestart)
+    if (outcome === "attached" || outcome === "recovered") return "resumed"
+    return outcome === "active" ? "superseded" : outcome
+}
+
+/** As tentativas da retomada acabaram: o refinamento fica parado com o motivo e as ações manuais. */
+export async function exhaustRefinementRestart(id: string): Promise<void> {
+    const doc = await loadRefinement(id)
+    if (awaitsRestart(doc)) await settleRestart(doc, RESTART_EXHAUSTED_MESSAGE, true)
+}
+
+/** Varredura do início do servidor: interrompe e marca o refinamento que caiu com o processo anterior. */
+export async function markLostRefinement(id: string): Promise<void> {
+    const doc = await reconcile(await loadRefinement(id))
+    if (doc.runState !== "running") await publishRefinement(doc.taskId)
 }
 
 /** Acompanha em segundo plano a sessão existente (attach), sem criar sessão nem enviar prompt. */
 async function launchAttachTurn(id: string, doc: ITaskRefinement): Promise<void> {
     if (isWorkbenchActive(id)) throw new DomainError(409, "O agente já está refinando esta tarefa", "REFINEMENT_BUSY")
     const controller = new AbortController()
-    markWorkbenchActive(id, controller)
+    if (!tryMarkWorkbenchActive(id, controller)) throw new DomainError(409, "O agente já está refinando esta tarefa", "REFINEMENT_BUSY")
     try {
-        // Preserva a sessão, o marco do turno, a causa da parada e as pendências (o turno é o mesmo).
-        await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "running", finalizing: false, error: null, heartbeatAt: new Date() } })
+        // Preserva a sessão, o marco do turno, a causa da parada e as pendências (o turno é o mesmo). Presa ao turno
+        // consultado: um Parar, um Encerrar ou um turno novo no meio do caminho vence (OPE-281).
+        const claimed = await TaskRefinement.updateOne(
+            { _id: id, runState: doc.runState, sessionId: doc.sessionId, turnStartedAt: doc.turnStartedAt ?? null, stopRequestedAt: doc.stopRequestedAt ?? null },
+            { $set: { runState: "running", finalizing: false, error: null, heartbeatAt: new Date(), runOwner: currentRunOwner(), restart: null } },
+        )
+        if (claimed.modifiedCount !== 1) throw new DomainError(409, "O refinamento mudou enquanto a reconexão começava", "REFINEMENT_BUSY")
     } catch (error) {
         clearWorkbenchActive(id, controller)
         throw error
@@ -867,7 +990,7 @@ export async function closeRefinement(taskId: string): Promise<TaskRefinementSta
         if (isWorkbenchActive(id)) await client?.session.interrupt({ sessionID: sessionId }).catch(() => undefined)
     }
     if (isWorkbenchActive(id)) abortWorkbenchRun(id, "Refinamento encerrado pelo usuário")
-    else await TaskRefinement.updateOne({ _id: doc._id }, { $set: { runState: "idle", finalizing: false, error: null, pendingForms: [], pendingPermissions: [] } })
+    else await TaskRefinement.updateOne({ _id: doc._id }, { $set: { runState: "idle", finalizing: false, error: null, restart: null, pendingForms: [], pendingPermissions: [] } })
     await recordAudit({ userId: actorId(), entidade: REFINEMENT_AUDIT_ENTITY, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: { tarefa: doc.taskCode, encerrado: false }, depois: { tarefa: doc.taskCode, encerrado: true } })
     log.info({ refinementId: id }, `${REFINEMENT_STAGE_LABEL} ${doc.taskCode}: encerrado pelo usuário`)
     await prepareHub(id)

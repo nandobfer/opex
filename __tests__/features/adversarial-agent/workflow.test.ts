@@ -57,7 +57,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: vi.fn(),
   publishWorkbenchEvent: mocks.publish,
   isWorkbenchActive: mocks.active,
-  markWorkbenchActive: vi.fn(),
+  tryMarkWorkbenchActive: vi.fn(() => true),
   clearWorkbenchActive: vi.fn(),
   abortWorkbenchRun: vi.fn(),
   dropWorkbenchEvents: vi.fn(),
@@ -261,7 +261,7 @@ describe('reinício e chat durante a revisão', () => {
     const dto = await getWorkbench(wb._id)
     expect(dto.runState).toBe('interrupted')
     expect(dto.error).toContain('revisão adversária foi perdida')
-    expect(mocks.failOrphans).toHaveBeenCalledWith(wb._id, expect.stringContaining('revisão adversária foi perdida'))
+    expect(mocks.failOrphans).toHaveBeenCalledWith(wb._id, expect.stringContaining('revisão adversária foi perdida'), expect.any(Date))
   })
 
   it('outras etapas não mexem nas rodadas do adversário ao reconciliar', async () => {

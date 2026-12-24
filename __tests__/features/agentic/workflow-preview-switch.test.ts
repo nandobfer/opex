@@ -55,7 +55,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: mocks.prepareHub,
   publishWorkbenchEvent: mocks.publish,
   isWorkbenchActive: (id: string) => mocks.active.has(id),
-  markWorkbenchActive: (id: string, controller: AbortController) => mocks.active.set(id, controller),
+  tryMarkWorkbenchActive: (id: string, controller: AbortController) => !mocks.active.has(id) && Boolean(mocks.active.set(id, controller)),
   clearWorkbenchActive: (id: string, controller: AbortController) => {
     if (mocks.active.get(id) === controller) mocks.active.delete(id)
   },

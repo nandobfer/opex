@@ -336,9 +336,10 @@ export async function prepareReplan(workbenchId: string): Promise<{ reviewId: st
     return { reviewId: String(review._id), feedback: deviationsFeedback(review.hunks ?? []) }
 }
 
-/** Avaliação "avaliando" sem processo (o app reiniciou): vira falha. */
-export async function failOrphanEvaluations(workbenchId: string, error: string): Promise<void> {
+/** Avaliação "avaliando" sem processo (o app reiniciou): vira falha. `before`: só as abertas até esse instante (OPE-281). */
+export async function failOrphanEvaluations(workbenchId: string, error: string, before: Date = new Date()): Promise<void> {
     await sentinelDb()
     const set = { state: "failed", outcome: "failed", error, finishedAt: new Date() }
-    await Promise.all([SentinelTriage.updateMany({ workbenchId, state: "running" }, { $set: set }), SentinelReview.updateMany({ workbenchId, state: "running" }, { $set: set })])
+    const orphans = { workbenchId, state: "running" as const, startedAt: { $lte: before } }
+    await Promise.all([SentinelTriage.updateMany(orphans, { $set: set }), SentinelReview.updateMany(orphans, { $set: set })])
 }

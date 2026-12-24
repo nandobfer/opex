@@ -62,7 +62,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: mocks.prepareHub,
   publishWorkbenchEvent: mocks.publish,
   isWorkbenchActive: (id: string) => mocks.active.has(id),
-  markWorkbenchActive: (id: string) => mocks.active.add(id),
+  tryMarkWorkbenchActive: (id: string) => !mocks.active.has(id) && Boolean(mocks.active.add(id)),
   clearWorkbenchActive: (id: string) => mocks.active.delete(id),
   abortWorkbenchRun: vi.fn((id: string) => mocks.active.delete(id)),
   dropWorkbenchEvents: vi.fn(),

@@ -79,13 +79,19 @@ describe('rodadas da mesa (aba "Adversário")', () => {
 describe('reinício e exclusão da mesa', () => {
   it('rodada órfã (revisando sem turno vivo) vira falha, guarda a sessão para excluir e repete a mesma rodada', async () => {
     await reviews.create({ workbenchId: 'w1', taskCode: 'OPX-1', cycle: 1, round: 1, state: 'done', decision: 'fix-auto', findings: [blocking('F1')], createdAt: new Date('2026-10-26T10:00:00Z') })
-    await reviews.create({ workbenchId: 'w1', taskCode: 'OPX-1', cycle: 1, round: 2, state: 'running', decision: null, sessionId: 'adv-9', findings: [], createdAt: new Date('2026-10-26T11:00:00Z') })
+    await reviews.create({ workbenchId: 'w1', taskCode: 'OPX-1', cycle: 1, round: 2, state: 'running', decision: null, sessionId: 'adv-9', findings: [], startedAt: new Date('2026-10-26T11:00:00Z'), createdAt: new Date('2026-10-26T11:00:00Z') })
     await failOrphanReviews('w1', 'O app reiniciou')
     const orphan = reviews.docs.find((doc) => doc.round === 2)!
     expect(orphan).toMatchObject({ state: 'failed', decision: 'failed', error: 'O app reiniciou', sessionId: null, pendingSessionDeletion: 'adv-9' })
     expect(mocks.publishAppEvent).toHaveBeenCalledWith('adversarial-review-updated', { workbenchId: 'w1' })
     const history = [...reviews.docs].reverse().map((doc) => ({ cycle: doc.cycle as number, round: doc.round as number, decision: doc.decision as never }))
     expect(planRound(history)).toMatchObject({ cycle: 1, round: 2 })
+  })
+
+  it('não derruba a rodada aberta depois do instante da perda (a refeita na retomada, OPE-281)', async () => {
+    await reviews.create({ workbenchId: 'w1', taskCode: 'OPX-1', cycle: 1, round: 1, state: 'running', decision: null, findings: [], startedAt: new Date('2026-10-26T11:00:00Z') })
+    await failOrphanReviews('w1', 'O app reiniciou', new Date('2026-10-26T10:59:00Z'))
+    expect(reviews.docs[0]).toMatchObject({ state: 'running' })
   })
 
   it('sem rodada órfã, nada muda', async () => {

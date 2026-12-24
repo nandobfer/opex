@@ -34,7 +34,7 @@ const mocks = vi.hoisted(() => {
         isActive: vi.fn(() => false),
         abort: vi.fn(),
         create: vi.fn(),
-        updateOne: vi.fn(async () => ({})),
+        updateOne: vi.fn(async () => ({ modifiedCount: 1 })),
         probe: vi.fn(),
         liveChat: false,
         deliverLive: vi.fn(async () => undefined),
@@ -81,7 +81,7 @@ vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client", asy
 vi.mock('@/lib/ai/opencode-run', () => ({ runAgentTurn: mocks.run }))
 vi.mock('@/features/agentic/server/hub', () => ({
     prepareHub: vi.fn(),
-    markWorkbenchActive: vi.fn(),
+    tryMarkWorkbenchActive: vi.fn(() => true),
     clearWorkbenchActive: vi.fn(),
     isWorkbenchActive: mocks.isActive,
     abortWorkbenchRun: mocks.abort,
@@ -147,7 +147,7 @@ beforeEach(() => {
     })
     mocks.updateOne.mockImplementation(async (_filter: unknown, update: { $set?: Record<string, unknown> }) => {
         if (mocks.doc && update.$set) Object.assign(mocks.doc, update.$set)
-        return {}
+        return { modifiedCount: 1 }
     })
 })
 

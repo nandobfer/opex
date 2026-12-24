@@ -17,7 +17,7 @@ import { ADVERSARIAL_AUDIT_ENTITY, ADVERSARIAL_CONSUMPTION_ORIGIN, ADVERSARIAL_I
 import { buildContextSections, renderContext, type PlanVersion, type PreviousRound } from "../context"
 import { ADVERSARIAL_SESSION_PERMISSIONS, decidePermission } from "../permission-policy"
 import { buildAdversarialInstructions, buildFixPrompt, buildReviewPrompt } from "../prompt"
-import { decideRound, findingsToFix, planRound } from "../rounds"
+import { decideRound, findingsToFix, planRound, type RoundOutcome } from "../rounds"
 import type { AdversarialSettings } from "../schemas"
 import { evaluateFindings, parseDisputes, parseReviewOutput, sortFindings, type EvaluatedFinding } from "../verdict"
 import { listTaskAttachments, loadPromptFiles } from "./attachments"
@@ -53,6 +53,8 @@ export interface AdversaryRoundInput {
     heartbeat?: () => void | Promise<void>
     /** Troca de modelo/variante desta mesa (popover "Modelos por etapa" — OPE-187); agente e fallbacks continuam os da aba. */
     modelOverride?: ModelOverride | null
+    /** Retomada no reinício (OPE-281): aproveita a rodada concluída desde este instante, se a mesa não chegou a avançar. */
+    resumeSince?: Date | null
 }
 
 /** O que a mesa faz depois da rodada. */
@@ -128,11 +130,50 @@ function verdictEvent(doc: { id: string; round: number; level: AdversarialSettin
     }
 }
 
+/** Desfecho de uma rodada concluída → o que a mesa faz. */
+function roundResult(outcome: RoundOutcome, input: { round: number; max: number; worktreePath: string; blocking: EvaluatedFinding[] }): AdversaryRoundOutcome {
+    const { round, max, blocking } = input
+    switch (outcome.kind) {
+        case "approved":
+            return { kind: "proceed", level: "success", message: `Agente adversário aprovou a implementação (rodada ${round}).` }
+        case "proceed":
+            return { kind: "proceed", level: "warn", message: `Agente adversário ainda bloqueia ${blocking.length} achado(s), mas o limite de ${max} rodada(s) foi atingido: seguindo, conforme a configuração.` }
+        case "fix":
+            return { kind: "fix", text: buildFixPrompt({ round, worktreePath: input.worktreePath, findings: blocking }), message: `Agente adversário bloqueou ${blocking.length} achado(s): o implementador vai corrigir (rodada ${round}).` }
+        case "blocked":
+            return {
+                kind: "blocked",
+                message: outcome.limitReached
+                    ? `Agente adversário ainda bloqueia ${blocking.length} achado(s) e o limite de ${max} rodada(s) foi atingido: decida como seguir.`
+                    : `Agente adversário bloqueou ${blocking.length} achado(s): escolha Corrigir, Seguir mesmo assim ou Revisar de novo.`,
+            }
+    }
+}
+
+/** Desfecho gravado de uma rodada que terminou antes de o app reiniciar; `null` quando ela precisa ser refeita. */
+function savedOutcome(doc: IAdversarialReview | undefined, since: Date | null | undefined): RoundOutcome | null {
+    if (!doc || !since || doc.state !== "done" || new Date(doc.startedAt ?? 0).getTime() < new Date(since).getTime()) return null
+    switch (doc.decision) {
+        case "approved":
+            return { kind: "approved", decision: "approved" }
+        case "fix-auto":
+            return { kind: "fix", decision: "fix-auto" }
+        case "awaiting":
+            return { kind: "blocked", decision: "awaiting", limitReached: doc.limitReached === true }
+        case "proceeded-limit":
+            return { kind: "proceed", decision: "proceeded-limit" }
+        default:
+            return null
+    }
+}
+
 /** Executa uma rodada de revisão. Nunca lança: erros viram `failed` (ou seguem, conforme a configuração). */
 export async function runAdversaryRound(input: AdversaryRoundInput): Promise<AdversaryRoundOutcome> {
     const publish = (event: WorkbenchEventPayload) => publishWorkbenchEvent(input.workbenchId, event)
     const { settings } = await loadAdversarialSettings()
     const history = await workbenchReviews(input.workbenchId)
+    const saved = savedOutcome(history[0], input.resumeSince)
+    if (saved) return roundResult(saved, { round: history[0]!.round, max: settings.rounds.max, worktreePath: input.worktreePath, blocking: (history[0]!.findings ?? []).filter((finding) => finding.blocking) })
     const plan = planRound(history)
     const { previous, disputes } = previousRound(history, plan.previousIndex, input.implementationText)
     const created = await AdversarialReview.create({
@@ -292,20 +333,7 @@ export async function runAdversaryRound(input: AdversaryRoundInput): Promise<Adv
         await finish({ state: "done", summary: parsed.summary || null, findings, previous: parsed.previous, report: result.text, limitReached: outcome.kind === "blocked" && outcome.limitReached }, outcome.decision)
         log.info({ workbenchId: input.workbenchId, reviewId, round: plan.round, blocking: blocking.length, decision: outcome.decision }, `[adversarial] ${input.taskCode} rodada ${plan.round}: ${outcome.decision}`)
 
-        switch (outcome.kind) {
-            case "approved":
-                return { kind: "proceed", level: "success", message: `Agente adversário aprovou a implementação (rodada ${plan.round}).` }
-            case "proceed":
-                return { kind: "proceed", level: "warn", message: `Agente adversário ainda bloqueia ${blocking.length} achado(s), mas o limite de ${settings.rounds.max} rodada(s) foi atingido: seguindo, conforme a configuração.` }
-            case "fix":
-                return { kind: "fix", text: buildFixPrompt({ round: plan.round, worktreePath: input.worktreePath, findings: blocking }), message: `Agente adversário bloqueou ${blocking.length} achado(s): o implementador vai corrigir (rodada ${plan.round}).` }
-        }
-        return {
-            kind: "blocked",
-            message: outcome.limitReached
-                ? `Agente adversário ainda bloqueia ${blocking.length} achado(s) e o limite de ${settings.rounds.max} rodada(s) foi atingido: decida como seguir.`
-                : `Agente adversário bloqueou ${blocking.length} achado(s): escolha Corrigir, Seguir mesmo assim ou Revisar de novo.`,
-        }
+        return roundResult(outcome, { round: plan.round, max: settings.rounds.max, worktreePath: input.worktreePath, blocking })
     } catch (error) {
         log.error({ err: errorText(error), workbenchId: input.workbenchId, reviewId }, "[adversarial] falha na rodada")
         return failure(input.signal.aborted ? "interrupted" : "failed", errorText(error))

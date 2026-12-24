@@ -24,6 +24,11 @@ export async function register() {
         const { startTelemetry } = await import("@/features/telemetry/server/boot")
         startTelemetry()
 
+        // Mesas que caíram com o processo anterior (OPE-281): volta a acompanhá-las sem segurar o boot. Antes do
+        // agendador, para a fila de builds esperar a varredura. Desligada em desenvolvimento e na prévia.
+        const { startRestartRecovery } = await import("@/features/agentic/server/restart-recovery")
+        startRestartRecovery()
+
         // Central de integrações (`@nandobfer/integracoes`): o runtime do Opex é configurado no import.
         const { startCronScheduler } = await import("@/lib/integrations/scheduler")
         startCronScheduler()

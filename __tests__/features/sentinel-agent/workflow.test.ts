@@ -63,7 +63,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: vi.fn(),
   publishWorkbenchEvent: mocks.publish,
   isWorkbenchActive: vi.fn(() => false),
-  markWorkbenchActive: vi.fn(),
+  tryMarkWorkbenchActive: vi.fn(() => true),
   clearWorkbenchActive: vi.fn(),
   abortWorkbenchRun: vi.fn(),
   dropWorkbenchEvents: vi.fn(),
@@ -504,7 +504,7 @@ describe('avaliação interrompida (o app reiniciou)', () => {
     const wb = await workbench({ stage: 'plan_triage', runState: 'running', lastPrompt: { text: '' } })
     const dto = await getWorkbench(wb._id)
     expect(dto.runState).toBe('interrupted')
-    expect(mocks.failOrphans).toHaveBeenCalledWith(wb._id, expect.stringContaining('Agente Sentinela'))
+    expect(mocks.failOrphans).toHaveBeenCalledWith(wb._id, expect.stringContaining('Agente Sentinela'), expect.any(Date))
     await sentinelSkip(wb._id)
     await waitFor('plan_review')
   })
