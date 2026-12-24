@@ -8,7 +8,7 @@ import { AgenticCentral } from "@/lib/db/models/Agentic"
 import { ObservabilityProject, ObservabilityState } from "@/lib/db/models/Observability"
 import { Project } from "@/lib/db/models/Project"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
-import { isRuntimeMetric, suggestGroups } from "../logic/suggest"
+import { isRuntimeMetric, suggestGroups, withDurationSums } from "../logic/suggest"
 import { isSdkMetric } from "../metric-types"
 import { observabilityProjectSchema } from "../schemas"
 import type { EnvironmentOptionDto, ObservabilitySourcesDto, ProjectMetricsDto, SourceListDto, TargetDto } from "../types"
@@ -79,7 +79,7 @@ export async function listObservabilitySources(): Promise<ObservabilitySourcesDt
 export async function discoverMetrics(project: string, signal?: AbortSignal): Promise<ProjectMetricsDto> {
     const reader = await observabilityReader()
     const { metrics, truncated } = await withPrometheusSlot(() => reader.metrics({ project, environment: "production" }, signal), signal)
-    const own = metrics.filter(({ name }) => !isSdkMetric(name)).sort((a, b) => Number(isRuntimeMetric(a.name)) - Number(isRuntimeMetric(b.name)))
+    const own = withDurationSums(metrics.filter(({ name }) => !isSdkMetric(name))).sort((a, b) => Number(isRuntimeMetric(a.name)) - Number(isRuntimeMetric(b.name)))
     return { project, metrics: own, truncated, sdk: metrics.some(({ name }) => name.startsWith(TELEMETRY_OPERATION_METRIC)), suggested: suggestGroups(own) }
 }
 

@@ -9,8 +9,9 @@ import { coverageOf, stateOf } from '@/features/observability/logic/coverage'
 import { groupByOperation, statsOf } from '@/features/observability/logic/merge'
 import { bucketsFromCumulative, percentile } from '@/features/observability/logic/percentiles'
 import { commitPair, releaseSpans, sameCommit, spansWithCommit, splitByRelease } from '@/features/observability/logic/releases'
+import { suggestGroups, withDurationSums } from '@/features/observability/logic/suggest'
 import { observabilityReadSchema } from '@/features/observability/schemas'
-import type { CoverageDto, OperationRow } from '@/features/observability/types'
+import type { CoverageDto, MetricDto, OperationRow } from '@/features/observability/types'
 
 /** Regras puras da observabilidade (OPE-276): contagens, percentis, cobertura, versões e comparação. */
 
@@ -239,5 +240,42 @@ describe('entrada, endereços e textos', () => {
   it('escreve tempo, taxa e diferença em pt-BR', () => {
     expect([formatMs(250), formatMs(2_500), formatMs(90_000), formatMs(null)]).toEqual(['250 ms', '2,5 s', '1,5 min', '—'])
     expect([formatRate(0.0004), formatRate(0.025), formatPoints(0.02), formatRatio(-0.5)]).toEqual(['<0,1%', '2,5%', '+2 p.p.', '-50%'])
+  })
+})
+
+describe('sugestão de mapeamento (OPE-283)', () => {
+  const metric = (name: string, type: MetricDto['type'], labels: Record<string, string[]> = {}): MetricDto => ({
+    name,
+    type,
+    help: null,
+    labels: Object.entries(labels).map(([label, values]) => ({ name: label, values, truncated: false })),
+    limits: type === 'histogram' ? LIMITS : null,
+  })
+  const operation = ['api', 'pagina']
+
+  it('liga as falhas pelo tipo, mesmo sem repetir o nome inteiro do contador', () => {
+    const [group, ...others] = suggestGroups([
+      metric('loja_http_requests_total', 'counter', { operation }),
+      metric('loja_http_failures_total', 'counter', { operation, kind: ['aborted', 'client', 'server'] }),
+      metric('loja_http_request_duration_seconds', 'histogram', { operation }),
+    ])
+    expect(others).toEqual([])
+    expect(group).toMatchObject({ layer: 'request', operationLabel: 'operation', histogram: 'loja_http_request_duration_seconds', total: { outcome: 'ok', outcomeLabel: null } })
+    expect(group.failures).toEqual({
+      metric: 'loja_http_failures_total',
+      outcomeLabel: 'kind',
+      outcomes: [{ value: 'aborted', outcome: 'cancelled' }, { value: 'client', outcome: 'client' }, { value: 'server', outcome: 'server' }],
+      outcome: null,
+    })
+  })
+
+  it('contador de segundos vira a soma das durações, e não uma ação do produto', () => {
+    const groups = suggestGroups(withDurationSums([
+      metric('loja_operations_total', 'counter', { operation }),
+      metric('loja_operation_duration_seconds_total', 'counter', { operation }),
+      metric('loja_process_cpu_seconds_total', 'counter'),
+      metric('loja_nginx_connections_accepted_total', 'counter'),
+    ]))
+    expect(groups.map(({ total, durationSum }) => [total.metric, durationSum])).toEqual([['loja_operations_total', 'loja_operation_duration_seconds_total']])
   })
 })
