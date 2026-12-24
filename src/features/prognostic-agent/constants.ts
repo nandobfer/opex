@@ -9,8 +9,9 @@ export const PROGNOSTIC_AUDIT_ENTITY = "PrognosticoAnalise"
 export const PROGNOSTIC_SETTINGS_AUDIT_ENTITY = "PrognosticoConfiguracao"
 
 export const prognosticRunPath = (id: string, tab?: string) => `${PROGNOSTIC_AGENT_PATH}/analises/${id}${tab ? `?aba=${tab}` : ""}`
+export const RUNS_TAB = "analises"
 /** Abre a página do agente já na nova análise do épico. */
-export const prognosticNewRunPath = (epicId: string) => `${PROGNOSTIC_AGENT_PATH}?tab=analises&nova=${epicId}`
+export const prognosticNewRunPath = (epicId: string) => `${PROGNOSTIC_AGENT_PATH}?aba=${RUNS_TAB}&nova=${epicId}`
 
 /** `{ id, epicId, status, stage }` a cada mudança de uma análise. */
 export const PROGNOSTIC_RUN_EVENT = "prognostic-run-updated"

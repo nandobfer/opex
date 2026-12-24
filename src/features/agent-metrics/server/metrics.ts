@@ -22,6 +22,7 @@ const USAGE_UNITS: Record<AgentId, string> = {
     adversario: "rodadas",
     revisor: "revisões",
     mentor: "execuções",
+    prognostico: "análises",
     rotineiros: "execuções",
     secretario: "mensagens",
 }
@@ -34,6 +35,7 @@ export const RUN_KPIS_COVERED: Readonly<Partial<Record<AgentId, readonly RunKpiI
     revisor: ["run-duration", "run-failures"],
     mentor: ["run-failures"],
     catalogador: ["run-failures"],
+    prognostico: ["runs"],
     rotineiros: ["runs", "run-failures"],
 }
 
@@ -49,6 +51,7 @@ const COMPUTE: Record<AgentId, (ctx: MetricsContext) => Promise<AgentMetricsPart
     adversario: adversarialMetrics,
     revisor: reviewerMetrics,
     mentor: mentorMetrics,
+    prognostico: async (ctx) => (await import("@/features/prognostic-agent/server/metrics")).prognosticMetrics(ctx),
     rotineiros: routineMetrics,
     secretario: secretaryMetrics,
 }

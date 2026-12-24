@@ -20,6 +20,7 @@ import { createLinkResolver } from "./links"
  * | Revisor | `pr_reviews` |
  * | Mentor | `adversarial_mentor_runs` |
  * | Arquiteto | `architect_diagrams` |
+ * | Prognóstico | `prognostic_runs` |
  * | Opex e Maddox | `opex_messages` (respostas do assistente) |
  * | Orçamentista | `ai_consumption_logs` (`budget-preview`) e `ai_usage_logs` (`estimate-hours`) |
  * | Catalogador | `ai_usage_logs` (`task-summary`, `task-tags`) |
@@ -187,6 +188,44 @@ async function routineRuns(from: Date): Promise<RunDoc[]> {
             durationMs: doc.activeMs ?? null,
             data: { status: doc.status, agentId: String(doc.agentId) },
         }))
+}
+
+/** Análises encerradas do Agente Prognóstico (OPE-277). Cancelar não é falha. */
+async function prognosticRuns(from: Date): Promise<RunDoc[]> {
+    const { PrognosticRun } = await import("@/lib/db/models/Prognostic")
+    const docs = await PrognosticRun.find({ finishedAt: { $gte: from } })
+        .select({ epicId: 1, status: 1, message: 1, usage: 1, cost: 1, startedAt: 1, finishedAt: 1 })
+        .lean()
+    const resolve = createLinkResolver()
+    const out: RunDoc[] = []
+    for (const doc of docs) {
+        if (!doc.finishedAt) continue
+        const links = await resolve({ taskId: doc.epicId })
+        const ok = doc.status !== "failed" && doc.status !== "interrupted"
+        out.push({
+            ...base,
+            dedupKey: `prognostic:${String(doc._id)}`,
+            agent: "prognostico",
+            kind: "prognostic-run",
+            refId: String(doc._id),
+            title: links.taskTitle,
+            taskId: links.taskId,
+            taskCode: links.taskCode,
+            clientId: links.clientId,
+            projectId: links.projectId,
+            startedAt: asDate(doc.startedAt),
+            finishedAt: new Date(doc.finishedAt),
+            ok,
+            error: ok ? null : (doc.message ?? doc.status),
+            inputTokens: doc.usage.steps ? doc.usage.inputTokens : null,
+            outputTokens: doc.usage.steps ? doc.usage.outputTokens : null,
+            // Custo desconhecido fica sem registro: nunca vira zero.
+            costUsd: doc.cost.effectiveUsd,
+            durationMs: new Date(doc.finishedAt).getTime() - new Date(doc.startedAt).getTime(),
+            data: { status: doc.status },
+        })
+    }
+    return out
 }
 
 async function mentorRuns(from: Date): Promise<RunDoc[]> {
@@ -437,6 +476,7 @@ const SOURCES: Record<AgentId, (from: Date) => Promise<RunDoc[]>> = {
     adversario: adversarialRuns,
     revisor: reviewerRuns,
     mentor: mentorRuns,
+    prognostico: prognosticRuns,
     rotineiros: routineRuns,
     secretario: async (from) => {
         const { SecretaryDecisionRecord, secretaryDb } = await import("@/features/secretary-agent/server/models")

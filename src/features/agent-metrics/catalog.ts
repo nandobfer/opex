@@ -1,4 +1,4 @@
-import { Bot, Calculator, CodeXml, GitPullRequest, GraduationCap, MessagesSquare, Orbit, Repeat, ShieldCheck, Swords, Tags, Wand2, type LucideIcon } from "lucide-react"
+import { Bot, Calculator, CodeXml, GitPullRequest, GraduationCap, MessagesSquare, Orbit, Repeat, ShieldCheck, Stethoscope, Swords, Tags, Wand2, type LucideIcon } from "lucide-react"
 import { agentTabHref, type AiTab } from "@/features/ai/constants"
 import { ARCHITECT_ICON } from "@/features/architect-agent/components/icons"
 
@@ -9,7 +9,7 @@ import { ARCHITECT_ICON } from "@/features/architect-agent/components/icons"
  * palavra "Agente"; o título da página leva.
  */
 
-export const AGENT_IDS = ["opex", "maddox", "secretario", "orcamentista", "catalogador", "refinador", "desenvolvedor", "arquiteto", "sentinela", "adversario", "revisor", "mentor", "rotineiros"] as const
+export const AGENT_IDS = ["opex", "maddox", "secretario", "orcamentista", "catalogador", "refinador", "desenvolvedor", "arquiteto", "sentinela", "adversario", "revisor", "mentor", "prognostico", "rotineiros"] as const
 export type AgentId = (typeof AGENT_IDS)[number]
 
 export interface AgentDef {
@@ -176,6 +176,19 @@ export const AGENT_CATALOG: readonly AgentDef[] = [
         href: "/agente-mentor",
         settingsTab: "agente-mentor",
         filters: { client: true, repo: true },
+        hasHistory: false,
+        hasMemories: false,
+    },
+    {
+        id: "prognostico",
+        navLabel: "Prognóstico",
+        title: "Agente Prognóstico",
+        description: "Análises de desempenho e uso das entregas de um épico em produção, com achados, saúde e propostas. Atualiza em tempo real.",
+        icon: Stethoscope,
+        href: "/agente-prognostico",
+        settingsTab: "agente-prognostico",
+        filters: { client: false, repo: false },
+        // A aba Análises faz o papel do Histórico.
         hasHistory: false,
         hasMemories: false,
     },

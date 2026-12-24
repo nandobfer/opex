@@ -51,6 +51,9 @@ export const SERIES_STYLE: Readonly<Record<string, readonly [SemanticTone, Serie
     withDecisions: ["purple", "solid"],
     autoApproved: ["green", "solid"],
     withDeviations: ["orange", "solid"],
+    // Agente Prognóstico (OPE-277): achados e propostas por data
+    findings: ["orange", "solid"],
+    proposals: ["purple", "solid"],
     // Falhas
     failures: ["red", "solid"],
     failed: ["red", "solid"],

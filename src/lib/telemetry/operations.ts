@@ -6,6 +6,7 @@ const mutations = [
     [/^\/agentic\/workbenches\/refine$/, "workbench_refine"],
     [/^\/agentic\/workbenches\/[^/]+\/actions\/implement$/, "workbench_implement"],
     [/^\/agentic\/workbenches\/[^/]+\/actions\/approve$/, "workbench_approve"],
+    [/^\/prognostic-agent\/runs$/, "prognostic_start"],
 ] as const
 
 export function mutationName(method: string, path: string) {

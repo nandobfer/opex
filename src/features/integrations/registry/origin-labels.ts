@@ -23,6 +23,7 @@ export const OPEX_CONSUMPTION_ORIGIN_LABELS: Record<string, string> = {
     "adversarial-mentor-decision": "Agente Mentor (decisor)",
     "adversarial-mentor-writer": "Agente Mentor (redator)",
     "adversarial-mentor-router": "Agente Mentor (roteador)",
+    "prognostic-agent": "Agente Prognóstico",
     "memory-curator": "Curador de memórias (migração para o Engramind)",
     "memory-summary": "Resumos de memórias (legado)",
     "opex-agent": "Agente Opex",

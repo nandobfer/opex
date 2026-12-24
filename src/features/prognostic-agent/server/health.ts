@@ -1,3 +1,4 @@
+import { dbConnect } from "@/lib/db"
 import { PrognosticHealth, type IPrognosticHealth } from "@/lib/db/models/Prognostic"
 import { currentHealth } from "../logic/health"
 import type { HealthDto } from "../types"
@@ -7,6 +8,7 @@ const iso = (date: Date) => new Date(date).toISOString()
 
 /** Saúde atual de cada entrega: último resultado válido, última tentativa e publicações mais novas que ele. */
 export async function getEpicHealth(epicId: string): Promise<HealthDto[]> {
+    await dbConnect()
     const [{ deliveries }, saved] = await Promise.all([loadEpicScope(epicId, null), PrognosticHealth.find({ epicId }).lean<IPrognosticHealth[]>(), loadEpicRef(epicId)])
     const byTask = new Map(saved.map((item) => [item.taskId, item]))
     return deliveries.map(({ taskId, code, title, publishedAt, lastPublishedAt }) => {

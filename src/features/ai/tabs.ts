@@ -28,6 +28,8 @@ const SETTINGS_KEYS: Record<AiTab, readonly string[]> = {
     "agente-adversario": ["adversarial-agent"],
     "revisao-pr": ["pr-review"],
     "agente-mentor": ["adversarial-mentor"],
+    // Guarda a dele em `prognostic_settings` (padrão e ajuste por épico).
+    "agente-prognostico": [],
     rotineiros: [],
     "agente-bootstrap": ["project-bootstrap"],
 }
@@ -44,6 +46,7 @@ const REQUIREMENTS: Partial<Record<AiTab, AiAgentRequirements>> = {
     "desenvolvimento-agentico": { opencodeOnly: true },
     "agente-adversario": { opencodeOnly: true },
     "revisao-pr": { opencodeOnly: true },
+    "agente-prognostico": { needsTools: true },
     "agente-bootstrap": { opencodeOnly: true },
 }
 
