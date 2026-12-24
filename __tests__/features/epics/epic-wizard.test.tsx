@@ -68,7 +68,7 @@ describe("assistente de épicos", () => {
     })
 
     it("revisa tudo antes de gravar e envia o pedido com a chave do rascunho", async () => {
-        const base = addChildren(draft({ step: 3 }), [newChild("nova-1", "Modelos"), newChild("nova-2", "Tela")])
+        const base = addChildren(draft({ step: 4 }), [newChild("nova-1", "Modelos"), newChild("nova-2", "Tela")])
         store({ ...base, dependencies: [{ blocked: "nova-2", blocker: "item:nova-1" }] })
         mocks.start.mockResolvedValue(operation({}))
         show()
@@ -125,14 +125,14 @@ describe("assistente de épicos", () => {
         expect(stored()?.dependencies).toEqual([{ blocked: "cand-42", blocker: "item:cand-41" }])
 
         cleanup()
-        store({ ...stored()!, step: 3 })
+        store({ ...stored()!, step: 4 })
         show()
         const moving = await screen.findByRole("region", { name: "Sub-issues que mudam de pai" })
         expect(within(moving).getAllByText("deixa de ser sub-issue de o/app#40")).toHaveLength(2)
     })
 
     it("dependência em ciclo impede chegar à revisão", async () => {
-        const base = addChildren(draft({ step: 3 }), [newChild("nova-1", "Modelos"), newChild("nova-2", "Tela")])
+        const base = addChildren(draft({ step: 4 }), [newChild("nova-1", "Modelos"), newChild("nova-2", "Tela")])
         store({ ...base, dependencies: [{ blocked: "nova-2", blocker: "item:nova-1" }, { blocked: "nova-1", blocker: "item:nova-2" }] })
         show()
         expect((await screen.findByRole("alert")).textContent).toContain("ciclo")
@@ -160,7 +160,7 @@ describe("assistente de épicos", () => {
     })
 
     it("conversão com impedimento não pode ser confirmada", async () => {
-        store(draft({ step: 3 }))
+        store(draft({ step: 4 }))
         show({ task: { id: "f".repeat(24), code: "OPE-271", title: "Épicos", columnId: "todo", archived: false, isEpic: false }, issue: null, projectId: PROJECT.id, projectName: "Opex", suggestion: { color: "#8000ff", icon: "target", columnName: "Épicos", column: { mode: "new" }, concluded: false }, columns: [], candidates: [], blockers: {}, problems: ["OPE-271 tem uma mesa não concluída"], warnings: [] })
         expect((await screen.findByRole("button", { name: "Converter em épico" })).hasAttribute("disabled")).toBe(true)
     })

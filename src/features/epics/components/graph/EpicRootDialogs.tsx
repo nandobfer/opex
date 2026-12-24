@@ -4,6 +4,7 @@ import { useTaskBoard } from "@/features/tasks/hooks/useTaskBoard"
 import { useTaskList } from "@/features/tasks/hooks/useTasks"
 import { apiErrorMessage } from "@/lib/api"
 import { useEpicMutations } from "../../hooks/useEpics"
+import { useSaveEpic } from "../../hooks/useSaveEpic"
 import type { EpicSummaryDto } from "../../types"
 import { CloseEpicDialog } from "../dialogs/CloseEpicDialog"
 import { EpicEditDialog } from "../dialogs/EpicEditDialog"
@@ -17,7 +18,8 @@ interface EpicRootDialogsProps {
 
 /** Editar e concluir o épico a partir da raiz, com os mesmos diálogos da página dele. */
 export function EpicRootDialogs({ type, epic, onClose, onFailure }: EpicRootDialogsProps) {
-    const { update, conclude } = useEpicMutations(epic.id)
+    const { conclude } = useEpicMutations(epic.id)
+    const { save, pending } = useSaveEpic(epic)
     const { columns } = useTaskBoard()
     const tasks = useTaskList(false).data?.tasks ?? []
     if (type === "edit-epic")
@@ -25,11 +27,11 @@ export function EpicRootDialogs({ type, epic, onClose, onFailure }: EpicRootDial
             <EpicEditDialog
                 epic={epic}
                 open
-                submitting={update.isPending}
+                submitting={pending}
                 onClose={onClose}
                 onSubmit={async (values) => {
                     try {
-                        await update.mutateAsync(values)
+                        await save(values)
                         onClose()
                     } catch (error) {
                         onFailure(apiErrorMessage(error, "Não foi possível salvar o épico"))

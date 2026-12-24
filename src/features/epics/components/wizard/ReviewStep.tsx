@@ -1,10 +1,11 @@
 "use client"
 
-import { AlertTriangle, Lock } from "lucide-react"
+import { AlertTriangle, Info, Lock } from "lucide-react"
 import { Checkbox } from "@/components/ui/checkbox"
 import { ColumnIconView } from "@/features/tasks/components/column-icons"
 import type { ProjectRef } from "@/features/tasks/types"
 import { blockedAfterConversion } from "../../conversion"
+import { configText } from "../../execution/status"
 import type { ConversionPreviewDto } from "../../types"
 import { blockerLabel, blockersOfChild, draftChildLabel, type EpicDraft } from "../../wizard-draft"
 
@@ -55,6 +56,13 @@ export function ReviewStep({ draft, projects, known, transfers, onTransferChange
                         <li key={effect}>{effect}</li>
                     ))}
                 </ul>
+            </section>
+            <section aria-label="Execução" className="space-y-1.5">
+                <h3 className="text-xs font-semibold">Execução</h3>
+                <p className="text-sm text-muted-foreground">{configText(draft.execution)}</p>
+                <p className="flex items-start gap-2 text-sm">
+                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden /> Nenhuma mesa será aberta ao {preview ? "converter" : "criar"}.
+                </p>
             </section>
             {children.length > 0 && (
                 <section aria-label="Entregas na ordem" className="space-y-1.5">

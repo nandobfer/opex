@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
-import { ArrowLeft, ArrowRight, ClipboardCheck, GitBranch, ListTree, Loader2, Target } from "lucide-react"
+import { ArrowLeft, ArrowRight, ClipboardCheck, GitBranch, ListTree, Loader2, Play, Target } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
@@ -21,6 +21,7 @@ import { ChildrenStep } from "./ChildrenStep"
 import { ConvertIdentityStep } from "./ConvertIdentityStep"
 import { DependenciesStep } from "./DependenciesStep"
 import { EpicWizardSkeleton } from "./EpicWizardSkeleton"
+import { ExecutionStep } from "./ExecutionStep"
 import { IdentityStep } from "./IdentityStep"
 import { OperationProgress } from "./OperationProgress"
 import { ReviewStep } from "./ReviewStep"
@@ -29,6 +30,7 @@ const STEPS = [
     { id: "identity", label: "Identificação", icon: Target },
     { id: "children", label: "Entregas", icon: ListTree },
     { id: "dependencies", label: "Dependências", icon: GitBranch },
+    { id: "execution", label: "Execução", icon: Play },
     { id: "review", label: "Revisão", icon: ClipboardCheck },
 ] as const
 
@@ -62,6 +64,7 @@ export function EpicWizard({ storageKey, createDraft, projects, tasks, preview }
 
     const update = useCallback((change: (current: EpicDraft) => EpicDraft) => setValue((current) => (current ? change(current) : current)), [setValue])
     const patchIdentity = useCallback((identity: EpicDraft["identity"]) => update((current) => ({ ...current, identity })), [update])
+    const patchExecution = useCallback((execution: EpicDraft["execution"]) => update((current) => ({ ...current, execution })), [update])
     const patchConversion = useCallback((patch: Partial<EpicDraft>) => update((current) => ({ ...current, ...patch })), [update])
 
     const taskById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
@@ -143,7 +146,8 @@ export function EpicWizard({ storageKey, createDraft, projects, tasks, preview }
                                 </div>
                             )}
                             {step === 2 && <DependenciesStep draft={draft} onChange={update} tasks={tasks} known={known} problems={problems} preview={preview} rootTaskId={rootTaskId} />}
-                            {step === 3 && <ReviewStep draft={draft} projects={projects} known={known} transfers={transfers} onTransferChange={(transfer) => update((current) => ({ ...current, transfer }))} preview={preview} />}
+                            {step === 3 && <ExecutionStep value={draft.execution} onChange={patchExecution} />}
+                            {step === 4 && <ReviewStep draft={draft} projects={projects} known={known} transfers={transfers} onTransferChange={(transfer) => update((current) => ({ ...current, transfer }))} preview={preview} />}
                         </motion.div>
                     </AnimatePresence>
                     <div className="mt-6 flex flex-wrap items-center gap-2 border-t pt-4">

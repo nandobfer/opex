@@ -134,8 +134,8 @@ describe('tempo real', () => {
       fire()
       expect(invalidate).not.toHaveBeenCalled()
       vi.advanceTimersByTime(GRAPH_REFRESH_WINDOW_MS / 2)
-      // Galeria, grafo e a mesa aberta no painel, uma vez cada.
-      expect(invalidate).toHaveBeenCalledTimes(3)
+      // Galeria, grafo, execução, indicadores e a mesa aberta no painel, uma vez cada.
+      expect(invalidate).toHaveBeenCalledTimes(5)
       invalidate.mockClear()
       act(() => mocks.handlers.get(AGENTIC_UPDATED_EVENT)!.forEach((handler) => handler({ workbenchId: 'm1', taskId: 't1' })))
       vi.advanceTimersByTime(GRAPH_REFRESH_WINDOW_MS)

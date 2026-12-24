@@ -1,5 +1,8 @@
+import { TASK_AGENTIC_FLOW_LABELS } from "@/features/tasks/constants"
 import type { GraphNodeDto } from "../graph/types"
+import { EPIC_EXECUTION_MODE_LABELS, EPIC_FLOW_INHERIT_LABEL } from "./constants"
 import { CENTRAL_PROBLEMS, INELIGIBLE_LABELS } from "./eligibility"
+import type { EpicExecutionConfig } from "./schemas"
 import type { EpicExecutionDto } from "./types"
 
 /** O que a barra de execução diz: ocupação do limite e por que o épico está aguardando (módulo PURO). */
@@ -7,6 +10,12 @@ import type { EpicExecutionDto } from "./types"
 const NAMED = 3
 const list = (labels: readonly string[]) => (labels.length > NAMED ? `${labels.slice(0, NAMED).join(", ")} e mais ${labels.length - NAMED}` : new Intl.ListFormat("pt-BR").format(labels))
 const count = (value: number, one: string, many: string) => (value === 1 ? `1 ${one}` : `${value} ${many}`)
+
+/** "Automático · até 3 em paralelo · PR automático". */
+export function configText({ mode, maxParallel, flow }: EpicExecutionConfig): string {
+    const limit = maxParallel === null ? "limite da central" : `até ${maxParallel} em paralelo`
+    return [EPIC_EXECUTION_MODE_LABELS[mode], limit, `fluxo: ${flow ? TASK_AGENTIC_FLOW_LABELS[flow] : EPIC_FLOW_INHERIT_LABEL}`].join(" · ")
+}
 
 /** "2 de 3 em execução"; sem limite próprio, só a contagem. */
 export function occupancyText({ running, maxParallel }: Pick<EpicExecutionDto, "running" | "maxParallel">): string {
