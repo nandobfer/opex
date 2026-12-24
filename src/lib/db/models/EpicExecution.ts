@@ -1,11 +1,13 @@
 import { Schema, model, models, type Model } from "mongoose"
+import type { EpicExecutionMode } from "./Epic"
 
 /**
  * Execução dos épicos (OPE-274), ver `aicontext/modules/epics.md`:
  * - `epic_dispatches`: um registro por encaminhamento de uma entrega à fila da central. É o que distingue a tarefa posta na
  *   fila pelo épico da que o dono arrastou: a pausa e o limite do épico só valem para a primeira;
  * - `epic_execution_metrics`: contadores por hora das decisões de orquestração, sem ids nem textos;
- * - `epic_hold_ledgers`: um documento por épico com o que segura cada entrega e o que falta somar nos contadores.
+ * - `epic_hold_observations`: o que segurava cada entrega em cada observação, até entrar na conta;
+ * - `epic_hold_ledgers`: um documento por épico com as esperas já contadas e o que falta somar nos contadores.
  */
 
 export type EpicDispatchOrigin = "automatic" | "selection"
@@ -102,6 +104,37 @@ const EpicExecutionMetricSchema = new Schema<IEpicExecutionMetric>(
 )
 EpicExecutionMetricSchema.index({ hour: 1 }, { expireAfterSeconds: RETENTION_SECONDS })
 
+/** O que segurava as entregas de um épico num instante. Só é inserida, nunca alterada: a ordem vem do horário, não da gravação. */
+export interface IEpicHoldObservation {
+    /** Sorteado na observação: repetir a gravação não duplica. */
+    _id: string
+    epicId: string
+    at: Date
+    /** Desempate no mesmo instante. */
+    seq: number
+    /** Dimensões de quem observou; `null` = o épico foi excluído, e as esperas somem sem contar. */
+    origin: (Pick<EpicMetricKey, "environment" | "version"> & { mode: EpicExecutionMode }) | null
+    /** Motivo por entrega. */
+    reasons: Record<string, string>
+    /** Quantas entregas esperavam. */
+    waiting: number
+}
+
+const EpicHoldObservationSchema = new Schema<IEpicHoldObservation>(
+    {
+        _id: { type: String, required: true },
+        epicId: { type: String, required: true },
+        at: { type: Date, required: true },
+        seq: { type: Number, required: true },
+        origin: { type: Schema.Types.Mixed, default: null },
+        reasons: { type: Schema.Types.Mixed, default: {} },
+        waiting: { type: Number, default: 0 },
+    },
+    { collection: "epic_hold_observations", versionKey: false, minimize: false },
+)
+EpicHoldObservationSchema.index({ epicId: 1, at: 1 })
+EpicHoldObservationSchema.index({ at: 1 }, { expireAfterSeconds: RETENTION_SECONDS })
+
 /** O que segura uma entrega e desde quando. */
 export interface IEpicHold {
     reason: string
@@ -125,34 +158,35 @@ export interface IEpicHoldLedger {
     _id: string
     /** Muda a cada gravação. */
     rev: string
-    /** Muda só quando as esperas são observadas de novo. */
-    observed: string
+    /** Horário da última observação contada. */
+    at: Date | null
+    /** Últimas observações contadas: a que sobrar de uma queda antes de ser apagada não conta de novo. */
+    folded: string[]
     /** Por entrega. */
     holds: Record<string, IEpicHold>
     /** Quantas entregas esperam. */
     waiting: number
     counts: IEpicHoldCount[]
-    /** Última tentativa de somar: o registro que falha vai para o fim da fila. */
-    triedAt: Date
 }
 
 const EpicHoldLedgerSchema = new Schema<IEpicHoldLedger>(
     {
         _id: { type: String, required: true },
         rev: { type: String, required: true },
-        observed: { type: String, required: true },
+        at: { type: Date, default: null },
+        folded: { type: [String], default: [] },
         holds: { type: Schema.Types.Mixed, default: {} },
         waiting: { type: Number, default: 0 },
         counts: { type: [Schema.Types.Mixed] as unknown as IEpicHoldCount[], default: [] },
-        triedAt: { type: Date, required: true },
     },
     { collection: "epic_hold_ledgers", versionKey: false, minimize: false },
 )
 
 if (process.env.NODE_ENV === "development") {
-    for (const name of ["EpicDispatch", "EpicExecutionMetric", "EpicHoldLedger"]) delete models[name]
+    for (const name of ["EpicDispatch", "EpicExecutionMetric", "EpicHoldObservation", "EpicHoldLedger"]) delete models[name]
 }
 
 export const EpicDispatch: Model<IEpicDispatch> = (models.EpicDispatch as Model<IEpicDispatch>) || model<IEpicDispatch>("EpicDispatch", EpicDispatchSchema)
 export const EpicExecutionMetric: Model<IEpicExecutionMetric> = (models.EpicExecutionMetric as Model<IEpicExecutionMetric>) || model<IEpicExecutionMetric>("EpicExecutionMetric", EpicExecutionMetricSchema)
+export const EpicHoldObservation: Model<IEpicHoldObservation> = (models.EpicHoldObservation as Model<IEpicHoldObservation>) || model<IEpicHoldObservation>("EpicHoldObservation", EpicHoldObservationSchema)
 export const EpicHoldLedger: Model<IEpicHoldLedger> = (models.EpicHoldLedger as Model<IEpicHoldLedger>) || model<IEpicHoldLedger>("EpicHoldLedger", EpicHoldLedgerSchema)

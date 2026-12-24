@@ -51,7 +51,8 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
         const summary = await pumpAllCentralQueues()
         // A fila global do build também é avaliada aqui (reinício, vaga liberada fora do processo).
         await pumpBuildQueue()
-        // Esperas dos épicos nos contadores: só depois das filas, com prazo próprio.
+        // Esperas dos épicos: observadas e contadas só depois das filas e retomadas, cada parte com prazo próprio.
+        await (await import("@/features/epics/server/execution/observe")).observeRunningEpics()
         await (await import("@/features/epics/server/execution/holds")).drainHoldCounts()
         // Sessões de mesas concluídas ainda pendentes de exclusão no OpenCode (independe da fila).
         const deleted = await processPendingSessionDeletions()

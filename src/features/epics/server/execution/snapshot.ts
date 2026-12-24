@@ -1,6 +1,6 @@
 import { AgenticCentral, AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { EpicDispatch } from "@/lib/db/models/EpicExecution"
-import type { IEpicExecution } from "@/lib/db/models/Epic"
+import { Epic, type IEpicExecution } from "@/lib/db/models/Epic"
 import { parseCentralConfig, resolveCentralColumns } from "@/features/agentic/logic"
 import { loadAgenticSettings } from "@/features/agentic/server/settings"
 import { executionOf, ineligibleReason, type EligibilityInput, type IneligibleReason } from "../../execution/eligibility"
@@ -145,6 +145,12 @@ export async function loadExecutionSnapshot(epicId: string): Promise<ExecutionSn
         running: docs.filter(occupiesLimit).length,
         queued: items.filter((item) => item.dispatch?.status === "queued" && !item.workbench && !item.blocked && !item.central.problem).length,
     }
+}
+
+/** Épicos que a rotina conduz: em execução, assistidos ativos (o aviso de entrega liberada também pode ter se perdido) e com cards encaminhados. */
+export async function epicsToConduct(): Promise<string[]> {
+    const [epics, open] = await Promise.all([Epic.find({ $or: [{ "execution.state": "running" }, { status: "active", "execution.mode": { $nin: ["manual", "automatic"] } }] }).select({ taskId: 1 }).lean(), EpicDispatch.distinct("epicId", { status: { $in: ["queued", "failed"] } })])
+    return [...new Set([...epics.map((epic) => epic.taskId), ...(open as string[])])]
 }
 
 /** Todas as entregas que contam terminaram com merge comprovado (nunca no épico vazio). */

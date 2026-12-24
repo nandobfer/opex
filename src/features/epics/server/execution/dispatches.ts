@@ -106,7 +106,7 @@ export async function settleOpened(taskId: string, workbenchId: string | null, o
 function announceOpened(dispatch: LeanDispatch, reason: "opened" | "opened_by_owner"): void {
     void (async () => {
         const epic = await Epic.findOne({ taskId: dispatch.epicId }).lean()
-        if (epic) await recordExecutionMetric({ mode: executionOf(epic as IEpic).mode, event: "opened", reason, durationMs: Date.now() - new Date(dispatch.createdAt).getTime() })
+        if (epic) recordExecutionMetric({ mode: executionOf(epic as IEpic).mode, event: "opened", reason, durationMs: Date.now() - new Date(dispatch.createdAt).getTime() })
         await publishExecution(dispatch.epicId, "opened")
     })().catch(() => undefined)
 }
@@ -126,7 +126,7 @@ export async function recordStartFailure(taskId: string, now = new Date()): Prom
     )
     if (exhausted) {
         const epic = await Epic.findOne({ taskId: dispatch.epicId }).lean()
-        if (epic) await recordExecutionMetric({ mode: executionOf(epic as IEpic).mode, event: "failed", reason: "start_failed", durationMs: now.getTime() - new Date(dispatch.createdAt).getTime() })
+        if (epic) recordExecutionMetric({ mode: executionOf(epic as IEpic).mode, event: "failed", reason: "start_failed", durationMs: now.getTime() - new Date(dispatch.createdAt).getTime() })
     }
     await publishExecution(dispatch.epicId, exhausted ? "failed" : "dispatched")
 }

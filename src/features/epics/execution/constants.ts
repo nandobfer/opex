@@ -64,8 +64,8 @@ export type DispatchEndReason = "opened" | "opened_by_owner" | "withdrawn_by_own
 /** O que segura uma entrega na telemetria: a fila (`central_slots` = só falta vaga na central), um pré-requisito ou a central. */
 export type ObservedHold = HoldReason | "central_slots" | "dependency" | "no_central" | "central_disabled" | "no_queue"
 
-/** `held` conta a espera quando começa; `unheld` traz a duração dela quando termina. */
-export type EpicMetricEvent = EpicExecutionChange | "held" | "unheld"
+/** `held` conta a espera quando começa; `unheld` traz a duração dela quando termina; `missed` = observação que chegou tarde e não entrou. */
+export type EpicMetricEvent = EpicExecutionChange | "held" | "unheld" | "missed"
 
 export const EPIC_EXECUTION_ERROR = {
     held: "EPIC_EXECUTION_HELD",

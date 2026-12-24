@@ -32,7 +32,7 @@ const describe = (execution: Pick<IEpicExecution, "mode" | "maxParallel" | "flow
 })
 
 async function announce(epicId: string, kind: EpicExecutionChange, execution: IEpicExecution, durationMs?: number): Promise<void> {
-    await recordExecutionMetric({ mode: execution.mode, event: kind, durationMs })
+    recordExecutionMetric({ mode: execution.mode, event: kind, durationMs })
     await publishExecution(epicId, kind)
     await publishEpicUpdated(epicId, "updated")
 }
