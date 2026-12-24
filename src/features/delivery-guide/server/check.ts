@@ -53,7 +53,7 @@ const ACTION_TAIL = String.raw`(?: (?:não|só|também))? (?:\p{L}+[aei]r(?: [^.
 const VERB_LEAD = new RegExp(String.raw`(?<!\p{L})(?:sem|(?:antes|depois|em vez|a fim) de|após|deve[m]?|pode[m]?|poder|vai|vão|consegu(?:e|em|ir)|permit(?:e|em|ir)|precisa[m]?|tente|tentar)${ACTION_TAIL}`, "iu")
 
 /** "para" e "ao" também indicam direção ("vá direto para..."): só valem como finalidade abrindo a frase ou depois do uso de um controle confirmado. */
-const PURPOSE_OPENING = new RegExp(String.raw`(?:^|\n|[.!?]\s+)(?:para|ao)${ACTION_TAIL}`, "iu")
+const PURPOSE_OPENING = new RegExp(String.raw`(?:^|\n|[.!?]\s+)(para|ao)${ACTION_TAIL}`, "iu")
 const USE_CONTROL = String.raw`(?<!\p{L})(?:[Cc]li(?:que|car|cando)|[Tt]o(?:que|car)|[Aa]pert(?:e|ar)|[Pp]ression(?:e|ar)|[Aa]cion(?:e|ar)|[Uu]s(?:e|ar)|[Ee]scolh(?:a|er)|[Ss]elecion(?:e|ar)|[Mm]ar(?:que|car))(?: (?:em|n?[oa]))?(?: (?:botão|aba|menu|opção|campo|link|ícone))? ["'“‘«]?`
 
 /**
@@ -67,15 +67,23 @@ const CONTROL_REFERENCE = (() => {
     const ending = String.raw`(?:a|e|ar|er|ir|ando|endo|indo|á|ê|i)`
     const again = "(?: (?:de novo|novamente|duas vezes|então|depois|também))?"
     const named = "es[st][ea] (?:botão|aba|menu|opção|campo|link|ícone)"
+    // Referência indireta: "clique na opção correspondente", "use o botão no rodapé" (sem dizer qual), "pela respectiva opção".
+    const kind = "(?:botão|opção|controle|comando|link|ícone|atalho)"
+    const vague = "(?:correspondente|equivalente|respectiv[oa]|adequad[oa]|apropriad[oa]|cert[oa]|relacionad[oa]|indicad[oa]|em questão|(?:com|de) (?:ess|est|o mesm|mesm)[eo] nome)"
     const orders = [
         // "nele" só com verbo de clique: "escolha nele outro valor" é lugar.
         `(?:${point})${ending}${again} (?:em cima d|n|em |sobre )(?:el[ea]|${named})`,
         `(?:${operate})${ending}-[ln]?[oa]`,
         `(?:${operate})${ending}${again} (?:por )?(?:el[ea]|${named})`,
+        `(?:${operate})${ending}${again} (?:n|em |sobre |pel)?[oa] (?:${kind}(?= n[oa] | d[oa] | e |[.,;:!?)]|$)|item ${vague})`,
+        `(?:${kind} ${vague}|(?:respectiv[oa]|devid[oa]) ${kind})`,
         "(?:e|então|depois) [oa] (?:acione|use|utilize|selecione|marque|abra|ative|expanda|localize|encontre|procure)",
     ]
-    return new RegExp(String.raw`(?<!\p{L})(?:${orders.join("|")})(?!\p{L})`, "iu")
+    return new RegExp(String.raw`(?<!\p{L})(?:${orders.join("|")})(?!\p{L})`, "giu")
 })()
+
+/** Tecla identifica a ação sem depender de controle na tela: "Para salvar alterações, pressione Enter". */
+const KEYS = String.raw`Enter|Esc|Tab|(?:Ctrl|Cmd|Alt|Shift)(?: ?\+ ?[\p{L}\p{N}]+)+`
 
 function wholeWord(name: string, flags: string): RegExp {
     return new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, flags)
@@ -84,21 +92,28 @@ function wholeWord(name: string, flags: string): RegExp {
 /**
  * O texto cita `name` como controle da tela? Na dúvida, sim: não há lista de verbos que cubra todo jeito de mandar usar um
  * controle, e publicar um botão que não existe é pior do que omitir a mudança. Só não conta a expressão em minúsculas que é
- * claramente a ação ("Clique em Aplicar para salvar alterações", com Aplicar em `confirmed`) e que o passo não retoma.
+ * claramente a ação ("Clique em Aplicar para salvar alterações", com Aplicar em `confirmed`). E a instrução precisa dizer qual
+ * controle usar: "Para X, ..." exige um confirmado, e "selecione-o" ou "a opção correspondente" sem um confirmado antes
+ * remetem ao nome recusado.
  */
 function citesControl(text: string, name: string, confirmed: readonly string[]): boolean {
     const single = controlNeedle(name) === null
     const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
-    const controls = confirmed.map((control) => control.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+    const controls = [...confirmed.map((control) => control.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), KEYS].join("|")
+    // "ao lado do botão Aplicar" só localiza; não diz que é Aplicar o controle a usar.
+    const identified = new RegExp(String.raw`(?<!(?:lado|abaixo|embaixo|acima|cima|perto|longe|dentro|fora|direita|esquerda|antes|depois) d[eoa] (?:(?:botão|aba|menu|opção|campo|link|ícone) )?["'“‘«]?)(?<![\p{L}\p{N}])(?:${controls})(?![\p{L}\p{N}])`, "u")
     // Entre o controle e "para" cabe só onde ele fica ("Aplicar no rodapé para..."); outra ação ali muda o sentido do "para".
-    const purpose = controls ? new RegExp(String.raw`${USE_CONTROL}(?:${controls})["'”’»]?(?: (?:em|n[oa]s?|d[oa]s?) (?:(?! (?:e|ou) )[^.,;:!?\n]){1,40})? (?:[Pp]ara|[Aa]o)${ACTION_TAIL}`, "u") : null
+    const purpose = new RegExp(String.raw`${USE_CONTROL}(?:${controls})["'”’»]?(?: (?:em|n[oa]s?|d[oa]s?) (?:(?! (?:e|ou) )[^.,;:!?\n]){1,40})? (?:[Pp]ara|[Aa]o)${ACTION_TAIL}`, "u")
     for (const match of text.matchAll(wholeWord(label, single ? "gu" : "giu"))) {
         const before = text.slice(0, match.index)
         // Uma letra só no começo da frase pode ser o artigo "A".
         if (single && /\p{L}/u.test(label) && /(?:^|[.!?:]\s+|\n)$/.test(before)) continue
-        const action = VERB_LEAD.test(before) || PURPOSE_OPENING.test(before) || purpose?.test(before)
+        const opening = PURPOSE_OPENING.exec(before)
+        if (/\p{Lu}/u.test(match[0]) || !(opening || VERB_LEAD.test(before) || purpose.test(before))) return true
+        // O controle pode vir no passo seguinte ("Para salvar alterações, preencha o nome" / "Clique em Aplicar").
+        if (opening?.[1]?.toLowerCase() === "para" && !identified.test(text.slice(opening.index))) return true
         const rest = text.slice(match.index + match[0].length).split("\n", 1)[0]!
-        if (/\p{Lu}/u.test(match[0]) || !action || CONTROL_REFERENCE.test(rest)) return true
+        for (const reference of rest.matchAll(CONTROL_REFERENCE)) if (!identified.test(rest.slice(0, reference.index))) return true
     }
     return false
 }

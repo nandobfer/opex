@@ -202,8 +202,8 @@ describe('conferência do guia no código congelado', () => {
 })
 
 describe('nome recusado ainda citado na correção', () => {
-  const cited = (step: string, name = 'Salvar alterações', controls: string[] = ['Aplicar']) =>
-    rejectedStillCited({ where: 'Tela de edição, no topo', requirements: [], steps: [step], controls }, [], [name]).length > 0
+  const cited = (step: string | string[], name = 'Salvar alterações', controls: string[] = ['Aplicar']) =>
+    rejectedStillCited({ where: 'Tela de edição, no topo', requirements: [], steps: [step].flat(), controls }, [], [name]).length > 0
 
   it.each([
     ['Clique em Salvar alterações'],
@@ -239,6 +239,15 @@ describe('nome recusado ainda citado na correção', () => {
     ['Para salvar alterações, vá ao menu e escolha ele'],
     ['Para salvar alterações, vá ao menu e o selecione'],
     ['Para salvar alterações, localize-o no rodapé'],
+    ['Para salvar alterações, clique na opção correspondente no menu de ações'],
+    ['Para salvar alterações, vá ao menu de ações e faça isso por lá'],
+    ['Para salvar alterações, clique na opção ao lado de Aplicar'],
+    ['Para salvar alterações, desça e selecione-o, abaixo do botão Aplicar'],
+    ['Clique em Aplicar. Para salvar alterações, vá ao menu de ações'],
+    ['Para salvar alterações, selecione-o no menu e depois clique em Aplicar'],
+    ['Clique em Aplicar para salvar alterações e use a opção correspondente'],
+    ['Clique em Aplicar para salvar alterações e clique no botão no rodapé'],
+    ['Você pode salvar alterações pela respectiva opção do menu'],
     ['No rodapé, salvar alterações fica à direita'],
     ['Abra a lista para ver os itens. Localize salvar alterações'],
     ['Clique em Aplicar para “salvar alterações”'],
@@ -260,12 +269,22 @@ describe('nome recusado ainda citado na correção', () => {
     ['Clique em Aplicar para salvar alterações e selecione nele outro valor'],
     ['Clique em Aplicar para salvar alterações e selecione-as na lista'],
     ['Clique em Aplicar para salvar alterações e abra os menus'],
+    ['Para salvar alterações, localize a opção Aplicar e selecione-a'],
+    ['Para salvar alterações, desça até “Aplicar” no rodapé e clique nele'],
+    ['Para salvar alterações, faça isso por meio do botão Aplicar'],
+    ['Para salvar alterações, pressione Enter'],
+    ['Clique em Aplicar para salvar alterações e clique no botão Voltar'],
     ['Clique em Aplicar para salvar alterações e depois clique em Voltar nesta aba'],
     ['Clique em Aplicar para validar os campos e salvar alterações'],
     ['Feche a tela antes de salvar alterações'],
     ['Ao salvar alterações, a lista atualiza'],
     ['Clique em Aplicar para não salvar alterações'],
   ])('texto corrido: %s', (step) => expect(cited(step)).toBe(false))
+
+  it('o controle confirmado pode vir no passo seguinte; sem nenhum, a finalidade remete ao nome recusado', () => {
+    expect(cited(['Para salvar alterações, preencha o nome', 'Clique em Aplicar'])).toBe(false)
+    expect(cited(['Para salvar alterações, preencha o nome', 'Selecione-o no menu'])).toBe(true)
+  })
 
   it('controle confirmado que contém o nome recusado não conta; o recusado ao lado dele conta', () => {
     const controls = ['Salvar alterações do pedido']
