@@ -11,6 +11,8 @@ export type TelemetryTab = (typeof TELEMETRY_TABS)[number]
 
 /** Período do diagnóstico e das contagens do Prometheus. */
 export const DIAGNOSTICS_HOURS = 24
+/** Versões que o diagnóstico consulta no Umami, uma requisição por versão. */
+export const UMAMI_RELEASES_LIMIT = 20
 /** Período das contagens do Umami na cobertura. */
 export const COVERAGE_DAYS = 7
 

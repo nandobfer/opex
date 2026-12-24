@@ -84,9 +84,16 @@ Em "Versões medidas", a versão de uma operação do **navegador** é a carrega
 
 A idade vem do histórico de `telemetry_releases` até o processo atual (`releaseAge`, `server/store.ts`) e é convertida de volta
 em build na leitura, com o mesmo histórico (`releaseRanges`). Aba mais de cinco versões atrás, ou de build desconhecido, entra em
-"Versão não identificada". "Só no total" indica que a fonte não comprova aquela versão; nunca vira zero. Por versão, o Umami conta
-as últimas 24 h, como as outras fontes; em "Operações", os últimos 7 dias. A coleta do Prometheus é a cada 30 s: medições nos últimos segundos antes de um
-deploy podem faltar, e um intervalo com menos de duas coletas fica sem contagem.
+"Versão não identificada" no Prometheus.
+
+O Umami recebe o build inteiro, então não depende dessa idade: a verificação consulta as tags dos builds com medições do navegador
+nas últimas 24 h e as dos builds recentes, até `UMAMI_RELEASES_LIMIT` (20), com as medições mais novas primeiro. Por versão, ele
+conta as últimas 24 h, como as outras fontes; em "Operações", os últimos 7 dias.
+
+**Ausência não é zero.** O Prometheus é coletado a cada 30 s e só calcula o aumento com duas coletas no intervalo. Uma operação só
+mostra zero numa versão quando todos os intervalos em que ela poderia aparecer têm a série; senão, aparece "Não comprovada" (em
+"Operações", um traço). Um aumento já medido é mostrado mesmo que falte um intervalo. Medições dos últimos segundos antes de um
+deploy podem faltar.
 
 ## Coleções (`src/lib/db/models/Telemetry.ts`)
 

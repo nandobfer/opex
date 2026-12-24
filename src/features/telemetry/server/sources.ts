@@ -63,6 +63,7 @@ export function prometheusSource(input: ExternalInput): TelemetrySourceDto {
     if (!target) return { ...base, state: "transport", message: "O Opex não está entre os alvos do Prometheus." }
     if (!target.up) return { ...base, state: "transport", message: "O Prometheus não alcança o servidor de métricas do Opex." }
     if (!target.sdk) return { ...base, state: "unused", message: "A coleta funciona, mas a versão publicada ainda não usa o SDK." }
+    if (target.operations.length === 0) return { ...base, state: "unused", message: "A coleta funciona, mas ainda não há amostras suficientes para contar as operações. Verifique de novo em um minuto." }
     // As séries nascem em zero: existir não quer dizer que houve medição.
     if (target.operations.every(({ count }) => count === 0)) return { ...base, state: "unused", message: "A coleta funciona, mas nenhuma operação foi medida no período." }
     return { ...base, state: "receiving", message: null }

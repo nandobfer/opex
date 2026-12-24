@@ -362,6 +362,41 @@ describe('descoberta e cobertura', () => {
     expect(operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ count: 2, prometheus: { count: 3 }, umami: { count: 2 } })
   })
 
+  it.each([
+    ['série em zero nos dois intervalos', [0, 0], { count: 0, errors: 0 }],
+    ['zero antes do deploy e sem série depois', [0, null], null],
+    ['sem série em nenhum', [null, null], null],
+    ['aumento medido antes do deploy e sem série depois', [4, null], { count: 4, errors: 0 }],
+  ])('versão anterior no Prometheus: %s', async (_name, counts, expected) => {
+    const now = new Date()
+    const at = (hour: number) => new Date(now.getTime() - hour * 3_600_000)
+    for (const [buildId, hour] of [['antigo', 5], ['novo', 1]] as const) await models.TelemetryRelease.updateOne({ _id: `production|${buildId}` }, { $set: { environment: 'production', version: buildId, buildId, commit: null, startedAt: at(hour), starts: [at(hour)] } }, { upsert: true })
+    await send(batch([signal()], { release: { version: 'antigo', buildId: 'antigo' } }))
+    await flushTelemetry()
+    mocks.prometheus.operationsByReleaseAge.mockImplementation(async (_scope: object, { startAt }: { startAt: number }) => {
+      const age = startAt === at(5).getTime() ? 0 : 1
+      const count = counts[age]
+      return count === null ? [] : [{ operation: 'tasks.list.filter', outcome: 'ok', age, count }]
+    })
+    await discoverTelemetry(now)
+    const { releases } = await getTelemetryDiagnostics('production', now)
+    expect(releases.find(({ buildId }) => buildId === 'antigo')!.operations[0]).toMatchObject({ count: 1, prometheus: expected })
+  })
+
+  it('consulta no Umami as versões com medições mais recentes do navegador, até o limite', async () => {
+    const now = new Date()
+    const rollup = (index: number, change: object = {}) => ({ kind: 'operation', environment: 'production', side: 'browser', operation: 'tasks.list.filter', outcome: 'ok', buildId: `b${index}`, hour: now, lastAt: new Date(now.getTime() - index * 1000), count: 1, ...change })
+    memory('TelemetryRollup').docs.push(
+      ...Array.from({ length: 25 }, (_, index) => rollup(24 - index)),
+      rollup(0, { buildId: null }),
+      rollup(0, { buildId: 'servidor', side: 'server' }),
+      rollup(0, { buildId: 'previa', environment: 'preview' }),
+      rollup(0, { buildId: 'vencido', hour: new Date(now.getTime() - 25 * 3_600_000) }),
+    )
+    await discoverTelemetry(now)
+    expect(mocks.umami.eventsByTag.mock.calls.map(([, tag]) => tag)).toEqual(Array.from({ length: 20 }, (_, index) => `b${index}`))
+  })
+
   it('séries em zero não contam como recepção', async () => {
     mocks.prometheus.operations.mockResolvedValue([{ operation: 'tasks.list.filter', outcome: 'ok', count: 0 }])
     await discoverTelemetry()

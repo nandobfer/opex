@@ -129,7 +129,7 @@ describe('aba Diagnóstico', () => {
     mocks.diagnostics = { data: { ...diagnostics, releases: [{ ...diagnostics.releases[0]!, operations: [{ ...operation, prometheus: null, umami: { event: 'task_filter_apply', count: null } }, read] }] }, isError: false }
     show('diagnostico')
     const cells = (region: string, name: RegExp) => within(within(screen.getByRole('region', { name: region })).getByRole('row', { name })).getAllByRole('cell').slice(-2).map(({ textContent }) => textContent)
-    expect(cells('Versões medidas', /Filtrar a lista/)).toEqual(['Só no total', 'Só no total'])
+    expect(cells('Versões medidas', /Filtrar a lista/)).toEqual(['Não comprovada', 'Não comprovada'])
     expect(cells('Versões medidas', /Ler as tarefas/)).toEqual(['7', 'Sem evento'])
     expect(cells('Operações', /Filtrar a lista/)).toEqual(['9Erros: 1', '4'])
   })

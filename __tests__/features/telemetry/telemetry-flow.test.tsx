@@ -60,6 +60,8 @@ const sent: string[] = []
 const secret = 'segredo-de-teste'
 let cookie = ''
 let startedAt = 0
+/** Coletas do processo atual: com menos de duas, o Prometheus não calcula o aumento. */
+let scrapes = 2
 const DAY = 86_400
 const signIn = async (session: SessionInput, ageInDays = 0) => void (cookie = await createSessionToken(secret, session, Date.now() - ageInDays * DAY * 1000, DAY))
 
@@ -82,7 +84,7 @@ function prometheus(url: URL) {
   const project = /project="(\w+)"/.exec(query)?.[1]
   // Um intervalo encerrado antes do início deste processo não viu nada do que ele mediu.
   const ended = Number(url.searchParams.get('time') ?? Infinity) * 1000 <= startedAt + 1000
-  const rows = ended ? [] : scrape().filter((series) => project === 'opex' && series.name === name && (!environment || series.environment === environment))
+  const rows = ended || (query.includes('increase(') && scrapes < 2) ? [] : scrape().filter((series) => project === 'opex' && series.name === name && (!environment || series.environment === environment))
   return { resultType: 'vector', result: rows.map(({ labels, value }) => ({ metric: labels, value: [0, String(value)] })) }
 }
 
@@ -150,6 +152,7 @@ beforeEach(async () => {
   window.localStorage.clear()
   tracked.length = 0
   sent.length = 0
+  scrapes = 2
   await signIn({ kind: 'admin' })
   for (const model of Object.values(models)) (model as unknown as { docs: unknown[] }).docs.length = 0
   telemetry.configure({ enabled: true, sampleRate: 1 })
@@ -209,6 +212,39 @@ describe('do filtro da página Tarefas ao diagnóstico', () => {
     expect(filterOf(current.buildId)).toMatchObject(seen(2))
     expect(operations.find(({ name }) => name === FILTER)).toMatchObject(seen(3))
     for (const { buildId } of [previous, current]) expect(telemetry.render()).not.toContain(buildId)
+  })
+
+  it('sem duas coletas do processo novo, o Prometheus não comprova a contagem; depois delas, mostra o filtro', async () => {
+    scrapes = 1
+    const client = openTasks()
+    choosePriority('Alta')
+    await client.flush()
+    const filters = async () => {
+      const { operations, releases, sources } = await diagnose()
+      return { rows: [operations, releases[0]!.operations].map((list) => list.find(({ name }) => name === FILTER)!), source: sources.find(({ id }) => id === 'prometheus')! }
+    }
+    const before = await filters()
+    expect(before.rows.map(({ count, prometheus: found }) => [count, found])).toEqual([[1, null], [1, null]])
+    expect(before.source.message).toContain('amostras suficientes')
+    scrapes = 2
+    expect((await filters()).rows.map(({ prometheus: found }) => found)).toEqual([{ count: 1, errors: 0 }, { count: 1, errors: 0 }])
+  })
+
+  it('aba seis versões atrás: passa do limite do Prometheus, mas o Umami ainda a identifica pela tag', async () => {
+    ;(models.TelemetryRelease as unknown as { docs: unknown[] }).docs.length = 0
+    const builds = Array.from({ length: 7 }, (_, index) => ({ version: `2.0.${index}`, buildId: `2.0.${index}-aba` }))
+    for (const [index, release] of builds.entries()) {
+      vi.stubEnv('APP_VERSION', release.version)
+      vi.stubEnv('APP_BUILD_ID', release.buildId)
+      await registerTelemetryRelease(new Date(Date.now() - (10 - index) * DAY * 1000))
+    }
+    const client = openTasks({ release: builds[0]! })
+    choosePriority('Alta')
+    await client.flush()
+    const { releases } = await diagnose()
+    const filterOf = (buildId: string | null) => releases.find((release) => release.buildId === buildId)?.operations.find(({ name }) => name === FILTER)
+    expect(filterOf(builds[0]!.buildId)).toMatchObject({ count: 1, prometheus: null, umami: { event: 'task_filter_apply', count: 1 } })
+    expect(filterOf(null)).toMatchObject({ count: 0, prometheus: { count: 1, errors: 0 }, umami: { count: null } })
   })
 
   async function refusedFilter() {

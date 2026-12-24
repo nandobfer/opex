@@ -12,13 +12,13 @@ const errorsText = ({ errors }: TelemetryOperationDto) => errors.map(({ type, co
 interface ExternalColumns {
     prometheus?: boolean
     umami?: boolean
-    /** Linhas de uma versão: a contagem externa sem versão comprovada aparece só no total. */
+    /** Linhas de uma versão: a contagem externa pode não ser comprovada. */
     byRelease?: boolean
 }
 
 const externalCount = (count: number | null | undefined, byRelease?: boolean) => {
     if (count != null) return formatCount(count)
-    return byRelease ? <span className="text-xs text-muted-foreground">Só no total</span> : "—"
+    return byRelease ? <span className="text-xs text-muted-foreground">Não comprovada</span> : "—"
 }
 
 export function OperationRow({ operation, ...columns }: ExternalColumns & { operation: TelemetryOperationDto }) {
@@ -87,14 +87,14 @@ export function OperationsHead({ hours, prometheus, umami, byRelease }: External
                 {prometheus && (
                     <TableHead>
                         <span className="inline-flex items-center gap-1.5">
-                            Prometheus <InfoTooltip label="a contagem do Prometheus" text={byRelease ? `Medições nas últimas ${hours} horas, na última verificação, pela versão da aba (navegador) ou do servidor. "Só no total" indica que o Prometheus não comprova a versão: a contagem fica em Operações.` : `Medições nas últimas ${hours} horas, na última verificação. O Prometheus estima o total entre coletas, então pequenas diferenças são normais.`} />
+                            Prometheus <InfoTooltip label="a contagem do Prometheus" text={byRelease ? `Medições nas últimas ${hours} horas, na última verificação, pela versão da aba (navegador) ou do servidor. "Não comprovada" indica que faltam amostras ou que o Prometheus não identifica a versão.` : `Medições nas últimas ${hours} horas, na última verificação. O Prometheus estima o total entre coletas, então pequenas diferenças são normais. Sem amostras suficientes, aparece um traço.`} />
                         </span>
                     </TableHead>
                 )}
                 {umami && (
                     <TableHead>
                         <span className="inline-flex items-center gap-1.5">
-                            Umami <InfoTooltip label="a contagem do Umami" text={byRelease ? `Eventos nas últimas ${hours} horas, na última verificação, pela versão da aba. "Só no total" indica que o Umami não comprova a versão: a contagem fica em Operações.` : `Eventos nos últimos ${COVERAGE_DAYS} dias, na última verificação. Só interações concluídas geram evento.`} />
+                            Umami <InfoTooltip label="a contagem do Umami" text={byRelease ? `Eventos nas últimas ${hours} horas, na última verificação, pela versão da aba. "Não comprovada" indica que o Umami não foi consultado para a versão: a contagem fica em Operações.` : `Eventos nos últimos ${COVERAGE_DAYS} dias, na última verificação. Só interações concluídas geram evento.`} />
                         </span>
                     </TableHead>
                 )}

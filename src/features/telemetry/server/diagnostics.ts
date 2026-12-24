@@ -15,7 +15,7 @@ const sum = (docs: readonly ITelemetryRollup[], key: "count" | "estimated" | "to
 const latest = (docs: readonly ITelemetryRollup[]) => docs.reduce<Date | null>((last, { lastAt }) => (last && last >= lastAt ? last : lastAt), null)
 
 interface ExternalCounts {
-    /** `null` = sem leitura do Prometheus. */
+    /** `null` = sem leitura do Prometheus. Operação fora da lista = sem amostras suficientes, o que não é zero. */
     prometheus: readonly PrometheusOperationCount[] | null
     /** `null` = sem leitura do Umami. */
     umami: readonly UmamiEventCount[] | null
@@ -45,7 +45,7 @@ function operationDto(definition: (typeof TELEMETRY_CATALOG)["operations"][numbe
         p95Ms: p95 === null ? null : (above ? TELEMETRY_BUCKETS.at(-1)! : p95) * 1000,
         p95Above: above,
         lastAt: iso(latest(docs)),
-        prometheus: prometheus ? { count: external?.count ?? 0, errors: external?.errors ?? 0 } : null,
+        prometheus: external ? { count: external.count, errors: external.errors } : null,
         umami: definition.event ? { event: definition.event, count: umami ? (umami.find(({ name }) => name === definition.event)?.count ?? 0) : null } : null,
     }
 }
