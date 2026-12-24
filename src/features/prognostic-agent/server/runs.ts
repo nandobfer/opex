@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto"
-import { EVIDENCE_RETENTION_DAYS } from "@/features/observability/constants"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
 import { DevTask } from "@/lib/db/models/DevTask"
@@ -8,6 +7,7 @@ import type { LocalUser } from "@/lib/local-user"
 import { loggerFor } from "@/lib/logger"
 import { currentRelease, releaseLabel } from "@/lib/telemetry/release"
 import { DAY_MS, isActiveStatus, MAX_ACTIVE_RUNS, PROGNOSTIC_AUDIT_ENTITY, type ConfigSource } from "../constants"
+import { expiredState } from "../format"
 import { firstStages } from "../logic/stages"
 import type { ListRunsInput, PrognosticSettings, StartRunData } from "../schemas"
 import type { EpicRefDto, ProposalDto, RunDetailDto, RunListDto, RunSummaryDto, UsageDto } from "../types"
@@ -230,6 +230,7 @@ export async function getRun(id: string): Promise<RunDetailDto> {
         retryOfRun(id),
     ])
     const { source, settings, provider, providerLabel, model, modelLabel, variant } = run.config
+    const now = Date.now()
     return {
         ...toSummary(run, epics.get(run.epicId) ?? missingEpic(run.epicId)),
         appVersion: run.appVersion,
@@ -248,6 +249,11 @@ export async function getRun(id: string): Promise<RunDetailDto> {
         retriedBy: retried ? String(retried._id) : null,
         canCancel: isActiveStatus(run.status),
         canRetry: RETRYABLE.includes(run.status) && !retried,
-        evidenceExpired: Date.now() - new Date(run.createdAt).getTime() > EVIDENCE_RETENTION_DAYS * DAY_MS,
+        expiredFacts: Object.fromEntries(
+            facts.flatMap((fact) => {
+                const state = expiredState(fact, now)
+                return state ? [[fact.id, state] as const] : []
+            }),
+        ),
     }
 }

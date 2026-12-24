@@ -1,7 +1,9 @@
-import type { CompareDto, ComparisonDto, CoverageDto, EvidenceDto, ObservabilityEnvelope, OperationsDto, OverviewDto, StatsDto } from "@/features/observability/types"
+import type { CompareDto, ComparisonDto, ComparisonRowDto, CoverageDto, EvidenceDto, ObservabilityEnvelope, OperationsDto, OverviewDto, StatsDto } from "@/features/observability/types"
 import { LAYER_LABELS, type ObservabilityEnvironment } from "@/features/observability/constants"
 import type { MetricLayer } from "@/features/observability/metric-types"
-import type { FactDraft, FactDto, FactMetric, FactReference, FactUnit } from "../types"
+import type { ObservabilityReadInput } from "@/features/observability/schemas"
+import type { FactDraft, FactDto, FactMetric, FactReference, FactUnit, FactView } from "../types"
+import { provesZero } from "./precheck"
 
 /**
  * Transforma as respostas da E05 em fatos com id. O agente cita só os ids: valor, unidade, período, denominador e referência
@@ -13,6 +15,17 @@ export interface FactContext {
     filter: string
     /** Entrega dona da operação neste recorte; `null` = fica no épico. */
     ownerOf: (operation: string) => string | null
+    /** Consulta feita: fica guardada com o fato para abrir o mesmo recorte depois. */
+    input: ViewInput
+}
+
+export type ViewInput = Pick<ObservabilityReadInput, "query"> & Partial<Pick<ObservabilityReadInput, "releases" | "features" | "operations" | "tasks" | "epics" | "compareBy" | "a" | "b" | "kind">>
+
+const TABS: Partial<Record<ObservabilityReadInput["query"], FactView["tab"]>> = { operations: "operacoes", compare: "comparar", evidence: "evidencias" }
+
+/** `operation` troca a lista pedida pela operação do fato: o valor é o mesmo e a tela já abre nela. */
+export function viewOf({ query, releases = [], features = [], operations = [], tasks = [], epics = [], compareBy, a, b, kind }: ViewInput, { from, to }: { from: string; to: string }, operation: string | null = null): FactView {
+    return { tab: TABS[query] ?? "geral", from, to, releases, features, operations: operation ? [operation] : operations, tasks, epics, versions: query === "compare" && compareBy === "release" && a && b ? { a, b } : null, kind: query === "evidence" ? (kind ?? null) : null }
 }
 
 interface Subject {
@@ -28,6 +41,7 @@ interface Side {
     label: string
     from: string
     to: string
+    view?: FactView
 }
 
 const METRIC_NAMES: Record<FactMetric, string> = { usage: "Uso", error_rate: "Taxa de erro", average: "Tempo médio", p50: "Tempo mediano (p50)", p95: "Tempo no p95", occurrences: "Ocorrências", pageviews: "Visitas", event: "Evento" }
@@ -46,6 +60,7 @@ function base(envelope: Envelope, subject: Subject, context: FactContext, side: 
         approximate: envelope.approximate,
         evidenceId: envelope.evidenceId,
         query: envelope.query,
+        view: viewOf(context.input, envelope.window, subject.operation),
     }
 }
 
@@ -54,7 +69,7 @@ function statsFacts(envelope: Envelope, subject: Subject, context: FactContext, 
     const common = base(envelope, subject, context, current, coverage)
     const { stats } = current
     const make = (metric: FactMetric, value: number, unit: FactUnit, denominator: number | null, before: { value: number | null; denominator: number | null } | null, gaps: string[] = []): FactDraft => {
-        const compared: FactReference | null = reference && before ? { label: reference.label, ...before, from: reference.from, to: reference.to } : null
+        const compared: FactReference | null = reference && before ? { label: reference.label, ...before, from: reference.from, to: reference.to, view: reference.view ?? null } : null
         return {
             ...common,
             key: keyOf([common.projectId, common.environment, metric, subject.layer, subject.operation, current.from, current.to, context.filter, compared?.from ?? null, compared?.to ?? null]),
@@ -71,7 +86,8 @@ function statsFacts(envelope: Envelope, subject: Subject, context: FactContext, 
         }
     }
     const before = reference?.stats ?? null
-    const facts = [make("usage", stats.count, "medições", null, before && { value: before.count, denominator: null })]
+    const unproven = stats.count === 0 && !provesZero(coverage, envelope.gaps) ? ["Zero não comprovado: faltou coleta em parte do recorte."] : []
+    const facts = [make("usage", stats.count, "medições", null, before && { value: before.count, denominator: null }, unproven)]
     if (stats.errorRate !== null) facts.push(make("error_rate", stats.errorRate, "fração", stats.attempts, before && { value: before.errorRate, denominator: before.attempts }))
     if (stats.averageMs !== null) facts.push(make("average", stats.averageMs, "ms", stats.count, before && { value: before.averageMs, denominator: before.count }))
     for (const metric of ["p50", "p95"] as const) {
@@ -92,6 +108,14 @@ export function factsFromCompare(envelope: ObservabilityEnvelope<CompareDto>, co
     return [...whole, ...items.flatMap((row) => build({ operation: row.operation, label: row.label, layer: row.layer }, row))]
 }
 
+/** Medições de uma entrega nas versões em que ela esteve no ar, contra uma referência lida à parte. */
+export function factsFromExposure(envelope: Envelope, rows: readonly ComparisonRowDto[], context: FactContext, coverage: CoverageDto, reference: Pick<Side, "label" | "from" | "to"> & { input: ViewInput } | null): FactDraft[] {
+    return rows.flatMap((row) => {
+        const before = reference && { stats: row.a, label: reference.label, from: reference.from, to: reference.to, view: viewOf(reference.input, reference, row.operation) }
+        return statsFacts(envelope, { operation: row.operation, label: row.label, layer: row.layer }, context, { stats: row.b, label: "Período escolhido", from: envelope.window.from, to: envelope.window.to }, before, coverage, { verdict: row.verdict, gaps: [...(before ? row.alerts : []), ...envelope.gaps.map(({ message }) => message)] })
+    })
+}
+
 export function factsFromOperations(envelope: ObservabilityEnvelope<OperationsDto>, context: FactContext): FactDraft[] {
     return envelope.data.items.flatMap((row) => statsFacts(envelope, { operation: row.operation, label: row.label, layer: row.layer }, context, { stats: row, label: "Período", ...envelope.window }, null, envelope.coverage, { verdict: null, gaps: [] }))
 }
@@ -110,7 +134,7 @@ export function factsFromOverview(envelope: ObservabilityEnvelope<OverviewDto>, 
         value,
         unit: metric === "event" ? "eventos" : "visitas",
         denominator: null,
-        reference: before === null ? null : { label: "Período anterior", value: before, denominator: null, ...previous },
+        reference: before === null ? null : { label: "Período anterior", value: before, denominator: null, ...previous, view: null },
         verdict: null,
         sampling: null,
         source: "umami",

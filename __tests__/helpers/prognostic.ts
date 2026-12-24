@@ -1,6 +1,6 @@
-import type { CompareDto, ComparisonRowDto, ObservabilityEnvelope, StatsDto } from "@/features/observability/types"
+import type { CompareDto, ComparisonRowDto, ObservabilityEnvelope, OperationsDto, StatsDto } from "@/features/observability/types"
 import { DEFAULT_PROGNOSTIC_SETTINGS, type PrognosticSettings, type ReportFindingInput, type ReportProposalInput } from "@/features/prognostic-agent/schemas"
-import type { DeliveryScopeDto, EvidenceCheckDto, FactDto, FindingDto, LinkCandidateDto, ReportDto } from "@/features/prognostic-agent/types"
+import type { DeliveryScopeDto, EvidenceCheckDto, FactDto, FactView, FindingDto, LinkCandidateDto, ReportDto } from "@/features/prognostic-agent/types"
 import { memoryModel, type Doc } from "./memory-model"
 
 /** Banco em memória e medições de exemplo dos testes do Agente Prognóstico (OPE-277). */
@@ -61,6 +61,7 @@ export const delivery = (change: Partial<DeliveryScopeDto> = {}): DeliveryScopeD
     publishedAt: new Date(Date.now() - 60 * DAY).toISOString(),
     lastPublishedAt: new Date(Date.now() - 60 * DAY).toISOString(),
     releases: [{ id: "b1", label: "1.0.0" }],
+    exposure: change.publishedAt === null ? [] : [{ from: change.publishedAt ?? new Date(Date.now() - 60 * DAY).toISOString(), to: new Date().toISOString() }],
     project: { id: "opex", name: "Opex" },
     selectable: true,
     reason: null,
@@ -136,6 +137,20 @@ export const compareEnvelope = ({ items = [row()], from = Date.now() - 7 * DAY, 
     }
 }
 
+/** Leituras de exemplo: a linha dá o lado atual (`b`) e o anterior (`a`), conforme o período pedido. */
+export const readsOf =
+    (items: ComparisonRowDto[] = [row()]) =>
+    async ({ query, operations, from, to }: { query: string; operations?: string[]; from: string; to: string }): Promise<unknown> => {
+        const envelope = compareEnvelope({ items: operations ? items : [], from: Date.parse(from), to: Date.parse(to) })
+        if (query === "compare") return envelope
+        if (query !== "operations") return { ...envelope, query, data: { behavior: null } }
+        const current = Date.parse(to) > Date.now() - 2 * HOUR
+        const listed = items.map(({ operation, label, feature, featureLabel, layer, a, b }) => ({ operation, label, feature, featureLabel, layer, ...(current ? b : a) }))
+        return { ...envelope, query, data: { items: listed, total: listed.length } } satisfies ObservabilityEnvelope<OperationsDto>
+    }
+
+export const view = (change: Partial<FactView> = {}): FactView => ({ tab: "operacoes", from: "2026-12-17T00:00:00.000Z", to: "2026-12-24T00:00:00.000Z", releases: [], features: [], operations: ["tasks.list.read"], tasks: [T1], epics: [], versions: null, kind: null, ...change })
+
 /** 8% de erro em 1.000 medições, contra 0,5% antes. */
 export const fact = (change: Partial<FactDto> = {}): FactDto => ({
     id: "F1",
@@ -145,7 +160,7 @@ export const fact = (change: Partial<FactDto> = {}): FactDto => ({
     value: 0.08,
     unit: "fração",
     denominator: 1_000,
-    reference: { label: "Período anterior", value: 0.005, denominator: 1_000, from: "2026-12-10T00:00:00.000Z", to: "2026-12-17T00:00:00.000Z" },
+    reference: { label: "Período anterior", value: 0.005, denominator: 1_000, from: "2026-12-10T00:00:00.000Z", to: "2026-12-17T00:00:00.000Z", view: view({ from: "2026-12-10T00:00:00.000Z", to: "2026-12-17T00:00:00.000Z" }) },
     verdict: "worse",
     projectId: "opex",
     environment: "production",
@@ -159,7 +174,8 @@ export const fact = (change: Partial<FactDto> = {}): FactDto => ({
     source: "mongodb",
     gaps: [],
     evidenceId: "ev1",
-    query: "compare",
+    query: "operations",
+    view: view(),
     collectedAt: "2026-12-24T00:00:00.000Z",
     ...change,
 })

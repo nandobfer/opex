@@ -1,7 +1,7 @@
 import { EMPTY_METRIC, formatMetricValue } from "@/components/metrics/format"
 import { formatCount, formatMoment, formatMs, formatRate } from "@/features/observability/format"
-import { observabilityProjectPath } from "@/features/observability/constants"
-import type { FactDto, FactUnit, RunCostDto, RunSummaryDto } from "./types"
+import { DAY_MS, EVIDENCE_RETENTION_DAYS, HISTORY_RETENTION_DAYS, observabilityProjectPath } from "@/features/observability/constants"
+import type { FactDto, FactUnit, FactView, RunCostDto, RunSummaryDto } from "./types"
 
 /** Textos das análises. Módulo puro. */
 
@@ -32,15 +32,25 @@ export function formatRunCost({ effectiveUsd, estimatedUsd }: RunCostDto): strin
     return estimatedUsd !== null ? `${formatMetricValue(estimatedUsd, "usd")} (estimado)` : "Desconhecido"
 }
 
-/** Painel da observabilidade no mesmo recorte da medição. */
-export function factPath({ projectId, environment, window, taskId, operation, layer, metric }: Pick<FactDto, "projectId" | "environment" | "window" | "taskId" | "operation" | "layer" | "metric">): string {
+/** Painel da observabilidade com a mesma consulta que devolveu a medição. */
+export function factPath({ projectId, environment, layer, view }: Pick<FactDto, "projectId" | "environment" | "layer"> & { view: FactView }): string {
+    const lists = { versoes: view.releases, funcionalidades: view.features, operacoes: view.operations, tarefas: view.tasks, epicos: view.epics }
     return observabilityProjectPath(projectId, {
-        de: new Date(window.from).toISOString(),
-        ate: new Date(window.to).toISOString(),
+        aba: view.tab,
+        de: new Date(view.from).toISOString(),
+        ate: new Date(view.to).toISOString(),
         ambiente: environment,
-        ...(taskId ? { tarefas: taskId } : {}),
-        ...(operation ? { operacoes: operation } : {}),
+        ...Object.fromEntries(Object.entries(lists).flatMap(([name, values]) => (values.length > 0 ? [[name, values.join(",")]] : []))),
         ...(layer ? { camada: layer } : {}),
-        ...(metric === "occurrences" ? { aba: "evidencias" } : {}),
+        ...(view.versions ? { comparar: "versao", ...view.versions } : {}),
+        ...(view.kind ? { tipo: view.kind } : {}),
     })
+}
+
+/** A E05 apaga as ocorrências em 30 dias e os resumos em 400, contados pela data de cada medição, não pela da análise. */
+export function expiredState({ metric, view, reference }: Pick<FactDto, "metric" | "view" | "reference">, now: number): "partial" | "full" | null {
+    const limit = now - (metric === "occurrences" ? EVIDENCE_RETENTION_DAYS : HISTORY_RETENTION_DAYS) * DAY_MS
+    const from = Math.min(Date.parse(view.from), reference ? Date.parse(reference.from) : Infinity)
+    if (from >= limit) return null
+    return Date.parse(view.to) <= limit ? "full" : "partial"
 }

@@ -45,7 +45,7 @@ export function buildInstructions({ extra, readCode, toolName }: { extra: string
         "- Cite os fatos pelo id (F1, F2). Não invente ids. Todo número que você escrever precisa existir nos fatos citados pelo mesmo achado; na dúvida, descreva sem número.",
         "- `statement` traz só o que os fatos mostram. Causas possíveis vão em `hypotheses`, escritas como hipótese. O que contraria o achado vai em `counterEvidence`; se não houver, deixe a lista vazia.",
         "- Aconteceu junto não significa que uma coisa causou a outra. Outras entregas da mesma versão também podem explicar a mudança.",
-        "- Atribua a uma entrega (`delivery`) só quando um fato citado tiver a atribuição dela; caso contrário use null, que significa o épico.",
+        "- Atribua a uma entrega (`delivery`) só quando um fato citado tiver a atribuição dela; caso contrário use null, que significa o épico. Uma leitura nova só recebe a atribuição com o filtro `tasks` no id da entrega: sem ele, entram versões em que ela não estava no ar.",
         `- Falta de coleta não é falta de uso. Com menos de ${MIN_SAMPLE_COMPARE} medições não compare; p95 exige ${MIN_SAMPLE_P95}; com cobertura abaixo de ${MIN_COVERAGE * 100}% diga que a coleta está incompleta.`,
         "- Comparação inconclusiva não prova piora nem estabilidade. Não crie achado para dizer que está tudo bem.",
         "- Separe os ambientes, as camadas (ações do produto e chamadas HTTP não se somam) e as entregas.",
@@ -59,8 +59,8 @@ export function buildInstructions({ extra, readCode, toolName }: { extra: string
     return lines.join("\n")
 }
 
-const deliveryLine = ({ code, title, publishedAt, lastPublishedAt, releases }: DeliveryScopeDto) =>
-    `${code} | ${title} | ${publishedAt ? `em produção desde ${publishedAt}` : "sem registro em produção"}${lastPublishedAt && lastPublishedAt !== publishedAt ? ` | última publicação ${lastPublishedAt}` : ""}${releases.length ? ` | versões ${releases.map(({ label }) => label).join(", ")}` : ""}`
+const deliveryLine = ({ taskId, code, title, publishedAt, lastPublishedAt, releases }: DeliveryScopeDto) =>
+    `${code} | id ${taskId} | ${title} | ${publishedAt ? `em produção desde ${publishedAt}` : "sem registro em produção"}${lastPublishedAt && lastPublishedAt !== publishedAt ? ` | última publicação ${lastPublishedAt}` : ""}${releases.length ? ` | versões ${releases.map(({ label }) => label).join(", ")}` : ""}`
 
 const checkLine = ({ code, title, ready, count, missing }: EvidenceCheckDto) => `${code ?? "Épico"} | ${ready ? "com base para avaliar" : "sem base suficiente"} | ${count} medições${missing.length ? ` | ${missing.map(({ message }) => message).join(" ")}` : ` | ${title}`}`
 

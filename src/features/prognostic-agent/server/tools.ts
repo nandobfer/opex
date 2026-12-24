@@ -10,7 +10,6 @@ import { TaskDelivery } from "@/lib/db/models/Epic"
 import { loggerFor } from "@/lib/logger"
 import { MAX_CODE_LINES, MAX_CODE_READS, MAX_FACTS_PER_READ, MAX_READS, MAX_TOOL_RESULT_CHARS, READ_CODE_TOOL, READ_DELIVERY_TOOL } from "../constants"
 import { factLine, factsFromCompare, factsFromEvidence, factsFromOperations, factsFromOverview, type FactContext } from "../logic/facts"
-import { deliveryWindow } from "../logic/precheck"
 import { isReadablePath } from "../logic/code-paths"
 import { dataBlock } from "../prompt"
 import { readCodeSchema, readDeliverySchema } from "../schemas"
@@ -33,7 +32,6 @@ export interface ToolContext {
     deliveries: readonly DeliveryScopeDto[]
     /** Operações confirmadas só para cada entrega: a coleta já decidiu quem é dono do quê. */
     checks: readonly EvidenceCheckDto[]
-    windowTo: number
     readCode: boolean
     signal?: AbortSignal
     onStep: (label: string, kind: "read" | "warning") => Promise<void>
@@ -61,7 +59,7 @@ export interface ToolDefinition {
 export function toolDefinitions({ readCode, scope }: Pick<ToolContext, "readCode" | "scope">): ToolDefinition[] {
     const range = `Este acesso cobre: projetos ${scope.projects.join(", ")}; ambiente ${scope.environments.join(", ")}; de ${new Date(scope.from).toISOString()} a ${new Date(scope.to).toISOString()}.`
     const all: Record<ToolName, Omit<ToolDefinition, "name" | "schema">> = {
-        [READ_TOOL_NAME]: { title: "Ler as medições", description: `${READ_TOOL_DESCRIPTION} ${range} As medições voltam como fatos numerados (F1, F2): cite esses ids no relatório.` },
+        [READ_TOOL_NAME]: { title: "Ler as medições", description: `${READ_TOOL_DESCRIPTION} ${range} As medições voltam como fatos numerados (F1, F2): cite esses ids no relatório. Para medir uma entrega, filtre com o id dela em \`tasks\`: só assim a leitura fica nas versões em que ela esteve no ar e os fatos são atribuídos a ela.` },
         [READ_DELIVERY_TOOL]: { title: "Ler uma entrega", description: "Devolve a descrição, a especificação e os Pull Requests de uma entrega desta análise." },
         [READ_CODE_TOOL]: { title: "Ler código publicado", description: `Devolve até ${MAX_CODE_LINES} linhas de um arquivo alterado por um Pull Request da entrega, no commit publicado.` },
     }
@@ -77,13 +75,17 @@ function deliveryOf({ deliveries }: ToolContext, code: string): DeliveryScopeDto
     return found
 }
 
-/** Entrega dona da operação, só quando a medição inteira é de depois da publicação dela. */
-export function ownerLookup({ checks, deliveries, windowTo }: Pick<ToolContext, "checks" | "deliveries" | "windowTo">, project: string | null, measuredFrom: string): FactContext["ownerOf"] {
+/**
+ * Entrega dona da operação, só quando a leitura usou o recorte de exposição da E05: o filtro pela tarefa ou, entre versões, uma
+ * versão que contém a entrega. Sem isso, a medição pode vir de quando ela não estava no ar e fica no épico.
+ */
+export function ownerLookup({ checks, deliveries }: Pick<ToolContext, "checks" | "deliveries">, project: string | null, { query, tasks, compareBy, b }: Pick<ObservabilityReadInput, "query" | "tasks" | "compareBy" | "b">): FactContext["ownerOf"] {
     const owners = new Map<string, string>()
     for (const { taskId, operations } of checks) {
         const delivery = taskId ? deliveries.find((item) => item.taskId === taskId) : null
         if (!delivery?.publishedAt || delivery.project?.id !== project) continue
-        if (Date.parse(measuredFrom) < deliveryWindow({ from: 0, to: windowTo }, delivery.publishedAt).from) continue
+        const exposed = query === "compare" && compareBy === "release" ? delivery.releases.some(({ id }) => id === b) : tasks?.includes(delivery.taskId)
+        if (!exposed) continue
         for (const { operation } of operations) owners.set(operation, delivery.taskId)
     }
     return (operation) => owners.get(operation) ?? null
@@ -97,8 +99,7 @@ function filterKey(input: ObservabilityReadInput): string {
 
 function draftsOf(input: ObservabilityReadInput, envelope: ObservabilityEnvelope<unknown>, context: ToolContext): FactDraft[] | null {
     const filter = filterKey(input)
-    const from = input.query === "compare" ? (envelope as ObservabilityEnvelope<CompareDto>).data.b.from : envelope.window.from
-    const facts: FactContext = { filter, ownerOf: ownerLookup(context, envelope.project, from) }
+    const facts: FactContext = { filter, ownerOf: ownerLookup(context, envelope.project, input), input }
     switch (input.query) {
         case "compare":
             return factsFromCompare(envelope as ObservabilityEnvelope<CompareDto>, facts)

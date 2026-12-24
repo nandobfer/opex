@@ -55,6 +55,18 @@ export interface EpicScope {
     observed: number
 }
 
+/** Trechos contínuos das versões que contêm a entrega: trocar de versão sem tirar a entrega não abre outro trecho. */
+function exposureOf(spans: ReleaseHistory["spans"], ids: ReadonlySet<string>): DeliveryScopeDto["exposure"] {
+    const stretches: { from: number; to: number }[] = []
+    for (const { id, startAt, endAt } of spans) {
+        if (!ids.has(id)) continue
+        const last = stretches.at(-1)
+        if (last && startAt <= last.to) last.to = Math.max(last.to, endAt)
+        else stretches.push({ from: startAt, to: endAt })
+    }
+    return stretches.map(({ from, to }) => ({ from: new Date(from).toISOString(), to: new Date(to).toISOString() }))
+}
+
 function describeDelivery(task: { id: string; code: string; title: string; order: number }, projects: EpicScope["projects"], window: Pick<AnalysisWindow, "to"> | null): DeliveryScopeDto {
     const base = { taskId: task.id, code: task.code, title: task.title, order: task.order }
     for (const { project, history } of projects.values()) {
@@ -73,13 +85,14 @@ function describeDelivery(task: { id: string; code: string; title: string; order
             publishedAt,
             lastPublishedAt: brought.at(-1) ?? publishedAt,
             releases: ids.map((id) => ({ id, label: history.label(id) ?? id })),
+            exposure: exposureOf(history.spans, new Set(ids)),
             project: { id: project.id, name: project.name },
             selectable: !late,
             reason: late ? "Entrou em produção depois do período escolhido." : null,
         }
     }
     const reason = projects.size === 0 ? "Nenhum projeto da Observabilidade tem versões registradas." : "Ainda não há registro desta entrega em produção."
-    return { ...base, publishedAt: null, lastPublishedAt: null, releases: [], project: null, selectable: false, reason }
+    return { ...base, publishedAt: null, lastPublishedAt: null, releases: [], exposure: [], project: null, selectable: false, reason }
 }
 
 /** Entregas do épico com a publicação de cada uma. */

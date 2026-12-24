@@ -30,7 +30,7 @@ export function FindingsTab({ run }: { run: RunDetailDto }) {
         <motion.ul variants={listContainer} initial="hidden" animate="visible" className="space-y-4">
             {findings.map((finding) => (
                 <motion.li key={finding.id} variants={listItem} className="rounded-xl border bg-card p-4 sm:p-5">
-                    <Finding finding={finding} facts={facts} codes={codes} copied={run.evidenceExpired} />
+                    <Finding finding={finding} facts={facts} codes={codes} expired={run.expiredFacts} />
                 </motion.li>
             ))}
         </motion.ul>
@@ -41,10 +41,10 @@ interface FindingProps {
     finding: FindingDto
     facts: ReadonlyMap<string, FactDto>
     codes: ReadonlyMap<string, string>
-    copied: boolean
+    expired: RunDetailDto["expiredFacts"]
 }
 
-function Finding({ finding, facts, codes, copied }: FindingProps) {
+function Finding({ finding, facts, codes, expired }: FindingProps) {
     const list = (ids: readonly string[]) => (
         <ul className="divide-y">
             {ids.map((id) => {
@@ -52,7 +52,7 @@ function Finding({ finding, facts, codes, copied }: FindingProps) {
                 return (
                     fact && (
                         <li key={id}>
-                            <FactItem fact={fact} code={fact.taskId ? codes.get(fact.taskId) : undefined} copied={copied} />
+                            <FactItem fact={fact} code={fact.taskId ? codes.get(fact.taskId) : undefined} expired={expired[id]} />
                         </li>
                     )
                 )

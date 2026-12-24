@@ -57,7 +57,7 @@ import { previewRun } from "@/features/prognostic-agent/server/plan"
 import { cancelRun, getRun, retryRun, startRun } from "@/features/prognostic-agent/server/runs"
 import { saveAgentSettings, saveEpicSettings } from "@/features/prognostic-agent/server/settings"
 import { interruptStale, runPrognosticSweep } from "@/features/prognostic-agent/server/sweep"
-import { compareEnvelope, delivery, EPIC, findingInput, link, objectId, prognosticDb, proposalInput, reportText, resetPrognostic, row, settings, stats, T1, T2 } from "../../helpers/prognostic"
+import { delivery, EPIC, findingInput, link, objectId, prognosticDb, proposalInput, readsOf, reportText, resetPrognostic, row, settings, stats, T1, T2 } from "../../helpers/prognostic"
 
 const owner = { id: "dono", name: "Dono" } as Parameters<typeof startRun>[1]
 let clicks = 0
@@ -109,7 +109,7 @@ beforeEach(async () => {
     resetPrognostic()
     mocks.scope.deliveries = [delivery()] satisfies DeliveryScopeDto[]
     mocks.scope.links = [link()] satisfies LinkCandidateDto[]
-    mocks.read.mockImplementation(async ({ query, operations }: { query: string; operations?: string[] }) => (query === "compare" ? compareEnvelope({ items: operations ? [row()] : [] }) : { ...compareEnvelope(), query, data: { behavior: null } }))
+    mocks.read.mockImplementation(readsOf())
     mocks.status.mockImplementation(async (chosen: PrognosticSettings) => ({ ok: true, reason: null, providerLabel: "Gemini", modelLabel: "Modelo", limits: chosen.limits, consumption: { origin: "Chave", quota: { state: "ok", message: "", windows: [] }, pricing: { known: true, message: "" } } }))
     const epics = Epic as unknown as { docs: Record<string, unknown>[] }
     epics.docs.splice(0, Infinity, { _id: "e", taskId: EPIC })
@@ -163,7 +163,7 @@ describe("sem evidência suficiente", () => {
         const first = await startRun(request(), owner)
         await settled(first.id)
         mocks.openOpex.mockClear()
-        mocks.read.mockResolvedValue(compareEnvelope({ items: [row({ a: stats(3), b: stats(3) })] }))
+        mocks.read.mockImplementation(readsOf([row({ a: stats(3), b: stats(3) })]))
 
         const { id } = await startRun(request(), owner)
         await settled(id)

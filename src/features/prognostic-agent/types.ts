@@ -1,5 +1,5 @@
 import type { ColumnIcon } from "@/features/tasks/board"
-import type { ObservabilityEnvironment, ObservabilityQuery } from "@/features/observability/constants"
+import type { ObservabilityEnvironment, ObservabilityQuery, ObservabilityTab } from "@/features/observability/constants"
 import type { MetricLayer } from "@/features/observability/metric-types"
 import type { AssociationDto, CoverageDto, SourceId, Verdict } from "@/features/observability/types"
 import type { Confidence, ConfigSource, Effort, FindingCategory, FindingKind, HealthResult, HealthState, PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, Severity } from "./constants"
@@ -8,12 +8,29 @@ import type { PrognosticLimits, PrognosticSettings } from "./schemas"
 export type FactMetric = "usage" | "error_rate" | "average" | "p50" | "p95" | "occurrences" | "pageviews" | "event"
 export type FactUnit = "medições" | "ms" | "fração" | "ocorrências" | "visitas" | "eventos"
 
+/** Consulta que devolveu a medição, no formato dos filtros da observabilidade: abrir de novo mostra o mesmo recorte. */
+export interface FactView {
+    tab: ObservabilityTab
+    from: string
+    to: string
+    releases: string[]
+    features: string[]
+    operations: string[]
+    tasks: string[]
+    epics: string[]
+    /** Comparação entre duas versões; `null` = com o período anterior ou sem comparação. */
+    versions: { a: string; b: string } | null
+    kind: "error" | "slow" | null
+}
+
 export interface FactReference {
     label: string
     value: number | null
     denominator: number | null
     from: string
     to: string
+    /** Consulta própria da referência; `null` = a mesma da medição. */
+    view: FactView | null
 }
 
 /** Uma medição lida da E05. O relatório cita o id; número, unidade, período e referência vêm sempre daqui. */
@@ -43,6 +60,7 @@ export interface FactDraft {
     gaps: string[]
     evidenceId: string
     query: ObservabilityQuery
+    view: FactView
 }
 
 export interface FactDto extends FactDraft {
@@ -60,6 +78,8 @@ export interface DeliveryScopeDto {
     /** Publicação mais recente que trouxe um PR da entrega. */
     lastPublishedAt: string | null
     releases: { id: string; label: string }[]
+    /** Trechos em que a entrega esteve no ar: um rollback encerra um, uma nova publicação abre outro. */
+    exposure: { from: string; to: string }[]
     project: { id: string; name: string } | null
     /** Pode entrar na análise? Sem isto, `reason` explica. */
     selectable: boolean
@@ -256,8 +276,8 @@ export interface RunDetailDto extends RunSummaryDto {
     retriedBy: string | null
     canCancel: boolean
     canRetry: boolean
-    /** As ocorrências originais da E05 já expiraram: vale a cópia. */
-    evidenceExpired: boolean
+    /** Fatos cujo original já expirou na E05, no todo ou em parte: vale a cópia. */
+    expiredFacts: Record<string, "partial" | "full">
 }
 
 export interface RunListDto {

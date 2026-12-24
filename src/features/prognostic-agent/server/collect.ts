@@ -1,11 +1,13 @@
 import { runObservabilityRead } from "@/features/observability/server/contract"
 import type { ObservabilityScope } from "@/features/observability/server/scope"
-import type { CompareDto, ObservabilityEnvelope } from "@/features/observability/types"
+import { compareStats } from "@/features/observability/logic/compare"
+import { statsOf } from "@/features/observability/logic/merge"
+import type { CompareDto, ComparisonRowDto, CoverageDto, ObservabilityEnvelope, OperationDto, OperationsDto } from "@/features/observability/types"
 import { DomainError } from "@/lib/api/route"
 import { loggerFor } from "@/lib/logger"
-import { factsFromCompare, factsFromOverview } from "../logic/facts"
+import { factsFromCompare, factsFromExposure, factsFromOverview, type ViewInput } from "../logic/facts"
 import type { Stability } from "../logic/health"
-import { checkTarget, deliveryWindow, provesStability } from "../logic/precheck"
+import { checkTarget, exposureIn, floorHour, hoursOf, joinCoverage, provesStability, provesZero, referenceOf, spanOf, type Stretch } from "../logic/precheck"
 import type { DeliveryScopeDto, EvidenceCheckDto, FactDraft } from "../types"
 import type { AnalysisWindow, OperationOwnership, OperationRef } from "./scope"
 import { errorForLog } from "./log"
@@ -36,64 +38,121 @@ export interface Collected {
 
 const iso = (at: number) => new Date(at).toISOString()
 
-interface Comparison {
-    envelopes: ObservabilityEnvelope<CompareDto>[]
+interface Reading<T> {
+    items: T[]
     failure: string | null
 }
 
-async function compareOperations({ scope, signal }: Pick<CollectInput, "scope" | "signal">, project: string, operations: readonly OperationRef[], window: { from: number; to: number }): Promise<Comparison> {
-    const envelopes: ObservabilityEnvelope<CompareDto>[] = []
+const chunksOf = (operations: readonly OperationRef[]) => Array.from({ length: Math.ceil(operations.length / OPERATIONS_PER_READ) }, (_, index) => operations.slice(index * OPERATIONS_PER_READ, (index + 1) * OPERATIONS_PER_READ).map(({ operation }) => operation))
+
+/** Lê em blocos de operações. Uma falha da fonte vira motivo; só o cancelamento interrompe a coleta. */
+async function readChunks<T>({ signal }: Pick<CollectInput, "signal">, project: string, operations: readonly OperationRef[], read: (operations: string[]) => Promise<T>): Promise<Reading<T>> {
+    const items: T[] = []
     try {
-        for (let index = 0; index < operations.length; index += OPERATIONS_PER_READ) {
+        for (const chunk of chunksOf(operations)) {
             signal.throwIfAborted()
-            const chunk = operations.slice(index, index + OPERATIONS_PER_READ).map(({ operation }) => operation)
-            envelopes.push(await runObservabilityRead({ query: "compare", project, environment: "production", from: iso(window.from), to: iso(window.to), operations: chunk }, scope))
+            items.push(await read(chunk))
         }
-        return { envelopes, failure: null }
+        return { items, failure: null }
     } catch (error) {
         signal.throwIfAborted()
         if (!(error instanceof DomainError)) log.error({ ...errorForLog(error), project }, "[prognostic] falha na coleta")
-        return { envelopes, failure: error instanceof DomainError ? `As medições não puderam ser lidas: ${error.message}.` : "As medições não puderam ser lidas agora." }
+        return { items, failure: error instanceof DomainError ? `As medições não puderam ser lidas: ${error.message}.` : "As medições não puderam ser lidas agora." }
     }
 }
 
-const rowsOf = ({ envelopes }: Comparison) => (envelopes.length > 0 ? envelopes.flatMap(({ data }) => data.items) : null)
-const coverageOf = ({ envelopes }: Comparison) => envelopes[0]?.coverage ?? null
+const rangeOf = (project: string, { from, to }: Stretch) => ({ project, environment: "production" as const, from: iso(from), to: iso(to) })
+const statsIn = (items: readonly OperationDto[], operation: string) => items.find((item) => item.operation === operation)
+
+/** Medições de cada operação nos dois lados, com a comparação da E05. */
+function rowsBetween(current: readonly OperationDto[], before: readonly OperationDto[], coverage: { a: CoverageDto; b: CoverageDto }): ComparisonRowDto[] {
+    return [...new Set([...current, ...before].map(({ operation }) => operation))].map((operation) => {
+        const { label, feature, featureLabel, layer } = (statsIn(current, operation) ?? statsIn(before, operation)) as OperationDto
+        return { operation, label, feature, featureLabel, layer, ...compareStats(statsIn(before, operation) ?? statsOf([]), statsIn(current, operation) ?? statsOf([]), coverage.a, coverage.b) }
+    })
+}
+
+interface ExposureRead {
+    envelope: ObservabilityEnvelope<OperationsDto>
+    coverage: CoverageDto
+    before: { envelope: ObservabilityEnvelope<OperationsDto>; input: ViewInput } | null
+    rows: ComparisonRowDto[]
+}
+
+/**
+ * Lê a entrega com o filtro de tarefa da E05: só contam as versões em que ela esteve no ar, então o uso depois de um rollback não
+ * entra. A cobertura é a dos trechos em que ela esteve no ar.
+ */
+async function readExposure({ scope, window, signal }: CollectInput, delivery: DeliveryScopeDto, project: string, stretches: readonly Stretch[], operations: string[]): Promise<ExposureRead> {
+    const read = async (input: ViewInput, range: Stretch) => {
+        signal.throwIfAborted()
+        return runObservabilityRead({ ...input, query: "operations", ...rangeOf(project, range) }, scope)
+    }
+    const span = spanOf(stretches) as Stretch
+    const own = { query: "operations" as const, operations, tasks: [delivery.taskId] }
+    const envelope = await read(own, span)
+    const parts: { stretch: Stretch; coverage: CoverageDto }[] = []
+    for (const stretch of stretches) parts.push({ stretch, coverage: stretches.length === 1 ? envelope.coverage : (await read(own, stretch)).coverage })
+    const coverage = joinCoverage(parts) ?? envelope.coverage
+    const reference = referenceOf(span, window, delivery.publishedAt as string)
+    const input = reference?.exposed ? own : { query: "operations" as const, operations }
+    const before = reference ? { envelope: await read(input, reference), input } : null
+    return { envelope, coverage, before, rows: rowsBetween(envelope.data.items, before?.envelope.data.items ?? [], { a: before?.envelope.coverage ?? { state: "unknown", ratio: null }, b: coverage }) }
+}
 
 async function collectDelivery(input: CollectInput, delivery: DeliveryScopeDto) {
     const { ownership, window } = input
     const operations = ownership.exclusive.get(delivery.taskId) ?? []
     const project = delivery.project?.id ?? null
-    const own = delivery.publishedAt ? deliveryWindow(window, delivery.publishedAt) : null
-    const readable = project !== null && own !== null && own.to > own.from && operations.length > 0
-    const comparison = readable ? await compareOperations(input, project, operations, own) : { envelopes: [], failure: null }
-    const rows = rowsOf(comparison)
+    const stretches = delivery.publishedAt ? exposureIn(delivery.exposure, window) : []
+    const readable = project !== null && stretches.length > 0 && operations.length > 0
+    const { items: reads, failure }: Reading<ExposureRead> = readable ? await readChunks(input, project, operations, (chunk) => readExposure(input, delivery, project, stretches, chunk)) : { items: [], failure: null }
+    const rows = reads.length > 0 ? reads.flatMap((read) => read.rows) : null
     const check = checkTarget({
         taskId: delivery.taskId,
         code: delivery.code,
         title: delivery.title,
         hasProject: project !== null,
         publishedAt: delivery.publishedAt,
-        windowTo: window.to,
+        hoursOnAir: delivery.publishedAt ? hoursOf(stretches) : null,
         operations,
         shared: ownership.shared.get(delivery.taskId) ?? [],
         rows,
-        coverage: coverageOf(comparison),
-        failure: comparison.failure,
+        coverage: reads[0]?.coverage ?? null,
+        zeroProven: reads.length > 0 && failure === null && reads.every(({ coverage, envelope }) => provesZero(coverage, envelope.gaps)),
+        failure,
     })
     const owned = new Set(operations.map(({ operation }) => operation))
-    const facts = comparison.envelopes.flatMap((envelope) => factsFromCompare(envelope, { filter: "operations", ownerOf: (operation) => (owned.has(operation) ? delivery.taskId : null) }))
-    const first = comparison.envelopes[0]?.data
-    const stability = rows && first ? provesStability(rows, { a: first.a.coverage, b: first.b.coverage }) : { ok: false, reason: "Sem medições para comparar." }
+    const facts = reads.flatMap(({ envelope, coverage, before, rows: compared }) =>
+        factsFromExposure(
+            envelope,
+            compared,
+            { filter: `tasks:${delivery.taskId}`, ownerOf: (operation) => (owned.has(operation) ? delivery.taskId : null), input: { query: "operations", tasks: [delivery.taskId] } },
+            coverage,
+            before && { label: before.input.tasks ? "Período anterior" : "Antes da publicação", from: before.envelope.window.from, to: before.envelope.window.to, input: before.input },
+        ),
+    )
+    const first = reads[0]
+    const stability = rows && first?.before ? provesStability(rows, { a: first.before.envelope.coverage, b: first.coverage }) : { ok: false, reason: "Sem medições para comparar." }
     return { check, facts, stability }
 }
 
 /** Sinais compartilhados ou sem vínculo confirmado: valem para o épico, nunca para uma entrega. */
 async function collectEpic(input: CollectInput) {
     const { ownership, window, epic, deliveries } = input
-    const comparisons: Comparison[] = []
-    for (const [project, operations] of ownership.epic) comparisons.push(await compareOperations(input, project, operations, window))
-    const envelopes = comparisons.flatMap((comparison) => comparison.envelopes)
+    // Horas cheias: a hora incompleta do fim ficaria de fora dos totais do mesmo jeito.
+    const range = { from: window.from, to: floorHour(window.to) }
+    const readings: Reading<{ envelope: ObservabilityEnvelope<CompareDto>; input: ViewInput }>[] = []
+    for (const [project, operations] of ownership.epic) {
+        readings.push(
+            await readChunks(input, project, operations, async (chunk) => {
+                const question = { query: "compare" as const, operations: chunk }
+                return { envelope: await runObservabilityRead({ ...question, ...rangeOf(project, range) }, input.scope), input: question }
+            }),
+        )
+    }
+    const reads = readings.flatMap(({ items }) => items)
+    const envelopes = reads.map(({ envelope }) => envelope)
     const rows = envelopes.flatMap(({ data }) => data.items)
     const check = checkTarget({
         taskId: null,
@@ -101,25 +160,28 @@ async function collectEpic(input: CollectInput) {
         title: epic.title,
         hasProject: deliveries.some(({ project }) => project !== null),
         publishedAt: null,
-        windowTo: window.to,
+        hoursOnAir: null,
         operations: [...ownership.epic.values()].flat(),
         shared: [],
         rows: envelopes.length > 0 ? rows : null,
         coverage: envelopes.map(({ coverage }) => coverage).sort((a, b) => (a.ratio ?? -1) - (b.ratio ?? -1))[0] ?? null,
-        failure: comparisons.find(({ failure }) => failure)?.failure ?? null,
+        zeroProven: envelopes.length > 0 && readings.every(({ failure }) => failure === null) && envelopes.every(({ coverage, gaps }) => provesZero(coverage, gaps)),
+        failure: readings.find(({ failure }) => failure)?.failure ?? null,
     })
-    return { check, facts: envelopes.flatMap((envelope) => factsFromCompare(envelope, { filter: "operations", ownerOf: () => null })) }
+    return { check, facts: reads.flatMap(({ envelope, input: question }) => factsFromCompare(envelope, { filter: "operations", ownerOf: () => null, input: question })) }
 }
 
 /** Contexto do projeto inteiro: totais e comportamento. Uma falha aqui não impede a análise. */
 async function collectContext({ scope, window, signal, onStep }: CollectInput, project: string): Promise<FactDraft[]> {
-    const range = { project, environment: "production" as const, from: iso(window.from), to: iso(window.to) }
+    const range = { project, environment: "production" as const, from: iso(window.from), to: iso(floorHour(window.to)) }
     const context = { filter: "", ownerOf: () => null }
+    const compared = { ...context, input: { query: "compare" as const } }
+    const seen = { ...context, input: { query: "overview" as const } }
     try {
         signal.throwIfAborted()
-        const totals = factsFromCompare(await runObservabilityRead({ query: "compare", ...range }, scope), context).filter(({ operation }) => operation === null)
+        const totals = factsFromCompare(await runObservabilityRead({ query: "compare", ...range }, scope), compared).filter(({ operation }) => operation === null)
         signal.throwIfAborted()
-        return [...totals, ...factsFromOverview(await runObservabilityRead({ query: "overview", ...range }, scope), context)]
+        return [...totals, ...factsFromOverview(await runObservabilityRead({ query: "overview", ...range }, scope), seen)]
     } catch (error) {
         signal.throwIfAborted()
         if (!(error instanceof DomainError)) log.error({ ...errorForLog(error), project }, "[prognostic] falha ao ler o contexto do projeto")

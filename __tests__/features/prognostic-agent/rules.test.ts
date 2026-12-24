@@ -3,14 +3,16 @@ import { branchOf, toggleDelivery } from "@/features/prognostic-agent/logic/bran
 import { capUnsupported, costBlock, limitReached } from "@/features/prognostic-agent/logic/budget"
 import { isReadablePath } from "@/features/prognostic-agent/logic/code-paths"
 import { activeChoice, compatibleVariant, missingChoice, resolveSettings } from "@/features/prognostic-agent/logic/config"
-import { factsFromCompare } from "@/features/prognostic-agent/logic/facts"
+import { factsFromCompare, viewOf } from "@/features/prognostic-agent/logic/facts"
+import { expiredState, factPath } from "@/features/prognostic-agent/format"
+import { COVERAGE_HINTS } from "@/features/observability/logic/coverage"
 import { currentHealth, decideHealth, type HealthFacts } from "@/features/prognostic-agent/logic/health"
-import { checkTarget, deliveryWindow, provesStability, type CheckTarget } from "@/features/prognostic-agent/logic/precheck"
+import { checkTarget, exposureIn, hoursOf, joinCoverage, provesStability, provesZero, referenceOf, type CheckTarget } from "@/features/prognostic-agent/logic/precheck"
 import { accountsQuota, quotaOf } from "@/features/prognostic-agent/logic/quota"
 import { periodInput, selectionOf } from "@/features/prognostic-agent/logic/selection"
 import { splitOwnership } from "@/features/prognostic-agent/server/scope"
 import { startRunSchema } from "@/features/prognostic-agent/schemas"
-import { check, compareEnvelope, delivery, finding, link, report, row, settings, stats, T1, T2 } from "../../helpers/prognostic"
+import { check, compareEnvelope, DAY, delivery, fact, finding, link, report, row, settings, stats, T1, T2, view } from "../../helpers/prognostic"
 
 /** Regras puras do Agente Prognóstico (OPE-277). */
 
@@ -19,7 +21,7 @@ const HOUR = 3_600_000
 const at = (hours: number) => new Date(NOW - hours * HOUR).toISOString()
 
 describe("base para avaliar, sem IA", () => {
-    const target = (change: Partial<CheckTarget> = {}): CheckTarget => ({ taskId: T1, code: "OPE-1", title: "Lista", hasProject: true, publishedAt: at(500), windowTo: NOW, operations: [{ operation: "tasks.list.read", label: "Abrir a lista" }], shared: [], rows: [row()], coverage: { state: "ok", ratio: 1 }, failure: null, ...change })
+    const target = (change: Partial<CheckTarget> = {}): CheckTarget => ({ taskId: T1, code: "OPE-1", title: "Lista", hasProject: true, publishedAt: at(500), hoursOnAir: 168, operations: [{ operation: "tasks.list.read", label: "Abrir a lista" }], shared: [], rows: [row()], coverage: { state: "ok", ratio: 1 }, zeroProven: false, failure: null, ...change })
     const codes = (change: Partial<CheckTarget>) => {
         const { ready, missing } = checkTarget(target(change))
         return { ready, codes: missing.map(({ code }) => code) }
@@ -30,7 +32,8 @@ describe("base para avaliar, sem IA", () => {
     it.each([
         ["sem projeto", { hasProject: false }, "project"],
         ["não publicada", { publishedAt: null }, "publication"],
-        ["pouco tempo no ar", { publishedAt: at(5) }, "time"],
+        ["pouco tempo no ar", { hoursOnAir: 5 }, "time"],
+        ["fora do ar no período todo", { hoursOnAir: 0, rows: null }, "time"],
         ["sem vínculo confirmado", { operations: [] }, "link"],
         ["fonte fora do ar", { rows: null, failure: "Fonte indisponível." }, "source"],
         ["coleta incompleta", { coverage: { state: "partial", ratio: 0.4 } }, "coverage"],
@@ -47,11 +50,47 @@ describe("base para avaliar, sem IA", () => {
         expect(missing.find(({ code }) => code === "usage")?.message).toContain("falta de coleta")
     })
 
+    it("cobertura parcial acima do mínimo não comprova zero uso", () => {
+        const usage = (change: Partial<CheckTarget>) => checkTarget(target({ rows: [], ...change })).missing.find(({ code }) => code === "usage")?.message
+        expect(usage({ coverage: { state: "partial", ratio: 0.95 } })).toContain("pode ser falta de coleta")
+        expect(usage({ coverage: { state: "ok", ratio: 0.95 } })).toContain("pode ser falta de coleta")
+        expect(usage({ zeroProven: true })).toBe("Nenhum uso das operações no período, com a coleta comprovada.")
+
+        const hint = { kind: "coverage" as const, message: COVERAGE_HINTS.unused }
+        const missing = { kind: "coverage" as const, message: "O alvo respondeu, mas sem uma métrica." }
+        expect(provesZero({ state: "partial", ratio: 0.95 }, [])).toBe(false)
+        expect(provesZero({ state: "ok", ratio: 0.95 }, [])).toBe(false)
+        expect(provesZero({ state: "ok", ratio: 1 }, [missing])).toBe(false)
+        expect(provesZero({ state: "unknown", ratio: null }, [])).toBe(false)
+        expect(provesZero({ state: "unused", ratio: 0.999 }, [hint])).toBe(true)
+        expect(provesZero({ state: "ok", ratio: 1 }, [])).toBe(true)
+    })
+
     it("sem período anterior ainda dá para avaliar, com o limite registrado", () => expect(codes({ rows: [row({ a: stats(0) })] })).toEqual({ ready: true, codes: ["reference"] }))
 
-    it("a entrega publicada no meio do período é medida só depois da publicação", () => {
-        expect(deliveryWindow({ from: NOW - 100 * HOUR, to: NOW }, at(30))).toEqual({ from: NOW - 30 * HOUR, to: NOW })
-        expect(deliveryWindow({ from: NOW - 10 * HOUR, to: NOW }, at(30))).toEqual({ from: NOW - 10 * HOUR, to: NOW })
+    it("a entrega só conta nos trechos em que esteve no ar, em horas cheias", () => {
+        const window = { from: NOW - 100 * HOUR, to: NOW + 60_000 }
+        // Publicada há 30,5 h, retirada há 20,5 h e publicada de novo há 5 h.
+        const exposure = [{ from: at(30.5), to: at(20.5) }, { from: at(5), to: at(0) }]
+        const stretches = exposureIn(exposure, window)
+        expect(stretches).toEqual([{ from: NOW - 30 * HOUR, to: NOW - 21 * HOUR }, { from: NOW - 5 * HOUR, to: NOW }])
+        expect(hoursOf(stretches)).toBe(14)
+        expect(exposureIn([{ from: at(200), to: at(150) }], window)).toEqual([])
+    })
+
+    it("a referência é o período anterior de quem já estava no ar, ou o que havia antes da publicação", () => {
+        const window = { from: NOW - 100 * HOUR, to: NOW, previousFrom: NOW - 200 * HOUR }
+        const whole = { from: window.from, to: window.to }
+        expect(referenceOf(whole, window, at(300))).toEqual({ from: NOW - 200 * HOUR, to: NOW - 100 * HOUR, exposed: true })
+        expect(referenceOf({ from: NOW - 30 * HOUR, to: NOW }, window, at(30))).toEqual({ from: NOW - 60 * HOUR, to: NOW - 30 * HOUR, exposed: false })
+        expect(referenceOf(whole, window, at(150))).toEqual({ from: NOW - 200 * HOUR, to: NOW - 150 * HOUR, exposed: false })
+    })
+
+    it("um trecho sem cobertura conhecida ou incompleto impede dizer que o conjunto está completo", () => {
+        const part = (hours: number, state: "ok" | "partial" | "unused" | "unknown", ratio: number | null) => ({ stretch: { from: 0, to: hours * HOUR }, coverage: { state, ratio } })
+        expect(joinCoverage([part(10, "ok", 1), part(30, "partial", 0.6)])).toEqual({ state: "partial", ratio: 0.7 })
+        expect(joinCoverage([part(1, "unused", 1), part(1, "unused", 1)])).toEqual({ state: "unused", ratio: 1 })
+        expect(joinCoverage([part(1, "ok", 1), part(1, "unknown", null)])).toEqual({ state: "unknown", ratio: null })
     })
 })
 
@@ -125,14 +164,31 @@ describe("dono de cada operação", () => {
 
 describe("fatos", () => {
     it("trazem valor, denominador, unidade, período e referência da medição", () => {
-        const facts = factsFromCompare(compareEnvelope(), { filter: "operations", ownerOf: () => T1 })
+        const facts = factsFromCompare(compareEnvelope(), { filter: "operations", ownerOf: () => T1, input: { query: "compare" } })
         expect(facts.find(({ metric }) => metric === "error_rate")).toMatchObject({ value: 0.08, unit: "fração", denominator: 1_000, verdict: "worse", taskId: T1, reference: { value: 0.005, denominator: 1_000 } })
         expect(new Set(facts.map(({ key }) => key)).size).toBe(facts.length)
     })
 
     it("sem denominador não existe taxa, em vez de zero", () => {
-        const facts = factsFromCompare(compareEnvelope({ items: [row({ b: stats(0) })] }), { filter: "operations", ownerOf: () => null })
+        const facts = factsFromCompare(compareEnvelope({ items: [row({ b: stats(0) })] }), { filter: "operations", ownerOf: () => null, input: { query: "compare" } })
         expect(facts.map(({ metric }) => metric)).toEqual(["usage"])
+    })
+
+    it("o atalho repete a consulta: versões comparadas, tipo de ocorrência e filtros", () => {
+        const params = (change: Parameters<typeof viewOf>[0]) => Object.fromEntries(new URL(factPath({ projectId: "opex", environment: "production", layer: null, view: viewOf(change, { from: at(10), to: at(0) }, "tasks.list.read") }), "https://opex.example").searchParams)
+        expect(params({ query: "compare", compareBy: "release", a: "b1", b: "b2" })).toMatchObject({ aba: "comparar", comparar: "versao", a: "b1", b: "b2", operacoes: "tasks.list.read", de: at(10), ate: at(0) })
+        expect(params({ query: "evidence", kind: "slow", tasks: [T1], releases: ["b1", "b2"] })).toMatchObject({ aba: "evidencias", tipo: "slow", tarefas: T1, versoes: "b1,b2" })
+        expect(params({ query: "compare" })).not.toHaveProperty("comparar")
+    })
+
+    it("a expiração vem da data medida: ocorrências em 30 dias, resumos em 400, no todo ou em parte", () => {
+        const days = (count: number) => new Date(NOW - count * DAY).toISOString()
+        const measured = (metric: "occurrences" | "error_rate", from: number, to: number) => fact({ metric, reference: null, view: view({ from: days(from), to: days(to) }) })
+        expect(expiredState(measured("occurrences", 60, 53), NOW)).toBe("full")
+        expect(expiredState(measured("occurrences", 40, 10), NOW)).toBe("partial")
+        expect(expiredState(measured("occurrences", 7, 0), NOW)).toBeNull()
+        expect(expiredState(measured("error_rate", 60, 53), NOW)).toBeNull()
+        expect(expiredState(measured("error_rate", 420, 410), NOW)).toBe("full")
     })
 })
 

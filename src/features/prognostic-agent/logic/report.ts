@@ -180,7 +180,7 @@ export function checkReport(text: string, scope: ReportScope): ReportCheck {
 function countsAsFacts(findings: readonly FindingDto[], proposals: readonly ProposalDraft[]): FactDto[] {
     const problems = findings.filter(({ kind }) => kind === "problem").length
     return [findings.length, problems, findings.length - problems, proposals.length].map(
-        (value): FactDto => ({ id: "", key: "", metric: "usage", label: "", value, unit: "ocorrências", denominator: null, reference: null, verdict: null, projectId: "", environment: "production", layer: null, operation: null, taskId: null, window: { from: "", to: "" }, coverage: { state: "unknown", ratio: null }, sampling: null, approximate: false, source: "mongodb", gaps: [], evidenceId: "", query: "overview", collectedAt: "" }),
+        (value): FactDto => ({ id: "", key: "", metric: "usage", label: "", value, unit: "ocorrências", denominator: null, reference: null, verdict: null, projectId: "", environment: "production", layer: null, operation: null, taskId: null, window: { from: "", to: "" }, coverage: { state: "unknown", ratio: null }, sampling: null, approximate: false, source: "mongodb", gaps: [], evidenceId: "", query: "overview", view: { tab: "geral", from: "", to: "", releases: [], features: [], operations: [], tasks: [], epics: [], versions: null, kind: null }, collectedAt: "" }),
     )
 }
 

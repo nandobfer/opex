@@ -115,7 +115,6 @@ export function toolContextOf(run: IPrognosticRun, signal?: AbortSignal): ToolCo
         scope: scopeOfRun(run),
         deliveries: run.scope.deliveries,
         checks: run.checks,
-        windowTo: new Date(run.window.to).getTime(),
         readCode: run.config.settings.readCode,
         signal,
         onStep: (label, kind) => addStep(run, run.stage, kind, label),

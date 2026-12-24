@@ -23,7 +23,7 @@ export function MetricsTab({ run }: { run: RunDetailDto }) {
                 getKey={(index) => run.facts[index]!.id}
                 renderItem={(index) => {
                     const fact = run.facts[index]!
-                    return <FactItem fact={fact} code={fact.taskId ? codes.get(fact.taskId) : undefined} copied={run.evidenceExpired} />
+                    return <FactItem fact={fact} code={fact.taskId ? codes.get(fact.taskId) : undefined} expired={run.expiredFacts[fact.id]} />
                 }}
             />
         </div>

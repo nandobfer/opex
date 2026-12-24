@@ -90,7 +90,7 @@ const run = (change: Partial<RunDetailDto> = {}): RunDetailDto => ({
     retriedBy: null,
     canCancel: false,
     canRetry: false,
-    evidenceExpired: false,
+    expiredFacts: {},
     ...change,
 })
 const health: HealthDto = { taskId: T1, code: "OPE-1", title: "Lista de tarefas", state: "stable", reason: "Sem piora.", result: { state: "stable", reason: "Sem piora.", runId: RUN, at: "2026-12-20T12:00:00.000Z", windowTo: "2026-12-20T12:00:00.000Z" }, lastAttempt: { runId: "d".repeat(24), status: "failed", at: "2026-12-23T12:00:00.000Z" } }
@@ -232,9 +232,9 @@ describe("página da análise", () => {
     })
 
     it("evidência original expirada mostra a cópia guardada", async () => {
-        routes.get[`/runs/${RUN}`] = run({ evidenceExpired: true })
+        routes.get[`/runs/${RUN}`] = run({ expiredFacts: { F1: "partial" } })
         await openTab("metricas")
-        expect(document.body.textContent).toContain("cópia guardada na análise")
+        expect(document.body.textContent).toContain("original expirado em parte: cópia guardada na análise")
     })
 
     it("propostas são só leitura e avisam que a decisão ainda não existe", async () => {
