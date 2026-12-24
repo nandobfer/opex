@@ -177,7 +177,8 @@ export interface SeriesPointDto {
 
 export interface BehaviorDto {
     pageviews: number
-    previousPageviews: number
+    /** Nulo quando o período anterior está fora do acesso ou esteve todo arquivado: não é zero visita. */
+    previousPageviews: number | null
     series: { bucket: string; count: number }[]
     events: { name: string; count: number }[]
 }

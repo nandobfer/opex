@@ -7,7 +7,7 @@ import { checkObservabilityProject } from "@/features/observability/server/proje
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-/** POST /api/observability/projects/check — o que cada fonte devolve com estas escolhas, sem gravar nada. */
+/** POST /api/observability/check — o que cada fonte devolve com estas escolhas, sem gravar nada. */
 export const POST = withRoute(async ({ req }) => {
     await requireAdminSession(req)
     const body = await parseBody(req, checkObservabilityProjectSchema)

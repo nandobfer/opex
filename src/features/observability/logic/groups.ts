@@ -49,6 +49,8 @@ export function resolveGroups(inputs: readonly MetricGroupOutput[], ids: readonl
             if (!metric) {
                 const other = metrics.find((item) => item.name === name)
                 report(saved === name, field, other ? `${name} é ${TYPE_LABELS[other.type]}, e aqui é preciso ${TYPE_LABELS[type]}` : saved === name ? `O projeto não expõe mais ${name}` : `O projeto não expõe ${name}`)
+                // A métrica salva pode ter sumido por um tempo, mas um rótulo novo nela não tem como ser conferido.
+                if (saved === name) for (const label of labels) if (label.name && label.name !== label.saved) report(false, label.path, `Não dá para conferir o rótulo ${label.name}: o projeto não expõe mais ${name}`)
                 return null
             }
             for (const label of labels) {

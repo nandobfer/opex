@@ -11,7 +11,7 @@ import { useEditorSession } from "@/components/form-page/useEditorSession"
 import { apiErrorDetails } from "@/lib/api"
 import { observabilityProjectPath } from "../constants"
 import { suggestLinks } from "../logic/suggest"
-import { changedFields, EMPTY_PROJECT, projectFormValues, projectSectionAnchor, projectSections } from "../project-editor"
+import { changedFields, EMPTY_PROJECT, projectFormValues, projectSectionAnchor, projectSections, rebaseProject } from "../project-editor"
 import { observabilityProjectFormSchema, type MetricGroupOutput, type ObservabilityProjectForm, type ObservabilityProjectValues } from "../project-schemas"
 import type { ObservabilityProjectDetailDto, ObservabilitySourcesDto, ProjectIssue } from "../types"
 import { loadProjectMetrics, useProjectMetrics, useSaveProject } from "./useObservabilityProjects"
@@ -148,8 +148,17 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
         reload: () => detail && load(detail),
         keepEditing: () => {
             if (!detail) return
+            const theirs = projectFormValues(detail)
+            const mine = form.getValues() as ObservabilityProjectValues
+            const next = rebaseProject(loaded, mine, theirs)
+            const known = new Map(mine.groups.map((group, index) => [group.id ?? group, keys[index]]))
             session.markLoaded(detail.updatedAt)
             setVersion(detail.version)
+            setLoaded(theirs)
+            setKeys(next.groups.map((group) => known.get(group.id ?? group) ?? ++lastKey))
+            // O cadastro atual vira o ponto de partida; o que continua diferente dele é o que falta salvar.
+            form.reset(theirs)
+            for (const field of ["name", "websiteId", "environmentId", "repository", "groups", "sdkNames"] as const) form.setValue(field, next[field] as never, { shouldDirty: true, shouldValidate: true })
         },
         savedAt: session.savedAt,
         dismissSaved: session.dismissSaved,

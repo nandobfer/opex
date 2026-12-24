@@ -36,6 +36,11 @@ export class ObservedProject {
         this.features = new Map(doc.features.map(({ id, label }) => [id, label]))
     }
 
+    /** O atual primeiro e os anteriores, de onde vieram as versões antigas. */
+    get repositories(): string[] {
+        return [...(this.repository ? [this.repository] : []), ...(this.doc.pastRepositories ?? [])]
+    }
+
     get pauses() {
         return this.doc.pauses
     }

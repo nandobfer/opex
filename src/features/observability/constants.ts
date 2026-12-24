@@ -74,7 +74,8 @@ export const OBSERVABILITY_TABS = ["geral", "operacoes", "comparar", "evidencias
 export type ObservabilityTab = (typeof OBSERVABILITY_TABS)[number]
 export const TAB_LABELS: Record<ObservabilityTab, string> = { geral: "Visão geral", operacoes: "Operações", comparar: "Comparar", evidencias: "Evidências", associacoes: "Associações" }
 
-export const NEW_PROJECT_PATH = `${OBSERVABILITY_PATH}/novo`
+/** Fora de `/observabilidade/[projeto]`: a label de um projeto pode ser qualquer palavra, inclusive "novo". */
+export const NEW_PROJECT_PATH = `${OBSERVABILITY_PATH}/projetos/novo`
 export const projectEditPath = (project: string) => `${OBSERVABILITY_PATH}/${project}/editar`
 
 export const observabilityProjectPath = (project: string, params?: Record<string, string>) => {

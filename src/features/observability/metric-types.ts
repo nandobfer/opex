@@ -16,6 +16,10 @@ export const METRIC_OUTCOME_LABELS: Record<MetricOutcome, string> = {
     cancelled: "Cancelada",
 }
 
+/** Id de funcionalidade: o que o cadastro gera e o que os filtros aceitam. */
+export const MAX_FEATURE_ID = 40
+export const FEATURE_ID = new RegExp(`^[\\w-]{1,${MAX_FEATURE_ID}}$`)
+
 export interface MetricCounter {
     metric: string
     /** Label com o resultado. Sem ela, tudo conta como `outcome`; sem os dois, o projeto não informa o resultado e não há taxa. */

@@ -35,6 +35,42 @@ export function changedFields(values: ObservabilityProjectValues, current: Obser
     return { version, ...Object.fromEntries(Object.entries(fields).filter(([field]) => changed(field as keyof ObservabilityProjectValues))) }
 }
 
+type NameEntry = MetricGroupOutput["names"][number]
+
+/** O que só um lado mudou vale; o que os dois mudaram fica como está na tela. */
+function mergeFields<T extends object>(base: T | undefined, mine: T, theirs: T): T {
+    return Object.fromEntries((Object.keys(theirs) as (keyof T)[]).map((key) => [key, JSON.stringify(mine[key]) === JSON.stringify(base?.[key]) ? theirs[key] : mine[key]])) as T
+}
+
+/** Junta duas edições da mesma lista, item a item. A ordem é a do cadastro atual, com os meus itens novos no fim. */
+function mergeList<T extends object>(base: readonly T[], mine: readonly T[], theirs: readonly T[], keyOf: (item: T) => string | null, merge: (base: T | undefined, mine: T, theirs: T) => T): T[] {
+    const find = (list: readonly T[], item: T) => (keyOf(item) === null ? undefined : list.find((other) => keyOf(other) === keyOf(item)))
+    const kept = theirs.flatMap((item) => {
+        const own = find(mine, item)
+        const before = find(base, item)
+        if (own) return [merge(before, own, item)]
+        return before ? [] : [item]
+    })
+    // Fora do cadastro atual: o que eu criei, ou o que o outro lado removeu e eu alterei.
+    return [...kept, ...mine.filter((item) => !find(theirs, item) && JSON.stringify(find(base, item)) !== JSON.stringify(item))]
+}
+
+const mergeNames = (base: readonly NameEntry[], mine: readonly NameEntry[], theirs: readonly NameEntry[]) => mergeList(base, mine, theirs, ({ value }) => value, mergeFields)
+
+/** As escolhas de um grupo só fazem sentido juntas: valem inteiras de um lado. Os nomes exibidos se juntam um a um. */
+const mergeGroup = (base: MetricGroupOutput | undefined, mine: MetricGroupOutput, theirs: MetricGroupOutput): MetricGroupOutput => ({
+    ...(base && !changesMapping([base], [mine]) ? theirs : mine),
+    names: mergeNames(base?.names ?? [], mine.names, theirs.names),
+})
+
+/** "Manter o que estou editando": refaz as minhas mudanças (de `base` para `mine`) sobre o cadastro como ele está agora. */
+export const rebaseProject = (base: ObservabilityProjectValues, mine: ObservabilityProjectValues, theirs: ObservabilityProjectValues): ObservabilityProjectValues => ({
+    ...mergeFields(base, mine, theirs),
+    // Um grupo que o outro lado removeu e eu alterei volta como grupo novo: o id antigo não é reutilizado.
+    groups: mergeList(base.groups, mine.groups, theirs.groups, ({ id }) => id, mergeGroup).map((group) => (group.id === null || theirs.groups.some(({ id }) => id === group.id) ? group : { ...group, id: null })),
+    sdkNames: mergeNames(base.sdkNames, mine.sdkNames, theirs.sdkNames),
+})
+
 const interpretation = (groups: readonly MetricGroupOutput[]) => groups.map((group, index) => groupOf(group, group.id ?? `novo${index}`, null))
 /** A mudança altera os números, e não só os nomes exibidos. */
 export const changesMapping = (before: readonly MetricGroupOutput[], after: readonly MetricGroupOutput[]) => !sameGroups(interpretation(before), interpretation(after))

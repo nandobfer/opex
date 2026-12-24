@@ -1,4 +1,5 @@
 import { calls } from '../../helpers/observability-mocks'
+import { existsSync, readdirSync } from 'node:fs'
 import { TelemetrySourceError } from '@nandobfer/integracoes/telemetria/integration/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runObservabilityRollup } from '@/features/observability/server/consolidate'
@@ -8,9 +9,11 @@ import { setOperationLink } from '@/features/observability/server/links'
 import { getProjectMetrics, listObservabilitySources } from '@/features/observability/server/metric-discovery'
 import { checkObservabilityProject } from '@/features/observability/server/project-check'
 import { listProjects } from '@/features/observability/server/projects'
+import { getTaskObservability } from '@/features/observability/server/task'
+import { observabilityFiltersSchema } from '@/features/observability/schemas'
 import { archiveObservabilityProject, createObservabilityProject, getObservabilityProject, restoreObservabilityProject, updateObservabilityProject } from '@/features/observability/server/registry-write'
 import { checkObservabilityProjectSchema, createObservabilityProjectSchema, updateObservabilityProjectSchema, type CreateObservabilityProjectInput, type UpdateObservabilityProjectInput } from '@/features/observability/project-schemas'
-import { DAY, db, HOUR, MINUTE, projectDoc, prometheus, resetObservability, taskId, umami } from '../../helpers/observability'
+import { addDelivery, addTask, DAY, db, github, HOUR, MINUTE, projectDoc, prometheus, resetObservability, sha, taskId, umami } from '../../helpers/observability'
 
 /** Cadastro dos projetos (OPE-283): gravação, versões do mapeamento, arquivamento e conferência. */
 
@@ -173,6 +176,78 @@ describe('edição', () => {
     expect(db.diffs.docs.map(({ _id }) => _id)).toEqual(['b'])
     expect(projectDoc('zaturno').repository).toBe('nandobfer/outro')
   })
+
+  it('trocar ou retirar o repositório não tira as entregas das versões publicadas a partir do anterior', async () => {
+    addTask(taskId(1), 'OPE-1')
+    addDelivery(taskId(1), sha(1), projectDoc('zaturno').repository as string)
+    Object.assign(projectDoc('zaturno'), { environmentId: 'env1' })
+    db.deploys.docs.push({ _id: 'x1', environmentId: 'env1', kind: 'deploy', status: 'success', commit: sha(1), version: '2.0.0', finishedAt: at(NOW - DAY) })
+    github.size = 1
+    await runObservabilityRollup(at(NOW))
+    const delivered = async () => (await getTaskObservability(taskId(1))).projects.map(({ id, releases }) => [id, releases.length])
+    expect(await delivered()).toEqual([['zaturno', 1]])
+    const { version } = await getObservabilityProject('zaturno')
+    await update('zaturno', { version, repository: 'nandobfer/outro' })
+    expect(await delivered()).toEqual([['zaturno', 1]])
+    await update('zaturno', { version: version + 1, repository: null })
+    expect(await delivered()).toEqual([['zaturno', 1]])
+    // Um merge do repositório anterior que nunca foi publicado por este projeto não é entrega dele.
+    addTask(taskId(2), 'OPE-2')
+    addDelivery(taskId(2), sha(7), 'nandobfer/outro', 2)
+    expect((await getTaskObservability(taskId(2))).projects).toEqual([])
+  })
+
+  it('a rotina começa o histórico depois de a edição ter lido o cadastro: as horas gravadas não mudam de significado', async () => {
+    await create()
+    sale(THIS_HOUR - 2 * HOUR, 10, 'negado')
+    const change = await reclassified('ok')
+    const write = db.projects.findOneAndUpdate
+    const spy = vi.spyOn(db.projects, 'findOneAndUpdate').mockImplementationOnce(((...args: Parameters<typeof write>) => {
+      // A rotina roda inteira entre a leitura e a gravação da edição.
+      const done = runObservabilityRollup(at(NOW))
+      return { lean: async () => done.then(() => (write(...args) as unknown as { lean: () => Promise<unknown> }).lean()) }
+    }) as never)
+    await update('loja', change)
+    spy.mockRestore()
+    expect(projectDoc('loja').mappings).toMatchObject([{ effectiveFrom: null }, { effectiveFrom: at(THIS_HOUR) }])
+    await runObservabilityRollup(at(NOW))
+    expect(await totals()).toMatchObject([{ count: 10, errors: 10 }])
+  })
+
+  it('a edição chega enquanto a primeira consolidação lê: nada lido com o mapeamento anterior é gravado', async () => {
+    await create()
+    sale(THIS_HOUR - 2 * HOUR, 10, 'negado')
+    const change = await reclassified('ok')
+    const claim = db.projects.updateOne
+    const spy = vi.spyOn(db.projects, 'updateOne').mockImplementation((async (...args: Parameters<typeof claim>) => {
+      if ((args[0] as { _id: string })._id === 'loja' && projectDoc('loja').version === 1) await update('loja', change)
+      return claim(...args)
+    }) as never)
+    await runObservabilityRollup(at(NOW))
+    spy.mockRestore()
+    expect(db.hours.docs.filter(({ project }) => project === 'loja')).toEqual([])
+    await runObservabilityRollup(at(NOW))
+    expect(projectDoc('loja').mappings).toHaveLength(1)
+    expect(await totals()).toMatchObject([{ count: 10, errors: 0 }])
+  })
+
+  it('métrica salva que sumiu só gera aviso, mas um rótulo novo nela é recusado', async () => {
+    const { groups } = await create()
+    prometheus.exposed.loja = []
+    await expect(update('loja', { version: 1, name: 'Loja 2', groups: groups.map((item) => ({ ...item, layer: 'request' as const })) })).resolves.toMatchObject({ version: 2 })
+    await expect(update('loja', { version: 2, groups: groups.map((item) => ({ ...item, operationLabel: 'rota' })) })).rejects.toMatchObject({ status: 400, details: [expect.objectContaining({ path: ['groups', 0, 'operationLabel'] })] })
+    const { groups: saved } = await getObservabilityProject('loja')
+    await expect(update('loja', { version: 2, groups: saved.map((item) => ({ ...item, total: { ...item.total, outcomeLabel: 'situacao' } })) })).rejects.toMatchObject({ details: [expect.objectContaining({ path: ['groups', 0, 'total', 'outcomeLabel'] })] })
+  })
+
+  it('funcionalidades de nome longo e parecido ganham ids que os filtros aceitam', async () => {
+    const name = 'Acompanhamento detalhado de pedidos e entregas'
+    await create({ groups: [{ ...group, names: [{ value: 'pagar', label: 'Pagar', feature: `${name} A` }, { value: 'ver', label: 'Ver', feature: `${name} B` }] }] })
+    const ids = (projectDoc('loja').features as { id: string }[]).map(({ id }) => id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(ids.length).toBeGreaterThanOrEqual(2)
+    expect(observabilityFiltersSchema.shape.features.safeParse(ids).success).toBe(true)
+  })
 })
 
 describe('site do Umami', () => {
@@ -195,7 +270,38 @@ describe('site do Umami', () => {
   })
 })
 
+describe('endereços', () => {
+  // A label vem do Prometheus e pode ser qualquer palavra: uma rota fixa ao lado de `[projeto]` ou `[id]` esconderia o projeto de mesmo nome.
+  it.each([['src/app/(app)/observabilidade', 'page.tsx'], ['src/app/api/observability/projects', 'route.ts']])('nenhuma rota fixa disputa com o projeto em %s', (folder, file) => {
+    const fixed = readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith('[') && existsSync(`${folder}/${entry.name}/${file}`))
+    expect(fixed.map(({ name }) => name)).toEqual([])
+  })
+
+  it.each(['novo', 'check', 'projetos'])('um alvo chamado %s pode ser cadastrado, lido e editado', async (project) => {
+    prometheus.targetList.push({ project, environment: 'production', instance: `${project}:80`, up: true, lastScrapeAt: null })
+    await create({ project, groups: [] })
+    await expect(update(project, { version: 1, name: 'Outro nome' })).resolves.toMatchObject({ id: project, name: 'Outro nome' })
+  })
+})
+
 describe('arquivar e restaurar', () => {
+  it('as visitas do período arquivado ficam fora dos totais, da série e dos eventos', async () => {
+    await create({ websiteId: 'site-opex' })
+    Object.assign(projectDoc('loja'), { pauses: [{ from: at(NOW - 5 * DAY), to: at(NOW - 2 * DAY) }] })
+    umami.visits = [NOW - 9 * DAY, NOW - 6 * DAY, NOW - 4 * DAY, NOW - 3 * DAY, NOW - DAY, NOW - DAY]
+    const overview = async (period: '7d' | '24h', now = NOW) => {
+      clearLiveCache()
+      return runObservabilityRead({ query: 'overview', project: 'loja', period }, { kind: 'owner' }, now)
+    }
+    const { data, gaps } = await overview('7d')
+    expect(data.behavior).toMatchObject({ pageviews: 3, previousPageviews: 1, events: [{ name: 'visita', count: 3 }] })
+    expect(data.behavior!.series.reduce((sum, { count }) => sum + count, 0)).toBe(3)
+    expect(gaps).toContainEqual(expect.objectContaining({ kind: 'archived' }))
+    // O dia anterior esteve todo arquivado: sem valor, e não zero. O próprio período arquivado também não vira zero visita.
+    expect((await overview('24h', NOW - DAY)).data.behavior).toMatchObject({ previousPageviews: null })
+    expect((await overview('24h', NOW - 3 * DAY)).data.behavior).toBeNull()
+  })
+
   it('para a coleta, guarda o histórico e não preenche o período depois', async () => {
     await create()
     sale(THIS_HOUR - 2 * HOUR, 5)

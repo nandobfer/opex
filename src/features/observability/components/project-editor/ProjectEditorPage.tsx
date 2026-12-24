@@ -15,7 +15,7 @@ import { ProjectEditorForm } from "./ProjectEditorForm"
 
 export const ProjectEditorSkeleton = () => <FormPageSkeleton sections={PROJECT_SECTIONS.length} cards={PROJECT_SECTIONS.length} label="Carregando o projeto" />
 
-/** `/observabilidade/novo` e `/observabilidade/[projeto]/editar` (OPE-283). */
+/** `/observabilidade/projetos/novo` e `/observabilidade/[projeto]/editar` (OPE-283). */
 export function ProjectEditorPage({ id = null, target = null }: { id?: string | null; target?: string | null }) {
     useObservabilityRealtime(id ?? undefined)
     const registration = useProjectRegistration(id)

@@ -211,16 +211,21 @@ const OPEX_WEBSITE = { id: 'site-opex', name: 'Opex', domain: 'opex.nandoburgos.
 export const umami = {
   failure: null as Error | null,
   sites: [OPEX_WEBSITE],
+  /** Instantes das visitas; nulo = 40 em qualquer período. */
+  visits: null as number[] | null,
   reader: () => {
+    const within = (from: number, to: number) => (umami.visits ?? []).filter((at) => at >= from && at < to)
+    const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10)
     const guard = async <T>(value: T): Promise<T> => {
       if (umami.failure) throw umami.failure
       return value
     }
     return {
       websites: () => guard(umami.sites),
-      pageviews: () => guard(40),
-      pageviewSeries: () => guard([]),
-      events: () => guard([]),
+      pageviews: (_id: string, from: number, to: number) => guard(umami.visits ? within(from, to).length : 40),
+      pageviewSeries: (_id: string, { startAt, endAt }: { startAt: number; endAt: number }) =>
+        guard([...new Set(within(startAt, endAt).map(dayOf))].map((bucket) => ({ bucket, count: within(startAt, endAt).filter((at) => dayOf(at) === bucket).length }))),
+      events: (_id: string, from: number, to: number) => guard(within(from, to).length > 0 ? [{ name: 'visita', count: within(from, to).length }] : []),
     }
   },
 }
@@ -255,7 +260,7 @@ export function resetObservability(): void {
   db.projects.docs.push(...seededProjects())
   prometheus.reset()
   Object.assign(github, { size: 0, failure: null, calls: 0 })
-  Object.assign(umami, { failure: null, sites: [OPEX_WEBSITE] })
+  Object.assign(umami, { failure: null, sites: [OPEX_WEBSITE], visits: null })
   // Gravação do SDK em dia. O teste que precisa de atraso usa `confirmFlush`.
   for (const environment of ['production', 'preview', 'development']) confirmFlush(Infinity, environment)
 }

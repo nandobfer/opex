@@ -28,7 +28,7 @@ export const loadProjectMetrics = (queryClient: QueryClient, project: string) =>
 export function useProjectCheck(part: CheckPart, input: Omit<CheckObservabilityProjectInput, "parts"> | null) {
     return useQuery({
         queryKey: [OBSERVABILITY_QUERY_KEY, "check", part, input],
-        queryFn: async ({ signal }) => unwrapApi((await api.post<ApiResponse<ProjectCheckDto>>("/observability/projects/check", { ...input, parts: [part] }, { signal })).data),
+        queryFn: async ({ signal }) => unwrapApi((await api.post<ApiResponse<ProjectCheckDto>>("/observability/check", { ...input, parts: [part] }, { signal })).data),
         enabled: input !== null,
         placeholderData: keepPreviousData,
         staleTime: 60_000,

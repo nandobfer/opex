@@ -128,8 +128,11 @@ async function syncSdk(reader: PrometheusReader, project: ObservedProject, now: 
     return new ObservedProject({ ...project.doc, sdk })
 }
 
-/** O mapeamento mudou enquanto a primeira consolidação lia: o que foi lido com o anterior não pode virar histórico. */
-const changedSince = async ({ id, doc }: ObservedProject) => !(await ObservabilityProject.exists({ _id: id, version: doc.version }))
+/**
+ * Marca no cadastro que o histórico começou, só se ele não mudou desde a leitura. A edição do mapeamento grava no mesmo documento
+ * exigindo que a marca não exista: uma das duas perde, e o que foi lido com o mapeamento anterior nunca vira histórico do novo.
+ */
+const claimHistory = async ({ id, doc }: ObservedProject, now: number) => (await ObservabilityProject.updateOne({ _id: id, version: doc.version }, { $set: { historyAt: new Date(now) } })).matchedCount === 1
 
 /** Fecha as horas pendentes de um projeto. Devolve quantas foram gravadas. */
 async function consolidateProject(reader: PrometheusReader, observed: ObservedProject, oldest: number | null, now: number, deadline: number): Promise<number> {
@@ -146,10 +149,12 @@ async function consolidateProject(reader: PrometheusReader, observed: ObservedPr
     }
     let cursor = done === null ? available : Math.max(available, Math.min(done, until - REDO_HOURS * HOUR_MS))
     let saved = 0
+    let claimed = done !== null
     while (cursor < until && Date.now() < deadline) {
         const end = Math.min(until, cursor + CHUNK_HOURS * HOUR_MS)
         const segments = await collectSegments(reader, observed, hourSegments(spans, cursor, end, pauses))
-        if (done === null && (await changedSince(observed))) return saved
+        claimed ||= await claimHistory(observed, now)
+        if (!claimed) return saved
         await saveHours(project, segments, new Date(now))
         const seen = new Map<string, SeenOperation>()
         for (const { startAt, endAt, releaseId, rows } of segments) for (const { operation } of rows) seen.set(operation, { first: startAt, releaseId, ...seen.get(operation), last: endAt })

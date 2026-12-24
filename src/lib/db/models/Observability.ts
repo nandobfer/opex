@@ -29,6 +29,10 @@ export interface IObservabilityProject {
     features: { id: string; label: string }[]
     /** Operações do SDK encontradas no Prometheus, preenchido pela rotina. `since`: a partir daí a métrica é esperada. */
     sdk: { since: Date; operations: { value: string; feature: string }[] } | null
+    /** Repositórios anteriores: as versões publicadas a partir deles continuam com as entregas de lá. */
+    pastRepositories: string[]
+    /** Quando a rotina gravou as primeiras horas. A partir daí uma mudança de mapeamento só vale da hora corrente em diante. */
+    historyAt: Date | null
     /** Períodos arquivados. */
     pauses: Pause[]
     archivedAt: Date | null
@@ -52,6 +56,8 @@ const ObservabilityProjectSchema = new Schema<IObservabilityProject>(
         operations: { type: Schema.Types.Mixed, default: () => [] },
         features: { type: Schema.Types.Mixed, default: () => [] },
         sdk: { type: Schema.Types.Mixed, default: null },
+        pastRepositories: { type: [String], default: [] },
+        historyAt: { type: Date, default: null },
         pauses: { type: Schema.Types.Mixed, default: () => [] },
         archivedAt: { type: Date, default: null },
         version: { type: Number, required: true },

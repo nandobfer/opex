@@ -14,7 +14,7 @@ class Refused extends Error {
   }
 }
 vi.mock('framer-motion', async () => (await import('../../helpers/framer-motion')).framerMotionMock())
-vi.mock('next/navigation', () => ({ usePathname: () => '/observabilidade/novo', useRouter: () => ({ push: mocks.push, replace: vi.fn() }), useSearchParams: () => new URLSearchParams() }))
+vi.mock('next/navigation', () => ({ usePathname: () => '/observabilidade/projetos/novo', useRouter: () => ({ push: mocks.push, replace: vi.fn() }), useSearchParams: () => new URLSearchParams() }))
 vi.mock('@/lib/api', () => ({
   api: { get: mocks.get, post: mocks.post, put: mocks.put },
   unwrapApi: (body: { data: unknown }) => body.data,
@@ -31,6 +31,7 @@ vi.mock('sonner', () => ({ toast: mocks.toast }))
 
 import { ProjectEditorPage } from '@/features/observability/components/project-editor/ProjectEditorPage'
 import { suggestGroups } from '@/features/observability/logic/suggest'
+import { projectFormValues, rebaseProject } from '@/features/observability/project-editor'
 
 const WEBSITE = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
 const ENVIRONMENT = 'a'.repeat(24)
@@ -180,6 +181,34 @@ describe('editar projeto', () => {
     expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('Meu nome')
     fireEvent.click(screen.getByRole('button', { name: /carregar|recarregar/i }))
     await waitFor(() => expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('Outro'))
+  })
+
+  it('manter o que estou editando preserva o que a outra aba salvou e envia só a minha mudança', async () => {
+    show({ id: 'loja' })
+    fireEvent.change(await screen.findByLabelText('Nome'), { target: { value: 'Meu nome' } })
+    const other = projectOf()
+    detail = projectOf({ version: 9, updatedAt: '2026-12-24T12:30:00Z', repository: 'nandobfer/loja', groups: [...other.groups.map((group) => ({ ...group, layer: 'operation' as const })), { ...suggestGroups(LOJA.slice(1))[0]!, id: 'jobs' }] })
+    mocks.handlers.get('observability-updated')!({ project: 'loja', part: 'project' })
+    fireEvent.click(await screen.findByRole('button', { name: /manter/i }, { timeout: 3_000 }))
+    expect(await screen.findByRole('listitem', { name: 'Métrica loja_jobs_total' })).toBeTruthy()
+    expect((screen.getByLabelText('Nome') as HTMLInputElement).value).toBe('Meu nome')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Salvar' })[0])
+    await waitFor(() => expect(mocks.put).toHaveBeenCalledWith('/observability/projects/loja', { version: 9, name: 'Meu nome' }))
+  })
+
+  it('duas edições em grupos distintos se juntam; no mesmo grupo vale a minha', () => {
+    const [first] = suggestGroups(LOJA.slice(0, 1))
+    const [second] = suggestGroups(LOJA.slice(1))
+    const base = projectFormValues(projectOf({ groups: [{ ...first!, id: 'a' }, { ...second!, id: 'b' }] }))
+    const edit = (index: number, single: string) => ({ ...base, groups: base.groups.map((group, position) => (position === index ? { ...group, histogram: single } : group)) })
+    const histograms = (values: typeof base) => values.groups.map(({ id, histogram }) => [id, histogram])
+    expect(histograms(rebaseProject(base, edit(0, 'meu'), edit(1, 'dele')))).toEqual([['a', 'meu'], ['b', 'dele']])
+    expect(histograms(rebaseProject(base, edit(0, 'meu'), edit(0, 'dele')))[0]).toEqual(['a', 'meu'])
+    // Removido por mim some; removido lá também, a menos que eu o tenha alterado: aí volta como grupo novo.
+    const only = (index: number, values = base) => ({ ...values, groups: [values.groups[index]!] })
+    expect(histograms(rebaseProject(base, only(1), edit(1, 'dele')))).toEqual([['b', 'dele']])
+    expect(histograms(rebaseProject(base, base, only(0)))).toEqual([['a', base.groups[0]!.histogram]])
+    expect(histograms(rebaseProject(base, edit(1, 'meu'), only(0)))).toEqual([['a', base.groups[0]!.histogram], [null, 'meu']])
   })
 
   it('projeto que não existe leva de volta à lista', async () => {

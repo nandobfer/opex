@@ -65,14 +65,19 @@ mapeamento. Com amostragem abaixo de 100%, `count` é o que foi medido e `estima
   aviso, sem bloquear.
 - Até 12 grupos e 100 valores por rótulo. O mesmo contador não entra em dois grupos. As faixas vêm do Prometheus.
 - Com o Prometheus fora do ar, nome, site, ambiente e repositório podem ser salvos; o mapeamento, não.
+- Métrica salva que sumiu não aceita rótulo novo: não há como conferi-lo.
 - Editar, arquivar e restaurar exigem a `version` lida; se alguém salvou depois, a resposta é 409.
+- A primeira consolidação marca `historyAt` no cadastro, na versão que leu. Sem a marca, o mapeamento novo vale desde o início dos
+  dados; com ela, da hora corrente em diante. As duas gravações disputam o mesmo documento, então nunca se misturam.
+- Trocar o repositório guarda o anterior em `pastRepositories`: as versões publicadas a partir dele continuam com as entregas de lá.
 - **Prévia**: ela usa o banco da produção, então a mudança de mapeamento de um projeto já cadastrado é recusada. O resto funciona.
 
 **Conferência** (`server/project-check.ts`): mostra o que cada fonte devolve nas últimas 24 h, com amostra e o que falta. Usa a
 leitura da rotina e não grava nada. Cada fonte falha em separado.
 
 **Arquivar**: a rotina fecha as horas até ali e para. O histórico e os vínculos ficam, só para leitura. O período arquivado vira a
-lacuna `archived` e não é preenchido ao restaurar, mesmo que o Prometheus ainda tenha os dados. O Opex não pode ser arquivado,
+lacuna `archived` e não é preenchido ao restaurar, mesmo que o Prometheus ainda tenha os dados. As visitas do Umami nesse período
+também ficam fora dos totais. O Opex não pode ser arquivado,
 porque a saúde do painel depende dele.
 
 **Agentes e MCP do dono** editam pelos mesmos serviços: `get_observability_project`, `list_observability_sources`,
@@ -216,10 +221,12 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 
 - `/observabilidade` (Configurações › Observabilidade): projetos ativos ou arquivados (aba na URL), com Prometheus, Umami,
   instrumentação, coleta e versões e entregas em separado, e "Adicionar projeto".
-- `/observabilidade/novo` e `/observabilidade/[projeto]/editar`: formulário com Projeto, Fontes, Métricas e Conferência
+- `/observabilidade/projetos/novo` e `/observabilidade/[projeto]/editar`: formulário com Projeto, Fontes, Métricas e Conferência
   (`components/project-editor/`, estado em `hooks/useProjectEditor.ts`). Ao escolher o alvo, o Opex sugere o resto
   (`logic/suggest.ts`), marcado como "Sugerido"; nada é gravado sem o dono salvar. Uma fonte fora do ar não apaga o que foi
   preenchido. Se o projeto mudar em outra aba ou por um agente, aparece o aviso para recarregar ou manter.
+  Manter refaz só as mudanças desta tela sobre o cadastro atual, grupo a grupo (`rebaseProject`); no mesmo grupo, vale a desta tela.
+- Nenhuma rota fixa fica ao lado de `[projeto]` (tela) ou `projects/[id]` (API): a label pode ser qualquer palavra, como "novo".
 - `/observabilidade/[projeto]`: Visão geral, Operações, Comparar, Evidências e Associações. Filtros e aba ficam na URL.
 - **Período** (`PeriodFilter`): até agora (`?periodo=`) ou um intervalo (`?de=&ate=`, ISO), que vale em todas as abas e no
   detalhe. Clicar num ponto do gráfico, ou arrastar sobre ele, preenche o intervalo e mantém os outros filtros; escolher um período pronto o desfaz.
@@ -246,7 +253,7 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 | `GET` e `POST /api/observability/projects` | Listar e cadastrar projetos |
 | `GET` e `PUT /api/observability/projects/[id]` | Ler e editar o cadastro |
 | `POST /api/observability/projects/[id]/archive` e `/restore` | Arquivar e restaurar |
-| `POST /api/observability/projects/check` | Conferência, sem gravar |
+| `POST /api/observability/check` | Conferência, sem gravar |
 | `GET /api/observability/sources` | Alvos, sites, ambientes, repositórios e métricas de um projeto |
 | `POST /api/observability/mcp` | MCP, só com concessão |
 

@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { OBSERVABILITY_ENVIRONMENTS, OBSERVABILITY_PERIODS, OBSERVABILITY_QUERIES } from "./constants"
+import { FEATURE_ID } from "./metric-types"
 
 /** Contratos da observabilidade: os mesmos schemas valem na tela, na API, nas ferramentas dos agentes e no MCP. */
 
@@ -18,7 +19,7 @@ export const observabilityFiltersSchema = z.object({
     from: instant.optional().describe("Início (ISO 8601). Os totais são por hora cheia: a janela da resposta diz o que entrou"),
     to: instant.optional().describe("Fim (ISO 8601)"),
     releases: list(releaseId).describe("Ids de versão (associations e overview os devolvem)"),
-    features: list(z.string().regex(/^[\w-]{1,40}$/, "Funcionalidade inválida")).describe("Funcionalidades (campo feature das operações)"),
+    features: list(z.string().regex(FEATURE_ID, "Funcionalidade inválida")).describe("Funcionalidades (campo feature das operações)"),
     operations: list(operationName).describe("Nomes de operação"),
     tasks: list(objectId).describe("Ids de tarefa: só as operações confirmadas, nas versões em que a entrega esteve no ar"),
     epics: list(objectId).describe("Ids da tarefa principal do épico: soma as entregas dele sem repetir operação compartilhada"),

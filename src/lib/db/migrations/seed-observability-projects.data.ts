@@ -266,6 +266,8 @@ export function seedProjectOf(seed: SeedProject, environmentId: string | null, w
         operations,
         features: [...new Set([...operations.map(({ feature }) => feature), "other"])].map((id) => ({ id, label: SEED_FEATURES[id] ?? id })),
         sdk: null,
+        pastRepositories: [],
+        historyAt: null,
         pauses: [],
         archivedAt: null,
         version: 1,

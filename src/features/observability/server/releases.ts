@@ -109,13 +109,28 @@ const pairsOf = (spans: readonly ReleaseSpan[]) =>
         return span.commit && span.commit !== base ? [{ base, head: span.commit }] : []
     })
 
+type DiffResult = Pick<IObservabilityDiff, "state" | "added" | "removed" | "truncated" | "message">
+
+/** Confere a troca no repositório atual e, se ela não existir nele, nos anteriores. A falha mostrada é a do atual. */
+async function compareIn(repositories: readonly string[], base: string | null, head: string): Promise<DiffResult> {
+    let failure: string | null = null
+    for (const repository of repositories) {
+        try {
+            return { state: "ok", message: null, ...(await readDiff(repository, base, head)) } as DiffResult
+        } catch (error) {
+            if (!(error instanceof GithubError)) throw error
+            failure ??= error.message
+        }
+    }
+    return { state: "failed", added: [], removed: [], truncated: false, message: failure }
+}
+
 /** Consulta no GitHub as trocas ainda não conferidas, das mais recentes para as antigas. A falha é repetida com espera crescente. */
 export async function syncDiffs(now: Date): Promise<string[]> {
     const changed: string[] = []
     let left = DIFFS_PER_RUN
     for (const project of await listObservedProjects()) {
-        const { repository } = project
-        if (!repository) continue
+        if (project.repositories.length === 0) continue
         const releases = await ObservabilityRelease.find({ project: project.id, environment: "production" }).lean<IObservabilityRelease[]>()
         const pairs = pairsOf(releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now.getTime())).reverse()
         if (pairs.length === 0) continue
@@ -126,13 +141,7 @@ export async function syncDiffs(now: Date): Promise<string[]> {
             if (previous?.state === "ok") continue
             if (previous && now.getTime() - previous.checkedAt.getTime() < Math.min(DAY_MS, 15 * 60_000 * 2 ** previous.attempts)) continue
             if (left-- <= 0) return changed
-            let result: Pick<IObservabilityDiff, "state" | "added" | "removed" | "truncated" | "message">
-            try {
-                result = { state: "ok", message: null, ...(await readDiff(repository, base, head)) } as typeof result
-            } catch (error) {
-                if (!(error instanceof GithubError)) throw error
-                result = { state: "failed", added: [], removed: [], truncated: false, message: error.message }
-            }
+            const result = await compareIn(project.repositories, base, head)
             await ObservabilityDiff.updateOne({ _id: id }, { $set: { project: project.id, ...result, checkedAt: now, expiresAt: expiry(now.getTime()) }, $inc: { attempts: 1 } }, { upsert: true })
             if (result.state === "ok" && !changed.includes(project.id)) changed.push(project.id)
         }
@@ -162,9 +171,18 @@ async function mergedDeliveries(repository: string, task?: string): Promise<Merg
     return [...found.values()]
 }
 
+const deliveriesIn = async (repositories: readonly string[], task?: string) => (await Promise.all(repositories.map((repository) => mergedDeliveries(repository, task)))).flat()
+
+/** O projeto recebeu algum merge da tarefa. De um repositório anterior, só conta o que esteve numa versão publicada. */
+async function received({ id, repository, repositories }: ObservedProject, taskId: string): Promise<boolean> {
+    if (repository && (await mergedDeliveries(repository, taskId)).length > 0) return true
+    const past = await deliveriesIn(repositories.filter((item) => item !== repository), taskId)
+    return past.length > 0 && Boolean(await ObservabilityDiff.exists({ project: id, state: "ok", added: { $in: past.map(({ sha }) => sha.slice(0, COMMIT_LENGTH)) } }))
+}
+
 /** Projetos observados que receberam algum merge da tarefa. */
 export async function projectsWithDelivery(projects: readonly ObservedProject[], taskId: string): Promise<string[]> {
-    const found = await Promise.all(projects.map(async ({ id, repository }) => (repository && (await mergedDeliveries(repository, taskId)).length > 0 ? [id] : [])))
+    const found = await Promise.all(projects.map(async (project) => ((await received(project, taskId)) ? [project.id] : [])))
     return found.flat()
 }
 
@@ -198,11 +216,12 @@ export class ReleaseHistory {
         private readonly range: ReadWindow | null = null,
     ) {}
 
-    static async load({ id: project, repository }: ObservedProject, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseHistory> {
+    static async load(observed: ObservedProject, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseHistory> {
+        const project = observed.id
         const releases = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
         const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
         // Só a produção tem trocas conferidas: a prévia roda código que ainda não foi mergeado.
-        const [diffs, deliveries] = await Promise.all([environment === "production" ? ObservabilityDiff.find({ project }).lean<IObservabilityDiff[]>() : [], repository && spans.length > 0 ? mergedDeliveries(repository) : []])
+        const [diffs, deliveries] = await Promise.all([environment === "production" ? ObservabilityDiff.find({ project }).lean<IObservabilityDiff[]>() : [], spans.length > 0 ? deliveriesIn(observed.repositories) : []])
         const known = new Map(diffs.map((diff) => [diff._id.slice(project.length + 1), diff]))
         return new ReleaseHistory(releases, spans, known, deliveries, await taskRefs(deliveries.map(({ taskId }) => taskId)), range)
     }

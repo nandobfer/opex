@@ -10,7 +10,7 @@ import { telemetry } from "@/lib/telemetry/server"
 import { OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, PANEL_FEATURE } from "../constants"
 import { groupOf, newGroupId, resolveGroups } from "../logic/groups"
 import { mappingAt, sameGroups, withMapping } from "../logic/mapping"
-import { OTHER_FEATURE, SDK_GROUP, type MetricGroup } from "../metric-types"
+import { MAX_FEATURE_ID, OTHER_FEATURE, SDK_GROUP, type MetricGroup } from "../metric-types"
 import type { CreateObservabilityProjectValues, MetricGroupOutput, UpdateObservabilityProjectValues } from "../project-schemas"
 import type { ObservabilityProjectDetailDto, ProjectIssue } from "../types"
 import { discoverMetrics, listTargets, listWebsites } from "./metric-discovery"
@@ -85,10 +85,10 @@ export function applyNames(doc: Pick<IObservabilityProject, "operations" | "feat
             known.label = label
             return known.id
         }
-        const base = plain(label).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "grupo"
+        const base = plain(label).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, MAX_FEATURE_ID) || "grupo"
         const taken = new Set([PANEL_FEATURE, OTHER_FEATURE, ...features.map(({ id }) => id)])
         let id = base
-        for (let index = 2; taken.has(id); index++) id = `${base}-${index}`
+        for (let index = 2; taken.has(id); index++) id = `${base.slice(0, MAX_FEATURE_ID - `-${index}`.length)}-${index}`
         features.push({ id, label })
         return id
     }
@@ -147,15 +147,24 @@ async function finish(before: IObservabilityProject | null, after: IObservabilit
     return detailOf(new ObservedProject(after))
 }
 
-const consolidatedOf = async (project: string) => Boolean((await ObservabilityState.findById(stateId(project)).select({ consolidatedUntil: 1 }).lean<{ consolidatedUntil?: Date | null } | null>())?.consolidatedUntil)
+/** Já há horas gravadas. O estado cobre os projetos consolidados antes de a marca existir. */
+const consolidatedOf = async ({ _id, historyAt }: IObservabilityProject) => Boolean(historyAt ?? (await ObservabilityState.findById(stateId(_id)).select({ consolidatedUntil: 1 }).lean<{ consolidatedUntil?: Date | null } | null>())?.consolidatedUntil)
 
-/** Grava sobre a versão lida. Quem chegou depois de outra edição recebe 409 e nada muda. */
-async function save(observed: ObservedProject, version: number, change: Partial<IObservabilityProject>, actor: ProjectActor, now: Date): Promise<IObservabilityProject> {
-    const saved = await ObservabilityProject.findOneAndUpdate(
-        { _id: observed.id, version },
+/** Grava sobre a versão lida; nulo quando o cadastro já não é o que foi lido. */
+const saveOver = ({ id }: ObservedProject, filter: { version: number; historyAt?: null }, change: Partial<IObservabilityProject>, actor: ProjectActor, now: Date) =>
+    ObservabilityProject.findOneAndUpdate(
+        { _id: id, ...filter },
         { $set: { ...change, updatedAt: now, updatedBy: { id: actor.id, name: actor.name, via: actor.via } }, $inc: { version: 1 } },
         { returnDocument: "after", runValidators: true },
     ).lean<IObservabilityProject | null>()
+
+/** Quem chegou depois de outra edição recebe 409 e nada muda. */
+async function save(observed: ObservedProject, version: number, change: Partial<IObservabilityProject>, actor: ProjectActor, now: Date, groups: MetricGroup[] | null = null): Promise<IObservabilityProject> {
+    const { doc } = observed
+    const consolidated = groups !== null && (await consolidatedOf(doc))
+    const changeWith = (started: boolean) => (groups ? { ...change, mappings: withMapping(doc.mappings, groups, { now: now.getTime(), by: actor.name, consolidated: started }) } : change)
+    // Sem histórico, a mudança vale desde o início dos dados. Se a rotina o começar neste meio-tempo, vale da hora corrente em diante.
+    const saved = groups && !consolidated ? ((await saveOver(observed, { version, historyAt: null }, changeWith(false), actor, now)) ?? (await saveOver(observed, { version }, changeWith(true), actor, now))) : await saveOver(observed, { version }, changeWith(true), actor, now)
     if (!saved) throw conflict()
     return saved
 }
@@ -177,6 +186,8 @@ async function create(input: CreateObservabilityProjectValues, actor: ProjectAct
         mappings: groups.length > 0 ? withMapping([], groups, { now: now.getTime(), by: actor.name, consolidated: false }) : [],
         ...applyNames({ operations: [], features: [{ id: OTHER_FEATURE, label: "Outros" }] }, [...input.groups.map(({ names }, index) => ({ group: ids[index], names })), { group: SDK_GROUP, names: input.sdkNames }]),
         sdk: null,
+        pastRepositories: [],
+        historyAt: null,
         pauses: [],
         archivedAt: null,
         version: 1,
@@ -212,11 +223,15 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
         change.environmentSince = (await ObservabilityRelease.exists({ project: id })) ? now : null
     }
     const repository = input.repository === undefined ? doc.repository : (input.repository?.toLowerCase() ?? null)
-    if (repository !== doc.repository) change.repository = repository
+    if (repository !== doc.repository) {
+        change.repository = repository
+        change.pastRepositories = [...new Set([...(doc.pastRepositories ?? []), ...(doc.repository ? [doc.repository] : [])])].filter((item) => item !== repository)
+    }
     const names: { group: string; names: MetricGroupOutput["names"] }[] = []
+    let mapping: MetricGroup[] | null = null
     if (input.groups) {
         const { groups, ids } = await resolveMapping(id, input.groups, observed)
-        if (!sameGroups(groups, observed.groups)) change.mappings = withMapping(doc.mappings, groups, { now: now.getTime(), by: actor.name, consolidated: await consolidatedOf(id) })
+        if (!sameGroups(groups, observed.groups)) mapping = groups
         names.push(...input.groups.map((group, index) => ({ group: ids[index], names: group.names })))
     }
     if (input.sdkNames) names.push({ group: SDK_GROUP, names: input.sdkNames })
@@ -225,8 +240,8 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
         const key = ({ operations, features }: typeof next) => JSON.stringify([operations.map(({ operation, feature, label }) => [operation, feature, label]).sort(), features.map(({ id: feature, label }) => [feature, label]).sort()])
         if (key(next) !== key(doc)) Object.assign(change, next)
     }
-    if (Object.keys(change).length === 0) return detailOf(observed)
-    const saved = await save(observed, input.version, change, actor, now)
+    if (Object.keys(change).length === 0 && !mapping) return detailOf(observed)
+    const saved = await save(observed, input.version, change, actor, now, mapping)
     if ("website" in change) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { umami: websiteSignal(saved.website, now) } })
     // As comparações concluídas valem por commit; as que falharam podem dar certo no repositório novo.
     if ("repository" in change) await ObservabilityDiff.deleteMany({ project: id, state: "failed" })
@@ -255,7 +270,7 @@ export const restoreObservabilityProject = (id: string, version: number, actor: 
 
 async function detailOf(observed: ObservedProject): Promise<ObservabilityProjectDetailDto> {
     const { doc, groups } = observed
-    const [environment, consolidated] = await Promise.all([doc.environmentId ? Environment.findById(doc.environmentId).select({ name: 1 }).lean<{ name: string } | null>() : null, consolidatedOf(doc._id)])
+    const [environment, consolidated] = await Promise.all([doc.environmentId ? Environment.findById(doc.environmentId).select({ name: 1 }).lean<{ name: string } | null>() : null, consolidatedOf(doc)])
     const namesOf = (group: string) =>
         doc.operations.filter(({ operation }) => operation.startsWith(`${group}.`)).map(({ operation, label, feature }) => ({ value: operation.slice(group.length + 1), label, feature: observed.featureLabel(feature) }))
     const since = observed.mappingAt(Date.now())?.effectiveFrom
