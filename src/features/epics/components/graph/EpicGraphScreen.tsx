@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { ReactFlowProvider } from "@xyflow/react"
 import { Link2, Plus, X } from "lucide-react"
@@ -48,6 +48,14 @@ interface EpicGraphScreenProps {
     graph: EpicGraphDto
     /** Amostra: sem ações, edição nem leitura do servidor. */
     readOnly?: boolean
+    /** Medição: canvas pronto para uso e cada recálculo do layout. */
+    onReady?: (size: GraphSize) => void
+    onRelayout?: (durationMs: number, size: GraphSize) => void
+}
+
+export interface GraphSize {
+    nodes: number
+    edges: number
 }
 
 export function EpicGraphScreen(props: EpicGraphScreenProps) {
@@ -58,7 +66,7 @@ export function EpicGraphScreen(props: EpicGraphScreenProps) {
     )
 }
 
-function GraphContent({ graph, readOnly = false }: EpicGraphScreenProps) {
+function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGraphScreenProps) {
     const { epic } = graph
     const rootKey = taskKey(epic.id)
     const reducedMotion = useReducedMotion() ?? false
@@ -80,6 +88,13 @@ function GraphContent({ graph, readOnly = false }: EpicGraphScreenProps) {
     const scene = useMemo(() => buildScene({ nodes, edges, epic, rootKey, collapseDone: view.collapseDone && !drafting, positions }), [buildScene, nodes, edges, epic, rootKey, view.collapseDone, drafting, positions])
     const collapsible = useMemo(() => collapsibleKeys(nodes, edges).size, [nodes, edges])
     const running = useMemo(() => runningKeys(nodes), [nodes])
+    const size = { nodes: scene.nodes.length, edges: scene.edges.length }
+    const measured = useRef(0)
+    useEffect(() => {
+        if (measured.current === scene.run.count) return
+        measured.current = scene.run.count
+        onRelayout?.(scene.run.durationMs, { nodes: scene.nodes.length, edges: scene.edges.length })
+    }, [scene, onRelayout])
     const camera = useGraphCamera(scene.layout, reducedMotion)
 
     const { selected, tab, select, setTab } = useGraphSelection(nodes)
@@ -199,7 +214,6 @@ function GraphContent({ graph, readOnly = false }: EpicGraphScreenProps) {
                                 onFullscreen={fullscreen.toggle}
                                 onEdit={draft.start}
                             />
-                            {drafting && <EpicEditBar draft={draft} onCreate={() => setDialog({ type: "create", after: null })} onLink={() => setDialog({ type: "link" })} onDiscard={() => (draft.count ? setDialog({ type: "discard" }) : draft.discard())} onReview={() => setDialog({ type: "review" })} />}
                             {isMobile && (
                                 <div className="shrink-0 border-b bg-card px-2 py-1.5">
                                     <OptionTabs<MobileView> aria-label="Visualização do épico" size="sm" options={MOBILE_VIEWS} value={mobileView} onChange={setMobileView} />
@@ -209,7 +223,7 @@ function GraphContent({ graph, readOnly = false }: EpicGraphScreenProps) {
                                 {listing ? (
                                     <EpicGraphList nodes={scene.nodes} layout={scene.layout} onSelect={selectKey} />
                                 ) : (
-                                    <EpicGraphCanvas items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} initialKey={initialKey} onSelect={selectKey} onMove={move} onConnect={connect} canConnect={(source, target) => source !== target} />
+                                    <EpicGraphCanvas items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} initialKey={initialKey} onReady={() => onReady?.(size)} onSelect={selectKey} onMove={move} onConnect={connect} canConnect={(source, target) => source !== target} />
                                 )}
                                 {empty && !listing && (
                                     <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 px-4 text-center">
@@ -258,6 +272,7 @@ function GraphContent({ graph, readOnly = false }: EpicGraphScreenProps) {
                                     )}
                                 </AnimatePresence>
                             </div>
+                            {drafting && <EpicEditBar draft={draft} onCreate={() => setDialog({ type: "create", after: null })} onLink={() => setDialog({ type: "link" })} onDiscard={() => (draft.count ? setDialog({ type: "discard" }) : draft.discard())} onReview={() => setDialog({ type: "review" })} />}
                             <EpicGraphMenu
                                 target={menu && menuNode ? { node: menuNode, x: menu.x, y: menu.y } : null}
                                 actions={menuNode ? contextActions(menuNode, context) : []}

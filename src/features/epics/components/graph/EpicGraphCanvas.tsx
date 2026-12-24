@@ -33,13 +33,14 @@ interface EpicGraphCanvasProps {
     minimap: boolean
     /** Nó que veio na URL: a primeira abertura começa nele. */
     initialKey: string | null
+    onReady: () => void
     onSelect: (key: string | null) => void
     onMove: (key: string, position: Point) => void
     onConnect: (source: string, target: string) => void
     canConnect: (source: string, target: string) => boolean
 }
 
-export function EpicGraphCanvas({ items, layout, nodes, edges, minimap, initialKey, onSelect, onMove, onConnect, canConnect }: EpicGraphCanvasProps) {
+export function EpicGraphCanvas({ items, layout, nodes, edges, minimap, initialKey, onReady, onSelect, onMove, onConnect, canConnect }: EpicGraphCanvasProps) {
     const { store, reducedMotion, openMenu } = useGraphUi()
     const flow = useReactFlow()
     const frame = useRef<HTMLDivElement>(null)
@@ -59,6 +60,7 @@ export function EpicGraphCanvas({ items, layout, nodes, edges, minimap, initialK
         const front = linked ?? (fitZoom(layout, area) < LEGIBLE_ZOOM ? workFront(nodes).filter((key) => layout.has(key)) : null)
         void flow.fitView(front ? { nodes: front.map((id) => ({ id })), padding: FIT_PADDING, minZoom: 0.6, maxZoom: 1 } : { padding: FIT_PADDING, maxZoom: 1 })
         store.set({ level: zoomLevelOf(flow.getZoom()) })
+        onReady()
     }
 
     const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
