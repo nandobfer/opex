@@ -88,6 +88,8 @@ export interface IOpexMessageSteer {
     origin: "app" | "preview"
     /** Motivo de o turno seguinte não ter começado (`failed`). */
     error?: string | null
+    /** Não respondidas (`failed`) que voltam à fila junto com esta; vazio depois que voltaram. */
+    requeue?: string[] | null
 }
 
 export interface IOpexMessage {

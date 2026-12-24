@@ -745,25 +745,44 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(requests().slice(opened).map((item) => item.text)).toEqual(['parada\n\nesperava\n\nterceira'])
   })
 
-  it.each(['reativar a não respondida', 'gravar a mensagem nova'])('falha ao %s: o envio não é aceito pela metade, e repeti-lo com a mesma chave mantém a ordem', async (step) => {
+  it('falha ao gravar a mensagem nova: a não respondida continua parada até um envio ser aceito', async () => {
     const sessionId = await uncertain((id) => send(id, 'segunda'))
     await messages().updateOne({ text: 'segunda' }, { $set: { 'steer.state': 'failed', 'steer.error': 'parado' } })
-    const model = messages()
-    const updateOne = model.updateOne
-    const spy = step.startsWith('reativar')
-      ? vi.spyOn(model, 'updateOne').mockImplementation(async (filter, update) => {
-          if (filter['steer.state'] === 'failed' || (update.$set as Doc)?.['steer.state'] === 'pending') throw new Error('banco caiu')
-          return updateOne(filter, update)
-        })
-      : vi.spyOn(model, 'create').mockRejectedValueOnce(new Error('banco caiu'))
+    const segunda = () => messages().docs.find((doc) => doc.text === 'segunda')!.steer
+    vi.spyOn(messages(), 'create').mockRejectedValueOnce(new Error('banco caiu'))
     await expect(send(sessionId, 'terceira', { clientId: 'envio-1' })).rejects.toThrow('banco caiu')
-    spy.mockRestore()
-    expect(model.docs.some((doc) => doc.text === 'terceira')).toBe(false)
-    await send(sessionId, 'terceira', { clientId: 'envio-1' })
+    expect(messages().docs.some((doc) => doc.text === 'terceira')).toBe(false)
+    expect(segunda()).toMatchObject({ state: 'failed', error: 'parado' })
     mocks.offline = false
     expect(await recoverPendingSteers(later())).toBe(1)
     await idle(sessionId, 2)
+    expect(requests()[1]!.text).toBe('esperava')
+    expect(segunda()).toMatchObject({ state: 'failed', error: 'parado' })
+    expect(await recoverPendingSteers(later())).toBe(0)
+    await send(sessionId, 'terceira', { clientId: 'envio-1' })
+    await idle(sessionId, 3)
+    expect(requests()[2]!.text).toBe('segunda\n\nterceira')
+  })
+
+  it.each(['reativar a não respondida', 'apagar a lista'])('falha ao %s depois de gravar a mensagem nova: ela foi aceita, e a fila só anda com as duas, na ordem', async (step) => {
+    const sessionId = await uncertain((id) => send(id, 'segunda'))
+    await messages().updateOne({ text: 'segunda' }, { $set: { 'steer.state': 'failed', 'steer.error': 'parado' } })
+    const model = messages()
+    const updateMany = model.updateMany
+    const spy = vi.spyOn(model, 'updateMany').mockImplementation(async (filter, update) => {
+      if (step.startsWith('reativar') ? filter['steer.state'] === 'failed' : 'steer.requeue' in (update.$set as Doc)) throw new Error('banco caiu')
+      return updateMany(filter, update)
+    })
+    const sent = await send(sessionId, 'terceira', { clientId: 'envio-1' })
+    expect((await send(sessionId, 'terceira', { clientId: 'envio-1' })).id).toBe(sent.id)
+    mocks.offline = false
+    expect(await recoverPendingSteers(later())).toBe(0)
+    expect(requests()).toHaveLength(1)
+    spy.mockRestore()
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 2)
     expect(requests()[1]!.text).toBe('esperava\n\nsegunda\n\nterceira')
+    expect(messages().docs.some((doc) => (doc.steer as { requeue?: string[] } | undefined)?.requeue)).toBe(false)
   })
 
   it('enviada durante o turno de um aviso, com a conferência pendente: a não respondida também volta à fila com ela', async () => {

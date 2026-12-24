@@ -63,16 +63,17 @@ export async function findSentMessage(sessionId: string, clientId: string | unde
 /**
  * Grava a mensagem enviada com o turno em andamento e a repassa a ele. Falha: nada fica gravado e os arquivos voltam.
  * `hold`: só entra na fila, porque há mensagem anterior à espera; `turnId`: a resposta a que ela se segue, sem turno vivo;
- * `requeue`: as não respondidas que vão junto voltam à fila **antes** de esta ser gravada (ver `requeueFailedSteers`).
+ * `requeue`: as não respondidas que vão junto voltam à fila com esta. A lista vai na própria mensagem, então a gravação dela
+ * decide tudo: recusada, elas continuam paradas; aceita, voltam mesmo que o banco falhe em seguida (`loadWaitingSteers`).
  */
 export async function acceptSteer(sessionId: string, input: ChatMessageInput, limits: OpexFilesSettings, options: { hold?: boolean; turnId?: string; requeue?: readonly SteerDoc[] } = {}): Promise<OpexMessageDto> {
     const turnId = options.turnId ?? liveMessageOf(sessionId)?.id
     if (!turnId) throw new DomainError(409, "O turno acabou de terminar: envie de novo", "OPEX_SESSION_BUSY")
     const _id = new Types.ObjectId()
     const files = await claimOpexFiles(sessionId, _id, input.fileIds ?? [], limits)
+    const requeue = (options.requeue ?? []).filter((item) => item.steer.state === "failed").map((item) => item._id.toString())
     let doc: IOpexMessage & { _id: Types.ObjectId }
     try {
-        if (options.requeue) await requeueFailedSteers(options.requeue)
         const session = await OpexSession.findOneAndUpdate({ _id: sessionId }, { $inc: { nextSeq: 1, messageCount: 1 }, $set: { lastMessageAt: new Date() } }, { new: false }).lean()
         if (!session) throw new DomainError(404, "Sessão não encontrada", "OPEX_SESSION_NOT_FOUND")
         const created = await OpexMessage.create({
@@ -86,7 +87,7 @@ export async function acceptSteer(sessionId: string, input: ChatMessageInput, li
             parts: [],
             modelMessages: JSON.stringify([{ role: "user", content: userModelContent(input.text, files) }]),
             status: "complete",
-            steer: { turnId, state: "pending", origin: isPreviewInstance() ? "preview" : "app" },
+            steer: { turnId, state: "pending", origin: isPreviewInstance() ? "preview" : "app", ...(requeue.length ? { requeue } : {}) },
             ...(input.clientId ? { clientId: input.clientId } : {}),
         })
         doc = created.toObject() as IOpexMessage & { _id: Types.ObjectId }
@@ -94,6 +95,7 @@ export async function acceptSteer(sessionId: string, input: ChatMessageInput, li
         if (files.length) await releaseOpexFiles(_id).catch((releaseError: unknown) => log.warn({ err: releaseError, sessionId }, "[opex] falha ao devolver os arquivos da mensagem recusada"))
         throw error
     }
+    if (requeue.length) await requeueFailedSteers([doc as SteerDoc]).catch((error: unknown) => log.warn({ err: error, sessionId }, "[opex] as mensagens não respondidas voltam à fila na próxima leitura dela"))
     const id = _id.toString()
     publishLine(sessionId, { type: "steer", id, clientId: input.clientId ?? null, text: input.text, files: files.map(toFileDto) })
     if (!options.hold) pushSteer(sessionId, { id, text: input.text, files, content: userModelContent(input.text, files) })
@@ -123,11 +125,20 @@ export async function settleDeliveredSteers(parts: readonly OpexPart[]): Promise
     if (ids.length) await OpexMessage.updateMany({ _id: { $in: ids }, "steer.state": "pending" }, { $set: { "steer.state": "delivered" } })
 }
 
-/** Mensagens da sessão que nenhum turno respondeu, na ordem do envio (`failed` só ao abrir um turno pedido pela pessoa). */
+/**
+ * Mensagens da sessão que nenhum turno respondeu, na ordem do envio (`failed` só ao abrir um turno pedido pela pessoa).
+ * Conclui antes a volta à fila que uma mensagem aceita deixou pela metade: sem isso, ela passaria à frente das anteriores.
+ */
 export async function loadWaitingSteers(sessionId: string, options: { failed?: boolean } = {}): Promise<SteerDoc[]> {
-    return OpexMessage.find({ sessionId: new Types.ObjectId(sessionId), "steer.state": options.failed ? { $in: ["pending", "failed"] } : "pending" })
-        .sort({ seq: 1 })
-        .lean<SteerDoc[]>()
+    const load = () =>
+        OpexMessage.find({ sessionId: new Types.ObjectId(sessionId), "steer.state": options.failed ? { $in: ["pending", "failed"] } : "pending" })
+            .sort({ seq: 1 })
+            .lean<SteerDoc[]>()
+    const docs = await load()
+    const carriers = docs.filter((doc) => doc.steer.requeue?.length)
+    if (!carriers.length) return docs
+    await requeueFailedSteers(carriers)
+    return load()
 }
 
 /** Há mensagem à espera que não é do turno em andamento (nem enviada durante ele, nem uma das que o abriram)? */
@@ -137,14 +148,13 @@ export async function hasEarlierWaiting(sessionId: string): Promise<boolean> {
 }
 
 /**
- * A pessoa escreveu de novo, mas o turno ainda não pode abrir: as não respondidas voltam à fila para ir junto. Uma a uma,
- * na ordem do envio, e antes da nova: uma falha no meio nunca deixa na fila uma mensagem à frente de outra anterior a ela.
+ * As não respondidas listadas nas mensagens aceitas voltam à fila. A lista só é apagada depois: repetir após uma falha dá no
+ * mesmo, e uma que pare de novo mais tarde não volta sozinha.
  */
-async function requeueFailedSteers(docs: readonly SteerDoc[]): Promise<void> {
-    for (const doc of docs) {
-        if (doc.steer.state !== "failed") continue
-        await OpexMessage.updateOne({ _id: doc._id, "steer.state": "failed" }, { $set: { "steer.state": "pending", "steer.error": null, "steer.retryAt": null } })
-    }
+async function requeueFailedSteers(carriers: readonly SteerDoc[]): Promise<void> {
+    const ids = carriers.flatMap((doc) => doc.steer.requeue ?? [])
+    await OpexMessage.updateMany({ _id: { $in: ids }, "steer.state": "failed" }, { $set: { "steer.state": "pending", "steer.error": null, "steer.retryAt": null } })
+    await OpexMessage.updateMany({ _id: { $in: carriers.map((doc) => doc._id) } }, { $set: { "steer.requeue": null } })
 }
 
 /**
