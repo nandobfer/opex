@@ -276,6 +276,7 @@ describe('conferência e correção', () => {
 
   it.each([
     ['fica, sem pedir correção, quando nomeia a folha', 'da folha “Fork 2”', 1, { state: 'done', omitted: 0, items: [{ title: 'Fork' }] }],
+    ['sai quando inventa o resto do título', 'da folha “Fork Configurações”', 2, { state: 'failed', items: [] }],
     ['sai quando fala da linha', 'no canto superior direito da linha', 2, { state: 'failed', items: [] }],
   ])('mudança com o X de uma folha de título com número %s', async (_case, place, turns, expected) => {
     const closeIcon = [{ file: 'src/ForkBar.tsx', component: 'ForkBar' }, { file: 'src/Folha.tsx', component: 'Folha' }]

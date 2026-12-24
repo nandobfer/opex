@@ -51,32 +51,51 @@ function ownerTitles(text: string): string[] | null {
     return owners.length && owners.every((owner) => owner !== undefined) ? (owners as string[]) : null
 }
 
-/** Parte do título que só existe em execução, como o número em `Fork ${fork.number}`. */
-const SLOT = "\0"
 /** Conteúdo de uma expressão entre chaves, com até dois níveis dentro dela. */
 const INNER = String.raw`(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*`
+/** Valor numérico pelo nome: `fork.number`, `rawCount`, `run.seq + 1`, `target?.number ?? ""`. */
+const NUMERIC = /^[\w$.?![\]]*(?:(?<![A-Za-z])(?:number|count|total|length|size|index|position|seq|revision|version)|(?<=[a-z])(?:Number|Count|Total|Length|Size|Index|Position|Seq|Revision|Version))(?:\s*[+-]\s*\d+)?(?:\s*\?\?.*)?$/
+
+/** Texto escrito no código: partes fixas e, entre elas, as expressões que só têm valor em execução. */
+interface Written {
+    fixed: string[]
+    slots: string[]
+}
+
+function parts(text: string, slot: string): Written {
+    const pieces = text.split(new RegExp(slot, "g"))
+    return { fixed: pieces.filter((_, index) => index % 2 === 0), slots: pieces.filter((_, index) => index % 2 === 1) }
+}
 
 /** Textos que a expressão pode valer: ela toda ou os lados de um `? :`, `||` ou `??`. Os de uma comparação não contam. */
-function literals(expression: string): string[] {
-    return [...expression.matchAll(/(?<=(?:^|[?:|])\s*)(?:"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`)/g)]
-        .map((match) => match[1] ?? match[2] ?? match[3]!.replace(new RegExp(String.raw`\$\{${INNER}\}`, "g"), SLOT))
+function literals(expression: string): Written[] {
+    return [...expression.matchAll(/(?<=(?:^|[?:|])\s*)(?:"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`)/g)].map((match) =>
+        match[3] === undefined ? { fixed: [match[1] ?? match[2]!], slots: [] } : parts(match[3], String.raw`\$\{(${INNER})\}`),
+    )
 }
 
-/** O título citado é o escrito no código, com a parte variável preenchida ou só com a parte fixa. */
-function matchesTitle(title: string, written: string): boolean {
-    const fixed = written.replace(/\s+/g, " ").trim().split(SLOT)
-    if (fixed.length === 1) return fixed[0] === title
-    // Sem palavra fixa que identifique a parte (`${nome}`, `${a} de ${b}`), qualquer título serviria.
-    const names = (text: string) => /\p{Lu}|\p{L}{3}/u.test(text)
-    if (!names(fixed.join(SLOT))) return false
-    return new RegExp(`^${fixed.map(escape).join(".*")}$`, "u").test(title) || fixed.some((part) => names(part) && part.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === title)
+/** Regex do texto com as expressões preenchidas; `null` se o código não comprova o que pode aparecer numa delas. */
+function filled({ fixed, slots }: Written): string | null {
+    const values = slots.map((slot) => [...(NUMERIC.test(slot.trim()) ? [String.raw`\d+`] : []), ...literals(slot).flatMap((written) => filled(written) ?? [])])
+    if (values.some((options) => !options.length)) return null
+    return fixed.map((text, index) => escape(text) + (index < values.length ? `(?:${values[index]!.join("|")})` : "")).join("")
 }
 
-/** Textos possíveis de um cabeçalho, com as expressões no lugar da parte variável. */
-function headingTexts(text: string): string[] {
-    const expressions = [...text.matchAll(new RegExp(String.raw`\{(${INNER})\}`, "g"))]
-    const written = text.replace(new RegExp(String.raw`\{${INNER}\}`, "g"), SLOT)
-    return written.trim() === SLOT ? literals(expressions[0]![1]!) : [written]
+/** O título citado é o escrito no código: inteiro, com valores comprovados no lugar das expressões, ou só uma parte fixa. */
+function matchesTitle(title: string, { fixed: raw, slots }: Written): boolean {
+    const fixed = raw.map((text) => text.replace(/\s+/g, " "))
+    fixed[0] = fixed[0]!.trimStart()
+    fixed.push(fixed.pop()!.trimEnd())
+    const whole = filled({ fixed, slots })
+    if (whole !== null && new RegExp(`^${whole}$`, "u").test(title)) return true
+    // Uma ligação solta ("de", em `${a} de ${b}`) não identifica a parte.
+    return fixed.some((part) => /\p{Lu}|\p{L}{3}/u.test(part) && part.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === title)
+}
+
+/** Textos possíveis de um cabeçalho. */
+function headingTexts(text: string): Written[] {
+    const written = parts(text, String.raw`\{(${INNER})\}`)
+    return written.slots.length === 1 && !written.fixed.join("").trim() ? literals(written.slots[0]!) : [written]
 }
 
 /** O título é o da parte que tem o X: passado a ela por quem a usa, ou escrito num cabeçalho dentro dela. */
@@ -87,7 +106,7 @@ function isTitled(title: string, chain: Chain, bodies: readonly string[]): boole
         index > 0 &&
         index < chain.length &&
         [...bodies[index - 1]!.matchAll(new RegExp(String.raw`<${escape(chain[index]!.component)}\s[^<]*?(?<=\s)title=(?:"([^"]*)"|'([^']*)'|\{(${INNER})\})`, "g"))]
-            .flatMap((match) => (match[3] === undefined ? [match[1] ?? match[2]!] : literals(match[3])))
+            .flatMap((match) => (match[3] === undefined ? [{ fixed: [match[1] ?? match[2]!], slots: [] }] : literals(match[3])))
             .some((written) => matchesTitle(title, written))
     if (prop(part) || prop(part + 1)) return true
     const inner = chain[part + 1]
@@ -95,7 +114,7 @@ function isTitled(title: string, chain: Chain, bodies: readonly string[]): boole
     const word = new RegExp(String.raw`(?<![\p{L}\p{N}])${escape(title)}(?![\p{L}\p{N}])`, "u")
     return regions.some((region) =>
         [...region.matchAll(/<(\w*Title|h[1-6])(?=[\s>])[\s\S]*?<\/\1>/g)].some(([heading]) => {
-            const text = heading.replace(/<[^>]*>/g, " ")
+            const text = heading.replace(/<[^>]*>/g, " ").replace(/[=!]==?\s*(["'`])[^"'`]*\1/g, " ")
             return word.test(text) || headingTexts(text).some((written) => matchesTitle(title, written))
         }),
     )
