@@ -1,12 +1,11 @@
 import { Schema, model, models, type Model } from "mongoose"
-import type { IEpicHoldEvent } from "./Epic"
 
 /**
  * Execução dos épicos (OPE-274), ver `aicontext/modules/epics.md`:
  * - `epic_dispatches`: um registro por encaminhamento de uma entrega à fila da central. É o que distingue a tarefa posta na
  *   fila pelo épico da que o dono arrastou: a pausa e o limite do épico só valem para a primeira;
  * - `epic_execution_metrics`: contadores por hora das decisões de orquestração, sem ids nem textos;
- * - `epic_hold_batches`: esperas ainda não contadas que não couberam no épico. Só tem documentos com os contadores fora do ar.
+ * - `epic_hold_ledgers`: um documento por épico com o que segura cada entrega e o que falta somar nos contadores.
  */
 
 export type EpicDispatchOrigin = "automatic" | "selection"
@@ -79,7 +78,7 @@ export interface IEpicExecutionMetric {
     reason: string
     count: number
     totalMs: number
-    /** Eventos de espera já somados (`IEpicHoldEvent.id`, aleatório): impede contar de novo depois de uma queda. */
+    /** Contagens de espera já somadas (`IEpicHoldCount.id`, aleatório): impede somar de novo depois de uma queda. */
     receipts?: string[]
 }
 
@@ -103,30 +102,57 @@ const EpicExecutionMetricSchema = new Schema<IEpicExecutionMetric>(
 )
 EpicExecutionMetricSchema.index({ hour: 1 }, { expireAfterSeconds: RETENTION_SECONDS })
 
-export interface IEpicHoldBatch {
-    /** Vem do conteúdo, que não muda: guardar de novo o mesmo lote não cria outro. */
+/** O que segura uma entrega e desde quando. */
+export interface IEpicHold {
+    reason: string
+    since: Date
+}
+
+/** Esperas iguais que começaram ou terminaram e ainda não entraram no contador. */
+export interface IEpicHoldCount {
+    /** Recibo no contador: somar de novo a mesma contagem não muda nada. */
+    id: string
+    /** Contador fixado na hora da mudança: outro deploy ou outra hora não o trocam na repetição. */
+    metric: EpicMetricKey
+    count: number
+    durationMs: number
+    /** Já enviada ao contador: não recebe mais nada. */
+    sealed: boolean
+}
+
+export interface IEpicHoldLedger {
+    /** Tarefa principal do épico. */
     _id: string
-    events: IEpicHoldEvent[]
-    createdAt: Date
-    /** Última tentativa de contar (ou a criação): o lote que falha vai para o fim da fila. */
+    /** Muda a cada gravação. */
+    rev: string
+    /** Muda só quando as esperas são observadas de novo. */
+    observed: string
+    /** Por entrega. */
+    holds: Record<string, IEpicHold>
+    /** Quantas entregas esperam. */
+    waiting: number
+    counts: IEpicHoldCount[]
+    /** Última tentativa de somar: o registro que falha vai para o fim da fila. */
     triedAt: Date
 }
 
-const EpicHoldBatchSchema = new Schema<IEpicHoldBatch>(
+const EpicHoldLedgerSchema = new Schema<IEpicHoldLedger>(
     {
         _id: { type: String, required: true },
-        events: { type: Schema.Types.Mixed, required: true },
-        createdAt: { type: Date, required: true },
+        rev: { type: String, required: true },
+        observed: { type: String, required: true },
+        holds: { type: Schema.Types.Mixed, default: {} },
+        waiting: { type: Number, default: 0 },
+        counts: { type: [Schema.Types.Mixed] as unknown as IEpicHoldCount[], default: [] },
         triedAt: { type: Date, required: true },
     },
-    { collection: "epic_hold_batches", versionKey: false },
+    { collection: "epic_hold_ledgers", versionKey: false, minimize: false },
 )
-EpicHoldBatchSchema.index({ createdAt: 1 }, { expireAfterSeconds: RETENTION_SECONDS })
 
 if (process.env.NODE_ENV === "development") {
-    for (const name of ["EpicDispatch", "EpicExecutionMetric", "EpicHoldBatch"]) delete models[name]
+    for (const name of ["EpicDispatch", "EpicExecutionMetric", "EpicHoldLedger"]) delete models[name]
 }
 
 export const EpicDispatch: Model<IEpicDispatch> = (models.EpicDispatch as Model<IEpicDispatch>) || model<IEpicDispatch>("EpicDispatch", EpicDispatchSchema)
 export const EpicExecutionMetric: Model<IEpicExecutionMetric> = (models.EpicExecutionMetric as Model<IEpicExecutionMetric>) || model<IEpicExecutionMetric>("EpicExecutionMetric", EpicExecutionMetricSchema)
-export const EpicHoldBatch: Model<IEpicHoldBatch> = (models.EpicHoldBatch as Model<IEpicHoldBatch>) || model<IEpicHoldBatch>("EpicHoldBatch", EpicHoldBatchSchema)
+export const EpicHoldLedger: Model<IEpicHoldLedger> = (models.EpicHoldLedger as Model<IEpicHoldLedger>) || model<IEpicHoldLedger>("EpicHoldLedger", EpicHoldLedgerSchema)

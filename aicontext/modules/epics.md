@@ -294,11 +294,16 @@ execução desligada. "Adicionar trabalho" num épico encerrado passa por essa m
 Cada decisão é auditada na entidade `Epico`, com autor, motivo e `origem` (`tela` ou `agente`). `epic_execution_metrics` soma por hora
 (90 dias) ambiente, build (versão e horário, sem o commit), modo, evento e categoria do motivo, com quantidade e duração. Cada espera
 (pré-requisito, central, falta de vaga na central, pausa, limite do épico, nova tentativa) conta uma vez: `held` quando começa e `unheld`, com a duração, quando termina.
-As duas mudanças são gravadas em `execution.holdEvents` junto com `holds` e só saem depois de somadas; cada contador guarda o recibo
-do evento (`receipts`, id aleatório), então a rotina repete depois de uma queda sem perder nem duplicar a duração.
-Com os contadores fora do ar, o épico guarda até 200 mudanças (`HOLD_EVENTS_MAX`) ou as de uma única conferência, se forem mais; as
-anteriores vão para `epic_hold_batches`, em lotes de até 200 (90 dias), que a rotina soma e apaga quando os contadores voltam. Falha
-ao observar ou contar esperas não impede os cards de andar.
+As esperas ficam fora do épico, em `epic_hold_ledgers` (um documento por épico, `server/execution/holds.ts`): o que segura cada
+entrega (`holds`) e o que falta somar (`counts`), gravados juntos. Medir nunca regrava o épico nem segura a trava dos vínculos: é o
+último passo da reconciliação, e uma falha ali não impede os cards de andar. Duas observações simultâneas não contam em dobro (`observed`).
+- **Soma:** `drainHoldCounts`, na rotina de 1 minuto, **depois** das filas e retomadas, com prazo de 5 s (`DRAIN_BUDGET_MS`); o resto
+  fica para a próxima. Cada contador guarda o recibo da contagem (`receipts`, id aleatório): repetir depois de uma queda não duplica.
+- **Contadores fora do ar:** mudanças iguais se juntam numa contagem só. A partir de 200 (`HOLD_COUNTS_MAX`), as novas entram na de
+  outra hora com o mesmo ambiente, build, modo, evento e motivo: quantidade e duração continuam exatas, a hora fica aproximada.
+- **Registro recusado pelo banco:** a observação fica na memória e a próxima passada parte dela, então a mudança que já se desfez
+  também conta. Só se perde se o Opex reiniciar antes de conseguir gravar.
+
 Nunca ids de tarefa ou épico nem textos.
 
 ## APIs

@@ -1,5 +1,4 @@
 import { Schema, model, models, type Model } from "mongoose"
-import type { EpicMetricKey } from "./EpicExecution"
 
 /**
  * Épicos (OPE-272), ver `aicontext/modules/epics.md`:
@@ -34,18 +33,6 @@ export interface IEpicExecution {
     suggestedTaskIds: string[] | null
     /** Aviso de entrega liberada ainda não publicado, gravado junto com `suggestedTaskIds`. `key` identifica as repetições. */
     releaseNotice?: { key: string; taskIds: string[] } | null
-    /** O que segura cada entrega e desde quando, para contar cada espera uma vez na telemetria. */
-    holds?: Record<string, { reason: string; since: Date }>
-    /** Esperas que começaram ou terminaram e ainda não entraram nos contadores, gravadas junto com `holds`. */
-    holdEvents?: IEpicHoldEvent[]
-}
-
-export interface IEpicHoldEvent {
-    /** Recibo no contador: aplicar de novo o mesmo evento não soma nada. */
-    id: string
-    /** Contador fixado na hora da mudança: outro deploy ou outra hora não o trocam na repetição. */
-    metric: EpicMetricKey
-    durationMs: number
 }
 
 /** Um ciclo de desenvolvimento: abre na criação ou ao retomar e fecha ao concluir ou arquivar. */
