@@ -7,6 +7,8 @@ import type { ApiResponse } from "@/lib/types/api"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { AGENTIC_UPDATED_EVENT } from "@/features/agentic/constants"
+import { agenticKey } from "@/features/agentic/hooks/useAgentic"
+import { workbenchEventTarget } from "@/features/agentic/realtime-invalidation"
 import { TASK_COLUMNS_UPDATED_EVENT, TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
 import { EPIC_UPDATED_EVENT, EPICS_QUERY_KEY, TASK_DEPENDENCIES_UPDATED_EVENT } from "../constants"
 import type { EpicGalleryDto, EpicGraphDto } from "../graph/types"
@@ -39,7 +41,7 @@ export function useEpicGraph(id: string, enabled = true) {
 
 const EVENTS = [EPIC_UPDATED_EVENT, TASK_DEPENDENCIES_UPDATED_EVENT, TASKS_UPDATED_EVENT, TASK_COLUMNS_UPDATED_EVENT, AGENTIC_UPDATED_EVENT] as const
 
-/** Relê a galeria e o grafo abertos quando tarefas, vínculos ou mesas mudam. A reconexão é tratada pelo provider. */
+/** Relê a galeria, o grafo e a mesa do painel quando tarefas, vínculos ou mesas mudam. A reconexão é tratada pelo provider. */
 export function useEpicGraphRealtime(enabled = true): void {
     const queryClient = useQueryClient()
     useEffect(() => {
@@ -47,18 +49,28 @@ export function useEpicGraphRealtime(enabled = true): void {
         const name = appChannel()
         const channel = acquireChannel(name)
         let timer: ReturnType<typeof setTimeout> | null = null
+        const workbenches = new Map<string, readonly unknown[]>()
         // Janela fixa a partir do primeiro evento: uma rajada contínua não adia a leitura para sempre.
         const refresh = () => {
             timer ??= setTimeout(() => {
                 timer = null
                 void queryClient.invalidateQueries({ queryKey: epicGalleryKey })
                 void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "graph"] })
+                for (const queryKey of workbenches.values()) void queryClient.invalidateQueries({ queryKey })
+                workbenches.clear()
             }, GRAPH_REFRESH_WINDOW_MS)
         }
-        for (const event of EVENTS) channel.bind(event, refresh)
+        // Só os detalhes da mesa que mudou; sem alvo no evento, os da que estiver aberta.
+        const refreshWorkbench = (payload: unknown) => {
+            const taskId = workbenchEventTarget(payload)?.taskId
+            workbenches.set(taskId ?? "", taskId ? agenticKey("workbench", taskId) : agenticKey("workbench"))
+            refresh()
+        }
+        const handlers = EVENTS.map((event) => [event, event === AGENTIC_UPDATED_EVENT ? refreshWorkbench : refresh] as const)
+        for (const [event, handler] of handlers) channel.bind(event, handler)
         return () => {
             if (timer) clearTimeout(timer)
-            for (const event of EVENTS) channel.unbind(event, refresh)
+            for (const [event, handler] of handlers) channel.unbind(event, handler)
             releaseChannel(name)
         }
     }, [queryClient, enabled])

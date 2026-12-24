@@ -16,10 +16,11 @@ import { usePersistentState } from "@/hooks/usePersistentState"
 import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { contextActions, type ActionContext } from "../../graph/actions"
-import { collapsibleKeys } from "../../graph/collapse"
+import { collapseFinished, collapsibleKeys } from "../../graph/collapse"
 import { connectionProblem } from "../../graph/draft"
 import { focusOf } from "../../graph/focus"
 import type { Point } from "../../graph/layout"
+import { isEditableLink } from "../../graph/relations"
 import type { EpicGraphDto, GraphNodeDto } from "../../graph/types"
 import { DEFAULT_GRAPH_VIEW, epicGraphViewKey, epicGraphViewSchema, runningKeys, type EpicGraphView } from "../../graph/view-state"
 import { useEpicStructureDraft } from "../../hooks/useEpicStructureDraft"
@@ -76,8 +77,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const [mobileView, setMobileView] = useState<MobileView>("graph")
     const listing = isMobile && mobileView === "list"
 
-    const { value: view, setValue: setView } = usePersistentState<EpicGraphView>(epicGraphViewKey(epic.id), epicGraphViewSchema, DEFAULT_GRAPH_VIEW)
-    const onView = useCallback((change: Partial<EpicGraphView>) => setView((current) => ({ ...current, ...change })), [setView])
+    const { value: savedView, setValue: setView } = usePersistentState<EpicGraphView>(epicGraphViewKey(epic.id), epicGraphViewSchema, DEFAULT_GRAPH_VIEW)
     const keepPositions = useCallback((positions: Record<string, Point>) => setView((current) => ({ ...current, positions: { ...current.positions, ...positions } })), [setView])
 
     const draft = useEpicStructureDraft(graph, keepPositions)
@@ -85,7 +85,19 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const shown = useMemo(() => (drafting && draft.result ? { epic, nodes: draft.result.nodes, edges: draft.result.edges } : graph), [drafting, draft.result, epic, graph])
     const { nodes, edges } = shown
     const draftPositions = drafting ? draft.result?.positions : undefined
-    const positions = useMemo(() => ({ ...view.positions, ...draftPositions }), [view.positions, draftPositions])
+    const positions = useMemo(() => ({ ...savedView.positions, ...draftPositions }), [savedView.positions, draftPositions])
+    const { selected, tab, select, setTab } = useGraphSelection(nodes)
+    const [initialKey] = useState(() => selected?.key ?? null)
+    // O link para uma entrega recolhida abre com o grupo aberto, sem mudar a preferência guardada.
+    const [revealed, setRevealed] = useState(() => savedView.collapseDone && initialKey !== null && !collapseFinished(nodes, edges, rootKey).nodes.some((node) => node.key === initialKey))
+    const view = useMemo(() => (revealed ? { ...savedView, collapseDone: false } : savedView), [savedView, revealed])
+    const onView = useCallback(
+        (change: Partial<EpicGraphView>) => {
+            if (change.collapseDone !== undefined) setRevealed(false)
+            setView((current) => ({ ...current, ...change }))
+        },
+        [setView],
+    )
     const [buildScene] = useState(createSceneBuilder)
     const scene = useMemo(() => buildScene({ nodes, edges, epic, rootKey, collapseDone: view.collapseDone && !drafting, positions }), [buildScene, nodes, edges, epic, rootKey, view.collapseDone, drafting, positions])
     const collapsible = useMemo(() => collapsibleKeys(nodes, edges).size, [nodes, edges])
@@ -99,8 +111,6 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     }, [scene, onRelayout])
     const camera = useGraphCamera(scene.layout, reducedMotion, !listing)
 
-    const { selected, tab, select, setTab } = useGraphSelection(nodes)
-    const [initialKey] = useState(() => selected?.key ?? null)
     const [store] = useState(() => createGraphStore({ selected: initialKey }))
     useEffect(() => store.set({ selected: selected?.key ?? null, mode: view.focusMode, editing: draft.editing && !readOnly }), [store, selected, view.focusMode, draft.editing, readOnly])
 
@@ -180,9 +190,9 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const removeEdge = useCallback(
         (id: string) => {
             const edge = edges.find((item) => item.id === id)
-            if (edge) push({ type: "disconnect", source: edge.source, target: edge.target })
+            if (edge && isEditableLink(edge.type, nodes.find((node) => node.key === edge.target))) push({ type: "disconnect", source: edge.source, target: edge.target })
         },
-        [edges, push],
+        [edges, nodes, push],
     )
     const expandDone = useCallback(() => onView({ collapseDone: false }), [onView])
     const ui = useMemo<GraphUi>(() => ({ store, reducedMotion, readOnly, context, runAction, openMenu, expandDone, removeEdge }), [store, reducedMotion, readOnly, context, runAction, openMenu, expandDone, removeEdge])

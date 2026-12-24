@@ -1,5 +1,5 @@
 import type { DependencyEdge } from "../dependency-graph"
-import type { GraphEdgeDto, GraphRelationType } from "./types"
+import type { GraphEdgeDto, GraphNodeDto, GraphRelationType } from "./types"
 
 /** Relações do grafo (módulo puro): o que cada tipo permite e as consultas de vizinhança. */
 
@@ -16,6 +16,9 @@ export const RELATION_RULES: Record<GraphRelationType, RelationRules> = {
     code_dependency: { editable: true, affectsReadiness: true, label: "Depende da conclusão" },
     analysis_origin: { editable: false, affectsReadiness: false, label: "Origem na análise" },
 }
+
+/** Só a tarefa deste épico tem os pré-requisitos editados aqui; a de fora é editada no épico (ou na página) dela. */
+export const isEditableLink = (type: GraphRelationType, target: Pick<GraphNodeDto, "kind"> | undefined): boolean => RELATION_RULES[type].editable && target?.kind === "delivery"
 
 export const relationId = (type: GraphRelationType, source: string, target: string) => `${type}:${source}->${target}`
 

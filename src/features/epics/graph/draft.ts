@@ -6,7 +6,7 @@ import { hasActiveWorkbench, isFinished } from "./delivery-state"
 import type { Point } from "./layout"
 import { NODE_KINDS } from "./node-kinds"
 import { projectEdges, type DependencyLink } from "./project"
-import { dependencyEdges } from "./relations"
+import { dependencyEdges, isEditableLink } from "./relations"
 import type { EpicGraphDto, GraphEdgeDto, GraphNodeDto } from "./types"
 
 /**
@@ -64,6 +64,7 @@ export interface DraftResult {
     skipped: { operation: DraftOperation; reason: string }[]
 }
 
+const OUTSIDE_TARGET = "A tarefa de fora é editada no épico dela"
 const linkId = (source: string, target: string) => `${source}|${target}`
 
 function linkGraphOf(epicId: string, nodes: readonly GraphNodeDto[], links: readonly Pick<DependencyLink, "source" | "target">[]): LinkGraph {
@@ -78,7 +79,7 @@ export function connectionProblem(graph: EditableGraph, source: string, target: 
     const byKey = new Map(graph.nodes.map((node) => [node.key, node]))
     const [from, to] = [byKey.get(source), byKey.get(target)]
     if (!from || !to) return "Uma das tarefas não está mais no grafo"
-    if (to.kind !== "delivery") return to.kind === "epic" ? "O épico não recebe pré-requisito" : "A tarefa de fora é editada no épico dela"
+    if (to.kind !== "delivery") return to.kind === "epic" ? "O épico não recebe pré-requisito" : OUTSIDE_TARGET
     if (from.kind === "epic") return "O épico não bloqueia as próprias tarefas: elas já fazem parte dele"
     if (!NODE_KINDS[from.kind].canBlock || source.startsWith("deleted:")) return "Esta tarefa não pode ser pré-requisito"
     if (isFinished(to)) return `${to.label} já terminou e não aceita pré-requisito novo`
@@ -111,6 +112,8 @@ export function applyDraft(graph: EditableGraph, operations: readonly DraftOpera
     const view = (): EditableGraph => ({ epic: graph.epic, nodes: [...nodes.values()], edges: [...links.values()].map((link) => ({ ...link, id: linkId(link.source, link.target), type: "code_dependency" })) })
     const connect = (operation: DraftOperation, source: string, target: string) => {
         if (operation.type === "connect" && operation.outside && !nodes.has(source)) nodes.set(source, { ...newDelivery(source, operation.outside.code, operation.outside.title, 0), kind: "external", counted: false })
+        // Já gravada (por um envio que parou no meio ou por outra pessoa): nada a fazer.
+        if (links.has(linkId(source, target))) return
         const problem = connectionProblem(view(), source, target)
         if (problem) skipped.push({ operation, reason: problem })
         // Refazer uma ligação retirada no próprio rascunho mantém a original, com a exceção dela.
@@ -123,7 +126,9 @@ export function applyDraft(graph: EditableGraph, operations: readonly DraftOpera
             if (nodes.has(operation.key)) positions[operation.key] = operation.position
         } else if (operation.type === "connect") connect(operation, operation.source, operation.target)
         else if (operation.type === "disconnect") {
-            if (!links.delete(linkId(operation.source, operation.target))) skipped.push({ operation, reason: "A dependência já não existe" })
+            const id = linkId(operation.source, operation.target)
+            if (links.has(id) && !isEditableLink("code_dependency", nodes.get(operation.target))) skipped.push({ operation, reason: OUTSIDE_TARGET })
+            else if (!links.delete(id)) skipped.push({ operation, reason: "A dependência já não existe" })
         } else if (operation.type === "create") {
             const key = draftNodeKey(operation.id)
             nodes.set(key, { ...newDelivery(key, "Nova", operation.title, nextOrder()), projectId: operation.projectId ?? graph.epic.projectId })
@@ -210,15 +215,16 @@ export function toSaveInput(graph: EditableGraph, draft: DraftResult, operations
         return change
     }
     for (const edge of added) if (!joiningKeys.has(edge.target)) changeOf(edge.target).added.push(blocker(edge.source))
-    // Só as filhas do épico são editadas aqui.
-    for (const edge of removed) if (existing.has(edge.target)) changeOf(edge.target).removed.push(edge.source)
-    const transfer = operations.some((operation) => operation.type === "link" && operation.epicId !== null && joiningKeys.has(taskKey(operation.taskId)))
+    for (const edge of removed) changeOf(edge.target).removed.push(edge.source)
+    // Origem que a pessoa viu ao escolher: o servidor recusa se a tarefa tiver mudado de épico depois.
+    const origins = new Map(operations.flatMap((operation) => (operation.type === "link" ? [[taskKey(operation.taskId), operation.epicId] as const] : [])))
+    const transfer = joining.some((node) => origins.get(node.key))
     return {
         key,
         revision,
         children: joining.map((node) => {
             const ref = parseBlockerKey(node.key)
-            return ref?.kind === "task" ? { kind: "task", key: childKeyOf(node.key), taskId: ref.id } : { kind: "new", key: childKeyOf(node.key), title: node.title, ...(node.projectId && node.projectId !== graph.epic.projectId ? { projectId: node.projectId } : {}) }
+            return ref?.kind === "task" ? { kind: "task", key: childKeyOf(node.key), taskId: ref.id, fromEpicId: origins.get(node.key) ?? null } : { kind: "new", key: childKeyOf(node.key), title: node.title, ...(node.projectId && node.projectId !== graph.epic.projectId ? { projectId: node.projectId } : {}) }
         }),
         dependencies: added.filter((edge) => joiningKeys.has(edge.target)).map((edge) => ({ blocked: childKeyOf(edge.target), blocker: blocker(edge.source) })),
         changes: [...changes.values()],
@@ -226,11 +232,15 @@ export function toSaveInput(graph: EditableGraph, draft: DraftResult, operations
     }
 }
 
+/** Nó do rascunho → tarefa que já nasceu. */
+export const createdKeys = (items: readonly { key: string; taskId: string | null }[]): Map<string, string> =>
+    new Map(items.flatMap((item) => (item.taskId && item.key.startsWith("child:") ? [[draftNodeKey(item.key.slice("child:".length)), taskKey(item.taskId)] as const] : [])))
+
 /** Posições escolhidas no rascunho, com o id real das tarefas recém-criadas. */
 export function savedPositions(positions: Readonly<Record<string, Point>>, items: readonly { key: string; taskId: string | null }[]): Record<string, Point> {
-    const created = new Map(items.flatMap((item) => (item.taskId ? [[item.key.replace(/^child:/, ""), taskKey(item.taskId)] as const] : [])))
+    const created = createdKeys(items)
     return Object.fromEntries(Object.entries(positions).flatMap(([key, position]) => {
-        const real = isDraftNode(key) ? created.get(key.slice(DRAFT_PREFIX.length)) : key
+        const real = isDraftNode(key) ? created.get(key) : key
         return real ? [[real, position]] : []
     }))
 }

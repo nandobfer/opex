@@ -4,7 +4,7 @@ import Link from "next/link"
 import { ExternalLink } from "lucide-react"
 import { useWorkbenchByTask } from "@/features/agentic/hooks/useAgentic"
 import { WorkbenchStageBadge } from "@/features/agentic/components/WorkbenchStageBadge"
-import { STAGE_ROLE, workbenchPath } from "@/features/agentic/constants"
+import { STAGE_ROLE, workbenchPath, type WorkbenchStage } from "@/features/agentic/constants"
 import { TASK_AGENTIC_FLOW_LABELS } from "@/features/tasks/constants"
 import { formatDateTime } from "@/features/tasks/format"
 import type { GraphNodeDto } from "../../../graph/types"
@@ -19,11 +19,11 @@ function OutsideLink({ href, children }: { href: string; children: string }) {
     )
 }
 
-/** O que só a mesa sabe: modelo em uso, fluxo, branch e horários. */
-function WorkbenchDetails({ taskId }: { taskId: string }) {
+/** O que só a mesa sabe: modelo em uso, fluxo, branch e horários. `stage`: a etapa mostrada no painel, para o modelo seguir com ela. */
+function WorkbenchDetails({ taskId, stage }: { taskId: string; stage: WorkbenchStage }) {
     const workbench = useWorkbenchByTask(taskId).data
     if (!workbench) return null
-    const role = STAGE_ROLE[workbench.stage]
+    const role = STAGE_ROLE[stage]
     const model = role ? workbench.models?.[role] : null
     return (
         <>
@@ -96,7 +96,7 @@ export function DevelopmentTab({ node, readOnly }: { node: GraphNodeDto; readOnl
                     <OutsideLink href={proof.url}>{`${proof.repo}#${proof.number}`}</OutsideLink>
                 </PanelField>
             )}
-            {workbench && task && !readOnly && <WorkbenchDetails key={task.id} taskId={task.id} />}
+            {workbench && task && !readOnly && <WorkbenchDetails key={task.id} taskId={task.id} stage={workbench.stage} />}
         </dl>
     )
 }

@@ -59,7 +59,7 @@ import { epicGraphDraftKey } from '@/features/epics/graph/draft'
 import { sampleGraph, sampleLink, sampleNode, sampleWorkbench } from '@/features/epics/graph/sample'
 import { projectEdges } from '@/features/epics/graph/project'
 import type { EpicGraphDto } from '@/features/epics/graph/types'
-import { epicGraphCameraKey, epicGraphViewKey } from '@/features/epics/graph/view-state'
+import { DEFAULT_GRAPH_VIEW, epicGraphCameraKey, epicGraphViewKey } from '@/features/epics/graph/view-state'
 import { EPIC_EDGE_TYPES } from '@/features/epics/components/graph/EpicGraphEdge'
 import { createGraphStore, GraphUiContext, type GraphUi } from '@/features/epics/components/graph/graph-store'
 import { EpicsContext, type EpicsContextValue } from '@/features/epics/components/EpicsProvider'
@@ -197,6 +197,22 @@ describe('painel e menu', () => {
   })
 })
 
+describe('aba Desenvolvimento', () => {
+  it('o modelo em uso acompanha a etapa do grafo, sem esperar os detalhes da mesa', async () => {
+    const graph = smallGraph()
+    const at = (stage: 'planning' | 'implementing') => ({ ...graph, nodes: graph.nodes.map((node) => (node.key === C ? { ...node, workbench: sampleWorkbench(stage) } : node)) })
+    const details = { stage: 'planning', runState: 'idle', agenticFlow: 'preview', branch: null, startedAt: '2026-01-01T12:00:00.000Z', turnStartedAt: null, models: { planning: { model: 'modelo-plano' }, implementation: { model: 'modelo-codigo' } } }
+    mocks.get.mockImplementation((url: string) => (url.includes('/by-task/') ? Promise.resolve({ data: { success: true, data: details } }) : new Promise(() => undefined)))
+    const { update } = mount(<EpicGraphScreen graph={at('planning')} />)
+    fireEvent.click(card(C))
+    fireEvent.click(screen.getByRole('tab', { name: 'Desenvolvimento' }))
+    expect(await screen.findByText('modelo-plano')).toBeTruthy()
+    update(<EpicGraphScreen graph={at('implementing')} />)
+    expect(screen.getByText('modelo-codigo')).toBeTruthy()
+    expect(screen.queryByText('modelo-plano')).toBeNull()
+  })
+})
+
 describe('raiz e troca de épico', () => {
   it('a raiz edita e sincroniza; concluir só aparece com tudo terminado', async () => {
     const graph = smallGraph()
@@ -249,7 +265,42 @@ describe('ligação', () => {
   })
 })
 
+describe('transferência', () => {
+  it('envia o épico de origem que a pessoa confirmou', async () => {
+    const graph = smallGraph()
+    const other = { ...graph.epic, id: 'outro', code: 'OPE-9', title: 'Outro épico' }
+    mount(
+      <EpicsContext.Provider value={epicsValue([graph.epic, other])}>
+        <EpicGraphScreen graph={graph} />
+      </EpicsContext.Provider>,
+    )
+    fireEvent.click(within(screen.getByTestId(`rf-node-${C}`)).getByRole('button', { name: 'Ações de C' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Transferir para outro épico/ }))
+    fireEvent.click(screen.getByLabelText('Épico de destino'))
+    fireEvent.click(screen.getByText('Outro épico'))
+    fireEvent.click(screen.getByRole('button', { name: 'Transferir' }))
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/epics/outro/children', { taskIds: ['c'], transfer: true, origins: { c: graph.epic.id } }))
+  })
+})
+
 describe('foco e quadro', () => {
+  it('o link para uma entrega recolhida abre o grupo e enquadra a entrega', () => {
+    const base = smallGraph()
+    const nodes = base.nodes.map((node) => (node.key === A || node.key === C ? { ...node, concluded: true, delivered: true } : node))
+    const graph = { ...base, nodes, edges: projectEdges(base.nodes[0]!.key, nodes, [sampleLink(A, B, { satisfied: true })]) }
+    const viewKey = epicGraphViewKey(graph.epic.id)
+    window.localStorage.setItem(viewKey, JSON.stringify({ ...DEFAULT_GRAPH_VIEW, collapseDone: true }))
+    const closed = mount(<EpicGraphScreen graph={graph} />)
+    expect(card(C)).toBeNull()
+    closed.unmount()
+    mocks.search = 'tarefa=c'
+    window.history.replaceState(null, '', '/tarefas/epicos/ope-1?tarefa=c')
+    mount(<EpicGraphScreen graph={graph} />)
+    expect(card(C).getAttribute('aria-pressed')).toBe('true')
+    expect(mocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ nodes: [{ id: C }] }))
+    expect(JSON.parse(window.localStorage.getItem(viewKey)!).collapseDone).toBe(true)
+  })
+
   it('a URL devolve a mesma tarefa e a mesma aba', () => {
     mocks.search = 'tarefa=b&aba=dependencias'
     window.history.replaceState(null, '', '/tarefas/epicos/ope-1?tarefa=b&aba=dependencias')
@@ -325,6 +376,60 @@ describe('edição da estrutura', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refazer' }))
     expect(drawn(A, C)).toBe(true)
     expect(mocks.put).not.toHaveBeenCalled()
+  })
+
+  it('ligação que sai para uma tarefa de fora não é removida aqui: leva ao épico dela', () => {
+    const base = smallGraph()
+    const X = 'task:x'
+    const outside = sampleNode('x', { kind: 'external', counted: false, epic: { ...base.epic, id: 'outro', code: 'OPE-9' } })
+    const nodes = [...base.nodes, outside]
+    const graph = { ...base, nodes, edges: projectEdges(base.nodes[0]!.key, nodes, [sampleLink(A, B), sampleLink(A, X)]) }
+    mount(<EpicGraphScreen graph={graph} />)
+    edit()
+    fireEvent.click(card(A))
+    fireEvent.click(screen.getByRole('tab', { name: 'Dependências' }))
+    const panel = within(screen.getByRole('complementary'))
+    expect(panel.queryByRole('button', { name: 'Remover a ligação com X' })).toBeNull()
+    expect(panel.getByRole('link', { name: 'Alterar no épico OPE-9' }).getAttribute('href')).toBe('/tarefas/epicos/ope-9?tarefa=x&aba=dependencias')
+    fireEvent.click(panel.getByRole('button', { name: 'Remover a ligação com B' }))
+    expect(drawn(A, B)).toBe(false)
+    expect(drawn(A, X)).toBe(true)
+  })
+
+  it('rascunho só de posições é guardado no navegador, sem chamar o servidor', () => {
+    const graph = smallGraph()
+    mount(<EpicGraphScreen graph={graph} />)
+    edit()
+    const from = flow().nodes.find((node) => node.id === C)!.position
+    fireEvent.click(screen.getByTestId(`rf-drag-${C}`))
+    fireEvent.click(screen.getByRole('button', { name: 'Desfazer' }))
+    expect(screen.queryByRole('button', { name: 'Guardar posições' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Refazer' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar posições' }))
+    expect(screen.queryByRole('region', { name: 'Edição da estrutura' })).toBeNull()
+    expect(flow().nodes.find((node) => node.id === C)!.position).toEqual({ x: from.x + 40, y: from.y + 10 })
+    expect(JSON.parse(window.localStorage.getItem(epicGraphViewKey(graph.epic.id))!).positions[C]).toEqual({ x: from.x + 40, y: from.y + 10 })
+    expect(mocks.put).not.toHaveBeenCalled()
+  })
+
+  it('ao salvar, a URL troca a tarefa provisória pelo código e mantém a aba', async () => {
+    const graph = smallGraph()
+    const saved = { ...graph, nodes: [...graph.nodes, sampleNode('n', { label: 'OPE-300', title: 'Tarefa nova' })] }
+    let current = graph
+    mocks.get.mockImplementation((url: string) => (url.endsWith('/graph') ? Promise.resolve({ data: { success: true, data: current } }) : new Promise(() => undefined)))
+    mocks.put.mockImplementation((_url: string, body: { key: string }) => {
+      current = saved
+      return Promise.resolve({ data: { success: true, data: { key: body.key, kind: 'structure', status: 'done', epicTaskId: graph.epic.id, epicCode: graph.epic.code, items: [{ key: 'child:n1', label: 'Tarefa nova', status: 'done', taskId: 'n', error: null }], error: null, running: false } } })
+    })
+    window.localStorage.setItem(epicGraphDraftKey(graph.epic.id), JSON.stringify({ revision: graph.structureRevision, operations: [{ type: 'create', id: 'n1', title: 'Tarefa nova', projectId: null, after: null }], cursor: 1, operationKey: null }))
+    mocks.search = 'tarefa=draft:n1&aba=dependencias'
+    window.history.replaceState(null, '', `/tarefas/epicos/ope-1?${mocks.search}`)
+    mount(<EpicGraphPage epicId={graph.epic.id} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Revisar e salvar' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Salvar estrutura' }))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('tarefa')).toBe('ope-300'))
+    expect(new URLSearchParams(window.location.search).get('aba')).toBe('dependencias')
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Edição da estrutura' })).toBeNull())
   })
 
   it('recusa na hora a ligação que fecha um ciclo', () => {

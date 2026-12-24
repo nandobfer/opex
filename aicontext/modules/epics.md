@@ -157,6 +157,7 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
   (`linkCounts`, sobre o grafo inteiro), desbloqueios, etapa e tempo da mesa e a ação. O tamanho não muda.
 - **Ligações** se desenham na entrada; quando um pré-requisito é entregue, um pulso corre até quem dependia dele.
 - **Câmera guardada** por épico em `opex:epicos:camera:<id>:v1`: ao voltar, vale se ainda mostrar algum cartão (ou o da URL).
+- **Link direto** para uma entrega recolhida expande as entregues antes de posicionar a câmera.
 - **Trocar de épico** no cabeçalho (`EpicSwitcher`), inclusive para os concluídos.
 - **A câmera só se move por ação da pessoa** ou na primeira abertura (na frente de trabalho, se o épico inteiro ficar ilegível).
   Evento de tempo real nunca muda câmera, seleção nem posição.
@@ -177,14 +178,26 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
   sobre cada leitura nova. A tarefa nova só nasce, no Opex e no GitHub, ao salvar.
 - `PUT /api/epics/[id]/structure` recebe a **diferença** por tarefa, a `revision` lida e a chave de idempotência. Se a estrutura
   mudou, responde 409 `EPIC_STRUCTURE_CHANGED`: o rascunho continua, sobre a versão atual, e pede conferência.
-- As ligações entram numa só passagem pela trava, conferidas contra o resultado final, com as inclusões antes das remoções.
+- As ligações e as tarefas que já existem entram numa só passagem pela trava, conferidas contra o resultado final, com as
+  inclusões antes das remoções. As auditorias de exceção pendentes das que saem são entregues antes: se falharem, nada é gravado.
+- O **plano** (`structure` em `epic_operations`) é guardado antes da primeira gravação. A retomada só continua se as tarefas dele
+  estiverem como a própria operação as deixou; se alguém mexeu, entrega os efeitos (GitHub, auditoria, eventos) do que já entrou
+  e responde `EPIC_STRUCTURE_CHANGED`. Uma dependência recriada ou com outra exceção muda a `revision`.
+- A **tarefa nova** nasce antes das ligações, já bloqueada. Se ela só couber depois de uma remoção da mesma edição
+  (`afterLinks`), nasce depois; outra tarefa não pode esperar por ela nessa edição, e o pedido é recusado antes de gravar.
+- **Transferência**: cada tarefa vinculada leva a origem confirmada (`fromEpicId`, `null` = avulsa; em `/children`, `origins`).
+  Se ela mudou de épico depois, o vínculo é recusado.
+- Só ligações que **chegam** a uma entrega do épico são editáveis (`isEditableLink`, a mesma regra no canvas, no painel e no
+  envio). A de uma tarefa de fora é alterada no épico dela.
+- Rascunho **só com posições** é guardado no navegador, sem chamar a API.
+- Ao salvar, a tarefa nova aberta no painel continua aberta: a URL troca a referência provisória pela definitiva.
 - É uma operação retomável (`epic_operations`): uma falha no meio aparece na barra de edição com "Tentar novamente", e reenviar
   com a mesma chave não duplica. Falha no GitHub não desfaz o Opex.
 
 ### Tempo real e medição
 
 - Nenhum evento novo: a tela relê em `epic-updated`, `task-dependencies-updated`, `tasks-updated`, `task-columns-updated` e
-  `agentic-updated`, no máximo uma vez a cada 600 ms.
+  `agentic-updated`, no máximo uma vez a cada 600 ms. O evento da mesa também relê os detalhes dela (o modelo em uso no painel).
 - `epic_graph.load` (até ficar interativo, ou erro) e `epic_graph.relayout` vão em lotes de até 20 para `epic_graph_metrics`:
   contadores por hora, 90 dias, com ambiente, versão, resultado e faixas de nós, ligações e duração. O schema recusa qualquer
   outro campo. A reorganização é amostrada em 25%.

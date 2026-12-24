@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeOperations, applyDraft, connectionProblem, connectOperation, draftImpact, draftNodeKey, graphDraftSchema, hasStructuralChange, pushOperation, redo, savedPositions, startDraft, toSaveInput, undo, type DraftOperation } from '@/features/epics/graph/draft'
+import { activeOperations, applyDraft, connectionProblem, connectOperation, draftImpact, draftNodeKey, graphDraftSchema, hasStructuralChange, pushOperation, rebaseDraft, redo, savedPositions, startDraft, toSaveInput, undo, type DraftOperation } from '@/features/epics/graph/draft'
 import { projectEdges } from '@/features/epics/graph/project'
 import { dependencyEdges } from '@/features/epics/graph/relations'
 import { sampleGraph, sampleLink, sampleNode, sampleWorkbench } from '@/features/epics/graph/sample'
@@ -94,7 +94,7 @@ describe('aplicação do rascunho', () => {
     const draft = applyDraft(graph, operations)
     expect(draft.nodes.find((node) => node.key === key(X))?.kind).toBe('delivery')
     const input = toSaveInput(graph, draft, operations, REVISION, KEY)
-    expect(input.children).toEqual([{ kind: 'task', key: `t-${X}`, taskId: X }])
+    expect(input.children).toEqual([{ kind: 'task', key: `t-${X}`, taskId: X, fromEpicId: 'outro' }])
     expect(input.transfer).toBe(true)
     expect(draftImpact(graph, draft, operations).linked).toEqual([{ label: 'x · Entrega x', transfer: true }])
   })
@@ -123,6 +123,42 @@ describe('aplicação do rascunho', () => {
     expect(draft.skipped).toHaveLength(1)
     expect(draft.skipped[0]!.reason).toContain('ciclo')
     expect(pairs(draft)).toEqual(['a>b', 'a>c', 'c>b', 'd>c'])
+  })
+
+  it('ligação de saída para tarefa de fora não é removível: não entra no impacto nem no envio', () => {
+    const graph = graphOf({}, [sampleLink(key(A), key(B)), sampleLink(key(A), key(X))])
+    const operations: DraftOperation[] = [{ type: 'disconnect', source: key(A), target: key(X) }]
+    const result = applyDraft(graph, operations)
+    expect(result.skipped.map((item) => item.reason)).toEqual([expect.stringContaining('épico dela')])
+    expect(hasStructuralChange(draftImpact(graph, result, operations))).toBe(false)
+    expect(toSaveInput(graph, result, operations, REVISION, KEY).changes).toEqual([])
+  })
+
+  it('o envio leva a origem confirmada de cada tarefa vinculada', () => {
+    const graph = graphOf()
+    const [own, loose] = [id('1'), id('2')]
+    const operations: DraftOperation[] = [
+      { type: 'link', taskId: own, code: 'OPE-1', title: 'De outro', epicId: id('9'), after: null },
+      { type: 'link', taskId: loose, code: 'OPE-2', title: 'Avulsa', epicId: null, after: null },
+    ]
+    const input = toSaveInput(graph, applyDraft(graph, operations), operations, REVISION, KEY)
+    expect(input.children).toMatchObject([{ taskId: own, fromEpicId: id('9') }, { taskId: loose, fromEpicId: null }])
+    expect(input.transfer).toBe(true)
+  })
+
+  it('volta à edição sem repetir o que o envio interrompido já gravou', () => {
+    const operations: DraftOperation[] = [
+      { type: 'create', id: 'n1', title: 'Nova', projectId: null, after: key(A) },
+      { type: 'create', id: 'n2', title: 'Outra', projectId: null, after: draftNodeKey('n1') },
+      connectOperation(key(A), key(C)),
+    ]
+    const sent = { ...operations.reduce(pushOperation, startDraft('r1')), operationKey: KEY }
+    const next = rebaseDraft(sent, [{ key: 'child:n1', status: 'done', taskId: id('9') }, { key: 'child:n2', status: 'failed', taskId: id('8') }], 'r2')
+    expect(next).toMatchObject({ revision: 'r2', operationKey: null, cursor: 2 })
+    expect(next.operations).toEqual([{ ...operations[1], after: key(id('9')) }, operations[2]])
+    // A ligação que já entrou não vira aviso de operação descartada.
+    const graph = graphOf({}, [sampleLink(key(A), key(B)), sampleLink(key(A), key(C))])
+    expect(applyDraft(graph, [connectOperation(key(A), key(C))]).skipped).toEqual([])
   })
 
   it('mover é só posição: não vai para o servidor', () => {

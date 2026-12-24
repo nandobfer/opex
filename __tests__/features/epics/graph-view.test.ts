@@ -163,7 +163,12 @@ describe('grafo do épico', () => {
     expect((await getEpicGraph(epicId)).structureRevision).toBe(initial)
     await depend(second, `task:${first}`)
     expect((await getEpicGraph(epicId)).structureRevision).not.toBe(initial)
-    expect(structureRevision(['b', 'a'], new Map([['a', [{ blockerKey: 'y' }, { blockerKey: 'x' }]]]))).toBe(structureRevision(['a', 'b'], new Map([['a', [{ blockerKey: 'x' }, { blockerKey: 'y' }]]])))
+    const link = (blockerKey: string, fields: { id?: string; exception?: { at: string } } = {}) => ({ id: `id-${blockerKey}`, blockerKey, exception: null, ...fields })
+    const revision = (...links: ReturnType<typeof link>[]) => structureRevision(['a', 'b'], new Map([['a', links]]))
+    expect(structureRevision(['b', 'a'], new Map([['a', [link('y'), link('x')]]]))).toBe(revision(link('x'), link('y')))
+    // Recriada ou com outra decisão, a dependência já não é a que a pessoa viu.
+    expect(revision(link('x', { id: 'outra' }))).not.toBe(revision(link('x')))
+    expect(revision(link('x', { exception: { at: '2026-01-01T00:00:00.000Z' } }))).not.toBe(revision(link('x')))
   })
 
   it('o número de consultas não cresce com o de nós e nada chama o GitHub', async () => {

@@ -2,7 +2,7 @@ import { Position, type Edge, type Node, type NodeHandle } from "@xyflow/react"
 import type { EpicSummaryDto } from "../../types"
 import type { GraphLayout } from "../../graph/layout"
 import { COLLAPSED_NODE_SIZE, NODE_KINDS } from "../../graph/node-kinds"
-import { NO_LINKS, type LinkCounts } from "../../graph/relations"
+import { isEditableLink, NO_LINKS, type LinkCounts } from "../../graph/relations"
 import type { EpicNodeKind, GraphEdgeDto, GraphNodeDto } from "../../graph/types"
 
 /** Nós e arestas entregues ao React Flow, reaproveitando o objeto anterior de tudo o que não mudou. */
@@ -10,7 +10,7 @@ import type { EpicNodeKind, GraphEdgeDto, GraphNodeDto } from "../../graph/types
 export type CardNode = Node<{ node: GraphNodeDto; rank: number; epic: EpicSummaryDto | null } & LinkCounts, EpicNodeKind>
 export type CollapsedNode = Node<{ count: number; rank: number }, "collapsed">
 export type EpicFlowNode = CardNode | CollapsedNode
-export type EpicFlowEdge = Edge<{ edge: GraphEdgeDto; redundant: boolean; rank: number }, "relation">
+export type EpicFlowEdge = Edge<{ edge: GraphEdgeDto; redundant: boolean; rank: number; editable: boolean }, "relation">
 
 const handle = (type: "source" | "target", width: number, height: number): NodeHandle => ({ type, position: type === "source" ? Position.Right : Position.Left, x: type === "source" ? width : 0, y: height / 2, width: 1, height: 1 })
 const cache = new Map<string, NodeHandle[]>()
@@ -65,9 +65,10 @@ export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundan
     const group = collapsed && place<CollapsedNode>(collapsed.key, "collapsed", { count: collapsed.count, rank: layout.get(collapsed.key)?.rank ?? 0 })
     if (group) flowNodes.push(group)
 
+    const byKey = new Map(nodes.map((node) => [node.key, node]))
     const flowEdges = edges.map((edge): EpicFlowEdge => {
         const old = oldEdges.get(edge.id)
-        const data = { edge: old?.data && shallowEqual(old.data.edge, edge) ? old.data.edge : edge, redundant: redundant.has(edge.id), rank: layout.get(edge.source)?.rank ?? 0 }
+        const data = { edge: old?.data && shallowEqual(old.data.edge, edge) ? old.data.edge : edge, redundant: redundant.has(edge.id), rank: layout.get(edge.source)?.rank ?? 0, editable: isEditableLink(edge.type, byKey.get(edge.target)) }
         if (old?.data && shallowEqual(old.data, data)) return old
         return { id: edge.id, type: "relation", source: edge.source, target: edge.target, data }
     })

@@ -34,6 +34,7 @@ import { DEFAULT_GALLERY_FILTERS, filterGallery } from '@/features/epics/gallery
 import { miniGraph } from '@/features/epics/graph/project'
 import { sampleGraph } from '@/features/epics/graph/sample'
 import type { EpicGalleryItemDto } from '@/features/epics/graph/types'
+import { AGENTIC_UPDATED_EVENT } from '@/features/agentic/constants'
 import { GRAPH_REFRESH_WINDOW_MS, useEpicGraphRealtime } from '@/features/epics/hooks/useEpicGraph'
 
 const item = (id: string, change: Partial<EpicGalleryItemDto> = {}): EpicGalleryItemDto => {
@@ -133,8 +134,12 @@ describe('tempo real', () => {
       fire()
       expect(invalidate).not.toHaveBeenCalled()
       vi.advanceTimersByTime(GRAPH_REFRESH_WINDOW_MS / 2)
-      // Galeria e grafo, uma vez cada.
-      expect(invalidate).toHaveBeenCalledTimes(2)
+      // Galeria, grafo e a mesa aberta no painel, uma vez cada.
+      expect(invalidate).toHaveBeenCalledTimes(3)
+      invalidate.mockClear()
+      act(() => mocks.handlers.get(AGENTIC_UPDATED_EVENT)!.forEach((handler) => handler({ workbenchId: 'm1', taskId: 't1' })))
+      vi.advanceTimersByTime(GRAPH_REFRESH_WINDOW_MS)
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['agentic', 'workbench', 't1'] })
       unmount()
       expect(mocks.released).toBe(1)
       expect([...mocks.handlers.values()].every((set) => set.size === 0)).toBe(true)

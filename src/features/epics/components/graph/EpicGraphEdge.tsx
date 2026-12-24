@@ -49,12 +49,12 @@ function EpicGraphEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosit
     }
     const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition })
     if (!data) return null
-    const { edge, redundant, rank } = data
+    const { edge, redundant, rank, editable } = data
     const tone = edgeTone(edge)
     const related = highlight === "related"
     const opacity = highlight === "dimmed" ? 0.1 : related ? 1 : redundant ? 0.3 : 0.75
     const failed = edge.sync === "error" || edge.sync === "divergent"
-    const removable = editing && edge.type === "code_dependency"
+    const removable = editing && editable
     const sync = failed ? `GitHub: ${edge.syncError ?? SYNC_STATE_LABELS[edge.sync]}` : null
     return (
         <>

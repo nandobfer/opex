@@ -7,7 +7,7 @@ import { usePersistentState } from "@/hooks/usePersistentState"
 import { api, apiErrorCode, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import { EPIC_ERROR } from "../constants"
-import { activeOperations, applyDraft, draftImpact, epicGraphDraftKey, graphDraftSchema, hasStructuralChange, pushOperation, rebaseDraft, redo, savedPositions, startDraft, toSaveInput, undo, type DraftOperation, type GraphDraft } from "../graph/draft"
+import { activeOperations, applyDraft, createdKeys, draftImpact, epicGraphDraftKey, graphDraftSchema, hasStructuralChange, pushOperation, rebaseDraft, redo, savedPositions, startDraft, toSaveInput, undo, type DraftOperation, type GraphDraft } from "../graph/draft"
 import type { Point } from "../graph/layout"
 import type { EpicGraphDto } from "../graph/types"
 import type { SaveStructureInput } from "../schemas"
@@ -15,6 +15,7 @@ import type { EpicOperationDto } from "../types"
 import { epicGraphKey } from "./useEpicGraph"
 import { epicOperationKey, refreshEpics } from "./useEpics"
 import { useEpicOperation, useEpicOperationMutations } from "./useEpicOperation"
+import { nodeUrlRef, replaceSelectedRef } from "./useGraphSelection"
 
 const SCHEMA = graphDraftSchema.nullable()
 const NONE: readonly DraftOperation[] = []
@@ -60,11 +61,15 @@ export function useEpicStructureDraft(graph: EpicGraphDto, onSaved: (positions: 
         finished.current = data.key
         onSaved(savedPositions(result?.positions ?? {}, data.items))
         // O rascunho sai junto com a chegada do grafo novo, para a estrutura antiga não reaparecer no meio.
-        void queryClient.invalidateQueries({ queryKey: epicGraphKey(epicId) }).finally(() => {
+        const finish = () => {
+            const nodes = new Map(queryClient.getQueryData<EpicGraphDto>(epicGraphKey(epicId))?.nodes.map((node) => [node.key, node]))
+            replaceSelectedRef(new Map([...createdKeys(data.items)].map(([provisional, key]) => [provisional, nodes.has(key) ? nodeUrlRef(nodes.get(key)!) : key])))
             setDraft(null)
             refreshEpics(queryClient)
             toast.success("Estrutura salva")
-        })
+        }
+        // Depois do aviso da consulta: o painel da tarefa nova só troca de nó quando o definitivo já está na tela.
+        void queryClient.invalidateQueries({ queryKey: epicGraphKey(epicId) }).finally(() => setTimeout(finish))
     }, [data, result, onSaved, queryClient, epicId, setDraft])
 
     const change = useCallback((run: (current: GraphDraft) => GraphDraft) => setDraft((current) => (current && !current.operationKey ? run(current) : current)), [setDraft])
@@ -102,6 +107,14 @@ export function useEpicStructureDraft(graph: EpicGraphDto, onSaved: (positions: 
         canUndo: phase === "editing" && operations.length > 0,
         canRedo: phase === "editing" && Boolean(draft && draft.cursor < draft.operations.length),
         canSave: phase === "editing" && Boolean(impact && hasStructuralChange(impact)),
+        /** Só posições mudaram: ficam no navegador, sem passar pelo servidor. */
+        onlyPositions: phase === "editing" && Boolean(impact && !hasStructuralChange(impact) && Object.keys(result?.positions ?? {}).length),
+        keepPositions: () => {
+            onSaved(result?.positions ?? {})
+            setError(null)
+            setDraft(null)
+            toast.success("Posições guardadas neste navegador")
+        },
         /** O épico mudou depois da última conferência do rascunho. */
         stale: phase === "editing" && draft?.revision !== revision,
         start,
@@ -120,6 +133,7 @@ export function useEpicStructureDraft(graph: EpicGraphDto, onSaved: (positions: 
         retry: () => draft?.operationKey && (phase === "unknown" ? save() : resume.mutate(draft.operationKey)),
         backToEditing: () => {
             setError(null)
+            replaceSelectedRef(createdKeys((data?.items ?? []).filter((item) => item.status === "done")))
             setDraft((current) => (current ? rebaseDraft(current, data?.items ?? [], revision) : current))
             void queryClient.invalidateQueries({ queryKey: epicGraphKey(epicId) })
         },

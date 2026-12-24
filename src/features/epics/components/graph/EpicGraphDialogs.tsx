@@ -83,7 +83,7 @@ export function EpicGraphDialogs({ dialog, graph, draft, onClose, onFailure }: E
                     onClose={onClose}
                     onConfirm={(target) =>
                         link.mutate(
-                            { epicId: target.id, taskIds: [dialog.node.task.id], transfer: true, success: `${dialog.node.label} transferida para ${target.code}` },
+                            { epicId: target.id, taskIds: [dialog.node.task.id], transfer: true, origins: { [dialog.node.task.id]: epic.id }, success: `${dialog.node.label} transferida para ${target.code}` },
                             { onSuccess: onClose, onError: failed("Não foi possível transferir") },
                         )
                     }
