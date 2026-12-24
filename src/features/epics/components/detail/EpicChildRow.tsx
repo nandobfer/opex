@@ -24,7 +24,7 @@ function Situation({ child }: { child: EpicChildDto }) {
                 <Lock className="h-3 w-3" aria-hidden /> Bloqueada por {child.blockers.map((item) => item.label).join(", ")}
             </span>
         )
-    if (!child.workbench) return <span className={cn(chip, "border-success/40 bg-success/10 text-success")}><LockOpen className="h-3 w-3" aria-hidden /> Disponível</span>
+    if (!child.workbench) return <span className={cn(chip, "border-info/40 bg-info/10 text-info")}><LockOpen className="h-3 w-3" aria-hidden /> Disponível</span>
     return null
 }
 

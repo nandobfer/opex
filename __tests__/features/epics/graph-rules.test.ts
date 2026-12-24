@@ -10,6 +10,7 @@ import { miniGraph, projectEdges } from '@/features/epics/graph/project'
 import { dependencyEdges, linkCounts, redundantEdges, RELATION_RULES, toDependency } from '@/features/epics/graph/relations'
 import { sampleGraph, sampleLink, sampleNode, sampleWorkbench } from '@/features/epics/graph/sample'
 import type { EpicGraphDto, GraphNodeDto } from '@/features/epics/graph/types'
+import { TONE_CLASSES } from '@/features/epics/components/graph/tones'
 import { findCycle } from '@/features/epics/dependency-graph'
 
 const ROOT = sampleNode('raiz', { kind: 'epic', counted: false })
@@ -44,6 +45,16 @@ describe('projeção', () => {
 })
 
 describe('estado da entrega', () => {
+  it('disponível é azul e entregue é verde em todas as partes do cartão', () => {
+    const available = TONE_CLASSES[deliveryStateOf(sampleNode('a')).tone]
+    const delivered = TONE_CLASSES[deliveryStateOf(sampleNode('a', done)).tone]
+    for (const part of ['badge', 'border', 'text', 'fill'] as const) {
+      expect(available[part], part).toMatch(/-info\b/)
+      expect(available[part], part).not.toContain('success')
+      expect(delivered[part], part).toMatch(/-success\b/)
+    }
+  })
+
   it('toda etapa da mesa tem estado e ação', () => {
     for (const stage of WORKBENCH_STAGES) {
       const state = deliveryStateOf(sampleNode('a', { workbench: sampleWorkbench(stage) }))

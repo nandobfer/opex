@@ -62,7 +62,7 @@ export function EpicGalleryCard({ epic }: { epic: EpicGalleryItemDto }) {
                 <ul className={GALLERY_COUNTERS_CLASS} aria-label="Situação das tarefas do épico">
                     <Counter icon={Loader2} label={progress.active === 1 ? "mesa ativa" : "mesas ativas"} value={progress.active} tone="text-primary" />
                     <Counter icon={BellRing} label={epic.attention === 1 ? "espera você" : "esperam você"} value={epic.attention} tone="text-warning" />
-                    <Counter icon={CircleDot} label={progress.available === 1 ? "disponível" : "disponíveis"} value={progress.available} tone="text-success" />
+                    <Counter icon={CircleDot} label={progress.available === 1 ? "disponível" : "disponíveis"} value={progress.available} tone="text-info" />
                     <Counter icon={Lock} label={progress.blocked === 1 ? "bloqueada" : "bloqueadas"} value={progress.blocked} tone="text-warning" />
                 </ul>
                 <p className="mt-auto text-[11px] text-muted-foreground" title={formatDateTime(epic.lastActivityAt)}>

@@ -47,7 +47,7 @@ export function ReviewStructureDialog({ open, impact, onConfirm, onClose }: Revi
                 <Block title="Dependências novas" items={impact.added.map((link) => `${link.target} dependerá da conclusão de ${link.source}`)} />
                 <Block title="Dependências removidas" items={impact.removed.map((link) => `${link.target} deixa de depender de ${link.source}${link.exception ? " (a exceção registrada também sai)" : ""}`)} />
                 <Block title="Passam a esperar" tone="font-medium text-warning" items={impact.blocked} />
-                <Block title="Ficam livres para começar" tone="font-medium text-success" items={impact.released} />
+                <Block title="Ficam livres para começar" tone="font-medium text-info" items={impact.released} />
                 <Block title="Mesa aberta com pré-requisito pendente" tone="font-medium text-warning" items={impact.activeBlocked.map((label) => `${label}: a mesa não é interrompida`)} />
             </div>
         </ConfirmDialog>

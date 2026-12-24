@@ -5,7 +5,7 @@ import type { EpicProgress } from "../progress"
 export function EpicCounters({ progress, className }: { progress: EpicProgress; className?: string }) {
     const items = [
         { key: "active", label: "em andamento", value: progress.active, tone: "text-primary" },
-        { key: "available", label: progress.available === 1 ? "disponível" : "disponíveis", value: progress.available, tone: "text-success" },
+        { key: "available", label: progress.available === 1 ? "disponível" : "disponíveis", value: progress.available, tone: "text-info" },
         { key: "blocked", label: progress.blocked === 1 ? "bloqueada" : "bloqueadas", value: progress.blocked, tone: "text-warning" },
         { key: "excluded", label: "fora do total", value: progress.excluded, tone: "text-muted-foreground" },
     ].filter((item) => item.value > 0)

@@ -15,7 +15,7 @@ O app tem **um único tema, escuro**. Não há tema claro nem tema por empresa.
   `dark:` dos componentes copiados valham e os controles nativos/rolagem fiquem escuros. O
   `Toaster` do sonner usa `theme="dark"`.
 - Tokens que dependem de variáveis (`--color-primary: hsl(var(--primary))`, sidebar etc.) e os
-  raios ficam em **`@theme inline`**; cores semânticas fixas (`--color-success|warning|danger`) no
+  raios ficam em **`@theme inline`**; cores semânticas fixas (`--color-success|warning|info|danger`) no
   `@theme` normal.
 - Componentes usam **apenas tokens** (`bg-primary`, `text-primary-foreground`, `ring-ring`,
   `bg-sidebar-accent`); nunca a cor primária hardcoded (`bg-[#8000ff]`). Para brilho/realce use a

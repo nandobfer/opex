@@ -143,6 +143,8 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
   discreta, nunca escondida.
 - **Estado** (`delivery-state.ts`): o fim da entrega vence a mesa, que vence a fila, o bloqueio e o disponível. Etapa nova de
   mesa sem entrada em `STAGE_STATES` é erro de tipo. Cada estado define a ação principal do cartão.
+- **Cor do disponível**: azul (`info`) no grafo, selos, contadores e galeria. O verde (`success`) indica o que foi concluído
+  ou entregue.
 - **Ações** (`actions.ts`): uma lista só alimenta cartão, menu, painel e lista do celular, com apenas o que vale para o nó. A raiz
   abre a página do épico, edita, cria e vincula tarefas, sincroniza, conclui (só com tudo terminado) e reabre.
 - **Layout** (`layout.ts`): Dagre da esquerda para a direita. Só é refeito quando nós, ligações ou o recolhimento mudam.

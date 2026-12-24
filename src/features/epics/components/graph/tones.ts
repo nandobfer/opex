@@ -16,7 +16,7 @@ export interface ToneClasses {
 
 export const TONE_CLASSES: Record<DeliveryTone, ToneClasses> = {
     muted: { badge: "border-border bg-muted text-muted-foreground", border: "border-border", text: "text-muted-foreground", fill: "fill-muted-foreground/40" },
-    available: { badge: "border-success/40 bg-success/10 text-success", border: "border-success/50", text: "text-success", fill: "fill-success/70" },
+    available: { badge: "border-info/40 bg-info/10 text-info", border: "border-info/50", text: "text-info", fill: "fill-info/70" },
     blocked: { badge: "border-warning/40 bg-warning/10 text-warning", border: "border-dashed border-warning/50", text: "text-warning", fill: "fill-warning/50" },
     running: { badge: "border-primary/50 bg-primary/15 text-primary", border: "border-primary/70", text: "text-primary", fill: "fill-primary" },
     attention: { badge: "border-warning/60 bg-warning/20 text-warning", border: "border-warning", text: "text-warning", fill: "fill-warning" },

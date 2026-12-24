@@ -65,6 +65,7 @@
   /* Cores SEMÂNTICAS fixas (não são de marca). */
   --color-success: #22c55e;
   --color-warning: #fbbf24;
+  --color-info: #60a5fa;
   --color-danger: #ef4444;
   --animate-accordion-down: accordion-down 0.2s ease-out;
   --animate-accordion-up: accordion-up 0.2s ease-out;

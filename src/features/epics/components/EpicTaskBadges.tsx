@@ -22,7 +22,7 @@ export function TaskAvailabilityBadge({ taskId, className }: { taskId: string; c
     }
     if (!available.has(taskId)) return null
     return (
-        <span className={cn(chip, "border-success/40 bg-success/10 text-success", className)} title="Sem pré-requisito pendente: pode começar" data-testid="task-available">
+        <span className={cn(chip, "border-info/40 bg-info/10 text-info", className)} title="Sem pré-requisito pendente: pode começar" data-testid="task-available">
             <LockOpen className="h-3 w-3" aria-hidden /> Disponível
         </span>
     )
