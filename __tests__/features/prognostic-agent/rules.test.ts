@@ -3,7 +3,7 @@ import { branchOf, toggleDelivery } from "@/features/prognostic-agent/logic/bran
 import { capUnsupported, costBlock, limitReached } from "@/features/prognostic-agent/logic/budget"
 import { isReadablePath } from "@/features/prognostic-agent/logic/code-paths"
 import { activeChoice, compatibleVariant, missingChoice, resolveSettings } from "@/features/prognostic-agent/logic/config"
-import { factsFromCompare, viewOf } from "@/features/prognostic-agent/logic/facts"
+import { claimText, directionOf, factsFromCompare, viewOf } from "@/features/prognostic-agent/logic/facts"
 import { expiredState, factPath } from "@/features/prognostic-agent/format"
 import { COVERAGE_HINTS } from "@/features/observability/logic/coverage"
 import { currentHealth, decideHealth, type HealthFacts } from "@/features/prognostic-agent/logic/health"
@@ -80,10 +80,9 @@ describe("base para avaliar, sem IA", () => {
 
     it("a referência é o período anterior de quem já estava no ar, ou o que havia antes da publicação", () => {
         const window = { from: NOW - 100 * HOUR, to: NOW, previousFrom: NOW - 200 * HOUR }
-        const whole = { from: window.from, to: window.to }
-        expect(referenceOf(whole, window, at(300))).toEqual({ from: NOW - 200 * HOUR, to: NOW - 100 * HOUR, exposed: true })
-        expect(referenceOf({ from: NOW - 30 * HOUR, to: NOW }, window, at(30))).toEqual({ from: NOW - 60 * HOUR, to: NOW - 30 * HOUR, exposed: false })
-        expect(referenceOf(whole, window, at(150))).toEqual({ from: NOW - 200 * HOUR, to: NOW - 150 * HOUR, exposed: false })
+        expect(referenceOf(100 * HOUR, window, at(300))).toEqual({ from: NOW - 200 * HOUR, to: NOW - 100 * HOUR, exposed: true })
+        expect(referenceOf(30 * HOUR, window, at(30))).toEqual({ from: NOW - 60 * HOUR, to: NOW - 30 * HOUR, exposed: false })
+        expect(referenceOf(100 * HOUR, window, at(150))).toEqual({ from: NOW - 200 * HOUR, to: NOW - 150 * HOUR, exposed: false })
     })
 
     it("um trecho sem cobertura conhecida ou incompleto impede dizer que o conjunto está completo", () => {
@@ -119,6 +118,7 @@ describe("saúde da entrega", () => {
         expect(provesStability([steady, row({ b: stats(3) })], full).ok).toBe(false)
         expect(provesStability([row({ ...steady, errorRateInterval: { low: -0.1, high: 0.1 } })], full).ok).toBe(false)
         expect(provesStability([row({ ...steady, b: stats(1_000, 5, 200) })], full).ok).toBe(false)
+        expect(provesStability([steady, row({ b: stats(0) })], full)).toEqual({ ok: false, reason: "Uma operação usada antes ficou sem medição no período." })
         expect(provesStability([steady], { ...full, a: { state: "partial", ratio: 0.5 } }).ok).toBe(false)
     })
 
@@ -174,6 +174,26 @@ describe("fatos", () => {
         expect(facts.map(({ metric }) => metric)).toEqual(["usage"])
     })
 
+    it("zero sem coleta comprovada vira medição desconhecida e não sustenta queda", () => {
+        const usage = (ratio: number, items = [row({ b: stats(0) })]) => ({ id: "F1", collectedAt: at(0), ...factsFromCompare(compareEnvelope({ items, ratio }), { filter: "operations", ownerOf: () => T1, input: { query: "compare" } }).find(({ metric }) => metric === "usage")! })
+        expect(usage(0.95)).toMatchObject({ value: null, reference: { value: 1_000 } })
+        expect(directionOf(usage(0.95))).toBeNull()
+        expect(claimText(usage(0.95), "value")).toBe("Uso: Abrir a lista: sem medição. Zero não comprovado: faltou coleta em parte do recorte.")
+        expect(directionOf(usage(1))).toBe("down")
+        // O mesmo vale para a referência: antes sem coleta, agora com uso, não é aumento.
+        expect(directionOf(usage(0.95, [row({ a: stats(0) })]))).toBeNull()
+        // 3% a menos com 5% sem coleta pode ser só a coleta; metade, não.
+        expect(directionOf(usage(0.95, [row({ b: stats(970) })]))).toBeNull()
+        expect(directionOf(usage(0.95, [row({ b: stats(500) })]))).toBe("down")
+    })
+
+    it("entre versões, a contagem não tem sentido; a taxa tem", () => {
+        const facts = factsFromCompare(compareEnvelope({ items: [row({ b: stats(500, 40) })] }), { filter: "x", ownerOf: () => null, input: { query: "compare", compareBy: "release", a: "b1", b: "b2" } })
+        const by = (metric: string) => directionOf(facts.find((item) => item.metric === metric)!)
+        expect(by("usage")).toBeNull()
+        expect(by("error_rate")).toBe("up")
+    })
+
     it("o atalho repete a consulta: versões comparadas, tipo de ocorrência e filtros", () => {
         const params = (change: Parameters<typeof viewOf>[0]) => Object.fromEntries(new URL(factPath({ projectId: "opex", environment: "production", layer: null, view: viewOf(change, { from: at(10), to: at(0) }, "tasks.list.read") }), "https://opex.example").searchParams)
         expect(params({ query: "compare", compareBy: "release", a: "b1", b: "b2" })).toMatchObject({ aba: "comparar", comparar: "versao", a: "b1", b: "b2", operacoes: "tasks.list.read", de: at(10), ate: at(0) })
@@ -183,12 +203,16 @@ describe("fatos", () => {
 
     it("a expiração vem da data medida: ocorrências em 30 dias, resumos em 400, no todo ou em parte", () => {
         const days = (count: number) => new Date(NOW - count * DAY).toISOString()
-        const measured = (metric: "occurrences" | "error_rate", from: number, to: number) => fact({ metric, reference: null, view: view({ from: days(from), to: days(to) }) })
+        const measured = (metric: "occurrences" | "error_rate", from: number, to: number) => fact({ metric, reference: null, window: { from: days(from), to: days(to) } })
         expect(expiredState(measured("occurrences", 60, 53), NOW)).toBe("full")
         expect(expiredState(measured("occurrences", 40, 10), NOW)).toBe("partial")
         expect(expiredState(measured("occurrences", 7, 0), NOW)).toBeNull()
         expect(expiredState(measured("error_rate", 60, 53), NOW)).toBeNull()
         expect(expiredState(measured("error_rate", 420, 410), NOW)).toBe("full")
+        // Duas versões fora do ar numa consulta que vai até hoje: vale o que foi medido, não a janela da consulta.
+        const versions = (from: number, to: number) => ({ ...measured("error_rate", 420, 410), view: view({ from: days(480), to: days(0), versions: { a: "b1", b: "b2" } }), reference: { ...fact().reference!, from: days(from), to: days(to) } })
+        expect(expiredState(versions(470, 430), NOW)).toBe("full")
+        expect(expiredState(versions(420, 390), NOW)).toBe("partial")
     })
 })
 

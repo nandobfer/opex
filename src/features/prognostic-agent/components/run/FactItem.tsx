@@ -21,8 +21,8 @@ export function FactItem({ fact, code, expired }: { fact: FactDto; code?: string
                 {verdict && <Badge variant="outline">{VERDICT_LABELS[verdict]}</Badge>}
             </div>
             <p className="tabular-nums">
-                {approximate && "Cerca de "}
-                {formatFactValue(value, unit)}
+                {approximate && value !== null && "Cerca de "}
+                {value === null ? "Sem medição" : formatFactValue(value, unit)}
                 {outOf(denominator)}
                 {reference && (
                     <span className="text-muted-foreground">

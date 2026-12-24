@@ -47,10 +47,11 @@ export function factPath({ projectId, environment, layer, view }: Pick<FactDto, 
     })
 }
 
-/** A E05 apaga as ocorrências em 30 dias e os resumos em 400, contados pela data de cada medição, não pela da análise. */
-export function expiredState({ metric, view, reference }: Pick<FactDto, "metric" | "view" | "reference">, now: number): "partial" | "full" | null {
+/** A E05 apaga as ocorrências em 30 dias e os resumos em 400, contados pela data de cada medição. Valem os períodos medidos dos dois lados: a janela da consulta
+ * (`view`) pode ir além deles. */
+export function expiredState({ metric, window, reference }: Pick<FactDto, "metric" | "window" | "reference">, now: number): "partial" | "full" | null {
     const limit = now - (metric === "occurrences" ? EVIDENCE_RETENTION_DAYS : HISTORY_RETENTION_DAYS) * DAY_MS
-    const from = Math.min(Date.parse(view.from), reference ? Date.parse(reference.from) : Infinity)
-    if (from >= limit) return null
-    return Date.parse(view.to) <= limit ? "full" : "partial"
+    const sides = reference ? [window, reference] : [window]
+    if (sides.every(({ from }) => Date.parse(from) >= limit)) return null
+    return sides.every(({ to }) => Date.parse(to) <= limit) ? "full" : "partial"
 }

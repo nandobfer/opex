@@ -73,6 +73,7 @@ export function checkTarget(target: CheckTarget): EvidenceCheckDto {
 export function provesStability(rows: readonly ComparisonRowDto[], coverage: { a: CoverageDto; b: CoverageDto }): { ok: boolean; reason: string } {
     if (!covered(coverage.a) || !covered(coverage.b)) return { ok: false, reason: "A coleta de um dos períodos está incompleta." }
     const used = rows.filter(({ b }) => b.count > 0)
+    if (rows.some(({ a, b }) => b.count === 0 && a.count >= MIN_SAMPLE_COMPARE)) return { ok: false, reason: "Uma operação usada antes ficou sem medição no período." }
     const comparable = used.filter(({ a, b }) => Math.min(a.attempts, b.attempts) >= MIN_SAMPLE_COMPARE)
     if (comparable.length === 0) return { ok: false, reason: "Sem medições suficientes nos dois períodos para comparar." }
     if (comparable.length < used.length) return { ok: false, reason: "Parte das operações não tem medições suficientes para comparar." }
@@ -106,13 +107,13 @@ export const spanOf = (stretches: readonly Stretch[]): Stretch | null => (stretc
 
 /**
  * Com o que comparar uma entrega: quem já estava no ar antes do período anterior é comparado com ele, no mesmo recorte; quem entrou
- * depois é comparado com o que havia antes da publicação, de duração equivalente.
+ * depois é comparado com o que havia antes da publicação. `duration` é o tempo no ar, sem os intervalos em que foi retirado.
  */
-export function referenceOf(current: Stretch, window: Stretch & { previousFrom: number }, publishedAt: string): (Stretch & { exposed: boolean }) | null {
+export function referenceOf(duration: number, window: Stretch & { previousFrom: number }, publishedAt: string): (Stretch & { exposed: boolean }) | null {
     const published = Date.parse(publishedAt)
     const exposed = published <= window.previousFrom
     const to = exposed ? window.from : Math.min(window.to, floorHour(published))
-    const from = Math.max(window.previousFrom, floorHour(to - (current.to - current.from)))
+    const from = Math.max(window.previousFrom, floorHour(to - duration))
     return to > from ? { from, to, exposed } : null
 }
 

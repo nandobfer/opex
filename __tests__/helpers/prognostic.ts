@@ -160,7 +160,7 @@ export const fact = (change: Partial<FactDto> = {}): FactDto => ({
     value: 0.08,
     unit: "fração",
     denominator: 1_000,
-    reference: { label: "Período anterior", value: 0.005, denominator: 1_000, from: "2026-12-10T00:00:00.000Z", to: "2026-12-17T00:00:00.000Z", view: view({ from: "2026-12-10T00:00:00.000Z", to: "2026-12-17T00:00:00.000Z" }) },
+    reference: { label: "Período anterior", value: 0.005, denominator: 1_000, comparable: true, from: "2026-12-10T00:00:00.000Z", to: "2026-12-17T00:00:00.000Z", view: view({ from: "2026-12-10T00:00:00.000Z", to: "2026-12-17T00:00:00.000Z" }) },
     verdict: "worse",
     projectId: "opex",
     environment: "production",

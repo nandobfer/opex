@@ -1,24 +1,26 @@
 /** Textos do agente não trazem medidas: valor, unidade e comparação são escritos pelo Opex a partir dos fatos citados. */
 
-/** Partes do texto com dígitos que não são medições: ids de fato, códigos de tarefa, versões, percentis e datas. */
+/**
+ * Partes do texto com dígitos que não são medições: ids de fato, códigos de tarefa, versões, percentis, datas e nomes de código.
+ * Só o formato reconhecido escapa: crases não protegem o conteúdo, e "1.234.567" ou "9/10" são medidas.
+ */
 const NOT_MEASURES = [
-    /`[^`]*`/g,
     /\bF\d{1,4}\b/g,
     /\b[A-Z][A-Z0-9]*-\d+\b/g,
-    /\bv?\d+\.\d+\.\d+[\w.+-]*/gi,
+    /\b(?!\d{1,3}(?:\.\d{3})+\b)v?\d+\.\d+\.\d+[\w.+-]*/gi,
     /\bp\d{2}\b/gi,
     /\b(?:intervalo|confiança) (?:de confiança )?de 95 ?%/gi,
     /\b\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z?)?\b/g,
-    /\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g,
+    /\b(?:0[1-9]|[12]\d|3[01])\/(?:0[1-9]|1[0-2])(?:\/\d{2,4})?\b/g,
     /\b\d{1,2}(?:h\d{2}|:\d{2})\b/g,
-    /\b[a-z_]+[\d]+[\w]*\b/gi,
+    /\b[a-z_]+\d+\w*\b(?!\s*%)/gi,
 ]
 
 /** Quantidades por extenso que dizem o mesmo que um número. */
 const SPELLED = /por cento|\bem cada (?:dois|duas|três|quatro|cinco|dez|cem|mil)\b|\bmaior parte\b|\bquase tod[ao]s\b|\bmetade\b|\bmaioria\b|\bter[çc]os?\b|\bdobr(?:o|ou|aram)\b|\b(?:tripl|quadrupl)(?:o|icou|icaram)\b/gi
 
 export function writtenMeasures(text: string): string[] {
-    const clean = NOT_MEASURES.reduce((value, pattern) => value.replace(pattern, " "), text)
+    const clean = NOT_MEASURES.reduce((value, pattern) => value.replace(pattern, " "), text.normalize("NFKC").replace(/[`*]/g, ""))
     const digits = clean.match(/\d+(?:[.,]\d+)*(?:\s*(?:%|ms\b|s\b|mil\b|milhões\b|milhão\b))?/gi) ?? []
     return [...new Set([...digits, ...(clean.match(SPELLED) ?? [])].map((item) => item.trim()))]
 }

@@ -68,9 +68,11 @@ const improved = (fact: FactDto) => fact.verdict === "better" || (LOWER_IS_BETTE
 function claimProblems(input: ReportFindingInput, own: readonly FactDto[], factById: ReadonlyMap<string, FactDto>): string[] {
     const problems = input.facts.flatMap(({ id, reading }) => {
         const fact = factById.get(id)
+        // Sem medição não há o que afirmar: nem queda, nem falta de uso, nem mudança na saúde da entrega.
+        if (fact?.value === null) return [`o fato ${id} não tem medição e não sustenta um achado; a falta de coleta vai em \`limitations\`.`]
         if (!fact || reading === "value" || directionOf(fact) === reading) return []
         const actual = directionOf(fact)
-        return [`o fato ${id} não mostra ${READING_LABELS[reading]}: ${actual ? `ele mostra ${READING_LABELS[actual]}` : "sem referência medida ou sem mudança, a leitura é `value`"}.`]
+        return [`o fato ${id} não mostra ${READING_LABELS[reading]}: ${actual ? `ele mostra ${READING_LABELS[actual]}` : "sem referência equivalente ou sem mudança, a leitura é `value`"}.`]
     })
     const metrics = CATEGORY_METRICS[input.category]
     if (own.length > 0 && metrics && !own.some(({ metric }) => metrics.includes(metric))) problems.push(`nenhum fato citado mede ${CATEGORY_LABELS[input.category]}.`)

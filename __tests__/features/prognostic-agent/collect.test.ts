@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { runObservabilityRollup } from "@/features/observability/server/consolidate"
 import { setOperationLink } from "@/features/observability/server/links"
 import { clearLiveCache } from "@/features/observability/server/live"
+import { directionOf } from "@/features/prognostic-agent/logic/facts"
 import { collectEvidence } from "@/features/prognostic-agent/server/collect"
 import { loadEpicScope, loadLinks, splitOwnership } from "@/features/prognostic-agent/server/scope"
 import { forgetFlushes } from "@/features/telemetry/server/flushes"
@@ -67,6 +68,28 @@ describe("medições de uma entrega", () => {
         const { check, usage } = await collect()
         expect(check.ready).toBe(true)
         expect(usage).toMatchObject({ value: 50, window: { from: ago(60), to: ago(0) } })
+    })
+
+    it("republicada com o mesmo ritmo de uso não mostra queda", async () => {
+        // 24 h no ar, 48 h retirada e 24 h no ar, sempre com uma medição por hora.
+        addOpexRelease("b1", sha(1), [NOW - 190 * HOUR, NOW - 72 * HOUR])
+        addOpexRelease("b2", sha(3), [NOW - 96 * HOUR, NOW - 24 * HOUR])
+        for (let hour = 190; hour > 0; hour--) use(hour, 1, (hour <= 96 && hour > 72) || hour <= 24 ? "b2" : "b1")
+        const { usage } = await collect(96)
+        expect(usage).toMatchObject({ value: 48, reference: { value: 48, comparable: true, from: ago(144), to: ago(96) } })
+        expect(directionOf(usage!)).toBeNull()
+    })
+
+    it("sem referência do mesmo tempo no ar, a contagem não mostra sentido", async () => {
+        // Publicada há 150 h: só há 50 h antes dela para comparar com as 100 h do período.
+        addOpexRelease("b1", sha(1), [NOW - 199 * HOUR])
+        addOpexRelease("b2", sha(3), [NOW - 150 * HOUR])
+        use(170, 50, "b1")
+        use(40, 100, "b2")
+        const { usage } = await collect()
+        expect(usage).toMatchObject({ value: 100, reference: { value: 50, comparable: false } })
+        expect(directionOf(usage!)).toBeNull()
+        expect(usage?.gaps.join(" ")).toContain("100 h no ar e a referência tem 50 h")
     })
 
     it("retirada antes do período não tem o que medir, mesmo com uso da operação", async () => {

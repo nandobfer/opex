@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { writtenMeasures } from "@/features/prognostic-agent/logic/numbers"
 import { checkReport, extractJson, isUnusable, proposalFingerprint } from "@/features/prognostic-agent/logic/report"
 import { delivery, fact, findingInput, proposalInput, reportText, T1, T2 } from "../../helpers/prognostic"
 
@@ -62,7 +63,8 @@ describe("achados", () => {
 describe("leitura dos fatos", () => {
     const better = fact({ id: "F4", key: "k4", value: 0.005, verdict: "better", reference: { ...fact().reference!, value: 0.08 } })
     const usage = fact({ id: "F5", key: "k5", metric: "usage", label: "Uso: Abrir a lista", value: 1_000, unit: "medições", denominator: null, verdict: null, reference: { ...fact().reference!, value: 1_000 } })
-    const read = (change: Parameters<typeof findingInput>[0]) => checkReport(reportText({ findings: [findingInput(change)], proposals: [] }), { ...scope, facts: [...scope.facts, better, usage] })
+    const unmeasured = fact({ ...usage, id: "F6", key: "k6", value: null })
+    const read = (change: Parameters<typeof findingInput>[0]) => checkReport(reportText({ findings: [findingInput(change)], proposals: [] }), { ...scope, facts: [...scope.facts, better, usage, unmeasured] })
 
     it.each([
         ["direção invertida", { facts: cite("F1", "down") }, "o fato F1 não mostra que desceu: ele mostra que subiu"],
@@ -72,11 +74,30 @@ describe("leitura dos fatos", () => {
         ["melhora citada só pelo valor", { facts: cite("F4", "value") }, "não sustentam um problema"],
         ["categoria que o fato não mede", { category: "performance" as const }, "nenhum fato citado mede desempenho"],
         ["título contra o fato", { title: "A taxa de erro caiu" }, "afirma uma mudança"],
+        ["fato sem medição pelo valor", { category: "usage" as const, facts: cite("F6", "value") }, "o fato F6 não tem medição"],
+        ["fato sem medição como queda", { category: "usage" as const, facts: [...cite("F1"), ...cite("F6", "down")] }, "o fato F6 não tem medição"],
         ["evidência contrária contra o fato", { counterEvidence: [{ text: "Os erros caíram.", facts: ["F1"] }] }, "evidência contrária"],
     ])("recusa %s", (_name, change, problem) => {
         const result = read(change)
         expect(result.problems.join(" ").toLowerCase()).toContain(problem.toLowerCase())
         expect(result.report?.findings).toEqual([])
+    })
+
+    it("medida entre crases é recusada no título, no impacto e no resumo", () => {
+        for (const change of [{ title: "Falha em `92%` das aberturas" }, { impact: "Afeta `92%` das operações." }, { impact: "Afeta **92**% das operações." }]) {
+            const result = read({ facts: cite("F1", "value"), ...change })
+            expect(result.problems.join(" ")).toContain("92%")
+            expect(result.report?.findings).toEqual([])
+        }
+        const { report, problems } = run({ summary: "Falhas em `92%` das operações." })
+        expect(report?.summary).not.toContain("92")
+        expect(problems.join(" ")).toContain("92%")
+    })
+
+    it("só formatos reconhecidos escapam da conferência", () => {
+        expect(writtenMeasures("`tasks.list.read` da OPE-277 na 1.2.0, em 24/12 às 10h30, pelo p95 e `useItems2`")).toEqual([])
+        expect(writtenMeasures("1.234.567 falhas")).toEqual(["1.234.567"])
+        expect(writtenMeasures("9/10 falharam")).toEqual(["9", "10"])
     })
 
     it("o valor sozinho não afirma mudança", () => {

@@ -5,6 +5,7 @@ import { statsOf } from "@/features/observability/logic/merge"
 import type { CompareDto, ComparisonRowDto, CoverageDto, ObservabilityEnvelope, OperationDto, OperationsDto } from "@/features/observability/types"
 import { DomainError } from "@/lib/api/route"
 import { loggerFor } from "@/lib/logger"
+import { HOUR_MS } from "../constants"
 import { factsFromCompare, factsFromExposure, factsFromOverview, type ViewInput } from "../logic/facts"
 import type { Stability } from "../logic/health"
 import { checkTarget, exposureIn, floorHour, hoursOf, joinCoverage, provesStability, provesZero, referenceOf, spanOf, type Stretch } from "../logic/precheck"
@@ -75,7 +76,7 @@ function rowsBetween(current: readonly OperationDto[], before: readonly Operatio
 interface ExposureRead {
     envelope: ObservabilityEnvelope<OperationsDto>
     coverage: CoverageDto
-    before: { envelope: ObservabilityEnvelope<OperationsDto>; input: ViewInput } | null
+    before: { envelope: ObservabilityEnvelope<OperationsDto>; input: ViewInput; uneven: string | null } | null
     rows: ComparisonRowDto[]
 }
 
@@ -94,9 +95,13 @@ async function readExposure({ scope, window, signal }: CollectInput, delivery: D
     const parts: { stretch: Stretch; coverage: CoverageDto }[] = []
     for (const stretch of stretches) parts.push({ stretch, coverage: stretches.length === 1 ? envelope.coverage : (await read(own, stretch)).coverage })
     const coverage = joinCoverage(parts) ?? envelope.coverage
-    const reference = referenceOf(span, window, delivery.publishedAt as string)
+    // A referência tem o tempo que a entrega ficou no ar, não o do primeiro ao último trecho.
+    const hours = hoursOf(stretches)
+    const reference = referenceOf(hours * HOUR_MS, window, delivery.publishedAt as string)
+    const referenceHours = reference && hoursOf(reference.exposed ? exposureIn(delivery.exposure, reference) : [reference])
+    const uneven = referenceHours === hours ? null : `A entrega ficou ${hours} h no ar e a referência tem ${referenceHours} h: a contagem não mostra se o uso subiu ou desceu.`
     const input = reference?.exposed ? own : { query: "operations" as const, operations }
-    const before = reference ? { envelope: await read(input, reference), input } : null
+    const before = reference ? { envelope: await read(input, reference), input, uneven } : null
     return { envelope, coverage, before, rows: rowsBetween(envelope.data.items, before?.envelope.data.items ?? [], { a: before?.envelope.coverage ?? { state: "unknown", ratio: null }, b: coverage }) }
 }
 
@@ -129,7 +134,7 @@ async function collectDelivery(input: CollectInput, delivery: DeliveryScopeDto) 
             compared,
             { filter: `tasks:${delivery.taskId}`, ownerOf: (operation) => (owned.has(operation) ? delivery.taskId : null), input: { query: "operations", tasks: [delivery.taskId] } },
             coverage,
-            before && { label: before.input.tasks ? "Período anterior" : "Antes da publicação", from: before.envelope.window.from, to: before.envelope.window.to, input: before.input },
+            before && { label: before.input.tasks ? "Período anterior" : "Antes da publicação", from: before.envelope.window.from, to: before.envelope.window.to, coverage: before.envelope.coverage, gaps: before.envelope.gaps, uneven: before.uneven, input: before.input },
         ),
     )
     const first = reads[0]

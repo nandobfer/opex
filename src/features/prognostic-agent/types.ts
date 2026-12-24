@@ -27,6 +27,8 @@ export interface FactReference {
     label: string
     value: number | null
     denominator: number | null
+    /** Dá para dizer se subiu ou desceu? Contagens exigem o mesmo tempo no ar e uma mudança maior que a falta de coleta. */
+    comparable: boolean
     from: string
     to: string
     /** Consulta própria da referência; `null` = a mesma da medição. */
@@ -39,7 +41,8 @@ export interface FactDraft {
     key: string
     metric: FactMetric
     label: string
-    value: number
+    /** `null` = sem medição: a coleta não comprova que foi zero. */
+    value: number | null
     unit: FactUnit
     /** Total sobre o qual o valor foi calculado; `null` quando não se aplica. */
     denominator: number | null
