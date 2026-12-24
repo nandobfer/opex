@@ -133,9 +133,11 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
      que o processo tenha caído logo depois de gravar a resposta. A prova vale só para aquela tentativa: abrir outro turno
       troca a ligação;
     - enquanto a conferência não responde, **nada que a pessoa enviou depois passa à frente**: a mensagem nova não abre
-      turno, fica `pending` na fila (`acceptSteer` com `hold`), e a não respondida (`failed`) que iria com ela volta à fila.
-      Quando a conferência responde, um turno só leva as que faltam, na ordem do envio. Um aviso do sistema abre o turno
-      sozinho nesse intervalo, e o que for enviado durante ele também espera (`hasEarlierWaiting`);
+      turno, fica `pending` na fila (`acceptSteer` com `hold`), e a não respondida (`failed`) que iria com ela volta à fila
+      **antes** de a nova ser gravada (`requeue`): se uma das gravações falha, o envio dá erro sem gravar a nova, e
+      repeti-lo mantém a ordem. Quando a conferência responde, um turno só leva as que faltam, na ordem do envio. Um aviso
+      do sistema abre o turno sozinho nesse intervalo, sem levar **nenhuma** da fila, e o que for enviado durante ele
+      também espera (`hasEarlierWaiting`);
    - no portal, o acesso é relido antes de **cada** prompt desse turno (`beforePrompt`), inclusive o do modelo de fallback,
      que repete o texto das mensagens;
    - o turno não fecha com um envio a caminho.

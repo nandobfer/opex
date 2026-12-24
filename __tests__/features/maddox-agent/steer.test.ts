@@ -166,7 +166,7 @@ const sessions = () => store.sessions as Model
 const messages = () => store.messages as Model
 const steered = () => mocks.steered as InboxCall[]
 const requests = () => mocks.requests as TurnRequest[]
-const send = (sessionId: string, text: string, extra: { fileIds?: string[] } = {}) => sendMaddoxMessage(sessionId, { text, ...extra }, 'local', MADDOX_OWNER_SCOPE)
+const send = (sessionId: string, text: string, extra: { fileIds?: string[]; clientId?: string } = {}) => sendMaddoxMessage(sessionId, { text, ...extra }, 'local', MADDOX_OWNER_SCOPE)
 const steerOf = (id: string) => messages().docs.find((doc) => String(doc._id) === id)?.steer as { state: string; inboxId?: string | null; absorbedBy?: string | null; attempts?: number } | undefined
 const replies = () => messages().docs.filter((doc) => doc.role === 'assistant')
 const idle = (sessionId: string, count = 1) =>
@@ -726,6 +726,61 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(await recoverPendingSteers(later())).toBe(1)
     await idle(sessionId, 2)
     expect(requests()[1]!.text).toBe('esperava\n\nsegunda\n\nterceira')
+  })
+
+  it('aviso que falha antes do aceite não leva as anteriores à que está em conferência, e a ordem da fila não muda', async () => {
+    const sessionId = await uncertain()
+    const { Types } = await import('mongoose')
+    await messages().create({ sessionId: new Types.ObjectId(sessionId), seq: 0, role: 'user', kind: 'message', text: 'parada', files: [], parts: [], modelMessages: '[]', status: 'complete', steer: { turnId: 'w', state: 'failed', origin: 'app', error: 'parado' }, createdAt: new Date(Date.now() - 90_000) })
+    await send(sessionId, 'terceira')
+    mocks.scenario = (async () => ({ outcome: 'failed', message: 'O OpenCode recusou a mensagem' })) satisfies Scenario
+    await queueMaddoxFollowUp(sessionId, { kind: 'notice', text: 'Aviso: deploy concluído' })
+    await idle(sessionId, 2)
+    expect(new Set(requests().slice(1).map((item) => item.text))).toEqual(new Set(['Aviso: deploy concluído']))
+    const opened = requests().length
+    mocks.offline = false
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 3)
+    expect(requests().slice(opened).map((item) => item.text)).toEqual(['parada\n\nesperava\n\nterceira'])
+  })
+
+  it.each(['reativar a não respondida', 'gravar a mensagem nova'])('falha ao %s: o envio não é aceito pela metade, e repeti-lo com a mesma chave mantém a ordem', async (step) => {
+    const sessionId = await uncertain((id) => send(id, 'segunda'))
+    await messages().updateOne({ text: 'segunda' }, { $set: { 'steer.state': 'failed', 'steer.error': 'parado' } })
+    const model = messages()
+    const updateOne = model.updateOne
+    const spy = step.startsWith('reativar')
+      ? vi.spyOn(model, 'updateOne').mockImplementation(async (filter, update) => {
+          if (filter['steer.state'] === 'failed' || (update.$set as Doc)?.['steer.state'] === 'pending') throw new Error('banco caiu')
+          return updateOne(filter, update)
+        })
+      : vi.spyOn(model, 'create').mockRejectedValueOnce(new Error('banco caiu'))
+    await expect(send(sessionId, 'terceira', { clientId: 'envio-1' })).rejects.toThrow('banco caiu')
+    spy.mockRestore()
+    expect(model.docs.some((doc) => doc.text === 'terceira')).toBe(false)
+    await send(sessionId, 'terceira', { clientId: 'envio-1' })
+    mocks.offline = false
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 2)
+    expect(requests()[1]!.text).toBe('esperava\n\nsegunda\n\nterceira')
+  })
+
+  it('enviada durante o turno de um aviso, com a conferência pendente: a não respondida também volta à fila com ela', async () => {
+    const sessionId = await uncertain((id) => send(id, 'segunda'))
+    await messages().updateOne({ text: 'segunda' }, { $set: { 'steer.state': 'failed', 'steer.error': 'parado' } })
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      await send(sessionId, 'terceira')
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await queueMaddoxFollowUp(sessionId, { kind: 'notice', text: 'Aviso: deploy concluído' })
+    await idle(sessionId, 2)
+    mocks.offline = false
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 3)
+    expect(requests()[2]!.text).toBe('esperava\n\nsegunda\n\nterceira')
   })
 
   it('a execução que terminou era outra: a mensagem não chegou e é respondida no turno seguinte', async () => {

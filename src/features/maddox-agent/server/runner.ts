@@ -10,7 +10,7 @@ import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, markT
 import { claimOpexFiles, readOpexFileBytes, type OpexFileDoc } from "@/features/opex-agent/server/files"
 import { OWNER_SCOPE, sessionScopeOf, withAgent, type OpexServerScope } from "@/features/opex-agent/server/scope"
 import { loadSession, loadSessionRaw, opexDb, publishSessionUpdated, toMessageDto } from "@/features/opex-agent/server/sessions"
-import { acceptSteer, confirmAnsweredSteers, confirmReservedSteers, findSentMessage, hasEarlierWaiting, isPermanentOpeningError, isTransientOpeningFailure, loadAnsweredPrompts, loadWaitingSteers, markSteersFailed, requeueFailedSteers, reserveSteers, setSteersInbox, settleDeliveredSteers, settleReservedSteers, type ChatMessageInput, type SteerDoc, type SteerOpening } from "@/features/opex-agent/server/steer"
+import { acceptSteer, confirmAnsweredSteers, confirmReservedSteers, findSentMessage, hasEarlierWaiting, isPermanentOpeningError, isTransientOpeningFailure, loadAnsweredPrompts, loadWaitingSteers, markSteersFailed, reserveSteers, setSteersInbox, settleDeliveredSteers, settleReservedSteers, type ChatMessageInput, type SteerDoc, type SteerOpening } from "@/features/opex-agent/server/steer"
 import { refreshSessionTitleWith } from "@/features/opex-agent/server/titler"
 import { redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
 import type { OpexTool } from "@/features/opex-agent/server/tools/define"
@@ -208,7 +208,8 @@ async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, scope:
             const { answered, unsure } = await answeredSteers(claimed, pending)
             await confirmAnsweredSteers(answered)
             uncertain = pending.find((doc) => unsure.includes(doc))
-            waiting = (uncertain ? pending.slice(0, pending.indexOf(uncertain)) : pending).filter((doc) => !answered.includes(doc))
+            // Nem as anteriores à incerta: se o turno falhasse antes do aceite, elas voltariam à fila depois dela.
+            waiting = uncertain ? [] : pending.filter((doc) => !answered.includes(doc))
             if (!uncertain || followUp.kind !== "message") files = await claimOpexFiles(sessionId, userId, followUp.fileIds ?? [], settings.files)
         } catch (error) {
             await unclaim()
@@ -216,10 +217,7 @@ async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, scope:
         }
         if (uncertain && followUp.kind === "message") {
             await unclaim()
-            const held = await acceptSteer(sessionId, { text: followUp.text, fileIds: followUp.fileIds, clientId }, settings.files, { hold: true, turnId: uncertain.steer.absorbedBy ?? uncertain.steer.turnId })
-            await requeueFailedSteers(pending)
-            await publishSessionUpdated(sessionId)
-            return held
+            return acceptSteer(sessionId, { text: followUp.text, fileIds: followUp.fileIds, clientId }, settings.files, { hold: true, turnId: uncertain.steer.absorbedBy ?? uncertain.steer.turnId, requeue: pending })
         }
         const assistantId = new Types.ObjectId()
         const controller = new AbortController()
@@ -324,8 +322,10 @@ export async function sendMaddoxMessage(sessionId: string, input: ChatMessageInp
         if (sent) return sent
         if (isTurnActive(sessionId)) {
             if (chatScope.kind === "client") await assertClientMaddoxEnabled(chatScope.actor)
+            const { files } = (await loadMaddoxSettings()).settings
             // Turno de um aviso, aberto com mensagens anteriores ainda à espera: esta fica atrás delas.
-            return acceptSteer(sessionId, input, (await loadMaddoxSettings()).settings.files, { hold: await hasEarlierWaiting(sessionId) })
+            if (await hasEarlierWaiting(sessionId)) return acceptSteer(sessionId, input, files, { hold: true, requeue: await loadWaitingSteers(sessionId, { failed: true }) })
+            return acceptSteer(sessionId, input, files)
         }
         return startTurnLocked(sessionId, { kind: "message", text: input.text, fileIds: input.fileIds ?? [] }, chatScope, input.clientId)
     })
