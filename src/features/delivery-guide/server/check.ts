@@ -46,13 +46,18 @@ export interface CheckedItem {
     unconfirmed: string[]
 }
 
-/** Palavras que pedem um verbo em seguida: depois delas, "salvar alterações" é a ação, não o nome de um controle. */
-const VERB_LEAD = String.raw`(?<!\p{L})(?:(?<!(?:vá|ir|vai|volte|voltar|navegue|navegar|role|rolar|passe|passar|mude|mudar|troque|trocar|alterne|alternar|olhe|olhar) )(?:para|ao)|sem|(?:antes|depois|em vez|a fim) de|após|deve[m]?|pode[m]?|poder|vai|vão|consegu(?:e|em|ir)|permit(?:e|em|ir)|precisa[m]?|tente|tentar)(?: (?:não|só|também))?`
-const RUNNING_TEXT = new RegExp(
-    // A segunda forma cobre a ação ligada a outra: "para validar e salvar alterações".
-    String.raw`${VERB_LEAD} (?:\p{L}+[aei]r(?: [^.,;:!?\n]{0,60})? (?:e|ou) )?$`,
-    "iu",
-)
+/** O que pode vir entre a palavra que pede um verbo e a expressão: "não", ou outra ação ligada a ela ("validar e "). */
+const ACTION_TAIL = String.raw`(?: (?:não|só|também))? (?:\p{L}+[aei]r(?: [^.,;:!?\n]{0,60})? (?:e|ou) )?$`
+
+/** Palavras que sempre pedem um verbo: depois delas, "salvar alterações" é a ação, não o nome de um controle. */
+const VERB_LEAD = new RegExp(String.raw`(?<!\p{L})(?:sem|(?:antes|depois|em vez|a fim) de|após|deve[m]?|pode[m]?|poder|vai|vão|consegu(?:e|em|ir)|permit(?:e|em|ir)|precisa[m]?|tente|tentar)${ACTION_TAIL}`, "iu")
+
+/** "para" e "ao" também indicam direção ("vá direto para..."): só valem como finalidade abrindo a frase ou depois do uso de um controle confirmado. */
+const PURPOSE_OPENING = new RegExp(String.raw`(?:^|\n|[.!?]\s+)(?:para|ao)${ACTION_TAIL}`, "iu")
+const USE_CONTROL = String.raw`(?<!\p{L})(?:[Cc]li(?:que|car|cando)|[Tt]o(?:que|car)|[Aa]pert(?:e|ar)|[Pp]ression(?:e|ar)|[Aa]cion(?:e|ar)|[Uu]s(?:e|ar)|[Ee]scolh(?:a|er)|[Ss]elecion(?:e|ar)|[Mm]ar(?:que|car))(?: (?:em|n?[oa]))?(?: (?:botão|aba|menu|opção|campo|link|ícone))? ["'“‘«]?`
+
+/** Retomada do controle depois do nome: "e clique nele", "acione-o", "use esse botão". */
+const CONTROL_REFERENCE = /(?<!\p{L})(?:nel[ea]s?|(?:sobre|em) el[ea]s?|n?es[st][ea]s? (?:bot(?:ão|ões)|abas?|menus?|op(?:ção|ções)|campos?|links?|ícones?))(?!\p{L})|\p{L}-[ln]?[oa]s?(?!\p{L})/iu
 
 function wholeWord(name: string, flags: string): RegExp {
     return new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, flags)
@@ -60,17 +65,22 @@ function wholeWord(name: string, flags: string): RegExp {
 
 /**
  * O texto cita `name` como controle da tela? Na dúvida, sim: não há lista de verbos que cubra todo jeito de mandar usar um
- * controle, e publicar um botão que não existe é pior do que omitir a mudança. Só não conta a expressão em minúsculas numa
- * posição que pede um verbo ("Clique em Aplicar para salvar alterações").
+ * controle, e publicar um botão que não existe é pior do que omitir a mudança. Só não conta a expressão em minúsculas que é
+ * claramente a ação ("Clique em Aplicar para salvar alterações", com Aplicar em `confirmed`) e que o passo não retoma.
  */
-function citesControl(text: string, name: string): boolean {
+function citesControl(text: string, name: string, confirmed: readonly string[]): boolean {
     const single = controlNeedle(name) === null
     const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
+    const controls = confirmed.map((control) => control.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+    // Entre o controle e "para" cabe só onde ele fica ("Aplicar no rodapé para..."); outra ação ali muda o sentido do "para".
+    const purpose = controls ? new RegExp(String.raw`${USE_CONTROL}(?:${controls})["'”’»]?(?: (?:em|n[oa]s?|d[oa]s?) (?:(?! (?:e|ou) )[^.,;:!?\n]){1,40})? (?:[Pp]ara|[Aa]o)${ACTION_TAIL}`, "u") : null
     for (const match of text.matchAll(wholeWord(label, single ? "gu" : "giu"))) {
         const before = text.slice(0, match.index)
         // Uma letra só no começo da frase pode ser o artigo "A".
         if (single && /\p{L}/u.test(label) && /(?:^|[.!?:]\s+|\n)$/.test(before)) continue
-        if (/\p{Lu}/u.test(match[0]) || !RUNNING_TEXT.test(before)) return true
+        const action = VERB_LEAD.test(before) || PURPOSE_OPENING.test(before) || purpose?.test(before)
+        const rest = text.slice(match.index + match[0].length).split("\n", 1)[0]!
+        if (/\p{Lu}/u.test(match[0]) || !action || CONTROL_REFERENCE.test(rest)) return true
     }
     return false
 }
@@ -89,6 +99,7 @@ export function rejectedStillCited(item: Pick<RawGuideItem, "where" | "requireme
         return citesControl(
             longer.reduce((rest, control) => rest.replace(wholeWord(control, "giu"), "…"), text),
             name,
+            [...confirmed, "…"],
         )
     })
 }

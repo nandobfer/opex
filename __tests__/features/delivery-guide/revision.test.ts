@@ -220,10 +220,21 @@ describe('nome recusado ainda citado na correção', () => {
     ['Procure por salvar alterações e toque nele'],
     ['Role até salvar alterações'],
     ['Vá para salvar alterações'],
+    ['Vá direto para salvar alterações no rodapé'],
+    ['Siga até o fim e desça para salvar alterações'],
+    ['Vá direto ao salvar alterações'],
+    ['Clique em Aplicar e vá direto para salvar alterações'],
+    ['Clique em Aplicar, desça para salvar alterações'],
+    ['Clique em Aplicar no topo e vá direto para salvar alterações'],
+    ['Saia de Aplicar para salvar alterações'],
+    ['Clique em Cancelar para salvar alterações'],
+    ['Clique em Aplicar para salvar alterações no rodapé e clique nele'],
+    ['Para salvar alterações no rodapé, desça e acione-o'],
+    ['Você pode salvar alterações no rodapé: use esse botão'],
     ['No rodapé, salvar alterações fica à direita'],
     ['Abra a lista para ver os itens. Localize salvar alterações'],
     ['Clique em Aplicar para “salvar alterações”'],
-    ['Abra o rodapé para Salvar alterações'],
+    ['Clique em Aplicar para Salvar alterações'],
   ])('cita o controle: %s', (step) => expect(cited(step)).toBe(true))
 
   it.each([
@@ -232,6 +243,8 @@ describe('nome recusado ainda citado na correção', () => {
     ['Mude o nome e clique em Aplicar: isso deve salvar alterações feitas na tela'],
     ['Tente sair sem salvar alterações'],
     ['Para salvar alterações, clique em Aplicar'],
+    ['Clique em “Aplicar” no rodapé da tela para salvar alterações'],
+    ['Clique em Aplicar para salvar alterações nesta tela'],
     ['Clique em Aplicar para validar os campos e salvar alterações'],
     ['Feche a tela antes de salvar alterações'],
     ['Ao salvar alterações, a lista atualiza'],
@@ -242,6 +255,7 @@ describe('nome recusado ainda citado na correção', () => {
     const controls = ['Salvar alterações do pedido']
     expect(cited('Clique em Salvar alterações do pedido', 'Salvar alterações', controls)).toBe(false)
     expect(cited('Clique em Salvar alterações do pedido e em Salvar alterações', 'Salvar alterações', controls)).toBe(true)
+    expect(cited('Clique em Salvar alterações do pedido para salvar alterações', 'Salvar alterações', controls)).toBe(false)
     // Confirmar um nome mais curto não libera o recusado.
     expect(cited('Clique em Salvar alterações', 'Salvar alterações', ['Salvar'])).toBe(true)
   })
