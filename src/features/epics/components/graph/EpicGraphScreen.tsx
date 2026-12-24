@@ -15,11 +15,13 @@ import { useIsMobile } from "@/hooks/useMediaQuery"
 import { usePersistentState } from "@/hooks/usePersistentState"
 import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { ATTENTION_TABS, type AttentionItem } from "../../execution/attention"
 import { contextActions, type ActionContext } from "../../graph/actions"
 import { collapseFinished, collapsibleKeys } from "../../graph/collapse"
 import { connectionProblem, disconnectOperation } from "../../graph/draft"
 import { focusOf } from "../../graph/focus"
 import type { Point } from "../../graph/layout"
+import type { EpicPanelTab } from "../../graph/node-kinds"
 import { planEpic } from "../../graph/planning"
 import { isEditableLink } from "../../graph/relations"
 import type { EpicGraphDto, GraphNodeDto } from "../../graph/types"
@@ -174,13 +176,18 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
         if (view.collapseDone && keys.some((key) => !scene.layout.has(key))) onView({ collapseDone: false })
         camera.show(keys)
     }
-    const goTo = (node: GraphNodeDto) => {
-        select(node)
+    const goTo = (node: GraphNodeDto, tab?: EpicPanelTab) => {
+        select(node, tab)
         if (!listing) show([node.key])
     }
     const navigate = (key: string) => {
         const node = nodes.find((item) => item.key === key)
         if (node) goTo(node)
+    }
+    /** A pendência abre na aba em que se resolve, e não na última usada. */
+    const goToAttention = (item: AttentionItem) => {
+        const node = nodes.find((entry) => entry.key === item.key)
+        if (node) goTo(node, ATTENTION_TABS[item.kind])
     }
     const isPicking = picking !== null
     const selectKey = useCallback(
@@ -273,7 +280,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                     }}
                                     onAttention={(item) => {
                                         stopPicking()
-                                        navigate(item.key)
+                                        goToAttention(item)
                                     }}
                                     onDialog={setDialog}
                                     onPick={beginPicking}
@@ -345,6 +352,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                             editing={draft.editing && !readOnly}
                                             readOnly={readOnly}
                                             execution={selectedExecution}
+                                            attention={readOnly ? null : (attention.items.find((item) => item.key === selected.key) ?? null)}
                                             onTab={setTab}
                                             onAction={runAction}
                                             onMenu={openMenu}
@@ -364,6 +372,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                             criticalShown={view.criticalPath}
                                             onCritical={() => onView({ criticalPath: !view.criticalPath })}
                                             onNavigate={navigate}
+                                            onAttention={goToAttention}
                                             onClose={() => setNextOpen(false)}
                                         />
                                     )}

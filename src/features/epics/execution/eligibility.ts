@@ -82,7 +82,8 @@ export function ineligibleReason(input: EligibilityInput): IneligibleReason | nu
     if (input.concluded || input.delivered) return "finished"
     if (input.hasWorkbench) return "workbench"
     if (input.lastDispatch === "failed") return "failed"
-    if (input.inQueue) return "queued"
+    // Na fila de uma central que não abre mesa: o que falta é a central.
+    if (input.inQueue) return input.centralProblem ?? "queued"
     if (input.blocked) return "blocked"
     if (input.lastDispatch === "withdrawn") return "withdrawn"
     return input.centralProblem

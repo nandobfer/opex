@@ -9,6 +9,8 @@ const LABELS: Record<NonNullable<QueueItemDto["hold"]>["reason"], string> = {
     epic_limit: "Limite do épico",
     retry: "Nova tentativa",
     attempts: "Mesa não abriu",
+    finished: "Já terminada",
+    old_cycle: "Ciclo anterior",
 }
 
 /** Tarefa que o épico pôs na fila e está segurando: sem posição, porque não disputa vaga (OPE-274). */

@@ -25,6 +25,7 @@ export interface NextDeliveriesProps {
     criticalShown: boolean
     onCritical: () => void
     onNavigate: (key: string) => void
+    onAttention: (item: AttentionItem) => void
     onClose: () => void
 }
 
@@ -74,7 +75,7 @@ function Entries({ items, ordered = false, tone, onNavigate }: { items: readonly
     )
 }
 
-function Body({ nodes, execution, planning, waves, attention, criticalShown, onCritical, onNavigate }: Omit<NextDeliveriesProps, "onClose">) {
+function Body({ nodes, execution, planning, waves, attention, criticalShown, onCritical, onNavigate, onAttention }: Omit<NextDeliveriesProps, "onClose">) {
     if (!execution) return <PanelSkeleton />
     const byKey = new Map(nodes.map((node) => [node.key, node]))
     const situation = new Map(execution.tasks.map((task) => [task.taskId, task]))
@@ -92,7 +93,7 @@ function Body({ nodes, execution, planning, waves, attention, criticalShown, onC
         <div className="space-y-5">
             {attention.length > 0 && (
                 <Section title={`Precisa de mim (${attention.length})`}>
-                    <Entries tone="warning" onNavigate={onNavigate} items={attention.map((item) => ({ key: item.key, id: `${item.key}:${item.kind}`, label: item.label, title: ATTENTION_LABELS[item.kind], detail: item.detail }))} />
+                    <Entries tone="warning" onNavigate={(key) => attention.filter((item) => item.key === key).slice(0, 1).forEach(onAttention)} items={attention.map((item) => ({ key: item.key, id: `${item.key}:${item.kind}`, label: item.label, title: ATTENTION_LABELS[item.kind], detail: item.detail }))} />
                 </Section>
             )}
             <Section title="Podem começar agora">{ready.length ? <Entries ordered items={ready} onNavigate={onNavigate} /> : <p className="text-sm text-muted-foreground">Nenhuma entrega disponível agora.</p>}</Section>

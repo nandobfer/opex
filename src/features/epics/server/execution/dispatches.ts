@@ -8,7 +8,9 @@ import { publishAppEvent } from "@/lib/pusher/channels"
 import { NOT_OCCUPYING_STAGES } from "@/features/agentic/constants"
 import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import { DISPATCH_MAX_ATTEMPTS, DISPATCH_RETRY_MS, EPIC_EXECUTION_ERROR, EPIC_EXECUTION_UPDATED_EVENT, HOLD_REASONS, type EpicExecutionChange, type HoldReason } from "../../execution/constants"
-import { countsTowardLimit, executionOf } from "../../execution/eligibility"
+import { countsTowardLimit, currentCycle, executionOf } from "../../execution/eligibility"
+import { taskKey } from "../../keys"
+import { loadNodeStates } from "../states"
 import { recordExecutionMetric } from "./telemetry"
 
 /**
@@ -47,6 +49,7 @@ export async function holdsFor(taskIds: readonly string[], now = new Date()): Pr
     const byTask = new Map(dispatches.map((dispatch) => [dispatch.taskId, dispatch]))
     const epicIds = [...new Set(dispatches.map((dispatch) => dispatch.epicId))]
     const epics = new Map((await Epic.find({ taskId: { $in: epicIds } }).lean()).map((epic) => [epic.taskId, epic as IEpic]))
+    const states = await loadNodeStates(dispatches.map((dispatch) => taskKey(dispatch.taskId)))
     const free = new Map<string, number>()
     const freeIn = async (epicId: string, maxParallel: number | null) => {
         if (maxParallel === null) return Number.POSITIVE_INFINITY
@@ -58,8 +61,13 @@ export async function holdsFor(taskIds: readonly string[], now = new Date()): Pr
         if (!dispatch) continue
         const epic = epics.get(dispatch.epicId)
         const execution = epic ? executionOf(epic) : null
-        if (dispatch.status === "failed") holds.set(taskId, "attempts")
+        const state = states.get(taskKey(taskId))
+        // Entregue ou encerrada enquanto esperava (PR mesclado fora da mesa): não há mais o que abrir.
+        if (state && (state.concluded || state.cancelled || state.proof.delivered || state.task?.archived)) holds.set(taskId, "finished")
+        else if (dispatch.status === "failed") holds.set(taskId, "attempts")
         else if (epic?.status !== "active") holds.set(taskId, "epic_paused")
+        // Sobrou de antes do encerramento do épico: a reconciliação devolve o card.
+        else if (dispatch.cycle !== currentCycle(epic).number) holds.set(taskId, "old_cycle")
         else if (dispatch.nextAttemptAt && new Date(dispatch.nextAttemptAt) > now) holds.set(taskId, "retry")
         // A seleção é uma escolha do dono: só a automação para na pausa e no limite do épico.
         else if (dispatch.origin === "selection") continue
@@ -113,7 +121,7 @@ export async function recordStartFailure(taskId: string, now = new Date()): Prom
     )
     if (exhausted) {
         const epic = await Epic.findOne({ taskId: dispatch.epicId }).lean()
-        if (epic) await recordExecutionMetric({ mode: executionOf(epic as IEpic).mode, event: "failed", reason: "start_failed" })
+        if (epic) await recordExecutionMetric({ mode: executionOf(epic as IEpic).mode, event: "failed", reason: "start_failed", durationMs: now.getTime() - new Date(dispatch.createdAt).getTime() })
     }
     await publishExecution(dispatch.epicId, exhausted ? "failed" : "dispatched")
 }

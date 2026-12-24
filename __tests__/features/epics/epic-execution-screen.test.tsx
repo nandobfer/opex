@@ -157,6 +157,15 @@ describe('barra de execução', () => {
     expect((await screen.findByRole('complementary')).textContent).toContain('Revisar textos')
     expect(within(bar).getByText('1/1')).toBeTruthy()
   })
+
+  it('"Precisa de mim" abre a aba em que a pendência se resolve, mesmo com outra aba em uso', async () => {
+    const { bar } = await mount()
+    fireEvent.click(card(A))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Dependências' }))
+    click(bar, 'Próximo item que precisa de mim')
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Desenvolvimento' }).getAttribute('aria-selected')).toBe('true'))
+    expect(screen.getByRole('complementary').textContent).toContain('Revisar textos')
+  })
 })
 
 describe('iniciar disponíveis', () => {

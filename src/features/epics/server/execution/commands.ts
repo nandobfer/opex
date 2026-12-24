@@ -31,8 +31,8 @@ const describe = (execution: Pick<IEpicExecution, "mode" | "maxParallel" | "flow
     fluxoDasTarefas: execution.flow ? TASK_AGENTIC_FLOW_LABELS[execution.flow] : EPIC_FLOW_INHERIT_LABEL,
 })
 
-async function announce(epicId: string, kind: EpicExecutionChange, execution: IEpicExecution): Promise<void> {
-    await recordExecutionMetric({ mode: execution.mode, event: kind })
+async function announce(epicId: string, kind: EpicExecutionChange, execution: IEpicExecution, durationMs?: number): Promise<void> {
+    await recordExecutionMetric({ mode: execution.mode, event: kind, durationMs })
     await publishExecution(epicId, kind)
     await publishEpicUpdated(epicId, "updated")
 }
@@ -90,13 +90,13 @@ export async function pauseEpicExecution(epicId: string, reason: string | null, 
 }
 
 export async function resumeEpicExecution(epicId: string, actorId: string, source: EpicCommandSource = "tela"): Promise<EpicExecutionDto> {
-    const { root, after } = await transition(epicId, (current) => {
+    const { root, before, after } = await transition(epicId, (current) => {
         if (current.state !== "paused") throw new DomainError(409, "A execução não está pausada", EPIC_EXECUTION_ERROR.notRunning)
         if (current.mode !== "automatic") throw new DomainError(409, "O épico não está no modo Automático: troque o modo antes de retomar", EPIC_EXECUTION_ERROR.notAutomatic)
         return { ...current, state: "running", runId: current.runId ?? randomUUID(), by: actorId, at: new Date(), reason: null }
     })
     await audit(root, actorId, source, { execucao: "pausada" }, { execucao: "retomada" })
-    await announce(epicId, "resumed", after)
+    await announce(epicId, "resumed", after, before.at ? Date.now() - new Date(before.at).getTime() : 0)
     const queued = await EpicDispatch.find({ epicId, status: "queued" }).select({ taskId: 1 }).lean()
     // Os cards que ficaram na fila voltam a disputar vaga já.
     wakeQueues(queued.map((dispatch) => dispatch.taskId))

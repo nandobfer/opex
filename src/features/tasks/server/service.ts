@@ -678,7 +678,7 @@ export async function setTaskClient(id: string, clientId: string | null, actorId
 }
 
 /** Mover a tarefa de coluna (e, opcionalmente, posição). */
-export async function moveTask(id: string, input: MoveTaskInput, actorId: string, options: { publish?: boolean; origin?: "opex" | "github"; epic?: boolean } = {}): Promise<TaskDto | null> {
+export async function moveTask(id: string, input: MoveTaskInput, actorId: string, options: { publish?: boolean; origin?: "opex" | "github"; epic?: boolean; /** `false` = a mudança de coluna não vai para a issue. */ syncIssue?: boolean } = {}): Promise<TaskDto | null> {
     assertTaskId(id)
     await dbConnect()
     const task = await DevTask.findById(id).lean()
@@ -702,7 +702,7 @@ export async function moveTask(id: string, input: MoveTaskInput, actorId: string
     })
     if (options.publish !== false) await publishTasksUpdated([id])
     if (options.publish !== false && input.targetColumn !== task.columnId) notifyAgenticQueue([id])
-    if (options.origin !== "github" && input.targetColumn !== task.columnId) await syncGithubIssue(id)
+    if (options.origin !== "github" && options.syncIssue !== false && input.targetColumn !== task.columnId) await syncGithubIssue(id)
     const updated = await DevTask.findById(id).lean()
     const project = updated ? await Project.findById(updated.projectId).lean() : null
     return updated ? toTaskDto(updated, project) : null

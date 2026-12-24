@@ -4,6 +4,7 @@ import { COLUMN_ICON_KEYS } from "@/features/tasks/board"
 import { listTasks } from "@/features/tasks/server/service"
 import { EPIC_MAX_CHILDREN, TASK_MAX_BLOCKERS } from "@/features/epics/constants"
 import { blockedAfterConversion, blockerNode, candidateKey, candidateNode, conversionPlan, CONVERSION_ORIGIN_LABELS, suggestColumnName } from "@/features/epics/conversion"
+import { ATTENTION_LABELS, attentionItems } from "@/features/epics/execution/attention"
 import { EPIC_EXECUTION_MODES, HOLD_REASONS, MAX_PARALLEL_MAX, MAX_PARALLEL_MIN, PAUSE_REASON_MAX } from "@/features/epics/execution/constants"
 import { CENTRAL_PROBLEMS, INELIGIBLE_LABELS } from "@/features/epics/execution/eligibility"
 import { updateEpicExecutionSchema } from "@/features/epics/execution/schemas"
@@ -15,6 +16,7 @@ import { previewConversion } from "@/features/epics/server/conversion-preview"
 import { getTaskDependencies, taskIdsByIssue } from "@/features/epics/server/dependencies"
 import { configureEpicExecution, pauseEpicExecution, resumeEpicExecution, startEpicExecution, startEpicTasks } from "@/features/epics/server/execution/commands"
 import { getEpicExecution } from "@/features/epics/server/execution/view"
+import { getEpicGraph } from "@/features/epics/server/graph-view"
 import { importEpicIssues } from "@/features/epics/server/import"
 import { resumeOperation, startOperation } from "@/features/epics/server/operations"
 import { archiveEpic, concludeEpic, getEpic, listEpics, reopenEpic, updateEpic } from "@/features/epics/server/service"
@@ -116,8 +118,11 @@ async function linkResult(epicId: string, result: Awaited<ReturnType<typeof link
 
 async function executionResult(epicId: string, run: (epicId: string) => Promise<EpicExecutionDto>) {
     const execution = await run(epicId)
-    const { code, status, progress, children } = await getEpic(epicId)
-    const codes = new Map(children.map((child) => [child.task.id, child.task.code]))
+    const { epic, nodes, divergences } = await getEpicGraph(epicId)
+    const { code, status, progress } = epic
+    const codes = new Map(nodes.flatMap((node) => (node.task ? [[node.task.id, node.task.code] as const] : [])))
+    // A mesma lista "Precisa de mim" da tela.
+    const attention = attentionItems({ nodes, tasks: execution.tasks, divergences: divergences.length })
     return {
         epic: code,
         status,
@@ -130,6 +135,7 @@ async function executionResult(epicId: string, run: (epicId: string) => Promise<
         queued: execution.queued,
         next: execution.eligible.map((id) => codes.get(id) ?? id),
         waiting: execution.tasks.flatMap((task) => (task.ineligible && task.ineligible !== "finished" && task.ineligible !== "not_counted" ? [{ task: codes.get(task.taskId) ?? task.taskId, why: task.dispatch?.hold ? HOLD_REASONS[task.dispatch.hold] : INELIGIBLE_LABELS[task.ineligible] }] : [])),
+        needsOwner: attention.map((item) => ({ task: item.label, kind: item.kind, what: ATTENTION_LABELS[item.kind], detail: item.detail, action: item.action.label, ...(item.action.href ? { link: item.action.href } : {}) })),
         progress,
     }
 }
@@ -278,7 +284,7 @@ const readTools = [
         group: "epics",
         label: "Execução do épico",
         risk: "read",
-        description: "Como o épico está sendo conduzido: modo, limite em paralelo, estado (não iniciada, em execução, pausada), quantas tarefas estão executando, a ordem recomendada das próximas e por que cada uma das outras não pode começar.",
+        description: "Como o épico está sendo conduzido: modo, limite em paralelo, estado (não iniciada, em execução, pausada), quantas tarefas estão executando, a ordem recomendada das próximas, por que cada uma das outras não pode começar e, em needsOwner, o que espera uma ação do dono (plano, pergunta, prévia, PR, falha...) com o link.",
         input: z.object({ epic: epicRef }),
         execute: async ({ epic }) => executionResult(await epicIdOf(epic), getEpicExecution),
     }),

@@ -3,13 +3,15 @@ import { dbConnect } from "@/lib/db"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, type IEpic, type IEpicExecution } from "@/lib/db/models/Epic"
 import { EpicDispatch, type EpicDispatchOrigin } from "@/lib/db/models/EpicExecution"
+import { Project } from "@/lib/db/models/Project"
 import { logger } from "@/lib/logger"
+import { getBoard } from "@/features/tasks/server/columns"
 import { moveTask } from "@/features/tasks/server/service"
-import type { DispatchEndReason, EpicExecutionChange } from "../../execution/constants"
+import type { DispatchEndReason, EpicExecutionChange, ObservedHold } from "../../execution/constants"
 import { currentCycle, executionOf, freeSlots } from "../../execution/eligibility"
 import { publishEpicUpdated } from "../events"
 import { withLinksLock } from "../lock"
-import { publishExecution, type LeanDispatch } from "./dispatches"
+import { holdsFor, publishExecution, type LeanDispatch } from "./dispatches"
 import { isComplete, loadExecutionSnapshot, type ChildSnapshot, type ExecutionSnapshot } from "./snapshot"
 import { recordExecutionMetric } from "./telemetry"
 
@@ -28,6 +30,7 @@ interface Decisions {
     /** Encaminhamentos a cancelar, com o card de volta à coluna de origem. */
     giveBack: { dispatch: LeanDispatch; reason: DispatchEndReason }[]
     changes: Set<EpicExecutionChange>
+    metrics: Omit<Parameters<typeof recordExecutionMetric>[0], "mode">[]
     execution: IEpicExecution
     /** Cards já na fila que podem ter sido soltos. */
     wake: string[]
@@ -45,7 +48,8 @@ export async function createDispatch(snapshot: Pick<ExecutionSnapshot, "epic" | 
             origin,
             status: "queued",
             queueColumn: item.central.queueColumn!,
-            fromColumn: item.task.columnId === item.central.queueColumn ? null : item.task.columnId,
+            // O card da tentativa anterior continua na fila: a origem é a de lá.
+            fromColumn: item.task.columnId === item.central.queueColumn ? (item.dispatch?.fromColumn ?? null) : item.task.columnId,
             placedAt: null,
             placingUntil: null,
             attempts: 0,
@@ -63,19 +67,24 @@ export async function createDispatch(snapshot: Pick<ExecutionSnapshot, "epic" | 
     }
 }
 
+const ageOf = (dispatch: LeanDispatch) => Date.now() - new Date(dispatch.createdAt).getTime()
+
 /** Acerta os encaminhamentos abertos com a mesa, a coluna e a filiação atuais. */
 async function settleOpen(snapshot: ExecutionSnapshot, decisions: Decisions): Promise<void> {
     const byId = new Map(snapshot.items.map((item) => [item.id, item]))
     const now = new Date()
+    const closed = snapshot.epic.status !== "active"
+    const cycle = currentCycle(snapshot.epic).number
     for (const dispatch of snapshot.open) {
         const item = byId.get(dispatch.taskId)
         const finish = (set: Record<string, unknown>) => EpicDispatch.updateOne({ _id: dispatch._id, status: dispatch.status }, { $set: { ...set, endedAt: now } })
         if (item?.workbench) {
             await finish({ status: "started", workbenchId: item.workbench.id, reason: "opened" })
             decisions.changes.add("opened")
+            decisions.metrics.push({ event: "opened", reason: "opened", durationMs: ageOf(dispatch) })
             continue
         }
-        const reason: DispatchEndReason | null = snapshot.epic.status !== "active" ? "epic_closed" : !item ? "left_epic" : !item.node.counted || item.node.concluded || item.node.delivered ? "finished" : null
+        const reason: DispatchEndReason | null = closed || dispatch.cycle !== cycle ? "epic_closed" : !item ? "left_epic" : !item.node.counted || item.node.concluded || item.node.delivered ? "finished" : null
         if (reason) {
             decisions.giveBack.push({ dispatch, reason })
             continue
@@ -85,6 +94,7 @@ async function settleOpen(snapshot: ExecutionSnapshot, decisions: Decisions): Pr
             // O card saiu da fila sem abrir mesa: foi o dono, e a automação não o recoloca.
             await finish({ status: "withdrawn", reason: "withdrawn_by_owner" })
             decisions.changes.add("withdrawn")
+            decisions.metrics.push({ event: "withdrawn", reason: "withdrawn_by_owner", durationMs: ageOf(dispatch) })
             continue
         }
         if (dispatch.status !== "queued") continue
@@ -110,6 +120,7 @@ async function advance(snapshot: ExecutionSnapshot, decisions: Decisions): Promi
         if (isComplete(snapshot)) {
             await save({ state: "idle", runId: null, at: new Date(), reason: "Todas as entregas terminaram" })
             decisions.changes.add("completed")
+            decisions.metrics.push({ event: "completed", durationMs: execution.at ? Date.now() - new Date(execution.at).getTime() : 0 })
             return
         }
         const free = freeSlots({ maxParallel: execution.maxParallel, running: snapshot.running, queued: snapshot.queued })
@@ -118,6 +129,7 @@ async function advance(snapshot: ExecutionSnapshot, decisions: Decisions): Promi
             if (!dispatch) continue
             decisions.place.push(dispatch)
             decisions.changes.add("dispatched")
+            decisions.metrics.push({ event: "dispatched" })
         }
         return
     }
@@ -127,7 +139,35 @@ async function advance(snapshot: ExecutionSnapshot, decisions: Decisions): Promi
     if (known && !fresh.length && snapshot.eligible.length === known.size) return
     await save({ suggestedTaskIds: snapshot.eligible.map((item) => item.id) })
     // A primeira conferência só registra o que já estava disponível.
-    if (known && fresh.some((item) => item.unlocked)) decisions.changes.add("released")
+    if (known && fresh.some((item) => item.unlocked)) {
+        decisions.changes.add("released")
+        decisions.metrics.push({ event: "released" })
+    }
+}
+
+/** Guarda o que segura cada entrega e conta só as mudanças: conferir de novo a mesma espera não soma nada. */
+async function observeHolds(snapshot: ExecutionSnapshot, decisions: Decisions): Promise<void> {
+    const { epic, items } = snapshot
+    const now = new Date()
+    const before = decisions.execution.holds ?? {}
+    const pending = epic.status === "active" ? items.filter((item) => !item.workbench && item.node.counted && !item.node.concluded && !item.node.delivered) : []
+    const isOpen = (item: ChildSnapshot) => item.dispatch?.status === "queued" || item.dispatch?.status === "failed"
+    const waiting = pending.filter((item) => isOpen(item) && !item.blocked && !item.central.problem).sort((a, b) => a.task.order - b.task.order)
+    const queue = await holdsFor(waiting.map((item) => item.id))
+    const after: typeof before = {}
+    for (const item of pending) {
+        // Fora da fila, só interessa o que impede a execução em curso.
+        if (!isOpen(item) && (decisions.execution.state === "idle" || item.ineligible === "withdrawn")) continue
+        const reason: ObservedHold | null = item.blocked ? "dependency" : (item.central.problem ?? queue.get(item.id) ?? null)
+        if (reason) after[item.id] = before[item.id]?.reason === reason ? before[item.id]! : { reason, since: now }
+    }
+    const started = Object.entries(after).filter(([id, hold]) => before[id] !== hold)
+    const ended = Object.entries(before).filter(([id, hold]) => after[id] !== hold)
+    if (!started.length && !ended.length) return
+    decisions.execution = { ...decisions.execution, holds: after }
+    await Epic.updateOne({ taskId: epic.taskId }, { $set: { execution: decisions.execution } })
+    for (const [, hold] of started) decisions.metrics.push({ event: "held", reason: hold.reason as ObservedHold })
+    for (const [, hold] of ended) decisions.metrics.push({ event: "unheld", reason: hold.reason as ObservedHold, durationMs: now.getTime() - new Date(hold.since).getTime() })
 }
 
 /** Leva o card para a coluna da fila. Só um processo move cada card. */
@@ -145,11 +185,27 @@ async function placeCard(dispatch: LeanDispatch): Promise<void> {
     }
 }
 
-/** Devolve o card e só então cancela: até lá o épico o segura, e a fila não o abre como se fosse do dono. */
-async function giveCardBack(dispatch: LeanDispatch, reason: DispatchEndReason): Promise<void> {
-    const task = await DevTask.findById(dispatch.taskId).select({ columnId: 1 }).lean()
-    if (task && reason !== "finished" && task.columnId === dispatch.queueColumn && dispatch.fromColumn) await moveTask(dispatch.taskId, { targetColumn: dispatch.fromColumn }, dispatch.actorId)
-    await EpicDispatch.updateOne({ _id: dispatch._id, status: dispatch.status }, { $set: { status: "cancelled", reason, endedAt: new Date() } })
+/** A coluna de origem ou, se ela sumiu do quadro, a de entrada do projeto. */
+async function returnColumn(dispatch: LeanDispatch, projectId: string): Promise<string | null> {
+    const [board, project] = await Promise.all([getBoard(), Project.findById(projectId).select({ entryColumnKey: 1 }).lean()])
+    const keys = new Set(board.columns.map((column) => column.key))
+    return [dispatch.fromColumn, project?.entryColumnKey].find((key): key is string => Boolean(key) && key !== dispatch.queueColumn && keys.has(key!)) ?? null
+}
+
+/**
+ * Devolve o card e só então cancela: até lá o épico o segura, e a fila não o abre como se fosse do dono. O da entrega que já
+ * terminou também sai da fila, sem mexer na issue: o merge pode tê-la fechado, e a coluna de origem a reabriria.
+ */
+async function giveCardBack(dispatch: LeanDispatch, reason: DispatchEndReason, mode: IEpicExecution["mode"]): Promise<void> {
+    const task = await DevTask.findById(dispatch.taskId).select({ columnId: 1, projectId: 1 }).lean()
+    if (task && task.columnId === dispatch.queueColumn) {
+        const target = await returnColumn(dispatch, task.projectId)
+        // Sem para onde voltar, o registro continua aberto: é ele que impede a fila de abrir a mesa.
+        if (!target) return
+        await moveTask(dispatch.taskId, { targetColumn: target }, dispatch.actorId, { syncIssue: reason !== "finished" })
+    }
+    const cancelled = await EpicDispatch.updateOne({ _id: dispatch._id, status: dispatch.status }, { $set: { status: "cancelled", reason, endedAt: new Date() } })
+    if (cancelled.modifiedCount) await recordExecutionMetric({ mode, event: "stopped", reason, durationMs: ageOf(dispatch) })
 }
 
 async function reconcile(epicId: string): Promise<void> {
@@ -158,13 +214,14 @@ async function reconcile(epicId: string): Promise<void> {
     if (!epic) return
     const execution = executionOf(epic)
     // Nada a decidir: poupa a trava dos épicos parados.
-    if (execution.state !== "running" && (execution.mode !== "assisted" || epic.status !== "active") && !(await EpicDispatch.exists({ epicId, status: { $in: ["queued", "failed"] } }))) return
+    if (execution.state !== "running" && (execution.mode !== "assisted" || epic.status !== "active") && !Object.keys(execution.holds ?? {}).length && !(await EpicDispatch.exists({ epicId, status: { $in: ["queued", "failed"] } }))) return
 
     const decisions = await withLinksLock(async () => {
         const snapshot = await loadExecutionSnapshot(epicId)
-        const result: Decisions = { place: [], giveBack: [], changes: new Set(), execution: snapshot.execution, wake: [] }
+        const result: Decisions = { place: [], giveBack: [], changes: new Set(), metrics: [], execution: snapshot.execution, wake: [] }
         await settleOpen(snapshot, result)
         await advance(snapshot, result)
+        await observeHolds(snapshot, result)
         return result
     })
 
@@ -175,12 +232,10 @@ async function reconcile(epicId: string): Promise<void> {
             logger.warn({ err: error, epicId, taskId }, "[epicos] Card da execução não movido; a próxima passada tenta de novo")
         }
     }
-    for (const { dispatch, reason } of decisions.giveBack) await attempt(dispatch.taskId, () => giveCardBack(dispatch, reason))
+    for (const { dispatch, reason } of decisions.giveBack) await attempt(dispatch.taskId, () => giveCardBack(dispatch, reason, decisions.execution.mode))
     for (const dispatch of decisions.place) await attempt(dispatch.taskId, () => placeCard(dispatch))
-    for (const kind of decisions.changes) {
-        if (kind !== "opened") await recordExecutionMetric({ mode: decisions.execution.mode, event: kind })
-        await publishExecution(epicId, kind)
-    }
+    for (const metric of decisions.metrics) await recordExecutionMetric({ mode: decisions.execution.mode, ...metric })
+    for (const kind of decisions.changes) await publishExecution(epicId, kind)
     if (decisions.changes.has("completed")) await publishEpicUpdated(epicId, "updated")
 }
 
@@ -225,9 +280,12 @@ export async function reconcileTaskEpic(taskId: string): Promise<void> {
     if (task?.epicId) await reconcileEpicExecution(task.epicId)
 }
 
-/** Rotina da fila: épicos em execução, os que têm cards encaminhados e os que nunca foram conferidos. */
+/**
+ * Rotina da fila: épicos em execução, os assistidos ativos (o aviso de entrega liberada também pode ter se perdido) e os que
+ * têm cards encaminhados. Um por vez: todos disputam a mesma trava.
+ */
 export async function reconcileRunningEpics(): Promise<void> {
     await dbConnect()
-    const [epics, open] = await Promise.all([Epic.find({ $or: [{ "execution.state": "running" }, { status: "active", "execution.suggestedTaskIds": null, "execution.mode": { $nin: ["manual", "automatic"] } }] }).select({ taskId: 1 }).lean(), EpicDispatch.distinct("epicId", { status: { $in: ["queued", "failed"] } })])
-    await reconcileEpics([...epics.map((epic) => epic.taskId), ...(open as string[])])
+    const [epics, open] = await Promise.all([Epic.find({ $or: [{ "execution.state": "running" }, { status: "active", "execution.mode": { $nin: ["manual", "automatic"] } }] }).select({ taskId: 1 }).lean(), EpicDispatch.distinct("epicId", { status: { $in: ["queued", "failed"] } })])
+    for (const epicId of new Set([...epics.map((epic) => epic.taskId), ...(open as string[])])) await reconcileEpicExecution(epicId)
 }

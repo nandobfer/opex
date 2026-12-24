@@ -53,11 +53,19 @@ export const HOLD_REASONS = {
     epic_limit: "Limite do épico",
     retry: "Nova tentativa em instantes",
     attempts: "Não foi possível abrir a mesa",
+    finished: "Entrega já terminada",
+    old_cycle: "De um ciclo anterior do épico",
 } as const
 export type HoldReason = keyof typeof HOLD_REASONS
 
 /** Como um encaminhamento terminou (categorias da telemetria). */
 export type DispatchEndReason = "opened" | "opened_by_owner" | "withdrawn_by_owner" | "epic_closed" | "left_epic" | "finished" | "start_failed" | "blocked"
+
+/** O que segura uma entrega na telemetria: a fila, um pré-requisito ou a central do projeto. */
+export type ObservedHold = HoldReason | "dependency" | "no_central" | "central_disabled" | "no_queue"
+
+/** `held` conta a espera quando começa; `unheld` traz a duração dela quando termina. */
+export type EpicMetricEvent = EpicExecutionChange | "held" | "unheld"
 
 export const EPIC_EXECUTION_ERROR = {
     held: "EPIC_EXECUTION_HELD",

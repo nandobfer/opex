@@ -31,6 +31,8 @@ export interface IEpicExecution {
     reason: string | null
     /** Entregas disponíveis na última conferência (modo assistido); `null` = ainda não conferidas. */
     suggestedTaskIds: string[] | null
+    /** O que segura cada entrega e desde quando, para contar cada espera uma vez na telemetria. */
+    holds?: Record<string, { reason: string; since: Date }>
 }
 
 /** Um ciclo de desenvolvimento: abre na criação ou ao retomar e fecha ao concluir ou arquivar. */

@@ -245,8 +245,13 @@ outro motor nem outro agendador. Regras puras em `execution/`, servidor em `serv
   muda, quando a mesa avança, falha ou termina e na rotina `agentic-queue-pump` (1 min), que cobre reinício e evento perdido.
   Gatilho novo entra com um teste que falha sem ele.
 - **Ordem** (`graph/planning.ts`): prioridade, entregas que destrava, tamanho da cadeia restante e ordem no épico.
-- **Retidos na fila** (`holdsFor`): "Épico pausado", "Limite do épico", nova tentativa ou tentativas esgotadas. O card fica sem
-  posição e não segura os demais. Estado e limite são conferidos de novo na trava que cria a mesa (409 `EPIC_EXECUTION_HELD`).
+  Os épicos assistidos ativos também passam pela rotina, para o aviso de entrega liberada não depender do evento.
+- **Retidos na fila** (`holdsFor`): "Épico pausado", "Limite do épico", nova tentativa, tentativas esgotadas, entrega já terminada
+  ou registro de um ciclo anterior. O card fica sem posição e não segura os demais. Tudo é conferido de novo na trava que cria a
+  mesa (409 `EPIC_EXECUTION_HELD`).
+- **Card sem mais o que abrir** (entrega comprovada por fora, tarefa que saiu do épico, épico ou ciclo encerrado): volta à coluna de
+  origem ou, se ela não existe mais, à de entrada do projeto. Sem nenhuma das duas, continua na fila, retido. A volta da entrega já
+  terminada não mexe na issue (`moveTask` com `syncIssue: false`), para não reabrir a que o merge fechou.
 - **Pausar** usa a mesma trava: depois da resposta, nenhuma mesa automática nasce. As mesas em andamento continuam. Tirar do
   Automático com a execução em curso também pausa.
 - **Iniciar disponíveis** (`selection`) é uma escolha do dono: não obedece à pausa nem ao limite do épico, só às vagas da central.
@@ -254,7 +259,8 @@ outro motor nem outro agendador. Regras puras em `execution/`, servidor em `serv
 - Card **retirado da fila pelo dono** fica como "Retirada por você" e só volta com "Devolver à automação".
 - Falha ao abrir: 3 tentativas (espera de 1 e 5 min) e depois "Precisa de mim", com "Tentar novamente". Mesa que falha segura só as
   sucessoras dela.
-- Projeto sem central, com a central desativada ou sem coluna de fila: a entrega não é encaminhada e a tela diz o motivo.
+- Projeto sem central, com a central desativada ou sem coluna de fila: a entrega não é encaminhada e a tela diz o motivo. A que já
+  estava na fila continua lá, mas não reserva posição no limite do épico.
 - Com todas as entregas terminadas, a execução volta a `idle` sozinha e sugere concluir. Filha nova exige outro "Iniciar épico".
 
 ### Ciclos (`epics.cycles`)
@@ -274,7 +280,7 @@ execução desligada. "Adicionar trabalho" num épico encerrado passa por essa m
   todas as pendentes têm estimativa; senão mostra a maior sequência e oferece "Estimar com IA" nas que faltam.
 - **Dependências | Ondas**: a onda é o caminho mais longo até a entrega. As tarefas de fora do épico entram só como condição.
 - **Precisa de mim** (`execution/attention.ts`): planos, perguntas, prévias, revisões bloqueadas, PRs, falhas, entregas sem prova e
-  divergências, com navegação entre elas.
+  divergências, com navegação entre elas. O item abre o nó na aba em que a pendência se resolve (`ATTENTION_TABS`).
 - **Métricas** (aba da raiz, `execution/metrics.ts`): cada valor traz a cobertura e, sem dado, mostra "—", nunca zero. Tokens,
   custos e revisões vêm só de `agent_runs`; as horas, de `time_logs`. O mesmo PR conta uma vez.
 - **Fila e lista de tarefas** mostram "Épico pausado" e "Limite do épico". Quando algo é liberado, falha ou termina, um aviso
@@ -283,7 +289,9 @@ execução desligada. "Adicionar trabalho" num épico encerrado passa por essa m
 ### Auditoria e contadores
 
 Cada decisão é auditada na entidade `Epico`, com autor, motivo e `origem` (`tela` ou `agente`). `epic_execution_metrics` soma por hora
-(90 dias) ambiente, versão sem o commit, modo, evento e categoria do motivo. Nunca ids nem textos.
+(90 dias) ambiente, build (versão e horário, sem o commit), modo, evento e categoria do motivo, com quantidade e duração. Cada espera
+(pré-requisito, central, pausa, limite, nova tentativa) conta uma vez: `held` quando começa e `unheld`, com a duração, quando termina.
+Nunca ids nem textos.
 
 ## APIs
 
@@ -323,7 +331,8 @@ entrega comprovada também acorda as filas das centrais.
 
 Grupo `epics` do Agente Opex (`src/features/opex-agent/server/tools/epics.ts`), também no Maddox do dono e fora do portal.
 Ver `modules/opex-agent.md`. As ferramentas de execução usam os mesmos comandos e proteções da tela; iniciar, retomar e reabrir pedem
-confirmação, e `list_epic_available_tasks` usa a mesma elegibilidade da automação.
+confirmação, e `list_epic_available_tasks` usa a mesma elegibilidade da automação. `needsOwner` traz a mesma lista "Precisa de mim" da
+tela, com o tipo da pendência, a ação e o link.
 
 ## Testes
 

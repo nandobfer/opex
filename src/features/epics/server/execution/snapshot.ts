@@ -54,7 +54,7 @@ export interface ExecutionSnapshot extends EpicData {
     /** Podem começar agora, na ordem recomendada. */
     eligible: ChildSnapshot[]
     running: number
-    /** Encaminhadas que ainda vão abrir mesa (a bloqueada na fila não reserva posição). */
+    /** Encaminhadas que ainda vão abrir mesa (a bloqueada na fila e a de central indisponível não reservam posição). */
     queued: number
 }
 
@@ -143,7 +143,7 @@ export async function loadExecutionSnapshot(epicId: string): Promise<ExecutionSn
             return item.ineligible === null ? [item] : []
         }),
         running: docs.filter(occupiesLimit).length,
-        queued: items.filter((item) => item.dispatch?.status === "queued" && !item.workbench && !item.blocked).length,
+        queued: items.filter((item) => item.dispatch?.status === "queued" && !item.workbench && !item.blocked && !item.central.problem).length,
     }
 }
 

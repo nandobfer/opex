@@ -34,7 +34,8 @@ export async function getEpicExecution(epicId: string): Promise<EpicExecutionDto
     const snapshot = await loadExecutionSnapshot(epicId)
     const { epic, execution } = snapshot
     // Na ordem dos cards: é ela que decide quem fica com as posições do limite.
-    const waiting = snapshot.items.filter((item) => item.dispatch && !item.workbench && !item.blocked).sort((a, b) => a.task.order - b.task.order)
+    // Sem central para abrir a mesa, o card não fica com posição de ninguém.
+    const waiting = snapshot.items.filter((item) => item.dispatch && !item.workbench && !item.blocked && (!item.central.problem || item.dispatch.status === "failed")).sort((a, b) => a.task.order - b.task.order)
     const [holds, centrals] = await Promise.all([holdsFor(waiting.map((item) => item.id)), centralSlots(snapshot.items)])
     return {
         epicId,

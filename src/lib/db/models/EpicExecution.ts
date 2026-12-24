@@ -70,7 +70,7 @@ export interface IEpicExecutionMetric {
     _id: string
     hour: Date
     environment: "production" | "preview" | "development"
-    /** Versão do Opex, sem o commit; `null` = desconhecida. */
+    /** Build do Opex (versão e horário), sem o commit: a versão sozinha se repete entre deploys. `null` = desconhecido. */
     version: string | null
     mode: string
     event: string
