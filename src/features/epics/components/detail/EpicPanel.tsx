@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
-import { Activity, Archive, CheckCircle2, Loader2, Palette, RefreshCw, RotateCcw, Workflow } from "lucide-react"
+import { Activity, Archive, CheckCircle2, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Workflow } from "lucide-react"
 import { ActionsMenu } from "@/components/ui/actions-menu"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -16,9 +16,11 @@ import type { TaskDto } from "@/features/tasks/types"
 import { epicObservabilityPath } from "@/features/observability/epic-path"
 import { epicGraphPath } from "../../constants"
 import { useEpicDetail, useEpicMutations } from "../../hooks/useEpics"
+import { useSaveEpic } from "../../hooks/useSaveEpic"
 import type { EpicDetailDto } from "../../types"
 import { CloseEpicDialog, type CloseEpicMode } from "../dialogs/CloseEpicDialog"
 import { EpicEditDialog } from "../dialogs/EpicEditDialog"
+import { ReopenEpicDialog } from "../dialogs/ReopenEpicDialog"
 import { EpicCounters } from "../EpicCounters"
 import { EpicProgressBar } from "../EpicProgressBar"
 import { EpicSyncBadge } from "../EpicSyncBadge"
@@ -61,7 +63,9 @@ export function EpicPanel({ epicId, columns, tasks }: EpicPanelProps) {
 }
 
 function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; columns: readonly BoardColumnView[]; tasks: readonly TaskDto[] }) {
-    const { update, conclude, archive, reopen, reconcile, sync, importIssues } = useEpicMutations(epic.id)
+    const { conclude, archive, reopen, reconcile, sync, importIssues } = useEpicMutations(epic.id)
+    const { save, pending: saving } = useSaveEpic(epic)
+    const [reopening, setReopening] = useState<"resume" | "add" | null>(null)
     const [editing, setEditing] = useState(false)
     const [closing, setClosing] = useState<CloseEpicMode | null>(null)
     const { progress, status } = epic
@@ -97,15 +101,20 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
                                 <CheckCircle2 aria-hidden /> Concluir épico
                             </ReasonButton>
                         ) : (
-                            <Button type="button" size="sm" onClick={() => reopen.mutate()} disabled={reopen.isPending}>
-                                {reopen.isPending ? <Loader2 className="animate-spin" aria-hidden /> : <RotateCcw aria-hidden />} Reabrir épico
-                            </Button>
+                            <>
+                                <Button type="button" variant="outline" size="sm" onClick={() => setReopening("add")} disabled={reopen.isPending}>
+                                    <Plus aria-hidden /> Adicionar trabalho
+                                </Button>
+                                <Button type="button" size="sm" onClick={() => setReopening("resume")} disabled={reopen.isPending}>
+                                    {reopen.isPending ? <Loader2 className="animate-spin" aria-hidden /> : <RotateCcw aria-hidden />} Retomar desenvolvimento
+                                </Button>
+                            </>
                         )}
                         <ActionsMenu
                             label={`Mais ações do épico ${epic.code}`}
                             triggerVariant="outline"
                             actions={[
-                                { key: "edit", label: "Nome, cor e ícone", icon: Palette, onSelect: () => setEditing(true) },
+                                { key: "edit", label: "Editar épico", icon: Pencil, onSelect: () => setEditing(true) },
                                 ...(status === "archived" ? [] : [{ key: "archive", label: "Arquivar épico", icon: Archive, onSelect: () => setClosing("archive"), group: true }]),
                             ]}
                         />
@@ -128,17 +137,18 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
             <EpicEditDialog
                 epic={epic}
                 open={editing}
-                submitting={update.isPending}
+                submitting={saving}
                 onClose={() => setEditing(false)}
                 onSubmit={async (values) => {
                     try {
-                        await update.mutateAsync(values)
+                        await save(values)
                         setEditing(false)
                     } catch {
                         // Toast já mostrado; o diálogo fica aberto.
                     }
                 }}
             />
+            <ReopenEpicDialog epic={epic} open={reopening !== null} adding={reopening === "add"} pending={reopen.isPending} onClose={() => setReopening(null)} onConfirm={(reason) => reopen.mutate(reason, { onSuccess: () => setReopening(null) })} />
             <CloseEpicDialog
                 epic={epic}
                 mode={closing}

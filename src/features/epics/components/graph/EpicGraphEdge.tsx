@@ -26,6 +26,7 @@ const STROKE: Record<EdgeTone, string> = {
     satisfied: "var(--color-success)",
     pending: "var(--color-warning)",
 }
+const CRITICAL_STROKE = "var(--color-chart-3)"
 /** O traço também distingue o tipo, não só a cor. */
 const DASH: Record<EdgeTone, string | undefined> = { membership: "2 5", exception: "8 3 2 3", satisfied: undefined, pending: "7 4" }
 
@@ -49,10 +50,10 @@ function EpicGraphEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosit
     }
     const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition })
     if (!data) return null
-    const { edge, redundant, rank, editable } = data
+    const { edge, redundant, rank, editable, critical } = data
     const tone = edgeTone(edge)
     const related = highlight === "related"
-    const opacity = highlight === "dimmed" ? 0.1 : related ? 1 : redundant ? 0.3 : 0.75
+    const opacity = highlight === "dimmed" ? 0.1 : related ? 1 : critical ? 1 : redundant ? 0.3 : 0.75
     const failed = edge.sync === "error" || edge.sync === "divergent"
     const removable = editing && editable
     const sync = failed ? `GitHub: ${edge.syncError ?? SYNC_STATE_LABELS[edge.sync]}` : null
@@ -61,7 +62,7 @@ function EpicGraphEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosit
             {tone !== "membership" && (
                 <defs>
                     <marker id={arrowId(id)} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                        <path d="M 0 0 L 10 5 L 0 10 z" style={{ fill: STROKE[tone] }} />
+                        <path d="M 0 0 L 10 5 L 0 10 z" style={{ fill: critical ? CRITICAL_STROKE : STROKE[tone] }} />
                     </marker>
                 </defs>
             )}
@@ -73,8 +74,9 @@ function EpicGraphEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosit
                 data-tone={tone}
                 data-redundant={redundant || undefined}
                 data-highlight={highlight}
+                data-critical={critical || undefined}
                 className="react-flow__edge-path"
-                style={{ stroke: STROKE[tone], strokeWidth: related ? 2.5 : redundant ? 1 : 1.5, ...(drawn ? { strokeDasharray: DASH[tone] } : {}) }}
+                style={{ stroke: critical ? CRITICAL_STROKE : STROKE[tone], strokeWidth: critical ? 3.5 : related ? 2.5 : redundant ? 1 : 1.5, ...(drawn ? { strokeDasharray: DASH[tone] } : {}) }}
                 initial={drawn ? false : { opacity: 0, pathLength: 0 }}
                 animate={drawn ? { opacity } : { opacity, pathLength: 1 }}
                 transition={{ duration: reducedMotion ? 0 : drawn ? 0.2 : 0.3, delay: drawn || highlight !== "none" ? 0 : Math.min(rank + 1, 10) * 0.04 }}

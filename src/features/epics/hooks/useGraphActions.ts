@@ -11,12 +11,16 @@ import type { GraphNodeDto } from "../graph/types"
 
 export type TaskNode = GraphNodeDto & { task: NonNullable<GraphNodeDto["task"]> }
 
+/** Confirmações da execução do épico. `taskIds`: entregas escolhidas. */
+export type ExecutionDialog = { type: "start-epic" | "resume-epic" | "pause-epic" } | { type: "start-tasks"; taskIds: string[] }
+
 /** Diálogo aberto por uma ação do grafo. */
 export type GraphDialog =
     | { type: "start" | "transfer" | "unlink" | "archive"; node: TaskNode }
     | { type: "create"; after: GraphNodeDto | null }
     | { type: "prerequisite"; node: GraphNodeDto }
-    | { type: "link" | "edit-epic" | "conclude-epic" }
+    | { type: "link" | "edit-epic" | "conclude-epic" | "reopen-epic" }
+    | ExecutionDialog
     | { type: "connect"; source: GraphNodeDto; target: GraphNodeDto }
     | { type: "review" }
     | { type: "discard" }
@@ -27,7 +31,6 @@ interface GraphActionsInput {
     openDialog: (dialog: GraphDialog) => void
     focusChain: (node: GraphNodeDto) => void
     syncEpic: () => void
-    reopenEpic: () => void
 }
 
 const openOutside = (url: string | null | undefined) => {
@@ -83,11 +86,10 @@ export function useGraphActions(input: GraphActionsInput): (key: string, action:
                 return input.openDialog({ type: "link" })
             case "edit-epic":
             case "conclude-epic":
+            case "reopen-epic":
                 return input.openDialog({ type: action })
             case "sync-epic":
                 return input.syncEpic()
-            case "reopen-epic":
-                return input.reopenEpic()
         }
     }
     const latest = useRef(run)

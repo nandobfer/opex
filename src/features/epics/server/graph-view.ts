@@ -133,6 +133,7 @@ const emptyNode = (key: string, label: string, title: string): GraphNodeDto => (
     pr: null,
     workbench: null,
     queue: null,
+    estimateHours: null,
     blockers: [],
     sync: "none",
     syncError: null,
@@ -167,6 +168,7 @@ function taskNode(task: LeanTask, kind: GraphNodeDto["kind"], sources: GraphSour
         pr: state?.proof.pr ?? null,
         workbench: executable ? (sources.workbenches.get(id) ?? null) : null,
         queue: executable ? (sources.queue.get(id) ?? null) : null,
+        estimateHours: task.estimate?.hours ?? null,
         blockers: executable ? pendingBlockers(sources.dependencies.get(id)) : [],
     }
 }

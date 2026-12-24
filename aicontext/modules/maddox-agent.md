@@ -172,6 +172,9 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
   **Ferramentas do Opex no OpenCode** (endereço e situação dos MCPs).
 - **Ferramentas**: árvore das ferramentas do Opex (catálogo do dono **sem jobs nem observação de eventos** — `MADDOX_EXCLUDED_GROUPS` = `jobs`, `watches` (OPE-194: a observação acorda uma conversa do Agente Opex) — e sem `issue_engramind_token` — `MADDOX_EXCLUDED_TOOLS`, que depende do "Ver token" do card do Agente Opex), com seleção e
   **"Pede confirmação"** próprios, independentes do Agente Opex.
+  O grupo `epics` entra inteiro, com a execução do épico (OPE-274: consultar, configurar, iniciar, pausar e retomar), pelos
+  mesmos serviços do Agente Opex; por padrão, iniciar e retomar pedem confirmação (`aicontext/modules/epics.md`, "Execução").
+  Nada dele chega ao portal.
 - **Memórias** (Engramind, OPE-104): chave **Aprendizado autônomo** do Maddox, **Memórias do Opex**
   (`app-global`, de todos os agentes), **Memórias globais**, **Memórias do dono** e **Memórias do
   cliente** do Maddox (`maddox-global`, `maddox-owner`, `maddox-client`) e **Memórias de um cliente**

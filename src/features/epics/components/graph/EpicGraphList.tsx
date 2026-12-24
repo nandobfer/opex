@@ -10,14 +10,14 @@ import { isDraftNode } from "../../graph/draft"
 import { nodeStateOf } from "../../graph/delivery-state"
 import type { GraphLayout } from "../../graph/layout"
 import type { GraphNodeDto } from "../../graph/types"
-import { StateLabel } from "./NodeShell"
-import { useGraphUi, useInteraction } from "./graph-store"
+import { PickMark, StateLabel } from "./NodeShell"
+import { pickStateOf, useGraphUi, useInteraction, type PickState } from "./graph-store"
 import { TONE_CLASSES } from "./tones"
 
 type Row = { type: "layer"; key: string; label: string; count: number } | { type: "node"; key: string; node: GraphNodeDto }
 
-/** Linhas da lista: cada camada do grafo com as entregas dela, na ordem em que podem acontecer. */
-export function listRows(nodes: readonly GraphNodeDto[], layout: GraphLayout): Row[] {
+/** Linhas da lista: cada camada do grafo (ou onda) com as entregas dela, na ordem em que podem acontecer. */
+export function listRows(nodes: readonly GraphNodeDto[], layout: GraphLayout, waves = false): Row[] {
     const layers = new Map<number, GraphNodeDto[]>()
     for (const node of nodes) {
         const box = layout.get(node.key)
@@ -25,24 +25,28 @@ export function listRows(nodes: readonly GraphNodeDto[], layout: GraphLayout): R
         layers.set(box.rank, [...(layers.get(box.rank) ?? []), node])
     }
     return [...layers].sort(([a], [b]) => a - b).flatMap(([rank, members], index) => [
-        { type: "layer" as const, key: `layer:${rank}`, label: index === 0 ? "Primeiras" : `Etapa ${index + 1}`, count: members.length },
+        { type: "layer" as const, key: `layer:${rank}`, label: waves ? (rank === 0 ? "Antes da onda 1" : `Onda ${rank}`) : index === 0 ? "Primeiras" : `Etapa ${index + 1}`, count: members.length },
         ...members.sort((a, b) => layout.get(a.key)!.y - layout.get(b.key)!.y).map((node) => ({ type: "node" as const, key: node.key, node })),
     ])
 }
 
-function NodeRow({ node, onSelect }: { node: GraphNodeDto; onSelect: (key: string) => void }) {
+function NodeRow({ node, critical, onSelect }: { node: GraphNodeDto; critical: boolean; onSelect: (key: string) => void }) {
     const { store, runAction, openMenu, readOnly } = useGraphUi()
     const selected = useInteraction(store, (current) => current.get().selected === node.key)
     const editing = useInteraction(store, (current) => current.get().editing)
+    const pick = useInteraction<PickState>(store, (current) => pickStateOf(current.get().picking, node.key))
+    const pressed = pick === "off" ? selected : pick === "chosen"
     const state = nodeStateOf(node)
-    const action = readOnly || editing || isDraftNode(node.key) ? null : primaryAction(node)
+    const action = readOnly || editing || pick !== "off" || isDraftNode(node.key) ? null : primaryAction(node)
     return (
-        <div className={cn("relative mb-2 rounded-lg border bg-card p-3", TONE_CLASSES[state.tone].border, selected && "ring-2 ring-primary")} data-list-node={node.key}>
-            <button type="button" onClick={() => onSelect(node.key)} aria-pressed={selected} aria-label={`${node.label}: ${node.title}. ${state.label}`} className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+        <div className={cn("relative mb-2 rounded-lg border bg-card p-3", TONE_CLASSES[state.tone].border, critical && "ring-2 ring-chart-3", pressed && "ring-2 ring-primary", pick === "unavailable" && "opacity-50")} data-list-node={node.key}>
+            <button type="button" onClick={() => onSelect(node.key)} aria-pressed={pressed} aria-disabled={pick === "unavailable" || undefined} aria-label={`${node.label}: ${node.title}. ${state.label}`} className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
             <div className="pointer-events-none space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-xs font-semibold text-primary">
+                    {(pick === "available" || pick === "chosen") && <PickMark chosen={pick === "chosen"} className="shrink-0" />}
+                    <span className="mr-auto truncate font-mono text-xs font-semibold text-primary">
                         {node.label}
+                        {critical && <span className="ml-2 font-sans font-normal text-chart-3">caminho crítico</span>}
                         {node.kind === "external" && <span className="ml-2 font-sans font-normal text-muted-foreground">de fora do épico</span>}
                     </span>
                     <Button
@@ -77,9 +81,9 @@ function NodeRow({ node, onSelect }: { node: GraphNodeDto; onSelect: (key: strin
 }
 
 /** Alternativa ao canvas no celular. */
-export function EpicGraphList({ nodes, layout, onSelect }: { nodes: readonly GraphNodeDto[]; layout: GraphLayout; onSelect: (key: string) => void }) {
+export function EpicGraphList({ nodes, layout, waves = false, critical = null, onSelect }: { nodes: readonly GraphNodeDto[]; layout: GraphLayout; waves?: boolean; critical?: readonly string[] | null; onSelect: (key: string) => void }) {
     const scrollRef = useRef<HTMLDivElement>(null)
-    const rows = useMemo(() => listRows(nodes, layout), [nodes, layout])
+    const rows = useMemo(() => listRows(nodes, layout, waves), [nodes, layout, waves])
     return (
         <div ref={scrollRef} className="absolute inset-0 overflow-y-auto p-3" data-testid="epic-graph-list">
             {rows.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">Este épico ainda não tem tarefas.</p>}
@@ -90,7 +94,7 @@ export function EpicGraphList({ nodes, layout, onSelect }: { nodes: readonly Gra
                 estimateSize={116}
                 renderItem={(index) => {
                     const row = rows[index]!
-                    if (row.type === "node") return <NodeRow node={row.node} onSelect={onSelect} />
+                    if (row.type === "node") return <NodeRow node={row.node} critical={critical?.includes(row.node.key) ?? false} onSelect={onSelect} />
                     return (
                         <h3 className="flex items-center gap-2 pb-2 pt-1 text-xs font-semibold text-muted-foreground">
                             {row.label} <span className="font-mono font-normal">{row.count}</span>

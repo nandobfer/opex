@@ -2,9 +2,17 @@ import { runAfterResponse } from "@/lib/after-response"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { EPIC_UPDATED_EVENT, TASK_DEPENDENCIES_UPDATED_EVENT, type EpicChange } from "../constants"
 
+/** Mudanças que podem liberar, encerrar ou tirar tarefas da execução do épico (OPE-274). */
+const AFFECTS_EXECUTION: ReadonlySet<EpicChange> = new Set(["updated", "children", "concluded", "reopened", "archived"])
+
 /** Eventos dos épicos (só `private-app`; nada disto vai para o portal do cliente). */
 export async function publishEpicUpdated(epicId: string, change: EpicChange): Promise<void> {
     await publishAppEvent(EPIC_UPDATED_EVENT, { epicId, change })
+    if (!AFFECTS_EXECUTION.has(change)) return
+    runAfterResponse("epics-execution", async () => {
+        const { reconcileEpicExecution } = await import("./execution/reconcile")
+        await reconcileEpicExecution(epicId)
+    })
 }
 
 /** Filhas que podem ter sido liberadas: as que estão na coluna da fila disputam a vaga na hora. */

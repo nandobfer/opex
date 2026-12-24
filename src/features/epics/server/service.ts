@@ -17,10 +17,13 @@ import type { CloseEpicInput, UpdateEpicInput } from "../schemas"
 import type { DependencyStateDto, EpicChildDto, EpicDetailDto, EpicDivergenceDto, EpicListDto, EpicSummaryDto, TaskBlockDto } from "../types"
 import { observedProjectOf } from "@/features/observability/server/registry"
 import { loadEpic, type EpicRoot } from "./children"
+import { closingFields, reopeningFields } from "../execution/cycles"
+import { toExecutionSummary } from "../execution/eligibility"
 import { publishEpicUpdated } from "./events"
 import { withLinksLock } from "./lock"
 import { dependencyStatesFor, toTaskRef } from "./gate"
 import { relationState, worstState } from "./relation-sync"
+import type { EpicCommandSource } from "../execution/constants"
 import { loadNodeStates, type LeanTask, type NodeState } from "./states"
 
 /** Épicos: leitura (lista, detalhe e progresso) e ciclo de vida (editar, concluir, reabrir e arquivar). */
@@ -139,6 +142,7 @@ export function toSummary(item: EpicData, context: EpicContext): EpicSummaryDto 
         sync: worstState(states),
         checkedAt: checkedAt?.toISOString() ?? null,
         concludedAt: item.epic.concludedAt ? new Date(item.epic.concludedAt).toISOString() : null,
+        execution: toExecutionSummary(item.epic),
     }
 }
 
@@ -312,12 +316,16 @@ async function closeColumn(loaded: EpicRoot, input: CloseEpicInput, plan: Awaite
     return false
 }
 
-async function assertConcludable(epicId: string): Promise<void> {
-    const { status, progress } = await getEpic(epicId)
+/** Confere se dá para concluir e devolve as entregas comprovadas, que ficam no ciclo encerrado. */
+async function assertConcludable(epicId: string): Promise<string[]> {
+    const { status, progress, children } = await getEpic(epicId)
     if (status !== "active") throw new DomainError(409, "O épico não está ativo", EPIC_ERROR.notActive)
     if (!progress.total) throw new DomainError(409, "O épico não tem tarefas para concluir", "EPIC_EMPTY")
     if (!progress.complete) throw new DomainError(409, `Ainda ${progress.total - progress.concluded === 1 ? "falta 1 tarefa" : `faltam ${progress.total - progress.concluded} tarefas`} para concluir o épico`, "EPIC_NOT_COMPLETE")
+    return deliveredOf(children)
 }
+
+const deliveredOf = (children: readonly EpicChildDto[]) => children.filter((child) => child.delivered).map((child) => child.task.id)
 
 /** Põe o épico ativo de volta na coluna dele (recriada, se já tinha saído). */
 async function restoreColumn(epicId: string, actorId: string): Promise<void> {
@@ -341,8 +349,9 @@ export async function concludeEpic(epicId: string, input: CloseEpicInput, actorI
     const colunaRemovida = await closeColumn(loaded, input, plan, actorId)
     try {
         await withLinksLock(async () => {
-            await assertConcludable(epicId)
-            await Epic.updateOne({ taskId: epicId }, { $set: { status: "concluded", concludedAt: new Date() } })
+            const delivered = await assertConcludable(epicId)
+            const { epic } = await loadEpic(epicId)
+            await Epic.updateOne({ taskId: epicId }, { $set: { status: "concluded", concludedAt: new Date(), ...closingFields(epic, delivered, "Épico concluído") } })
         })
     } catch (error) {
         await restoreColumn(epicId, actorId).catch((cause: unknown) => logger.warn({ err: cause, epicId }, "[epicos] O épico não concluído ficou sem a coluna dele"))
@@ -354,16 +363,25 @@ export async function concludeEpic(epicId: string, input: CloseEpicInput, actorI
     return getEpic(epicId)
 }
 
-/** Reabre um épico concluído ou arquivado; sem coluna, ela é recriada. */
-export async function reopenEpic(epicId: string, actorId: string): Promise<EpicDetailDto> {
+/**
+ * "Retomar desenvolvimento" de um épico concluído ou arquivado: abre um ciclo novo e recria a coluna, se ela saiu. A execução
+ * volta desligada: nenhuma mesa abre sem um novo "Iniciar épico". Vínculos, dependências e provas de entrega ficam.
+ */
+export async function reopenEpic(epicId: string, actorId: string, reason: string | null = null, source: EpicCommandSource = "tela"): Promise<EpicDetailDto> {
     const { epic, root } = await loadEpic(epicId)
     if (epic.status === "active") throw new DomainError(409, "O épico já está ativo", EPIC_ERROR.notActive)
     const columnKey = await ensureEpicColumn(epic, actorId)
-    await Epic.updateOne({ taskId: epicId }, { $set: { status: "active", concludedAt: null, archivedAt: null, columnKey } })
+    const cycle = await withLinksLock(async () => {
+        const { epic: current } = await loadEpic(epicId)
+        if (current.status === "active") throw new DomainError(409, "O épico já está ativo", EPIC_ERROR.notActive)
+        const fields = reopeningFields(current, actorId, reason)
+        await Epic.updateOne({ taskId: epicId }, { $set: { status: "active", concludedAt: null, archivedAt: null, columnKey, ...fields } })
+        return fields.cycles.at(-1)!.number
+    })
     if (root.archived) await setTaskArchived(epicId, false, actorId, { epic: true })
     await moveTask(epicId, { targetColumn: columnKey }, actorId, { epic: true })
     await pushTaskToIssue(epicId, { state: "open" })
-    await audit(root, actorId, { situacao: epic.status === "concluded" ? "concluído" : "arquivado" }, { situacao: "ativo" })
+    await audit(root, actorId, { situacao: epic.status === "concluded" ? "concluído" : "arquivado" }, { situacao: "ativo", ciclo: cycle, ...(reason ? { motivo: reason } : {}), origem: source })
     await publishEpicUpdated(epicId, "reopened")
     return getEpic(epicId)
 }
@@ -377,13 +395,12 @@ export async function archiveEpic(epicId: string, input: CloseEpicInput, actorId
     // Como na conclusão: a situação muda por último, para a ação poder ser repetida.
     const colunaRemovida = input.removeColumn ? await closeColumn(loaded, input, plan, actorId) : false
     await setTaskArchived(epicId, true, actorId, { epic: true })
-    await Epic.updateOne({ taskId: epicId }, { $set: { status: "archived", archivedAt: new Date() } })
+    const delivered = deliveredOf((await getEpic(epicId)).children)
+    await withLinksLock(async () => {
+        const { epic } = await loadEpic(epicId)
+        await Epic.updateOne({ taskId: epicId }, { $set: { status: "archived", archivedAt: new Date(), ...closingFields(epic, delivered, "Épico arquivado") } })
+    })
     await audit(loaded.root, actorId, { situacao: loaded.epic.status === "concluded" ? "concluído" : "ativo" }, { situacao: "arquivado", colunaRemovida })
     await publishEpicUpdated(epicId, "archived")
     return getEpic(epicId)
-}
-
-/** Filhas que podem começar agora: abertas, sem mesa e com todos os pré-requisitos atendidos. */
-export async function availableChildren(epicId: string): Promise<EpicChildDto[]> {
-    return (await getEpic(epicId)).children.filter((child) => child.counted && !child.concluded && !child.workbench && !child.blocked)
 }

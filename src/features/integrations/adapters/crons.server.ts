@@ -46,9 +46,14 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
         const { pumpBuildQueue } = await import("@/features/agentic/server/build-queue")
         const { processPendingSessionDeletions } = await import("@/features/agentic/server/session-cleanup")
         const { processPendingRefinementSessionDeletions } = await import("@/features/refinement/server/session-cleanup")
+        // Execução dos épicos (OPE-274): cobre reinício e evento perdido, antes de as filas abrirem as mesas.
+        await (await import("@/features/epics/server/execution/reconcile")).reconcileRunningEpics()
         const summary = await pumpAllCentralQueues()
         // A fila global do build também é avaliada aqui (reinício, vaga liberada fora do processo).
         await pumpBuildQueue()
+        // Esperas dos épicos: observadas e contadas só depois das filas e retomadas, cada parte com prazo próprio.
+        await (await import("@/features/epics/server/execution/observe")).observeRunningEpics()
+        await (await import("@/features/epics/server/execution/holds")).drainHoldCounts()
         // Sessões de mesas concluídas ainda pendentes de exclusão no OpenCode (independe da fila).
         const deleted = await processPendingSessionDeletions()
         // Sessões de refinamentos concluídos ainda pendentes de exclusão no OpenCode.

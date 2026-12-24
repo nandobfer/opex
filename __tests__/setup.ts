@@ -84,6 +84,16 @@ vi.mock('@/lib/db/models/Epic', async () => {
   const { memoryModel } = await import('./helpers/memory-model')
   return { Epic: memoryModel(), TaskDependency: memoryModel(), TaskDelivery: memoryModel(), TaskRelationSync: memoryModel(), EpicOperation: memoryModel(), EpicLock: memoryModel() }
 })
+// Execução dos épicos (OPE-274): encaminhamentos em memória e motor desligado; os testes dela usam o real (`vi.unmock`).
+vi.mock('@/lib/db/models/EpicExecution', async () => {
+  const { memoryModel } = await import('./helpers/memory-model')
+  return { EpicDispatch: memoryModel(), EpicExecutionMetric: memoryModel(), EpicHoldLedger: memoryModel(), EpicHoldObservation: memoryModel() }
+})
+vi.mock('@/features/epics/server/execution/reconcile', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>
+  const idle = () => vi.fn(async () => undefined)
+  return { ...actual, reconcileEpicExecution: idle(), reconcileEpics: idle(), reconcileTaskEpic: idle(), reconcileRunningEpics: idle(), reconcileEpicsLater: vi.fn() }
+})
 vi.mock('@/features/epics/server/gate', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>
   return { ...actual, isEpicRoot: vi.fn(async () => false), assertNotEpicRoot: vi.fn(async () => undefined), assertTaskStartable: vi.fn(async () => undefined), withStartableTask: vi.fn(async (_taskId: string, create: () => Promise<unknown>) => create()) }

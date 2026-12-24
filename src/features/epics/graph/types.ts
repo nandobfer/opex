@@ -2,6 +2,7 @@ import type { RunState, WorkbenchStage } from "@/features/agentic/constants"
 import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import type { DependencyReason, RelationSyncState } from "../constants"
 import type { DeliveryPrRef } from "../delivery-proof"
+import type { HoldReason } from "../execution/constants"
 import type { EpicDivergenceDto, EpicSummaryDto, TaskRefDto } from "../types"
 
 /**
@@ -84,8 +85,10 @@ export interface GraphNodeDto {
     counted: boolean
     pr: DeliveryPrRef | null
     workbench: GraphWorkbenchDto | null
-    /** Na coluna da fila da central; `position` nulo = bloqueada na fila. */
-    queue: { centralId: string; position: number | null } | null
+    /** Na coluna da fila da central; `position` nulo = bloqueada ou segurada pelo épico (`hold`). */
+    queue: { centralId: string; position: number | null; hold: { reason: HoldReason; label: string } | null } | null
+    /** Horas estimadas; `null` = sem estimativa. */
+    estimateHours: number | null
     /** Só os pendentes; vazio = pode começar. */
     blockers: GraphBlockerDto[]
     sync: RelationSyncState

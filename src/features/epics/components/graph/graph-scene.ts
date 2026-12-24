@@ -1,6 +1,6 @@
 import type { EpicSummaryDto } from "../../types"
 import { collapseFinished, type CollapsedGraph } from "../../graph/collapse"
-import { layoutGraph, layoutSignature, type GraphLayout } from "../../graph/layout"
+import { layoutGraph, layoutSignature, layoutWaves, type GraphLayout } from "../../graph/layout"
 import { linkCounts, redundantEdges } from "../../graph/relations"
 import type { GraphEdgeDto, GraphNodeDto } from "../../graph/types"
 import { buildFlowItems, nodeSize, type FlowItems } from "./flow-items"
@@ -13,6 +13,10 @@ export interface SceneInput {
     epic: EpicSummaryDto
     rootKey: string
     collapseDone: boolean
+    /** Visualização em ondas; sem ela, camadas por dependência. */
+    waveOf?: ReadonlyMap<string, number> | null
+    /** Entregas do caminho crítico em destaque. */
+    critical?: readonly string[] | null
 }
 
 export interface GraphScene extends CollapsedGraph {
@@ -27,19 +31,19 @@ export function createSceneBuilder() {
     let layout: GraphLayout = new Map()
     let items: FlowItems | null = null
     let run: GraphScene["run"] = { count: 0, durationMs: 0 }
-    return ({ nodes, edges, epic, rootKey, collapseDone }: SceneInput): GraphScene => {
+    return ({ nodes, edges, epic, rootKey, collapseDone, waveOf = null, critical = null }: SceneInput): GraphScene => {
         const visible: CollapsedGraph = collapseDone ? collapseFinished(nodes, edges, rootKey) : { nodes: [...nodes], edges: [...edges], collapsed: null }
         const boxes = visible.nodes.map((node) => ({ key: node.key, ...nodeSize(node.kind) }))
         if (visible.collapsed) boxes.push({ key: visible.collapsed.key, ...nodeSize("collapsed") })
-        const next = layoutSignature(boxes, visible.edges)
+        const next = layoutSignature(boxes, visible.edges, waveOf)
         if (next !== signature) {
             const start = performance.now()
-            layout = layoutGraph(boxes, visible.edges)
+            layout = waveOf ? layoutWaves(boxes, visible.edges, waveOf) : layoutGraph(boxes, visible.edges)
             run = { count: run.count + 1, durationMs: performance.now() - start }
             signature = next
         }
         // Conta sobre o grafo inteiro: recolher entregues não muda o total de pré-requisitos.
-        items = buildFlowItems({ links: linkCounts(edges), nodes: visible.nodes, edges: visible.edges, collapsed: visible.collapsed, epic, layout, redundant: redundantEdges(visible.edges) }, items)
+        items = buildFlowItems({ links: linkCounts(edges), nodes: visible.nodes, edges: visible.edges, collapsed: visible.collapsed, epic, layout, redundant: redundantEdges(visible.edges), critical }, items)
         return { ...visible, layout, items, run }
     }
 }

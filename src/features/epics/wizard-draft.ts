@@ -4,6 +4,8 @@ import { COLUMN_ICON_KEYS } from "@/features/tasks/board"
 import { TASK_PRIORITIES, TASK_TYPES } from "@/features/tasks/constants"
 import { DEFAULT_EPIC_ICON, EPIC_MAX_CHILDREN } from "./constants"
 import { conversionPlan } from "./conversion"
+import { DEFAULT_EXECUTION_MODE } from "./execution/constants"
+import { epicExecutionConfigSchema } from "./execution/schemas"
 import { dependencyIssueMessage, validateDependencies, type DependencyEdge } from "./dependency-graph"
 import { issueRefKey, parseBlockerKey, taskKey, type IssueKeyRef } from "./keys"
 import { convertEpicSchema, createEpicSchema, epicAppearanceSchema, epicIdentitySchema, type ConvertEpicInput, type CreateEpicInput, type EpicChildInput, type EpicDependencyInput } from "./schemas"
@@ -34,10 +36,12 @@ const draftChildSchema = z.discriminatedUnion("kind", [
 export type DraftChild = z.infer<typeof draftChildSchema>
 export type NewDraftChild = Extract<DraftChild, { kind: "new" }>
 
+const DEFAULT_EXECUTION = { mode: DEFAULT_EXECUTION_MODE, maxParallel: null, flow: null }
+
 export const epicDraftSchema = z.object({
     /** Chave de idempotência da operação. */
     key: z.string(),
-    step: z.number().int().min(0).max(3),
+    step: z.number().int().min(0).max(4),
     /** Pedido já enviado: a tela acompanha a operação. */
     submitted: z.boolean(),
     identity: z.object({
@@ -55,6 +59,8 @@ export const epicDraftSchema = z.object({
     children: z.array(draftChildSchema),
     dependencies: z.array(z.object({ blocked: z.string(), blocker: z.string() })),
     transfer: z.boolean(),
+    /** Rascunho anterior a esta etapa começa com os padrões. */
+    execution: z.object({ mode: epicExecutionConfigSchema.shape.mode, maxParallel: z.number().nullable(), flow: epicExecutionConfigSchema.shape.flow }).default(DEFAULT_EXECUTION),
 })
 export type EpicDraft = z.infer<typeof epicDraftSchema>
 export type DraftIdentity = EpicDraft["identity"]
@@ -73,6 +79,7 @@ export function emptyDraft(key: string): EpicDraft {
         children: [],
         dependencies: [],
         transfer: false,
+        execution: DEFAULT_EXECUTION,
     }
 }
 
@@ -218,13 +225,13 @@ export function transfersOf(draft: EpicDraft, epicCodeOf: (taskId: string) => st
 
 const FIELD_LABELS: Record<string, string> = { title: "Título", projectId: "Repositório", description: "Descrição", color: "Cor", icon: "Ícone", columnName: "Nome da coluna" }
 
-/** Pendências de cada etapa (Identificação, Entregas, Dependências e Revisão). */
+/** Pendências de cada etapa (Identificação, Entregas, Dependências, Execução e Revisão). */
 export function draftPending(draft: EpicDraft, kind: "create" | "convert", problems: readonly string[], transfers: number): string[][] {
     const identity = (kind === "create" ? epicIdentitySchema : epicAppearanceSchema).safeParse(draft.identity)
     const fields = identity.success ? [] : [...new Set(identity.error.issues.map((issue) => FIELD_LABELS[String(issue.path[0])] ?? "Identificação"))]
     if (kind === "convert" && draft.column.mode === "none" && !draft.concluded) fields.push("Coluna do épico")
     const untitled = draft.children.filter((child) => child.kind === "new" && !child.title.trim()).length
-    return [fields, untitled ? [`${untitled} ${untitled === 1 ? "entrega sem título" : "entregas sem título"}`] : [], problems.length ? ["Dependências inconsistentes"] : [], transfers && !draft.transfer ? ["Confirmação da transferência"] : []]
+    return [fields, untitled ? [`${untitled} ${untitled === 1 ? "entrega sem título" : "entregas sem título"}`] : [], problems.length ? ["Dependências inconsistentes"] : [], epicExecutionConfigSchema.safeParse(draft.execution).success ? [] : ["Limite de tarefas em paralelo"], transfers && !draft.transfer ? ["Confirmação da transferência"] : []]
 }
 
 const childInput = (child: DraftChild): EpicChildInput =>
@@ -234,7 +241,7 @@ const childInput = (child: DraftChild): EpicChildInput =>
           ? { kind: "issue", key: child.key, repo: child.repo, number: child.number }
           : { kind: "new", key: child.key, title: child.title, description: child.description, taskType: child.taskType, priority: child.priority, ...(child.projectId ? { projectId: child.projectId } : {}) }
 
-const planOf = (draft: EpicDraft) => ({ key: draft.key, children: draft.children.map(childInput), dependencies: draft.dependencies, transfer: draft.transfer })
+const planOf = (draft: EpicDraft) => ({ key: draft.key, children: draft.children.map(childInput), dependencies: draft.dependencies, transfer: draft.transfer, execution: draft.execution })
 
 /** Pedidos validados pelos schemas da API. */
 export const createRequest = (draft: EpicDraft): CreateEpicInput => createEpicSchema.parse({ ...draft.identity, ...planOf(draft) })

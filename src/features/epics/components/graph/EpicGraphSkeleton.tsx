@@ -1,5 +1,6 @@
 import { Skeleton } from "@/components/ui/skeleton"
 import { NODE_KINDS } from "../../graph/node-kinds"
+import { EXECUTION_BAR_CLASS } from "../execution/execution-layout"
 import { GRAPH_FRAME_CLASS, GRAPH_HEADER_CLASS } from "./graph-layout-classes"
 
 const LAYERS = [1, 3, 2]
@@ -16,9 +17,15 @@ export function EpicGraphSkeleton() {
                 <Skeleton className="h-2 w-full" />
             </div>
             <div className={GRAPH_FRAME_CLASS} style={{ height: "60dvh" }}>
+                <div className={EXECUTION_BAR_CLASS}>
+                    <Skeleton className="h-4 w-40" />
+                    <Skeleton className="ml-auto h-8 w-32" />
+                    <Skeleton className="h-8 w-36" />
+                </div>
                 <div className="flex items-center gap-1 border-b bg-card px-2 py-1.5">
                     <Skeleton className="mr-auto h-8 w-40" />
-                    {Array.from({ length: 5 }, (_, index) => (
+                    <Skeleton className="h-8 w-48" />
+                    {Array.from({ length: 6 }, (_, index) => (
                         <Skeleton key={index} className="h-8 w-8" />
                     ))}
                 </div>

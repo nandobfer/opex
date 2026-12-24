@@ -74,6 +74,7 @@ vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DomainError } from '@/lib/api/route'
 import { assertTaskStartable, withStartableTask } from '@/features/epics/server/gate'
+import { reconcileTaskEpic } from '@/features/epics/server/execution/reconcile'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { cancelWait, handlePrConflict, handlePrMerged, implement, reopen, revisePlan, startPendingTurn, startWorkbench } from '@/features/agentic/server/workflow'
 
@@ -390,5 +391,25 @@ describe('eventos do PR', () => {
     await handlePrMerged(id, { mergedAt: new Date(), mergeCommitSha: 'abc' })
     expect(state(id).pendingTurn).toBeNull()
     expect(state(id).stage).toBe('finishing')
+  })
+})
+
+describe('limite do épico (OPE-274): a mesa que para de executar avisa o épico da tarefa', () => {
+  it('turno que falha avisa a execução do épico', async () => {
+    mocks.runTurn.mockRejectedValue(new Error('modelo fora do ar'))
+    const id = await workbench({ taskId: 'filha' })
+    await implement(id)
+    await vi.waitFor(() => expect(state(id).runState).toBe('failed'))
+    await vi.waitFor(() => expect(reconcileTaskEpic).toHaveBeenCalledWith('filha'))
+  })
+
+  it('cancelar a espera por vaga também libera a posição da mesa', async () => {
+    await occupySlot()
+    const id = await workbench({ taskId: 'filha' })
+    await implement(id)
+    expect(state(id).pendingTurn).toBeTruthy()
+    vi.mocked(reconcileTaskEpic).mockClear()
+    await cancelWait(id)
+    await vi.waitFor(() => expect(reconcileTaskEpic).toHaveBeenCalledWith('filha'))
   })
 })

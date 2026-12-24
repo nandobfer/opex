@@ -1,8 +1,9 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { CheckCheck, Expand, Focus, GitBranch, Info, Map as MapIcon, Maximize2, Minimize2, Pencil, Play, Search, Shrink } from "lucide-react"
+import { CheckCheck, Expand, Focus, GitBranch, Info, Map as MapIcon, Maximize2, Minimize2, Pencil, Play, Route, Search, Shrink } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { OptionTabs } from "@/components/ui/option-tabs"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { SearchPicker } from "@/components/ui/search-picker"
 import { cn } from "@/lib/utils"
@@ -80,6 +81,11 @@ interface EpicGraphToolbarProps {
     onEdit: () => void
 }
 
+const ARRANGEMENTS = [
+    { value: "dependencies" as const, label: "Dependências" },
+    { value: "waves" as const, label: "Ondas" },
+]
+
 const SEARCH_KEYS = ["label", "title"]
 
 /** Controles do canvas. Quebra em linhas quando o quadro é estreito. */
@@ -112,6 +118,10 @@ export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, ma
                 emptySearchText="Nenhuma tarefa encontrada"
                 contentClassName="w-80"
             />
+            <OptionTabs aria-label="Organização do grafo" size="xs" className="w-48" options={ARRANGEMENTS} value={view.arrangement} onChange={(arrangement) => onView({ arrangement })} />
+            <GraphTool label={view.criticalPath ? "Tirar o destaque do caminho crítico" : "Destacar o caminho crítico"} pressed={view.criticalPath} onClick={() => onView({ criticalPath: !view.criticalPath })}>
+                <Route className="h-4 w-4" aria-hidden />
+            </GraphTool>
             <GraphTool label={view.focusMode === "chain" ? "Destacar só as ligações diretas" : "Destacar a cadeia inteira"} pressed={view.focusMode === "chain"} onClick={() => onView({ focusMode: view.focusMode === "chain" ? "direct" : "chain" })}>
                 <GitBranch className="h-4 w-4" aria-hidden />
             </GraphTool>
