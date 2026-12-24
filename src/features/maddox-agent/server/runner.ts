@@ -10,7 +10,7 @@ import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, markT
 import { claimOpexFiles, readOpexFileBytes, type OpexFileDoc } from "@/features/opex-agent/server/files"
 import { OWNER_SCOPE, sessionScopeOf, withAgent, type OpexServerScope } from "@/features/opex-agent/server/scope"
 import { loadSession, loadSessionRaw, opexDb, publishSessionUpdated, toMessageDto } from "@/features/opex-agent/server/sessions"
-import { acceptSteer, findSentMessage, loadWaitingSteers, markSteersAbsorbed, markSteersFailed, settleDeliveredSteers, type ChatMessageInput, type SteerDoc } from "@/features/opex-agent/server/steer"
+import { acceptSteer, confirmReservedSteers, findSentMessage, loadWaitingSteers, markSteersFailed, releaseReservedSteers, reserveSteers, settleDeliveredSteers, type ChatMessageInput, type SteerDoc } from "@/features/opex-agent/server/steer"
 import { refreshSessionTitleWith } from "@/features/opex-agent/server/titler"
 import { redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
 import type { OpexTool } from "@/features/opex-agent/server/tools/define"
@@ -140,6 +140,28 @@ async function turnSettings(scope: OpexServerScope): Promise<MaddoxAgentSettings
 const steerInput = (doc: SteerDoc): TurnInput => ({ text: doc.text, displayText: doc.text, files: doc.files ?? [], inboxId: doc.steer.inboxId ?? null })
 
 /**
+ * Confere no OpenCode as mensagens que podem ter chegado à caixa de entrada; `null` = não deu para saber (o turno não abre
+ * e elas seguem pendentes, com o item gravado, para o agendador conferir de novo).
+ */
+async function settledInputs(session: SessionDoc, waiting: readonly SteerDoc[]): Promise<TurnInput[] | null> {
+    const inputs = waiting.map(steerInput)
+    if (!session.opencodeSessionId || inputs.every((input) => !input.inboxId)) return inputs
+    try {
+        const client = await getOpencodeClient()
+        for (const input of inputs) {
+            if (!input.inboxId) continue
+            const state = await reclaimInboxItem(client, session.opencodeSessionId, input.inboxId)
+            if (state === "unknown") return null
+            input.known = state
+        }
+        return inputs
+    } catch (error) {
+        log.warn({ sessionId: session._id.toString(), err: error instanceof Error ? error.message : error }, "[maddox] OpenCode indisponível: as mensagens pendentes esperam o próximo tick")
+        return null
+    }
+}
+
+/**
  * Início do turno com a sessão já travada. As mensagens enviadas durante uma execução e ainda sem resposta (OPE-280)
  * entram antes da mensagem nova, na ordem do envio.
  */
@@ -190,7 +212,7 @@ async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, scope:
             status: "complete",
             ...(clientId ? { clientId } : {}),
         })
-        await markSteersAbsorbed(waiting)
+        await reserveSteers(waiting, assistantId.toString())
         await publishSessionUpdated(sessionId)
         void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq + 1, controller, settings, scope, inputs: [...waiting.map(steerInput), { text: followUp.text, displayText: text, files, inboxId: null }] })
         return toMessageDto(userDoc.toObject() as IOpexMessage & { _id: Types.ObjectId })
@@ -208,8 +230,11 @@ async function startPendingLocked(sessionId: string): Promise<boolean> {
     if (!waiting.length || isTurnActive(sessionId)) return false
     const started = markTurnStarting(sessionId)
     try {
-        const scope = maddoxScope(await sessionScopeOf(await loadSessionRaw(sessionId)))
+        const session = await loadSessionRaw(sessionId)
+        const scope = maddoxScope(await sessionScopeOf(session))
         const settings = await turnSettings(scope)
+        const inputs = await settledInputs(session, waiting)
+        if (!inputs) return false
         const claimed = await OpexSession.findOneAndUpdate(
             { _id: sessionId, agent: "maddox", status: { $nin: ["running", "awaiting_confirmation"] } },
             { $set: { status: "running", lastError: null, lastMessageAt: new Date(), pendingRequests: [] }, $inc: { nextSeq: 1, messageCount: 1 } },
@@ -218,14 +243,14 @@ async function startPendingLocked(sessionId: string): Promise<boolean> {
         if (!claimed) return false
         const assistantId = new Types.ObjectId()
         const controller = new AbortController()
-        await markSteersAbsorbed(waiting)
+        await reserveSteers(waiting, assistantId.toString())
         beginTurn(
             sessionId,
             assistantId.toString(),
             controller,
             waiting.map((doc) => doc._id.toString()),
         )
-        void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq, controller, settings, scope, inputs: waiting.map(steerInput) })
+        void executeTurn({ sessionId, assistantId, seq: claimed.nextSeq, controller, settings, scope, inputs })
         return true
     } catch (error) {
         log.warn({ sessionId, err: error instanceof Error ? error.message : error }, "[maddox] não foi possível responder às mensagens que esperavam")
@@ -308,6 +333,8 @@ interface TurnInput {
     files: IOpexFileRef[]
     /** Item que pode ter ficado na caixa de entrada do OpenCode (mensagem que esperava, OPE-280). */
     inboxId: string | null
+    /** Onde o item está, já conferido no OpenCode. */
+    known?: "reclaimed" | "delivered"
 }
 
 interface TurnArgs {
@@ -359,8 +386,9 @@ async function openingPrompt(client: OpencodeClient, ocSessionId: string, inputs
     const texts: string[] = []
     const uris: { uri: string; name: string }[] = []
     for (const input of inputs) {
-        const state = input.inboxId ? await reclaimInboxItem(client, ocSessionId, input.inboxId) : "reclaimed"
+        const state = input.known ?? (input.inboxId ? await reclaimInboxItem(client, ocSessionId, input.inboxId) : "reclaimed")
         if (state === "unknown") throw new DomainError(502, "Não foi possível conferir no OpenCode a mensagem que esperava resposta", "OPENCODE_UNAVAILABLE")
+        input.known = state
         if (state === "delivered") continue
         const prompt = await promptOf(input.text, input.files)
         texts.push(prompt.text)
@@ -530,7 +558,18 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         }
 
         // Mensagens enviadas durante a execução (OPE-280): as que chegaram na preparação esperam o OpenCode aceitar o prompt.
-        const steer = createOpencodeSteering({ client, sessionId, opencodeSessionId: ocSessionId, turnId: `maddox:${sessionId}`, promptOf })
+        const authorize = async () => {
+            if (scope.kind !== "client") return true
+            try {
+                await assertClientMaddoxEnabled(await clientActorFor(scope.actor.userId, String(scope.actor.client._id)))
+                return true
+            } catch (reason) {
+                const message = reason instanceof DomainError ? reason.message : "Não foi possível conferir o acesso ao agente"
+                log.info({ sessionId, err: message }, "[maddox] acesso não confirmado na entrega da mensagem: ela não vai ao OpenCode")
+                return false
+            }
+        }
+        const steer = createOpencodeSteering({ client, sessionId, opencodeSessionId: ocSessionId, turnId: `maddox:${sessionId}`, promptOf, authorize })
         steering = steer
         setSteerSink(sessionId, controller, steer.sink)
 
@@ -571,7 +610,10 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                                 totalTokens: (usage.totalTokens ?? 0) + tokens.input + tokens.output + tokens.reasoning,
                             }
                         },
-                        onAccepted: steer.open,
+                        onAccepted: () => {
+                            void confirmReservedSteers(sessionId, args.assistantId.toString())
+                            steer.open()
+                        },
                         onInboxDelivered: steer.delivered,
                     },
                 )
@@ -664,6 +706,9 @@ async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<string> 
             model: outcome.model ? `${outcome.model}${outcome.variant ? ` (${outcome.variant})` : ""}` : null,
         })
         await settleDeliveredSteers(parts)
+        // O turno acabou sem conferir uma mensagem que pode estar no OpenCode: ela volta a esperar, com o item gravado.
+        if (args.inputs.some((input) => input.inboxId && !input.known)) await releaseReservedSteers(sessionId, assistantId.toString())
+        else await confirmReservedSteers(sessionId, assistantId.toString())
         const sessionStatus: OpexSessionStatus = status === "error" ? "error" : "idle"
         await OpexSession.updateOne({ _id: sessionId }, { $set: { status: sessionStatus, lastError: status === "error" ? error : null, lastMessageAt: new Date(), pendingRequests: [] } })
     } catch (persistError) {

@@ -55,7 +55,7 @@ export function toMessageDto(doc: MessageDoc): OpexMessageDto {
         usage: doc.usage ?? null,
         durationMs: doc.durationMs ?? null,
         model: doc.model ?? null,
-        ...(doc.steer ? { steer: { turnId: doc.steer.turnId, state: doc.steer.state, error: doc.steer.error ?? null } } : {}),
+        ...(doc.steer ? { steer: { turnId: doc.steer.turnId, state: doc.steer.state === "pending" && doc.steer.absorbedBy ? "turn" : doc.steer.state, error: doc.steer.error ?? null } } : {}),
         ...(doc.clientId ? { clientId: doc.clientId } : {}),
         createdAt: new Date(doc.createdAt).toISOString(),
     }

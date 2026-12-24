@@ -101,6 +101,7 @@ import { interruptSession, queueFollowUp, sendMessage } from '@/features/opex-ag
 import { isTurnActive } from '@/features/opex-agent/server/hub'
 import { getSessionDetail } from '@/features/opex-agent/server/sessions'
 import { recoverPendingSteers } from '@/features/opex-agent/server/steer'
+import { DomainError } from '@/lib/api/route'
 import type { OpexMessageDto } from '@/features/opex-agent/types'
 
 type Model = ReturnType<typeof opexModel>
@@ -156,6 +157,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.onTool = null
   mocks.available = true
+  mocks.assertClientEnabled.mockResolvedValue({ enabled: true, disabledTools: [] })
   for (const model of [sessions(), messages(), files()]) model.docs.splice(0)
 })
 
@@ -256,6 +258,62 @@ describe('mensagem durante a execução (Agente Opex)', () => {
     expect(detail.messages.map((item) => item.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
   })
 
+  it('o modelo falha na etapa que levaria a mensagem: ela não conta como entregue e abre o turno seguinte', async () => {
+    const sessionId = await newSession()
+    const prompts = script([{ tool: true }, {}, { text: 'Só as abertas: 2.' }], (call) => {
+      if (call === 1) throw new Error('provedor fora do ar')
+    })
+    const sent: OpexMessageDto[] = []
+    mocks.onTool = async () => void sent.push(await sendMessage(sessionId, { text: 'só as abertas' }, 'local'))
+    await sendMessage(sessionId, { text: 'Liste' }, 'local')
+    await vi.waitFor(() => expect(replies()).toHaveLength(2), 10_000)
+    await vi.waitFor(() => expect(isTurnActive(sessionId)).toBe(false), 10_000)
+    expect(replies().map((doc) => doc.status)).toEqual(['error', 'complete'])
+    expect((replies()[0]!.parts as { type: string }[]).some((part) => part.type === 'steer')).toBe(false)
+    expect(stateOf(sent[0]!.id)).toBe('turn')
+    expect(seen(prompts[2]!).filter((item) => item.includes('só as abertas'))).toHaveLength(1)
+  })
+
+  it('Parar antes de o modelo responder à etapa da mensagem: ela é respondida em seguida', async () => {
+    const sessionId = await newSession()
+    const reached = deferred()
+    const hold = deferred()
+    script([{ tool: true }, { text: 'nunca sai' }, { text: 'Respondi.' }], (call) => (call === 1 ? (reached.resolve(), hold.promise) : undefined))
+    const sent: OpexMessageDto[] = []
+    mocks.onTool = async () => void sent.push(await sendMessage(sessionId, { text: 'só as abertas' }, 'local'))
+    await sendMessage(sessionId, { text: 'Liste' }, 'local')
+    await reached.promise
+    expect(stateOf(sent[0]!.id)).toBe('pending')
+    await interruptSession(sessionId)
+    hold.resolve()
+    await vi.waitFor(() => expect(replies()).toHaveLength(2), 10_000)
+    await vi.waitFor(() => expect(isTurnActive(sessionId)).toBe(false), 10_000)
+    expect(replies().map((doc) => doc.status)).toEqual(['interrupted', 'complete'])
+    expect(stateOf(sent[0]!.id)).toBe('turn')
+  })
+
+  it('erro depois de entregar a mensagem: o histórico mantém cada etapa e a mensagem no lugar', async () => {
+    const sessionId = await newSession()
+    const prompts = script([{ text: 'Vou listar.', tool: true }, { text: 'Abertas: 2.', tool: true }, {}, { text: 'ok' }], (call) => {
+      if (call === 2) throw new Error('provedor fora do ar')
+    })
+    let sent = false
+    mocks.onTool = async () => {
+      if (!sent) await sendMessage(sessionId, { text: 'só as abertas' }, 'local')
+      sent = true
+    }
+    await sendMessage(sessionId, { text: 'Liste' }, 'local')
+    await turnsDone(sessionId, 1)
+    expect(replies()[0]!.status).toBe('error')
+    await sendMessage(sessionId, { text: 'continue' }, 'local')
+    await turnsDone(sessionId, 2)
+    const history = seen(prompts[3]!)
+    expect(history.slice(0, 6)).toEqual([expect.stringMatching(/^user:Liste/), 'assistant:Vou listar.|tool-call', 'tool:tool-result', 'user:só as abertas', 'assistant:Abertas: 2.|tool-call', 'tool:tool-result'])
+    expect(history.at(-1)).toMatch(/^user:continue/)
+    // O texto das etapas concluídas não se repete na reserva.
+    expect(history.filter((item) => item.includes('Abertas: 2.'))).toHaveLength(1)
+  })
+
   it('repetir o envio com a mesma chave devolve a mensagem gravada, sem duplicar', async () => {
     const sessionId = await newSession()
     script([{ tool: true }, { text: 'ok' }])
@@ -337,6 +395,33 @@ describe('mensagens que ficaram sem turno', () => {
     expect(prompts).toHaveLength(1)
   })
 
+  it('servidor cai na preparação do turno seguinte, antes de o modelo receber: a mensagem ainda é recuperada', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const waiting = await pendingDoc(sessionId, 1, 'esperando')
+    const reached = deferred()
+    const hold = deferred()
+    const prompts = script([{ text: 'a' }, { text: 'b' }], (call) => (call === 0 ? (reached.resolve(), hold.promise) : undefined))
+    expect(await recoverPendingSteers()).toBe(1)
+    await reached.promise
+    // Reservada para o turno, mas ainda recuperável; na tela ela já é uma mensagem comum.
+    const reserved = structuredClone(messages().docs.find((doc) => String(doc._id) === String(waiting._id))!.steer) as Doc
+    expect(reserved).toMatchObject({ state: 'pending', absorbedBy: expect.any(String) })
+    expect((await getSessionDetail(sessionId)).messages[0]!.steer).toMatchObject({ state: 'turn' })
+    hold.resolve()
+    await turnsDone(sessionId, 1)
+    expect(stateOf(String(waiting._id))).toBe('turn')
+    expect(await recoverPendingSteers()).toBe(0)
+
+    // Banco como ficaria se o processo tivesse caído naquele ponto: sem resposta e com a reserva.
+    messages().docs.splice(0, messages().docs.length, ...messages().docs.filter((doc) => doc.role === 'user'))
+    await messages().updateOne({ _id: waiting._id }, { $set: { steer: reserved } })
+    await sessions().updateOne({ _id: sessionId }, { $set: { status: 'running' } })
+    expect(await recoverPendingSteers()).toBe(1)
+    await turnsDone(sessionId, 2)
+    expect(seen(prompts[1]!)).toEqual([expect.stringContaining('esperando')])
+    expect(replies()).toHaveLength(1)
+  })
+
   it('a recuperação ignora as aceitas numa prévia, as recentes e a já entregue', async () => {
     const sessionId = await newSession({ nextSeq: 4 })
     script([])
@@ -382,6 +467,25 @@ describe('mensagens que ficaram sem turno', () => {
 })
 
 describe('portal do cliente', () => {
+  it('acesso revogado depois do envio e antes da entrega: o modelo não recebe a mensagem', async () => {
+    const clientId = new Types.ObjectId()
+    const actor = { userId: 'user-1', isAdmin: false, client: { _id: clientId, name: 'ACME', slug: 'acme' }, user: { _id: 'user-1', name: 'Ana' } }
+    mocks.clientActorFor.mockResolvedValue(actor)
+    const scope = { kind: 'client' as const, actor } as never
+    const sessionId = await newSession({ clientId, userId: 'user-1' })
+    const reached = deferred()
+    const hold = deferred()
+    const prompts = script([{ text: 'ok' }], () => (reached.resolve(), hold.promise))
+    await sendMessage(sessionId, { text: 'Oi' }, 'user-1', scope)
+    await reached.promise
+    const second = await sendMessage(sessionId, { text: 'mais uma' }, 'user-1', scope)
+    mocks.assertClientEnabled.mockRejectedValue(new DomainError(403, 'sem acesso', 'NO_ACCESS'))
+    hold.resolve()
+    await vi.waitFor(() => expect(stateOf(second.id)).toBe('failed'), 10_000)
+    expect(isTurnActive(sessionId)).toBe(false)
+    expect(prompts).toHaveLength(1)
+  })
+
   it('acesso revogado durante a resposta: a mensagem é recusada e não fica gravada', async () => {
     const clientId = new Types.ObjectId()
     const actor = { userId: 'user-1', isAdmin: false, client: { _id: clientId, name: 'ACME', slug: 'acme' }, user: { _id: 'user-1', name: 'Ana' } }

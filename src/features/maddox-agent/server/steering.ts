@@ -61,8 +61,10 @@ export function createOpencodeSteering(options: {
     /** Id do turno no `runAgentTurn`. */
     turnId: string
     promptOf: (text: string, files: readonly IOpexFileRef[]) => Promise<{ text: string; uris: { uri: string; name: string }[] }>
+    /** Confere o acesso imediatamente antes de cada entrega (portal); `false` = nada é enviado e a mensagem fica pendente. */
+    authorize: () => Promise<boolean>
 }): OpencodeSteering {
-    const { client, sessionId, opencodeSessionId, turnId, promptOf } = options
+    const { client, sessionId, opencodeSessionId, turnId, promptOf, authorize } = options
     let waiting: OpexSteerEntry[] = []
     const sent = new Map<string, OpexSteerEntry>()
     let accepting = false
@@ -75,6 +77,10 @@ export function createOpencodeSteering(options: {
         const inboxId = `msg_${randomUUID().replaceAll("-", "")}`
         // Gravado antes do envio: se o processo cair no meio, o turno seguinte sabe o que procurar no OpenCode.
         await setSteerInbox(entry.id, inboxId)
+        if (!(await authorize()) || !accepting) {
+            await setSteerInbox(entry.id, null)
+            return false
+        }
         sent.set(inboxId, entry)
         try {
             if (await steerAgentTurn(turnId, prompt.text, prompt.uris, inboxId)) return true

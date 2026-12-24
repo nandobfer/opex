@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   interrupt: vi.fn(async () => {}),
   gate: null as null | Promise<void>,
   refreshTitle: vi.fn(async () => {}),
+  clientActorFor: vi.fn(),
+  assertClientEnabled: vi.fn(async () => ({ enabled: true, disabledTools: [] })),
 }))
 
 vi.mock('@/lib/ai/opencode-run', () => ({
@@ -103,7 +105,7 @@ vi.mock('@/lib/db/models/Opex', () => {
   store.files = opexModel()
   return { OpexSession: store.sessions, OpexMessage: store.messages, OpexPendingAction: opexModel(), OpexFile: store.files, OpexJob: opexModel() }
 })
-vi.mock('@/features/auth/server/context', () => ({ clientActorFor: vi.fn() }))
+vi.mock('@/features/auth/server/context', () => ({ clientActorFor: mocks.clientActorFor }))
 vi.mock('@/features/maddox-agent/server/settings', () => ({
   loadMaddoxSettings: async () => ({
     settings: {
@@ -133,7 +135,7 @@ vi.mock('@/features/maddox-agent/server/opencode-session', () => ({
   interruptOpencodeSession: async () => {},
 }))
 vi.mock('@/features/maddox-agent/server/scope-tools', () => ({ maddoxPermissionsFor: async () => [] }))
-vi.mock('@/features/maddox-agent/server/client-config', () => ({ assertClientMaddoxEnabled: vi.fn(async () => ({ enabled: true, disabledTools: [] })) }))
+vi.mock('@/features/maddox-agent/server/client-config', () => ({ assertClientMaddoxEnabled: mocks.assertClientEnabled }))
 vi.mock('@/features/opex-agent/server/titler', () => ({ refreshSessionTitleWith: mocks.refreshTitle }))
 vi.mock('@/features/ai/server/agent-memory-context', async () => (await import('../../helpers/memory-context')).memoryContextModule({ 'agentes/maddox/global': ['Memória global'] }))
 vi.mock('@/features/ai/server/self-memory/settings', async () => (await import('../../helpers/memory-context')).selfMemorySettingsModule())
@@ -145,6 +147,7 @@ import { decideMaddoxPermission } from '@/features/maddox-agent/server/requests'
 import { MADDOX_OWNER_SCOPE } from '@/features/maddox-agent/server/sessions'
 import { isTurnActive } from '@/features/opex-agent/server/hub'
 import { recoverPendingSteers } from '@/features/opex-agent/server/steer'
+import { DomainError } from '@/lib/api/route'
 
 type Model = ReturnType<typeof opexModel>
 const sessions = () => store.sessions as Model
@@ -183,6 +186,7 @@ vi.setConfig({ testTimeout: 20_000 })
 beforeEach(() => {
   vi.clearAllMocks()
   Object.assign(mocks, { requests: [], steered: [], steer: null, offline: false, active: {}, gate: null })
+  mocks.assertClientEnabled.mockResolvedValue({ enabled: true, disabledTools: [] })
   mocks.inbox.clear()
   mocks.sessionMessages.clear()
   for (const model of [sessions(), messages(), store.files as Model]) model.docs.splice(0)
@@ -352,6 +356,83 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(mocks.interrupt).toHaveBeenCalledWith({ sessionID: 'ses_oc' })
     expect(requests()[1]!.text).not.toContain('texto único')
     expect(requests()[1]!.text).toContain('Responda às mensagens acima')
+  })
+
+  const stuck = async (sessionId: string) => {
+    const { Types } = await import('mongoose')
+    return messages().create({ sessionId: new Types.ObjectId(sessionId), seq: 1, role: 'user', kind: 'message', text: 'esperava', files: [], parts: [], modelMessages: '[]', status: 'complete', steer: { turnId: 'x', state: 'pending', origin: 'app', inboxId: 'msg_velha' }, createdAt: new Date(Date.now() - 60_000) })
+  }
+
+  it.each([
+    ['tinha recebido', true, 'Responda às mensagens acima'],
+    ['não tinha recebido', false, 'esperava'],
+  ])('OpenCode fora do ar na conferência: ela segue pendente e volta quando ele responde (%s)', async (_, received, expected) => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    if (received) mocks.sessionMessages.add('msg_velha')
+    else mocks.inbox.add('msg_velha')
+    mocks.offline = true
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(0)
+    expect(replies()).toHaveLength(0)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', inboxId: 'msg_velha' })
+
+    // Uma mensagem nova nesse estado falha, sem levar embora a que esperava.
+    await send(sessionId, 'e agora?')
+    await idle(sessionId)
+    expect(replies()[0]!.status).toBe('error')
+    expect(requests()).toHaveLength(0)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', inboxId: 'msg_velha' })
+
+    mocks.offline = false
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId, 2)
+    expect(requests()).toHaveLength(1)
+    expect(requests()[0]!.text).toContain(expected)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+    expect(await recoverPendingSteers()).toBe(0)
+  })
+
+  it('até o OpenCode aceitar o prompt, a mensagem que abre o turno continua recuperável', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    const gate = deferred()
+    mocks.gate = gate.promise
+    let before: unknown
+    mocks.scenario = (async (hooks) => {
+      before = { ...steerOf(String(doc._id)) }
+      hooks.onAccepted?.()
+      await vi.waitFor(() => expect(steerOf(String(doc._id))?.state).toBe('turn'))
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', inboxId: 'msg_velha' })
+    gate.resolve()
+    await idle(sessionId)
+    expect(before).toMatchObject({ state: 'pending', inboxId: 'msg_velha' })
+  })
+
+  it('portal: acesso revogado antes da entrega, a mensagem não chega ao OpenCode', async () => {
+    const { Types } = await import('mongoose')
+    const clientId = new Types.ObjectId()
+    const actor = { userId: 'user-1', isAdmin: false, displayName: 'Ana', client: { _id: clientId, name: 'ACME', slug: 'acme' }, user: { _id: 'user-1', name: 'Ana' } }
+    mocks.clientActorFor.mockResolvedValue(actor)
+    const scope = { kind: 'client', actor, agent: 'maddox' } as never
+    const sessionId = await newSession({ clientId, userId: 'user-1' })
+    let id = ''
+    mocks.scenario = (async (hooks) => {
+      id = (await sendMaddoxMessage(sessionId, { text: 'mais uma' }, 'user-1', scope)).id
+      mocks.assertClientEnabled.mockRejectedValue(new DomainError(403, 'sem acesso', 'NO_ACCESS'))
+      hooks.onAccepted?.()
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    await sendMaddoxMessage(sessionId, { text: 'Oi' }, 'user-1', scope)
+    await vi.waitFor(() => expect(steerOf(id)?.state).toBe('failed'), 10_000)
+    expect(steered()).toHaveLength(0)
+    expect(requests()).toHaveLength(1)
   })
 
   it('servidor reiniciado: o tick tira a mensagem da caixa antes de reenviá-la', async () => {

@@ -128,7 +128,10 @@ Página `/agente-opex` (categoria **Agentes** da sidebar, OPE-122): Visão geral
 - **Mensagem durante a execução (steer, OPE-280):** com o agente trabalhando, o campo continua enviando e **Parar** fica
   ao lado de **Enviar**. A mensagem entra no turno em andamento; regras em "Mensagem durante a execução".
 - **Envio que falha:** a mensagem otimista some com um toast, o texto volta ao campo **antes** do que foi digitado depois
-  (`joinDrafts`; com o chat fechado, volta ao rascunho da aba) e os anexos continuam na fila.
+  (`joinDrafts`; com o chat fechado, volta ao campo quando ele reabrir) e os anexos continuam na fila. Se os dois textos
+  não couberem no limite do campo, o recusado fica inteiro acima dele ("Mensagem não enviada", `OpexReturnedMessages`,
+  guardado por aba), com **Voltar ao campo** (troca de lugar com o rascunho) e **Descartar**. Os anexos de um envio aceito
+  saem da fila mesmo com o chat fechado.
 - **Abre sempre no fim (OPE-188):** ao abrir o agente ou voltar a uma sessão, a conversa começa na última
   mensagem e acompanha o fim enquanto o usuário não sobe (`useStickToBottom` de `src/hooks/`, o mesmo da Saída
   da IA da mesa): o bloco interno é observado (mensagem que cresce depois de medida — Markdown, imagem — mantém
@@ -220,10 +223,17 @@ escopo: editar ou cancelar a mensagem enviada, responder confirmação por texto
   encerrar turno rodam na mesma trava por sessão (`withSessionLock`): duas mensagens simultâneas nunca abrem dois turnos.
 - **Entrega no Agente Opex** (`server/model-steering.ts`): `experimental_steering` do `streamText`, o único arquivo que usa
   essa API experimental (a `ai` tem versão fixa: ao atualizá-la, rode os testes `steer*`). Entra entre as etapas, na ordem,
-  sem cancelar ferramentas; se o modelo já ia terminar, abre mais uma etapa. No Agente Maddox, ver `maddox-agent.md`.
+  sem cancelar ferramentas; se o modelo já ia terminar, abre mais uma etapa. A mensagem só conta como entregue na
+  **primeira saída do modelo** na etapa em que entrou: se o provedor falha ou a pessoa para antes disso, ela segue
+  pendente e abre o turno seguinte. No Agente Maddox, ver `maddox-agent.md`.
+- **Acesso no ponto da entrega (portal):** além da conferência no envio, o vínculo e a habilitação do agente são relidos
+  imediatamente antes de a mensagem ir ao modelo ou ao OpenCode. Sem acesso, ela não é entregue, o turno seguinte não
+  abre e o motivo aparece na mensagem.
 - **Estados** (`steer.state`): `pending` → `delivered` (o modelo recebeu: faz parte da resposta em andamento), `turn` (abriu
   o turno seguinte ou entrou nele) ou `failed` (o turno seguinte não pôde começar: o motivo aparece na mensagem e ela entra
-  junto da próxima enviada).
+  junto da próxima enviada). A que abre um turno fica `pending` com `steer.absorbedBy` (a resposta daquele turno) até o
+  modelo receber o pedido (`reserveSteers` → `confirmReservedSteers`): se o processo cair na preparação, ela ainda é
+  recuperada. Na tela, já aparece como mensagem comum.
 - **Nenhuma se perde:** as não entregues até o fim do turno abrem **um** turno só, com todas na ordem do envio, antes do
   subagente de título. Vale também depois de **Parar** e de erro. Servidor reiniciado: o tick do agendador
   (`recoverPendingSteers`, pendentes há mais de 30 s) abre o turno que faltou; a já entregue não é reexecutada. As aceitas
@@ -234,7 +244,9 @@ escopo: editar ou cancelar a mensagem enviada, responder confirmação por texto
   "Enviada durante a execução" e, enquanto espera, "aguardando a próxima etapa". O texto que estava sendo escrito termina
   acima dela. A posição vai no retrato do turno: recarregar ou abrir outra aba mostra a mesma ordem.
 - **Histórico do modelo** (`turn-history.ts`): a resposta grava, por etapa, as mensagens que ele recebeu e as que produziu
-  (anexos só como marcador `opex-file`); a `delivered` contida na resposta não é repetida e a `pending` fica de fora.
+  (anexos só como marcador `opex-file`); a `delivered` contida na resposta não é repetida e a `pending` fica de fora,
+  salvo a que abre o turno atual. Turno interrompido ou com erro grava as etapas concluídas do mesmo jeito, e o texto de
+  reserva traz só o que a etapa inacabada produziu.
 - **Limite:** hub e trava ficam na memória e valem para um processo.
 
 ## Ferramentas sob demanda e cache de prompt (OPE-267)
@@ -1228,7 +1240,7 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
 ## Dados
 
 - Modelos em `src/lib/db/models/Opex.ts`: `opex_sessions` (com `clientId`/`userId` do escopo),
-  `opex_messages` (`kind: "job"` + `job`; `kind: "event"` + `watch: { ids, label }`, índice esparso em `watch.ids`; `steer: { turnId, state, inboxId?, origin, error? }` e `clientId` das enviadas durante a execução, índice parcial `steer_pending`), `opex_pending_actions`, `opex_jobs` (ver "Jobs"), `opex_watches` (ver "Observação de eventos"; índices `{status, target.kind, target.id}`, `{status, expiresAt}`, `{sessionId, status}`, `{clientId, userId, createdAt:-1}` e TTL `purge_ttl`; migração `ensure-opex-watch-indexes`), `opex_watch_facts` (fatos das transições observadas: `kind`, `targetId`, `source`, `at`, `status` `pending`/`processing`/`done`/`failed`, lease e tentativas; índices `{status, at}` e TTL `purge_ttl`), `opex_mcp_servers` (ver "MCPs"; índice único em `slug`), `opex_skills` (ver "Skills"; índice único em `name`) e `opex_files` (só metadados: sessão, nome, mime,
+  `opex_messages` (`kind: "job"` + `job`; `kind: "event"` + `watch: { ids, label }`, índice esparso em `watch.ids`; `steer: { turnId, state, inboxId?, absorbedBy?, origin, error? }` e `clientId` das enviadas durante a execução, índice parcial `steer_pending`), `opex_pending_actions`, `opex_jobs` (ver "Jobs"), `opex_watches` (ver "Observação de eventos"; índices `{status, target.kind, target.id}`, `{status, expiresAt}`, `{sessionId, status}`, `{clientId, userId, createdAt:-1}` e TTL `purge_ttl`; migração `ensure-opex-watch-indexes`), `opex_watch_facts` (fatos das transições observadas: `kind`, `targetId`, `source`, `at`, `status` `pending`/`processing`/`done`/`failed`, lease e tentativas; índices `{status, at}` e TTL `purge_ttl`), `opex_mcp_servers` (ver "MCPs"; índice único em `slug`), `opex_skills` (ver "Skills"; índice único em `name`) e `opex_files` (só metadados: sessão, nome, mime,
   tamanho, `key`/`uploadKey`, `pending`, `ready`, `messageId`). Índices pela migração
   `ensure-opex-indexes`. A configuração do portal fica em `orcamento_clients.opexAgent`
   (`enabled`, `disabledTools`, `enabledOptInTools`, `enabledMcpServers`).

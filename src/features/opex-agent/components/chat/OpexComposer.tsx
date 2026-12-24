@@ -6,20 +6,21 @@ import { ArrowUp, Loader2, Square } from "lucide-react"
 import { AttachButton, pasteFiles } from "@/components/chat-attachments/AttachButton"
 import type { OpexUploadItem } from "../../hooks/useOpexUploads"
 import { OpexAttachmentChips } from "./OpexAttachmentChips"
+import { OpexReturnedMessages } from "./OpexReturnedMessages"
 import { Button } from "@/components/ui/button"
 import { ReplyTextarea } from "@/components/agent-reply/ReplyTextarea"
 import { REPLY_PRIORITY } from "@/components/agent-reply/ReplyTargetProvider"
 import { cn } from "@/lib/utils"
 import { OPEX_MESSAGE_MAX } from "../../constants"
 import { useOpexScope } from "../OpexScopeProvider"
-import { joinDrafts, useComposerDraft } from "../../hooks/useComposerDraft"
+import { joinDrafts, useComposerDraft, useReturnedDrafts } from "../../hooks/useComposerDraft"
 
 
 export interface OpexComposerHandle {
     focus: () => void
     setText: (text: string) => void
     getText: () => string
-    /** Devolve ao campo o texto de um envio que falhou, sem apagar o que foi digitado depois. */
+    /** Devolve o texto de um envio que falhou, sem apagar o que foi digitado depois: no campo ou, se não couber, acima dele. */
     restoreText: (text: string) => void
 }
 
@@ -71,6 +72,24 @@ export const OpexComposer = forwardRef<OpexComposerHandle, OpexComposerProps>(fu
         textRef.current = text
     }, [text])
     const textareaRef = useRef<HTMLTextAreaElement>(null)
+    const returned = useReturnedDrafts(draftId)
+    const { change: changeReturned, absorb: absorbReturned } = returned
+
+    // Envio que falhou com o chat fechado: volta ao campo ao reabrir.
+    useEffect(() => {
+        const value = absorbReturned(textRef.current)
+        if (value !== null) setText(value)
+    }, [absorbReturned, setText])
+
+    /** Leva o envio devolvido para o campo; se os dois não couberem, trocam de lugar. */
+    const takeReturned = (index: number) => {
+        const value = returned.texts[index]
+        if (value === undefined) return
+        const joined = joinDrafts(value, text)
+        changeReturned((texts) => texts.flatMap((item, position) => (position !== index ? [item] : joined === null ? [text] : [])))
+        setText(joined ?? value)
+        textareaRef.current?.focus()
+    }
 
     useImperativeHandle(
         ref,
@@ -78,9 +97,13 @@ export const OpexComposer = forwardRef<OpexComposerHandle, OpexComposerProps>(fu
             focus: () => textareaRef.current?.focus(),
             setText: (value: string) => setText(value),
             getText: () => textRef.current,
-            restoreText: (value: string) => setText(joinDrafts(value, textRef.current)),
+            restoreText: (value: string) => {
+                const joined = joinDrafts(value, textRef.current)
+                if (joined === null) changeReturned((texts) => [...texts, value])
+                else setText(joined)
+            },
         }),
-        [setText],
+        [setText, changeReturned],
     )
 
     useEffect(() => {
@@ -122,6 +145,7 @@ export const OpexComposer = forwardRef<OpexComposerHandle, OpexComposerProps>(fu
 
     return (
         <div className="border-t bg-background/60 px-3 pb-3 pt-2.5">
+            <OpexReturnedMessages texts={returned.texts} onUse={takeReturned} onDiscard={(index) => changeReturned((texts) => texts.filter((_, position) => position !== index))} />
             <OpexAttachmentChips items={attachments.items} onRetry={attachments.onRetry} onRemove={attachments.onRemove} />
             <div className={cn("flex items-end gap-2 rounded-xl border bg-card px-3 py-2 shadow-sm transition-colors focus-within:border-primary/60", blocked && "opacity-70")}>
                 {canAttach && <AttachButton onFiles={attachments.onFiles} disabled={blocked} title="Anexar arquivos (ou cole/arraste no chat)" />}

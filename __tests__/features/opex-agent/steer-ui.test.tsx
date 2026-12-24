@@ -17,12 +17,17 @@ vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<Recor
 import { OpexComposer, type OpexComposerHandle } from '@/features/opex-agent/components/chat/OpexComposer'
 import { AssistantMessage, UserMessage } from '@/features/opex-agent/components/chat/OpexMessageItem'
 import { opexSessionKey, useSendOpexMessage } from '@/features/opex-agent/hooks/useOpexSessions'
-import type { OpexMessageDto, OpexPart, OpexSessionDetailDto } from '@/features/opex-agent/types'
+import { composerDraftsKey, returnedDraftsKey, returnToComposer } from '@/features/opex-agent/hooks/useComposerDraft'
+import { OPEX_MESSAGE_MAX, OPEX_TABS_STORAGE_KEY } from '@/features/opex-agent/constants'
+import type { OpexFileDto, OpexMessageDto, OpexPart, OpexSessionDetailDto } from '@/features/opex-agent/types'
 
 const field = () => screen.getByLabelText('Mensagem para o Agente Opex') as HTMLTextAreaElement
 const attachments = { items: [], onFiles: vi.fn(), onRetry: vi.fn(), onRemove: vi.fn() }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  window.localStorage.clear()
+})
 afterEach(cleanup)
 
 describe('campo com o agente respondendo', () => {
@@ -51,6 +56,36 @@ describe('campo com o agente respondendo', () => {
     act(() => ref.current!.restoreText('perdido'))
     expect(field().value).toBe('perdido\nnovo')
   })
+
+  it('os dois textos não cabem no campo: o recusado fica acima dele, inteiro, e troca de lugar com o rascunho', () => {
+    const ref = createRef<OpexComposerHandle>()
+    const refused = 'r'.repeat(OPEX_MESSAGE_MAX)
+    const stored = () => (JSON.parse(window.localStorage.getItem(returnedDraftsKey(OPEX_TABS_STORAGE_KEY)) ?? '{}') as Record<string, string[]>).s1
+    const view = <OpexComposer ref={ref} draftId="s1" onSend={vi.fn()} attachments={attachments} onStop={vi.fn()} running sending={false} stopping={false} />
+    const first = render(view)
+    fireEvent.change(field(), { target: { value: 'rascunho novo' } })
+    act(() => ref.current!.restoreText(refused))
+    expect(field().value).toBe('rascunho novo')
+    expect(stored()).toEqual([refused])
+    // Fechar e reabrir o chat não perde nenhum dos dois.
+    first.unmount()
+    render(view)
+    expect(field().value).toBe('rascunho novo')
+    fireEvent.click(screen.getByRole('button', { name: 'Voltar ao campo' }))
+    expect(field().value).toBe(refused)
+    expect(stored()).toEqual(['rascunho novo'])
+    fireEvent.click(screen.getByRole('button', { name: 'Descartar mensagem não enviada' }))
+    expect(stored()).toBeUndefined()
+    expect(field().value).toBe(refused)
+  })
+
+  it('falha com o chat fechado: o texto volta ao campo ao reabrir', () => {
+    window.localStorage.setItem(composerDraftsKey(OPEX_TABS_STORAGE_KEY), JSON.stringify({ s1: 'novo' }))
+    returnToComposer(OPEX_TABS_STORAGE_KEY, 's1', 'perdido')
+    render(<OpexComposer draftId="s1" onSend={vi.fn()} attachments={attachments} onStop={vi.fn()} running sending={false} stopping={false} />)
+    expect(field().value).toBe('perdido\nnovo')
+    expect(screen.queryByTestId('opex-returned-message')).toBeNull()
+  })
 })
 
 describe('mensagem na conversa', () => {
@@ -72,11 +107,11 @@ describe('mensagem na conversa', () => {
 })
 
 describe('envio', () => {
-  function setup(onFailed = vi.fn()) {
+  function setup(onFailed = vi.fn(), onSent = vi.fn()) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    const hook = renderHook(() => useSendOpexMessage('s1', { onFailed }), { wrapper })
-    return { hook, client, onFailed }
+    const hook = renderHook(() => useSendOpexMessage('s1', { onFailed, onSent }), { wrapper })
+    return { hook, client, onFailed, onSent }
   }
 
   it('falha: devolve o texto com aviso, e repetir usa a mesma chave de envio', async () => {
@@ -101,6 +136,44 @@ describe('envio', () => {
     await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(2))
     const ids = mocks.post.mock.calls.map((call) => (call[1] as { clientId: string }).clientId)
     expect(ids[1]).not.toBe(ids[0])
+  })
+
+  const stored = (id: string, over: Partial<OpexMessageDto> = {}) => ({ id, role: 'user', kind: 'message', text: 'oi', files: [], parts: [], ...over }) as unknown as OpexMessageDto
+  const reply = stored('a1', { role: 'assistant', parts: [{ type: 'steer', id: 'u2', text: 'oi', files: [], state: 'delivered' }] })
+
+  it.each([
+    ['a releitura chega antes da resposta do envio', false],
+    ['repetição depois do fim do turno', true],
+  ])('mensagem já gravada dentro da resposta não aparece de novo (%s)', async (_, before) => {
+    const { hook, client } = setup()
+    const cacheKey = opexSessionKey('opex-agent', 's1')
+    const detail = { session: { id: 's1', status: 'idle' }, messages: [stored('u1'), reply] } as unknown as OpexSessionDetailDto
+    client.setQueryData(cacheKey, before ? detail : { ...detail, messages: [stored('u1')] })
+    let answer: (value: unknown) => void = () => {}
+    mocks.post.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    act(() => hook.result.current.mutate({ text: 'oi', turnId: 'a1' }))
+    await waitFor(() => expect(mocks.post).toHaveBeenCalled())
+    if (!before) client.setQueryData(cacheKey, detail)
+    await act(async () => answer({ data: { success: true, data: stored('u2') } }))
+    await waitFor(() => expect(client.getQueryData<OpexSessionDetailDto>(cacheKey)!.messages.map((item) => item.id)).toEqual(['u1', 'a1']))
+  })
+
+  it('chat fechado durante o envio: o sucesso ainda avisa quais anexos saíram; a recusa não', async () => {
+    const { hook, onSent } = setup()
+    const input = { text: 'veja', files: [{ id: 'f1' } as OpexFileDto] }
+    let answer: (value: unknown) => void = () => {}
+    mocks.post.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    act(() => hook.result.current.mutate(input))
+    await waitFor(() => expect(mocks.post).toHaveBeenCalled())
+    hook.unmount()
+    answer({ data: { success: true, data: stored('u2') } })
+    await waitFor(() => expect(onSent).toHaveBeenCalledWith(input))
+
+    const other = setup()
+    mocks.post.mockRejectedValueOnce(new Error('rede'))
+    act(() => other.hook.result.current.mutate(input))
+    await waitFor(() => expect(other.onFailed).toHaveBeenCalled())
+    expect(other.onSent).not.toHaveBeenCalled()
   })
 
   it('falha tira só a otimista: o que chegou no meio do envio continua', async () => {

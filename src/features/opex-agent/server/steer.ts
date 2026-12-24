@@ -106,10 +106,27 @@ export async function loadWaitingSteers(sessionId: string, options: { failed?: b
         .lean<SteerDoc[]>()
 }
 
-/** As mensagens entraram no começo de um turno (viram mensagens comuns no histórico). */
-export async function markSteersAbsorbed(docs: readonly Pick<SteerDoc, "_id">[]): Promise<void> {
+/**
+ * As mensagens abrem o turno `turnId`. Continuam `pending` (com o item da caixa de entrada) até o modelo receber o pedido:
+ * se o processo cair na preparação, o agendador ainda as encontra.
+ */
+export async function reserveSteers(docs: readonly Pick<SteerDoc, "_id">[], turnId: string): Promise<void> {
     if (!docs.length) return
-    await OpexMessage.updateMany({ _id: { $in: docs.map((doc) => doc._id) } }, { $set: { "steer.state": "turn", "steer.inboxId": null, "steer.error": null } })
+    await OpexMessage.updateMany({ _id: { $in: docs.map((doc) => doc._id) } }, { $set: { "steer.state": "pending", "steer.absorbedBy": turnId, "steer.error": null } })
+}
+
+const reservedBy = (sessionId: string, turnId: string) => ({ sessionId: new Types.ObjectId(sessionId), "steer.absorbedBy": turnId, "steer.state": "pending" as const })
+
+/** O modelo recebeu o pedido do turno (ou a resposta dele foi gravada): as mensagens que o abriram viram mensagens comuns. */
+export async function confirmReservedSteers(sessionId: string, turnId: string): Promise<void> {
+    await OpexMessage.updateMany(reservedBy(sessionId, turnId), { $set: { "steer.state": "turn", "steer.inboxId": null } }).catch((error: unknown) =>
+        log.error({ err: error, sessionId }, "[opex] falha ao confirmar as mensagens que abriram o turno"),
+    )
+}
+
+/** O turno terminou sem saber se as mensagens já estavam no OpenCode: voltam a esperar, com o item da caixa de entrada. */
+export async function releaseReservedSteers(sessionId: string, turnId: string): Promise<void> {
+    await OpexMessage.updateMany(reservedBy(sessionId, turnId), { $set: { "steer.absorbedBy": null } })
 }
 
 /** O turno seguinte não pôde começar: o motivo aparece na mensagem e nada fica tentando para sempre. */
@@ -119,10 +136,12 @@ export async function markSteersFailed(docs: readonly Pick<SteerDoc, "_id">[], r
 }
 
 /** Mensagem do histórico do modelo: fora as que ainda esperam e as que já estão dentro da resposta que as recebeu. */
-export function inModelHistory(message: Pick<IOpexMessage, "steer">, replyIds: ReadonlySet<string>): boolean {
+export function inModelHistory(message: Pick<IOpexMessage, "steer">, replyIds: ReadonlySet<string>, currentTurnId?: string): boolean {
     const steer = message.steer
     if (!steer) return true
-    if (steer.state === "pending" || steer.state === "failed") return false
+    // As que abrem o turno atual seguem `pending` até o modelo as receber.
+    if (steer.state === "pending") return !!currentTurnId && steer.absorbedBy === currentTurnId
+    if (steer.state === "failed") return false
     return steer.state !== "delivered" || !replyIds.has(steer.turnId)
 }
 

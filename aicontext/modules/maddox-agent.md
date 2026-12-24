@@ -115,8 +115,9 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
    - só começa depois que o OpenCode aceita o prompt do turno (`onAccepted`); na preparação e na troca de modelo ela espera;
    - com um card de confirmação aberto, é aceita e entregue **depois** da decisão; o texto não conta como resposta;
    - no fim da execução, a não entregue é **retirada da caixa** (`reclaimInboxItem`) antes de abrir o turno seguinte, senão
-     seria respondida duas vezes. Se já tinha chegado à sessão, o turno seguinte pede a resposta sem repetir o texto; sem
-     conseguir conferir no OpenCode, ele termina com erro em vez de arriscar duplicar;
+     seria respondida duas vezes. Se já tinha chegado à sessão, o turno seguinte pede a resposta sem repetir o texto. Sem
+     conseguir conferir no OpenCode, o turno das pendentes não abre: elas mantêm `steer.inboxId` e o agendador confere de
+     novo no próximo tick. Uma mensagem nova enviada nesse estado termina com erro, sem levar as pendentes embora;
    - o turno não fecha com um envio a caminho.
 - Tempo limite do turno: 24 h (um pedido de permissão pode esperar). Parar interrompe a sessão do
   OpenCode. Servidor reiniciado com a sessão "respondendo"/"aguardando": vira erro com aviso e a

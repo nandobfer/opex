@@ -15,8 +15,8 @@ import { refreshConfirmations, requestConfirmation } from "./confirmations"
 import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, markTurnStarting, publishLine, setSteerSink, takeFollowUp, abortTurn, withSessionLock, type OpexFollowUp } from "./hub"
 import { OpexMessage, OpexSession, type IOpexFileRef, type IOpexMessage, type IOpexSession, type OpexTurnToolStats } from "@/lib/db/models/Opex"
 import { claimOpexFiles } from "./files"
-import { createModelSteering, type ModelSteering } from "./model-steering"
-import { acceptSteer, findSentMessage, loadWaitingSteers, markSteerDelivered, markSteersAbsorbed, markSteersFailed, settleDeliveredSteers, userModelContent, userTextWithFiles, type ChatMessageInput, type SteerDoc } from "./steer"
+import { createModelSteering, type ModelSteering, type SteeredStep } from "./model-steering"
+import { acceptSteer, confirmReservedSteers, findSentMessage, loadWaitingSteers, markSteerDelivered, markSteersFailed, reserveSteers, settleDeliveredSteers, userModelContent, userTextWithFiles, type ChatMessageInput, type SteerDoc } from "./steer"
 import { addStepCost, type AiStepCost } from "@nandobfer/integracoes/modules/integrations/ia/ai/provider-cost"
 import type { TokenDetails } from "@nandobfer/integracoes/modules/integrations/ia/ai/pricing/types"
 import { tokenDetailsOf, tokensFromUsage } from "@nandobfer/integracoes/modules/integrations/ia/ai/pricing/usage"
@@ -209,7 +209,7 @@ async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, actorI
             status: "complete",
             ...(clientId ? { clientId } : {}),
         })
-        await markSteersAbsorbed(waiting)
+        await reserveSteers(waiting, assistantId.toString())
         // Observações: a mensagem fica anotada nelas, que continuam "delivering" até o turno gravar a resposta.
         const watch = followUp.watch ? { ids: followUp.watch.ids, messageId: userId.toString() } : null
         if (watch) await recordWatchDelivery(watch)
@@ -259,7 +259,7 @@ async function startPendingLocked(sessionId: string, previewPlugins?: readonly s
         if (!claimed) return false
         const assistantId = new Types.ObjectId()
         const controller = new AbortController()
-        await markSteersAbsorbed(waiting)
+        await reserveSteers(waiting, assistantId.toString())
         beginTurn(
             sessionId,
             assistantId.toString(),
@@ -666,6 +666,11 @@ function untilSettled(work: Promise<void>, signal: AbortSignal, graceMs: () => n
     })
 }
 
+type StepEnd = SteeredStep & { finishReason?: string }
+
+/** Partes do stream que só existem depois que o modelo recebeu o pedido da etapa. */
+const MODEL_OUTPUT_PARTS: ReadonlySet<string> = new Set(["text-start", "text-delta", "reasoning-start", "reasoning-delta", "tool-input-start", "tool-call", "source", "file"])
+
 async function executeTurn(args: TurnArgs): Promise<void> {
     const { sessionId, assistantId, controller, scope, model } = args
     const startedAt = Date.now()
@@ -686,11 +691,19 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     // Mensagens enviadas durante a execução (OPE-280): entram entre as etapas do modelo.
     let steering: ModelSteering | null = null
     let settled = false
+    // Histórico das etapas concluídas: vale também quando o turno é interrompido ou falha no meio de outra etapa.
+    const steps: StepEnd[] = []
+    let closedSteps = 0
+    let openText = ""
+    let openTools: string[] = []
     // Na proxy, o card, o rótulo e o grupo são os da ferramenta REAL (D7).
     const realTool = (toolName: string, input: unknown) => {
         const call = realToolCall(toolName, input, (name) => findTool(scope, name, lookup))
         return { name: call.name, tool: call.tool, input: call.input }
     }
+
+    let executed: Parameters<typeof proxyErrorText>[2] | null = null
+    const redact = (messages: readonly unknown[]) => redactToolCalls(messages, (name, input) => redactInput(scope, name, input, lookup), (name, id) => (executed ? proxyErrorText(name, id, executed) : null))
 
     const work = async () => {
         const steer = createModelSteering(model.provider, model.model, controller.signal)
@@ -725,15 +738,40 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                 ),
             ...(current.hooks ?? {}),
         }, current.dynamic ?? null)
+        executed = runtime.executed
         prepared = await prepareModel({ provider: model.provider, model: model.model, variant: model.variant, session: current.providerSession, ...(current.title ? { title: current.title } : {}), signal: controller.signal })
         const meteredModel = prepared
+        const cached = usesExplicitPromptCache(model.provider)
+        const denied: { reason: string | null } = { reason: null }
+        // Portal: o acesso é conferido no ponto em que a mensagem entra no pedido ao modelo, não só no envio (OPE-280).
+        const prepareStep = async ({ messages, experimental_steeringMessages: steered }: { messages: ModelMessage[]; experimental_steeringMessages?: readonly unknown[] }) => {
+            if (steered?.length && scope.kind === "client") {
+                try {
+                    await assertClientOpexEnabled(await clientActorFor(scope.actor.userId, String(scope.actor.client._id)))
+                } catch (error) {
+                    denied.reason = error instanceof DomainError ? error.message : "Não foi possível conferir o acesso ao agente"
+                    throw error
+                }
+            }
+            return cached ? { messages: markLastMessageForCache(model.provider, messages) } : {}
+        }
+        /** Primeira saída do modelo na etapa: ele recebeu o pedido, com as mensagens que entraram nela. */
+        let reserved = true
+        const received = async () => {
+            if (reserved) {
+                reserved = false
+                await confirmReservedSteers(sessionId, assistantId.toString())
+            }
+            for (const id of steer.confirm()) await markSteerDelivered(sessionId, id)
+        }
         const result = streamText({
             model: prepared.model,
             // Cache de prompt da Anthropic (D11): marcação no fim das instruções e na última mensagem de cada etapa.
             instructions: cachedInstructions(model.provider, current.instructions) as StreamInstructions,
             messages: current.history,
             tools: runtime.tools,
-            ...(usesExplicitPromptCache(model.provider) ? { prepareStep: ({ messages }: { messages: ModelMessage[] }) => ({ messages: markLastMessageForCache(model.provider, messages) }) } : {}),
+            ...(cached || scope.kind === "client" ? { prepareStep } : {}),
+            onStepEnd: (step: StepEnd) => void steps.push(step),
             stopWhen: isLoopFinished(),
             experimental_steering: steer.steering,
             abortSignal: controller.signal,
@@ -745,10 +783,10 @@ async function executeTurn(args: TurnArgs): Promise<void> {
             // Turno já encerrado pelo teto técnico: o motor que insiste não escreve no turno seguinte.
             if (settled) break
             if (part.type !== "start-step" && part.type !== "finish-step" && part.type !== "start" && part.type !== "steering-message") recorder.chunk()
+            if (MODEL_OUTPUT_PARTS.has(part.type) || (part.type === "finish-step" && part.finishReason !== "error")) await received()
             switch (part.type) {
                 case "steering-message":
-                    steer.delivered(part.id, part.stepNumber)
-                    await markSteerDelivered(sessionId, part.id)
+                    steer.taken(part.id, part.stepNumber)
                     break
                 case "start-step":
                     recorder.start()
@@ -756,6 +794,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                 case "text-delta":
                     if (part.text) {
                         recorder.text()
+                        openText += part.text
                         publishLine(sessionId, { type: "text-delta", text: part.text })
                     }
                     break
@@ -772,6 +811,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                 case "tool-call": {
                     const { name, tool, input } = realTool(part.toolName, part.input)
                     toolNames.push(tool?.label ?? name)
+                    openTools.push(tool?.label ?? name)
                     publishLine(sessionId, { type: "tool-start", id: part.toolCallId, name, group: tool?.group ?? null, label: tool?.label ?? name })
                     // Proxy (pelo nome externo): sem destino resolvido (envelope sem `nome` válido ou nome fora do turno), a
                     // entrada não tem como ser conferida e não aparece; com destino, a entrada não passou pelo esquema real:
@@ -810,9 +850,13 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                 case "finish-step":
                     recorder.finish(part.usage)
                     cost = addStepCost(cost, meteredModel.takeStepCost(part.providerMetadata))
+                    if (part.finishReason === "error") break
+                    closedSteps += 1
+                    openText = ""
+                    openTools = []
                     break
                 case "error":
-                    errorMessage = describeAiError(part.error, model.provider, model.model)
+                    errorMessage = denied.reason ?? describeAiError(part.error, model.provider, model.model)
                     break
                 case "abort":
                     aborted = true
@@ -825,7 +869,14 @@ async function executeTurn(args: TurnArgs): Promise<void> {
             }
         }
         // As mensagens entregues no turno não vêm em `responseMessages`: o histórico é remontado etapa por etapa.
-        if (!aborted && !errorMessage) responseMessages = redactToolCalls(steer.hasDelivered() ? steer.weave(await result.steps) : await result.responseMessages, (name, input) => redactInput(scope, name, input, lookup), (name, id) => proxyErrorText(name, id, runtime.executed))
+        if (!aborted && !errorMessage) responseMessages = redact(steer.hasDelivered() ? steer.weave(await result.steps) : await result.responseMessages)
+    }
+    /** Turno sem fim normal: as etapas concluídas, com as mensagens entregues em cada uma, e as da etapa que não terminou. */
+    const partialOf = (): PartialReply => {
+        const steer = steering as ModelSteering | null
+        const closed = steps.slice(0, closedSteps)
+        const messages = steer ? [...steer.weave(closed), ...steer.after(closed.length)] : []
+        return { messages: redact(messages), open: closed.length ? { text: openText.trim(), tools: openTools } : null }
     }
     const statsOf = (): OpexTurnToolStats | null => {
         const current = turn as PreparedChatTurn | null
@@ -855,13 +906,20 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     toolStats = statsOf()
     if (toolStats) log.info({ sessionId, provider: model.provider, model: model.model, ...toolStatsLog(toolStats) }, "[opex] métricas do turno")
 
-    await finishTurn(args, { startedAt, errorMessage, aborted, usage, tokenDetails, cost, responseMessages, steered: (steering as ModelSteering | null)?.messages() ?? [], toolNames, toolStats, apiKeyId: (prepared as PreparedModel | null)?.apiKeyId ?? null })
+    await finishTurn(args, { startedAt, errorMessage, aborted, usage, tokenDetails, cost, responseMessages, partial: partialOf(), toolNames, toolStats, apiKeyId: (prepared as PreparedModel | null)?.apiKeyId ?? null })
 }
 
 /** Título da conversa com um rotineiro: o subagente de título do Agente Opex; sem modelo dele, o do agente. */
 async function refreshRoutineChatTitle(sessionId: string, settings: OpexAgentSettings, model: TurnModel, turn: TitleTurn): Promise<void> {
     const title = settings.title.provider && settings.title.model ? settings.title : { provider: model.provider, model: model.model, variant: model.variant }
     await refreshSessionTitleWith(sessionId, { provider: title.provider, model: title.model, variant: title.variant, instructions: settings.titleInstructions, origin: ROUTINE_CHAT_TITLE_CONSUMPTION_ORIGIN }, turn)
+}
+
+interface PartialReply {
+    /** Etapas concluídas e mensagens entregues, na ordem em que o modelo as recebeu. */
+    messages: unknown[]
+    /** O que a etapa inacabada produziu; `null` = nenhuma etapa terminou (vale o texto inteiro da resposta). */
+    open: { text: string; tools: string[] } | null
 }
 
 interface TurnOutcome {
@@ -874,8 +932,8 @@ interface TurnOutcome {
     /** Custo informado pelo provedor no turno (OpenCode Go). */
     cost: AiStepCost | null
     responseMessages: unknown[] | null
-    /** Mensagens entregues durante o turno (OPE-280): em turno interrompido ou com erro, vêm antes do texto de reserva. */
-    steered: unknown[]
+    /** Histórico do turno interrompido ou com erro (OPE-280), antes do texto de reserva. */
+    partial: PartialReply
     toolNames: string[]
     /** Métricas das ferramentas sob demanda e do cache (OPE-267, D10). */
     toolStats?: OpexTurnToolStats | null
@@ -919,9 +977,10 @@ async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<SavedRep
     try {
         parts = await refreshConfirmations(parts)
         await settleDeliveredSteers(parts)
+        const open = outcome.partial.open ?? { text, tools: outcome.toolNames }
         const fallback = [
-            text || "(sem resposta)",
-            outcome.toolNames.length ? `\n\n[Ferramentas chamadas neste turno: ${outcome.toolNames.join(", ")}]` : "",
+            open.text || "(sem resposta)",
+            open.tools.length ? `\n\n[Ferramentas chamadas neste turno: ${open.tools.join(", ")}]` : "",
             status === "interrupted" ? "\n\n[Resposta interrompida pelo usuário.]" : status === "error" ? `\n\n[A resposta falhou: ${error}]` : "",
         ].join("")
         await OpexMessage.create({
@@ -932,7 +991,7 @@ async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<SavedRep
             kind: "message",
             text,
             parts,
-            modelMessages: JSON.stringify(outcome.responseMessages ?? [...outcome.steered, { role: "assistant", content: fallback }]),
+            modelMessages: JSON.stringify(outcome.responseMessages ?? [...outcome.partial.messages, { role: "assistant", content: fallback }]),
             status,
             error,
             usage: outcome.usage,
@@ -940,6 +999,7 @@ async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<SavedRep
             model: `${args.model.provider}/${args.model.model}`,
             ...(outcome.toolStats ? { toolStats: outcome.toolStats } : {}),
         })
+        await confirmReservedSteers(sessionId, assistantId.toString())
         const pending = parts.some((part) => part.type === "tool" && part.confirmation?.status === "pending")
         pendingConfirmation = pending
         const sessionStatus: OpexSessionStatus = status === "error" ? "error" : pending ? "awaiting_confirmation" : "idle"

@@ -78,6 +78,8 @@ export interface IOpexMessageSteer {
     state: OpexSteerState
     /** Agente Maddox: item na caixa de entrada do OpenCode, enquanto a entrega não foi confirmada. */
     inboxId?: string | null
+    /** Resposta do turno que abriu com esta mensagem; com `pending`, o turno ainda não a enviou ao modelo (recuperável). */
+    absorbedBy?: string | null
     /** Instância que aceitou a mensagem: o agendador do app não retoma as de uma prévia. */
     origin: "app" | "preview"
     /** Motivo de o turno seguinte não ter começado (`failed`). */

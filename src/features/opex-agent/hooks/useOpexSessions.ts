@@ -89,8 +89,9 @@ const sendSignature = ({ text, files = [] }: OpexSendInput) => JSON.stringify([t
 /**
  * Envia a mensagem com resposta otimista: aparece na hora e, se falhar, some (com toast) e volta para `onFailed`. Repetir
  * o mesmo conteúdo depois de uma falha usa a mesma chave de envio: se o servidor já tinha aceitado, não duplica.
+ * `onSent` e `onFailed` rodam mesmo com o chat desmontado (as opções do `mutate` não).
  */
-export function useSendOpexMessage(sessionId: string, options: { onFailed?: (text: string) => void } = {}) {
+export function useSendOpexMessage(sessionId: string, options: { onSent?: (input: OpexSendInput) => void; onFailed?: (text: string) => void } = {}) {
     const queryClient = useQueryClient()
     const { http, apiBase, queryPrefix } = useOpexScope()
     const key = opexSessionKey(queryPrefix, sessionId)
@@ -132,13 +133,18 @@ export function useSendOpexMessage(sessionId: string, options: { onFailed?: (tex
             if (previous) queryClient.setQueryData<OpexSessionDetailDto>(key, { session: turnId ? previous.session : { ...previous.session, status: "running", lastError: null }, messages: [...previous.messages, optimistic] })
             return { previous, optimisticId: optimistic.id }
         },
-        onSuccess: (message, _input, context) => {
+        onSuccess: (message, input, context) => {
             failed.current = null
+            options.onSent?.(input)
             queryClient.setQueryData<OpexSessionDetailDto>(key, (current) => {
                 if (!current) return current
                 // Uma releitura no meio do envio pode já ter trazido a mensagem gravada (ou apagado a otimista).
                 const others = current.messages.filter((item) => item.id !== message.id)
                 const index = others.findIndex((item) => item.id === context?.optimisticId)
+                // Entregue e já gravada dentro da resposta: a avulsa seria uma segunda cópia.
+                if (others.some((item) => item.parts?.some((part) => part.type === "steer" && part.id === message.id))) {
+                    return { ...current, messages: others.filter((_item, position) => position !== index) }
+                }
                 if (index < 0) return others.length < current.messages.length ? current : { ...current, messages: [...others, message] }
                 return { ...current, messages: others.map((item, position) => (position === index ? message : item)) }
             })

@@ -255,12 +255,12 @@ describe('OPE-267: revisão', () => {
   it('F10: na Anthropic, instruções e última mensagem de cada etapa levam o cacheControl; nas outras, nenhuma marca', async () => {
     mocks.parts = [{ type: 'text-delta', id: 'x', text: 'Oi' }, { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }]
     await runTurn(await newSession(), 'Olá')
-    const options = mocks.streamText.mock.calls[0]![0] as { instructions: unknown; prepareStep?: (step: { messages: unknown[] }) => { messages: unknown[] } }
+    const options = mocks.streamText.mock.calls[0]![0] as { instructions: unknown; prepareStep?: (step: { messages: unknown[] }) => Promise<{ messages: unknown[] }> }
     expect(cacheOf(options.instructions)).toEqual({ type: 'ephemeral' })
     const step1 = [{ role: 'user', content: 'a' }]
     const step2 = [...step1, { role: 'assistant', content: 'b' }, { role: 'tool', content: [] }]
-    const marked1 = options.prepareStep!({ messages: step1 }).messages
-    const marked2 = options.prepareStep!({ messages: step2 }).messages
+    const marked1 = (await options.prepareStep!({ messages: step1 })).messages
+    const marked2 = (await options.prepareStep!({ messages: step2 })).messages
     expect(cacheOf(marked1.at(-1))).toEqual({ type: 'ephemeral' })
     expect(cacheOf(marked2.at(-1))).toEqual({ type: 'ephemeral' })
     expect(marked2.slice(0, -1).map(cacheOf)).toEqual([undefined, undefined])

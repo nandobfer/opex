@@ -5,6 +5,7 @@ import type { OpexProviderId } from "../constants"
 import { modelFileKinds, type OpexFileKind } from "../files"
 import { planHistoryCut, stableHistory, type HistoryCut, type MemorySnapshotState, type StoredTurnRow } from "../history"
 import { resolveFileMarkers } from "./files"
+import { liveMessageOf } from "./hub"
 import { inModelHistory } from "./steer"
 import { nowContext } from "./tools/context"
 import { promptChanges, promptStateOf, type PromptState } from "./turn-metrics"
@@ -72,7 +73,8 @@ export async function loadTurnHistory(sessionId: string, summary: string, provid
     const all = await OpexMessage.find({ sessionId: id }).sort({ seq: 1 }).select({ role: 1, modelMessages: 1, seq: 1, model: 1, turnContext: 1, steer: 1 }).lean<StoredRow[]>()
     // Mensagens enviadas durante a execução (OPE-280): as que esperam ficam de fora e as entregues já vêm na resposta que as recebeu.
     const replyIds = new Set(all.filter((item) => item.role === "assistant").map((item) => item._id.toString()))
-    const stored = all.filter((item) => inModelHistory(item, replyIds))
+    const currentTurnId = liveMessageOf(sessionId)?.id
+    const stored = all.filter((item) => inModelHistory(item, replyIds, currentTurnId))
     const rows: StoredTurnRow[] = stored.map((item) => ({ role: item.role, seq: item.seq, model: item.model ?? null, turnContext: item.turnContext ?? null, modelMessages: parseModelMessages(item.modelMessages) }))
     const last = stored.findLastIndex((item) => item.role === "user")
     if (options.turnContext !== false && last >= 0 && !stored[last]!.turnContext) {
