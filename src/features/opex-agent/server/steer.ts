@@ -103,7 +103,7 @@ export async function setSteerInbox(id: string, inboxId: string | null): Promise
 
 /** O mesmo para as mensagens que vão juntas no pedido de abertura do turno: um item só leva todas. */
 export async function setSteersInbox(ids: readonly string[], inboxId: string): Promise<void> {
-    if (ids.length) await OpexMessage.updateMany({ _id: { $in: ids } }, { $set: { "steer.inboxId": inboxId, "steer.answered": false } })
+    if (ids.length) await OpexMessage.updateMany({ _id: { $in: ids } }, { $set: { "steer.inboxId": inboxId } })
 }
 
 /** O modelo recebeu a mensagem: ela passa a fazer parte da resposta em andamento. */
@@ -143,7 +143,21 @@ export async function confirmReservedSteers(sessionId: string, turnId: string): 
     )
 }
 
-/** A resposta que faltava conferir era mesmo destas mensagens: nada mais a responder. */
+/**
+ * Prompt da resposta já gravada pelo turno que cada mensagem abriu por último (Agente Maddox): id da mensagem → id do prompt.
+ * Vale só para aquela tentativa: ao abrir outro turno, `absorbedBy` muda e a resposta anterior deixa de contar.
+ */
+export async function loadAnsweredPrompts(docs: readonly SteerDoc[]): Promise<Map<string, string>> {
+    const turnIds = [...new Set(docs.flatMap((doc) => (doc.steer.absorbedBy ? [doc.steer.absorbedBy] : [])))]
+    if (!turnIds.length) return new Map()
+    const replies = await OpexMessage.find({ _id: { $in: turnIds.map((id) => new Types.ObjectId(id)) }, role: "assistant" })
+        .select({ openingPromptId: 1 })
+        .lean<Pick<SteerDoc, "_id" | "openingPromptId">[]>()
+    const prompts = new Map(replies.flatMap((reply) => (reply.openingPromptId ? [[reply._id.toString(), reply.openingPromptId] as const] : [])))
+    return new Map(docs.flatMap((doc) => (prompts.has(doc.steer.absorbedBy ?? "") ? [[doc._id.toString(), prompts.get(doc.steer.absorbedBy!)!] as const] : [])))
+}
+
+/** A resposta gravada é mesmo destas mensagens: nada mais a responder. */
 export async function confirmAnsweredSteers(docs: readonly Pick<SteerDoc, "_id">[]): Promise<void> {
     if (docs.length) await OpexMessage.updateMany({ _id: { $in: docs.map((doc) => doc._id) }, "steer.state": "pending" }, { $set: { "steer.state": "turn", "steer.inboxId": null } })
 }
@@ -184,11 +198,11 @@ export async function settleReservedSteers(sessionId: string, turnId: string, op
         return false
     }
     if (opening.answered) {
-        // Já respondidas, ao que tudo indica: ficam onde estão e a próxima abertura só confere o item no OpenCode.
-        await OpexMessage.updateMany(reservedBy(sessionId, turnId), { $set: { "steer.answered": true } })
+        // Já respondidas, ao que tudo indica: ficam ligadas a esta resposta, e a próxima abertura só confere o prompt dela.
         return false
     }
-    const docs = await loadWaitingSteers(sessionId)
+    // As ligadas a outra resposta (à espera da conferência) ficam onde estão.
+    const docs = (await loadWaitingSteers(sessionId)).filter((doc) => !doc.steer.absorbedBy || doc.steer.absorbedBy === turnId)
     const reserved = docs.filter((doc) => doc.steer.absorbedBy === turnId)
     if (!reserved.length) return false
     const session = await OpexSession.findOneAndUpdate({ _id: sessionId }, { $inc: { nextSeq: docs.length } }, { new: false }).lean()

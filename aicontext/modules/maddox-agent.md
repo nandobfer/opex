@@ -125,8 +125,13 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
      de repeti-lo; a troca de modelo faz a mesma conferência;
    - a resposta do envio e os eventos da execução chegam em qualquer ordem: `session.inbox.delivered` com esse id também
      prova a aceitação. Se a execução termina sem nenhuma das duas provas (`TurnResult.unacknowledged`), o runner confere o
-     item pelo id; se o OpenCode não responder à conferência, a resposta fica gravada, a mensagem espera com
-     `steer.answered` e o agendador só confere depois, sem responder de novo ao que já foi respondido;
+     item pelo id; se o OpenCode não responder à conferência, a resposta fica gravada, a mensagem espera e o agendador só
+     confere depois, sem responder de novo ao que já foi respondido;
+   - a prova de que a mensagem foi respondida fica **na própria resposta**, gravada na mesma escrita: `openingPromptId`, o
+     id do prompt que ela respondeu. A recuperação lê a resposta do turno ao qual a mensagem está ligada
+     (`steer.absorbedBy`) e confere aquele prompt no OpenCode: se chegou, a mensagem sai da espera sem outro turno, mesmo
+     que o processo tenha caído logo depois de gravar a resposta. A prova vale só para aquela tentativa: abrir outro turno
+     troca a ligação. Enquanto a conferência não responde, a mensagem fica fora do turno de uma mensagem nova;
    - no portal, o acesso é relido antes de **cada** prompt desse turno (`beforePrompt`), inclusive o do modelo de fallback,
      que repete o texto das mensagens;
    - o turno não fecha com um envio a caminho.

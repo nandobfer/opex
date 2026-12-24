@@ -84,8 +84,6 @@ export interface IOpexMessageSteer {
     attempts?: number
     /** Antes disso o agendador não tenta de novo (o intervalo cresce a cada falha). */
     retryAt?: Date | null
-    /** Agente Maddox: a resposta já está gravada, mas faltou conferir no OpenCode se ela era desta mensagem. */
-    answered?: boolean
     /** Instância que aceitou a mensagem: o agendador do app não retoma as de uma prévia. */
     origin: "app" | "preview"
     /** Motivo de o turno seguinte não ter começado (`failed`). */
@@ -120,6 +118,11 @@ export interface IOpexMessage {
     toolStats?: OpexTurnToolStats | null
     /** Enviada durante a execução (OPE-280); ausente nas demais. */
     steer?: IOpexMessageSteer | null
+    /**
+     * Agente Maddox, na resposta: id do prompt que ela respondeu, quando abriu com mensagens que esperavam (OPE-280). Gravado
+     * junto com a resposta, é a prova de que elas foram respondidas se o processo cair antes de tirá-las da espera.
+     */
+    openingPromptId?: string | null
     /** Chave de envio do navegador (OPE-280). */
     clientId?: string | null
     createdAt: Date
@@ -245,6 +248,7 @@ const OpexMessageSchema = new Schema<IOpexMessage>(
         turnContext: { type: String, default: undefined },
         toolStats: { type: Schema.Types.Mixed, default: undefined },
         steer: { type: Schema.Types.Mixed, default: undefined },
+        openingPromptId: { type: String, default: undefined },
         clientId: { type: String, default: undefined },
     },
     { collection: "opex_messages", versionKey: false, timestamps: { createdAt: true, updatedAt: false } },

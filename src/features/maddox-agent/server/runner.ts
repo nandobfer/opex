@@ -10,7 +10,7 @@ import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, markT
 import { claimOpexFiles, readOpexFileBytes, type OpexFileDoc } from "@/features/opex-agent/server/files"
 import { OWNER_SCOPE, sessionScopeOf, withAgent, type OpexServerScope } from "@/features/opex-agent/server/scope"
 import { loadSession, loadSessionRaw, opexDb, publishSessionUpdated, toMessageDto } from "@/features/opex-agent/server/sessions"
-import { acceptSteer, confirmAnsweredSteers, confirmReservedSteers, findSentMessage, isPermanentOpeningError, isTransientOpeningFailure, loadWaitingSteers, markSteersFailed, reserveSteers, setSteersInbox, settleDeliveredSteers, settleReservedSteers, type ChatMessageInput, type SteerDoc, type SteerOpening } from "@/features/opex-agent/server/steer"
+import { acceptSteer, confirmAnsweredSteers, confirmReservedSteers, findSentMessage, isPermanentOpeningError, isTransientOpeningFailure, loadAnsweredPrompts, loadWaitingSteers, markSteersFailed, reserveSteers, setSteersInbox, settleDeliveredSteers, settleReservedSteers, type ChatMessageInput, type SteerDoc, type SteerOpening } from "@/features/opex-agent/server/steer"
 import { refreshSessionTitleWith } from "@/features/opex-agent/server/titler"
 import { redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
 import type { OpexTool } from "@/features/opex-agent/server/tools/define"
@@ -163,6 +163,20 @@ async function settledInputs(session: SessionDoc, waiting: readonly SteerDoc[]):
 }
 
 /**
+ * Mensagens cuja resposta já está gravada, embora elas ainda esperem (o processo caiu entre as duas escritas ou o OpenCode
+ * não respondeu à conferência): o prompt daquela resposta chegou à sessão. `unsure`: não deu para conferir agora.
+ */
+async function answeredSteers(session: Pick<SessionDoc, "opencodeSessionId">, docs: readonly SteerDoc[]): Promise<{ answered: SteerDoc[]; unsure: SteerDoc[] }> {
+    const prompts = await loadAnsweredPrompts(docs)
+    if (!prompts.size || !session.opencodeSessionId) return { answered: [], unsure: [] }
+    const client = await getOpencodeClient().catch(() => null)
+    const states = new Map<string, Awaited<ReturnType<typeof reclaimInboxItem>>>()
+    for (const promptId of new Set(prompts.values())) states.set(promptId, client ? await reclaimInboxItem(client, session.opencodeSessionId, promptId) : "unknown")
+    const inState = (state: string) => docs.filter((doc) => states.get(prompts.get(doc._id.toString()) ?? "") === state)
+    return { answered: inState("delivered"), unsure: inState("unknown") }
+}
+
+/**
  * Início do turno com a sessão já travada. As mensagens enviadas durante uma execução e ainda sem resposta (OPE-280)
  * entram antes da mensagem nova, na ordem do envio.
  */
@@ -185,7 +199,11 @@ async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, scope:
         let files: IOpexFileRef[]
         let waiting: SteerDoc[]
         try {
-            waiting = await loadWaitingSteers(sessionId, { failed: followUp.kind === "message" })
+            const pending = await loadWaitingSteers(sessionId, { failed: followUp.kind === "message" })
+            // A que já tem resposta gravada fica fora deste turno: abrir com ela perderia a ligação com aquela resposta.
+            const { answered, unsure } = await answeredSteers(claimed, pending)
+            await confirmAnsweredSteers(answered)
+            waiting = pending.filter((doc) => !answered.includes(doc) && !unsure.includes(doc))
             files = await claimOpexFiles(sessionId, userId, followUp.fileIds ?? [], settings.files)
         } catch (error) {
             await OpexSession.updateOne({ _id: sessionId }, { $set: { status: claimed.status, lastError: claimed.lastError }, $inc: { nextSeq: -2, messageCount: -2 } })
@@ -237,8 +255,8 @@ async function startPendingLocked(sessionId: string): Promise<boolean> {
         const settings = await turnSettings(scope)
         const settled = await settledInputs(session, pending)
         if (!settled) return false
-        // Resposta gravada sem a confirmação do envio: o item está na sessão, então ela já é a resposta destas mensagens.
-        const answered = pending.filter((doc, index) => doc.steer.answered && settled[index]!.known?.state === "delivered")
+        const { answered, unsure } = await answeredSteers(session, pending)
+        if (unsure.length) return false
         await confirmAnsweredSteers(answered)
         waiting = pending.filter((doc) => !answered.includes(doc))
         if (!waiting.length) return false
@@ -444,6 +462,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     const reserved = args.inputs.some((input) => input.steerId)
     let accepted = false
     let answered = false
+    let promptId: string | null = null
     // Recusa que se repete igual a cada tentativa (credencial, modelo, pedido inválido).
     let permanent = false
     let denied: string | null = null
@@ -600,7 +619,6 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         setSteerSink(sessionId, controller, steer.sink)
 
         // Corrente de fallback (OPE-181): o modelo do turno (o da sessão ou o padrão) e, atrás dele, os fallbacks do modelo padrão.
-        let promptId: string | null = null
         const accept = () => {
             accepted = true
             void confirmReservedSteers(sessionId, args.assistantId.toString())
@@ -720,7 +738,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         await steering?.close().catch((closeError: unknown) => log.warn({ err: closeError, sessionId }, "[maddox] falha ao recolher as mensagens não entregues"))
     }
 
-    await finishTurn(args, { startedAt, status, error, usage, model, variant, toolNames, opening: { accepted, stopped: status === "interrupted" && error === INTERRUPTED, denied, permanent, answered } })
+    await finishTurn(args, { startedAt, status, error, usage, model, variant, toolNames, promptId: accepted || answered ? promptId : null, opening: { accepted, stopped: status === "interrupted" && error === INTERRUPTED, denied, permanent, answered } })
 }
 
 interface TurnOutcome {
@@ -731,6 +749,8 @@ interface TurnOutcome {
     model: string | null
     variant: string | null
     toolNames: string[]
+    /** Prompt que levou as mensagens que abriram o turno, quando esta é a resposta delas. */
+    promptId: string | null
     /** Entrega das mensagens que abriram o turno (OPE-280). */
     opening: Omit<SteerOpening, "error">
 }
@@ -777,6 +797,7 @@ async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<{ text: 
             usage,
             durationMs: Date.now() - outcome.startedAt,
             model: outcome.model ? `${outcome.model}${outcome.variant ? ` (${outcome.variant})` : ""}` : null,
+            ...(outcome.promptId ? { openingPromptId: outcome.promptId } : {}),
         })
         await settleDeliveredSteers(parts)
         retryLater = await settleReservedSteers(sessionId, assistantId.toString(), { ...outcome.opening, error })

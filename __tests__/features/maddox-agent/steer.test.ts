@@ -167,7 +167,7 @@ const messages = () => store.messages as Model
 const steered = () => mocks.steered as InboxCall[]
 const requests = () => mocks.requests as TurnRequest[]
 const send = (sessionId: string, text: string, extra: { fileIds?: string[] } = {}) => sendMaddoxMessage(sessionId, { text, ...extra }, 'local', MADDOX_OWNER_SCOPE)
-const steerOf = (id: string) => messages().docs.find((doc) => String(doc._id) === id)?.steer as { state: string; inboxId?: string | null; absorbedBy?: string | null; attempts?: number; answered?: boolean } | undefined
+const steerOf = (id: string) => messages().docs.find((doc) => String(doc._id) === id)?.steer as { state: string; inboxId?: string | null; absorbedBy?: string | null; attempts?: number } | undefined
 const replies = () => messages().docs.filter((doc) => doc.role === 'assistant')
 const idle = (sessionId: string, count = 1) =>
   vi.waitFor(() => {
@@ -522,13 +522,139 @@ describe('mensagem não entregue até o fim da execução', () => {
     }) satisfies Scenario
     expect(await recoverPendingSteers()).toBe(1)
     await idle(sessionId)
-    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', answered: true })
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', absorbedBy: String(replies()[0]!._id) })
     expect(await recoverPendingSteers(later())).toBe(0)
     mocks.offline = false
     expect(await recoverPendingSteers(later())).toBe(0)
     expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
     expect(requests()).toHaveLength(1)
     expect(replies()).toHaveLength(1)
+  })
+
+  /** O processo cai logo depois de gravar a resposta: nada do que viria em seguida chega ao banco. */
+  const crashAfterReply = () => {
+    const model = messages()
+    const create = model.create
+    const spy = vi.spyOn(model, 'create').mockImplementation(async (doc: Doc) => {
+      await create(doc)
+      spy.mockRestore()
+      throw new Error('processo caiu')
+    })
+  }
+
+  it('o processo cai entre gravar a resposta e registrar a conferência: a mensagem não é respondida de novo', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    mocks.scenario = (async (_hooks, request) => {
+      mocks.sessionMessages.add(request.messageId!)
+      mocks.offline = true
+      crashAfterReply()
+      return { outcome: 'succeeded', unacknowledged: true }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending' })
+    // Sem conferir, nada abre; quando o OpenCode volta, a resposta gravada basta.
+    expect(await recoverPendingSteers(later())).toBe(0)
+    mocks.offline = false
+    expect(await recoverPendingSteers(later())).toBe(0)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+    expect(requests()).toHaveLength(1)
+    expect(replies()).toHaveLength(1)
+  })
+
+  it('o processo cai com o envio confirmado só na memória: a resposta gravada leva a confirmação', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    const lost = vi.spyOn(messages(), 'updateMany')
+    mocks.scenario = (async (hooks, request) => {
+      mocks.sessionMessages.add(request.messageId!)
+      lost.mockRejectedValueOnce(new Error('banco caiu'))
+      hooks.onAccepted?.()
+      crashAfterReply()
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    lost.mockRestore()
+    expect(await recoverPendingSteers(later())).toBe(0)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+    expect(requests()).toHaveLength(1)
+  })
+
+  it.each([
+    ['o turno termina normalmente', false],
+    ['o processo cai depois de gravar o erro', true],
+  ])('a resposta de uma tentativa não vale para a seguinte: o envio novo chegou e falhou sem responder (%s)', async (_, crash) => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    // 1ª: uma execução termina com sucesso, sem prova do envio e sem conferência.
+    mocks.scenario = (async () => {
+      mocks.offline = true
+      return { outcome: 'succeeded', unacknowledged: true }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    // 2ª: a conferência mostra que o 1º envio não chegou; o novo chega, mas a execução falha antes de responder.
+    mocks.offline = false
+    mocks.scenario = (async (_hooks, request) => {
+      mocks.sessionMessages.add(request.messageId!)
+      mocks.offline = true
+      if (crash) crashAfterReply()
+      return { outcome: 'failed', message: 'modelo caiu', unacknowledged: true }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 2)
+    expect(requests()[1]!.messageId).not.toBe(requests()[0]!.messageId)
+    // 3ª: ela continua sem resposta e abre outro turno.
+    mocks.offline = false
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 3)
+    expect(requests()[2]!.text).toContain('Responda às mensagens acima')
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+  })
+
+  it('mensagem que já estava na sessão: a execução terminada sem o prompt deste turno não conta como resposta', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    await messages().updateOne({ _id: doc._id }, { $set: { 'steer.inboxId': 'msg_antiga' } })
+    mocks.sessionMessages.add('msg_antiga')
+    // O prompt que pede a resposta não chega, e a execução que terminou era outra.
+    mocks.scenario = (async () => {
+      mocks.offline = true
+      return { outcome: 'succeeded', unacknowledged: true }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    mocks.offline = false
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 2)
+    expect(requests()[1]!.text).toContain('Responda às mensagens acima')
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+  })
+
+  it('mensagem nova com a conferência ainda pendente: a já respondida fica fora do turno e não é respondida de novo', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    mocks.scenario = (async (_hooks, request) => {
+      mocks.sessionMessages.add(request.messageId!)
+      mocks.offline = true
+      return { outcome: 'succeeded', unacknowledged: true }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    const seq = doc.seq
+    mocks.scenario = (async () => ({ outcome: 'failed', message: 'OpenCode caiu' })) satisfies Scenario
+    await send(sessionId, 'e agora?')
+    await idle(sessionId, 2)
+    expect(requests()[1]!.text).toBe('e agora?')
+    expect(messages().docs.find((item) => item._id === doc._id)).toMatchObject({ seq, steer: { state: 'pending', absorbedBy: String(replies()[0]!._id) } })
+    mocks.offline = false
+    expect(await recoverPendingSteers(later())).toBe(0)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+    expect(requests()).toHaveLength(2)
   })
 
   it('a execução que terminou era outra: a mensagem não chegou e é respondida no turno seguinte', async () => {
