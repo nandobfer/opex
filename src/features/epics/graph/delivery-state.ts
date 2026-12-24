@@ -91,7 +91,8 @@ export function deliveryStateOf(node: StateInput): DeliveryState {
         return { ...workbenchState(node.workbench), warning }
     }
     if (node.queue) {
-        const { position } = node.queue
+        const { position, hold } = node.queue
+        if (hold) return { id: "queued", label: hold.label, tone: hold.reason === "attempts" ? "error" : "muted", action: "view-queue", ...none }
         // Bloqueada na fila não disputa vaga: o que falta é o pré-requisito.
         if (position === null && node.blockers.length) return { id: "blocked", label: "Bloqueada na fila", tone: "blocked", action: "view-dependencies", ...none }
         return { id: "queued", label: position ? `Na fila (#${position})` : "Na fila", tone: "muted", action: "view-queue", ...none }

@@ -3,7 +3,7 @@ import type { GraphNodeDto } from "../graph/types"
 import { EPIC_EXECUTION_MODE_LABELS, EPIC_FLOW_INHERIT_LABEL } from "./constants"
 import { CENTRAL_PROBLEMS, INELIGIBLE_LABELS } from "./eligibility"
 import type { EpicExecutionConfig } from "./schemas"
-import type { EpicExecutionDto } from "./types"
+import type { EpicCentralSlotsDto, EpicExecutionDto } from "./types"
 
 /** O que a barra de execução diz: ocupação do limite e por que o épico está aguardando (módulo PURO). */
 
@@ -20,6 +20,31 @@ export function configText({ mode, maxParallel, flow }: EpicExecutionConfig): st
 /** "2 de 3 em execução"; sem limite próprio, só a contagem. */
 export function occupancyText({ running, maxParallel }: Pick<EpicExecutionDto, "running" | "maxParallel">): string {
     return maxParallel === null ? `${running} em execução` : `${running} de ${maxParallel} em execução`
+}
+
+export interface StartForecast {
+    projectId: string
+    /** Abrem agora. */
+    now: number
+    /** Esperam vaga (da central ou do limite do épico). */
+    later: number
+    /** `null` = repositório sem central pronta. */
+    central: EpicCentralSlotsDto | null
+}
+
+/** Quantas mesas abrem agora em cada repositório, na ordem pedida. `room` = posições livres no limite do épico. */
+export function startForecast(projectIds: readonly string[], centrals: readonly EpicCentralSlotsDto[], room = Number.POSITIVE_INFINITY): StartForecast[] {
+    const rows = new Map<string, StartForecast>()
+    let left = room
+    for (const projectId of projectIds) {
+        const row = rows.get(projectId) ?? { projectId, now: 0, later: 0, central: centrals.find((item) => item.projectId === projectId) ?? null }
+        if (left > 0 && row.now < (row.central?.free ?? 0)) {
+            row.now++
+            left--
+        } else row.later++
+        rows.set(projectId, row)
+    }
+    return [...rows.values()]
 }
 
 export interface WaitingInput {

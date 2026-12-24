@@ -84,6 +84,7 @@ import { conversionPlan } from '@/features/epics/conversion'
 import { linkVersion } from '@/features/epics/keys'
 import { convertEpicSchema, createEpicSchema, saveStructureSchema, type CreateEpicInput } from '@/features/epics/schemas'
 import { linkChildren } from '@/features/epics/server/children'
+import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
 import { getEpicGraph } from '@/features/epics/server/graph-view'
 import { previewConversion } from '@/features/epics/server/conversion-preview'
 import { resumeOperation, startOperation } from '@/features/epics/server/operations'
@@ -600,6 +601,33 @@ describe('ciclo de vida', () => {
     expect(reopened.status).toBe('active')
     expect(byCode(reopened.code).columnId).toBe(reopened.columnKey)
     expect(mocks.github.issues.get(`${REPO}#${done.issue!.number}`)!.state).toBe('OPEN')
+  })
+
+  it('retomar abre um ciclo novo com a execução desligada, preserva o anterior e não inicia a filha nova', async () => {
+    const epicId = (await createEpic({ execution: { mode: 'automatic', maxParallel: 2, flow: 'auto_pr' } })).epicTaskId!
+    const doc = () => model(Epic).docs.find((item) => item.taskId === epicId)! as Record<string, any>
+    // Criar com o modo Automático não inicia nada.
+    expect(doc().execution).toMatchObject({ mode: 'automatic', maxParallel: 2, flow: 'auto_pr', state: 'idle' })
+    doc().execution = { ...doc().execution, state: 'running', runId: 'execucao-1' }
+    const children = (await getEpic(epicId)).children.map((child) => child.task.id)
+    // Só uma tem merge comprovado: a outra foi concluída à mão e não entra no registro do ciclo.
+    const delivered = [children[0]!]
+    await recordWorkbenchMerge(children[0]!, { url: `https://github.com/${REPO}/pull/900`, number: 900, mergedAt: new Date(), mergeCommitSha: 'sha900', baseRef: 'main' })
+    for (const id of children) await moveTask(id, { targetColumn: 'done' }, ACTOR)
+    await concludeEpic(epicId, { removeColumn: true }, ACTOR)
+    expect(doc().execution).toMatchObject({ mode: 'automatic', state: 'idle', runId: null, reason: 'Épico concluído' })
+    expect(doc().cycles).toMatchObject([{ number: 1, endedAt: expect.any(Date), deliveredTaskIds: delivered }])
+
+    const reopened = await reopenEpic(epicId, ACTOR, 'segunda fase')
+    const added = await seedTask('APP-80')
+    await linkChildren(epicId, [added], ACTOR)
+    await settle()
+    expect(reopened.columnKey).toBeTruthy()
+    expect(doc().execution).toMatchObject({ mode: 'automatic', maxParallel: 2, state: 'idle', runId: null, reason: null })
+    expect(doc().cycles).toMatchObject([{ number: 1, deliveredTaskIds: delivered }, { number: 2, reason: 'segunda fase', by: ACTOR, endedAt: null, deliveredTaskIds: [] }])
+    expect(byCode('APP-80').columnId).not.toBe('todo')
+    expect(mocks.models.workbench!.docs).toHaveLength(0)
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ situacao: 'ativo', ciclo: 2, motivo: 'segunda fase' }) }))
   })
 
   it('arquivar removendo a coluna exige destino para as tarefas que restam', async () => {

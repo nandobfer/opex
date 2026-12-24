@@ -6,12 +6,14 @@ import { useBulkTasks } from "@/features/tasks/hooks/useBulkTasks"
 import { useTaskDetail } from "@/features/tasks/hooks/useTasks"
 import type { TaskDto } from "@/features/tasks/types"
 import { apiErrorMessage } from "@/lib/api"
+import type { EpicExecutionDto } from "../../execution/types"
 import { connectionProblem, connectOperation } from "../../graph/draft"
 import type { EpicGraphDto, GraphNodeDto } from "../../graph/types"
 import { useEpicChildrenMutations } from "../../hooks/useEpics"
 import type { EpicStructureDraft } from "../../hooks/useEpicStructureDraft"
 import type { GraphDialog, TaskNode } from "../../hooks/useGraphActions"
 import { taskKey } from "../../keys"
+import { EpicExecutionDialogs } from "../execution/EpicExecutionDialogs"
 import { NewTaskDialog } from "./edit/NewTaskDialog"
 import { PickTaskDialog } from "./edit/PickTaskDialog"
 import { ReviewStructureDialog } from "./edit/ReviewStructureDialog"
@@ -24,6 +26,9 @@ interface EpicGraphDialogsProps {
     /** Grafo como está na tela (com o rascunho aplicado). */
     graph: Pick<EpicGraphDto, "epic" | "nodes" | "edges">
     draft: EpicStructureDraft
+    execution: EpicExecutionDto | undefined
+    /** As entregas escolhidas foram iniciadas. */
+    onStarted: () => void
     onClose: () => void
     /** Falha que precisa aparecer dentro do quadro (o toast fica fora da tela cheia). */
     onFailure: (message: string) => void
@@ -54,7 +59,7 @@ function ArchiveDialog({ node, onClose, onFailure }: { node: TaskNode } & Pick<E
 
 const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12)
 
-export function EpicGraphDialogs({ dialog, graph, draft, onClose, onFailure }: EpicGraphDialogsProps) {
+export function EpicGraphDialogs({ dialog, graph, draft, execution, onStarted, onClose, onFailure }: EpicGraphDialogsProps) {
     const { link, unlink } = useEpicChildrenMutations()
     if (!dialog) return null
     const { epic, nodes, edges } = graph
@@ -71,7 +76,13 @@ export function EpicGraphDialogs({ dialog, graph, draft, onClose, onFailure }: E
     switch (dialog.type) {
         case "edit-epic":
         case "conclude-epic":
+        case "reopen-epic":
             return <EpicRootDialogs type={dialog.type} epic={epic} onClose={onClose} onFailure={onFailure} />
+        case "start-epic":
+        case "resume-epic":
+        case "pause-epic":
+        case "start-tasks":
+            return execution ? <EpicExecutionDialogs dialog={dialog} execution={execution} nodes={nodes} onClose={onClose} onDone={onStarted} onFailure={onFailure} /> : null
         case "start":
             return <StartWorkbenchDialog node={dialog.node} onClose={onClose} />
         case "transfer":

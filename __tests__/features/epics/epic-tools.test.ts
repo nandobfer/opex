@@ -26,7 +26,7 @@ vi.mock('@/lib/pusher/channels', () => ({ appChannel: () => 'private-app', publi
 vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () => Promise<unknown>) => void mocks.pending.push(task()) }))
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({}) }))
 vi.mock('@/lib/integrations/server', () => ({ integrationDebug: vi.fn() }))
-vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: mocks.queue }))
+vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: mocks.queue, listCentralQueue: async () => [] }))
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: async () => ({ settings: { columns: { queue: 'todo', onStart: 'doing', onPr: null, onDone: 'done' } } }) }))
 vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchTaskMoved: async () => {}, watchTaskArchived: async () => {}, watchTargetDeleted: async () => {} }))
 vi.mock('@/features/github/server/events', () => ({ publishGithubUpdated: vi.fn() }))

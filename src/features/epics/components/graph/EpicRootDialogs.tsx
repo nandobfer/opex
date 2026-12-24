@@ -8,17 +8,18 @@ import { useSaveEpic } from "../../hooks/useSaveEpic"
 import type { EpicSummaryDto } from "../../types"
 import { CloseEpicDialog } from "../dialogs/CloseEpicDialog"
 import { EpicEditDialog } from "../dialogs/EpicEditDialog"
+import { ReopenEpicDialog } from "../dialogs/ReopenEpicDialog"
 
 interface EpicRootDialogsProps {
-    type: "edit-epic" | "conclude-epic"
+    type: "edit-epic" | "conclude-epic" | "reopen-epic"
     epic: EpicSummaryDto
     onClose: () => void
     onFailure: (message: string) => void
 }
 
-/** Editar e concluir o épico a partir da raiz, com os mesmos diálogos da página dele. */
+/** Editar, concluir e retomar o épico a partir da raiz, com os mesmos diálogos da página dele. */
 export function EpicRootDialogs({ type, epic, onClose, onFailure }: EpicRootDialogsProps) {
-    const { conclude } = useEpicMutations(epic.id)
+    const { conclude, reopen } = useEpicMutations(epic.id)
     const { save, pending } = useSaveEpic(epic)
     const { columns } = useTaskBoard()
     const tasks = useTaskList(false).data?.tasks ?? []
@@ -39,6 +40,7 @@ export function EpicRootDialogs({ type, epic, onClose, onFailure }: EpicRootDial
                 }}
             />
         )
+    if (type === "reopen-epic") return <ReopenEpicDialog epic={epic} open pending={reopen.isPending} onClose={onClose} onConfirm={(reason) => reopen.mutate(reason, { onSuccess: onClose, onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível reabrir o épico")) })} />
     return (
         <CloseEpicDialog
             epic={epic}

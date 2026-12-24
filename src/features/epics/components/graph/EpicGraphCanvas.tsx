@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from "react"
-import { Background, ConnectionMode, MiniMap, ReactFlow, useReactFlow, type Connection } from "@xyflow/react"
+import { Background, ConnectionMode, MiniMap, ReactFlow, useReactFlow, ViewportPortal, type Connection } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import { FLOW_BACKGROUND_PROPS, FLOW_SURFACE_CLASS, FLOW_THEME_STYLE } from "@/components/flow/flow-theme"
 import { readPersistentState, writePersistentState } from "@/hooks/usePersistentState"
@@ -11,6 +11,7 @@ import { walk, type WalkDirection } from "../../graph/focus"
 import type { GraphLayout } from "../../graph/layout"
 import type { GraphEdgeDto, GraphNodeDto } from "../../graph/types"
 import { cameraShows, epicGraphCameraKey, epicGraphCameraSchema, FIT_PADDING, fitZoom, LEGIBLE_ZOOM, workFront, zoomLevelOf } from "../../graph/view-state"
+import type { EpicWave } from "../../graph/waves"
 import { useFlowNodes } from "../../hooks/useFlowNodes"
 import { EPIC_EDGE_TYPES } from "./EpicGraphEdge"
 import { EPIC_NODE_TYPES } from "./EpicGraphNodes"
@@ -33,6 +34,8 @@ interface EpicGraphCanvasProps {
     nodes: readonly GraphNodeDto[]
     edges: readonly GraphEdgeDto[]
     minimap: boolean
+    /** Títulos das colunas na visualização em ondas. */
+    waves: readonly EpicWave[] | null
     /** Nó que veio na URL: a primeira abertura começa nele. */
     initialKey: string | null
     onReady: () => void
@@ -41,7 +44,23 @@ interface EpicGraphCanvasProps {
     canConnect: (source: string, target: string) => boolean
 }
 
-export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, initialKey, onReady, onSelect, onConnect, canConnect }: EpicGraphCanvasProps) {
+function WaveTitles({ waves, layout }: { waves: readonly EpicWave[]; layout: GraphLayout }) {
+    return (
+        <ViewportPortal>
+            {waves.map((wave) => {
+                const box = wave.keys.map((key) => layout.get(key)).find((item) => item !== undefined)
+                if (!box) return null
+                return (
+                    <h3 key={wave.number} className="pointer-events-none absolute left-0 top-0 whitespace-nowrap text-lg font-semibold" style={{ transform: `translate(${box.x}px, 16px)` }}>
+                        Onda {wave.number} <span className="text-sm font-normal text-muted-foreground">{wave.keys.length === 1 ? "1 entrega" : `${wave.keys.length} entregas`}</span>
+                    </h3>
+                )
+            })}
+        </ViewportPortal>
+    )
+}
+
+export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, waves, initialKey, onReady, onSelect, onConnect, canConnect }: EpicGraphCanvasProps) {
     const { store, reducedMotion, openMenu } = useGraphUi()
     const flow = useReactFlow()
     const frame = useRef<HTMLDivElement>(null)
@@ -132,6 +151,7 @@ export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, 
                 aria-label="Grafo do épico"
             >
                 <Background {...FLOW_BACKGROUND_PROPS} />
+                {waves && <WaveTitles waves={waves} layout={layout} />}
                 {minimap && (
                     <MiniMap
                         pannable

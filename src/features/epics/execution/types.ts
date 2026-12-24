@@ -23,6 +23,14 @@ export interface EpicCycleDto {
     reason: string | null
 }
 
+/** Vagas da central de um repositório do épico. */
+export interface EpicCentralSlotsDto {
+    projectId: string
+    limit: number
+    /** Livres depois do que já está à frente: mesas ocupando vaga, retomadas esperando e a fila da central. */
+    free: number
+}
+
 /** Situação de uma tarefa do épico para a execução. */
 export interface EpicTaskExecutionDto {
     taskId: string
@@ -47,6 +55,7 @@ export interface EpicExecutionDto extends EpicExecutionSummaryDto {
     /** Entregas que já podem começar, da mais para a menos recomendada. */
     eligible: string[]
     tasks: EpicTaskExecutionDto[]
+    centrals: EpicCentralSlotsDto[]
     cycles: EpicCycleDto[]
     fetchedAt: string
 }

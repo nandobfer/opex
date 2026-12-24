@@ -7,10 +7,10 @@ import type { EpicNodeKind, GraphEdgeDto, GraphNodeDto } from "../../graph/types
 
 /** Nós e arestas entregues ao React Flow, reaproveitando o objeto anterior de tudo o que não mudou. */
 
-export type CardNode = Node<{ node: GraphNodeDto; rank: number; epic: EpicSummaryDto | null } & LinkCounts, EpicNodeKind>
+export type CardNode = Node<{ node: GraphNodeDto; rank: number; epic: EpicSummaryDto | null; critical: boolean } & LinkCounts, EpicNodeKind>
 export type CollapsedNode = Node<{ count: number; rank: number }, "collapsed">
 export type EpicFlowNode = CardNode | CollapsedNode
-export type EpicFlowEdge = Edge<{ edge: GraphEdgeDto; redundant: boolean; rank: number; editable: boolean }, "relation">
+export type EpicFlowEdge = Edge<{ edge: GraphEdgeDto; redundant: boolean; rank: number; editable: boolean; critical: boolean }, "relation">
 
 const handle = (type: "source" | "target", width: number, height: number): NodeHandle => ({ type, position: type === "source" ? Position.Right : Position.Left, x: type === "source" ? width : 0, y: height / 2, width: 1, height: 1 })
 const cache = new Map<string, NodeHandle[]>()
@@ -38,6 +38,8 @@ export interface FlowItemsInput {
     layout: GraphLayout
     redundant: ReadonlySet<string>
     links: ReadonlyMap<string, LinkCounts>
+    /** Caminho crítico, na ordem das entregas. */
+    critical?: readonly string[] | null
 }
 
 export interface FlowItems {
@@ -45,9 +47,12 @@ export interface FlowItems {
     edges: EpicFlowEdge[]
 }
 
-export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundant, links }: FlowItemsInput, previous: FlowItems | null): FlowItems {
+export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundant, links, critical }: FlowItemsInput, previous: FlowItems | null): FlowItems {
     const oldNodes = new Map(previous?.nodes.map((node) => [node.id, node]))
     const oldEdges = new Map(previous?.edges.map((edge) => [edge.id, edge]))
+
+    const criticalStep = new Map(critical?.map((key, index) => [key, index]))
+    const onCriticalPath = (edge: GraphEdgeDto) => edge.type === "code_dependency" && criticalStep.has(edge.source) && criticalStep.get(edge.target) === criticalStep.get(edge.source)! + 1
 
     const place = <N extends EpicFlowNode>(id: string, type: N["type"], data: N["data"]): N | null => {
         const box = layout.get(id)
@@ -59,7 +64,7 @@ export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundan
     }
 
     const flowNodes = nodes.flatMap((node): EpicFlowNode[] => {
-        const item = place<CardNode>(node.key, node.kind, { node, rank: layout.get(node.key)?.rank ?? 0, epic: node.kind === "epic" ? epic : null, ...(links.get(node.key) ?? NO_LINKS) })
+        const item = place<CardNode>(node.key, node.kind, { node, rank: layout.get(node.key)?.rank ?? 0, epic: node.kind === "epic" ? epic : null, critical: criticalStep.has(node.key), ...(links.get(node.key) ?? NO_LINKS) })
         return item ? [item] : []
     })
     const group = collapsed && place<CollapsedNode>(collapsed.key, "collapsed", { count: collapsed.count, rank: layout.get(collapsed.key)?.rank ?? 0 })
@@ -68,7 +73,7 @@ export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundan
     const byKey = new Map(nodes.map((node) => [node.key, node]))
     const flowEdges = edges.map((edge): EpicFlowEdge => {
         const old = oldEdges.get(edge.id)
-        const data = { edge: old?.data && shallowEqual(old.data.edge, edge) ? old.data.edge : edge, redundant: redundant.has(edge.id), rank: layout.get(edge.source)?.rank ?? 0, editable: isEditableLink(edge.type, byKey.get(edge.target)) }
+        const data = { edge: old?.data && shallowEqual(old.data.edge, edge) ? old.data.edge : edge, redundant: redundant.has(edge.id), rank: layout.get(edge.source)?.rank ?? 0, editable: isEditableLink(edge.type, byKey.get(edge.target)), critical: onCriticalPath(edge) }
         if (old?.data && shallowEqual(old.data, data)) return old
         return { id: edge.id, type: "relation", source: edge.source, target: edge.target, data }
     })

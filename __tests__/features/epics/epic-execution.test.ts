@@ -1,3 +1,4 @@
+import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MemoryModel } from '../../helpers/memory-model'
 
@@ -10,26 +11,44 @@ const mocks = vi.hoisted(() => ({
   publish: vi.fn(),
   start: vi.fn<(centralId: string, taskId: string) => Promise<void>>(),
   resume: vi.fn<(id: string) => Promise<string>>(),
+  runners: {} as Record<string, () => Promise<unknown>>,
 }))
 
 vi.unmock('@/features/epics/server/gate')
 vi.unmock('@/features/epics/server/deliveries')
 vi.unmock('@/features/epics/server/execution/reconcile')
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, recordAuditStrict: vi.fn(), AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', MOVER: 'MOVER', EXCLUIR: 'EXCLUIR' } }))
-vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }))
+vi.mock('@/lib/logger', () => {
+  const logger = { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }
+  return { logger, loggerFor: () => logger }
+})
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
 vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () => Promise<unknown>) => void mocks.pending.push(task()) }))
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: async () => ({ settings: { columns: { queue: 'todo', onStart: 'doing', onPr: null, onDone: 'done' } } }) }))
 vi.mock('@/features/agentic/server/workflow', () => ({ startWorkbenchFromQueue: mocks.start, startPendingTurn: mocks.resume }))
 vi.mock('@/features/github/client', async () => (await import('../../helpers/fake-github')).fakeGithub().clientMock())
-vi.mock('@/features/tasks/server/service', () => ({
-  TASK_AUDIT_ENTITY: 'Tarefa',
+vi.mock('@/features/tasks/server/service', async (original) => ({
+  ...(await original<typeof import('@/features/tasks/server/service')>()),
   publishTasksUpdated: vi.fn(),
   moveTask: async (id: string, input: { targetColumn: string }) => {
     mocks.models.task!.docs.find((doc) => String(doc._id) === id)!.columnId = input.targetColumn
     mocks.pending.push(import('@/features/agentic/server/queue').then((queue) => queue.notifyTasksColumnChanged([id])))
   },
 }))
+vi.mock('@nandobfer/integracoes/crons/server', async (original) => {
+  const actual = await original<typeof import('@nandobfer/integracoes/crons/server')>()
+  return {
+    ...actual,
+    cronsServer: (options: Parameters<typeof actual.cronsServer>[0]) => {
+      mocks.runners = options!.jobs as unknown as typeof mocks.runners
+      return actual.cronsServer(options)
+    },
+  }
+})
+vi.mock('@/features/agentic/server/build-queue', () => ({ pumpBuildQueue: vi.fn() }))
+vi.mock('@/features/agentic/server/session-cleanup', () => ({ processPendingSessionDeletions: async () => 0 }))
+vi.mock('@/features/pr-review/server/session-cleanup', async (original) => Object.fromEntries(Object.keys(await original<object>()).map((name) => [name, async () => 0])))
+vi.mock('@/features/refinement/server/session-cleanup', () => ({ processPendingRefinementSessionDeletions: async () => 0 }))
 vi.mock('@/lib/db/models/EpicExecution', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
   const dispatch = memoryModel()
@@ -62,7 +81,15 @@ vi.mock('@/lib/db/models/Agentic', async () => {
   return { AgenticCentral: mocks.models.central, AgenticWorkbench: mocks.models.workbench }
 })
 
+import { PATCH as configureRoute } from '@/app/api/epics/[id]/execution/route'
+import { POST as pauseRoute } from '@/app/api/epics/[id]/execution/pause/route'
+import { POST as resumeRoute } from '@/app/api/epics/[id]/execution/resume/route'
+import { POST as selectionRoute } from '@/app/api/epics/[id]/execution/selection/route'
+import { POST as startRoute } from '@/app/api/epics/[id]/execution/start/route'
+import { POST as taskRoute } from '@/app/api/epics/[id]/execution/tasks/[taskId]/route'
 import { DomainError } from '@/lib/api/route'
+import { AGENTIC_QUEUE_JOB_ID } from '@/features/integrations/registry/jobs'
+import '@/features/integrations/adapters/crons.server'
 import { Epic, EpicLock, TaskDelivery, TaskDependency, TaskRelationSync } from '@/lib/db/models/Epic'
 import { listCentralQueue, notifyTasksColumnChanged, pumpAllCentralQueues } from '@/features/agentic/server/queue'
 import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
@@ -70,6 +97,7 @@ import { withStartableTask } from '@/features/epics/server/gate'
 import { changeTaskExecution, configureEpicExecution, pauseEpicExecution, resumeEpicExecution, startEpicExecution, startEpicTasks } from '@/features/epics/server/execution/commands'
 import { reconcileEpicExecution, reconcileRunningEpics, reconcileTaskEpic } from '@/features/epics/server/execution/reconcile'
 import { getEpicExecution } from '@/features/epics/server/execution/view'
+import { epicTools } from '@/features/opex-agent/server/tools/epics'
 
 const epicModels = [Epic, EpicLock, TaskDelivery, TaskDependency, TaskRelationSync] as unknown as MemoryModel[]
 const REPO = 'o/app'
@@ -264,6 +292,17 @@ describe('execução automática', () => {
   })
 })
 
+describe('vagas por central', () => {
+  it('desconta as mesas que ocupam vaga e quem já está na fila', async () => {
+    setCentral({ maxConcurrent: 3 })
+    await openBench(await task('APP-90', { epicId: null }), 'manual')
+    expect((await getEpicExecution(epicId)).centrals).toEqual([])
+    await task('APP-2')
+    await task('APP-91', { epicId: null, columnId: 'todo' })
+    expect((await getEpicExecution(epicId)).centrals).toEqual([{ projectId, limit: 3, free: 1 }])
+  })
+})
+
 describe('pausa, reinício e concorrência', () => {
   /** Épico com um card encaminhado esperando a vaga da central. */
   const waitingCard = async () => {
@@ -410,5 +449,88 @@ describe('decisões do dono', () => {
     expect(mocks.models.metric!.docs.length).toBeGreaterThan(0)
     for (const secret of [card, epicId, 'APP-2']) expect(stored).not.toContain(secret)
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ userId: ACTOR, entidadeId: epicId, depois: expect.objectContaining({ execucao: 'iniciada', limiteEmParalelo: 2 }) }))
+  })
+})
+
+describe('pontos de entrada', () => {
+  type Route = (req: NextRequest, context: { params: Promise<never> }) => Promise<Response>
+  /** Chamada da tela pela rota real. */
+  const call = async (route: unknown, body: unknown = {}, params: Record<string, string> = {}, method = 'POST') => {
+    const request = new NextRequest('http://localhost/api/epics', { method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })
+    const response = await (route as Route)(request, { params: Promise.resolve({ id: epicId, ...params }) as Promise<never> })
+    await settle()
+    return { status: response.status, data: ((await response.json()) as { data?: Record<string, unknown> }).data }
+  }
+  /** Chamada do agente pela ferramenta real, com o código da tarefa. */
+  const run = async (name: string, input: Record<string, unknown> = {}) => {
+    const tool = epicTools.find((item) => item.name === name)!
+    const result = await tool.execute(tool.input.parse({ epic: 'APP-1', ...input }) as never, { sessionId: 's1', actorId: ACTOR } as never)
+    await settle()
+    return result
+  }
+
+  it('tela: configurar, iniciar, pausar e retomar', async () => {
+    const [a, b] = [await task('APP-2'), await task('APP-3')]
+    expect((await call(configureRoute, { mode: 'automatic', maxParallel: 1 }, {}, 'PATCH')).data).toMatchObject({ state: 'idle', maxParallel: 1 })
+    expect((await call(configureRoute, { maxParallel: 0 }, {}, 'PATCH')).status).toBe(400)
+    expect(benches()).toHaveLength(0)
+    expect((await call(startRoute)).status).toBe(200)
+    expect(opened()).toEqual(['APP-2'])
+    expect((await call(pauseRoute, { reason: 'revisar' })).data).toMatchObject({ state: 'paused', reason: 'revisar' })
+    await stage(a, { stage: 'plan_review', runState: 'idle' })
+    expect(benchOf(b)).toBeUndefined()
+    expect((await call(resumeRoute)).data).toMatchObject({ state: 'running' })
+    expect(opened()).toEqual(['APP-2', 'APP-3'])
+  })
+
+  it('tela: iniciar as escolhidas e devolver a retirada à automação', async () => {
+    const [a, b] = [await task('APP-2'), await task('APP-3')]
+    expect((await call(selectionRoute, { taskIds: [a] })).status).toBe(200)
+    expect(opened()).toEqual(['APP-2'])
+    setCentral({ maxConcurrent: 1 })
+    await automatic()
+    taskDoc(b).columnId = 'backlog'
+    await notifyTasksColumnChanged([b])
+    await settle()
+    expect((await getEpicExecution(epicId)).tasks.find((item) => item.taskId === b)).toMatchObject({ ineligible: 'withdrawn' })
+    expect((await call(taskRoute, { action: 'return' }, { taskId: b })).status).toBe(200)
+    expect(taskDoc(b).columnId).toBe('todo')
+  })
+
+  it('agente: as ferramentas usam a mesma elegibilidade, o mesmo limite e a mesma pausa', async () => {
+    const [a, b, c] = [await task('APP-2'), await task('APP-3'), await task('APP-4')]
+    await depends(c, a)
+    await expect(run('start_epic_tasks', { tasks: ['APP-4'] })).rejects.toMatchObject({ status: 409 })
+    await run('configure_epic_execution', { mode: 'automatic', maxParallel: 1 })
+    expect(benches()).toHaveLength(0)
+    await run('start_epic_execution')
+    expect(opened()).toEqual(['APP-2'])
+    await run('pause_epic_execution', { reason: 'revisar' })
+    await stage(a, { stage: 'plan_review', runState: 'idle' })
+    expect(benchOf(b)).toBeUndefined()
+    await run('resume_epic_execution')
+    expect(opened()).toEqual(['APP-2', 'APP-3'])
+  })
+
+  it('rotina: depois de um reinício, a verificação de minuto encaminha o que o evento perdido deixou parado', async () => {
+    const [a, b] = [await task('APP-2'), await task('APP-3')]
+    await automatic(1)
+    // A mesa parou de executar, e o processo caiu antes de avisar o épico.
+    Object.assign(benchOf(a)!, { stage: 'plan_review', runState: 'idle' })
+    expect(benchOf(b)).toBeUndefined()
+    await mocks.runners[AGENTIC_QUEUE_JOB_ID]!()
+    await settle()
+    expect(benchOf(b)).toBeDefined()
+  })
+
+  it('evento: o merge comprovado sozinho libera a sucessora', async () => {
+    const [a, b] = [await task('APP-2'), await task('APP-3')]
+    await depends(b, a)
+    await automatic()
+    Object.assign(benchOf(a)!, { stage: 'done', runState: 'idle' })
+    taskDoc(a).columnId = 'done'
+    await recordWorkbenchMerge(a, { url: `https://github.com/${REPO}/pull/102`, number: 102, mergedAt: new Date(), mergeCommitSha: 'sha102', baseRef: 'main' })
+    await settle()
+    expect(benchOf(b)).toBeDefined()
   })
 })

@@ -21,6 +21,8 @@ import { occupiesLimit, type LeanDispatch } from "./dispatches"
 export interface CentralTarget {
     centralId: string | null
     queueColumn: string | null
+    /** Mesas ao mesmo tempo na central. */
+    limit: number
     problem: EligibilityInput["centralProblem"]
 }
 
@@ -56,7 +58,7 @@ export interface ExecutionSnapshot extends EpicData {
     queued: number
 }
 
-const NO_CENTRAL: CentralTarget = { centralId: null, queueColumn: null, problem: "no_central" }
+const NO_CENTRAL: CentralTarget = { centralId: null, queueColumn: null, limit: 0, problem: "no_central" }
 
 async function centralsByProject(projectIds: readonly string[]): Promise<Map<string, CentralTarget>> {
     if (!projectIds.length) return new Map()
@@ -65,7 +67,7 @@ async function centralsByProject(projectIds: readonly string[]): Promise<Map<str
         docs.map((doc): [string, CentralTarget] => {
             const config = parseCentralConfig(doc.config)
             const queueColumn = resolveCentralColumns(settings.columns, config.columns).queue || null
-            return [doc.projectId, { centralId: String(doc._id), queueColumn, problem: !config.enabled ? "central_disabled" : !queueColumn ? "no_queue" : null }]
+            return [doc.projectId, { centralId: String(doc._id), queueColumn, limit: config.maxConcurrent, problem: !config.enabled ? "central_disabled" : !queueColumn ? "no_queue" : null }]
         }),
     )
 }

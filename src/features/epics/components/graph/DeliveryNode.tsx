@@ -66,14 +66,15 @@ export function DeliveryNodeView({ id, data }: NodeProps<CardNode>) {
     const { store, runAction, readOnly, reducedMotion } = useGraphUi()
     const level = useInteraction(store, (current) => current.get().level)
     const editing = useInteraction(store, (current) => current.get().editing)
-    const { node, rank, done, total, unlocks } = data
+    const { node, rank, done, total, unlocks, critical } = data
+    const picking = useInteraction(store, (current) => current.get().picking !== null)
     const links = { done, total, unlocks }
     const state = nodeStateOf(node)
     const workbench = hasActiveWorkbench(node) ? node.workbench : null
     const action = primaryAction(node)
     const pr = node.workbench?.pr ?? node.pr
     return (
-        <NodeShell id={id} rank={rank} label={[`${node.label}: ${node.title}`, state.label, linksText(links), state.warning].filter(Boolean).join(". ")} className={TONE_CLASSES[state.tone].border} connectable={{ source: true, target: true }}>
+        <NodeShell id={id} rank={rank} label={[`${node.label}: ${node.title}`, state.label, linksText(links), state.warning].filter(Boolean).join(". ")} className={TONE_CLASSES[state.tone].border} connectable={{ source: true, target: true }} critical={critical}>
             {level === "far" ? (
                 <FarContent node={node} state={state} />
             ) : (
@@ -109,7 +110,7 @@ export function DeliveryNodeView({ id, data }: NodeProps<CardNode>) {
                                     </span>
                                 )}
                             </span>
-                            {action && !editing && !readOnly && (
+                            {action && !editing && !picking && !readOnly && (
                                 <button
                                     type="button"
                                     tabIndex={-1}

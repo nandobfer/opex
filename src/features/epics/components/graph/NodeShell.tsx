@@ -3,11 +3,11 @@
 import { type CSSProperties, type MouseEvent, type ReactNode } from "react"
 import { Handle, Position } from "@xyflow/react"
 import { motion } from "framer-motion"
-import { MoreHorizontal } from "lucide-react"
+import { Check, MoreHorizontal } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { type DeliveryState } from "../../graph/delivery-state"
 import type { GraphNodeDto } from "../../graph/types"
-import { nodeHighlight, useGraphUi, useInteraction, type NodeHighlight } from "./graph-store"
+import { nodeHighlight, pickStateOf, useGraphUi, useInteraction, type NodeHighlight, type PickState } from "./graph-store"
 import { STATE_ICONS, TONE_CLASSES } from "./tones"
 
 /** Moldura e peças comuns dos cartões do canvas. */
@@ -29,22 +29,26 @@ interface ShellProps {
     style?: CSSProperties
     /** Aceita ligações na edição visual. */
     connectable: { source: boolean; target: boolean }
+    critical?: boolean
     children: ReactNode
 }
 
-export function NodeShell({ id, rank, label, className, style, connectable, children }: ShellProps) {
+export function NodeShell({ id, rank, label, className, style, connectable, critical = false, children }: ShellProps) {
     const { store, reducedMotion } = useGraphUi()
     const highlight = useInteraction<NodeHighlight>(store, (current) => nodeHighlight(current, id))
     const editing = useInteraction(store, (current) => current.get().editing)
     const selected = useInteraction(store, (current) => current.get().selected === id)
     const tabStop = useInteraction(store, (current) => (current.get().cursor ?? "") === id)
+    const pick = useInteraction<PickState>(store, (current) => pickStateOf(current.get().picking, id))
+    const faded = pick === "off" ? highlight === "dimmed" : pick === "unavailable"
     return (
         <motion.div
             initial={reducedMotion ? false : { opacity: 0, scale: 0.96 }}
-            animate={{ opacity: highlight === "dimmed" ? 0.28 : 1, scale: 1 }}
+            animate={{ opacity: faded ? 0.28 : 1, scale: 1 }}
             transition={{ duration: reducedMotion ? 0 : 0.2, delay: highlight === "none" && !reducedMotion ? enterDelay(rank) : 0 }}
             data-highlight={highlight}
-            className={cn("group/node relative h-full w-full overflow-visible rounded-lg border bg-card text-card-foreground shadow-sm transition-shadow", (selected || highlight === "self") && "shadow-md ring-2 ring-primary", className)}
+            data-critical={critical || undefined}
+            className={cn("group/node relative h-full w-full overflow-visible rounded-lg border bg-card text-card-foreground shadow-sm transition-shadow", critical && "ring-2 ring-chart-3", (pick === "off" ? selected || highlight === "self" : pick === "chosen") && "shadow-md ring-2 ring-primary", className)}
             style={style}
         >
             <Handle type="target" position={Position.Left} isConnectable={editing && connectable.target} className={cn(HANDLE_CLASS, !(editing && connectable.target) && "!opacity-0")} />
@@ -53,16 +57,27 @@ export function NodeShell({ id, rank, label, className, style, connectable, chil
                 type="button"
                 data-graph-node={id}
                 tabIndex={tabStop ? 0 : -1}
-                aria-label={label}
-                aria-pressed={selected}
+                aria-label={critical ? `${label}. No caminho crítico` : label}
+                aria-pressed={pick === "off" ? selected : pick === "chosen"}
+                aria-disabled={pick === "unavailable" || undefined}
                 aria-keyshortcuts="Shift+F10"
                 onFocus={(event) => store.set({ cursor: id, ...(event.currentTarget.matches(":focus-visible") ? { hovered: id } : {}) })}
                 onBlur={() => store.set({ hovered: null })}
                 className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             />
             {children}
+            {(pick === "available" || pick === "chosen") && <PickMark chosen={pick === "chosen"} className="absolute -left-2 -top-2 z-20" />}
             <Handle type="source" position={Position.Right} isConnectable={editing && connectable.source} className={cn(HANDLE_CLASS, !(editing && connectable.source) && "!opacity-0")} />
         </motion.div>
+    )
+}
+
+/** Marca de escolha da entrega; o estado vai no `aria-pressed` do cartão. */
+export function PickMark({ chosen, className }: { chosen: boolean; className?: string }) {
+    return (
+        <span aria-hidden className={cn("pointer-events-none flex h-6 w-6 items-center justify-center rounded-full border-2 border-primary", chosen ? "bg-primary text-primary-foreground" : "bg-background", className)}>
+            {chosen && <Check className="h-3.5 w-3.5" />}
+        </span>
     )
 }
 

@@ -224,7 +224,7 @@ describe('raiz e troca de épico', () => {
     expect(inRoot().queryByRole('button', { name: 'Concluir épico' })).toBeNull()
     fireEvent.click(inRoot().getByRole('button', { name: 'Sincronizar com o GitHub' }))
     await waitFor(() => expect(mocks.post.mock.calls[0]![0]).toBe(`/epics/${graph.epic.id}/sync`))
-    fireEvent.click(inRoot().getByRole('button', { name: 'Nome, cor e ícone' }))
+    fireEvent.click(inRoot().getByRole('button', { name: 'Editar o épico' }))
     expect(screen.getByRole('dialog')).toBeTruthy()
     update(<EpicGraphScreen graph={{ ...graph, epic: { ...graph.epic, progress: { ...graph.epic.progress, complete: true } } }} />)
     expect(document.querySelector('[aria-label="Concluir épico"]')).toBeTruthy()
