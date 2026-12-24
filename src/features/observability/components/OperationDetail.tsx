@@ -37,12 +37,13 @@ function useDetailTelemetry(state: "pending" | "success" | "error", error: unkno
 
 interface OperationDetailProps {
     project: string
+    archived: boolean
     operation: string
     filters: ReadFilters
     onRange: (from: string, to: string) => void
 }
 
-function DetailBody({ project, operation, filters, onRange }: OperationDetailProps) {
+function DetailBody({ project, archived, operation, filters, onRange }: OperationDetailProps) {
     const scoped: ReadFilters = { ...filters, features: undefined, operations: [operation] }
     const stats = useObservabilityRead("operations", scoped)
     const series = useObservabilityRead("series", scoped)
@@ -75,7 +76,7 @@ function DetailBody({ project, operation, filters, onRange }: OperationDetailPro
                         <h3 className="text-sm font-semibold">Entregas</h3>
                         {links.length > 0 ? (
                             <>
-                                <AssociationList project={project} items={links} title={({ task }) => <DeliveryLink code={task.code} title={task.title} />} />
+                                <AssociationList project={project} readOnly={archived} items={links} title={({ task }) => <DeliveryLink code={task.code} title={task.title} />} />
                                 {linkTotal > links.length && (
                                     <p className="text-xs text-muted-foreground">
                                         Mostrando {links.length} de {linkTotal}. As demais estão na aba Associações, com o filtro desta operação.

@@ -55,8 +55,8 @@ export function withName(names: Names, value: string, patch: { label?: string; f
     const current = names.find((item) => item.value === value)
     const next = { value, label: current?.label ?? value, feature: current?.feature ?? UNNAMED_FEATURE, ...patch }
     const plain = (next.label === "" || next.label === value) && (next.feature === "" || next.feature === UNNAMED_FEATURE)
-    if (plain && !current) return names
-    if (plain && patch.label !== "" && patch.feature !== "") return names.filter((item) => item !== current)
+    // Apagado, o campo fica vazio até a pessoa digitar outro nome: o schema pede o que falta.
+    if (plain && patch.label !== "" && patch.feature !== "") return current ? names.filter((item) => item !== current) : names
     return current ? names.map((item) => (item === current ? next : item)) : [...names, next]
 }
 

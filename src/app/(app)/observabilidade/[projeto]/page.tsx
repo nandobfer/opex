@@ -9,5 +9,5 @@ export default async function ObservabilidadeProjetoPage({ params }: { params: P
     await dbConnect()
     const project = await findObservedProject(projeto)
     if (!project) notFound()
-    return <ProjectPage key={project.id} project={project.id} name={project.name} />
+    return <ProjectPage key={project.id} project={project.id} name={project.name} archivedAt={project.archivedAt ? new Date(project.archivedAt).toISOString() : null} />
 }

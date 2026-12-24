@@ -25,8 +25,8 @@ export function SourceSignal({ name, signal, children }: { name: string; signal:
             </dt>
             <dd className="text-xs text-muted-foreground" title={signal.checkedAt ? `Verificado em ${formatMoment(signal.checkedAt)}` : undefined}>
                 {signal.message}
+                {children}
             </dd>
-            {children}
         </div>
     )
 }

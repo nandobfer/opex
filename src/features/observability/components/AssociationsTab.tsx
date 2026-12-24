@@ -22,11 +22,11 @@ const AssociationsSkeleton = () => (
     </div>
 )
 
-export function AssociationsTab({ project, filters, filtering, view, onView, options, onOpen }: ProjectTabProps) {
+export function AssociationsTab({ project, archived, filters, filtering, view, onView, options, onOpen }: ProjectTabProps) {
     const query = useObservabilityRead("associations", { ...filters, page: Number(view.pagina) })
     return (
         <div className="space-y-4">
-            <NewLinkCard project={project} options={options} />
+            {!archived && <NewLinkCard project={project} options={options} />}
             <ReadView query={query} skeleton={<AssociationsSkeleton />}>
                 {({ items, total, page, pageSize, changes, operations, linked }) => (
                     <>
@@ -41,6 +41,7 @@ export function AssociationsTab({ project, filters, filtering, view, onView, opt
                                 <CardContent>
                                     <AssociationList
                                         project={project}
+                                        readOnly={archived}
                                         items={items}
                                         title={({ operation, label, task }) => (
                                             <div className="flex flex-wrap items-baseline gap-x-2">
@@ -55,7 +56,7 @@ export function AssociationsTab({ project, filters, filtering, view, onView, opt
                                 </CardContent>
                             </Card>
                         ) : (
-                            <EmptyState icon={Link2Off} title="Nenhum vínculo" description={filtering ? "Nada com estes filtros. Limpe-os para ver todas as associações." : "As hipóteses aparecem quando uma operação nova surge junto de uma entrega. Você também pode vincular acima."} />
+                            <EmptyState icon={Link2Off} title="Nenhum vínculo" description={filtering ? "Nada com estes filtros. Limpe-os para ver todas as associações." : `As hipóteses aparecem quando uma operação nova surge junto de uma entrega.${archived ? "" : " Você também pode vincular acima."}`} />
                         )}
                         <Card>
                             <CardHeader className="pb-2">

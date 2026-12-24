@@ -87,6 +87,12 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
         void suggestGroupsOf(next)
     }
 
+    /** Relê as métricas do alvo e, no Novo, volta a sugerir o mapeamento que faltou. */
+    const readMetrics = async () => {
+        const { isSuccess } = await metrics.refetch()
+        if (isSuccess && !detail) await suggestGroupsOf(project)
+    }
+
     const started = useRef(false)
     useEffect(() => {
         if (started.current || detail || !target) return
@@ -128,6 +134,7 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
         groups,
         keys,
         metrics,
+        readMetrics: () => void readMetrics(),
         suggested,
         ownName: () => own("name"),
         setField,
