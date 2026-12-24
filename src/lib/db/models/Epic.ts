@@ -254,18 +254,19 @@ export type IStructureStep =
     | { type: "join"; taskId: string; from: string | null; order: number }
 
 /** Plano guardado antes da primeira gravação: a retomada confere o que já entrou e entrega os efeitos que faltarem. */
-export interface IStructurePlan {
+interface StructurePlanBase {
     /** Marca as gravações deste plano nos próprios documentos (`parked` e `structurePlans`). */
     id: string
     at: Date
     tasks: { id: string; code: string; epicId: string | null; links: IStructureLink[]; auditId: string }[]
     steps: IStructureStep[]
-    /**
-     * `ready`: as gravações podem ter começado. `written`: todas entraram; faltam só os efeitos (GitHub, auditoria, eventos).
-     * `conflict`: recusada, com os efeitos já entregues; falta só apagar as provas.
-     */
-    stage: "planned" | "ready" | "written" | "conflict"
 }
+
+/**
+ * `ready`: as gravações podem ter começado. `written`: todas entraram; faltam só os efeitos (GitHub, auditoria, eventos).
+ * `conflict`: recusada, com os efeitos já entregues; falta só apagar as provas e devolver o motivo original (`refusal`).
+ */
+export type IStructurePlan = StructurePlanBase & ({ stage: "planned" | "ready" | "written" } | { stage: "conflict"; refusal: { status: number; message: string; code?: string } })
 
 export interface IEpicOperation {
     /** Chave de idempotência gerada pelo assistente. */

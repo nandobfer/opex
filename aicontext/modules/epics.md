@@ -189,8 +189,8 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
   `parked: null`.
 - A **retomada** só continua se as tarefas do plano estiverem como a própria operação as deixou; se alguém mexeu, entrega os
   efeitos (GitHub, auditoria, eventos) só do que ela comprovadamente gravou e responde `EPIC_STRUCTURE_CHANGED`. Uma dependência
-  que sumiu por outra edição nunca é atribuída a ela. A recusa fica guardada no plano (`stage: "conflict"`) até as provas serem
-  apagadas; se parar no meio, tentar novamente repete só a limpeza.
+  que sumiu por outra edição nunca é atribuída a ela. A recusa e o motivo dela (`refusal`) ficam guardados no plano (`stage: "conflict"`)
+  até as provas serem apagadas; se parar no meio, tentar novamente repete só a limpeza e devolve o mesmo motivo.
 - A **tarefa nova** nasce antes das ligações, já bloqueada. Se ela só couber depois de uma remoção da mesma edição
   (`afterLinks`), nasce depois; outra tarefa não pode esperar por ela nessa edição, e o pedido é recusado antes de gravar.
 - **Transferência**: cada tarefa vinculada leva a origem confirmada (`fromEpicId`, `null` = avulsa; em `/children`, `origins`).

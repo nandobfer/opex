@@ -1109,6 +1109,34 @@ describe('edição estrutural do grafo', () => {
     expect([byCode('OPE-9').epicId, blockersOf(b), blockersOf(c)]).toEqual([epicId, [], [`task:${b}`]])
   })
 
+  it('conflito por épico de origem arquivado: a limpeza retomada devolve o motivo original', async () => {
+    const { epicId } = await setup()
+    const from = await seedTask('OPE-20', { kind: 'epic' })
+    await model(Epic).create({ taskId: from, color: '#8000FF', icon: 'target', columnKey: 'todo', columnName: 'Beta', status: 'active', concludedAt: null, archivedAt: null })
+    const x = await seedTask('OPE-9', { epicId: from })
+    const task = mocks.models.task!
+    const update = task.updateOne
+    const crash = vi.spyOn(task, 'updateOne').mockImplementation(async (...args) => {
+      if ((args[1] as { $addToSet?: unknown }).$addToSet) throw new Error('queda')
+      return update(...args)
+    })
+    await save(epicId, { transfer: true, children: [{ kind: 'task', key: 'x', taskId: x, fromEpicId: from }] })
+    expect(crash.mock.calls.some(([, change]) => (change as { $addToSet?: unknown }).$addToSet)).toBe(true)
+    crash.mockRestore()
+    await model(Epic).updateOne({ taskId: from }, { $set: { status: 'archived' } })
+
+    const cleanup = vi.spyOn(model(TaskDependency), 'deleteMany').mockRejectedValueOnce(new Error('queda na limpeza'))
+    await resumeOperation('op-grafo-1', { wait: true })
+    cleanup.mockRestore()
+    const stored = () => model(EpicOperation).docs.find((doc) => doc.key === 'op-grafo-1')?.structure
+    expect(stored()).toMatchObject({ stage: 'conflict', refusal: { status: 409, code: 'EPIC_NOT_ACTIVE' } })
+
+    const resumed = await resumeOperation('op-grafo-1', { wait: true })
+    expect(resumed.items.find((item) => item.key === 'links')?.error).toBe('O épico OPE-20 está arquivado: reabra-o para mudar as tarefas dele')
+    expect(stored()).toBeNull()
+    expect(byCode('OPE-9').epicId).toBe(from)
+  })
+
   it('vínculo feito por outra pessoa depois da queda não é atribuído à operação', async () => {
     const { epicId } = await setup()
     const x = await seedTask('OPE-9')

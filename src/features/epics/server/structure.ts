@@ -262,7 +262,7 @@ async function settle(epicId: string, plan: IStructurePlan, applied: readonly IS
  * parar no meio, a retomada repete só isto, sem ler as provas que restaram como passos do lote.
  */
 async function refuse(plan: IStructurePlan, store: (plan: IStructurePlan | null) => Promise<void>, conflict: DomainError): Promise<never> {
-    if (plan.stage !== "conflict") await store({ ...plan, stage: "conflict" })
+    if (plan.stage !== "conflict") await store({ ...plan, stage: "conflict", refusal: { status: conflict.status, message: conflict.message, code: conflict.code } })
     await clearProofs(plan)
     await store(null)
     throw conflict
@@ -273,12 +273,12 @@ async function refuse(plan: IStructurePlan, store: (plan: IStructurePlan | null)
  * só continua se ninguém mexeu nas tarefas dele. Se alguém mexeu, entrega os efeitos do que entrou e recusa o resto.
  */
 export async function applyStructure(epicId: string, request: StructureRequest, actorId: string, saved: IStructurePlan | null, store: (plan: IStructurePlan | null) => Promise<void>): Promise<void> {
-    if (saved?.stage === "conflict") return await refuse(saved, store, structureChanged())
+    if (saved?.stage === "conflict") return await refuse(saved, store, new DomainError(saved.refusal.status, saved.refusal.message, saved.refusal.code))
     const requested = saved ? [] : [...new Set([...request.changes, ...request.joining].flatMap((change) => change.added))]
     const resolved = new Map(await Promise.all(requested.map(async (key) => [key, (await resolveBlockers([key]))[0]!] as const)))
     const result = await withLinksLock(async () => {
         if (saved?.stage === "written") return { plan: saved, applied: saved.steps, conflict: null }
-        let plan = saved
+        let plan: IStructurePlan | null = saved
         let applied: IStructureStep[] = []
         if (plan) {
             const state = await currentState(plan)
