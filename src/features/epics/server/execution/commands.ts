@@ -53,7 +53,7 @@ export async function configureEpicExecution(epicId: string, input: UpdateEpicEx
     const { root, before, after } = await transition(epicId, (current) => {
         const next = { ...current, ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) } as IEpicExecution
         // Outro modo recomeça a contagem do que já estava disponível.
-        if (next.mode !== current.mode) next.suggestedTaskIds = null
+        if (next.mode !== current.mode) Object.assign(next, { suggestedTaskIds: null, releaseNotice: null })
         if (current.state === "running" && next.mode !== "automatic") return { ...next, state: "paused", by: actorId, at: new Date(), reason: `Modo alterado para ${EPIC_EXECUTION_MODE_LABELS[next.mode]}` }
         return next
     })

@@ -47,6 +47,12 @@ export async function waitingResumes(centralId: string): Promise<IAgenticWorkben
     return AgenticWorkbench.find({ centralId, pendingTurn: { $ne: null } }).sort({ "pendingTurn.queuedAt": 1, _id: 1 }).lean()
 }
 
+/** Vagas que sobram para as mesas novas da fila: as retomadas passam na frente. */
+export async function slotsForQueue(centralId: string, limit: number): Promise<number> {
+    const [occupied, resumes] = await Promise.all([occupiedSlots(centralId), waitingResumes(centralId)])
+    return Math.max(0, limit - occupied - resumes.length)
+}
+
 /** Posição 1-based de cada mesa aguardando vaga (contada dentro da própria central). */
 export async function slotQueuePositions(): Promise<Map<string, number>> {
     await dbConnect()

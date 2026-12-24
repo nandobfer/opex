@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   runners: {} as Record<string, () => Promise<unknown>>,
   moves: vi.fn(),
   columns: [] as string[],
+  /** Roda quando o servidor consulta o quadro: o dono agindo no meio de uma decisão. */
+  onBoard: null as (() => void) | null,
 }))
 
 vi.unmock('@/features/epics/server/gate')
@@ -24,18 +26,23 @@ vi.mock('@/lib/logger', () => {
   const logger = { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }
   return { logger, loggerFor: () => logger }
 })
-vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
+vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish, publishAppEventStrict: mocks.publish }))
 vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () => Promise<unknown>) => void mocks.pending.push(task()) }))
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: async () => ({ settings: { columns: { queue: 'todo', onStart: 'doing', onPr: null, onDone: 'done' } } }) }))
 vi.mock('@/features/agentic/server/workflow', () => ({ startWorkbenchFromQueue: mocks.start, startPendingTurn: mocks.resume }))
 vi.mock('@/features/github/client', async () => (await import('../../helpers/fake-github')).fakeGithub().clientMock())
-vi.mock('@/features/tasks/server/columns', async (original) => ({ ...(await original<object>()), getBoard: async () => ({ columns: mocks.columns.map((key) => ({ key, name: key })), layout: mocks.columns }) }))
+vi.mock('@/features/tasks/server/columns', async (original) => ({ ...(await original<object>()), getBoard: async () => {
+  mocks.onBoard?.()
+  return { columns: mocks.columns.map((key) => ({ key, name: key })), layout: mocks.columns }
+} }))
 vi.mock('@/features/tasks/server/service', async (original) => ({
   ...(await original<typeof import('@/features/tasks/server/service')>()),
   publishTasksUpdated: vi.fn(),
-  moveTask: async (id: string, input: { targetColumn: string }, _actor: string, options: object = {}) => {
+  moveTask: async (id: string, input: { targetColumn: string }, _actor: string, options: { fromColumn?: string } = {}) => {
+    const doc = mocks.models.task!.docs.find((item) => String(item._id) === id)!
+    if (options.fromColumn && doc.columnId !== options.fromColumn) return null
     mocks.moves(id, input.targetColumn, options)
-    mocks.models.task!.docs.find((doc) => String(doc._id) === id)!.columnId = input.targetColumn
+    doc.columnId = input.targetColumn
     mocks.pending.push(import('@/features/agentic/server/queue').then((queue) => queue.notifyTasksColumnChanged([id])))
   },
 }))
@@ -172,6 +179,7 @@ beforeEach(async () => {
   vi.clearAllMocks()
   mocks.pending.length = 0
   mocks.columns = ['backlog', 'todo', 'doing', 'done', 'col-epico']
+  mocks.onBoard = null
   for (const model of [...Object.values(mocks.models), ...epicModels]) model.docs.length = 0
   const project = (await mocks.models.project!.create({ name: 'app', repo: REPO, sigla: 'APP', closedColumnKey: 'done', entryColumnKey: 'backlog' })) as unknown as { _id: string }
   projectId = String(project._id)
@@ -419,9 +427,23 @@ describe('encaminhamento que perdeu o sentido', () => {
     await reconcileRunningEpics()
     await settle()
     expect(taskDoc(card).columnId).toBe('backlog')
-    expect(mocks.moves).toHaveBeenCalledWith(card, 'backlog', { syncIssue: false })
+    expect(mocks.moves).toHaveBeenCalledWith(card, 'backlog', { syncIssue: false, fromColumn: 'todo' })
     expect(dispatchesOf(card)).toMatchObject([{ status: 'cancelled', reason: 'finished' }])
     expect(benchOf(next)).toBeDefined()
+  })
+
+  it('o card que o dono move durante a devolução fica onde ele deixou, e só o registro termina', async () => {
+    await occupied()
+    const card = await task('APP-2')
+    await automatic()
+    await mergeOutside(card)
+    mocks.moves.mockClear()
+    mocks.onBoard = () => void (taskDoc(card).columnId = 'done')
+    await reconcileRunningEpics()
+    await settle()
+    expect(taskDoc(card).columnId).toBe('done')
+    expect(mocks.moves).not.toHaveBeenCalled()
+    expect(dispatchesOf(card)).toMatchObject([{ status: 'cancelled', reason: 'finished' }])
   })
 
   it('sem a coluna de origem o card vai para a de entrada; sem nenhuma, continua retido', async () => {
@@ -577,6 +599,46 @@ describe('telemetria das esperas', () => {
     }
   })
 
+  it('falta de vaga na central e de posição no épico contam separadas, cada uma com a sua duração', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      setCentral({ maxConcurrent: 1 })
+      const other = await task('APP-90', { epicId: null })
+      await openBench(other, 'manual')
+      const [a, b] = [await task('APP-2'), await task('APP-3')]
+      await automatic(1)
+      await reconcileRunningEpics()
+      expect([taskDoc(a).columnId, taskDoc(b).columnId]).toEqual(['todo', 'backlog'])
+      expect(counted('held', 'central_slots')).toEqual({ count: 1, totalMs: 0 })
+      expect(counted('held', 'epic_limit')).toEqual({ count: 1, totalMs: 0 })
+      vi.setSystemTime(Date.now() + 3_600_000)
+      benches().splice(benches().findIndex((doc) => doc.taskId === other), 1)
+      await pumpAllCentralQueues()
+      await reconcileRunningEpics()
+      await settle()
+      expect(benchOf(a)).toBeDefined()
+      expect(counted('unheld', 'central_slots').count).toBe(1)
+      expect(counted('unheld', 'central_slots').totalMs).toBeGreaterThanOrEqual(3_600_000)
+      // A outra continua esperando a posição do épico, na mesma contagem.
+      expect(counted('unheld', 'epic_limit').count).toBe(0)
+      vi.setSystemTime(Date.now() + 3_600_000)
+      await stage(a, { stage: 'plan_review', runState: 'idle' })
+      expect(benchOf(b)).toBeDefined()
+      expect(counted('held', 'epic_limit').count).toBe(1)
+      expect(counted('unheld', 'epic_limit').count).toBe(1)
+      expect(counted('unheld', 'epic_limit').totalMs).toBeGreaterThanOrEqual(7_200_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('com vaga e posição livres, passar pela fila não conta como espera', async () => {
+    await task('APP-2')
+    await automatic(2)
+    expect(opened()).toEqual(['APP-2'])
+    expect(mocks.models.metric!.docs.filter((doc) => doc.event === 'held')).toEqual([])
+  })
+
   it('pausa e central desativada entram com a própria categoria', async () => {
     setCentral({ maxConcurrent: 1 })
     await openBench(await task('APP-90', { epicId: null }), 'manual')
@@ -702,6 +764,43 @@ describe('pontos de entrada', () => {
     await settle()
     expect(kinds()).toEqual(['released'])
     expect((await getEpicExecution(epicId)).eligible).toEqual([c])
+  })
+
+  it('rotina: o Opex que cai entre gravar a liberação e avisar repete o aviso, com a mesma chave e uma vez só', async () => {
+    const [a, b] = [await task('APP-2'), await task('APP-3')]
+    await depends(b, a)
+    await reconcileEpicExecution(epicId)
+    taskDoc(a).columnId = 'done'
+    await mergeOutside(a, 302)
+    const released = () => mocks.publish.mock.calls.filter(([, payload]) => (payload as { kind?: string }).kind === 'released').map(([, payload]) => (payload as { key: string }).key)
+    const stored = () => (Epic as unknown as MemoryModel).docs[0]!.execution as { suggestedTaskIds: string[]; releaseNotice: unknown }
+    mocks.publish.mockRejectedValueOnce(new Error('processo encerrado'))
+    await reconcileEpicExecution(epicId)
+    expect(stored()).toMatchObject({ suggestedTaskIds: [b], releaseNotice: { taskIds: [b] } })
+    await mocks.runners[AGENTIC_QUEUE_JOB_ID]!()
+    await settle()
+    expect(released()).toHaveLength(2)
+    expect(new Set(released()).size).toBe(1)
+    expect(stored().releaseNotice).toBeNull()
+    await mocks.runners[AGENTIC_QUEUE_JOB_ID]!()
+    await settle()
+    expect(released()).toHaveLength(2)
+    expect(mocks.models.metric!.docs.filter((doc) => doc.event === 'released')).toMatchObject([{ count: 1 }])
+  })
+
+  it('rotina: o aviso pendente perde o sentido se a entrega já foi iniciada', async () => {
+    const [a, b] = [await task('APP-2'), await task('APP-3')]
+    await depends(b, a)
+    await reconcileEpicExecution(epicId)
+    taskDoc(a).columnId = 'done'
+    await mergeOutside(a, 303)
+    mocks.publish.mockRejectedValueOnce(new Error('processo encerrado'))
+    await reconcileEpicExecution(epicId)
+    await openBench(b, 'manual')
+    mocks.publish.mockClear()
+    await mocks.runners[AGENTIC_QUEUE_JOB_ID]!()
+    await settle()
+    expect(kinds()).not.toContain('released')
   })
 
   it('evento: vincular uma tarefa ao épico em execução já a encaminha', async () => {

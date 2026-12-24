@@ -64,6 +64,8 @@ export interface EpicExecutionDto extends EpicExecutionSummaryDto {
 export interface EpicExecutionEvent {
     epicId: string
     kind: EpicExecutionChange
+    /** Igual em todas as repetições do mesmo aviso. */
+    key?: string
 }
 
 /** Painel de indicadores (`GET /api/epics/[id]/metrics`). */

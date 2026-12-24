@@ -41,7 +41,7 @@ export const DISPATCH_MAX_ATTEMPTS = 3
 /** Espera antes da 2ª e da 3ª tentativa. */
 export const DISPATCH_RETRY_MS = [60_000, 5 * 60_000] as const
 
-/** Evento Pusher (`private-app`) da execução de um épico. Payload: `{ epicId, kind }`. */
+/** Evento Pusher (`private-app`) da execução de um épico. Payload: `{ epicId, kind, key? }`; `key` = aviso que pode se repetir. */
 export const EPIC_EXECUTION_UPDATED_EVENT = "epic-execution-updated"
 
 /** `released`, `failed` e `completed` também viram aviso em qualquer tela. */
@@ -61,8 +61,8 @@ export type HoldReason = keyof typeof HOLD_REASONS
 /** Como um encaminhamento terminou (categorias da telemetria). */
 export type DispatchEndReason = "opened" | "opened_by_owner" | "withdrawn_by_owner" | "epic_closed" | "left_epic" | "finished" | "start_failed" | "blocked"
 
-/** O que segura uma entrega na telemetria: a fila, um pré-requisito ou a central do projeto. */
-export type ObservedHold = HoldReason | "dependency" | "no_central" | "central_disabled" | "no_queue"
+/** O que segura uma entrega na telemetria: a fila (`central_slots` = só falta vaga na central), um pré-requisito ou a central. */
+export type ObservedHold = HoldReason | "central_slots" | "dependency" | "no_central" | "central_disabled" | "no_queue"
 
 /** `held` conta a espera quando começa; `unheld` traz a duração dela quando termina. */
 export type EpicMetricEvent = EpicExecutionChange | "held" | "unheld"

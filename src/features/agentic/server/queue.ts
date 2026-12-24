@@ -12,7 +12,7 @@ import { parseCentralConfig, resolveCentralColumns } from "../logic"
 import type { AgenticColumns, CentralConfig } from "../schemas"
 import type { QueueItemDto } from "../types"
 import { loadAgenticSettings } from "./settings"
-import { occupiedSlots, runInCentral, waitingResumes } from "./slots"
+import { occupiedSlots, runInCentral, slotsForQueue, waitingResumes } from "./slots"
 import { startPendingTurn, startWorkbenchFromQueue } from "./workflow"
 
 /**
@@ -74,6 +74,15 @@ export async function listCentralQueue(centralId: string): Promise<QueueItemDto[
     const columnKey = central?.columns.queue
     if (!central || !columnKey || !central.config.enabled) return []
     return waitingTasks(centralId, central.projectId, columnKey)
+}
+
+/** Tarefas da fila que só não abrem por falta de vaga: as vagas acabam antes da posição delas. */
+export async function tasksWaitingSlot(centralId: string): Promise<Set<string>> {
+    const central = await loadCentral(centralId)
+    const columnKey = central?.columns.queue
+    if (!central || !columnKey || !central.config.enabled) return new Set()
+    const [queue, slots] = await Promise.all([waitingTasks(centralId, central.projectId, columnKey), slotsForQueue(centralId, central.config.maxConcurrent)])
+    return new Set(queue.filter((item) => item.position !== null && item.position > slots).map((item) => item.taskId))
 }
 
 export interface QueuePlacement {

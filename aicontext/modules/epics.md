@@ -245,13 +245,16 @@ outro motor nem outro agendador. Regras puras em `execution/`, servidor em `serv
   muda, quando a mesa avança, falha ou termina e na rotina `agentic-queue-pump` (1 min), que cobre reinício e evento perdido.
   Gatilho novo entra com um teste que falha sem ele.
 - **Ordem** (`graph/planning.ts`): prioridade, entregas que destrava, tamanho da cadeia restante e ordem no épico.
-  Os épicos assistidos ativos também passam pela rotina, para o aviso de entrega liberada não depender do evento.
+- **Aviso de entrega liberada** (modo Assistido): `releaseNotice` é gravado junto com `suggestedTaskIds` e só sai depois de
+  publicado (`publishAppEventStrict`). Os épicos assistidos ativos passam pela rotina, que repete o aviso pendente com a mesma `key`
+  se o Opex caiu ou o Pusher falhou; a tela ignora a chave repetida. Entrega que deixou de estar disponível sai do aviso.
 - **Retidos na fila** (`holdsFor`): "Épico pausado", "Limite do épico", nova tentativa, tentativas esgotadas, entrega já terminada
   ou registro de um ciclo anterior. O card fica sem posição e não segura os demais. Tudo é conferido de novo na trava que cria a
   mesa (409 `EPIC_EXECUTION_HELD`).
 - **Card sem mais o que abrir** (entrega comprovada por fora, tarefa que saiu do épico, épico ou ciclo encerrado): volta à coluna de
   origem ou, se ela não existe mais, à de entrada do projeto. Sem nenhuma das duas, continua na fila, retido. A volta da entrega já
-  terminada não mexe na issue (`moveTask` com `syncIssue: false`), para não reabrir a que o merge fechou.
+  terminada não mexe na issue (`moveTask` com `syncIssue: false`), para não reabrir a que o merge fechou. A devolução só vale se o
+  card ainda estiver na coluna da fila (`fromColumn`, conferido na própria gravação): se o dono o moveu antes, fica onde ele deixou.
 - **Pausar** usa a mesma trava: depois da resposta, nenhuma mesa automática nasce. As mesas em andamento continuam. Tirar do
   Automático com a execução em curso também pausa.
 - **Iniciar disponíveis** (`selection`) é uma escolha do dono: não obedece à pausa nem ao limite do épico, só às vagas da central.
@@ -290,7 +293,7 @@ execução desligada. "Adicionar trabalho" num épico encerrado passa por essa m
 
 Cada decisão é auditada na entidade `Epico`, com autor, motivo e `origem` (`tela` ou `agente`). `epic_execution_metrics` soma por hora
 (90 dias) ambiente, build (versão e horário, sem o commit), modo, evento e categoria do motivo, com quantidade e duração. Cada espera
-(pré-requisito, central, pausa, limite, nova tentativa) conta uma vez: `held` quando começa e `unheld`, com a duração, quando termina.
+(pré-requisito, central, falta de vaga na central, pausa, limite do épico, nova tentativa) conta uma vez: `held` quando começa e `unheld`, com a duração, quando termina.
 Nunca ids nem textos.
 
 ## APIs
@@ -322,7 +325,7 @@ Nunca ids nem textos.
 troca de épico). São rotas do dono, fora da API pública por token.
 
 **Tempo real** (`private-app`): `epic-updated` (`{ epicId, change }`), `task-dependencies-updated` (`{ taskIds }`) e
-`epic-execution-updated` (`{ epicId, kind }`). Uma
+`epic-execution-updated` (`{ epicId, kind, key? }`; `key` só em `released`). Uma
 entrega comprovada também acorda as filas das centrais.
 
 **Auditoria**: entidade `Epico` (ciclo de vida e identidade) e `Tarefa` (épico, dependências e exceções, no Histórico).

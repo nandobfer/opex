@@ -8,7 +8,7 @@ export function closingFields(epic: IEpic, deliveredTaskIds: readonly string[], 
     const cycles = cyclesOf(epic)
     const last = cycles.at(-1)!
     return {
-        execution: { ...executionOf(epic), state: "idle", runId: null, at: now, reason, suggestedTaskIds: null },
+        execution: { ...executionOf(epic), state: "idle", runId: null, at: now, reason, suggestedTaskIds: null, releaseNotice: null },
         cycles: last.endedAt ? cycles : [...cycles.slice(0, -1), { ...last, endedAt: now, deliveredTaskIds: [...deliveredTaskIds] }],
     }
 }

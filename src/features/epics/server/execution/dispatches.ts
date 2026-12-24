@@ -4,7 +4,7 @@ import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, type IEpic } from "@/lib/db/models/Epic"
 import { EpicDispatch, type IEpicDispatch } from "@/lib/db/models/EpicExecution"
 import { logger } from "@/lib/logger"
-import { publishAppEvent } from "@/lib/pusher/channels"
+import { publishAppEvent, publishAppEventStrict } from "@/lib/pusher/channels"
 import { NOT_OCCUPYING_STAGES } from "@/features/agentic/constants"
 import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import { DISPATCH_MAX_ATTEMPTS, DISPATCH_RETRY_MS, EPIC_EXECUTION_ERROR, EPIC_EXECUTION_UPDATED_EVENT, HOLD_REASONS, type EpicExecutionChange, type HoldReason } from "../../execution/constants"
@@ -25,6 +25,11 @@ const OPEN = ["queued", "failed"] as const
 
 export async function publishExecution(epicId: string, kind: EpicExecutionChange): Promise<void> {
     await publishAppEvent(EPIC_EXECUTION_UPDATED_EVENT, { epicId, kind })
+}
+
+/** Aviso de entrega liberada. Lança se não saiu: ele só deixa de estar pendente depois de publicado. */
+export async function publishReleased(epicId: string, key: string): Promise<void> {
+    await publishAppEventStrict(EPIC_EXECUTION_UPDATED_EVENT, { epicId, kind: "released" satisfies EpicExecutionChange, key })
 }
 
 /** A mesa ocupa uma posição do limite do épico? */

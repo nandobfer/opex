@@ -293,7 +293,7 @@ sem pedido explícito.
 - Épicos e dependências (OPE-272): `epic-updated` (`{ epicId, change }`) em `private-app` ao criar, editar, vincular, concluir,
   reabrir, arquivar ou sincronizar um épico, e `task-dependencies-updated` (`{ taskIds }`) quando dependências, exceções ou
   provas de entrega mudam (ver `aicontext/modules/epics.md`).
-- Execução de épicos (OPE-274): `epic-execution-updated` (`{ epicId, kind }`) em `private-app` a cada decisão da execução
+- Execução de épicos (OPE-274): `epic-execution-updated` (`{ epicId, kind, key? }`) em `private-app` a cada decisão da execução
   (configurar, iniciar, pausar, retomar, encaminhar, abrir, retirar, liberar, falhar, terminar); `released`, `failed` e `completed`
   também viram aviso em qualquer tela (ver `aicontext/modules/epics.md`, "Execução").
 - Telemetria (OPE-275): `telemetry-updated` (`{ environment }`) em `private-app` a cada gravação dos resumos ou verificação das

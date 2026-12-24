@@ -147,10 +147,16 @@ export function useEpicExecutionToasts(): void {
         if (!isPusherClientAvailable()) return
         const name = appChannel()
         const channel = acquireChannel(name)
+        const seen = new Set<string>()
         const handler = async (event: EpicExecutionEvent) => {
             if (!event?.epicId || !NOTIFIED.has(event.kind)) return
+            // O servidor repete o aviso que não conseguiu dar por entregue.
+            if (event.key && seen.has(event.key)) return
+            if (event.key) seen.add(event.key)
             // Sem a leitura não há o que dizer com precisão; a tela do épico mostra o estado de qualquer forma.
             const data = await readForToast(queryClient, event.epicId).catch(() => null)
+            // Não apareceu: a repetição ainda vale.
+            if (!data && event.key) seen.delete(event.key)
             const notice = data && executionToast(event.kind, data.graph, data.execution)
             if (!data || !notice) return
             const href = epicGraphPath(data.graph.epic, notice.taskCode ? { task: notice.taskCode } : undefined)

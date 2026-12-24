@@ -31,6 +31,8 @@ export interface IEpicExecution {
     reason: string | null
     /** Entregas disponíveis na última conferência (modo assistido); `null` = ainda não conferidas. */
     suggestedTaskIds: string[] | null
+    /** Aviso de entrega liberada ainda não publicado, gravado junto com `suggestedTaskIds`. `key` identifica as repetições. */
+    releaseNotice?: { key: string; taskIds: string[] } | null
     /** O que segura cada entrega e desde quando, para contar cada espera uma vez na telemetria. */
     holds?: Record<string, { reason: string; since: Date }>
 }

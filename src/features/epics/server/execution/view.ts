@@ -1,4 +1,4 @@
-import { occupiedSlots, waitingResumes } from "@/features/agentic/server/slots"
+import { slotsForQueue } from "@/features/agentic/server/slots"
 import { cyclesOf, toExecutionSummary } from "../../execution/eligibility"
 import type { EpicCentralSlotsDto, EpicCycleDto, EpicExecutionDto, EpicTaskExecutionDto } from "../../execution/types"
 import { holdsFor } from "./dispatches"
@@ -24,8 +24,8 @@ async function centralSlots(items: readonly ChildSnapshot[]): Promise<EpicCentra
     const { listCentralQueue } = await import("@/features/agentic/server/queue")
     return Promise.all(
         [...centrals].map(async ([projectId, { centralId, limit }]) => {
-            const [occupied, resumes, queue] = await Promise.all([occupiedSlots(centralId!), waitingResumes(centralId!), listCentralQueue(centralId!)])
-            return { projectId, limit, free: Math.max(0, limit - occupied - resumes.length - queue.filter((item) => item.position !== null).length) }
+            const [slots, queue] = await Promise.all([slotsForQueue(centralId!, limit), listCentralQueue(centralId!)])
+            return { projectId, limit, free: Math.max(0, slots - queue.filter((item) => item.position !== null).length) }
         }),
     )
 }
