@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { OPEX_PROVIDER_IDS } from "@/features/opex-agent/constants"
-import { CONFIDENCES, DAY_MS, EFFORTS, FINDING_CATEGORIES, FINDING_KINDS, HOUR_MS, MAX_FINDINGS, MAX_PROPOSALS, MAX_WINDOW_DAYS, MIN_WINDOW_HOURS, PROGNOSTIC_ENGINES, PROPOSAL_TYPES, RUN_STATUSES, SEVERITIES, WINDOW_PERIODS } from "./constants"
+import { CONFIDENCES, DAY_MS, EFFORTS, FINDING_CATEGORIES, FACT_READINGS, FINDING_KINDS, HOUR_MS, MAX_FINDINGS, MAX_PROPOSALS, MAX_WINDOW_DAYS, MIN_WINDOW_HOURS, PROGNOSTIC_ENGINES, PROPOSAL_TYPES, RUN_STATUSES, SEVERITIES, WINDOW_PERIODS } from "./constants"
 
 /** Contratos do Agente Prognóstico: os mesmos schemas valem na API, nos formulários e na validação do relatório. */
 
@@ -112,7 +112,8 @@ export const listRunsSchema = z.object({
 export type ListRunsInput = z.output<typeof listRunsSchema>
 
 const text = (max: number) => z.string().trim().min(1, "Texto vazio").max(max)
-const factIds = z.array(z.string().regex(/^F\d{1,4}$/, "Id de fato inválido")).max(20)
+const factId = z.string().regex(/^F\d{1,4}$/, "Id de fato inválido")
+const factIds = z.array(factId).max(20)
 
 export const reportFindingSchema = z.object({
     title: text(160),
@@ -122,9 +123,8 @@ export const reportFindingSchema = z.object({
     delivery: z.string().trim().max(40).nullable(),
     severity: z.enum(SEVERITIES),
     impact: text(800),
-    /** O que os dados mostram, sem interpretar a causa. */
-    statement: text(1_200),
-    facts: factIds.min(1, "Cite ao menos um fato"),
+    /** O que os dados mostram: o Opex confere cada leitura e escreve a frase com os valores do fato. */
+    facts: z.array(z.object({ id: factId, reading: z.enum(FACT_READINGS) })).min(1, "Cite ao menos um fato").max(20),
     confidence: z.enum(CONFIDENCES),
     confidenceReason: text(500),
     /** Causas possíveis: presunção, nunca fato. */

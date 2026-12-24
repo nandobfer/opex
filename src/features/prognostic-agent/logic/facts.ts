@@ -2,6 +2,7 @@ import type { CompareDto, ComparisonDto, ComparisonRowDto, CoverageDto, Evidence
 import { LAYER_LABELS, type ObservabilityEnvironment } from "@/features/observability/constants"
 import type { MetricLayer } from "@/features/observability/metric-types"
 import type { ObservabilityReadInput } from "@/features/observability/schemas"
+import type { FactReading } from "../constants"
 import type { FactDraft, FactDto, FactMetric, FactReference, FactUnit, FactView } from "../types"
 import { provesZero } from "./precheck"
 
@@ -187,6 +188,20 @@ export function formatReference(fact: Pick<FactDto, "reference" | "unit">): stri
 
 const VERDICTS = { worse: "piorou além do que o acaso explica", better: "melhorou além do que o acaso explica", inconclusive: "comparação inconclusiva" } as const
 export const verdictText = (verdict: FactDto["verdict"]) => (verdict ? VERDICTS[verdict] : null)
+
+/** Sentido da mudança em relação à referência; `null` = sem referência medida ou sem mudança. */
+export function directionOf({ value, reference }: Pick<FactDto, "value" | "reference">): "up" | "down" | null {
+    if (!reference || reference.value === null || reference.value === value) return null
+    return value > reference.value ? "up" : "down"
+}
+
+/** A frase factual do achado: só valores, unidade e comparação do fato gravado. */
+export function claimText(fact: FactDto, reading: FactReading): string {
+    const measure = formatMeasure(fact)
+    if (reading === "value") return [`${fact.label}: ${measure}.`, ...(fact.value === 0 ? fact.gaps : [])].join(" ")
+    const verdict = verdictText(fact.verdict)
+    return `${fact.label}: ${reading === "up" ? "subiu" : "desceu"} para ${measure} (${formatReference(fact)})${verdict ? `; ${verdict}` : ""}.`
+}
 
 /** Uma linha por fato, no texto entregue ao agente. */
 export function factLine(fact: FactDto, codeOf: (taskId: string) => string | null): string {

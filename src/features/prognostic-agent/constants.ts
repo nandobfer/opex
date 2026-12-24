@@ -1,3 +1,5 @@
+import type { FactMetric } from "./types"
+
 /** Agente Prognóstico (OPE-277). Módulo puro. Ver aicontext/modules/prognostic-agent.md. */
 
 export const PROGNOSTIC_AGENT_NAME = "Agente Prognóstico"
@@ -65,6 +67,13 @@ export const HEALTH_LABELS: Record<HealthState, string> = {
 export const FINDING_CATEGORIES = ["reliability", "performance", "usage", "experience", "instrumentation"] as const
 export type FindingCategory = (typeof FINDING_CATEGORIES)[number]
 export const CATEGORY_LABELS: Record<FindingCategory, string> = { reliability: "Confiabilidade", performance: "Desempenho", usage: "Uso", experience: "Experiência", instrumentation: "Coleta e medição" }
+
+/** Medições que sustentam cada categoria; ausente = qualquer uma. */
+export const CATEGORY_METRICS: Partial<Record<FindingCategory, readonly FactMetric[]>> = { reliability: ["error_rate", "occurrences"], performance: ["average", "p50", "p95", "occurrences"], usage: ["usage", "pageviews", "event"] }
+
+/** O que um achado afirma sobre um fato: só o valor, ou que ele subiu ou desceu em relação à referência. */
+export const FACT_READINGS = ["value", "up", "down"] as const
+export type FactReading = (typeof FACT_READINGS)[number]
 
 export const FINDING_KINDS = ["problem", "opportunity"] as const
 export type FindingKind = (typeof FINDING_KINDS)[number]

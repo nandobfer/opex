@@ -26,7 +26,7 @@ function uniqueModel(indexes: readonly (readonly string[])[]) {
 }
 
 export const prognosticDb = {
-    runs: uniqueModel([["key"], ["activeEpicId"], ["activeSlot"]]),
+    runs: uniqueModel([["key"], ["activeEpicId"], ["activeSlot"], ["retryOf"]]),
     evidence: uniqueModel([
         ["runId", "seq"],
         ["runId", "key"],
@@ -187,8 +187,7 @@ export const findingInput = (change: Partial<ReportFindingInput> = {}): ReportFi
     delivery: "OPE-1",
     severity: "high",
     impact: "Quem abre a lista vê uma falha.",
-    statement: "A taxa de erro subiu para 8% no período.",
-    facts: ["F1"],
+    facts: [{ id: "F1", reading: "up" }],
     confidence: "high",
     confidenceReason: "Amostra grande e comparação conclusiva.",
     hypotheses: ["Consulta lenta no banco."],
@@ -224,7 +223,7 @@ export const check = (change: Partial<EvidenceCheckDto> = {}): EvidenceCheckDto 
     ...change,
 })
 
-export const finding = (change: Partial<FindingDto> = {}): FindingDto => ({ id: "A1", title: "Erros ao abrir a lista", kind: "problem", category: "reliability", severity: "high", confidence: "high", confidenceReason: "Amostra grande.", adjustments: [], taskId: T1, code: "OPE-1", impact: "Falha visível.", statement: "A taxa subiu.", facts: ["F1"], hypotheses: [], counterEvidence: [], ...change })
+export const finding = (change: Partial<FindingDto> = {}): FindingDto => ({ id: "A1", title: "Erros ao abrir a lista", kind: "problem", category: "reliability", severity: "high", confidence: "high", confidenceReason: "Amostra grande.", adjustments: [], taskId: T1, code: "OPE-1", impact: "Falha visível.", statements: ["Taxa de erro: subiu."], facts: ["F1"], hypotheses: [], counterEvidence: [], ...change })
 export const report = (findings: FindingDto[], discarded = 0): ReportDto => ({ summary: "Resumo", findings, limitations: [], discarded: { findings: discarded, proposals: 0, reasons: [] } })
 
 export const settings = (change: Partial<PrognosticSettings> = {}): PrognosticSettings => ({ ...structuredClone(DEFAULT_PROGNOSTIC_SETTINGS), opex: { provider: "gemini", model: "gemini-pro", variant: null }, opencode: { model: "anthropic/claude", variant: "high" }, ...change })

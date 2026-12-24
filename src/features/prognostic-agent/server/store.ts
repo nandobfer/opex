@@ -51,6 +51,15 @@ export async function addUsage({ _id, activationId }: RunRef, { reportedUsd, ...
     await PrognosticRun.updateOne({ _id, activationId }, { $inc: { ...added, "usage.steps": 1, reportedUsd } })
 }
 
+/** Antes de enviar ao modelo: o provedor pode cobrar mesmo que a resposta nunca chegue. `false` = a análise não está mais ativa. */
+export async function beginCall(run: RunRef): Promise<boolean> {
+    return (await PrognosticRun.updateOne(owned(run), { $inc: { "calls.started": 1 } })).matchedCount > 0
+}
+
+export async function endCall({ _id, activationId }: RunRef): Promise<void> {
+    await PrognosticRun.updateOne({ _id, activationId }, { $inc: { "calls.settled": 1 } })
+}
+
 /** Grava o recurso mesmo depois do fim, para a limpeza encontrá-lo; devolve se a análise continua ativa. */
 export async function saveResources({ _id, activationId }: RunRef, patch: Partial<PrognosticResources>): Promise<boolean> {
     const set = Object.fromEntries(Object.entries(patch).map(([key, value]) => [`resources.${key}`, value]))

@@ -67,7 +67,8 @@ const healthOf = (taskId: string) => prognosticDb.health.docs.find((item) => ite
 const settled = (id: string) => vi.waitFor(() => expect(doc(id).applied).toBe(true))
 /** A taxa de erro da entrega é o fato citado pelos relatórios destes testes. */
 const errorRate = () => (prognosticDb.evidence.docs.find(({ metric, taskId }) => metric === "error_rate" && taskId === T1) as { seq: number } | undefined)?.seq ?? 0
-const goodReport = () => reportText({ findings: [findingInput({ facts: [`F${errorRate()}`] })] })
+const cited = () => [{ id: `F${errorRate()}`, reading: "up" as const }]
+const goodReport = () => reportText({ findings: [findingInput({ facts: cited() })] })
 
 /** Motor que devolve as respostas em ordem; cada uma conta um passo. */
 function engineAnswers(...answers: (string | (() => string) | Error)[]) {
@@ -75,7 +76,9 @@ function engineAnswers(...answers: (string | (() => string) | Error)[]) {
     const open = async (input: EngineInput): Promise<EngineSession> => ({
         ask: async (text) => {
             asked.push(text)
+            await input.beginCall()
             await input.onUsage({ inputTokens: 100, outputTokens: 20, cachedTokens: 0, reasoningTokens: 0, totalTokens: 120, reportedUsd: 0.01 })
+            await input.endCall()
             const answer = answers.shift()
             if (answer instanceof Error) throw answer
             return typeof answer === "function" ? answer() : (answer ?? "")
@@ -95,14 +98,19 @@ function engineWaiting({ ignoresCancel = false } = {}) {
     mocks.openOpex.mockImplementation(async (input: EngineInput) => {
         state.input = input
         return {
-            ask: () => (ignoresCancel ? answer : Promise.race([answer, new Promise<string>((_, reject) => input.signal.addEventListener("abort", () => reject(input.signal.reason as Error)))])),
+            ask: async () => {
+                await input.beginCall()
+                return ignoresCancel ? answer : Promise.race([answer, new Promise<string>((_, reject) => input.signal.addEventListener("abort", () => reject(input.signal.reason as Error)))])
+            },
             close: async () => undefined,
         }
     })
     return state
 }
 
-const analyzing = (id: string) => vi.waitFor(() => expect(doc(id).status).toBe("analyzing"))
+/** Já com a chamada ao modelo registrada. */
+const analyzing = (id: string) => vi.waitFor(() => expect(doc(id)).toMatchObject({ status: "analyzing", calls: { started: 1, settled: 0 } }))
+const ready = async (chosen: PrognosticSettings) => ({ ok: true, reason: null, providerLabel: "Gemini", modelLabel: "Modelo", limits: chosen.limits, consumption: { origin: "Chave", quota: { state: "ok", message: "", windows: [] }, pricing: { known: true, message: "" } } })
 
 beforeEach(async () => {
     vi.clearAllMocks()
@@ -110,7 +118,7 @@ beforeEach(async () => {
     mocks.scope.deliveries = [delivery()] satisfies DeliveryScopeDto[]
     mocks.scope.links = [link()] satisfies LinkCandidateDto[]
     mocks.read.mockImplementation(readsOf())
-    mocks.status.mockImplementation(async (chosen: PrognosticSettings) => ({ ok: true, reason: null, providerLabel: "Gemini", modelLabel: "Modelo", limits: chosen.limits, consumption: { origin: "Chave", quota: { state: "ok", message: "", windows: [] }, pricing: { known: true, message: "" } } }))
+    mocks.status.mockImplementation(ready)
     const epics = Epic as unknown as { docs: Record<string, unknown>[] }
     epics.docs.splice(0, Infinity, { _id: "e", taskId: EPIC })
     await saveAgentSettings(settings(), owner)
@@ -146,14 +154,18 @@ describe("análise completa", () => {
         for (const [, scope] of mocks.read.mock.calls) expect(scope).toEqual({ kind: "grant", id, projects: ["opex"], environments: ["production"], from: window.previousFrom.getTime(), to: window.to.getTime() })
     })
 
-    it("a mesma sugestão em outra análise não abre uma segunda proposta", async () => {
-        engineAnswers(goodReport, () => reportText({ findings: [findingInput({ facts: ["F2"] })], proposals: [proposalInput({ title: "Corrigir a falha da lista!" })] }))
+    it("a mesma sugestão em outra análise não abre uma segunda proposta, e cada análise mostra o próprio achado e a própria meta", async () => {
+        engineAnswers(goodReport, () => reportText({ findings: [findingInput({ facts: [{ id: "F999", reading: "up" }] }), findingInput({ title: "Falha ao filtrar a lista", facts: cited() })], proposals: [proposalInput({ title: "Corrigir a falha da lista!", findings: [2], expectedResult: "Sem falhas ao filtrar." })] }), () => reportText({ findings: [findingInput({ facts: [{ id: "F999", reading: "up" }] }), findingInput({ title: "Falha ao filtrar a lista", facts: cited() })], proposals: [proposalInput({ title: "Corrigir a falha da lista!", findings: [2], expectedResult: "Sem falhas ao filtrar." })] }))
         const first = await startRun(request(), owner)
         await settled(first.id)
         const second = await startRun(request(), owner)
         await settled(second.id)
         expect(prognosticDb.proposals.docs).toHaveLength(1)
-        expect(prognosticDb.proposals.docs[0]).toMatchObject({ runId: first.id, seenIn: [second.id], status: "open" })
+        expect(prognosticDb.proposals.docs[0]).toMatchObject({ runId: first.id, seenIn: [second.id], status: "open", findings: ["A1"], latest: { runId: second.id, findings: ["A2"], expectedResult: "Sem falhas ao filtrar.", appVersion: doc(second.id).appVersion } })
+        const [before, after] = await Promise.all([getRun(first.id), getRun(second.id)])
+        expect(before.proposalsList).toEqual([expect.objectContaining({ findings: ["A1"], expectedResult: "Taxa de erro abaixo de 1%.", runId: first.id })])
+        expect(after.proposalsList).toEqual([expect.objectContaining({ id: before.proposalsList[0]!.id, findings: ["A2"], expectedResult: "Sem falhas ao filtrar.", runId: first.id, seenIn: [second.id] })])
+        expect(after.report?.findings.find(({ id }) => id === "A2")?.title).toBe("Falha ao filtrar a lista")
     })
 })
 
@@ -278,6 +290,20 @@ describe("cancelamento e resultado tardio", () => {
         await settled(id)
         expect(doc(id).usage.totalTokens).toBe(15)
     })
+
+    it("chamada enviada sem consumo confirmado deixa o custo desconhecido; zero só sem envio nenhum", async () => {
+        engineWaiting()
+        const sent = await startRun(request(), owner)
+        await analyzing(sent.id)
+        await cancelRun(sent.id, owner)
+        await settled(sent.id)
+        expect(doc(sent.id)).toMatchObject({ usage: { steps: 0 }, cost: { tableUsd: null, effectiveUsd: null, note: expect.stringContaining("desconhecido") } })
+
+        mocks.openOpex.mockRejectedValue(new StopError("engine", "Sem conexão."))
+        const never = await startRun(request(), owner)
+        await settled(never.id)
+        expect(doc(never.id)).toMatchObject({ status: "failed", cost: { tableUsd: 0, effectiveUsd: 0, note: "Nenhum uso de IA." } })
+    })
 })
 
 describe("falha, limite e nova tentativa", () => {
@@ -294,9 +320,29 @@ describe("falha, limite e nova tentativa", () => {
         await settled(next.id)
         expect(doc(next.id)).toMatchObject({ status: "completed", retryOf: id, config: { settings: { instructions: "Olhe a lista." } } })
         expect(doc(next.id).window.to).toEqual(doc(id).window.to)
-        await expect(retryRun(id, "tentativa-2", owner)).rejects.toMatchObject({ code: "ALREADY_RETRIED" })
+        expect(await retryRun(id, "tentativa-2", owner)).toEqual({ id: next.id, created: false })
         await expect(retryRun(next.id, "tentativa-3", owner)).rejects.toMatchObject({ code: "NOT_RETRYABLE" })
         expect((await getRun(id)).retriedBy).toBe(next.id)
+    })
+
+    it("duas abas tentam de novo ao mesmo tempo: a que chega depois do fim da primeira recebe a mesma tentativa", async () => {
+        engineAnswers(new StopError("limit", "Limite."), goodReport, goodReport)
+        const { id } = await startRun(request(), owner)
+        await settled(id)
+        let release!: () => void
+        const held = new Promise<void>((resolve) => (release = resolve))
+        const before = mocks.status.mock.calls.length
+        mocks.status.mockImplementationOnce(async (chosen: PrognosticSettings) => {
+            await held
+            return ready(chosen)
+        })
+        const slow = retryRun(id, "aba-2", owner)
+        await vi.waitFor(() => expect(mocks.status.mock.calls.length).toBe(before + 1))
+        const fast = await retryRun(id, "aba-1", owner)
+        await settled(fast.id)
+        release()
+        expect(await slow).toEqual({ id: fast.id, created: false })
+        expect(prognosticDb.runs.docs.filter(({ retryOf }) => retryOf === id)).toHaveLength(1)
     })
 
     it("a duração máxima interrompe o motor", async () => {
@@ -311,7 +357,7 @@ describe("falha, limite e nova tentativa", () => {
     })
 
     it("relatório inválido tem uma única correção", async () => {
-        const invalid = reportText({ findings: [findingInput({ facts: ["F999"] })], proposals: [] })
+        const invalid = reportText({ findings: [findingInput({ facts: [{ id: "F999", reading: "up" }] })], proposals: [] })
         const asked = engineAnswers(invalid, goodReport)
         const fixed = await startRun(request(), owner)
         await settled(fixed.id)
@@ -359,7 +405,7 @@ describe("queda do servidor", () => {
         const { id } = await startRun(request(), owner)
         await settled(id)
         const found = prognosticDb.runs.docs[0]!
-        Object.assign(found, { applied: false, finishedAt: new Date(Date.now() - 120_000), resources: { grantId: "g1", mcpName: null, sessionId: null, directory: null } })
+        Object.assign(found, { applied: false, finishedAt: new Date(Date.now() - 120_000), resources: { grantId: "g1", mcpName: null, sessionId: null, sessionRequestedAt: null, directory: null } })
         prognosticDb.health.docs.length = 0
         expect(await runPrognosticSweep()).toBe("0 análise(s) interrompida(s), 1 limpeza(s) refeita(s)")
         expect(mocks.revoke).toHaveBeenCalledWith("g1", `prognostic:${id}`)

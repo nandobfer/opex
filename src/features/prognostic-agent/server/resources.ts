@@ -12,14 +12,18 @@ import { errorForLog } from "./log"
 
 const log = loggerFor({ feature: "prognostic-agent" })
 const TIMEOUT_MS = 15_000
+/** Uma criação sem resposta ainda pode terminar no host dentro deste prazo; até lá a busca continua. */
+const SESSION_SETTLE_MS = 5 * 60_000
+/** Dono da sessão no host: é por aqui que uma sessão sem id gravado é encontrada. */
+export const sessionMetadata = (runId: string) => ({ app: "opex", kind: "prognostic-agent", runId })
 /** Pasta vazia da análise, relativa à home do host. */
 export const HOST_ROOT = "opex-prognostico"
 
-export const emptyResources = (): PrognosticResources => ({ grantId: null, mcpName: null, sessionId: null, directory: null })
+export const emptyResources = (): PrognosticResources => ({ grantId: null, mcpName: null, sessionId: null, sessionRequestedAt: null, directory: null })
 
 /** Remove o que ainda existe e esquece só o que saiu: o resto fica para a próxima limpeza. */
 export async function releaseResources(runId: string, resources: PrognosticResources): Promise<boolean> {
-    const { grantId, mcpName, sessionId, directory } = resources
+    const { grantId, mcpName, sessionId, sessionRequestedAt, directory } = resources
     const pending: Partial<Record<keyof PrognosticResources, () => Promise<void>>> = {}
     // A concessão vem primeiro: sem ela o MCP já não responde a ninguém.
     if (grantId) {
@@ -27,16 +31,25 @@ export async function releaseResources(runId: string, resources: PrognosticResou
             await revokeObservabilityGrant(grantId, `prognostic:${runId}`)
         }
     }
-    if (mcpName || sessionId) {
+    if (mcpName || sessionId || sessionRequestedAt) {
         const { getOpencodeClient } = await import("@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client")
         const signal = () => ({ signal: AbortSignal.timeout(TIMEOUT_MS) })
-        if (sessionId) {
-            pending.sessionId = async () => {
+        const removeSession = async (id: string) => {
+            const client = await getOpencodeClient()
+            await client.session.interrupt({ sessionID: id }, signal()).catch(() => undefined)
+            await client.session.remove({ sessionID: id }, signal()).catch((error: unknown) => {
+                if (!isSessionNotFoundError(error)) throw error
+            })
+        }
+        if (sessionId) pending.sessionId = () => removeSession(sessionId)
+        if (sessionRequestedAt && directory) {
+            pending.sessionRequestedAt = async () => {
                 const client = await getOpencodeClient()
-                await client.session.interrupt({ sessionID: sessionId }, signal()).catch(() => undefined)
-                await client.session.remove({ sessionID: sessionId }, signal()).catch((error: unknown) => {
-                    if (!isSessionNotFoundError(error)) throw error
-                })
+                // A pasta é só desta análise; a metadata confirma o dono antes de remover.
+                const { data } = await client.session.list({ directory, limit: 50 }, signal())
+                const own = data.filter(({ metadata }) => metadata?.kind === sessionMetadata(runId).kind && metadata.runId === runId)
+                for (const { id } of own) await removeSession(id)
+                if (own.length === 0 && Date.now() - Date.parse(sessionRequestedAt) < SESSION_SETTLE_MS) throw new Error("sessão ainda não localizada")
             }
         }
         if (mcpName) {
@@ -57,7 +70,7 @@ export async function releaseResources(runId: string, resources: PrognosticResou
     }
     let clean = true
     // A pasta por último: a remoção do MCP ainda depende dela.
-    for (const key of ["grantId", "sessionId", "mcpName", "directory"] as const) {
+    for (const key of ["grantId", "sessionId", "sessionRequestedAt", "mcpName", "directory"] as const) {
         const remove = pending[key]
         if (!remove || (key === "directory" && !clean)) continue
         try {

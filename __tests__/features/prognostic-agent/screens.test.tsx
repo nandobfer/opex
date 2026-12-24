@@ -244,6 +244,15 @@ describe("página da análise", () => {
         expect(screen.queryByRole("button", { name: /aceitar|descartar/i })).toBeNull()
     })
 
+    it("proposta repetida mostra o achado e a meta desta análise e leva à primeira", async () => {
+        const first = "d".repeat(24)
+        const [proposal] = run().proposalsList
+        routes.get[`/runs/${RUN}`] = run({ proposalsList: [{ ...proposal!, runId: first, seenIn: [RUN] }] })
+        await openTab("propostas")
+        expect(screen.getByText("Erros ao abrir a lista")).toBeTruthy()
+        expect(screen.getByRole("link", { name: /Análise de/ }).getAttribute("href")).toContain(`/analises/${first}`)
+    })
+
     it("execução mostra passos, configuração congelada e custo desconhecido, nunca zero", async () => {
         await openTab("execucao")
         for (const text of ["Passo 1 do agente", "1.2.3 (abc)", "Dono", "Sem preço conhecido."]) expect(screen.getByText(text)).toBeTruthy()

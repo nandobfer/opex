@@ -15,8 +15,12 @@ const host = vi.hoisted(() => ({
     reread: null as null | ((created: { permissions: unknown[]; directory: string }) => { permissions: unknown[]; directory: string }),
     created: null as null | { permissions: unknown[]; location: { directory: string }; metadata: unknown },
     script: null as null | ((hooks: Record<string, (value: unknown) => unknown>) => Promise<void> | void),
-    outcome: { outcome: "succeeded", text: "relatório", message: null as string | null },
+    outcome: { outcome: "succeeded", text: "relatório", message: null as string | null } as Record<string, unknown>,
     calls: [] as string[],
+    sessions: [] as { id: string; directory: string; metadata: unknown }[],
+    /** O que acontece com a resposta da criação. */
+    create: "ok" as "ok" | "lost" | "late",
+    model: [] as string[],
     added: [] as { server: string; config: { url: string; headers: Record<string, string>; codemode: boolean } }[],
     turns: [] as { text: string; signal: AbortSignal }[],
     replies: [] as unknown[],
@@ -64,15 +68,22 @@ vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client", () 
             create: async (input: NonNullable<typeof host.created>) => {
                 host.calls.push("session.create")
                 host.created = input
-                return { id: "ses_1" }
+                const session = { id: "ses_1", directory: input.location.directory, metadata: input.metadata }
+                if (host.create !== "late") host.sessions.push(session)
+                if (host.create !== "ok") throw new Error("tempo esgotado: marcador-secreto")
+                return { id: session.id }
             },
+            list: async ({ directory }: { directory: string }) => ({ data: host.sessions.filter((session) => session.directory === directory) }),
             get: async () => {
                 const { permissions, location } = host.created!
                 const seen = host.reread?.({ permissions, directory: location.directory }) ?? { permissions, directory: location.directory }
                 return { permissions: seen.permissions, location: { directory: seen.directory } }
             },
             interrupt: async () => undefined,
-            remove: async () => void host.calls.push("session.remove"),
+            remove: async ({ sessionID }: { sessionID: string }) => {
+                host.calls.push("session.remove")
+                host.sessions = host.sessions.filter(({ id }) => id !== sessionID)
+            },
             instructions: { entry: { put: async () => void host.calls.push("instructions") } },
         },
         permission: { reply: async (input: unknown) => void host.replies.push(input) },
@@ -107,7 +118,7 @@ async function seedRun(change: Record<string, unknown> = {}) {
         window: { from: new Date(to.getTime() - 7 * DAY), to, previousFrom: new Date(to.getTime() - 14 * DAY) },
         checks: [check()],
         config: { source: "agent", engine: "opencode", provider: null, model: "anthropic/claude", variant: "high", settings: settings({ engine: "opencode" }) },
-        resources: { grantId: null, mcpName: null, sessionId: null, directory: null },
+        resources: { grantId: null, mcpName: null, sessionId: null, sessionRequestedAt: null, directory: null },
         ...change,
     })
 }
@@ -128,6 +139,8 @@ function engineInput(limits: Partial<ReturnType<typeof settings>["limits"]> = {}
             spent.steps++
             spent.tokens += totalTokens
         },
+        beginCall: async () => void host.model.push("registro"),
+        endCall: async () => void host.model.push("consumo"),
         saveResources: async (patch) => void (await saveResources(base, patch)),
         signal: controller.signal,
         stop,
@@ -139,7 +152,7 @@ const usage = { costUsd: 0.01, tokens: { input: 100, output: 20, reasoning: 5, c
 const tokenOf = () => host.added[0]!.config.headers.Authorization!
 
 beforeEach(async () => {
-    Object.assign(host, { status: "connected", reread: null, created: null, script: null, outcome: { outcome: "succeeded", text: "relatório", message: null }, calls: [], added: [], turns: [], replies: [], commands: [], failRemove: false })
+    Object.assign(host, { status: "connected", reread: null, created: null, script: null, outcome: { outcome: "succeeded", text: "relatório", message: null }, calls: [], added: [], turns: [], replies: [], commands: [], failRemove: false, sessions: [], create: "ok", model: [] })
     host.read.mockReset().mockResolvedValue(compareEnvelope())
     grants.length = 0
     resetPrognostic()
@@ -223,6 +236,29 @@ describe("turno vigiado", () => {
     })
 })
 
+describe("falhas do host", () => {
+    it("o texto do host e do provedor nunca vira mensagem da análise", async () => {
+        host.create = "lost"
+        const messages = [await openOpencodeEngine(engineInput().input).catch((error: Error) => error.message)]
+        host.create = "ok"
+        for (const change of [{ limited: true }, { failure: "model" }, { failure: null }]) {
+            host.outcome = { outcome: "failed", text: "", message: "erro: marcador-secreto", ...change }
+            const engine = await openOpencodeEngine(engineInput().input)
+            messages.push(await engine.ask("a").catch((error: Error) => error.message))
+        }
+        expect(messages).toEqual([expect.stringContaining("OpenCode no host indisponível"), expect.stringContaining("limite de uso"), expect.stringContaining("O modelo encerrou"), expect.stringContaining("antes do fim")])
+        expect(messages.join(" ")).not.toContain("marcador-secreto")
+    })
+
+    it("só o turno que terminou por conta própria confirma o consumo", async () => {
+        const engine = await openOpencodeEngine(engineInput().input)
+        await engine.ask("a")
+        host.outcome = { outcome: "failed", text: "", message: "x" }
+        await expect(engine.ask("b")).rejects.toMatchObject({ kind: "engine" })
+        expect(host.model).toEqual(["registro", "consumo", "registro"])
+    })
+})
+
 describe("limpeza", () => {
     it("revoga a concessão e remove sessão, MCP e pasta", async () => {
         await openOpencodeEngine(engineInput().input)
@@ -230,7 +266,33 @@ describe("limpeza", () => {
         expect(grants[0]?.revokedAt).toBeInstanceOf(Date)
         expect(host.calls.slice(-2)).toEqual(["session.remove", "mcp.remove"])
         expect(host.commands.at(-1)).toContain("rmdir")
-        expect(run().resources).toEqual({ grantId: null, mcpName: null, sessionId: null, directory: null })
+        expect(run().resources).toEqual({ grantId: null, mcpName: null, sessionId: null, sessionRequestedAt: null, directory: null })
+    })
+
+    it("sessão criada cuja resposta se perdeu é achada pela identidade da análise e removida, sem tocar nas outras", async () => {
+        host.create = "lost"
+        await expect(openOpencodeEngine(engineInput().input)).rejects.toMatchObject({ kind: "engine" })
+        expect(run().resources).toMatchObject({ sessionId: null, sessionRequestedAt: expect.any(String) })
+        const { directory } = host.sessions[0]!
+        const other = { id: "ses_2", directory, metadata: { app: "opex", kind: "prognostic-agent", runId: objectId(5) } }
+        host.sessions.push(other)
+        expect(await releaseResources(RUN, run().resources)).toBe(true)
+        expect(host.sessions).toEqual([other])
+        expect(run().resources).toMatchObject({ sessionRequestedAt: null, directory: null })
+    })
+
+    it("sessão que ainda não apareceu no host continua sendo procurada até o prazo", async () => {
+        host.create = "late"
+        await expect(openOpencodeEngine(engineInput().input)).rejects.toMatchObject({ kind: "engine" })
+        expect(await releaseResources(RUN, run().resources)).toBe(false)
+        expect(run().resources).toMatchObject({ sessionRequestedAt: expect.any(String), directory: expect.any(String) })
+        host.sessions.push({ id: "ses_1", directory: run().resources.directory!, metadata: host.created!.metadata })
+        expect(await releaseResources(RUN, run().resources)).toBe(true)
+        expect(host.sessions).toEqual([])
+
+        // Nunca criada: depois do prazo a busca termina.
+        run().resources = { grantId: null, mcpName: null, sessionId: null, sessionRequestedAt: new Date(Date.now() - 10 * 60_000).toISOString(), directory: `/home/dono/opex-prognostico/${RUN}` }
+        expect(await releaseResources(RUN, run().resources)).toBe(true)
     })
 
     it("o que falhou continua registrado para a próxima limpeza", async () => {

@@ -72,9 +72,13 @@ function Finding({ finding, facts, codes, expired }: FindingProps) {
                 </div>
             </header>
             <Block title="O que os dados mostram">
-                <p>{finding.statement}</p>
+                <ul className="space-y-1">
+                    {finding.statements.map((statement) => (
+                        <li key={statement}>{statement}</li>
+                    ))}
+                </ul>
             </Block>
-            <Block title="Impacto">
+            <Block title="Impacto, na leitura do agente">
                 <p>{finding.impact}</p>
             </Block>
             {finding.hypotheses.length > 0 && (

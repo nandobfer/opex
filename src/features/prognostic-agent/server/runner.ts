@@ -13,7 +13,7 @@ import { collectEvidence } from "./collect"
 import { StopError, type EngineSession } from "./engines/types"
 import { addFacts, listFacts } from "./fact-store"
 import { loadEpicScope, loadLinks, splitOwnership } from "./scope"
-import { addStep, addUsage, beat, finishRun, loadRun, patchRun, saveResources, scopeOfRun, startStage, toolContextOf } from "./store"
+import { addStep, addUsage, beat, beginCall, endCall, finishRun, loadRun, patchRun, saveResources, scopeOfRun, startStage, toolContextOf } from "./store"
 import { refreshCost } from "./outcome"
 import { settleRun } from "./sweep"
 import { errorForLog } from "./log"
@@ -128,6 +128,11 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
                 await addUsage(initial, delta)
                 await step(current, "model", `Passo ${spent.steps} do agente`)
             },
+            beginCall: async () => {
+                if (!(await beginCall(initial))) throw lost()
+                signal.throwIfAborted()
+            },
+            endCall: () => endCall(initial),
             saveResources: async (patch) => {
                 if (!(await saveResources(initial, patch))) stop(lost())
             },

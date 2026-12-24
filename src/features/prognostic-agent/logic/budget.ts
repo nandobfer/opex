@@ -20,8 +20,11 @@ export function limitReached({ steps, tokens }: Spent, { maxSteps, maxTokens }: 
     return null
 }
 
-/** Tokens de entrada de um texto, para cima: dois caracteres por token cobrem JSON e pt-BR. */
-export const estimateTokens = (characters: number) => Math.ceil(characters / 2)
+/** O que o provedor acrescenta por conta própria: marcação das mensagens e instruções de ferramentas. */
+const PROVIDER_OVERHEAD_TOKENS = 4_000
+
+/** Teto de tokens de um texto, em qualquer idioma: um token nunca ocupa menos de um byte. */
+export const tokenCeiling = (text: string) => new TextEncoder().encode(text).length + PROVIDER_OVERHEAD_TOKENS
 
 /**
  * Teto financeiro obrigatório: o próximo passo só começa se o pior caso dele couber. `spentUsd` ou `worstUsd` nulos significam

@@ -12,12 +12,15 @@ interface Step {
 
 const model = vi.hoisted(() => ({
     steps: [] as unknown[],
-    requests: [] as { tools: string[]; messages: unknown[] }[],
+    requests: [] as { tools: string[]; messages: unknown[]; maxRetries?: number }[],
     results: [] as unknown[],
     consumption: [] as Record<string, unknown>[],
     current: null as unknown,
     /** Preço por token; `null` = desconhecido. */
     price: 0.000001 as number | null,
+    /** Cobrança além da cota, na ordem em que é conferida; depois da lista vale `off`. */
+    extra: [] as ("off" | "on" | "unknown" | Error)[],
+    calls: [] as string[],
     dispose: vi.fn(async () => undefined),
     runTool: vi.fn(async (..._args: unknown[]) => ({ text: "F1 taxa", isError: false })),
 }))
@@ -25,10 +28,11 @@ const model = vi.hoisted(() => ({
 vi.mock("ai", () => ({
     dynamicTool: (definition: unknown) => definition,
     isStepCount: () => () => true,
-    streamText: ({ tools, messages }: { tools: Record<string, { execute: (args: unknown) => Promise<unknown> }>; messages: unknown[] }) => {
+    streamText: ({ tools, messages, maxRetries }: { tools: Record<string, { execute: (args: unknown) => Promise<unknown> }>; messages: unknown[]; maxRetries?: number }) => {
         const step = model.steps.shift() as Step
         model.current = step
-        model.requests.push({ tools: Object.keys(tools), messages: [...messages] })
+        model.requests.push({ tools: Object.keys(tools), messages: [...messages], maxRetries })
+        model.calls.push("envio")
         return {
             fullStream: (async function* () {
                 if (step.text) yield { type: "text-delta", text: step.text }
@@ -45,32 +49,41 @@ vi.mock("ai", () => ({
 }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/stream", () => ({
     prepareModel: async () => ({ model: {}, providerOptions: {}, reasoning: null, apiKeyId: "k1", takeStepCost: () => (model.current as Step).cost ?? null, dispose: model.dispose }),
-    describeAiError: () => "O provedor recusou o pedido.",
+    // Como na lib: status conhecido tem texto próprio, o resto devolve a mensagem do provedor.
+    describeAiError: (error: { statusCode?: number; message: string }) => (error.statusCode === 429 ? "A cota acabou." : error.message),
     samplingOptions: () => ({}),
 }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/consumption", () => ({ recordAiConsumption: async (entry: Record<string, unknown>) => void model.consumption.push(entry) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/pricing/server", () => ({
     createStepPricer: async () => ({ price: ({ input, output }: { input: number | null; output: number | null }) => ({ usd: model.price === null ? null : ((input ?? 0) + (output ?? 0)) * model.price, estimated: false }) }),
 }))
+const extraUsage = async () => {
+    const state = model.extra.shift() ?? "off"
+    if (state instanceof Error) throw state
+    return { state, keys: state === "on" ? ["Principal"] : [] }
+}
+vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/server/go-usage", () => ({ getOpencodeGoExtraUsage: extraUsage }))
+vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/command-code-usage/server/usage", () => ({ getCommandCodeExtraUsage: extraUsage }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/models/AiConsumption", () => ({ AiConsumption: {} }))
 vi.mock("@/features/prognostic-agent/server/tools", async () => {
     const { z } = await import("zod")
     return { runPrognosticTool: model.runTool, toolDefinitions: () => ["read_observability", "read_delivery"].map((name) => ({ name, title: name, description: name, schema: z.object({}) })) }
 })
 
+import { MAX_OUTPUT_TOKENS, MAX_REASONING_OUTPUT_TOKENS } from "@/features/prognostic-agent/constants"
 import { openOpexEngine } from "@/features/prognostic-agent/server/engines/opex"
 import type { EngineInput } from "@/features/prognostic-agent/server/engines/types"
 import type { PrognosticSettings } from "@/features/prognostic-agent/schemas"
 import { settings } from "../../helpers/prognostic"
 
-const open = async (limits: Partial<PrognosticSettings["limits"]> = {}, provider = "gemini") => {
+const open = async (limits: Partial<PrognosticSettings["limits"]> = {}, provider = "gemini", variant: string | null = null) => {
     const controller = new AbortController()
     const spent = { steps: 0, tokens: 0 }
     const chosen = settings()
     const input = {
         runId: "r1",
         code: "OPE-9",
-        config: { source: "agent", engine: "opex", provider, model: "gemini-pro", variant: null, settings: { ...chosen, limits: { ...chosen.limits, ...limits } } },
+        config: { source: "agent", engine: "opex", provider, model: "gemini-pro", variant, settings: { ...chosen, limits: { ...chosen.limits, ...limits } } },
         instructions: (name: (tool: string) => string) => name("read_observability"),
         context: {},
         spent,
@@ -78,6 +91,8 @@ const open = async (limits: Partial<PrognosticSettings["limits"]> = {}, provider
             spent.steps++
             spent.tokens += totalTokens
         },
+        beginCall: async () => void model.calls.push("registro"),
+        endCall: async () => void model.calls.push("consumo"),
         signal: controller.signal,
     } as unknown as EngineInput
     return { engine: await openOpexEngine(input), controller, spent }
@@ -87,7 +102,7 @@ const reading: Step = { call: { name: "read_observability", args: { query: "comp
 
 beforeEach(() => {
     vi.clearAllMocks()
-    Object.assign(model, { steps: [], requests: [], results: [], consumption: [], current: null, price: 0.000001 })
+    Object.assign(model, { steps: [], requests: [], results: [], consumption: [], current: null, price: 0.000001, extra: [], calls: [] })
 })
 
 describe("conversa", () => {
@@ -105,9 +120,25 @@ describe("conversa", () => {
         expect(model.dispose).toHaveBeenCalled()
     })
 
-    it("erro do provedor vira mensagem curta, sem o conteúdo enviado", async () => {
-        queue({ error: { requestBodyValues: "segredo" } })
-        await expect((await open()).engine.ask("a")).rejects.toMatchObject({ kind: "engine", message: "O provedor recusou o pedido." })
+    it("cada chamada é registrada antes do envio e confirmada quando o consumo chega", async () => {
+        queue({ text: "ok" }, { error: new Error("caiu") })
+        const { engine } = await open()
+        await engine.ask("a")
+        await expect(engine.ask("b")).rejects.toMatchObject({ kind: "engine" })
+        // A segunda pode ter sido cobrada: fica sem confirmação.
+        expect(model.calls).toEqual(["registro", "envio", "consumo", "registro", "envio"])
+    })
+
+    it("erro do provedor vira mensagem curta, sem o texto dele", async () => {
+        const failure = (message: string, statusCode?: number) => Object.assign(new Error(message), { statusCode, requestBodyValues: "segredo" })
+        for (const [error, message] of [
+            [failure("trecho: segredo", 500), "O provedor do modelo encerrou a análise com erro (HTTP 500). Tente de novo ou escolha outro modelo."],
+            [failure("api key segredo", 401), "O provedor recusou a chave (HTTP 401). Confira em Integrações › Provedores de IA."],
+            [failure("segredo", 429), "A cota acabou."],
+        ] as const) {
+            queue({ error })
+            await expect((await open()).engine.ask("a")).rejects.toMatchObject({ kind: "engine", message })
+        }
     })
 })
 
@@ -133,6 +164,18 @@ describe("limites antes de cada passo", () => {
         expect(model.requests).toHaveLength(0)
     })
 
+    it("teto em dólares: não repete a chamada sozinho e reserva também o raciocínio", async () => {
+        const maxCostUsd = (MAX_OUTPUT_TOKENS + 10_000) * model.price!
+        expect(MAX_REASONING_OUTPUT_TOKENS).toBeGreaterThan(MAX_OUTPUT_TOKENS + 10_000)
+        queue({ text: "ok" }, { text: "não chega" })
+        expect(await (await open({ maxCostUsd })).engine.ask("a")).toBe("ok")
+        expect(model.requests[0]?.maxRetries).toBe(0)
+        await expect((await open({ maxCostUsd }, "gemini", "high")).engine.ask("a")).rejects.toMatchObject({ kind: "limit" })
+        // Texto maior que a reserva: cada byte conta como um token.
+        await expect((await open({ maxCostUsd })).engine.ask("ção".repeat(4_000))).rejects.toMatchObject({ kind: "limit" })
+        expect(model.requests).toHaveLength(1)
+    })
+
     it("sem teto, preço desconhecido não impede e o custo do passo fica sem valor", async () => {
         model.price = null
         queue({ text: "ok" })
@@ -140,10 +183,28 @@ describe("limites antes de cada passo", () => {
         expect(model.consumption[0]).toMatchObject({ costUsd: null, listCost: { usd: null } })
     })
 
-    it("na assinatura, cobrança além da cota interrompe a análise", async () => {
-        queue({ ...reading, cost: { costUsd: 0.5, billing: { allowanceUsd: 0.2 } } }, { text: "não chega" })
-        await expect((await open({}, "opencode-go")).engine.ask("a")).rejects.toMatchObject({ kind: "limit", message: expect.stringContaining("cota da assinatura") })
+    it.each(["opencode-go", "command-code"])("%s: sem prova de que a cobrança além da cota está desligada, nada é enviado", async (provider) => {
+        for (const state of ["on", "unknown", new Error("fora do ar")] as const) {
+            model.extra = [state]
+            await expect((await open({}, provider)).engine.ask("a")).rejects.toMatchObject({ kind: "limit" })
+        }
+        expect(model.calls).toEqual([])
+    })
+
+    it("a cobrança ligada no meio da análise impede o passo seguinte, inclusive o do relatório", async () => {
+        model.extra = ["off", "on"]
+        queue(reading, { text: "relatório" })
+        await expect((await open({}, "opencode-go")).engine.ask("a")).rejects.toMatchObject({ kind: "limit", message: expect.stringContaining("Use balance") })
         expect(model.requests).toHaveLength(1)
+    })
+
+    it("cobrança à parte já feita recusa até o relatório final", async () => {
+        const cost = { costUsd: 0.5, billing: { allowanceUsd: 0.2 } }
+        for (const step of [{ ...reading, cost }, { text: "relatório", cost }]) {
+            model.steps = [step, { text: "não chega" }]
+            await expect((await open({}, "opencode-go")).engine.ask("a")).rejects.toMatchObject({ kind: "limit", message: expect.stringContaining("cota da assinatura") })
+        }
+        expect(model.requests).toHaveLength(2)
     })
 
     it("cancelada, não inicia passo nenhum", async () => {

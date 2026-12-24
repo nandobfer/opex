@@ -1,12 +1,14 @@
 import type { OpencodeClient } from "@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client"
 import { shellQuote } from "@/features/agentic/preview-backup"
 import { issueObservabilityGrant } from "@/features/observability/server/grants"
-import { runAgentTurn } from "@/lib/ai/opencode-run"
+import { runAgentTurn, type TurnResult } from "@/lib/ai/opencode-run"
 import { previewBaseUrl } from "@/lib/instance"
+import { loggerFor } from "@/lib/logger"
 import { DAY_MS, PROGNOSTIC_AGENT_NAME, PROGNOSTIC_MCP_PATH, PROGNOSTIC_MCP_PREFIX, PROGNOSTIC_ORIGIN } from "../../constants"
 import { limitReached } from "../../logic/budget"
 import { hostToolName, isOwnTool, PERMISSION_REJECT_MESSAGE, samePermissions, sessionPermissions } from "../../permission-policy"
-import { HOST_ROOT } from "../resources"
+import { errorForLog } from "../log"
+import { HOST_ROOT, sessionMetadata } from "../resources"
 import { toolNames } from "../tools"
 import { StopError, type EngineInput, type EngineSession } from "./types"
 
@@ -15,6 +17,7 @@ import { StopError, type EngineInput, type EngineSession } from "./types"
  * na sessão criada antes da primeira mensagem e vigiado durante o turno: qualquer diferença encerra a análise.
  */
 
+const log = loggerFor({ feature: "prognostic-agent" })
 const INSTRUCTIONS_KEY = "opex-prognostico"
 const CONNECT_TIMEOUT_MS = 30_000
 const CONNECT_POLL_MS = 500
@@ -22,7 +25,18 @@ const TOOL_TIMEOUT_MS = 120_000
 const REQUEST_TIMEOUT_MS = 30_000
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 200)
+
+/** Motivo curto: o texto do host ou do provedor pode repetir credencial ou conteúdo da análise. */
+function hostFailure(error: unknown): string {
+    const { errorKind, status } = errorForLog(error)
+    return `OpenCode no host indisponível (${status ? `HTTP ${status}` : errorKind}). Confira o serviço em Integrações › OpenCode e tente de novo.`
+}
+
+function turnFailure({ limited, failure }: Pick<TurnResult, "limited" | "failure">): string {
+    if (limited) return "O provedor do modelo chegou ao limite de uso no OpenCode. Espere a renovação ou escolha outro modelo."
+    if (failure === "model") return "O modelo encerrou a análise com erro no OpenCode. Tente de novo ou escolha outro modelo."
+    return "O OpenCode encerrou a análise antes do fim. Tente de novo."
+}
 
 async function createDirectory(runId: string): Promise<string> {
     const { openHost, runOrFail } = await import("@/features/opencode-resources/server/host")
@@ -71,8 +85,12 @@ async function prepareSession(input: EngineInput, client: OpencodeClient) {
     await waitConnected(client, server, directory, signal)
 
     const permissions = sessionPermissions(server, toolNames(context.readCode))
-    const { id: sessionId } = await client.session.create({ title: `${PROGNOSTIC_AGENT_NAME} · ${input.code}`.slice(0, 120), location: { directory }, metadata: { app: "opex", kind: "prognostic-agent", runId }, permissions }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
-    await saveResources({ sessionId })
+    // O pedido fica gravado antes: se a resposta se perder, a limpeza encontra a sessão pela pasta e pela metadata.
+    await saveResources({ sessionRequestedAt: new Date().toISOString() })
+    signal.throwIfAborted()
+    const { id: sessionId } = await client.session.create({ title: `${PROGNOSTIC_AGENT_NAME} · ${input.code}`.slice(0, 120), location: { directory }, metadata: sessionMetadata(runId), permissions }, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+    await saveResources({ sessionId, sessionRequestedAt: null })
+    signal.throwIfAborted()
     const created = await client.session.get({ sessionID: sessionId }, { signal })
     if (!samePermissions(permissions, created.permissions) || created.location.directory !== directory) throw new StopError("isolation", "O OpenCode não confirmou o isolamento da sessão. Nenhuma mensagem foi enviada; use o motor Opex.")
     await client.session.instructions.entry.put({ sessionID: sessionId, key: INSTRUCTIONS_KEY, value: input.instructions((tool) => hostToolName(server, tool)) }, { signal })
@@ -92,7 +110,9 @@ export async function openOpencodeEngine(input: EngineInput): Promise<EngineSess
         session = await prepareSession(input, client)
     } catch (error) {
         signal.throwIfAborted()
-        throw error instanceof StopError ? error : new StopError("engine", `OpenCode no host indisponível: ${messageOf(error)}`)
+        if (error instanceof StopError) throw error
+        log.warn({ ...errorForLog(error), runId }, "[prognostic] falha ao preparar a sessão no host")
+        throw new StopError("engine", hostFailure(error))
     }
     const { server, sessionId } = session
     const names = toolNames(context.readCode)
@@ -105,6 +125,7 @@ export async function openOpencodeEngine(input: EngineInput): Promise<EngineSess
             const halt = (reason: StopError) => {
                 if (!turn.signal.aborted) turn.abort(reason)
             }
+            await input.beginCall()
             const result = await runAgentTurn(
                 client,
                 {
@@ -139,6 +160,8 @@ export async function openOpencodeEngine(input: EngineInput): Promise<EngineSess
                     },
                 },
             )
+            // Só um turno que terminou por conta própria informou todos os passos.
+            if (result.outcome === "succeeded") await input.endCall()
             signal.throwIfAborted()
             const reason = turn.signal.reason as StopError | undefined
             if (reason?.kind === "isolation") {
@@ -146,7 +169,7 @@ export async function openOpencodeEngine(input: EngineInput): Promise<EngineSess
                 throw reason
             }
             if (result.outcome === "succeeded") return result.text
-            throw reason ?? new StopError("engine", result.message ?? "O OpenCode encerrou a análise com erro.")
+            throw reason ?? new StopError("engine", turnFailure(result))
         },
         // Sessão, MCP, concessão e pasta saem por `releaseResources`, que também cobre uma queda do servidor.
         close: async () => undefined,

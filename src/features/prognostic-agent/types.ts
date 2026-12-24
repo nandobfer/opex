@@ -119,7 +119,8 @@ export interface FindingDto {
     taskId: string | null
     code: string | null
     impact: string
-    statement: string
+    /** O que os dados mostram, escrito pelo Opex: uma frase por fato citado. */
+    statements: string[]
     facts: string[]
     hypotheses: string[]
     counterEvidence: { text: string; facts: string[] }[]
@@ -142,6 +143,7 @@ export interface ProposalDraft {
 
 export interface ProposalDto extends ProposalDraft {
     id: string
+    /** Primeira análise que fez a sugestão. */
     runId: string
     epicId: string
     status: ProposalStatus

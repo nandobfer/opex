@@ -5,14 +5,18 @@ import { hostRunCost, opexRunCost } from "./costs"
 
 /** Efeitos de uma análise encerrada: custo, saúde e propostas. Pode ser repetido sem duplicar nada. */
 
+const UNSETTLED_NOTE = "Uma chamada ao modelo terminou sem informar o consumo: o custo total é desconhecido e pode ser maior que o registrado."
+
 const isDuplicate = (error: unknown) => (error as { code?: number } | null)?.code === 11000
 
 export async function refreshCost(run: Pick<IPrognosticRun, "_id" | "config">): Promise<void> {
     const id = String(run._id)
-    const current = await PrognosticRun.findById(id).select({ reportedUsd: 1, "usage.steps": 1 }).lean<Pick<IPrognosticRun, "reportedUsd" | "usage"> | null>()
-    // Sem nenhum passo do modelo não houve custo: é zero de fato, não presumido.
-    const cost = !current?.usage?.steps ? { tableUsd: 0, effectiveUsd: 0, estimatedUsd: null, note: "Nenhum uso de IA." } : run.config.settings.engine === "opencode" ? hostRunCost(current.reportedUsd) : await opexRunCost(id)
-    await PrognosticRun.updateOne({ _id: id }, { $set: { cost } })
+    const current = await PrognosticRun.findById(id).select({ reportedUsd: 1, calls: 1 }).lean<Pick<IPrognosticRun, "reportedUsd" | "calls"> | null>()
+    if (!current) return
+    const { started, settled } = current.calls
+    // Só é zero quando nada foi enviado ao modelo; uma chamada sem consumo informado pode ter sido cobrada.
+    const cost = started === 0 ? { tableUsd: 0, effectiveUsd: 0, estimatedUsd: null, note: "Nenhum uso de IA." } : run.config.settings.engine === "opencode" ? hostRunCost(current.reportedUsd) : await opexRunCost(id)
+    await PrognosticRun.updateOne({ _id: id }, { $set: { cost: started > settled ? { ...cost, tableUsd: null, effectiveUsd: null, note: UNSETTLED_NOTE } : cost } })
 }
 
 async function applyHealth(run: IPrognosticRun): Promise<void> {
@@ -37,12 +41,15 @@ async function applyHealth(run: IPrognosticRun): Promise<void> {
 
 async function applyProposals(run: IPrognosticRun): Promise<void> {
     const runId = String(run._id)
+    const at = run.finishedAt ?? new Date()
     for (const { fingerprint, ...draft } of run.proposals) {
         const target = { epicId: run.epicId, fingerprint }
-        await PrognosticProposal.updateOne(target, { $setOnInsert: { ...draft, runId, status: "open", seenIn: [], createdAt: run.finishedAt ?? new Date() } }, { upsert: true }).catch((error: unknown) => {
+        await PrognosticProposal.updateOne(target, { $setOnInsert: { ...draft, runId, status: "open", seenIn: [], latest: null, createdAt: at } }, { upsert: true }).catch((error: unknown) => {
             if (!isDuplicate(error)) throw error
         })
         await PrognosticProposal.updateOne({ ...target, runId: { $ne: runId } }, { $addToSet: { seenIn: runId } })
+        // A versão mais recente aponta para os achados da própria análise; uma aplicação atrasada não a substitui.
+        await PrognosticProposal.updateOne({ ...target, $or: [{ latest: null }, { "latest.at": { $lte: at } }] }, { $set: { latest: { ...draft, runId, appVersion: run.appVersion, at } } })
     }
 }
 

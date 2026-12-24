@@ -48,7 +48,14 @@ const byKey = async (key: string): Promise<StartedRun | null> => {
     return found ? { id: String(found._id), created: false } : null
 }
 
-/** Os índices únicos decidem a corrida: chave do clique, épico já em análise e vagas simultâneas. */
+const retryOfRun = (id: string) => PrognosticRun.findOne({ retryOf: id }).select({ _id: 1 }).lean<Pick<IPrognosticRun, "_id"> | null>()
+/** A análise tem uma só nova tentativa: quem pede de novo recebe a que já existe. */
+const byRetry = async (id: string): Promise<StartedRun | null> => {
+    const found = await retryOfRun(id)
+    return found ? { id: String(found._id), created: false } : null
+}
+
+/** Os índices únicos decidem a corrida: chave do clique, nova tentativa, épico já em análise e vagas simultâneas. */
 async function insertRun(fields: Omit<IPrognosticRun, "_id">): Promise<{ run: IPrognosticRun } | { repeated: StartedRun }> {
     for (let slot = 0; slot < MAX_ACTIVE_RUNS; slot++) {
         try {
@@ -56,7 +63,7 @@ async function insertRun(fields: Omit<IPrognosticRun, "_id">): Promise<{ run: IP
             return { run: run.toObject() as IPrognosticRun }
         } catch (error) {
             if ((error as { code?: number } | null)?.code !== 11000) throw error
-            const repeated = await byKey(fields.key)
+            const repeated = (await byKey(fields.key)) ?? (fields.retryOf ? await byRetry(fields.retryOf) : null)
             if (repeated) return { repeated }
             const active = await PrognosticRun.findOne({ activeEpicId: fields.epicId }).select({ _id: 1 }).lean<Pick<IPrognosticRun, "_id"> | null>()
             if (active) throw new DomainError(409, "Este épico já tem uma análise em andamento", "RUN_ACTIVE", { runId: String(active._id) })
@@ -92,6 +99,7 @@ async function launch({ chosen, retryOf, ...input }: Launch, user: LocalUser): P
         reportedUsd: 0,
         cost: { tableUsd: null, effectiveUsd: null, estimatedUsd: null, note: null },
         reads: { read: 0, code: 0 },
+        calls: { started: 0, settled: 0 },
         retryOf,
         activationId,
         heartbeatAt: now,
@@ -126,7 +134,6 @@ export async function startRun({ settings, ...input }: StartRunData, user: Local
 }
 
 const RETRYABLE = ["failed", "cancelled", "interrupted", "no_evidence"]
-const retryOfRun = (id: string) => PrognosticRun.findOne({ retryOf: id }).select({ _id: 1 }).lean<Pick<IPrognosticRun, "_id"> | null>()
 
 /** Mesmo recorte, período e configuração da análise original, com as condições conferidas de novo. */
 export async function retryRun(id: string, key: string, user: LocalUser): Promise<StartedRun> {
@@ -137,8 +144,8 @@ export async function retryRun(id: string, key: string, user: LocalUser): Promis
     const run = await loadRun(id)
     if (!run) throw notFound()
     if (!RETRYABLE.includes(run.status)) throw new DomainError(409, "Só uma análise que não chegou a um resultado pode ser tentada de novo", "NOT_RETRYABLE")
-    const next = await retryOfRun(id)
-    if (next) throw new DomainError(409, "Esta análise já tem uma nova tentativa", "ALREADY_RETRIED", { runId: String(next._id) })
+    const next = await byRetry(id)
+    if (next) return next
     const { source, settings } = run.config
     const taskIds = run.scope.whole ? [] : run.scope.deliveries.map(({ taskId }) => taskId)
     return launch({ key, epicId: run.epicId, taskIds, from: iso(run.window.from), to: iso(run.window.to), chosen: { source, settings }, retryOf: id }, user)
@@ -184,9 +191,13 @@ function toSummary(run: IPrognosticRun, epic: EpicRefDto): RunSummaryDto {
 
 const missingEpic = (id: string): EpicRefDto => ({ id, code: "—", title: "Épico removido", color: "", icon: "layers" as EpicRefDto["icon"] })
 
-export function toProposalDto({ _id, createdAt, ...proposal }: IPrognosticProposal): ProposalDto {
-    const { fingerprint, title, type, taskId, code, findings, impact, risk, effort, expectedResult, reassessment, runId, epicId, status, seenIn } = proposal
-    return { id: String(_id), fingerprint, title, type, taskId, code, findings, impact, risk, effort, expectedResult, reassessment, runId, epicId, status, seenIn, createdAt: iso(createdAt) }
+/** Propostas como esta análise as escreveu, com os achados dela; situação e primeira aparição vêm da coleção. */
+function proposalsOf(run: IPrognosticRun, saved: readonly IPrognosticProposal[]): ProposalDto[] {
+    const known = new Map(saved.map((proposal) => [proposal.fingerprint, proposal]))
+    return run.proposals.map((draft) => {
+        const { _id, runId, status, seenIn, createdAt } = known.get(draft.fingerprint) ?? {}
+        return { ...draft, id: String(_id ?? draft.fingerprint), epicId: run.epicId, runId: runId ?? String(run._id), status: status ?? "open", seenIn: seenIn ?? [], createdAt: iso(createdAt ?? run.finishedAt ?? run.createdAt) }
+    })
 }
 
 /** Dia do calendário de São Paulo. */
@@ -226,7 +237,7 @@ export async function getRun(id: string): Promise<RunDetailDto> {
     const [epics, facts, proposals, retried] = await Promise.all([
         epicRefs([run.epicId]),
         listFacts(id),
-        PrognosticProposal.find({ $or: [{ runId: id }, { seenIn: id }] }).sort({ createdAt: 1, _id: 1 }).lean<IPrognosticProposal[]>(),
+        PrognosticProposal.find({ epicId: run.epicId, fingerprint: { $in: run.proposals.map(({ fingerprint }) => fingerprint) } }).lean<IPrognosticProposal[]>(),
         retryOfRun(id),
     ])
     const { source, settings, provider, providerLabel, model, modelLabel, variant } = run.config
@@ -243,7 +254,7 @@ export async function getRun(id: string): Promise<RunDetailDto> {
         checks: run.checks,
         report: run.report,
         facts,
-        proposalsList: proposals.map(toProposalDto),
+        proposalsList: proposalsOf(run, proposals),
         health: run.health,
         failedStage: run.stages.find(({ outcome }) => outcome === "error")?.id ?? null,
         retriedBy: retried ? String(retried._id) : null,

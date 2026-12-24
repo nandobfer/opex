@@ -29,6 +29,10 @@ export interface EngineInput {
     /** Consumo acumulado da análise, atualizado por `onUsage`. */
     spent: Readonly<Spent>
     onUsage: (delta: UsageDelta) => Promise<void>
+    /** Registra a chamada ao modelo antes de enviá-la. Sem `endCall`, o custo da análise fica desconhecido. */
+    beginCall: () => Promise<void>
+    /** O consumo da chamada chegou inteiro. */
+    endCall: () => Promise<void>
     saveResources: (patch: Partial<PrognosticResources>) => Promise<void>
     signal: AbortSignal
     /** Encerra a análise inteira com o motivo. */

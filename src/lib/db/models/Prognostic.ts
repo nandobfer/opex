@@ -16,6 +16,8 @@ export interface PrognosticResources {
     grantId: string | null
     mcpName: string | null
     sessionId: string | null
+    /** Quando a criação da sessão foi pedida e a resposta ainda não chegou (ISO). */
+    sessionRequestedAt: string | null
     directory: string | null
 }
 
@@ -50,6 +52,8 @@ export interface IPrognosticRun {
     cost: RunCostDto
     /** Leituras já feitas pelo agente, contadas aqui porque o MCP atende em outra requisição. */
     reads: { read: number; code: number }
+    /** Chamadas ao modelo: enviadas e com o consumo informado. */
+    calls: { started: number; settled: number }
     retryOf: string | null
     /** Dono da execução: gravação de outra ativação não vale. */
     activationId: string
@@ -90,6 +94,7 @@ const PrognosticRunSchema = new Schema<IPrognosticRun>(
         reportedUsd: { type: Number, default: 0 },
         cost: { type: Schema.Types.Mixed, required: true },
         reads: mixed({ read: 0, code: 0 }),
+        calls: mixed({ started: 0, settled: 0 }),
         retryOf: { type: String, default: null },
         activationId: { type: String, required: true },
         heartbeatAt: { type: Date, required: true },
@@ -108,7 +113,8 @@ PrognosticRunSchema.index({ activeSlot: 1 }, { unique: true, partialFilterExpres
 PrognosticRunSchema.index({ epicId: 1, createdAt: -1 })
 PrognosticRunSchema.index({ status: 1, heartbeatAt: 1 })
 PrognosticRunSchema.index({ createdAt: -1 })
-PrognosticRunSchema.index({ retryOf: 1 }, { partialFilterExpression: { retryOf: { $type: "string" } } })
+// Uma análise tem no máximo uma nova tentativa, mesmo com dois pedidos ao mesmo tempo.
+PrognosticRunSchema.index({ retryOf: 1 }, { unique: true, partialFilterExpression: { retryOf: { $type: "string" } } })
 
 /** Cópia de cada medição lida: a evidência original da E05 expira. */
 export interface IPrognosticEvidence extends FactDraft {
@@ -151,6 +157,8 @@ export interface IPrognosticProposal extends ProposalDraft {
     status: ProposalStatus
     /** Análises posteriores que chegaram à mesma sugestão. */
     seenIn: string[]
+    /** Texto e achados da análise mais recente que chegou a esta sugestão. */
+    latest: (Omit<ProposalDraft, "fingerprint"> & { runId: string; appVersion: string; at: Date }) | null
     createdAt: Date
 }
 
@@ -171,6 +179,7 @@ const PrognosticProposalSchema = new Schema<IPrognosticProposal>(
         expectedResult: { type: String, default: "" },
         reassessment: { type: String, default: "" },
         seenIn: { type: [String], default: [] },
+        latest: { type: Schema.Types.Mixed, default: null },
         createdAt: { type: Date, default: () => new Date() },
     },
     { collection: "prognostic_proposals" },

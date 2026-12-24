@@ -17,7 +17,10 @@ E07 do épico OPE-271.
 - **Vínculos**: uma medição só pertence a uma entrega quando o dono confirmou a operação e ela é só daquela entrega. Operação
   compartilhada ou ainda não confirmada conta para o épico. A nova análise lista as hipóteses para confirmar ou recusar ali mesmo;
   é opcional.
-- A medição da entrega começa na hora cheia depois da publicação dela.
+- **A entrega só é medida enquanto esteve no ar**: a leitura usa o filtro `tasks` da E05, que recorta pelas versões. O uso depois
+  de um rollback não entra, e a entrega republicada soma os trechos. Só contam horas cheias, e a cobertura é a desses trechos.
+- **Referência da entrega**: se ela já estava no ar antes do período anterior, é comparada com ele, no mesmo recorte. Se entrou
+  depois, é comparada com o que havia antes da publicação, em duração equivalente.
 
 ## Ciclo
 
@@ -44,7 +47,8 @@ entre a prévia e a produção, porque as duas usam o mesmo banco.
 o que chegar depois é ignorado. O consumo já feito continua contado.
 
 **Tentar de novo**: só para análise que não chegou a um resultado, e uma vez por análise. Repete recorte, período e configuração,
-com as condições conferidas outra vez, e cria uma análise nova ligada à anterior (`retryOf`).
+com as condições conferidas outra vez, e cria uma análise nova ligada à anterior (`retryOf`, índice único). Pedir de novo, em outra
+aba ou ao mesmo tempo, devolve a tentativa que já existe.
 
 ## Base mínima
 
@@ -54,7 +58,8 @@ com as condições conferidas outra vez, e cria uma análise nova ligada à ante
 - ao menos uma operação ligada, com 30 medições (`MIN_SAMPLE_COMPARE`);
 - coleta de 90% do período (`MIN_COVERAGE`).
 
-Sem uso com coleta comprovada é "ninguém usou". Sem uso e sem coleta é "pode ser falta de coleta". Faltar o período anterior não
+Sem nenhuma medição, só é "ninguém usou" quando a coleta respondeu no período inteiro e a leitura não aponta lacuna
+(`provesZero`); os 90% não bastam para isso. No resto dos casos é "pode ser falta de coleta". Faltar o período anterior não
 impede a análise, mas impede provar estabilidade.
 
 ## Relatório
@@ -62,8 +67,14 @@ impede a análise, mas impede provar estabilidade.
 O agente devolve JSON e o Opex confere tudo em `logic/report.ts`:
 
 - fato, entrega e achado citados precisam existir na análise;
-- **todo número escrito precisa aparecer nos fatos citados**;
-- a atribuição a uma entrega exige um fato só dela; sem isso, o achado passa para o épico;
+- **o agente não escreve medidas**. Em cada fato citado ele diz só a leitura: `value` (o valor), `up` (subiu) ou `down` (desceu). O
+  Opex confere o sentido contra a referência gravada e escreve a frase com métrica, valor, unidade e comparação;
+- número, porcentagem ou quantidade por extenso nos textos do agente é recusado. Metas cabem só em `expectedResult` e
+  `reassessment`;
+- o achado precisa de um fato que meça a categoria dele, e fatos de melhora não sustentam um problema;
+- título, impacto, motivo da confiança, resumo e evidência contrária não podem afirmar subida ou queda que os fatos não mostram. A
+  conferência reconhece os verbos mais comuns; o impacto aparece na tela como leitura do agente;
+- a atribuição a uma entrega exige que todos os fatos do achado sejam só dela; sem isso, o achado passa para o épico;
 - a confiança é reduzida quando os fatos não a sustentam: baixa com menos de 30 medições, média com coleta incompleta ou sem
   comparação conclusiva. A tela mostra o ajuste.
 
@@ -71,7 +82,9 @@ Com problemas, o relatório volta ao agente **uma vez**, dentro dos mesmos limit
 tela. Se nada sobrar, a análise falha.
 
 Cada achado separa o que os dados mostram, as hipóteses e a evidência contrária. Propostas são identificadas por tipo, alvo e
-título: a mesma sugestão em outra análise não se repete, só ganha a referência (`seenIn`).
+título: a mesma sugestão em outra análise não se repete, só ganha a referência (`seenIn`). Cada análise mostra o próprio texto e os
+próprios achados, com um link para a primeira que sugeriu. A coleção guarda a origem (`runId`) e a versão mais recente (`latest`,
+com `runId`, achados e versão do app), que é o que a E07 deve usar.
 
 ## Saúde das entregas
 
@@ -121,6 +134,9 @@ Por análise: 40 leituras, 12 delas de código, e 400 fatos.
 5. Durante o turno, ferramenta de fora encerra a análise como falha de isolamento; pedido de permissão é recusado.
 6. No fim, por qualquer motivo, revoga a concessão e remove MCP, sessão e pasta.
 
+O pedido de criação da sessão é gravado antes de ser enviado (`sessionRequestedAt`). Se a resposta se perder, a limpeza procura a
+sessão pela pasta e pela metadata da análise e remove só ela; a busca continua por 5 minutos.
+
 O segredo do MCP é o da concessão. Só abre a análise que a recebeu, enquanto ela está analisando ou validando.
 
 O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Conexão) ou, na prévia, a URL dela.
@@ -135,10 +151,15 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 | Teto em dólares | Sem teto | Até 1.000 |
 
 - A duração é medida por relógio. Passos e tokens são conferidos entre os passos: o último pode passar do limite.
-- **Teto em dólares**: cada passo só começa se o pior caso dele couber no que resta, com a entrada sem cache e a maior resposta
-  possível. Preço desconhecido com teto bloqueia o disparo.
+- **Teto em dólares**: cada passo só começa se o pior caso dele couber no que resta: um token por byte de entrada, sem cache, e a
+  maior resposta possível, com o raciocínio. O motor Opex não repete chamada sozinho. Preço desconhecido com teto bloqueia o disparo.
 - **Cota**: só a comprovadamente esgotada bloqueia. A que não dá para medir aparece assim.
-- **Custo desconhecido aparece como "Desconhecido"**, nunca como zero. Zero só quando nenhum passo usou IA.
+- **Cobrança além da cota** (`server/extra-usage.ts`): nas assinaturas OpenCode Go e Command Code, nada é enviado sem prova de que
+  ela está desligada: "Use balance" no Go, créditos comprados no Command Code. É conferida no disparo e antes de cada passo; ligada
+  ou sem resposta, bloqueia. No host o Opex não vê a conta usada, então esses dois provedores são recusados lá.
+- **Custo desconhecido aparece como "Desconhecido"**, nunca como zero. Zero só quando nada foi enviado ao modelo.
+  Cada chamada é registrada antes do envio (`calls.started`) e confirmada quando o consumo chega (`calls.settled`); com alguma sem
+  confirmação, o custo total é desconhecido.
 - O consumo é gravado com a origem `prognostic-agent`.
 
 ## Telas
@@ -149,8 +170,10 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
   cota, preço e limites. Abre também pelo botão **Analisar** do painel do épico (`?aba=analises&nova=<épico>`).
 - `/agente-prognostico/analises/[id]`: Visão geral, Achados, Métricas, Propostas, Execução e Histórico (`?aba=`). Etapas e passos
   aparecem ao vivo.
-- Cada evidência abre `/observabilidade` com o mesmo recorte. A ocorrência original expira em 30 dias; depois disso a tela mostra a
-  cópia guardada e avisa.
+- Cada evidência abre `/observabilidade` com o mesmo recorte. O original expira na observabilidade, contado pela data da medição
+  (ocorrências em 30 dias, totais em 13 meses); a tela mostra a cópia guardada e avisa se expirou inteiro ou em parte.
+- A Visão geral separa falhas de interrupções, mostra a etapa em que as análises pararam e as entregas com evidência suficiente
+  sobre as conferidas na coleta. Os mesmos dados vão para o painel comum (`agent_runs.data`).
 - Propostas são só leitura, marcadas "Em desenvolvimento".
 
 ## APIs (`/api/prognostic-agent`)
@@ -171,7 +194,8 @@ Tempo real em `private-app`: `prognostic-run-updated` (`{ id, epicId, status, st
 
 Auditoria: `PrognosticoAnalise` (iniciar e encerrar) e `PrognosticoConfiguracao`.
 
-Os logs do módulo levam só a classe, o status e o local do erro (`server/log.ts`), nunca a mensagem.
+Os logs do módulo levam só a classe, o status e o local do erro (`server/log.ts`), nunca a mensagem. O texto livre do provedor ou do
+host também não vai para a tela, os passos ou a auditoria: vira uma mensagem fixa em pt-BR.
 
 ## Coleções (`src/lib/db/models/Prognostic.ts`, sem expiração)
 
@@ -190,6 +214,7 @@ sessão e pasta que sobraram. Na prévia a rotina não roda, então o disparo e 
 
 ## Testes
 
-`__tests__/features/prognostic-agent/`: `rules` e `report` (regras puras), `cycle` (disparo, corrida, cancelamento, queda e nova
-tentativa), `opex-engine`, `opencode-engine` (isolamento e MCP) e `screens`. `__tests__/helpers/prognostic.ts` tem os dados de
+`__tests__/features/prognostic-agent/`: `rules` e `report` (regras puras), `collect` (contra o contrato real da E05: rollback,
+republicação e zero), `cycle` (disparo, corrida, cancelamento, queda e nova tentativa), `engine-status` (cobrança além da cota),
+`opex-engine`, `opencode-engine` (isolamento e MCP), `metrics` e `screens`. `__tests__/helpers/prognostic.ts` tem os dados de
 exemplo. Provedores e host são simulados: **o isolamento no host precisa ser conferido com uma análise real na prévia**.

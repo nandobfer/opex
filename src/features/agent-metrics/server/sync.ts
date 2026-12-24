@@ -194,13 +194,15 @@ async function routineRuns(from: Date): Promise<RunDoc[]> {
 async function prognosticRuns(from: Date): Promise<RunDoc[]> {
     const { PrognosticRun } = await import("@/lib/db/models/Prognostic")
     const docs = await PrognosticRun.find({ finishedAt: { $gte: from } })
-        .select({ epicId: 1, status: 1, message: 1, usage: 1, cost: 1, startedAt: 1, finishedAt: 1 })
+        .select({ epicId: 1, status: 1, stage: 1, "checks.taskId": 1, "checks.ready": 1, message: 1, usage: 1, cost: 1, startedAt: 1, finishedAt: 1 })
         .lean()
     const resolve = createLinkResolver()
     const out: RunDoc[] = []
     for (const doc of docs) {
         if (!doc.finishedAt) continue
         const links = await resolve({ taskId: doc.epicId })
+        // Entregas conferidas na coleta; a linha do próprio épico não tem tarefa.
+        const checked = (doc.checks ?? []).filter(({ taskId }) => taskId !== null)
         const ok = doc.status !== "failed" && doc.status !== "interrupted"
         out.push({
             ...base,
@@ -222,7 +224,7 @@ async function prognosticRuns(from: Date): Promise<RunDoc[]> {
             // Custo desconhecido fica sem registro: nunca vira zero.
             costUsd: doc.cost.effectiveUsd,
             durationMs: new Date(doc.finishedAt).getTime() - new Date(doc.startedAt).getTime(),
-            data: { status: doc.status },
+            data: { status: doc.status, stage: doc.stage, deliveriesChecked: checked.length, deliveriesReady: checked.filter(({ ready }) => ready).length },
         })
     }
     return out

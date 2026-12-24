@@ -2,10 +2,12 @@
 
 import { motion } from "framer-motion"
 import { Lightbulb } from "lucide-react"
+import Link from "next/link"
 import { EmptyState } from "@/components/feedback/EmptyState"
 import { listContainer, listItem } from "@/components/motion/presets"
 import { Badge } from "@/components/ui/badge"
-import { EFFORT_LABELS, PROPOSAL_TYPE_LABELS } from "../../constants"
+import { EFFORT_LABELS, PROPOSAL_TYPE_LABELS, prognosticRunPath } from "../../constants"
+import { formatDay } from "../../format"
 import type { RunDetailDto } from "../../types"
 import { InfoList } from "../InfoList"
 
@@ -36,7 +38,19 @@ export function ProposalsTab({ run }: { run: RunDetailDto }) {
                                 { label: "Risco", value: proposal.risk },
                                 { label: "Resultado esperado", value: proposal.expectedResult },
                                 { label: "Como reavaliar", value: proposal.reassessment },
-                                ...(proposal.runId === run.id ? [{ label: "Achados de origem", value: proposal.findings.map((id) => findings.get(id) ?? id).join("; ") }] : [{ label: "Origem", value: "Já proposta em uma análise anterior e ainda aberta" }]),
+                                { label: "Achados de origem", value: proposal.findings.map((id) => findings.get(id) ?? id).join("; ") },
+                                ...(proposal.runId === run.id
+                                    ? []
+                                    : [
+                                          {
+                                              label: "Primeira vez",
+                                              value: (
+                                                  <Link href={prognosticRunPath(proposal.runId, "propostas")} className="text-primary underline-offset-4 hover:underline">
+                                                      Análise de {formatDay(proposal.createdAt)}
+                                                  </Link>
+                                              ),
+                                          },
+                                      ]),
                             ]}
                         />
                     </motion.li>

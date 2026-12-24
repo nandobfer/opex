@@ -46,7 +46,7 @@ export async function runPrognosticSweep(now = new Date()): Promise<string> {
     // Um minuto de folga: quem acabou de encerrar ainda está fazendo a própria limpeza.
     const pending = await PrognosticRun.find({
         finishedAt: { $lt: new Date(now.getTime() - 60_000) },
-        $or: [{ applied: false }, ...["grantId", "mcpName", "sessionId", "directory"].map((key) => ({ [`resources.${key}`]: { $type: "string" } }))],
+        $or: [{ applied: false }, ...["grantId", "mcpName", "sessionId", "sessionRequestedAt", "directory"].map((key) => ({ [`resources.${key}`]: { $type: "string" } }))],
     })
         .select({ _id: 1 })
         .sort({ finishedAt: 1 })

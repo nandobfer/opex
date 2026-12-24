@@ -4,20 +4,32 @@ import { recordAiConsumption } from "@nandobfer/integracoes/modules/integrations
 import { missingCost } from "@nandobfer/integracoes/modules/integrations/ia/ai/pricing/compute"
 import { tokenDetailsOf, tokensFromUsage } from "@nandobfer/integracoes/modules/integrations/ia/ai/pricing/usage"
 import { cachedInstructions, markLastMessageForCache, usesExplicitPromptCache } from "@nandobfer/integracoes/modules/integrations/ia/ai/prompt-cache"
-import { isAiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import { isAiProviderId, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { describeAiError, prepareModel, samplingOptions } from "@nandobfer/integracoes/modules/integrations/ia/ai/stream"
 import { MAX_OUTPUT_TOKENS, PROGNOSTIC_AGENT_NAME, PROGNOSTIC_ORIGIN } from "../../constants"
-import { costBlock, estimateTokens, limitReached } from "../../logic/budget"
+import { costBlock, limitReached, tokenCeiling } from "../../logic/budget"
 import { loadPricer, worstStepUsd } from "../costs"
+import { extraUsageBlock } from "../extra-usage"
+import { errorForLog } from "../log"
 import { runPrognosticTool, toolDefinitions } from "../tools"
 import { StopError, type EngineInput, type EngineSession } from "./types"
 
 /**
- * Motor Opex: um passo do modelo por vez. Antes de cada um o Opex confere passos, tokens e, com teto financeiro, se o pior caso
- * do passo cabe no que resta. O agente só recebe as leituras da análise.
+ * Motor Opex: um passo do modelo por vez. Antes de cada um o Opex confere passos, tokens, a cobrança além da cota da
+ * assinatura e, com teto financeiro, se o pior caso do passo cabe no que resta. O agente só recebe as leituras da análise.
  */
 
 const REPORT_NOW = "Os passos estão acabando. Não leia mais nada: entregue o relatório com o que já tem."
+
+/** As mensagens conhecidas passam; o texto livre do provedor fica de fora, porque pode repetir o que foi enviado. */
+function providerFailure(error: unknown, provider: AiProviderId, model: string): string {
+    const text = describeAiError(error, provider, model)
+    const raw = error instanceof Error ? error.message : String(error)
+    if ((error instanceof Error && error.name === "AiProviderError") || !text.includes(raw)) return text
+    const { status } = errorForLog(error)
+    if (status === 401 || status === 403) return `O provedor recusou a chave (HTTP ${status}). Confira em Integrações › Provedores de IA.`
+    return `O provedor do modelo encerrou a análise com erro${status ? ` (HTTP ${status})` : ""}. Tente de novo ou escolha outro modelo.`
+}
 
 export async function openOpexEngine(input: EngineInput): Promise<EngineSession> {
     const { config, context, signal, spent, runId } = input
@@ -43,21 +55,23 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
             }),
         ]),
     )
-    const fixedCharacters = instructions.length + JSON.stringify(definitions.map(({ name, description, schema }) => ({ name, description, schema: z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) }))).length
+    const fixedText = instructions + JSON.stringify(definitions.map(({ name, description, schema }) => ({ name, description, schema: z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) })))
     const messages: ModelMessage[] = []
     /** Preço de tabela já usado; `null` = algum passo sem preço. */
     let spentUsd: number | null = 0
     let blocked: string | null = null
 
-    const assertRoom = () => {
+    const assertRoom = async () => {
         signal.throwIfAborted()
-        const worst = maxCostUsd === null ? null : worstStepUsd(pricer, estimateTokens(fixedCharacters + JSON.stringify(messages).length), variant)
-        const reason = blocked ?? limitReached(spent, settings.limits) ?? costBlock(maxCostUsd, spentUsd, worst)
+        const worst = maxCostUsd === null ? null : worstStepUsd(pricer, tokenCeiling(fixedText + JSON.stringify(messages)), variant)
+        const reason = blocked ?? limitReached(spent, settings.limits) ?? costBlock(maxCostUsd, spentUsd, worst) ?? (await extraUsageBlock("opex", provider))
+        signal.throwIfAborted()
         if (reason) throw new StopError("limit", reason)
     }
 
     const runStep = async (): Promise<{ text: string; more: boolean }> => {
-        assertRoom()
+        await assertRoom()
+        await input.beginCall()
         const startedAt = new Date()
         const result = streamText({
             model: prepared.model,
@@ -66,6 +80,8 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
             tools,
             stopWhen: isStepCount(1),
             abortSignal: signal,
+            // Cada tentativa pode ser cobrada: repetir sozinho furaria o teto.
+            maxRetries: 0,
             providerOptions: prepared.providerOptions,
             ...(prepared.reasoning ? { reasoning: prepared.reasoning } : {}),
             ...samplingOptions({ provider, variant, maxOutputTokens: MAX_OUTPUT_TOKENS }),
@@ -76,7 +92,7 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
         for await (const part of result.fullStream) {
             if (part.type === "text-delta") text += part.text ?? ""
             else if (part.type === "tool-call") called = true
-            else if (part.type === "error") failure = describeAiError(part.error, provider, model)
+            else if (part.type === "error") failure = providerFailure(part.error, provider, model)
             else if (part.type === "finish-step") {
                 const tokens = tokensFromUsage(part.usage)
                 const cost = prepared.takeStepCost(part.providerMetadata)
@@ -101,11 +117,13 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
                     listCost,
                 })
                 await input.onUsage({ inputTokens, outputTokens, cachedTokens: tokens.cacheRead ?? 0, reasoningTokens: tokens.reasoning ?? 0, totalTokens, reportedUsd: 0 })
-                // Na assinatura, cobrança além da cota nunca segue em silêncio.
+                await input.endCall()
+                // Segunda barreira: se a opção mudar no meio da análise, a cobrança encerra tudo, mesmo no passo final.
                 if (provider === "opencode-go" && cost?.billing && (cost.costUsd ?? 0) - (cost.billing.allowanceUsd ?? 0) > 0) blocked = "A cota da assinatura acabou e o provedor começou a cobrar à parte: a análise parou."
             }
         }
         signal.throwIfAborted()
+        if (blocked) throw new StopError("limit", blocked)
         if (failure) throw new StopError("engine", failure)
         messages.push(...((await result.responseMessages) as ModelMessage[]))
         return { text: text.trim(), more: called }
@@ -121,7 +139,7 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
                 }
             } catch (error) {
                 signal.throwIfAborted()
-                throw error instanceof StopError ? error : new StopError("engine", describeAiError(error, provider, model))
+                throw error instanceof StopError ? error : new StopError("engine", providerFailure(error, provider, model))
             }
         },
         close: async () => {

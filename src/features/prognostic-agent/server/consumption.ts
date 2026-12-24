@@ -10,6 +10,7 @@ import { accountsQuota, quotaOf, unknownQuota, type QuotaDto } from "../logic/qu
 import type { PrognosticSettings } from "../schemas"
 import type { EngineStatusDto } from "../types"
 import { loadPricer, pricingKnown } from "./costs"
+import { extraUsageBlock, isSubscription } from "./extra-usage"
 import { errorForLog } from "./log"
 
 /** Origem do consumo, cota e preço da escolha atual: o que o dono vê antes de disparar e o que bloqueia o disparo. */
@@ -38,23 +39,22 @@ async function safeQuota(read: () => Promise<QuotaDto>): Promise<QuotaDto> {
     }
 }
 
-const SUBSCRIPTIONS = ["opencode-go", "command-code"]
-
 export async function engineStatus(settings: PrognosticSettings): Promise<EngineStatusDto> {
     const { provider, model } = activeChoice(settings)
     const host = settings.engine === "opencode"
     const providerLabel = host ? (hostProviderOf(model) ?? ENGINE_LABELS.opencode) : provider && isAiProviderId(provider) ? getAiProvider(provider).name : "Provedor não escolhido"
-    const origin = host ? `Conta de ${providerLabel} no OpenCode do host` : provider && SUBSCRIPTIONS.includes(provider) ? `Assinatura ou chave de ${providerLabel}` : `Chave de API de ${providerLabel}`
+    const origin = host ? `Conta de ${providerLabel} no OpenCode do host` : isSubscription(provider) ? `Assinatura ou chave de ${providerLabel}` : `Chave de API de ${providerLabel}`
     const missing = missingChoice(settings)
     if (missing) {
         return { ok: false, reason: missing, providerLabel, modelLabel: model || "Modelo não escolhido", limits: settings.limits, consumption: { origin, quota: unknownQuota("Escolha o modelo para ver a cota."), pricing: { known: false, message: "Escolha o modelo para ver o preço." } } }
     }
-    const [quota, pricer] = await Promise.all([
-        safeQuota(() => (host ? hostQuota(hostProviderOf(model)) : provider && SUBSCRIPTIONS.includes(provider) ? subscriptionQuota(provider) : Promise.resolve(unknownQuota("Este provedor cobra por uso e não informa cota.")))),
+    const [quota, pricer, extraUsage] = await Promise.all([
+        safeQuota(() => (host ? hostQuota(hostProviderOf(model)) : provider && isSubscription(provider) ? subscriptionQuota(provider) : Promise.resolve(unknownQuota("Este provedor cobra por uso e não informa cota.")))),
         host || !provider ? null : loadPricer(provider, model),
+        extraUsageBlock(settings.engine, host ? hostProviderOf(model) : provider),
     ])
     const known = pricingKnown(pricer)
-    const reason = quota.state === "exhausted" ? `${quota.message} Escolha outro modelo ou espere a renovação.` : capUnsupported(settings.engine, settings.limits.maxCostUsd, known)
+    const reason = quota.state === "exhausted" ? `${quota.message} Escolha outro modelo ou espere a renovação.` : (extraUsage ?? capUnsupported(settings.engine, settings.limits.maxCostUsd, known))
     return {
         ok: reason === null,
         reason,
