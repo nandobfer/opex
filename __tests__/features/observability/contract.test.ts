@@ -634,6 +634,33 @@ describe('acesso', () => {
     expect(totals.gaps.map(({ message }) => message).join()).toContain('ficou de fora')
   })
 
+  it('a lacuna de gravação não revela horários de fora da concessão', async () => {
+    await seed()
+    const at = (minute: number) => NOW - HOUR + minute * MINUTE
+    const lost = (from: number, to: number) => db.losses.docs.push({ _id: `perda-${from}`, environment: 'production', from: new Date(from), to: new Date(to) })
+    const bearer = `Bearer ${(await issue({ from: iso(at(17)), to: iso(at(19)) })).token}`
+    const gaps = async () => {
+      const { body } = await mcp(bearer, call({ query: 'evidence', project: 'opex' }))
+      expect(body.result.isError).toBeFalsy()
+      const envelope = JSON.parse(body.result.content[0].text) as { gaps: { message: string }[] }
+      return envelope.gaps.map(({ message }) => message)
+    }
+    const restarted = (from: string, to: string) => `As ações do produto podem faltar nos números de 24/12, ${from} a 24/12, ${to}: o processo reiniciou sem confirmar a gravação.`
+    lost(at(15), at(20))
+    expect(await gaps()).toEqual([restarted('08:17', '08:19')])
+    // Só um dos lados passa da concessão.
+    db.losses.docs.length = 0
+    lost(at(15), at(18))
+    expect(await gaps()).toEqual([restarted('08:17', '08:18')])
+    db.losses.docs.length = 0
+    lost(at(18), at(20))
+    expect(await gaps()).toEqual([restarted('08:18', '08:19')])
+    // O último corte, anterior à concessão, também não aparece.
+    db.losses.docs.length = 0
+    confirmFlush(at(10))
+    expect(await gaps()).toEqual(['As ações do produto ainda não têm gravação confirmada neste período: podem faltar nos números.'])
+  })
+
   it('comparar um trecho sem hora cheia exige os dois lados dentro do acesso', async () => {
     await seed()
     const [from, to] = [NOW - 2 * HOUR, NOW - 2 * HOUR + 20 * MINUTE]

@@ -76,7 +76,10 @@ async function readSdk(environment: ObservabilityEnvironment, { from, to }: Read
     return { rows, confirmed }
 }
 
-/** Trechos em que as ações do produto podem faltar nos números: o que ainda não foi gravado e o que se perdeu num reinício. */
+/**
+ * Trechos em que as ações do produto podem faltar nos números: o que ainda não foi gravado e o que se perdeu num reinício.
+ * Trechos e mensagens ficam dentro do período: um horário de fora dele pode estar fora da concessão de quem consulta.
+ */
 export async function unsavedStretches(environment: ObservabilityEnvironment, window: ReadWindow, confirmed: number, beyondCut = false): Promise<{ stretches: ReadWindow[]; gaps: GapDto[] }> {
     const stretches = await lossesIn(environment, window.from, window.to)
     const gaps: GapDto[] = []
@@ -86,8 +89,9 @@ export async function unsavedStretches(environment: ObservabilityEnvironment, wi
         gaps.push({ kind: "coverage", message: `As ações do produto podem faltar nos números ${stretches.length === 1 ? when : `em ${stretches.length} trechos, o último ${when}`}: o processo reiniciou sem confirmar a gravação.` })
     }
     if (window.to > confirmed && (beyondCut || window.to - confirmed > SDK_DELAY_MS)) {
-        stretches.push({ from: confirmed, to: window.to })
-        const since = confirmed > 0 ? `só têm gravação confirmada até ${hourFormat.format(confirmed)}: o que veio depois pode faltar` : "ainda não têm gravação confirmada neste ambiente: podem faltar"
+        stretches.push({ from: Math.max(window.from, confirmed), to: window.to })
+        const never = `ainda não têm gravação confirmada neste ${confirmed > 0 ? "período" : "ambiente"}: podem faltar`
+        const since = confirmed > window.from ? `só têm gravação confirmada até ${hourFormat.format(confirmed)}: o que veio depois pode faltar` : never
         gaps.push({ kind: "coverage", message: `As ações do produto ${since} nos números.` })
     }
     return { stretches, gaps }
@@ -116,7 +120,7 @@ export async function readMeasurements(project: string, environment: Observabili
     if (sdk) {
         result.until.operation = Math.min(window.to, sdk.confirmed)
         const unsaved = await unsavedStretches(environment, window, sdk.confirmed, sdk.rows.some(({ beyondCut }) => beyondCut))
-        for (const { from, to } of unsaved.stretches) result.segments.push({ startAt: Math.max(window.from, from), endAt: Math.min(window.to, to), ratio: null, unsaved: "operation" })
+        for (const { from, to } of unsaved.stretches) result.segments.push({ startAt: from, endAt: to, ratio: null, unsaved: "operation" })
         result.gaps.push(...unsaved.gaps)
     }
     for (const item of sdk?.rows ?? []) (item.row.feature === PANEL_FEATURE ? result.panel : result.rows).push(item)

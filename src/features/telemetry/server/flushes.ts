@@ -18,13 +18,13 @@ export async function savedUntil(environment: TelemetryEnvironment): Promise<num
     return hour ? ((await last({ hour }, "lastAt"))?.lastAt.getTime() ?? 0) : 0
 }
 
-/** Trechos do período em que contadores podem ter se perdido com o fim de um processo, do mais antigo ao mais novo. */
+/** Trechos em que contadores podem ter se perdido com o fim de um processo, do mais antigo ao mais novo, só na parte dentro do período. */
 export async function lossesIn(environment: TelemetryEnvironment, from: number, to: number): Promise<{ from: number; to: number }[]> {
     const losses = await TelemetryLoss.find({ environment, from: { $lt: new Date(to) }, to: { $gt: new Date(from) } })
         .sort({ from: 1 })
         .maxTimeMS(TIMEOUT_MS)
         .lean<ITelemetryLoss[]>()
-    return losses.map((loss) => ({ from: loss.from.getTime(), to: loss.to.getTime() }))
+    return losses.map((loss) => ({ from: Math.max(from, loss.from.getTime()), to: Math.min(to, loss.to.getTime()) }))
 }
 
 let previous: number | null = null

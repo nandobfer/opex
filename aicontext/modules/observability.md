@@ -61,6 +61,8 @@ registro usa a última gravação conhecida.
 - **Reinício**: o trecho entre o último corte e o início do processo novo fica em `telemetry_losses`, porque contadores na memória
   podem ter se perdido. O corte volta a avançar, mas o trecho continua como lacuna, também em Evidências, e a cobertura das ações
   nele é parcial (ou desconhecida, sem medições). Todo deploy deixa um trecho desses, em geral curto.
+- **Horários das lacunas**: trechos e mensagens são recortados pelo período da consulta. Um corte ou um reinício anterior a ele não
+  mostra o próprio horário, que pode estar fora da concessão.
 - **Gravação parcial**: o agregado da hora não separa o que entrou depois do corte. O ponto que já soma algo assim vem com
   `beyondCut: true` e coleta parcial, mesmo com menos de 1 min de atraso, e a tela avisa em vez de abrir um intervalo que omitiria
   o que ele conta.
