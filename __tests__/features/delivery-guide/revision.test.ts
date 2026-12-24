@@ -155,7 +155,7 @@ describe('leitura presa à versão', () => {
 })
 
 describe('conferência do guia no código congelado', () => {
-  const item = (patch: Partial<RawGuideItem> = {}): RawGuideItem => ({ title: 'T', where: 'W', requirements: [], steps: ['S'], expected: 'E', controls: [], route: null, ...patch })
+  const item = (patch: Partial<RawGuideItem> = {}): RawGuideItem => ({ title: 'T', where: 'W', requirements: [], steps: ['S'], expected: 'E', controls: [], route: null, closeIcon: null, ...patch })
   const check = async (items: RawGuideItem[], plugin = false) => checkItems(client, { directory: root, tree: (await read()).tree, items, plugin })
   const paths = async (items: RawGuideItem[], plugin = false) => (await check(items, plugin)).map((entry) => entry.item.previewPath)
 
@@ -166,13 +166,43 @@ describe('conferência do guia no código congelado', () => {
     expect(bad).toMatchObject({ item: { previewPath: null }, unconfirmed: ['Botão inventado'] })
   })
 
-  it('o X de fechar só vale com um ícone de fechar no código, não com qualquer X', async () => {
-    const items = [item({ controls: ['X'], steps: ['Toque no X'] }), item({ controls: [], steps: ['Toque no ícone de fechar'] }), item({ controls: [], steps: ['Confira o eixo X'] })]
-    const closeIcons = async () => (await check(items)).map((entry) => [entry.closeIcon, entry.unconfirmed])
-    write('src/icone.tsx', 'export const Eixo = () => <X className="h-4" />\n')
-    expect(await closeIcons()).toEqual([[false, ['X']], [false, []], [false, []]])
-    write('src/folha.tsx', '<Dialog.Close>\n  <X className="h-4" />\n</Dialog.Close>\n')
-    expect(await closeIcons()).toEqual([[true, []], [true, []], [false, []]])
+  describe('X de fechar', () => {
+    const link = (file: string, component: string) => ({ file, component })
+    const mobileBar = link('src/mesa/MobileBar.tsx', 'MobileBar')
+    const actions = link('src/mesa/ActionSheet.tsx', 'ActionSheet')
+    const shared = link('src/components/ui/sheet.tsx', 'SheetContent')
+    const panel = 'src/chat/SessionsPanel.tsx'
+
+    beforeEach(() => {
+      write(shared.file, 'import { X } from "lucide-react"\nconst SheetContent = forwardRef(({ children }, ref) => (\n  <Primitive.Close className="absolute">\n    <X className="h-4" />\n    <span>Close</span>\n  </Primitive.Close>\n))\nconst SheetTitle = () => <h2 />\nexport { SheetContent, SheetTitle }\n')
+      write(actions.file, 'import { Sheet, SheetContent } from "@/components/ui/sheet"\n/** Folha com <SheetTitle>. */\nexport function ActionSheet({\n  children,\n}: Props) {\n  return <Sheet><SheetContent className="p-4">{children}</SheetContent></Sheet>\n}\n\nexport function ActionSheetSection() {\n  /* Fica dentro de <SheetContent>. */\n  return <section />\n}\n\nexport function ActionSheetItem() {\n  return <button />\n}\n')
+      write(mobileBar.file, 'import { ActionSheet } from "./ActionSheet"\nexport function MobileBar() {\n  return <ActionSheet />\n}\n')
+      write(panel, 'import { X } from "lucide-react"\nimport { SheetContent } from "@/outra/sheet"\nexport function SessionsPanel({ onClose }) {\n  return <button aria-label="Fechar sessões" onClick={onClose}><X /></button>\n}\n\nfunction SessionRow() {\n  return <form><button aria-label="Salvar título"><Check /></button></form>\n}\n\nfunction Search({ onClose }) {\n' + '  // busca\n'.repeat(40) + '  return <button aria-label="Limpar busca"><X /></button>\n}\n\nfunction Other() {\n  return <SheetContent />\n}\n\nfunction Filters() {\n  return <FilterChip />\n}\n\nfunction FilterChip() {\n  return <button aria-label="Fechar filtro"><X /></button>\n}\n')
+      write('src/mesa/ActionSheet.test.tsx', 'export function Fake() {\n  return <button aria-label="Fechar"><X /></button>\n}\n')
+    })
+
+    it.each([
+      ['a folha de ações, pelo componente compartilhado', [actions, shared], true],
+      ['a barra que abre a folha de ações', [mobileBar, actions, shared], true],
+      ['o componente que desenha o próprio X', [link(panel, 'SessionsPanel')], true],
+      ['a parte que usa outro componente do mesmo arquivo', [link(panel, 'Filters'), link(panel, 'FilterChip')], true],
+      ['a parte seguida, no arquivo, por outra que desenha o X', [link(panel, 'Filters')], false],
+      ['uma parte que importa a folha e não a usa', [link(actions.file, 'ActionSheetItem'), shared], false],
+      ['a linha em edição, com o X em outro componente do mesmo arquivo', [link(panel, 'SessionRow')], false],
+      ['a linha em edição ligada à folha que ela não usa', [link(panel, 'SessionRow'), shared], false],
+      ['só o componente compartilhado, sem a tela', [shared], false],
+      ['um X que limpa a busca, com onClose longe dele', [link(panel, 'Search')], false],
+      ['um componente de mesmo nome importado de outro lugar', [link(panel, 'Other'), shared], false],
+      ['uma parte que só cita a folha em comentário', [link(actions.file, 'ActionSheetSection'), shared], false],
+      ['um elo pulado', [mobileBar, shared], false],
+      ['um componente que não existe', [link(panel, 'Inventado')], false],
+      ['um arquivo que não existe', [link('src/nada.tsx', 'Nada')], false],
+      ['um arquivo de teste', [link('src/mesa/ActionSheet.test.tsx', 'Fake')], false],
+      ['nenhum caminho', null, false],
+    ])('confere %s', async (_case, closeIcon, expected) => {
+      const [entry] = await check([item({ controls: ['X'], steps: ['Toque no X'], closeIcon })])
+      expect(entry).toMatchObject({ closeIcon: expected, unconfirmed: expected ? [] : ['X'] })
+    })
   })
 
   it('não confirma rota de outra página, com parâmetro, inexistente ou de plugin', async () => {
@@ -326,7 +356,7 @@ describe('nome recusado ainda citado na correção', () => {
     ['Não pressione Escape para fechar painel; toque em “X”'],
     ['Para fechar painel, toque no ícone de fechar'],
     ['Para fechar painel, localize o X no canto e toque nele'],
-  ])('X de fechar encontrado no código serve de alternativa: %s', (step) => {
+  ])('X de fechar confirmado na tela serve de alternativa: %s', (step) => {
     expect(cited(step, 'Fechar painel', [], true)).toBe(false)
     expect(cited(step, 'Fechar painel', [], false)).toBe(true)
   })
@@ -338,7 +368,7 @@ describe('nome recusado ainda citado na correção', () => {
     ['Não pressione Escape para fechar painel; confira o X no canto'],
     ['Para fechar painel, confira o eixo X'],
     ['Toque no ícone de fechar painel'],
-  ])('X de fechar encontrado no código, mas sem mandar usá-lo: %s', (step) => {
+  ])('X de fechar confirmado na tela, mas sem mandar usá-lo: %s', (step) => {
     expect(cited(step, 'Fechar painel', [], true)).toBe(true)
   })
 
@@ -353,6 +383,11 @@ describe('nome recusado ainda citado na correção', () => {
     ['confira o nome sem pressa e depois pressione Escape', false],
   ])('negação e "então": %s', (order, expected) => {
     expect(cited(`Para fechar painel, ${order}; confira se o foco volta ao botão de abertura`, 'Fechar painel', [])).toBe(expected)
+  })
+
+  it('o X recusado por falta de prova vale quando a correção a traz', () => {
+    expect(cited('Toque no X', 'X', [], true)).toBe(false)
+    expect(cited('Toque no X', 'X', [], false)).toBe(true)
   })
 
   it('o controle confirmado pode vir no passo seguinte; sem nenhum, a finalidade remete ao nome recusado', () => {

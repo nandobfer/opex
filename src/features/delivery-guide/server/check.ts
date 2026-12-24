@@ -3,6 +3,7 @@ import { runHostCommandFull, type HostShellClient } from "@/features/sentinel-ag
 import { nextPageRoute, pathnameOf, safePreviewPath } from "../preview-link"
 import type { RawGuideItem } from "../schemas"
 import type { DeliveryGuideItem } from "../types"
+import { rendersCloseIcon } from "./close-icon"
 
 /** Conferência determinística do guia contra a árvore congelada (SOMENTE servidor). */
 
@@ -18,8 +19,7 @@ export function controlNeedle(control: string): string | null {
     return clean.length >= 2 ? clean : null
 }
 
-/** "X" é curto demais para procurar como nome: o que o prova é um ícone de fechar, com o X e "Close"/"Fechar" no mesmo arquivo. */
-const CLOSE_ICON_GREP = `-E --all-match -e ${shellQuote("<(X|XIcon|XMark|XMarkIcon|IconX|CloseIcon)([ />]|$)|&times;|×")} -e ${shellQuote("[Cc]lose|[Ff]echar")}`
+/** "X" é curto demais para procurar como nome: quem o prova é o caminho de componentes em `closeIcon` (`close-icon.ts`). */
 const CLOSE_ICON_NAME = /^["'“‘«]?[Xx×]["'”’»]?$/
 /** Como as instruções citam esse ícone: "no X", "em “X”", "no botão X", "no ícone de fechar". "Eixo X" não é ele. */
 const CLOSE_ICON = String.raw`(?:(?<=(?<!\p{L})(?:n?o|em|botão|ícone) ["'“‘«]?)[X×]|(?<=(?:botão|ícone) ["'“‘«]?)(?:de |para )?[Ff]echar)`
@@ -30,9 +30,7 @@ export function checkCommand(tree: string, items: readonly RawGuideItem[]): stri
         item.controls.forEach((control, position) => {
             const needle = controlNeedle(control)
             if (needle) lines.push(`if git grep -I -i -F -q -e ${shellQuote(needle)} ${tree} -- ${CODE_ONLY}; then echo "OK c ${index} ${position}"; fi`)
-            else if (CLOSE_ICON_NAME.test(control.trim())) lines.push(`if git grep -I -q ${CLOSE_ICON_GREP} ${tree} -- ${CODE_ONLY}; then echo "OK c ${index} ${position}"; fi`)
         })
-        if (new RegExp(CLOSE_ICON, "u").test(instructionsOf(item))) lines.push(`if git grep -I -q ${CLOSE_ICON_GREP} ${tree} -- ${CODE_ONLY}; then echo "OK x ${index}"; fi`)
         const path = safePreviewPath(item.route?.path)
         if (!item.route || !path) return
         const file = item.route.file
@@ -52,7 +50,7 @@ export function checkCommand(tree: string, items: readonly RawGuideItem[]): stri
 export interface CheckedItem {
     item: DeliveryGuideItem
     unconfirmed: string[]
-    /** As instruções citam o X de fechar e o código tem um. */
+    /** A tela do item desenha um X de fechar. */
     closeIcon: boolean
 }
 
@@ -172,6 +170,8 @@ export function rejectedStillCited(item: Pick<RawGuideItem, "where" | "requireme
     const text = instructionsOf(item)
     const confirmed = item.controls.filter((name) => !unconfirmed.includes(name)).flatMap((name) => controlNeedle(name)?.normalize("NFC") ?? [])
     return rejected.filter((name) => {
+        // O X recusado por falta de prova vale quando a correção a traz.
+        if (closeIcon && CLOSE_ICON_NAME.test(name.trim())) return false
         const label = (controlNeedle(name) ?? name.trim()).normalize("NFC")
         // Controle confirmado que contém o nome recusado ("Salvar alterações do pedido") não é citação dele.
         const longer = confirmed.filter((control) => control.length > label.length && wholeWord(label, "iu").test(control))
@@ -184,13 +184,24 @@ export function rejectedStillCited(item: Pick<RawGuideItem, "where" | "requireme
     })
 }
 
+async function readFiles(client: HostShellClient, input: { directory: string; tree: string; items: readonly RawGuideItem[] }, signal?: AbortSignal): Promise<Map<string, string>> {
+    const files = new Map<string, string>()
+    for (const file of new Set(input.items.flatMap((item) => item.closeIcon?.map((link) => link.file) ?? []))) {
+        const result = await runHostCommandFull(client, input.directory, `git show ${shellQuote(`${input.tree}:${file}`)}`, { maxBytes: 500_000, timeoutMs: 60_000, signal })
+        if (result.exitCode === 0) files.set(file, result.output)
+    }
+    return files
+}
+
 export async function checkItems(client: HostShellClient, input: { directory: string; tree: string; items: readonly RawGuideItem[]; plugin: boolean }, signal?: AbortSignal): Promise<CheckedItem[]> {
     const result = await runHostCommandFull(client, input.directory, checkCommand(input.tree, input.items), { maxBytes: 200_000, timeoutMs: 60_000, signal })
     if (result.exitCode !== 0 || !/^DONE\s*$/m.test(result.output)) throw new Error("Não foi possível conferir o guia no código da versão")
     const found = new Set(result.output.split("\n").map((line) => line.trim()))
+    const files = await readFiles(client, input, signal)
     return input.items.map((item, index) => {
-        const unconfirmed = item.controls.filter((_, position) => !found.has(`OK c ${index} ${position}`))
+        const closeIcon = item.closeIcon !== null && rendersCloseIcon(item.closeIcon, files)
+        const unconfirmed = item.controls.filter((control, position) => !found.has(`OK c ${index} ${position}`) && !(closeIcon && CLOSE_ICON_NAME.test(control.trim())))
         const routed = !input.plugin && !unconfirmed.length && found.has(`OK r ${index}`)
-        return { item: { title: item.title, where: item.where, requirements: item.requirements, steps: item.steps, expected: item.expected, previewPath: routed ? safePreviewPath(item.route?.path) : null }, unconfirmed, closeIcon: found.has(`OK x ${index}`) }
+        return { item: { title: item.title, where: item.where, requirements: item.requirements, steps: item.steps, expected: item.expected, previewPath: routed ? safePreviewPath(item.route?.path) : null }, unconfirmed, closeIcon }
     })
 }

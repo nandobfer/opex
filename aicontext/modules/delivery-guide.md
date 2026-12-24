@@ -89,7 +89,10 @@ apaga os guias).
   - Mesmo em texto corrido, a instrução precisa **dizer qual controle usar**. "Para X, ..." exige um controle confirmado (ou
     uma tecla que o passo mande acionar: "pressione Escape") na frase ou nos passos seguintes; "ao lado de Aplicar" só
     localiza e "sem usar Aplicar" descarta, então não servem. A tecla nunca é antecedente de pronome.
-    O X de fechar vale como controle quando o código tem um ícone de fechar (o X e "Close"/"Fechar" no mesmo arquivo).
+    O X de fechar só vale como controle com a prova de que **a tela citada** o desenha (`server/close-icon.ts`): o agente informa
+    em `closeIcon` o caminho de componentes, da tela até o que desenha o X, e o servidor confere cada elo (declaração, uso no
+    trecho do componente e import direto) e o "Close"/"Fechar" junto do ícone. X de outra tela, de outro componente do mesmo
+    arquivo ou só do componente compartilhado (`ui/`) não serve; import por barril ou `lazy` não é seguido e conta como sem prova.
     "Não pressione Escape para X" exige que o mesmo passo ou um seguinte mande usar outra tecla ou controle confirmado. "Selecione-o", "clique nele",
     "use esse botão" e "a opção correspondente" retomam o controle confirmado citado antes, no mesmo passo; sem ele, remetem
     ao nome recusado e contam. O lugar da ação ("neste campo") não muda nada.

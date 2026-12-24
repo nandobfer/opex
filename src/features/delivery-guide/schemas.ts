@@ -7,7 +7,7 @@ const line = (max: number) =>
         .transform((value) => value.replace(/\s+/g, " ").trim())
         .pipe(z.string().min(1, "não pode ficar vazio").max(max, `passa de ${max} caracteres`))
 
-/** Um item como o agente responde: `controls` e `route.file` servem só à conferência no servidor. */
+/** Um item como o agente responde: `controls`, `closeIcon` e `route.file` servem só à conferência no servidor. */
 export const rawGuideItemSchema = z.object({
     title: line(140),
     where: line(500),
@@ -19,6 +19,11 @@ export const rawGuideItemSchema = z.object({
         .object({ path: line(300), file: line(300) })
         .nullish()
         .transform((value) => value ?? null),
+    closeIcon: z
+        .array(z.object({ file: line(300), component: line(120) }))
+        .max(6)
+        .nullish()
+        .transform((value) => (value?.length ? value : null)),
 })
 export type RawGuideItem = z.infer<typeof rawGuideItemSchema>
 

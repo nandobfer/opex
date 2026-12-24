@@ -258,12 +258,14 @@ describe('conferência e correção', () => {
   })
 
   it.each([
-    ['fica quando o código tem o ícone de fechar', 'OK x 0\nDONE\n', { state: 'done', omitted: 0, items: [{ title: 'Painel' }] }],
-    ['sai quando o código não tem', 'DONE\n', { state: 'failed', items: [] }],
-  ])('mudança corrigida que manda tocar no X %s', async (_case, output, expected) => {
+    ['fica quando a tela citada desenha o ícone', [{ file: 'src/Painel.tsx', component: 'Painel' }], { state: 'done', omitted: 0, items: [{ title: 'Painel' }] }],
+    ['sai quando o X é de outro componente', [{ file: 'src/Painel.tsx', component: 'Linha' }], { state: 'failed', items: [] }],
+    ['sai quando não diz qual tela o desenha', undefined, { state: 'failed', items: [] }],
+  ])('mudança corrigida que manda tocar no X %s', async (_case, closeIcon, expected) => {
     const steps = ['Em vez de pressionar Escape para fechar painel, toque no X no canto superior direito']
-    mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Painel', ['Fechar painel'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Painel', []), steps }] })))
-    mocks.host.mockImplementation(async (_client: unknown, _directory: unknown, command: string) => ({ exitCode: 0, output: command.includes('OK x 0') ? output : 'DONE\n' }))
+    mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Painel', ['Fechar painel'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Painel', []), steps, closeIcon }] })))
+    const source = 'export function Painel() {\n  return <button aria-label="Fechar"><X /></button>\n}\nfunction Linha() {\n  return <form />\n}\n'
+    mocks.host.mockImplementation(async (_client: unknown, _directory: unknown, command: string) => ({ exitCode: 0, output: command.startsWith('git show') ? source : 'DONE\n' }))
     await ensureDeliveryGuide(id)
     expect(await getDeliveryGuide(id)).toMatchObject(expected)
   })

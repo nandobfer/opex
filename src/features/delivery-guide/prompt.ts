@@ -13,7 +13,8 @@ const FORMAT = `Responda só com um objeto JSON, neste formato:
       "steps": ["Passo curto para conferir"],
       "expected": "O que deve acontecer se estiver certo",
       "controls": ["Nome exato de cada botão, aba, menu ou campo citado"],
-      "route": { "path": "/caminho", "file": "arquivo que define esta rota" }
+      "route": { "path": "/caminho", "file": "arquivo que define esta rota" },
+      "closeIcon": [{ "file": "arquivo do componente", "component": "NomeDoComponente" }]
     }
   ]
 }`
@@ -39,7 +40,8 @@ Regras do guia:
 - Mudança sem efeito na tela (por exemplo, uma API ou uma rotina) entra só se houver um jeito prático de conferir, e o item explica qual é.
 - Se nada for perceptível no app, faça um único item dizendo isso e como conferir que o app continua funcionando.
 - "controls" traz só os nomes fixos escritos no código. Deixe de fora números e textos que mudam conforme os dados.
-- "route" é a tela onde a conferência começa, só se for um caminho fixo do app que abrir não altere nenhum dado. Use null se a rota tiver parâmetro (como um id), se você não achou o arquivo que a define ou se houver dúvida.`,
+- "route" é a tela onde a conferência começa, só se for um caminho fixo do app que abrir não altere nenhum dado. Use null se a rota tiver parâmetro (como um id), se você não achou o arquivo que a define ou se houver dúvida.
+- "closeIcon" é null, a não ser que o texto mande usar o X de fechar. Nesse caso, traz o caminho de componentes no código: primeiro o componente da parte da tela descrita, depois cada um que ele usa, até o que desenha o X. Sem esse caminho, o X não é confirmado.`,
         FORMAT,
         extra ? `Instruções do dono para este guia:\n${extra}` : "",
     ]
@@ -82,6 +84,6 @@ export function buildContentRepairPrompt(problems: { unconfirmed: { title: strin
         "A conferência do guia no código encontrou problemas:",
         ...problems.unconfirmed.map((item) => `- "${item.title}": não achei no código da árvore: ${item.names.map((name) => `"${name}"`).join(", ")}`),
         ...problems.technical.map((title) => `- "${title}": o texto cita arquivo ou commit`),
-        "Procure os nomes certos na árvore e devolva o guia completo de novo, com todos os itens, no mesmo formato JSON. Se um nome não existir, tire-o do texto e de \"controls\". Se ele for montado em tempo de execução, cite só a parte fixa, no texto e em \"controls\". O item que ainda mandar usar um dos nomes acima sai do guia, mesmo sem ele em \"controls\".",
+        "Procure os nomes certos na árvore e devolva o guia completo de novo, com todos os itens, no mesmo formato JSON. Se um nome não existir, tire-o do texto e de \"controls\". Se ele for montado em tempo de execução, cite só a parte fixa, no texto e em \"controls\". Se o texto mandar usar o X de fechar, preencha \"closeIcon\". O item que ainda mandar usar um dos nomes acima sai do guia, mesmo sem ele em \"controls\".",
     ].join("\n")
 }
