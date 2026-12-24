@@ -14,6 +14,7 @@ import {
     HOST_METRICS_JOB_ID,
     OPENCODE_ACCOUNTS_JOB_ID,
     MADDOX_AGENT_SESSIONS_CLEANUP_JOB_ID,
+    OBSERVABILITY_ROLLUP_JOB_ID,
     OPENCODE_QUOTA_JOB_ID,
     OPENCODE_SESSIONS_CLEANUP_JOB_ID,
     OPEX_AGENT_SESSIONS_CLEANUP_JOB_ID,
@@ -71,6 +72,7 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
         return `${result.done} gravada(s), ${result.failed} descartada(s), ${result.remaining} pendente(s)`
     },
     [EPICS_SYNC_JOB_ID]: async () => (await import("@/features/epics/server/sync")).runEpicsSync(),
+    [OBSERVABILITY_ROLLUP_JOB_ID]: async () => (await import("@/features/observability/server/consolidate")).runObservabilityRollup(),
     // Builder Machine (só faz algo com a integração ativa) — ver aicontext/modules/builder-machine.md.
     [BUILDER_MACHINE_CLEANUP_JOB_ID]: async () => (await import("@/features/local-docker/server/cleanup")).runBuilderMachineCleanup(),
     // Limpezas de sessões sem interação há X dias (`retentionDays` da rotina) — ver aicontext/modules/integrations.md.

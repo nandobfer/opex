@@ -104,7 +104,7 @@ describe('Umami do dono', () => {
     expect(track).not.toHaveBeenCalled()
   })
 
-  it.each(['https://outro.example/tarefas', `${origin}/cliente?t=privado`, `${origin}/login`, `${origin}/privado`])('ignora %s', (url) => {
+  it.each(['https://outro.example/tarefas', `${origin}/cliente?t=privado`, `${origin}/login`, `${origin}/privado`, `${origin}/observabilidade`, `${origin}/observabilidade/opex?detalhe=privado`])('ignora %s', (url) => {
     navigate(url)
     render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     expect(document.head.appendChild).not.toHaveBeenCalled()

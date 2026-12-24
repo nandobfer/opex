@@ -4,7 +4,8 @@ import { CartesianGrid, Line, LineChart as RechartsLineChart, XAxis, YAxis } fro
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { ChartDataTable } from "./ChartDataTable"
 import { useChartAnimation } from "./use-chart-animation"
-import type { ChartRow, ChartSeries, ChartTableSpec, TooltipFooter } from "./types"
+import { useRangeSelection } from "./use-range-selection"
+import type { ChartRow, ChartSeries, ChartTableSpec, RangeSelect, TooltipFooter } from "./types"
 
 /** Linhas de tendência sobre os buckets, com legenda, tooltip padronizado, tabela oculta e animação. */
 export function TrendLineChart({
@@ -19,6 +20,7 @@ export function TrendLineChart({
     xTickFormatter,
     footer,
     showLegend = true,
+    onSelectRange,
 }: {
     data: readonly ChartRow[]
     xKey: string
@@ -31,12 +33,14 @@ export function TrendLineChart({
     xTickFormatter?: (value: string) => string
     footer?: TooltipFooter
     showLegend?: boolean
+    onSelectRange?: RangeSelect
 }) {
     const animate = useChartAnimation()
+    const { handlers, area } = useRangeSelection(data, xKey, onSelectRange)
     return (
         <div className="relative">
             <ChartContainer config={config} role="img" aria-label={ariaLabel} className="aspect-auto w-full" style={{ height }}>
-                <RechartsLineChart data={[...data] as Record<string, unknown>[]} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                <RechartsLineChart data={[...data] as Record<string, unknown>[]} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} {...handlers}>
                     <CartesianGrid vertical={false} />
                     <XAxis dataKey={xKey} tickLine={false} axisLine={false} tickMargin={8} tickFormatter={xTickFormatter} />
                     <YAxis width={40} tickLine={false} axisLine={false} allowDecimals={false} />
@@ -47,6 +51,7 @@ export function TrendLineChart({
                     {series.map((item) => (
                         <Line key={item.key} type="monotone" dataKey={item.key} name={item.label} stroke={item.color} strokeWidth={2} dot={false} isAnimationActive={animate} />
                     ))}
+                    {area}
                 </RechartsLineChart>
             </ChartContainer>
             <ChartDataTable label={ariaLabel} columns={table.columns} rows={table.rows} />

@@ -25,6 +25,8 @@ export interface ApiErrorLogContext {
     error: unknown
     userId?: string
     requestId?: string
+    /** Referência da ocorrência na observabilidade. */
+    ref?: string
 }
 
 export const logApiError = (context: ApiErrorLogContext) => {
@@ -38,8 +40,14 @@ export const logApiError = (context: ApiErrorLogContext) => {
             method: context.method,
             userId: context.userId,
             requestId: context.requestId,
+            ref: context.ref,
             errorDetails,
         },
         "API error",
     )
+}
+
+/** Resposta lenta ou com falha tratada: a observabilidade guarda só a `ref`, e o contexto fica aqui. */
+export const logApiOccurrence = (context: { ref: string; route: string; method: string; status: number; durationMs: number }) => {
+    logger.warn(context, "API occurrence")
 }

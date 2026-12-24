@@ -32,7 +32,7 @@ vi.mock('@/features/tasks/hooks/useTaskBoard', async (original) => {
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined) }))
 vi.mock('@/lib/db/models/Telemetry', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
-  return { TelemetryRollup: memoryModel(), TelemetryRelease: memoryModel(), TelemetryCatalog: memoryModel(), TelemetryProject: memoryModel(), TelemetrySource: memoryModel() }
+  return { TelemetryRollup: memoryModel(), TelemetryFlush: memoryModel(), TelemetryLoss: memoryModel(), TelemetryRelease: memoryModel(), TelemetryCatalog: memoryModel(), TelemetryProject: memoryModel(), TelemetrySource: memoryModel() }
 })
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ prometheusUrl: 'http://prometheus:9090', umamiUrl: 'http://umami.local', umamiApiKey: 'chave' }) }))
 vi.mock('@nandobfer/integracoes/server', () => ({ persistence: async () => ({ configs: { list: async () => [] } }) }))

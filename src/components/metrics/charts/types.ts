@@ -7,6 +7,9 @@ export type ChartRow = object
 /** Rodapé de contexto do tooltip (%, origem, o que fazer). */
 export type TooltipFooter = NonNullable<ComponentProps<typeof ChartTooltipContent>["footer"]>
 
+/** Primeiro e último ponto escolhidos no gráfico (índices em `data`). */
+export type RangeSelect = (first: number, last: number) => void
+
 export interface ChartSeries {
     key: string
     label: string

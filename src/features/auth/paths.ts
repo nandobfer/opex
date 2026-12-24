@@ -14,6 +14,8 @@
  *   segredo derivado da chave das integrações e com o agente resolvido pela sessão do OpenCode;
  * - o **MCP "Mesa do Opex"** (`/api/agentic/mcp`, exato, OPE-178), somente leitura, autenticado pelo
  *   segredo derivado da chave das integrações e com a mesa resolvida pela sessão do OpenCode;
+ * - o **MCP da observabilidade** (`/api/observability/mcp`, exato, OPE-276), somente leitura, autenticado pelo segredo de uma
+ *   concessão temporária, que também fixa projetos, ambientes e período;
  * - a **documentação OpenAPI da API interna** (`/api/openapi.json` e `/api/docs`): expõem só o
  *   contrato, nenhum dado;
  * - o **webhook do Engramind** (`/api/engramind/webhook`, exato), autenticado só pela assinatura
@@ -56,6 +58,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
     "/api/evolution/webhook",
     // MCP "Mesa do Opex" (OPE-178): segredo derivado + escopo pela sessão do OpenCode (ver `features/agentic/server/workbench-mcp`).
     "/api/agentic/mcp",
+    // MCP da observabilidade (OPE-276): segredo de uma concessão temporária (ver `features/observability/server/mcp.ts`).
+    "/api/observability/mcp",
     // Telemetria (OPE-275): a rota confere a sessão do dono e conta a recusa (ver `src/app/api/telemetry/route.ts`).
     "/api/telemetry",
     // PWA (OPE-196): manifest, service worker e página offline (ver `src/features/pwa/constants.ts`).

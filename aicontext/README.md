@@ -67,6 +67,7 @@ horas, com um módulo de **Integrações** para guardar credenciais e configurar
 | `modules/opencode-quota.md` | Quota do OpenCode | Painel no item "Servidor e quota" da barra lateral (único lugar desde a OPE-228) com a quota do plugin `opencode-quota` (RPC `slkiser.opencode-quota` no `opencode serve`, sem TUI), visão compacta, recolher por provedor, rotina de 1 min e tempo real; e a assinatura OpenCode Go lida do Console (% do mês, janelas, previsão e gráfico) na aba Consumo do Go |
 | `modules/host-metrics.md` | Recursos do servidor | CPU, RAM, swap e disco da máquina do OpenCode (RPC `opencode-htop.stats` com fallback pelo shell) no painel "Servidor e quota" da barra lateral do dono, com bolinhas de status, rotina em segundos e tempo real |
 | `modules/telemetry.md` | Telemetria | Uso, erros e tempo das operações com o SDK `@nandobfer/integracoes/telemetria` (piloto: lista de Tarefas): lotes do navegador, resumos por hora no MongoDB, Prometheus, Umami, versão publicada e a tela `/integracoes/telemetria` (diagnóstico e cobertura dos projetos) |
+| `modules/observability.md` | Observabilidade dos projetos | Uso, erros e tempo por versão, tarefa e épico: consolidação por hora do Prometheus, versões e entregas, vínculos confirmados pelo dono, comparação com amostra e cobertura, ocorrências, contrato de leitura dos agentes e MCP com concessão temporária |
 | `modules/maddox-agent.md` | Agente Maddox | Agente de chat sobre o OpenCode (mesmo item e popover do Agente Opex, troca no cabeçalho, Ctrl+Shift+M), ferramentas nativas do OpenCode + ferramentas do Opex pelo servidor MCP do Opex, modelo por sessão, cor, memórias próprias, aba em `/integracoes/ia` e ativação por cliente |
 | `modules/opex-agent.md` | Agente Opex | Assistente por chat (item da barra lateral, Ctrl+Shift+O) com ferramentas que chamam os serviços reais, confirmação de ações destrutivas, arquivos no chat via S3 assinado, sessões, streaming NDJSON e aba de configuração em `/integracoes/ia` |
 | `modules/adversarial-agent.md` | Agente Adversário | Revisão da implementação da mesa com contexto limpo (OpenCode só leitura) antes da prévia ou do PR: criticidade em 5 níveis, correção automática ou com confirmação, rodadas, contexto configurável, memórias e histórico (aba `agente-adversario` de `/integracoes/ia`); páginas `/agente-adversario` (rodadas com filtros + Memórias) e `/agente-mentor` (execuções do Mentor com filtros) |
@@ -98,6 +99,7 @@ Novos módulos ganham um arquivo aqui quando forem implementados, conforme o flu
 | Issues do GitHub viram tarefas | `modules/github.md` |
 | Épicos, dependências e tarefas bloqueadas | `modules/epics.md` |
 | Medir uma operação nova (telemetria) | `modules/telemetry.md` |
+| Observabilidade: números, versões, vínculos e leitura pelos agentes | `modules/observability.md` |
 | Murais dos agentes rotineiros (entidade, ferramentas, isolamento, ponte) | `modules/murals.md` |
 | Plugins (kernel, versões, slots, tarefa do tipo Plugin) | `modules/plugins.md` + `modules/agentic-dev.md`, "Mesa Plugin" |
 | Trazer recursos do My Tasks (o que falta e o que já existe) | `my-tasks-port-ope-80.md` |

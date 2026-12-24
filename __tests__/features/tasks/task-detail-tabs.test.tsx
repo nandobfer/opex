@@ -56,6 +56,16 @@ describe('TaskDetailTabs', () => {
     expect(screen.getByTestId('markdown').textContent).toBe('Corpo')
   })
 
+  it('aba extra só existe quando a página do dono a passa; o portal usa as mesmas abas sem ela', () => {
+    const props = { task: task(), onValueChange: vi.fn() }
+    const extraTabs = [{ id: 'observability' as const, label: 'Observabilidade', content: <p>Conteúdo extra</p> }]
+    const { rerender } = render(<TaskDetailTabs {...props} value="observability" extraTabs={extraTabs} />)
+    expect(screen.getByRole('tab', { name: 'Observabilidade' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByText('Conteúdo extra')).toBeTruthy()
+    rerender(<TaskDetailTabs {...props} value="description" />)
+    expect(screen.queryByRole('tab', { name: 'Observabilidade' })).toBeNull()
+  })
+
   it('mostra o contador de anexos na aba', () => {
     render(<Harness task={task({ description: 'Corpo', attachmentsCount: 3 })} />)
     const tab = screen.getByRole('tab', { name: /Anexos/ })
