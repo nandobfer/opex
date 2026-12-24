@@ -26,6 +26,9 @@ const RUN_BUDGET_MS = 4 * 60_000
 /** Uma hora com deploy pode ter sido fechada antes de a versão ser registrada: as últimas são refeitas. */
 const REDO_HOURS = 2
 
+/** Sem `throwOnValidationError`, o Mongoose descarta calado o que não passa no schema, e a rotina seguiria como se tivesse gravado. */
+const WRITE_OPTIONS = { ordered: false, throwOnValidationError: true } as const
+
 const floorHour = (at: number) => Math.floor(at / HOUR_MS) * HOUR_MS
 const ceilHour = (at: number) => Math.ceil(at / HOUR_MS) * HOUR_MS
 const stateId = (project: string) => `${project}|production`
@@ -48,10 +51,13 @@ async function saveHours(project: string, collected: readonly CollectedSegment[]
     await ObservabilityHour.bulkWrite(
         hours.map((hour) => {
             const own = segments.filter(({ startAt }) => floorHour(startAt) === hour)
+            const _id = `${project}|production|${new Date(hour).toISOString()}`
             return {
                 replaceOne: {
-                    filter: { _id: `${project}|production|${new Date(hour).toISOString()}` },
+                    filter: { _id },
                     replacement: {
+                        // O Mongoose valida o documento sem olhar o filtro: sem o `_id` aqui, a hora seria recusada.
+                        _id,
                         project,
                         environment: "production" as const,
                         hour: new Date(hour),
@@ -64,7 +70,7 @@ async function saveHours(project: string, collected: readonly CollectedSegment[]
                 },
             }
         }),
-        { ordered: false },
+        WRITE_OPTIONS,
     )
 }
 
@@ -85,7 +91,7 @@ async function saveOperations(project: string, environment: ObservabilityEnviron
                 upsert: true,
             },
         })),
-        { ordered: false },
+        WRITE_OPTIONS,
     )
 }
 
@@ -122,7 +128,7 @@ async function consolidateProject(reader: PrometheusReader, project: string, old
         const seen = new Map<string, SeenOperation>()
         for (const { startAt, endAt, releaseId, rows } of segments) for (const { operation } of rows) seen.set(operation, { first: startAt, releaseId, ...seen.get(operation), last: endAt })
         await saveOperations(project, "production", seen)
-        // `$max`: outra instância pode ter ido mais longe.
+        // Só depois das gravações: daqui em diante a leitura não busca mais estas horas no Prometheus. `$max`: outra instância pode ter ido mais longe.
         await ObservabilityState.updateOne({ _id: stateId(project) }, { $max: { consolidatedUntil: new Date(end) } }, { upsert: true })
         saved += Math.round((end - cursor) / HOUR_MS)
         cursor = end

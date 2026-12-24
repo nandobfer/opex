@@ -6,7 +6,6 @@ import { ChartCard } from "@/components/metrics/charts/ChartCard"
 import { TrendLineChart } from "@/components/metrics/charts/TrendLineChart"
 import { SEMANTIC_COLORS } from "@/components/metrics/charts/palette"
 import { Skeleton } from "@/components/ui/skeleton"
-import { HOUR_MS } from "../constants"
 import { formatCount, formatMs, formatPoint, formatRate } from "../format"
 import { COVERAGE_LABELS } from "../logic/coverage"
 import type { CoverageState, SeriesPointDto } from "../types"
@@ -53,9 +52,8 @@ export function SeriesCharts({ points, resolution, until, onRange }: SeriesChart
     )
     const select = (first: number, last: number) => {
         if (!points[first] || !points[last]) return
-        // O último ponto vai até o fim da hora: parado em "agora", ele ficaria sem nenhuma hora cheia.
-        const end = points[last + 1]?.at ?? new Date(Math.ceil(Date.parse(until) / HOUR_MS) * HOUR_MS).toISOString()
-        onRange(points[first].at, end)
+        // O último ponto termina onde a leitura parou: um fim adiante traria o que ainda não estava no gráfico.
+        onRange(points[first].at, points[last + 1]?.at ?? until)
     }
     const missing = rows.filter(({ count }) => count === null).length
     const footnote = (payload: readonly { payload?: unknown }[]) => {

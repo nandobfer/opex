@@ -14,6 +14,7 @@ import type { CompareDto, CompareSideDto } from "../types"
 import { ComparisonTable, VerdictBadge } from "./ComparisonTable"
 import { FieldPicker } from "./FieldPicker"
 import { activeLayer, LayerTabs } from "./LayerTabs"
+import { NoFullHour, lacksFullHour } from "./NoFullHour"
 import { ReadView } from "./ReadView"
 import type { ProjectTabProps } from "./tab"
 
@@ -101,7 +102,8 @@ export function CompareTab({ filters, view, onView, options, onOpen }: ProjectTa
                         </CadastroTableCard>
                     }
                 >
-                    {({ a, b, totals, items }) => {
+                    {({ a, b, totals, items }, envelope) => {
+                        if (lacksFullHour(envelope)) return <NoFullHour />
                         const total = activeLayer(totals, view.camada)
                         const rows = items.filter(({ layer }) => layer === total?.layer)
                         return (

@@ -40,6 +40,11 @@ export const MIN_SAMPLE_P95 = 100
 export const MIN_SAMPLE_COMPARE = 30
 export const MAX_VOLUME_RATIO = 5
 export const MIN_COVERAGE = 0.9
+/**
+ * Quanto um trecho pode ficar sem coleta e ainda comprovar a falta de uso: uma coleta isolada que falha, ou o minuto que ainda
+ * não fechou. O contador é acumulado, então a coleta seguinte traz o aumento.
+ */
+export const BLIND_TOLERANCE_MS = 2 * 60_000
 
 export const OBSERVABILITY_TIMEZONE = "America/Sao_Paulo"
 

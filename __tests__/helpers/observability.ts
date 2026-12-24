@@ -1,5 +1,6 @@
+import type { Model } from 'mongoose'
 import type { PrometheusReader, PrometheusSample } from '@nandobfer/integracoes/telemetria/integration/server'
-import { memoryModel } from './memory-model'
+import { memoryModel, type MemoryModel } from './memory-model'
 
 /** Banco, Prometheus, Umami e GitHub simulados dos testes da observabilidade (OPE-276). */
 
@@ -51,6 +52,16 @@ export const observabilityModels = () => ({
   ObservabilityGrant: db.grants,
 })
 
+/**
+ * O lote passa pelo `bulkWrite` real do Mongoose, com o schema e as opções de verdade, e só o driver é trocado: um documento
+ * que o schema recusa também não é gravado aqui.
+ */
+export function throughMongoose<T>(real: Model<T>, memory: MemoryModel): void {
+  const write = memory.bulkWrite
+  Object.assign(real.collection, { bulkWrite: write })
+  memory.bulkWrite = ((...args: Parameters<Model<T>['bulkWrite']>) => real.bulkWrite(...args)) as unknown as typeof write
+}
+
 interface CounterEvent {
   project: string
   at: number
@@ -71,13 +82,15 @@ class FakePrometheus {
   down: { from: number; to: number }[] = []
   /** Métricas que o alvo deixou de expor, mesmo respondendo. */
   absent: string[] = []
+  /** O mesmo, só num período. */
+  absentIn: { metric: string; from: number; to: number }[] = []
   oldest: number | null = null
   failure: Error | null = null
   targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null as string | null }]
   windows: { metric: string; startAt: number; endAt: number }[] = []
 
   reset(): void {
-    Object.assign(this, { events: [], down: [], absent: [], oldest: null, failure: null, windows: [] })
+    Object.assign(this, { events: [], down: [], absent: [], absentIn: [], oldest: null, failure: null, windows: [] })
     this.targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null }]
   }
 
@@ -111,7 +124,7 @@ class FakePrometheus {
           this.windows.push({ metric, startAt: windows.startAt, endAt: windows.endAt })
           return this.ends(windows).flatMap(({ from, to }) => {
             const found = new Map<string, PrometheusSample>()
-            if (this.absent.includes(metric) || this.down.some((item) => item.from <= from && item.to >= to)) return []
+            if (this.absent.includes(metric) || this.absentIn.some((item) => item.metric === metric && item.from < to && item.to > from) || this.down.some((item) => item.from <= from && item.to >= to)) return []
             for (const event of this.events) {
               if (event.project !== scope.project || event.metric !== metric) continue
               const labels = Object.fromEntries(by.map((label) => [label, event.labels[label] ?? '']))

@@ -12,7 +12,7 @@ import { groupByOperation, operationDto, statsOf } from "../logic/merge"
 import { errorTypeLabel, PROJECT_METRICS, type MetricLayer } from "../project-metrics"
 import type { ObservabilityReadInput } from "../schemas"
 import type { CompareDto, CompareSideDto, CoverageDto, EvidenceDto, GapDto, ObservabilityData, ObservabilityEnvelope, OperationRow, OverviewDto, SeriesDto } from "../types"
-import { filterAssociations, listAssociations } from "./associations"
+import { listAssociations } from "./associations"
 import { readBehavior } from "./behavior"
 import { describeOperation, readMeasurements, type Measurements, type TimedRow } from "./history"
 import { discoveryEnvironment, listProjects } from "./projects"
@@ -175,10 +175,10 @@ function releaseSide({ history, window }: ReadContext, releaseId: string, rows: 
     if (spans.length === 0) throw new DomainError(400, "Uma das versões não esteve no ar no período escolhido", "RELEASE_OUT_OF_RANGE")
     const own = rowsOf(rows.filter((item) => item.releaseId === releaseId))
     const length = spans.reduce((sum, { from, to }) => sum + to - from, 0)
-    const parts = spans.map(({ from, to }) => ({ share: (to - from) / length, ratio: coverageOf(measurements.segments, from, to, 0).ratio }))
+    const parts = spans.map(({ from, to }) => ({ share: (to - from) / length, ...coverageOf(measurements.segments, from, to, 0) }))
     const ratio = parts.some((part) => part.ratio === null) ? null : parts.reduce((sum, part) => sum + part.share * (part.ratio ?? 0), 0)
     return {
-        dto: { label: history.label(releaseId) ?? releaseId, from: new Date(spans[0].from).toISOString(), to: new Date(spans[spans.length - 1].to).toISOString(), releaseId, coverage: { state: stateOf(ratio, total(own)), ratio } },
+        dto: { label: history.label(releaseId) ?? releaseId, from: new Date(spans[0].from).toISOString(), to: new Date(spans[spans.length - 1].to).toISOString(), releaseId, coverage: { state: stateOf(ratio, total(own), { proven: parts.every(({ state }) => state === "unused") }), ratio } },
         rows: own,
     }
 }
@@ -259,14 +259,13 @@ async function evidence(context: ReadContext): Promise<ReadResult<EvidenceDto>> 
 
 async function associations(context: ReadContext): Promise<ReadResult<ObservabilityData["associations"]>> {
     const { project, environment, window, history, input } = context
-    const { items, measured: found, linked } = await listAssociations(project, environment, history)
-    const filtered = await filterAssociations(items, input)
-    const changes = history.changes(window.from, window.to)
     const page = input.page ?? 1
+    const { items, total: count, operations: found, linked } = await listAssociations(project, environment, history, input, { skip: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE })
+    const changes = history.changes(window.from, window.to)
     const gaps = deliveryGaps(changes)
     if (changes.length > PAGE_SIZE) gaps.push({ kind: "limit", message: `Mostrando as ${PAGE_SIZE} trocas de versão mais recentes de ${changes.length}. Escolha um período menor para ver as demais.` })
     return {
-        data: { items: filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), total: filtered.length, page, pageSize: PAGE_SIZE, changes: changes.slice(0, PAGE_SIZE), operations: found.length, linked },
+        data: { items, total: count, page, pageSize: PAGE_SIZE, changes: changes.slice(0, PAGE_SIZE), operations: found, linked },
         rows: [],
         coverage: { state: "unknown", ratio: null },
         approximate: false,
@@ -275,8 +274,25 @@ async function associations(context: ReadContext): Promise<ReadResult<Observabil
     }
 }
 
+const HOURLY = ["overview", "series", "operations", "compare"] as const
+type HourlyQuery = (typeof HOURLY)[number]
 /** Consultas somadas por hora. As demais leem registros com horário exato. */
-const HOURLY: readonly ObservabilityQuery[] = ["overview", "series", "operations", "compare"]
+const isHourly = (query: ObservabilityQuery): query is HourlyQuery => (HOURLY as readonly ObservabilityQuery[]).includes(query)
+
+/** Resposta de um período sem nenhuma hora cheia: o que não depende dos totais, e nenhum número no lugar deles. */
+function withoutHours(query: HourlyQuery, { input, window, history }: ReadContext): ReadResult<unknown> {
+    const coverage: CoverageDto = { state: "unknown", ratio: null }
+    const side = (label: string, { from, to }: ReadWindow, releaseId: string | null = null): CompareSideDto => ({ label, from: new Date(from).toISOString(), to: new Date(to).toISOString(), releaseId, coverage })
+    const release = (id = "") => side(history.label(id) ?? id, window, id)
+    const [a, b] = input.compareBy === "release" ? [release(input.a), release(input.b)] : [side("Período anterior", previousWindow(window)), side("Período escolhido", window)]
+    const data = {
+        overview: { totals: [], worsened: [], changes: history.changes(window.from, window.to), behavior: null, release: history.current },
+        series: { layers: [] },
+        operations: { items: [], total: 0 },
+        compare: { a, b, totals: [], items: [] },
+    } satisfies { [Q in HourlyQuery]: ObservabilityData[Q] }
+    return { data: data[query], rows: [], coverage, approximate: false, sources: [mongodb], gaps: [] }
+}
 
 const READERS = { overview, series, operations, compare, evidence, associations } satisfies { [Q in Exclude<ObservabilityQuery, "projects">]: (context: ReadContext) => Promise<ReadResult<ObservabilityData[Q]>> }
 
@@ -324,9 +340,11 @@ async function read(input: ObservabilityReadInput, scope: ObservabilityScope, no
     assertProject(scope, project, environment)
     if (!TELEMETRY_PROJECTS.some(({ id }) => id === project)) throw new DomainError(404, "Projeto sem métricas mapeadas no Opex", "UNKNOWN_PROJECT")
     const exact = resolveWindow(input, scope, now)
-    const { window, gaps: left } = HOURLY.includes(input.query) ? hourlyWindow(exact, scope, now) : { window: exact, gaps: [] }
+    const { window: hours, gaps: left } = isHourly(input.query) ? hourlyWindow(exact, now) : { window: exact, gaps: [] }
+    const window = hours ?? exact
     const history = await ReleaseHistory.load(project, environment, now, scopeRange(scope, now))
-    const result: ReadResult<unknown> = await READERS[input.query]({ input, scope, project, environment, window, now, history })
+    const context: ReadContext = { input, scope, project, environment, window, now, history }
+    const result: ReadResult<unknown> = hours === null && isHourly(input.query) ? withoutHours(input.query, context) : await READERS[input.query](context)
     const gaps = [...left, ...result.gaps]
     if (environment !== "production" && project !== "opex") gaps.push({ kind: "unsupported", message: "Só a produção deste projeto é medida." })
     return {

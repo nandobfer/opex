@@ -134,6 +134,7 @@ function query<T>(result: () => T) {
     let sorter: ((list: Doc[]) => Doc[]) | null = null
     let max: number | null = null
     let offset = 0
+    let slices: [string, number][] = []
     const resolve = () => {
         const value = result() as unknown
         if (!Array.isArray(value)) return value as T
@@ -141,22 +142,28 @@ function query<T>(result: () => T) {
         if (sorter) list = sorter(list)
         if (offset > 0) list = list.slice(offset)
         if (max !== null) list = list.slice(0, max)
-        return list.map((doc) => ({ ...doc })) as T
+        return list.map((doc) => ({ ...doc, ...Object.fromEntries(slices.map(([field, size]) => [field, ((doc[field] as unknown[]) ?? []).slice(size)])) })) as T
     }
     const chain = {
         sort: (spec: Record<string, 1 | -1>) => {
-            const [[field, dir]] = Object.entries(spec)
+            const norm = (v: unknown) => (v instanceof Date ? v.getTime() : v)
             sorter = (list) =>
                 list.sort((a, b) => {
-                    const norm = (v: unknown) => (v instanceof Date ? v.getTime() : v)
-                    const av = norm(getPath(a, field!))
-                    const bv = norm(getPath(b, field!))
-                    if (av === bv) return 0
-                    return (av as number) > (bv as number) ? dir! : -dir!
+                    // O campo seguinte desempata o anterior.
+                    for (const [field, dir] of Object.entries(spec)) {
+                        const av = norm(getPath(a, field))
+                        const bv = norm(getPath(b, field))
+                        if (av !== bv) return (av as number) > (bv as number) ? dir : -dir
+                    }
+                    return 0
                 })
             return chain
         },
-        select: () => chain,
+        // A projeção devolve o documento inteiro; só o `$slice` negativo (últimos itens de um array) é aplicado.
+        select: (spec?: unknown) => {
+            if (spec && typeof spec === "object") slices = Object.entries(spec as Record<string, { $slice?: number } | number>).flatMap(([field, rule]) => (typeof rule === "object" && typeof rule.$slice === "number" ? [[field, rule.$slice] as [string, number]] : []))
+            return chain
+        },
         maxTimeMS: () => chain,
         limit: (n: number) => {
             max = n

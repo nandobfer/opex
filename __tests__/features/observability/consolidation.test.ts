@@ -130,6 +130,39 @@ describe('consolidação', () => {
     expect((await read()).coverage.state).toBe('unused')
   })
 
+  it('a métrica sumir numa hora só já impede afirmar que não houve uso', async () => {
+    addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+    prometheus.request(NOW - 40 * HOUR)
+    prometheus.absentIn = [{ metric: 'opex_api_requests_total', from: NOW - 8 * HOUR, to: NOW - 7 * HOUR }]
+    await runObservabilityRollup(at(NOW))
+    const { coverage, gaps } = await runObservabilityRead({ query: 'operations', project: 'opex', period: '24h' }, { kind: 'owner' }, NOW)
+    expect(coverage.ratio).toBeGreaterThan(0.9)
+    expect(coverage.state).toBe('partial')
+    expect(gaps.map(({ message }) => message).join()).toContain('sem opex_api_requests_total')
+  })
+
+  it('a hora gravada passa no schema real; recusada, a rotina falha sem avançar', async () => {
+    addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+    prometheus.request(NOW - 3 * HOUR, { times: 8 })
+    const write = db.hours.bulkWrite
+    db.hours.bulkWrite = ((operations: Parameters<typeof write>[0], ...rest: []) => {
+      for (const { replaceOne } of operations) if (Number(replaceOne!.replacement.hour) === NOW - 3 * HOUR) delete replaceOne!.replacement._id
+      return write(operations, ...rest)
+    }) as typeof write
+    try {
+      await runObservabilityRollup(at(NOW)).catch(() => undefined)
+    } finally {
+      db.hours.bulkWrite = write
+    }
+    // O lote anterior vale; o recusado não avança, e a leitura continua buscando estas horas no Prometheus.
+    expect(Number(state().consolidatedUntil)).toBeLessThanOrEqual(NOW - 3 * HOUR)
+    expect((await apiTotal()).count).toBe(8)
+    await runObservabilityRollup(at(NOW))
+    expect(state().consolidatedUntil).toEqual(at(NOW - HOUR))
+    expect(segmentsOf(NOW - 3 * HOUR)[0]!.rows[0]!.count).toBe(8)
+    expect((await apiTotal()).count).toBe(8)
+  })
+
   it('hora sem coleta guarda cobertura zero e um Prometheus recriado não apaga o que já foi gravado', async () => {
     addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
     prometheus.request(NOW - 90 * MINUTE, { times: 6 })

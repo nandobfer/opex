@@ -95,7 +95,7 @@ export async function readMeasurements(project: string, environment: Observabili
     const segments = [...stored, ...(live?.segments ?? [])].filter(({ startAt, endAt }) => startAt >= window.from && endAt <= window.to)
     const missing = new Set<string>()
     for (const { startAt, endAt, releaseId, coverage, missing: absent, rows } of segments) {
-        result.segments.push({ startAt, endAt, ratio: coverage })
+        result.segments.push({ startAt, endAt, ratio: coverage, missing: absent.length > 0 })
         for (const metric of absent) missing.add(metric)
         for (const row of rows) result.rows.push({ at: startAt, releaseId, row: hydrate(project, row) })
         if (rows.length > 0) result.approximate = true

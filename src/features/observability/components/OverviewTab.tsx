@@ -9,6 +9,7 @@ import { ReadView } from "./ReadView"
 import { BehaviorCard } from "./BehaviorCard"
 import { ComparisonTable } from "./ComparisonTable"
 import { activeLayer, LayerTabs } from "./LayerTabs"
+import { NoFullHour, lacksFullHour } from "./NoFullHour"
 import { PanelHealth } from "./PanelHealth"
 import { ReleaseChanges } from "./ReleaseChanges"
 import { SeriesCharts, SeriesChartsSkeleton } from "./SeriesCharts"
@@ -29,7 +30,7 @@ export function OverviewTab({ project, filters, view, onView, onOpen, onRange }:
     const series = useObservabilityRead("series", filters)
     return (
         <ReadView query={overview} skeleton={<OverviewSkeleton />}>
-            {({ totals, worsened, changes, behavior }) => {
+            {({ totals, worsened, changes, behavior }, envelope) => {
                 const shown = activeLayer(totals, view.camada)
                 const points = series.data?.data.layers.find(({ layer }) => layer === shown?.layer)?.points
                 return (
@@ -40,6 +41,8 @@ export function OverviewTab({ project, filters, view, onView, onOpen, onRange }:
                                 <StatsKpis stats={shown.current} previous={shown.previous} />
                                 {points && series.data ? <SeriesCharts points={points} resolution={series.data.window.resolution} until={series.data.window.to} onRange={onRange} /> : !series.isError && <SeriesChartsSkeleton />}
                             </>
+                        ) : lacksFullHour(envelope) ? (
+                            <NoFullHour />
                         ) : (
                             <EmptyState icon={ChartNoAxesColumn} title="Nenhuma operação medida" description="Este projeto não expõe métricas de operações." />
                         )}

@@ -43,6 +43,8 @@ Prometheus sem mapa aparece na lista de projetos, sem página.
   juntos, quem lê durante a gravação vê a divisão antiga ou a nova, nunca as duas.
 - `coverage` é a fração de coletas recebidas, descontadas as métricas esperadas que não apareceram (`missing`). Contador exposto
   e parado volta com aumento zero, e isso comprova a falta de uso; sem série nenhuma, é falta de coleta.
+- A hora só conta como consolidada depois de gravada. Um documento recusado pelo schema derruba a gravação
+  (`throwOnValidationError`): `consolidatedUntil` não avança e a leitura continua no Prometheus.
 - Hora sem coleta é gravada com zero. Se o Prometheus for recriado, uma hora vazia não substitui a que já tinha dados.
 - O que o Prometheus apagou antes da consolidação vira lacuna em `observability_state.gaps`.
 - Na prévia o agendador não roda (ver `deployment.md`): ela mostra o histórico gravado pela produção.
@@ -56,17 +58,18 @@ o total não muda quando uma hora é fechada.
 - **Sem resultado** (`unclassified`): o projeto conta o uso, mas não diz se deu certo. Entra no total e fica fora da taxa. Com
   tudo assim, a tela mostra "sem resultado informado", nunca 0%. Vale para contador sem `outcome` nem `outcomeLabel` em
   `PROJECT_METRICS` e para operação cuja série de falhas não apareceu.
-- **Os totais são por hora cheia.** A hora cortada pelo fim do período fica de fora e vira lacuna; a corrente entra quando o
-  período vai até agora. Sem nenhuma hora cheia, `RANGE_TOO_SHORT`. As ocorrências têm horário exato e usam o período exato.
+- **Os totais são por hora cheia.** A hora cortada pelo começo ou pelo fim do período fica de fora e vira lacuna; a corrente
+  entra quando o período vai até agora. Sem nenhuma hora cheia, a resposta vem sem totais, com a lacuna `no_full_hour`, e a tela
+  diz isso no lugar de "sem medições". As ocorrências têm horário exato e usam o período exato.
 - **p50 e p95** saem das faixas somadas do histograma, nunca da média de percentis. Exigem 20 e 100 medições e aparecem como
   faixa ("até 250 ms", "acima de 10 s"). Sem histograma, ou com faixas diferentes no período, só a média.
 - `increase` do Prometheus é aproximado: a resposta traz `approximate`.
 
 | Cobertura | Significado |
 |---|---|
-| `ok` | Coleta completa, com medições |
-| `unused` | Coleta completa, sem medições |
-| `partial` | Faltaram coletas (menos de 90%) |
+| `ok` | Pelo menos 90% das coletas, com medições |
+| `unused` | Sem medições, com o zero comprovado no período inteiro (até 2 min sem coleta por trecho) |
+| `partial` | Menos de 90% das coletas, ou nenhuma medição e alguma parte sem coleta ou sem a métrica esperada |
 | `uncollected` | Nenhuma coleta |
 | `expired` | Os dados foram apagados antes de serem guardados |
 | `unknown` | O ambiente não tem como comprovar a coleta |
@@ -97,7 +100,8 @@ Consultas: `projects`, `overview`, `series`, `operations`, `compare`, `evidence`
 
 A resposta traz id da evidência (`obs_…`, igual para a mesma pergunta e janela em qualquer porta), unidade, janela com fuso,
 amostra e amostragem por camada, cobertura, situação das fontes e lacunas (`gaps`). `evidence` e `associations` devolvem uma
-página por vez (`page`, com `total` e `pageSize`); cada associação traz as 10 decisões mais recentes.
+página por vez (`page`, com `total` e `pageSize`), cortada no banco. As associações vêm como hipóteses, confirmadas e recusadas,
+cada grupo por operação, com as 10 decisões mais recentes de cada uma.
 
 | Quem | Escopo | Período máximo |
 |---|---|---|
@@ -110,8 +114,7 @@ de versão, 10 s por consulta e 2 consultas simultâneas ao Prometheus.
 
 Numa concessão:
 
-- Os limites do período são exatos. O pedido é conferido antes de qualquer arredondamento, e nos totais por hora a que começa
-  antes do acesso fica de fora.
+- Os limites do período são exatos. O pedido é conferido antes de qualquer arredondamento.
 - `projects` também segue o ambiente e o período: a versão mostrada é a que esteve no ar dentro dele, e uma verificação de fora
   aparece como "não verificado". Sem `environment`, vale a produção ou, se o acesso não a inclui, o primeiro ambiente dele.
 
@@ -142,6 +145,7 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 - `/observabilidade/[projeto]`: Visão geral, Operações, Comparar, Evidências e Associações. Filtros e aba ficam na URL.
 - **Período** (`PeriodFilter`): até agora (`?periodo=`) ou um intervalo (`?de=&ate=`, ISO), que vale em todas as abas e no
   detalhe. Clicar num ponto do gráfico, ou arrastar sobre ele, preenche o intervalo e mantém os outros filtros; escolher um período pronto o desfaz.
+  O último ponto termina onde a leitura parou, e não no fim da hora: o intervalo nunca traz o que ainda não estava no gráfico.
   Os campos usam o fuso das medições, e não o do navegador. O gesto é o `onSelectRange` dos gráficos compartilhados
   (`src/components/metrics/charts/use-range-selection.tsx`).
 - **Detalhe da operação**: painel sobre a página (`?detalhe=`), com entrada própria no histórico; o Voltar do navegador o fecha.

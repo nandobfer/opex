@@ -30,7 +30,7 @@ export function ReadNotice({ envelope }: { envelope: ObservabilityEnvelope<unkno
                     <Badge variant="outline" className="gap-1.5 font-medium">
                         <span className={cn("h-1.5 w-1.5 rounded-full", coverage.state === "ok" || coverage.state === "unused" ? "bg-primary" : "bg-(--chart-negative-3)")} aria-hidden />
                         {COVERAGE_LABELS[coverage.state]}
-                        {coverage.ratio !== null && ` · ${formatRate(coverage.ratio)}`}
+                        {coverage.ratio !== null && ` · ${formatRate(coverage.state === "partial" ? Math.min(coverage.ratio, 0.999) : coverage.ratio)}`}
                         <InfoTooltip label="a coleta" text={COVERAGE_HINTS[coverage.state]} />
                     </Badge>
                 )}

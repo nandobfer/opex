@@ -138,7 +138,32 @@ describe('leitura', () => {
     expect(cut.window.to).toBe(iso(NOW - 4 * HOUR))
     expect(cut.gaps).toContainEqual(expect.objectContaining({ kind: 'limit', message: expect.stringContaining('ficou de fora') }))
     expect((await read({ query: 'operations', operations: ['api.tasks'], from: iso(NOW - 6 * HOUR), to: iso(NOW - 3 * HOUR) })).data.items).toMatchObject([{ count: 7 }])
-    await expect(read({ query: 'operations', from: iso(NOW - 4 * HOUR + MINUTE), to: iso(until) })).rejects.toEqual(code('RANGE_TOO_SHORT'))
+  })
+
+  it('um começo no meio da hora não traz o que veio antes dele', async () => {
+    prometheus.request(NOW - 4 * HOUR + 15 * MINUTE, { result: 'server', times: 3 })
+    prometheus.request(NOW - 3 * HOUR + 5 * MINUTE, { times: 2 })
+    await seed()
+    const [from, to] = [iso(NOW - 4 * HOUR + 45 * MINUTE), iso(NOW - 2 * HOUR)]
+    const cut = await read({ query: 'operations', operations: ['api.tasks'], from, to })
+    expect(cut).toMatchObject({ window: { from: iso(NOW - 3 * HOUR), to }, data: { items: [{ count: 2, errors: 0 }] } })
+    expect(cut.gaps).toEqual([expect.objectContaining({ kind: 'limit', message: expect.stringContaining('ficou de fora') })])
+    // O período relativo começa numa hora cheia: nada fica de fora.
+    expect((await read({ query: 'operations', period: '24h' })).gaps.filter(({ kind }) => kind === 'limit')).toEqual([])
+  })
+
+  it('sem nenhuma hora cheia, avisa em vez de somar o que está fora; as ocorrências seguem exatas', async () => {
+    await seed()
+    const [from, until] = [NOW - HOUR, NOW - HOUR + 20 * MINUTE]
+    prometheus.request(from + 35 * MINUTE, { times: 9 })
+    for (const [minute, ref] of [[10, 'dentro00'], [35, 'depois00']] as const) recordEvidence({ operation: 'api.tasks', durationMs: 90, errorType: 'server', status: 500, ref, at: from + minute * MINUTE })
+    await flushEvidence()
+    for (const doc of db.evidence.docs) doc.environment = 'production'
+    const interval = { from: iso(from), to: iso(until) }
+    for (const query of ['overview', 'series', 'operations', 'compare'] as const) {
+      expect(await read({ query, ...interval })).toMatchObject({ window: interval, sample: [], coverage: { state: 'unknown' }, gaps: [{ kind: 'no_full_hour' }] })
+    }
+    expect((await read({ query: 'evidence', ...interval })).data.items.map(({ ref }) => ref)).toEqual(['dentro00'])
   })
 
   it('entre períodos, o filtro de versão vale nos dois lados', async () => {
@@ -192,11 +217,43 @@ describe('vínculos', () => {
     for (const id of ids) await link('tasks.list.read', id, 'confirmed')
     for (let index = 0; index < 8; index++) for (const state of ['rejected', 'confirmed'] as const) await link('tasks.list.read', ids[0]!, state)
     const page = async (number?: number) => (await read({ query: 'associations', operations: ['tasks.list.read'], page: number })).data
-    const [first, second] = [await page(), await page(2)]
+    const loaded: Record<string, unknown>[] = []
+    const find = db.links.find
+    db.links.find = (...args) => {
+      const chain = find(...args)
+      const lean = chain.lean
+      chain.lean = async () => {
+        const docs = await lean()
+        loaded.push(...docs)
+        return docs
+      }
+      return chain
+    }
+    const first = await page()
+    db.links.find = find
+    // O corte é no banco: nem os outros vínculos nem o resto do histórico são lidos.
+    expect(loaded).toHaveLength(50)
+    expect(Math.max(...loaded.map(({ history }) => (history as unknown[]).length))).toBe(10)
+    const second = await page(2)
     expect([first.items.length, first.total, first.page, second.items.length, second.page]).toEqual([50, 60, 1, 10, 2])
     expect(new Set([...first.items, ...second.items].map(({ task }) => task.id)).size).toBe(60)
     const changed = [...first.items, ...second.items].find(({ task }) => task.id === ids[0])!
     expect([changed.history.length, changed.history.at(-1)?.action]).toEqual([10, 'confirmed'])
+  })
+
+  it('uma página que junta hipóteses e decisões não repete nem pula nenhuma', async () => {
+    await seed()
+    const ids = Array.from({ length: 58 }, (_, index) => taskId(100 + index))
+    ids.forEach((id, index) => addTask(id, `OPE-${100 + index}`))
+    for (const [index, id] of ids.entries()) await link('tasks.list.read', id, index < 3 ? 'rejected' : 'confirmed')
+    // Tarefa removida não conta nem ocupa lugar.
+    await link('tasks.list.read', T3, 'confirmed')
+    db.tasks.docs.splice(db.tasks.docs.findIndex(({ _id }) => _id === T3), 1)
+    const pages = [(await read({ query: 'associations' })).data, (await read({ query: 'associations', page: 2 })).data]
+    expect(pages.map(({ items, total }) => [items.length, total])).toEqual([[50, 62], [12, 62]])
+    const items = pages.flatMap((page) => page.items)
+    expect(new Set(items.map(({ operation, task }) => `${operation}|${task.id}`)).size).toBe(62)
+    expect(items.map(({ state }) => state)).toEqual([...Array(4).fill('hypothesis'), ...Array(55).fill('confirmed'), ...Array(3).fill('rejected')])
   })
 
   it('operação dividida por duas entregas do épico conta uma vez', async () => {

@@ -154,6 +154,21 @@ describe('página do projeto', () => {
     expect(row.textContent).not.toContain('0%')
   })
 
+  it('intervalo sem nenhuma hora cheia não parece falta de uso', async () => {
+    const gaps: ObservabilityEnvelope<unknown>['gaps'] = [{ kind: 'no_full_hour', message: 'Nenhuma hora cheia de 14:00 a 14:20.' }]
+    const side = { label: 'Período', from: '2026-12-24T17:00:00Z', to: '2026-12-24T17:20:00Z', releaseId: null, coverage: { state: 'unknown', ratio: null } }
+    answers.overview = envelope({ totals: [], worsened: [], changes: [], behavior: null, release: null }, { gaps })
+    answers.operations = envelope({ items: [], total: 0 }, { gaps })
+    answers.compare = envelope({ a: side, b: side, totals: [], items: [] }, { gaps })
+    page()
+    expect(await screen.findByText('Nenhuma hora cheia no intervalo')).toBeTruthy()
+    for (const tab of ['Operações', 'Comparar']) {
+      fireEvent.click(screen.getByRole('radio', { name: tab }))
+      await waitFor(() => expect(asked(tab === 'Comparar' ? 'compare' : 'operations').length).toBeGreaterThan(0))
+      expect(await screen.findByText('Nenhuma hora cheia no intervalo')).toBeTruthy()
+    }
+  })
+
   it('o ponto escolhido no gráfico vira o intervalo de todas as abas e do detalhe', async () => {
     const interval = { from: '2026-12-22T17:00:00.000Z', to: '2026-12-22T18:00:00.000Z' }
     answers.overview = envelope({ totals: [{ layer: 'request', current: stats(), previous: stats() }], worsened: [], changes: [], behavior: null, release: null })

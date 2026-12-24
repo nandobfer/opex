@@ -18,7 +18,7 @@ export async function getTaskObservability(taskId: string): Promise<TaskObservab
         projects: await Promise.all(
             projects.map(async ({ id, name }) => {
                 const history = await ReleaseHistory.load(id, "production")
-                const items = (await listAssociations(id, "production", history)).items.filter(({ task }) => task.id === taskId)
+                const items = (await listAssociations(id, "production", history, { tasks: [taskId] })).items
                 const { ids, startedAt, state } = history.releasesOf(taskId)
                 return {
                     id,

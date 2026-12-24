@@ -14,6 +14,7 @@ import { useObservabilityRead } from "../hooks/useObservability"
 import type { OperationDto } from "../types"
 import { activeLayer, LayerTabs } from "./LayerTabs"
 import { OperationLink } from "./links"
+import { NoFullHour, lacksFullHour } from "./NoFullHour"
 import { Pager } from "./Pager"
 import { ReadView } from "./ReadView"
 import type { ProjectTabProps } from "./tab"
@@ -80,7 +81,7 @@ export function OperationsTab({ filters, filtering, view, onView, onOpen }: Proj
                 </CadastroTableCard>
             }
         >
-            {({ items: found }) =>
+            {({ items: found }, envelope) =>
                 layer ? (
                     <>
                         <div className="grid gap-3 md:grid-cols-2">
@@ -92,6 +93,8 @@ export function OperationsTab({ filters, filtering, view, onView, onOpen }: Proj
                             <Pager page={page} pageSize={PAGE_SIZE} total={items.length} onPage={(next) => onView({ pagina: String(next) })} />
                         </CadastroTableCard>
                     </>
+                ) : lacksFullHour(envelope) ? (
+                    <NoFullHour />
                 ) : (
                     <EmptyState icon={SearchX} title="Nenhuma operação medida" description={filtering ? "Nada no período com estes filtros." : "Escolha um período maior ou use o projeto."} />
                 )

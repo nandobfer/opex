@@ -66,8 +66,9 @@ export interface CoverageDto {
 }
 
 export type SourceId = "mongodb" | "prometheus" | "umami" | "github"
+/** `no_full_hour`: o período não contém nenhuma hora cheia, e as consultas por hora voltam sem totais. */
 export interface GapDto {
-    kind: "coverage" | "expired" | "source" | "sample" | "version" | "delivery" | "association" | "limit" | "unsupported"
+    kind: "no_full_hour" | "coverage" | "expired" | "source" | "sample" | "version" | "delivery" | "association" | "limit" | "unsupported"
     message: string
 }
 
@@ -269,7 +270,7 @@ export interface AssociationDto {
 }
 
 export interface AssociationsDto {
-    /** Só a página pedida. */
+    /** Só a página pedida: hipóteses, confirmadas e recusadas, nesta ordem, cada grupo por operação. */
     items: AssociationDto[]
     total: number
     page: number

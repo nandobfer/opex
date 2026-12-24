@@ -10,7 +10,12 @@ const calls = vi.hoisted(() => ({
 export { calls }
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined), recordAudit: calls.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR' } }))
-vi.mock('@/lib/db/models/Observability', async () => (await import('./observability')).observabilityModels())
+vi.mock('@/lib/db/models/Observability', async (original) => {
+  const { db, observabilityModels, throughMongoose } = await import('./observability')
+  const { ObservabilityHour } = await original<typeof import('@/lib/db/models/Observability')>()
+  throughMongoose(ObservabilityHour, db.hours)
+  return observabilityModels()
+})
 vi.mock('@/lib/db/models/Telemetry', async () => {
   const { db } = await import('./observability')
   return { TelemetryRollup: db.rollups, TelemetryRelease: db.telemetryReleases }

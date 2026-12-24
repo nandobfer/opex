@@ -193,7 +193,7 @@ const OperationLinkSchema = new Schema<IOperationLink>(
     },
     { collection: "operation_links", versionKey: false },
 )
-OperationLinkSchema.index({ project: 1, state: 1 })
+OperationLinkSchema.index({ project: 1, state: 1, operation: 1, taskId: 1 })
 
 /** Ocorrência individual, só com valores fechados: sem mensagem, endereço, identificador ou conteúdo. */
 export interface IObservabilityEvidence {

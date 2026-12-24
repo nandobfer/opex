@@ -50,15 +50,15 @@ export function resolveWindow(input: Pick<ObservabilityReadInput, "period" | "fr
 const hourFormat = new Intl.DateTimeFormat("pt-BR", { timeZone: OBSERVABILITY_TIMEZONE, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
 
 /**
- * Parte do período que os resumos por hora respondem por inteiro. Uma hora só entra se couber toda: a que o fim corta ficaria
- * com medições de depois dele, e a que o início da concessão corta, com medições de antes. O que sobra vira lacuna.
+ * Parte do período que os resumos por hora respondem por inteiro. Uma hora só entra se couber toda: a que o início corta ficaria
+ * com medições de antes dele, e a que o fim corta, com medições de depois. O que sobra vira lacuna. Sem nenhuma hora cheia,
+ * `window` é nula: não há total que responda só pelo período pedido.
  */
-export function hourlyWindow(window: ReadWindow, scope: ObservabilityScope, now: number): { window: ReadWindow; gaps: GapDto[] } {
-    const start = floorHour(window.from)
-    const from = windowAllowed(scope, { from: start, to: window.to }) ? start : ceilHour(window.from)
+export function hourlyWindow(window: ReadWindow, now: number): { window: ReadWindow | null; gaps: GapDto[] } {
+    const from = ceilHour(window.from)
     // A hora corrente só tem medições até agora: ela vale quando o período também vai até agora.
     const to = window.to >= now ? window.to : floorHour(window.to)
-    if (to <= from) throw new DomainError(400, "Os totais são por hora: escolha um período com ao menos uma hora cheia", "RANGE_TOO_SHORT")
+    if (to <= from) return { window: null, gaps: [{ kind: "no_full_hour", message: `Nenhuma hora cheia de ${hourFormat.format(window.from)} a ${hourFormat.format(window.to)}: os totais são por hora e não respondem só por este trecho. As ocorrências usam o horário exato.` }] }
     const left = [...(from > window.from ? [[window.from, from]] : []), ...(to < window.to ? [[to, window.to]] : [])]
     return { window: { from, to }, gaps: left.map(([a, b]) => ({ kind: "limit", message: `Os totais são por hora cheia: o trecho de ${hourFormat.format(a)} a ${hourFormat.format(b)} ficou de fora.` })) }
 }

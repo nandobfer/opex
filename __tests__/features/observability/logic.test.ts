@@ -94,9 +94,23 @@ describe('cobertura', () => {
     expect(stateOf(1, 0)).toBe('unused')
     expect(stateOf(0, 0)).toBe('uncollected')
     expect(stateOf(0.5, 0)).toBe('partial')
-    expect(stateOf(0, 0, true)).toBe('expired')
+    expect(stateOf(0, 0, { expired: true })).toBe('expired')
     expect(stateOf(null, 0)).toBe('unknown')
     expect(stateOf(1, 5)).toBe('ok')
+  })
+
+  it('zero medições só é "sem uso" quando a coleta comprova o período inteiro', () => {
+    const HOUR = 3_600_000
+    const day = (change: object) => Array.from({ length: 24 }, (_, index) => ({ startAt: index * HOUR, endAt: (index + 1) * HOUR, ratio: 1, ...(index === 5 ? change : {}) }))
+    const state = (segments: Parameters<typeof coverageOf>[0], count = 0) => coverageOf(segments, 0, 24 * HOUR, count).state
+    expect(state(day({}))).toBe('unused')
+    expect(state(day({ ratio: 0 }))).toBe('partial')
+    expect(state(day({ ratio: 0.9 }))).toBe('partial')
+    expect(state(day({ missing: true }))).toBe('partial')
+    expect(state(day({}).slice(1))).toBe('partial')
+    // Uma coleta isolada que falha não esconde uso: o contador é acumulado.
+    expect(state(day({ ratio: 0.99 }))).toBe('unused')
+    expect(state(day({ ratio: 0 }), 5)).toBe('ok')
   })
 
   it('o que não tem trecho conta como não coletado', () => {

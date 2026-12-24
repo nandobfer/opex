@@ -1,4 +1,4 @@
-import { MIN_COVERAGE } from "../constants"
+import { BLIND_TOLERANCE_MS, MIN_COVERAGE } from "../constants"
 import type { CoverageDto, CoverageState } from "../types"
 
 /** Trecho com a cobertura conhecida. `ratio: null` = o ambiente não tem alvo no Prometheus. */
@@ -7,15 +7,21 @@ export interface CoverageSegment {
     endAt: number
     ratio: number | null
     expired?: boolean
+    /** O alvo respondeu, mas uma métrica esperada não apareceu. */
+    missing?: boolean
 }
 
-/** Situação de um trecho. Zero medições com coleta é "sem uso"; sem coleta, não se sabe. */
-export function stateOf(ratio: number | null, count: number, expired = false): CoverageState {
+/**
+ * Situação de um trecho. Zero medições só é "sem uso" quando a coleta comprova o zero no trecho inteiro (`proven`); faltando
+ * uma parte, o uso dela é desconhecido.
+ */
+export function stateOf(ratio: number | null, count: number, { expired = false, proven = ratio === 1 } = {}): CoverageState {
     if (expired) return "expired"
     if (ratio === null) return count > 0 ? "ok" : "unknown"
     if (ratio <= 0) return count > 0 ? "partial" : "uncollected"
     if (ratio < MIN_COVERAGE) return "partial"
-    return count > 0 ? "ok" : "unused"
+    if (count > 0) return "ok"
+    return proven ? "unused" : "partial"
 }
 
 /** Cobertura do período inteiro, ponderada pelo tempo. O que não tem trecho conta como não coletado. */
@@ -24,13 +30,18 @@ export function coverageOf(segments: readonly CoverageSegment[], from: number, t
     if (segments.length > 0 && segments.every(({ ratio }) => ratio === null)) return { state: stateOf(null, count), ratio: null }
     let collected = 0
     let expired = 0
+    let known = 0
+    let proven = true
     for (const segment of segments) {
         const length = Math.max(0, Math.min(segment.endAt, to) - Math.max(segment.startAt, from))
         collected += length * (segment.ratio ?? 0)
+        known += length
         if (segment.expired) expired += length
+        if (length > 0 && (segment.missing || length * (1 - (segment.ratio ?? 0)) > BLIND_TOLERANCE_MS)) proven = false
     }
+    if (to - from - known > BLIND_TOLERANCE_MS) proven = false
     const ratio = Math.min(1, collected / (to - from))
-    return { state: stateOf(ratio, count, ratio === 0 && expired > 0 && count === 0), ratio }
+    return { state: stateOf(ratio, count, { expired: ratio === 0 && expired > 0 && count === 0, proven }), ratio }
 }
 
 export const COVERAGE_LABELS: Record<CoverageState, string> = {

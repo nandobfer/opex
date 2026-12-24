@@ -66,12 +66,12 @@ describe('intervalo do trecho', () => {
     return onRange
   }
 
-  it('vai do começo do primeiro ponto ao fim do último; a hora corrente entra inteira', () => {
+  it('vai do começo do primeiro ponto ao fim do último, que na hora corrente é até onde a leitura foi', () => {
     const onRange = show([point('2026-12-22T16:00:00.000Z'), point('2026-12-22T17:00:00.000Z'), point('2026-12-22T18:00:00.000Z')], '2026-12-22T18:20:00.000Z')
     charts.select!(1, 1)
     expect(onRange).toHaveBeenLastCalledWith('2026-12-22T17:00:00.000Z', '2026-12-22T18:00:00.000Z')
     charts.select!(1, 2)
-    expect(onRange).toHaveBeenLastCalledWith('2026-12-22T17:00:00.000Z', '2026-12-22T19:00:00.000Z')
+    expect(onRange).toHaveBeenLastCalledWith('2026-12-22T17:00:00.000Z', '2026-12-22T18:20:00.000Z')
   })
 
   it('erro desconhecido fica vazio, não zero', () => {
