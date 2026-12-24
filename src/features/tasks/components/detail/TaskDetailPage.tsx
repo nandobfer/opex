@@ -30,6 +30,8 @@ import { EpicPanel } from "@/features/epics/components/detail/EpicPanel"
 import { TaskDependenciesCard } from "@/features/epics/components/detail/TaskDependenciesCard"
 import { epicConvertPath } from "@/features/epics/constants"
 import { useTaskDependencies } from "@/features/epics/hooks/useTaskDependencies"
+import { ReturnLink } from "@/features/observability/components/ReturnLink"
+import { TaskObservabilityTab } from "@/features/observability/components/TaskObservabilityTab"
 import { TimerIndicator } from "@/features/time/components/TimerIndicator"
 import { TaskSummaryButton } from "@/features/ai/components/task-summary/TaskSummaryButton"
 import { RefineTaskButton } from "@/features/refinement/components/RefineTaskButton"
@@ -77,11 +79,14 @@ export function TaskDetailPage({ id }: { id: string }) {
     return (
         <motion.section initial={{ opacity: 0, y: reduceMotion ? 0 : 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }} className="space-y-4">
             <div className="flex items-center justify-between gap-2">
-                <Button asChild variant="ghost" size="sm" className="-ml-2 gap-1.5">
-                    <Link href={TASKS_PATH}>
-                        <ArrowLeft className="h-4 w-4" aria-hidden /> Tarefas
-                    </Link>
-                </Button>
+                <div className="-ml-2 flex flex-wrap items-center gap-1">
+                    <Button asChild variant="ghost" size="sm" className="gap-1.5">
+                        <Link href={TASKS_PATH}>
+                            <ArrowLeft className="h-4 w-4" aria-hidden /> Tarefas
+                        </Link>
+                    </Button>
+                    <ReturnLink />
+                </div>
                 <Button type="button" variant="ghost" size="sm" className="gap-1.5" onClick={() => void query.refetch()} disabled={query.isFetching} aria-label="Atualizar tarefa">
                     <motion.span animate={{ rotate: query.isFetching ? 360 : 0 }} transition={query.isFetching ? { repeat: Infinity, duration: 0.9, ease: "linear" } : { duration: 0.2 }} className="inline-flex">
                         <RefreshCw className="h-4 w-4" aria-hidden />
@@ -173,6 +178,7 @@ export function TaskDetailPage({ id }: { id: string }) {
                                                         value={tab}
                                                         onValueChange={setTab}
                                                         specSlot={isEpic ? undefined : <RefinementPanel taskId={task.id} taskCode={task.code} autoStart={startRefinement} onAutoStarted={clearStartRefinement} />}
+                                                        extraTabs={isEpic ? undefined : [{ id: "observability", label: "Observabilidade", content: <TaskObservabilityTab taskId={task.id} /> }]}
                                                     />
                                                 </TaskLineCommentsProvider>
                                             )}

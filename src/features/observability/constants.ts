@@ -72,3 +72,10 @@ export function safeReturnPath(value: string | null | undefined): string | null 
     if (!value || value.length > 2_000) return null
     return /^\/observabilidade(?:\/[a-z0-9-]+)?(?:\?[^\s\\#]*)?$/.test(value) ? value : null
 }
+
+/** Ações do produto e chamadas HTTP medem o mesmo uso por ângulos diferentes: nunca são somadas. */
+export const LAYER_LABELS = { operation: "Ações do produto", request: "Chamadas HTTP" } as const
+
+/** Parâmetro com a operação aberta em detalhe e o de volta na página da tarefa. */
+export const DETAIL_PARAM = "detalhe"
+export const RETURN_PARAM = "voltar"
