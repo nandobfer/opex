@@ -157,6 +157,8 @@ semeado na primeira leitura (`ensureBoard`).
 
 ## Tela `/tarefas` (`components/TasksPage.tsx`)
 
+- **Medição** (OPE-275): abrir a lista e aplicar um filtro são medidos por `useTaskListTelemetry`, e a consulta em
+  `GET /api/tasks`, sem os valores filtrados. Ver `modules/telemetry.md`.
 - Cabeçalho: título com total animado, "atualizado às HH:mm:ss", o indicador **Trabalhos em
   andamento** (`TimerIndicator`), **Nova prévia**, **Nova tarefa**, **Kanban |
   Tabela | Épicos** (`TaskViewSwitch`; Épicos só no app do dono, ver `modules/epics.md`, "Grafo interativo") e **Atualizar**. O antigo atalho **Horas agênticas** saiu do cabeçalho

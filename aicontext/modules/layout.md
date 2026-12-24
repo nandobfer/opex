@@ -11,12 +11,15 @@ dono antes de montar `AdminAnalytics`. Só em `https://opex.nandoburgos.dev` o n
 Login e portal, inclusive a pré-visualização do dono, ficam de fora. O envio cessa ao sair do layout ou
 expirar a sessão. A indisponibilidade do script não impede usar o app.
 
+- Com a coleta de produção desligada em Integrações › Telemetria, ou com a interação fora da amostra, nada é enviado
+  (`OpexTelemetryProvider`, ver `telemetry.md`).
 - Visualizações manuais a cada mudança de caminho. Páginas conhecidas usam nomes fixos; detalhes de tarefas
   e mesas viram `/tarefas/detalhe` e `/desenvolvimento/mesa`, e outras seções se agrupam pela raiz. Caminhos
   desconhecidos ficam de fora. Mudar apenas filtros ou fragmento não gera nova visualização.
 - O interceptor do axios registra só POSTs confirmados com `success: true`: `task_create`, `task_move`,
   `workbench_start`, `workbench_refine`, `workbench_implement` e `workbench_approve`. São ações aceitas pela API,
   inclusive quando aguardam vaga. A execução posterior do agente tem métricas próprias.
+- `task_filter_apply` vem do catálogo do SDK, quando um filtro de Tarefas termina de ser aplicado, sem o valor escolhido.
 - A coleta automática fica desligada. Antes de enviar, o filtro reconstrói cada evento apenas com site, host,
   URL de caminho fixo e nome permitido, sem título, referência, query, hash, IDs de entidades, tokens, dados da
   requisição ou da resposta. Sem identificação de usuário ou gravação de sessão.

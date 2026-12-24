@@ -675,6 +675,13 @@ Chromium `up`) e conversão de um HTML mínimo em PDF dentro do `timeoutSeconds`
 rede inalcançável, tempo esgotado, Chromium indisponível e conversão recusada voltam como falha com mensagem em pt-BR.
 O id e as chaves são os de antes: a configuração salva continua valendo, sem migração. Debug sem o conteúdo do HTML. Detalhes em `modules/agent-documents.md`.
 
+### Telemetria (OPE-275)
+
+Integração `telemetria` (interno, sem `env`; `telemetriaIntegration`/`telemetriaServer` de
+`@nandobfer/integracoes/telemetria/integration[/server]`, com editor próprio do Opex em abas): interruptor da coleta por ambiente,
+amostragem, endereço do Prometheus e acesso ao Umami (usuário e senha, ou chave de API). Salvar aplica a configuração sem
+reiniciar. Detalhes em `modules/telemetry.md`.
+
 ### Planejado (em desenvolvimento)
 
 - **Google Drive**: fonte de tarefas a partir de planilhas do Google Sheets.
