@@ -2,10 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** Medição do grafo: faixas, amostragem, validação do lote e contadores por hora. */
 
-const mocks = vi.hoisted(() => ({ bulkWrite: vi.fn(), environments: [] as { healthUrl: string | null; deployedVersion?: string }[], preview: false }))
+const mocks = vi.hoisted(() => ({ bulkWrite: vi.fn(), preview: false }))
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn() }))
 vi.mock('@/lib/db/models/EpicGraphMetric', () => ({ EpicGraphMetric: { bulkWrite: mocks.bulkWrite } }))
-vi.mock('@/features/environments/server/models', () => ({ Environment: { find: () => ({ select: () => ({ lean: async () => mocks.environments }) }) } }))
 vi.mock('@/lib/instance', () => ({ isPreviewInstance: () => mocks.preview }))
 vi.mock('@/lib/logger', () => ({ logApiError: vi.fn() }))
 
@@ -19,7 +18,6 @@ const post = (body: unknown) => POST(new NextRequest('http://opex.local/api/epic
 beforeEach(() => {
   vi.clearAllMocks()
   vi.unstubAllEnvs()
-  mocks.environments = []
   mocks.preview = false
 })
 
@@ -39,18 +37,19 @@ describe('faixas e amostragem', () => {
 })
 
 describe('POST /api/epics/graph-metrics', () => {
-  it('soma nos contadores da hora com ambiente e versão do deploy', async () => {
+  it('soma nos contadores da hora com ambiente e versão publicada', async () => {
     vi.stubEnv('NODE_ENV', 'production')
-    mocks.environments = [{ healthUrl: 'inválido' }, { healthUrl: 'http://opex.local/api/health', deployedVersion: '1.2.3' }]
+    vi.stubEnv('APP_VERSION', '1.2.3')
+    vi.stubEnv('OPEX_IMAGE', `opex:${'a1b2c3d'.padEnd(40, '0')}`)
     expect((await post({ metrics: [metric()] })).status).toBe(200)
     const { filter, update, upsert } = mocks.bulkWrite.mock.calls[0]![0][0].updateOne
     expect(upsert).toBe(true)
-    expect(filter._id).toMatch(/:00:00\.000Z\|production\|1\.2\.3\|epic_graph\.load\|ok\|0-25\|51-100$/)
-    expect(update.$setOnInsert).toMatchObject({ environment: 'production', version: '1.2.3', nodes: '0-25', edges: '51-100' })
+    expect(filter._id).toMatch(/:00:00\.000Z\|production\|1\.2\.3\+a1b2c3d\|epic_graph\.load\|ok\|0-25\|51-100$/)
+    expect(update.$setOnInsert).toMatchObject({ environment: 'production', version: '1.2.3+a1b2c3d', nodes: '0-25', edges: '51-100' })
     expect(update.$inc).toEqual({ count: 1, totalMs: 180, 'durations.le_250': 1 })
   })
 
-  it('sem o ambiente cadastrado, a versão fica sem identificação', async () => {
+  it('sem nada que identifique a publicação, a versão fica sem identificação', async () => {
     vi.stubEnv('NODE_ENV', 'production')
     await post({ metrics: [metric()] })
     expect(mocks.bulkWrite.mock.calls[0]![0][0].updateOne.update.$setOnInsert.version).toBeNull()

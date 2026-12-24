@@ -13,6 +13,8 @@ services:
     pull_policy: never
     environment:
       OPEX_PRODUCTION_TELEMETRY: "1"
+      # A tag é o commit publicado: identifica a versão na telemetria (OPE-275).
+      OPEX_IMAGE: ${OPEX_IMAGE}
     networks:
       prometheus-network: {}
 

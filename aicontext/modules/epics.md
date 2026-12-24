@@ -211,8 +211,8 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
 - `epic_graph.load` (até ficar interativo, ou erro) e `epic_graph.relayout` vão em lotes de até 20 para `epic_graph_metrics`:
   contadores por hora, 90 dias, com ambiente, versão, resultado e faixas de nós, ligações e duração. O schema recusa qualquer
   outro campo. A reorganização é amostrada em 25%.
-- **Versão**: a do ambiente cadastrado em Ambientes cujo `healthUrl` tem o mesmo endereço do acesso. Sem ele fica `null` (não
-  identificada). É o caso enquanto a produção do Opex sair só pelo GitHub Actions e não estiver cadastrada.
+- **Versão**: a da publicação em execução (`releaseLabel`: versão e commit curto, ex.: `1.2.3+a1b2c3d`; sem commit, o build). Sem
+  nada que a identifique fica `null`. O ambiente é o mesmo de `telemetry.md`; a coleta do grafo continua própria.
 
 ## APIs
 

@@ -13,7 +13,7 @@ import { OrcamentoClient } from "@/lib/db/models/Orcamento"
 import { User } from "@/lib/db/models/User"
 import { getLocalUser } from "@/lib/local-user"
 import { getAuthSecret } from "@/features/auth/server/auth-service"
-import { readSessionToken, SESSION_COOKIE_NAME, type SessionPayload } from "@/features/auth/session"
+import { readExpiredSessionToken, readSessionToken, SESSION_COOKIE_NAME, type SessionPayload } from "@/features/auth/session"
 import { PREVIEW_CLIENT_COOKIE } from "@/features/orcamentos/constants"
 import type { ClienteOrcamentoDoc, UserDoc } from "@/features/orcamentos/server/token"
 import type { ClienteSelectableDto } from "@/features/orcamentos/types"
@@ -25,6 +25,13 @@ export async function sessionFromRequest(req: NextRequest): Promise<SessionPaylo
     const secret = getAuthSecret()
     if (!secret) return null
     return readSessionToken(req.cookies.get(SESSION_COOKIE_NAME)?.value, secret)
+}
+
+/** Sessão vencida que o Opex assinou, ou `null`. Não autoriza nada: só comprova um acesso anterior. */
+export async function expiredSessionFromRequest(req: NextRequest): Promise<SessionPayload | null> {
+    const secret = getAuthSecret()
+    if (!secret) return null
+    return readExpiredSessionToken(req.cookies.get(SESSION_COOKIE_NAME)?.value, secret)
 }
 
 /** Sessão verificada de um Server Component (via `next/headers`). */

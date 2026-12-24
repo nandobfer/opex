@@ -1,21 +1,33 @@
 /** @vitest-environment happy-dom */
 
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, render as renderView } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createTelemetryClient, type TelemetryClient } from '@nandobfer/integracoes/telemetria/browser'
+import { TelemetryProvider } from '@nandobfer/integracoes/telemetria/react'
 import AppLayout from '@/app/(app)/layout'
 import { AdminAnalytics } from '@/features/layout/components/AdminAnalytics'
+import { TELEMETRY_CATALOG } from '@/features/telemetry/catalog'
 import { api } from '@/lib/api'
 
-const session = vi.hoisted(() => vi.fn())
+const { session, config } = vi.hoisted(() => {
+  // Lido na carga do módulo: no bundle, é a constante do build.
+  process.env.APP_BUILD_ID = '1.2.3-abc'
+  return { session: vi.fn(), config: { environment: 'production', enabled: true, sampleRate: 1 } }
+})
 vi.mock('@/features/auth/server/context', () => ({ sessionFromCookies: session }))
 vi.mock('@/features/layout/components/AppLayoutShell', () => ({ AppLayoutShell: () => null }))
-vi.mock('@/lib/telemetry/production', () => ({ productionTelemetryEnabled: () => true }))
+vi.mock('@/lib/telemetry/production', () => ({ productionTelemetryEnabled: () => true, telemetryEnvironment: () => 'production' }))
+vi.mock('@/features/telemetry/hooks/useTelemetryData', () => ({ useTelemetryConfig: () => ({ data: config, dataUpdatedAt: 0 }), useTelemetryRealtime: () => undefined }))
 vi.mock('next/navigation', () => ({ usePathname: () => window.location.pathname }))
 
 const origin = 'https://opex.nandoburgos.dev'
 const expiresAt = Date.now() + 60_000
 const track = vi.fn(async () => undefined)
-const page = { website: '010e7d53-b0ec-4af7-b3f9-ade19b997385', hostname: 'opex.nandoburgos.dev', url: `${origin}/tarefas/detalhe` }
+const page = { website: '010e7d53-b0ec-4af7-b3f9-ade19b997385', hostname: 'opex.nandoburgos.dev', url: `${origin}/tarefas/detalhe`, tag: '1.2.3-abc' }
+let client: TelemetryClient
+const Provider = ({ children }: { children: ReactNode }) => <TelemetryProvider client={client}>{children}</TelemetryProvider>
+const render = (ui: ReactNode) => renderView(ui, { wrapper: Provider })
 const navigate = (url: string) => window.happyDOM.setURL(url)
 
 // Adapter em memória: exercita o interceptor do axios sem acesso à rede.
@@ -27,6 +39,8 @@ function post(path: string, success = true) {
 
 describe('Umami do dono', () => {
   beforeEach(() => {
+    Object.assign(config, { enabled: true, sampleRate: 1 })
+    client = createTelemetryClient({ catalog: TELEMETRY_CATALOG, endpoint: '/api/telemetry', enabled: true })
     navigate(`${origin}/tarefas/privado?token=privado#privado`)
     document.title = 'privado'
     vi.spyOn(document.head, 'appendChild').mockImplementation((node) => node)
@@ -45,9 +59,54 @@ describe('Umami do dono', () => {
     expect(document.head.appendChild).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['a coleta desligada', { enabled: false }],
+    ['a interação fora da amostra', { sampleRate: 0 }],
+  ])('com %s, nada vai ao Umami', async (_name, change) => {
+    Object.assign(config, change)
+    session.mockResolvedValue({ kind: 'admin', exp: expiresAt / 1000 })
+    window.umami = { track }
+    renderView(await AppLayout({ children: null }))
+    await post('/tasks')
+    expect(track).not.toHaveBeenCalled()
+  })
+
+  it('evento do catálogo vai só com o nome, depois de concluído', () => {
+    window.umami = { track }
+    render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
+    track.mockClear()
+    client.record('tasks.list.filter', { outcome: 'error', errorType: 'network', durationMs: 5 })
+    client.record('tasks.list.filter', { outcome: 'ok', durationMs: 5 })
+    expect(track.mock.calls).toEqual([[{ ...page, name: 'task_filter_apply' }]])
+  })
+
+  it('guarda a visita e o filtro até o script carregar e envia cada um uma vez, com a página em que aconteceu', () => {
+    const view = render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
+    const script = vi.mocked(document.head.appendChild).mock.calls[0][0] as HTMLScriptElement
+    client.record('tasks.list.filter', { outcome: 'ok', durationMs: 5 })
+    navigate(`${origin}/dashboard`)
+    view.rerender(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
+    window.umami = { track }
+    script.dispatchEvent(new Event('load'))
+    script.dispatchEvent(new Event('load'))
+    const sent = [page, { ...page, name: 'task_filter_apply' }, { ...page, url: `${origin}/dashboard` }]
+    expect(track.mock.calls).toEqual(sent.map((event) => [event]))
+    expect(sent.map((event) => window.opexBeforeSend?.('event', event))).toEqual(sent)
+    expect(window.opexBeforeSend?.('event', { ...page, url: `${origin}/tarefas/privado?token=privado` })).toEqual({ ...page, url: `${origin}/dashboard` })
+  })
+
+  it('o que esperava o script não é enviado depois de a sessão expirar', () => {
+    render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
+    const script = vi.mocked(document.head.appendChild).mock.calls[0][0] as HTMLScriptElement
+    window.umami = { track }
+    vi.spyOn(Date, 'now').mockReturnValue(expiresAt)
+    script.dispatchEvent(new Event('load'))
+    expect(track).not.toHaveBeenCalled()
+  })
+
   it.each(['https://outro.example/tarefas', `${origin}/cliente?t=privado`, `${origin}/login`, `${origin}/privado`])('ignora %s', (url) => {
     navigate(url)
-    render(<AdminAnalytics expiresAt={expiresAt} />)
+    render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     expect(document.head.appendChild).not.toHaveBeenCalled()
   })
 
@@ -74,7 +133,7 @@ describe('Umami do dono', () => {
 
   it('só registra ações aceitas, sem corpo, IDs ou ação livre, e desliga na saída', async () => {
     window.umami = { track }
-    const view = render(<AdminAnalytics expiresAt={expiresAt} />)
+    const view = render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     track.mockClear()
     await post('/tasks')
     await post('/tasks/privado/move')
@@ -92,7 +151,7 @@ describe('Umami do dono', () => {
 
   it('ignora falha do coletor e interrompe o envio na expiração', async () => {
     window.umami = { track }
-    render(<AdminAnalytics expiresAt={expiresAt} />)
+    render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     track.mockImplementationOnce(() => { throw new Error('bloqueado') })
     await expect(post('/tasks')).resolves.toMatchObject({ status: 200 })
     vi.spyOn(Date, 'now').mockReturnValue(expiresAt)

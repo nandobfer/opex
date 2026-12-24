@@ -25,6 +25,13 @@ describe("guarda de acesso", () => {
         for (const path of ["/api/engramind/settings", "/api/engramind/connection", "/api/engramind/webhook/outra"]) expect(resolveAuthDecision(path, null).action).toBe("unauthorized")
     })
 
+    it("a recepção da telemetria chega à rota, que confere a sessão e conta a recusa; o resto de /api/telemetry exige sessão", () => {
+        for (const session of [null, CLIENT, ADMIN]) expect(resolveAuthDecision("/api/telemetry", session).action).toBe("allow")
+        for (const path of ["/api/telemetry/config", "/api/telemetry/diagnostics", "/api/telemetry/coverage", "/api/telemetry/verify"]) {
+            for (const session of [null, CLIENT]) expect(resolveAuthDecision(path, session).action).toBe("unauthorized")
+        }
+    })
+
     it("a documentação liberada não abre as APIs internas vizinhas", () => {
         for (const path of ["/api/integrations/internal_api", "/api/ai/providers/opencode/usage", "/api/openapi", "/api/docs/private"]) {
             expect(resolveAuthDecision(path, null).action).toBe("unauthorized")

@@ -10,6 +10,6 @@ export const dynamic = "force-dynamic"
 export const POST = withRoute(async ({ req }) => {
     const body = await parseBody(req, graphMetricsBatchSchema)
     if (!body.ok) return body.response
-    await recordGraphMetrics(body.data.metrics, req.headers.get("x-forwarded-host") ?? req.headers.get("host"))
+    await recordGraphMetrics(body.data.metrics)
     return ok({ recorded: body.data.metrics.length })
 })

@@ -2,6 +2,7 @@ import type { CronJobConfig } from "@nandobfer/integracoes"
 import type { AiIntegrationConfigMap } from "@nandobfer/integracoes/ia"
 import type { GotenbergValues } from "@nandobfer/integracoes/gotenberg"
 import type { PusherValues } from "@nandobfer/integracoes/pusher"
+import type { TelemetriaValues } from "@nandobfer/integracoes/telemetria/integration"
 
 /**
  * Valores resolvidos de cada integração do Opex (`getIntegrationConfig("github")` tipado). Campos
@@ -29,5 +30,6 @@ export interface IntegrationConfigMap extends Omit<AiIntegrationConfigMap, "ai_o
     builder_machine: { active: boolean; sshPrivateKey?: string }
     engramind: { baseUrl?: string; opexPublicUrl?: string; environmentId?: string; memoryExportScript?: string; adminToken?: string; webhookSecret?: string; appToken?: string }
     gotenberg: GotenbergValues
+    telemetria: TelemetriaValues
     "evolution-api": { internalUrl?: string; publicUrl?: string; defaultInstance?: string; version?: string; webhookUrl?: string; apiKey?: string; webhookSecret?: string }
 }

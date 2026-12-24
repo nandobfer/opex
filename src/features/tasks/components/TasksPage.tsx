@@ -33,6 +33,7 @@ import { applyTaskFilters, countActiveFilters, DEFAULT_TASK_FILTERS, knownColumn
 import { useColumnMutations, useTaskBoard } from "../hooks/useTaskBoard"
 import { TASKS_QUERY_KEY, useTaskList, useTaskOptions, useTasksRealtime, useUpdateTask } from "../hooks/useTasks"
 import { useTaskBulkActions } from "../hooks/useTaskBulkActions"
+import { useTaskListTelemetry } from "../hooks/useTaskListTelemetry"
 import { useTaskMoveFlow } from "../hooks/useTaskMoveFlow"
 import { useTaskSelection } from "../hooks/useTaskSelection"
 import type { TaskDto } from "../types"
@@ -91,6 +92,10 @@ export function TasksPage({ initialView }: { initialView?: TaskViewMode } = {}) 
         const columns = knownColumns(allColumns, storedFilters.columns)
         return columns.length === storedFilters.columns.length ? storedFilters : { ...storedFilters, columns }
     }, [storedFilters, allColumns, board.data])
+
+    // A galeria tem consulta, filtros e estados próprios.
+    const gallery = ready && filters.view === "epics"
+    const applyFilters = useTaskListTelemetry({ ready, gallery, list, filters, setFilters })
 
     const tasks = useMemo(() => list.data?.tasks ?? [], [list.data])
     const columns = useMemo(() => visibleColumns(allColumns, filters), [allColumns, filters])
@@ -163,12 +168,10 @@ export function TasksPage({ initialView }: { initialView?: TaskViewMode } = {}) 
         void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY] })
     }, [queryClient])
     const open = useCallback((task: TaskDto) => router.push(taskPath(task)), [router])
-    const clearFilters = () => setFilters((prev) => ({ ...prev, ...Object.fromEntries(TASK_FILTER_KEYS.map((key) => [key, DEFAULT_TASK_FILTERS[key]])) }) as TaskFilters)
+    const clearFilters = () => applyFilters((prev) => ({ ...prev, ...Object.fromEntries(TASK_FILTER_KEYS.map((key) => [key, DEFAULT_TASK_FILTERS[key]])) }) as TaskFilters)
 
     const projects = options.data?.projects ?? []
     const filtering = countActiveFilters(filters) > 0
-    // A galeria tem consulta, filtros e estados próprios.
-    const gallery = ready && filters.view === "epics"
     const view = gallery ? "epics" : !ready || list.isLoading ? "loading" : list.isError ? "error" : shown.length === 0 && (filtering || filters.view === "table") ? "empty" : filters.view
     // O skeleton do kanban usa a mesma altura do quadro (colunas até o fim da página).
     const kanbanLayout = view === "kanban" || (view === "loading" && filters.view === "kanban")
@@ -221,7 +224,7 @@ export function TasksPage({ initialView }: { initialView?: TaskViewMode } = {}) 
             <AnimatePresence initial={false}>
                 {ready && !gallery && (
                     <motion.div key="filters" {...swap}>
-                        <TaskFiltersBar filters={filters} setFilters={setFilters} total={shown.length} tasks={tasks} options={options.data} columns={allColumns} />
+                        <TaskFiltersBar filters={filters} setFilters={applyFilters} total={shown.length} tasks={tasks} options={options.data} columns={allColumns} />
                     </motion.div>
                 )}
             </AnimatePresence>

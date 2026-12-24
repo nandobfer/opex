@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DomainError, withRoute } from '@/lib/api/route'
-import { telemetry } from '@/lib/telemetry/metrics'
 import { serveMetrics } from '@/lib/telemetry/metrics-server'
+import { telemetry } from '@/lib/telemetry/server'
 
 vi.mock('@/lib/logger', () => ({ logApiError: vi.fn(), logger: { error: vi.fn() } }))
 
@@ -15,11 +15,8 @@ function scrape(remoteAddress?: string, url = '/metrics', method = 'GET') {
 }
 
 describe('Prometheus privado', () => {
-  beforeEach(() => { telemetry.opexApiMetrics = new Map() })
-  afterEach(() => {
-    delete telemetry.opexApiMetrics
-    vi.restoreAllMocks()
-  })
+  beforeEach(() => telemetry.configure({ enabled: true, sampleRate: 1 }))
+  afterEach(() => vi.restoreAllMocks())
 
   it.each(['127.0.0.1', '192.168.176.11', '::ffff:192.168.176.100', undefined])('recusa socket %s mesmo com headers do coletor', (ip) => {
     expect(scrape(ip)).toMatchObject({ status: 403, body: undefined })
@@ -60,5 +57,16 @@ describe('Prometheus privado', () => {
     expect(body).toContain('opex_api_request_duration_seconds_count{operation="workbench_implement"} 1')
     expect(body).toContain('opex_api_request_duration_seconds_bucket{operation="workbenches",le="+Inf"} 1')
     expect(body).not.toContain('privado')
+  })
+
+  it('com a coleta desligada, informa só que está desligada e não conta as chamadas', async () => {
+    telemetry.configure({ enabled: false })
+    const route = withRoute(async () => new Response(null, { status: 200 }))
+    await route(new NextRequest('https://example.org/api/agentic/workbenches/refine', { method: 'POST' }), { params: Promise.resolve({}) })
+    const { status, body } = scrape('192.168.176.10')
+    expect(status).toBe(200)
+    expect(body.split('\n').filter((line: string) => line && !line.startsWith('#'))).toEqual(['telemetry_collection_enabled 0'])
+    telemetry.configure({ enabled: true })
+    expect(scrape('192.168.176.10').body).not.toContain('workbench_refine')
   })
 })

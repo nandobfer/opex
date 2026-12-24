@@ -10,12 +10,15 @@ runner self-hosted no próprio servidor. O pipeline vive em `.github/workflows/c
 Só o override `docker-compose.deploy.yml` liga `OPEX_PRODUCTION_TELEMETRY=1` no `app` e soma a rede externa
 `prometheus-network` às redes do arquivo base. A rede precisa existir no host antes do deploy. A chave vale
 em `NODE_ENV=production` e fica sem efeito em prévias (`OPEX_PREVIEW=1`). Também habilita a coleta do Umami
-no layout do dono (ver `layout.md`).
+no layout do dono (ver `layout.md`). O override também repassa `OPEX_IMAGE`, cuja tag é o commit publicado: é o que identifica
+a versão na telemetria. A coleta liga e desliga em Integrações › Telemetria, sem novo deploy (ver `telemetry.md`).
 
 - `src/instrumentation.ts` abre um servidor HTTP no próprio processo Node. O alvo é
   `http://opex-7000-app-1:9464/metrics` pela rede Docker, sem publicação da porta no host ou rota no Next.
   Só atende `GET /metrics` do socket `192.168.176.10` (inclusive `::ffff:192.168.176.10`); ignora cabeçalhos
   de encaminhamento. Se o IP do Prometheus mudar, atualize a permissão em `src/lib/telemetry/metrics-server.ts`.
+- O exportador é o do SDK (`@nandobfer/integracoes/telemetria/server`). Com a coleta desligada, responde só
+  `telemetry_collection_enabled 0`; ligada, soma `app_operation_duration_seconds` e `app_operation_release_total` às métricas abaixo.
 - `opex_api_requests_total` conta chamadas de `withRoute` por `operation` e `result` (`ok`, `client_error`
   para 4xx, `server_error` para 5xx). O histograma `opex_api_request_duration_seconds` mede até a produção da
   resposta, sem esperar a transferência de um stream ou um trabalho assíncrono. As seis operações nomeadas

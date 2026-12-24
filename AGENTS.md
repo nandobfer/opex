@@ -291,6 +291,9 @@ sem pedido explícito.
 - Épicos e dependências (OPE-272): `epic-updated` (`{ epicId, change }`) em `private-app` ao criar, editar, vincular, concluir,
   reabrir, arquivar ou sincronizar um épico, e `task-dependencies-updated` (`{ taskIds }`) quando dependências, exceções ou
   provas de entrega mudam (ver `aicontext/modules/epics.md`).
+- Telemetria (OPE-275): `telemetry-updated` (`{ environment }`) em `private-app` a cada gravação dos resumos ou verificação das
+  fontes, e `telemetry-config-updated` (`{ environment }`) quando a coleta ou a amostragem muda (ver
+  `aicontext/modules/telemetry.md`).
 - Payloads mínimos (ids e o que mudou), sem dados sensíveis. O cliente reage invalidando ou
   atualizando o cache do TanStack Query, em hooks da feature (`use*Realtime`) com assinatura em
   `useEffect` e cancelamento na desmontagem.
@@ -445,6 +448,9 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
   (`aicontext/modules/integrations.md`). A interface da lib usa o pacote único `radix-ui` (dependência de par
   exigida pela lib ≥ 0.6.0), e o Opex também usa só `radix-ui`: diálogos e painéis do Opex e da lib dividem a mesma
   cópia do Radix (OPE-233)
+- Telemetria: SDK `@nandobfer/integracoes/telemetria` (OPE-275), único ponto de medição de uso, erros e tempo no navegador e no
+  servidor; Prometheus e Umami compartilhados no host. Operação nova entra no catálogo `src/features/telemetry/catalog.ts`, com
+  nomes fixos e sem dados do usuário (`aicontext/modules/telemetry.md`)
 - Integrações: terminal de logs com `@xterm/xterm` (+ `@xterm/addon-fit`, `@xterm/addon-search`),
   Swagger UI via `swagger-ui-dist` (CDN)
 
