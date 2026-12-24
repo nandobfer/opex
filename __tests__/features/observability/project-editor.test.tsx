@@ -31,7 +31,7 @@ vi.mock('sonner', () => ({ toast: mocks.toast }))
 
 import { ProjectEditorPage } from '@/features/observability/components/project-editor/ProjectEditorPage'
 import { suggestGroups } from '@/features/observability/logic/suggest'
-import { projectFormValues, rebaseProject } from '@/features/observability/project-editor'
+import { conflictingMetrics, projectFormValues, rebaseProject } from '@/features/observability/project-editor'
 
 const WEBSITE = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
 const ENVIRONMENT = 'a'.repeat(24)
@@ -196,6 +196,17 @@ describe('editar projeto', () => {
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith('/observability/projects/loja', { version: 9, name: 'Meu nome' }))
   })
 
+  it('manter sobre o mesmo grupo aponta a métrica em conflito', async () => {
+    show({ id: 'loja' })
+    const card = await screen.findByRole('listitem', { name: 'Métrica loja_requests_total' })
+    const meaning = await within(card).findByRole('radiogroup', { name: 'Significado de estranho' })
+    fireEvent.click(within(meaning).getAllByRole('radio')[0])
+    detail = projectOf({ version: 9, updatedAt: '2026-12-24T12:30:00Z', groups: projectOf().groups.map((group) => ({ ...group, layer: group.layer === 'request' ? ('operation' as const) : ('request' as const) })) })
+    mocks.handlers.get('observability-updated')!({ project: 'loja', part: 'project' })
+    fireEvent.click(await screen.findByRole('button', { name: /manter/i }, { timeout: 3_000 }))
+    expect(await screen.findByText(/loja_requests_total também mudou em outro lugar/)).toBeTruthy()
+  })
+
   it('duas edições em grupos distintos se juntam; no mesmo grupo vale a minha', () => {
     const [first] = suggestGroups(LOJA.slice(0, 1))
     const [second] = suggestGroups(LOJA.slice(1))
@@ -204,6 +215,9 @@ describe('editar projeto', () => {
     const histograms = (values: typeof base) => values.groups.map(({ id, histogram }) => [id, histogram])
     expect(histograms(rebaseProject(base, edit(0, 'meu'), edit(1, 'dele')))).toEqual([['a', 'meu'], ['b', 'dele']])
     expect(histograms(rebaseProject(base, edit(0, 'meu'), edit(0, 'dele')))[0]).toEqual(['a', 'meu'])
+    const [a] = base.groups.map(({ total }) => total.metric)
+    expect(conflictingMetrics(base, edit(0, 'meu'), edit(1, 'dele'))).toEqual([])
+    expect(conflictingMetrics(base, edit(0, 'meu'), edit(0, 'dele'))).toEqual([a])
     // Removido por mim some; removido lá também, a menos que eu o tenha alterado: aí volta como grupo novo.
     const only = (index: number, values = base) => ({ ...values, groups: [values.groups[index]!] })
     expect(histograms(rebaseProject(base, only(1), edit(1, 'dele')))).toEqual([['b', 'dele']])

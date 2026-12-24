@@ -71,6 +71,20 @@ export const rebaseProject = (base: ObservabilityProjectValues, mine: Observabil
     sdkNames: mergeNames(base.sdkNames, mine.sdkNames, theirs.sdkNames),
 })
 
+/** Métricas que os dois lados mudaram de formas diferentes: ao manter a edição, vale o que está na tela. */
+export function conflictingMetrics(base: ObservabilityProjectValues, mine: ObservabilityProjectValues, theirs: ObservabilityProjectValues): string[] {
+    const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b)
+    const disputed = (before: unknown, own: unknown, other: unknown) => differs(before, own) && differs(before, other) && differs(own, other)
+    return base.groups.flatMap((group) => {
+        const own = mine.groups.find(({ id }) => id === group.id)
+        const other = theirs.groups.find(({ id }) => id === group.id)
+        const nameOf = (side: MetricGroupOutput | undefined, value: string) => side?.names.find((name) => name.value === value)
+        const values = new Set([group, own, other].flatMap((side) => side?.names.map(({ value }) => value) ?? []))
+        const conflict = own && other ? disputed({ ...group, names: null }, { ...own, names: null }, { ...other, names: null }) || [...values].some((value) => disputed(nameOf(group, value), nameOf(own, value), nameOf(other, value))) : disputed(group, own, other)
+        return conflict ? [(own ?? group).total.metric] : []
+    })
+}
+
 const interpretation = (groups: readonly MetricGroupOutput[]) => groups.map((group, index) => groupOf(group, group.id ?? `novo${index}`, null))
 /** A mudança altera os números, e não só os nomes exibidos. */
 export const changesMapping = (before: readonly MetricGroupOutput[], after: readonly MetricGroupOutput[]) => !sameGroups(interpretation(before), interpretation(after))

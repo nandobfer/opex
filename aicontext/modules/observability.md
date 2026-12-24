@@ -225,7 +225,7 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
   (`components/project-editor/`, estado em `hooks/useProjectEditor.ts`). Ao escolher o alvo, o Opex sugere o resto
   (`logic/suggest.ts`), marcado como "Sugerido"; nada é gravado sem o dono salvar. Uma fonte fora do ar não apaga o que foi
   preenchido. Se o projeto mudar em outra aba ou por um agente, aparece o aviso para recarregar ou manter.
-  Manter refaz só as mudanças desta tela sobre o cadastro atual, grupo a grupo (`rebaseProject`); no mesmo grupo, vale a desta tela.
+  Manter refaz só as mudanças desta tela sobre o cadastro atual, grupo a grupo (`rebaseProject`); no mesmo grupo, vale a desta tela, e um aviso aponta a métrica.
 - Nenhuma rota fixa fica ao lado de `[projeto]` (tela) ou `projects/[id]` (API): a label pode ser qualquer palavra, como "novo".
 - `/observabilidade/[projeto]`: Visão geral, Operações, Comparar, Evidências e Associações. Filtros e aba ficam na URL.
 - **Período** (`PeriodFilter`): até agora (`?periodo=`) ou um intervalo (`?de=&ate=`, ISO), que vale em todas as abas e no

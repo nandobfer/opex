@@ -11,7 +11,7 @@ import { useEditorSession } from "@/components/form-page/useEditorSession"
 import { apiErrorDetails } from "@/lib/api"
 import { observabilityProjectPath } from "../constants"
 import { suggestLinks } from "../logic/suggest"
-import { changedFields, EMPTY_PROJECT, projectFormValues, projectSectionAnchor, projectSections, rebaseProject } from "../project-editor"
+import { changedFields, conflictingMetrics, EMPTY_PROJECT, projectFormValues, projectSectionAnchor, projectSections, rebaseProject } from "../project-editor"
 import { observabilityProjectFormSchema, type MetricGroupOutput, type ObservabilityProjectForm, type ObservabilityProjectValues } from "../project-schemas"
 import type { ObservabilityProjectDetailDto, ObservabilitySourcesDto, ProjectIssue } from "../types"
 import { loadProjectMetrics, useProjectMetrics, useSaveProject } from "./useObservabilityProjects"
@@ -45,6 +45,7 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
     const [version, setVersion] = useState(detail?.version ?? 0)
     // Chaves estáveis dos cards: um grupo novo ainda não tem id.
     const [keys, setKeys] = useState(() => newKeys(initial.groups))
+    const [conflicts, setConflicts] = useState<string[]>([])
     const session = useEditorSession(detail?.updatedAt ?? null)
     const [project, watchedGroups] = useWatch({ control: form.control, name: ["project", "groups"] })
     // Os grupos entram no formulário sempre completos: o tipo de entrada só existe para a API.
@@ -106,6 +107,7 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
         session.markLoaded(next.updatedAt)
         setVersion(next.version)
         setLoaded(values)
+        setConflicts([])
         setKeys(newKeys(values.groups))
         form.reset(values)
     }
@@ -155,11 +157,15 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
             session.markLoaded(detail.updatedAt)
             setVersion(detail.version)
             setLoaded(theirs)
+            setConflicts(conflictingMetrics(loaded, mine, theirs))
             setKeys(next.groups.map((group) => known.get(group.id ?? group) ?? ++lastKey))
             // O cadastro atual vira o ponto de partida; o que continua diferente dele é o que falta salvar.
             form.reset(theirs)
             for (const field of ["name", "websiteId", "environmentId", "repository", "groups", "sdkNames"] as const) form.setValue(field, next[field] as never, { shouldDirty: true, shouldValidate: true })
         },
+        /** Métricas em que "manter" escolheu a versão desta tela sobre a de quem salvou antes. */
+        conflicts,
+        dismissConflicts: () => setConflicts([]),
         savedAt: session.savedAt,
         dismissSaved: session.dismissSaved,
     }

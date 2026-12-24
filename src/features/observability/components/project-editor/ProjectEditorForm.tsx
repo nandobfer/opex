@@ -25,6 +25,11 @@ import { MetricsSection } from "./MetricsSection"
 import { SourcesSection } from "./SourcesSection"
 
 const FORM_ID = "project-editor"
+const CloseNotice = ({ onClose }: { onClose: () => void }) => (
+    <Button type="button" variant="ghost" size="icon" aria-label="Fechar o aviso" onClick={onClose}>
+        <X className="h-4 w-4" aria-hidden />
+    </Button>
+)
 const SECTION_ICONS: Record<ProjectSection, LucideIcon> = { projeto: Tag, fontes: Plug, metricas: Gauge, conferencia: ClipboardCheck }
 const VIA: Record<ObservabilityProjectDetailDto["updatedBy"]["via"], string> = { screen: "pela tela", agent: "por um agente", token: "por um token de sistema", migration: "na migração do cadastro" }
 
@@ -79,6 +84,11 @@ export function ProjectEditorForm({ detail, sources, target }: ProjectEditorForm
                         Este projeto foi alterado em outro lugar enquanto você editava.
                     </FormNotice>
                 )}
+                {editor.conflicts.length > 0 && !editor.changedElsewhere && (
+                    <FormNotice key="conflicts" tone="warning" icon={AlertTriangle} actions={<CloseNotice onClose={editor.dismissConflicts} />}>
+                        {editor.conflicts.join(", ")} também mudou em outro lugar. Ao salvar, vale o que está nesta tela.
+                    </FormNotice>
+                )}
                 {detail?.archivedAt && (
                     <FormNotice key="archived" tone="warning" icon={Archive}>
                         Projeto arquivado: as mudanças só têm efeito depois de restaurar.
@@ -89,11 +99,7 @@ export function ProjectEditorForm({ detail, sources, target }: ProjectEditorForm
                         key={`saved-${editor.savedAt}`}
                         tone="success"
                         icon={CheckCircle2}
-                        actions={
-                            <Button type="button" variant="ghost" size="icon" aria-label="Fechar o aviso" onClick={editor.dismissSaved}>
-                                <X className="h-4 w-4" aria-hidden />
-                            </Button>
-                        }
+                        actions={<CloseNotice onClose={editor.dismissSaved} />}
                     >
                         Salvo. A próxima leitura do painel já usa este cadastro.
                     </FormNotice>
