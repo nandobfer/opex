@@ -42,6 +42,12 @@ export interface HostRunOptions {
     jobId?: string
     /** Intervalo entre as consultas do job desacoplado (padrão do `detached.ts`). */
     pollMs?: number
+    /** Só acompanha o job `jobId` já iniciado, sem nunca iniciar o comando (ver `detached.ts`). */
+    follow?: boolean
+    /** O host respondeu à primeira consulta do job desacoplado. */
+    onFollowing?: () => void
+    /** Mantém no host a pasta do job desacoplado: quem chamou a apaga depois de gravar o resultado. */
+    keep?: boolean
     /** Leitura sem efeito colateral: se o OpenCode descartar o shell no meio, repete uma vez. */
     retryOnLost?: boolean
     /** Não escreve no debug da integração (consultas repetitivas do executor desacoplado). */
@@ -134,9 +140,9 @@ export const runOnHost: HostRunner = (command, timeoutMs, options) => runWithDeb
 
 async function runWithDebug(builderDebug: HostDebug, command: string, timeoutMs = 30_000, options: HostRunOptions = {}): Promise<HostResult> {
     if (options.detached) {
-        const { onOutput, signal, redactedAs, jobId, pollMs } = options
+        const { onOutput, signal, redactedAs, jobId, pollMs, follow, onFollowing, keep } = options
         const short: HostRunner = (cmd, timeout, inner) => runWithDebug(builderDebug, cmd, timeout, { ...inner, detached: false })
-        const result = await runDetached(short, command, { id: jobId, timeoutMs, onOutput, signal, redactedAs, pollMs })
+        const result = await runDetached(short, command, { id: jobId, timeoutMs, onOutput, signal, redactedAs, pollMs, follow, onFollowing, keep })
         const line = `exit ${result.exitCode ?? "?"}${result.output ? ` — ${clip(lastLine(result.output), 300)}` : ""}`
         if (result.exitCode === 0) builderDebug.response(line)
         else builderDebug.warn(line)

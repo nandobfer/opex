@@ -1,10 +1,12 @@
+import { detachedCleanupCommand } from "@/features/local-docker/detached-commands"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 
 /**
  * Build da prévia rodado pelo app (etapa "Subindo a prévia"): o `docker compose … up -d --build` roda
  * desacoplado no host do OpenCode (segundo plano + consultas curtas, resistente ao OpenCode descartar o
  * shell) e cada trecho da saída chega em `onOutput` — é o que a aba Build mostra ao vivo. O mesmo
- * `jobId` reencontra o comando já iniciado (retomada depois de reiniciar o app).
+ * `jobId` reencontra o comando já iniciado (retomada depois de reiniciar o app). O resultado fica no host até a mesa
+ * gravá-lo (`releasePreviewBuild`): reiniciar entre o fim do comando e a gravação não perde o build.
  */
 
 /** Intervalo entre as consultas da saída (a aba Build acompanha quase ao vivo). */
@@ -21,6 +23,10 @@ export interface PreviewBuildInput {
     timeoutMs: number
     signal: AbortSignal
     onOutput: (chunk: string) => void
+    /** Retomada: só acompanha o job já iniciado, nunca roda o comando de novo. */
+    follow?: boolean
+    /** O host respondeu: o acompanhamento começou. */
+    onFollowing?: () => void
     /** Sinal de vida da mesa enquanto o build roda (o turno do agente não está em andamento). */
     heartbeat?: () => Promise<void>
 }
@@ -47,9 +53,19 @@ export async function runPreviewBuild(input: PreviewBuildInput, runner?: HostRun
     const beat = input.heartbeat ? setInterval(() => void input.heartbeat?.().catch(() => undefined), HEARTBEAT_MS) : null
     beat?.unref?.()
     try {
-        const result = await run(input.run, input.timeoutMs, { detached: true, jobId: input.jobId, pollMs: POLL_MS, signal: input.signal, onOutput: input.onOutput })
+        const result = await run(input.run, input.timeoutMs, { detached: true, jobId: input.jobId, pollMs: POLL_MS, signal: input.signal, onOutput: input.onOutput, keep: true, ...(input.follow ? { follow: true } : {}), onFollowing: input.onFollowing })
         return { exitCode: result.exitCode, tail: outputTail(result.output) }
     } finally {
         if (beat) clearInterval(beat)
+    }
+}
+
+/** Apaga o job do host depois de o resultado estar gravado na mesa (melhor esforço). */
+export async function releasePreviewBuild(jobId: string, runner?: HostRunner): Promise<void> {
+    try {
+        const run = runner ?? (await defaultRunner())
+        await run(detachedCleanupCommand(jobId), 30_000, { quiet: true, retryOnLost: true })
+    } catch {
+        // a pasta fica no host; o resultado já está gravado
     }
 }

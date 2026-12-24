@@ -64,8 +64,8 @@ vi.mock('@/features/sentinel-agent/server/models', async () => {
 
 import { DEFAULT_EXECUTION_SETTINGS, DEFAULT_SENTINEL_POLICY } from '@/features/sentinel-agent/schemas'
 import { runPolicy } from '@/features/sentinel-agent/policy'
-import { evaluatePlan, runPlanTriage } from '@/features/sentinel-agent/server/triage'
-import { evaluateHunks, runDeviationReview } from '@/features/sentinel-agent/server/deviations'
+import { evaluatePlan, hasSavedTriage, runPlanTriage } from '@/features/sentinel-agent/server/triage'
+import { evaluateHunks, hasSavedDeviationReview, runDeviationReview } from '@/features/sentinel-agent/server/deviations'
 import { failOrphanEvaluations } from '@/features/sentinel-agent/server/decisions'
 
 // OPE-248: o motor recebe só a configuração da execução (modelos, prazo e instruções) e a política com o limiar dela.
@@ -558,6 +558,7 @@ describe('OPE-281: avaliação que terminou antes de o Opex reiniciar', () => {
     mocks.score.mockResolvedValue(new Map([['I1', scoreOf(10)]]))
     const first = await triage()
     const calls = mocks.requests.length
+    expect(await Promise.all([hasSavedTriage('w1', 1, since()), hasSavedTriage('w1', 2, since()), hasSavedTriage('w1', null, since())])).toEqual([true, false, false])
     const again = await triage({ resumeSince: since() })
     expect(again).toMatchObject({ kind: first.kind, message: first.message, triageId: (first as { triageId: string }).triageId })
     expect(mocks.requests).toHaveLength(calls)
@@ -572,6 +573,7 @@ describe('OPE-281: avaliação que terminou antes de o Opex reiniciar', () => {
     const review = (resumeSince: Date | null) => runDeviationReview({ workbench, settings, policy, worktree: '/w', baseRef: 'origin/main', sinceSha: null, planVersion: 1, planText: PLAN, resumeSince })
     const first = await review(null)
     const calls = mocks.shell.mock.calls.length
+    expect(await Promise.all([hasSavedDeviationReview('w1', since()), hasSavedDeviationReview('w1', new Date(Date.now() + 60_000))])).toEqual([true, false])
     const again = await review(since())
     expect(again).toMatchObject({ kind: first.kind, reviewId: (first as { reviewId: string }).reviewId, message: first.message })
     expect(mocks.shell.mock.calls).toHaveLength(calls)

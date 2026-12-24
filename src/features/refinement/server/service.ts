@@ -13,7 +13,8 @@ import { loggerFor } from "@/lib/logger"
 import { getLocalUser } from "@/lib/local-user"
 import { parseCentralConfig } from "@/features/agentic/logic"
 import { asReconnectOutcome, type ReconnectOutcome } from "@/features/agentic/reconnect"
-import { classifyLostRun, isAliveElsewhere, isStoppedByUser, RESTART_EXHAUSTED_MESSAGE, RESTART_PENDING_MESSAGE, type RestartOutcome } from "@/features/agentic/restart-recovery"
+import { classifyLostRun, isAliveElsewhere, isStoppedSince, RESTART_EXHAUSTED_MESSAGE, RESTART_PENDING_MESSAGE, type RestartOutcome } from "@/features/agentic/restart-recovery"
+import { AttachUnavailableError, launchInBackground } from "@/features/agentic/server/attach"
 import { probeReconnect } from "@/features/agentic/server/reconnect"
 import { requestRestartRecovery, restartRecoveryEnabled, runObserver, shareReconnect } from "@/features/agentic/server/restart-state"
 import { currentRunOwner } from "@/lib/process-id"
@@ -409,6 +410,8 @@ async function finishRefinementSession(refinementId: string, sessionId: string):
  */
 interface TurnExecutionOptions {
     attach?: boolean
+    /** Reconexão: a execução passou a ser acompanhada, ou o resultado dela já foi lido. */
+    onAttached?: () => void
     /** Anexos do primeiro prompt (campo "Informações adicionais" da mesa, OPE-137). */
     fileIds?: string[]
 }
@@ -489,7 +492,7 @@ async function executeTurn(id: string, text: string, controller: AbortController
                         consumption: { origin: REFINEMENT_CONSUMPTION_ORIGIN, subject: doc.taskId },
                         providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY,
                     },
-                    { ...hooks, publish },
+                    { ...hooks, publish, onAttached: options.onAttached },
                 ),
             {
                 signal: controller.signal,
@@ -506,6 +509,8 @@ async function executeTurn(id: string, text: string, controller: AbortController
         )
         textOut = result.text || accumulated.text
         await flushWorkbenchEvents(id)
+        if (result.unattached) throw new AttachUnavailableError(result.message ?? undefined)
+        options.onAttached?.()
         if (result.outcome !== "succeeded") break
         // Só marca como esclarecido quando a especificação DESTE turno existe e foi gravada de fato.
         if (extractTechnicalSpec(textOut)) {
@@ -838,6 +843,7 @@ async function attemptReconnect(id: string, accepts: (doc: ITaskRefinement) => b
         return probe.outcome
     } catch (error) {
         if (error instanceof DomainError && error.code === "REFINEMENT_BUSY") return "superseded"
+        if (error instanceof AttachUnavailableError) return "transient"
         throw error
     }
 }
@@ -849,7 +855,7 @@ async function settleRestart(doc: ITaskRefinement, message: string, exhausted = 
     if (settled.modifiedCount === 1) await publishRefinement(doc.taskId)
 }
 
-const awaitsRestart = (doc: ITaskRefinement): boolean => doc.runState === "interrupted" && doc.restart?.status === "pending" && !doc.closedAt && !isStoppedByUser(doc)
+const awaitsRestart = (doc: ITaskRefinement): boolean => doc.runState === "interrupted" && doc.restart?.status === "pending" && !doc.closedAt && !isStoppedSince(doc, doc.restart.at)
 
 /** Motivo definitivo para não retomar. O OpenCode fora do ar não entra aqui: é tentado de novo. */
 async function restartBlockReason(doc: ITaskRefinement): Promise<string | null> {
@@ -895,6 +901,22 @@ export async function markLostRefinement(id: string): Promise<void> {
     if (doc.runState !== "running") await publishRefinement(doc.taskId)
 }
 
+/**
+ * Reconexão que não chegou a acompanhar a execução: o refinamento volta ao estado em que estava, inclusive na espera da
+ * retomada automática. Um Parar ou um Encerrar no meio do caminho vence.
+ */
+async function undoAttach(previous: ITaskRefinement): Promise<void> {
+    const mine = { _id: previous._id, runState: "running", "runOwner.id": currentRunOwner().id }
+    const pending = { pendingForms: [], pendingPermissions: [] }
+    const undone = await TaskRefinement.updateOne(
+        { ...mine, stopRequestedAt: previous.stopRequestedAt ?? null, closedAt: previous.closedAt ?? null },
+        { $set: { runState: previous.runState, error: previous.error ?? null, restart: previous.restart ?? null, reconnect: { outcome: "transient", message: null, at: new Date() }, ...pending } },
+    )
+    if (undone.modifiedCount === 1) return
+    const closed = await TaskRefinement.updateOne({ ...mine, closedAt: { $ne: null } }, { $set: { runState: "idle", error: null, ...pending } })
+    if (closed.modifiedCount !== 1) await TaskRefinement.updateOne(mine, { $set: { runState: "interrupted", error: "Interrompido pelo usuário", ...pending } })
+}
+
 /** Acompanha em segundo plano a sessão existente (attach), sem criar sessão nem enviar prompt. */
 async function launchAttachTurn(id: string, doc: ITaskRefinement): Promise<void> {
     if (isWorkbenchActive(id)) throw new DomainError(409, "O agente já está refinando esta tarefa", "REFINEMENT_BUSY")
@@ -913,15 +935,19 @@ async function launchAttachTurn(id: string, doc: ITaskRefinement): Promise<void>
         throw error
     }
     await publishRefinement(doc.taskId)
-    void executeTurn(id, "", controller, { attach: true })
-        .catch(async (error) => {
+    await launchInBackground({
+        attach: true,
+        run: (onAttached) => executeTurn(id, "", controller, { attach: true, onAttached }),
+        undo: () => undoAttach(doc),
+        onError: async (error) => {
             log.error({ err: errorText(error), refinementId: id }, "[refinement] falha inesperada na reconexão")
             await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "failed", error: errorText(error), pendingForms: [], pendingPermissions: [] } }).catch(() => undefined)
-        })
-        .finally(() => {
+        },
+        onEnd: () => {
             clearWorkbenchActive(id, controller)
             void publishRefinement(doc.taskId)
-        })
+        },
+    })
 }
 
 export interface ContinueRefinementOptions {

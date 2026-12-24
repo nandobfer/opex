@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { outputTail, runPreviewBuild } from '@/features/agentic/server/preview-build'
+import { outputTail, releasePreviewBuild, runPreviewBuild } from '@/features/agentic/server/preview-build'
 import type { HostRunner } from '@/features/local-docker/server/shell'
 
 /**
@@ -25,6 +25,21 @@ describe('runPreviewBuild', () => {
   it('comando que não terminou (cancelado ou sumiu do host) devolve exitCode null', async () => {
     const run: HostRunner = async () => ({ exitCode: null, output: '' })
     expect(await runPreviewBuild({ run: 'x', jobId: 'build-2', timeoutMs: 1_000, signal: new AbortController().signal, onOutput: vi.fn() }, run)).toEqual({ exitCode: null, tail: '' })
+  })
+})
+
+describe('retomada e limpeza do job', () => {
+  it('mantém o job no host e, na retomada, só acompanha', async () => {
+    const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: '' }))
+    await runPreviewBuild({ run: 'x', jobId: 'build-3', timeoutMs: 1_000, signal: new AbortController().signal, onOutput: vi.fn(), follow: true }, run)
+    expect(run.mock.calls[0]![2]).toMatchObject({ keep: true, follow: true })
+  })
+
+  it('a limpeza apaga a pasta do job e nunca lança', async () => {
+    const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: '' }))
+    await releasePreviewBuild('build-3', run)
+    expect(run.mock.calls[0]![0]).toBe('rm -rf "$HOME/.cache/opex/jobs/build-3"')
+    await expect(releasePreviewBuild('build-3', async () => Promise.reject(new Error('fora')))).resolves.toBeUndefined()
   })
 })
 

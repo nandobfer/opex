@@ -397,6 +397,9 @@ descartar o shell) e cada trecho da saída vai ao vivo para a aba **Build (N)** 
   atual (`sectionStart`); sem job, acompanha o turno do agente (preparo ou correção, conforme
   `previewBuild.prepared`). O build que passou (exit 0) grava `previewBuild.passed` na mesma atualização que
   remove o job: se a conexão cair antes do teste de saúde, a retomada segue direto para ele, sem outro build.
+  O resultado fica na pasta do job no host até essa gravação (`keep`; depois, `releasePreviewBuild` a apaga). A
+  retomada **só acompanha** (`follow`): nunca inicia o comando. Se a pasta do job sumiu, o fim é desconhecido e a mesa
+  para com o motivo.
 - **Registro** (`agentic_builds`, `server/build-logs.ts`): um documento por build com número, status
   (`running`/`succeeded`/`unhealthy`/`failed`/`interrupted`), método, porta, máquina local, comandos
   executados e o log (teto de 2 MB guardando o final). O log é gravado em lote (1 s) e é **melhor
@@ -1326,13 +1329,21 @@ impede as demais. Enquanto tenta, a mesa mostra "O Opex reiniciou; reconectando 
 | Nada rodando, sem sessão ou central desativada | parada, com o motivo e as ações manuais |
 | Tentativas esgotadas | parada (`restart.status: "exhausted"`), com o motivo; **Reconectar** continua valendo |
 
+**Quando a retomada conta como feita.** Só depois de a execução ser acompanhada (eventos do OpenCode chegando, ou o
+host respondendo pelo job do build) ou de o resultado dela ser lido (`server/attach.ts`, usado por mesa, refinamento e
+fork). Se o OpenCode sumir entre a consulta e o acompanhamento, o registro volta à espera (`restart: pending`) e a
+tentativa conta como `transient`, em vez de virar falha. Um Parar nesse intervalo vence.
+
+**Reserva deixada pelo processo anterior.** `turnClaim` vale por 60 s. Se a mesa segue à espera e sem turno, perder a
+reserva é `transient`: a retomada tenta de novo até ela vencer. Só desiste quando outro início assumiu a mesa.
+
 **Resultado aplicado uma vez.** `stepStartedAt` marca o início de cada etapa, inclusive das encadeadas (ex.:
 implementação → abrir PR), e é a partir dele que a sessão é consultada: o resultado da etapa anterior não é aplicado à
 seguinte. Plano já gravado antes da queda não vira outra versão.
 
-**Rodadas do Sentinela e do Adversário.** Não têm sessão para reconectar. Se a rodada já tinha terminado, o resultado
-gravado é aplicado; senão a órfã é encerrada e a rodada é refeita **uma única vez** por etapa (`restartRedo`, limpo ao
-mudar de etapa). Se a refeita também cair, a mesa fica parada com **Tentar novamente**.
+**Rodadas do Sentinela e do Adversário.** Não têm sessão para reconectar. Se a rodada já tinha terminado, inclusive a
+refeita, o resultado gravado é aplicado; senão a órfã é encerrada e a rodada é refeita **uma única vez** por etapa
+(`restartRedo`, limpo ao mudar de etapa). Se a refeita também cair, a mesa fica parada com **Tentar novamente**.
 
 **Forks.** O fork volta a acompanhar a própria sessão. Não há botão Reconectar no fork: quando a retomada desiste,
 resta **Tentar novamente**.

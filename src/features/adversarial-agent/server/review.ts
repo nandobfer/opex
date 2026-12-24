@@ -167,6 +167,11 @@ function savedOutcome(doc: IAdversarialReview | undefined, since: Date | null | 
     }
 }
 
+/** A última rodada terminou e gravou o veredito desde este instante? (retomada no reinício, OPE-281) */
+export async function hasSavedReview(workbenchId: string, since: Date): Promise<boolean> {
+    return savedOutcome((await workbenchReviews(workbenchId))[0], since) !== null
+}
+
 /** Executa uma rodada de revisão. Nunca lança: erros viram `failed` (ou seguem, conforme a configuração). */
 export async function runAdversaryRound(input: AdversaryRoundInput): Promise<AdversaryRoundOutcome> {
     const publish = (event: WorkbenchEventPayload) => publishWorkbenchEvent(input.workbenchId, event)

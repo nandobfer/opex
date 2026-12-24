@@ -38,6 +38,8 @@ export interface TurnHooks {
     onStep?: (usage: { costUsd: number; tokens: OpencodeTokenUsage }) => void | Promise<void>
     onMoved?: (directory: string) => void | Promise<void>
     heartbeat?: () => void | Promise<void>
+    /** Reconexão: a sessão respondeu e o acompanhamento começou. */
+    onAttached?: () => void
 }
 
 export type { TurnResult }

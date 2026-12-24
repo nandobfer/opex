@@ -143,8 +143,15 @@ function deviationResult(input: { reviewId: string; blocked: boolean; counts: De
 const unscoredHunks = (hunks: readonly ReviewHunk[]) => hunks.filter((hunk) => hunk.score === null).length
 
 /** Conferência que terminou antes de o app reiniciar, sem a mesa ter avançado (OPE-281). */
+const findSavedReview = (workbenchId: string, since: Date) => SentinelReview.findOne({ workbenchId, state: "done", startedAt: { $gte: since } }).sort({ createdAt: -1 }).lean()
+
+export async function hasSavedDeviationReview(workbenchId: string, since: Date): Promise<boolean> {
+    await sentinelDb()
+    return Boolean(await findSavedReview(workbenchId, since))
+}
+
 async function savedReview(input: DeviationReviewInput, since: Date): Promise<DeviationOutcomeResult | null> {
-    const doc = await SentinelReview.findOne({ workbenchId: input.workbench.id, state: "done", startedAt: { $gte: since } }).sort({ createdAt: -1 }).lean()
+    const doc = await findSavedReview(input.workbench.id, since)
     if (!doc) return null
     const hunks = doc.hunks ?? []
     const counts = deviationCounts(hunks)

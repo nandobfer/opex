@@ -50,7 +50,7 @@ vi.mock('@/features/adversarial-agent/server/attachments', () => ({ loadPromptFi
 
 import { AdversarialReview } from '@/features/adversarial-agent/server/models'
 import { selfMemoryEnabled } from '@/features/ai/server/self-memory/settings'
-import { runAdversaryRound, type AdversaryRoundInput } from '@/features/adversarial-agent/server/review'
+import { hasSavedReview, runAdversaryRound, type AdversaryRoundInput } from '@/features/adversarial-agent/server/review'
 import { DEFAULT_ADVERSARIAL_SETTINGS, type AdversarialSettings } from '@/features/adversarial-agent/schemas'
 
 const reviews = AdversarialReview as unknown as { docs: Record<string, unknown>[] }
@@ -242,6 +242,8 @@ describe('OPE-281: rodada que terminou antes de o Opex reiniciar', () => {
     use(patch)
     mocks.runTurn.mockResolvedValue(succeeded(output(findings)))
     const first = await runAdversaryRound(input())
+    expect(await hasSavedReview('w1', since())).toBe(true)
+    expect(await hasSavedReview('w1', new Date(Date.now() + 60_000))).toBe(false)
     const again = await runAdversaryRound(input({ resumeSince: since() }))
     expect(again).toEqual(first)
     expect(again.kind).toBe(kind)

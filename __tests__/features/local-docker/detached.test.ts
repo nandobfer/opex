@@ -124,4 +124,30 @@ describe('runDetached', () => {
     const run: HostRunner = vi.fn(async () => ({ exitCode: 1, output: 'mkdir: permissão negada' }))
     expect(await runDetached(run, 'true', { id: 'job-6', timeoutMs: 60_000, pollMs: 1 })).toEqual({ exitCode: 1, output: 'mkdir: permissão negada' })
   })
+
+  it('acompanhamento de um job já iniciado: nunca inicia o comando e mantém a pasta até quem chamou gravar o resultado', async () => {
+    const host = fakeHost({ output: Buffer.from('ok\n'), exitAfterPolls: 1, exitCode: 0 })
+    const onFollowing = vi.fn()
+    // Duas leituras do mesmo job (o app reiniciou depois da primeira, antes de gravar): o resultado continua lá.
+    for (let read = 0; read < 2; read++) expect(await runDetached(host.run, 'docker build .', { id: 'job-8', timeoutMs: 60_000, pollMs: 1, follow: true, keep: true, onFollowing })).toEqual({ exitCode: 0, output: 'ok' })
+    expect(host.calls.every((command) => command.startsWith('d='))).toBe(true)
+    expect(onFollowing).toHaveBeenCalledTimes(2)
+  })
+
+  it('acompanhamento sem a pasta do job: fim desconhecido, sem iniciar o comando', async () => {
+    const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: 'missing=1\n' }))
+    expect(await runDetached(run, 'docker build .', { id: 'job-9', timeoutMs: 60_000, pollMs: 1, follow: true, keep: true })).toMatchObject({ exitCode: null, outcomeUnknown: true })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run.mock.calls[0]![0]).toMatch(/^d=/)
+  })
+
+  it('host que não responde ao reencontrar o job: desiste logo, sem confirmar o acompanhamento', async () => {
+    const run = vi.fn<HostRunner>(async () => {
+      throw new Error('fetch failed')
+    })
+    const onFollowing = vi.fn()
+    await expect(runDetached(run, 'x', { id: 'job-10', timeoutMs: 60_000, pollMs: 1, follow: true, keep: true, onFollowing })).rejects.toThrow('fetch failed')
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(onFollowing).not.toHaveBeenCalled()
+  })
 })

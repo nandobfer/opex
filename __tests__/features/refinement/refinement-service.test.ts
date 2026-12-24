@@ -69,8 +69,8 @@ vi.mock('@/features/agent-metrics/server/record', () => ({ recordAgentEvent: moc
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.recordAudit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR' } }))
 vi.mock('@/lib/db/models/Refinement', () => ({
     TaskRefinement: {
-        findOne: vi.fn(() => ({ lean: async () => mocks.doc, select: () => ({ lean: async () => mocks.doc }) })),
-        findById: vi.fn(() => ({ lean: async () => mocks.doc })),
+        findOne: vi.fn(() => ({ lean: async () => mocks.doc && { ...mocks.doc }, select: () => ({ lean: async () => mocks.doc && { ...mocks.doc } }) })),
+        findById: vi.fn(() => ({ lean: async () => mocks.doc && { ...mocks.doc } })),
         create: mocks.create,
         updateOne: mocks.updateOne,
         deleteOne: vi.fn(async () => ({})),
@@ -594,7 +594,10 @@ describe('OPE-281: refinamento que caiu com o reinício do Opex', () => {
         mocks.doc = lost()
         await markLostRefinement(ID)
         expect(mocks.doc).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' } })
-        mocks.run.mockImplementation(() => new Promise(() => undefined))
+        mocks.run.mockImplementation((_client: unknown, _request: unknown, hooks?: { onAttached?: () => void }) => {
+            hooks?.onAttached?.()
+            return new Promise(() => undefined)
+        })
         expect(await recoverRefinement(ID)).toBe('resumed')
         await vi.waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(1))
         expect(mocks.run.mock.calls[0]![1]).toMatchObject({ attach: true, text: '', sessionId: 'sess-1' })
@@ -620,6 +623,19 @@ describe('OPE-281: refinamento que caiu com o reinício do Opex', () => {
         await exhaustRefinementRestart(ID)
         expect(mocks.doc).toMatchObject({ runState: 'interrupted', restart: { status: 'exhausted' } })
         expect(mocks.doc!.error).toContain('Reconectar')
+    })
+
+    it('sonda boa e OpenCode fora no acompanhamento: volta à espera e é retomado na tentativa seguinte', async () => {
+        mocks.doc = lost()
+        mocks.run.mockResolvedValueOnce({ outcome: 'failed', text: '', message: 'Não foi possível falar com o OpenCode', costUsd: 0, durationMs: 1, unattached: true })
+        expect(await recoverRefinement(ID)).toBe('transient')
+        expect(mocks.doc).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' } })
+        mocks.run.mockImplementation((_client: unknown, _request: unknown, hooks?: { onAttached?: () => void }) => {
+            hooks?.onAttached?.()
+            return new Promise(() => undefined)
+        })
+        expect(await recoverRefinement(ID)).toBe('resumed')
+        expect(mocks.doc).toMatchObject({ runState: 'running', restart: null })
     })
 
     it('mesa que já saiu do refinamento: não retoma e mostra o motivo', async () => {

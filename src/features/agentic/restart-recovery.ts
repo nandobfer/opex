@@ -30,6 +30,9 @@ export function isStoppedByUser(run: { stopRequestedAt?: Date | string | null; r
     return !(attached && time(run.reconnect!.at) > time(run.stopRequestedAt))
 }
 
+/** O usuário pediu para parar depois de a execução entrar na espera da retomada. */
+export const isStoppedSince = (run: { stopRequestedAt?: Date | string | null }, since: Date | string): boolean => time(run.stopRequestedAt) > time(since)
+
 export interface LostRunInput {
     runOwner?: { id: string; preview: boolean } | null
     heartbeatAt?: Date | string | null

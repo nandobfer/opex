@@ -124,6 +124,8 @@ export interface TurnHooks {
      */
     onSegment?: () => void | Promise<void>
     heartbeat?: () => void | Promise<void>
+    /** Reconexão (`attach`): a sessão respondeu e o acompanhamento começou. */
+    onAttached?: () => void
 }
 
 export interface TurnResult {
@@ -141,12 +143,19 @@ export interface TurnResult {
     failure?: "model" | "other"
     /** A falha foi o limite de uso/cota do provedor (desistência das novas tentativas do OpenCode). */
     limited?: boolean
+    /**
+     * Reconexão que nem começou porque o OpenCode não respondeu: nada se sabe da execução, que pode continuar na
+     * sessão. Quem chamou tenta de novo em vez de dar o turno como falho.
+     */
+    unattached?: boolean
 }
 
 const HEARTBEAT_MS = 30_000
 const RECONNECT_DELAY_MS = 2_000
 const MAX_RECONNECTS = 30
 const READY_TIMEOUT_MS = 3_000
+/** Reconexão: prazo para os eventos do OpenCode começarem a chegar. */
+const ATTACH_TIMEOUT_MS = 15_000
 const INTERRUPT_GRACE_MS = 15_000
 /** Nova leitura das pendências durante a espera (rede de segurança se a sessão não acordar). */
 export const BACKGROUND_POLL_MS = 5_000
@@ -161,11 +170,11 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 /**
  * Reconstrói o texto do turno a partir do histórico da sessão (usado na reconexão: parte da saída
  * pode ter passado antes de reatarmos). Junta as partes de texto das mensagens do assistente
- * criadas depois de `sinceMs` (ou, sem marco, apenas a última). Best-effort: falha vira string vazia.
+ * criadas depois de `sinceMs` (ou, sem marco, apenas a última). `null`: o OpenCode não respondeu (diferente de não haver texto).
  * `lastExecution` (OPE-216): só as mensagens depois da última entrega sintética (o resultado de um
  * subagente que acordou a sessão), ou seja, o texto da execução final do turno.
  */
-async function recoverTurnText(client: OpencodeClient, sessionId: string, sinceMs: number, options: { lastExecution?: boolean; requireBoundary?: boolean } = {}): Promise<string> {
+async function recoverTurnText(client: OpencodeClient, sessionId: string, sinceMs: number, options: { lastExecution?: boolean; requireBoundary?: boolean } = {}): Promise<string | null> {
     try {
         const response = await client.message.list(options.lastExecution ? { sessionID: sessionId, order: "desc", limit: 100 } : { sessionID: sessionId, type: "assistant", order: "desc", limit: 50 }, { signal: AbortSignal.timeout(BACKGROUND_REQUEST_TIMEOUT_MS) })
         const all = [...(response.data ?? [])].reverse()
@@ -189,7 +198,7 @@ async function recoverTurnText(client: OpencodeClient, sessionId: string, sinceM
             .map((part) => part.text)
         return joinTextBlocks(parts)
     } catch {
-        return ""
+        return null
     }
 }
 
@@ -235,7 +244,7 @@ export async function probeAttachSession(client: OpencodeClient, sessionId: stri
     return { kind: "idle" }
 }
 
-type End = { outcome: TurnResult["outcome"]; message: string | null; failure?: "model"; limited?: boolean }
+type End = { outcome: TurnResult["outcome"]; message: string | null; failure?: "model"; limited?: boolean; unattached?: boolean }
 
 const retryTime = new Intl.DateTimeFormat("pt-BR", { timeZone: SCHEDULE_TIMEZONE, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
 
@@ -496,6 +505,8 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
     const ready = new Promise<void>((resolve) => {
         readyResolve = resolve
     })
+    let attachTimer: ReturnType<typeof setTimeout> | null = null
+    const finishUnattached = () => finish(request.signal.aborted ? { outcome: "interrupted", message: "Interrompido" } : { outcome: "failed", message: "Não foi possível falar com o OpenCode para reconectar", unattached: true })
 
     const handle = async (raw: unknown) => {
         const event = normalizeOpencodeEvent(raw, sessionId)
@@ -663,18 +674,32 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
         if (probe.kind === "missing-session") {
             finish({ outcome: "failed", message: "A sessão do OpenCode não existe mais; reconectar não é possível (use Tentar novamente para criar outra)" })
         } else if (probe.kind === "unavailable") {
-            finish({ outcome: "failed", message: "Não foi possível falar com o OpenCode para reconectar" })
+            finishUnattached()
         } else if (probe.kind === "idle") {
             finish({ outcome: "interrupted", message: "Não há execução em andamento nesta sessão do OpenCode" })
         } else {
             // Perguntas e permissões que ficaram pendentes durante a queda: relê do estado da sessão.
             await syncSessionPending()
             if (probe.kind === "finished") {
-                text = await recoverTurnText(client, sessionId, startedAt, { lastExecution: true })
-                finish({ outcome: probe.outcome, message: probe.message })
+                const recovered = await recoverTurnText(client, sessionId, startedAt, { lastExecution: true })
+                // Sem o histórico, o resultado pareceria vazio: a reconexão fica para outra tentativa.
+                if (recovered === null) finishUnattached()
+                else {
+                    text = recovered
+                    finish({ outcome: probe.outcome, message: probe.message })
+                }
             } else if (probe.background) {
                 // A sessão está parada aguardando o trabalho em segundo plano: o acompanhamento começa na espera.
                 enterWaiting(probe.background)
+            }
+            if (!finished) {
+                // Só acompanha de fato com os eventos chegando: sem eles, a sessão seguiria sem ninguém a ouvir.
+                attachTimer = setTimeout(finishUnattached, ATTACH_TIMEOUT_MS)
+                attachTimer.unref?.()
+                void ready.then(() => {
+                    if (attachTimer) clearTimeout(attachTimer)
+                    if (!finished) hooks.onAttached?.()
+                })
             }
         }
     }
@@ -702,11 +727,12 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
             if (recovered) resultText = recovered
         }
         const durationMs = Date.now() - beginAt
-        publish({ type: "turn-end", outcome: end.outcome, message: end.message, durationMs, costUsd })
-        return { outcome: end.outcome, text: resultText, message: end.message, costUsd, durationMs, ...(end.outcome === "failed" ? { failure: attach ? "other" : (end.failure ?? "other") } : {}), ...(end.limited ? { limited: true } : {}) }
+        if (!end.unattached) publish({ type: "turn-end", outcome: end.outcome, message: end.message, durationMs, costUsd })
+        return { outcome: end.outcome, text: resultText, message: end.message, costUsd, durationMs, ...(end.outcome === "failed" ? { failure: attach ? "other" : (end.failure ?? "other") } : {}), ...(end.limited ? { limited: true } : {}), ...(end.unattached ? { unattached: true } : {}) }
     } finally {
         if (liveTurns.get(request.id) === live) liveTurns.delete(request.id)
         if (waitPoll) clearInterval(waitPoll)
+        if (attachTimer) clearTimeout(attachTimer)
         clearInterval(heartbeat)
         clearTimeout(timeout)
         request.signal.removeEventListener("abort", onAbort)

@@ -15,6 +15,10 @@ const mocks = vi.hoisted(() => ({
   pumpBuild: vi.fn(),
   probe: vi.fn(),
   runBuild: vi.fn(),
+  releaseBuild: vi.fn(async (_job: string) => undefined),
+  savedReview: vi.fn(async () => false),
+  savedTriage: vi.fn(async () => false),
+  savedDeviations: vi.fn(async () => false),
   waitPreview: vi.fn(async () => true),
   availability: vi.fn(async () => ({ available: true, reason: null as string | null })),
   interrupt: vi.fn(async () => undefined),
@@ -100,13 +104,14 @@ vi.mock('@/features/agentic/server/queue', () => ({ pumpCentralQueue: vi.fn(asyn
 vi.mock('@/features/agentic/server/build-queue', () => ({ buildQueuePosition: vi.fn(async () => null), buildQueuePositions: vi.fn(async () => new Map()), pumpBuildQueue: mocks.pumpBuild }))
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: mocks.settings, agenticAvailability: mocks.availability }))
 vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn }))
-vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: mocks.releaseBuild }))
 vi.mock('@/features/tasks/server/service', () => ({ getTask: mocks.getTask, moveTask: vi.fn(async () => undefined) }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 vi.mock('@/features/adversarial-agent/server/workflow-hook', () => ({
   adversaryApplies: mocks.adversaryApplies,
   adversaryAgent: vi.fn(async () => null),
   runAdversaryRound: mocks.round,
+  hasSavedReview: mocks.savedReview,
   prepareUserFix: vi.fn(),
   recordSkip: vi.fn(),
   recordRerun: vi.fn(),
@@ -120,6 +125,8 @@ vi.mock('@/features/sentinel-agent/server/workflow-hook', () => ({
   sentinelExecutionFor: mocks.executionFor,
   sentinelExecutionsFor: mocks.executions,
   runPlanTriage: mocks.triage,
+  hasSavedTriage: mocks.savedTriage,
+  hasSavedDeviationReview: mocks.savedDeviations,
   runDeviationReview: mocks.review,
   approveDeviations: mocks.approve,
   failOrphanEvaluations: mocks.failOrphans,
@@ -194,6 +201,18 @@ const requests = () => mocks.runTurn.mock.calls.map(([, request]) => request as 
 const restartOf = (id: string) => (row(id).restart as { status: string } | null | undefined)?.status ?? null
 /** Turno que não termina: o agente segue trabalhando. */
 const working = () => new Promise(() => undefined)
+/** Reconexão confirmada, com o agente ainda trabalhando. */
+const following = (_client: unknown, _request: unknown, hooks?: { onAttached?: () => void }) => {
+  hooks?.onAttached?.()
+  return working()
+}
+/** Comando reencontrado no host, ainda rodando. */
+const buildFollowing = (input: { onFollowing?: () => void }) => {
+  input.onFollowing?.()
+  return working()
+}
+/** O OpenCode sumiu entre a sonda e o acompanhamento. */
+const unattached = { outcome: 'failed', text: '', message: 'Não foi possível falar com o OpenCode para reconectar', costUsd: 0, durationMs: 1, unattached: true }
 /** Desfechos por mesa no log. */
 const outcomes = () => [...mocks.log.info.mock.calls, ...mocks.log.warn.mock.calls].map(([data]) => data as Row).filter((data) => data && 'outcome' in data)
 const recovered = () => vi.waitFor(() => {
@@ -226,8 +245,11 @@ beforeEach(() => {
   mocks.executionFor.mockImplementation(async (_central: string, execution: 'triage' | 'review') => ({ status: 'ready', run: executionRunSettings(DEFAULT_SENTINEL_SETTINGS, execution), policy: runPolicy(DEFAULT_SENTINEL_SETTINGS.defaults, execution), settings: DEFAULT_SENTINEL_SETTINGS, central: DEFAULT_SENTINEL_SETTINGS.defaults }))
   mocks.failOrphans.mockResolvedValue(undefined)
   mocks.probe.mockResolvedValue({ outcome: 'attached', follow: true, message: null })
-  mocks.runTurn.mockImplementation(working)
-  mocks.runBuild.mockImplementation(working)
+  mocks.runTurn.mockReset().mockImplementation(following)
+  mocks.runBuild.mockReset().mockImplementation(buildFollowing)
+  mocks.savedReview.mockResolvedValue(false)
+  mocks.savedTriage.mockResolvedValue(false)
+  mocks.savedDeviations.mockResolvedValue(false)
   mocks.waitPreview.mockResolvedValue(true)
 })
 
@@ -476,12 +498,110 @@ describe('tentativas', () => {
   })
 })
 
+describe('a execução só conta como retomada depois de acompanhada', () => {
+  it('sonda boa e OpenCode fora no acompanhamento: a mesa volta à espera e é retomada na tentativa seguinte', async () => {
+    vi.useFakeTimers()
+    mocks.runTurn.mockResolvedValueOnce(unattached)
+    const id = await workbench()
+    await boot()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(row(id)).toMatchObject({ runState: 'interrupted', error: RESTART_PENDING_MESSAGE, restart: { status: 'pending' } })
+    expect(mocks.active.has(id)).toBe(false)
+    expect(outcomes()).toEqual([])
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(row(id)).toMatchObject({ runState: 'running', error: null, restart: null })
+    expect(outcomes()).toMatchObject([{ outcome: 'resumed', attempts: 2 }])
+  })
+
+  it('falhando sempre no acompanhamento: esgota as tentativas e para com o motivo', async () => {
+    vi.useFakeTimers()
+    mocks.runTurn.mockResolvedValue(unattached)
+    const id = await workbench()
+    await boot()
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    expect(mocks.runTurn).toHaveBeenCalledTimes(RESTART_MAX_ATTEMPTS)
+    expect(row(id)).toMatchObject({ runState: 'interrupted', error: RESTART_EXHAUSTED_MESSAGE, restart: { status: 'exhausted' } })
+  })
+
+  it('Parar enquanto o acompanhamento não se confirma vence: nada é tentado de novo', async () => {
+    vi.useFakeTimers()
+    let fail: () => void = () => undefined
+    mocks.runTurn.mockImplementationOnce(() => new Promise((resolve) => (fail = () => resolve(unattached))))
+    const id = await workbench()
+    await boot()
+    await vi.advanceTimersByTimeAsync(100)
+    await interrupt(id)
+    fail()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(row(id)).toMatchObject({ runState: 'interrupted', error: 'Interrompido pelo usuário', restart: null })
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('falha do próprio agente, já lida, continua sendo falha', async () => {
+    mocks.probe.mockResolvedValue({ outcome: 'recovered', follow: true, message: null })
+    mocks.runTurn.mockResolvedValue({ outcome: 'failed', text: '', message: 'O agente terminou com erro', costUsd: 0, durationMs: 1 })
+    const id = await workbench()
+    await settled()
+    await vi.waitFor(() => expect(row(id)).toMatchObject({ runState: 'failed', error: 'O agente terminou com erro' }))
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('reserva de turno deixada pelo processo anterior: espera vencer e retoma', async () => {
+    vi.useFakeTimers()
+    const id = await workbench({ turnClaim: { id: 'antiga', at: new Date() } })
+    await boot()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(row(id)).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' } })
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(row(id)).toMatchObject({ runState: 'running', restart: null })
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+    expect(outcomes()).toMatchObject([{ outcome: 'resumed' }])
+  })
+})
+
 describe('build da prévia', () => {
   it('comando ainda no host: retoma a leitura do mesmo job', async () => {
     await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null, job: 'build-abc' } })
     await settled()
     await vi.waitFor(() => expect(mocks.runBuild).toHaveBeenCalledTimes(1))
-    expect(mocks.runBuild.mock.calls[0]![0]).toMatchObject({ jobId: 'build-abc' })
+    // Só acompanha: o comando nunca é iniciado de novo na retomada.
+    expect(mocks.runBuild.mock.calls[0]![0]).toMatchObject({ jobId: 'build-abc', follow: true })
+  })
+
+  it('o resultado só sai do host depois de gravado na mesa', async () => {
+    mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '' })
+    const id = await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null, job: 'build-abc' } })
+    const saved: unknown[] = []
+    mocks.releaseBuild.mockImplementationOnce(async () => void saved.push({ ...(row(id).previewBuild as Row) }))
+    await settled()
+    await vi.waitFor(() => expect(row(id)).toMatchObject({ stage: 'preview' }))
+    expect(mocks.releaseBuild).toHaveBeenCalledWith('build-abc')
+    expect(saved).toEqual([expect.objectContaining({ passed: true })])
+    expect(saved[0]).not.toHaveProperty('job')
+    expect(mocks.runBuild).toHaveBeenCalledTimes(1)
+  })
+
+  it('comando que sumiu do host: para com o motivo, sem rodar outro build nem chamar o agente', async () => {
+    mocks.runBuild.mockResolvedValue({ exitCode: null, tail: 'O comando sumiu do host' })
+    const id = await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null, job: 'build-abc' } })
+    await settled()
+    await vi.waitFor(() => expect(row(id).runState).toBe('failed'))
+    expect(row(id).error).toContain('O comando sumiu do host')
+    expect(mocks.runBuild).toHaveBeenCalledTimes(1)
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('host fora do ar ao reencontrar o comando: tenta de novo com o mesmo job', async () => {
+    vi.useFakeTimers()
+    mocks.runBuild.mockRejectedValueOnce(new Error('fetch failed'))
+    const id = await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null, job: 'build-abc' } })
+    await boot()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(row(id)).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' }, previewBuild: { job: 'build-abc' } })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(row(id).runState).toBe('running')
+    expect(mocks.runBuild.mock.calls.map(([input]) => (input as Row).jobId)).toEqual(['build-abc', 'build-abc'])
   })
 
   it('o build passa na frente das outras mesas, mesmo com todas as posições disputadas', async () => {
@@ -536,6 +656,21 @@ describe('rodadas do Sentinela e do Adversário', () => {
     await settled()
     expect(mocks.round).not.toHaveBeenCalled()
     expect(row(id)).toMatchObject({ runState: 'interrupted', error: RESTART_REDO_FAILED_MESSAGE, restart: null })
+  })
+
+  it.each([
+    ['adversarial_review', 'round', 'savedReview'],
+    ['plan_triage', 'triage', 'savedTriage'],
+    ['sentinel_review', 'review', 'savedDeviations'],
+  ] as const)('%s refeita que terminou antes do segundo reinício: aplica o resultado gravado', async (stage, run, saved) => {
+    mocks[saved].mockResolvedValue(true)
+    mocks[run].mockImplementation(working)
+    const id = await workbench({ stage, restartRedo: { stage } })
+    await settled()
+    await vi.waitFor(() => expect(mocks[run]).toHaveBeenCalledTimes(1))
+    // O início da etapa é o mesmo: é por ele que a rodada encontra o resultado, mesmo num terceiro reinício.
+    expect(mocks[run].mock.calls[0]![0]).toMatchObject({ resumeSince: STEP_AT })
+    expect(row(id)).toMatchObject({ runState: 'running', stepStartedAt: STEP_AT, restartRedo: { stage } })
   })
 
   it('não abre outra rodada enquanto a órfã não for encerrada', async () => {

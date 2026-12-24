@@ -18,12 +18,20 @@ export interface DetachedOptions {
     redactedAs?: string
     /** Intervalo entre as consultas. */
     pollMs?: number
+    /** Só acompanha o job `id`, que já foi iniciado: nunca inicia o comando. Sem a pasta dele no host, o fim é desconhecido. */
+    follow?: boolean
+    /** O host respondeu à primeira consulta do job. */
+    onFollowing?: () => void
+    /** Mantém a pasta do job no fim: quem chamou a apaga (`detachedCleanupCommand`) depois de gravar o resultado. */
+    keep?: boolean
 }
 
 /** Saída guardada no resultado (o fim, que é onde ficam os erros). */
 const OUTPUT_MAX = 1_000_000
 /** Consultas seguidas que falham antes de desistir (o host sumiu de vez). */
 const MAX_POLL_FAILURES = 40
+/** O mesmo limite ao reencontrar um job, enquanto o host ainda não respondeu nenhuma vez. */
+const MAX_FOLLOW_FAILURES = 3
 /** Folga além do timeout do comando (o `timeout` do host encerra antes). */
 const DEADLINE_GRACE_MS = 30_000
 /** Depois de cancelar, espera o job fechar no máximo isto (o cancelamento grava o `exit`). */
@@ -37,17 +45,20 @@ export const newJobId = (prefix = "job") => `${prefix}-${Date.now().toString(36)
 export async function runDetached(run: HostRunner, command: string, options: DetachedOptions): Promise<HostResult> {
     const id = options.id ?? newJobId()
     const pollMs = options.pollMs ?? 1_500
-    const started = await run(detachedStartCommand(id, command, options.timeoutMs / 1000), 30_000, { redactedAs: `[job ${id}] ${options.redactedAs ?? command}`, retryOnLost: true })
-    if (started.exitCode !== 0 || !started.output.includes("started")) {
-        // Recusa do host (código de saída) = não iniciou; sem código (o canal venceu sem resposta) ou sem a confirmação com
-        // código 0, o job pode ter iniciado: o fim fica desconhecido.
-        const unknown = started.exitCode === null || started.exitCode === 0
-        return { exitCode: started.exitCode ?? 1, output: started.output || "Não foi possível iniciar o comando em segundo plano no host", ...(unknown ? { outcomeUnknown: true } : {}) }
+    if (!options.follow) {
+        const started = await run(detachedStartCommand(id, command, options.timeoutMs / 1000), 30_000, { redactedAs: `[job ${id}] ${options.redactedAs ?? command}`, retryOnLost: true })
+        if (started.exitCode !== 0 || !started.output.includes("started")) {
+            // Recusa do host (código de saída) = não iniciou; sem código (o canal venceu sem resposta) ou sem a confirmação com
+            // código 0, o job pode ter iniciado: o fim fica desconhecido.
+            const unknown = started.exitCode === null || started.exitCode === 0
+            return { exitCode: started.exitCode ?? 1, output: started.output || "Não foi possível iniciar o comando em segundo plano no host", ...(unknown ? { outcomeUnknown: true } : {}) }
+        }
     }
     const decoder = new TextDecoder("utf-8")
     let offset = 0
     let output = ""
     let failures = 0
+    let answered = false
     let cancelledAt: number | null = null
     const deadline = Date.now() + options.timeoutMs + DEADLINE_GRACE_MS
     const cancel = async () => {
@@ -70,11 +81,15 @@ export async function runDetached(run: HostRunner, command: string, options: Det
             }
             let poll
             try {
-                poll = parseDetachedPoll((await run(detachedPollCommand(id, offset), 30_000, { quiet: true, retryOnLost: true })).output)
+                const { output: answer } = await run(detachedPollCommand(id, offset), 30_000, { quiet: true, retryOnLost: true })
+                poll = parseDetachedPoll(answer)
+                if (!answered && !poll.missing && !answer.includes("exit=")) throw new Error("O host não respondeu à consulta do comando")
                 failures = 0
+                if (!answered) options.onFollowing?.()
+                answered = true
             } catch (error) {
                 // Shell descartado pelo OpenCode (ou falha passageira do host): só repete a consulta.
-                if (++failures >= MAX_POLL_FAILURES) throw error
+                if (++failures >= (options.follow && !answered ? MAX_FOLLOW_FAILURES : MAX_POLL_FAILURES)) throw error
                 await sleep(pollMs)
                 continue
             }
@@ -94,6 +109,6 @@ export async function runDetached(run: HostRunner, command: string, options: Det
             if (poll.chunk.length === 0 || offset >= poll.size) await sleep(pollMs)
         }
     } finally {
-        await run(detachedCleanupCommand(id), 30_000, { quiet: true, retryOnLost: true }).catch(() => undefined)
+        if (!options.keep) await run(detachedCleanupCommand(id), 30_000, { quiet: true, retryOnLost: true }).catch(() => undefined)
     }
 }

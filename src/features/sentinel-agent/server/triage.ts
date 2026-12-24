@@ -238,8 +238,16 @@ function triageResult(input: { triageId: string; planVersion: number; implement:
 const triageNote = (stats: PlanEvaluationStats, items: readonly PlanItem[]) => triageCoverageNote({ ...stats, unscored: items.filter((item) => item.score === null).length })
 
 /** Triagem desta versão que terminou antes de o app reiniciar, sem a mesa ter avançado (OPE-281). */
+const findSavedTriage = (workbenchId: string, planVersion: number, since: Date) => SentinelTriage.findOne({ workbenchId, planVersion, state: "done", startedAt: { $gte: since } }).sort({ createdAt: -1 }).lean()
+
+export async function hasSavedTriage(workbenchId: string, planVersion: number | null, since: Date): Promise<boolean> {
+    if (planVersion === null) return false
+    await sentinelDb()
+    return Boolean(await findSavedTriage(workbenchId, planVersion, since))
+}
+
 async function savedTriage(workbenchId: string, planVersion: number, since: Date, autoImplement: boolean): Promise<TriageOutcomeResult | null> {
-    const doc = await SentinelTriage.findOne({ workbenchId, planVersion, state: "done", startedAt: { $gte: since } }).sort({ createdAt: -1 }).lean()
+    const doc = await findSavedTriage(workbenchId, planVersion, since)
     if (!doc) return null
     const counts = decisionCounts(doc.items ?? [])
     await setSentinelCounters(workbenchId, { pendingDecisions: counts.pending })

@@ -60,12 +60,13 @@ import { newJobId } from "@/features/local-docker/server/detached"
 import { buildExitLine, buildFixSeparator, buildPrepareSeparator, terminalBuildFailure } from "../build-log"
 import { createRunFollower } from "./github-run-follow"
 import { appendBuildOutput, beginBuildSection, dropBuilds, restartBuildSection, resumeBuild, setBuildRun, settleBuild, startBuild } from "./build-logs"
-import { runPreviewBuild } from "./preview-build"
+import { AttachUnavailableError, launchInBackground } from "./attach"
+import { releasePreviewBuild, runPreviewBuild } from "./preview-build"
 import { buildQueuePosition, buildQueuePositions, pumpBuildQueue } from "./build-queue"
 import { cleanupTargets, cleanupVerificationCommands, deletionContext, hasCleanupWork, type CleanupTargets } from "./environment-cleanup"
 import { entryColumnForProject, loadCentral, publishAgentic, repoForProject } from "./centrals"
 import { asRunState, asStage, toWorkbenchDto, toWorkbenchSummary } from "./dto"
-import { classifyLostRun, isAliveElsewhere, isStoppedByUser, RESTART_DISABLED_MESSAGE, RESTART_EXHAUSTED_MESSAGE, RESTART_PENDING_MESSAGE, RESTART_REDO_FAILED_MESSAGE, type RestartOutcome } from "../restart-recovery"
+import { classifyLostRun, isAliveElsewhere, isStoppedSince, RESTART_DISABLED_MESSAGE, RESTART_EXHAUSTED_MESSAGE, RESTART_PENDING_MESSAGE, RESTART_REDO_FAILED_MESSAGE, type RestartOutcome } from "../restart-recovery"
 import { probeReconnect } from "./reconnect"
 import type { ReconnectOutcome } from "../reconnect"
 import { requestRestartRecovery, restartRecoveryEnabled, runObserver, shareReconnect } from "./restart-state"
@@ -1008,7 +1009,27 @@ async function releaseTurnClaim(doc: IAgenticWorkbench, claimId: string): Promis
     await AgenticWorkbench.updateOne({ _id: doc._id, "turnClaim.id": claimId }, { $set: { turnClaim: null } }).catch(() => undefined)
 }
 
-/** Inicia um turno em segundo plano (as rotas respondem na hora; a saída chega pelo stream). */
+/**
+ * Reconexão que não chegou a acompanhar a execução (OPE-281): a mesa volta ao estado em que estava, inclusive na espera
+ * da retomada automática, em vez de virar falha. Um Parar no meio do caminho vence.
+ */
+async function undoAttach(previous: IAgenticWorkbench): Promise<void> {
+    const id = String(previous._id)
+    const mine = { _id: previous._id, runState: "running", "runOwner.id": currentRunOwner().id }
+    const pending = { pendingPermissions: [], pendingForms: [] }
+    const undone = await AgenticWorkbench.updateOne(
+        { ...mine, stopRequestedAt: previous.stopRequestedAt ?? null },
+        { $set: { runState: previous.runState, error: previous.error ?? null, restart: previous.restart ?? null, reconnect: { outcome: "transient", message: null, at: new Date() }, ...pending } },
+    )
+    if (undone.modifiedCount !== 1) await AgenticWorkbench.updateOne(mine, { $set: { runState: "interrupted", error: "Interrompido pelo usuário", ...pending } })
+    await syncWorkbenchTimer(id)
+    await publishAgentic({ centralId: previous.centralId, workbenchId: id, taskId: previous.taskId })
+}
+
+/**
+ * Inicia um turno em segundo plano (as rotas respondem na hora; a saída chega pelo stream). A reconexão espera a
+ * confirmação de que a execução está sendo acompanhada (ou já terminou); sem ela, lança `AttachUnavailableError`.
+ */
 async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions = {}): Promise<void> {
     const id = String(loaded.doc._id)
     if (isWorkbenchActive(id)) throw new DomainError(409, "O agente já está trabalhando nesta mesa", "WORKBENCH_BUSY")
@@ -1088,17 +1109,22 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { refinementPending: null } })
         void releaseRefinementSession(loaded.doc)
     }
-    void executeTurns(id, turn, controller)
-        .catch((error) => centralLogger(loaded.doc.centralId, loaded.doc.taskCode).error("Falha inesperada na mesa", error))
-        .finally(() => {
+    const log = centralLogger(loaded.doc.centralId, loaded.doc.taskCode)
+    await launchInBackground({
+        attach: turn.attach === true,
+        run: (onAttached) => executeTurns(id, turn, controller, onAttached),
+        undo: () => undoAttach(loaded.doc),
+        onError: (error) => log.error("Falha inesperada na mesa", error),
+        onEnd: () => {
             clearWorkbenchActive(id, controller)
             // Terminou um build (liberou a vaga) ou uma implementação/revisão adversária (entrou na fila): avalia a fila do build.
             if (turn.stage === "building" || turn.stage === "implementing" || turn.stage === "adversarial_review" || turn.stage === "sentinel_review") pumpBuildQueue()
-        })
+        },
+    })
 }
 
 /** Executa o turno e os encadeados (implementação → build), mantendo a mesa ativa entre eles. */
-async function executeTurns(id: string, first: TurnPlan, controller: AbortController): Promise<void> {
+async function executeTurns(id: string, first: TurnPlan, controller: AbortController, onAttached: () => void): Promise<void> {
     let turn: TurnPlan | null = first
     /** Tentativa remota desta rodada de build (a falha dela não invalida uma reserva mais nova). */
     const failedAttempt: { attempt: string | null } = { attempt: null }
@@ -1123,9 +1149,11 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
             turn = controller.signal.aborted ? null : next
             continue
         }
-        const stage = turn.stage
+        const { stage, attach } = turn
         try {
-            const client = await getOpencodeClient()
+            const client = await getOpencodeClient().catch((error: unknown) => {
+                throw attach ? new AttachUnavailableError(errorText(error)) : error
+            })
             const session = turn.attach ? { sessionId: loaded.doc.sessionId, created: false } : await ensureSession(client, loaded, controller.signal)
             const sessionId = session.sessionId
             if (!sessionId) throw new Error("A mesa não tem uma sessão do OpenCode para reconectar")
@@ -1150,6 +1178,7 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
             }
             if (turn.stage === "fixing_ci" && isPluginDoc(loaded.doc)) {
                 // Mesa Plugin (OPE-172): testes do plugin no host e consolidação (sem turno do agente).
+                onAttached()
                 next = await pluginTestsTurn(await loadAll(id), controller)
                 turn = controller.signal.aborted ? null : next
                 continue
@@ -1157,7 +1186,7 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
             const context = await contextPromise
             if (turn.stage === "building") {
                 // O app roda o build (saída ao vivo na aba Build); o agente só prepara e corrige uma falha.
-                next = await buildTurn(client, loaded, turn, sessionId, controller, memories, failedAttempt, context)
+                next = await buildTurn(client, loaded, turn, sessionId, controller, memories, failedAttempt, context, onAttached)
                 turn = controller.signal.aborted ? null : next
                 continue
             }
@@ -1167,7 +1196,9 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
             // Anexos do usuário: só no turno que recebeu a mensagem (não na reconexão nem nos turnos encadeados).
             const attachments = turn === first && !turn.attach && turn.fileIds?.length ? await promptFilesFor(turn.fileIds, { downloadDir: agenticDownloadDir(loaded.doc.taskCode), signal: controller.signal }) : { files: [], section: "" }
             const text = withAttachmentsSection(withWorkbenchContext(memories ? withDeveloperMemories(memories, withNotes) : withNotes, context), attachments.section)
-            const result = await runStageAgent(client, loaded, { stage: turn.stage, text, attach: turn.attach, files: attachments.files }, sessionId, controller)
+            const result = await runStageAgent(client, loaded, { stage: turn.stage, text, attach: turn.attach, onAttached, files: attachments.files }, sessionId, controller)
+            if (result.unattached) throw new AttachUnavailableError(result.message ?? undefined)
+            onAttached()
             if (result.outcome !== "succeeded") {
                 await update(loaded.doc, { runState: result.outcome === "interrupted" ? "interrupted" : "failed", error: result.message ?? "O agente não concluiu a etapa" })
                 return
@@ -1178,6 +1209,7 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
             // D11: a quantidade de planos lida no INÍCIO do turno (o `fresh` já pode ter o plano de outro fechamento).
             next = await afterTurn(client, fresh, turn.stage, result, { plansAtStart: loaded.doc.plans?.length ?? 0, attach: turn.attach })
         } catch (error) {
+            if (error instanceof AttachUnavailableError) throw error
             // Interrompido durante as tentativas de ler a sessão (OPE-178): é interrupção, não falha do OpenCode.
             if (error instanceof OpencodeLookupAbortedError) {
                 await update(loaded.doc, { runState: "interrupted", error: error.message, pendingPermissions: [], pendingForms: [] })
@@ -1203,7 +1235,7 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
 async function runStageAgent(
     client: OpencodeClient,
     loaded: Loaded,
-    step: { stage: WorkbenchStage; text: string; attach?: boolean; files?: Awaited<ReturnType<typeof promptFilesFor>>["files"] },
+    step: { stage: WorkbenchStage; text: string; attach?: boolean; onAttached?: () => void; files?: Awaited<ReturnType<typeof promptFilesFor>>["files"] },
     sessionId: string,
     controller: AbortController,
 ): Promise<TurnResult> {
@@ -1235,7 +1267,7 @@ async function runStageAgent(
                     startedAt: step.attach ? stepStart(loaded.doc) : new Date(loaded.doc.turnStartedAt ?? 0).getTime(),
                     files: step.files,
                 },
-                turnHooks(loaded.doc),
+                { ...turnHooks(loaded.doc), onAttached: step.onAttached },
             ),
         {
             signal: controller.signal,
@@ -1278,6 +1310,7 @@ async function buildTurn(
     memories: DeveloperMemoriesSync | null = null,
     failedAttempt: { attempt: string | null } = { attempt: null },
     context: WorkbenchTurnContext | null = null,
+    onAttached: () => void = () => undefined,
 ): Promise<TurnPlan | null> {
     const { doc, config } = loaded
     const id = String(doc._id)
@@ -1302,7 +1335,12 @@ async function buildTurn(
     let resumeJob = turn.attach ? (saved?.job ?? null) : null
     if (!turn.attach && saved?.passed) await AgenticWorkbench.updateOne({ _id: doc._id }, { $unset: { "previewBuild.passed": 1 } })
     // O comando já tinha passado quando o app reiniciou (OPE-281): falta só o teste de saúde.
-    if (turn.attach && !resumeJob && saved?.passed) return afterBuild(client, loaded)
+    if (turn.attach && !resumeJob && saved?.passed) {
+        // A publicação no GitHub Action é conferida no host: sem o OpenCode, a retomada tenta de novo.
+        if (remote && (await probeReconnect(sessionId, stepStart(doc))).outcome === "transient") throw new AttachUnavailableError()
+        onAttached()
+        return afterBuild(client, loaded)
+    }
     let step: BuildAgentStep | null = null
     // Reconexão sem comando no host: o agente estava preparando ou corrigindo (acompanha o turno dele).
     if (turn.attach && !resumeJob) step = { kind: needsPrepare && !saved?.prepared ? "prepare" : "fix", text: "", attach: true }
@@ -1322,7 +1360,9 @@ async function buildTurn(
                 pendingFallback = null
                 await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { stepStartedAt: new Date() } })
             }
-            const result = await runStageAgent(client, loaded, { stage: "building", text, attach: step.attach }, sessionId, controller)
+            const result = await runStageAgent(client, loaded, { stage: "building", text, attach: step.attach, onAttached }, sessionId, controller)
+            if (result.unattached) throw new AttachUnavailableError(result.message ?? undefined)
+            onAttached()
             if (result.outcome !== "succeeded") {
                 const status = result.outcome === "interrupted" ? "interrupted" : "failed"
                 await trackBuild(id, () => settleBuild(id, status, result.message ?? null))
@@ -1362,7 +1402,9 @@ async function buildTurn(
         }
         const jobId = resumeJob ?? newJobId("build")
         await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
-        if (resumeJob) {
+        const resuming = resumeJob !== null
+        let following = !resuming
+        if (resuming) {
             restartBuildSection(id)
         } else {
             beginBuildSection(id, commands.command)
@@ -1381,17 +1423,25 @@ async function buildTurn(
                 timeoutMs: timeoutMinutes * 60_000,
                 signal: controller.signal,
                 onOutput: (chunk) => (follower ? follower.output(chunk) : appendBuildOutput(id, chunk)),
+                follow: resuming,
+                onFollowing: () => {
+                    following = true
+                    onAttached()
+                },
                 heartbeat: hooks.heartbeat,
             })
         } catch (error) {
             // Sem o script, o acompanhamento do run não pode seguir escrevendo no log (o próximo build seria outro).
             follower?.abort()
+            if (!following) throw new AttachUnavailableError(errorText(error))
             throw error
         }
         const remoteFailure = follower ? await follower.finish() : null
         appendBuildOutput(id, buildExitLine(run.exitCode))
         const passed = run.exitCode === 0 && !controller.signal.aborted
         await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true } } : {}), $unset: { "previewBuild.job": 1 } })
+        // Só depois da gravação: até ela, o resultado no host é a única prova de que o build terminou.
+        void releasePreviewBuild(jobId)
         if (controller.signal.aborted) {
             const message = errorText(controller.signal.reason ?? "Interrompido")
             await trackBuild(id, () => settleBuild(id, "interrupted", message))
@@ -3005,6 +3055,7 @@ async function attemptReconnect(id: string, accepts: (doc: IAgenticWorkbench) =>
             return outcome
         } catch (error) {
             if (error instanceof DomainError && error.code === "WORKBENCH_BUSY") return "superseded"
+            if (error instanceof AttachUnavailableError) return "transient"
             throw error
         }
     }
@@ -3024,10 +3075,11 @@ async function attemptReconnect(id: string, accepts: (doc: IAgenticWorkbench) =>
         else await publishAgentic({ centralId: doc.centralId, workbenchId: id, taskId: doc.taskId })
         return probe.outcome
     }
-    metricEvent(doc, METRIC_EVENT.resumed, { outcome: probe.outcome })
     publishWorkbenchEvent(id, { type: "notice", level: "info", message: "Reconectando à sessão do OpenCode sem reenviar a mensagem…" })
     centralLogger(doc.centralId, doc.taskCode).info("Reconectando à sessão do OpenCode", { workbenchId: id, stage })
-    return attach(probe.outcome)
+    const outcome = await attach(probe.outcome)
+    if (outcome === probe.outcome) metricEvent(doc, METRIC_EVENT.resumed, { outcome })
+    return outcome
 }
 
 /** Tira a mesa da espera da retomada (motivo na tela, ações manuais disponíveis). `exhausted`: as tentativas acabaram. */
@@ -3043,7 +3095,7 @@ async function settleRestart(doc: IAgenticWorkbench, message: string, exhausted 
 
 /** A mesa ainda espera a retomada automática? Conferido de novo a cada tentativa, sobre o estado atual. */
 const awaitsRestart = (doc: IAgenticWorkbench): boolean =>
-    doc.runState === "interrupted" && doc.restart?.status === "pending" && doc.restart.stage === doc.stage && !doc.deletionRequestedAt && !doc.pendingTurn && !isStoppedByUser(doc)
+    doc.runState === "interrupted" && doc.restart?.status === "pending" && doc.restart.stage === doc.stage && !doc.deletionRequestedAt && !doc.pendingTurn && !isStoppedSince(doc, doc.restart.at)
 
 /**
  * Uma tentativa da retomada automática depois do reinício (OPE-281). Volta a acompanhar a sessão existente, sem reenviar a
@@ -3058,20 +3110,40 @@ export async function recoverWorkbench(id: string): Promise<RestartOutcome> {
         await settleRestart(doc, RESTART_DISABLED_MESSAGE)
         return "nothing"
     }
-    if (isRoundStage(stage)) return redoRound({ ...loaded, doc }, stage)
+    if (isRoundStage(stage)) return confirmSuperseded(id, await redoRound({ ...loaded, doc }, stage))
     if (!doc.sessionId || !RUNNING_STAGES.includes(stage)) {
         await settleRestart(doc, LOST_TURN)
         return "nothing"
     }
     const outcome = await sharedReconnect(id, awaitsRestart)
     if (outcome === "attached" || outcome === "recovered") return "resumed"
-    return outcome === "active" ? "superseded" : outcome
+    return outcome === "active" ? "superseded" : confirmSuperseded(id, outcome)
+}
+
+/**
+ * Perder a reserva do turno não prova que outro início assumiu a mesa: ela pode ter ficado do processo anterior e só
+ * vencer em `TURN_CLAIM_TTL_MS`. Enquanto a mesa continuar à espera e sem turno, a retomada tenta de novo.
+ */
+async function confirmSuperseded(id: string, outcome: RestartOutcome): Promise<RestartOutcome> {
+    if (outcome !== "superseded" || isWorkbenchActive(id)) return outcome
+    return awaitsRestart(await loadWorkbench(id)) ? "transient" : outcome
+}
+
+/** A rodada em curso terminou e gravou o resultado antes da queda, sem a mesa ter avançado? */
+async function hasSavedRound(doc: IAgenticWorkbench, stage: WorkbenchStage): Promise<boolean> {
+    if (!doc.stepStartedAt) return false
+    const id = String(doc._id)
+    if (isAdversaryStage(stage)) return (await adversaryModule()).hasSavedReview(id, doc.stepStartedAt)
+    const sentinel = await sentinelModule()
+    return stage === "plan_triage" ? sentinel.hasSavedTriage(id, (doc.plans ?? []).at(-1)?.version ?? null, doc.stepStartedAt) : sentinel.hasSavedDeviationReview(id, doc.stepStartedAt)
 }
 
 async function redoRound(loaded: Loaded, stage: WorkbenchStage): Promise<RestartOutcome> {
     const { doc } = loaded
     const id = String(doc._id)
-    if (doc.restartRedo?.stage === stage || !doc.lastPrompt) {
+    // O resultado gravado vale sempre; o limite de uma repetição só impede abrir outra rodada.
+    const saved = await hasSavedRound(doc, stage)
+    if (!doc.lastPrompt || (!saved && doc.restartRedo?.stage === stage)) {
         await settleRestart(doc, doc.lastPrompt ? RESTART_REDO_FAILED_MESSAGE : lostMessage(stage))
         return "nothing"
     }
@@ -3081,7 +3153,7 @@ async function redoRound(loaded: Loaded, stage: WorkbenchStage): Promise<Restart
         await launchTurn(
             loaded,
             { stage, text: doc.lastPrompt.text, resumeSince: doc.stepStartedAt ?? null },
-            { userText: `O Opex reiniciou: ${WORKBENCH_STAGE_LABELS[stage]} retomada automaticamente`, bypassLimit: true, redo: true, claim: { stage: doc.stage, runState: doc.runState, turnStartedAt: doc.turnStartedAt ?? null, stopRequestedAt: doc.stopRequestedAt ?? null } },
+            { userText: `O Opex reiniciou: ${WORKBENCH_STAGE_LABELS[stage]} retomada automaticamente`, bypassLimit: true, redo: !saved, ...(saved ? { extraSet: { stepStartedAt: doc.stepStartedAt, restartRedo: doc.restartRedo ?? null } } : {}), claim: { stage: doc.stage, runState: doc.runState, turnStartedAt: doc.turnStartedAt ?? null, stopRequestedAt: doc.stopRequestedAt ?? null } },
         )
         return "resumed"
     } catch (error) {

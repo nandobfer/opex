@@ -755,6 +755,16 @@ describe('OPE-281: fork que caiu com o reinício do Opex', () => {
     expect(await recoverFork(id)).toBe('superseded')
   })
 
+  it('sonda boa e OpenCode fora no acompanhamento: volta à espera e é retomado na tentativa seguinte', async () => {
+    const { id } = await lostFork()
+    mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', text: '', message: 'Não foi possível falar com o OpenCode', costUsd: 0, durationMs: 1, unattached: true })
+    expect(await recoverFork(id)).toBe('transient')
+    expect(fork(id)).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' } })
+    expect(await recoverFork(id)).toBe('resumed')
+    await settle(id)
+    expect(fork(id)).toMatchObject({ runState: 'idle', restart: null })
+  })
+
   it('sem execução na sessão: fica parado com o motivo', async () => {
     const { id } = await lostFork()
     mocks.probe.mockResolvedValue({ outcome: 'nothing', follow: false, message: 'Não há execução em andamento' })

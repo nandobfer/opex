@@ -57,6 +57,7 @@ import { currentRunOwner } from "@/lib/process-id"
 import { classifyLostRun, isAliveElsewhere, isStoppedByUser, RESTART_DISABLED_MESSAGE, RESTART_EXHAUSTED_MESSAGE, RESTART_PENDING_MESSAGE, type RestartOutcome } from "../restart-recovery"
 import { probeReconnect } from "./reconnect"
 import { requestRestartRecovery, restartRecoveryEnabled, runObserver } from "./restart-state"
+import { AttachUnavailableError, launchInBackground } from "./attach"
 import { loadCentral, publishAgentic, repoForProject } from "./centrals"
 import { asRunState, asStage } from "./dto"
 import { applyForkNotes } from "./fork-notes"
@@ -413,7 +414,7 @@ async function forkPrompt(client: OpencodeClient, fork: IAgenticFork & { session
  * Executa o turno do fork em segundo plano; no turno de consolidação, extrai o resumo. Com `attach` (OPE-281), acompanha a
  * execução que já está na sessão, sem enviar mensagem, e recupera o resultado se ela terminou.
  */
-async function executeForkTurn(id: string, input: string, controller: AbortController, options: { fileIds?: string[]; attach?: boolean } = {}): Promise<void> {
+async function executeForkTurn(id: string, input: string, controller: AbortController, options: { fileIds?: string[]; attach?: boolean; onAttached?: () => void } = {}): Promise<void> {
     const attach = options.attach === true
     const fork = (await AgenticFork.findById(id).lean()) as unknown as IAgenticFork | null
     if (!fork) return
@@ -437,7 +438,7 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
             runAgentTurn(
                 client,
                 { id, sessionId, stage: "fork", title: `Fork ${fork.number}`, agent: attempt, text: prompt, timeoutMs: TURN_TIMEOUT_MS, signal: controller.signal, consumption: { origin: AGENTIC_CONSUMPTION_ORIGIN, subject: fork.workbenchId }, files, providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY, ...(attach ? { attach, startedAt: new Date(fork.turnStartedAt ?? 0).getTime() } : {}) },
-                { ...turnHooks(fork), publish },
+                { ...turnHooks(fork), publish, onAttached: options.onAttached },
             ),
         {
             signal: controller.signal,
@@ -451,6 +452,8 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
         },
     )
     await flushWorkbenchEvents(id)
+    if (result.unattached) throw new AttachUnavailableError(result.message ?? undefined)
+    options.onAttached?.()
     const current = (await AgenticFork.findById(id).select({ status: 1 }).lean()) as unknown as Pick<IAgenticFork, "status"> | null
     const set: Record<string, unknown> = { runState: result.outcome === "succeeded" ? "idle" : result.outcome === "interrupted" ? "interrupted" : "failed", error: result.outcome === "succeeded" ? null : (result.message ?? "O agente não concluiu a resposta"), pendingForms: [], pendingPermissions: [] }
     if (current?.status === "integrating" && result.outcome === "succeeded") {
@@ -479,6 +482,14 @@ async function requestForkPreview(fork: IAgenticFork): Promise<void> {
     await flushWorkbenchEvents(id).catch(() => undefined)
 }
 
+/** Reconexão que não chegou a acompanhar a execução: o fork volta à espera da retomada. Um Parar no meio do caminho vence. */
+async function undoForkAttach(previous: IAgenticFork): Promise<void> {
+    const mine = { _id: previous._id, runState: "running", "runOwner.id": currentRunOwner().id }
+    const pending = { pendingPermissions: [], pendingForms: [] }
+    const undone = await AgenticFork.updateOne({ ...mine, stopRequestedAt: previous.stopRequestedAt ?? null }, { $set: { runState: previous.runState, error: previous.error ?? null, restart: previous.restart ?? null, ...pending } })
+    if (undone.modifiedCount !== 1) await AgenticFork.updateOne(mine, { $set: { runState: "interrupted", error: "Interrompido pelo usuário", ...pending } })
+}
+
 /** Dispara um turno do fork em segundo plano (a rota responde na hora; a saída chega pelo stream). */
 async function launchForkTurn(fork: IAgenticFork, text: string, options: { userText?: string; set?: Record<string, unknown>; fileIds?: string[]; attach?: boolean } = {}): Promise<void> {
     const id = String(fork._id)
@@ -502,17 +513,21 @@ async function launchForkTurn(fork: IAgenticFork, text: string, options: { userT
         throw error
     }
     await publishFork(fork)
-    void executeForkTurn(id, text, controller, { fileIds, attach: options.attach })
-        .catch(async (error) => {
+    await launchInBackground({
+        attach: options.attach === true,
+        run: (onAttached) => executeForkTurn(id, text, controller, { fileIds, attach: options.attach, onAttached }),
+        undo: () => undoForkAttach(fork),
+        onError: async (error) => {
             log.error({ err: errorText(error), forkId: id }, "[agentic-fork] falha inesperada no turno")
             notice(id, "error", errorText(error))
             await flushWorkbenchEvents(id).catch(() => undefined)
             await AgenticFork.updateOne({ _id: id, status: { $ne: "concluded" } }, { $set: { runState: "failed", error: errorText(error), pendingForms: [], pendingPermissions: [] } }).catch(() => undefined)
-        })
-        .finally(() => {
+        },
+        onEnd: () => {
             clearWorkbenchActive(id, controller)
             void publishFork(fork)
-        })
+        },
+    })
 }
 
 /** Desvincula a sessão do fork e a exclui no OpenCode (pendente na mesa se falhar). */
@@ -816,6 +831,7 @@ export async function recoverFork(id: string): Promise<RestartOutcome> {
         return "resumed"
     } catch (error) {
         if (error instanceof DomainError && error.code === "FORK_BUSY") return "superseded"
+        if (error instanceof AttachUnavailableError) return "transient"
         throw error
     }
 }
