@@ -355,7 +355,7 @@ describe('descoberta e cobertura', () => {
     mocks.prometheus.operationsByReleaseAge.mockImplementation(async (_scope: object, { startAt }: { startAt: number }) => (startAt === at(5).getTime() ? [row(0, 4)] : [row(0, 2), row(1, 3), row(null, 1)]))
     mocks.umami.eventsByTag.mockImplementation(async (_site: string, tag: string) => (tag === 'antigo' ? [{ name: 'task_filter_apply', count: 6 }] : []))
     await discoverTelemetry(now)
-    expect(mocks.umami.eventsByTag.mock.calls).toEqual(['antigo', 'novo'].map((tag) => ['s1', tag, now.getTime() - 24 * 3_600_000, now.getTime()]))
+    expect(mocks.umami.eventsByTag.mock.calls).toEqual(['novo', 'antigo'].map((tag) => ['s1', tag, now.getTime() - 24 * 3_600_000, now.getTime()]))
     const { releases, operations } = await getTelemetryDiagnostics('production', now)
     const umami = (count: number | null) => ({ event: 'task_filter_apply', count })
     expect(releases.map(({ buildId, operations: [own] }) => [buildId, own!.count, own!.prometheus?.count ?? null, own!.umami])).toEqual([['novo', 0, 2, umami(0)], ['antigo', 1, 7, umami(6)], [null, 1, 1, umami(null)]])
@@ -383,18 +383,47 @@ describe('descoberta e cobertura', () => {
     expect(releases.find(({ buildId }) => buildId === 'antigo')!.operations[0]).toMatchObject({ count: 1, prometheus: expected })
   })
 
-  it('consulta no Umami as versões com medições mais recentes do navegador, até o limite', async () => {
+  describe('versões consultadas no Umami', () => {
     const now = new Date()
-    const rollup = (index: number, change: object = {}) => ({ kind: 'operation', environment: 'production', side: 'browser', operation: 'tasks.list.filter', outcome: 'ok', buildId: `b${index}`, hour: now, lastAt: new Date(now.getTime() - index * 1000), count: 1, ...change })
-    memory('TelemetryRollup').docs.push(
-      ...Array.from({ length: 25 }, (_, index) => rollup(24 - index)),
-      rollup(0, { buildId: null }),
-      rollup(0, { buildId: 'servidor', side: 'server' }),
-      rollup(0, { buildId: 'previa', environment: 'preview' }),
-      rollup(0, { buildId: 'vencido', hour: new Date(now.getTime() - 25 * 3_600_000) }),
-    )
-    await discoverTelemetry(now)
-    expect(mocks.umami.eventsByTag.mock.calls.map(([, tag]) => tag)).toEqual(Array.from({ length: 20 }, (_, index) => `b${index}`))
+    const rollup = (buildId: string | null, secondsAgo: number, change: object = {}) => ({ kind: 'operation', environment: 'production', side: 'browser', operation: 'tasks.list.filter', outcome: 'ok', buildId, hour: now, lastAt: new Date(now.getTime() - secondsAgo * 1000), count: 1, ...change })
+    const publish = async (buildId: string, hoursAgo: number) => {
+      const at = new Date(now.getTime() - hoursAgo * 3_600_000)
+      await models.TelemetryRelease.updateOne({ _id: `production|${buildId}` }, { $set: { environment: 'production', version: buildId, buildId, commit: null, startedAt: at, starts: [at] } }, { upsert: true })
+    }
+    const list = (length: number, name: string) => Array.from({ length }, (_, index) => `${name}${index}`)
+    const consulted = async () => {
+      await discoverTelemetry(now)
+      return mocks.umami.eventsByTag.mock.calls.map(([, tag]) => tag)
+    }
+
+    it('abas antigas não tiram a vaga do build no ar nem dos publicados no período', async () => {
+      await publish('anterior', 5)
+      await publish('sem-evento', 3)
+      await publish('no-ar', 1)
+      memory('TelemetryRollup').docs.push(rollup('anterior', 7200), rollup('no-ar', 3600), ...list(25, 'aba').map((buildId, index) => rollup(buildId, index)).reverse())
+      expect(await consulted()).toEqual(['no-ar', 'anterior', 'sem-evento', ...list(17, 'aba')])
+    })
+
+    it('só ocupa vaga a aba antiga com evento a conferir', async () => {
+      await publish('no-ar', 1)
+      memory('TelemetryRollup').docs.push(
+        ...list(20, 'abertura').map((buildId) => rollup(buildId, 0, { operation: 'tasks.list.open' })),
+        rollup('interrompido', 0, { outcome: 'cancelled' }),
+        rollup('falhou', 0, { outcome: 'error' }),
+        rollup(null, 0),
+        rollup('previa', 0, { environment: 'preview' }),
+        rollup('vencido', 0, { hour: new Date(now.getTime() - 25 * 3_600_000) }),
+        rollup('filtrou', 60),
+      )
+      expect(await consulted()).toEqual(['no-ar', 'filtrou'])
+    })
+
+    it('com mais publicações do que vagas, ficam o build no ar e os que têm evento a conferir', async () => {
+      // d0 é o build no ar; d24, o mais antigo.
+      for (const [index, buildId] of list(25, 'd').entries()) await publish(buildId, (index + 1) / 2)
+      memory('TelemetryRollup').docs.push(rollup('d24', 60))
+      expect(await consulted()).toEqual(['d0', 'd24', ...list(19, 'd').slice(1)])
+    })
   })
 
   it('séries em zero não contam como recepção', async () => {

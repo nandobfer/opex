@@ -27,6 +27,9 @@ function countsOf(rows: readonly PrometheusOperation[]): PrometheusOperationCoun
 
 const serverOperations = new Set<string>(TELEMETRY_CATALOG.operations.flatMap(({ name, side }) => (side === "server" ? [name] : [])))
 
+/** Operações que geram evento no Umami, só quando concluídas. */
+const eventOperations = TELEMETRY_CATALOG.operations.flatMap(({ name, event }) => (event ? [name] : []))
+
 const diagnosticsStart = (endAt: number) => endAt - DIAGNOSTICS_HOURS * 3_600_000
 
 /** Intervalos das versões do Opex no período do diagnóstico. Só ele registra as próprias versões. */
@@ -40,14 +43,18 @@ const buildsOf = (ranges: readonly ReleaseRange[]) => [...new Set(ranges.flatMap
 
 /**
  * Versões consultadas no Umami. A `tag` leva o build inteiro, então vale qualquer aba com medições no período, por mais antiga
- * que seja. O limite deixa de fora as que mediram há mais tempo e, antes delas, as que não mediram.
+ * que seja. As vagas são, nesta ordem: do build no ar, dos que estiveram no ar no período (primeiro os que têm evento a
+ * conferir), das abas antigas com evento a conferir, da mais recente para a mais antiga, e dos builds recentes.
  */
 async function umamiBuilds(ranges: readonly ReleaseRange[], endAt: number): Promise<string[]> {
-    const measured = await TelemetryRollup.find({ environment: "production", kind: "operation", side: "browser", hour: { $gt: new Date(diagnosticsStart(endAt)) } })
+    const measured = await TelemetryRollup.find({ environment: "production", kind: "operation", operation: { $in: eventOperations }, outcome: "ok", hour: { $gt: new Date(diagnosticsStart(endAt)) } })
         .select({ buildId: 1, lastAt: 1 })
         .sort({ lastAt: -1 })
         .lean<Pick<ITelemetryRollup, "buildId">[]>()
-    return [...new Set([...measured.flatMap(({ buildId }) => buildId ?? []), ...buildsOf([...ranges].reverse())])].slice(0, UMAMI_RELEASES_LIMIT)
+    const withEvent = measured.flatMap(({ buildId }) => buildId ?? [])
+    const newestFirst = [...ranges].reverse()
+    const published = newestFirst.map(({ buildId }) => buildId)
+    return [...new Set([...published.slice(0, 1), ...published.filter((buildId) => withEvent.includes(buildId)), ...published, ...withEvent, ...buildsOf(newestFirst)])].slice(0, UMAMI_RELEASES_LIMIT)
 }
 
 /**
