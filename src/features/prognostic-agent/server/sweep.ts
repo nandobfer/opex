@@ -5,6 +5,7 @@ import { ACTIVE_STATUSES, HEARTBEAT_STALE_MS } from "../constants"
 import { applyOutcome } from "./outcome"
 import { releaseResources } from "./resources"
 import { finishRun, publishRun } from "./store"
+import { errorForLog } from "./log"
 
 /** Trata o que uma queda do servidor deixou para trás: análises paradas, efeitos não aplicados e recursos temporários. */
 
@@ -18,7 +19,7 @@ export async function settleRun(id: string): Promise<void> {
     try {
         if (!run.applied) await applyOutcome(run)
     } catch (error) {
-        log.error({ err: error, runId: id }, "[prognostic] falha ao aplicar o resultado; a limpeza tenta de novo")
+        log.error({ ...errorForLog(error), runId: id }, "[prognostic] falha ao aplicar o resultado; a limpeza tenta de novo")
     }
     await releaseResources(id, run.resources)
     await publishRun(run)
@@ -34,7 +35,7 @@ export async function interruptStale(now = new Date()): Promise<number> {
         const finished = await finishRun(run, { status: "interrupted", message: "O servidor parou durante a análise. Tente de novo.", staleOnly: true }, now)
         if (!finished) continue
         count++
-        void settleRun(String(run._id)).catch((error: unknown) => log.error({ err: error, runId: String(run._id) }, "[prognostic] falha ao limpar a análise interrompida"))
+        void settleRun(String(run._id)).catch((error: unknown) => log.error({ ...errorForLog(error), runId: String(run._id) }, "[prognostic] falha ao limpar a análise interrompida"))
     }
     return count
 }

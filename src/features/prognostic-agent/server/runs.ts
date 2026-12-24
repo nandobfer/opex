@@ -20,6 +20,7 @@ import { epicRefs, loadEpicRef } from "./scope"
 import { settingsForRun } from "./settings"
 import { finishRun, loadRun, publishRun } from "./store"
 import { interruptStale, settleRun } from "./sweep"
+import { errorForLog } from "./log"
 
 /** Disparo, cancelamento, nova tentativa e leitura das análises. */
 
@@ -152,7 +153,7 @@ export async function cancelRun(id: string, user: LocalUser): Promise<RunDetailD
         const cancelled = await finishRun(run, { status: "cancelled", message: `Cancelada por ${user.name}.`, actorId: user.id })
         const local = abortLocalRun(id, new StopError("cancelled", "Análise cancelada."))
         // A execução deste processo limpa ao sair; a de outro, ou que já caiu, é limpa daqui.
-        if (cancelled && !local) void settleRun(id).catch((error: unknown) => log.error({ err: error, runId: id }, "[prognostic] falha ao limpar a análise cancelada"))
+        if (cancelled && !local) void settleRun(id).catch((error: unknown) => log.error({ ...errorForLog(error), runId: id }, "[prognostic] falha ao limpar a análise cancelada"))
     }
     return getRun(id)
 }

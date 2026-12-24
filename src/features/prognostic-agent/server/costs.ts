@@ -7,6 +7,7 @@ import { stepEffectiveCost, sumStepCosts, type CostStepInput } from "@nandobfer/
 import { loggerFor } from "@/lib/logger"
 import { MAX_OUTPUT_TOKENS, MAX_REASONING_OUTPUT_TOKENS, PROGNOSTIC_ORIGIN } from "../constants"
 import type { RunCostDto } from "../types"
+import { errorForLog } from "./log"
 
 /** Preço e custo de uma análise no motor Opex. Sem preço conhecido o valor fica desconhecido; nunca vira zero. */
 
@@ -17,7 +18,7 @@ export async function loadPricer(provider: string, model: string, signal?: Abort
         return await createStepPricer({ provider, model, signal })
     } catch (error) {
         signal?.throwIfAborted()
-        log.warn({ err: error, provider, model }, "[prognostic] tabela de preços indisponível")
+        log.warn({ ...errorForLog(error), provider, model }, "[prognostic] tabela de preços indisponível")
         return null
     }
 }

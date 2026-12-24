@@ -16,7 +16,13 @@ const mocks = vi.hoisted(() => ({
     status: vi.fn(),
     revoke: vi.fn(async (..._args: unknown[]) => true),
     scope: { deliveries: [] as unknown[], links: [] as unknown[] },
+    log: vi.fn(),
 }))
+
+vi.mock("@/lib/logger", () => {
+    const log = { info: mocks.log, warn: mocks.log, error: mocks.log, debug: mocks.log }
+    return { logger: log, loggerFor: () => log }
+})
 
 vi.mock("@/lib/db", () => ({ dbConnect: vi.fn(async () => undefined), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: "CRIAR", ATUALIZAR: "ATUALIZAR", EXCLUIR: "EXCLUIR", EXECUTAR: "EXECUTAR", ABORTAR: "ABORTAR" } }))
 vi.mock("@/lib/pusher/channels", () => ({ publishAppEvent: mocks.publish }))
@@ -327,6 +333,8 @@ describe("falha, limite e nova tentativa", () => {
         await settled(id)
         expect(doc(id)).toMatchObject({ status: "failed", message: "A análise falhou por um erro interno. Tente de novo." })
         expect(JSON.stringify(doc(id).steps)).not.toContain("senha")
+        expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({ errorKind: "Error", runId: id }), "[prognostic] falha inesperada na análise")
+        expect(JSON.stringify(mocks.log.mock.calls)).not.toContain("senha")
     })
 })
 

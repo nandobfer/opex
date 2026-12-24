@@ -8,6 +8,7 @@ import type { Stability } from "../logic/health"
 import { checkTarget, deliveryWindow, provesStability } from "../logic/precheck"
 import type { DeliveryScopeDto, EvidenceCheckDto, FactDraft } from "../types"
 import type { AnalysisWindow, OperationOwnership, OperationRef } from "./scope"
+import { errorForLog } from "./log"
 
 /** Coleta sem IA: lê as medições pelo contrato da E05, monta os fatos e decide se há base para cada entrega. */
 
@@ -51,7 +52,7 @@ async function compareOperations({ scope, signal }: Pick<CollectInput, "scope" |
         return { envelopes, failure: null }
     } catch (error) {
         signal.throwIfAborted()
-        if (!(error instanceof DomainError)) log.error({ err: error, project }, "[prognostic] falha na coleta")
+        if (!(error instanceof DomainError)) log.error({ ...errorForLog(error), project }, "[prognostic] falha na coleta")
         return { envelopes, failure: error instanceof DomainError ? `As medições não puderam ser lidas: ${error.message}.` : "As medições não puderam ser lidas agora." }
     }
 }
@@ -121,7 +122,7 @@ async function collectContext({ scope, window, signal, onStep }: CollectInput, p
         return [...totals, ...factsFromOverview(await runObservabilityRead({ query: "overview", ...range }, scope), context)]
     } catch (error) {
         signal.throwIfAborted()
-        if (!(error instanceof DomainError)) log.error({ err: error, project }, "[prognostic] falha ao ler o contexto do projeto")
+        if (!(error instanceof DomainError)) log.error({ ...errorForLog(error), project }, "[prognostic] falha ao ler o contexto do projeto")
         await onStep("Totais do projeto indisponíveis nesta análise", "warning")
         return []
     }

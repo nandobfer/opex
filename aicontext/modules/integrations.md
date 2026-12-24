@@ -404,7 +404,8 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
   chama a API; ver `modules/opencode-quota.md`, "Assinatura Command Code"), `epics-sync` (5 min, ligada, OPE-272 — reenvia
   relações de épicos ao GitHub, detecta divergências e consulta entregas; ver `modules/epics.md`),
   `observability-rollup` (15 min, ligada, OPE-276 — guarda as horas fechadas do Prometheus antes que ele as apague e confere
-  versões, entregas e fontes dos projetos; ver `modules/observability.md`) e
+  versões, entregas e fontes dos projetos; ver `modules/observability.md`), `prognostic-sweep` (1 min, ligada, OPE-277 — encerra
+  análises paradas do Agente Prognóstico e remove os recursos temporários que sobraram; ver `modules/prognostic-agent.md`) e
   `builder-machine-cleanup` (diária às 03:00, **nasce desligada**; ligada
   ao ativar a Builder Machine — ver `modules/builder-machine.md`) e `environments-registry-cleanup`
   (diária às 04:00, **nasce desligada** — mantém as últimas tags de cada ambiente no registry; ver

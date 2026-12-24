@@ -27,6 +27,7 @@ ver `modules/layout.md`).
 | Adversário | `/agente-adversario` | `agente-adversario` | cliente, repositório | Visão geral, Revisões, Memórias |
 | Revisor | `/agente-revisor` | `revisao-pr` | cliente, repositório | Visão geral, Revisões |
 | Mentor | `/agente-mentor` | `agente-mentor` | cliente, repositório | Visão geral, Execuções |
+| Prognóstico (OPE-277) | `/agente-prognostico` | `agente-prognostico` | período | Visão geral, Análises, Configuração dos épicos (sem Histórico e sem Memórias; ver `modules/prognostic-agent.md`) |
 | Rotineiros (OPE-130) | `/agentes-rotineiros` (lista) e `/agentes-rotineiros/[id]` | `rotineiros` | período | Visão geral, Execuções, Entradas, Memórias (por agente rotineiro) |
 
 O item **Rotineiros** (`id: "rotineiros"`, título "Agentes rotineiros") abre a lista dos agentes rotineiros; cada um tem a própria página sobre a moldura compartilhada `AgentPageFrame` (`src/components/list/AgentPageFrame.tsx`, extraída da `AgentPage`, que passou a usá-la). O cabeçalho das páginas de agente (`AgentPageHeader`) põe "Configurar" e as ações na linha do título, sempre juntos e sem quebrar entre si, com a descrição abaixo na largura inteira (OPE-130, D19); `onSettings` troca o link do "Configurar" por um botão (a página do rotineiro abre o editor ali mesmo). As métricas do catálogo (`routineMetrics`, fonte `routineRuns` no `agent-usage-daily`) somam todas as execuções; a Visão geral de cada agente vem de `GET /api/routine-agents/[id]/metrics`. Ver `modules/routine-agents.md`.
@@ -244,7 +245,8 @@ ambas marcadas.
 - `agent_runs`: uma execução por documento, idempotente por `dedupKey` vinda do id de origem.
   Sincronizada das fontes do app (`server/sync.ts`): turnos das mesas (`agentic_events` `turn-end`; os do Agente Sentinela, com
   `stage` `plan_triage`/`sentinel_review`, ficam de fora porque o Sentinela tem fonte própria — OPE-235),
-  rodadas do Adversário, revisões de PR, execuções do Mentor, versões de diagrama, respostas do Opex e
+  rodadas do Adversário, revisões de PR, execuções do Mentor, análises encerradas do Prognóstico (cancelar não é falha; custo
+  desconhecido fica sem valor), versões de diagrama, respostas do Opex e
   do Maddox, `ai_usage_logs` (Estimar prazos, Resumos, Tags) e `ai_consumption_logs` (Orçamentos e o
   passado das demais; o limite entre um e outro é fixado na primeira sincronização para não contar
   duas vezes). O Refinador grava uma execução no fim de cada turno.

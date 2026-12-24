@@ -17,6 +17,7 @@ import { readCodeSchema, readDeliverySchema } from "../schemas"
 import type { DeliveryScopeDto, EvidenceCheckDto, FactDraft } from "../types"
 import type { GrantScope } from "./collect"
 import { addFacts } from "./fact-store"
+import { errorForLog } from "./log"
 
 /**
  * Leituras oferecidas ao agente, iguais nos dois motores: no Opex entram como ferramentas do turno e no host chegam pelo MCP da
@@ -195,7 +196,7 @@ export async function runPrognosticTool(name: string, args: unknown, context: To
             await context.onStep(`Leitura recusada: ${error.message}`, "warning")
             return { text: `${error.code}: ${error.message}.`, isError: true }
         }
-        log.warn({ err: error, runId: context.runId, tool: name }, "[prognostic] falha numa leitura do agente")
+        log.warn({ ...errorForLog(error), runId: context.runId, tool: name }, "[prognostic] falha numa leitura do agente")
         return { text: "Não foi possível fazer esta leitura agora.", isError: true }
     }
 }

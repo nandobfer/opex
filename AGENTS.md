@@ -302,6 +302,9 @@ sem pedido explícito.
 - Observabilidade (OPE-276): `observability-updated` (`{ project, part: "hours" | "releases" | "links" | "project" }`) em
   `private-app` quando a rotina `observability-rollup` grava horas ou versões, quando o dono decide um vínculo e quando o cadastro
   de um projeto muda (`project`, OPE-283) (ver `aicontext/modules/observability.md`).
+- Agente Prognóstico (OPE-277): `prognostic-run-updated` (`{ id, epicId, status, stage }`) a cada mudança de uma análise,
+  `prognostic-health-updated` (`{ epicId }`) quando a saúde das entregas muda e `prognostic-settings-updated` (`{ epicId }`, `null`
+  para o padrão do agente), todos em `private-app` (ver `aicontext/modules/prognostic-agent.md`).
 - Payloads mínimos (ids e o que mudou), sem dados sensíveis. O cliente reage invalidando ou
   atualizando o cache do TanStack Query, em hooks da feature (`use*Realtime`) com assinatura em
   `useEffect` e cancelamento na desmontagem.

@@ -3,6 +3,7 @@ import { shellQuote } from "@/features/agentic/preview-backup"
 import { revokeObservabilityGrant } from "@/features/observability/server/grants"
 import { PrognosticRun, type PrognosticResources } from "@/lib/db/models/Prognostic"
 import { loggerFor } from "@/lib/logger"
+import { errorForLog } from "./log"
 
 /**
  * Recursos temporários de uma análise no host: concessão, MCP, sessão e pasta. Cada um é gravado na análise assim que tem
@@ -64,7 +65,7 @@ export async function releaseResources(runId: string, resources: PrognosticResou
             await PrognosticRun.updateOne({ _id: runId }, { $set: { [`resources.${key}`]: null } })
         } catch (error) {
             clean = false
-            log.warn({ err: error, runId, resource: key }, "[prognostic] recurso temporário não removido; a limpeza tenta de novo")
+            log.warn({ ...errorForLog(error), runId, resource: key }, "[prognostic] recurso temporário não removido; a limpeza tenta de novo")
         }
     }
     return clean

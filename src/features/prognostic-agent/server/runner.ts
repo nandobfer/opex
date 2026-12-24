@@ -16,6 +16,7 @@ import { loadEpicScope, loadLinks, splitOwnership } from "./scope"
 import { addStep, addUsage, beat, finishRun, loadRun, patchRun, saveResources, scopeOfRun, startStage, toolContextOf } from "./store"
 import { refreshCost } from "./outcome"
 import { settleRun } from "./sweep"
+import { errorForLog } from "./log"
 
 /**
  * Execução de uma análise, solta da requisição que a pediu: coleta sem IA, análise pelo motor escolhido e validação. O estado
@@ -161,7 +162,7 @@ async function fail(run: IPrognosticRun, error: unknown): Promise<void> {
     // Cancelada ou assumida por outro caminho: já foi encerrada lá.
     if (error instanceof StopError && (error.kind === "cancelled" || error.kind === "lost")) return
     const known = error instanceof StopError || error instanceof DomainError
-    if (!known) log.error({ err: error, runId: String(run._id) }, "[prognostic] falha inesperada na análise")
+    if (!known) log.error({ ...errorForLog(error), runId: String(run._id) }, "[prognostic] falha inesperada na análise")
     const message = known ? error.message : "A análise falhou por um erro interno. Tente de novo."
     const current = await loadRun(String(run._id))
     if (current) await addStep(run, current.stage, "error", message)
@@ -185,7 +186,7 @@ export async function executeRun(runId: string, activationId: string): Promise<v
                 else abort(lost())
             },
             (error: unknown) => {
-                log.warn({ err: error, runId }, "[prognostic] batimento não gravado")
+                log.warn({ ...errorForLog(error), runId }, "[prognostic] batimento não gravado")
                 // Outro processo já pode ter dado a análise como interrompida.
                 if (Date.now() - lastBeat >= HEARTBEAT_STALE_MS) abort(lost())
             },
@@ -202,11 +203,11 @@ export async function executeRun(runId: string, activationId: string): Promise<v
         clearTimeout(timer)
         live().delete(runId)
         // O último passo pode ter sido cobrado depois do cancelamento: o custo é refeito com ele.
-        await refreshCost(run).catch((error: unknown) => log.warn({ err: error, runId }, "[prognostic] custo não calculado"))
+        await refreshCost(run).catch((error: unknown) => log.warn({ ...errorForLog(error), runId }, "[prognostic] custo não calculado"))
         await settleRun(runId)
     }
 }
 
 export function launchRun(runId: string, activationId: string): void {
-    void executeRun(runId, activationId).catch((error: unknown) => log.error({ err: error, runId }, "[prognostic] execução encerrada com erro"))
+    void executeRun(runId, activationId).catch((error: unknown) => log.error({ ...errorForLog(error), runId }, "[prognostic] execução encerrada com erro"))
 }

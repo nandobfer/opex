@@ -10,6 +10,7 @@ import { accountsQuota, quotaOf, unknownQuota, type QuotaDto } from "../logic/qu
 import type { PrognosticSettings } from "../schemas"
 import type { EngineStatusDto } from "../types"
 import { loadPricer, pricingKnown } from "./costs"
+import { errorForLog } from "./log"
 
 /** Origem do consumo, cota e preço da escolha atual: o que o dono vê antes de disparar e o que bloqueia o disparo. */
 
@@ -32,7 +33,7 @@ async function safeQuota(read: () => Promise<QuotaDto>): Promise<QuotaDto> {
     try {
         return await read()
     } catch (error) {
-        log.warn({ err: error }, "[prognostic] falha ao ler a cota")
+        log.warn(errorForLog(error), "[prognostic] falha ao ler a cota")
         return unknownQuota("Não foi possível ler a cota agora.")
     }
 }
