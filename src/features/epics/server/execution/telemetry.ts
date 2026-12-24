@@ -29,12 +29,10 @@ export function executionMetricKey(metric: ExecutionMetric, now = new Date(), { 
     return { _id: [hour.toISOString(), environment, version ?? "-", fields.mode, fields.event, fields.reason].join("|"), ...fields }
 }
 
-const amount = (durationMs = 0, count = 1) => ({ count, totalMs: Math.max(0, Math.round(durationMs)) })
-
 /** Soma uma decisão de orquestração nos contadores da hora, em segundo plano: quem decide não espera a medição. Nunca lança. */
 export function recordExecutionMetric(metric: ExecutionMetric, now = new Date()): void {
     const { _id, ...fields } = executionMetricKey(metric, now)
-    void (async () => EpicExecutionMetric.updateOne({ _id }, { $setOnInsert: fields, $inc: amount(metric.durationMs) }, { upsert: true }))().catch((error: unknown) => logger.warn({ err: error, event: metric.event }, "[epicos] Contador da execução não gravado"))
+    void (async () => EpicExecutionMetric.updateOne({ _id }, { $setOnInsert: fields, $inc: { count: 1, totalMs: Math.max(0, Math.round(metric.durationMs ?? 0)) } }, { upsert: true }))().catch((error: unknown) => logger.warn({ err: error, event: metric.event }, "[epicos] Contador da execução não gravado"))
 }
 
 /** Soma uma contagem de esperas uma única vez, mesmo repetida ou em dois processos. Lança se não gravar: ela continua pendente. */
@@ -42,7 +40,8 @@ async function applyHoldCount({ id, metric, count, durationMs }: IEpicHoldCount)
     const { _id, ...fields } = metric
     // O documento nasce antes, só pela chave: com o recibo no filtro, um upsert concorrente falharia sem somar.
     await EpicExecutionMetric.updateOne({ _id }, { $setOnInsert: fields }, { upsert: true })
-    await EpicExecutionMetric.updateOne({ _id, receipts: { $ne: id } }, { $inc: amount(durationMs, count), $push: { receipts: id } })
+    // Sem piso em zero: a correção de uma observação atrasada subtrai o que já foi somado.
+    await EpicExecutionMetric.updateOne({ _id, receipts: { $ne: id } }, { $inc: { count, totalMs: Math.round(durationMs) }, $push: { receipts: id } })
 }
 
 const rotation = createRotation()

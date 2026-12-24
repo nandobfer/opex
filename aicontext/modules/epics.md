@@ -303,13 +303,15 @@ Medir nunca faz parte da reconciliação: não regrava o épico, não segura a t
 - **Conta** (`drainHoldCounts`, `server/execution/holds.ts`): depois da observação, com prazo de 5 s (`DRAIN_BUDGET_MS`). Lê as observações
   na ordem dos horários, tira delas as mudanças e as guarda em `epic_hold_ledgers` (um documento por épico) até entrarem nos
   contadores. O mesmo motivo visto duas vezes, até por processos diferentes, é a mesma espera. Uma observação só entra na conta 15 min
-  depois (`HOLD_SETTLE_MS`), para dar tempo às que demoram a gravar. A que chegar mais tarde que isso não entra e conta como `missed`.
+  depois (`HOLD_SETTLE_MS`), para dar tempo às que demoram a gravar.
+- **Observação atrasada:** as já contadas ficam guardadas por 7 dias (`HOLD_KEEP_MS`). Quando chega uma de um período já contado, a
+  conta é refeita com ela e só a diferença entra nos contadores, que podem diminuir. Depois dos 7 dias, ela conta apenas como `missed`.
 - **Repetição e falha:** cada contador guarda o recibo da contagem (`receipts`, id aleatório): repetir depois de uma queda não duplica. A
   contagem que falha ou demora cede a vez e vai por último na passada seguinte.
 - **Contadores fora do ar:** mudanças iguais se juntam numa contagem só. A partir de 200 (`HOLD_COUNTS_MAX`), as novas entram na de
   outra hora com o mesmo ambiente, build, modo, evento e motivo: quantidade e duração continuam exatas, a hora fica aproximada.
 - **Observação recusada pelo banco:** fica na memória até ser gravada, com o horário original. Perde-se se o Opex reiniciar antes ou
-  se passarem de 1.000 pendentes (as mais antigas saem, com aviso no log).
+  se passarem de 10.000 pendentes (as mais antigas saem, com aviso no log).
 
 Nos contadores, nunca ids de tarefa ou épico nem textos.
 

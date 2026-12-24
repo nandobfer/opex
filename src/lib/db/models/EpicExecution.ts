@@ -6,7 +6,7 @@ import type { EpicExecutionMode } from "./Epic"
  * - `epic_dispatches`: um registro por encaminhamento de uma entrega à fila da central. É o que distingue a tarefa posta na
  *   fila pelo épico da que o dono arrastou: a pausa e o limite do épico só valem para a primeira;
  * - `epic_execution_metrics`: contadores por hora das decisões de orquestração, sem ids nem textos;
- * - `epic_hold_observations`: o que segurava cada entrega em cada observação, até entrar na conta;
+ * - `epic_hold_observations`: o que segurava cada entrega em cada observação, guardado por mais 7 dias depois de contado;
  * - `epic_hold_ledgers`: um documento por épico com as esperas já contadas e o que falta somar nos contadores.
  */
 
@@ -104,7 +104,7 @@ const EpicExecutionMetricSchema = new Schema<IEpicExecutionMetric>(
 )
 EpicExecutionMetricSchema.index({ hour: 1 }, { expireAfterSeconds: RETENTION_SECONDS })
 
-/** O que segurava as entregas de um épico num instante. Só é inserida, nunca alterada: a ordem vem do horário, não da gravação. */
+/** O que segurava as entregas de um épico num instante. O conteúdo nunca muda: a ordem vem do horário, não da gravação. */
 export interface IEpicHoldObservation {
     /** Sorteado na observação: repetir a gravação não duplica. */
     _id: string
@@ -118,6 +118,8 @@ export interface IEpicHoldObservation {
     reasons: Record<string, string>
     /** Quantas entregas esperavam. */
     waiting: number
+    /** Já entrou na conta: fica guardada para refazê-la se outra do mesmo período chegar atrasada. */
+    counted: boolean
 }
 
 const EpicHoldObservationSchema = new Schema<IEpicHoldObservation>(
@@ -129,10 +131,12 @@ const EpicHoldObservationSchema = new Schema<IEpicHoldObservation>(
         origin: { type: Schema.Types.Mixed, default: null },
         reasons: { type: Schema.Types.Mixed, default: {} },
         waiting: { type: Number, default: 0 },
+        counted: { type: Boolean, default: false },
     },
     { collection: "epic_hold_observations", versionKey: false, minimize: false },
 )
 EpicHoldObservationSchema.index({ epicId: 1, at: 1 })
+EpicHoldObservationSchema.index({ counted: 1, at: 1 })
 EpicHoldObservationSchema.index({ at: 1 }, { expireAfterSeconds: RETENTION_SECONDS })
 
 /** O que segura uma entrega e desde quando. */
@@ -141,7 +145,7 @@ export interface IEpicHold {
     since: Date
 }
 
-/** Esperas iguais que começaram ou terminaram e ainda não entraram no contador. */
+/** Esperas iguais que começaram ou terminaram e ainda não entraram no contador. Negativa quando corrige o que já foi somado. */
 export interface IEpicHoldCount {
     /** Recibo no contador: somar de novo a mesma contagem não muda nada. */
     id: string
@@ -160,7 +164,9 @@ export interface IEpicHoldLedger {
     rev: string
     /** Horário da última observação contada. */
     at: Date | null
-    /** Últimas observações contadas: a que sobrar de uma queda antes de ser apagada não conta de novo. */
+    /** Situação antes da observação mais antiga ainda guardada: é de onde a conta é refeita. */
+    base: { at: Date | null; holds: Record<string, IEpicHold> }
+    /** Últimas observações contadas: a que uma queda deixar sem a marca de contada não conta de novo. */
     folded: string[]
     /** Por entrega. */
     holds: Record<string, IEpicHold>
@@ -174,6 +180,7 @@ const EpicHoldLedgerSchema = new Schema<IEpicHoldLedger>(
         _id: { type: String, required: true },
         rev: { type: String, required: true },
         at: { type: Date, default: null },
+        base: { type: Schema.Types.Mixed, default: () => ({ at: null, holds: {} }) },
         folded: { type: [String], default: [] },
         holds: { type: Schema.Types.Mixed, default: {} },
         waiting: { type: Number, default: 0 },
