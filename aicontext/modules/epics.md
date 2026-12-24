@@ -296,6 +296,9 @@ Cada decisão é auditada na entidade `Epico`, com autor, motivo e `origem` (`te
 (pré-requisito, central, falta de vaga na central, pausa, limite do épico, nova tentativa) conta uma vez: `held` quando começa e `unheld`, com a duração, quando termina.
 As duas mudanças são gravadas em `execution.holdEvents` junto com `holds` e só saem depois de somadas; cada contador guarda o recibo
 do evento (`receipts`, id aleatório), então a rotina repete depois de uma queda sem perder nem duplicar a duração.
+Com os contadores fora do ar, o épico guarda até 200 mudanças (`HOLD_EVENTS_MAX`) ou as de uma única conferência, se forem mais; as
+anteriores vão para `epic_hold_batches`, em lotes de até 200 (90 dias), que a rotina soma e apaga quando os contadores voltam. Falha
+ao observar ou contar esperas não impede os cards de andar.
 Nunca ids de tarefa ou épico nem textos.
 
 ## APIs

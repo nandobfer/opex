@@ -14,7 +14,7 @@ import { publishEpicUpdated } from "../events"
 import { withLinksLock } from "../lock"
 import { holdsFor, publishExecution, publishReleased, type LeanDispatch } from "./dispatches"
 import { isComplete, loadExecutionSnapshot, type ChildSnapshot, type ExecutionSnapshot } from "./snapshot"
-import { applyHoldEvent, executionMetricKey, recordExecutionMetric } from "./telemetry"
+import { applyHoldEvents, deliverHoldBatches, executionMetricKey, HOLD_EVENTS_MAX, recordExecutionMetric, storeHoldBatches } from "./telemetry"
 
 /**
  * Motor da execução (OPE-274). Uma função só, idempotente: conserta os encaminhamentos com o que aconteceu de verdade,
@@ -153,7 +153,8 @@ async function advance(snapshot: ExecutionSnapshot, decisions: Decisions): Promi
 
 /**
  * Guarda o que segura cada entrega e, na mesma gravação, as mudanças a contar: conferir de novo a mesma espera não soma nada, e
- * o Opex que cair antes dos contadores não perde a duração.
+ * o Opex que cair antes dos contadores não perde a duração. Com os contadores fora do ar, as mudanças antigas dão lugar às novas e
+ * vão para lotes próprios: o épico não cresce sem limite.
  */
 async function observeHolds(snapshot: ExecutionSnapshot, decisions: Decisions, tasksWaitingSlot: (centralId: string) => Promise<Set<string>>): Promise<void> {
     const { epic, items } = snapshot
@@ -178,16 +179,22 @@ async function observeHolds(snapshot: ExecutionSnapshot, decisions: Decisions, t
     if (!started.length && !ended.length) return
     const toEvent = (event: "held" | "unheld", hold: { reason: string }, durationMs: number): IEpicHoldEvent => ({ id: randomUUID(), metric: executionMetricKey({ mode: decisions.execution.mode, event, reason: hold.reason as ObservedHold }, now), durationMs })
     const events = [...started.map(([, hold]) => toEvent("held", hold, 0)), ...ended.map(([, hold]) => toEvent("unheld", hold, now.getTime() - new Date(hold.since).getTime()))]
-    decisions.execution = { ...decisions.execution, holds: after, holdEvents: [...(decisions.execution.holdEvents ?? []), ...events] }
-    await Epic.updateOne({ taskId: epic.taskId }, { $set: { execution: decisions.execution } })
+    let owed = decisions.execution.holdEvents ?? []
+    if (owed.length + events.length > HOLD_EVENTS_MAX) {
+        await storeHoldBatches(owed)
+        owed = []
+    }
+    const execution = { ...decisions.execution, holds: after, holdEvents: [...owed, ...events] }
+    await Epic.updateOne({ taskId: epic.taskId }, { $set: { execution } })
+    decisions.execution = execution
 }
 
-/** Soma as esperas pendentes e só então as tira do épico. O que falhar no meio volta na próxima passada, sem contar de novo. */
+/** Soma as esperas pendentes e tira do épico as que entraram. O que falhar volta na próxima passada, sem contar de novo. */
 async function deliverHoldEvents(epicId: string, { holdEvents }: IEpicExecution): Promise<void> {
     if (!holdEvents?.length) return
     try {
-        for (const event of holdEvents) await applyHoldEvent(event)
-        const done = new Set(holdEvents.map((event) => event.id))
+        const done = await applyHoldEvents(holdEvents)
+        if (!done.size) return
         // Sob a trava, como o aviso de entrega liberada: os comandos regravam a execução inteira.
         await withLinksLock(async () => {
             const epic = await Epic.findOne({ taskId: epicId }).select({ execution: 1 }).lean()
@@ -195,7 +202,7 @@ async function deliverHoldEvents(epicId: string, { holdEvents }: IEpicExecution)
             await Epic.updateOne({ taskId: epicId }, { $set: { "execution.holdEvents": left } })
         })
     } catch (error) {
-        logger.warn({ err: error, epicId }, "[epicos] Esperas não contadas; a próxima passada tenta de novo")
+        logger.warn({ err: error, epicId }, "[epicos] Esperas contadas ainda no épico; a próxima passada as tira")
     }
 }
 
@@ -270,7 +277,12 @@ async function reconcile(epicId: string): Promise<void> {
         const result: Decisions = { place: [], giveBack: [], changes: new Set(), metrics: [], execution: snapshot.execution, wake: [], overLimit: new Set() }
         await settleOpen(snapshot, result)
         await advance(snapshot, result)
-        await observeHolds(snapshot, result, tasksWaitingSlot)
+        try {
+            await observeHolds(snapshot, result, tasksWaitingSlot)
+        } catch (error) {
+            // Medir a espera não pode segurar os cards nem a contagem das que já terminaram.
+            logger.warn({ err: error, epicId }, "[epicos] Esperas não observadas; a próxima passada tenta de novo")
+        }
         return result
     })
 
@@ -333,10 +345,12 @@ export async function reconcileTaskEpic(taskId: string): Promise<void> {
 
 /**
  * Rotina da fila: épicos em execução, os assistidos ativos (o aviso de entrega liberada também pode ter se perdido), os que têm
- * esperas a encerrar ou a contar e os que têm cards encaminhados. Um por vez: todos disputam a mesma trava.
+ * esperas a encerrar ou a contar e os que têm cards encaminhados. Um por vez: todos disputam a mesma trava. No fim, conta as
+ * esperas que não couberam nos épicos.
  */
 export async function reconcileRunningEpics(): Promise<void> {
     await dbConnect()
     const [epics, open] = await Promise.all([Epic.find({ $or: [{ "execution.state": "running" }, { status: "active", "execution.mode": { $nin: ["manual", "automatic"] } }, { "execution.holds": { $nin: [null, {}] } }, { "execution.holdEvents.0": { $exists: true } }] }).select({ taskId: 1 }).lean(), EpicDispatch.distinct("epicId", { status: { $in: ["queued", "failed"] } })])
     for (const epicId of new Set([...epics.map((epic) => epic.taskId), ...(open as string[])])) await reconcileEpicExecution(epicId)
+    await deliverHoldBatches()
 }

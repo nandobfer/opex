@@ -87,7 +87,7 @@ vi.mock('@/lib/db/models/Epic', async () => {
 // Execução dos épicos (OPE-274): encaminhamentos em memória e motor desligado; os testes dela usam o real (`vi.unmock`).
 vi.mock('@/lib/db/models/EpicExecution', async () => {
   const { memoryModel } = await import('./helpers/memory-model')
-  return { EpicDispatch: memoryModel(), EpicExecutionMetric: memoryModel() }
+  return { EpicDispatch: memoryModel(), EpicExecutionMetric: memoryModel(), EpicHoldBatch: memoryModel() }
 })
 vi.mock('@/features/epics/server/execution/reconcile', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>

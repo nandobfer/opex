@@ -71,7 +71,8 @@ vi.mock('@/lib/db/models/EpicExecution', async () => {
   }
   mocks.models.dispatch = dispatch
   mocks.models.metric = memoryModel()
-  return { EpicDispatch: dispatch, EpicExecutionMetric: mocks.models.metric }
+  mocks.models.batch = memoryModel()
+  return { EpicDispatch: dispatch, EpicExecutionMetric: mocks.models.metric, EpicHoldBatch: mocks.models.batch }
 })
 vi.mock('@/lib/db/models/DevTask', async () => {
   mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()
@@ -109,6 +110,7 @@ import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
 import { withStartableTask } from '@/features/epics/server/gate'
 import { changeTaskExecution, configureEpicExecution, pauseEpicExecution, resumeEpicExecution, startEpicExecution, startEpicTasks } from '@/features/epics/server/execution/commands'
 import { reconcileEpicExecution, reconcileRunningEpics, reconcileTaskEpic } from '@/features/epics/server/execution/reconcile'
+import { executionMetricKey, HOLD_EVENTS_MAX, storeHoldBatches } from '@/features/epics/server/execution/telemetry'
 import { getEpicExecution } from '@/features/epics/server/execution/view'
 import { epicTools } from '@/features/opex-agent/server/tools/epics'
 
@@ -720,6 +722,157 @@ describe('telemetria das esperas', () => {
       await routine()
       expect(counted('unheld', 'dependency')).toEqual({ count: 1, totalMs: 3_600_000 })
       expect(execution()).toMatchObject({ holds: {}, holdEvents: [] })
+    })
+
+    describe('contadores fora do ar por muito tempo', () => {
+      const MINUTE = 60_000
+      const refuse = () => vi.spyOn(mocks.models.metric!, 'updateOne').mockRejectedValue(new Error('escrita recusada'))
+      const batches = () => mocks.models.batch!.docs as unknown as { events: unknown[] }[]
+      /** A mesma entrega espera, minuto a minuto, ora por vaga na central, ora pela central desativada. */
+      const alternate = async (times: number) => {
+        for (let i = 1; i <= times; i += 1) {
+          vi.setSystemTime(Date.now() + MINUTE)
+          setCentral({ maxConcurrent: 1, enabled: i % 2 === 0 })
+          await reconcileEpicExecution(epicId)
+          expect(execution().holdEvents.length).toBeLessThanOrEqual(HOLD_EVENTS_MAX)
+        }
+        await settle()
+      }
+      const waitForSlot = async () => {
+        setCentral({ maxConcurrent: 1 })
+        await openBench(await task('APP-90', { epicId: null }), 'manual')
+        const id = await task('APP-2')
+        await automatic()
+        expect(Object.keys(execution().holds)).toEqual([id])
+      }
+
+      it('o épico não cresce sem limite, e nenhuma troca nem duração se perde na volta', async () => {
+        const down = refuse()
+        await waitForSlot()
+        await alternate(250)
+        expect(batches().length).toBeGreaterThan(1)
+        for (const batch of batches()) expect(batch.events.length).toBeLessThanOrEqual(HOLD_EVENTS_MAX)
+        // Ainda fora do ar: a rotina não descarta nada.
+        const stored = batches().length
+        await routine()
+        expect(batches()).toHaveLength(stored)
+        expect(mocks.models.metric!.docs).toEqual([])
+
+        down.mockRestore()
+        await routine()
+        const expected = () => {
+          expect(counted('held', 'central_slots').count).toBe(126)
+          expect(counted('held', 'central_disabled').count).toBe(125)
+          expect(counted('unheld', 'central_slots')).toEqual({ count: 125, totalMs: 125 * MINUTE })
+          expect(counted('unheld', 'central_disabled')).toEqual({ count: 125, totalMs: 125 * MINUTE })
+        }
+        expected()
+        expect(batches()).toEqual([])
+        expect(execution().holdEvents).toEqual([])
+        await routine()
+        expected()
+      })
+
+      it('queda entre guardar o lote e limpar o épico: nada conta duas vezes', async () => {
+        const down = refuse()
+        await waitForSlot()
+        const write = Epic.updateOne.bind(Epic) as unknown as MemoryModel['updateOne']
+        const crash = vi.spyOn(Epic as unknown as MemoryModel, 'updateOne').mockImplementation(async (filter, update, options) => {
+          if (batches().length) throw new Error('processo encerrado')
+          return write(filter, update, options)
+        })
+        // A 100ª troca não cabe mais; a 102ª tenta de novo com a mesma lista e não cria outro lote.
+        await alternate(102)
+        expect(batches()).toHaveLength(1)
+        expect(execution().holdEvents).toHaveLength(batches()[0]!.events.length)
+        crash.mockRestore()
+        down.mockRestore()
+        await routine()
+        await routine()
+        expect(counted('held', 'central_slots').count).toBe(51)
+        expect(counted('unheld', 'central_slots').count).toBe(50)
+        expect(batches()).toEqual([])
+        expect(execution().holdEvents).toEqual([])
+      })
+
+      it('um contador que recusa não segura os outros', async () => {
+        const down = refuse()
+        await waitForSlot()
+        await alternate(4)
+        down.mockRestore()
+        const write = mocks.models.metric!.updateOne
+        const partial = vi.spyOn(mocks.models.metric!, 'updateOne').mockImplementation(async (filter, update, options) => {
+          if (String(filter._id).includes('|held|central_slots')) throw new Error('escrita recusada')
+          return write(filter, update, options)
+        })
+        await routine()
+        expect(counted('unheld', 'central_slots')).toEqual({ count: 2, totalMs: 2 * MINUTE })
+        expect(counted('held', 'central_disabled').count).toBe(2)
+        expect(execution().holdEvents).toHaveLength(3)
+        partial.mockRestore()
+        await routine()
+        expect(counted('held', 'central_slots').count).toBe(3)
+        expect(counted('unheld', 'central_slots').count).toBe(2)
+        expect(execution().holdEvents).toEqual([])
+      })
+
+      it('lotes que não saem não impedem os mais novos', async () => {
+        const event = (reason: 'retry' | 'epic_limit', i: number) => ({ id: `${reason}-${i}`, metric: executionMetricKey({ mode: 'automatic', event: 'held', reason }), durationMs: 0 })
+        for (let i = 0; i < 25; i += 1) {
+          vi.setSystemTime(Date.now() + 1)
+          await storeHoldBatches([event('retry', i)])
+        }
+        vi.setSystemTime(Date.now() + 1)
+        await storeHoldBatches([event('epic_limit', 0)])
+        const write = mocks.models.metric!.updateOne
+        vi.spyOn(mocks.models.metric!, 'updateOne').mockImplementation(async (filter, update, options) => {
+          if (String(filter._id).includes('|retry')) throw new Error('escrita recusada')
+          return write(filter, update, options)
+        })
+        for (let i = 0; i < 2; i += 1) {
+          vi.setSystemTime(Date.now() + MINUTE)
+          await routine()
+        }
+        expect(counted('held', 'epic_limit').count).toBe(1)
+        expect(batches()).toHaveLength(25)
+      })
+
+      it('sem conseguir gravar as esperas novas, os cards andam e as pendentes são contadas', async () => {
+        const down = refuse()
+        await waitForSlot()
+        await alternate(2)
+        down.mockRestore()
+        const pending = execution().holdEvents.length
+        expect(pending).toBe(5)
+        const write = Epic.updateOne.bind(Epic) as unknown as MemoryModel['updateOne']
+        const full = vi.spyOn(Epic as unknown as MemoryModel, 'updateOne').mockImplementation(async (filter, update, options) => {
+          if (((update.$set as { execution?: { holdEvents?: unknown[] } } | undefined)?.execution?.holdEvents?.length ?? 0) > pending) throw new Error('documento grande demais')
+          return write(filter, update, options)
+        })
+        // Na mesma passada: a espera de APP-2 acaba, e a entrega nova vai para a fila.
+        const next = await task('APP-3')
+        vi.setSystemTime(Date.now() + MINUTE)
+        setCentral({ maxConcurrent: 5 })
+        await reconcileEpicExecution(epicId)
+        expect(mocks.moves).toHaveBeenCalledWith(next, 'todo', expect.anything())
+        expect(execution().holdEvents).toEqual([])
+        expect(counted('held', 'central_slots').count).toBe(2)
+        // A mudança que não foi gravada também não foi contada: entra uma vez só, na passada seguinte.
+        expect(counted('unheld', 'central_slots').count).toBe(1)
+        full.mockRestore()
+        await settle()
+        await routine()
+        expect(counted('unheld', 'central_slots')).toEqual({ count: 2, totalMs: 2 * MINUTE })
+      })
+
+      it('uma lista maior que o teto vira vários lotes', async () => {
+        const metric = executionMetricKey({ mode: 'automatic', event: 'held', reason: 'retry' })
+        await storeHoldBatches(Array.from({ length: 2 * HOLD_EVENTS_MAX + 1 }, (_, i) => ({ id: `e${i}`, metric, durationMs: 0 })))
+        expect(batches().map((batch) => batch.events.length)).toEqual([HOLD_EVENTS_MAX, HOLD_EVENTS_MAX, 1])
+        await routine()
+        expect(counted('held', 'retry').count).toBe(2 * HOLD_EVENTS_MAX + 1)
+        expect(batches()).toEqual([])
+      })
     })
   })
 
