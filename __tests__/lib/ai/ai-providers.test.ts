@@ -280,7 +280,7 @@ describe('capacidade dos provedores', () => {
     })
   })
 
-  it('Command Code (OPE-190): provedor de texto por API, com chaveiro, Agente Opex e consumo, fora do Engramind e sem agente', async () => {
+  it('Command Code (OPE-190): provedor de texto por API, com chaveiro, Agente Opex, consumo e Redator do Engramind, sem agente', async () => {
     const { AI_API_KEY_PROVIDER_IDS, feedsEngramind } = await import('@/features/ai/api-keys').then(async (opex) => ({ ...(await import('@nandobfer/integracoes/modules/integrations/ia/features/ai/api-keys')), ...opex }))
     const { OPEX_PROVIDER_IDS } = await import('@/features/opex-agent/constants')
     const { ROUTINE_OPEX_PROVIDER_IDS } = await import('@/features/routine-agents/schemas')
@@ -289,7 +289,8 @@ describe('capacidade dos provedores', () => {
     expect(AI_TEXT_PROVIDER_IDS).toContain('command-code')
     expect(AI_PROVIDERS.find((provider) => provider.id === 'command-code')).toMatchObject({ integrationId: 'ai_command_code', name: 'Command Code', supportsTextGeneration: true, supportsSampling: true, supportsAgent: false })
     expect(AI_API_KEY_PROVIDER_IDS).toContain('command-code')
-    expect(feedsEngramind('command-code')).toBe(false)
+    expect(feedsEngramind('command-code')).toBe(true)
+    expect(feedsEngramind('jev')).toBe(false)
     expect(OPEX_PROVIDER_IDS).toContain('command-code')
     expect(ROUTINE_OPEX_PROVIDER_IDS).toContain('command-code')
     expect(USAGE_PROVIDER_IDS).toContain('command-code')

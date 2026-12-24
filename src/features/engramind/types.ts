@@ -412,8 +412,10 @@ export interface AiSourceSectionDto {
     dimensions: number | null
     /** Temperatura do Redator aplicada (`null` = padrão do modelo). */
     temperature: number | null
-    /** Configuração em uso no Engramind (provedor, modelo e, no Redator, temperatura). */
-    current: { provider: string | null; model: string | null; temperature: number | null }
+    /** Raciocínio do modelo principal do Redator (`null` = padrão do modelo). */
+    variant: string | null
+    /** Configuração em uso no Engramind (provedor, modelo e, no Redator, temperatura e raciocínio). */
+    current: { provider: string | null; model: string | null; temperature: number | null; variant: string | null }
     /** Provedor do Opex equivalente à configuração em uso (null: configuração própria). */
     currentOpexProvider: string | null
     keyConfigured: boolean | null

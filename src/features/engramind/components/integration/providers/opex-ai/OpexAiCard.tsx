@@ -44,8 +44,9 @@ export function OpexAiCardSkeleton() {
             {Array.from({ length: 2 }, (_, index) => (
                 <div key={index} className="space-y-3">
                     <Skeleton className="h-5 w-48" />
-                    <Skeleton className="h-9 w-full" />
-                    <Skeleton className="h-9 w-full" />
+                    {/* O Redator usa o card da central, com reservas e temperatura. */}
+                    {index === 0 ? <Skeleton className="h-[26rem] w-full rounded-xl" /> : <Skeleton className="h-9 w-full" />}
+                    {index === 1 && <Skeleton className="h-9 w-full" />}
                     <div className="flex justify-end gap-2">
                         <Skeleton className="h-9 w-40" />
                         <Skeleton className="h-9 w-36" />

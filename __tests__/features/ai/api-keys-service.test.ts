@@ -151,7 +151,7 @@ describe('chaveiro dos provedores de IA', () => {
     expect(mocks.sync).not.toHaveBeenCalled()
   })
 
-  it('OpenCode Go (OPE-156): várias chaves, troca da em uso limpa o catálogo do Go e testa de novo, sem alimentar o Engramind', async () => {
+  it('OpenCode Go (OPE-156): várias chaves, troca da em uso limpa o catálogo do Go e testa de novo e alimenta o Redator do Engramind', async () => {
     const [main] = await createAiApiKey('opencode-go', { name: 'Assinatura', secret: 'oc_sk_1' }, actor)
     const keys = await createAiApiKey('opencode-go', { name: 'Reserva', secret: 'oc_sk_2' }, actor)
     await flush()
@@ -169,7 +169,7 @@ describe('chaveiro dos provedores de IA', () => {
     expect(mocks.resetProbes).toHaveBeenCalled()
     expect(mocks.test).toHaveBeenCalledWith('ai_opencode_go', { source: 'scheduler' })
     expect(mocks.publish).toHaveBeenCalledWith('ai-provider-keys-updated', { provider: 'opencode-go' })
-    expect(mocks.sync).not.toHaveBeenCalled()
+    expect(mocks.sync).toHaveBeenCalledWith('ai_opencode_go')
     expect(JSON.stringify([after, mocks.audit.mock.calls, mocks.publish.mock.calls])).not.toContain('oc_sk_')
   })
 
@@ -180,7 +180,7 @@ describe('chaveiro dos provedores de IA', () => {
     expect(mocks.clearCcCatalog).not.toHaveBeenCalled()
   })
 
-  it('Command Code (OPE-190): a troca da principal limpa o catálogo do Command Code e testa de novo, sem alimentar o Engramind nem limpar o do Go', async () => {
+  it('Command Code (OPE-190): a troca da principal limpa o catálogo do Command Code e testa de novo e alimenta o Redator do Engramind, sem limpar o do Go', async () => {
     await createAiApiKey('command-code', { name: 'Pessoal', secret: 'user_1' }, actor)
     await flush()
     expect(mocks.clearCcCatalog).toHaveBeenCalledOnce()
@@ -193,7 +193,7 @@ describe('chaveiro dos provedores de IA', () => {
     expect(mocks.clearGoCatalog).not.toHaveBeenCalled()
     expect(mocks.test).toHaveBeenCalledWith('ai_command_code', { source: 'scheduler' })
     expect(mocks.publish).toHaveBeenCalledWith('ai-provider-keys-updated', { provider: 'command-code' })
-    expect(mocks.sync).not.toHaveBeenCalled()
+    expect(mocks.sync).toHaveBeenCalledWith('ai_command_code')
     expect(JSON.stringify([mocks.audit.mock.calls, mocks.publish.mock.calls])).not.toContain('user_')
   })
 
