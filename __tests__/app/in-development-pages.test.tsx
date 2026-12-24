@@ -47,7 +47,7 @@ describe("páginas do app", () => {
     })
 
     it("Tarefas renderiza o quadro; /tarefas/[código] abre a página da tarefa com o id resolvido", async () => {
-        render(<TarefasPage />)
+        render(await TarefasPage({}))
         expect(screen.getByTestId("tasks")).toBeTruthy()
         mocks.resolveTaskRoute.mockResolvedValue({ kind: "render", id: "65f0a1b2c3d4e5f6a7b8c9d0" })
         render(await TarefaPage({ params: Promise.resolve({ id: "ope-145" }) }))
