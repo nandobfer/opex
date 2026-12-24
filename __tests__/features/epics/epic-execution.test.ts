@@ -92,6 +92,7 @@ import { AGENTIC_QUEUE_JOB_ID } from '@/features/integrations/registry/jobs'
 import '@/features/integrations/adapters/crons.server'
 import { Epic, EpicLock, TaskDelivery, TaskDependency, TaskRelationSync } from '@/lib/db/models/Epic'
 import { listCentralQueue, notifyTasksColumnChanged, pumpAllCentralQueues } from '@/features/agentic/server/queue'
+import { linkChildren } from '@/features/epics/server/children'
 import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
 import { withStartableTask } from '@/features/epics/server/gate'
 import { changeTaskExecution, configureEpicExecution, pauseEpicExecution, resumeEpicExecution, startEpicExecution, startEpicTasks } from '@/features/epics/server/execution/commands'
@@ -521,6 +522,15 @@ describe('pontos de entrada', () => {
     await mocks.runners[AGENTIC_QUEUE_JOB_ID]!()
     await settle()
     expect(benchOf(b)).toBeDefined()
+  })
+
+  it('evento: vincular uma tarefa ao épico em execução já a encaminha', async () => {
+    await task('APP-2')
+    await automatic()
+    const added = await task('APP-9', { epicId: null, epicOrder: null })
+    await linkChildren(epicId, [added], ACTOR)
+    await settle()
+    expect(benchOf(added)).toBeDefined()
   })
 
   it('evento: o merge comprovado sozinho libera a sucessora', async () => {
