@@ -1,0 +1,314 @@
+"use client"
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
+import { ReactFlowProvider } from "@xyflow/react"
+import { Link2, Plus, X } from "lucide-react"
+import { toast } from "sonner"
+import { Button } from "@/components/ui/button"
+import { OptionTabs } from "@/components/ui/option-tabs"
+import { PortalContainerProvider } from "@/components/ui/portal-container"
+import { useFillViewportHeight } from "@/hooks/useFillViewportHeight"
+import { fullscreenSupported, useFullscreen } from "@/hooks/useFullscreen"
+import { useMaximizedFrame } from "@/hooks/useMaximizedFrame"
+import { useIsMobile } from "@/hooks/useMediaQuery"
+import { usePersistentState } from "@/hooks/usePersistentState"
+import { apiErrorMessage } from "@/lib/api"
+import { cn } from "@/lib/utils"
+import { contextActions, type ActionContext } from "../../graph/actions"
+import { collapseFinished, collapsibleKeys } from "../../graph/collapse"
+import { connectionProblem, disconnectOperation } from "../../graph/draft"
+import { focusOf } from "../../graph/focus"
+import type { Point } from "../../graph/layout"
+import { isEditableLink } from "../../graph/relations"
+import type { EpicGraphDto, GraphNodeDto } from "../../graph/types"
+import { DEFAULT_GRAPH_VIEW, epicGraphViewKey, epicGraphViewSchema, runningKeys, type EpicGraphView } from "../../graph/view-state"
+import { useEpicStructureDraft } from "../../hooks/useEpicStructureDraft"
+import { useGraphActions, type GraphDialog } from "../../hooks/useGraphActions"
+import { useGraphCamera } from "../../hooks/useGraphCamera"
+import { useGraphSelection } from "../../hooks/useGraphSelection"
+import { useEpicMutations } from "../../hooks/useEpics"
+import { taskKey } from "../../keys"
+import { EpicEditBar } from "./edit/EpicEditBar"
+import { EpicGraphCanvas, focusNodeButton } from "./EpicGraphCanvas"
+import { EpicGraphDialogs } from "./EpicGraphDialogs"
+import { EpicGraphHeader } from "./EpicGraphHeader"
+import { EpicGraphList } from "./EpicGraphList"
+import { EpicGraphMenu } from "./EpicGraphMenu"
+import { EpicGraphToolbar } from "./EpicGraphToolbar"
+import { GRAPH_FRAME_CLASS, GRAPH_MIN_HEIGHT } from "./graph-layout-classes"
+import { createSceneBuilder } from "./graph-scene"
+import { createGraphStore, GraphUiContext, type GraphUi } from "./graph-store"
+import { EpicGraphDrawer, EpicGraphPanel } from "./panel/EpicGraphPanel"
+
+type MobileView = "graph" | "list"
+const MOBILE_VIEWS = [
+    { value: "graph" as MobileView, label: "Grafo" },
+    { value: "list" as MobileView, label: "Lista" },
+]
+
+interface EpicGraphScreenProps {
+    graph: EpicGraphDto
+    /** Amostra: sem ações, edição nem leitura do servidor. */
+    readOnly?: boolean
+    /** Medição: canvas pronto para uso e cada recálculo do layout. */
+    onReady?: (size: GraphSize) => void
+    onRelayout?: (durationMs: number, size: GraphSize) => void
+}
+
+export interface GraphSize {
+    nodes: number
+    edges: number
+}
+
+export function EpicGraphScreen(props: EpicGraphScreenProps) {
+    return (
+        <ReactFlowProvider>
+            <GraphContent {...props} />
+        </ReactFlowProvider>
+    )
+}
+
+function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGraphScreenProps) {
+    const { epic } = graph
+    const rootKey = taskKey(epic.id)
+    const reducedMotion = useReducedMotion() ?? false
+    const isMobile = useIsMobile()
+    const [mobileView, setMobileView] = useState<MobileView>("graph")
+    const listing = isMobile && mobileView === "list"
+
+    const { value: savedView, setValue: setView } = usePersistentState<EpicGraphView>(epicGraphViewKey(epic.id), epicGraphViewSchema, DEFAULT_GRAPH_VIEW)
+    const keepPositions = useCallback((positions: Record<string, Point>) => setView((current) => ({ ...current, positions: { ...current.positions, ...positions } })), [setView])
+
+    const draft = useEpicStructureDraft(graph, keepPositions)
+    const drafting = !readOnly && draft.phase !== "off"
+    const shown = useMemo(() => (drafting && draft.result ? { epic, nodes: draft.result.nodes, edges: draft.result.edges } : graph), [drafting, draft.result, epic, graph])
+    const { nodes, edges } = shown
+    const draftPositions = drafting ? draft.result?.positions : undefined
+    const positions = useMemo(() => ({ ...savedView.positions, ...draftPositions }), [savedView.positions, draftPositions])
+    const { selected, tab, select, setTab } = useGraphSelection(nodes)
+    const [initialKey] = useState(() => selected?.key ?? null)
+    // O link para uma entrega recolhida abre com o grupo aberto, sem mudar a preferência guardada.
+    const [revealed, setRevealed] = useState(() => savedView.collapseDone && initialKey !== null && !collapseFinished(nodes, edges, rootKey).nodes.some((node) => node.key === initialKey))
+    const view = useMemo(() => (revealed ? { ...savedView, collapseDone: false } : savedView), [savedView, revealed])
+    const onView = useCallback(
+        (change: Partial<EpicGraphView>) => {
+            if (change.collapseDone !== undefined) setRevealed(false)
+            setView((current) => ({ ...current, ...change }))
+        },
+        [setView],
+    )
+    const [buildScene] = useState(createSceneBuilder)
+    const scene = useMemo(() => buildScene({ nodes, edges, epic, rootKey, collapseDone: view.collapseDone && !drafting, positions }), [buildScene, nodes, edges, epic, rootKey, view.collapseDone, drafting, positions])
+    const collapsible = useMemo(() => collapsibleKeys(nodes, edges).size, [nodes, edges])
+    const running = useMemo(() => runningKeys(nodes), [nodes])
+    const size = { nodes: scene.nodes.length, edges: scene.edges.length }
+    const measured = useRef(0)
+    useEffect(() => {
+        if (measured.current === scene.run.count) return
+        measured.current = scene.run.count
+        onRelayout?.(scene.run.durationMs, { nodes: scene.nodes.length, edges: scene.edges.length })
+    }, [scene, onRelayout])
+    const camera = useGraphCamera(scene.layout, reducedMotion, !listing)
+
+    const [store] = useState(() => createGraphStore({ selected: initialKey }))
+    useEffect(() => store.set({ selected: selected?.key ?? null, mode: view.focusMode, editing: draft.editing && !readOnly }), [store, selected, view.focusMode, draft.editing, readOnly])
+
+    const [frame, setFrame] = useState<HTMLElement | null>(null)
+    const frameRef = useMemo(() => ({ current: frame }), [frame])
+    const { ref: areaRef, height } = useFillViewportHeight<HTMLDivElement>(GRAPH_MIN_HEIGHT)
+    const [maximized, setMaximized] = useState(false)
+    useMaximizedFrame(frameRef, maximized)
+    const fullscreen = useFullscreen(frame)
+    useEffect(() => {
+        if (!maximized) return
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !event.defaultPrevented) setMaximized(false)
+        }
+        window.addEventListener("keydown", onKeyDown)
+        return () => window.removeEventListener("keydown", onKeyDown)
+    }, [maximized])
+
+    // O toast é desenhado fora do quadro e não aparece na tela cheia do navegador.
+    const [notice, setNotice] = useState<string | null>(null)
+    const onFailure = (message: string) => fullscreen.native && setNotice(message)
+
+    const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null)
+    const [dialog, setDialog] = useState<GraphDialog | null>(null)
+    const epicActive = epic.status === "active"
+    const epicComplete = epic.progress.complete
+    const mode = readOnly ? "sample" : draft.phase === "off" ? "live" : draft.editing ? "editing" : "locked"
+    const context = useMemo<ActionContext>(() => ({ epicActive, epicComplete, mode }), [epicActive, epicComplete, mode])
+    const { sync, reopen } = useEpicMutations(epic.id)
+
+    const show = (keys: readonly string[]) => {
+        setMobileView("graph")
+        // Quem estava recolhido volta à tela; a câmera espera o layout novo.
+        if (view.collapseDone && keys.some((key) => !scene.layout.has(key))) onView({ collapseDone: false })
+        camera.show(keys)
+    }
+    const goTo = (node: GraphNodeDto) => {
+        select(node)
+        if (!listing) show([node.key])
+    }
+    const navigate = (key: string) => {
+        const node = nodes.find((item) => item.key === key)
+        if (node) goTo(node)
+    }
+    const selectKey = useCallback((key: string | null) => select(key ? (nodes.find((node) => node.key === key) ?? null) : null), [nodes, select])
+    const closePanel = () => {
+        const key = selected?.key
+        select(null)
+        if (key) focusNodeButton(frame, key)
+    }
+    const runAction = useGraphActions({
+        nodes,
+        select,
+        openDialog: setDialog,
+        focusChain: (node) => {
+            onView({ focusMode: "chain" })
+            select(node)
+            show([node.key, ...focusOf(edges, node.key, "chain").nodes])
+        },
+        syncEpic: () => {
+            if (sync.isPending) return
+            sync.mutate(undefined, {
+                onSuccess: (detail) => detail.checkError && onFailure(`Não foi possível comparar com o GitHub: ${detail.checkError}`),
+                onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível sincronizar")),
+            })
+        },
+        reopenEpic: () => !reopen.isPending && reopen.mutate(undefined, { onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível reabrir o épico")) }),
+    })
+    const openMenu = useCallback(
+        (key: string, point: Point) => {
+            const box = frame?.getBoundingClientRect()
+            setMenu({ key, x: point.x - (box?.left ?? 0), y: point.y - (box?.top ?? 0) })
+        },
+        [frame],
+    )
+    const { push } = draft
+    const removeEdge = useCallback(
+        (id: string) => {
+            const edge = edges.find((item) => item.id === id)
+            if (edge && isEditableLink(edge.type, nodes.find((node) => node.key === edge.target))) push(disconnectOperation(edge))
+        },
+        [edges, nodes, push],
+    )
+    const expandDone = useCallback(() => onView({ collapseDone: false }), [onView])
+    const ui = useMemo<GraphUi>(() => ({ store, reducedMotion, readOnly, context, runAction, openMenu, expandDone, removeEdge }), [store, reducedMotion, readOnly, context, runAction, openMenu, expandDone, removeEdge])
+
+    const connect = (sourceKey: string, targetKey: string) => {
+        const problem = connectionProblem(shown, sourceKey, targetKey)
+        if (problem) {
+            toast.error(problem)
+            return onFailure(problem)
+        }
+        const [source, target] = [sourceKey, targetKey].map((key) => nodes.find((node) => node.key === key))
+        if (source && target) setDialog({ type: "connect", source, target })
+    }
+    const move = (key: string, position: Point) => (draft.editing && !readOnly ? push({ type: "move", key, position }) : keepPositions({ [key]: position }))
+
+    const menuNode = menu && nodes.find((node) => node.key === menu.key)
+    const Panel = isMobile ? EpicGraphDrawer : EpicGraphPanel
+    const empty = !nodes.some((node) => node.kind === "delivery")
+
+    return (
+        <GraphUiContext.Provider value={ui}>
+            <div className="space-y-3">
+                <EpicGraphHeader graph={graph} readOnly={readOnly} />
+                <div ref={areaRef} style={{ height: height ?? "60dvh", minHeight: GRAPH_MIN_HEIGHT }}>
+                    <section ref={setFrame} aria-label={`Grafo de ${epic.code}`} className={cn(GRAPH_FRAME_CLASS, "h-full")}>
+                        <PortalContainerProvider container={fullscreen.native ? frame : null}>
+                            <EpicGraphToolbar
+                                nodes={nodes}
+                                view={view}
+                                onView={onView}
+                                running={running.length}
+                                collapsible={collapsible}
+                                maximized={maximized}
+                                fullscreen={fullscreenSupported(frame) ? fullscreen.active : null}
+                                editing={drafting}
+                                editBlock={readOnly ? false : context.epicActive ? null : "Reabra o épico para editar a estrutura"}
+                                hasManualPositions={Object.keys(view.positions).length > 0}
+                                onPick={goTo}
+                                onFit={camera.showAll}
+                                onRunning={() => show(running)}
+                                onRestore={() => onView({ positions: {} })}
+                                onMaximize={() => setMaximized((value) => !value)}
+                                onFullscreen={fullscreen.toggle}
+                                onEdit={draft.start}
+                            />
+                            {isMobile && (
+                                <div className="shrink-0 border-b bg-card px-2 py-1.5">
+                                    <OptionTabs<MobileView> aria-label="Visualização do épico" size="sm" options={MOBILE_VIEWS} value={mobileView} onChange={setMobileView} />
+                                </div>
+                            )}
+                            <div className="relative min-h-0 flex-1 overflow-hidden">
+                                {listing ? (
+                                    <EpicGraphList nodes={scene.nodes} layout={scene.layout} onSelect={selectKey} />
+                                ) : (
+                                    <EpicGraphCanvas epicId={epic.id} items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} initialKey={initialKey} onReady={() => (camera.onCanvasReady(), onReady?.(size))} onSelect={selectKey} onMove={move} onConnect={connect} canConnect={(source, target) => source !== target} />
+                                )}
+                                {empty && !listing && (
+                                    <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 px-4 text-center">
+                                        <p className="text-sm text-muted-foreground">Este épico ainda não tem tarefas.</p>
+                                        {!readOnly && context.epicActive && (
+                                            <div className="flex flex-wrap justify-center gap-2">
+                                                <Button type="button" size="sm" onClick={() => setDialog({ type: "create", after: null })}>
+                                                    <Plus aria-hidden /> Criar tarefa
+                                                </Button>
+                                                <Button type="button" size="sm" variant="outline" onClick={() => setDialog({ type: "link" })}>
+                                                    <Link2 aria-hidden /> Vincular existente
+                                                </Button>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                                <AnimatePresence>
+                                    {notice && fullscreen.native && (
+                                        <motion.div role="alert" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} className="absolute bottom-3 left-1/2 z-20 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-md border border-destructive/40 bg-card px-3 py-2 text-sm text-destructive shadow-lg">
+                                            {notice}
+                                            <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0" aria-label="Fechar aviso" onClick={() => setNotice(null)}>
+                                                <X className="h-4 w-4" aria-hidden />
+                                            </Button>
+                                        </motion.div>
+                                    )}
+                                </AnimatePresence>
+                                <AnimatePresence>
+                                    {selected && (
+                                        <Panel
+                                            key="panel"
+                                            node={selected}
+                                            epic={epic}
+                                            nodes={nodes}
+                                            edges={edges}
+                                            actions={contextActions(selected, context)}
+                                            tab={tab}
+                                            editing={draft.editing && !readOnly}
+                                            readOnly={readOnly}
+                                            onTab={setTab}
+                                            onAction={runAction}
+                                            onMenu={openMenu}
+                                            onNavigate={navigate}
+                                            onRemoveEdge={removeEdge}
+                                            onClose={closePanel}
+                                        />
+                                    )}
+                                </AnimatePresence>
+                            </div>
+                            {drafting && <EpicEditBar draft={draft} onCreate={() => setDialog({ type: "create", after: null })} onLink={() => setDialog({ type: "link" })} onDiscard={() => (draft.count ? setDialog({ type: "discard" }) : draft.discard())} onReview={() => setDialog({ type: "review" })} />}
+                            <EpicGraphMenu
+                                target={menu && menuNode ? { node: menuNode, x: menu.x, y: menu.y } : null}
+                                actions={menuNode ? contextActions(menuNode, context) : []}
+                                onAction={runAction}
+                                onClose={() => setMenu(null)}
+                                onRestoreFocus={(key) => focusNodeButton(frame, key)}
+                            />
+                            <EpicGraphDialogs dialog={dialog} graph={shown} draft={draft} onClose={() => setDialog(null)} onFailure={onFailure} />
+                        </PortalContainerProvider>
+                    </section>
+                </div>
+            </div>
+        </GraphUiContext.Provider>
+    )
+}

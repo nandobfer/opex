@@ -21,6 +21,9 @@ export function parseBlockerKey(key: string): BlockerKeyRef | null {
 export const subIssueRelationKey = (childId: string, epicId: string) => `sub_issue:${childId}->${taskKey(epicId)}`
 export const blockedByRelationKey = (taskId: string, blockerKey: string) => `blocked_by:${taskId}->${blockerKey}`
 
+/** Identidade e versão de uma dependência gravada: recriada ou com outra decisão, já não é a que a pessoa viu. */
+export const linkVersion = (id: string, exceptionAt: Date | string | number | null) => `${id}@${exceptionAt === null ? "" : new Date(exceptionAt).getTime()}`
+
 /** `dono/nome#12` (ou a URL da issue) → referência; `null` quando não é uma issue. */
 export function parseIssueRef(value: string): IssueKeyRef | null {
     const text = value.trim()

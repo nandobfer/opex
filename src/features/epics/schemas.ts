@@ -43,7 +43,13 @@ export const epicChildInputSchema = z.discriminatedUnion("kind", [
         /** Ausente = a coluna do épico. */
         columnId: columnKey.optional(),
     }),
-    z.object({ kind: z.literal("task"), key: itemKey, taskId: epicIdSchema }),
+    z.object({
+        kind: z.literal("task"),
+        key: itemKey,
+        taskId: epicIdSchema,
+        /** Épico da tarefa na hora da escolha (`null` = avulsa). Obrigatório na edição do grafo. */
+        fromEpicId: epicIdSchema.nullable().optional(),
+    }),
     z.object({ kind: z.literal("issue"), key: itemKey, repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "Repositório inválido"), number: z.number().int().positive() }),
 ])
 export type EpicChildInput = z.infer<typeof epicChildInputSchema>
@@ -78,6 +84,34 @@ function refinePlan(value: { children: EpicChildInput[]; dependencies: EpicDepen
 export const createEpicSchema = epicIdentitySchema.extend(planShape).superRefine(refinePlan)
 export type CreateEpicInput = z.infer<typeof createEpicSchema>
 
+/** Dependência a remover, como a pessoa a viu (`linkVersion`). */
+const removedLinkSchema = z.object({ blocker: blockerKeySchema, version: z.string().regex(/^[a-f0-9]{24}@\d*$/, "Versão da dependência inválida") })
+
+/** Edição visual da estrutura: tarefas novas ou vinculadas e o que muda nas dependências das que já estão no épico. */
+export const saveStructureSchema = z
+    .object({
+        ...planShape,
+        /** `structureRevision` do grafo em que o rascunho foi feito. */
+        revision: z.string().regex(/^[a-f0-9]{24}$/, "Revisão inválida"),
+        changes: z
+            .array(z.object({ taskId: epicIdSchema, added: z.array(epicDependencyInputSchema.shape.blocker).max(TASK_MAX_BLOCKERS), removed: z.array(removedLinkSchema).max(TASK_MAX_BLOCKERS) }))
+            .max(EPIC_MAX_CHILDREN),
+    })
+    .superRefine((value, ctx) => {
+        refinePlan(value, ctx)
+        const keys = new Set(value.children.map((child) => child.key))
+        for (const [index, child] of value.children.entries()) {
+            if (child.kind === "issue") ctx.addIssue({ code: "custom", message: "A edição do grafo só cria ou vincula tarefas", path: ["children", index] })
+            if (child.kind === "task" && child.fromEpicId === undefined) ctx.addIssue({ code: "custom", message: "Informe o épico atual da tarefa", path: ["children", index, "fromEpicId"] })
+        }
+        if (!value.children.length && !value.changes.length) ctx.addIssue({ code: "custom", message: "Nada para salvar", path: ["changes"] })
+        if (new Set(value.changes.map((change) => change.taskId)).size !== value.changes.length) ctx.addIssue({ code: "custom", message: "Há tarefas repetidas na lista", path: ["changes"] })
+        for (const [index, change] of value.changes.entries()) {
+            if (change.added.some((blocker) => blocker.startsWith("item:") && !keys.has(blocker.slice(5)))) ctx.addIssue({ code: "custom", message: "Dependência de uma tarefa que não está na lista", path: ["changes", index] })
+        }
+    })
+export type SaveStructureInput = z.infer<typeof saveStructureSchema>
+
 /** Conversão de uma tarefa existente em épico. */
 export const convertEpicSchema = epicAppearanceSchema
     .extend({
@@ -100,7 +134,12 @@ export const updateEpicSchema = z
     .refine((value) => Object.values(value).some((item) => item !== undefined), "Nada para atualizar")
 export type UpdateEpicInput = z.infer<typeof updateEpicSchema>
 
-export const linkEpicChildrenSchema = z.object({ taskIds: childIds, transfer: z.boolean().optional() })
+export const linkEpicChildrenSchema = z.object({
+    taskIds: childIds,
+    transfer: z.boolean().optional(),
+    /** Épico de cada tarefa quando a pessoa confirmou (`null` = avulsa); se mudou, o vínculo é recusado. */
+    origins: z.record(epicIdSchema, epicIdSchema.nullable()).optional(),
+})
 export const unlinkEpicChildrenSchema = z.object({ taskIds: childIds })
 export const reorderEpicChildrenSchema = z.object({ order: childIds })
 

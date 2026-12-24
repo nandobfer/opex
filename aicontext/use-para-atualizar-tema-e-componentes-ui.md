@@ -391,6 +391,8 @@ repassar ao elemento DOM.)
   tokens). Nunca dependa do fundo do `colorMode` da biblioteca (cinza neutro fora do padrão).
 - Card ou painel sobre a rede fica numa camada fora da área com zoom (filho do React Flow), com
   tamanho fixo e preso às bordas do quadro (`MemoryCardLayer`).
+- Hover, seleção e zoom não entram em `data` dos nós: use um store lido dentro do cartão, para os objetos entregues ao React
+  Flow não mudarem. Exemplo: `src/features/epics/components/graph/graph-store.ts`.
 
 ## Tela cheia e maximizar
 

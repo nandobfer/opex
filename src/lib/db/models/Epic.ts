@@ -6,7 +6,7 @@ import { Schema, model, models, type Model } from "mongoose"
  * - `task_dependencies`: bloqueios entre tarefas (ou por uma issue externa) — o Opex é a fonte de verdade;
  * - `task_deliveries`: PRs conhecidos de cada tarefa/issue bloqueadora (fatos; a prova é calculada na leitura);
  * - `task_relation_sync`: estado desejado de cada sub-issue/bloqueio no GitHub e a situação do envio;
- * - `epic_operations`: criação e conversão retomáveis (chave de idempotência + resultado por item);
+ * - `epic_operations`: criação, conversão e edição estrutural retomáveis (chave de idempotência + resultado por item);
  * - `epic_locks`: trava com prazo das gravações que conferem ciclo (a prévia e a produção usam o mesmo banco).
  */
 
@@ -85,6 +85,11 @@ export interface ITaskDependency {
     exception: IDependencyException | null
     /** Entrega pendente da auditoria da última decisão; `null` = nada a entregar. */
     exceptionAudit?: IExceptionAudit | null
+    /**
+     * Fora de uso por uma edição do grafo (`IStructurePlan.id`): ainda vai entrar ou já saiu. `taskId` e `blockerKey` apontam
+     * para o próprio registro, então nenhuma tarefa a enxerga. Some quando a edição termina.
+     */
+    parked?: string | null
     createdAt: Date
     updatedAt: Date
 }
@@ -108,6 +113,7 @@ const TaskDependencySchema = new Schema<ITaskDependency>(
         blockerLabel: { type: String, default: "" },
         exception: { type: DependencyExceptionSchema, default: null },
         exceptionAudit: { type: Schema.Types.Mixed, default: null },
+        parked: { type: String, default: null },
     },
     { collection: "task_dependencies", versionKey: false, timestamps: true },
 )
@@ -230,12 +236,42 @@ export interface IEpicOperationItem {
     /** A chamada que cria a issue começou (uma nova tentativa procura a issue antes de criar outra). */
     startedAt: Date | null
     error: string | null
+    /** Tarefa nova que só cabe depois das remoções da mesma edição: nasce depois delas, já com todos os bloqueios. */
+    afterLinks?: boolean
 }
+
+/** Dependência como estava quando o plano foi feito (recriada ou com outra exceção, já não é a mesma). */
+export interface IStructureLink {
+    id: string
+    blockerKey: string
+    label: string
+    exceptionAt: number | null
+}
+
+/** Uma gravação da edição estrutural, na ordem em que entra no banco. */
+export type IStructureStep =
+    | { type: "add" | "remove"; taskId: string; dependencyId: string; blocker: Pick<ITaskDependency, "blockerKey" | "blockerTaskId" | "blockerIssue" | "blockerLabel"> }
+    | { type: "join"; taskId: string; from: string | null; order: number }
+
+/** Plano guardado antes da primeira gravação: a retomada confere o que já entrou e entrega os efeitos que faltarem. */
+interface StructurePlanBase {
+    /** Marca as gravações deste plano nos próprios documentos (`parked` e `structurePlans`). */
+    id: string
+    at: Date
+    tasks: { id: string; code: string; epicId: string | null; links: IStructureLink[]; auditId: string }[]
+    steps: IStructureStep[]
+}
+
+/**
+ * `ready`: as gravações podem ter começado. `written`: todas entraram; faltam só os efeitos (GitHub, auditoria, eventos).
+ * `conflict`: recusada, com os efeitos já entregues; falta só apagar as provas e devolver o motivo original (`refusal`).
+ */
+export type IStructurePlan = StructurePlanBase & ({ stage: "planned" | "ready" | "written" } | { stage: "conflict"; refusal: { status: number; message: string; code?: string } })
 
 export interface IEpicOperation {
     /** Chave de idempotência gerada pelo assistente. */
     key: string
-    kind: "create" | "convert"
+    kind: "create" | "convert" | "structure"
     status: EpicOperationStatus
     /** Pedido validado, para retomar exatamente o que foi revisado. */
     payload: unknown
@@ -243,6 +279,8 @@ export interface IEpicOperation {
     items: IEpicOperationItem[]
     error: string | null
     actorId: string
+    /** Só na edição estrutural, depois de conferida. */
+    structure?: IStructurePlan | null
     /** Processo que está executando; vencido, a operação pode ser retomada. */
     leaseUntil: Date | null
     createdAt: Date
@@ -257,6 +295,7 @@ const EpicOperationItemSchema = new Schema<IEpicOperationItem>(
         taskId: { type: String, default: null },
         startedAt: { type: Date, default: null },
         error: { type: String, default: null },
+        afterLinks: { type: Boolean, default: false },
     },
     { _id: false },
 )
@@ -271,6 +310,7 @@ const EpicOperationSchema = new Schema<IEpicOperation>(
         items: { type: [EpicOperationItemSchema], default: [] },
         error: { type: String, default: null },
         actorId: { type: String, required: true },
+        structure: { type: Schema.Types.Mixed, default: null },
         leaseUntil: { type: Date, default: null },
     },
     { collection: "epic_operations", versionKey: false, timestamps: true, minimize: false },

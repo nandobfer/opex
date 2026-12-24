@@ -72,6 +72,8 @@ export interface IDevTask {
     epicId: string | null
     /** Ordem da tarefa dentro do épico. */
     epicOrder: number
+    /** Edições do grafo em andamento que vincularam a tarefa (`IStructurePlan.id`), gravado junto com o vínculo. */
+    structurePlans?: string[]
     createdAt: Date
     updatedAt: Date
 }
@@ -115,6 +117,7 @@ const DevTaskSchema = new Schema<IDevTask>(
         kind: { type: String, default: "task" },
         epicId: { type: String, default: null, index: true },
         epicOrder: { type: Number, default: 0 },
+        structurePlans: { type: [String], default: undefined },
     },
     { collection: "dev_tasks", versionKey: false, timestamps: true },
 )

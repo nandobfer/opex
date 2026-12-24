@@ -8,7 +8,7 @@ import { parseBlockerKey, taskKey } from "../keys"
 /** Grafo gravado (dependências e filiações). Leia dentro de `withLinksLock` quando for gravar em seguida. */
 export async function loadLinkGraph(): Promise<LinkGraph> {
     const [dependencies, children] = await Promise.all([
-        TaskDependency.find({}).select({ taskId: 1, blockerKey: 1 }).lean(),
+        TaskDependency.find({ parked: null }).select({ taskId: 1, blockerKey: 1 }).lean(),
         DevTask.find({ epicId: { $ne: null } }).select({ epicId: 1 }).lean(),
     ])
     return {

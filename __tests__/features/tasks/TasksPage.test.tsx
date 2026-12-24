@@ -11,6 +11,7 @@ import type { TaskDto } from '@/features/tasks/types'
 const mocks = vi.hoisted(() => ({
   list: { data: undefined as unknown, isLoading: false, isError: false, isFetching: false, error: null as unknown },
   push: vi.fn(),
+  replace: vi.fn(),
   invalidate: vi.fn(),
   timerFullWidth: false,
 }))
@@ -19,7 +20,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/features/plugins/hooks/usePlugins', async () => (await import('../../helpers/plugins')).pluginHooksMock())
 vi.mock('@/features/plugins/client/PluginContribution', async () => (await import('../../helpers/plugins')).pluginContributionMock())
 vi.mock('framer-motion', async () => (await import('../../helpers/framer-motion')).framerMotionMock())
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }))
+vi.mock('next/navigation', () => {
+  const router = { push: mocks.push, replace: mocks.replace }
+  return { useRouter: () => router }
+})
+vi.mock('@/features/epics/components/gallery/EpicGallery', () => ({ EpicGallery: () => React.createElement('div', { 'data-testid': 'epic-gallery' }) }))
 vi.mock('@/features/tasks/hooks/useTasks', async (original) => ({
   ...(await original<typeof import('@/features/tasks/hooks/useTasks')>()),
   useTaskList: () => mocks.list,
@@ -82,13 +87,13 @@ const task = (overrides: Partial<TaskDto>): TaskDto => ({
   ...overrides,
 })
 
-const renderPage = () => {
+const renderPage = (props: React.ComponentProps<typeof TasksPage> = {}) => {
   const client = new QueryClient()
   client.invalidateQueries = mocks.invalidate as never
   return render(
     <QueryClientProvider client={client}>
       <RepoIndexProvider enabled>
-        <TasksPage />
+        <TasksPage {...props} />
       </RepoIndexProvider>
     </QueryClientProvider>,
   )
@@ -155,6 +160,26 @@ describe('TasksPage', () => {
     unmount()
     renderPage()
     expect(screen.getByRole('columnheader', { name: /Código/ })).toBeTruthy()
+  })
+
+  it('alternar para Épicos abre a galeria no lugar dos filtros e da lista, e fica salvo', async () => {
+    renderPage()
+    fireEvent.click(screen.getByRole('radio', { name: 'Épicos' }))
+    expect(await screen.findByTestId('epic-gallery')).toBeTruthy()
+    expect(screen.queryByTestId('list-filters-header')).toBeNull()
+    expect(screen.queryByRole('region', { name: 'A Fazer' })).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem('opex:tasks-filters:v1')!).view).toBe('epics')
+    fireEvent.click(screen.getByRole('radio', { name: 'Kanban' }))
+    expect(screen.getByRole('region', { name: 'A Fazer' })).toBeTruthy()
+  })
+
+  it('?visao=epicos abre a galeria e sai do endereço, sem prender a troca seguinte', async () => {
+    renderPage({ initialView: 'epics' })
+    expect(await screen.findByTestId('epic-gallery')).toBeTruthy()
+    expect(mocks.replace).toHaveBeenCalledWith('/tarefas', { scroll: false })
+    fireEvent.click(screen.getByRole('radio', { name: /Tabela/ }))
+    expect(screen.getByRole('columnheader', { name: /Código/ })).toBeTruthy()
+    expect(mocks.replace).toHaveBeenCalledTimes(1)
   })
 
   it('no celular a visão Tabela vira cards compactos (sem tabela)', () => {

@@ -1,0 +1,78 @@
+import { Position, type Edge, type Node, type NodeHandle } from "@xyflow/react"
+import type { EpicSummaryDto } from "../../types"
+import type { GraphLayout } from "../../graph/layout"
+import { COLLAPSED_NODE_SIZE, NODE_KINDS } from "../../graph/node-kinds"
+import { isEditableLink, NO_LINKS, type LinkCounts } from "../../graph/relations"
+import type { EpicNodeKind, GraphEdgeDto, GraphNodeDto } from "../../graph/types"
+
+/** Nós e arestas entregues ao React Flow, reaproveitando o objeto anterior de tudo o que não mudou. */
+
+export type CardNode = Node<{ node: GraphNodeDto; rank: number; epic: EpicSummaryDto | null } & LinkCounts, EpicNodeKind>
+export type CollapsedNode = Node<{ count: number; rank: number }, "collapsed">
+export type EpicFlowNode = CardNode | CollapsedNode
+export type EpicFlowEdge = Edge<{ edge: GraphEdgeDto; redundant: boolean; rank: number; editable: boolean }, "relation">
+
+const handle = (type: "source" | "target", width: number, height: number): NodeHandle => ({ type, position: type === "source" ? Position.Right : Position.Left, x: type === "source" ? width : 0, y: height / 2, width: 1, height: 1 })
+const cache = new Map<string, NodeHandle[]>()
+/** Pontos fixos: as ligações não dependem da medição do DOM quando o objeto do nó muda. */
+function handlesFor(width: number, height: number): NodeHandle[] {
+    const key = `${width}x${height}`
+    const known = cache.get(key) ?? [handle("target", width, height), handle("source", width, height)]
+    cache.set(key, known)
+    return known
+}
+
+export const nodeSize = (kind: EpicNodeKind | "collapsed") => (kind === "collapsed" ? COLLAPSED_NODE_SIZE : { width: NODE_KINDS[kind].width, height: NODE_KINDS[kind].height })
+
+function shallowEqual(a: object, b: object): boolean {
+    const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>]
+    const keys = Object.keys(left)
+    return keys.length === Object.keys(right).length && keys.every((key) => Object.is(left[key], right[key]))
+}
+
+export interface FlowItemsInput {
+    nodes: readonly GraphNodeDto[]
+    edges: readonly GraphEdgeDto[]
+    collapsed: { key: string; count: number } | null
+    epic: EpicSummaryDto
+    layout: GraphLayout
+    redundant: ReadonlySet<string>
+    links: ReadonlyMap<string, LinkCounts>
+}
+
+export interface FlowItems {
+    nodes: EpicFlowNode[]
+    edges: EpicFlowEdge[]
+}
+
+export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundant, links }: FlowItemsInput, previous: FlowItems | null): FlowItems {
+    const oldNodes = new Map(previous?.nodes.map((node) => [node.id, node]))
+    const oldEdges = new Map(previous?.edges.map((edge) => [edge.id, edge]))
+
+    const place = <N extends EpicFlowNode>(id: string, type: N["type"], data: N["data"]): N | null => {
+        const box = layout.get(id)
+        if (!box) return null
+        const old = oldNodes.get(id)
+        const kept = old && old.type === type && shallowEqual(old.data, data) ? old : null
+        if (kept && kept.position.x === box.x && kept.position.y === box.y) return kept as N
+        return { id, type, position: { x: box.x, y: box.y }, data: kept?.data ?? data, width: box.width, height: box.height, handles: handlesFor(box.width, box.height) } as unknown as N
+    }
+
+    const flowNodes = nodes.flatMap((node): EpicFlowNode[] => {
+        const item = place<CardNode>(node.key, node.kind, { node, rank: layout.get(node.key)?.rank ?? 0, epic: node.kind === "epic" ? epic : null, ...(links.get(node.key) ?? NO_LINKS) })
+        return item ? [item] : []
+    })
+    const group = collapsed && place<CollapsedNode>(collapsed.key, "collapsed", { count: collapsed.count, rank: layout.get(collapsed.key)?.rank ?? 0 })
+    if (group) flowNodes.push(group)
+
+    const byKey = new Map(nodes.map((node) => [node.key, node]))
+    const flowEdges = edges.map((edge): EpicFlowEdge => {
+        const old = oldEdges.get(edge.id)
+        const data = { edge: old?.data && shallowEqual(old.data.edge, edge) ? old.data.edge : edge, redundant: redundant.has(edge.id), rank: layout.get(edge.source)?.rank ?? 0, editable: isEditableLink(edge.type, byKey.get(edge.target)) }
+        if (old?.data && shallowEqual(old.data, data)) return old
+        return { id: edge.id, type: "relation", source: edge.source, target: edge.target, data }
+    })
+
+    const same = <T,>(next: T[], old: T[] | undefined): T[] => (old && old.length === next.length && next.every((item, index) => item === old[index]) ? old : next)
+    return { nodes: same(flowNodes, previous?.nodes), edges: same(flowEdges, previous?.edges) }
+}

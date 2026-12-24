@@ -31,13 +31,13 @@ interface LeanWorkbench {
     runState: string
 }
 
-interface EpicData {
+export interface EpicData {
     epic: IEpic
     root: LeanTask
     children: LeanTask[]
 }
 
-interface EpicContext {
+export interface EpicContext {
     states: Map<string, NodeState>
     dependencies: Map<string, DependencyStateDto[]>
     relations: Map<string, ITaskRelationSync>
@@ -46,7 +46,7 @@ interface EpicContext {
     workbenches: Map<string, LeanWorkbench>
 }
 
-async function loadContext(items: readonly EpicData[]): Promise<EpicContext> {
+export async function loadContext(items: readonly EpicData[]): Promise<EpicContext> {
     const children = items.flatMap((item) => item.children)
     const childIds = children.map((task) => String(task._id))
     const rootKeys = items.map((item) => taskKey(String(item.root._id)))
@@ -88,7 +88,7 @@ function childState(task: LeanTask, context: EpicContext): EpicChildState {
 }
 
 /** Pior situação dos vínculos de uma filha com o GitHub (a filiação e os bloqueios dela). */
-function childSync(task: LeanTask, epicId: string, context: EpicContext): { sync: RelationSyncState; syncError: string | null } {
+export function childSync(task: LeanTask, epicId: string, context: EpicContext): { sync: RelationSyncState; syncError: string | null } {
     const id = String(task._id)
     const hasIssue = Boolean(context.states.get(taskKey(id))?.issue)
     const membership = context.relations.get(subIssueRelationKey(id, epicId))
@@ -119,7 +119,7 @@ export const epicRefOf = (epic: IEpic, root: Pick<LeanTask, "_id" | "code" | "ti
     status: epic.status,
 })
 
-function toSummary(item: EpicData, context: EpicContext): EpicSummaryDto {
+export function toSummary(item: EpicData, context: EpicContext): EpicSummaryDto {
     const id = String(item.root._id)
     const issue = context.states.get(taskKey(id))?.issue
     const checkedAt = item.epic.checkedAt ? new Date(item.epic.checkedAt) : null
@@ -146,17 +146,28 @@ async function childrenByEpic(epicIds: readonly string[]): Promise<Map<string, L
     return Map.groupBy(children, (task) => task.epicId!)
 }
 
-/** Todos os épicos com o progresso e os bloqueios das filhas (uma leitura para o quadro inteiro). */
-export async function listEpics(): Promise<EpicListDto> {
+/** Todos os épicos com a tarefa principal e as filhas. */
+export async function loadAllEpics(): Promise<EpicData[]> {
     await dbConnect()
     const epics = (await Epic.find({}).sort({ createdAt: 1 }).lean()) as IEpic[]
     const ids = epics.map((epic) => epic.taskId)
     const [roots, children] = await Promise.all([ids.length ? DevTask.find({ _id: { $in: ids } }).lean() : [], childrenByEpic(ids)])
     const rootById = new Map((roots as LeanTask[]).map((root) => [String(root._id), root]))
-    const items = epics.flatMap((epic): EpicData[] => {
+    return epics.flatMap((epic): EpicData[] => {
         const root = rootById.get(epic.taskId)
         return root ? [{ epic, root, children: children.get(epic.taskId) ?? [] }] : []
     })
+}
+
+/** Um épico com a tarefa principal e as filhas (404 se não existir). */
+export async function loadEpicData(epicId: string): Promise<EpicData> {
+    const { epic, root } = await loadEpic(epicId)
+    return { epic, root: root as LeanTask, children: (await childrenByEpic([epicId])).get(epicId) ?? [] }
+}
+
+/** Todos os épicos com o progresso e os bloqueios das filhas (uma leitura para o quadro inteiro). */
+export async function listEpics(): Promise<EpicListDto> {
+    const items = await loadAllEpics()
     const context = await loadContext(items)
     const blocks: Record<string, TaskBlockDto[]> = {}
     for (const [taskId, dependencies] of context.dependencies) {
@@ -178,15 +189,25 @@ const divergenceMessage = (relation: ITaskRelationSync) =>
           ? "É sub-issue do épico no GitHub, mas não está no épico do Opex"
           : `É bloqueada por ${relation.targetLabel || relation.targetKey} no GitHub, mas não no Opex`
 
+/** O que está diferente entre o Opex e o GitHub neste épico. */
+export function epicDivergences(item: EpicData, context: EpicContext): EpicDivergenceDto[] {
+    const epicId = String(item.root._id)
+    const codes = new Map(item.children.map((child) => [String(child._id), child.code]))
+    const own = rootDivergence(item, context.states.get(taskKey(epicId))?.issue)
+    return [
+        ...(own ? [own] : []),
+        ...(context.divergent.get(epicId) ?? []).map(
+            (relation): EpicDivergenceDto => ({ key: relation.key, kind: relation.kind, label: codes.get(relation.taskId) ?? (relation.issue ? `${relation.issue.repo}#${relation.issue.number}` : relation.taskId), message: divergenceMessage(relation), divergence: relation.divergence ?? "missing_on_github" }),
+        ),
+    ]
+}
+
 export async function getEpic(epicId: string): Promise<EpicDetailDto> {
-    const { epic, root } = await loadEpic(epicId)
-    const children = (await childrenByEpic([epicId])).get(epicId) ?? []
-    const item: EpicData = { epic, root: root as LeanTask, children }
+    const item = await loadEpicData(epicId)
+    const { epic, children } = item
     const context = await loadContext([item])
     const projects = new Map((await Project.find({ _id: { $in: [...new Set(children.map((child) => child.projectId))] } }).select({ name: 1 }).lean()).map((project) => [String(project._id), project.name]))
-    const codes = new Map(children.map((child) => [String(child._id), child.code]))
     const issue = context.states.get(taskKey(epicId))?.issue ?? null
-    const own = rootDivergence(item, issue)
     return {
         ...toSummary(item, context),
         children: children.map((task): EpicChildDto => {
@@ -213,12 +234,7 @@ export async function getEpic(epicId: string): Promise<EpicDetailDto> {
                 ...childSync(task, epicId, context),
             }
         }),
-        divergences: [
-            ...(own ? [own] : []),
-            ...(context.divergent.get(epicId) ?? []).map(
-                (relation): EpicDivergenceDto => ({ key: relation.key, kind: relation.kind, label: codes.get(relation.taskId) ?? (relation.issue ? `${relation.issue.repo}#${relation.issue.number}` : relation.taskId), message: divergenceMessage(relation), divergence: relation.divergence ?? "missing_on_github" }),
-            ),
-        ],
+        divergences: epicDivergences(item, context),
         checkError: epic.checkError,
         issue: issue ? { repo: issue.repo, number: issue.number, url: issue.url, state: issue.state } : null,
         archivedAt: epic.archivedAt ? new Date(epic.archivedAt).toISOString() : null,

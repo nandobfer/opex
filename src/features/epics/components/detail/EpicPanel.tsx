@@ -1,7 +1,8 @@
 "use client"
 
 import { useState } from "react"
-import { Archive, CheckCircle2, Loader2, Palette, RefreshCw, RotateCcw } from "lucide-react"
+import Link from "next/link"
+import { Archive, CheckCircle2, Loader2, Palette, RefreshCw, RotateCcw, Workflow } from "lucide-react"
 import { ActionsMenu } from "@/components/ui/actions-menu"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -12,6 +13,7 @@ import { apiErrorMessage } from "@/lib/api"
 import type { BoardColumnView } from "@/features/tasks/board"
 import { formatDateTime } from "@/features/tasks/format"
 import type { TaskDto } from "@/features/tasks/types"
+import { epicGraphPath } from "../../constants"
 import { useEpicDetail, useEpicMutations } from "../../hooks/useEpics"
 import type { EpicDetailDto } from "../../types"
 import { CloseEpicDialog, type CloseEpicMode } from "../dialogs/CloseEpicDialog"
@@ -75,7 +77,12 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
                         <EpicSyncBadge state={epic.sync} error={epic.checkError} />
                         {epic.checkedAt && <span>Conferido em {formatDateTime(epic.checkedAt)}</span>}
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        <Button asChild variant="outline" size="sm">
+                            <Link href={epicGraphPath(epic)}>
+                                <Workflow aria-hidden /> Ver grafo
+                            </Link>
+                        </Button>
                         <Button type="button" variant="outline" size="sm" onClick={() => sync.mutate()} disabled={sync.isPending}>
                             {sync.isPending ? <Loader2 className="animate-spin" aria-hidden /> : <RefreshCw aria-hidden />} {epic.sync === "error" ? "Tentar novamente" : "Sincronizar"}
                         </Button>

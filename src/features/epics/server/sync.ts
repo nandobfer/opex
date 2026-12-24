@@ -253,7 +253,7 @@ export async function runEpicsSync(): Promise<string> {
     const due = await TaskRelationSync.find({ $or: [{ status: "error", nextAttemptAt: { $lte: new Date(now) } }, { status: "pending", updatedAt: { $lte: new Date(now - PENDING_GRACE_MS) } }] }).select({ key: 1 }).lean()
     const { sent, failed } = await pushRelations(due.map((doc) => doc.key))
     const epicIds = (await Epic.find({ status: "active" }).select({ taskId: 1 }).lean()).map((epic) => epic.taskId)
-    const blocked = [...new Set((await TaskDependency.find({}).select({ taskId: 1 }).lean()).map((item) => item.taskId))]
+    const blocked = [...new Set((await TaskDependency.find({ parked: null }).select({ taskId: 1 }).lean()).map((item) => item.taskId))]
     const standalone = blocked.length ? (await DevTask.find({ _id: { $in: blocked }, epicId: null, archived: { $ne: true } }).select({ _id: 1 }).lean()).map((task) => String(task._id)) : []
     const compared = await compareEpics(epicIds, standalone)
     const deliveries = await refreshDeliveries(await pendingDeliveryKeys())

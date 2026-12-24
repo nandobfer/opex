@@ -1,10 +1,8 @@
 import { dbConnect } from "@/lib/db"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import type { InProgressWorkbenchDto } from "../types"
-import { workbenchWaitingReason } from "../logic"
-import { asRunState, asStage } from "./dto"
-import { isWorkbenchActive } from "./hub"
 import { slotQueuePositions } from "./slots"
+import { workbenchActivity, WORKBENCH_ACTIVITY_FIELDS } from "./workbench-activity"
 
 /**
  * Mesas de trabalho em andamento (etapa diferente de concluída) para a lista "Trabalhos em
@@ -17,7 +15,7 @@ export async function listWorkbenchesInProgress(): Promise<InProgressWorkbenchDt
     await dbConnect()
     const [docs, slots] = await Promise.all([
         AgenticWorkbench.find({ $or: [{ stage: { $ne: "done" } }, { pendingTurn: { $ne: null } }] })
-            .select({ centralId: 1, taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, sentinel: 1, updatedAt: 1 })
+            .select({ centralId: 1, taskId: 1, taskCode: 1, taskTitle: 1, updatedAt: 1, ...WORKBENCH_ACTIVITY_FIELDS })
             .sort({ updatedAt: -1 })
             .lean(),
         slotQueuePositions(),
@@ -25,18 +23,7 @@ export async function listWorkbenchesInProgress(): Promise<InProgressWorkbenchDt
     // Agente Sentinela (OPE-232): as decisões pendentes ficam no próprio documento (`sentinel.pendingDecisions`),
     // gravadas pela triagem e por cada resposta — a lista não consulta outra coleção.
     const items = docs.map((doc) => {
-        const stage = asStage(doc.stage)
-        // "running" sem turno vivo neste processo (o app reiniciou) é interrupção, não execução.
-        const runState = doc.runState === "running" && !isWorkbenchActive(String(doc._id)) ? "interrupted" : asRunState(doc.runState)
-        const waitingFor = workbenchWaitingReason({
-            stage,
-            runState,
-            pendingPermissions: doc.pendingPermissions?.length ?? 0,
-            pendingForms: doc.pendingForms?.length ?? 0,
-            waitingSlot: Boolean(doc.pendingTurn),
-            slotQueuePosition: slots.get(String(doc._id)) ?? null,
-            sentinelPending: doc.sentinel?.pendingDecisions ?? 0,
-        })
+        const { stage, runState, running, waitingFor } = workbenchActivity(doc, slots.get(String(doc._id)) ?? null)
         return {
             workbenchId: String(doc._id),
             centralId: doc.centralId,
@@ -45,7 +32,7 @@ export async function listWorkbenchesInProgress(): Promise<InProgressWorkbenchDt
             taskTitle: doc.taskTitle,
             stage,
             runState,
-            running: waitingFor === null,
+            running,
             waitingFor,
         } satisfies InProgressWorkbenchDto
     })

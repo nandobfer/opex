@@ -69,6 +69,27 @@ export async function listCentralQueue(centralId: string): Promise<QueueItemDto[
     return waitingTasks(centralId, central.projectId, columnKey)
 }
 
+export interface QueuePlacement {
+    centralId: string
+    /** `null` = bloqueada na fila (não disputa vaga). */
+    position: number | null
+}
+
+/** Lugar na fila das tarefas dos projetos pedidos (tarefa → posição na central dela). */
+export async function queuePlacements(projectIds: readonly string[]): Promise<Map<string, QueuePlacement>> {
+    const placements = new Map<string, QueuePlacement>()
+    if (!projectIds.length) return placements
+    await dbConnect()
+    const centrals = await AgenticCentral.find({ projectId: { $in: [...projectIds] } }).select({ _id: 1 }).lean()
+    await Promise.all(
+        centrals.map(async (central) => {
+            const centralId = String(central._id)
+            for (const item of await listCentralQueue(centralId)) placements.set(item.taskId, { centralId, position: item.position })
+        }),
+    )
+    return placements
+}
+
 /** Processa a fila de uma central. Serializado por central (`runInCentral`) para respeitar o limite. */
 export function pumpCentralQueue(centralId: string): Promise<void> {
     return runInCentral(centralId, () => runPump(centralId)).catch(() => undefined)

@@ -98,6 +98,8 @@ export interface LinkChildrenVariables {
     epicId: string
     taskIds: string[]
     transfer?: boolean
+    /** Épico de cada tarefa quando a pessoa confirmou; o servidor recusa se mudou. */
+    origins?: Record<string, string | null>
     success?: string
 }
 
@@ -117,7 +119,7 @@ export function useEpicChildrenMutations() {
     }
 
     const link = useMutation<LinkResult, unknown, LinkChildrenVariables, Snapshot>({
-        mutationFn: async ({ epicId, taskIds, transfer }) => unwrapApi((await api.post<ApiResponse<LinkResult>>(`/epics/${epicId}/children`, { taskIds, transfer })).data),
+        mutationFn: async ({ epicId, taskIds, transfer, origins }) => unwrapApi((await api.post<ApiResponse<LinkResult>>(`/epics/${epicId}/children`, { taskIds, transfer, origins })).data),
         onMutate: ({ epicId, taskIds }) => optimistic(taskIds, epicId),
         onError: (error, _variables, snapshot) => {
             restore(queryClient, snapshot)
