@@ -2,7 +2,7 @@
 
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { LAYER_LABELS } from "../constants"
-import type { MetricLayer } from "../project-metrics"
+import type { MetricLayer } from "../metric-types"
 
 /** Camada em exibição: a escolhida, se houver dados dela; senão, a primeira. */
 export const activeLayer = <T extends { layer: MetricLayer }>(items: readonly T[], chosen: MetricLayer | "") => items.find(({ layer }) => layer === chosen) ?? items[0]

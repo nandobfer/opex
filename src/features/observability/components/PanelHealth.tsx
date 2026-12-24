@@ -18,6 +18,8 @@ export function PanelHealth({ project }: { project: string }) {
     const rows = data && [
         ...(data.reads.length > 0 ? data.reads.map(({ query, stats }) => [`Consulta: ${QUERY_LABELS[query]}`, speed(stats)]) : [["Consultas do painel", "Sem medições nos últimos 7 dias"]]),
         ["Abrir um detalhe", speed(data.detail)],
+        ["Salvar um projeto", speed(data.registry.save)],
+        ["Conferir um projeto", speed(data.registry.check)],
         ["Operações com entrega confirmada", `${formatCount(data.association.linked)} de ${formatCount(data.association.operations)}`],
         ["Histórico consolidado até", formatMoment(data.consolidatedUntil)],
         ["Última execução da rotina", formatMoment(data.lastRunAt)],
@@ -31,7 +33,7 @@ export function PanelHealth({ project }: { project: string }) {
             <CardContent className="space-y-3 pt-2">
                 {data?.lastError && <PanelMessage icon={TriangleAlert} tone="warning" title="A última consolidação falhou" description={data.lastError} />}
                 {isError && !data && <PanelMessage icon={TriangleAlert} tone="warning" title="Não foi possível ler a saúde do painel" description={apiErrorMessage(error, "Tente novamente.")} />}
-                {!data && !isError && <Skeleton className="h-28 w-full" />}
+                {!data && !isError && <Skeleton className="h-44 w-full" />}
                 {rows && (
                     <dl className="space-y-2 text-sm">
                         {rows.map(([label, value]) => (

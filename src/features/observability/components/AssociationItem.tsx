@@ -27,7 +27,7 @@ const History = ({ items }: { items: AssociationDto["history"] }) => (
 )
 
 /** Um vínculo entre operação e entrega. Hipótese é sugestão: só entra nos totais depois de confirmada. */
-export function AssociationItem({ project, item, children }: { project: string; item: AssociationDto; children: ReactNode }) {
+export function AssociationItem({ project, readOnly, item, children }: { project: string; readOnly: boolean; item: AssociationDto; children: ReactNode }) {
     const link = useOperationLink(project)
     const { operation, task, state, reason, releases, since, history } = item
     const decide = (next: LinkState | null) => link.mutate({ operation, taskId: task.id, state: next, origin: state === "hypothesis" ? "hypothesis" : "manual" })
@@ -48,22 +48,24 @@ export function AssociationItem({ project, item, children }: { project: string; 
                     {history.length > 0 && <InfoTooltip label="o histórico do vínculo" text={<History items={history} />} />}
                 </div>
             </div>
-            <div className="flex shrink-0 gap-2">
-                {state === "hypothesis" ? (
-                    <>
-                        <Button type="button" size="sm" onClick={() => decide("confirmed")}>
-                            <Check aria-hidden /> Confirmar
+            {!readOnly && (
+                <div className="flex shrink-0 gap-2">
+                    {state === "hypothesis" ? (
+                        <>
+                            <Button type="button" size="sm" onClick={() => decide("confirmed")}>
+                                <Check aria-hidden /> Confirmar
+                            </Button>
+                            <Button type="button" size="sm" variant="outline" className="bg-transparent" onClick={() => decide("rejected")}>
+                                <X aria-hidden /> Recusar
+                            </Button>
+                        </>
+                    ) : (
+                        <Button type="button" size="sm" variant="outline" className="bg-transparent" onClick={() => decide(null)}>
+                            <Undo2 aria-hidden /> Desfazer
                         </Button>
-                        <Button type="button" size="sm" variant="outline" className="bg-transparent" onClick={() => decide("rejected")}>
-                            <X aria-hidden /> Recusar
-                        </Button>
-                    </>
-                ) : (
-                    <Button type="button" size="sm" variant="outline" className="bg-transparent" onClick={() => decide(null)}>
-                        <Undo2 aria-hidden /> Desfazer
-                    </Button>
-                )}
-            </div>
+                    )}
+                </div>
+            )}
         </div>
     )
 }

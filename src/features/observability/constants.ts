@@ -3,9 +3,9 @@
 export const OBSERVABILITY_PATH = "/observabilidade"
 export const OBSERVABILITY_QUERY_KEY = "observability"
 
-/** Dados novos de um projeto (`{ project, part }`). */
+/** Dados novos de um projeto (`{ project, part }`). `project` = o cadastro mudou. */
 export const OBSERVABILITY_UPDATED_EVENT = "observability-updated"
-export type ObservabilityPart = "hours" | "releases" | "links"
+export type ObservabilityPart = "hours" | "releases" | "links" | "project"
 
 export const HOUR_MS = 3_600_000
 export const DAY_MS = 24 * HOUR_MS
@@ -58,6 +58,9 @@ export const OBSERVABILITY_QUERIES = ["projects", "overview", "series", "operati
 export type ObservabilityQuery = (typeof OBSERVABILITY_QUERIES)[number]
 export const QUERY_LABELS: Record<ObservabilityQuery, string> = { projects: "Projetos", overview: "Visão geral", series: "Evolução", operations: "Operações", compare: "Comparação", evidence: "Ocorrências", associations: "Associações" }
 
+/** Único projeto com as operações do SDK no MongoDB: elas nunca são lidas do Prometheus, para não contar em dobro. */
+export const OPEX_PROJECT = "opex"
+
 export const OBSERVABILITY_ENVIRONMENTS = ["production", "preview", "development"] as const
 export type ObservabilityEnvironment = (typeof OBSERVABILITY_ENVIRONMENTS)[number]
 export const ENVIRONMENT_LABELS: Record<ObservabilityEnvironment, string> = { production: "Produção", preview: "Prévia", development: "Desenvolvimento" }
@@ -70,6 +73,10 @@ export const PERIOD_HOURS: Record<ObservabilityPeriod, number> = { "24h": 24, "7
 export const OBSERVABILITY_TABS = ["geral", "operacoes", "comparar", "evidencias", "associacoes"] as const
 export type ObservabilityTab = (typeof OBSERVABILITY_TABS)[number]
 export const TAB_LABELS: Record<ObservabilityTab, string> = { geral: "Visão geral", operacoes: "Operações", comparar: "Comparar", evidencias: "Evidências", associacoes: "Associações" }
+
+/** Fora de `/observabilidade/[projeto]`: a label de um projeto pode ser qualquer palavra, inclusive "novo". */
+export const NEW_PROJECT_PATH = `${OBSERVABILITY_PATH}/projetos/novo`
+export const projectEditPath = (project: string) => `${OBSERVABILITY_PATH}/${project}/editar`
 
 export const observabilityProjectPath = (project: string, params?: Record<string, string>) => {
     const query = params ? new URLSearchParams(params).toString() : ""

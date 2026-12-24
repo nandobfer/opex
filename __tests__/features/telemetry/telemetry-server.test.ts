@@ -20,6 +20,13 @@ vi.mock('@/lib/db/models/Telemetry', async () => {
   Object.assign(mocks.models, { TelemetryRollup: create(), TelemetryFlush: create(), TelemetryLoss: create(), TelemetryRelease: create(), TelemetryCatalog: create(), TelemetryProject: create(), TelemetrySource: create() })
   return mocks.models
 })
+vi.mock('@/lib/db/models/Observability', async () => {
+  const { memoryModel: create } = await import('../../helpers/memory-model')
+  const { seededProjects } = await import('../../helpers/observability')
+  const ObservabilityProject = create()
+  ObservabilityProject.docs.push(...seededProjects())
+  return { ObservabilityProject }
+})
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ prometheusUrl: 'http://prometheus:9090' }) }))
 vi.mock('@nandobfer/integracoes/server', () => ({ persistence: async () => ({ configs: { list: async () => (mocks.values ? [{ integrationId: 'telemetria', publicValues: mocks.values }] : []) } }) }))
 vi.mock('@nandobfer/integracoes/telemetria/integration/server', async (original) => ({
@@ -44,6 +51,7 @@ import { POST } from '@/app/api/telemetry/route'
 import { GET as GET_CONFIG } from '@/app/api/telemetry/config/route'
 import { GET as GET_COVERAGE } from '@/app/api/telemetry/coverage/route'
 import { GET as GET_DIAGNOSTICS } from '@/app/api/telemetry/diagnostics/route'
+import * as observability from '@/lib/db/models/Observability'
 import * as models from '@/lib/db/models/Telemetry'
 import { telemetry } from '@/lib/telemetry/server'
 import { getTelemetryCoverage } from '@/features/telemetry/server/coverage'
@@ -57,6 +65,7 @@ import { runTelemetryCycle } from '@/features/telemetry/server/boot'
 
 type Memory = ReturnType<typeof memoryModel>
 const memory = (name: keyof typeof models) => models[name] as unknown as Memory
+const ObservabilityProject = observability.ObservabilityProject as unknown as Memory
 const admin = { kind: 'admin', iat: 1 }
 
 let seq = 0
@@ -256,7 +265,7 @@ describe('resumos por hora', () => {
     const now = new Date('2026-12-24T12:00:00Z')
     await registerTelemetryRelease(now)
     expect(memory('TelemetryRelease').docs[0]).toMatchObject({ _id: 'development|1.2.3-abc', version: '1.2.3', commit: 'a'.repeat(40), startedAt: now, starts: [now], expiresAt: new Date('2027-01-23T12:00:00Z') })
-    expect(memory('TelemetryCatalog').docs.map(({ operation }) => operation)).toEqual(['tasks.list.open', 'tasks.list.read', 'tasks.list.filter', ...['projects', 'overview', 'series', 'operations', 'compare', 'evidence', 'associations'].map((query) => `observability.${query}.read`), 'observability.detail.open'])
+    expect(memory('TelemetryCatalog').docs.map(({ operation }) => operation)).toEqual(['tasks.list.open', 'tasks.list.read', 'tasks.list.filter', ...['projects', 'overview', 'series', 'operations', 'compare', 'evidence', 'associations'].map((query) => `observability.${query}.read`), 'observability.project.save', 'observability.project.check', 'observability.detail.open'])
   })
 })
 
@@ -359,7 +368,8 @@ describe('descoberta e cobertura', () => {
   })
 
   it('separa cadastro, instrumentação, coleta e versão de cada projeto', async () => {
-    mocks.environments = [{ slug: 'zaturno', deployedVersion: '4.5.6', deployedCommit: 'b'.repeat(40) }]
+    ObservabilityProject.docs.find(({ _id }) => _id === 'zaturno')!.environmentId = 'env1'
+    mocks.environments = [{ _id: 'env1', deployedVersion: '4.5.6', deployedCommit: 'b'.repeat(40) }]
     await discoverTelemetry()
     const { projects, sources } = await getTelemetryCoverage()
     expect(sources.map(({ state }) => state)).toEqual(['receiving', 'receiving'])

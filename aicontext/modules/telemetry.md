@@ -137,7 +137,7 @@ registro falhar, o corte não avança.
   categoria, média e p95 pela faixa), envio do navegador e as mesmas operações separadas por versão, por ambiente. **Verificar
   agora** consulta o Prometheus e o Umami; não há consulta periódica. As consultas ao Prometheus filtram projeto e ambiente
   (`production`): um alvo de teste do mesmo projeto não entra na soma.
-- **Cobertura**: os oito projetos (`TELEMETRY_PROJECTS`) com cadastro, instrumentação, coleta e versão em colunas separadas.
+- **Cobertura**: os projetos ativos do cadastro da observabilidade (ver `observability.md`) com cadastro, instrumentação, coleta e versão em colunas separadas.
 - **Debug**: console padrão da central.
 
 | Situação | Significado |

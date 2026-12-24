@@ -1,5 +1,4 @@
 import { MAX_VOLUME_RATIO, MIN_COVERAGE, MIN_SAMPLE_COMPARE } from "../constants"
-import { featureLabel } from "../project-metrics"
 import type { ComparisonDto, ComparisonRowDto, CoverageDto, OperationRow, StatsDto, Verdict } from "../types"
 import { groupByOperation, statsOf } from "./merge"
 
@@ -69,7 +68,7 @@ export function compareOperations(rowsA: readonly OperationRow[], rowsB: readonl
     const rows = [...new Set([...a.keys(), ...b.keys()])].map((operation) => {
         const base = (b.get(operation) ?? a.get(operation)) as OperationRow
         const side = (row: OperationRow | undefined) => statsOf(row ? [row] : [])
-        return { operation, label: base.label, feature: base.feature, featureLabel: featureLabel(base.feature), layer: base.layer, ...compareStats(side(a.get(operation)), side(b.get(operation)), coverageA, coverageB) }
+        return { operation, label: base.label, feature: base.feature, featureLabel: base.featureLabel, layer: base.layer, ...compareStats(side(a.get(operation)), side(b.get(operation)), coverageA, coverageB) }
     })
     const rank: Record<Verdict, number> = { worse: 0, better: 1, inconclusive: 2 }
     return rows.sort((left, right) => rank[left.verdict] - rank[right.verdict] || (right.delta.errorRate ?? 0) - (left.delta.errorRate ?? 0) || right.b.count - left.b.count)

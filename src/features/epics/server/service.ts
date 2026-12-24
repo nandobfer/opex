@@ -15,6 +15,7 @@ import { blockedByRelationKey, subIssueRelationKey, taskKey } from "../keys"
 import { countsInProgress, epicProgress, isAvailable, type EpicChildState } from "../progress"
 import type { CloseEpicInput, UpdateEpicInput } from "../schemas"
 import type { DependencyStateDto, EpicChildDto, EpicDetailDto, EpicDivergenceDto, EpicListDto, EpicSummaryDto, TaskBlockDto } from "../types"
+import { observedProjectOf } from "@/features/observability/server/registry"
 import { loadEpic, type EpicRoot } from "./children"
 import { closingFields, reopeningFields } from "../execution/cycles"
 import { toExecutionSummary } from "../execution/eligibility"
@@ -242,6 +243,7 @@ export async function getEpic(epicId: string): Promise<EpicDetailDto> {
         checkError: epic.checkError,
         issue: issue ? { repo: issue.repo, number: issue.number, url: issue.url, state: issue.state } : null,
         archivedAt: epic.archivedAt ? new Date(epic.archivedAt).toISOString() : null,
+        observedProject: await observedProjectOf(issue?.repo),
     }
 }
 

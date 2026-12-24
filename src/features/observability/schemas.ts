@@ -1,9 +1,10 @@
 import { z } from "zod"
 import { OBSERVABILITY_ENVIRONMENTS, OBSERVABILITY_PERIODS, OBSERVABILITY_QUERIES } from "./constants"
+import { FEATURE_ID } from "./metric-types"
 
 /** Contratos da observabilidade: os mesmos schemas valem na tela, na API, nas ferramentas dos agentes e no MCP. */
 
-export const observabilityProjectSchema = z.string().regex(/^[a-z0-9-]{1,40}$/, "Projeto inválido")
+export const observabilityProjectSchema = z.string().regex(/^[a-z0-9-]{1,60}$/, "Projeto inválido")
 const operationName = z.string().regex(/^[\w.:<>{}/-]{1,100}$/, "Operação inválida")
 const releaseId = z.string().regex(/^[\w.+-]{1,80}$/, "Versão inválida")
 const objectId = z.string().regex(/^[a-f0-9]{24}$/i, "Identificador inválido")
@@ -18,7 +19,7 @@ export const observabilityFiltersSchema = z.object({
     from: instant.optional().describe("Início (ISO 8601). Os totais são por hora cheia: a janela da resposta diz o que entrou"),
     to: instant.optional().describe("Fim (ISO 8601)"),
     releases: list(releaseId).describe("Ids de versão (associations e overview os devolvem)"),
-    features: list(z.string().regex(/^[\w-]{1,40}$/, "Funcionalidade inválida")).describe("Funcionalidades (campo feature das operações)"),
+    features: list(z.string().regex(FEATURE_ID, "Funcionalidade inválida")).describe("Funcionalidades (campo feature das operações)"),
     operations: list(operationName).describe("Nomes de operação"),
     tasks: list(objectId).describe("Ids de tarefa: só as operações confirmadas, nas versões em que a entrega esteve no ar"),
     epics: list(objectId).describe("Ids da tarefa principal do épico: soma as entregas dele sem repetir operação compartilhada"),
@@ -57,7 +58,7 @@ export type OperationLinkInput = z.input<typeof operationLinkSchema>
 
 export const observabilityGrantSchema = z
     .object({
-        projects: z.array(observabilityProjectSchema).min(1).max(8),
+        projects: z.array(observabilityProjectSchema).min(1).max(50),
         environments: z.array(z.enum(OBSERVABILITY_ENVIRONMENTS)).min(1).default(["production"]),
         from: instant,
         to: instant,

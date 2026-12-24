@@ -1,6 +1,6 @@
 import { urlFilterCodecs, type UrlFilterCodec, type UrlFilterSchema } from "@/hooks/useUrlFilters"
 import { OBSERVABILITY_ENVIRONMENTS, OBSERVABILITY_PERIODS, OBSERVABILITY_TABS, type ObservabilityTab, type ObservabilityEnvironment, type ObservabilityPeriod } from "./constants"
-import type { MetricLayer } from "./project-metrics"
+import type { MetricLayer } from "./metric-types"
 import type { ObservabilityReadInput } from "./schemas"
 
 /** Filtros da página do projeto, sempre na URL. */

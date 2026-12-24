@@ -1,11 +1,11 @@
 import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { ObservabilityOperation, OperationLink, type IObservabilityOperation, type IOperationLink } from "@/lib/db/models/Observability"
-import { PANEL_FEATURE, type ObservabilityEnvironment } from "../constants"
+import { OPEX_PROJECT, PANEL_FEATURE, type ObservabilityEnvironment } from "../constants"
 import type { ObservabilityReadInput } from "../schemas"
-import { PROJECT_METRICS, operationIdentity } from "../project-metrics"
 import type { GapDto } from "../types"
-import { describeOperation, type TimedRow } from "./history"
+import type { TimedRow } from "./history"
+import type { ObservedProject } from "./registry"
 import { taskRefs, type ReleaseHistory } from "./releases"
 
 type SelectionFilters = Pick<ObservabilityReadInput, "releases" | "features" | "operations" | "tasks" | "epics">
@@ -32,7 +32,7 @@ export async function selectedTasks({ tasks, epics }: Pick<SelectionFilters, "ta
     return own ? new Set(own.filter((id) => children.has(id))) : children
 }
 
-export async function resolveSelection(project: string, filters: SelectionFilters, history: ReleaseHistory, { ignoreReleases = false } = {}): Promise<Selection> {
+export async function resolveSelection(project: ObservedProject, filters: SelectionFilters, history: ReleaseHistory, { ignoreReleases = false } = {}): Promise<Selection> {
     const gaps: GapDto[] = []
     const releases = ignoreReleases ? null : filled(filters.releases)
     const features = filled(filters.features)
@@ -41,7 +41,7 @@ export async function resolveSelection(project: string, filters: SelectionFilter
     /** Operações confirmadas de cada entrega e as versões em que ela esteve no ar (`null` = qualquer uma). */
     let deliveries: { operations: string[]; releases: string[] | null }[] | null = null
     if (tasks) {
-        const links = tasks.size > 0 ? await OperationLink.find({ project, taskId: { $in: [...tasks] }, state: "confirmed" }).lean<IOperationLink[]>() : []
+        const links = tasks.size > 0 ? await OperationLink.find({ project: project.id, taskId: { $in: [...tasks] }, state: "confirmed" }).lean<IOperationLink[]>() : []
         const linked = new Set(links.map(({ taskId }) => taskId))
         const names = await taskRefs([...tasks])
         const code = (id: string) => names.get(id)?.code ?? "tarefa removida"
@@ -64,7 +64,7 @@ export async function resolveSelection(project: string, filters: SelectionFilter
             const conditions: Record<string, unknown>[] = []
             if (releases) conditions.push({ releaseId: { $in: releases } })
             if (operations) conditions.push({ operation: { $in: operations } })
-            if (features) conditions.push({ operation: { $in: known.filter((name) => features.includes(describeOperation(project, name).feature)) } })
+            if (features) conditions.push({ operation: { $in: known.filter((name) => features.includes(project.describe(name).feature)) } })
             if (deliveries) conditions.push(deliveries.length ? { $or: deliveries.map((item) => ({ operation: { $in: item.operations }, ...(item.releases ? { releaseId: { $in: item.releases } } : {}) })) } : { operation: { $in: [] } })
             return conditions.length ? { $and: conditions } : {}
         },
@@ -72,14 +72,13 @@ export async function resolveSelection(project: string, filters: SelectionFilter
 }
 
 /** Operações já medidas no ambiente, sem as do próprio painel. */
-export async function measuredOperations(project: string, environment: ObservabilityEnvironment): Promise<IObservabilityOperation[]> {
-    const found = await ObservabilityOperation.find({ project, environment }).lean<IObservabilityOperation[]>()
-    return found.filter(({ operation }) => describeOperation(project, operation).feature !== PANEL_FEATURE)
+export async function measuredOperations(project: ObservedProject, environment: ObservabilityEnvironment): Promise<IObservabilityOperation[]> {
+    const found = await ObservabilityOperation.find({ project: project.id, environment }).lean<IObservabilityOperation[]>()
+    return found.filter(({ operation }) => project.describe(operation).feature !== PANEL_FEATURE)
 }
 
-/** Todas as operações conhecidas: as do catálogo, as do mapa e as já medidas. */
-export async function knownOperations(project: string, environment: ObservabilityEnvironment): Promise<string[]> {
-    const mapped = (PROJECT_METRICS[project] ?? []).flatMap((group) => Object.keys(group.operations ?? {}).map((value) => operationIdentity(group, value).name))
-    const catalog = project === "opex" ? TELEMETRY_CATALOG.operations.filter(({ feature }) => feature !== PANEL_FEATURE).map(({ name }) => name) : []
-    return [...new Set([...catalog, ...mapped, ...(await measuredOperations(project, environment)).map(({ operation }) => operation)])]
+/** Todas as operações conhecidas: as do catálogo, as do cadastro e as já medidas. */
+export async function knownOperations(project: ObservedProject, environment: ObservabilityEnvironment): Promise<string[]> {
+    const catalog = project.id === OPEX_PROJECT ? TELEMETRY_CATALOG.operations.filter(({ feature }) => feature !== PANEL_FEATURE).map(({ name }) => name) : []
+    return [...new Set([...catalog, ...project.namedOperations, ...(await measuredOperations(project, environment)).map(({ operation }) => operation)])]
 }

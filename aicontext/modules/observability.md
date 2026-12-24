@@ -15,18 +15,80 @@ Princípios que todo ajuste precisa manter:
 | Fonte | O que dá | Onde fica o histórico |
 |---|---|---|
 | MongoDB (`telemetry_rollups`) | Operações do SDK, hoje só no Opex | Na própria coleção, 400 dias |
-| Prometheus | Métricas próprias de cada projeto (`PROJECT_METRICS`) | `observability_hours`; o Prometheus guarda 15 dias ou 6 GiB |
+| Prometheus | Métricas próprias de cada projeto (mapeadas no cadastro) e as do SDK nos demais projetos | `observability_hours`; o Prometheus guarda 15 dias ou 6 GiB |
 | Umami | Páginas vistas e eventos | No Umami |
 | GitHub | Commits entre duas versões | `observability_diffs` |
 
-- `app_operation_*` também chega ao Prometheus, mas não está em `PROJECT_METRICS`: a fonte dessas operações é o MongoDB.
+- `app_operation_*` do Opex também chega ao Prometheus, mas a rotina nunca a consulta para ele: a fonte dessas operações é o
+  MongoDB. Nos demais projetos ela é lida do Prometheus, sem mapeamento (ver "SDK sem mapeamento").
 - **Ações do produto** (`operation`) e **chamadas HTTP** (`request`) medem o mesmo uso por ângulos diferentes. Aparecem lado a
   lado e nunca são somadas.
 - Só a produção tem alvo no Prometheus. Prévia e desenvolvimento mostram as operações do SDK, com cobertura desconhecida.
 
-**Métrica nova de um projeto:** declare em `src/features/observability/project-metrics.ts` o nome, a label da operação, o
-significado de cada resultado e os limites do histograma. Valor de label fora do mapa aparece com o próprio nome. Um alvo do
-Prometheus sem mapa aparece na lista de projetos, sem página.
+## Cadastro dos projetos (OPE-283)
+
+Projetos e mapeamentos ficam na coleção `observability_projects` e são editados em `/observabilidade`. Não há lista no código. A
+tela, a rotina, a cobertura da telemetria, os vínculos, o épico, os agentes e o MCP leem o mesmo cadastro, por
+`server/registry.ts`: um `ObservedProject` por requisição, sem cache, então a edição vale na leitura seguinte.
+
+- **Identificador** (`_id`): a label `project` do Prometheus, que não muda. Só se cadastra um alvo que o Prometheus já coleta; com
+  ele fora do ar, valem os últimos alvos vistos. Alvo sem cadastro aparece na lista com "Cadastrar".
+- **Site do Umami**: a leitura usa só o ID. Nome e domínio são para exibição e se atualizam sozinhos: renomear o domínio não perde
+  as visitas, e uma falha da fonte não apaga o vínculo. `websiteHint` é o domínio que a rotina procura enquanto não há ID; só a
+  migração o preenche.
+- **Ambiente**: dá as versões. Ao trocar, entram a versão no ar e os deploys seguintes (`environmentSince`).
+- **Repositório**: dá as entregas. Ao trocar, só as comparações que falharam são refeitas.
+- Sem site, ambiente ou repositório o projeto funciona, e o card e a página dizem o que falta.
+
+**Mapeamento.** Cada grupo tem um contador, o rótulo que separa as operações, a origem do resultado (rótulo, métrica de falhas ou
+não informado), o significado de cada valor e o tempo (histograma, soma das durações ou nenhum).
+
+- **Uma mudança vale do início da hora corrente em diante**, que nunca está consolidada. Cada hora é lida com o mapeamento vigente
+  nela (`mappings[].effectiveFrom`), inclusive quando a rotina a refaz. Várias edições na mesma hora valem como uma. O período que
+  cruza a mudança traz a lacuna `mapping`, com a data.
+- **Nomes e funcionalidades são só exibição**: valem para todo o histórico e não criam versão.
+- **O id do grupo** é gerado no servidor, não muda e não é reutilizado: as operações gravadas são `grupo.valor`, e os vínculos
+  dependem dele.
+- Valor de operação sem nome aparece com o próprio nome. Valor de resultado sem significado conta como erro não identificado e
+  aparece destacado na edição.
+- Um contador de segundos (`..._seconds_total`) é tratado como soma das durações, e não como uso.
+
+**SDK sem mapeamento.** A rotina detecta `app_operation_*` e grava `sdk.since`: a métrica só passa a ser esperada dali em diante.
+As operações entram no grupo reservado `sdk`. `app_operation_*` e `telemetry_*` não são oferecidas na tela e são recusadas num
+mapeamento. Com amostragem abaixo de 100%, `count` é o que foi medido e `estimated`, o total corrigido por
+`telemetry_sample_ratio`.
+
+**Validação** (`project-schemas.ts` e `logic/groups.ts`), igual na tela, na API e nas ferramentas:
+
+- Schema estrito: só nomes de métricas e de rótulos. Não existe campo de consulta, e um campo a mais é recusado.
+- Métrica nova ou alterada precisa existir no projeto, com o tipo e os rótulos certos. Uma já salva que deixou de ser exposta gera
+  aviso, sem bloquear.
+- Até 12 grupos e 100 valores por rótulo. O mesmo contador não entra em dois grupos. As faixas vêm do Prometheus.
+- Com o Prometheus fora do ar, nome, site, ambiente e repositório podem ser salvos; o mapeamento, não.
+- Métrica salva que sumiu não aceita rótulo novo: não há como conferi-lo.
+- Editar, arquivar e restaurar exigem a `version` lida; se alguém salvou depois, a resposta é 409.
+- A primeira consolidação marca `historyAt` no cadastro, na versão que leu. Sem a marca, o mapeamento novo vale desde o início dos
+  dados; com ela, da hora corrente em diante. As duas gravações disputam o mesmo documento, então nunca se misturam.
+- Trocar o repositório guarda o anterior em `pastRepositories`: as versões publicadas a partir dele continuam com as entregas de lá.
+  Uma tarefa só mergeada no anterior, sem publicação neste projeto, não vira entrega nem opção dos filtros, salvo com vínculo confirmado.
+- **Prévia**: ela usa o banco da produção, então a mudança de mapeamento de um projeto já cadastrado é recusada. O resto funciona.
+
+**Conferência** (`server/project-check.ts`): mostra o que cada fonte devolve nas últimas 24 h, com amostra e o que falta. Usa a
+leitura da rotina e não grava nada. Cada fonte falha em separado.
+
+**Arquivar**: a rotina fecha as horas até ali e para. O histórico e os vínculos ficam, só para leitura. O período arquivado vira a
+lacuna `archived` e não é preenchido ao restaurar, mesmo que o Prometheus ainda tenha os dados. As visitas do Umami nesse período
+também ficam fora dos totais. O Opex não pode ser arquivado,
+porque a saúde do painel depende dele.
+
+**Agentes e MCP do dono** editam pelos mesmos serviços: `get_observability_project`, `list_observability_sources`,
+`check_observability_project`, `create_observability_project`, `update_observability_project`, `restore_observability_project` e
+`archive_observability_project` (destrutiva). As quatro que gravam pedem confirmação no chat e, por token de sistema, exigem
+`mcp:owner:destructive`. O portal e o MCP por concessão não têm nenhuma delas. A auditoria registra se a mudança veio da tela, de um
+agente ou de um token.
+
+**Migração** (`seed-observability-projects`): cria os oito projetos que ficavam no código, com os mesmos ids de grupo, e não altera
+um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada: mudá-la não chega a quem já migrou.
 
 ## Consolidação (rotina `observability-rollup`, 15 min)
 
@@ -34,7 +96,7 @@ Prometheus sem mapa aparece na lista de projetos, sem página.
 
 1. Copia as versões: `telemetry_releases` no Opex, deploys com sucesso dos Ambientes nos demais.
 2. Registra a primeira e a última medição de cada operação e a versão em que ela apareceu.
-3. Verifica o site de cada projeto no Umami e o alvo no Prometheus.
+3. Verifica o site de cada projeto no Umami (pelo ID), o alvo no Prometheus e se ele já publica as métricas do SDK.
 4. Fecha as horas pendentes, 5 min depois do fim de cada uma, e refaz as 2 últimas.
 5. Compara no GitHub os commits de cada troca de versão. Uma falha é repetida depois, com espera crescente.
 
@@ -71,8 +133,8 @@ registro usa a última gravação conhecida.
 
 - **Taxa de erro** = erros ÷ (concluídas + erros). Canceladas ficam à parte. A tela mostra sempre a base ("3 de 120").
 - **Sem resultado** (`unclassified`): o projeto conta o uso, mas não diz se deu certo. Entra no total e fica fora da taxa. Com
-  tudo assim, a tela mostra "sem resultado informado", nunca 0%. Vale para contador sem `outcome` nem `outcomeLabel` em
-  `PROJECT_METRICS` e para operação cuja série de falhas não apareceu.
+  tudo assim, a tela mostra "sem resultado informado", nunca 0%. Vale para contador sem `outcome` nem `outcomeLabel` no
+  mapeamento e para operação cuja série de falhas não apareceu.
 - **Os totais são por hora cheia.** A hora cortada pelo começo ou pelo fim do período fica de fora e vira lacuna; a corrente
   entra quando o período vai até agora. Sem nenhuma hora cheia, a resposta vem sem totais, com a lacuna `no_full_hour`, e a tela
   diz isso no lugar de "sem medições". As ocorrências têm horário exato e usam o período exato.
@@ -103,7 +165,7 @@ valem nos dois lados.
 - **Hipótese**: a operação foi medida pela primeira vez na versão que trouxe a entrega. É calculada na leitura, não é gravada, e
   diz quantas outras entregas vieram junto.
 - **Confirmar, recusar e desfazer** são só do dono, pela tela (`operation_links`, com histórico e auditoria). Recusada não volta
-  como hipótese. Nenhum agente tem ferramenta para isso.
+  como hipótese. Nenhum agente tem ferramenta para isso. Num projeto arquivado, os vínculos ficam só para leitura.
 - O filtro de tarefa ou épico vira um conjunto de operações confirmadas e das versões em que a entrega esteve no ar. A soma é
   sobre esse conjunto: operação dividida por duas entregas conta uma vez.
 
@@ -158,7 +220,14 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 
 ## Telas
 
-- `/observabilidade` (Configurações › Observabilidade): projetos, com Prometheus, Umami, instrumentação e coleta em separado.
+- `/observabilidade` (Configurações › Observabilidade): projetos ativos ou arquivados (aba na URL), com Prometheus, Umami,
+  instrumentação, coleta e versões e entregas em separado, e "Adicionar projeto".
+- `/observabilidade/projetos/novo` e `/observabilidade/[projeto]/editar`: formulário com Projeto, Fontes, Métricas e Conferência
+  (`components/project-editor/`, estado em `hooks/useProjectEditor.ts`). Ao escolher o alvo, o Opex sugere o resto
+  (`logic/suggest.ts`), marcado como "Sugerido"; nada é gravado sem o dono salvar. Uma fonte fora do ar não apaga o que foi
+  preenchido. Se o projeto mudar em outra aba ou por um agente, aparece o aviso para recarregar ou manter.
+  Manter refaz só as mudanças desta tela sobre o cadastro atual, grupo a grupo (`rebaseProject`); no mesmo grupo, vale a desta tela, e um aviso aponta a métrica.
+- Nenhuma rota fixa fica ao lado de `[projeto]` (tela) ou `projects/[id]` (API): a label pode ser qualquer palavra, como "novo".
 - `/observabilidade/[projeto]`: Visão geral, Operações, Comparar, Evidências e Associações. Filtros e aba ficam na URL.
 - **Período** (`PeriodFilter`): até agora (`?periodo=`) ou um intervalo (`?de=&ate=`, ISO), que vale em todas as abas e no
   detalhe. Clicar num ponto do gráfico, ou arrastar sobre ele, preenche o intervalo e mantém os outros filtros; escolher um período pronto o desfaz.
@@ -182,14 +251,21 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 | `GET /api/observability/options` | Opções dos filtros |
 | `GET /api/observability/health` | Saúde do painel |
 | `GET /api/observability/tasks/[id]` | Aba da tarefa |
+| `GET` e `POST /api/observability/projects` | Listar e cadastrar projetos |
+| `GET` e `PUT /api/observability/projects/[id]` | Ler e editar o cadastro |
+| `POST /api/observability/projects/[id]/archive` e `/restore` | Arquivar e restaurar |
+| `POST /api/observability/check` | Conferência, sem gravar |
+| `GET /api/observability/sources` | Alvos, sites, ambientes, repositórios e métricas de um projeto |
 | `POST /api/observability/mcp` | MCP, só com concessão |
 
-Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" | "releases" | "links" }`).
+Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" | "releases" | "links" | "project" }`). A parte
+`project` (cadastro) também atualiza a cobertura da telemetria e o épico.
 
 ## Coleções (`src/lib/db/models/Observability.ts`)
 
 | Coleção | Conteúdo | Retenção |
 |---|---|---|
+| `observability_projects` | Cadastro, versões do mapeamento e períodos arquivados | Sem expiração |
 | `observability_hours` | Horas fechadas do Prometheus, com um trecho por versão | 400 dias |
 | `observability_releases` | Versões e quando entraram no ar | 400 dias |
 | `observability_diffs` | Commits de cada troca de versão | 400 dias |
@@ -201,17 +277,20 @@ Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" 
 
 ## Limites conhecidos
 
-- Sete dos oito projetos ainda não usam o SDK: mostram só as métricas que já expõem. Grimfight conta requisições sem o
+- Sete dos oito projetos migrados ainda não usam o SDK: mostram só as métricas que já expõem. Grimfight conta requisições sem o
   resultado; Fomia e Engramind não têm histograma.
 - O histórico começa com o que o Prometheus ainda guardava na primeira execução da rotina.
 - Projeto sem deploy registrado nos Ambientes aparece sem versões.
-- Mudar o nome de uma métrica no projeto exige atualizar `PROJECT_METRICS`; até lá o período dela aparece sem coleta, com o nome
+- Corrigir um significado errado vale da hora da correção em diante: as horas já consolidadas não são refeitas.
+- Mudar o nome de uma métrica no projeto exige trocá-la no cadastro; até lá o período dela aparece sem coleta, com o nome
   da métrica que falta.
 - Um contador que só passa a existir no primeiro uso também aparece como falta de coleta até lá: não há como distinguir os casos.
 
 ## Testes
 
 `__tests__/features/observability/`: `logic` (regras puras), `consolidation` (rotina, versões e entregas), `contract` (leitura,
-vínculos, ocorrências, concessões e MCP), `screen` (telas com os hooks reais) e `series-charts` (escolha do intervalo no gráfico). `__tests__/helpers/observability.ts` simula o
-Prometheus por eventos no tempo: os totais saem da mesma conta da fonte real. A captura nas rotas fica em
+vínculos, ocorrências, concessões e MCP), `registry` (cadastro, versões do mapeamento, arquivamento, SDK e conferência),
+`registry-tools` (ferramentas dos agentes), `project-editor` (formulário), `screen` (telas com os hooks reais) e `series-charts` (escolha do intervalo no gráfico). `__tests__/helpers/observability.ts` simula o
+Prometheus por eventos no tempo: os totais saem da mesma conta da fonte real. A migração é testada em
+`__tests__/lib/db/migrations/seed-observability-projects.test.ts`. A captura nas rotas fica em
 `__tests__/lib/telemetry/metrics.test.ts`, e os leitores do Prometheus e do Umami são testados na lib.

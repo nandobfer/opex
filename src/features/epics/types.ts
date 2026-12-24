@@ -118,6 +118,8 @@ export interface EpicDetailDto extends EpicSummaryDto {
     checkError: string | null
     issue: { repo: string; number: number; url: string; state: "open" | "closed" } | null
     archivedAt: string | null
+    /** Projeto da observabilidade ligado ao repositório do épico. */
+    observedProject: { id: string; name: string } | null
 }
 
 /** Bloqueio de uma tarefa nas listas (só filhas de épico com início travado). */

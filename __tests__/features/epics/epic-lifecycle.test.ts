@@ -23,6 +23,7 @@ vi.mock('@/lib/logger', () => {
 })
 vi.mock('@/lib/pusher/channels', () => ({ appChannel: () => 'private-app', publishAppEvent: mocks.publish, publishToChannels: vi.fn() }))
 vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () => Promise<unknown>) => void mocks.pending.push(task()) }))
+vi.mock('@/features/observability/server/registry', () => ({ observedProjectOf: async () => null }))
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({}) }))
 vi.mock('@/lib/integrations/server', () => ({ integrationDebug: vi.fn() }))
 vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: mocks.queue, queuePlacements: async () => new Map() }))

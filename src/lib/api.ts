@@ -32,6 +32,11 @@ export function apiErrorCode(error: unknown): string | null {
     return data?.code ?? null
 }
 
+/** Detalhes (`details`) de uma resposta `ApiResponse` recusada: os problemas por campo, quando houver. */
+export function apiErrorDetails(error: unknown): unknown {
+    return axios.isAxiosError(error) ? (error.response?.data as { details?: unknown } | undefined)?.details : undefined
+}
+
 /** Dados de uma resposta `ApiResponse` bem-sucedida; lança com a mensagem pt-BR caso contrário. */
 export function unwrapApi<T>(response: ApiResponse<T>): T {
     if (!response.success || response.data === undefined) throw new Error(response.error ?? "Resposta inválida")

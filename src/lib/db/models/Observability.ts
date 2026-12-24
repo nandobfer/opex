@@ -1,14 +1,80 @@
 import { Schema, model, models, type Model } from "mongoose"
+import type { MappingVersion, Pause } from "@/features/observability/logic/mapping"
 
-/** Coleções da observabilidade dos projetos (OPE-276). Ver aicontext/modules/observability.md. */
+/** Coleções da observabilidade dos projetos (OPE-276, OPE-283). Ver aicontext/modules/observability.md. */
 
 type Environment = "production" | "preview" | "development"
 
-/** Medições de uma operação no trecho. Nome e funcionalidade saem do mapa de métricas na leitura. */
+/** Por onde o cadastro foi alterado. */
+export type ProjectChangeVia = "screen" | "agent" | "token" | "migration"
+
+/** Projeto acompanhado: vínculos com as fontes e o mapeamento das métricas. Ver `ObservedProject`. */
+export interface IObservabilityProject {
+    /** Label `project` do Prometheus. Imutável: horas, versões, operações, vínculos e concessões apontam para ela. */
+    _id: string
+    name: string
+    /** Site do Umami. A leitura usa só o `id`; nome e domínio são os últimos vistos, para exibição. */
+    website: { id: string; name: string; domain: string } | null
+    /** Domínio a procurar enquanto não há site (migração). Some quando o site é encontrado ou escolhido. */
+    websiteHint: string | null
+    environmentId: string | null
+    /** Desde quando o ambiente vale; nulo = desde o primeiro deploy guardado. */
+    environmentSince: Date | null
+    /** `dono/nome` no GitHub. */
+    repository: string | null
+    /** Versões do mapeamento: cada hora é lida com a que valia nela. Vazia = sem métricas próprias. */
+    mappings: MappingVersion[]
+    /** Nome e funcionalidade exibidos, por operação (`grupo.valor`). Valem para todo o histórico. */
+    operations: { operation: string; feature: string; label: string }[]
+    features: { id: string; label: string }[]
+    /** Operações do SDK encontradas no Prometheus, preenchido pela rotina. `since`: a partir daí a métrica é esperada. */
+    sdk: { since: Date; operations: { value: string; feature: string }[] } | null
+    /** Repositórios anteriores: as versões publicadas a partir deles continuam com as entregas de lá. */
+    pastRepositories: string[]
+    /** Quando a rotina gravou as primeiras horas. A partir daí uma mudança de mapeamento só vale da hora corrente em diante. */
+    historyAt: Date | null
+    /** Períodos arquivados. */
+    pauses: Pause[]
+    archivedAt: Date | null
+    /** Sobe a cada edição do cadastro (não com o que a rotina preenche). */
+    version: number
+    createdAt: Date
+    updatedAt: Date
+    updatedBy: { id: string; name: string; via: ProjectChangeVia }
+}
+
+const ObservabilityProjectSchema = new Schema<IObservabilityProject>(
+    {
+        _id: { type: String, required: true },
+        name: { type: String, required: true },
+        website: { type: Schema.Types.Mixed, default: null },
+        websiteHint: { type: String, default: null },
+        environmentId: { type: String, default: null },
+        environmentSince: { type: Date, default: null },
+        repository: { type: String, default: null },
+        mappings: { type: Schema.Types.Mixed, default: () => [] },
+        operations: { type: Schema.Types.Mixed, default: () => [] },
+        features: { type: Schema.Types.Mixed, default: () => [] },
+        sdk: { type: Schema.Types.Mixed, default: null },
+        pastRepositories: { type: [String], default: [] },
+        historyAt: { type: Date, default: null },
+        pauses: { type: Schema.Types.Mixed, default: () => [] },
+        archivedAt: { type: Date, default: null },
+        version: { type: Number, required: true },
+        createdAt: { type: Date, required: true },
+        updatedAt: { type: Date, required: true },
+        updatedBy: { type: Schema.Types.Mixed, required: true },
+    },
+    { collection: "observability_projects", versionKey: false, minimize: false },
+)
+
+/** Medições de uma operação no trecho. Nome e funcionalidade saem do cadastro do projeto na leitura. */
 export interface IObservabilityRow {
     operation: string
     layer: "operation" | "request"
     count: number
+    /** Total sem a amostragem do SDK; ausente = igual a `count`. */
+    estimated?: number
     ok: number
     cancelled: number
     errors: Record<string, number>
@@ -245,7 +311,7 @@ export interface IObservabilityState {
     _id: string
     project: string
     environment: Environment
-    /** `false`: alvo do Prometheus sem mapa de métricas no Opex. */
+    /** `false`: alvo do Prometheus sem cadastro no Opex. */
     mapped: boolean
     /** Tudo antes disto está em `observability_hours` ou em `gaps`. */
     consolidatedUntil: Date | null
@@ -254,7 +320,7 @@ export interface IObservabilityState {
     /** Trechos que o Prometheus apagou antes da consolidação. */
     gaps: { from: Date; to: Date }[]
     prometheus: IObservabilitySignal | null
-    umami: (IObservabilitySignal & { websiteId: string | null }) | null
+    umami: IObservabilitySignal | null
 }
 
 const ObservabilityStateSchema = new Schema<IObservabilityState>(
@@ -304,6 +370,7 @@ const ObservabilityGrantSchema = new Schema<IObservabilityGrant>(
 )
 ObservabilityGrantSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
 
+export const ObservabilityProject: Model<IObservabilityProject> = (models.ObservabilityProject as Model<IObservabilityProject>) || model<IObservabilityProject>("ObservabilityProject", ObservabilityProjectSchema)
 export const ObservabilityHour: Model<IObservabilityHour> = (models.ObservabilityHour as Model<IObservabilityHour>) || model<IObservabilityHour>("ObservabilityHour", ObservabilityHourSchema)
 export const ObservabilityRelease: Model<IObservabilityRelease> = (models.ObservabilityRelease as Model<IObservabilityRelease>) || model<IObservabilityRelease>("ObservabilityRelease", ObservabilityReleaseSchema)
 export const ObservabilityDiff: Model<IObservabilityDiff> = (models.ObservabilityDiff as Model<IObservabilityDiff>) || model<IObservabilityDiff>("ObservabilityDiff", ObservabilityDiffSchema)

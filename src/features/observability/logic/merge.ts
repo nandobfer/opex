@@ -1,9 +1,9 @@
 import { MIN_SAMPLE_P50, MIN_SAMPLE_P95 } from "../constants"
-import { errorTypeLabel, featureLabel } from "../project-metrics"
+import { errorTypeLabel } from "../metric-types"
 import type { OperationDto, OperationRow, StatsDto } from "../types"
 import { percentile } from "./percentiles"
 
-type Counters = Omit<OperationRow, "operation" | "feature" | "label" | "layer">
+type Counters = Omit<OperationRow, "operation" | "feature" | "featureLabel" | "label" | "layer">
 
 const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0)
 
@@ -36,8 +36,8 @@ export function groupByOperation(rows: readonly OperationRow[]): OperationRow[] 
         else groups.set(row.operation, [row])
     }
     return [...groups.values()].map((group) => {
-        const { operation, feature, label, layer } = group[group.length - 1]
-        return { operation, feature, label, layer, ...sumCounters(group) }
+        const { operation, feature, featureLabel, label, layer } = group[group.length - 1]
+        return { operation, feature, featureLabel, label, layer, ...sumCounters(group) }
     })
 }
 
@@ -66,4 +66,4 @@ export function statsOf(rows: readonly Counters[]): StatsDto {
     }
 }
 
-export const operationDto = (row: OperationRow): OperationDto => ({ operation: row.operation, label: row.label, feature: row.feature, featureLabel: featureLabel(row.feature), layer: row.layer, ...statsOf([row]) })
+export const operationDto = (row: OperationRow): OperationDto => ({ operation: row.operation, label: row.label, feature: row.feature, featureLabel: row.featureLabel, layer: row.layer, ...statsOf([row]) })
