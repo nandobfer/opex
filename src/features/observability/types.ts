@@ -1,5 +1,6 @@
 import type { ObservabilityEnvironment, ObservabilityQuery } from "./constants"
 import type { MetricLayer } from "./metric-types"
+import type { MetricGroupOutput } from "./project-schemas"
 
 /** Contadores de uma operação num trecho de tempo. É o formato gravado e o de toda soma. */
 export interface OperationRow {
@@ -327,4 +328,96 @@ export interface PanelHealthDto {
 
 export interface TaskObservabilityDto {
     projects: { id: string; name: string; archived: boolean; confirmed: AssociationDto[]; hypotheses: AssociationDto[]; releases: { id: string; label: string; startedAt: string }[]; state: DeliveriesState }[]
+}
+
+/** Métrica acumulada que um projeto expõe. */
+export interface MetricDto {
+    name: string
+    type: "counter" | "sum" | "histogram"
+    help: string | null
+    labels: { name: string; values: string[]; truncated: boolean }[]
+    limits: number[] | null
+}
+
+export interface ProjectMetricsDto {
+    project: string
+    metrics: MetricDto[]
+    /** O projeto expõe mais séries do que o limite da leitura. */
+    truncated: boolean
+    /** Já publica as operações do SDK, que não precisam de mapeamento. */
+    sdk: boolean
+    suggested: MetricGroupOutput[]
+}
+
+export interface SourceListDto<T> {
+    state: "ok" | "unavailable"
+    message: string | null
+    items: T[]
+}
+
+export interface TargetDto {
+    project: string
+    /** `null` = a fonte não respondeu; é o último alvo visto. */
+    up: boolean | null
+    registered: boolean
+}
+
+export interface EnvironmentOptionDto {
+    id: string
+    name: string
+    slug: string
+    repository: string | null
+}
+
+export interface ObservabilitySourcesDto {
+    targets: SourceListDto<TargetDto>
+    websites: SourceListDto<{ id: string; name: string; domain: string }>
+    environments: EnvironmentOptionDto[]
+    repositories: string[]
+}
+
+export interface ObservabilityProjectDetailDto {
+    id: string
+    name: string
+    website: { id: string; name: string; domain: string } | null
+    /** Domínio que a rotina ainda procura no Umami. */
+    websiteHint: string | null
+    environment: { id: string; name: string } | null
+    repository: string | null
+    /** Mapeamento atual, no formato da edição. */
+    groups: MetricGroupOutput[]
+    sdkNames: { value: string; label: string; feature: string }[]
+    /** Operações do SDK encontradas; nulo = nenhuma. */
+    sdk: { since: string; operations: string[] } | null
+    /** Desde quando vale o mapeamento atual; nulo = desde o início dos dados. */
+    mappingSince: string | null
+    /** Motivo de o mapeamento não poder mudar aqui. */
+    mappingLocked: string | null
+    /** Há horas consolidadas: uma mudança vale só da hora corrente em diante. */
+    consolidated: boolean
+    archivable: boolean
+    archivedAt: string | null
+    version: number
+    updatedAt: string
+    updatedBy: { name: string; via: "screen" | "agent" | "token" | "migration" }
+}
+
+/** Problema num campo do cadastro. O caminho é o do formulário (`groups`, 0, `histogram`). */
+export interface ProjectIssue {
+    path: (string | number)[]
+    message: string
+}
+
+export interface SourceCheckDto {
+    state: "ok" | "partial" | "missing" | "unavailable"
+    message: string
+}
+
+/** O que cada fonte devolveu, sem gravar nada. Nulo = não foi pedido. */
+export interface ProjectCheckDto {
+    window: { from: string; to: string }
+    prometheus: (SourceCheckDto & { operations: OperationDto[]; sdk: boolean; issues: ProjectIssue[]; warnings: ProjectIssue[]; unclassified: { group: number; field: "total" | "failures"; values: string[] }[] }) | null
+    umami: (SourceCheckDto & { pageviews: number; events: { name: string; count: number }[] }) | null
+    versions: SourceCheckDto | null
+    repository: SourceCheckDto | null
 }

@@ -32,7 +32,7 @@ export interface Measurements {
     gaps: GapDto[]
 }
 
-const hydrate = (project: ObservedProject, row: IObservabilityRow): OperationRow => ({ ...row, ...project.describe(row.operation), estimated: row.estimated ?? row.count })
+export const hydrate = (project: ObservedProject, row: IObservabilityRow): OperationRow => ({ ...row, ...project.describe(row.operation), estimated: row.estimated ?? row.count })
 
 function sdkRow(project: ObservedProject, rollup: ITelemetryRollup): OperationRow {
     const operation = rollup.operation ?? ""

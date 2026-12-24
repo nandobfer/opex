@@ -1,8 +1,8 @@
 import { TELEMETRY_OPERATION_METRIC } from "@nandobfer/integracoes/telemetria"
-import { TelemetrySourceError, umamiAccessOf, umamiReader, type PrometheusReader, type PrometheusTarget } from "@nandobfer/integracoes/telemetria/integration/server"
+import { TelemetrySourceError, umamiAccessOf, umamiReader, type PrometheusReader } from "@nandobfer/integracoes/telemetria/integration/server"
 import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
 import { dbConnect } from "@/lib/db"
-import { ObservabilityHour, ObservabilityOperation, ObservabilityProject, ObservabilityRelease, ObservabilityState, type IObservabilityRelease, type IObservabilitySignal, type IObservabilityState } from "@/lib/db/models/Observability"
+import { ObservabilityHour, ObservabilityOperation, ObservabilityProject, ObservabilityRelease, ObservabilityState, type IObservabilityRelease, type IObservabilityState } from "@/lib/db/models/Observability"
 import { TelemetryRollup } from "@/lib/db/models/Telemetry"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { loggerFor } from "@/lib/logger"
@@ -14,6 +14,7 @@ import { OTHER_FEATURE } from "../metric-types"
 import { hourSegments } from "./hour-segments"
 import { collectSegments, observabilityReader, withPrometheusSlot, type CollectedSegment } from "./prometheus-source"
 import { listObservedProjects, ObservedProject } from "./registry"
+import { prometheusSignal, signal, stateId, websiteSignal } from "./signals"
 import { syncDiffs, syncReleases } from "./releases"
 
 /**
@@ -33,7 +34,6 @@ const WRITE_OPTIONS = { ordered: false, throwOnValidationError: true } as const
 
 const floorHour = (at: number) => Math.floor(at / HOUR_MS) * HOUR_MS
 const ceilHour = (at: number) => Math.ceil(at / HOUR_MS) * HOUR_MS
-const stateId = (project: string) => `${project}|production`
 
 /** Horas que voltaram sem coleta e já têm dados gravados: o Prometheus foi recriado, e a leitura antiga é a que vale. */
 async function keptHours(project: string, segments: readonly CollectedSegment[]): Promise<Set<number>> {
@@ -162,26 +162,19 @@ async function consolidateProject(reader: PrometheusReader, observed: ObservedPr
     return saved
 }
 
-const signal = (state: IObservabilitySignal["state"], message: string, now: Date): IObservabilitySignal => ({ state, message, checkedAt: now })
-
-const prometheusSignal = (target: PrometheusTarget | undefined, now: Date) => {
-    if (!target) return signal("missing", "O projeto não está entre os alvos do Prometheus.", now)
-    return target.up ? signal("ok", "O alvo responde à coleta.", now) : signal("unavailable", "O Prometheus não alcança o alvo do projeto.", now)
-}
-
 async function checkUmami(projects: readonly ObservedProject[], now: Date): Promise<void> {
     const save = (project: string, umami: IObservabilityState["umami"]) => ObservabilityState.updateOne({ _id: stateId(project) }, { $set: { project, environment: "production", umami } }, { upsert: true })
     try {
         const websites = await umamiReader(umamiAccessOf(await getIntegrationConfig("telemetria"))).websites()
         await Promise.all(
             projects.map(async ({ id, doc: { website: chosen, websiteHint } }) => {
-                if (!chosen && !websiteHint) return save(id, signal("missing", "Nenhum site escolhido: o painel fica sem visitas e eventos. Edite o projeto para escolher.", now))
+                if (!chosen && !websiteHint) return save(id, websiteSignal(null, now))
                 const website = websites.find((item) => (chosen ? item.id === chosen.id : item.domain === websiteHint))
                 if (!website) return save(id, signal("missing", chosen ? `O site ${chosen.domain} não existe mais no Umami. Edite o projeto e escolha outro.` : `Nenhum site com o domínio ${websiteHint} no Umami. Edite o projeto e escolha o site.`, now))
-                const found = { id: website.id, name: website.name, domain: website.domain }
+                const found = { id: website.id, name: website.name, domain: website.domain ?? website.name }
                 // O filtro protege uma escolha feita pelo dono durante a verificação.
                 if (!chosen || chosen.name !== found.name || chosen.domain !== found.domain) await ObservabilityProject.updateOne({ _id: id, ...(chosen ? { "website.id": chosen.id } : { website: null, websiteHint }) }, { $set: { website: found, websiteHint: null } })
-                return save(id, signal("ok", `Site ${website.domain} encontrado no Umami.`, now))
+                return save(id, websiteSignal(found, now))
             }),
         )
     } catch (error) {

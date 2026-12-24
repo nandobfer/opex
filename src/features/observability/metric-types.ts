@@ -49,6 +49,9 @@ export const SDK_GROUP = "sdk"
 /** Métricas do SDK: reconhecidas sozinhas, nunca entram num mapeamento. */
 export const isSdkMetric = (metric: string) => /^(?:app_operation_|telemetry_)/.test(metric)
 
+/** Nomes de operação que o Opex grava. Um valor fora disto (com espaços, por exemplo) fica de fora das medições. */
+export const OPERATION_VALUE = /^[\w.:<>{}/-]{1,80}$/
+
 export const OTHER_FEATURE = "other"
 
 const ERROR_LABELS: Readonly<Record<string, string>> = {

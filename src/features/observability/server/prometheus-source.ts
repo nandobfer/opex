@@ -5,7 +5,7 @@ import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { HOUR_MS, MIN_SEGMENT_MS, PROMETHEUS_CONCURRENCY } from "../constants"
 import { bucketsFromCumulative } from "../logic/percentiles"
 import type { TimeSegment } from "../logic/releases"
-import { SDK_GROUP, type MetricCounter, type MetricGroup } from "../metric-types"
+import { OPERATION_VALUE, SDK_GROUP, type MetricCounter, type MetricGroup } from "../metric-types"
 import type { ObservedProject } from "./registry"
 
 /** Trecho lido do Prometheus. */
@@ -77,15 +77,13 @@ const SDK_METRICS: MetricGroup = {
 }
 const ERROR_TYPE = /^[a-z_]{1,40}$/
 
-const OPERATION = /^[\w.:<>{}/-]{1,80}$/
-
 type ByOperation = Map<string, PrometheusSample[]>
 
 function byOperation(samples: readonly PrometheusSample[], group: MetricGroup): ByOperation {
     const found: ByOperation = new Map()
     for (const sample of samples) {
         const operation = group.operationLabel ? (sample.labels[group.operationLabel] ?? "") : (group.single ?? "all")
-        if (!OPERATION.test(operation)) continue
+        if (!OPERATION_VALUE.test(operation)) continue
         const list = found.get(operation)
         if (list) list.push(sample)
         else found.set(operation, [sample])
