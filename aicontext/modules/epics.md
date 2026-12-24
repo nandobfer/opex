@@ -1,4 +1,4 @@
-# Módulo: Épicos, dependências e grafo (OPE-272, OPE-273)
+# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274)
 
 Um **épico** é uma tarefa principal que organiza outras. Ele tem coluna própria no quadro, progresso calculado pelas
 tarefas filhas e dependências que **travam o início** até a entrega anterior ser comprovada. O Opex é a fonte de verdade;
@@ -69,7 +69,8 @@ percentual nem pode ser concluído.
   repetida. A auditoria registra se a coluna saiu de fato.
 - Ao concluir, as filhas são conferidas de novo na trava dos vínculos, junto com a mudança da situação. Se uma tarefa pendente
   entrou no épico no meio, ele segue ativo e volta para a coluna dele (recriada, se já tinha saído).
-- **Reabrir**: volta a ativo e recria a coluna, se ela foi removida.
+- **Reabrir** (na tela, "Retomar desenvolvimento"): volta a ativo, recria a coluna, se ela foi removida, e abre um ciclo novo com a
+  execução desligada (ver "Execução").
 - Concluído ou arquivado, o épico não aceita mudanças nas filhas (409 `EPIC_NOT_ACTIVE`).
 
 ## Criação e conversão (`server/operations.ts`)
@@ -167,7 +168,7 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
   Evento de tempo real nunca muda câmera, seleção nem posição.
 - **Cartões não são arrastáveis**: a posição é sempre a do layout automático. Arrastar sobre um cartão move a câmera. Posições
   guardadas por versões antigas são ignoradas, inclusive no rascunho.
-- **Recolhimento, foco e minimapa** ficam no navegador, por épico (`opex:epicos:grafo:<id>:v1`).
+- **Recolhimento, foco, minimapa, visão por ondas e caminho crítico** ficam no navegador, por épico (`opex:epicos:grafo:<id>:v1`).
 - **Teclado**: setas andam pelas dependências, Enter abre, Shift+F10 abre o menu, Esc fecha. "Adicionar pré-requisito" é a
   alternativa a puxar a ligação de um cartão a outro.
 - **Celular**: Grafo | Lista (agrupada por camada) e painel em folha de baixo com duas alturas.
@@ -208,13 +209,81 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
 
 ### Tempo real e medição
 
-- Nenhum evento novo: a tela relê em `epic-updated`, `task-dependencies-updated`, `tasks-updated`, `task-columns-updated` e
-  `agentic-updated`, no máximo uma vez a cada 600 ms. O evento da mesa também relê os detalhes dela (o modelo em uso no painel).
+- A tela relê em `epic-updated`, `task-dependencies-updated`, `tasks-updated`, `task-columns-updated`, `agentic-updated` e
+  `epic-execution-updated`, no máximo uma vez a cada 600 ms. O evento da mesa também relê os detalhes dela (o modelo em uso no painel).
 - `epic_graph.load` (até ficar interativo, ou erro) e `epic_graph.relayout` vão em lotes de até 20 para `epic_graph_metrics`:
   contadores por hora, 90 dias, com ambiente, versão, resultado e faixas de nós, ligações e duração. O schema recusa qualquer
   outro campo. A reorganização é amostrada em 25%.
 - **Versão**: a da publicação em execução (`releaseLabel`: versão e commit curto, ex.: `1.2.3+a1b2c3d`; sem commit, o build). Sem
   nada que a identifique fica `null`. O ambiente é o mesmo de `telemetry.md`; a coleta do grafo continua própria.
+
+## Execução (OPE-274)
+
+O épico conduz as entregas pela **fila que já existe** na central: ele leva o card à coluna da fila e a fila abre a mesa. Não há
+outro motor nem outro agendador. Regras puras em `execution/`, servidor em `server/execution/`.
+
+### Configuração (`epics.execution`)
+
+- **Modo**: `manual` (o dono abre cada mesa), `assisted` (padrão: sugere, avisa o que foi liberado e o dono escolhe) e
+  `automatic` (abre sozinho, mas só depois de **Iniciar épico**). Criar, converter, mudar o modo ou incluir uma filha nunca abre mesa.
+- **Limite em paralelo** (`maxParallel`, 1 a 10; `null` = só o da central): vale **só para a execução automática**, e vence o mais
+  restritivo entre ele e as vagas da central. Contam as mesas do épico que executam ou esperam vaga para retomar, inclusive as
+  abertas à mão. Não contam as que esperam o dono (plano, prévia, PR) nem as que falharam (`countsTowardLimit`). O limite só segura
+  novos inícios: aprovar, reabrir ou retomar uma mesa nunca é travado por ele.
+- **Fluxo das filhas** (`flow`): a escolha da tarefa vence, depois a do épico, depois o padrão da central (`resolveCentralFlow`). A
+  tela mostra a origem.
+- **Critério de entrega** fixo: merge na branch de destino, a mesma prova do portão.
+- Épico anterior à OPE-274 não tem o campo: `executionOf` aplica os padrões na leitura, sem migração.
+
+### Estado e encaminhamentos
+
+- `execution.state`: `idle`, `running` ou `paused`, com quem decidiu, quando e o motivo.
+- `epic_dispatches` guarda um registro por card que o épico pôs na fila (`automatic` ou `selection`). É o que o distingue do card
+  que o dono arrastou, que **não tem registro e segue como sempre**. Um índice único parcial impede dois pendentes da mesma tarefa.
+- `reconcileEpicExecution` é a única função que decide, e pode rodar a qualquer hora sem duplicar: acerta os registros com o que
+  aconteceu, encaminha só até completar o limite e move os cards. Ela roda quando a coluna, o vínculo ou a entrega de uma filha
+  muda, quando a mesa avança, falha ou termina e na rotina `agentic-queue-pump` (1 min), que cobre reinício e evento perdido.
+  Gatilho novo entra com um teste que falha sem ele.
+- **Ordem** (`graph/planning.ts`): prioridade, entregas que destrava, tamanho da cadeia restante e ordem no épico.
+- **Retidos na fila** (`holdsFor`): "Épico pausado", "Limite do épico", nova tentativa ou tentativas esgotadas. O card fica sem
+  posição e não segura os demais. Estado e limite são conferidos de novo na trava que cria a mesa (409 `EPIC_EXECUTION_HELD`).
+- **Pausar** usa a mesma trava: depois da resposta, nenhuma mesa automática nasce. As mesas em andamento continuam. Tirar do
+  Automático com a execução em curso também pausa.
+- **Iniciar disponíveis** (`selection`) é uma escolha do dono: não obedece à pausa nem ao limite do épico, só às vagas da central.
+- **Abrir a mesa à mão** não passa por nenhuma dessas regras e encerra o registro como aberta pelo dono.
+- Card **retirado da fila pelo dono** fica como "Retirada por você" e só volta com "Devolver à automação".
+- Falha ao abrir: 3 tentativas (espera de 1 e 5 min) e depois "Precisa de mim", com "Tentar novamente". Mesa que falha segura só as
+  sucessoras dela.
+- Projeto sem central, com a central desativada ou sem coluna de fila: a entrega não é encaminhada e a tela diz o motivo.
+- Com todas as entregas terminadas, a execução volta a `idle` sozinha e sugere concluir. Filha nova exige outro "Iniciar épico".
+
+### Ciclos (`epics.cycles`)
+
+Concluir ou arquivar desliga a execução, cancela o que estava na fila (o card volta à coluna de origem) e fecha o ciclo com as
+entregas que têm merge comprovado. **Retomar desenvolvimento** mostra o impacto, aceita um motivo e abre um ciclo novo com a
+execução desligada. "Adicionar trabalho" num épico encerrado passa por essa mesma confirmação.
+
+### Tela
+
+- **Assistente e edição**: etapa "Execução" antes da revisão, com os mesmos campos da edição do épico.
+- **Barra de execução** (`components/execution/`), no alto do grafo: modo, estado, "2 de 3 em execução", por que está esperando
+  (`waitingReasons`) e as ações. Iniciar, retomar e pausar pedem confirmação. Pausar e configurar aparecem na hora e voltam atrás se
+  o servidor recusar; iniciar e retomar esperam a resposta.
+- **Iniciar disponíveis**: escolha no grafo ou na lista, com teclado e toque, e previsão de quantas abrem agora em cada repositório.
+- **Próximas entregas**: ordem recomendada com o motivo, caminho crítico, gargalos e ondas. O caminho crítico é em horas só quando
+  todas as pendentes têm estimativa; senão mostra a maior sequência e oferece "Estimar com IA" nas que faltam.
+- **Dependências | Ondas**: a onda é o caminho mais longo até a entrega. As tarefas de fora do épico entram só como condição.
+- **Precisa de mim** (`execution/attention.ts`): planos, perguntas, prévias, revisões bloqueadas, PRs, falhas, entregas sem prova e
+  divergências, com navegação entre elas.
+- **Métricas** (aba da raiz, `execution/metrics.ts`): cada valor traz a cobertura e, sem dado, mostra "—", nunca zero. Tokens,
+  custos e revisões vêm só de `agent_runs`; as horas, de `time_logs`. O mesmo PR conta uma vez.
+- **Fila e lista de tarefas** mostram "Épico pausado" e "Limite do épico". Quando algo é liberado, falha ou termina, um aviso
+  aparece em qualquer tela (`useEpicExecutionToasts`, no `AppLayoutShell`).
+
+### Auditoria e contadores
+
+Cada decisão é auditada na entidade `Epico`, com autor, motivo e `origem` (`tela` ou `agente`). `epic_execution_metrics` soma por hora
+(90 dias) ambiente, versão sem o commit, modo, evento e categoria do motivo. Nunca ids nem textos.
 
 ## APIs
 
@@ -228,6 +297,11 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
 | `POST/PUT/DELETE /api/epics/[id]/children` | Vincula (`transfer` confirma) · reordena · desvincula |
 | `POST /api/epics/[id]/import` | Traz issues para o épico |
 | `POST /api/epics/[id]/{conclude,reopen,archive}` | Ciclo de vida |
+| `GET/PATCH /api/epics/[id]/execution` | Situação da execução · modo, limite e fluxo |
+| `POST /api/epics/[id]/execution/{start,pause,resume}` | Inicia · pausa (motivo opcional) · retoma a execução automática |
+| `POST /api/epics/[id]/execution/selection` | Inicia as entregas escolhidas (`taskIds`) |
+| `POST /api/epics/[id]/execution/tasks/[taskId]` | `return` devolve à automação · `retry` tenta abrir de novo |
+| `GET /api/epics/[id]/metrics` | Indicadores do épico, com cobertura |
 | `POST /api/epics/[id]/sync` · `/reconcile` | Sincroniza agora · decide uma divergência |
 | `POST /api/epics/sub-issues` | Sub-issues de uma issue, para o assistente (só leitura) |
 | `POST /api/epics/conversion/preview` · `/api/epics/conversion` | Prévia (só leitura) · conversão |
@@ -239,7 +313,8 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
 `POST /api/tasks` e `PATCH /api/tasks/[id]` aceitam `epicId` e `blockers` (na edição, `transferFrom` confirma a
 troca de épico). São rotas do dono, fora da API pública por token.
 
-**Tempo real** (`private-app`): `epic-updated` (`{ epicId, change }`) e `task-dependencies-updated` (`{ taskIds }`). Uma
+**Tempo real** (`private-app`): `epic-updated` (`{ epicId, change }`), `task-dependencies-updated` (`{ taskIds }`) e
+`epic-execution-updated` (`{ epicId, kind }`). Uma
 entrega comprovada também acorda as filas das centrais.
 
 **Auditoria**: entidade `Epico` (ciclo de vida e identidade) e `Tarefa` (épico, dependências e exceções, no Histórico).
@@ -247,11 +322,13 @@ entrega comprovada também acorda as filas das centrais.
 ## Agentes
 
 Grupo `epics` do Agente Opex (`src/features/opex-agent/server/tools/epics.ts`), também no Maddox do dono e fora do portal.
-Ver `modules/opex-agent.md`.
+Ver `modules/opex-agent.md`. As ferramentas de execução usam os mesmos comandos e proteções da tela; iniciar, retomar e reabrir pedem
+confirmação, e `list_epic_available_tasks` usa a mesma elegibilidade da automação.
 
 ## Testes
 
 `__tests__/features/epics/`: `epic-rules` (ciclos, prova e progresso), `index-parser`, `epic-services` (portão, vínculos,
 envio e entregas), `epic-lifecycle` (criação, retomada, conversão, reconciliação e ciclo de vida), `epic-tools`,
 `wizard-draft` e `epic-wizard`. Do grafo: `graph-rules`, `graph-view` (leituras), `graph-draft`, `epic-gallery`,
-`epic-graph-screen` e `graph-metrics`; os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`.
+`epic-graph-screen` e `graph-metrics`. Da execução: `epic-planning`, `epic-execution` (fila real, com só a abertura da mesa
+simulada, e um caso por gatilho), `epic-metrics` e `epic-execution-screen`; os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`.

@@ -14,6 +14,7 @@ import { recommendationReason, type EpicPlanning } from "../../graph/planning"
 import type { GraphNodeDto } from "../../graph/types"
 import type { EpicWaves } from "../../graph/waves"
 import { PanelSkeleton } from "../graph/panel/PanelFields"
+import { MissingEstimates } from "./MissingEstimates"
 
 export interface NextDeliveriesProps {
     nodes: readonly GraphNodeDto[]
@@ -116,6 +117,7 @@ function Body({ nodes, execution, planning, waves, attention, criticalShown, onC
                             ? `${criticalPath.hours.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} h estimadas em sequência. Atrasar uma delas atrasa o épico.`
                             : `Maior sequência: ${count(criticalPath.keys.length)}. ${criticalPath.missingEstimates === 1 ? "Falta a estimativa de 1 entrega" : `Faltam as estimativas de ${criticalPath.missingEstimates} entregas`} para calcular em horas.`}
                     </p>
+                    {criticalPath.hours === null && <MissingEstimates nodes={pending} />}
                 </Section>
             )}
             {bottlenecks.length > 0 && (

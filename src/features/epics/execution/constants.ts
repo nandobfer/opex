@@ -67,3 +67,6 @@ export const EPIC_EXECUTION_ERROR = {
     notEligible: "EPIC_TASK_NOT_ELIGIBLE",
     nothingToDo: "EPIC_NOTHING_TO_START",
 } as const
+
+/** De onde veio a decisão sobre a execução (registrado na auditoria). */
+export type EpicCommandSource = "tela" | "agente"

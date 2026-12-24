@@ -22,6 +22,7 @@ import { publishEpicUpdated } from "./events"
 import { withLinksLock } from "./lock"
 import { dependencyStatesFor, toTaskRef } from "./gate"
 import { relationState, worstState } from "./relation-sync"
+import type { EpicCommandSource } from "../execution/constants"
 import { loadNodeStates, type LeanTask, type NodeState } from "./states"
 
 /** Épicos: leitura (lista, detalhe e progresso) e ciclo de vida (editar, concluir, reabrir e arquivar). */
@@ -364,7 +365,7 @@ export async function concludeEpic(epicId: string, input: CloseEpicInput, actorI
  * "Retomar desenvolvimento" de um épico concluído ou arquivado: abre um ciclo novo e recria a coluna, se ela saiu. A execução
  * volta desligada: nenhuma mesa abre sem um novo "Iniciar épico". Vínculos, dependências e provas de entrega ficam.
  */
-export async function reopenEpic(epicId: string, actorId: string, reason: string | null = null): Promise<EpicDetailDto> {
+export async function reopenEpic(epicId: string, actorId: string, reason: string | null = null, source: EpicCommandSource = "tela"): Promise<EpicDetailDto> {
     const { epic, root } = await loadEpic(epicId)
     if (epic.status === "active") throw new DomainError(409, "O épico já está ativo", EPIC_ERROR.notActive)
     const columnKey = await ensureEpicColumn(epic, actorId)
@@ -378,7 +379,7 @@ export async function reopenEpic(epicId: string, actorId: string, reason: string
     if (root.archived) await setTaskArchived(epicId, false, actorId, { epic: true })
     await moveTask(epicId, { targetColumn: columnKey }, actorId, { epic: true })
     await pushTaskToIssue(epicId, { state: "open" })
-    await audit(root, actorId, { situacao: epic.status === "concluded" ? "concluído" : "arquivado" }, { situacao: "ativo", ciclo: cycle, ...(reason ? { motivo: reason } : {}) })
+    await audit(root, actorId, { situacao: epic.status === "concluded" ? "concluído" : "arquivado" }, { situacao: "ativo", ciclo: cycle, ...(reason ? { motivo: reason } : {}), origem: source })
     await publishEpicUpdated(epicId, "reopened")
     return getEpic(epicId)
 }

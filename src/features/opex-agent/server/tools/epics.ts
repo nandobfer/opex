@@ -420,7 +420,7 @@ const writeTools = [
             "Muda como o épico conduz as entregas: mode (manual, assisted = sugere e avisa, automatic = abre as mesas depois de start_epic_execution), maxParallel (quantas tarefas a execução automática mantém ao mesmo tempo, 1 a 10; null = só o limite da central) e flow (fluxo das tarefas sem escolha própria; null = padrão da central). Nunca inicia nada; tirar do automático com a execução em curso a pausa. Envie só o que muda.",
         input: z.object({ epic: epicRef, mode: z.enum(EPIC_EXECUTION_MODES).optional(), maxParallel: z.number().int().min(MAX_PARALLEL_MIN).max(MAX_PARALLEL_MAX).nullable().optional(), flow: z.enum(TASK_AGENTIC_FLOWS).nullable().optional() }),
         summarize: (input) => `Configurar a execução do épico ${input.epic}`,
-        execute: async ({ epic, ...rest }, context) => executionResult(await epicIdOf(epic), (id) => configureEpicExecution(id, updateEpicExecutionSchema.parse(rest), context.actorId)),
+        execute: async ({ epic, ...rest }, context) => executionResult(await epicIdOf(epic), (id) => configureEpicExecution(id, updateEpicExecutionSchema.parse(rest), context.actorId, "agente")),
     }),
     defineTool({
         name: "pause_epic_execution",
@@ -430,7 +430,7 @@ const writeTools = [
         description: "Pausa a execução automática: nenhuma mesa nova é aberta pelo épico. As mesas em andamento continuam e o dono ainda pode abrir mesas à mão.",
         input: z.object({ epic: epicRef, reason: z.string().max(PAUSE_REASON_MAX).optional() }),
         summarize: (input) => `Pausar a execução do épico ${input.epic}`,
-        execute: async ({ epic, reason }, context) => executionResult(await epicIdOf(epic), (id) => pauseEpicExecution(id, reason?.trim() || null, context.actorId)),
+        execute: async ({ epic, reason }, context) => executionResult(await epicIdOf(epic), (id) => pauseEpicExecution(id, reason?.trim() || null, context.actorId, "agente")),
     }),
 ]
 
@@ -448,7 +448,7 @@ const confirmedTools = [
             executionResult(await epicIdOf(epic), async (id) => {
                 const ids = tasks ? await resolveTaskIds(tasks) : (await getEpicExecution(id)).eligible
                 if (!ids.length) throw new OpexToolError("Nenhuma entrega do épico pode começar agora: veja os motivos em get_epic_execution.")
-                return startEpicTasks(id, ids, context.actorId)
+                return startEpicTasks(id, ids, context.actorId, "agente")
             }),
     }),
     defineTool({
@@ -459,7 +459,7 @@ const confirmedTools = [
         description: "Liga a execução automática do épico (modo automatic): o Opex abre as mesas das entregas liberadas, até o limite do épico e as vagas da central, e segue conforme os merges são comprovados.",
         input: z.object({ epic: epicRef }),
         summarize: (input) => `Iniciar a execução automática do épico ${input.epic} (abre mesas de desenvolvimento)`,
-        execute: async ({ epic }, context) => executionResult(await epicIdOf(epic), (id) => startEpicExecution(id, context.actorId)),
+        execute: async ({ epic }, context) => executionResult(await epicIdOf(epic), (id) => startEpicExecution(id, context.actorId, "agente")),
     }),
     defineTool({
         name: "resume_epic_execution",
@@ -469,7 +469,7 @@ const confirmedTools = [
         description: "Retoma a execução automática pausada: as mesas das entregas liberadas voltam a ser abertas.",
         input: z.object({ epic: epicRef }),
         summarize: (input) => `Retomar a execução automática do épico ${input.epic} (abre mesas de desenvolvimento)`,
-        execute: async ({ epic }, context) => executionResult(await epicIdOf(epic), (id) => resumeEpicExecution(id, context.actorId)),
+        execute: async ({ epic }, context) => executionResult(await epicIdOf(epic), (id) => resumeEpicExecution(id, context.actorId, "agente")),
     }),
     defineTool({
         name: "reopen_epic",
@@ -479,7 +479,7 @@ const confirmedTools = [
         description: "Reabre um épico concluído ou arquivado num ciclo novo: a issue principal reabre e a coluna removida é recriada. A execução automática volta desligada.",
         input: z.object({ epic: epicRef, reason: z.string().max(PAUSE_REASON_MAX).optional() }),
         summarize: (input) => `Retomar o desenvolvimento do épico ${input.epic} num ciclo novo`,
-        execute: async ({ epic, reason }, context) => slimSummary(await reopenEpic(await epicIdOf(epic), context.actorId, reason?.trim() || null)),
+        execute: async ({ epic, reason }, context) => slimSummary(await reopenEpic(await epicIdOf(epic), context.actorId, reason?.trim() || null, "agente")),
     }),
     defineTool({
         name: "convert_to_epic",

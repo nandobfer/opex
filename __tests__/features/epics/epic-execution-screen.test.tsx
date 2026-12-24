@@ -7,12 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** Execução na página do grafo (OPE-274): barra, escolha, confirmações, próximas entregas, ondas e métricas. */
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), search: '', toastError: vi.fn() }))
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), search: '', toastError: vi.fn(), estimate: vi.fn() }))
 
 vi.mock('framer-motion', async () => ({
   ...(await import('../../helpers/framer-motion')).framerMotionMock(),
   animate: () => Object.assign(Promise.resolve(), { stop: () => undefined }),
 }))
+vi.mock('@/features/tasks/hooks/useGenerateTaskEstimate', () => ({ useGenerateTaskEstimate: (id: string) => ({ running: false, notice: null, error: null, estimate: null, generate: () => mocks.estimate(id) }) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: mocks.toastError, info: vi.fn() } }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), usePathname: () => '/tarefas/epicos/ope-1', useSearchParams: () => new URLSearchParams(mocks.search) }))
 vi.mock('@/lib/api', async (original) => ({ ...(await original<typeof import('@/lib/api')>()), api: { get: mocks.get, post: mocks.post, patch: vi.fn() } }))
@@ -200,6 +201,8 @@ describe('planejamento', () => {
     const critical = within(panel).getByRole('region', { name: 'Caminho crítico' })
     expect(critical.textContent).toContain('A → B')
     expect(critical.textContent).toContain('Faltam as estimativas de 4 entregas')
+    click(critical, 'Estimar A com IA')
+    expect(mocks.estimate).toHaveBeenCalledWith('a')
     click(critical, 'Destacar')
     expect(within(critical).getByRole('button', { name: 'Tirar destaque' })).toBeTruthy()
   })

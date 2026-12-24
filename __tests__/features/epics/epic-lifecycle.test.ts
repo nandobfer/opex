@@ -605,7 +605,7 @@ describe('ciclo de vida', () => {
 
   it('retomar abre um ciclo novo com a execução desligada, preserva o anterior e não inicia a filha nova', async () => {
     const epicId = (await createEpic({ execution: { mode: 'automatic', maxParallel: 2, flow: 'auto_pr' } })).epicTaskId!
-    const doc = () => model(Epic).docs.find((item) => item.taskId === epicId)! as Record<string, any>
+    const doc = () => model(Epic).docs.find((item) => item.taskId === epicId)! as { execution: Record<string, unknown>; cycles: unknown[] }
     // Criar com o modo Automático não inicia nada.
     expect(doc().execution).toMatchObject({ mode: 'automatic', maxParallel: 2, flow: 'auto_pr', state: 'idle' })
     doc().execution = { ...doc().execution, state: 'running', runId: 'execucao-1' }

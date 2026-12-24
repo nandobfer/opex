@@ -203,6 +203,9 @@ efetiva**. Ao mover um card para essa coluna, a tarefa do projeto entra na fila 
   **sem posição**; a fila a pula, sem segurar as demais, até o merge ser comprovado. Abrir a mesa ou o refinamento na mão e
   reabrir uma mesa concluída passam pelo mesmo portão (`assertTaskStartable`, 409 `TASK_BLOCKED`), e a tela inicial desabilita os botões com o motivo. O
   merge do PR grava a branch de destino (`pr.baseRef`) e a entrega (`recordWorkbenchMerge`). Ver `modules/epics.md`.
+- **Execução de épicos** (OPE-274): o card que o épico pôs na fila pode ficar **retido** (`QueueItemDto.hold`: épico pausado, limite
+  do épico ou nova tentativa), sem posição e sem segurar os demais. O card que o dono arrastou e a mesa aberta à mão não passam por
+  isso. As retomadas, a ordem dos cards e o limite da central não mudam. O fluxo da mesa nova segue tarefa → épico → central.
 - **Gatilhos**: mudança de coluna da tarefa (criar/atualizar/mover/lote) avisa a central; concluir
   ou excluir uma mesa libera a vaga; mudar a config da central reavalia a fila. A rotina interna
   **`agentic-queue-pump`** (1 min, Crons) cobre reinícios e vagas liberadas fora do processo.
