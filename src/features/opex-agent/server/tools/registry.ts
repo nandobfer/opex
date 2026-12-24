@@ -11,6 +11,7 @@ import { documentTools } from "./documents"
 import { engramindTools } from "./engramind"
 import { environmentTools } from "./environments"
 import { epicTools } from "./epics"
+import { observabilityTools } from "./observability"
 import { fileTools } from "./files"
 import { githubTools } from "./github"
 import { hostTools } from "./host"
@@ -44,6 +45,7 @@ export const OPEX_TOOLS: readonly OpexTool[] = [
     ...memoryTools,
     ...taskTools,
     ...epicTools,
+    ...observabilityTools,
     ...previewTools,
     ...timeTools,
     ...workbenchTools,

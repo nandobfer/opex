@@ -1,0 +1,306 @@
+import type { ObservabilityEnvironment, ObservabilityQuery } from "./constants"
+import type { MetricLayer } from "./project-metrics"
+
+/** Contadores de uma operação num trecho de tempo. É o formato gravado e o de toda soma. */
+export interface OperationRow {
+    operation: string
+    feature: string
+    label: string
+    layer: MetricLayer
+    count: number
+    /** Total sem a amostragem. */
+    estimated: number
+    ok: number
+    cancelled: number
+    errors: Record<string, number>
+    /** Medições com duração conhecida e a soma delas, em ms. */
+    timed: number
+    totalMs: number
+    /** Contagem por faixa (não cumulativa; a última é a sem limite) e os limites, em segundos. */
+    buckets: number[] | null
+    limits: number[] | null
+}
+
+/** `partial`: faltam coletas. `uncollected`: não houve coleta. `unused`: houve coleta e ninguém usou. `expired`: a fonte já apagou. */
+export type CoverageState = "ok" | "partial" | "unused" | "uncollected" | "expired" | "unknown"
+
+export interface PercentileDto {
+    ms: number
+    /** Passou da última faixa: `ms` é o piso. */
+    above: boolean
+}
+
+export interface StatsDto {
+    count: number
+    estimated: number
+    ok: number
+    errors: number
+    cancelled: number
+    /** Concluídas + erros: o denominador da taxa. */
+    attempts: number
+    /** 0 a 1; `null` sem denominador. */
+    errorRate: number | null
+    errorTypes: { type: string; label: string; count: number }[]
+    averageMs: number | null
+    /** `null` sem histograma ou com poucas medições. */
+    p50: PercentileDto | null
+    p95: PercentileDto | null
+    /** Fração das medições recebidas (0 a 1); `null` sem medições. */
+    sampling: number | null
+}
+
+export interface OperationDto extends StatsDto {
+    operation: string
+    label: string
+    feature: string
+    featureLabel: string
+    layer: MetricLayer
+}
+
+export interface CoverageDto {
+    state: CoverageState
+    /** 0 a 1; `null` quando o ambiente não tem como medir. */
+    ratio: number | null
+}
+
+export type SourceId = "mongodb" | "prometheus" | "umami" | "github"
+export interface GapDto {
+    kind: "coverage" | "expired" | "source" | "sample" | "version" | "delivery" | "association" | "limit" | "unsupported"
+    message: string
+}
+
+/** Moldura de toda resposta do contrato: o que foi medido, com que base e o que faltou. */
+export interface ObservabilityEnvelope<T> {
+    /** Identifica a evidência: a mesma consulta sobre a mesma janela tem o mesmo id. */
+    evidenceId: string
+    query: ObservabilityQuery
+    project: string | null
+    environment: ObservabilityEnvironment | null
+    unit: { count: "medições"; duration: "ms"; rate: "fração de 0 a 1" }
+    window: { from: string; to: string; timeZone: string; resolution: "hour" | "day" | null }
+    /** Uma linha por camada: ações do produto e chamadas HTTP medem o mesmo uso e não se somam. */
+    sample: { layer: MetricLayer; count: number; estimated: number; sampling: number | null }[]
+    coverage: CoverageDto
+    /** As contagens do Prometheus são estimadas pelo aumento entre coletas. */
+    approximate: boolean
+    sources: { id: SourceId; state: "ok" | "partial" | "unavailable"; message: string | null }[]
+    gaps: GapDto[]
+    generatedAt: string
+    data: T
+}
+
+export interface DeliveryDto {
+    taskId: string
+    code: string
+    title: string
+    epicId: string | null
+    epicCode: string | null
+    pr: { repo: string; number: number; url: string; mergedAt: string | null }
+}
+
+export interface ReleaseDto {
+    id: string
+    label: string
+    version: string | null
+    commit: string | null
+    /** Todas as vezes em que entrou no ar. */
+    startedAt: string[]
+    current: boolean
+}
+
+export type DeliveriesState = "ok" | "unchecked" | "baseline"
+
+/** Uma troca de versão e o que ela trouxe ou retirou. */
+export interface ReleaseChangeDto {
+    release: ReleaseDto
+    at: string
+    previousId: string | null
+    /** `baseline`: é a primeira versão conhecida, sem anterior para comparar. */
+    state: DeliveriesState
+    message: string | null
+    rollback: boolean
+    added: DeliveryDto[]
+    removed: DeliveryDto[]
+}
+
+export type SignalState = "ok" | "partial" | "missing" | "unavailable" | "unchecked"
+export interface SignalDto {
+    state: SignalState
+    message: string
+    checkedAt: string | null
+}
+
+export interface ProjectDto {
+    id: string
+    name: string
+    /** `false`: o Prometheus conhece o alvo, mas o Opex não tem o mapa de métricas dele. */
+    mapped: boolean
+    prometheus: SignalDto
+    umami: SignalDto
+    instrumentation: SignalDto
+    collection: SignalDto
+    release: ReleaseDto | null
+}
+
+export interface LayerTotalsDto {
+    layer: MetricLayer
+    current: StatsDto
+    previous: StatsDto
+}
+
+export interface SeriesPointDto {
+    /** Início do ponto. */
+    at: string
+    count: number
+    errors: number
+    errorRate: number | null
+    averageMs: number | null
+    p95Ms: number | null
+    coverage: CoverageState
+}
+
+export interface BehaviorDto {
+    pageviews: number
+    previousPageviews: number
+    series: { bucket: string; count: number }[]
+    events: { name: string; count: number }[]
+}
+
+export interface OverviewDto {
+    totals: LayerTotalsDto[]
+    /** Operações em que a mudança passou do que o acaso explica, comparadas com o período anterior. */
+    worsened: ComparisonRowDto[]
+    changes: ReleaseChangeDto[]
+    behavior: BehaviorDto | null
+    release: ReleaseDto | null
+}
+
+export interface SeriesDto {
+    layers: { layer: MetricLayer; points: SeriesPointDto[] }[]
+}
+
+export interface OperationsDto {
+    items: OperationDto[]
+    total: number
+}
+
+export interface CompareSideDto {
+    label: string
+    from: string
+    to: string
+    releaseId: string | null
+    coverage: CoverageDto
+}
+
+/** Mudança com base estatística. Sem ela é `inconclusive`: não quer dizer que nada mudou. */
+export type Verdict = "worse" | "better" | "inconclusive"
+
+export interface ComparisonDto {
+    a: StatsDto
+    b: StatsDto
+    delta: { count: number; countRatio: number | null; errorRate: number | null; averageMs: number | null }
+    /** Intervalo de 95% da diferença entre as taxas de erro (B − A). */
+    errorRateInterval: { low: number; high: number } | null
+    verdict: Verdict
+    alerts: string[]
+}
+
+export interface ComparisonRowDto extends ComparisonDto {
+    operation: string
+    label: string
+    feature: string
+    featureLabel: string
+    layer: MetricLayer
+}
+
+export interface CompareDto {
+    a: CompareSideDto
+    b: CompareSideDto
+    totals: (ComparisonDto & { layer: MetricLayer })[]
+    items: ComparisonRowDto[]
+}
+
+export interface EvidenceItemDto {
+    id: string
+    /** Mesma referência na linha de log do servidor; `null` quando não houve log. */
+    ref: string | null
+    at: string
+    operation: string
+    label: string
+    feature: string
+    kind: "error" | "slow"
+    errorType: string | null
+    errorLabel: string | null
+    status: number | null
+    durationMs: number
+    releaseId: string | null
+    releaseLabel: string | null
+}
+
+export interface EvidenceDto {
+    items: EvidenceItemDto[]
+    total: number
+    page: number
+    pageSize: number
+}
+
+export type LinkState = "confirmed" | "rejected"
+export interface LinkHistoryDto {
+    at: string
+    action: LinkState | "removed"
+    by: string
+}
+
+export interface AssociationDto {
+    operation: string
+    label: string
+    feature: string
+    task: { id: string; code: string; title: string; epicId: string | null; epicCode: string | null }
+    /** `hypothesis` é calculada na leitura e não entra em nenhum total. */
+    state: LinkState | "hypothesis"
+    reason: string | null
+    releases: { id: string; label: string }[]
+    since: string | null
+    history: LinkHistoryDto[]
+}
+
+export interface AssociationsDto {
+    items: AssociationDto[]
+    changes: ReleaseChangeDto[]
+    /** Operações medidas no projeto e quantas têm entrega confirmada. */
+    operations: number
+    linked: number
+}
+
+/** Dados de cada consulta do contrato. */
+export interface ObservabilityData {
+    projects: ProjectDto[]
+    overview: OverviewDto
+    series: SeriesDto
+    operations: OperationsDto
+    compare: CompareDto
+    evidence: EvidenceDto
+    associations: AssociationsDto
+}
+
+export interface ObservabilityOptionsDto {
+    environments: ObservabilityEnvironment[]
+    releases: ReleaseDto[]
+    features: { value: string; label: string }[]
+    operations: { value: string; label: string; feature: string }[]
+    tasks: { value: string; label: string; epicId: string | null }[]
+    epics: { value: string; label: string }[]
+}
+
+export interface PanelHealthDto {
+    read: StatsDto
+    detail: StatsDto
+    association: { operations: number; linked: number }
+    lastRunAt: string | null
+    consolidatedUntil: string | null
+    lastError: string | null
+}
+
+export interface TaskObservabilityDto {
+    projects: { id: string; name: string; confirmed: AssociationDto[]; hypotheses: AssociationDto[]; releases: { id: string; label: string; startedAt: string }[]; state: DeliveriesState }[]
+}

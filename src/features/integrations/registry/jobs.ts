@@ -35,6 +35,8 @@ export const OPENCODE_ACCOUNTS_JOB_ID = "opencode-accounts-refresh"
 export const ENGRAMIND_PENDING_WRITES_JOB_ID = "engramind-pending-writes"
 /** Épicos (OPE-272): reenvia relações ao GitHub, detecta divergências e atualiza as entregas que faltam comprovar. */
 export const EPICS_SYNC_JOB_ID = "epics-sync"
+/** Observabilidade (OPE-276): fecha as horas do Prometheus antes que ele as apague e confere versões, entregas e fontes. */
+export const OBSERVABILITY_ROLLUP_JOB_ID = "observability-rollup"
 /** Ambientes: mantém as últimas tags de cada ambiente no registry e roda o garbage-collect. */
 export const ENVIRONMENTS_REGISTRY_CLEANUP_JOB_ID = "environments-registry-cleanup"
 /** Exclui as sessões do servidor OpenCode sem interação há X dias (nunca as vinculadas ao Opex nem as em execução). */
@@ -88,6 +90,7 @@ export const OPEX_CRON_JOBS: readonly CronJobDeclaration[] = [
     internal(MADDOX_AGENT_SESSIONS_CLEANUP_JOB_ID, "Limpar sessões do Agente Maddox sem interação", { type: "daily", time: "05:00" }, false, { retentionDays: DEFAULT_SESSION_RETENTION_DAYS }, { retentionDays: { help: agentRetentionHelp("Agente Maddox") } }),
     internal(ENGRAMIND_PENDING_WRITES_JOB_ID, "Reprocessar memórias pendentes do Engramind", { type: "interval", minutes: 1 }, true),
     internal(EPICS_SYNC_JOB_ID, "Sincronizar épicos e dependências com o GitHub", { type: "interval", minutes: 5 }, true),
+    internal(OBSERVABILITY_ROLLUP_JOB_ID, "Consolidar o histórico da observabilidade dos projetos", { type: "interval", minutes: 15 }, true),
 ]
 
 /** Rotinas padrão (a configuração das rotinas internas antes de o dono salvar os Crons). */
