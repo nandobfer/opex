@@ -416,6 +416,67 @@ describe('mensagem no meio da execução (OPE-280)', () => {
     expect(fake.raw.session.prompt).toHaveBeenCalledWith({ sessionID: 's1', text: 'Planeje', id: 'msg_abre' })
   })
 
+  /** Envio que só responde (com erro) quando o teste manda; os eventos chegam por conta própria. */
+  const lostPrompt = (fake: ReturnType<typeof fakeClient>) => {
+    let fail: (error: Error) => void = () => {}
+    fake.raw.session.prompt.mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = reject)))
+    return async (error = new Error('conexão caiu')) => {
+      fail(error)
+      await fake.push()
+    }
+  }
+  const opening = { ...base(), messageId: 'msg_abre' } as ReturnType<typeof base>
+
+  it('a resposta termina antes de o envio falhar: a entrega prova que ele chegou, uma vez só', async () => {
+    const fake = fakeClient({ attach: true })
+    const fail = lostPrompt(fake)
+    const onAccepted = vi.fn()
+    const turn = start(fake, opening, { onAccepted })
+    await fake.push(ev('session.inbox.delivered', { inboxID: 'msg_abre' }), ev('session.text.delta', { delta: 'Feito' }), ev('session.execution.succeeded'))
+    await fail()
+    const result = await turn.promise
+    expect(result).toMatchObject({ outcome: 'succeeded', text: 'Feito' })
+    expect(result.unacknowledged).toBeUndefined()
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+  })
+
+  it('a resposta termina sem prova de que o envio chegou: avisa quem chamou para conferir', async () => {
+    const fake = fakeClient({ attach: true })
+    const fail = lostPrompt(fake)
+    const onAccepted = vi.fn()
+    const turn = start(fake, opening, { onAccepted })
+    await fake.push(ev('session.text.delta', { delta: 'Feito' }), ev('session.execution.succeeded'))
+    await fail()
+    expect(await turn.promise).toMatchObject({ outcome: 'succeeded', text: 'Feito', unacknowledged: true })
+    expect(onAccepted).not.toHaveBeenCalled()
+  })
+
+  it('o envio falha com a mensagem já entregue: acompanha a execução até o fim', async () => {
+    const fake = fakeClient({ attach: true })
+    const fail = lostPrompt(fake)
+    const turn = start(fake, opening)
+    await fake.push(ev('session.inbox.delivered', { inboxID: 'msg_abre' }))
+    await fail()
+    expect(turn.isDone()).toBe(false)
+    await fake.push(ev('session.text.delta', { delta: 'Feito' }), ev('session.execution.succeeded'))
+    expect(await turn.promise).toMatchObject({ outcome: 'succeeded', text: 'Feito' })
+  })
+
+  it.each([
+    ['recusa definitiva', Object.assign(new Error('modelo inexistente'), { _tag: 'ModelNotFoundError' }), true],
+    ['falha de conexão', new Error('conexão caiu'), undefined],
+  ])('o envio falha antes de qualquer sinal: %s', async (_, error, refused) => {
+    const fake = fakeClient({ attach: true })
+    const fail = lostPrompt(fake)
+    const turn = start(fake, opening)
+    await fake.push()
+    await fail(error)
+    const result = await turn.promise
+    expect(result).toMatchObject({ outcome: 'failed', failure: 'model' })
+    expect(result.refused).toBe(refused)
+    expect(result.unacknowledged).toBeUndefined()
+  })
+
   it('sem o id, o envio das mesas continua igual', async () => {
     const fake = fakeClient()
     const turn = start(fake)

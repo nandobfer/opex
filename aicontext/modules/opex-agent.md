@@ -235,8 +235,10 @@ escopo: editar ou cancelar a mensagem enviada, responder confirmação por texto
   modelo receber o pedido (`reserveSteers` → `confirmReservedSteers`): se o processo cair na preparação, ela ainda é
   recuperada. Na tela, já aparece como mensagem comum.
 - **Turno que falha antes de o modelo receber o pedido** (`settleReservedSteers`): gravar a resposta de erro não confirma a
-  mensagem. Ela volta a `pending`, depois da resposta que falhou, e o agendador tenta de novo, até 3 turnos
-  (`STEER_OPENING_ATTEMPTS`, contados em `steer.attempts`); no último, vira `failed` com o motivo. Se a pessoa **parou** esse
+  mensagem. Ela volta a `pending`, depois da resposta que falhou, e o agendador tenta de novo sozinho **até o serviço
+  voltar**, com intervalo que dobra a cada falha (30 s até 1 h: `steerRetryDelay`, em `steer.attempts` e `steer.retryAt`).
+  Só a recusa que se repete igual (`isPermanentOpeningError`, pelo tipo ou status do erro: credencial, modelo, pedido
+  inválido) desiste, no 3º turno (`STEER_OPENING_ATTEMPTS`), e vira `failed` com o motivo. Se a pessoa **parou** esse
   turno, ele não volta sozinho: a mensagem vai junto da próxima enviada (se outra já tinha sido enviada durante ele, as
   duas são respondidas em seguida).
 - **Provedor fora do ar ao abrir o turno** (`isTransientOpeningFailure`): falha passageira de conexão ou do banco mantém a
@@ -1248,7 +1250,7 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
 ## Dados
 
 - Modelos em `src/lib/db/models/Opex.ts`: `opex_sessions` (com `clientId`/`userId` do escopo),
-  `opex_messages` (`kind: "job"` + `job`; `kind: "event"` + `watch: { ids, label }`, índice esparso em `watch.ids`; `steer: { turnId, state, inboxId?, absorbedBy?, attempts?, origin, error? }` e `clientId` das enviadas durante a execução, índice parcial `steer_pending`), `opex_pending_actions`, `opex_jobs` (ver "Jobs"), `opex_watches` (ver "Observação de eventos"; índices `{status, target.kind, target.id}`, `{status, expiresAt}`, `{sessionId, status}`, `{clientId, userId, createdAt:-1}` e TTL `purge_ttl`; migração `ensure-opex-watch-indexes`), `opex_watch_facts` (fatos das transições observadas: `kind`, `targetId`, `source`, `at`, `status` `pending`/`processing`/`done`/`failed`, lease e tentativas; índices `{status, at}` e TTL `purge_ttl`), `opex_mcp_servers` (ver "MCPs"; índice único em `slug`), `opex_skills` (ver "Skills"; índice único em `name`) e `opex_files` (só metadados: sessão, nome, mime,
+  `opex_messages` (`kind: "job"` + `job`; `kind: "event"` + `watch: { ids, label }`, índice esparso em `watch.ids`; `steer: { turnId, state, inboxId?, absorbedBy?, attempts?, retryAt?, answered?, origin, error? }` e `clientId` das enviadas durante a execução, índice parcial `steer_pending`), `opex_pending_actions`, `opex_jobs` (ver "Jobs"), `opex_watches` (ver "Observação de eventos"; índices `{status, target.kind, target.id}`, `{status, expiresAt}`, `{sessionId, status}`, `{clientId, userId, createdAt:-1}` e TTL `purge_ttl`; migração `ensure-opex-watch-indexes`), `opex_watch_facts` (fatos das transições observadas: `kind`, `targetId`, `source`, `at`, `status` `pending`/`processing`/`done`/`failed`, lease e tentativas; índices `{status, at}` e TTL `purge_ttl`), `opex_mcp_servers` (ver "MCPs"; índice único em `slug`), `opex_skills` (ver "Skills"; índice único em `name`) e `opex_files` (só metadados: sessão, nome, mime,
   tamanho, `key`/`uploadKey`, `pending`, `ready`, `messageId`). Índices pela migração
   `ensure-opex-indexes`. A configuração do portal fica em `orcamento_clients.opexAgent`
   (`enabled`, `disabledTools`, `enabledOptInTools`, `enabledMcpServers`).

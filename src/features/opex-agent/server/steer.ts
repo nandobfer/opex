@@ -2,6 +2,7 @@ import { Types } from "mongoose"
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 import { DomainError } from "@/lib/api/route"
 import { OpexMessage, OpexSession, type IOpexFileRef, type IOpexMessage, type IOpexMessageSteer } from "@/lib/db/models/Opex"
+import { isPermanentHttpStatus } from "@/lib/http-status"
 import { isPreviewInstance } from "@/lib/instance"
 import { loggerFor } from "@/lib/logger"
 import type { OpexFilesSettings } from "../schemas"
@@ -22,8 +23,14 @@ const log = loggerFor({ module: "opex-agent", feature: "steer" })
 /** Folga antes de o agendador retomar uma mensagem pendente (o próprio envio ou o fim do turno cuidam das recentes). */
 export const STEER_RECOVERY_AGE_MS = 30_000
 
-/** Turnos seguidos que podem falhar antes de o modelo receber a mensagem; depois disso o motivo fica nela. */
+/** Turnos que podem ser **recusados** antes de o modelo receber a mensagem; depois disso o motivo fica nela. */
 export const STEER_OPENING_ATTEMPTS = 3
+
+/** Falha temporária: a mensagem nunca sai da recuperação, e o intervalo dobra a cada turno que falha, até o teto. */
+export const STEER_RETRY_BASE_MS = 30_000
+export const STEER_RETRY_MAX_MS = 60 * 60_000
+
+export const steerRetryDelay = (attempts: number): number => Math.min(STEER_RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1), STEER_RETRY_MAX_MS)
 
 /** Parar no turno que abriu com a mensagem: ele não volta sozinho, e a mensagem vai junto da próxima enviada. */
 const STOPPED_BEFORE_READING = "O turno foi parado antes de o agente ler esta mensagem: ela vai junto da próxima que você enviar"
@@ -96,7 +103,7 @@ export async function setSteerInbox(id: string, inboxId: string | null): Promise
 
 /** O mesmo para as mensagens que vão juntas no pedido de abertura do turno: um item só leva todas. */
 export async function setSteersInbox(ids: readonly string[], inboxId: string): Promise<void> {
-    await OpexMessage.updateMany({ _id: { $in: ids } }, { $set: { "steer.inboxId": inboxId } })
+    if (ids.length) await OpexMessage.updateMany({ _id: { $in: ids } }, { $set: { "steer.inboxId": inboxId, "steer.answered": false } })
 }
 
 /** O modelo recebeu a mensagem: ela passa a fazer parte da resposta em andamento. */
@@ -124,7 +131,7 @@ export async function loadWaitingSteers(sessionId: string, options: { failed?: b
  */
 export async function reserveSteers(docs: readonly Pick<SteerDoc, "_id">[], turnId: string): Promise<void> {
     if (!docs.length) return
-    await OpexMessage.updateMany({ _id: { $in: docs.map((doc) => doc._id) } }, { $set: { "steer.state": "pending", "steer.absorbedBy": turnId, "steer.error": null } })
+    await OpexMessage.updateMany({ _id: { $in: docs.map((doc) => doc._id) } }, { $set: { "steer.state": "pending", "steer.absorbedBy": turnId, "steer.error": null, "steer.retryAt": null } })
 }
 
 const reservedBy = (sessionId: string, turnId: string) => ({ sessionId: new Types.ObjectId(sessionId), "steer.absorbedBy": turnId, "steer.state": "pending" as const })
@@ -136,6 +143,11 @@ export async function confirmReservedSteers(sessionId: string, turnId: string): 
     )
 }
 
+/** A resposta que faltava conferir era mesmo destas mensagens: nada mais a responder. */
+export async function confirmAnsweredSteers(docs: readonly Pick<SteerDoc, "_id">[]): Promise<void> {
+    if (docs.length) await OpexMessage.updateMany({ _id: { $in: docs.map((doc) => doc._id) }, "steer.state": "pending" }, { $set: { "steer.state": "turn", "steer.inboxId": null } })
+}
+
 /** Como terminou a entrega das mensagens que abriram o turno. */
 export interface SteerOpening {
     /** O modelo (ou o OpenCode) recebeu o pedido do turno. */
@@ -144,18 +156,36 @@ export interface SteerOpening {
     stopped: boolean
     /** O acesso foi revogado antes disso (portal). */
     denied: string | null
+    /** O pedido foi recusado por um motivo que não passa sozinho (credencial, modelo, pedido inválido). */
+    permanent: boolean
+    /** A resposta terminou completa, mas não deu para conferir se o OpenCode recebeu o pedido (Agente Maddox). */
+    answered?: boolean
     error: string | null
+}
+
+/** Falha do turno que se repete igual a cada tentativa, pelo tipo ou status do erro. O resto pode ser passageiro. */
+export function isPermanentOpeningError(error: unknown): boolean {
+    // `RetryError` da AI SDK: o motivo é o da última tentativa.
+    const cause = (error as { lastError?: unknown } | null)?.lastError ?? error
+    if (cause instanceof DomainError) return cause.status < 500
+    return isPermanentHttpStatus((cause as { statusCode?: unknown } | null)?.statusCode)
 }
 
 /**
  * Fim do turno que abriu com mensagens reservadas. Só a aceitação do pedido as tira da espera: gravar uma resposta de erro
- * não prova que o modelo as recebeu. Sem ela, voltam a esperar (com o item da caixa de entrada), até
- * `STEER_OPENING_ATTEMPTS` turnos, e passam para depois da resposta que falhou, na ordem do envio. Devolve se quem chama
- * deve deixar a nova tentativa para o agendador, em vez de abrir outro turno na hora.
+ * não prova que o modelo as recebeu. Sem ela, voltam a esperar (com o item da caixa de entrada) e passam para depois da
+ * resposta que falhou, na ordem do envio. Falha temporária é tentada até o serviço voltar, com intervalo crescente; a
+ * recusa definitiva para em `STEER_OPENING_ATTEMPTS` turnos. Devolve se quem chama deve deixar a nova tentativa para o
+ * agendador, em vez de abrir outro turno na hora.
  */
 export async function settleReservedSteers(sessionId: string, turnId: string, opening: SteerOpening): Promise<boolean> {
     if (opening.accepted) {
         await confirmReservedSteers(sessionId, turnId)
+        return false
+    }
+    if (opening.answered) {
+        // Já respondidas, ao que tudo indica: ficam onde estão e a próxima abertura só confere o item no OpenCode.
+        await OpexMessage.updateMany(reservedBy(sessionId, turnId), { $set: { "steer.answered": true } })
         return false
     }
     const docs = await loadWaitingSteers(sessionId)
@@ -175,11 +205,13 @@ export async function settleReservedSteers(sessionId: string, turnId: string, op
             continue
         }
         const attempts = (doc.steer.attempts ?? 0) + (opening.stopped || opening.denied ? 0 : 1)
-        const reason = refused ?? (attempts >= STEER_OPENING_ATTEMPTS ? `O agente não conseguiu começar a responder: ${opening.error ?? "falha desconhecida"}` : null)
-        if (!reason && !joinsNext) retryLater = true
+        const reason = refused ?? (opening.permanent && attempts >= STEER_OPENING_ATTEMPTS ? `O agente não conseguiu começar a responder: ${opening.error ?? "falha desconhecida"}` : null)
+        const waits = !reason && !joinsNext
+        if (waits) retryLater = true
+        const retryAt = waits ? new Date(Date.now() + steerRetryDelay(attempts)) : null
         await OpexMessage.updateOne(
             { _id: doc._id, "steer.state": "pending" },
-            { $set: { seq, "steer.absorbedBy": null, "steer.attempts": attempts, ...(reason ? { "steer.state": "failed", "steer.error": reason } : {}) } },
+            { $set: { seq, "steer.absorbedBy": null, "steer.attempts": attempts, "steer.retryAt": retryAt, ...(reason ? { "steer.state": "failed", "steer.error": reason } : {}) } },
         )
     }
     return retryLater
@@ -223,11 +255,11 @@ export function inModelHistory(message: Pick<IOpexMessage, "steer">, replyIds: R
 
 /**
  * Tick do agendador: mensagens pendentes sem turno vivo (o servidor reiniciou, ou o banco falhou no fim do turno) abrem
- * o turno que faltou. As aceitas numa prévia ficam com ela (o banco é o mesmo).
+ * o turno que faltou, respeitando o intervalo entre as tentativas que falharam (`steer.retryAt`). As aceitas numa prévia ficam com ela (o banco é o mesmo).
  */
 export async function recoverPendingSteers(now: Date = new Date()): Promise<number> {
     await opexDb()
-    const pending = await OpexMessage.find({ "steer.state": "pending", "steer.origin": "app", createdAt: { $lte: new Date(now.getTime() - STEER_RECOVERY_AGE_MS) } })
+    const pending = await OpexMessage.find({ "steer.state": "pending", "steer.origin": "app", createdAt: { $lte: new Date(now.getTime() - STEER_RECOVERY_AGE_MS) }, $or: [{ "steer.retryAt": null }, { "steer.retryAt": { $lte: now } }] })
         .select({ sessionId: 1 })
         .limit(500)
         .lean<Pick<SteerDoc, "_id" | "sessionId">[]>()

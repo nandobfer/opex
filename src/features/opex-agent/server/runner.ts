@@ -16,7 +16,7 @@ import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, markT
 import { OpexMessage, OpexSession, type IOpexFileRef, type IOpexMessage, type IOpexSession, type OpexTurnToolStats } from "@/lib/db/models/Opex"
 import { claimOpexFiles } from "./files"
 import { createModelSteering, type ModelSteering, type SteeredStep } from "./model-steering"
-import { acceptSteer, confirmReservedSteers, findSentMessage, isTransientOpeningFailure, loadWaitingSteers, markSteerDelivered, markSteersFailed, reserveSteers, settleDeliveredSteers, settleReservedSteers, userModelContent, userTextWithFiles, type ChatMessageInput, type SteerDoc, type SteerOpening } from "./steer"
+import { acceptSteer, confirmReservedSteers, findSentMessage, isPermanentOpeningError, isTransientOpeningFailure, loadWaitingSteers, markSteerDelivered, markSteersFailed, reserveSteers, settleDeliveredSteers, settleReservedSteers, userModelContent, userTextWithFiles, type ChatMessageInput, type SteerDoc, type SteerOpening } from "./steer"
 import { addStepCost, type AiStepCost } from "@nandobfer/integracoes/modules/integrations/ia/ai/provider-cost"
 import type { TokenDetails } from "@nandobfer/integracoes/modules/integrations/ia/ai/pricing/types"
 import { tokenDetailsOf, tokensFromUsage } from "@nandobfer/integracoes/modules/integrations/ia/ai/pricing/usage"
@@ -702,6 +702,8 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     // As mensagens que abriram o turno só saem da espera quando o modelo recebe o pedido.
     let accepted = false
     const denied: { reason: string | null; revoked: boolean } = { reason: null, revoked: false }
+    // Falha que se repete igual a cada tentativa (credencial, modelo, pedido inválido).
+    let permanent = false
     let closedSteps = 0
     let openText = ""
     let openTools: string[] = []
@@ -866,6 +868,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                     break
                 case "error":
                     errorMessage = denied.reason ?? describeAiError(part.error, model.provider, model.model)
+                    permanent = isPermanentOpeningError(part.error)
                     break
                 case "abort":
                     aborted = true
@@ -902,6 +905,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         if (controller.signal.aborted) aborted = true
         else {
             errorMessage = describeAiError(error, model.provider, model.model)
+            permanent = isPermanentOpeningError(error)
             log.warn({ sessionId, provider: model.provider, model: model.model, err: errorMessage }, "[opex] falha no turno")
         }
     } finally {
@@ -915,7 +919,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     toolStats = statsOf()
     if (toolStats) log.info({ sessionId, provider: model.provider, model: model.model, ...toolStatsLog(toolStats) }, "[opex] métricas do turno")
 
-    await finishTurn(args, { startedAt, errorMessage, aborted, usage, tokenDetails, cost, responseMessages, partial: partialOf(), toolNames, toolStats, opening: { accepted, stopped: aborted, denied: denied.revoked ? denied.reason : null }, apiKeyId: (prepared as PreparedModel | null)?.apiKeyId ?? null })
+    await finishTurn(args, { startedAt, errorMessage, aborted, usage, tokenDetails, cost, responseMessages, partial: partialOf(), toolNames, toolStats, opening: { accepted, stopped: aborted, denied: denied.revoked ? denied.reason : null, permanent }, apiKeyId: (prepared as PreparedModel | null)?.apiKeyId ?? null })
 }
 
 /** Título da conversa com um rotineiro: o subagente de título do Agente Opex; sem modelo dele, o do agente. */

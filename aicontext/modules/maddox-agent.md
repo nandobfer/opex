@@ -123,6 +123,12 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
    - o prompt que abre o turno das pendentes também leva um id próprio (`messageId`, gravado em `steer.inboxId` antes do
      envio). Se a resposta do envio se perde, a execução é interrompida e o turno seguinte confere se o prompt chegou antes
      de repeti-lo; a troca de modelo faz a mesma conferência;
+   - a resposta do envio e os eventos da execução chegam em qualquer ordem: `session.inbox.delivered` com esse id também
+     prova a aceitação. Se a execução termina sem nenhuma das duas provas (`TurnResult.unacknowledged`), o runner confere o
+     item pelo id; se o OpenCode não responder à conferência, a resposta fica gravada, a mensagem espera com
+     `steer.answered` e o agendador só confere depois, sem responder de novo ao que já foi respondido;
+   - no portal, o acesso é relido antes de **cada** prompt desse turno (`beforePrompt`), inclusive o do modelo de fallback,
+     que repete o texto das mensagens;
    - o turno não fecha com um envio a caminho.
 - Tempo limite do turno: 24 h (um pedido de permissão pode esperar). Parar interrompe a sessão do
   OpenCode. Servidor reiniciado com a sessão "respondendo"/"aguardando": vira erro com aviso e a

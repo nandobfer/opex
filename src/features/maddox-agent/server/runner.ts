@@ -10,7 +10,7 @@ import { beginTurn, endTurn, enqueueFollowUp, isTurnActive, liveMessageOf, markT
 import { claimOpexFiles, readOpexFileBytes, type OpexFileDoc } from "@/features/opex-agent/server/files"
 import { OWNER_SCOPE, sessionScopeOf, withAgent, type OpexServerScope } from "@/features/opex-agent/server/scope"
 import { loadSession, loadSessionRaw, opexDb, publishSessionUpdated, toMessageDto } from "@/features/opex-agent/server/sessions"
-import { acceptSteer, confirmReservedSteers, findSentMessage, isTransientOpeningFailure, loadWaitingSteers, markSteersFailed, reserveSteers, setSteersInbox, settleDeliveredSteers, settleReservedSteers, type ChatMessageInput, type SteerDoc, type SteerOpening } from "@/features/opex-agent/server/steer"
+import { acceptSteer, confirmAnsweredSteers, confirmReservedSteers, findSentMessage, isPermanentOpeningError, isTransientOpeningFailure, loadWaitingSteers, markSteersFailed, reserveSteers, setSteersInbox, settleDeliveredSteers, settleReservedSteers, type ChatMessageInput, type SteerDoc, type SteerOpening } from "@/features/opex-agent/server/steer"
 import { refreshSessionTitleWith } from "@/features/opex-agent/server/titler"
 import { redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
 import type { OpexTool } from "@/features/opex-agent/server/tools/define"
@@ -227,15 +227,22 @@ async function startTurnLocked(sessionId: string, followUp: OpexFollowUp, scope:
  * ordem do envio. Se ele não pode começar, o motivo fica na mensagem; falha de infraestrutura as deixa para o agendador.
  */
 async function startPendingLocked(sessionId: string): Promise<boolean> {
-    const waiting = await loadWaitingSteers(sessionId)
-    if (!waiting.length || isTurnActive(sessionId)) return false
+    const pending = await loadWaitingSteers(sessionId)
+    if (!pending.length || isTurnActive(sessionId)) return false
+    let waiting = pending
     const started = markTurnStarting(sessionId)
     try {
         const session = await loadSessionRaw(sessionId)
         const scope = maddoxScope(await sessionScopeOf(session))
         const settings = await turnSettings(scope)
-        const inputs = await settledInputs(session, waiting)
-        if (!inputs) return false
+        const settled = await settledInputs(session, pending)
+        if (!settled) return false
+        // Resposta gravada sem a confirmação do envio: o item está na sessão, então ela já é a resposta destas mensagens.
+        const answered = pending.filter((doc, index) => doc.steer.answered && settled[index]!.known?.state === "delivered")
+        await confirmAnsweredSteers(answered)
+        waiting = pending.filter((doc) => !answered.includes(doc))
+        if (!waiting.length) return false
+        const inputs = settled.filter((_, index) => waiting.includes(pending[index]!))
         const claimed = await OpexSession.findOneAndUpdate(
             { _id: sessionId, agent: "maddox", status: { $nin: ["running", "awaiting_confirmation"] } },
             { $set: { status: "running", lastError: null, lastMessageAt: new Date(), pendingRequests: [] }, $inc: { nextSeq: 1, messageCount: 1 } },
@@ -436,6 +443,9 @@ async function executeTurn(args: TurnArgs): Promise<void> {
     // As mensagens que abriram o turno só saem da espera quando o OpenCode aceita o prompt.
     const reserved = args.inputs.some((input) => input.steerId)
     let accepted = false
+    let answered = false
+    // Recusa que se repete igual a cada tentativa (credencial, modelo, pedido inválido).
+    let permanent = false
     let denied: string | null = null
     let abandon: (() => Promise<unknown>) | null = null
 
@@ -591,9 +601,13 @@ async function executeTurn(args: TurnArgs): Promise<void> {
 
         // Corrente de fallback (OPE-181): o modelo do turno (o da sessão ou o padrão) e, atrás dele, os fallbacks do modelo padrão.
         let promptId: string | null = null
-        /** Abertura com mensagens que esperavam: o id do prompt fica nelas, para saber depois se ele chegou. */
+        const accept = () => {
+            accepted = true
+            void confirmReservedSteers(sessionId, args.assistantId.toString())
+        }
+        /** Abertura com mensagens que esperavam: o prompt leva um id, gravado nas que vão nele, para saber depois se chegou. */
         const nextPromptId = async (): Promise<string | undefined> => {
-            if (accepted || !resent.length) return undefined
+            if (accepted || !reserved) return undefined
             // O envio anterior terminou sem resposta: se ele chegou, repetir o texto com outro modelo duplicaria as mensagens.
             if (promptId && (await reclaimInboxItem(client, ocSessionId, promptId)) !== "reclaimed") {
                 throw new DomainError(502, "Não foi possível confirmar se o OpenCode recebeu as mensagens que esperavam resposta", "OPENCODE_UNAVAILABLE")
@@ -602,6 +616,14 @@ async function executeTurn(args: TurnArgs): Promise<void> {
             abandon = () => client.session.interrupt({ sessionID: ocSessionId }, { signal: AbortSignal.timeout(BACKGROUND_REQUEST_TIMEOUT_MS) })
             await setSteersInbox(resent, promptId)
             return promptId
+        }
+        /** A execução terminou sem a confirmação do envio: o id do prompt diz se ela era a deste turno. */
+        const settleUnacknowledged = async (succeeded: boolean) => {
+            if (accepted || !promptId) return
+            const state = await reclaimInboxItem(client, ocSessionId, promptId)
+            if (state === "delivered") accept()
+            // Resposta completa e OpenCode sem responder à conferência: o agendador confere depois, sem abrir outro turno.
+            else if (state === "unknown" && succeeded) answered = true
         }
         const result = await runWithFallback(
             { agent: null, model, variant, fallbacks: settings.main.fallbacks ?? [] },
@@ -640,8 +662,9 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                                 totalTokens: (usage.totalTokens ?? 0) + tokens.input + tokens.output + tokens.reasoning,
                             }
                         },
-                        // Portal: a preparação (anexos, sessão, modelo) leva tempo; o acesso vale no instante do envio.
-                        ...(reserved && !accepted
+                        // Portal: a preparação e a troca de modelo levam tempo; o acesso vale no instante de cada envio (o
+                        // fallback repete o texto das mensagens).
+                        ...(reserved
                             ? {
                                   beforePrompt: async () => {
                                       const problem = await accessProblem()
@@ -652,13 +675,13 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                               }
                             : {}),
                         onAccepted: () => {
-                            accepted = true
-                            void confirmReservedSteers(sessionId, args.assistantId.toString())
+                            accept()
                             steer.open()
                         },
                         onInboxDelivered: steer.delivered,
                     },
                 )
+                if (outcome.unacknowledged) await settleUnacknowledged(outcome.outcome === "succeeded")
                 // Na troca de modelo, as não entregues esperam a execução voltar.
                 await steer.close()
                 return outcome
@@ -678,6 +701,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         )
         status = result.outcome === "succeeded" ? "complete" : result.outcome === "interrupted" ? "interrupted" : "error"
         error = result.outcome === "succeeded" ? null : (result.message ?? (status === "interrupted" ? INTERRUPTED : "O agente terminou com erro"))
+        permanent = result.refused === true
         if (status === "interrupted" && controller.signal.aborted && controller.signal.reason instanceof Error) error = controller.signal.reason.message
     } catch (failure) {
         if (controller.signal.aborted) {
@@ -686,6 +710,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         } else {
             status = "error"
             error = failure instanceof Error ? failure.message : String(failure)
+            permanent = isPermanentOpeningError(failure)
             log.warn({ sessionId, model, err: error }, "[maddox] falha no turno")
         }
     } finally {
@@ -695,7 +720,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
         await steering?.close().catch((closeError: unknown) => log.warn({ err: closeError, sessionId }, "[maddox] falha ao recolher as mensagens não entregues"))
     }
 
-    await finishTurn(args, { startedAt, status, error, usage, model, variant, toolNames, opening: { accepted, stopped: status === "interrupted" && error === INTERRUPTED, denied } })
+    await finishTurn(args, { startedAt, status, error, usage, model, variant, toolNames, opening: { accepted, stopped: status === "interrupted" && error === INTERRUPTED, denied, permanent, answered } })
 }
 
 interface TurnOutcome {

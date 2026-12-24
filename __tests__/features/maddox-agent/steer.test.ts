@@ -5,7 +5,7 @@ import type { TurnHooks, TurnRequest } from '@/lib/ai/opencode-run'
 
 /** OPE-280: mensagem enviada com o Agente Maddox trabalhando, pela caixa de entrada (steer) do OpenCode. */
 
-type Outcome = { outcome: 'succeeded' | 'failed' | 'interrupted'; message?: string; failure?: 'model'; limited?: boolean }
+type Outcome = { outcome: 'succeeded' | 'failed' | 'interrupted'; message?: string; failure?: 'model'; limited?: boolean; refused?: boolean; unacknowledged?: boolean }
 type Scenario = (hooks: TurnHooks, request: TurnRequest) => Promise<Outcome>
 interface InboxCall {
   text: string
@@ -158,7 +158,7 @@ import { interruptMaddoxSession, sendMaddoxMessage } from '@/features/maddox-age
 import { decideMaddoxPermission } from '@/features/maddox-agent/server/requests'
 import { MADDOX_OWNER_SCOPE } from '@/features/maddox-agent/server/sessions'
 import { isTurnActive } from '@/features/opex-agent/server/hub'
-import { recoverPendingSteers } from '@/features/opex-agent/server/steer'
+import { recoverPendingSteers, STEER_RETRY_MAX_MS } from '@/features/opex-agent/server/steer'
 import { DomainError } from '@/lib/api/route'
 
 type Model = ReturnType<typeof opexModel>
@@ -167,13 +167,15 @@ const messages = () => store.messages as Model
 const steered = () => mocks.steered as InboxCall[]
 const requests = () => mocks.requests as TurnRequest[]
 const send = (sessionId: string, text: string, extra: { fileIds?: string[] } = {}) => sendMaddoxMessage(sessionId, { text, ...extra }, 'local', MADDOX_OWNER_SCOPE)
-const steerOf = (id: string) => messages().docs.find((doc) => String(doc._id) === id)?.steer as { state: string; inboxId?: string | null; absorbedBy?: string | null; attempts?: number } | undefined
+const steerOf = (id: string) => messages().docs.find((doc) => String(doc._id) === id)?.steer as { state: string; inboxId?: string | null; absorbedBy?: string | null; attempts?: number; answered?: boolean } | undefined
 const replies = () => messages().docs.filter((doc) => doc.role === 'assistant')
 const idle = (sessionId: string, count = 1) =>
   vi.waitFor(() => {
     expect(replies()).toHaveLength(count)
     expect(isTurnActive(sessionId)).toBe(false)
   }, 10_000)
+/** Tick depois do intervalo entre as tentativas. */
+const later = () => new Date(Date.now() + STEER_RETRY_MAX_MS)
 /** O OpenCode entrega ao modelo o que está na caixa de entrada. */
 const deliverAll = async (hooks: TurnHooks) => {
   for (const id of [...mocks.inbox]) {
@@ -400,7 +402,7 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', inboxId: 'msg_velha' })
 
     mocks.offline = false
-    expect(await recoverPendingSteers()).toBe(1)
+    expect(await recoverPendingSteers(later())).toBe(1)
     await idle(sessionId, 2)
     expect(requests()).toHaveLength(1)
     expect(requests()[0]!.text).toContain(expected)
@@ -462,7 +464,9 @@ describe('mensagem não entregue até o fim da execução', () => {
     await idle(sessionId)
     expect(replies()[0]!.status).toBe('error')
     expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', absorbedBy: null, attempts: 1 })
-    expect(await recoverPendingSteers()).toBe(1)
+    // Só depois do intervalo.
+    expect(await recoverPendingSteers()).toBe(0)
+    expect(await recoverPendingSteers(later())).toBe(1)
     await idle(sessionId, 2)
     expect(requests().map((item) => item.text)).toEqual(['esperava', 'esperava'])
     expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
@@ -486,10 +490,82 @@ describe('mensagem não entregue até o fim da execução', () => {
     expect(requests()).toHaveLength(1)
     expect(mocks.interrupt).toHaveBeenCalledWith({ sessionID: 'ses_oc' }, expect.anything())
     expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', inboxId: requests()[0]!.messageId })
-    expect(await recoverPendingSteers()).toBe(1)
+    expect(await recoverPendingSteers(later())).toBe(1)
     await idle(sessionId, 2)
     expect(requests()[1]!.text).toContain('Responda às mensagens acima')
     expect(requests()[1]!.text).not.toContain('esperava')
+  })
+
+  it('a resposta terminou antes de o envio falhar: a conferência confirma a mensagem e nenhum outro turno abre', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    mocks.scenario = (async (hooks, request) => {
+      mocks.sessionMessages.add(request.messageId!)
+      hooks.publish?.({ type: 'text', text: 'Respondido.' })
+      return { outcome: 'succeeded', unacknowledged: true }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(replies()[0]).toMatchObject({ status: 'complete', text: 'Respondido.' })
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+    expect(await recoverPendingSteers(later())).toBe(0)
+    expect(requests()).toHaveLength(1)
+  })
+
+  it('a resposta terminou e o OpenCode caiu antes da conferência: o tick confere depois, sem responder de novo', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    mocks.scenario = (async (_hooks, request) => {
+      mocks.sessionMessages.add(request.messageId!)
+      mocks.offline = true
+      return { outcome: 'succeeded', unacknowledged: true }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending', answered: true })
+    expect(await recoverPendingSteers(later())).toBe(0)
+    mocks.offline = false
+    expect(await recoverPendingSteers(later())).toBe(0)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+    expect(requests()).toHaveLength(1)
+    expect(replies()).toHaveLength(1)
+  })
+
+  it('a execução que terminou era outra: a mensagem não chegou e é respondida no turno seguinte', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    let run = 0
+    mocks.scenario = (async (hooks) => {
+      if (run++ === 0) return { outcome: 'succeeded', unacknowledged: true }
+      hooks.onAccepted?.()
+      return { outcome: 'succeeded' }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'pending' })
+    expect(await recoverPendingSteers(later())).toBe(1)
+    await idle(sessionId, 2)
+    expect(requests()[1]!.text).toBe('esperava')
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
+  })
+
+  it.each([
+    ['falha passageira: segue tentando e é respondida quando o OpenCode volta', false],
+    ['recusa definitiva: para no terceiro turno', true],
+  ])('três turnos sem o OpenCode aceitar — %s', async (_, refused) => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const doc = await stuck(sessionId)
+    mocks.scenario = (async () => ({ outcome: 'failed', message: 'não enviou', refused })) satisfies Scenario
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      expect(await recoverPendingSteers(later())).toBe(1)
+      await idle(sessionId, attempt)
+    }
+    expect(steerOf(String(doc._id))).toMatchObject({ state: refused ? 'failed' : 'pending', attempts: 3 })
+    mocks.scenario = (async (hooks) => (hooks.onAccepted?.(), { outcome: 'succeeded' })) satisfies Scenario
+    expect(await recoverPendingSteers(later())).toBe(refused ? 0 : 1)
+    if (refused) return
+    await idle(sessionId, 4)
+    expect(steerOf(String(doc._id))).toMatchObject({ state: 'turn' })
   })
 
   it('o envio de abertura foi recusado: o modelo de fallback recebe texto e um id novo', async () => {
@@ -565,6 +641,24 @@ describe('mensagem não entregue até o fim da execução', () => {
     await idle(sessionId)
     expect(requests()).toHaveLength(0)
     expect(steerOf(String(doc._id))).toMatchObject({ state: 'failed', error: 'sem acesso' })
+  })
+
+  it('portal: acesso revogado depois do primeiro prompt, o modelo de fallback não recebe a mensagem', async () => {
+    const { Types } = await import('mongoose')
+    const clientId = new Types.ObjectId()
+    const actor = { userId: 'user-1', isAdmin: false, displayName: 'Ana', client: { _id: clientId, name: 'ACME', slug: 'acme' }, user: { _id: 'user-1', name: 'Ana' } }
+    mocks.clientActorFor.mockResolvedValue(actor)
+    const sessionId = await newSession({ clientId, userId: 'user-1', nextSeq: 2 })
+    await stuck(sessionId)
+    mocks.scenario = (async (hooks) => {
+      hooks.onAccepted?.()
+      mocks.assertClientEnabled.mockRejectedValue(new DomainError(403, 'sem acesso', 'NO_ACCESS'))
+      return { outcome: 'failed', message: 'modelo caiu', failure: 'model' }
+    }) satisfies Scenario
+    expect(await recoverPendingSteers()).toBe(1)
+    await idle(sessionId)
+    expect(requests()).toHaveLength(1)
+    expect(replies()[0]).toMatchObject({ status: 'error', error: 'sem acesso' })
   })
 
   it('servidor reiniciado: o tick tira a mensagem da caixa antes de reenviá-la', async () => {

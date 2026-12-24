@@ -82,6 +82,10 @@ export interface IOpexMessageSteer {
     absorbedBy?: string | null
     /** Turnos que abriram com esta mensagem e falharam antes de o modelo a receber. */
     attempts?: number
+    /** Antes disso o agendador não tenta de novo (o intervalo cresce a cada falha). */
+    retryAt?: Date | null
+    /** Agente Maddox: a resposta já está gravada, mas faltou conferir no OpenCode se ela era desta mensagem. */
+    answered?: boolean
     /** Instância que aceitou a mensagem: o agendador do app não retoma as de uma prévia. */
     origin: "app" | "preview"
     /** Motivo de o turno seguinte não ter começado (`failed`). */

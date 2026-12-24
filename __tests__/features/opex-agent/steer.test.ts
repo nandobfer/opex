@@ -103,7 +103,7 @@ vi.mock('@/features/opex-agent/server/client-tools/registry', () => ({ enabledCl
 import { interruptSession, queueFollowUp, sendMessage } from '@/features/opex-agent/server/runner'
 import { isTurnActive } from '@/features/opex-agent/server/hub'
 import { getSessionDetail } from '@/features/opex-agent/server/sessions'
-import { recoverPendingSteers } from '@/features/opex-agent/server/steer'
+import { recoverPendingSteers, STEER_RETRY_MAX_MS, steerRetryDelay } from '@/features/opex-agent/server/steer'
 import { DomainError } from '@/lib/api/route'
 import type { OpexMessageDto } from '@/features/opex-agent/types'
 
@@ -467,20 +467,56 @@ describe('mensagens que ficaram sem turno', () => {
     expect(stateOf(String(waiting._id))).toBe('turn')
   })
 
-  it('o modelo falha antes de responder ao turno que abriu com ela: volta a esperar, com limite de tentativas', async () => {
+  it('provedor intermitente: depois da terceira falha ela ainda espera, e é respondida sozinha quando ele volta', async () => {
+    const sessionId = await newSession({ nextSeq: 2 })
+    const waiting = await pendingDoc(sessionId, 1, 'esperando')
+    const steer = () => messages().docs.find((doc) => String(doc._id) === String(waiting._id))!.steer as { state: string; attempts: number; retryAt: Date }
+    script([], () => {
+      throw new Error('provedor fora do ar')
+    })
+    let now = new Date()
+    const waits: number[] = []
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      expect(await recoverPendingSteers(now)).toBe(1)
+      const failedAt = Date.now()
+      await turnsDone(sessionId, attempt)
+      expect(steer()).toMatchObject({ state: 'pending', attempts: attempt, absorbedBy: null })
+      waits.push(Math.round((steer().retryAt.getTime() - failedAt) / 1000))
+      // Antes da hora marcada o agendador não insiste.
+      expect(await recoverPendingSteers(new Date(steer().retryAt.getTime() - 1))).toBe(0)
+      now = steer().retryAt
+    }
+    expect(waits.every((wait, index) => index === 0 || wait > waits[index - 1]!)).toBe(true)
+
+    // O provedor voltou: nenhuma mensagem nova é necessária.
+    const prompts = script([{ text: 'ok' }])
+    expect(await recoverPendingSteers(now)).toBe(1)
+    await turnsDone(sessionId, 5)
+    expect(seen(prompts[0]!).filter((item) => item.includes('esperando'))).toHaveLength(1)
+    expect(steer().state).toBe('turn')
+    expect(await recoverPendingSteers(new Date(Date.now() + STEER_RETRY_MAX_MS))).toBe(0)
+  })
+
+  it('o intervalo entre as tentativas tem teto', () => {
+    expect(steerRetryDelay(1)).toBeLessThan(steerRetryDelay(2))
+    expect(steerRetryDelay(50)).toBe(STEER_RETRY_MAX_MS)
+  })
+
+  it('o provedor recusa o pedido (credencial): para depois de três turnos, com o motivo na mensagem', async () => {
     const sessionId = await newSession({ nextSeq: 2 })
     const waiting = await pendingDoc(sessionId, 1, 'esperando')
     const steer = () => messages().docs.find((doc) => String(doc._id) === String(waiting._id))!.steer
     const prompts = script([], () => {
-      throw new Error('provedor fora do ar')
+      throw Object.assign(new Error('chave inválida'), { statusCode: 401 })
     })
+    const later = () => new Date(Date.now() + STEER_RETRY_MAX_MS)
     for (let attempt = 1; attempt <= 3; attempt++) {
-      expect(await recoverPendingSteers()).toBe(1)
+      expect(await recoverPendingSteers(later())).toBe(1)
       await turnsDone(sessionId, attempt)
-      expect(steer()).toMatchObject(attempt < 3 ? { state: 'pending', attempts: attempt, absorbedBy: null } : { state: 'failed', error: expect.stringContaining('provedor fora do ar') })
+      expect(steer()).toMatchObject(attempt < 3 ? { state: 'pending', attempts: attempt, absorbedBy: null } : { state: 'failed', error: expect.stringContaining('chave inválida') })
     }
     expect(replies().map((doc) => doc.status)).toEqual(['error', 'error', 'error'])
-    expect(await recoverPendingSteers()).toBe(0)
+    expect(await recoverPendingSteers(later())).toBe(0)
     const calls = prompts.length
 
     // A próxima mensagem da pessoa leva junto a que ficou sem resposta.
