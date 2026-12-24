@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** Página do grafo: seleção, painel, menu, foco, teclado, edição e lista do celular. */
 
-type FlowProps = { nodes: { id: string; data: unknown; position: { x: number; y: number } }[]; edges: { id: string; source: string; target: string }[]; onConnect: (connection: { source: string; target: string }) => void; onInit: () => void }
+type FlowProps = { nodes: { id: string; data: unknown; position: { x: number; y: number } }[]; edges: { id: string; source: string; target: string }[]; onConnect: (connection: { source: string; target: string }) => void; onInit: () => void; nodesDraggable?: boolean }
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
@@ -150,15 +150,17 @@ describe('canvas', () => {
     expect(mocks.fitView.mock.calls).toHaveLength(camera)
   })
 
-  it('arrastar guarda a posição só no navegador', () => {
+  it('cartões não são arrastáveis e a posição guardada por versões antigas é ignorada', () => {
     const graph = smallGraph()
+    const { unmount } = mount(<EpicGraphScreen graph={graph} />)
+    expect(flow().nodesDraggable).toBe(false)
+    const automatic = flow().nodes.find((node) => node.id === C)!.position
+    unmount()
+    window.localStorage.setItem(epicGraphViewKey(graph.epic.id), JSON.stringify({ positions: { [C]: { x: 999, y: 999 } }, minimap: false }))
     mount(<EpicGraphScreen graph={graph} />)
-    const from = flow().nodes.find((node) => node.id === C)!.position
-    fireEvent.click(screen.getByTestId(`rf-drag-${C}`))
-    const saved = JSON.parse(window.localStorage.getItem(epicGraphViewKey(graph.epic.id))!)
-    expect(saved.positions[C]).toEqual({ x: from.x + 40, y: from.y + 10 })
-    expect(window.localStorage.getItem(epicGraphDraftKey(graph.epic.id))).toBeNull()
-    expect(mocks.put).not.toHaveBeenCalled()
+    expect(flow().nodes.find((node) => node.id === C)!.position).toEqual(automatic)
+    expect(screen.getByRole('button', { name: 'Mostrar minimapa' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Restaurar layout' })).toBeNull()
   })
 
   it('setas andam pelas dependências e o Shift+F10 abre o menu do cartão', () => {
@@ -394,22 +396,6 @@ describe('edição da estrutura', () => {
     fireEvent.click(panel.getByRole('button', { name: 'Remover a ligação com B' }))
     expect(drawn(A, B)).toBe(false)
     expect(drawn(A, X)).toBe(true)
-  })
-
-  it('rascunho só de posições é guardado no navegador, sem chamar o servidor', () => {
-    const graph = smallGraph()
-    mount(<EpicGraphScreen graph={graph} />)
-    edit()
-    const from = flow().nodes.find((node) => node.id === C)!.position
-    fireEvent.click(screen.getByTestId(`rf-drag-${C}`))
-    fireEvent.click(screen.getByRole('button', { name: 'Desfazer' }))
-    expect(screen.queryByRole('button', { name: 'Guardar posições' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Refazer' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar posições' }))
-    expect(screen.queryByRole('region', { name: 'Edição da estrutura' })).toBeNull()
-    expect(flow().nodes.find((node) => node.id === C)!.position).toEqual({ x: from.x + 40, y: from.y + 10 })
-    expect(JSON.parse(window.localStorage.getItem(epicGraphViewKey(graph.epic.id))!).positions[C]).toEqual({ x: from.x + 40, y: from.y + 10 })
-    expect(mocks.put).not.toHaveBeenCalled()
   })
 
   it('ao salvar, a URL troca a tarefa provisória pelo código e mantém a aba', async () => {

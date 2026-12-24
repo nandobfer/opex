@@ -6,7 +6,7 @@ import type { EpicDivergenceDto, EpicSummaryDto, TaskRefDto } from "../types"
 
 /**
  * Contrato do grafo de épicos (OPE-273). Módulo PURO (cliente e servidor). O estado de desenvolvimento fica no nó; a
- * posição é guardada à parte (`view-state.ts`) e nunca vira dependência.
+ * posição vem sempre do layout automático (`layout.ts`).
  */
 
 export const EPIC_NODE_KINDS = ["epic", "delivery", "external"] as const

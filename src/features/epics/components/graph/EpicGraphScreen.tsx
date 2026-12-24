@@ -78,14 +78,10 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const listing = isMobile && mobileView === "list"
 
     const { value: savedView, setValue: setView } = usePersistentState<EpicGraphView>(epicGraphViewKey(epic.id), epicGraphViewSchema, DEFAULT_GRAPH_VIEW)
-    const keepPositions = useCallback((positions: Record<string, Point>) => setView((current) => ({ ...current, positions: { ...current.positions, ...positions } })), [setView])
-
-    const draft = useEpicStructureDraft(graph, keepPositions)
+    const draft = useEpicStructureDraft(graph)
     const drafting = !readOnly && draft.phase !== "off"
     const shown = useMemo(() => (drafting && draft.result ? { epic, nodes: draft.result.nodes, edges: draft.result.edges } : graph), [drafting, draft.result, epic, graph])
     const { nodes, edges } = shown
-    const draftPositions = drafting ? draft.result?.positions : undefined
-    const positions = useMemo(() => ({ ...savedView.positions, ...draftPositions }), [savedView.positions, draftPositions])
     const { selected, tab, select, setTab } = useGraphSelection(nodes)
     const [initialKey] = useState(() => selected?.key ?? null)
     // O link para uma entrega recolhida abre com o grupo aberto, sem mudar a preferência guardada.
@@ -99,7 +95,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
         [setView],
     )
     const [buildScene] = useState(createSceneBuilder)
-    const scene = useMemo(() => buildScene({ nodes, edges, epic, rootKey, collapseDone: view.collapseDone && !drafting, positions }), [buildScene, nodes, edges, epic, rootKey, view.collapseDone, drafting, positions])
+    const scene = useMemo(() => buildScene({ nodes, edges, epic, rootKey, collapseDone: view.collapseDone && !drafting }), [buildScene, nodes, edges, epic, rootKey, view.collapseDone, drafting])
     const collapsible = useMemo(() => collapsibleKeys(nodes, edges).size, [nodes, edges])
     const running = useMemo(() => runningKeys(nodes), [nodes])
     const size = { nodes: scene.nodes.length, edges: scene.edges.length }
@@ -206,7 +202,6 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
         const [source, target] = [sourceKey, targetKey].map((key) => nodes.find((node) => node.key === key))
         if (source && target) setDialog({ type: "connect", source, target })
     }
-    const move = (key: string, position: Point) => (draft.editing && !readOnly ? push({ type: "move", key, position }) : keepPositions({ [key]: position }))
 
     const menuNode = menu && nodes.find((node) => node.key === menu.key)
     const Panel = isMobile ? EpicGraphDrawer : EpicGraphPanel
@@ -229,11 +224,9 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                 fullscreen={fullscreenSupported(frame) ? fullscreen.active : null}
                                 editing={drafting}
                                 editBlock={readOnly ? false : context.epicActive ? null : "Reabra o épico para editar a estrutura"}
-                                hasManualPositions={Object.keys(view.positions).length > 0}
                                 onPick={goTo}
                                 onFit={camera.showAll}
                                 onRunning={() => show(running)}
-                                onRestore={() => onView({ positions: {} })}
                                 onMaximize={() => setMaximized((value) => !value)}
                                 onFullscreen={fullscreen.toggle}
                                 onEdit={draft.start}
@@ -247,7 +240,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                 {listing ? (
                                     <EpicGraphList nodes={scene.nodes} layout={scene.layout} onSelect={selectKey} />
                                 ) : (
-                                    <EpicGraphCanvas epicId={epic.id} items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} initialKey={initialKey} onReady={() => (camera.onCanvasReady(), onReady?.(size))} onSelect={selectKey} onMove={move} onConnect={connect} canConnect={(source, target) => source !== target} />
+                                    <EpicGraphCanvas epicId={epic.id} items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} initialKey={initialKey} onReady={() => (camera.onCanvasReady(), onReady?.(size))} onSelect={selectKey} onConnect={connect} canConnect={(source, target) => source !== target} />
                                 )}
                                 {empty && !listing && (
                                     <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 px-4 text-center">

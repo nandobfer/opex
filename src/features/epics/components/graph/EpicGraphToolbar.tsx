@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { CheckCheck, Expand, Focus, GitBranch, Info, Map as MapIcon, Maximize2, Minimize2, Pencil, Play, RotateCcw, Search, Shrink } from "lucide-react"
+import { CheckCheck, Expand, Focus, GitBranch, Info, Map as MapIcon, Maximize2, Minimize2, Pencil, Play, Search, Shrink } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { SearchPicker } from "@/components/ui/search-picker"
@@ -72,11 +72,9 @@ interface EpicGraphToolbarProps {
     editing: boolean
     /** Motivo de não editar; `null` = pode; `false` = sem edição nesta tela. */
     editBlock: string | null | false
-    hasManualPositions: boolean
     onPick: (node: GraphNodeDto) => void
     onFit: () => void
     onRunning: () => void
-    onRestore: () => void
     onMaximize: () => void
     onFullscreen: () => void
     onEdit: () => void
@@ -85,7 +83,7 @@ interface EpicGraphToolbarProps {
 const SEARCH_KEYS = ["label", "title"]
 
 /** Controles do canvas. Quebra em linhas quando o quadro é estreito. */
-export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, maximized, fullscreen, editing, editBlock, hasManualPositions, onPick, onFit, onRunning, onRestore, onMaximize, onFullscreen, onEdit }: EpicGraphToolbarProps) {
+export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, maximized, fullscreen, editing, editBlock, onPick, onFit, onRunning, onMaximize, onFullscreen, onEdit }: EpicGraphToolbarProps) {
     return (
         <div role="toolbar" aria-label="Controles do grafo" className="flex flex-wrap items-center gap-1 border-b bg-card px-2 py-1.5">
             <SearchPicker
@@ -125,9 +123,6 @@ export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, ma
             </GraphTool>
             <GraphTool label={view.minimap ? "Ocultar minimapa" : "Mostrar minimapa"} pressed={view.minimap} onClick={() => onView({ minimap: !view.minimap })} className="hidden md:inline-flex">
                 <MapIcon className="h-4 w-4" aria-hidden />
-            </GraphTool>
-            <GraphTool label="Restaurar layout" disabled={!hasManualPositions} onClick={onRestore}>
-                <RotateCcw className="h-4 w-4" aria-hidden />
             </GraphTool>
             <GraphTool label="Ajustar à visão" onClick={onFit}>
                 <Focus className="h-4 w-4" aria-hidden />

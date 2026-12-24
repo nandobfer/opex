@@ -88,15 +88,9 @@ export function EpicEditBar({ draft, onCreate, onLink, onDiscard, onReview }: Ep
                     <Button type="button" variant="ghost" size="sm" className="h-8" onClick={onDiscard}>
                         {draft.count ? "Descartar" : "Sair da edição"}
                     </Button>
-                    {draft.onlyPositions ? (
-                        <Button type="button" size="sm" className="h-8" title="As posições ficam só neste navegador" onClick={draft.keepPositions}>
-                            Guardar posições
-                        </Button>
-                    ) : (
-                        <Button type="button" size="sm" className="h-8" disabled={!draft.canSave || stale} title={stale ? "Confira a versão atual antes de salvar" : undefined} onClick={onReview}>
-                            Revisar e salvar
-                        </Button>
-                    )}
+                    <Button type="button" size="sm" className="h-8" disabled={!draft.canSave || stale} title={stale ? "Confira a versão atual antes de salvar" : undefined} onClick={onReview}>
+                        Revisar e salvar
+                    </Button>
                 </div>
             ) : phase === "saving" ? (
                 <p role="status" className="flex h-8 items-center gap-2 text-sm">

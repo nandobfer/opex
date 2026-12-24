@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeOperations, applyDraft, connectionProblem, connectOperation, draftImpact, draftNodeKey, graphDraftSchema, hasStructuralChange, pushOperation, rebaseDraft, redo, savedPositions, startDraft, toSaveInput, undo, type DraftOperation } from '@/features/epics/graph/draft'
+import { activeOperations, applyDraft, connectionProblem, connectOperation, draftImpact, draftNodeKey, graphDraftSchema, hasStructuralChange, pushOperation, rebaseDraft, redo, startDraft, toSaveInput, undo, type DraftOperation } from '@/features/epics/graph/draft'
 import { projectEdges } from '@/features/epics/graph/project'
 import { dependencyEdges } from '@/features/epics/graph/relations'
 import { sampleGraph, sampleLink, sampleNode, sampleWorkbench } from '@/features/epics/graph/sample'
@@ -58,8 +58,14 @@ describe('desfazer e refazer', () => {
   })
 
   it('o rascunho sobrevive ao recarregar', () => {
-    const draft = pushOperation(startDraft('r1'), { type: 'move', key: key(A), position: { x: 10, y: 20 } })
+    const draft = pushOperation(startDraft('r1'), first)
     expect(graphDraftSchema.parse(JSON.parse(JSON.stringify(draft)))).toEqual(draft)
+  })
+
+  it('rascunho antigo perde só os arrastes e mantém as outras mudanças e o desfazer', () => {
+    const move = { type: 'move', key: key(A), position: { x: 10, y: 20 } }
+    const old = { revision: 'r1', operations: [move, first, move, second], cursor: 3, operationKey: null }
+    expect(graphDraftSchema.parse(old)).toEqual({ revision: 'r1', operations: [first, second], cursor: 1, operationKey: null })
   })
 })
 
@@ -171,19 +177,6 @@ describe('aplicação do rascunho', () => {
     // A ligação que já entrou não vira aviso de operação descartada.
     const graph = graphOf({}, [sampleLink(key(A), key(B)), sampleLink(key(A), key(C))])
     expect(applyDraft(graph, [connectOperation(key(A), key(C))]).skipped).toEqual([])
-  })
-
-  it('mover é só posição: não vai para o servidor', () => {
-    const graph = graphOf()
-    const operations: DraftOperation[] = [{ type: 'move', key: key(A), position: { x: 5, y: 6 } }]
-    const draft = applyDraft(graph, operations)
-    expect(draft.positions).toEqual({ [key(A)]: { x: 5, y: 6 } })
-    expect(hasStructuralChange(draftImpact(graph, draft, operations))).toBe(false)
-    expect(JSON.stringify(toSaveInput(graph, draft, operations, REVISION, KEY))).not.toContain('"x"')
-  })
-
-  it('a posição da tarefa criada passa para o id real', () => {
-    expect(savedPositions({ [draftNodeKey('n1')]: { x: 1, y: 2 }, [draftNodeKey('n2')]: { x: 3, y: 4 }, [key(A)]: { x: 5, y: 6 } }, [{ key: 'child:n1', taskId: C }, { key: 'child:n2', taskId: null }])).toEqual({ [key(C)]: { x: 1, y: 2 }, [key(A)]: { x: 5, y: 6 } })
   })
 })
 

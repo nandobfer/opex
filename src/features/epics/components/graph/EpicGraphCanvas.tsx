@@ -8,7 +8,7 @@ import { readPersistentState, writePersistentState } from "@/hooks/usePersistent
 import { cn } from "@/lib/utils"
 import { nodeStateOf } from "../../graph/delivery-state"
 import { walk, type WalkDirection } from "../../graph/focus"
-import type { GraphLayout, Point } from "../../graph/layout"
+import type { GraphLayout } from "../../graph/layout"
 import type { GraphEdgeDto, GraphNodeDto } from "../../graph/types"
 import { cameraShows, epicGraphCameraKey, epicGraphCameraSchema, FIT_PADDING, fitZoom, LEGIBLE_ZOOM, workFront, zoomLevelOf } from "../../graph/view-state"
 import { useFlowNodes } from "../../hooks/useFlowNodes"
@@ -37,12 +37,11 @@ interface EpicGraphCanvasProps {
     initialKey: string | null
     onReady: () => void
     onSelect: (key: string | null) => void
-    onMove: (key: string, position: Point) => void
     onConnect: (source: string, target: string) => void
     canConnect: (source: string, target: string) => boolean
 }
 
-export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, initialKey, onReady, onSelect, onMove, onConnect, canConnect }: EpicGraphCanvasProps) {
+export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, initialKey, onReady, onSelect, onConnect, canConnect }: EpicGraphCanvasProps) {
     const { store, reducedMotion, openMenu } = useGraphUi()
     const flow = useReactFlow()
     const frame = useRef<HTMLDivElement>(null)
@@ -116,12 +115,11 @@ export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, 
                     event.preventDefault()
                     openMenu(node.id, { x: event.clientX, y: event.clientY })
                 }}
-                onNodeDragStop={(_event, node) => onMove(node.id, node.position)}
                 onPaneClick={() => onSelect(null)}
                 onConnect={(connection: Connection) => onConnect(connection.source, connection.target)}
                 isValidConnection={isValidConnection}
                 connectionMode={ConnectionMode.Strict}
-                nodeDragThreshold={4}
+                nodesDraggable={false}
                 minZoom={0.08}
                 maxZoom={1.75}
                 nodesFocusable={false}

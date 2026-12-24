@@ -13,13 +13,13 @@ export function reconcileNodes<N extends Node>(current: readonly N[], target: re
         const own = known.get(node.id)
         if (!own) return node
         if (own.data === node.data && own.type === node.type) return own
-        return { ...node, position: own.position, measured: own.measured, dragging: own.dragging }
+        return { ...node, position: own.position, measured: own.measured }
     })
 }
 
 /**
- * Nós controlados do canvas. Mudança de layout desliza só os cartões que saem do lugar; o que está sendo arrastado não é
- * tocado, e um evento que não muda posição não anima nada.
+ * Nós controlados do canvas. Mudança de layout desliza só os cartões que saem do lugar; um evento que não muda posição não
+ * anima nada.
  */
 export function useFlowNodes<N extends Node>(target: N[], animated: boolean) {
     const [nodes, setNodes, onNodesChange] = useNodesState<N>(target)
@@ -35,14 +35,14 @@ export function useFlowNodes<N extends Node>(target: N[], animated: boolean) {
         const moves = new Map(
             next.flatMap((node) => {
                 const to = goal.get(node.id)!
-                return node.dragging || (node.position.x === to.x && node.position.y === to.y) ? [] : [[node.id, { from: node.position, to }] as const]
+                return node.position.x === to.x && node.position.y === to.y ? [] : [[node.id, { from: node.position, to }] as const]
             }),
         )
         const apply = (progress: number) =>
             setNodes((list) =>
                 list.map((node) => {
                     const move = moves.get(node.id)
-                    if (!move || node.dragging) return node
+                    if (!move) return node
                     const position = progress >= 1 ? move.to : { x: move.from.x + (move.to.x - move.from.x) * progress, y: move.from.y + (move.to.y - move.from.y) * progress }
                     return { ...node, position }
                 }),

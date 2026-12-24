@@ -7,8 +7,7 @@ import { usePersistentState } from "@/hooks/usePersistentState"
 import { api, apiErrorCode, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import { EPIC_ERROR } from "../constants"
-import { activeOperations, applyDraft, createdKeys, draftImpact, epicGraphDraftKey, graphDraftSchema, hasStructuralChange, pushOperation, rebaseDraft, redo, savedPositions, startDraft, toSaveInput, undo, type DraftOperation, type GraphDraft } from "../graph/draft"
-import type { Point } from "../graph/layout"
+import { activeOperations, applyDraft, createdKeys, draftImpact, epicGraphDraftKey, graphDraftSchema, hasStructuralChange, pushOperation, rebaseDraft, redo, startDraft, toSaveInput, undo, type DraftOperation, type GraphDraft } from "../graph/draft"
 import type { EpicGraphDto } from "../graph/types"
 import type { SaveStructureInput } from "../schemas"
 import type { EpicOperationDto } from "../types"
@@ -30,7 +29,7 @@ const refused = (error: unknown) => {
 }
 
 /** Rascunho da edição estrutural: fica no navegador até salvar e é reaplicado sobre cada leitura nova do grafo. */
-export function useEpicStructureDraft(graph: EpicGraphDto, onSaved: (positions: Record<string, Point>) => void) {
+export function useEpicStructureDraft(graph: EpicGraphDto) {
     const queryClient = useQueryClient()
     const epicId = graph.epic.id
     const { value: draft, setValue: setDraft } = usePersistentState<GraphDraft | null>(epicGraphDraftKey(epicId), SCHEMA, null)
@@ -59,7 +58,6 @@ export function useEpicStructureDraft(graph: EpicGraphDto, onSaved: (positions: 
     useEffect(() => {
         if (data?.status !== "done" || finished.current === data.key) return
         finished.current = data.key
-        onSaved(savedPositions(result?.positions ?? {}, data.items))
         // O rascunho sai junto com a chegada do grafo novo, para a estrutura antiga não reaparecer no meio.
         const finish = () => {
             const nodes = new Map(queryClient.getQueryData<EpicGraphDto>(epicGraphKey(epicId))?.nodes.map((node) => [node.key, node]))
@@ -70,7 +68,7 @@ export function useEpicStructureDraft(graph: EpicGraphDto, onSaved: (positions: 
         }
         // Depois do aviso da consulta: o painel da tarefa nova só troca de nó quando o definitivo já está na tela.
         void queryClient.invalidateQueries({ queryKey: epicGraphKey(epicId) }).finally(() => setTimeout(finish))
-    }, [data, result, onSaved, queryClient, epicId, setDraft])
+    }, [data, queryClient, epicId, setDraft])
 
     const change = useCallback((run: (current: GraphDraft) => GraphDraft) => setDraft((current) => (current && !current.operationKey ? run(current) : current)), [setDraft])
     const revision = graph.structureRevision
@@ -107,14 +105,6 @@ export function useEpicStructureDraft(graph: EpicGraphDto, onSaved: (positions: 
         canUndo: phase === "editing" && operations.length > 0,
         canRedo: phase === "editing" && Boolean(draft && draft.cursor < draft.operations.length),
         canSave: phase === "editing" && Boolean(impact && hasStructuralChange(impact)),
-        /** Só posições mudaram: ficam no navegador, sem passar pelo servidor. */
-        onlyPositions: phase === "editing" && Boolean(impact && !hasStructuralChange(impact) && Object.keys(result?.positions ?? {}).length),
-        keepPositions: () => {
-            onSaved(result?.positions ?? {})
-            setError(null)
-            setDraft(null)
-            toast.success("Posições guardadas neste navegador")
-        },
         /** O épico mudou depois da última conferência do rascunho. */
         stale: phase === "editing" && draft?.revision !== revision,
         start,

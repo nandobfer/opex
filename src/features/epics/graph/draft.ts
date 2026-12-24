@@ -3,7 +3,6 @@ import { dependencyIssueMessage, validateLinkChange, type DependencyEdge, type L
 import { parseBlockerKey, taskKey } from "../keys"
 import type { SaveStructureInput } from "../schemas"
 import { hasActiveWorkbench, isFinished } from "./delivery-state"
-import type { Point } from "./layout"
 import { NODE_KINDS } from "./node-kinds"
 import { projectEdges, type DependencyLink } from "./project"
 import { dependencyEdges, isEditableLink } from "./relations"
@@ -11,10 +10,9 @@ import type { EpicGraphDto, GraphEdgeDto, GraphNodeDto } from "./types"
 
 /**
  * Rascunho da edição visual (módulo puro): uma lista de operações com desfazer/refazer, sempre reaplicada sobre o grafo
- * mais recente. Nada vai ao servidor antes de salvar; posição é preferência de tela e nunca vira dependência.
+ * mais recente. Nada vai ao servidor antes de salvar.
  */
 
-const pointSchema = z.object({ x: z.number().finite(), y: z.number().finite() })
 const linkSchema = { source: z.string().min(1), target: z.string().min(1) }
 
 export const draftOperationSchema = z.discriminatedUnion("type", [
@@ -25,14 +23,21 @@ export const draftOperationSchema = z.discriminatedUnion("type", [
     /** `after`: a tarefa nova nasce dependendo deste nó. */
     z.object({ type: z.literal("create"), id: z.string().regex(/^[\w-]{1,30}$/), title: z.string().min(1), projectId: z.string().nullable(), after: z.string().nullable() }),
     z.object({ type: z.literal("link"), taskId: z.string(), code: z.string(), title: z.string(), epicId: z.string().nullable(), after: z.string().nullable() }),
-    z.object({ type: z.literal("move"), key: z.string().min(1), position: pointSchema }),
 ])
 export type DraftOperation = z.infer<typeof draftOperationSchema>
 
 export const connectOperation = (source: string, target: string, outside: { code: string; title: string } | null = null): DraftOperation => ({ type: "connect", source, target, outside })
 export const disconnectOperation = ({ source, target, version }: Pick<GraphEdgeDto, "source" | "target" | "version">): DraftOperation => ({ type: "disconnect", source, target, version })
 
-export const graphDraftSchema = z.object({
+/** Rascunho antigo podia ter cartões arrastados (`move`): essas operações saem e as outras mudanças continuam. */
+function dropMoves(value: unknown): unknown {
+    const draft = value as { operations?: unknown; cursor?: unknown } | null
+    if (!draft || !Array.isArray(draft.operations) || typeof draft.cursor !== "number") return value
+    const keep = (operation: { type?: unknown } | null) => operation?.type !== "move"
+    return { ...draft, operations: draft.operations.filter(keep), cursor: draft.operations.slice(0, draft.cursor).filter(keep).length }
+}
+
+const draftSchema = z.object({
     /** Estrutura sobre a qual o rascunho foi revisado. */
     revision: z.string(),
     operations: z.array(draftOperationSchema),
@@ -41,7 +46,8 @@ export const graphDraftSchema = z.object({
     /** Chave de idempotência do envio; `null` = ainda não enviado. */
     operationKey: z.string().nullable(),
 })
-export type GraphDraft = z.infer<typeof graphDraftSchema>
+export const graphDraftSchema = z.preprocess(dropMoves, draftSchema)
+export type GraphDraft = z.infer<typeof draftSchema>
 
 export const epicGraphDraftKey = (epicId: string) => `opex:epicos:rascunho:${epicId}:v1`
 
@@ -61,7 +67,6 @@ type EditableGraph = Pick<EpicGraphDto, "epic" | "nodes" | "edges">
 export interface DraftResult {
     nodes: GraphNodeDto[]
     edges: GraphEdgeDto[]
-    positions: Record<string, Point>
     /** Operações que não valem mais sobre o grafo atual, com o motivo. */
     skipped: { operation: DraftOperation; reason: string }[]
 }
@@ -108,7 +113,6 @@ export function applyDraft(graph: EditableGraph, operations: readonly DraftOpera
     const nodes = new Map(graph.nodes.map((node) => [node.key, node]))
     const original = new Map(dependencyEdges(graph.edges).map((edge) => [linkId(edge.source, edge.target), edge]))
     const links = new Map<string, DependencyLink>(original)
-    const positions: Record<string, Point> = {}
     const skipped: DraftResult["skipped"] = []
     const rootKey = taskKey(graph.epic.id)
     const view = (): EditableGraph => ({ epic: graph.epic, nodes: [...nodes.values()], edges: [...links.values()].map((link) => ({ ...link, id: linkId(link.source, link.target), type: "code_dependency" })) })
@@ -124,9 +128,7 @@ export function applyDraft(graph: EditableGraph, operations: readonly DraftOpera
     const nextOrder = () => Math.max(-1, ...[...nodes.values()].filter((node) => node.kind === "delivery").map((node) => node.order)) + 1
 
     for (const operation of operations) {
-        if (operation.type === "move") {
-            if (nodes.has(operation.key)) positions[operation.key] = operation.position
-        } else if (operation.type === "connect") connect(operation, operation.source, operation.target)
+        if (operation.type === "connect") connect(operation, operation.source, operation.target)
         else if (operation.type === "disconnect") {
             const id = linkId(operation.source, operation.target)
             if (links.has(id) && !isEditableLink("code_dependency", nodes.get(operation.target))) skipped.push({ operation, reason: OUTSIDE_TARGET })
@@ -158,7 +160,7 @@ export function applyDraft(graph: EditableGraph, operations: readonly DraftOpera
         if (!changed) return node
         return { ...node, blockers: incoming.filter((link) => !link.satisfied).map((link) => ({ key: link.source, label: nodes.get(link.source)?.label ?? link.source, message: link.message ?? "" })) }
     })
-    return { nodes: withBlockers, edges: projectEdges(rootKey, withBlockers, [...links.values()]), positions, skipped }
+    return { nodes: withBlockers, edges: projectEdges(rootKey, withBlockers, [...links.values()]), skipped }
 }
 
 export interface DraftImpact {
@@ -196,7 +198,7 @@ export function draftImpact(graph: EditableGraph, draft: DraftResult, operations
     }
 }
 
-/** Há algo a gravar no servidor (só mover não conta). */
+/** Há algo a gravar no servidor. */
 export const hasStructuralChange = (impact: DraftImpact) => impact.created.length + impact.linked.length + impact.added.length + impact.removed.length > 0
 
 const childKeyOf = (key: string) => (isDraftNode(key) ? key.slice(DRAFT_PREFIX.length) : `t-${key.slice("task:".length)}`)
@@ -240,15 +242,6 @@ export function toSaveInput(graph: EditableGraph, draft: DraftResult, operations
 export const createdKeys = (items: readonly { key: string; taskId: string | null }[]): Map<string, string> =>
     new Map(items.flatMap((item) => (item.taskId && item.key.startsWith("child:") ? [[draftNodeKey(item.key.slice("child:".length)), taskKey(item.taskId)] as const] : [])))
 
-/** Posições escolhidas no rascunho, com o id real das tarefas recém-criadas. */
-export function savedPositions(positions: Readonly<Record<string, Point>>, items: readonly { key: string; taskId: string | null }[]): Record<string, Point> {
-    const created = createdKeys(items)
-    return Object.fromEntries(Object.entries(positions).flatMap(([key, position]) => {
-        const real = isDraftNode(key) ? created.get(key) : key
-        return real ? [[real, position]] : []
-    }))
-}
-
 /**
  * Volta à edição depois de um envio que parou no meio: o que já foi gravado sai do rascunho (repetir duplicaria a tarefa) e
  * as referências às tarefas criadas passam a usar o id real.
@@ -260,7 +253,6 @@ export function rebaseDraft(draft: GraphDraft, items: readonly { key: string; st
     const operations = activeOperations(draft).flatMap((operation): DraftOperation[] => {
         if (operation.type === "create") return saved.has(operation.id) ? [] : [{ ...operation, after: operation.after && real(operation.after) }]
         if (operation.type === "link") return savedKeys.has(taskKey(operation.taskId)) ? [] : [{ ...operation, after: operation.after && real(operation.after) }]
-        if (operation.type === "move") return [{ ...operation, key: real(operation.key) }]
         const [source, target] = [real(operation.source), real(operation.target)]
         // A tarefa gravada já nasceu com os pré-requisitos dela.
         return operation.type === "connect" && savedKeys.has(target) ? [] : [{ ...operation, source, target }]

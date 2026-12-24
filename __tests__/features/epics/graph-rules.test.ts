@@ -4,7 +4,7 @@ import { nodeActions, primaryAction } from '@/features/epics/graph/actions'
 import { COLLAPSED_KEY, collapseFinished, collapsibleKeys } from '@/features/epics/graph/collapse'
 import { deliveryStateOf, needsAttention } from '@/features/epics/graph/delivery-state'
 import { focusOf, walk } from '@/features/epics/graph/focus'
-import { BOX_MARGIN, layoutGraph, layoutSignature, placeManual, type NodeBox } from '@/features/epics/graph/layout'
+import { layoutGraph, layoutSignature, type NodeBox } from '@/features/epics/graph/layout'
 import { NODE_KINDS } from '@/features/epics/graph/node-kinds'
 import { miniGraph, projectEdges } from '@/features/epics/graph/project'
 import { dependencyEdges, linkCounts, redundantEdges, RELATION_RULES, toDependency } from '@/features/epics/graph/relations'
@@ -209,17 +209,6 @@ describe('layout', () => {
       const source = layout.get(edge.source)!
       expect(source.x + source.width, edge.id).toBeLessThanOrEqual(layout.get(edge.target)!.x)
     }
-  })
-
-  it('posição manual fica onde está e só os automáticos se afastam, na vertical', () => {
-    const graph = sampleGraph(25)
-    const layout = layoutGraph(sized(graph), graph.edges)
-    const target = layout.get('task:amostra-8')!
-    const placed = placeManual(layout, { 'task:amostra-1': { x: target.x, y: target.y } })
-    expect(placed.get('task:amostra-1')).toMatchObject({ x: target.x, y: target.y })
-    expect(placed.get('task:amostra-8')!.y).toBeGreaterThanOrEqual(target.y + target.height + BOX_MARGIN)
-    expect(collisions([...placed.values()])).toEqual([])
-    for (const [key, box] of layout) if (key !== 'task:amostra-1') expect(placed.get(key)!.x).toBe(box.x)
   })
 
   it('progresso não muda a assinatura; uma ligação muda', () => {

@@ -5,23 +5,19 @@ import type { GraphNodeDto } from "./types"
 
 /** Estado de tela do grafo (módulo puro): fica no navegador, por épico, e nunca vira dependência. */
 
-const pointSchema = z.object({ x: z.number().finite(), y: z.number().finite() })
-
 export const epicGraphViewSchema = z.object({
-    /** Posições escolhidas à mão, por nó. */
-    positions: z.record(z.string(), pointSchema).default({}),
     collapseDone: z.boolean().default(false),
     focusMode: z.enum(["direct", "chain"]).default("direct"),
     minimap: z.boolean().default(true),
 })
 export type EpicGraphView = z.infer<typeof epicGraphViewSchema>
 
-export const DEFAULT_GRAPH_VIEW: EpicGraphView = { positions: {}, collapseDone: false, focusMode: "direct", minimap: true }
+export const DEFAULT_GRAPH_VIEW: EpicGraphView = { collapseDone: false, focusMode: "direct", minimap: true }
 
 export const epicGraphViewKey = (epicId: string) => `opex:epicos:grafo:${epicId}:v1`
 
 /** Câmera do épico, em chave própria: muda a cada movimento e não precisa redesenhar a tela. */
-export const epicGraphCameraSchema = pointSchema.extend({ zoom: z.number().positive() }).nullable()
+export const epicGraphCameraSchema = z.object({ x: z.number().finite(), y: z.number().finite(), zoom: z.number().positive() }).nullable()
 export type EpicGraphCamera = z.infer<typeof epicGraphCameraSchema>
 export const epicGraphCameraKey = (epicId: string) => `opex:epicos:camera:${epicId}:v1`
 

@@ -163,10 +163,11 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
 - **Trocar de épico** no cabeçalho (`EpicSwitcher`), inclusive para os concluídos.
 - **A câmera só se move por ação da pessoa** ou na primeira abertura (na frente de trabalho, se o épico inteiro ficar ilegível).
   Evento de tempo real nunca muda câmera, seleção nem posição.
-- **Posições, recolhimento, foco e minimapa** ficam no navegador, por épico (`opex:epicos:grafo:<id>:v1`). Posição não é
-  dependência e nunca é enviada ao servidor.
+- **Cartões não são arrastáveis**: a posição é sempre a do layout automático. Arrastar sobre um cartão move a câmera. Posições
+  guardadas por versões antigas são ignoradas, inclusive no rascunho.
+- **Recolhimento, foco e minimapa** ficam no navegador, por épico (`opex:epicos:grafo:<id>:v1`).
 - **Teclado**: setas andam pelas dependências, Enter abre, Shift+F10 abre o menu, Esc fecha. "Adicionar pré-requisito" é a
-  alternativa ao arraste.
+  alternativa a puxar a ligação de um cartão a outro.
 - **Celular**: Grafo | Lista (agrupada por camada) e painel em folha de baixo com duas alturas.
 - **Maximizar** e **Tela cheia** são botões separados. Na tela cheia, menus e diálogos abrem dentro do quadro
   (`PortalContainerProvider`) e as falhas aparecem nele, porque o toast fica fora.
@@ -199,7 +200,6 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
   Se ela mudou de épico depois, o vínculo é recusado.
 - Só ligações que **chegam** a uma entrega do épico são editáveis (`isEditableLink`, a mesma regra no canvas, no painel e no
   envio). A de uma tarefa de fora é alterada no épico dela.
-- Rascunho **só com posições** é guardado no navegador, sem chamar a API.
 - Ao salvar, a tarefa nova aberta no painel continua aberta: a URL troca a referência provisória pela definitiva.
 - É uma operação retomável (`epic_operations`): uma falha no meio aparece na barra de edição com "Tentar novamente", e reenviar
   com a mesma chave não duplica. Falha no GitHub não desfaz o Opex.
