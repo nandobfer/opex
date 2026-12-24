@@ -1,6 +1,7 @@
 import { Types } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit, recordAuditStrict } from "@/lib/db"
+import type { RecordAuditInput } from "@/lib/audit/record"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask, type IDevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDelivery, TaskDependency, TaskRelationSync, type IExceptionAudit, type IExternalIssue, type ITaskDependency } from "@/lib/db/models/Epic"
@@ -172,19 +173,24 @@ export async function getTaskDependencies(taskId: string): Promise<TaskDependenc
     }
 }
 
+/** Registro com id fixo: entregar de novo não o repete. Lança se a auditoria falhar. */
+export async function recordAuditOnce(input: RecordAuditInput & { id: string }): Promise<void> {
+    await recordAuditStrict(input).catch((error: unknown) => {
+        if ((error as { code?: number }).code !== 11000) throw error
+    })
+}
+
 /** Entrega o registro "aplicada" que ficou na dependência. O id fixo impede registro repetido. */
 async function deliverExceptionAudit(dependency: Pick<ITaskDependency, "exceptionAudit"> & { _id?: unknown }): Promise<void> {
     const pending = dependency.exceptionAudit
     if (!pending) return
     const { id, at, userId, taskId, antes, depois } = pending
-    await recordAuditStrict({ id, userId, entidade: TASK_AUDIT_ENTITY, entidadeId: taskId, acao: AcaoAuditoria.ATUALIZAR, timestamp: at, antes, depois }).catch((error: unknown) => {
-        if ((error as { code?: number }).code !== 11000) throw error
-    })
+    await recordAuditOnce({ id, userId, entidade: TASK_AUDIT_ENTITY, entidadeId: taskId, acao: AcaoAuditoria.ATUALIZAR, timestamp: at, antes, depois })
     await TaskDependency.updateOne({ _id: dependency._id, "exceptionAudit.id": id }, { $set: { exceptionAudit: null } })
 }
 
 /** Antes de apagar dependências: o registro pendente delas não pode sumir junto. */
-async function deliverExceptionAudits(dependencies: readonly ITaskDependency[]): Promise<void> {
+export async function deliverExceptionAudits(dependencies: readonly ITaskDependency[]): Promise<void> {
     for (const dependency of dependencies) await deliverExceptionAudit(dependency)
 }
 

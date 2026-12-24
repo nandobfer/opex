@@ -95,9 +95,20 @@ export interface LinkChildrenResult {
     activeBlocked: string[]
 }
 
+/** Épico de cada tarefa quando a pessoa confirmou o vínculo (`null` = avulsa). */
+export type ChildOrigins = Readonly<Record<string, string | null>>
+
+/** Recusa a tarefa que mudou de épico depois da confirmação. */
+export function assertOrigins(tasks: readonly (Pick<IDevTask, "code" | "epicId"> & { _id: unknown })[], origins: ChildOrigins): void {
+    const moved = tasks.filter((task) => origins[String(task._id)] !== (task.epicId ?? null))
+    if (moved.length) throw new DomainError(409, `${moved.map((task) => task.code).join(", ")}: o épico mudou depois da confirmação. Escolha a tarefa de novo para confirmar.`, EPIC_ERROR.childOtherEpic, { taskIds: moved.map((task) => String(task._id)) })
+}
+
 export interface LinkChildrenOptions {
     /** Aceita tarefas que já são de outro épico. */
     transfer?: boolean
+    /** Origem confirmada de cada tarefa: precisa ser a atual, e o épico dela precisa estar ativo. */
+    origins?: ChildOrigins
     /** Épico concluído ou arquivado (só a conversão de histórico). */
     allowInactive?: boolean
 }
@@ -116,6 +127,10 @@ export async function linkChildren(epicId: string, taskIds: readonly string[], a
         const pending = ids.map((id) => tasks.get(id)!).filter((task) => task.epicId !== epicId)
         const others = pending.filter((task) => task.epicId)
         if (others.length && !options.transfer) throw new DomainError(409, `${others.map((task) => task.code).join(", ")} já ${others.length === 1 ? "pertence" : "pertencem"} a outro épico: confirme a transferência`, EPIC_ERROR.childOtherEpic, { taskIds: others.map((task) => String(task._id)) })
+        if (options.origins) {
+            assertOrigins(pending, options.origins)
+            for (const from of new Set(others.map((task) => task.epicId!))) await loadActiveEpic(from)
+        }
         await assertChildCapacity(epicId, pending.length)
         await assertLinkChange(await loadLinkGraph(), { memberships: pending.map((task) => ({ child: taskKey(String(task._id)), epic: taskKey(epicId) })) })
         let order = await nextChildOrder(epicId)

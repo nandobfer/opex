@@ -9,13 +9,14 @@ const mocks = vi.hoisted(() => ({
   models: {} as Record<string, MemoryModel>,
   pending: [] as Promise<unknown>[],
   audit: vi.fn(),
+  strictAudit: vi.fn(),
   publish: vi.fn(),
   queue: vi.fn(),
 }))
 
 vi.unmock('@/features/epics/server/gate')
 vi.unmock('@/features/epics/server/deliveries')
-vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', MOVER: 'MOVER', EXCLUIR: 'EXCLUIR' } }))
+vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, recordAuditStrict: mocks.strictAudit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', MOVER: 'MOVER', EXCLUIR: 'EXCLUIR' } }))
 vi.mock('@/lib/logger', () => {
   const logger = { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }
   return { logger, loggerFor: () => logger }
@@ -150,6 +151,7 @@ const createEpic = async (fields: Partial<Record<keyof CreateEpicInput, unknown>
 
 beforeEach(async () => {
   vi.clearAllMocks()
+  mocks.strictAudit.mockReset().mockResolvedValue(undefined)
   mocks.pending.length = 0
   for (const item of [...Object.values(mocks.models), ...epicModels]) item.docs.length = 0
   mocks.github.reset()
@@ -854,6 +856,7 @@ describe('edição estrutural do grafo', () => {
     await model(Epic).create({ taskId: epicId, color: '#8000FF', icon: 'target', columnKey: 'todo', columnName: 'Campanhas', status: 'active', concludedAt: null, archivedAt: null, checkedAt: null, checkError: null })
     const [a, b, c] = [await seedTask('OPE-2', { epicId }), await seedTask('OPE-3', { epicId, epicOrder: 1 }), await seedTask('OPE-4', { epicId, epicOrder: 2 })]
     await model(TaskDependency).create({ taskId: b, blockerKey: `task:${a}`, blockerTaskId: a, blockerIssue: null, blockerLabel: 'OPE-2', exception: { reason: 'Combinado', by: ACTOR, at: new Date() } })
+    mocks.github.block(`${REPO}#3`, `${REPO}#2`)
     return { epicId, a: a!, b: b!, c: c! }
   }
   const blockersOf = (taskId: string) => model(TaskDependency).docs.filter((doc) => doc.taskId === taskId).map((doc) => String(doc.blockerKey)).sort()
@@ -938,5 +941,172 @@ describe('edição estrutural do grafo', () => {
     await settle()
     expect(resumed.status).toBe('done')
     expect(blockersOf(c)).toHaveLength(1)
+  })
+
+  const dependency = (taskId: string, blocker: string) => model(TaskDependency).docs.find((doc) => doc.taskId === taskId && doc.blockerKey === `task:${blocker}`)
+  const relation = (taskId: string, blocker: string) => model(TaskRelationSync).docs.find((doc) => doc.key === `blocked_by:${taskId}->task:${blocker}`)
+  /** Bloqueios da issue da tarefa no GitHub. */
+  const onGithub = (taskId: string) => mocks.github.blockersOf(`${REPO}#${mocks.models.link!.docs.find((doc) => doc.taskId === taskId)!.number}`)
+  const recreate = async (taskId: string, blocker: string) => {
+    await applyTaskLinks(taskId, { blockers: [] }, ACTOR)
+    await applyTaskLinks(taskId, { blockers: [`task:${blocker}`] }, ACTOR)
+    Object.assign(dependency(taskId, blocker)!, { exception: { reason: 'Nova decisão', by: ACTOR, at: new Date() } })
+  }
+
+  it('nova tentativa depois de um conflito não apaga a dependência que outra pessoa recriou', async () => {
+    const { epicId, a, b } = await setup()
+    // A estrutura muda entre a conferência da raiz e a gravação das ligações.
+    const create = model(EpicOperation).updateOne
+    let raced = false
+    const spy = vi.spyOn(model(EpicOperation), 'updateOne').mockImplementation(async (...args) => {
+      const items = (args[1] as { $set?: { items?: { key: string; startedAt: Date | null }[] } }).$set?.items
+      if (!raced && items?.some((item) => item.key === 'links' && item.startedAt)) {
+        raced = true
+        await recreate(b, a)
+      }
+      return create(...args)
+    })
+    const first = await save(epicId, { changes: [{ taskId: b, added: [], removed: [`task:${a}`] }] })
+    spy.mockRestore()
+    expect(raced).toBe(true)
+    expect(first.status).toBe('failed')
+    const resumed = await resumeOperation('op-grafo-1', { wait: true })
+    expect(resumed).toMatchObject({ status: 'failed', error: expect.stringContaining('mudou enquanto você editava') })
+    expect(dependency(b, a)).toMatchObject({ exception: { reason: 'Nova decisão' } })
+  })
+
+  it('com tarefa nova no pedido a revisão continua valendo para o resto do épico', async () => {
+    const { epicId, a, b } = await setup()
+    mocks.github.fail('GitHub fora do ar')
+    await save(epicId, { children: [{ kind: 'new', key: 'n1', title: 'Nova entrega' }], changes: [{ taskId: b, added: [], removed: [`task:${a}`] }] })
+    mocks.github.fail(null)
+    // Uma filha que falhou segura as mudanças: nada fica pela metade.
+    expect(blockersOf(b)).toEqual([`task:${a}`])
+    await recreate(b, a)
+    expect((await resumeOperation('op-grafo-1', { wait: true })).status).toBe('failed')
+    expect(dependency(b, a)).toMatchObject({ exception: { reason: 'Nova decisão' } })
+    expect(tasks().filter((doc) => doc.title === 'Nova entrega')).toHaveLength(0)
+  })
+
+  it('queda depois de gravar: a retomada ainda envia ao GitHub e audita, uma única vez', async () => {
+    const { epicId, a, b } = await setup()
+    mocks.strictAudit.mockClear()
+    const fail = vi.spyOn(model(TaskRelationSync), 'updateOne').mockRejectedValueOnce(new Error('queda'))
+    const first = await save(epicId, { changes: [{ taskId: b, added: [], removed: [`task:${a}`] }] })
+    fail.mockRestore()
+    expect(first.status).toBe('failed')
+    expect(blockersOf(b)).toEqual([])
+    await settle()
+    expect(onGithub(b)).toHaveLength(1)
+    expect(mocks.strictAudit).not.toHaveBeenCalled()
+    expect((await resumeOperation('op-grafo-1', { wait: true })).status).toBe('done')
+    await settle()
+    expect(onGithub(b)).toEqual([])
+    expect(mocks.strictAudit).toHaveBeenCalledTimes(1)
+    expect(mocks.strictAudit.mock.calls[0]![0]).toMatchObject({ entidadeId: b, antes: { dependencias: 'OPE-2' }, depois: { dependencias: null } })
+  })
+
+  it('queda no meio do lote continua do ponto em que parou', async () => {
+    const { epicId, a, b, c } = await setup()
+    const fail = vi.spyOn(model(TaskDependency), 'deleteOne').mockRejectedValueOnce(new Error('queda'))
+    await save(epicId, { changes: [{ taskId: c, added: [`task:${a}`], removed: [] }, { taskId: b, added: [], removed: [`task:${a}`] }] })
+    fail.mockRestore()
+    expect([blockersOf(c), blockersOf(b)]).toEqual([[`task:${a}`], [`task:${a}`]])
+    expect(onGithub(b)).toHaveLength(1)
+    expect((await resumeOperation('op-grafo-1', { wait: true })).status).toBe('done')
+    await settle()
+    expect([blockersOf(c), blockersOf(b)]).toEqual([[`task:${a}`], []])
+    expect([onGithub(c), onGithub(b)].map((list) => list.length)).toEqual([1, 0])
+  })
+
+  it('auditoria de exceção pendente que falha impede o lote inteiro', async () => {
+    const { epicId, a, b } = await setup()
+    Object.assign(dependency(b, a)!, { exceptionAudit: { id: 'f'.repeat(24), userId: ACTOR, taskId: b, at: new Date(), antes: {}, depois: {} } })
+    mocks.strictAudit.mockRejectedValueOnce(new Error('auditoria fora'))
+    const result = await save(epicId, { changes: [{ taskId: a, added: [`task:${b}`], removed: [] }, { taskId: b, added: [], removed: [`task:${a}`] }] })
+    expect(result.status).toBe('failed')
+    expect(blockersOf(a)).toEqual([])
+    expect(blockersOf(b)).toEqual([`task:${a}`])
+    expect(mocks.strictAudit).toHaveBeenCalledTimes(1)
+  })
+
+  it('vincular a tarefa e inverter a ligação com ela vale pelo resultado final', async () => {
+    const { epicId, a } = await setup()
+    const x = await seedTask('OPE-9')
+    await applyTaskLinks(a, { blockers: [`task:${x}`] }, ACTOR)
+    const result = await save(epicId, {
+      children: [{ kind: 'task', key: 'x', taskId: x, fromEpicId: null }],
+      dependencies: [{ blocked: 'x', blocker: `task:${a}` }],
+      changes: [{ taskId: a, added: [], removed: [`task:${x}`] }],
+    })
+    expect(result.items.map((item) => item.status)).toEqual(['done', 'done', 'done'])
+    expect(byCode('OPE-9').epicId).toBe(epicId)
+    expect(blockersOf(a)).toEqual([])
+    expect(blockersOf(x)).toEqual([`task:${a}`])
+    expect(relation(x, a)).toMatchObject({ desired: 'present' })
+  })
+
+  it('tarefa nova que espera uma que entra no mesmo rascunho também vale pelo resultado final', async () => {
+    const { epicId } = await setup()
+    const [x, z] = [await seedTask('OPE-9'), await seedTask('OPE-10')]
+    await applyTaskLinks(z, { blockers: [`task:${epicId}`] }, ACTOR)
+    await applyTaskLinks(x, { blockers: [`task:${z}`] }, ACTOR)
+    const result = await save(epicId, {
+      children: [{ kind: 'task', key: 'x', taskId: x, fromEpicId: null }, { kind: 'new', key: 'n1', title: 'Nova entrega' }],
+      dependencies: [{ blocked: 'n1', blocker: 'item:x' }],
+      changes: [{ taskId: x, added: [], removed: [`task:${z}`] }],
+    })
+    expect(result.items.map((item) => [item.status, item.error])).toEqual(result.items.map(() => ['done', null]))
+    expect(blockersOf(idOf(String(tasks().find((doc) => doc.title === 'Nova entrega')!.code)))).toEqual([`task:${x}`])
+  })
+
+  it('a tarefa nova que depende da remoção só nasce depois dela, já bloqueada, mesmo com queda no meio', async () => {
+    const { epicId, c } = await setup()
+    const [x, z] = [await seedTask('OPE-9'), await seedTask('OPE-10')]
+    await applyTaskLinks(z, { blockers: [`task:${epicId}`] }, ACTOR)
+    await applyTaskLinks(x, { blockers: [`task:${z}`] }, ACTOR)
+    const request = {
+      children: [{ kind: 'task', key: 'x', taskId: x, fromEpicId: null }, { kind: 'new', key: 'n1', title: 'Nova entrega' }],
+      dependencies: [{ blocked: 'n1', blocker: 'item:x' }],
+      changes: [{ taskId: x, added: [], removed: [`task:${z}`] }],
+    }
+    await expect(save(epicId, { ...request, changes: [...request.changes, { taskId: c, added: ['item:n1'], removed: [] }] })).rejects.toThrow(/Salve primeiro/)
+    expect(blockersOf(x)).toEqual([`task:${z}`])
+
+    const fail = vi.spyOn(model(TaskDependency), 'deleteOne').mockRejectedValueOnce(new Error('queda'))
+    expect((await save(epicId, request)).status).toBe('failed')
+    fail.mockRestore()
+    const created = () => tasks().filter((doc) => doc.title === 'Nova entrega')
+    expect(created()).toEqual([])
+    expect((await resumeOperation('op-grafo-1', { wait: true })).status).toBe('done')
+    expect(created()).toHaveLength(1)
+    expect(created()[0]!.epicId).toBe(epicId)
+    expect(blockersOf(String(created()[0]!._id))).toEqual([`task:${x}`])
+  })
+
+  it('a transferência vale só para o épico confirmado', async () => {
+    const { epicId } = await setup()
+    const other = async (code: string, status = 'active') => {
+      const id = await seedTask(code, { kind: 'epic' })
+      await model(Epic).create({ taskId: id, color: '#8000FF', icon: 'target', columnKey: 'todo', columnName: code, status, concludedAt: null, archivedAt: null })
+      return id
+    }
+    const [from, moved, closed] = [await other('OPE-20'), await other('OPE-21'), await other('OPE-22', 'concluded')]
+    const x = await seedTask('OPE-9', { epicId: moved })
+    const request = { transfer: true, children: [{ kind: 'task', key: 'x', taskId: x, fromEpicId: from }] }
+    await expect(save(epicId, request)).rejects.toMatchObject({ code: 'EPIC_CHILD_OTHER_EPIC' })
+    await expect(linkChildren(epicId, [x], ACTOR, { transfer: true, origins: { [x]: from } })).rejects.toThrow(/mudou depois da confirmação/)
+    await expect(linkChildren(epicId, [x], ACTOR, { transfer: true, origins: { [x]: null } })).rejects.toThrow(/mudou depois da confirmação/)
+    expect(byCode('OPE-9').epicId).toBe(moved)
+    byCode('OPE-9').epicId = closed
+    await expect(linkChildren(epicId, [x], ACTOR, { transfer: true, origins: { [x]: closed } })).rejects.toThrow(/reabra-o/)
+    byCode('OPE-9').epicId = from
+    expect((await save(epicId, request)).status).toBe('done')
+    expect(byCode('OPE-9').epicId).toBe(epicId)
+  })
+
+  it('o vínculo do grafo exige a origem', () => {
+    const base = { key: 'op-grafo-1', revision: 'a'.repeat(24), dependencies: [], changes: [] }
+    expect(saveStructureSchema.safeParse({ ...base, children: [{ kind: 'task', key: 'x', taskId: 'b'.repeat(24) }] }).success).toBe(false)
   })
 })

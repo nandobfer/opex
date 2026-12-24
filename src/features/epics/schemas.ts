@@ -43,7 +43,13 @@ export const epicChildInputSchema = z.discriminatedUnion("kind", [
         /** Ausente = a coluna do épico. */
         columnId: columnKey.optional(),
     }),
-    z.object({ kind: z.literal("task"), key: itemKey, taskId: epicIdSchema }),
+    z.object({
+        kind: z.literal("task"),
+        key: itemKey,
+        taskId: epicIdSchema,
+        /** Épico da tarefa na hora da escolha (`null` = avulsa). Obrigatório na edição do grafo. */
+        fromEpicId: epicIdSchema.nullable().optional(),
+    }),
     z.object({ kind: z.literal("issue"), key: itemKey, repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "Repositório inválido"), number: z.number().int().positive() }),
 ])
 export type EpicChildInput = z.infer<typeof epicChildInputSchema>
@@ -91,6 +97,10 @@ export const saveStructureSchema = z
     .superRefine((value, ctx) => {
         refinePlan(value, ctx)
         const keys = new Set(value.children.map((child) => child.key))
+        for (const [index, child] of value.children.entries()) {
+            if (child.kind === "issue") ctx.addIssue({ code: "custom", message: "A edição do grafo só cria ou vincula tarefas", path: ["children", index] })
+            if (child.kind === "task" && child.fromEpicId === undefined) ctx.addIssue({ code: "custom", message: "Informe o épico atual da tarefa", path: ["children", index, "fromEpicId"] })
+        }
         if (!value.children.length && !value.changes.length) ctx.addIssue({ code: "custom", message: "Nada para salvar", path: ["changes"] })
         if (new Set(value.changes.map((change) => change.taskId)).size !== value.changes.length) ctx.addIssue({ code: "custom", message: "Há tarefas repetidas na lista", path: ["changes"] })
         for (const [index, change] of value.changes.entries()) {
@@ -121,7 +131,12 @@ export const updateEpicSchema = z
     .refine((value) => Object.values(value).some((item) => item !== undefined), "Nada para atualizar")
 export type UpdateEpicInput = z.infer<typeof updateEpicSchema>
 
-export const linkEpicChildrenSchema = z.object({ taskIds: childIds, transfer: z.boolean().optional() })
+export const linkEpicChildrenSchema = z.object({
+    taskIds: childIds,
+    transfer: z.boolean().optional(),
+    /** Épico de cada tarefa quando a pessoa confirmou (`null` = avulsa); se mudou, o vínculo é recusado. */
+    origins: z.record(epicIdSchema, epicIdSchema.nullable()).optional(),
+})
 export const unlinkEpicChildrenSchema = z.object({ taskIds: childIds })
 export const reorderEpicChildrenSchema = z.object({ order: childIds })
 

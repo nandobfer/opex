@@ -230,6 +230,30 @@ export interface IEpicOperationItem {
     /** A chamada que cria a issue começou (uma nova tentativa procura a issue antes de criar outra). */
     startedAt: Date | null
     error: string | null
+    /** Tarefa nova que só cabe depois das remoções da mesma edição: nasce depois delas, já com todos os bloqueios. */
+    afterLinks?: boolean
+}
+
+/** Dependência como estava quando o plano foi feito (recriada ou com outra exceção, já não é a mesma). */
+export interface IStructureLink {
+    id: string
+    blockerKey: string
+    label: string
+    exceptionAt: number | null
+}
+
+/** Uma gravação da edição estrutural, na ordem em que entra no banco. */
+export type IStructureStep =
+    | { type: "add" | "remove"; taskId: string; dependencyId: string; blocker: Pick<ITaskDependency, "blockerKey" | "blockerTaskId" | "blockerIssue" | "blockerLabel"> }
+    | { type: "join"; taskId: string; from: string | null; order: number }
+
+/** Plano guardado antes da primeira gravação: a retomada confere o que já entrou e entrega os efeitos que faltarem. */
+export interface IStructurePlan {
+    at: Date
+    tasks: { id: string; code: string; epicId: string | null; links: IStructureLink[]; auditId: string }[]
+    steps: IStructureStep[]
+    /** Todas as gravações entraram; faltam só os efeitos (GitHub, auditoria, eventos). */
+    written: boolean
 }
 
 export interface IEpicOperation {
@@ -243,6 +267,8 @@ export interface IEpicOperation {
     items: IEpicOperationItem[]
     error: string | null
     actorId: string
+    /** Só na edição estrutural, depois de conferida. */
+    structure?: IStructurePlan | null
     /** Processo que está executando; vencido, a operação pode ser retomada. */
     leaseUntil: Date | null
     createdAt: Date
@@ -257,6 +283,7 @@ const EpicOperationItemSchema = new Schema<IEpicOperationItem>(
         taskId: { type: String, default: null },
         startedAt: { type: Date, default: null },
         error: { type: String, default: null },
+        afterLinks: { type: Boolean, default: false },
     },
     { _id: false },
 )
@@ -271,6 +298,7 @@ const EpicOperationSchema = new Schema<IEpicOperation>(
         items: { type: [EpicOperationItemSchema], default: [] },
         error: { type: String, default: null },
         actorId: { type: String, required: true },
+        structure: { type: Schema.Types.Mixed, default: null },
         leaseUntil: { type: Date, default: null },
     },
     { collection: "epic_operations", versionKey: false, timestamps: true, minimize: false },

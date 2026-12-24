@@ -4,6 +4,7 @@ import { EPIC_ERROR } from "../constants"
 import type { DependencyEdge } from "../dependency-graph"
 import { issueRefKey, parseBlockerKey, taskKey } from "../keys"
 import type { EpicChildInput, EpicDependencyInput } from "../schemas"
+import { assertOrigins } from "./children"
 import { taskIdsByIssue } from "./dependencies"
 import { assertLinkChange, loadLinkGraph } from "./graph"
 import type { DependencyChange } from "./structure"
@@ -52,6 +53,8 @@ export async function checkEpicPlan(rootNode: string, rootLabel: string, plan: E
     if (taskIds.some((id) => !codes.has(id))) throw new DomainError(400, "Uma das tarefas não existe mais", EPIC_ERROR.childInvalid)
     const nested = tasks.filter((task) => task.kind === "epic")
     if (nested.length) throw new DomainError(400, `${nested.map((task) => task.code).join(", ")}: um épico não pode ficar dentro de outro`, EPIC_ERROR.childInvalid)
+    const origins = Object.fromEntries(plan.children.flatMap((child) => (child.kind === "task" && child.fromEpicId !== undefined ? [[child.taskId, child.fromEpicId]] : [])))
+    assertOrigins(tasks.filter((task) => String(task._id) in origins), origins)
     const others = tasks.filter((task) => task.epicId && taskKey(task.epicId) !== rootNode)
     if (others.length && !plan.transfer) throw new DomainError(409, `${others.map((task) => task.code).join(", ")} já ${others.length === 1 ? "pertence" : "pertencem"} a outro épico: confirme a transferência`, EPIC_ERROR.childOtherEpic, { taskIds: others.map((task) => String(task._id)) })
 

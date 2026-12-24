@@ -12,20 +12,21 @@ import { pushTaskToIssue } from "@/features/github/server/task-sync"
 import type { CreateTaskInput } from "@/features/tasks/schemas"
 import { deleteColumn } from "@/features/tasks/server/columns"
 import { EPIC_AUDIT_ENTITY, EPIC_ERROR } from "../constants"
-import { topologicalOrder } from "../dependency-graph"
+import { topologicalOrder, validateLinkChange } from "../dependency-graph"
 import { taskKey } from "../keys"
 import type { ConvertEpicInput, CreateEpicInput, EpicChildInput, SaveStructureInput } from "../schemas"
 import type { EpicOperationDto } from "../types"
 import { assertChildCapacity, linkChildren, loadActiveEpic, loadEpic, reorderChildren } from "./children"
 import { assertConvertible, convertRoot } from "./convert"
-import { listDependencies } from "./dependencies"
+import { listDependencies, resolveBlockers } from "./dependencies"
 import { publishEpicUpdated } from "./events"
+import { loadLinkGraph } from "./graph"
 import { importIssue } from "./import"
 import { childItem, ROOT_ITEM } from "./open-operations"
 import { checkEpicPlan, childLabel } from "./plan"
 import { pushTaskRelations } from "./relation-sync"
 import { ensureEpicColumn } from "./service"
-import { applyDependencyChanges, assertStructureRevision } from "./structure"
+import { applyStructure, assertStructureRevision } from "./structure"
 import { applyTaskLinks } from "./task-links"
 
 /**
@@ -35,7 +36,7 @@ import { applyTaskLinks } from "./task-links"
 
 const LEASE_MS = 3 * 60_000
 
-/** Item da edição estrutural que grava as dependências das tarefas que já eram do épico. */
+/** Item da edição estrutural que grava, de uma vez, os vínculos e as dependências das tarefas que já existem. */
 const LINKS_ITEM = "links"
 
 type OperationInput = { kind: "create"; input: CreateEpicInput } | { kind: "convert"; input: ConvertEpicInput } | { kind: "structure"; epicId: string; input: SaveStructureInput }
@@ -67,6 +68,34 @@ export async function getOperation(key: string): Promise<EpicOperationDto> {
     return toDto(doc)
 }
 
+/**
+ * Tarefas novas que hoje fechariam um ciclo por uma ligação que esta mesma edição remove (e as novas que esperam por elas).
+ * Uma tarefa que já existe não pode esperar por elas na mesma edição: a ligação entraria antes de a tarefa nascer.
+ */
+async function newTasksAfterLinks(epicId: string, input: SaveStructureInput): Promise<Set<string>> {
+    const later = new Set<string>()
+    if (!input.changes.some((change) => change.removed.length)) return later
+    const children = new Map(input.children.map((child) => [child.key, child]))
+    const childOf = (blocker: string) => (blocker.startsWith("item:") ? children.get(blocker.slice(5)) : undefined)
+    const graph = await loadLinkGraph()
+    const order = topologicalOrder([...children.keys()], input.dependencies.flatMap((item) => (item.blocker.startsWith("item:") ? [{ blocked: item.blocked, blocker: item.blocker.slice(5) }] : [])))
+    for (const key of order) {
+        if (children.get(key)!.kind !== "new") continue
+        const blockers = input.dependencies.filter((item) => item.blocked === key).map((item) => item.blocker)
+        const existing = blockers.flatMap((blocker) => {
+            const child = childOf(blocker)
+            return !child ? [blocker] : child.kind === "task" ? [taskKey(child.taskId)] : []
+        })
+        const added = (await resolveBlockers(existing)).map((item) => ({ blocked: "task:new", blocker: item.blockerKey }))
+        const cycle = validateLinkChange(graph, { memberships: [{ child: "task:new", epic: taskKey(epicId) }], added }).some((issue) => issue.code === "cycle")
+        if (cycle || blockers.some((blocker) => later.has(blocker.slice(5)))) later.add(key)
+    }
+    const waited = [...input.changes.flatMap((change) => change.added), ...input.dependencies.filter((item) => children.get(item.blocked)?.kind === "task").map((item) => item.blocker)]
+    const child = waited.map(childOf).find((item) => item && later.has(item.key))
+    if (child?.kind === "new") throw new DomainError(409, `"${child.title}" só pode ser criada depois que uma ligação sair, e outra tarefa já espera por ela. Salve primeiro sem a ligação que sai de "${child.title}" e acrescente-a em seguida.`, EPIC_ERROR.dependencyInvalid)
+    return later
+}
+
 /** Confere o pedido inteiro e monta os itens. */
 async function plan({ kind, input }: OperationInput, rootId: string): Promise<IEpicOperationItem[]> {
     if (kind === "create" && !(await Project.exists({ _id: input.projectId }))) throw new DomainError(400, "Projeto inválido", "PROJECT_NOT_FOUND")
@@ -81,8 +110,9 @@ async function plan({ kind, input }: OperationInput, rootId: string): Promise<IE
     }
     const title = kind === "structure" ? "Conferência da estrutura" : root ? `${root.code} · ${root.title}` : (input as CreateEpicInput).title
     const { codes } = await checkEpicPlan(taskKey(rootId), root?.code ?? "O épico", input)
+    const later = kind === "structure" ? await newTasksAfterLinks(rootId, input) : new Set<string>()
     const item = (key: string, label: string, taskId: string | null): IEpicOperationItem => ({ key, label, status: "pending", taskId, startedAt: null, error: null })
-    return [item(ROOT_ITEM, title, rootId), ...input.children.map((child) => item(childItem(child.key), childLabel(child, codes), child.kind === "new" ? new Types.ObjectId().toHexString() : child.kind === "task" ? child.taskId : null)), ...(kind === "structure" && input.changes.length ? [item(LINKS_ITEM, "Dependências alteradas", null)] : [])]
+    return [item(ROOT_ITEM, title, rootId), ...input.children.map((child) => ({ ...item(childItem(child.key), childLabel(child, codes), child.kind === "new" ? new Types.ObjectId().toHexString() : child.kind === "task" ? child.taskId : null), afterLinks: later.has(child.key) })), ...(kind === "structure" && (input.changes.length || input.children.some((child) => child.kind === "task")) ? [item(LINKS_ITEM, "Vínculos e dependências", null)] : [])]
 }
 
 /** O processo perdeu a vez (outro retomou a operação). */
@@ -174,14 +204,17 @@ async function createRoot(input: CreateEpicInput, rootId: string, previousStart:
 }
 
 /** Bloqueadora já como tarefa/issue real. */
-function realBlocker(blocker: string, progress: Progress): string {
+function realBlocker(blocker: string, { kind, input }: OperationInput, progress: Progress): string {
     if (!blocker.startsWith("item:")) return blocker
+    // Na edição estrutural a tarefa que já existe entra no épico por último, junto com as dependências.
+    const existing = kind === "structure" && input.children.find((child) => child.key === blocker.slice(5))
+    if (existing && existing.kind === "task") return taskKey(existing.taskId)
     const item = progress.find(childItem(blocker.slice(5)))
     if (item.status !== "done" || !item.taskId) throw new DomainError(409, `Depende de "${item.label}", que ainda não foi concluída nesta operação`, EPIC_ERROR.dependencyInvalid)
     return taskKey(item.taskId)
 }
 
-const blockersOf = (child: EpicChildInput, { input }: OperationInput, progress: Progress): string[] => input.dependencies.filter((item) => item.blocked === child.key).map((item) => realBlocker(item.blocker, progress))
+const blockersOf = (child: EpicChildInput, operation: OperationInput, progress: Progress): string[] => operation.input.dependencies.filter((item) => item.blocked === child.key).map((item) => realBlocker(item.blocker, operation, progress))
 
 async function runChild(child: EpicChildInput, operation: OperationInput, epicId: string, progress: Progress, item: IEpicOperationItem, previousStart: Date | null, actorId: string): Promise<void> {
     const { epic, root } = await loadEpic(epicId)
@@ -198,12 +231,49 @@ async function runChild(child: EpicChildInput, operation: OperationInput, epicId
     await linkChildren(epicId, [id], actorId, { transfer: operation.input.transfer, allowInactive: operation.kind === "convert" })
 }
 
+/** Tarefas novas da edição estrutural (as que já existem entram com as dependências). */
+const createdIds = (input: SaveStructureInput, progress: Progress) => input.children.flatMap((child) => (child.kind === "new" ? [progress.find(childItem(child.key)).taskId!] : []))
+
+/** Vínculos e dependências das tarefas que já existem, sobre o mesmo resultado final conferido. */
+async function runLinks(operation: Extract<OperationInput, { kind: "structure" }>, doc: IEpicOperation, progress: Progress): Promise<void> {
+    const { children, changes, revision } = operation.input
+    const joining = children.flatMap((child) => (child.kind === "task" ? [child] : []))
+    const items = joining.map((child) => progress.find(childItem(child.key)))
+    const entering = new Set(joining.map((child) => child.taskId))
+    const real = (blockers: readonly string[]) => blockers.map((blocker) => realBlocker(blocker, operation, progress))
+    const done = await runItem(progress, LINKS_ITEM, async () => {
+        const missing = children.find((child) => child.kind === "new" && !progress.find(childItem(child.key)).afterLinks && progress.find(childItem(child.key)).status !== "done")
+        if (missing) throw new DomainError(409, `Aguarda a criação de "${progress.find(childItem(missing.key)).label}"`, EPIC_ERROR.dependencyInvalid)
+        await applyStructure(
+            operation.epicId,
+            {
+                revision,
+                created: createdIds(operation.input, progress),
+                changes: changes.filter((change) => !entering.has(change.taskId)).map((change) => ({ ...change, added: real(change.added) })),
+                joining: joining.map((child) => {
+                    const change = changes.find((item) => item.taskId === child.taskId)
+                    return { taskId: child.taskId, from: child.fromEpicId ?? null, added: [...blockersOf(child, operation, progress), ...real(change?.added ?? [])], removed: change?.removed ?? [] }
+                }),
+            },
+            doc.actorId,
+            doc.structure ?? null,
+            (structure) => progress.save({ structure }),
+        )
+        for (const item of items) Object.assign(item, { status: "done", error: null })
+    })
+    if (!done) for (const item of items) Object.assign(item, { status: "failed", error: progress.find(LINKS_ITEM).error })
+}
+
 async function execute(doc: IEpicOperation): Promise<void> {
     const rootId = doc.epicTaskId!
     const operation = { kind: doc.kind, input: doc.payload, epicId: rootId } as OperationInput
     const { actorId } = doc
     const progress = progressOf(doc)
     try {
+        // Retomada: antes de criar o que falta, a estrutura ainda precisa ser a revisada (fora o que a própria operação criou).
+        if (operation.kind === "structure" && !doc.structure && progress.find(ROOT_ITEM).status === "done" && progress.items.some((item) => item.status !== "done")) {
+            await assertStructureRevision(rootId, operation.input.revision, createdIds(operation.input, progress))
+        }
         const rootReady = await runItem(progress, ROOT_ITEM, async (_, previousStart) => {
             if (operation.kind === "structure") return assertStructureRevision(rootId, operation.input.revision)
             if (operation.kind === "create") await createRoot(operation.input, rootId, previousStart, actorId)
@@ -216,21 +286,19 @@ async function execute(doc: IEpicOperation): Promise<void> {
             const children = new Map(operation.input.children.map((child) => [child.key, child]))
             const edges = operation.input.dependencies.flatMap((item) => (item.blocker.startsWith("item:") ? [{ blocked: item.blocked, blocker: item.blocker.slice(5) }] : []))
             // Pré-requisitos primeiro: cada tarefa já nasce com os bloqueios dela.
-            for (const key of topologicalOrder([...children.keys()], edges)) {
-                await runItem(progress, childItem(key), (item, previousStart) => runChild(children.get(key)!, operation, rootId, progress, item, previousStart, actorId))
+            const runChildren = async (afterLinks: boolean) => {
+                for (const key of topologicalOrder([...children.keys()], edges)) {
+                    if (operation.kind === "structure" && children.get(key)!.kind === "task") continue
+                    if (Boolean(progress.find(childItem(key)).afterLinks) !== afterLinks) continue
+                    await runItem(progress, childItem(key), async (item, previousStart) => {
+                        if (afterLinks && progress.find(LINKS_ITEM).status !== "done") throw new DomainError(409, "Aguarda a gravação dos vínculos e dependências", EPIC_ERROR.dependencyInvalid)
+                        await runChild(children.get(key)!, operation, rootId, progress, item, previousStart, actorId)
+                    })
+                }
             }
-            if (operation.kind === "structure" && operation.input.changes.length) {
-                const { children: added, changes, revision } = operation.input
-                await runItem(progress, LINKS_ITEM, (_, previousStart) =>
-                    applyDependencyChanges(
-                        rootId,
-                        changes.map((change) => ({ ...change, added: change.added.map((blocker) => realBlocker(blocker, progress)) })),
-                        actorId,
-                        // Os itens anteriores (ou uma tentativa interrompida) já mudaram a estrutura: aí vale só a diferença pedida.
-                        added.length || previousStart ? null : revision,
-                    ),
-                )
-            }
+            await runChildren(false)
+            if (operation.kind === "structure" && progress.items.some((item) => item.key === LINKS_ITEM)) await runLinks(operation, doc, progress)
+            await runChildren(true)
             // Na edição estrutural as novas já entram no fim da ordem atual.
             const order = operation.kind === "structure" ? [] : operation.input.children.flatMap((child) => {
                 const item = progress.find(childItem(child.key))

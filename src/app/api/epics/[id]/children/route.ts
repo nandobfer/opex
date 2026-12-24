@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic"
 export const POST = withRoute<{ id: string }>(async ({ req, params }) => {
     const body = await parseBody(req, linkEpicChildrenSchema)
     if (!body.ok) return body.response
-    return ok(await linkChildren(params.id, body.data.taskIds, getLocalUser().id, { transfer: body.data.transfer }))
+    return ok(await linkChildren(params.id, body.data.taskIds, getLocalUser().id, { transfer: body.data.transfer, origins: body.data.origins }))
 })
 
 /** PUT /api/epics/[id]/children — nova ordem das tarefas. */
