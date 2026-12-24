@@ -133,6 +133,76 @@ describe('shell do host', () => {
     expect(result.truncated).toBe(true)
   })
 
+  it('canSend: envio recusado com o cliente do OpenCode pronto, o comando não é enviado', async () => {
+    expect(await runOnHost('build', 30_000, { canSend: async () => false })).toEqual({ exitCode: null, output: '', notSent: true })
+    expect(mocks.create).not.toHaveBeenCalled()
+  })
+
+  it('shell perdido e envio recusado antes da repetição: não repete nem responde que nada foi enviado', async () => {
+    mocks.get.mockRejectedValueOnce(notFound())
+    const canSend = vi.fn(async () => false).mockResolvedValueOnce(true)
+    expect(await runOnHost('build', 30_000, { retryOnLost: true, canSend })).toEqual({ exitCode: null, output: '', notSent: false, resent: true })
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+  })
+
+  /** `canSend` aprova e o Parar chega antes de o executor retomar do `await`. */
+  const approvedThenAborted = (controller: AbortController) => () => {
+    const answer = Promise.resolve(true)
+    void answer.then(() => controller.abort())
+    return answer
+  }
+
+  it('sinal abortado entre a aprovação do canSend e o envio: o comando não é enviado', async () => {
+    const controller = new AbortController()
+    expect(await runOnHost('build', 30_000, { canSend: approvedThenAborted(controller), skipIfAborted: controller.signal })).toEqual({ exitCode: null, output: '', notSent: true })
+    expect(mocks.create).not.toHaveBeenCalled()
+  })
+
+  it('o mesmo na repetição por shell perdido: não repete, e o primeiro envio segue incerto', async () => {
+    mocks.get.mockRejectedValueOnce(notFound())
+    const controller = new AbortController()
+    const canSend = vi.fn(approvedThenAborted(controller)).mockResolvedValueOnce(true)
+    expect(await runOnHost('build', 30_000, { retryOnLost: true, canSend, skipIfAborted: controller.signal })).toEqual({ exitCode: null, output: '', notSent: false, resent: true })
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+  })
+
+  /** A próxima leitura do sinal ainda responde "não abortado", e o Parar chega logo depois dela. */
+  const abortAfterNextRead = (controller: AbortController) => {
+    Object.defineProperty(controller.signal, 'aborted', {
+      configurable: true,
+      get: () => {
+        delete (controller.signal as { aborted?: boolean }).aborted
+        queueMicrotask(() => controller.abort())
+        return false
+      },
+    })
+  }
+
+  it.each([
+    ['o sinal, depois da última conferência', () => undefined, async (controller: AbortController) => abortAfterNextRead(controller)],
+    ['o sinal', (controller: AbortController) => controller.abort(), async () => undefined],
+    ['a intenção gravada antes do sinal', () => undefined, async (controller: AbortController) => controller.abort()],
+  ] as const)('job desacoplado: shell do início perdido e Parar (%s) antes da repetição, só cancela e consulta', async (_name, onLost, onRecheck) => {
+    const controller = new AbortController()
+    const commands: string[] = []
+    let checks = 0
+    mocks.create.mockImplementation(async ({ command }: { command: string }) => {
+      commands.push(command)
+      return { data: command.includes('base64 -d >') ? { id: 'sh_start', status: 'running' } : { id: 'sh_x', status: 'exited', exit: 0 } }
+    })
+    mocks.get.mockImplementation(async () => {
+      onLost(controller)
+      throw notFound()
+    })
+    mocks.output.mockImplementation(async () => ({ data: { output: commands.at(-1)!.startsWith('d=') ? 'exit=143\nsize=0\n---\n' : '', cursor: 1 } }))
+    // As duas primeiras conferências são do primeiro envio (antes e depois de abrir o canal).
+    const beforeStart = async () => void (++checks > 2 && (await onRecheck(controller)))
+    const result = await runOnHost('docker compose up -d --build', 60_000, { detached: true, jobId: 'build-1', pollMs: 1, signal: controller.signal, beforeStart, keep: true })
+    expect(result.exitCode).toBe(143)
+    expect(commands.filter((command) => command.includes('base64 -d >'))).toHaveLength(1)
+    expect(commands.some((command) => command.includes('kill -TERM'))).toBe(true)
+  })
+
   it('detached: o comando vai para o executor desacoplado (início, consultas e limpeza em shells curtos)', async () => {
     const commands: string[] = []
     mocks.create.mockImplementation(async ({ command }: { command: string }) => {

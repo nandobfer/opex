@@ -206,9 +206,8 @@ pendentes para o novo refinamento (o id antigo nunca toca a sessão nova).
 
 O texto do agente **não é salvo** na tarefa além da especificação: o diálogo é reconstruído pelos
 eventos gravados (`agentic_events`), como na mesa. O turno roda **em segundo plano** com limite de
-**6 h** (o refinamento é guiado pelas respostas do usuário; a mesa usa 3 h); reinício do app no meio
-vira `interrupted` e o usuário retoma com **Continuar** — ou, com o agente ainda vivo no OpenCode,
-acompanha pela **Reconectar** (ver "Reconectar").
+**6 h** (o refinamento é guiado pelas respostas do usuário; a mesa usa 3 h). Reinício do app no meio: o
+servidor volta a acompanhar a sessão sozinho (ver "Reconectar", item 2).
 
 ## Reconectar (recuperar a pergunta perdida)
 
@@ -221,9 +220,11 @@ sessão**, **sem** prompt e **sem** trocar agente/modelo, e trata os três ponto
    (`form.list`/`permission.list`) na reconexão do SSE e republica só as pendências **ainda não
    emitidas**, fechando as que saíram da lista. A timeline atualiza o item pelo id (sem duplicar) e o
    servidor deduplica `pendingForms`/`pendingPermissions` por id.
-2. **Reinício do app**: o turno vira `interrupted` (`reconcile`) mas a sessão segue viva; ao
-   reconectar, as pendências são restauradas do estado da sessão e a pergunta volta a ser respondida
-   **no Opex**.
+2. **Reinício do app**: o turno vira `interrupted` (`reconcile`) mas a sessão segue viva. Ao iniciar, o
+   servidor reconecta sozinho, com ou sem mesa, sem tela aberta e sem reenviar a mensagem (OPE-281, mesmas
+   regras de `modules/agentic-dev.md`, "Retomada automática depois de um reinício do Opex"); as pendências são
+   restauradas do estado da sessão e a pergunta volta a ser respondida **no Opex**. Refinamento parado pelo
+   usuário não é retomado. Se a retomada desistir, ficam **Reconectar** e **Continuar**, com o motivo.
 3. **Queda do navegador**: o stream NDJSON reconecta e reenvia `reset` + histórico; o estado vem do
    banco e, ao reconectar o Pusher, `useRealtimeConnection` invalida as consultas ativas
    (`useRefinementRealtime`) — a pergunta reaparece **sem clique adicional**.
@@ -270,7 +271,7 @@ hora e reinicia a contagem). Não há ciclo automático depois de um **Parar** d
   especificação (`REFINEMENT_FINALIZING`). Regras completas em `modules/agentic-dev.md`, "Chat
   durante a execução".
 - Um refinamento "executando" sem turno vivo no processo (o app reiniciou) vira `interrupted` ao ser
-  lido (`reconcile`), com **Continuar** disponível.
+  lido (`reconcile`) e é retomado pelo servidor (ver "Reconectar", item 2).
 - Excluir a tarefa apaga o refinamento e a saída gravada (melhor esforço).
 
 ## Saída ao vivo
@@ -333,7 +334,7 @@ consolidação/retomada), `refinement-service` (disponibilidade sem central / de
 consolidação automática sem exigir **Continuar**, falha de gravação sem marcar como esclarecido,
 exclusão da sessão ao concluir, resposta, interrupção, **Continuar** e **Reconectar** (attach sem
 prompt, turno recuperado na queda, desfecho definitivo sem turno, 409 sem sessão/estado inválido e
-no-op com turno vivo)), `session-cleanup`
+no-op com turno vivo) e a retomada depois de um reinício (OPE-281)), `session-cleanup`
 (exclusão idempotente, pendências e retomada), `refinement-route`
 (rotas NDJSON/ações/formulários, com `reconnect`), `RefineTaskButton` (bloqueio com motivo e `onOpen`) e
 `RefinementPanel` (CTA de início, indisponível, saída/perguntas, consolidação, `autoStart`, aviso de

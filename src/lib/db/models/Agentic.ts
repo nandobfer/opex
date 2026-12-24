@@ -141,6 +141,20 @@ export interface IWorkbenchPlugin {
     changeSummary?: string | null
 }
 
+/** Processo do Opex que acompanha o turno (OPE-281): é o que distingue a queda por reinício de um turno vivo. */
+export interface IRunOwner {
+    id: string
+    /** Turno iniciado por uma prévia do Opex (mesmo banco, outro processo). */
+    preview: boolean
+}
+
+/** Turno perdido no reinício do Opex (OPE-281): `pending` = à espera da retomada automática; `exhausted` = tentativas esgotadas. */
+export interface IRestartMark {
+    status: "pending" | "exhausted"
+    stage: string
+    at: Date
+}
+
 export interface IAgenticWorkbench {
     _id: Types.ObjectId
     centralId: string
@@ -155,6 +169,15 @@ export interface IAgenticWorkbench {
     lastPrompt: { stage: string; text: string; fileIds?: string[] } | null
     /** Instante em que o último turno começou (delimita a execução acompanhada ao reconectar). */
     turnStartedAt: Date | null
+    /**
+     * Início da etapa em curso, inclusive a encadeada no mesmo turno (OPE-281). A reconexão procura a execução a partir
+     * daqui, para não aplicar a uma etapa o resultado da anterior; ausente em mesas antigas = `turnStartedAt`.
+     */
+    stepStartedAt?: Date | null
+    runOwner?: IRunOwner | null
+    restart?: IRestartMark | null
+    /** Etapa cuja rodada (Adversário ou Sentinela) já foi refeita depois de um reinício: refaz uma vez só. */
+    restartRedo?: { stage: string } | null
     /**
      * Instante do "Parar" pedido pelo usuário; distingue a interrupção pedida das perdas (queda,
      * reinício). Enquanto existir, a reconexão automática fica desligada para este episódio.
@@ -189,9 +212,16 @@ export interface IAgenticWorkbench {
         statePath?: string
         dumpRequired?: boolean
         job?: string
+        /**
+         * `false` = `job` está reservado e o host ainda não confirmou que ele começou (OPE-281): a retomada repete o início com
+         * o mesmo id, que o host ignora se o job já existe. `true` (ou ausente, em mesas antigas) = só acompanha.
+         */
+        jobConfirmed?: boolean
         port?: number
         docker?: { prefix: string; files?: string[] } | null
         prepared?: boolean
+        /** O comando terminou com exit 0 e faltava só o teste de saúde (OPE-281): a reconexão segue direto para ele. */
+        passed?: boolean
     } | null
     previewUrl: string | null
     previewHealthy: boolean | null
@@ -280,6 +310,10 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         lastStage: { type: String, default: null },
         lastPrompt: { type: Schema.Types.Mixed, default: null },
         turnStartedAt: { type: Date, default: null },
+        stepStartedAt: { type: Date, default: null },
+        runOwner: { type: Schema.Types.Mixed, default: null },
+        restart: { type: Schema.Types.Mixed, default: null },
+        restartRedo: { type: Schema.Types.Mixed, default: null },
         stopRequestedAt: { type: Date, default: null },
         reconnect: { type: Schema.Types.Mixed, default: null },
         sessionId: { type: String, default: null },
@@ -379,6 +413,10 @@ export interface IAgenticFork {
     integration: IForkIntegration | null
     lastPrompt: { text: string; fileIds?: string[] } | null
     turnStartedAt: Date | null
+    runOwner?: IRunOwner | null
+    restart?: IRestartMark | null
+    /** "Parar" pedido pelo usuário (a retomada no reinício não religa o fork); um turno novo limpa. */
+    stopRequestedAt?: Date | null
     pendingPermissions: unknown[]
     pendingForms: unknown[]
     usage: { costUsd: number; inputTokens: number; outputTokens: number; reasoningTokens: number }
@@ -414,6 +452,9 @@ const AgenticForkSchema = new Schema<IAgenticFork>(
         integration: { type: Schema.Types.Mixed, default: null },
         lastPrompt: { type: Schema.Types.Mixed, default: null },
         turnStartedAt: { type: Date, default: null },
+        runOwner: { type: Schema.Types.Mixed, default: null },
+        restart: { type: Schema.Types.Mixed, default: null },
+        stopRequestedAt: { type: Date, default: null },
         pendingPermissions: { type: [Schema.Types.Mixed], default: [] },
         pendingForms: { type: [Schema.Types.Mixed], default: [] },
         usage: { type: Schema.Types.Mixed, default: () => ({ costUsd: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0 }) },

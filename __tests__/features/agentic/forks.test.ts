@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * Forks da conversa (servidor): abrir (cópia da sessão principal ou sessão nova com o contexto da
@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   forkFallbacks: { value: [] as { model: string; variant: string | null }[] },
   steer: vi.fn(async () => true),
   liveChat: { value: false },
+  probe: vi.fn(),
 }))
 
 const memories = vi.hoisted(() => ({ sync: vi.fn<(...args: unknown[]) => Promise<{ applied: boolean; section: string }>>(async () => ({ applied: true, section: '' })) }))
@@ -52,6 +53,7 @@ vi.mock('@/lib/logger', () => {
 })
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({ getOpencodeClient: vi.fn(async () => mocks.client) }))
+vi.mock('@/features/agentic/server/reconnect', () => ({ probeReconnect: mocks.probe }))
 vi.mock('@/lib/ai/opencode-run', () => ({ runAgentTurn: mocks.runTurn, steerAgentTurn: mocks.steer }))
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
@@ -62,7 +64,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: vi.fn(async () => undefined),
   publishWorkbenchEvent: mocks.publish,
   isWorkbenchActive: (id: string) => mocks.active.has(id),
-  markWorkbenchActive: (id: string) => mocks.active.add(id),
+  tryMarkWorkbenchActive: (id: string) => !mocks.active.has(id) && Boolean(mocks.active.add(id)),
   clearWorkbenchActive: (id: string) => mocks.active.delete(id),
   abortWorkbenchRun: vi.fn((id: string) => mocks.active.delete(id)),
   dropWorkbenchEvents: mocks.dropEvents,
@@ -82,10 +84,14 @@ import {
   deleteCentralForks,
   discardFork,
   getFork,
+  exhaustForkRestart,
   handleWorkbenchDone,
   integrateFork,
+  interruptFork,
   lockFork,
+  markLostFork,
   openFork,
+  recoverFork,
   resolveForksDonePrompt,
   resumeFork,
   reviseForkSummary,
@@ -692,5 +698,78 @@ describe('conclusão e exclusão da mesa', () => {
     expect(fork(forkId)).toBeUndefined()
     expect(mocks.dropEvents).toHaveBeenCalledWith(forkId)
     expect(bench(id).pendingSessionDeletions).toContain('fork-sess-1')
+  })
+})
+
+describe('OPE-281: fork que caiu com o reinício do Opex', () => {
+  const TURN_AT = new Date('2026-12-24T11:00:00Z')
+  const lostFork = async (patch: Record<string, unknown> = {}) => {
+    const workbenchId = await workbench()
+    const { _id } = await forks.create({ centralId: 'c1', workbenchId, taskId: 't1', taskCode: 'OPE-1', number: 1, title: 'Fork 1', status: 'active', mode: 'plan', runState: 'running', runOwner: { id: 'processo-antigo', preview: false }, heartbeatAt: new Date(), turnStartedAt: TURN_AT, sessionId: 'fork-sess-1', lastPrompt: { text: 'Por que X?' }, pendingForms: [], pendingPermissions: [], usage: { costUsd: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0 }, ...patch })
+    return { workbenchId, id: String(_id) }
+  }
+
+  beforeEach(() => {
+    // Só a tentativa é testada aqui: em desenvolvimento, a leitura não agenda a retomada em segundo plano.
+    vi.stubEnv('NODE_ENV', 'development')
+    vi.stubEnv('OPEX_PREVIEW', '')
+    mocks.probe.mockResolvedValue({ outcome: 'attached', follow: true, message: null })
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('acompanha a sessão existente sem reenviar a mensagem', async () => {
+    const { id } = await lostFork()
+    await markLostFork(id)
+    expect(fork(id)).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' } })
+    expect(await recoverFork(id)).toBe('resumed')
+    await settle(id)
+    expect(mocks.probe).toHaveBeenCalledWith('fork-sess-1', TURN_AT.getTime())
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+    expect(mocks.runTurn.mock.calls[0]![1]).toMatchObject({ sessionId: 'fork-sess-1', text: '', attach: true, startedAt: TURN_AT.getTime() })
+    // Nada do que só acompanha um envio: memórias, contexto da mesa.
+    expect(memories.sync).not.toHaveBeenCalled()
+    expect(syncContext).not.toHaveBeenCalled()
+    expect(fork(id)).toMatchObject({ runState: 'idle', restart: null, turnStartedAt: TURN_AT, lastPrompt: { text: 'Por que X?' } })
+  })
+
+  it('parado pelo usuário não é retomado, nem se o Parar vier durante a espera', async () => {
+    const before = await lostFork({ stopRequestedAt: new Date() })
+    await markLostFork(before.id)
+    expect(fork(before.id)).toMatchObject({ runState: 'interrupted', restart: null })
+    const during = await lostFork()
+    await markLostFork(during.id)
+    await interruptFork(during.workbenchId, during.id)
+    expect(await recoverFork(before.id)).toBe('superseded')
+    expect(await recoverFork(during.id)).toBe('superseded')
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('OpenCode fora do ar: tenta de novo; tentativas esgotadas: para com o motivo', async () => {
+    const { id } = await lostFork()
+    mocks.probe.mockResolvedValue({ outcome: 'transient', follow: false, message: null })
+    expect(await recoverFork(id)).toBe('transient')
+    expect(fork(id)!.restart).toMatchObject({ status: 'pending' })
+    await exhaustForkRestart(id)
+    expect(fork(id)).toMatchObject({ runState: 'interrupted', restart: { status: 'exhausted' } })
+    expect(fork(id)!.error).toContain('Tentar novamente')
+    expect(await recoverFork(id)).toBe('superseded')
+  })
+
+  it('sonda boa e OpenCode fora no acompanhamento: volta à espera e é retomado na tentativa seguinte', async () => {
+    const { id } = await lostFork()
+    mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', text: '', message: 'Não foi possível falar com o OpenCode', costUsd: 0, durationMs: 1, unattached: true })
+    expect(await recoverFork(id)).toBe('transient')
+    expect(fork(id)).toMatchObject({ runState: 'interrupted', restart: { status: 'pending' } })
+    expect(await recoverFork(id)).toBe('resumed')
+    await settle(id)
+    expect(fork(id)).toMatchObject({ runState: 'idle', restart: null })
+  })
+
+  it('sem execução na sessão: fica parado com o motivo', async () => {
+    const { id } = await lostFork()
+    mocks.probe.mockResolvedValue({ outcome: 'nothing', follow: false, message: 'Não há execução em andamento' })
+    expect(await recoverFork(id)).toBe('nothing')
+    expect(fork(id)).toMatchObject({ runState: 'interrupted', restart: null })
+    expect(fork(id)!.error).toContain('Não há execução em andamento')
   })
 })

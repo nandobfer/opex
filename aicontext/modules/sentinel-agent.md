@@ -291,9 +291,11 @@ sentinel_blocked ─┬─ Aprovar e seguir (todos "Manter") ─► adversarial_
 - **Parse por arquivo** (`parseUnifiedDiff`): cada seção `diff --git` é lida à parte; a que não pode ser lida
   (ex.: a última, cortada no teto) entra em `unreadableFiles` e aparece em "Não avaliados: confira você mesmo"
   ("diff não lido") e no aviso. A conferência só falha quando a saída não é vazia e **nenhuma** seção foi lida.
-- **Reinício do app** (`reconcile`): a avaliação `running` vira falha (`failOrphanEvaluations`), a mesa
-  fica `interrupted` com **Tentar novamente** e, em `plan_triage`/`sentinel_review`, **Seguir sem o
-  Sentinela** (`sentinel-skip`).
+- **Reinício do app** (`reconcile`): a avaliação `running` vira falha (`failOrphanEvaluations`) e o servidor a
+  **refaz sozinho, uma única vez** (OPE-281); se ela já tinha terminado e só faltava a mesa avançar, aplica o
+  resultado gravado (`resumeSince`). Caindo de novo, a mesa fica `interrupted` com **Tentar novamente** e, em
+  `plan_triage`/`sentinel_review`, **Seguir sem o Sentinela** (`sentinel-skip`). Ver
+  `modules/agentic-dev.md`, "Retomada automática depois de um reinício do Opex".
 
 ## Ações da mesa (`logic.ts`, rota `[action]` existente)
 

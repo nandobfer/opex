@@ -168,11 +168,12 @@ export function removeReviewSession(client: OpencodeClient, sessionId: string): 
 /**
  * Rodada "revisando" sem turno vivo (o app reiniciou durante a revisão): vira falha e a sessão dela
  * fica pendente de exclusão (tentada de novo na próxima rodada ou na exclusão da mesa). Assim o
- * "Tentar novamente" repete a mesma rodada em vez de abrir um ciclo novo.
+ * "Tentar novamente" repete a mesma rodada em vez de abrir um ciclo novo. `before`: só as abertas até
+ * esse instante (nunca derruba a rodada refeita na retomada, OPE-281).
  */
-export async function failOrphanReviews(workbenchId: string, message: string): Promise<void> {
+export async function failOrphanReviews(workbenchId: string, message: string, before: Date = new Date()): Promise<void> {
     await adversarialDb()
-    const orphans = (await AdversarialReview.find({ workbenchId, state: "running" }).lean()) as unknown as IAdversarialReview[]
+    const orphans = (await AdversarialReview.find({ workbenchId, state: "running", startedAt: { $lte: before } }).lean()) as unknown as IAdversarialReview[]
     if (!orphans.length) return
     for (const doc of orphans) {
         const pending = doc.sessionId ?? doc.pendingSessionDeletion ?? null

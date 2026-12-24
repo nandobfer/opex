@@ -50,7 +50,7 @@ vi.mock('@/features/adversarial-agent/server/attachments', () => ({ loadPromptFi
 
 import { AdversarialReview } from '@/features/adversarial-agent/server/models'
 import { selfMemoryEnabled } from '@/features/ai/server/self-memory/settings'
-import { runAdversaryRound, type AdversaryRoundInput } from '@/features/adversarial-agent/server/review'
+import { hasSavedReview, runAdversaryRound, type AdversaryRoundInput } from '@/features/adversarial-agent/server/review'
 import { DEFAULT_ADVERSARIAL_SETTINGS, type AdversarialSettings } from '@/features/adversarial-agent/schemas'
 
 const reviews = AdversarialReview as unknown as { docs: Record<string, unknown>[] }
@@ -228,5 +228,36 @@ describe('runAdversaryRound', () => {
     mocks.runTurn.mockResolvedValue(succeeded(output([])))
     await runAdversaryRound(input())
     expect(mocks.runTurn.mock.calls[0]![1].text).toContain('- Tags: Relatórios')
+  })
+})
+
+describe('OPE-281: rodada que terminou antes de o Opex reiniciar', () => {
+  const since = () => new Date(Date.now() - 60_000)
+
+  it.each([
+    ['aprovada', {}, [], 'proceed'],
+    ['com correção automática', {}, [finding()], 'fix'],
+    ['à espera do usuário', { correction: 'confirm' as const }, [finding()], 'blocked'],
+  ])('%s: aplica o resultado gravado, sem outra rodada', async (_name, patch, findings, kind) => {
+    use(patch)
+    mocks.runTurn.mockResolvedValue(succeeded(output(findings)))
+    const first = await runAdversaryRound(input())
+    expect(await hasSavedReview('w1', since())).toBe(true)
+    expect(await hasSavedReview('w1', new Date(Date.now() + 60_000))).toBe(false)
+    const again = await runAdversaryRound(input({ resumeSince: since() }))
+    expect(again).toEqual(first)
+    expect(again.kind).toBe(kind)
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+    expect(reviews.docs).toHaveLength(1)
+  })
+
+  it('rodada de uma etapa anterior ou que falhou não é aproveitada', async () => {
+    mocks.runTurn.mockResolvedValue(succeeded(output([])))
+    await runAdversaryRound(input())
+    await runAdversaryRound(input({ resumeSince: new Date(Date.now() + 60_000) }))
+    expect(mocks.runTurn).toHaveBeenCalledTimes(2)
+    reviews.docs.forEach((doc) => (doc.state = 'failed'))
+    await runAdversaryRound(input({ resumeSince: since() }))
+    expect(mocks.runTurn).toHaveBeenCalledTimes(3)
   })
 })

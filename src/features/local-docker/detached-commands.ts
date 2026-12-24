@@ -8,6 +8,11 @@
 /** Pasta dos jobs no host. */
 export const DETACHED_JOBS_DIR = "$HOME/.cache/opex/jobs"
 
+/** Marcas dos jobs encerrados de vez (`detachedReleaseCommand`): sobrevivem à limpeza da pasta do job. */
+export const DETACHED_DONE_DIR = "$HOME/.cache/opex/jobs-done"
+/** Idade em que uma marca é apagada (um envio atrasado chega em segundos ou minutos). */
+const DONE_KEEP_DAYS = 30
+
 /** Tamanho máximo de cada pedaço lido por consulta (bytes, antes do base64). */
 export const DETACHED_CHUNK_BYTES = 65_536
 
@@ -19,10 +24,14 @@ export function assertJobId(id: string): string {
 }
 
 export const jobDir = (id: string) => `"${DETACHED_JOBS_DIR}/${assertJobId(id)}"`
+const doneMark = (id: string) => `"${DETACHED_DONE_DIR}/${assertJobId(id)}"`
+/** Trava do job (descritor 9), quando o host tem `flock`. */
+const LOCK = "! command -v flock > /dev/null || flock 9"
 
 /**
- * Inicia o job (idempotente: com o pidfile já gravado não inicia de novo). O comando vai em base64
- * para `cmd.sh` e roda com `bash` sob `timeout`; ao terminar grava o código em `exit` (atômico).
+ * Inicia o job (idempotente: com o pidfile já gravado, ou com o job já fechado ou liberado, não inicia de novo). O comando vai em
+ * base64 para `cmd.sh` e roda com `bash` sob `timeout`; ao terminar grava o código em `exit` (atômico). A trava faz dois
+ * inícios simultâneos do mesmo id (um reenvio enquanto o primeiro ainda chega ao host) rodarem o comando uma vez só.
  */
 export function detachedStartCommand(id: string, command: string, timeoutSeconds: number): string {
     const dir = jobDir(id)
@@ -31,7 +40,7 @@ export function detachedStartCommand(id: string, command: string, timeoutSeconds
     const runner = `timeout ${seconds} bash "$0/cmd.sh" > "$0/out" 2>&1; echo $? > "$0/exit.tmp"; mv "$0/exit.tmp" "$0/exit"`
     return [
         `mkdir -p ${dir}`,
-        `if [ -s ${dir}/pid ]; then echo started; else printf %s '${encoded}' | base64 -d > ${dir}/cmd.sh && : > ${dir}/out && (setsid nohup sh -c '${runner}' ${dir} > /dev/null 2>&1 < /dev/null & echo $! > ${dir}/pid) && echo started; fi`,
+        `{ ${LOCK}; if [ -f ${doneMark(id)} ]; then rm -rf ${dir}; echo started; elif [ -s ${dir}/pid ]; then echo started; elif [ -f ${dir}/exit ]; then echo started; else printf %s '${encoded}' | base64 -d > ${dir}/cmd.sh && : > ${dir}/out && (setsid nohup sh -c '${runner}' ${dir} > /dev/null 2>&1 < /dev/null 9>&- & echo $! > ${dir}/pid) && echo started; fi; } 9> ${dir}/lock`,
     ].join(" && ")
 }
 
@@ -56,17 +65,18 @@ export function detachedPollCommand(id: string, offset: number): string {
 /**
  * Cancela: TERM no grupo do processo (o `setsid` fez dele o líder) e no `timeout`, que sai desse grupo
  * (`setpgid`) e leva o comando junto; depois fecha o job gravando `exit=143` se o `sh` morreu antes de
- * gravá-lo — senão a consulta nunca veria o fim e esperaria até o prazo.
+ * gravá-lo — senão a consulta nunca veria o fim e esperaria até o prazo. `closeUnstarted` (o host ainda não confirmou o
+ * job) faz isso sob a trava do início e mesmo sem a pasta: um envio atrasado encontra o job fechado e não roda o comando.
  */
-export function detachedCancelCommand(id: string): string {
+export function detachedCancelCommand(id: string, options: { closeUnstarted?: boolean } = {}): string {
     const dir = jobDir(id)
-    return [
+    const cancel = [
         `p=$(cat ${dir}/pid 2>/dev/null)`,
         `if [ -n "$p" ]; then for c in $(pgrep -P "$p" 2>/dev/null); do kill -TERM -- -"$c" 2>/dev/null; kill -TERM "$c" 2>/dev/null; done; kill -TERM -- -"$p" 2>/dev/null; fi`,
         `sleep 1`,
         `[ -f ${dir}/exit ] || { echo 143 > ${dir}/exit.tmp && mv ${dir}/exit.tmp ${dir}/exit; }`,
-        `true`,
     ].join("; ")
+    return options.closeUnstarted ? `mkdir -p ${dir}; { ${LOCK}; ${cancel}; } 9> ${dir}/lock; true` : `${cancel}; true`
 }
 
 /**
@@ -80,6 +90,15 @@ export function detachedAliveCommand(id: string): string {
 
 /** Apaga a pasta do job. */
 export const detachedCleanupCommand = (id: string) => `rm -rf ${jobDir(id)}`
+
+/**
+ * Encerra o job de vez: grava a marca de encerrado e só então apaga a pasta, sob a trava do início. Um envio atrasado do
+ * mesmo id não roda o comando de novo. Não serve para id que pode ser reaproveitado (o passo de um deploy retomado).
+ */
+export function detachedReleaseCommand(id: string): string {
+    const dir = jobDir(id)
+    return `mkdir -p ${dir} "${DETACHED_DONE_DIR}" && { ${LOCK}; : > ${doneMark(id)} && rm -rf ${dir}; } 9> ${dir}/lock; find "${DETACHED_DONE_DIR}" -type f -mtime +${DONE_KEEP_DAYS} -delete`
+}
 
 export interface DetachedPoll {
     missing: boolean
