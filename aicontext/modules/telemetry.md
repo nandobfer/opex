@@ -24,6 +24,8 @@ fala com o Prometheus.
 | `tasks.list.open` | Navegador | Da entrada em `/tarefas` até a lista aparecer | — |
 | `tasks.list.read` | Servidor | `GET /api/tasks` | — |
 | `tasks.list.filter` | Navegador | Da mudança do filtro até a lista atualizar | `task_filter_apply` (só quando termina com `ok`) |
+| `observability.<consulta>.read` | Servidor | Consulta do painel ou de um agente, uma operação por tipo (`OBSERVABILITY_QUERIES`) | — |
+| `observability.detail.open` | Navegador | Do clique na operação até o detalhe aparecer | — |
 
 - Métrica única `app_operation_duration_seconds` (histograma, em segundos; a contagem dá o total), com labels fechadas
   `feature`, `operation`, `side`, `outcome` (`ok`, `error`, `cancelled`) e `error_type`. Versão, commit, id, URL e texto nunca
@@ -37,7 +39,10 @@ fala com o Prometheus.
 - Entrar em Tarefas pela visualização Épicos não mede a abertura da lista. Sair antes de a lista aparecer é `cancelled`.
 
 **Operação nova:** declare no catálogo e use `useTelemetry()` (navegador) ou `telemetry.measure`/`telemetry.start` de
-`src/lib/telemetry/server.ts` (servidor). Ela aparece sozinha no diagnóstico.
+`src/lib/telemetry/server.ts` (servidor). Ela aparece sozinha no diagnóstico e na observabilidade.
+
+Erros e operações a partir de 2,5 s também viram ocorrências (`onMeasurement`). O histórico por versão, tarefa e épico fica em
+`observability.md`.
 
 ## Ligar, desligar e amostrar
 
@@ -107,13 +112,23 @@ deploy podem faltar.
 | Coleção | Conteúdo | Retenção |
 |---|---|---|
 | `telemetry_rollups` | Contadores por hora por operação, resultado, erro e build; perdas do transporte | 400 dias em produção, 30 nos demais |
+| `telemetry_flushes` | `savedUntil`: até onde os contadores do ambiente estão gravados por inteiro | Sem expiração |
+| `telemetry_losses` | Trechos em que contadores podem ter se perdido com o fim de um processo (`from`, `to`) | 400 dias em produção, 30 nos demais |
 | `telemetry_releases` | Versões executadas por ambiente | Igual, a partir do último início |
 | `telemetry_catalog` | Operações que cada ambiente sabe medir | Sem expiração |
 | `telemetry_projects` | Última leitura do Prometheus e do Umami por projeto | Sem expiração |
 | `telemetry_sources` | Resultado da última verificação de cada fonte, por ambiente | Sem expiração |
 
 A gravação (`server/store.ts`) soma aos documentos da hora. Se falhar, os contadores voltam para a memória; numa falha parcial,
-só o que não entrou é repetido. Um processo encerrado pode perder até 15 s de medições.
+só o que não entrou é repetido. Um processo encerrado perde o que ainda estava na memória: até 15 s ou, com a gravação falhando,
+tudo desde a última que deu certo.
+
+`savedUntil` avança a cada ciclo em que nada ficou por gravar, inclusive sem medições, e para enquanto houver falha. É um por
+ambiente: prévias simultâneas dividem o mesmo.
+
+Um processo novo começa com a memória vazia, e isso não prova que o anterior gravou tudo. Antes de avançar `savedUntil` pela
+primeira vez, ele registra em `telemetry_losses` o trecho entre o último corte e o próprio início (`server/flushes.ts`). Se esse
+registro falhar, o corte não avança.
 
 ## Tela Integrações › Telemetria (`/integracoes/telemetria`)
 

@@ -4,7 +4,8 @@ import { Bar, BarChart as RechartsBarChart, CartesianGrid, XAxis, YAxis } from "
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { ChartDataTable } from "./ChartDataTable"
 import { useChartAnimation } from "./use-chart-animation"
-import type { ChartRow, ChartSeries, ChartTableSpec, TooltipFooter } from "./types"
+import { useRangeSelection } from "./use-range-selection"
+import type { ChartRow, ChartSeries, ChartTableSpec, RangeSelect, TooltipFooter } from "./types"
 
 /** Barras verticais (uma ou mais séries) com tooltip padronizado, tabela oculta e animação do recharts. */
 export function BarsChart({
@@ -18,6 +19,7 @@ export function BarsChart({
     valueFormatter,
     xTickFormatter,
     footer,
+    onSelectRange,
 }: {
     data: readonly ChartRow[]
     xKey: string
@@ -29,12 +31,14 @@ export function BarsChart({
     valueFormatter?: (value: number) => string
     xTickFormatter?: (value: string) => string
     footer?: TooltipFooter
+    onSelectRange?: RangeSelect
 }) {
     const animate = useChartAnimation()
+    const { handlers, area } = useRangeSelection(data, xKey, onSelectRange)
     return (
         <div className="relative">
             <ChartContainer config={config} role="img" aria-label={ariaLabel} className="aspect-auto w-full" style={{ height }}>
-                <RechartsBarChart data={[...data] as Record<string, unknown>[]} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                <RechartsBarChart data={[...data] as Record<string, unknown>[]} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} {...handlers}>
                     <CartesianGrid vertical={false} />
                     <XAxis dataKey={xKey} tickLine={false} axisLine={false} tickMargin={8} tickFormatter={xTickFormatter} />
                     <YAxis width={40} tickLine={false} axisLine={false} allowDecimals={false} />
@@ -45,6 +49,7 @@ export function BarsChart({
                     {series.map((item) => (
                         <Bar key={item.key} dataKey={item.key} name={item.label} fill={item.color} radius={[4, 4, 0, 0]} isAnimationActive={animate} />
                     ))}
+                    {area}
                 </RechartsBarChart>
             </ChartContainer>
             <ChartDataTable label={ariaLabel} columns={table.columns} rows={table.rows} />

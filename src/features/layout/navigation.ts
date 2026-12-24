@@ -1,4 +1,4 @@
-import { Banknote, Blocks, Bot, Clock, CodeXml, Landmark, ListTodo, Network, Palette, Plug, Server, Settings } from "lucide-react"
+import { Activity, Banknote, Blocks, Bot, Clock, CodeXml, Landmark, ListTodo, Network, Palette, Plug, Server, Settings } from "lucide-react"
 import { AGENT_CATALOG, agentSettingsHref, agentSettingsLabel } from "@/features/agent-metrics/catalog"
 import { isNavGroup, type NavBadgeKey, type NavGroupDef, type NavItemDef, type NavSectionDef } from "./types"
 
@@ -47,6 +47,7 @@ export const APP_NAV: readonly NavSectionDef[] = [
                 icon: Settings,
                 items: [
                     { href: "/ambientes", label: "Ambientes", title: "Ambientes", icon: Server },
+                    { href: "/observabilidade", label: "Observabilidade", title: "Observabilidade", icon: Activity },
                     { href: "/configuracoes/aparencia", label: "Aparência", title: "Aparência", icon: Palette },
                     // Plugins (OPE-172): lista, versões, diff, ativar/desativar e rollback.
                     { href: "/plugins", label: "Plugins", title: "Plugins", icon: Blocks },

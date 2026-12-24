@@ -27,6 +27,7 @@ import { ensureProjectBootstrapIndexes } from "./ensure-project-bootstrap-indexe
 import { seedOpexEnvironmentServer } from "./seed-opex-environment-server"
 import { copyBuilderToOpexServer } from "./copy-builder-to-opex-server"
 import { ensureEpicIndexes } from "./ensure-epic-indexes"
+import { ensureObservabilityIndexes } from "./ensure-observability-indexes"
 
 registerMigrations(
     { name: "seed-integrations-from-env", run: () => seedIntegrationsFromEnv() },
@@ -67,4 +68,6 @@ registerMigrations(
     { name: "copy-builder-to-opex-server", run: async () => void (await copyBuilderToOpexServer()) },
     // OPE-272: índices dos épicos e das dependências (nenhuma tarefa é convertida aqui).
     { name: "ensure-epic-indexes", run: () => ensureEpicIndexes() },
+    // OPE-276: índices da observabilidade dos projetos.
+    { name: "ensure-observability-indexes", run: () => ensureObservabilityIndexes() },
 )

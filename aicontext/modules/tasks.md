@@ -342,6 +342,8 @@ página e não só a coluna de conteúdo), o **Resumo (IA)** aparece em um **car
 (`TaskSummaryCard`, ícone de sparkles + uma linha, fonte discreta, **sem rótulo**) — é **adicional** e
 **não substitui** a descrição — e, em seguida, as **tags** (até 6, `TaskTagsBadge`; a lista completa
 continua na lateral).
+- **Observabilidade** (OPE-276): aba só da página do dono, passada por `extraTabs`; o portal usa as mesmas abas sem ela. Tarefa
+  aberta pelo painel mostra "Voltar à observabilidade" ao lado de "Tarefas". Ver `modules/observability.md`.
 - Abas em uma linha rolável horizontalmente **sem barra de scroll vertical** (`TaskDetailTabs`),
 animadas com `AnimatePresence`: **Descrição** (só a descrição em Markdown, **sem título próprio**),
   **Especificação técnica** (aba própria: a especificação atual em Markdown e, **abaixo**, o painel do

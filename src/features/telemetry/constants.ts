@@ -27,16 +27,18 @@ export interface TelemetryProjectDef {
     domain: string
     /** Slug do ambiente cadastrado no Opex. */
     environment: string
+    /** Repositório no GitHub (`dono/nome`), para saber quais entregas cada versão trouxe. */
+    repository: string
 }
 
 /** Projetos acompanhados. A descoberta só preenche o que cada fonte sabe deles. */
 export const TELEMETRY_PROJECTS: readonly TelemetryProjectDef[] = [
-    { id: "opex", name: "Opex", domain: "opex.nandoburgos.dev", environment: "opex-prod-7000" },
-    { id: "zaturno", name: "Zaturno", domain: "zaturno.com.br", environment: "zaturno" },
-    { id: "grimfight", name: "Grimfight", domain: "grimfight.com.br", environment: "grimfight" },
-    { id: "monnalisa", name: "Monnalisa", domain: "monnalisa.nandoburgos.dev", environment: "monnalisa" },
-    { id: "fomia", name: "Fomia", domain: "fomia.nandoburgos.dev", environment: "fomia" },
-    { id: "dndicas", name: "Dndicas", domain: "dndicas.com.br", environment: "dndicas-prod" },
-    { id: "portfolio", name: "Portfólio", domain: "nandoburgos.dev", environment: "nandoburgos-dev" },
-    { id: "engramind", name: "Engramind", domain: "engramind.nandoburgos.dev", environment: "engramind-8000" },
+    { id: "opex", name: "Opex", domain: "opex.nandoburgos.dev", environment: "opex-prod-7000", repository: "nandobfer/opex" },
+    { id: "zaturno", name: "Zaturno", domain: "zaturno.com.br", environment: "zaturno", repository: "nandobfer/zaturno-crm" },
+    { id: "grimfight", name: "Grimfight", domain: "grimfight.com.br", environment: "grimfight", repository: "nandobfer/grimfight" },
+    { id: "monnalisa", name: "Monnalisa", domain: "monnalisa.nandoburgos.dev", environment: "monnalisa", repository: "nandobfer/monnalisa" },
+    { id: "fomia", name: "Fomia", domain: "fomia.nandoburgos.dev", environment: "fomia", repository: "nandobfer/fomia" },
+    { id: "dndicas", name: "Dndicas", domain: "dndicas.com.br", environment: "dndicas-prod", repository: "nandobfer/dndicas" },
+    { id: "portfolio", name: "Portfólio", domain: "nandoburgos.dev", environment: "nandoburgos-dev", repository: "nandobfer/portfolio-astro" },
+    { id: "engramind", name: "Engramind", domain: "engramind.nandoburgos.dev", environment: "engramind-8000", repository: "nandobfer/engramind" },
 ]

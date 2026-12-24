@@ -2,10 +2,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DomainError, withRoute } from '@/lib/api/route'
+import { flushEvidence } from '@/lib/telemetry/evidence'
 import { serveMetrics } from '@/lib/telemetry/metrics-server'
 import { telemetry } from '@/lib/telemetry/server'
 
-vi.mock('@/lib/logger', () => ({ logApiError: vi.fn(), logger: { error: vi.fn() } }))
+const mocks = vi.hoisted(() => ({ logApiError: vi.fn(), logApiOccurrence: vi.fn(), insertMany: vi.fn(async (_items: Record<string, unknown>[]) => []) }))
+vi.mock('@/lib/logger', () => ({ logApiError: mocks.logApiError, logApiOccurrence: mocks.logApiOccurrence, logger: { error: vi.fn() }, loggerFor: () => ({ warn: vi.fn() }) }))
+vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined) }))
+vi.mock('@/lib/db/models/Observability', () => ({ ObservabilityEvidence: { insertMany: mocks.insertMany, countDocuments: async () => 0 } }))
 
 function scrape(remoteAddress?: string, url = '/metrics', method = 'GET') {
   const req = { socket: { remoteAddress }, url, method, headers: { 'x-forwarded-for': '192.168.176.10', 'x-real-ip': '192.168.176.10' } }
@@ -57,6 +61,38 @@ describe('Prometheus privado', () => {
     expect(body).toContain('opex_api_request_duration_seconds_count{operation="workbench_implement"} 1')
     expect(body).toContain('opex_api_request_duration_seconds_bucket{operation="workbenches",le="+Inf"} 1')
     expect(body).not.toContain('privado')
+  })
+
+  it('falha e lentidão viram ocorrências com a referência do log, sem dados do pedido; o painel não se mede', async () => {
+    await flushEvidence()
+    for (const mock of Object.values(mocks)) mock.mockClear()
+    const route = withRoute(async ({ req }) => {
+      if (req.method === 'DELETE') throw new Error('privado')
+      if (req.method === 'PATCH') throw new DomainError(409, 'privado')
+      return new Response(null, { status: 200 })
+    })
+    const run = (method: string, path: string, durationMs: number) => {
+      vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValueOnce(durationMs)
+      return route(new NextRequest(`https://example.org/api/${path}?token=privado`, { method }), { params: Promise.resolve({}) })
+    }
+    await run('GET', 'tasks/privado', 2_499)
+    await run('GET', 'tasks/privado', 2_500)
+    await run('PATCH', 'tasks/privado', 10)
+    await run('DELETE', 'tasks/privado', 10)
+    vi.restoreAllMocks()
+    const requests = () => scrape('192.168.176.10').body.split('\n').filter((line: string) => line.startsWith('opex_api_'))
+    const before = requests()
+    await route(new NextRequest('https://example.org/api/observability/read', { method: 'DELETE' }), { params: Promise.resolve({}) })
+    await flushEvidence()
+    const items = mocks.insertMany.mock.calls.flatMap(([saved]) => saved)
+    // As falhas vêm antes dos pedidos recusados.
+    expect(items.map(({ kind, errorType, status, operation }) => [kind, errorType, status, operation])).toEqual([['slow', null, 200, 'api.tasks'], ['error', 'server', 500, 'api.tasks'], ['error', 'client', 409, 'api.tasks']])
+    expect(JSON.stringify(items)).not.toContain('privado')
+    expect(mocks.logApiOccurrence).toHaveBeenCalledWith(expect.objectContaining({ ref: items[0]!.ref, status: 200, durationMs: 2_500 }))
+    expect(mocks.logApiError).toHaveBeenCalledWith(expect.objectContaining({ ref: items[1]!.ref }))
+    expect(items[2]!.ref).toBeNull()
+    // Nem com nome próprio, nem dentro de `other`.
+    expect(requests()).toEqual(before)
   })
 
   it('com a coleta desligada, informa só que está desligada e não conta as chamadas', async () => {
