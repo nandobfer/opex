@@ -204,6 +204,14 @@ describe('edição', () => {
       return [tasks, epics].map((items) => items.map(({ value }) => value))
     }
     expect(await options()).toEqual([[taskId(1)], [taskId(8)]])
+    // As comparações são lidas uma vez só, nos filtros e nas outras leituras.
+    const diffs = vi.spyOn(db.diffs, 'find')
+    await options()
+    expect(diffs).toHaveBeenCalledTimes(1)
+    diffs.mockClear()
+    await runObservabilityRead({ query: 'overview', project: 'zaturno', period: '7d' }, { kind: 'owner' }, NOW)
+    expect(diffs).toHaveBeenCalledTimes(1)
+    diffs.mockRestore()
     // Com vínculo confirmado, a tarefa entra mesmo sem publicação.
     db.links.docs.push({ _id: 'l1', project: 'zaturno', operation: 'api.x', taskId: taskId(2), state: 'confirmed' })
     expect(await options()).toEqual([[taskId(2), taskId(1)], [taskId(8), taskId(9)]])

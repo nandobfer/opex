@@ -14,8 +14,8 @@ export async function getObservabilityOptions(project: string, environment: Obse
     await dbConnect()
     const observed = await requireObservedProject(project)
     const [history, names, links] = await Promise.all([ReleaseHistory.load(observed, environment), knownOperations(observed, environment), OperationLink.find({ project, state: "confirmed" }).lean<IOperationLink[]>()])
-    const linked = await taskRefs(links.map(({ taskId }) => taskId))
-    const tasks = new Map<string, TaskRef>([...history.deliveredTasks, ...linked.values()].map((task) => [task.id, task]))
+    const [delivered, linked] = await Promise.all([history.deliveredTasks(observed), taskRefs(links.map(({ taskId }) => taskId))])
+    const tasks = new Map<string, TaskRef>([...delivered, ...linked.values()].map((task) => [task.id, task]))
     const epicIds = [...new Set([...tasks.values()].flatMap(({ epicId }) => epicId ?? []))]
     const epics = epicIds.length ? await DevTask.find({ _id: { $in: epicIds } }).select({ code: 1, title: 1 }).lean() : []
     const operations = names.map((value) => ({ value, ...observed.describe(value) }))
