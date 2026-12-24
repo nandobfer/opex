@@ -13,6 +13,7 @@ import { fullscreenSupported, useFullscreen } from "@/hooks/useFullscreen"
 import { useMaximizedFrame } from "@/hooks/useMaximizedFrame"
 import { useIsMobile } from "@/hooks/useMediaQuery"
 import { usePersistentState } from "@/hooks/usePersistentState"
+import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { contextActions, type ActionContext } from "../../graph/actions"
 import { collapsibleKeys } from "../../graph/collapse"
@@ -25,6 +26,7 @@ import { useEpicStructureDraft } from "../../hooks/useEpicStructureDraft"
 import { useGraphActions, type GraphDialog } from "../../hooks/useGraphActions"
 import { useGraphCamera } from "../../hooks/useGraphCamera"
 import { useGraphSelection } from "../../hooks/useGraphSelection"
+import { useEpicMutations } from "../../hooks/useEpics"
 import { taskKey } from "../../keys"
 import { EpicEditBar } from "./edit/EpicEditBar"
 import { EpicGraphCanvas, focusNodeButton } from "./EpicGraphCanvas"
@@ -95,7 +97,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
         measured.current = scene.run.count
         onRelayout?.(scene.run.durationMs, { nodes: scene.nodes.length, edges: scene.edges.length })
     }, [scene, onRelayout])
-    const camera = useGraphCamera(scene.layout, reducedMotion)
+    const camera = useGraphCamera(scene.layout, reducedMotion, !listing)
 
     const { selected, tab, select, setTab } = useGraphSelection(nodes)
     const [initialKey] = useState(() => selected?.key ?? null)
@@ -123,7 +125,11 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
 
     const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null)
     const [dialog, setDialog] = useState<GraphDialog | null>(null)
-    const context: ActionContext = { epicActive: epic.status === "active", mode: readOnly ? "sample" : draft.phase === "off" ? "live" : draft.editing ? "editing" : "locked" }
+    const epicActive = epic.status === "active"
+    const epicComplete = epic.progress.complete
+    const mode = readOnly ? "sample" : draft.phase === "off" ? "live" : draft.editing ? "editing" : "locked"
+    const context = useMemo<ActionContext>(() => ({ epicActive, epicComplete, mode }), [epicActive, epicComplete, mode])
+    const { sync, reopen } = useEpicMutations(epic.id)
 
     const show = (keys: readonly string[]) => {
         setMobileView("graph")
@@ -154,6 +160,14 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
             select(node)
             show([node.key, ...focusOf(edges, node.key, "chain").nodes])
         },
+        syncEpic: () => {
+            if (sync.isPending) return
+            sync.mutate(undefined, {
+                onSuccess: (detail) => detail.checkError && onFailure(`Não foi possível comparar com o GitHub: ${detail.checkError}`),
+                onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível sincronizar")),
+            })
+        },
+        reopenEpic: () => !reopen.isPending && reopen.mutate(undefined, { onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível reabrir o épico")) }),
     })
     const openMenu = useCallback(
         (key: string, point: Point) => {
@@ -171,7 +185,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
         [edges, push],
     )
     const expandDone = useCallback(() => onView({ collapseDone: false }), [onView])
-    const ui = useMemo<GraphUi>(() => ({ store, reducedMotion, readOnly, runAction, openMenu, expandDone, removeEdge }), [store, reducedMotion, readOnly, runAction, openMenu, expandDone, removeEdge])
+    const ui = useMemo<GraphUi>(() => ({ store, reducedMotion, readOnly, context, runAction, openMenu, expandDone, removeEdge }), [store, reducedMotion, readOnly, context, runAction, openMenu, expandDone, removeEdge])
 
     const connect = (sourceKey: string, targetKey: string) => {
         const problem = connectionProblem(shown, sourceKey, targetKey)
@@ -223,7 +237,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                 {listing ? (
                                     <EpicGraphList nodes={scene.nodes} layout={scene.layout} onSelect={selectKey} />
                                 ) : (
-                                    <EpicGraphCanvas items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} initialKey={initialKey} onReady={() => onReady?.(size)} onSelect={selectKey} onMove={move} onConnect={connect} canConnect={(source, target) => source !== target} />
+                                    <EpicGraphCanvas epicId={epic.id} items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} initialKey={initialKey} onReady={() => (camera.onCanvasReady(), onReady?.(size))} onSelect={selectKey} onMove={move} onConnect={connect} canConnect={(source, target) => source !== target} />
                                 )}
                                 {empty && !listing && (
                                     <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 px-4 text-center">

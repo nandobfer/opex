@@ -143,7 +143,8 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
   discreta, nunca escondida.
 - **Estado** (`delivery-state.ts`): o fim da entrega vence a mesa, que vence a fila, o bloqueio e o disponível. Etapa nova de
   mesa sem entrada em `STAGE_STATES` é erro de tipo. Cada estado define a ação principal do cartão.
-- **Ações** (`actions.ts`): uma lista só alimenta cartão, menu, painel e lista do celular, com apenas o que vale para o nó.
+- **Ações** (`actions.ts`): uma lista só alimenta cartão, menu, painel e lista do celular, com apenas o que vale para o nó. A raiz
+  abre a página do épico, edita, cria e vincula tarefas, sincroniza, conclui (só com tudo terminado) e reabre.
 - **Layout** (`layout.ts`): Dagre da esquerda para a direita. Só é refeito quando nós, ligações ou o recolhimento mudam.
 - **Recolher entregues** troca por um nó só as que não bloqueiam mais ninguém. Concluída sem merge comprovado continua visível
   enquanto bloquear.
@@ -152,6 +153,11 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
 
 - Nós e ligações sem mudança mantêm o **mesmo objeto**. Hover, seleção e nível de zoom ficam no `graph-store`, lidos dentro do
   cartão: levá-los para `data` faz o React Flow medir tudo de novo e o canvas pisca.
+- **Cartão por zoom**: longe, código e estado; no meio, título e progresso; perto, resumo, pré-requisitos resolvidos/total
+  (`linkCounts`, sobre o grafo inteiro), desbloqueios, etapa e tempo da mesa e a ação. O tamanho não muda.
+- **Ligações** se desenham na entrada; quando um pré-requisito é entregue, um pulso corre até quem dependia dele.
+- **Câmera guardada** por épico em `opex:epicos:camera:<id>:v1`: ao voltar, vale se ainda mostrar algum cartão (ou o da URL).
+- **Trocar de épico** no cabeçalho (`EpicSwitcher`), inclusive para os concluídos.
 - **A câmera só se move por ação da pessoa** ou na primeira abertura (na frente de trabalho, se o épico inteiro ficar ilegível).
   Evento de tempo real nunca muda câmera, seleção nem posição.
 - **Posições, recolhimento, foco e minimapa** ficam no navegador, por épico (`opex:epicos:grafo:<id>:v1`). Posição não é

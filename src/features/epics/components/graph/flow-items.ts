@@ -2,11 +2,12 @@ import { Position, type Edge, type Node, type NodeHandle } from "@xyflow/react"
 import type { EpicSummaryDto } from "../../types"
 import type { GraphLayout } from "../../graph/layout"
 import { COLLAPSED_NODE_SIZE, NODE_KINDS } from "../../graph/node-kinds"
+import { NO_LINKS, type LinkCounts } from "../../graph/relations"
 import type { EpicNodeKind, GraphEdgeDto, GraphNodeDto } from "../../graph/types"
 
 /** Nós e arestas entregues ao React Flow, reaproveitando o objeto anterior de tudo o que não mudou. */
 
-export type CardNode = Node<{ node: GraphNodeDto; rank: number; epic: EpicSummaryDto | null }, EpicNodeKind>
+export type CardNode = Node<{ node: GraphNodeDto; rank: number; epic: EpicSummaryDto | null } & LinkCounts, EpicNodeKind>
 export type CollapsedNode = Node<{ count: number; rank: number }, "collapsed">
 export type EpicFlowNode = CardNode | CollapsedNode
 export type EpicFlowEdge = Edge<{ edge: GraphEdgeDto; redundant: boolean; rank: number }, "relation">
@@ -36,6 +37,7 @@ export interface FlowItemsInput {
     epic: EpicSummaryDto
     layout: GraphLayout
     redundant: ReadonlySet<string>
+    links: ReadonlyMap<string, LinkCounts>
 }
 
 export interface FlowItems {
@@ -43,7 +45,7 @@ export interface FlowItems {
     edges: EpicFlowEdge[]
 }
 
-export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundant }: FlowItemsInput, previous: FlowItems | null): FlowItems {
+export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundant, links }: FlowItemsInput, previous: FlowItems | null): FlowItems {
     const oldNodes = new Map(previous?.nodes.map((node) => [node.id, node]))
     const oldEdges = new Map(previous?.edges.map((edge) => [edge.id, edge]))
 
@@ -57,7 +59,7 @@ export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundan
     }
 
     const flowNodes = nodes.flatMap((node): EpicFlowNode[] => {
-        const item = place<CardNode>(node.key, node.kind, { node, rank: layout.get(node.key)?.rank ?? 0, epic: node.kind === "epic" ? epic : null })
+        const item = place<CardNode>(node.key, node.kind, { node, rank: layout.get(node.key)?.rank ?? 0, epic: node.kind === "epic" ? epic : null, ...(links.get(node.key) ?? NO_LINKS) })
         return item ? [item] : []
     })
     const group = collapsed && place<CollapsedNode>(collapsed.key, "collapsed", { count: collapsed.count, rank: layout.get(collapsed.key)?.rank ?? 0 })

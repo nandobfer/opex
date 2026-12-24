@@ -1,4 +1,5 @@
 import type { RunState, WorkbenchStage } from "@/features/agentic/constants"
+import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import type { DependencyReason, RelationSyncState } from "../constants"
 import type { DeliveryPrRef } from "../delivery-proof"
 import type { EpicDivergenceDto, EpicSummaryDto, TaskRefDto } from "../types"
@@ -33,6 +34,11 @@ export interface GraphWorkbenchDto {
     error: string | null
     previewUrl: string | null
     pr: { number: number; url: string; state: string } | null
+    /** Fluxo congelado na mesa: decide os passos do progresso. */
+    flow: TaskAgenticFlow
+    startedAt: string | null
+    /** Início do turno em andamento. */
+    turnStartedAt: string | null
     updatedAt: string
 }
 
@@ -57,6 +63,8 @@ export interface GraphNodeDto {
     /** Código da tarefa ou `dono/nome#12`. */
     label: string
     title: string
+    /** Resumo já gerado da tarefa, encurtado para o cartão. */
+    summary: string | null
     task: TaskRefDto | null
     issue: GraphIssueDto | null
     /** Épico a que a tarefa externa pertence. */

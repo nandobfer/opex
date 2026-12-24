@@ -26,7 +26,7 @@ export function EpicGraphSkeleton() {
                     {LAYERS.map((count, layer) => (
                         <div key={layer} className="flex shrink-0 flex-col gap-8">
                             {Array.from({ length: count }, (_, index) => (
-                                <Skeleton key={index} style={{ width: NODE_KINDS.delivery.width, height: NODE_KINDS.delivery.height }} />
+                                <Skeleton key={index} style={{ width: NODE_KINDS[layer ? "delivery" : "epic"].width, height: NODE_KINDS[layer ? "delivery" : "epic"].height }} />
                             ))}
                         </div>
                     ))}

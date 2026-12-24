@@ -16,6 +16,7 @@ export const sampleNode = (id: string, change: Partial<GraphNodeDto> = {}): Grap
     kind: "delivery",
     label: id.toUpperCase(),
     title: `Entrega ${id}`,
+    summary: null,
     task: { id, code: id.toUpperCase(), title: `Entrega ${id}`, columnId: "todo", archived: false, isEpic: false },
     issue: null,
     epic: null,
@@ -52,6 +53,9 @@ export const sampleWorkbench = (stage: WorkbenchStage, change: Partial<GraphWork
     error: null,
     previewUrl: stage === "preview" ? "https://exemplo.invalid" : null,
     pr: stage === "pr_open" ? { number: 1, url: "https://exemplo.invalid/pull/1", state: "open" } : null,
+    flow: "preview",
+    startedAt: null,
+    turnStartedAt: null,
     updatedAt: DATE,
     ...change,
 })

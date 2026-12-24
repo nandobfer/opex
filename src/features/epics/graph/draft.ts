@@ -89,7 +89,7 @@ export function connectionProblem(graph: EditableGraph, source: string, target: 
 
 function newDelivery(key: string, label: string, title: string, order: number): GraphNodeDto {
     return {
-        key, kind: "delivery", label, title, task: null, issue: null, epic: null, projectId: null, projectName: null, repo: null, priority: null, taskType: null, order,
+        key, kind: "delivery", label, title, summary: null, task: null, issue: null, epic: null, projectId: null, projectName: null, repo: null, priority: null, taskType: null, order,
         concluded: false, cancelled: false, archived: false, delivered: false, counted: true, pr: null, workbench: null, queue: null, blockers: [], sync: "none", syncError: null,
     }
 }

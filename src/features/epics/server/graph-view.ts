@@ -1,6 +1,7 @@
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDependency, TaskRelationSync, type ITaskRelationSync } from "@/lib/db/models/Epic"
+import { asAgenticFlow } from "@/features/agentic/logic"
 import { slotQueuePositions } from "@/features/agentic/server/slots"
 import { workbenchActivity, WORKBENCH_ACTIVITY_FIELDS } from "@/features/agentic/server/workbench-activity"
 import { projectEdges, type DependencyLink } from "../graph/project"
@@ -39,6 +40,11 @@ interface GraphSources {
     queue: QueuePlacements
 }
 
+/** O cartão mostra uma linha; o texto inteiro fica no painel. */
+const SUMMARY_LIMIT = 160
+
+const isoOrNull = (value: Date | null | undefined) => (value ? new Date(value).toISOString() : null)
+
 function toWorkbench(doc: IAgenticWorkbench, slots: ReadonlyMap<string, number>): GraphWorkbenchDto {
     const activity = workbenchActivity(doc, slots.get(String(doc._id)) ?? null)
     const finished = activity.stage === "done" && !activity.waitingSlot
@@ -50,6 +56,9 @@ function toWorkbench(doc: IAgenticWorkbench, slots: ReadonlyMap<string, number>)
         error: doc.error ?? null,
         previewUrl: doc.previewUrl ?? null,
         pr: doc.pr ? { number: doc.pr.number, url: doc.pr.url, state: doc.pr.state } : null,
+        flow: asAgenticFlow(doc.agenticFlow),
+        startedAt: isoOrNull(doc.startedAt),
+        turnStartedAt: isoOrNull(doc.turnStartedAt),
         updatedAt: new Date(doc.updatedAt).toISOString(),
     }
 }
@@ -82,7 +91,7 @@ async function loadSources(items: readonly EpicData[]): Promise<GraphSources> {
     const epicIds = [...new Set(tasks.flatMap((task) => task.epicId ?? []))]
     const [docs, slots, roots, queue] = await Promise.all([
         AgenticWorkbench.find({ taskId: { $in: taskIds } })
-            .select({ taskId: 1, centralId: 1, error: 1, previewUrl: 1, pr: 1, updatedAt: 1, ...WORKBENCH_ACTIVITY_FIELDS })
+            .select({ taskId: 1, centralId: 1, error: 1, previewUrl: 1, pr: 1, agenticFlow: 1, startedAt: 1, turnStartedAt: 1, updatedAt: 1, ...WORKBENCH_ACTIVITY_FIELDS })
             .lean(),
         slotQueuePositions(),
         epicIds.length ? DevTask.find({ _id: { $in: epicIds } }).select({ code: 1, title: 1 }).lean() : [],
@@ -106,6 +115,7 @@ const emptyNode = (key: string, label: string, title: string): GraphNodeDto => (
     kind: "external",
     label,
     title,
+    summary: null,
     task: null,
     issue: null,
     epic: null,
@@ -140,6 +150,7 @@ function taskNode(task: LeanTask, kind: GraphNodeDto["kind"], sources: GraphSour
     return {
         ...emptyNode(key, task.code, task.title),
         kind,
+        summary: task.summary?.slice(0, SUMMARY_LIMIT) || null,
         task: toTaskRef(task),
         issue: issueOf(state),
         epic: kind !== "external" ? null : task.kind === "epic" ? { id, code: task.code, title: task.title } : ((task.epicId && sources.epicRoots.get(task.epicId)) || null),

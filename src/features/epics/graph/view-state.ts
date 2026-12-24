@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { deliveryStateOf, needsAttention } from "./delivery-state"
-import type { GraphLayout } from "./layout"
+import type { GraphLayout, NodeBox } from "./layout"
 import type { GraphNodeDto } from "./types"
 
 /** Estado de tela do grafo (módulo puro): fica no navegador, por épico, e nunca vira dependência. */
@@ -19,6 +19,20 @@ export type EpicGraphView = z.infer<typeof epicGraphViewSchema>
 export const DEFAULT_GRAPH_VIEW: EpicGraphView = { positions: {}, collapseDone: false, focusMode: "direct", minimap: true }
 
 export const epicGraphViewKey = (epicId: string) => `opex:epicos:grafo:${epicId}:v1`
+
+/** Câmera do épico, em chave própria: muda a cada movimento e não precisa redesenhar a tela. */
+export const epicGraphCameraSchema = pointSchema.extend({ zoom: z.number().positive() }).nullable()
+export type EpicGraphCamera = z.infer<typeof epicGraphCameraSchema>
+export const epicGraphCameraKey = (epicId: string) => `opex:epicos:camera:${epicId}:v1`
+
+/** A câmera mostra o centro de algum destes cartões? Se não, vale mais abrir do zero. */
+export function cameraShows(camera: NonNullable<EpicGraphCamera>, boxes: readonly NodeBox[], area: { width: number; height: number }): boolean {
+    return boxes.some((box) => {
+        const x = (box.x + box.width / 2) * camera.zoom + camera.x
+        const y = (box.y + box.height / 2) * camera.zoom + camera.y
+        return x > 0 && y > 0 && x < area.width && y < area.height
+    })
+}
 
 export type ZoomLevel = "far" | "medium" | "near"
 

@@ -9,7 +9,7 @@ import { dependencyEdges } from "../../../graph/relations"
 import type { GraphEdgeDto, GraphNodeDto } from "../../../graph/types"
 import { EpicSyncBadge } from "../../EpicSyncBadge"
 import { EDGE_TONE_LABELS, edgeTone } from "../EpicGraphEdge"
-import { StateLabel } from "../EpicGraphNodes"
+import { StateLabel } from "../NodeShell"
 
 interface DependenciesTabProps {
     node: GraphNodeDto

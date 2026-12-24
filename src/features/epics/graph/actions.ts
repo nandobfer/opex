@@ -18,6 +18,10 @@ export type GraphActionId =
     | "transfer"
     | "unlink"
     | "archive"
+    | "edit-epic"
+    | "sync-epic"
+    | "conclude-epic"
+    | "reopen-epic"
 
 export const GRAPH_ACTION_LABELS: Record<GraphActionId, string> = {
     "view-dependencies": "Ver dependências",
@@ -44,9 +48,13 @@ export const GRAPH_ACTION_LABELS: Record<GraphActionId, string> = {
     transfer: "Transferir para outro épico",
     unlink: "Desvincular do épico",
     archive: "Arquivar tarefa",
+    "edit-epic": "Nome, cor e ícone",
+    "sync-epic": "Sincronizar com o GitHub",
+    "conclude-epic": "Concluir épico",
+    "reopen-epic": "Reabrir épico",
 }
 
-export type GraphActionGroup = "primary" | "open" | "view" | "structure" | "danger"
+export type GraphActionGroup = "primary" | "open" | "view" | "structure" | "epic" | "danger"
 
 export interface GraphAction {
     id: GraphActionId
@@ -56,12 +64,14 @@ export interface GraphAction {
     confirm: boolean
 }
 
-const CONFIRMED: ReadonlySet<GraphActionId> = new Set(["transfer", "unlink", "archive"])
+const CONFIRMED: ReadonlySet<GraphActionId> = new Set(["transfer", "unlink", "archive", "conclude-epic"])
 const action = (id: GraphActionId, group: GraphActionGroup): GraphAction => ({ id, label: GRAPH_ACTION_LABELS[id], group, confirm: CONFIRMED.has(id) })
 
 export interface ActionContext {
     /** Épico ativo: concluído e arquivado não aceitam mudança estrutural. */
     epicActive: boolean
+    /** Todas as tarefas do épico terminaram: já pode concluir. */
+    epicComplete?: boolean
     /** `editing`: rascunho aberto, só mudanças que cabem nele; `locked`: envio em andamento; `sample`: amostra sem ações. */
     mode?: "live" | "editing" | "locked" | "sample"
 }
@@ -86,7 +96,7 @@ export function primaryAction(node: GraphNodeDto): GraphAction | null {
     return action(deliveryStateOf(node).action, "primary")
 }
 
-export function nodeActions(node: GraphNodeDto, { epicActive }: ActionContext): GraphAction[] {
+export function nodeActions(node: GraphNodeDto, { epicActive, epicComplete = false }: ActionContext): GraphAction[] {
     const primary = primaryAction(node)
     const list: GraphAction[] = primary ? [primary] : []
     const add = (id: GraphActionId, group: GraphActionGroup) => {
@@ -101,12 +111,18 @@ export function nodeActions(node: GraphNodeDto, { epicActive }: ActionContext): 
     add("focus-chain", "view")
     if (node.kind !== "epic") add("view-dependencies", "view")
     if (node.kind === "delivery" && node.task) add("edit-details", "view")
-    if (!epicActive) return list
     if (node.kind === "epic") {
-        add("create-dependent", "structure")
-        add("link-existing", "structure")
+        if (epicActive) {
+            add("create-dependent", "structure")
+            add("link-existing", "structure")
+        }
+        add("edit-epic", "epic")
+        add("sync-epic", "epic")
+        if (!epicActive) add("reopen-epic", "epic")
+        else if (epicComplete) add("conclude-epic", "epic")
         return list
     }
+    if (!epicActive) return list
     if (node.kind === "external") {
         add("create-dependent", "structure")
         return list
@@ -119,5 +135,7 @@ export function nodeActions(node: GraphNodeDto, { epicActive }: ActionContext): 
     return list
 }
 
-/** Rótulo de "Criar dependente" na raiz: a tarefa nova só entra no épico, sem bloqueio. */
-export const actionLabel = (item: Pick<GraphAction, "id" | "label">, node: Pick<GraphNodeDto, "kind">) => (item.id === "create-dependent" && node.kind === "epic" ? "Criar tarefa no épico" : item.label)
+const ROOT_LABELS: Partial<Record<GraphActionId, string>> = { "create-dependent": "Criar tarefa no épico", "open-task": "Abrir a página do épico" }
+
+/** Rótulo no nó: na raiz, a tarefa nova só entra no épico, sem bloqueio. */
+export const actionLabel = (item: Pick<GraphAction, "id" | "label">, node: Pick<GraphNodeDto, "kind">) => (node.kind === "epic" && ROOT_LABELS[item.id]) || item.label

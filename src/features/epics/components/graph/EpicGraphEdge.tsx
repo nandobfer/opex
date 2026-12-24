@@ -1,9 +1,10 @@
 "use client"
 
-import { memo } from "react"
+import { memo, useState } from "react"
 import { EdgeLabelRenderer, getBezierPath, type EdgeProps, type EdgeTypes } from "@xyflow/react"
 import { motion } from "framer-motion"
 import { CloudAlert, ShieldCheck, X } from "lucide-react"
+import { PathTraveler } from "@/components/flow/path-traveler"
 import { cn } from "@/lib/utils"
 import { SYNC_STATE_LABELS } from "../../constants"
 import type { GraphEdgeDto } from "../../graph/types"
@@ -36,6 +37,16 @@ function EpicGraphEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosit
     const { store, reducedMotion, removeEdge } = useGraphUi()
     const highlight = useInteraction(store, (current) => edgeHighlight(current, id))
     const editing = useInteraction(store, (current) => current.get().editing)
+    // O desenho na entrada usa o próprio traço da linha; o tracejado só entra depois dele.
+    const [drawn, setDrawn] = useState(reducedMotion)
+    const satisfied = data?.edge.satisfied ?? false
+    const [seen, setSeen] = useState(satisfied)
+    const [pulse, setPulse] = useState(false)
+    if (seen !== satisfied) {
+        setSeen(satisfied)
+        // Pré-requisito entregue: a luz corre até quem foi desbloqueado.
+        setPulse(satisfied && !reducedMotion)
+    }
     const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition })
     if (!data) return null
     const { edge, redundant, rank } = data
@@ -55,6 +66,7 @@ function EpicGraphEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosit
                 </defs>
             )}
             <motion.path
+                key={drawn ? "line" : "drawing"}
                 d={path}
                 fill="none"
                 data-testid={`epic-edge-${id}`}
@@ -62,12 +74,14 @@ function EpicGraphEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosit
                 data-redundant={redundant || undefined}
                 data-highlight={highlight}
                 className="react-flow__edge-path"
-                style={{ stroke: STROKE[tone], strokeWidth: related ? 2.5 : redundant ? 1 : 1.5, strokeDasharray: DASH[tone] }}
-                initial={reducedMotion ? false : { opacity: 0 }}
-                animate={{ opacity }}
-                transition={{ duration: reducedMotion ? 0 : 0.2, delay: reducedMotion || highlight !== "none" ? 0 : Math.min(rank + 1, 10) * 0.04 }}
-                markerEnd={tone === "membership" ? undefined : `url(#${arrowId(id)})`}
+                style={{ stroke: STROKE[tone], strokeWidth: related ? 2.5 : redundant ? 1 : 1.5, ...(drawn ? { strokeDasharray: DASH[tone] } : {}) }}
+                initial={drawn ? false : { opacity: 0, pathLength: 0 }}
+                animate={drawn ? { opacity } : { opacity, pathLength: 1 }}
+                transition={{ duration: reducedMotion ? 0 : drawn ? 0.2 : 0.3, delay: drawn || highlight !== "none" ? 0 : Math.min(rank + 1, 10) * 0.04 }}
+                onAnimationComplete={() => setDrawn(true)}
+                markerEnd={tone === "membership" || !drawn ? undefined : `url(#${arrowId(id)})`}
             />
+            {pulse && <PathTraveler path={path} durationMs={700} radius={4} testId={`epic-edge-pulse-${id}`} onDone={() => setPulse(false)} />}
             {(removable || failed || edge.exception) && (
                 <EdgeLabelRenderer>
                     <span className={cn("nodrag nopan pointer-events-auto absolute flex items-center gap-0.5 rounded-full border bg-card p-0.5", highlight === "dimmed" && "opacity-20")} style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>

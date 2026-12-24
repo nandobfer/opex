@@ -71,6 +71,13 @@ export function compactStepPosition(total: number, current: number, done: boolea
     return { position, progress: total ? position / total : 0 }
 }
 
+/** Etapa atual resumida, para quem tem só a etapa e o fluxo (cartão do grafo de épicos). */
+export function stageProgress(stage: WorkbenchStage, flow: TaskAgenticFlow) {
+    const steps = workbenchSteps(flow, ADVERSARIAL_STAGES.includes(stage), REFINEMENT_STAGES.includes(stage))
+    const current = steps.findIndex((step) => step.stages.includes(stage))
+    return { total: steps.length, label: (steps[current] ?? steps.at(-1))!.label, ...compactStepPosition(steps.length, current, stage === "done") }
+}
+
 /**
  * Celular (`< lg`, OPE-166): uma linha só com "Etapa N de M · Nome" e a barra de progresso, em vez da
  * trilha inteira (que rolava na horizontal e escondia a etapa atual).

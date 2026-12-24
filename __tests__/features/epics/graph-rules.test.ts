@@ -7,7 +7,7 @@ import { focusOf, walk } from '@/features/epics/graph/focus'
 import { BOX_MARGIN, layoutGraph, layoutSignature, placeManual, type NodeBox } from '@/features/epics/graph/layout'
 import { NODE_KINDS } from '@/features/epics/graph/node-kinds'
 import { miniGraph, projectEdges } from '@/features/epics/graph/project'
-import { dependencyEdges, redundantEdges, RELATION_RULES, toDependency } from '@/features/epics/graph/relations'
+import { dependencyEdges, linkCounts, redundantEdges, RELATION_RULES, toDependency } from '@/features/epics/graph/relations'
 import { sampleGraph, sampleLink, sampleNode, sampleWorkbench } from '@/features/epics/graph/sample'
 import type { EpicGraphDto, GraphNodeDto } from '@/features/epics/graph/types'
 import { findCycle } from '@/features/epics/dependency-graph'
@@ -92,6 +92,16 @@ describe('ações', () => {
     expect(primaryAction(ROOT)).toBeNull()
     expect(ids(ROOT)).not.toContain('start')
     expect(ids(sampleNode('x', { kind: 'external' }))).not.toContain('start')
+  })
+
+  it('a raiz edita, sincroniza e só conclui com tudo terminado; encerrada, reabre', () => {
+    expect(ids(ROOT)).toEqual(expect.arrayContaining(['edit-epic', 'sync-epic']))
+    expect(ids(ROOT)).not.toContain('conclude-epic')
+    expect(nodeActions(ROOT, { epicActive: true, epicComplete: true }).map((item) => item.id)).toContain('conclude-epic')
+    const closed = nodeActions(ROOT, { epicActive: false, epicComplete: true }).map((item) => item.id)
+    expect(closed).toContain('reopen-epic')
+    expect(closed).not.toContain('conclude-epic')
+    expect(closed).not.toContain('create-dependent')
   })
 
   it('a externa leva ao épico dela, à tarefa ou à issue', () => {
@@ -206,5 +216,17 @@ describe('layout', () => {
     const progressed = graph.nodes.map((node) => ({ ...node, concluded: true }))
     expect(layoutSignature(sized({ nodes: progressed }), graph.edges)).toBe(layoutSignature(sized(graph), graph.edges))
     expect(layoutSignature(sized(graph), graph.edges.slice(1))).not.toBe(layoutSignature(sized(graph), graph.edges))
+  })
+})
+
+describe('linkCounts', () => {
+  it('conta pré-requisitos resolvidos e quem ainda espera, sem a filiação', () => {
+    const nodes = [ROOT, sampleNode('a'), sampleNode('b'), sampleNode('c')]
+    const edges = projectEdges(ROOT.key, nodes, [sampleLink('task:a', 'task:c', { satisfied: true }), sampleLink('task:b', 'task:c')])
+    const counts = linkCounts(edges)
+    expect(counts.get('task:c')).toEqual({ done: 1, total: 2, unlocks: 0 })
+    expect(counts.has('task:a')).toBe(false)
+    expect(counts.get('task:b')?.unlocks).toBe(1)
+    expect(counts.has(ROOT.key)).toBe(false)
   })
 })

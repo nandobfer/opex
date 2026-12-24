@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from "rea
 import { Background, ConnectionMode, MiniMap, ReactFlow, useReactFlow, type Connection } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import { FLOW_BACKGROUND_PROPS, FLOW_SURFACE_CLASS, FLOW_THEME_STYLE } from "@/components/flow/flow-theme"
+import { readPersistentState, writePersistentState } from "@/hooks/usePersistentState"
 import { cn } from "@/lib/utils"
 import { nodeStateOf } from "../../graph/delivery-state"
 import { walk, type WalkDirection } from "../../graph/focus"
 import type { GraphLayout, Point } from "../../graph/layout"
 import type { GraphEdgeDto, GraphNodeDto } from "../../graph/types"
-import { FIT_PADDING, fitZoom, LEGIBLE_ZOOM, workFront, zoomLevelOf } from "../../graph/view-state"
+import { cameraShows, epicGraphCameraKey, epicGraphCameraSchema, FIT_PADDING, fitZoom, LEGIBLE_ZOOM, workFront, zoomLevelOf } from "../../graph/view-state"
 import { useFlowNodes } from "../../hooks/useFlowNodes"
 import { EPIC_EDGE_TYPES } from "./EpicGraphEdge"
 import { EPIC_NODE_TYPES } from "./EpicGraphNodes"
@@ -26,6 +27,7 @@ export function focusNodeButton(root: ParentNode | null, key: string): void {
 }
 
 interface EpicGraphCanvasProps {
+    epicId: string
     items: FlowItems
     layout: GraphLayout
     nodes: readonly GraphNodeDto[]
@@ -40,7 +42,7 @@ interface EpicGraphCanvasProps {
     canConnect: (source: string, target: string) => boolean
 }
 
-export function EpicGraphCanvas({ items, layout, nodes, edges, minimap, initialKey, onReady, onSelect, onMove, onConnect, canConnect }: EpicGraphCanvasProps) {
+export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, initialKey, onReady, onSelect, onMove, onConnect, canConnect }: EpicGraphCanvasProps) {
     const { store, reducedMotion, openMenu } = useGraphUi()
     const flow = useReactFlow()
     const frame = useRef<HTMLDivElement>(null)
@@ -57,6 +59,13 @@ export function EpicGraphCanvas({ items, layout, nodes, edges, minimap, initialK
     const openCamera = () => {
         const area = frame.current?.getBoundingClientRect() ?? { width: 0, height: 0 }
         const linked = initialKey && layout.has(initialKey) ? [initialKey] : null
+        const saved = readPersistentState(epicGraphCameraKey(epicId), epicGraphCameraSchema, null)
+        // De volta ao épico: a mesma câmera, desde que ela ainda mostre o que foi pedido.
+        if (saved && cameraShows(saved, linked ? [layout.get(linked[0]!)!] : [...layout.values()], area)) {
+            void flow.setViewport(saved)
+            store.set({ level: zoomLevelOf(saved.zoom) })
+            return onReady()
+        }
         const front = linked ?? (fitZoom(layout, area) < LEGIBLE_ZOOM ? workFront(nodes).filter((key) => layout.has(key)) : null)
         void flow.fitView(front ? { nodes: front.map((id) => ({ id })), padding: FIT_PADDING, minZoom: 0.6, maxZoom: 1 } : { padding: FIT_PADDING, maxZoom: 1 })
         store.set({ level: zoomLevelOf(flow.getZoom()) })
@@ -98,6 +107,7 @@ export function EpicGraphCanvas({ items, layout, nodes, edges, minimap, initialK
                 onNodesChange={onNodesChange}
                 onInit={openCamera}
                 onMove={(_event, viewport) => store.set({ level: zoomLevelOf(viewport.zoom) })}
+                onMoveEnd={(_event, { x, y, zoom }) => writePersistentState(epicGraphCameraKey(epicId), { x, y, zoom })}
                 onNodeClick={(_event, node) => byKey.has(node.id) && onSelect(node.id)}
                 onNodeMouseEnter={(_event, node) => store.set({ hovered: node.id })}
                 onNodeMouseLeave={() => store.set({ hovered: null })}

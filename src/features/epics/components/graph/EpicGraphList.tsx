@@ -10,7 +10,7 @@ import { isDraftNode } from "../../graph/draft"
 import { nodeStateOf } from "../../graph/delivery-state"
 import type { GraphLayout } from "../../graph/layout"
 import type { GraphNodeDto } from "../../graph/types"
-import { StateLabel } from "./EpicGraphNodes"
+import { StateLabel } from "./NodeShell"
 import { useGraphUi, useInteraction } from "./graph-store"
 import { TONE_CLASSES } from "./tones"
 

@@ -26,6 +26,33 @@ export const dependencyEdges = <E extends EdgeLike>(edges: readonly E[]): E[] =>
 /** Aresta do grafo → dependência da E01 (`target` depende de `source`). */
 export const toDependency = (edge: Pick<GraphEdgeDto, "source" | "target">): DependencyEdge => ({ blocked: edge.target, blocker: edge.source })
 
+export type LinkCounts = {
+    /** Pré-requisitos já satisfeitos. */
+    done: number
+    total: number
+    /** Tarefas que ainda esperam por esta. */
+    unlocks: number
+}
+
+export const NO_LINKS: LinkCounts = { done: 0, total: 0, unlocks: 0 }
+
+/** Pré-requisitos resolvidos e desbloqueios de cada nó. */
+export function linkCounts(edges: readonly (EdgeLike & Pick<GraphEdgeDto, "satisfied">)[]): Map<string, LinkCounts> {
+    const counts = new Map<string, LinkCounts>()
+    const of = (key: string) => {
+        const known = counts.get(key) ?? { ...NO_LINKS }
+        counts.set(key, known)
+        return known
+    }
+    for (const edge of dependencyEdges(edges)) {
+        const target = of(edge.target)
+        target.total++
+        if (edge.satisfied) target.done++
+        else of(edge.source).unlocks++
+    }
+    return counts
+}
+
 export interface Neighbors {
     /** Nó → pré-requisitos diretos. */
     before: Map<string, string[]>

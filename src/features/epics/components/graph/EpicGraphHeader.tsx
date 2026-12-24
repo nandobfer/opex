@@ -9,6 +9,7 @@ import type { EpicGraphDto } from "../../graph/types"
 import { EpicCounters } from "../EpicCounters"
 import { EpicProgressBar } from "../EpicProgressBar"
 import { EpicSyncBadge } from "../EpicSyncBadge"
+import { EpicSwitcher } from "./EpicSwitcher"
 import { GRAPH_HEADER_CLASS } from "./graph-layout-classes"
 
 /** Volta à galeria, épico e progresso. */
@@ -33,6 +34,7 @@ export function EpicGraphHeader({ graph, readOnly }: { graph: EpicGraphDto; read
                         </Link>
                     )}
                 </h1>
+                {!readOnly && <EpicSwitcher epicId={epic.id} />}
                 {readOnly ? <span className="text-xs text-muted-foreground">Dados de demonstração</span> : <EpicSyncBadge state={epic.sync} />}
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">

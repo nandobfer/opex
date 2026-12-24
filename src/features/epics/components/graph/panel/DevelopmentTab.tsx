@@ -8,6 +8,7 @@ import { STAGE_ROLE, workbenchPath } from "@/features/agentic/constants"
 import { TASK_AGENTIC_FLOW_LABELS } from "@/features/tasks/constants"
 import { formatDateTime } from "@/features/tasks/format"
 import type { GraphNodeDto } from "../../../graph/types"
+import { WorkbenchProgressBar, WorkbenchTime } from "../WorkbenchProgress"
 import { PanelField } from "./PanelFields"
 
 function OutsideLink({ href, children }: { href: string; children: string }) {
@@ -63,6 +64,12 @@ export function DevelopmentTab({ node, readOnly }: { node: GraphNodeDto; readOnl
                                     Abrir a mesa
                                 </Link>
                             )}
+                        </span>
+                    </PanelField>
+                    <PanelField label="Progresso">
+                        <span className="flex items-center gap-3">
+                            <WorkbenchProgressBar workbench={workbench} className="flex-1" />
+                            <WorkbenchTime workbench={workbench} />
                         </span>
                     </PanelField>
                     {workbench.waitingFor && <PanelField label="Esperando por">{workbench.waitingFor}</PanelField>}

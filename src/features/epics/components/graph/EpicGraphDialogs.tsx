@@ -15,6 +15,7 @@ import { taskKey } from "../../keys"
 import { NewTaskDialog } from "./edit/NewTaskDialog"
 import { PickTaskDialog } from "./edit/PickTaskDialog"
 import { ReviewStructureDialog } from "./edit/ReviewStructureDialog"
+import { EpicRootDialogs } from "./EpicRootDialogs"
 import { StartWorkbenchDialog } from "./StartWorkbenchDialog"
 import { TransferDialog } from "./TransferDialog"
 
@@ -68,6 +69,9 @@ export function EpicGraphDialogs({ dialog, graph, draft, onClose, onFailure }: E
     }
 
     switch (dialog.type) {
+        case "edit-epic":
+        case "conclude-epic":
+            return <EpicRootDialogs type={dialog.type} epic={epic} onClose={onClose} onFailure={onFailure} />
         case "start":
             return <StartWorkbenchDialog node={dialog.node} onClose={onClose} />
         case "transfer":

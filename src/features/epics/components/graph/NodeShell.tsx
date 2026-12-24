@@ -1,0 +1,107 @@
+"use client"
+
+import { type CSSProperties, type MouseEvent, type ReactNode } from "react"
+import { Handle, Position } from "@xyflow/react"
+import { motion } from "framer-motion"
+import { MoreHorizontal } from "lucide-react"
+import { cn } from "@/lib/utils"
+import { type DeliveryState } from "../../graph/delivery-state"
+import type { GraphNodeDto } from "../../graph/types"
+import { nodeHighlight, useGraphUi, useInteraction, type NodeHighlight } from "./graph-store"
+import { STATE_ICONS, TONE_CLASSES } from "./tones"
+
+/** Moldura e peças comuns dos cartões do canvas. */
+
+const enterDelay = (rank: number) => Math.min(rank, 10) * 0.04
+const HANDLE_CLASS = "!h-2.5 !w-2.5 !border-2 !border-background !bg-muted-foreground"
+
+/** Impede que o clique num controle selecione o cartão. */
+export const only = (run: (event: MouseEvent<HTMLButtonElement>) => void) => (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    run(event)
+}
+
+interface ShellProps {
+    id: string
+    rank: number
+    label: string
+    className?: string
+    style?: CSSProperties
+    /** Aceita ligações na edição visual. */
+    connectable: { source: boolean; target: boolean }
+    children: ReactNode
+}
+
+export function NodeShell({ id, rank, label, className, style, connectable, children }: ShellProps) {
+    const { store, reducedMotion } = useGraphUi()
+    const highlight = useInteraction<NodeHighlight>(store, (current) => nodeHighlight(current, id))
+    const editing = useInteraction(store, (current) => current.get().editing)
+    const selected = useInteraction(store, (current) => current.get().selected === id)
+    const tabStop = useInteraction(store, (current) => (current.get().cursor ?? "") === id)
+    return (
+        <motion.div
+            initial={reducedMotion ? false : { opacity: 0, scale: 0.96 }}
+            animate={{ opacity: highlight === "dimmed" ? 0.28 : 1, scale: 1 }}
+            transition={{ duration: reducedMotion ? 0 : 0.2, delay: highlight === "none" && !reducedMotion ? enterDelay(rank) : 0 }}
+            data-highlight={highlight}
+            className={cn("group/node relative h-full w-full overflow-visible rounded-lg border bg-card text-card-foreground shadow-sm transition-shadow", (selected || highlight === "self") && "shadow-md ring-2 ring-primary", className)}
+            style={style}
+        >
+            <Handle type="target" position={Position.Left} isConnectable={editing && connectable.target} className={cn(HANDLE_CLASS, !(editing && connectable.target) && "!opacity-0")} />
+            {/* Cobre o cartão: o clique sobe até o canvas, que seleciona. */}
+            <button
+                type="button"
+                data-graph-node={id}
+                tabIndex={tabStop ? 0 : -1}
+                aria-label={label}
+                aria-pressed={selected}
+                aria-keyshortcuts="Shift+F10"
+                onFocus={(event) => store.set({ cursor: id, ...(event.currentTarget.matches(":focus-visible") ? { hovered: id } : {}) })}
+                onBlur={() => store.set({ hovered: null })}
+                className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            />
+            {children}
+            <Handle type="source" position={Position.Right} isConnectable={editing && connectable.source} className={cn(HANDLE_CLASS, !(editing && connectable.source) && "!opacity-0")} />
+        </motion.div>
+    )
+}
+
+export function StateLabel({ state, className }: { state: DeliveryState; className?: string }) {
+    const Icon = STATE_ICONS[state.id]
+    return (
+        <span className={cn("flex min-w-0 items-center gap-1.5 text-xs font-medium", TONE_CLASSES[state.tone].text, className)} title={state.label}>
+            <Icon className={cn("h-3.5 w-3.5 shrink-0", state.id === "working" && "motion-safe:animate-spin")} aria-hidden />
+            <span className="truncate">{state.label}</span>
+        </span>
+    )
+}
+
+export function MenuButton({ node }: { node: GraphNodeDto }) {
+    const { openMenu } = useGraphUi()
+    return (
+        <button
+            type="button"
+            tabIndex={-1}
+            aria-label={`Ações de ${node.label}`}
+            aria-haspopup="menu"
+            onClick={only((event) => {
+                const box = event.currentTarget.getBoundingClientRect()
+                openMenu(node.key, { x: box.left, y: box.bottom })
+            })}
+            className="nodrag nopan relative z-10 -mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+            <MoreHorizontal className="h-4 w-4" aria-hidden />
+        </button>
+    )
+}
+
+/** Longe: só o código e o ícone do estado, grandes o bastante para o zoom afastado. */
+export function FarContent({ node, state }: { node: GraphNodeDto; state: DeliveryState }) {
+    const Icon = STATE_ICONS[state.id]
+    return (
+        <div className={cn("pointer-events-none flex h-full items-center justify-center gap-3 rounded-lg px-3", TONE_CLASSES[state.tone].badge)}>
+            <Icon className="h-10 w-10 shrink-0" aria-hidden />
+            <span className={cn("truncate font-mono font-bold text-foreground", node.kind === "external" ? "text-2xl" : "text-4xl")}>{node.label}</span>
+        </div>
+    )
+}

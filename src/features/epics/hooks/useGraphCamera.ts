@@ -6,10 +6,15 @@ import type { GraphLayout } from "../graph/layout"
 import { FIT_PADDING } from "../graph/view-state"
 
 /** Enquadra os cartões pedidos. Só a pessoa move a câmera: nenhum evento do servidor passa por aqui. */
-export function useGraphCamera(layout: GraphLayout, reducedMotion: boolean) {
+export function useGraphCamera(layout: GraphLayout, reducedMotion: boolean, mounted: boolean) {
     const flow = useReactFlow()
     /** Alvo que ainda não está na tela (ex.: estava recolhido): enquadra assim que o layout o traz. */
     const waiting = useRef<string[] | null>(null)
+    /** Canvas pronto. Na lista do celular ele não existe: o alvo espera a abertura. */
+    const ready = useRef(false)
+    useEffect(() => {
+        if (!mounted) ready.current = false
+    }, [mounted])
 
     const frame = useCallback(
         (keys: readonly string[]) => {
@@ -28,16 +33,21 @@ export function useGraphCamera(layout: GraphLayout, reducedMotion: boolean) {
         [layout, flow, reducedMotion],
     )
 
-    useEffect(() => {
-        if (waiting.current && frame(waiting.current)) waiting.current = null
+    const flush = useCallback(() => {
+        if (ready.current && waiting.current && frame(waiting.current)) waiting.current = null
     }, [frame])
+    useEffect(flush, [flush])
+    const onCanvasReady = useCallback(() => {
+        ready.current = true
+        flush()
+    }, [flush])
 
     const show = useCallback(
         (keys: readonly string[]) => {
-            waiting.current = keys.every((key) => layout.has(key)) && frame(keys) ? null : [...keys]
+            waiting.current = ready.current && keys.every((key) => layout.has(key)) && frame(keys) ? null : [...keys]
         },
         [frame, layout],
     )
     const showAll = useCallback(() => void frame([...layout.keys()]), [frame, layout])
-    return { show, showAll }
+    return { show, showAll, onCanvasReady }
 }

@@ -16,7 +16,7 @@ export type GraphDialog =
     | { type: "start" | "transfer" | "unlink" | "archive"; node: TaskNode }
     | { type: "create"; after: GraphNodeDto | null }
     | { type: "prerequisite"; node: GraphNodeDto }
-    | { type: "link" }
+    | { type: "link" | "edit-epic" | "conclude-epic" }
     | { type: "connect"; source: GraphNodeDto; target: GraphNodeDto }
     | { type: "review" }
     | { type: "discard" }
@@ -26,6 +26,8 @@ interface GraphActionsInput {
     select: (node: GraphNodeDto, tab?: EpicPanelTab) => void
     openDialog: (dialog: GraphDialog) => void
     focusChain: (node: GraphNodeDto) => void
+    syncEpic: () => void
+    reopenEpic: () => void
 }
 
 const openOutside = (url: string | null | undefined) => {
@@ -79,6 +81,13 @@ export function useGraphActions(input: GraphActionsInput): (key: string, action:
                 return input.openDialog({ type: "create", after: node.kind === "epic" ? null : node })
             case "link-existing":
                 return input.openDialog({ type: "link" })
+            case "edit-epic":
+            case "conclude-epic":
+                return input.openDialog({ type: action })
+            case "sync-epic":
+                return input.syncEpic()
+            case "reopen-epic":
+                return input.reopenEpic()
         }
     }
     const latest = useRef(run)

@@ -1,7 +1,7 @@
 import type { EpicSummaryDto } from "../../types"
 import { collapseFinished, type CollapsedGraph } from "../../graph/collapse"
 import { layoutGraph, layoutSignature, placeManual, type GraphLayout, type Point } from "../../graph/layout"
-import { redundantEdges } from "../../graph/relations"
+import { linkCounts, redundantEdges } from "../../graph/relations"
 import type { GraphEdgeDto, GraphNodeDto } from "../../graph/types"
 import { buildFlowItems, nodeSize, type FlowItems } from "./flow-items"
 
@@ -40,7 +40,8 @@ export function createSceneBuilder() {
             signature = next
         }
         const layout = placeManual(base, positions)
-        items = buildFlowItems({ nodes: visible.nodes, edges: visible.edges, collapsed: visible.collapsed, epic, layout, redundant: redundantEdges(visible.edges) }, items)
+        // Conta sobre o grafo inteiro: recolher entregues não muda o total de pré-requisitos.
+        items = buildFlowItems({ links: linkCounts(edges), nodes: visible.nodes, edges: visible.edges, collapsed: visible.collapsed, epic, layout, redundant: redundantEdges(visible.edges) }, items)
         return { ...visible, layout, items, run }
     }
 }

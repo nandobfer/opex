@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useSyncExternalStore } from "react"
 import { focusOf, type FocusMode, type GraphFocus } from "../../graph/focus"
-import type { GraphActionId } from "../../graph/actions"
+import type { ActionContext, GraphActionId } from "../../graph/actions"
 import type { GraphEdgeDto } from "../../graph/types"
 import type { ZoomLevel } from "../../graph/view-state"
 
@@ -73,6 +73,8 @@ export interface GraphUi {
     reducedMotion: boolean
     /** Amostra: o cartão não oferece ação. */
     readOnly: boolean
+    /** O que vale agora: épico ativo, edição, envio em andamento. */
+    context: ActionContext
     runAction: (key: string, action: GraphActionId) => void
     /** Coordenadas da janela. */
     openMenu: (key: string, point: { x: number; y: number }) => void

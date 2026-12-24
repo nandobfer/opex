@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   put: vi.fn(),
   push: vi.fn(),
   setCenter: vi.fn(),
+  setViewport: vi.fn(),
   fitView: vi.fn(),
   search: '',
   flow: null as unknown,
@@ -32,7 +33,7 @@ vi.mock('@/lib/pusher/client', () => ({ isPusherClientAvailable: () => false, ac
 vi.mock('@xyflow/react', async () => {
   const base = (await import('../../helpers/xyflow-interactive')).xyflowMock()
   const Base = base.ReactFlow as unknown as React.FC<FlowProps>
-  const flow = { fitView: mocks.fitView, setCenter: mocks.setCenter, getZoom: () => 1, setViewport: vi.fn(), getViewport: () => ({ x: 0, y: 0, zoom: 1 }) }
+  const flow = { fitView: mocks.fitView, setCenter: mocks.setCenter, getZoom: () => 1, setViewport: mocks.setViewport, getViewport: () => ({ x: 0, y: 0, zoom: 1 }) }
   return {
     ...base,
     ConnectionMode: { Strict: 'strict' },
@@ -55,10 +56,13 @@ vi.mock('@xyflow/react', async () => {
 import { EpicGraphPage } from '@/features/epics/components/graph/EpicGraphPage'
 import { EpicGraphScreen } from '@/features/epics/components/graph/EpicGraphScreen'
 import { epicGraphDraftKey } from '@/features/epics/graph/draft'
-import { sampleGraph, sampleNode, sampleLink } from '@/features/epics/graph/sample'
+import { sampleGraph, sampleLink, sampleNode, sampleWorkbench } from '@/features/epics/graph/sample'
 import { projectEdges } from '@/features/epics/graph/project'
 import type { EpicGraphDto } from '@/features/epics/graph/types'
-import { epicGraphViewKey } from '@/features/epics/graph/view-state'
+import { epicGraphCameraKey, epicGraphViewKey } from '@/features/epics/graph/view-state'
+import { EPIC_EDGE_TYPES } from '@/features/epics/components/graph/EpicGraphEdge'
+import { createGraphStore, GraphUiContext, type GraphUi } from '@/features/epics/components/graph/graph-store'
+import { EpicsContext, type EpicsContextValue } from '@/features/epics/components/EpicsProvider'
 
 const flow = () => mocks.flow as FlowProps
 const A = 'task:a'
@@ -79,6 +83,7 @@ const mount = (ui: React.ReactElement) => {
   const view = render(wrap(ui))
   return { ...view, update: (node: React.ReactElement) => view.rerender(wrap(node)) }
 }
+const epicsValue = (epics: EpicsContextValue['epics']): EpicsContextValue => ({ epics, byId: new Map(epics.map((epic) => [epic.id, epic])), byColumn: new Map(), blocks: {}, available: new Set() })
 const card = (key: string) => document.querySelector<HTMLElement>(`[data-graph-node="${key}"]`)!
 const highlight = (key: string) => card(key).closest('[data-highlight]')!.getAttribute('data-highlight')
 
@@ -100,6 +105,19 @@ describe('canvas', () => {
     expect(card(B).getAttribute('aria-label')).toContain('Bloqueada')
     expect(within(screen.getByTestId(`rf-node-${A}`)).getByRole('button', { name: 'Iniciar mesa' })).toBeTruthy()
     expect(within(screen.getByTestId(`rf-node-${B}`)).getByRole('button', { name: 'Ver dependências' })).toBeTruthy()
+  })
+
+  it('o cartão mostra pré-requisitos resolvidos, desbloqueios, etapa e tempo da mesa', () => {
+    const graph = smallGraph()
+    const startedAt = new Date(Date.now() - 12 * 60_000).toISOString()
+    const nodes = graph.nodes.map((node) => (node.key === C ? { ...node, summary: 'Guia de uso', workbench: sampleWorkbench('implementing', { running: true, runState: 'running', turnStartedAt: startedAt }) } : node))
+    mount(<EpicGraphScreen graph={{ ...graph, nodes }} />)
+    expect(card(A).getAttribute('aria-label')).toContain('libera 1')
+    expect(card(B).getAttribute('aria-label')).toContain('0 de 1 pré-requisitos entregues')
+    const busy = within(screen.getByTestId(`rf-node-${C}`))
+    expect(busy.getByText('Guia de uso')).toBeTruthy()
+    expect(busy.getByText('Executando há 12 min')).toBeTruthy()
+    expect(busy.getByRole('progressbar', { name: 'Progresso da mesa' }).getAttribute('aria-valuetext')).toMatch(/^Etapa \d de \d/)
   })
 
   it('hover destaca a cadeia e esmaece o resto sem recriar os nós', () => {
@@ -179,6 +197,58 @@ describe('painel e menu', () => {
   })
 })
 
+describe('raiz e troca de épico', () => {
+  it('a raiz edita e sincroniza; concluir só aparece com tudo terminado', async () => {
+    const graph = smallGraph()
+    const root = graph.nodes[0]!.key
+    const { update } = mount(<EpicGraphScreen graph={graph} />)
+    const inRoot = () => within(screen.getByTestId(`rf-node-${root}`))
+    expect(inRoot().queryByRole('button', { name: 'Concluir épico' })).toBeNull()
+    fireEvent.click(inRoot().getByRole('button', { name: 'Sincronizar com o GitHub' }))
+    await waitFor(() => expect(mocks.post.mock.calls[0]![0]).toBe(`/epics/${graph.epic.id}/sync`))
+    fireEvent.click(inRoot().getByRole('button', { name: 'Nome, cor e ícone' }))
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    update(<EpicGraphScreen graph={{ ...graph, epic: { ...graph.epic, progress: { ...graph.epic.progress, complete: true } } }} />)
+    expect(document.querySelector('[aria-label="Concluir épico"]')).toBeTruthy()
+  })
+
+  it('o cabeçalho leva ao grafo de outro épico', () => {
+    const graph = smallGraph()
+    const other = { ...graph.epic, id: 'outro', code: 'OPE-9', title: 'Outro épico' }
+    mount(
+      <EpicsContext.Provider value={epicsValue([graph.epic, other])}>
+        <EpicGraphScreen graph={graph} />
+      </EpicsContext.Provider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Trocar de épico' }))
+    fireEvent.click(screen.getByText('Outro épico'))
+    expect(mocks.push).toHaveBeenCalledWith('/tarefas/epicos/ope-9')
+  })
+})
+
+describe('ligação', () => {
+  it('a entrega do pré-requisito dispara o pulso uma vez, e não com movimento reduzido', () => {
+    const Edge = EPIC_EDGE_TYPES.relation as unknown as React.FC<Record<string, unknown>>
+    const edge = smallGraph().edges.find((item) => item.type === 'code_dependency')!
+    const draw = (satisfied: boolean, reducedMotion: boolean) => (
+      <GraphUiContext.Provider value={{ store, reducedMotion } as unknown as GraphUi}>
+        <svg>
+          <Edge id="e" sourceX={0} sourceY={0} targetX={10} targetY={10} data={{ edge: { ...edge, satisfied }, redundant: false, rank: 0 }} />
+        </svg>
+      </GraphUiContext.Provider>
+    )
+    const store = createGraphStore()
+    const { rerender, unmount } = render(draw(false, false))
+    expect(screen.queryByTestId('epic-edge-pulse-e')).toBeNull()
+    rerender(draw(true, false))
+    expect(screen.getByTestId('epic-edge-pulse-e')).toBeTruthy()
+    unmount()
+    const still = render(draw(false, true))
+    still.rerender(draw(true, true))
+    expect(screen.queryByTestId('epic-edge-pulse-e')).toBeNull()
+  })
+})
+
 describe('foco e quadro', () => {
   it('a URL devolve a mesma tarefa e a mesma aba', () => {
     mocks.search = 'tarefa=b&aba=dependencias'
@@ -187,6 +257,25 @@ describe('foco e quadro', () => {
     expect(card(B).getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('tab', { name: 'Dependências' }).getAttribute('aria-selected')).toBe('true')
     expect(mocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ nodes: [{ id: B }] }))
+  })
+
+  it('volta à câmera guardada do épico e a ignora quando ela não mostra mais nada', () => {
+    const graph = smallGraph()
+    const box = { width: 800, height: 600, top: 0, left: 0, right: 800, bottom: 600, x: 0, y: 0, toJSON: () => ({}) }
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(box as DOMRect)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
+    const save = (camera: object) => window.localStorage.setItem(epicGraphCameraKey(graph.epic.id), JSON.stringify(camera))
+    save({ x: 10, y: 20, zoom: 0.8 })
+    const first = mount(<EpicGraphScreen graph={graph} />)
+    expect(mocks.setViewport).toHaveBeenCalledWith({ x: 10, y: 20, zoom: 0.8 })
+    first.unmount()
+    mocks.setViewport.mockClear()
+    const lost = { x: 90_000, y: 90_000, zoom: 0.8 }
+    save(lost)
+    mount(<EpicGraphScreen graph={graph} />)
+    expect(mocks.setViewport).not.toHaveBeenCalledWith(lost)
+    vi.restoreAllMocks()
   })
 
   it('Esc restaura o quadro maximizado', () => {

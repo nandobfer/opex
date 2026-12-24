@@ -10,7 +10,7 @@ import type { GraphNodeDto } from "../../graph/types"
 import { nodeStateOf } from "../../graph/delivery-state"
 import type { EpicGraphView } from "../../graph/view-state"
 import { EDGE_TONE_LABELS, type EdgeTone } from "./EpicGraphEdge"
-import { StateLabel } from "./EpicGraphNodes"
+import { StateLabel } from "./NodeShell"
 
 interface ToolProps {
     label: string
