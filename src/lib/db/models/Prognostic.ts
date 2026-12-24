@@ -1,0 +1,176 @@
+import { Schema, model, models, type Model, type Types } from "mongoose"
+import type { HealthResult, PrognosticEngine, ProposalStatus, RunStage, RunStatus } from "@/features/prognostic-agent/constants"
+import type { PrognosticSettings } from "@/features/prognostic-agent/schemas"
+import type { ConsumptionDto, DeliveryScopeDto, EvidenceCheckDto, FactDraft, FrozenConfigDto, HealthDecision, ProposalDraft, ReportDto, RunCostDto, RunStepDto, UsageDto } from "@/features/prognostic-agent/types"
+
+/** Coleções do Agente Prognóstico (OPE-277). Ver aicontext/modules/prognostic-agent.md. */
+
+export interface PrognosticStage {
+    id: RunStage
+    startedAt: Date | null
+    finishedAt: Date | null
+    outcome: "ok" | "error" | "skipped" | null
+}
+
+export interface IPrognosticRun {
+    _id: Types.ObjectId
+    /** Chave do clique: o pedido repetido devolve esta mesma análise. */
+    key: string
+    epicId: string
+    /** Preenchido só enquanto a análise está ativa: o índice único impede duas no mesmo épico. */
+    activeEpicId?: string | null
+    status: RunStatus
+    stage: RunStage
+    message: string | null
+    author: { id: string; name: string }
+    appVersion: string
+    scope: { whole: boolean; deliveries: DeliveryScopeDto[]; excluded: { taskId: string; code: string; title: string; reason: string }[] }
+    window: { from: Date; to: Date; previousFrom: Date }
+    config: FrozenConfigDto
+    consumption: ConsumptionDto
+    stages: PrognosticStage[]
+    steps: RunStepDto[]
+    checks: EvidenceCheckDto[]
+    report: ReportDto | null
+    health: HealthDecision[]
+    usage: UsageDto
+    cost: RunCostDto
+    retryOf: string | null
+    /** Dono da execução: gravação de outra ativação não vale. */
+    activationId: string
+    heartbeatAt: Date
+    cancelRequestedAt: Date | null
+    /** Recursos temporários a remover, inclusive depois de uma queda do servidor. */
+    resources: { grantId: string | null; mcpName: string | null; sessionId: string | null; directory: string | null }
+    createdAt: Date
+    startedAt: Date
+    finishedAt: Date | null
+}
+
+const mixed = (fallback: unknown) => ({ type: Schema.Types.Mixed, default: () => structuredClone(fallback) })
+
+const PrognosticRunSchema = new Schema<IPrognosticRun>(
+    {
+        key: { type: String, required: true },
+        epicId: { type: String, required: true },
+        activeEpicId: { type: String },
+        status: { type: String, required: true },
+        stage: { type: String, required: true },
+        message: { type: String, default: null },
+        author: { type: Schema.Types.Mixed, required: true },
+        appVersion: { type: String, default: "" },
+        scope: { type: Schema.Types.Mixed, required: true },
+        window: { type: new Schema({ from: Date, to: Date, previousFrom: Date }, { _id: false }), required: true },
+        config: { type: Schema.Types.Mixed, required: true },
+        consumption: { type: Schema.Types.Mixed, required: true },
+        stages: mixed([]),
+        steps: mixed([]),
+        checks: mixed([]),
+        report: { type: Schema.Types.Mixed, default: null },
+        health: mixed([]),
+        usage: { type: Schema.Types.Mixed, required: true },
+        cost: { type: Schema.Types.Mixed, required: true },
+        retryOf: { type: String, default: null },
+        activationId: { type: String, required: true },
+        heartbeatAt: { type: Date, required: true },
+        cancelRequestedAt: { type: Date, default: null },
+        resources: { type: Schema.Types.Mixed, required: true },
+        createdAt: { type: Date, default: () => new Date() },
+        startedAt: { type: Date, required: true },
+        finishedAt: { type: Date, default: null },
+    },
+    { collection: "prognostic_runs", minimize: false },
+)
+PrognosticRunSchema.index({ key: 1 }, { unique: true })
+// Vale também entre a prévia e a produção, que usam o mesmo banco.
+PrognosticRunSchema.index({ activeEpicId: 1 }, { unique: true, partialFilterExpression: { activeEpicId: { $type: "string" } } })
+PrognosticRunSchema.index({ epicId: 1, createdAt: -1 })
+PrognosticRunSchema.index({ status: 1, heartbeatAt: 1 })
+PrognosticRunSchema.index({ createdAt: -1 })
+PrognosticRunSchema.index({ retryOf: 1 }, { partialFilterExpression: { retryOf: { $type: "string" } } })
+
+/** Cópia de cada medição lida: a evidência original da E05 expira. */
+export interface IPrognosticEvidence extends FactDraft {
+    _id: Types.ObjectId
+    runId: string
+    seq: number
+    collectedAt: Date
+}
+
+const PrognosticEvidenceSchema = new Schema<IPrognosticEvidence>({ runId: { type: String, required: true }, key: { type: String, required: true }, seq: { type: Number, required: true }, collectedAt: { type: Date, required: true } }, { collection: "prognostic_evidence", strict: false, minimize: false })
+PrognosticEvidenceSchema.index({ runId: 1, seq: 1 }, { unique: true })
+PrognosticEvidenceSchema.index({ runId: 1, key: 1 }, { unique: true })
+
+/** Saúde de uma entrega: último resultado válido e última tentativa, separados. */
+export interface IPrognosticHealth {
+    /** `<epicId>|<taskId>` */
+    _id: string
+    epicId: string
+    taskId: string
+    result: { state: HealthResult; reason: string; runId: string; at: Date; windowTo: Date } | null
+    lastAttempt: { runId: string; status: RunStatus; at: Date; reason: string } | null
+}
+
+const PrognosticHealthSchema = new Schema<IPrognosticHealth>(
+    {
+        _id: { type: String, required: true },
+        epicId: { type: String, required: true },
+        taskId: { type: String, required: true },
+        result: { type: Schema.Types.Mixed, default: null },
+        lastAttempt: { type: Schema.Types.Mixed, default: null },
+    },
+    { collection: "prognostic_health", minimize: false },
+)
+PrognosticHealthSchema.index({ epicId: 1 })
+
+export interface IPrognosticProposal extends ProposalDraft {
+    _id: Types.ObjectId
+    epicId: string
+    runId: string
+    status: ProposalStatus
+    /** Análises posteriores que chegaram à mesma sugestão. */
+    seenIn: string[]
+    createdAt: Date
+}
+
+const PrognosticProposalSchema = new Schema<IPrognosticProposal>(
+    {
+        epicId: { type: String, required: true },
+        runId: { type: String, required: true },
+        fingerprint: { type: String, required: true },
+        status: { type: String, required: true, default: "open" },
+        title: { type: String, required: true },
+        type: { type: String, required: true },
+        taskId: { type: String, default: null },
+        code: { type: String, default: null },
+        findings: { type: [String], default: [] },
+        impact: { type: String, default: "" },
+        risk: { type: String, default: "" },
+        effort: { type: String, required: true },
+        expectedResult: { type: String, default: "" },
+        reassessment: { type: String, default: "" },
+        seenIn: { type: [String], default: [] },
+        createdAt: { type: Date, default: () => new Date() },
+    },
+    { collection: "prognostic_proposals" },
+)
+PrognosticProposalSchema.index({ epicId: 1, fingerprint: 1 }, { unique: true })
+PrognosticProposalSchema.index({ runId: 1 })
+
+/** `agent` = padrão do agente; os demais ids são de épicos. */
+export interface IPrognosticSettings {
+    _id: string
+    settings: PrognosticSettings
+    updatedAt: Date
+    updatedBy: { id: string; name: string }
+}
+
+const PrognosticSettingsSchema = new Schema<IPrognosticSettings>({ _id: { type: String, required: true }, settings: { type: Schema.Types.Mixed, required: true }, updatedAt: { type: Date, required: true }, updatedBy: { type: Schema.Types.Mixed, required: true } }, { collection: "prognostic_settings", minimize: false })
+
+export const PrognosticRun: Model<IPrognosticRun> = (models.PrognosticRun as Model<IPrognosticRun>) || model<IPrognosticRun>("PrognosticRun", PrognosticRunSchema)
+export const PrognosticEvidence: Model<IPrognosticEvidence> = (models.PrognosticEvidence as Model<IPrognosticEvidence>) || model<IPrognosticEvidence>("PrognosticEvidence", PrognosticEvidenceSchema)
+export const PrognosticHealth: Model<IPrognosticHealth> = (models.PrognosticHealth as Model<IPrognosticHealth>) || model<IPrognosticHealth>("PrognosticHealth", PrognosticHealthSchema)
+export const PrognosticProposal: Model<IPrognosticProposal> = (models.PrognosticProposal as Model<IPrognosticProposal>) || model<IPrognosticProposal>("PrognosticProposal", PrognosticProposalSchema)
+export const PrognosticSettingsDoc: Model<IPrognosticSettings> = (models.PrognosticSettings as Model<IPrognosticSettings>) || model<IPrognosticSettings>("PrognosticSettings", PrognosticSettingsSchema)
+
+export type { PrognosticEngine }
