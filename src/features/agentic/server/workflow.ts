@@ -388,6 +388,17 @@ const sentinelModule = () => (sentinelImport ??= import("@/features/sentinel-age
 let architectImport: Promise<typeof import("@/features/architect-agent/server/workflow-hook")> | null = null
 const architectModule = () => (architectImport ??= import("@/features/architect-agent/server/workflow-hook"))
 
+/** Guia da entrega (OPE-282; import dinâmico, uma vez por processo): paralelo à mesa, nunca muda a etapa nem a segura. */
+let deliveryGuideImport: Promise<typeof import("@/features/delivery-guide/server/workflow-hook")> | null = null
+const deliveryGuideModule = () => (deliveryGuideImport ??= import("@/features/delivery-guide/server/workflow-hook"))
+/** Confere a versão do código e, se ela ainda não tem guia, gera em segundo plano (sem `await` no fluxo da mesa). */
+const refreshDeliveryGuide = (id: string) => runAfterResponse("delivery-guide", async () => (await deliveryGuideModule()).ensureDeliveryGuide(id))
+/**
+ * Vai na MESMA gravação que publica uma versão (prévia, PR, push): até ela ser conferida, a aba "Entregue" avisa que o
+ * guia é o da versão anterior e não oferece os links. O `refreshDeliveryGuide` vem sempre depois dessa gravação.
+ */
+const guideCheckPending = () => ({ $inc: { guideTicket: 1 }, $max: { guideRequestedAt: new Date() } })
+
 /** Builder Machine (import dinâmico, uma vez por processo): só com a integração ativa. Ver aicontext/modules/builder-machine.md. */
 let localDockerImport: Promise<typeof import("@/features/local-docker/server/agentic-hooks")> | null = null
 async function localDockerHooks() {
@@ -667,7 +678,8 @@ async function afterPluginImplementation(loaded: Loaded): Promise<TurnPlan | nul
     const fresh = (await AgenticWorkbench.findById(id).lean()) ?? doc
     const published = await (await pluginFlow()).publishPluginPreview(fresh)
     if (published.runtimeError) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `Prévia publicada, mas o código de servidor não ativou: ${published.runtimeError}` })
-    await update(doc, { previewUrl: published.previewUrl, previewHealthy: !published.runtimeError })
+    await update(doc, { previewUrl: published.previewUrl, previewHealthy: !published.runtimeError }, guideCheckPending())
+    refreshDeliveryGuide(id)
     if (fresh.plugin?.approved) {
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Versão ${published.number} publicada na prévia; a aprovação continua valendo: rodando os testes do plugin.` })
         return { stage: "fixing_ci", text: "" }
@@ -1143,6 +1155,8 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
         const log = centralLogger(loaded.doc.centralId, loaded.doc.taskCode)
         if (turn !== first) await update(loaded.doc, { stage: turn.stage, runState: "running", error: null, lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text }, heartbeatAt: new Date(), stepStartedAt: new Date() })
         let next: TurnPlan | null = null
+        // Guia da entrega (OPE-282): começa junto com a prévia e com o PR (que reaproveita o guia da mesma versão).
+        if (turn.stage === "building" || turn.stage === "opening_pr") refreshDeliveryGuide(id)
         // Agente Adversário: a revisão roda numa sessão própria (contexto limpo), fora da sessão da mesa.
         // Agente Sentinela (OPE-232): triagem e conferência rodam no servidor do app, fora da sessão da mesa.
         if (turn.stage === "adversarial_review" || turn.stage === "plan_triage" || turn.stage === "sentinel_review") {
@@ -1525,11 +1539,14 @@ async function afterBuild(client: OpencodeClient, loaded: Loaded): Promise<TurnP
     await trackBuild(id, () => settleBuild(id, healthy ? "succeeded" : "unhealthy", healthy ? null : `${previewUrl} não respondeu ao app`))
     // A chave "Gerar prévia" foi desligada durante o build: publica no PR sem parar na prévia.
     if (asAgenticFlow(fresh.agenticFlow) === "auto_pr") {
-        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewUrl, previewHealthy: healthy }, $unset: { "previewBuild.passed": 1 } })
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewUrl, previewHealthy: healthy }, $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
+        refreshDeliveryGuide(id)
         notice("info", "Geração de prévia desligada: publicando no Pull Request sem parar na prévia.")
         return await autoPrTurn(loaded)
     }
-    await update(doc, { stage: "preview", runState: "idle", previewUrl, previewHealthy: healthy }, { $unset: { "previewBuild.passed": 1 } })
+    // O agente pode ter corrigido o código durante o build: confere de novo a versão do guia da entrega.
+    await update(doc, { stage: "preview", runState: "idle", previewUrl, previewHealthy: healthy }, { $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
+    refreshDeliveryGuide(id)
     pumpQueue(doc)
     return null
 }
@@ -1956,7 +1973,8 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             const keep = doc.pr && doc.pr.number === found.number
             const pr: IWorkbenchPr = keep ? { ...doc.pr!, url: found.url, state: "open" } : { number: found.number, url: found.url, state: "open", mergedAt: null, mergeCommitSha: null, lastReviewId: 0, lastCommentId: 0, closedNotified: false, conflictBaseSha: null, conflictHeadSha: null }
             notice("success", keep ? `PR #${pr.number} atualizado` : `PR #${pr.number} aberto: ${pr.url}`)
-            await update(doc, { stage: "pr_open", runState: "idle", pr })
+            await update(doc, { stage: "pr_open", runState: "idle", pr }, guideCheckPending())
+            refreshDeliveryGuide(id)
             pumpQueue(doc)
             const prColumn = loaded.columns.onPr
             if (prColumn) {
@@ -1978,7 +1996,8 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             notice("success", `Conflito de merge do PR #${doc.pr?.number ?? ""} resolvido e enviado (push). O PR volta a aguardar revisão/merge.`)
             if (doc.previewHealthy) notice("warn", "A prévia pode estar desatualizada em relação ao código publicado na resolução do conflito.")
             // Volta a acompanhar o PR; a prévia aprovada deixa de valer para o código novo, quando havia uma.
-            await update(doc, { stage: "pr_open", runState: "idle", ...(doc.previewHealthy ? { previewHealthy: false } : {}) })
+            await update(doc, { stage: "pr_open", runState: "idle", ...(doc.previewHealthy ? { previewHealthy: false } : {}) }, guideCheckPending())
+            refreshDeliveryGuide(id)
             pumpQueue(doc)
             return null
         }
@@ -1991,7 +2010,8 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             const rerun = Boolean(parsed.data.rerun && !parsed.data.sha)
             notice("success", rerun ? `CI do PR #${doc.pr?.number ?? ""}: falhas reexecutadas (causa fora do código). O PR volta a aguardar o CI.` : `CI do PR #${doc.pr?.number ?? ""} corrigido e enviado (push). O PR volta a aguardar o CI.`)
             if (!rerun && doc.previewHealthy) notice("warn", "A prévia pode estar desatualizada em relação ao código publicado na correção do CI.")
-            await update(doc, { stage: "pr_open", runState: "idle", ...(!rerun && doc.previewHealthy ? { previewHealthy: false } : {}) })
+            await update(doc, { stage: "pr_open", runState: "idle", ...(!rerun && doc.previewHealthy ? { previewHealthy: false } : {}) }, guideCheckPending())
+            refreshDeliveryGuide(id)
             await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: doc.taskCode, pr: doc.pr?.url ?? null, ciCorrigido: rerun ? "reexecução" : (parsed.data.sha ?? "push") } })
             pumpQueue(doc)
             return null
@@ -3429,6 +3449,7 @@ async function finalizeDeletion(doc: IAgenticWorkbench): Promise<void> {
     await (await adversaryModule()).removeWorkbenchReviewSessions(id).catch((error: unknown) => centralLogger(doc.centralId, doc.taskCode).warn("Falha ao excluir sessões do agente adversário", { workbenchId: id, error: errorText(error) }))
     // Gerações do Agente Arquiteto: aborta e exclui as sessões pendentes (melhor esforço; as versões ficam no histórico).
     await (await architectModule()).cleanupWorkbenchDiagrams(id).catch((error: unknown) => centralLogger(doc.centralId, doc.taskCode).warn("Falha ao limpar o agente arquiteto da mesa", { workbenchId: id, error: errorText(error) }))
+    await (await deliveryGuideModule()).cleanupDeliveryGuides(id).catch((error: unknown) => centralLogger(doc.centralId, doc.taskCode).warn("Falha ao limpar o guia da entrega da mesa", { workbenchId: id, error: errorText(error) }))
     await releasePreviewPort(id)
     await dropWorkbenchEvents(id)
     await trackBuild(id, () => dropBuilds(id))

@@ -216,6 +216,8 @@ sem pedido explícito.
 - Agente Arquiteto: `architect-diagram-updated` (`{ workbenchId, diagramId }`) em `private-app` ao criar,
   avançar, concluir ou falhar uma versão do diagrama; o desenho ao vivo vai por NDJSON
   (`GET /api/architect/diagrams/[id]/stream`), não pelo Pusher (ver `aicontext/modules/architect-agent.md`).
+- Guia da entrega (OPE-282): sem evento próprio; a aba "Entregue (N)" da mesa reage ao `agentic-updated`
+  (`{ centralId, workbenchId, taskId }`) em `private-app` (ver `aicontext/modules/delivery-guide.md`).
 - Agente Mentor: `adversarial-mentor-updated` (`{ runId }`) e `adversarial-mentor-reorg-updated`
   (`{ reorgId }`) em `private-app` — execuções (o aprendizado na conclusão da mesa, OPE-165: na fila, ao
   iniciar, avançar, concluir e falhar; alimenta a aba "Aprendizado" da mesa) e reorganização do acervo (ver

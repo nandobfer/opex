@@ -28,7 +28,7 @@ em `agent_metric_events` pelo `workflow.ts`), Histórico das mesas e Memórias �
 - Configuração geral em `ai_feature_settings` (`feature: "agentic-dev"`,
   `agenticSettingsSchema`): **ativa**, o **agente padrão** (agente, modelo `provedor/modelo`,
   variante, com os **modelos de fallback** — ver "Modelos de fallback") de cada etapa — **Planejamento**, **Implementação**, **Build e ambiente** (também faz a
-  limpeza) e **Pull Request** — e as **colunas globais** (`columns`, OPE-79): a coluna da **fila** e
+  limpeza), **Pull Request** e **Guia da entrega** (`guide`, OPE-282; sem modelo próprio, herda o do Pull Request) — e as **colunas globais** (`columns`, OPE-79): a coluna da **fila** e
   os destinos da **movimentação** (ao abrir a mesa, ao abrir o PR e ao concluir), todos "nenhuma/não
   mover" por padrão — e a **correção de CI padrão** (`ci`, OPE-81: `fixCi` ligada e `ciFixLimit`
   vazio = sem limite; configuração antiga sem `ci` cai nesse padrão via `withDefaultAgents`) — e o
@@ -836,6 +836,11 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   publica na Saída da IA e nunca muda a etapa da mesa; a exclusão da mesa aborta a geração
   (`cleanupWorkbenchDiagrams`). Aba **Arquitetura (N)** depois de "Adversário (N)" e campo
   `WorkbenchDto.architect` (`applies`, `planVersion`: o plano mais recente). Ver `modules/architect-agent.md`.
+- **Guia da entrega (OPE-282)**: `refreshDeliveryGuide` roda em segundo plano no início de `building` e de
+  `opening_pr`, no fim do build, com o PR aberto, o conflito resolvido ou o CI corrigido e na versão publicada do plugin.
+  Um agente só de leitura escreve, para a versão do código, o que mudou, onde encontrar e como conferir (aba
+  **Entregue (N)**, depois de "Arquitetura (N)"). **Não é etapa** e nunca segura a mesa; a exclusão chama
+  `cleanupDeliveryGuides`. Ver `modules/delivery-guide.md`.
 - **Agente Mentor (OPE-165)**: chamado **só na conclusão** — `completeWorkbench` grava `done` e
   `completedAt` e, depois de concluir (sessão, forks e fila), chama `notifyMentorDone` → `mentorOnDone` em
   segundo plano, com o `completedAt` como chave de idempotência (uma execução por conclusão; reabrir e
@@ -1932,6 +1937,7 @@ subagentes: o turno **espera**.
 | `POST /workbenches/[id]/forms/[formId]` `{answer}` ou `{cancel: true}` | resposta à pergunta |
 | `GET /workbenches/[id]/events` | saída: `?history=1&after=N&limit=L` uma página JSON `{ events, lastSeq, more }`, `?live=1` NDJSON só ao vivo (começa por `live-from`), `?after=N` NDJSON com o gravado depois do `seq` N e o ao vivo, sem parâmetro o NDJSON completo (OPE-188) |
 | `GET /workbenches/[id]/builds`, `GET /workbenches/[id]/builds/[buildId]/log` | builds da prévia (aba "Build (N)", sem o log) e o log de um build em NDJSON (`snapshot`/`append`/`status`/`ping`; `?snapshot=1`: só o retrato em JSON) |
+| `GET/POST /workbenches/[id]/delivery-guide` | guia da entrega da versão atual (aba "Entregue (N)"); o `POST` gera o que falta ou tenta novamente (OPE-282) |
 | `PUT /workbenches/[id]/preview` `{enabled}` | chave "Gerar prévia" da mesa (desligada = PR automático só nesta mesa; religada em PR aberto gera a prévia na hora) |
 | `PUT /workbenches/[id]/model` `{role, model, variant}` | troca o modelo de um papel da mesa (`refinement` — Agente Refinador, OPE-137 —, `planning`, `implementation`, `build`, `pr`, `fork` — base dos forks da mesa); `model: null` volta ao padrão |
 | `PUT /workbenches/[id]/forks/[forkId]/model` `{model, variant}` | troca o modelo do fork; `model: null` volta ao padrão |

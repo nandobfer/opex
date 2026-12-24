@@ -121,6 +121,8 @@ export const DEFAULT_AGENTIC_SETTINGS: AgenticSettings = {
         implementation: { ...EMPTY_AGENT, agent: "build" },
         build: { ...EMPTY_AGENT, agent: "build" },
         pr: { ...EMPTY_AGENT, agent: "build" },
+        // Sem modelo: herda o do Pull Request na hora do uso (`resolveGuideAgent`).
+        guide: { ...EMPTY_AGENT, agent: "build" },
         fork: { ...EMPTY_AGENT, agent: "plan" },
     },
     columns: { ...DEFAULT_AGENTIC_COLUMNS },
@@ -310,7 +312,7 @@ export function defaultCentralConfig(sessionDirectory: string): CentralConfig {
         worktreeRoot: sessionDirectory === "/" ? "" : `${sessionDirectory.replace(/\/+$/, "")}/worktrees`,
         maxConcurrent: 2,
         color: null,
-        agents: { planning: null, implementation: null, build: null, pr: null, fork: null },
+        agents: { planning: null, implementation: null, build: null, pr: null, guide: null, fork: null },
         git: {
             baseBranch: "main",
             prTargetBranch: "main",
@@ -336,7 +338,7 @@ export function defaultCentralConfig(sessionDirectory: string): CentralConfig {
         forks: { onWorkbenchDone: "ask" },
         liveChat: "inherit",
         sentinel: { ...DEFAULT_CENTRAL_SENTINEL, alwaysOwner: { topics: [], paths: [] } },
-        instructions: { planning: "", implementation: "", build: "", pr: "", fork: "" },
+        instructions: { planning: "", implementation: "", build: "", pr: "", guide: "", fork: "" },
     }
 }
 

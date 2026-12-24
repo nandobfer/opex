@@ -129,6 +129,8 @@ export interface WorkbenchDto {
     port: number | null
     previewUrl: string | null
     previewHealthy: boolean | null
+    /** Número da última versão publicada ou conferida: a aba "Entregue" só liga o guia à prévia com o mesmo número. */
+    guideTicket: number
     /** Fluxo escolhido na abertura da mesa: `preview` (padrão) sobe a prévia; `auto_pr` vai direto ao PR. */
     agenticFlow: TaskAgenticFlow
     /** Mesa de tarefa do tipo Plugin (OPE-172): versões de plugin em vez de PR e deploy. */

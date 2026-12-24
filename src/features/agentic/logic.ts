@@ -32,6 +32,17 @@ export function resolveAgent(settings: AgenticSettings, central: Pick<CentralCon
 }
 
 /**
+ * Agente do Guia da entrega (OPE-282): sem modelo próprio (nem na central, nem no padrão), usa o modelo,
+ * a variante e os fallbacks do Pull Request, sempre os atuais. O agente continua o do papel.
+ */
+export function resolveGuideAgent(settings: AgenticSettings, central: Pick<CentralConfig, "agents">): AgentConfig {
+    const own = resolveAgent(settings, central, "guide")
+    if (own.model) return own
+    const pr = resolveAgent(settings, central, "pr")
+    return { agent: own.agent, model: pr.model, variant: pr.variant, fallbacks: own.fallbacks?.length ? own.fallbacks : pr.fallbacks }
+}
+
+/**
  * Corrente de modelos de um turno: o principal (modelo do papel ou o trocado na mesa/fork; `null` =
  * modelo padrão do agente) seguido dos fallbacks, sem repetidos. O agente é o mesmo em todos.
  */
