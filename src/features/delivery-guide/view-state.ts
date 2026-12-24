@@ -1,5 +1,5 @@
 import type { WorkbenchStage } from "@/features/agentic/constants"
-import { DELIVERY_GUIDE_PREVIOUS_STAGES, DELIVERY_GUIDE_TAB_STAGES } from "./constants"
+import { DELIVERY_GUIDE_POLL_MS, DELIVERY_GUIDE_PREVIOUS_STAGES, DELIVERY_GUIDE_TAB_STAGES } from "./constants"
 import { previewLink } from "./preview-link"
 import type { DeliveryGuideDto, DeliveryGuideItem } from "./types"
 
@@ -8,17 +8,23 @@ import type { DeliveryGuideDto, DeliveryGuideItem } from "./types"
 /** Referência gravada na mesa: o guia atual e a última conferência da versão do código. */
 export interface GuidePointer {
     id: string | null
+    /** Conferência que gravou a referência (`guideTicket` da mesa). */
+    ticket: number
     checkedAt: Date | string
     /** A última conferência falhou: não se sabe se o guia ainda é o da versão da mesa. */
     error: string | null
 }
 
-export function isPreviousGuide(input: { stage: WorkbenchStage; turnStartedAt: Date | string | null | undefined; pointer: GuidePointer }): boolean {
-    const { stage, turnStartedAt, pointer } = input
-    if (pointer.error || DELIVERY_GUIDE_PREVIOUS_STAGES.includes(stage)) return true
-    // Build recém-iniciado: até a versão ser conferida, o guia ainda é o anterior.
-    return stage === "building" && Boolean(turnStartedAt) && new Date(pointer.checkedAt).getTime() < new Date(turnStartedAt!).getTime()
+export function isPreviousGuide(input: { stage: WorkbenchStage; turnStartedAt: Date | string | null | undefined; pointer: GuidePointer; ticket: number }): boolean {
+    const { stage, turnStartedAt, pointer, ticket } = input
+    // Versão publicada depois da última conferência: até o resultado, o guia não é dado como o dela.
+    if (pointer.error || pointer.ticket !== ticket || DELIVERY_GUIDE_PREVIOUS_STAGES.includes(stage)) return true
+    // Build ou PR recém-iniciado: até a versão ser conferida, o guia ainda é o anterior.
+    return (stage === "building" || stage === "opening_pr") && Boolean(turnStartedAt) && new Date(pointer.checkedAt).getTime() < new Date(turnStartedAt!).getTime()
 }
+
+/** Intervalo de releitura da aba: só enquanto há geração ou conferência em andamento. */
+export const guidePollInterval = (guide: DeliveryGuideDto | undefined): number | false => (guide && (guide.state === "generating" || guide.checking) ? DELIVERY_GUIDE_POLL_MS : false)
 
 export const deliveryGuideTabVisible = (stage: WorkbenchStage, guide: DeliveryGuideDto | undefined): boolean => DELIVERY_GUIDE_TAB_STAGES.includes(stage) || Boolean(guide && guide.state !== "none")
 

@@ -45,7 +45,6 @@ export function DeliveryGuideItemCard({ item, link }: { item: DeliveryGuideItem;
                         </ul>
                     </div>
                 )}
-                {item.unconfirmed.length > 0 && <p className="break-words pt-1 text-xs text-muted-foreground">Não confirmado no código: {item.unconfirmed.map((name) => `“${name}”`).join(", ")}. O nome na tela pode ser diferente.</p>}
             </section>
             <section className="space-y-1">
                 <h4 className={HEADING}>Como conferir</h4>

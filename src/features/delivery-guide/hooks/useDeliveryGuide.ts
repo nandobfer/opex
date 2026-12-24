@@ -6,13 +6,20 @@ import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import { agenticKey } from "@/features/agentic/hooks/useAgentic"
 import type { DeliveryGuideDto } from "../types"
+import { guidePollInterval } from "../view-state"
 
 /** Guia da entrega da mesa. A chave fica em `agentic`: o `agentic-updated` da mesa já atualiza a consulta. */
 
 export const deliveryGuideKey = (workbenchId: string) => agenticKey("delivery-guide", workbenchId)
 const path = (workbenchId: string) => `/agentic/workbenches/${workbenchId}/delivery-guide`
 
-export const useDeliveryGuide = (workbenchId: string) => useQuery({ queryKey: deliveryGuideKey(workbenchId), queryFn: async () => unwrapApi((await api.get<ApiResponse<DeliveryGuideDto>>(path(workbenchId))).data) })
+export const useDeliveryGuide = (workbenchId: string) =>
+    useQuery({
+        queryKey: deliveryGuideKey(workbenchId),
+        queryFn: async () => unwrapApi((await api.get<ApiResponse<DeliveryGuideDto>>(path(workbenchId))).data),
+        // Geração órfã não publica evento: a releitura é o que a mostra como interrompida.
+        refetchInterval: (query) => guidePollInterval(query.state.data),
+    })
 
 export function useGenerateDeliveryGuide(workbenchId: string) {
     const queryClient = useQueryClient()

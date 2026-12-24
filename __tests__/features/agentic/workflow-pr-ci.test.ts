@@ -178,6 +178,7 @@ describe('conclusão da correção de CI', () => {
     expect(doc().runState).toBe('idle')
     expect(doc().previewHealthy).toBe(false)
     // O código mudou: a versão do guia da entrega é conferida de novo.
+    expect((doc() as unknown as { guideTicket?: number }).guideTicket).toBe(1)
     await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledWith(String(wb._id)))
   })
 

@@ -40,14 +40,19 @@ export function checkCommand(tree: string, items: readonly RawGuideItem[]): stri
     return `sh -c ${shellQuote([...lines, "echo DONE"].join("\n"))}`
 }
 
-export async function checkItems(client: HostShellClient, input: { directory: string; tree: string; items: readonly RawGuideItem[]; plugin: boolean }, signal?: AbortSignal): Promise<DeliveryGuideItem[]> {
+/** Item conferido: com nome não achado no código, as instruções não valem e ele não entra no guia. */
+export interface CheckedItem {
+    item: DeliveryGuideItem
+    unconfirmed: string[]
+}
+
+export async function checkItems(client: HostShellClient, input: { directory: string; tree: string; items: readonly RawGuideItem[]; plugin: boolean }, signal?: AbortSignal): Promise<CheckedItem[]> {
     const result = await runHostCommandFull(client, input.directory, checkCommand(input.tree, input.items), { maxBytes: 200_000, timeoutMs: 60_000, signal })
     if (result.exitCode !== 0 || !/^DONE\s*$/m.test(result.output)) throw new Error("Não foi possível conferir o guia no código da versão")
     const found = new Set(result.output.split("\n").map((line) => line.trim()))
     return input.items.map((item, index) => {
         const unconfirmed = item.controls.filter((_, position) => !found.has(`OK c ${index} ${position}`))
-        // Nome não confirmado põe o item em dúvida: o botão da prévia também sai.
         const routed = !input.plugin && !unconfirmed.length && found.has(`OK r ${index}`)
-        return { title: item.title, where: item.where, requirements: item.requirements, steps: item.steps, expected: item.expected, previewPath: routed ? safePreviewPath(item.route?.path) : null, unconfirmed }
+        return { item: { title: item.title, where: item.where, requirements: item.requirements, steps: item.steps, expected: item.expected, previewPath: routed ? safePreviewPath(item.route?.path) : null }, unconfirmed }
     })
 }

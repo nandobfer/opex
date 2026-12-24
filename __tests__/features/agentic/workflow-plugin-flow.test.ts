@@ -210,6 +210,7 @@ describe('implementação de uma mesa Plugin', () => {
     expect(mocks.allocatePort).not.toHaveBeenCalled()
     expect(mocks.runBuild).not.toHaveBeenCalled()
     expect(stages()).toEqual(['implementing'])
+    expect(doc.guideTicket).toBe(1)
     await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledWith(wb._id))
   })
 

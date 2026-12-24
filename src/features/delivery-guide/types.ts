@@ -9,16 +9,18 @@ export interface DeliveryGuideItem {
     expected: string
     /** Rota interna confirmada no código da versão; `null` = sem botão "Abrir na prévia". */
     previewPath: string | null
-    /** Nomes citados que não foram achados no código da versão. */
-    unconfirmed: string[]
 }
 
 export interface DeliveryGuideDto {
     /** `none`: a mesa ainda não tem guia (nem tentativa). */
     state: Exclude<DeliveryGuideState, "superseded"> | "none"
-    /** O guia é de uma versão anterior do código. */
+    /** O guia é de uma versão anterior do código, ou ainda não se sabe se vale para a atual. */
     previous: boolean
+    /** A versão publicada está sendo conferida agora. */
+    checking: boolean
     items: DeliveryGuideItem[]
+    /** Mudanças fora da lista por citarem nomes que não existem no código (guia incompleto). */
+    omitted: number
     error: string | null
     model: string | null
     startedAt: string | null

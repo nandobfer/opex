@@ -164,6 +164,7 @@ describe('conclusão da resolução de conflito', () => {
     await vi.waitFor(() => expect(doc().stage).toBe('pr_open'))
     expect(doc().runState).toBe('idle')
     expect(doc().pr.conflictHeadSha).toBe('head-1')
+    expect((doc() as unknown as { guideTicket?: number }).guideTicket).toBe(1)
     await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledWith(String(wb._id)))
   })
 

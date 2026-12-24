@@ -86,7 +86,7 @@ beforeEach(() => {
 })
 
 describe('WorkbenchView — aba Entregue', () => {
-  const guide = { state: 'done', previous: false, items: [{ title: 'Exportar tarefas', where: 'Topo', requirements: [], steps: ['Clique'], expected: 'Baixa', previewPath: null, unconfirmed: [] }], error: null, model: null, startedAt: null, finishedAt: null, canGenerate: false }
+  const guide = { state: 'done', previous: false, checking: false, omitted: 0, items: [{ title: 'Exportar tarefas', where: 'Topo', requirements: [], steps: ['Clique'], expected: 'Baixa', previewPath: null }], error: null, model: null, startedAt: null, finishedAt: null, canGenerate: false }
 
   it('aparece a partir de "Subindo a prévia" e, com o guia pronto, mostra o total sem trocar a aba em uso', () => {
     const view = render(<WorkbenchView workbench={workbench({ stage: 'plan_review' })} central={central} />)

@@ -51,48 +51,90 @@ describe('rota da prévia', () => {
 })
 
 describe('permissões do agente', () => {
-  it.each(["git diff --stat abc def", "git show 'abc:src/app/page.tsx'", "git grep -n 'Entregue (' abc -- ':(top)src'", "git grep -n '/tarefas' abc", 'git ls-tree --name-only abc src/', 'git log -3 --oneline abc', "git diff a..b -- 'src/a.ts'"])('libera %s', (command) => {
-    expect(isAllowedGuideCommand(command)).toBe(true)
+  const TREE = 'a'.repeat(40)
+  const BASE = 'b'.repeat(40)
+  const scope = { tree: TREE, base: BASE }
+
+  it.each([
+    `git diff --stat ${BASE} ${TREE}`,
+    `git diff ${BASE} ${TREE} -- 'src/a.ts'`,
+    `git show '${TREE}:src/app/page.tsx'`,
+    `git show ${BASE}:src/a.ts`,
+    `git grep -n 'Entregue (' ${TREE} -- ':(top)src'`,
+    `git grep -n '/tarefas' ${TREE}`,
+    `git grep -inC3 'texto' ${TREE}`,
+    `git grep -n -A 3 -e '-x' ${TREE}`,
+    `git ls-tree -r --name-only ${TREE} src/`,
+  ])('libera %s', (command) => {
+    expect(isAllowedGuideCommand(command, scope)).toBe(true)
   })
 
   it.each([
-    'git show abc > /tmp/x',
-    'git show abc; rm -rf .',
-    'git show abc && git push',
-    'git show abc | sh',
-    'git show $(whoami)',
-    'git show "`id`"',
-    'git show abc\nrm x',
-    'git diff --output=x a b',
-    'git diff --outp x a b',
-    'git diff --ext-diff a b',
-    'git diff --no-index a b',
+    // Sem a versão reservada: leria o checkout ativo.
+    "git grep -n 'texto'",
+    "git grep -n 'texto' -- src",
+    "git grep --cached 'texto'",
+    `git grep --untracked 'texto' ${TREE}`,
+    'git diff',
+    `git diff ${TREE}`,
+    'git show',
+    // Outra versão, por nome, hash, abreviação ou junto da reservada.
+    "git grep -n 'texto' HEAD",
+    `git grep -n 'texto' ${'c'.repeat(40)}`,
+    `git grep -n 'texto' ${TREE.slice(0, 12)}`,
+    `git grep -n 'texto' ${TREE} HEAD`,
+    `git grep -n 'texto' ${TREE} src/a.ts`,
+    `git grep -e 'texto' ${TREE} HEAD`,
+    'git show HEAD:src/a.ts',
+    'git show :src/a.ts',
+    `git show ${TREE}:src/a.ts HEAD:src/a.ts`,
+    `git diff ${BASE} HEAD`,
+    `git diff ${TREE} ${BASE}`,
+    `git diff ${BASE} ${TREE} HEAD`,
+    'git ls-tree HEAD',
+    `git log ${TREE}`,
+    'git log -3',
+    // Escrita, execução e comando composto.
+    `git show ${TREE}:a > /tmp/x`,
+    `git show ${TREE}:a; rm -rf .`,
+    `git show ${TREE}:a && git push`,
+    `git show ${TREE}:a | sh`,
+    `git show $(whoami) ${TREE}:a`,
+    `git show "\`id\`"`,
+    `git show ${TREE}:a\nrm x`,
+    `git diff --output=x ${BASE} ${TREE}`,
+    `git diff --outp x ${BASE} ${TREE}`,
+    `git diff --ext-diff ${BASE} ${TREE}`,
+    `git diff --no-index ${BASE} ${TREE}`,
     'git diff /etc/passwd /etc/hosts',
-    "git diff '../a' '../b'",
-    'git grep -Ovim abc',
-    'git grep -nf padroes abc',
-    'git grep --file=padroes abc',
-    'git grep --open-files-in-pager=sh abc',
-    'git -c alias.show=!sh show abc',
+    `git diff ${BASE} ${TREE} -- '../a' '../b'`,
+    `git grep -Ovim x ${TREE}`,
+    `git grep -nf padroes ${TREE}`,
+    `git grep --file=padroes ${TREE}`,
+    `git grep --open-files-in-pager=sh x ${TREE}`,
+    `git grep - x ${TREE}`,
+    `git grep -A ${TREE} x ${TREE}`,
+    `git -c alias.show=!sh show ${TREE}`,
     'git commit -m x',
     'git push',
     'cat .env',
-    "git show 'abc",
+    `git show '${TREE}:a`,
   ])('recusa %s', (command) => {
-    expect(isAllowedGuideCommand(command)).toBe(false)
+    expect(isAllowedGuideCommand(command, scope)).toBe(false)
   })
 
   it('só decide por um comando de terminal por vez', () => {
-    expect(decideGuidePermission({ action: 'shell', resources: ['git log abc'] })).toBe('once')
-    expect(decideGuidePermission({ action: 'shell', resources: ['git log abc', 'git log def'] })).toBe('reject')
-    expect(decideGuidePermission({ action: 'shell', resources: ['*'] })).toBe('reject')
-    expect(decideGuidePermission({ action: 'edit', resources: ['git log abc'] })).toBe('reject')
-    expect(decideGuidePermission({ action: 'subagent', resources: ['git log abc'] })).toBe('reject')
+    const read = `git show ${TREE}:a`
+    expect(decideGuidePermission({ action: 'shell', resources: [read] }, scope)).toBe('once')
+    expect(decideGuidePermission({ action: 'shell', resources: [read, read] }, scope)).toBe('reject')
+    expect(decideGuidePermission({ action: 'shell', resources: ['*'] }, scope)).toBe('reject')
+    expect(decideGuidePermission({ action: 'edit', resources: [read] }, scope)).toBe('reject')
+    expect(decideGuidePermission({ action: 'subagent', resources: [read] }, scope)).toBe('reject')
   })
 })
 
 describe('aba e botão', () => {
-  const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({ state: 'done', previous: false, items: [{ title: 'A', where: 'B', requirements: [], steps: ['C'], expected: 'D', previewPath: '/tarefas', unconfirmed: [] }], error: null, model: null, startedAt: null, finishedAt: null, canGenerate: false, ...patch })
+  const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({ state: 'done', previous: false, checking: false, omitted: 0, items: [{ title: 'A', where: 'B', requirements: [], steps: ['C'], expected: 'D', previewPath: '/tarefas' }], error: null, model: null, startedAt: null, finishedAt: null, canGenerate: false, ...patch })
   const preview = { stage: 'preview' as const, kind: 'repo' as const, previewUrl: 'http://h:1', previewHealthy: true }
 
   it('conta só o guia pronto e aparece a partir da prévia ou quando já existe guia', () => {
@@ -116,12 +158,15 @@ describe('aba e botão', () => {
   })
 
   it('marca o guia como da versão anterior durante um ajuste e até a versão nova ser conferida', () => {
-    const pointer = { id: 'g', checkedAt: new Date(1000), error: null }
-    expect(isPreviousGuide({ stage: 'implementing', turnStartedAt: null, pointer })).toBe(true)
-    expect(isPreviousGuide({ stage: 'building', turnStartedAt: new Date(2000), pointer })).toBe(true)
-    expect(isPreviousGuide({ stage: 'building', turnStartedAt: new Date(500), pointer })).toBe(false)
-    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: new Date(2000), pointer })).toBe(false)
-    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: null, pointer: { ...pointer, error: 'x' } })).toBe(true)
+    const pointer = { id: 'g', ticket: 2, checkedAt: new Date(1000), error: null }
+    expect(isPreviousGuide({ stage: 'implementing', turnStartedAt: null, pointer, ticket: 2 })).toBe(true)
+    expect(isPreviousGuide({ stage: 'building', turnStartedAt: new Date(2000), pointer, ticket: 2 })).toBe(true)
+    expect(isPreviousGuide({ stage: 'building', turnStartedAt: new Date(500), pointer, ticket: 2 })).toBe(false)
+    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: new Date(2000), pointer, ticket: 2 })).toBe(false)
+    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: null, pointer: { ...pointer, error: 'x' }, ticket: 2 })).toBe(true)
+    expect(isPreviousGuide({ stage: 'opening_pr', turnStartedAt: new Date(2000), pointer, ticket: 2 })).toBe(true)
+    // Prévia publicada depois da última conferência.
+    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: null, pointer, ticket: 3 })).toBe(true)
   })
 })
 

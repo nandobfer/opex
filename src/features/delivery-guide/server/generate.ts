@@ -16,8 +16,7 @@ import { parseGuide, technicalItems } from "../parse"
 import { decideGuidePermission, DELIVERY_GUIDE_REJECT_MESSAGE, DELIVERY_GUIDE_SESSION_PERMISSIONS } from "../permission-policy"
 import { buildContentRepairPrompt, buildFormatRepairPrompt, buildGuideInstructions, buildGuidePrompt } from "../prompt"
 import type { RawGuideItem } from "../schemas"
-import type { DeliveryGuideItem } from "../types"
-import { checkItems } from "./check"
+import { checkItems, type CheckedItem } from "./check"
 import { DeliveryGuide, type IDeliveryGuide } from "./models"
 import { registerRun, releaseRun } from "./registry"
 
@@ -138,7 +137,7 @@ export async function runDeliveryGuide(guide: IDeliveryGuide, context: GuideRunC
                         },
                         {
                             onPermission: async (permission) => {
-                                const decision = decideGuidePermission(permission)
+                                const decision = decideGuidePermission(permission, { tree: guide.tree, base: guide.base })
                                 await opencode.permission.reply({ sessionID: sid, requestID: permission.id, decision, ...(decision === "reject" ? { message: DELIVERY_GUIDE_REJECT_MESSAGE } : {}) }).catch(() => undefined)
                             },
                             onForm: async (form) => {
@@ -162,26 +161,31 @@ export async function runDeliveryGuide(guide: IDeliveryGuide, context: GuideRunC
             if (result.outcome !== "succeeded") throw new Error(result.message ?? "O agente não concluiu o guia")
             return result.text
         }
-        const check = (items: RawGuideItem[]): Promise<DeliveryGuideItem[]> => checkItems(opencode, { directory, tree: guide.tree, items, plugin: context.plugin }, signal)
+        const check = (items: RawGuideItem[]): Promise<CheckedItem[]> => checkItems(opencode, { directory, tree: guide.tree, items, plugin: context.plugin }, signal)
 
         const prompt = buildGuidePrompt({ code: guide.taskCode, title: context.title, description: task?.description ?? null, technicalSpec: task?.technicalSpec ?? null, plan: context.plan, base: guide.base, tree: guide.tree, plugin: context.plugin })
         let parsed = parseGuide(await ask(`${buildGuideInstructions(context.instructions)}\n\n---\n\n${prompt}`))
         if (!parsed.ok) parsed = parseGuide(await ask(buildFormatRepairPrompt(parsed.error)))
         if (!parsed.ok) throw new Error(`O agente não devolveu um guia válido (${parsed.error})`)
 
-        let items = await check(parsed.items)
-        const unconfirmed = items.filter((item) => item.unconfirmed.length).map((item) => ({ title: item.title, names: item.unconfirmed }))
+        let checked = await check(parsed.items)
+        const unconfirmed = checked.filter((entry) => entry.unconfirmed.length).map((entry) => ({ title: entry.item.title, names: entry.unconfirmed }))
         const technical = technicalItems(parsed.items)
         if (unconfirmed.length || technical.length) {
-            // Uma correção só; se ela falhar, vale a primeira resposta, com os nomes marcados como não confirmados.
+            // Uma correção só; se ela falhar, vale a primeira resposta, sem os itens que não passaram na conferência.
             const corrected = parseGuide(await ask(buildContentRepairPrompt({ unconfirmed, technical })).catch(() => ""))
-            if (corrected.ok) items = await check(corrected.items)
+            if (corrected.ok) checked = await check(corrected.items)
         }
-        if (await finish({ state: "done", items, error: null })) log.info({ workbenchId, items: items.length }, `[guia] ${guide.taskCode}: guia da entrega pronto`)
+        // Instrução que manda usar um controle que não existe não ajuda ninguém: o item sai e o guia fica incompleto.
+        const items = checked.filter((entry) => !entry.unconfirmed.length).map((entry) => entry.item)
+        const omitted = checked.length - items.length
+        if (!items.length) throw new Error("Os botões e telas citados pelo agente não foram encontrados no código")
+        if (await finish({ state: "done", items, omitted, error: null })) log.info({ workbenchId, items: items.length, omitted }, `[guia] ${guide.taskCode}: guia da entrega pronto`)
     } catch (error) {
         const timedOut = signal.aborted && !controller.signal.aborted
         log.warn({ err: errorText(error), workbenchId }, "[guia] a geração não terminou")
-        await finish({ state: "failed", error: timedOut ? "O guia não ficou pronto no tempo limite" : errorText(error) }).catch(() => undefined)
+        // Nova tentativa de um guia incompleto que falhou: os itens que já valiam para esta versão continuam.
+        await finish({ state: guide.items.length ? "done" : "failed", error: timedOut ? "O guia não ficou pronto no tempo limite" : errorText(error) }).catch(() => undefined)
     } finally {
         clearInterval(beat)
         releaseRun(runId)

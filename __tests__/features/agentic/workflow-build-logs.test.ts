@@ -224,7 +224,12 @@ describe('workflow — build da prévia rodado pelo app', () => {
 
   it('guia da entrega: começa junto com o build e é conferido de novo ao fim, sem segurar a prévia', async () => {
     // O guia nunca termina: a prévia não pode depender dele.
-    vi.mocked(ensureDeliveryGuide).mockReturnValue(new Promise(() => undefined))
+    const seen: [string, number][] = []
+    const state = () => doc() as unknown as { stage: string; guideTicket?: number }
+    vi.mocked(ensureDeliveryGuide).mockImplementation(() => {
+      seen.push([state().stage, state().guideTicket ?? 0])
+      return new Promise(() => undefined)
+    })
     let finishBuild: (value: { exitCode: number; tail: string }) => void = () => undefined
     mocks.runBuild.mockImplementation(() => new Promise((resolve) => (finishBuild = resolve)))
     const wb = await workbench()
@@ -235,7 +240,26 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect(doc().stage).toBe('building')
     finishBuild({ exitCode: 0, tail: '' })
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    // A prévia já entra marcada como não conferida; a conferência começa depois (senão a marca a descartaria).
+    expect(state().guideTicket).toBe(1)
     await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledTimes(2))
+    expect(seen).toEqual([['building', 0], ['preview', 1]])
+  })
+
+  it('guia da entrega: chave "Gerar prévia" desligada durante o build também marca e confere a versão publicada', async () => {
+    const tickets: number[] = []
+    vi.mocked(ensureDeliveryGuide).mockImplementation(async () => void tickets.push((doc() as unknown as { guideTicket?: number }).guideTicket ?? 0))
+    mocks.runTurn.mockReturnValue(new Promise(() => undefined))
+    let finishBuild: (value: { exitCode: number; tail: string }) => void = () => undefined
+    mocks.runBuild.mockImplementation(() => new Promise((resolve) => (finishBuild = resolve)))
+    const wb = await workbench()
+    await startBuildTurn(String(wb._id))
+    await vi.waitFor(() => expect(tickets).toEqual([0]))
+    model.docs[0]!.agenticFlow = 'auto_pr'
+    finishBuild({ exitCode: 0, tail: '' })
+    await vi.waitFor(() => expect(doc().stage).toBe('opening_pr'))
+    // Início do build, prévia publicada e "Abrindo o PR".
+    await vi.waitFor(() => expect(tickets).toEqual([0, 1, 1]))
   })
 
   it('guia da entrega que falha não muda o resultado do build', async () => {

@@ -28,7 +28,7 @@ Você só lê o código. Use um comando por vez, sem encadear nem redirecionar, 
 - \`git show 'ARVORE:caminho'\` para ler um arquivo;
 - \`git grep -n 'texto' ARVORE -- ':(top)src'\` para procurar;
 - \`git ls-tree --name-only ARVORE 'pasta/'\` para listar.
-Os arquivos da pasta atual podem ser de outra versão: leia sempre pela árvore indicada no pedido.
+Troque ARVORE e BASE pelos identificadores completos do pedido. Todo comando precisa trazer um deles, com as opções antes: qualquer outra referência, ou nenhuma, é recusada, porque os arquivos da pasta atual podem ser de outra versão.
 
 Regras do guia:
 - Um item por mudança que a pessoa consegue perceber no app. Junte no mesmo item os detalhes que se conferem juntos. No máximo ${DELIVERY_GUIDE_MAX_ITEMS} itens.

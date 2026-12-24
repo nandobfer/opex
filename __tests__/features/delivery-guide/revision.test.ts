@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { checkItems, controlNeedle } from '@/features/delivery-guide/server/check'
-import { EMPTY_REVISION, parseRevision, readRevision } from '@/features/delivery-guide/server/revision'
+import { EMPTY_REVISION, isRecoverablePr, parseRevision, readPublishedRevision, readRevision } from '@/features/delivery-guide/server/revision'
 import { PREVIEW_BACKUP_FILE } from '@/features/agentic/preview-backup'
+import { isAllowedGuideCommand } from '@/features/delivery-guide/permission-policy'
 import type { RawGuideItem } from '@/features/delivery-guide/schemas'
 import { localShellClient } from '../../helpers/host-shell'
 
@@ -82,34 +83,106 @@ describe('versão do código', () => {
   })
 })
 
+describe('versão a partir do PR publicado', () => {
+  let remote: string
+  const published = (pr: { state: 'open' | 'merged'; mergeCommitSha?: string | null }) => readPublishedRevision(client, { directory: root, baseRef: 'origin/main', pr: { number: 7, mergeCommitSha: null, ...pr } })
+  /** Publica a branch como o PR 7 num remoto e devolve a versão lida do worktree. */
+  const publish = async () => {
+    remote = mkdtempSync(join(tmpdir(), 'opex remoto-'))
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote])
+    git('remote', 'add', 'origin', remote)
+    git('push', '-q', 'origin', 'main')
+    write('src/novo.tsx', 'export const a = 1\n')
+    const revision = await read()
+    git('add', '-A')
+    git('commit', '-qm', 'feat')
+    git('push', '-q', 'origin', 'feat:refs/pull/7/head')
+    git('checkout', '-q', 'main')
+    return revision
+  }
+  afterEach(() => rmSync(remote, { recursive: true, force: true }))
+
+  it.each(['merge', 'squash'])('depois do %s, sem a branch nem a conferência anterior, é a mesma versão', async (mode) => {
+    const before = await publish()
+    write('outro.txt', 'main andou\n')
+    git('commit', '-qam', 'main andou')
+    if (mode === 'merge') git('merge', '-q', '--no-ff', '--no-edit', 'feat')
+    else {
+      git('merge', '-q', '--squash', 'feat')
+      git('commit', '-qm', 'squash')
+    }
+    const mergeCommitSha = git('rev-parse', 'HEAD')
+    git('push', '-q', 'origin', 'main')
+    git('reset', '-q', '--hard', before.base)
+    git('update-ref', '-d', 'refs/remotes/origin/main')
+    git('branch', '-qD', 'feat')
+    git('reflog', 'expire', '--expire=now', '--all')
+    git('gc', '-q', '--prune=now')
+    const refs = git('for-each-ref')
+    expect(await published({ state: 'merged', mergeCommitSha })).toEqual(before)
+    expect(git('for-each-ref')).toBe(refs)
+    expect(git('status', '--porcelain')).toBe('')
+  })
+
+  it('com o PR ainda aberto usa a base local; PR já contido nela é erro, não "nenhuma mudança"', async () => {
+    const before = await publish()
+    expect(await published({ state: 'open' })).toEqual(before)
+    git('update-ref', 'refs/remotes/origin/main', 'feat')
+    await expect(published({ state: 'open' })).rejects.toThrow('Não foi possível identificar')
+  })
+
+  it('PR mergeado sem o commit do merge não serve de referência', () => {
+    expect(isRecoverablePr({ number: 7, state: 'merged', mergeCommitSha: null })).toBe(false)
+    expect(isRecoverablePr({ number: 7, state: 'merged', mergeCommitSha: "x'; rm -rf" })).toBe(false)
+    expect(isRecoverablePr({ number: 7, state: 'open', mergeCommitSha: null })).toBe(true)
+    expect(isRecoverablePr(null)).toBe(false)
+  })
+})
+
+describe('leitura presa à versão', () => {
+  it('as consultas liberadas leem a árvore congelada, não o checkout', async () => {
+    write('src/a.ts', 'versao congelada\n')
+    const { tree, base } = await read()
+    write('src/a.ts', 'versao de outra mesa\n')
+    write('src/b.ts', 'versao de outra mesa\n')
+    for (const command of [`git grep -n 'versao' ${tree} -- ':(top)src'`, `git grep -n -A 2 -e 'versao' ${tree}`, `git show '${tree}:src/a.ts'`, `git diff -U3 ${base} ${tree} -- 'src/a.ts' 'src/b.ts'`]) {
+      expect(isAllowedGuideCommand(command, { tree, base })).toBe(true)
+      const output = execFileSync('bash', ['-c', command], { cwd: root, encoding: 'utf8' })
+      expect(output).toContain('versao congelada')
+      expect(output).not.toContain('outra mesa')
+    }
+  })
+})
+
 describe('conferência do guia no código congelado', () => {
   const item = (patch: Partial<RawGuideItem> = {}): RawGuideItem => ({ title: 'T', where: 'W', requirements: [], steps: ['S'], expected: 'E', controls: [], route: null, ...patch })
   const check = async (items: RawGuideItem[], plugin = false) => checkItems(client, { directory: root, tree: (await read()).tree, items, plugin })
+  const paths = async (items: RawGuideItem[], plugin = false) => (await check(items, plugin)).map((entry) => entry.item.previewPath)
 
-  it('confirma nome e rota que existem; nome inventado fica marcado e tira o botão', async () => {
+  it('confirma nome e rota que existem; nome inventado é apontado e tira o botão', async () => {
     const route = { path: '/tarefas', file: 'src/app/tarefas/page.tsx' }
     const [good, bad] = await check([item({ controls: ['Nova tarefa'], route }), item({ controls: ['Nova tarefa', 'Botão inventado'], route })])
-    expect(good).toMatchObject({ previewPath: '/tarefas', unconfirmed: [] })
-    expect(bad).toMatchObject({ previewPath: null, unconfirmed: ['Botão inventado'] })
+    expect(good).toMatchObject({ item: { previewPath: '/tarefas' }, unconfirmed: [] })
+    expect(bad).toMatchObject({ item: { previewPath: null }, unconfirmed: ['Botão inventado'] })
   })
 
   it('não confirma rota de outra página, com parâmetro, inexistente ou de plugin', async () => {
     write('src/app/tarefas/[id]/page.tsx', 'export default function P() { return null }\n')
     const file = 'src/app/tarefas/page.tsx'
-    const paths = await check([
+    const found = await paths([
       item({ route: { path: '/outra', file } }),
       item({ route: { path: '/tarefas/1', file: 'src/app/tarefas/[id]/page.tsx' } }),
       item({ route: { path: '/sumiu', file: 'src/app/sumiu/page.tsx' } }),
       item({ route: { path: 'https://x.com/tarefas', file } }),
     ])
-    expect(paths.map((entry) => entry.previewPath)).toEqual([null, null, null, null])
-    expect((await check([item({ route: { path: '/tarefas', file } })], true))[0]!.previewPath).toBeNull()
+    expect(found).toEqual([null, null, null, null])
+    expect(await paths([item({ route: { path: '/tarefas', file } })], true)).toEqual([null])
   })
 
   it('outras stacks: o arquivo precisa declarar o caminho exato', async () => {
     write('src/router.ts', 'export const routes = [{ path: "/conta" }]\n')
-    const result = await check([item({ route: { path: '/conta', file: 'src/router.ts' } }), item({ route: { path: '/cont', file: 'src/router.ts' } })])
-    expect(result.map((entry) => entry.previewPath)).toEqual(['/conta', null])
+    const result = await paths([item({ route: { path: '/conta', file: 'src/router.ts' } }), item({ route: { path: '/cont', file: 'src/router.ts' } })])
+    expect(result).toEqual(['/conta', null])
   })
 
   it('nome citado só na documentação ou nos testes não conta, e aspas no nome não viram comando', async () => {

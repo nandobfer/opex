@@ -20,9 +20,11 @@ const workbench = (patch: Partial<WorkbenchDto> = {}) => ({ id: 'w1', kind: 'rep
 const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({
   state: 'done',
   previous: false,
+  checking: false,
+  omitted: 0,
   items: [
-    { title: 'Exportar tarefas', where: 'Tarefas, botão “Exportar” no topo', requirements: ['Uma tarefa criada'], steps: ['Clique em Exportar'], expected: 'O arquivo baixa', previewPath: '/tarefas', unconfirmed: [] },
-    { title: 'Rotina nova', where: 'Integrações', requirements: [], steps: ['Abra Crons'], expected: 'A rotina aparece', previewPath: null, unconfirmed: ['Crons'] },
+    { title: 'Exportar tarefas', where: 'Tarefas, botão “Exportar” no topo', requirements: ['Uma tarefa criada'], steps: ['Clique em Exportar'], expected: 'O arquivo baixa', previewPath: '/tarefas' },
+    { title: 'Rotina nova', where: 'Integrações', requirements: [], steps: ['Abra Crons'], expected: 'A rotina aparece', previewPath: null },
   ],
   error: null,
   model: null,
@@ -49,7 +51,6 @@ describe('aba "Entregue"', () => {
     expect(screen.getAllByText('Como conferir')).toHaveLength(2)
     expect(screen.getByText('Uma tarefa criada')).toBeTruthy()
     expect(screen.getByText('O arquivo baixa')).toBeTruthy()
-    expect(screen.getByText(/Não confirmado no código: “Crons”/)).toBeTruthy()
     expect(screen.getByText(/não comprova que os passos foram testados/)).toBeTruthy()
   })
 
@@ -65,6 +66,23 @@ describe('aba "Entregue"', () => {
     expect(screen.getByText('Guia da versão anterior')).toBeTruthy()
     expect(screen.getByText('Exportar tarefas')).toBeTruthy()
     expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('prévia nova ainda não conferida: avisa e não abre a prévia com o caminho antigo', () => {
+    show(guide({ previous: true, checking: true }))
+    expect(screen.getByText('Guia da versão anterior')).toBeTruthy()
+    expect(screen.getByText(/está sendo conferida/)).toBeTruthy()
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('guia incompleto: diz quantas mudanças ficaram de fora e tenta de novo', () => {
+    show(guide({ omitted: 1, canGenerate: true }))
+    expect(screen.getByText('Guia incompleto')).toBeTruthy()
+    expect(screen.getByText(/Uma mudança ficou de fora/)).toBeTruthy()
+    expect(screen.getByText('Exportar tarefas')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
+    expect(mocks.mutate).toHaveBeenCalledTimes(1)
   })
 
   it('gerando: não mostra itens antigos', () => {

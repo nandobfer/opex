@@ -52,23 +52,39 @@ export function DeliveryGuideTab({ workbench }: { workbench: WorkbenchDto }) {
     )
 }
 
+function previousText(guide: DeliveryGuideDto): string {
+    if (guide.checking) return "A versão publicada está sendo conferida. Se o código não mudou, este guia continua valendo."
+    if (guide.error) return `Não foi possível conferir a versão atual: ${guide.error}`
+    return "O código está mudando. O guia novo substitui este na próxima prévia ou no Pull Request."
+}
+
+function incompleteText(guide: DeliveryGuideDto): string {
+    const reason = guide.omitted === 1 ? "Uma mudança ficou de fora: as instruções dela citavam nomes que não existem no código." : `${guide.omitted} mudanças ficaram de fora: as instruções delas citavam nomes que não existem no código.`
+    return guide.error && !guide.previous ? `${reason} A última tentativa não terminou: ${guide.error}` : reason
+}
+
+function GuideWarning({ title, text, onRetry, pending }: { title: string; text: string; onRetry: (() => void) | null; pending: boolean }) {
+    return (
+        <div role="status" className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+                <p className="font-medium text-foreground">{title}</p>
+                <p className="break-words text-muted-foreground">{text}</p>
+            </div>
+            {onRetry && (
+                <Button size="sm" variant="outline" className="shrink-0" onClick={onRetry} disabled={pending}>
+                    Tentar novamente
+                </Button>
+            )}
+        </div>
+    )
+}
+
 function ReadyGuide({ guide, workbench, onGenerate, pending }: { guide: DeliveryGuideDto; workbench: WorkbenchDto; onGenerate: () => void; pending: boolean }) {
     const links = guide.items.map((item) => guideItemLink(item, guide, workbench))
     return (
         <div className="space-y-3">
-            {guide.previous && (
-                <div role="status" className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0">
-                        <p className="font-medium text-foreground">Guia da versão anterior</p>
-                        <p className="break-words text-muted-foreground">{guide.error ? `Não foi possível conferir a versão atual: ${guide.error}` : "O código está mudando. O guia novo substitui este na próxima prévia ou no Pull Request."}</p>
-                    </div>
-                    {guide.canGenerate && (
-                        <Button size="sm" variant="outline" className="shrink-0" onClick={onGenerate} disabled={pending}>
-                            Tentar novamente
-                        </Button>
-                    )}
-                </div>
-            )}
+            {guide.previous && <GuideWarning title="Guia da versão anterior" text={previousText(guide)} onRetry={guide.canGenerate ? onGenerate : null} pending={pending} />}
+            {guide.omitted > 0 && <GuideWarning title="Guia incompleto" text={incompleteText(guide)} onRetry={guide.canGenerate && !guide.previous ? onGenerate : null} pending={pending} />}
             {workbench.kind === "plugin" && links.some(Boolean) && <p className="text-xs text-muted-foreground">Para ver esta versão do plugin, ligue a prévia dele antes de abrir a tela.</p>}
             <motion.ul variants={listContainer} initial="hidden" animate="visible" className={GUIDE_LIST_CLASS} aria-label="Mudanças entregues">
                 {guide.items.map((item, index) => (

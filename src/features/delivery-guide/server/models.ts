@@ -16,11 +16,15 @@ export interface IDeliveryGuide {
     base: string
     state: DeliveryGuideState
     items: DeliveryGuideItem[]
+    /** Mudanças que ficaram fora do guia por citarem nomes que não existem no código. */
+    omitted: number
     error: string | null
     model: string | null
     /** Execução dona do registro: toda gravação da geração exige este id (resposta atrasada não grava). */
     runId: string
     autoAttempts: number
+    /** Conferência mais nova da mesa que usou este guia: uma conferência só substitui guias de números menores. */
+    ticket: number
     heartbeatAt: Date
     /** Sessões do OpenCode ainda não excluídas (as que sobrarem são tentadas de novo na próxima geração da mesa). */
     sessions: string[]
@@ -41,10 +45,12 @@ const DeliveryGuideSchema = new Schema<IDeliveryGuide>(
         base: { type: String, required: true },
         state: { type: String, required: true },
         items: { type: [Schema.Types.Mixed] as unknown as DeliveryGuideItem[], default: [] },
+        omitted: { type: Number, default: 0 },
         error: { type: String, default: null },
         model: { type: String, default: null },
         runId: { type: String, required: true },
         autoAttempts: { type: Number, default: 0 },
+        ticket: { type: Number, default: 0 },
         heartbeatAt: { type: Date, required: true },
         sessions: { type: [String], default: [] },
         usage: {

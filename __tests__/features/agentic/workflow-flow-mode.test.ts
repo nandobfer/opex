@@ -155,6 +155,7 @@ describe('fluxo PR automático', () => {
     await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledTimes(1))
     openPr(succeeded('```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```'))
     await waitForStage('pr_open')
+    expect(model.docs[0]!.guideTicket).toBe(1)
     await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledTimes(2))
   })
 
