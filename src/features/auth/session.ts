@@ -87,15 +87,10 @@ export async function createSessionToken(
 }
 
 /**
- * Verifica assinatura e validade e devolve o payload. Devolve `null` para token ausente, malformado,
- * adulterado, vencido ou de versão antiga (sem `kind`) — nunca lança. A comparação da assinatura é
- * feita pelo próprio `crypto.subtle.verify` (tempo constante).
+ * Payload de um token que o Opex assinou, **sem conferir a validade**. A comparação da assinatura é feita
+ * pelo próprio `crypto.subtle.verify` (tempo constante).
  */
-export async function readSessionToken(
-    token: string | undefined | null,
-    secret: string,
-    now: number = Date.now(),
-): Promise<SessionPayload | null> {
+async function readSignedToken(token: string | undefined | null, secret: string): Promise<SessionPayload | null> {
     if (!token || !secret) return null
     const [encoded, signature] = token.split(".")
     if (!encoded || !signature) return null
@@ -103,13 +98,36 @@ export async function readSessionToken(
         const validSignature = await crypto.subtle.verify("HMAC", await importKey(secret), base64UrlDecode(signature), encoder.encode(encoded))
         if (!validSignature) return null
         const payload = JSON.parse(decoder.decode(base64UrlDecode(encoded))) as Partial<SessionPayload>
-        if (typeof payload.exp !== "number" || payload.exp * 1000 <= now) return null
+        if (typeof payload.exp !== "number") return null
         if (payload.kind !== "admin" && payload.kind !== "client") return null
         if (payload.kind === "client" && typeof payload.userId !== "string") return null
         return payload as SessionPayload
     } catch {
         return null
     }
+}
+
+/**
+ * Verifica assinatura e validade e devolve o payload. Devolve `null` para token ausente, malformado,
+ * adulterado, vencido ou de versão antiga (sem `kind`) — nunca lança.
+ */
+export async function readSessionToken(
+    token: string | undefined | null,
+    secret: string,
+    now: number = Date.now(),
+): Promise<SessionPayload | null> {
+    const payload = await readSignedToken(token, secret)
+    return payload && payload.exp * 1000 > now ? payload : null
+}
+
+/** Sessão que o Opex emitiu e que já venceu. **Não autoriza nada**: só comprova um acesso anterior. */
+export async function readExpiredSessionToken(
+    token: string | undefined | null,
+    secret: string,
+    now: number = Date.now(),
+): Promise<SessionPayload | null> {
+    const payload = await readSignedToken(token, secret)
+    return payload && payload.exp * 1000 <= now ? payload : null
 }
 
 /**

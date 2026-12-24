@@ -9,6 +9,9 @@ import { TELEMETRY_CATALOG, telemetryPageScope } from "../catalog"
 import { useTelemetryConfig, useTelemetryRealtime } from "../hooks/useTelemetryData"
 import type { TelemetryConfigDto } from "../types"
 
+/** Fixada no bundle: é a versão que a aba carregou, mesmo depois de um deploy. */
+const PAGE_RELEASE = { version: process.env.APP_VERSION ?? null, buildId: process.env.APP_BUILD_ID ?? null }
+
 interface OpexTelemetryProviderProps {
     initial: TelemetryConfigDto
     /** Fim da sessão do dono, em ms, quando o Umami pode ser usado (produção); senão `null`. */
@@ -24,7 +27,7 @@ export function OpexTelemetryProvider({ initial, analyticsUntil, children }: Ope
     const client = useTelemetryClient({
         catalog: TELEMETRY_CATALOG,
         endpoint: withBasePath("/api/telemetry"),
-        release: { version: process.env.APP_VERSION ?? null, buildId: process.env.APP_BUILD_ID ?? null },
+        release: PAGE_RELEASE,
         enabled,
         sampleRate,
     })
@@ -36,7 +39,7 @@ export function OpexTelemetryProvider({ initial, analyticsUntil, children }: Ope
 
     return (
         <TelemetryProvider client={client}>
-            {analyticsUntil !== null && enabled && <AdminAnalytics expiresAt={analyticsUntil} />}
+            {analyticsUntil !== null && enabled && <AdminAnalytics expiresAt={analyticsUntil} buildId={PAGE_RELEASE.buildId} />}
             {children}
         </TelemetryProvider>
     )

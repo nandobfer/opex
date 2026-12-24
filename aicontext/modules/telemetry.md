@@ -1,7 +1,7 @@
 # Módulo: Telemetria (OPE-275)
 
 Mede uso, erros e tempo das operações do Opex, no navegador e no servidor, com o SDK `@nandobfer/integracoes/telemetria`
-(≥ 0.30.2, `docs/telemetria.md` da lib). O Opex é o piloto do SDK. A coleta nunca impede nem atrasa a ação medida.
+(≥ 0.30.3, `docs/telemetria.md` da lib). O Opex é o piloto do SDK. A coleta nunca impede nem atrasa a ação medida.
 
 Três coisas diferentes, que a tela nunca mistura: **cadastro** (o projeto tem alvo no Prometheus ou site no Umami),
 **instrumentação** (a versão publicada usa o SDK) e **coleta efetiva** (chegaram sinais). Cadastro não comprova coleta.
@@ -28,6 +28,8 @@ fala com o Prometheus.
 - Métrica única `app_operation_duration_seconds` (histograma, em segundos; a contagem dá o total), com labels fechadas
   `feature`, `operation`, `side`, `outcome` (`ok`, `error`, `cancelled`) e `error_type`. Versão, commit, id, URL e texto nunca
   viram label.
+- As operações do navegador também somam em `app_operation_release_total`, com `operation`, `outcome` e `release_age`: quantas
+  versões a aba está atrás do servidor (`0` a `5`, ou `other` quando não dá para saber).
 - **Filtro** (`useTaskListTelemetry`): a busca conta uma vez, 600 ms depois da última tecla. "Mostrar arquivadas" espera a
   consulta ao servidor; os outros filtros rodam no navegador. Restaurar filtros salvos, ordenar, trocar de visualização ou
   repetir o mesmo valor não conta. O valor pesquisado ou escolhido nunca sai da tela.
@@ -51,9 +53,11 @@ fala com o Prometheus.
 
 - Só a sessão do dono, na mesma origem. Portal, visitante e sessão expirada recebem 401; outra origem, 403. O middleware deixa
   este caminho exato passar (`PUBLIC_ROUTES`) porque roda separado dos contadores: a rota confere a sessão **antes de ler o
-  corpo** e conta a recusa, que aparece no diagnóstico mesmo que a aba nunca mais consiga enviar. Pedido sem sessão e de fora da
-  página do app recebe 401 sem ser contado. Limites em `docs/telemetria.md` da
-  lib: 16 KB por lote, 30 lotes por minuto por sessão, 500 séries por processo.
+  corpo**.
+- Um 401 só entra no diagnóstico com o **cookie vencido do dono**, assinado pelo Opex (`expiredSessionFromRequest`), e dentro do
+  limite de lotes. Esse cookie comprova que o pedido é de uma aba do dono, mas nunca autoriza a ingestão. Pedido anônimo, cookie
+  forjado ou do portal recebe 401 sem alterar nada, mesmo com os cabeçalhos de origem do app, que qualquer um pode enviar.
+- Limites em `docs/telemetria.md` da lib: 16 KB por lote, 30 lotes por minuto por sessão, 500 séries por processo.
 - Operação fora do catálogo ou campo a mais recusa o lote inteiro (400). A sessão só limita a frequência e não é gravada.
 - Fora do `withRoute`, para o envio não virar medição de si mesmo. Falhas, descartes e tempo de envio vão no cabeçalho do lote
   seguinte e aparecem em "Envio do navegador".
@@ -68,17 +72,20 @@ Actions, sem registro em Ambientes, e a versão do `package.json` se repete entr
 
 Versão e commit ficam só no MongoDB. Cada início de processo entra em `starts` de `telemetry_releases`, e `releaseRanges`
 (`server/release-ranges.ts`) calcula os intervalos em que cada build esteve no ar, inclusive ao voltar a um build anterior.
-**Verificar agora** consulta o Prometheus uma vez por intervalo.
+**Verificar agora** consulta o Prometheus por intervalo.
 
 Em "Versões medidas", a versão de uma operação do **navegador** é a carregada na aba, gravada no MongoDB; a de uma operação do
-**servidor**, a do processo. As fontes externas só aparecem onde comprovam a versão:
+**servidor**, a do processo. Cada fonte externa chega à mesma versão por um caminho próprio:
 
 | Fonte | Operação do servidor | Operação do navegador |
 |---|---|---|
-| Prometheus | Contagem nos intervalos do build | "Só no total": uma aba aberta antes do deploy envia ao servidor novo |
-| Umami | Sem evento | "Só no total": não informa versão |
+| Prometheus | Contagem nos intervalos do build | `release_age` em cada intervalo: idade 1 com o build B no ar é o build anterior a B |
+| Umami | Sem evento | `tag` do evento, com o build da aba (`AdminAnalytics`) |
 
-O total de cada fonte fica em "Operações". A coleta do Prometheus é a cada 30 s: medições nos últimos segundos antes de um
+A idade vem do histórico de `telemetry_releases` até o processo atual (`releaseAge`, `server/store.ts`) e é convertida de volta
+em build na leitura, com o mesmo histórico (`releaseRanges`). Aba mais de cinco versões atrás, ou de build desconhecido, entra em
+"Versão não identificada". "Só no total" indica que a fonte não comprova aquela versão; nunca vira zero. Por versão, o Umami conta
+as últimas 24 h, como as outras fontes; em "Operações", os últimos 7 dias. A coleta do Prometheus é a cada 30 s: medições nos últimos segundos antes de um
 deploy podem faltar, e um intervalo com menos de duas coletas fica sem contagem.
 
 ## Coleções (`src/lib/db/models/Telemetry.ts`)

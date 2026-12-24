@@ -140,12 +140,17 @@ export interface PrometheusOperationCount {
     errors: number
 }
 
+export interface UmamiEventCount {
+    name: string
+    count: number
+}
+
 /** O que cada fonte sabe de um projeto. Uma fonte fora do ar não apaga a última leitura. */
 export interface ITelemetryProject {
     _id: string
     name: string
-    prometheus?: { up: boolean; lastScrapeAt: Date | null; sdk: boolean; enabled: boolean | null; operations: PrometheusOperationCount[]; releases: { buildId: string; operations: PrometheusOperationCount[] }[]; checkedAt: Date } | null
-    umami?: { websiteId: string; domain: string | null; pageviews: number; events: { name: string; count: number }[]; checkedAt: Date } | null
+    prometheus?: { up: boolean; lastScrapeAt: Date | null; sdk: boolean; enabled: boolean | null; operations: PrometheusOperationCount[]; releases: { buildId: string | null; operations: PrometheusOperationCount[] }[]; checkedAt: Date } | null
+    umami?: { websiteId: string; domain: string | null; pageviews: number; events: UmamiEventCount[]; releases: { buildId: string; events: UmamiEventCount[] }[]; checkedAt: Date } | null
 }
 
 const TelemetryProjectSchema = new Schema<ITelemetryProject>(

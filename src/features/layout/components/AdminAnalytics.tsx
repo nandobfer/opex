@@ -35,6 +35,8 @@ interface EventPayload {
     hostname: string
     url: string
     name?: string
+    /** Build da aba: permite contar os eventos por versão. */
+    tag?: string
 }
 
 declare global {
@@ -47,16 +49,23 @@ declare global {
 const catalogEvents = new Set(TELEMETRY_CATALOG.operations.flatMap(({ event }) => event ?? []))
 const isKnownEvent = (name: unknown): name is string => isMutationName(name) || catalogEvents.has(name as string)
 
-function safeEvent(expiresAt: number, name?: unknown): EventPayload | null {
+interface AdminAnalyticsProps {
+    /** Fim da sessão do dono, em ms. */
+    expiresAt: number
+    /** Build que a aba carregou. */
+    buildId: string | null
+}
+
+function safeEvent({ expiresAt, buildId }: AdminAnalyticsProps, name?: unknown): EventPayload | null {
     if (window.location.origin !== origin || Date.now() >= expiresAt) return null
     if (name !== undefined && !isKnownEvent(name)) return null
     const page = pageName(normalizePath(window.location.pathname))
-    return page ? { website, hostname, url: `${origin}${page}`, ...(name && { name }) } : null
+    return page ? { website, hostname, url: `${origin}${page}`, ...(name && { name }), ...(buildId && { tag: buildId }) } : null
 }
 
 /** Refaz o payload no envio. O evento guardado mantém a página em que aconteceu, não a atual. */
-function beforeSend(expiresAt: number, { name, url }: { name?: unknown; url?: unknown }): EventPayload | null {
-    const event = safeEvent(expiresAt, name)
+function beforeSend(page: AdminAnalyticsProps, { name, url }: { name?: unknown; url?: unknown }): EventPayload | null {
+    const event = safeEvent(page, name)
     return event && typeof url === "string" && pageUrls.has(url) ? { ...event, url } : event
 }
 
@@ -72,7 +81,7 @@ async function send(event: EventPayload) {
  * Montado apenas com sessão do dono e a coleta ligada; segue a amostragem do SDK. O rastreamento automático incluiria
  * título e origem da visita.
  */
-export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
+export function AdminAnalytics({ expiresAt, buildId }: AdminAnalyticsProps) {
     const pathname = usePathname()
     const telemetry = useTelemetry()
     const knownPage = Boolean(pageName(pathname))
@@ -83,13 +92,13 @@ export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
         if (Date.now() < expiresAt) for (const event of events) void send(event)
     }, [expiresAt])
     const track = useCallback((name?: string) => {
-        const event = safeEvent(expiresAt, name)
+        const event = safeEvent({ expiresAt, buildId }, name)
         if (event && waiting.current.length < MAX_WAITING) waiting.current.push(event)
         flush()
-    }, [expiresAt, flush])
+    }, [expiresAt, buildId, flush])
     useEffect(() => {
-        if (!knownPage || !safeEvent(expiresAt)) return
-        window.opexBeforeSend = (type, payload) => type === "event" ? beforeSend(expiresAt, payload) : null
+        if (!knownPage || !safeEvent({ expiresAt, buildId })) return
+        window.opexBeforeSend = (type, payload) => type === "event" ? beforeSend({ expiresAt, buildId }, payload) : null
         const script = document.createElement("script")
         if (!window.umami) {
             script.src = "https://analytics.nandoburgos.dev/script.js"
@@ -122,7 +131,7 @@ export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
             // O script pode continuar em memória depois de navegar para o portal ou sair.
             window.opexBeforeSend = () => null
         }
-    }, [expiresAt, knownPage, telemetry, track, flush])
+    }, [expiresAt, buildId, knownPage, telemetry, track, flush])
 
     useEffect(() => {
         if (telemetry.sampled(telemetryPageScope(pathname))) track()

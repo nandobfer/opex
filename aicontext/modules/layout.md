@@ -9,7 +9,7 @@ Com a telemetria de produção ativa (ver `deployment.md`), o layout `(app)` ver
 dono antes de montar `AdminAnalytics`. Só em `https://opex.nandoburgos.dev` o navegador carrega
 `https://analytics.nandoburgos.dev/script.js` (site público `010e7d53-b0ec-4af7-b3f9-ade19b997385`).
 Login e portal, inclusive a pré-visualização do dono, ficam de fora. O envio cessa ao sair do layout ou
-expirar a sessão. A indisponibilidade do script não impede usar o app.
+expirar a sessão. Cada envio leva o build da aba em `tag`, para contar por versão (ver `telemetry.md`). A indisponibilidade do script não impede usar o app.
 
 - Com a coleta de produção desligada em Integrações › Telemetria, ou com a interação fora da amostra, nada é enviado
   (`OpexTelemetryProvider`, ver `telemetry.md`).

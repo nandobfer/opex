@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { createSessionToken, readSessionToken, SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS, verifySessionToken, type SessionPayload } from "@/features/auth/session"
+import { createSessionToken, readExpiredSessionToken, readSessionToken, SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS, verifySessionToken, type SessionPayload } from "@/features/auth/session"
 
 const SECRET = "segredo-de-teste"
 
@@ -69,6 +69,16 @@ describe("sessão assinada", () => {
         const token = await createSessionToken(SECRET, { kind: "admin" })
         expect(await readSessionToken(token, "")).toBeNull()
         expect(await verifySessionToken(token, "")).toBe(false)
+    })
+
+    it("a leitura da sessão vencida só aceita a que o Opex assinou e que já venceu", async () => {
+        const past = Date.now() - 10_000
+        const expired = await createSessionToken(SECRET, { kind: "admin" }, past, 5)
+        expect(await readExpiredSessionToken(expired, SECRET)).toMatchObject({ kind: "admin" })
+        expect(await readSessionToken(expired, SECRET)).toBeNull()
+        expect(await readExpiredSessionToken(await createSessionToken(SECRET, { kind: "admin" }), SECRET)).toBeNull()
+        expect(await readExpiredSessionToken(await createSessionToken("outro", { kind: "admin" }, past, 5), SECRET)).toBeNull()
+        expect(await readExpiredSessionToken(undefined, SECRET)).toBeNull()
     })
 
     it("exporta nome e teto do cookie", () => {

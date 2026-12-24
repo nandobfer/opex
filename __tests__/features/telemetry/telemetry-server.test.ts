@@ -8,9 +8,10 @@ const mocks = vi.hoisted(() => ({
   models: {} as Record<string, unknown>,
   values: null as Record<string, unknown> | null,
   session: null as unknown,
+  expired: null as unknown,
   publish: vi.fn(async () => undefined),
-  prometheus: { targets: vi.fn(), collectionEnabled: vi.fn(), operations: vi.fn() },
-  umami: { websites: vi.fn(), pageviews: vi.fn(), events: vi.fn() },
+  prometheus: { targets: vi.fn(), collectionEnabled: vi.fn(), operations: vi.fn(), operationsByReleaseAge: vi.fn() },
+  umami: { websites: vi.fn(), pageviews: vi.fn(), events: vi.fn(), eventsByTag: vi.fn() },
   environments: [] as unknown[],
 }))
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined) }))
@@ -30,6 +31,7 @@ vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
 vi.mock('@/features/environments/server/models', () => ({ Environment: { find: () => ({ select: () => ({ lean: async () => mocks.environments }) }) } }))
 vi.mock('@/features/auth/server/context', () => ({
   sessionFromRequest: async () => mocks.session,
+  expiredSessionFromRequest: async () => mocks.expired,
   requireAdminSession: async () => {
     const { DomainError } = await import('@/lib/api/route')
     if ((mocks.session as { kind?: string } | null)?.kind !== 'admin') throw new DomainError(401, 'Sem acesso')
@@ -49,7 +51,7 @@ import { getTelemetryDiagnostics } from '@/features/telemetry/server/diagnostics
 import { discoverTelemetry } from '@/features/telemetry/server/discovery'
 import { releaseRanges } from '@/features/telemetry/server/release-ranges'
 import { syncTelemetrySettings } from '@/features/telemetry/server/settings'
-import { flushTelemetry, registerTelemetryRelease } from '@/features/telemetry/server/store'
+import { flushTelemetry, registerTelemetryRelease, releaseAge } from '@/features/telemetry/server/store'
 import { runTelemetryCycle } from '@/features/telemetry/server/boot'
 
 type Memory = ReturnType<typeof memoryModel>
@@ -82,7 +84,10 @@ beforeEach(() => {
   mocks.values = { developmentEnabled: true }
   // Uma sessão por teste: o limite de envios é por sessão.
   mocks.session = { ...admin, iat: ++seq }
+  mocks.expired = null
   mocks.environments = []
+  mocks.prometheus.operationsByReleaseAge.mockResolvedValue([])
+  mocks.umami.eventsByTag.mockResolvedValue([])
   mocks.prometheus.targets.mockResolvedValue([])
   mocks.umami.websites.mockResolvedValue([])
 })
@@ -227,7 +232,7 @@ describe('situação do navegador e do servidor', () => {
   })
 
   it.each([
-    ['sessão expirada', 'denied', () => ((mocks.session = null), send(batch()))],
+    ['sessão do dono expirada', 'denied', () => ((mocks.session = null), (mocks.expired = { ...admin, iat: ++seq }), send(batch()))],
     ['só outra origem', 'denied', () => send(batch(), { origin: 'https://outro.example' })],
     ['lote fora do contrato', 'transport', () => send('{')],
   ])('sem medição recebida, %s vira %s', async (_name, state, refuse) => {
@@ -237,10 +242,15 @@ describe('situação do navegador e do servidor', () => {
   })
 })
 
-describe('pedido sem sessão de fora do app', () => {
-  it('recebe 401 e não altera o diagnóstico', async () => {
+describe('pedido sem sessão', () => {
+  it.each([
+    ['anônimo, com a origem do app', null, {}],
+    ['sessão do portal vencida', { kind: 'client', iat: 1 }, {}],
+    ['sessão do dono vencida, de outra origem', admin, { origin: 'https://robo.example' }],
+  ])('%s: recebe 401 e não altera o diagnóstico', async (_name, expired, headers) => {
     mocks.session = null
-    expect((await send(batch(), { origin: 'https://robo.example' })).status).toBe(401)
+    mocks.expired = expired
+    expect((await send(batch(), headers as Record<string, string>)).status).toBe(401)
     expect(telemetry.drain()).toEqual({ rollups: [], transport: [] })
   })
 })
@@ -250,10 +260,19 @@ describe('intervalos das versões', () => {
 
   it('o início seguinte encerra o intervalo; reinício continua e voltar à versão anterior abre outro', () => {
     expect(releaseRanges([release('a', 10, 50, 90), release('b', 70)], 30, 100)).toEqual([
-      { buildId: 'a', startAt: 30, endAt: 70 },
-      { buildId: 'b', startAt: 70, endAt: 90 },
-      { buildId: 'a', startAt: 90, endAt: 100 },
+      { buildId: 'a', startAt: 30, endAt: 70, builds: ['a'] },
+      { buildId: 'b', startAt: 70, endAt: 90, builds: ['b', 'a'] },
+      { buildId: 'a', startAt: 90, endAt: 100, builds: ['a', 'b'] },
     ])
+  })
+
+  it('a idade da aba segue o histórico do processo no ar, até o limite da label', async () => {
+    vi.stubEnv('APP_BUILD_ID', 'v8')
+    const starts = (at: number) => ({ startedAt: new Date(at), starts: [new Date(at)] })
+    expect(await releaseAge({ version: null, buildId: 'v7' })).toBeNull()
+    for (let index = 1; index <= 9; index++) await models.TelemetryRelease.updateOne({ _id: `development|v${index}` }, { $set: { environment: 'development', buildId: `v${index}`, ...starts(index * 1000) } }, { upsert: true })
+    const age = (buildId: string | null) => releaseAge({ version: null, buildId })
+    expect(await Promise.all(['v8', 'v7', 'v3', 'v2', 'v9', 'outro', null].map(age))).toEqual([0, 1, 5, null, null, null, null])
   })
 })
 
@@ -325,20 +344,22 @@ describe('descoberta e cobertura', () => {
     expect(releases.map(({ version, operations }) => [version, operations.map(({ prometheus }) => prometheus)])).toEqual([['novo', [{ count: 2, errors: 2 }]], ['antigo', [{ count: 5, errors: 0 }]]])
   })
 
-  it('aba da versão anterior enviando depois do deploy: a medição fica na versão da aba e o Prometheus só no total', async () => {
+  it('aba da versão anterior: a idade e a tag levam a contagem externa à versão dela; o que não se comprova não vira zero', async () => {
     const now = new Date()
     const at = (hour: number) => new Date(now.getTime() - hour * 3_600_000)
     for (const [buildId, hour] of [['antigo', 5], ['novo', 1]] as const) await models.TelemetryRelease.updateOne({ _id: `production|${buildId}` }, { $set: { environment: 'production', version: buildId, buildId, commit: null, startedAt: at(hour), starts: [at(hour)] } }, { upsert: true })
     await send(batch([signal()], { release: { version: 'antigo', buildId: 'antigo' } }))
+    await send(batch([signal()], { release: { version: 'fora', buildId: 'fora' } }))
     await flushTelemetry()
-    // O servidor novo recebeu o lote: no Prometheus, a contagem cai no intervalo dele.
-    mocks.prometheus.operations.mockImplementation(async (_scope: object, { startAt }: { startAt: number }) => (startAt === at(5).getTime() ? [] : [{ operation: 'tasks.list.filter', outcome: 'ok', count: 1 }]))
+    const row = (age: number | null, count: number) => ({ operation: 'tasks.list.filter', outcome: 'ok', age, count })
+    mocks.prometheus.operationsByReleaseAge.mockImplementation(async (_scope: object, { startAt }: { startAt: number }) => (startAt === at(5).getTime() ? [row(0, 4)] : [row(0, 2), row(1, 3), row(null, 1)]))
+    mocks.umami.eventsByTag.mockImplementation(async (_site: string, tag: string) => (tag === 'antigo' ? [{ name: 'task_filter_apply', count: 6 }] : []))
     await discoverTelemetry(now)
-    expect(memory('TelemetryProject').docs.find(({ _id }) => _id === 'opex')).toMatchObject({ prometheus: { releases: [{ buildId: 'antigo', operations: [] }, { buildId: 'novo', operations: [] }] } })
+    expect(mocks.umami.eventsByTag.mock.calls).toEqual(['antigo', 'novo'].map((tag) => ['s1', tag, now.getTime() - 24 * 3_600_000, now.getTime()]))
     const { releases, operations } = await getTelemetryDiagnostics('production', now)
-    expect(releases.map(({ buildId }) => buildId)).toEqual(['antigo'])
-    expect(releases[0]!.operations).toEqual([expect.objectContaining({ name: 'tasks.list.filter', count: 1, prometheus: null, umami: { event: 'task_filter_apply', count: null } })])
-    expect(operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ count: 1, prometheus: { count: 1 }, umami: { count: 2 } })
+    const umami = (count: number | null) => ({ event: 'task_filter_apply', count })
+    expect(releases.map(({ buildId, operations: [own] }) => [buildId, own!.count, own!.prometheus?.count ?? null, own!.umami])).toEqual([['novo', 0, 2, umami(0)], ['antigo', 1, 7, umami(6)], [null, 1, 1, umami(null)]])
+    expect(operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ count: 2, prometheus: { count: 3 }, umami: { count: 2 } })
   })
 
   it('séries em zero não contam como recepção', async () => {

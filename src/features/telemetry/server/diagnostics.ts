@@ -1,6 +1,6 @@
 import { bucketQuantile, TELEMETRY_BUCKETS, TELEMETRY_REJECTIONS, type TelemetryEnvironment, type TelemetryErrorType } from "@nandobfer/integracoes/telemetria"
 import { dbConnect } from "@/lib/db"
-import { TelemetryProject, TelemetryRelease, TelemetryRollup, TelemetrySource, type ITelemetryProject, type ITelemetryRelease, type ITelemetryRollup, type ITelemetrySource, type PrometheusOperationCount } from "@/lib/db/models/Telemetry"
+import { TelemetryProject, TelemetryRelease, TelemetryRollup, TelemetrySource, type ITelemetryProject, type ITelemetryRelease, type ITelemetryRollup, type ITelemetrySource, type PrometheusOperationCount, type UmamiEventCount } from "@/lib/db/models/Telemetry"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
 import { TELEMETRY_CATALOG } from "../catalog"
 import { DIAGNOSTICS_HOURS } from "../constants"
@@ -17,7 +17,8 @@ const latest = (docs: readonly ITelemetryRollup[]) => docs.reduce<Date | null>((
 interface ExternalCounts {
     /** `null` = sem leitura do Prometheus. */
     prometheus: readonly PrometheusOperationCount[] | null
-    umami?: ITelemetryProject["umami"]
+    /** `null` = sem leitura do Umami. */
+    umami: readonly UmamiEventCount[] | null
 }
 
 function operationDto(definition: (typeof TELEMETRY_CATALOG)["operations"][number], docs: readonly ITelemetryRollup[], { prometheus, umami }: ExternalCounts): TelemetryOperationDto {
@@ -45,7 +46,7 @@ function operationDto(definition: (typeof TELEMETRY_CATALOG)["operations"][numbe
         p95Above: above,
         lastAt: iso(latest(docs)),
         prometheus: prometheus ? { count: external?.count ?? 0, errors: external?.errors ?? 0 } : null,
-        umami: definition.event ? { event: definition.event, count: umami ? (umami.events.find(({ name }) => name === definition.event)?.count ?? 0) : null } : null,
+        umami: definition.event ? { event: definition.event, count: umami ? (umami.find(({ name }) => name === definition.event)?.count ?? 0) : null } : null,
     }
 }
 
@@ -67,26 +68,30 @@ function transportDto(docs: readonly ITelemetryRollup[]): TelemetryTransportDto 
 
 /**
  * As mesmas operações, separadas pela versão que as mediu: a carregada na aba, para as do navegador, e a do processo, para as
- * do servidor. O Prometheus só comprova a do processo; o Umami, nenhuma.
+ * do servidor. Uma fonte externa que não comprova a versão fica `null`, nunca zero.
  */
 async function releasesOf(environment: TelemetryEnvironment, docs: readonly ITelemetryRollup[], project: ITelemetryProject | undefined): Promise<TelemetryReleaseOperationsDto[]> {
-    const external = project?.prometheus?.releases ?? []
-    const builds = [...new Set([...docs.map(({ buildId }) => buildId ?? null), ...external.map(({ buildId }) => buildId)])]
+    const prometheus = project?.prometheus?.releases ?? []
+    const umami = project?.umami?.releases ?? []
+    const builds = [...new Set([...docs, ...prometheus, ...umami].map(({ buildId }) => buildId ?? null))]
     const ids = builds.flatMap((buildId) => (buildId ? [`${environment}|${buildId}`] : []))
     const known = await TelemetryRelease.find({ _id: { $in: ids } }).lean<ITelemetryRelease[]>()
     return builds
         .map((buildId): TelemetryReleaseOperationsDto => {
             const own = docs.filter((doc) => (doc.buildId ?? null) === buildId)
             const release = known.find((item) => item.buildId === buildId)
-            const prometheus = external.find((item) => item.buildId === buildId)?.operations ?? null
-            const operations = TELEMETRY_CATALOG.operations.map((definition) => operationDto(definition, own.filter((doc) => doc.operation === definition.name), { prometheus: definition.side === "server" ? prometheus : null }))
+            const external = {
+                prometheus: prometheus.find((item) => item.buildId === buildId)?.operations ?? null,
+                umami: umami.find((item) => item.buildId === buildId)?.events ?? null,
+            }
+            const operations = TELEMETRY_CATALOG.operations.map((definition) => operationDto(definition, own.filter((doc) => doc.operation === definition.name), external))
             return {
                 version: release?.version ?? own[0]?.version ?? null,
                 buildId,
                 commit: release?.commit ?? null,
                 startedAt: iso(release?.startedAt),
                 count: sum(own, "count"),
-                operations: operations.filter((operation) => operation.count > 0 || (operation.prometheus?.count ?? 0) > 0),
+                operations: operations.filter((operation) => operation.count > 0 || (operation.prometheus?.count ?? 0) > 0 || (operation.umami?.count ?? 0) > 0),
             }
         })
         .filter(({ operations }) => operations.length > 0)
@@ -124,7 +129,7 @@ export async function getTelemetryDiagnostics(requested?: TelemetryEnvironment, 
             prometheusSource(external("prometheus")),
             umamiSource(external("umami")),
         ],
-        operations: TELEMETRY_CATALOG.operations.map((definition) => operationDto(definition, operations.filter((doc) => doc.operation === definition.name), { prometheus: shown?.prometheus?.sdk ? shown.prometheus.operations : null, umami: shown?.umami })),
+        operations: TELEMETRY_CATALOG.operations.map((definition) => operationDto(definition, operations.filter((doc) => doc.operation === definition.name), { prometheus: shown?.prometheus?.sdk ? shown.prometheus.operations : null, umami: shown?.umami?.events ?? null })),
         transport,
         releases: await releasesOf(environment, operations, shown),
     }

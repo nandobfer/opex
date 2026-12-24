@@ -10,7 +10,11 @@ import { AdminAnalytics } from '@/features/layout/components/AdminAnalytics'
 import { TELEMETRY_CATALOG } from '@/features/telemetry/catalog'
 import { api } from '@/lib/api'
 
-const { session, config } = vi.hoisted(() => ({ session: vi.fn(), config: { environment: 'production', enabled: true, sampleRate: 1 } }))
+const { session, config } = vi.hoisted(() => {
+  // Lido na carga do módulo: no bundle, é a constante do build.
+  process.env.APP_BUILD_ID = '1.2.3-abc'
+  return { session: vi.fn(), config: { environment: 'production', enabled: true, sampleRate: 1 } }
+})
 vi.mock('@/features/auth/server/context', () => ({ sessionFromCookies: session }))
 vi.mock('@/features/layout/components/AppLayoutShell', () => ({ AppLayoutShell: () => null }))
 vi.mock('@/lib/telemetry/production', () => ({ productionTelemetryEnabled: () => true, telemetryEnvironment: () => 'production' }))
@@ -20,7 +24,7 @@ vi.mock('next/navigation', () => ({ usePathname: () => window.location.pathname 
 const origin = 'https://opex.nandoburgos.dev'
 const expiresAt = Date.now() + 60_000
 const track = vi.fn(async () => undefined)
-const page = { website: '010e7d53-b0ec-4af7-b3f9-ade19b997385', hostname: 'opex.nandoburgos.dev', url: `${origin}/tarefas/detalhe` }
+const page = { website: '010e7d53-b0ec-4af7-b3f9-ade19b997385', hostname: 'opex.nandoburgos.dev', url: `${origin}/tarefas/detalhe`, tag: '1.2.3-abc' }
 let client: TelemetryClient
 const Provider = ({ children }: { children: ReactNode }) => <TelemetryProvider client={client}>{children}</TelemetryProvider>
 const render = (ui: ReactNode) => renderView(ui, { wrapper: Provider })
@@ -69,7 +73,7 @@ describe('Umami do dono', () => {
 
   it('evento do catálogo vai só com o nome, depois de concluído', () => {
     window.umami = { track }
-    render(<AdminAnalytics expiresAt={expiresAt} />)
+    render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     track.mockClear()
     client.record('tasks.list.filter', { outcome: 'error', errorType: 'network', durationMs: 5 })
     client.record('tasks.list.filter', { outcome: 'ok', durationMs: 5 })
@@ -77,11 +81,11 @@ describe('Umami do dono', () => {
   })
 
   it('guarda a visita e o filtro até o script carregar e envia cada um uma vez, com a página em que aconteceu', () => {
-    const view = render(<AdminAnalytics expiresAt={expiresAt} />)
+    const view = render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     const script = vi.mocked(document.head.appendChild).mock.calls[0][0] as HTMLScriptElement
     client.record('tasks.list.filter', { outcome: 'ok', durationMs: 5 })
     navigate(`${origin}/dashboard`)
-    view.rerender(<AdminAnalytics expiresAt={expiresAt} />)
+    view.rerender(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     window.umami = { track }
     script.dispatchEvent(new Event('load'))
     script.dispatchEvent(new Event('load'))
@@ -92,7 +96,7 @@ describe('Umami do dono', () => {
   })
 
   it('o que esperava o script não é enviado depois de a sessão expirar', () => {
-    render(<AdminAnalytics expiresAt={expiresAt} />)
+    render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     const script = vi.mocked(document.head.appendChild).mock.calls[0][0] as HTMLScriptElement
     window.umami = { track }
     vi.spyOn(Date, 'now').mockReturnValue(expiresAt)
@@ -102,7 +106,7 @@ describe('Umami do dono', () => {
 
   it.each(['https://outro.example/tarefas', `${origin}/cliente?t=privado`, `${origin}/login`, `${origin}/privado`])('ignora %s', (url) => {
     navigate(url)
-    render(<AdminAnalytics expiresAt={expiresAt} />)
+    render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     expect(document.head.appendChild).not.toHaveBeenCalled()
   })
 
@@ -129,7 +133,7 @@ describe('Umami do dono', () => {
 
   it('só registra ações aceitas, sem corpo, IDs ou ação livre, e desliga na saída', async () => {
     window.umami = { track }
-    const view = render(<AdminAnalytics expiresAt={expiresAt} />)
+    const view = render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     track.mockClear()
     await post('/tasks')
     await post('/tasks/privado/move')
@@ -147,7 +151,7 @@ describe('Umami do dono', () => {
 
   it('ignora falha do coletor e interrompe o envio na expiração', async () => {
     window.umami = { track }
-    render(<AdminAnalytics expiresAt={expiresAt} />)
+    render(<AdminAnalytics expiresAt={expiresAt} buildId="1.2.3-abc" />)
     track.mockImplementationOnce(() => { throw new Error('bloqueado') })
     await expect(post('/tasks')).resolves.toMatchObject({ status: 200 })
     vi.spyOn(Date, 'now').mockReturnValue(expiresAt)

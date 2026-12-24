@@ -2,13 +2,14 @@ import type { AnyBulkWriteOperation } from "mongoose"
 import type { TelemetryEnvironment, TelemetryReleaseRef } from "@nandobfer/integracoes/telemetria"
 import type { TelemetryDrain, TelemetryRollup as Rollup, TelemetryTransport } from "@nandobfer/integracoes/telemetria/server"
 import { dbConnect } from "@/lib/db"
-import { TelemetryCatalog, TelemetryRelease, TelemetryRollup, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
+import { TelemetryCatalog, TelemetryRelease, TelemetryRollup, type ITelemetryRelease, type ITelemetryRollup } from "@/lib/db/models/Telemetry"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
 import { currentRelease } from "@/lib/telemetry/release"
 import { telemetry } from "@/lib/telemetry/server"
 import { TELEMETRY_CATALOG } from "../catalog"
 import { TELEMETRY_UPDATED_EVENT } from "../constants"
+import { releaseRanges } from "./release-ranges"
 
 const DAY_MS = 86_400_000
 const MAX_STARTS = 200
@@ -113,4 +114,31 @@ export async function isKnownRelease({ version, buildId }: TelemetryReleaseRef):
     }
     known.add(`${key}|${version}`)
     return true
+}
+
+let history: { key: string; builds: string[] } | null = null
+
+/**
+ * Quantas versões a aba está atrás deste processo (0 = a mesma); `null` = não identificada. Vira label no Prometheus, que não
+ * recebe build nem commit. O que rodou antes deste processo não muda: uma leitura basta.
+ */
+export async function releaseAge({ buildId }: TelemetryReleaseRef): Promise<number | null> {
+    const current = currentRelease().buildId
+    if (!buildId || !current) return null
+    if (buildId === current) return 0
+    const environment = telemetryEnvironment()
+    const key = `${environment}|${current}`
+    if (history?.key !== key) {
+        try {
+            await dbConnect()
+            const releases = await TelemetryRelease.find({ environment }).select({ buildId: 1, startedAt: 1, starts: 1 }).lean<ITelemetryRelease[]>()
+            const own = releaseRanges(releases, 0, Date.now()).filter((range) => range.buildId === current).at(-1)
+            if (!own) return null
+            history = { key, builds: own.builds }
+        } catch {
+            return null
+        }
+    }
+    const age = history.builds.indexOf(buildId)
+    return age === -1 ? null : age
 }

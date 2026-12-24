@@ -90,7 +90,8 @@ URL). Token inválido leva ao `/login` com aviso.
 - `/api/engramind/webhook` (exato) — eventos do Engramind, autenticados só pela assinatura HMAC
   (`Engramind-Signature`) com o segredo do webhook da integração (ver `engramind.md`);
 - `/api/telemetry` (exato) — recepção das medições do navegador: a rota exige a sessão do **dono** e responde 401 antes de ler o
-  corpo; fica fora da guarda só para a recusa ser contada (ver `telemetry.md`). As demais `/api/telemetry/*` seguem na guarda;
+  corpo; fica fora da guarda só para contar a recusa de uma sessão vencida do dono (`readExpiredSessionToken`, que comprova o
+  acesso anterior e nunca autoriza; ver `telemetry.md`). As demais `/api/telemetry/*` seguem na guarda;
 - `/manifest.webmanifest`, `/sw.js` e `/offline` (exatos) — PWA (OPE-196): o Chrome busca o manifest e
   o service worker sem cookie e a página offline não tem dado (ver `pwa.md`). Os ícones `.png` já ficam
   fora do `matcher` do middleware. Sub-rotas (`/offline/x`) continuam exigindo sessão.

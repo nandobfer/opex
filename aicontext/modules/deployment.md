@@ -18,7 +18,7 @@ a versão na telemetria. A coleta liga e desliga em Integrações › Telemetria
   Só atende `GET /metrics` do socket `192.168.176.10` (inclusive `::ffff:192.168.176.10`); ignora cabeçalhos
   de encaminhamento. Se o IP do Prometheus mudar, atualize a permissão em `src/lib/telemetry/metrics-server.ts`.
 - O exportador é o do SDK (`@nandobfer/integracoes/telemetria/server`). Com a coleta desligada, responde só
-  `telemetry_collection_enabled 0`; ligada, soma `app_operation_duration_seconds` às métricas abaixo.
+  `telemetry_collection_enabled 0`; ligada, soma `app_operation_duration_seconds` e `app_operation_release_total` às métricas abaixo.
 - `opex_api_requests_total` conta chamadas de `withRoute` por `operation` e `result` (`ok`, `client_error`
   para 4xx, `server_error` para 5xx). O histograma `opex_api_request_duration_seconds` mede até a produção da
   resposta, sem esperar a transferência de um stream ou um trabalho assíncrono. As seis operações nomeadas

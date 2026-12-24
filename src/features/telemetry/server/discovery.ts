@@ -7,7 +7,7 @@ import { publishAppEvent } from "@/lib/pusher/channels"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
 import { TELEMETRY_CATALOG } from "../catalog"
 import { COVERAGE_DAYS, DIAGNOSTICS_HOURS, TELEMETRY_PROJECTS, TELEMETRY_UPDATED_EVENT, type TelemetryProjectDef } from "../constants"
-import { releaseRanges } from "./release-ranges"
+import { releaseRanges, type ReleaseRange } from "./release-ranges"
 
 const save = (project: TelemetryProjectDef, change: Partial<ITelemetryProject>) => TelemetryProject.updateOne({ _id: project.id }, { $set: { name: project.name, ...change } }, { upsert: true })
 
@@ -27,18 +27,34 @@ function countsOf(rows: readonly PrometheusOperation[]): PrometheusOperationCoun
 
 const serverOperations = new Set<string>(TELEMETRY_CATALOG.operations.flatMap(({ name, side }) => (side === "server" ? [name] : [])))
 
-/**
- * Contagens de cada versão, somando os intervalos em que ela esteve no ar. Só o Opex registra as próprias versões. As
- * operações do navegador ficam fora: uma aba aberta antes do deploy mede com a versão antiga, e o Prometheus não sabe disso.
- */
-async function countsByRelease(reader: PrometheusReader, project: TelemetryProjectDef, startAt: number, endAt: number) {
-    if (project.id !== "opex") return []
+/** Intervalos das versões do Opex no período do diagnóstico. Só ele registra as próprias versões. */
+async function opexRanges(endAt: number): Promise<ReleaseRange[]> {
     const releases = await TelemetryRelease.find({ environment: "production" }).lean<ITelemetryRelease[]>()
-    const rows = await Promise.all(releaseRanges(releases, startAt, endAt).map(async ({ buildId, ...range }) => ({ buildId, rows: await reader.operations(scopeOf(project), range) })))
-    return [...new Set(rows.map(({ buildId }) => buildId))].map((buildId) => ({ buildId, operations: countsOf(rows.filter((item) => item.buildId === buildId).flatMap((item) => item.rows).filter(({ operation }) => serverOperations.has(operation))) }))
+    return releaseRanges(releases, endAt - DIAGNOSTICS_HOURS * 3_600_000, endAt)
 }
 
-async function discoverPrometheus(values: TelemetriaValues, checkedAt: Date): Promise<void> {
+/** Versões que as fontes externas conseguem comprovar no período. */
+const buildsOf = (ranges: readonly ReleaseRange[]) => [...new Set(ranges.flatMap(({ builds }) => builds))]
+
+/**
+ * Contagens de cada versão. As operações do servidor são do build no ar no intervalo; as do navegador, do build da aba, que o
+ * servidor informou pela idade em relação ao dele. `buildId: null` reúne o que chegou sem versão identificável.
+ */
+async function countsByRelease(reader: PrometheusReader, scope: PrometheusScope, ranges: readonly ReleaseRange[]) {
+    const found = await Promise.all(
+        ranges.map(async ({ buildId, builds, startAt, endAt }) => {
+            const range = { startAt, endAt }
+            const [all, browser] = await Promise.all([reader.operations(scope, range), reader.operationsByReleaseAge(scope, range)])
+            const server = all.filter(({ operation }) => serverOperations.has(operation)).map((row) => ({ buildId: buildId as string | null, row }))
+            return [...server, ...browser.map((row) => ({ buildId: row.age === null ? null : (builds[row.age] ?? null), row }))]
+        }),
+    )
+    const rows = found.flat().filter(({ row }) => row.count > 0)
+    const unidentified = rows.some(({ buildId }) => buildId === null) ? [null] : []
+    return [...buildsOf(ranges), ...unidentified].map((buildId) => ({ buildId, operations: countsOf(rows.filter((item) => item.buildId === buildId).map(({ row }) => row)) }))
+}
+
+async function discoverPrometheus(values: TelemetriaValues, checkedAt: Date, ranges: readonly ReleaseRange[]): Promise<void> {
     const reader = prometheusReader(values.prometheusUrl)
     const targets = await reader.targets()
     const endAt = checkedAt.getTime()
@@ -51,14 +67,14 @@ async function discoverPrometheus(values: TelemetriaValues, checkedAt: Date): Pr
             if (!target) return { project, prometheus: null }
             const enabled = await reader.collectionEnabled(scope)
             const sdk = enabled !== null
-            const [operations, releases] = sdk ? await Promise.all([reader.operations(scope, { startAt, endAt }).then(countsOf), countsByRelease(reader, project, startAt, endAt)]) : [[], []]
+            const [operations, releases] = sdk ? await Promise.all([reader.operations(scope, { startAt, endAt }).then(countsOf), project.id === "opex" ? countsByRelease(reader, scope, ranges) : []]) : [[], []]
             return { project, prometheus: { up: target.up, lastScrapeAt: target.lastScrapeAt ? new Date(target.lastScrapeAt) : null, sdk, enabled, operations, releases, checkedAt } }
         }),
     )
     await Promise.all(found.map(({ project, prometheus }) => save(project, { prometheus })))
 }
 
-async function discoverUmami(values: TelemetriaValues, checkedAt: Date): Promise<void> {
+async function discoverUmami(values: TelemetriaValues, checkedAt: Date, ranges: readonly ReleaseRange[]): Promise<void> {
     const reader = umamiReader(umamiAccessOf(values))
     const websites = await reader.websites()
     const endAt = checkedAt.getTime()
@@ -67,8 +83,14 @@ async function discoverUmami(values: TelemetriaValues, checkedAt: Date): Promise
         TELEMETRY_PROJECTS.map(async (project) => {
             const website = websites.find((item) => item.domain === project.domain)
             if (!website) return { project, umami: null }
-            const [pageviews, events] = await Promise.all([reader.pageviews(website.id, startAt, endAt), reader.events(website.id, startAt, endAt)])
-            return { project, umami: { websiteId: website.id, domain: website.domain, pageviews, events, checkedAt } }
+            // O Opex envia o build da aba como `tag`. Por versão vale o período do diagnóstico, para comparar com as medições.
+            const builds = project.id === "opex" ? buildsOf(ranges) : []
+            const [pageviews, events, releases] = await Promise.all([
+                reader.pageviews(website.id, startAt, endAt),
+                reader.events(website.id, startAt, endAt),
+                Promise.all(builds.map(async (buildId) => ({ buildId, events: await reader.eventsByTag(website.id, buildId, endAt - DIAGNOSTICS_HOURS * 3_600_000, endAt) }))),
+            ])
+            return { project, umami: { websiteId: website.id, domain: website.domain, pageviews, events, releases, checkedAt } }
         }),
     )
     await Promise.all(found.map(({ project, umami }) => save(project, { umami })))
@@ -89,7 +111,7 @@ async function check(source: "prometheus" | "umami", checkedAt: Date, run: () =>
 /** "Verificar agora": lê o que o Prometheus e o Umami sabem de cada projeto. */
 export async function discoverTelemetry(now = new Date()): Promise<void> {
     await dbConnect()
-    const values = await getIntegrationConfig("telemetria")
-    await Promise.all([check("prometheus", now, () => discoverPrometheus(values, now)), check("umami", now, () => discoverUmami(values, now))])
+    const [values, ranges] = await Promise.all([getIntegrationConfig("telemetria"), opexRanges(now.getTime())])
+    await Promise.all([check("prometheus", now, () => discoverPrometheus(values, now, ranges)), check("umami", now, () => discoverUmami(values, now, ranges))])
     await publishAppEvent(TELEMETRY_UPDATED_EVENT, { environment: telemetryEnvironment() })
 }

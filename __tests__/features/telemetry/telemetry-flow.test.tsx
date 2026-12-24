@@ -55,34 +55,43 @@ import { middleware } from '@/middleware'
 
 const origin = 'https://opex.nandoburgos.dev'
 const site = '010e7d53-b0ec-4af7-b3f9-ade19b997385'
-const tracked: { name?: string }[] = []
+const tracked: { name?: string; tag?: string }[] = []
 const sent: string[] = []
 const secret = 'segredo-de-teste'
 let cookie = ''
+let startedAt = 0
 const DAY = 86_400
 const signIn = async (session: SessionInput, ageInDays = 0) => void (cookie = await createSessionToken(secret, session, Date.now() - ageInDays * DAY * 1000, DAY))
+
+const PROCESS_AGE = 60_000
+let baseline = new Map<string, number>()
+const seriesOf = (name: string, labels: object) => name + JSON.stringify(labels)
 
 /** Séries que a coleta lê em `/metrics`, com as etiquetas do alvo. O segundo alvo é um teste do mesmo projeto. */
 function scrape() {
   const own = [...telemetry.render().matchAll(/^(\w+)(?:\{(.*)\})? (\S+)$/gm)].map(([, name, labels = '', value]) => ({ name: name!, labels: Object.fromEntries([...labels.matchAll(/(\w+)="([^"]*)"/g)].map(([, key, text]) => [key!, text!])), value: Number(value) }))
+    .map((series) => ({ ...series, value: series.value - (baseline.get(seriesOf(series.name, series.labels)) ?? 0) }))
   return [...own.map((series) => ({ ...series, environment: 'production' })), ...own.map((series) => ({ ...series, value: series.value + 100, environment: 'test' }))]
 }
 
 function prometheus(url: URL) {
   if (url.pathname === '/api/v1/targets') return { activeTargets: ['test', 'production'].map((environment) => ({ labels: { project: 'opex', environment, instance: environment }, health: 'up', lastScrape: new Date().toISOString() })) }
   const query = url.searchParams.get('query')!
-  const name = /(telemetry_collection_enabled|app_operation_duration_seconds_count)\{/.exec(query)![1]
+  const name = /(telemetry_collection_enabled|app_operation_duration_seconds_count|app_operation_release_total)\{/.exec(query)![1]
   const environment = /environment="(\w+)"/.exec(query)?.[1]
   const project = /project="(\w+)"/.exec(query)?.[1]
-  const rows = scrape().filter((series) => project === 'opex' && series.name === name && (!environment || series.environment === environment))
+  // Um intervalo encerrado antes do início deste processo não viu nada do que ele mediu.
+  const ended = Number(url.searchParams.get('time') ?? Infinity) * 1000 <= startedAt + 1000
+  const rows = ended ? [] : scrape().filter((series) => project === 'opex' && series.name === name && (!environment || series.environment === environment))
   return { resultType: 'vector', result: rows.map(({ labels, value }) => ({ metric: labels, value: [0, String(value)] })) }
 }
 
-function umami({ pathname }: URL) {
+function umami({ pathname, searchParams }: URL) {
   if (pathname === '/api/me/websites') return { data: [{ id: site, name: 'Opex', domain: 'opex.nandoburgos.dev' }] }
   if (pathname === '/api/me/teams') return { data: [] }
   if (pathname.endsWith('/stats')) return { pageviews: tracked.filter(({ name }) => !name).length }
-  const names = tracked.flatMap(({ name }) => name ?? [])
+  const tag = searchParams.get('tag')
+  const names = tracked.filter((event) => !tag || tag === `eq.${event.tag}`).flatMap(({ name }) => name ?? [])
   return [...new Set(names)].map((name) => ({ x: name, y: names.filter((item) => item === name).length }))
 }
 
@@ -108,7 +117,7 @@ function openTasks({ random = () => 0, release = RELEASE }: { random?: () => num
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TelemetryProvider client={client}>
-        <AdminAnalytics expiresAt={Date.now() + 60_000} />
+        <AdminAnalytics expiresAt={Date.now() + 60_000} buildId={release.buildId} />
         <TasksPage />
       </TelemetryProvider>
     </QueryClientProvider>,
@@ -144,7 +153,10 @@ beforeEach(async () => {
   await signIn({ kind: 'admin' })
   for (const model of Object.values(models)) (model as unknown as { docs: unknown[] }).docs.length = 0
   telemetry.configure({ enabled: true, sampleRate: 1 })
-  await registerTelemetryRelease(new Date(Date.now() - 60_000))
+  baseline.clear()
+  baseline = new Map([...scrape()].filter(({ environment, name }) => environment === 'production' && name !== 'telemetry_collection_enabled').map(({ name, labels, value }) => [seriesOf(name, labels), value]))
+  startedAt = Date.now() - PROCESS_AGE
+  await registerTelemetryRelease(new Date(startedAt))
 })
 afterEach(() => {
   cleanup()
@@ -167,37 +179,64 @@ describe('do filtro da página Tarefas ao diagnóstico', () => {
     expect(sources.map(({ id, state }) => [id, state])).toEqual([['browser', 'receiving'], ['server', 'unused'], ['prometheus', 'receiving'], ['umami', 'receiving']])
     const measured = { name: FILTER, count: 1, estimated: 2, ok: 1, error: 0 }
     expect(operations.find(({ name }) => name === FILTER)).toMatchObject({ ...measured, prometheus: { count: 1, errors: 0 }, umami: { event: 'task_filter_apply', count: 1 } })
-    expect(releases).toEqual([expect.objectContaining({ ...RELEASE, operations: [expect.objectContaining({ ...measured, prometheus: null })] })])
+    expect(releases).toEqual([expect.objectContaining({ ...RELEASE, operations: [expect.objectContaining({ ...measured, prometheus: { count: 1, errors: 0 }, umami: { event: 'task_filter_apply', count: 1 } })] })])
     expect(sent).toHaveLength(1)
     expect(JSON.stringify([sent, tracked])).not.toContain('privado')
   })
 
-  it('filtro numa aba aberta antes do deploy fica na versão da aba, e não na do servidor novo', async () => {
-    const previous = { version: '1.2.2', buildId: '1.2.2-old' }
-    await models.TelemetryRelease.updateOne({ _id: `production|${previous.buildId}` }, { $set: { ...previous, environment: 'production', commit: null, startedAt: new Date(Date.now() - 7_200_000), starts: [new Date(Date.now() - 7_200_000)] } }, { upsert: true })
-    const client = openTasks({ release: previous })
-    choosePriority('Alta')
-    await client.flush()
+  it('com o servidor novo no ar, cada fonte atribui o filtro à versão da aba que o fez', async () => {
+    const [previous, current] = [{ version: '1.2.2', buildId: '1.2.2-old' }, { version: '1.2.4', buildId: '1.2.4-new' }]
+    vi.stubEnv('APP_VERSION', current.version)
+    vi.stubEnv('APP_BUILD_ID', current.buildId)
+    ;(models.TelemetryRelease as unknown as { docs: unknown[] }).docs.length = 0
+    const before = new Date(Date.now() - 7_200_000)
+    await models.TelemetryRelease.updateOne({ _id: `production|${previous.buildId}` }, { $set: { ...previous, environment: 'production', commit: null, startedAt: before, starts: [before] } }, { upsert: true })
+    await registerTelemetryRelease(new Date(startedAt))
+    for (const [release, priorities] of [[previous, ['Alta']], [current, ['Alta', 'Média']]] as const) {
+      const client = openTasks({ release })
+      for (const priority of priorities) {
+        choosePriority(priority)
+        fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+      }
+      await client.flush()
+      cleanup()
+    }
 
     const { releases, operations } = await diagnose()
-    expect(releases.map(({ buildId }) => buildId)).toEqual([previous.buildId])
-    expect(releases[0]!.operations.find(({ name }) => name === FILTER)).toMatchObject({ count: 1, prometheus: null, umami: { count: null } })
-    expect(operations.find(({ name }) => name === FILTER)!.umami).toEqual({ event: 'task_filter_apply', count: 1 })
+    const seen = (count: number) => ({ count, prometheus: { count, errors: 0 }, umami: { event: 'task_filter_apply', count } })
+    const filterOf = (buildId: string) => releases.find((release) => release.buildId === buildId)?.operations.find(({ name }) => name === FILTER)
+    expect(filterOf(previous.buildId)).toMatchObject(seen(1))
+    expect(filterOf(current.buildId)).toMatchObject(seen(2))
+    expect(operations.find(({ name }) => name === FILTER)).toMatchObject(seen(3))
+    for (const { buildId } of [previous, current]) expect(telemetry.render()).not.toContain(buildId)
   })
 
-  it.each([
-    ['sessão expirada', { kind: 'admin' }, 2],
-    ['sessão do portal', { kind: 'client', userId: 'u1' }, 0],
-  ] as const)('%s: a guarda recusa o envio e o diagnóstico mostra o motivo, sem depender de outro lote', async (_name, session, ageInDays) => {
-    await signIn(session, ageInDays)
+  async function refusedFilter() {
     const client = openTasks()
     choosePriority('Alta')
     await client.flush()
-
-    const { sources, transport, operations } = await diagnose()
     expect(sent).toHaveLength(1)
-    expect(operations.find(({ name }) => name === FILTER)!.count).toBe(0)
+    const diagnostics = await diagnose()
+    expect(diagnostics.operations.find(({ name }) => name === FILTER)!.count).toBe(0)
+    return diagnostics
+  }
+
+  it('sessão do dono expirada: a guarda recusa o envio e o diagnóstico mostra o motivo, sem depender de outro lote', async () => {
+    await signIn({ kind: 'admin' }, 2)
+    const { sources, transport } = await refusedFilter()
     expect(transport).toMatchObject({ batches: 0, rejected: 1, rejectedBy: [{ reason: 'unauthorized', count: 1 }] })
     expect(sources[0]).toMatchObject({ id: 'browser', state: 'denied', message: 'Lotes recusados: 1 (Sem acesso: 1).' })
+  })
+
+  it.each([
+    ['anônimo', async () => void (cookie = '')],
+    ['com cookie vencido que o Opex não assinou', async () => void (cookie = await createSessionToken('outro-segredo', { kind: 'admin' }, Date.now() - 2 * DAY * 1000, DAY))],
+    ['com sessão do portal', () => signIn({ kind: 'client', userId: 'u1' })],
+    ['com sessão do portal vencida', () => signIn({ kind: 'client', userId: 'u1' }, 2)],
+  ])('pedido %s recebe 401 e não altera o diagnóstico, mesmo com a origem do app', async (_name, prepare) => {
+    await prepare()
+    const { sources, transport } = await refusedFilter()
+    expect(transport).toMatchObject({ batches: 0, rejected: 0, rejectedBy: [] })
+    expect(sources[0]).toMatchObject({ id: 'browser', state: 'unused' })
   })
 })
