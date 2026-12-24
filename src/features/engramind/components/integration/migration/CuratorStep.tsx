@@ -1,13 +1,14 @@
 "use client"
 
-import { useState } from "react"
+import { useForm, useWatch } from "react-hook-form"
 import { Loader2, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { useAiModels, useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
-import { CURATOR_PROVIDERS, curatorRunSchema, type CuratorProvider } from "../../../schemas/migration"
+import { ProviderModelCard } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard"
+import { useAiProviderStatuses } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi"
+import { statusesFor } from "@/features/ai/provider-choices"
+import { curatorRunSchema } from "../../../schemas/migration"
 import { useMigrationCurator } from "../../../hooks/useMemoryMigration"
 import type { MemoryMigrationDto } from "../../../types"
-import { OpexAiModelPicker } from "../../shared/OpexAiModelPicker"
 import { Section } from "../../shared/Section"
 import { BudgetWarnings } from "./BudgetWarnings"
 import { CuratorReport } from "./CuratorReport"
@@ -16,12 +17,13 @@ import { StepStatus } from "./StepStatus"
 /** Etapa 2: o curador classifica cada memória com o provedor e o modelo escolhidos aqui. */
 export function CuratorStep({ state }: { state: MemoryMigrationDto }) {
     const statuses = useAiProviderStatuses()
-    const [provider, setProvider] = useState<CuratorProvider | null>((state.curator?.provider as CuratorProvider | undefined) ?? null)
-    const [model, setModel] = useState<string | null>(state.curator?.model ?? null)
-    const models = useAiModels(provider)
+    const form = useForm<{ provider: string | null; model: string | null; variant: string | null }>({
+        defaultValues: { provider: state.curator?.provider ?? null, model: state.curator?.model ?? null, variant: state.curator?.variant ?? null },
+    })
+    const [provider, model, variant] = useWatch({ control: form.control, name: ["provider", "model", "variant"] })
     const run = useMigrationCurator()
     const busy = Object.values(state.steps).some((step) => step.status === "running")
-    const input = { provider, model, variant: null }
+    const input = { provider, model, variant }
     const valid = curatorRunSchema.safeParse(input).success
     const start = () => {
         const parsed = curatorRunSchema.safeParse(input)
@@ -33,21 +35,15 @@ export function CuratorStep({ state }: { state: MemoryMigrationDto }) {
                 <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">Gere o backup antes de rodar o curador.</p>
             ) : (
                 <>
-                    <OpexAiModelPicker
-                        id="curator"
-                        providers={statuses.providers}
-                        allowed={CURATOR_PROVIDERS}
-                        provider={provider}
-                        modelId={model}
-                        models={models}
-                        disabled={busy}
-                        hint="OpenCode e Jev não aparecem: o curador roda pelos provedores do Opex."
-                        emptyText="Nenhum provedor conectado: configure Gemini, Anthropic, OpenAI ou DeepSeek em Integrações › Provedores de IA."
+                    <ProviderModelCard
+                        form={form}
+                        providers={statusesFor("apiText", statuses.providers)}
                         onProviderChange={(next) => {
-                            setProvider(next as CuratorProvider)
-                            setModel(null)
+                            if (next !== provider) form.reset({ provider: next, model: null, variant: null })
                         }}
-                        onModelPick={(item) => setModel(item.id)}
+                        hideAgent
+                        idPrefix="curator"
+                        disabled={busy}
                     />
                     <div className="flex justify-end">
                         <Button type="button" disabled={!valid || busy || run.isPending} onClick={start}>

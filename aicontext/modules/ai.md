@@ -362,9 +362,9 @@ ficou de fora do rodízio. O OpenCode no host (`ai_opencode`) fica fora do chave
     limpa o cache do catálogo e os testes de conexão em memória (no OpenCode Go, também o catálogo
     próprio do Go, `clearOpencodeGoCatalogCache`); depois da resposta, testa o provedor de novo
     (`runIntegrationTest`, só quando ainda há principal) e reenvia ao Engramind
-    (`syncEngramindProviderKey`). O reenvio não vale para o JEV, o OpenCode Go nem o Command Code
-    (`AI_API_KEY_ENGRAMIND_PROVIDERS`/`feedsEngramind` no módulo puro `src/features/ai/api-keys.ts`):
-    nenhum dos dois é fonte do Redator ou do embedding;
+    (`syncEngramindProviderKey`). O reenvio não vale para o JEV
+    (`AI_API_KEY_ENGRAMIND_PROVIDERS`/`feedsEngramind` no módulo puro `src/features/ai/api-keys.ts`),
+    que não gera texto; o OpenCode Go e o Command Code alimentam só o Redator;
   - **só o rodízio mudou** (pôr/tirar de uso, substituir o segredo ou remover uma chave em uso que não
     é a principal): depois da resposta, testa o provedor de novo, sem reenviar ao Engramind.
 
@@ -637,8 +637,8 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
   `src/features/ai/fallback-draft.ts`), com arrastar, remover, limite `MAX_MODEL_FALLBACKS` e o
   aviso de igual ao principal/repetido (`fallbackIssue`). Separar/juntar `provedor/modelo` (primeiro `/`) fica em
   `src/features/ai/model-ref.ts`.
-- **Fora do Engramind**: o Go não é fonte do Redator nem do Curador do Engramind — o Engramind chamaria
-  a API sem o `x-opencode-session` e o Go recusaria.
+- **Engramind**: o Go pode ser a fonte do Redator (o Engramind ≥ 0.15.0 envia o `x-opencode-session`) e do
+  curador da migração; nunca do embedding.
 
 ## Command Code (`command-code`, OPE-190)
 
@@ -650,8 +650,8 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
   implementação, build, PR e fork rodam só em sessão do OpenCode no host. Para a mesa usar o Command Code, ele teria
   de ser configurado como provedor dentro do OpenCode do host (a chave sairia do Opex); fica para outra tarefa.
 - **Integração** `ai_command_code` (filha de `ai_providers`, `/integracoes/provedores-ia/command-code`): só o segredo `apiKey` no
-  chaveiro (`keyRing: true`, sem `env`); abas Configuração, Modelos e Consumo. Fora do Engramind
-  (`AI_API_KEY_ENGRAMIND_PROVIDERS`).
+  chaveiro (`keyRing: true`, sem `env`); abas Configuração, Modelos e Consumo. Pode ser a
+  fonte do Redator do Engramind (`AI_API_KEY_ENGRAMIND_PROVIDERS`), nunca do embedding.
 - **Endpoints** (`@nandobfer/integracoes/modules/integrations/ia/ai/endpoints`): base `https://api.commandcode.ai/provider/v1` com `POST
   /chat/completions`, `/responses` e `/messages`; toda chamada leva `Authorization: Bearer <chave>` e o
   `User-Agent` `COMMAND_CODE_USER_AGENT`. Mandar um modelo para o endpoint errado dá 400.
@@ -1295,7 +1295,7 @@ assinaturas), contexto com cache, serviço e migração: `modules/engramind.md`,
 - **Onde aparece**: em toda busca de modelo de IA do app. Isso inclui:
   - o `ModelPickerField` (`@nandobfer/integracoes/modules/integrations/ia/features/ai/components/ModelFields`), usado no campo "Modelo" das
     abas de IA, no Agente Opex, no Agente Mentor, no Maddox, no embedding e no Redator/curador do
-    Engramind (`OpexAiModelPicker`) e nos provedores diretos (`DirectModelFields`);
+    Engramind (`ProviderModelCard`) e nos provedores diretos (`DirectModelFields`);
   - o `ModelSearchPicker` (`model-picker/ModelSearchPicker.tsx`), usado nos fallbacks do
     desenvolvimento agêntico e na troca de modelo da mesa e do fork.
 - **Botão de estrela**: cada opção tem o `ModelFavoriteButton`.

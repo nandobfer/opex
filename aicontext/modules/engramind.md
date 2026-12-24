@@ -71,7 +71,7 @@ insuficiente, "Reconfigure o token" (`QueryBoundary`). Todas têm skeleton, vazi
 |---|---|
 | Sobre | Resumo do Engramind e tópicos expansíveis (`help/about.ts`, o mesmo do "Saiba mais" de `/engramind`). |
 | Conexão (padrão) | URLs, token (só gravado, `SecretValueInput`), Ambiente (seletor com `GET /api/engramind/environments`), passos do bootstrap, estado (`whoami`: token, app, tipo, escopos, operações; webhook: URL, segredo e data) e o card **Documentação da API** (`ApiDocsCard`): campo "Documentação Swagger (OpenAPI)" com padrão `<URL base>/openapi.json` (o contrato publicado pela versão em execução do Engramind, sem token; `defaultSwagger` do catálogo, editável) e **Explorar** (explorador Swagger; o servidor injeta `Authorization: Bearer` com o token admin do Opex, que nunca vai ao navegador — adaptador `engramind` em `openapi/adapters.ts`). |
-| Configurações | Todas as chaves de `GET /v1/settings` (menos segredos; as da IA do Opex — `redator.provider/model/fallback_models/base_url` e `embedding.provider/model/dimensions/base_url` — aparecem **somente leitura**: "Edite na aba Provedores" e, nas URLs, "Definida pelo provedor escolhido"), agrupadas (Limites, Categorias, Memória, Contexto, Redator, Embeddings, Busca, Webhooks, Retenção). Cada `SettingField` tem rótulo + tooltip, controle gerado do metadado (número com intervalo, switch, `OptionTabs` até 4 opções, select, texto, chips para listas, `categories.list` reordenável com dnd-kit), padrão, intervalo, última alteração (app) e **Voltar ao padrão** (`null`). Grava só as alteradas (`changedSettings`), tudo ou nada; trocar provedor/modelo/URL/dimensão/prefixo do embedding pede confirmação ("valida o provedor e reindexa"). |
+| Configurações | Todas as chaves de `GET /v1/settings` (menos segredos; as da IA do Opex — `redator.provider/model/fallback_models/reasoning_effort/base_url` e `embedding.provider/model/dimensions/base_url` — aparecem **somente leitura**: "Edite na aba Provedores" e, nas URLs, "Definida pelo provedor escolhido"), agrupadas (Limites, Categorias, Memória, Contexto, Redator, Embeddings, Busca, Webhooks, Retenção). Cada `SettingField` tem rótulo + tooltip, controle gerado do metadado (número com intervalo, switch, `OptionTabs` até 4 opções, select, texto, chips para listas, `categories.list` reordenável com dnd-kit), padrão, intervalo, última alteração (app) e **Voltar ao padrão** (`null`). Grava só as alteradas (`changedSettings`), tudo ou nada; trocar provedor/modelo/URL/dimensão/prefixo do embedding pede confirmação ("valida o provedor e reindexa"). |
 | Visualização | Layout dos universos de memórias (OPE-142; ver "Aba Visualização"). |
 | Provedores | **IA do Opex** no topo (ver abaixo); `redator.api_key` e `embedding.api_key` (Gravar/Apagar; só "Configurada em …"), Testar Redator/embedding (configuração atual ou proposta em JSON, nada é gravado), Listar modelos por provedor (gemini/off desabilitados com tooltip) e Reindexar (confirmação; progresso de `get_status.embedding`, desabilitado durante `reindexing`). |
 | Identidades | Apps (criar, editar com webhook, desativar/reativar, excluir), Agentes (idem, com as assinaturas só para leitura) e Tokens (prefixo, dono, tipo, escopos, rótulo, status, expiração, último uso; Emitir com o segredo **uma única vez** + Copiar; Editar; Revogar com confirmação). O token e o app do próprio Opex aparecem marcados ("Este Opex"). A proteção vale também no servidor (proxy e agente, `guardOwnToken` com o `whoami` atual): o token não é revogado, rebaixado nem ganha validade (`expires_at`), e o app não é desativado nem excluído (`409 ENGRAMIND_OWN_TOKEN`). |
@@ -113,27 +113,28 @@ individual (`/api/engramind/jobs/:job/retry`).
 
 ### IA do Opex (aba Provedores)
 
-O Redator e o embedding usam os provedores de IA já configurados no Opex, escolhidos **como em
-`/integracoes/ia` e nos agentes** (`AiProviderTabs` + `ModelPickerField`, `useAiProviderStatuses` +
-`useAiModels`). **Escolher o provedor já define a URL — não há campo de URL em lugar nenhum**
+O Redator e o embedding usam os provedores de IA já configurados no Opex, escolhidos **no
+mesmo seletor de `/integracoes/ia` e dos agentes** (Redator e curador: `ProviderModelCard` da
+`@nandobfer/integracoes`; embedding: `AiProviderTabs` + `ModelPickerField`). **Escolher o provedor já define a URL — não há campo de URL em lugar nenhum**
 (nem na lista de modelos de embedding). Mapeamento puro em `src/features/engramind/ai-source.ts`:
 
 | Seção | Opção | Engramind | `base_url` | Chave |
 |---|---|---|---|---|
 | Redator | Gemini / Anthropic | `gemini` / `anthropic` | vazia (oficial) | do Opex |
 | Redator | OpenAI / DeepSeek | `openai_compatible` | `OPENAI_API_URL` / `DEEPSEEK_API_URL` (`@nandobfer/integracoes/modules/integrations/ia/ai/endpoints`) | do Opex |
+| Redator | OpenCode Go / Command Code | `opencode_go` / `command_code` (Engramind ≥ 0.15.0, que escolhe a API de cada modelo) | vazia (oficial) | do Opex |
 | Embedding | Local | `local` (lista do próprio Engramind) | vazia | — |
 | Embedding | Gemini / OpenAI | `gemini` / `openai_compatible` | vazia / `OPENAI_API_URL` | do Opex |
 | Embedding | Desligado | `off` (só busca textual; o modelo não muda) | vazia | — |
 
-- **Redator**: provedor (OpenCode, OpenCode Go e Jev não aparecem — o Go exige `x-opencode-session`,
-  que o Engramind não envia), modelo e **até 5 modelos de reserva** da mesma
-  lista (`MultiAutocomplete`; sem repetir nem incluir o principal) e **Temperatura** (0 a 2, passo 0,1,
+- **Redator**: provedor (OpenCode, JEV, Vercel AI Gateway e customizados não aparecem: quem chama o provedor é o
+  Engramind), modelo, **raciocínio** (`variant` → `redator.reasoning_effort`; vazio = padrão do modelo) e **até 5
+  modelos de reserva** do mesmo provedor (ordenáveis, sem variante; sem repetir nem incluir o principal) e **Temperatura** (0 a 2, passo 0,1,
   `TemperatureInput`; vazia = `null`, que o Engramind não envia ao provedor — obrigatório nos modelos
   que recusam `temperature`, como a família 5.5 da Anthropic; vale para o Redator e a consolidação).
-  `redator.temperature` também é somente leitura em Configurações. **Embedding**: provedor, modelo
+  `redator.temperature` e `redator.reasoning_effort` também são somente leitura em Configurações. **Embedding**: provedor, modelo
   (`?kind=embedding` no Gemini/OpenAI; Local pela lista do Engramind) e dimensão opcional (só remotos).
-  Trocar de provedor limpa o modelo. Sem variante/raciocínio (o Engramind não tem).
+  Trocar de provedor limpa o modelo, o raciocínio e as reservas. O Opex exige o Engramind 0.15.0 para aplicar o Redator.
 - **Testar com esta chave** (`POST /api/engramind/providers/from-opex/test`): a proposta vai ao
   `redator/test` ou `embedding/test` do Engramind com a chave lida **no servidor**; nada é gravado.
 - **Aplicar** (`POST /api/engramind/providers/from-opex`, `applyOpexAiSource`):
@@ -1172,8 +1173,8 @@ etapa em andamento num reinício vira falha "Interrompida pelo reinício do Opex
 
 1. **Backup**: lê `agent_memories` crua (somente leitura) → JSON com SHA-256 em `engramind_memory_backups`,
    para download.
-2. **Curador** (`memory-curator.ts` + `server/memory-curator.ts`): modelo escolhido (`OpexAiModelPicker`,
-   Gemini/Anthropic/OpenAI/DeepSeek, por `streamAi`), uma chamada por lista. `applyCuratorRules`: sem
+2. **Curador** (`memory-curator.ts` + `server/memory-curator.ts`): modelo escolhido (`ProviderModelCard`,
+   provedores de texto por API e customizados, com variante, por `streamAi`), uma chamada por lista. `applyCuratorRules`: sem
    classificação válida → `revisar_dono` ("Sem classificação válida do curador"); `descartar` em memória
    do dono (`createdBy` local sem `origin`) → `revisar_dono`; original ou reescrita proposta
    (`migrar_reescrevendo`) acima de `text_max` → `revisar_dono`;

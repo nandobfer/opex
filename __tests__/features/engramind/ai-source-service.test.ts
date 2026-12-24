@@ -95,7 +95,7 @@ describe('applyOpexAiSource', () => {
     const result = await applyOpexAiSource({ section: 'redator', source: { provider: 'openai', model: 'gpt-4o', fallbackModels: ['gpt-4o-mini'], temperature: 0.4 } }, 'local')
     expect(result.keySynced).toBe(true)
     const put = mocks.calls.find((call) => call.path === '/v1/settings' && call.method === 'PUT')
-    expect(put?.body).toEqual({ 'redator.provider': 'openai_compatible', 'redator.model': 'gpt-4o', 'redator.base_url': 'https://api.openai.com/v1', 'redator.fallback_models': ['gpt-4o-mini'], 'redator.temperature': 0.4 })
+    expect(put?.body).toEqual({ 'redator.provider': 'openai_compatible', 'redator.model': 'gpt-4o', 'redator.base_url': 'https://api.openai.com/v1', 'redator.fallback_models': ['gpt-4o-mini'], 'redator.temperature': 0.4, 'redator.reasoning_effort': null })
     expect(secretPuts()).toEqual([{ method: 'PUT', path: '/v1/secrets/redator.api_key', body: { value: KEY }, sensitive: true }])
     expect(mocks.calls.indexOf(put!)).toBeLessThan(mocks.calls.indexOf(secretPuts()[0]!))
     expect(JSON.stringify(mocks.audits)).not.toContain(KEY)
@@ -104,6 +104,16 @@ describe('applyOpexAiSource', () => {
     expect(JSON.stringify(result)).not.toContain(KEY)
     expect(result.state.redator.origin).toBe('opex')
     expect(mocks.published).toContainEqual(expect.objectContaining({ type: 'settings.updated' }))
+  })
+
+  it('OpenCode Go: provedor próprio do Engramind, raciocínio gravado e chave reenviada quando muda', async () => {
+    mocks.keys.ai_opencode_go = 'oc_sk_1'
+    const result = await applyOpexAiSource({ section: 'redator', source: { provider: 'opencode-go', model: 'claude-haiku-5-5', variant: 'low' } }, 'local')
+    expect(mocks.settings).toMatchObject({ 'redator.provider': 'opencode_go', 'redator.base_url': null, 'redator.reasoning_effort': 'low' })
+    expect(result.state.redator).toMatchObject({ origin: 'opex', currentOpexProvider: 'opencode-go', variant: 'low' })
+    mocks.keys.ai_opencode_go = 'oc_sk_2'
+    await syncEngramindProviderKey('ai_opencode_go')
+    expect(secretPuts().map((call) => call.body)).toEqual([{ value: 'oc_sk_1' }, { value: 'oc_sk_2' }])
   })
 
   it('sem chave no Opex: 409 e nada gravado', async () => {
