@@ -2,6 +2,7 @@ import type { ColumnIcon } from "@/features/tasks/board"
 import type { EpicOperationItemStatus, EpicOperationStatus, EpicStatus } from "@/lib/db/models/Epic"
 import type { DependencyReason, RelationSyncState } from "./constants"
 import type { DeliveryPrRef } from "./delivery-proof"
+import type { EpicExecutionSummaryDto } from "./execution/types"
 import type { EpicProgress } from "./progress"
 
 export interface TaskRefDto {
@@ -77,6 +78,7 @@ export interface EpicSummaryDto extends EpicRefDto {
     sync: RelationSyncState
     checkedAt: string | null
     concludedAt: string | null
+    execution: EpicExecutionSummaryDto
 }
 
 export interface EpicChildDto {

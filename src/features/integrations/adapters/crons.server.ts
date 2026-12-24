@@ -46,6 +46,8 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
         const { pumpBuildQueue } = await import("@/features/agentic/server/build-queue")
         const { processPendingSessionDeletions } = await import("@/features/agentic/server/session-cleanup")
         const { processPendingRefinementSessionDeletions } = await import("@/features/refinement/server/session-cleanup")
+        // Execução dos épicos (OPE-274): cobre reinício e evento perdido, antes de as filas abrirem as mesas.
+        await (await import("@/features/epics/server/execution/reconcile")).reconcileRunningEpics()
         const summary = await pumpAllCentralQueues()
         // A fila global do build também é avaliada aqui (reinício, vaga liberada fora do processo).
         await pumpBuildQueue()

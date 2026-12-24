@@ -4,6 +4,7 @@ import { COLUMN_ICON_KEYS, COLUMN_KEY_PATTERN } from "@/features/tasks/board"
 import { TASK_PRIORITIES, TASK_TYPES } from "@/features/tasks/constants"
 import { blockerKeySchema } from "@/features/tasks/schemas"
 import { EPIC_COLUMN_NAME_MAX, EPIC_MAX_CHILDREN, EPIC_NAME_MAX, EXCEPTION_REASON_MAX, EXCEPTION_REASON_MIN, TASK_MAX_BLOCKERS } from "./constants"
+import { epicExecutionConfigSchema } from "./execution/schemas"
 import { parseIssueRef } from "./keys"
 
 /** Contratos dos épicos: os mesmos schemas valem na tela, na API e nas ferramentas dos agentes. */
@@ -81,7 +82,10 @@ function refinePlan(value: { children: EpicChildInput[]; dependencies: EpicDepen
     }
 }
 
-export const createEpicSchema = epicIdentitySchema.extend(planShape).superRefine(refinePlan)
+/** Como o épico conduz as entregas; ausente = os padrões. Criar ou converter nunca inicia a execução. */
+const executionShape = { execution: epicExecutionConfigSchema.optional() }
+
+export const createEpicSchema = epicIdentitySchema.extend({ ...planShape, ...executionShape }).superRefine(refinePlan)
 export type CreateEpicInput = z.infer<typeof createEpicSchema>
 
 /** Dependência a remover, como a pessoa a viu (`linkVersion`). */
@@ -116,6 +120,7 @@ export type SaveStructureInput = z.infer<typeof saveStructureSchema>
 export const convertEpicSchema = epicAppearanceSchema
     .extend({
         ...planShape,
+        ...executionShape,
         taskId: epicIdSchema,
         /** Coluna nova, uma coluna que já existe ou nenhuma (só histórico concluído). */
         column: z.discriminatedUnion("mode", [z.object({ mode: z.literal("new") }), z.object({ mode: z.literal("existing"), key: columnKey }), z.object({ mode: z.literal("none") })]),

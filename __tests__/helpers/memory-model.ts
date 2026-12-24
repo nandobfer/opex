@@ -203,7 +203,7 @@ export function memoryModel() {
             return { matchedCount: 1, upsertedCount: 0, modifiedCount: 1 }
         }
         if (options?.upsert) {
-            const doc: Doc = { _id: fakeId(), ...Object.fromEntries(Object.entries(filter).filter(([, value]) => typeof value !== "object" || value === null)) }
+            const doc: Doc = { _id: fakeId(), createdAt: new Date(), updatedAt: new Date(), ...Object.fromEntries(Object.entries(filter).filter(([, value]) => typeof value !== "object" || value === null)) }
             applyUpdate(doc, update, true)
             docs.push(doc)
             return { matchedCount: 0, upsertedCount: 1, modifiedCount: 0 }

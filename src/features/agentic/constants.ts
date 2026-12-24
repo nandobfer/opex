@@ -57,6 +57,9 @@ export const RUNNING_STAGES: readonly WorkbenchStage[] = ["refining", "planning"
  */
 export const SLOT_EXEMPT_STAGES: readonly WorkbenchStage[] = ["spec_ready", "plan_review", "sentinel_blocked", "adversarial_blocked", "preview", "pr_open"]
 
+/** Todas as etapas fora da conta das vagas: as isentas e a concluída. */
+export const NOT_OCCUPYING_STAGES: readonly string[] = ["done", ...SLOT_EXEMPT_STAGES]
+
 /**
  * Etapas que o usuário (ou o Agente Opex) pode definir diretamente na mesa ("Definir etapa"), com
  * os pré-requisitos validados no servidor (`manualStageBlock`). As de execução sempre exigem o fluxo normal.

@@ -1,6 +1,6 @@
 import { dbConnect } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
-import { SLOT_EXEMPT_STAGES } from "../constants"
+import { NOT_OCCUPYING_STAGES } from "../constants"
 
 /**
  * Vagas do limite de mesas da central (`maxConcurrent`). Ocupam vaga as mesas não concluídas que
@@ -9,8 +9,6 @@ import { SLOT_EXEMPT_STAGES } from "../constants"
  * `pendingTurn` e **aguarda vaga**; o motor da central (`queue.ts`) lança essas retomadas antes de
  * abrir mesas novas da coluna da fila.
  */
-
-const NOT_OCCUPYING: readonly string[] = ["done", ...SLOT_EXEMPT_STAGES]
 
 const chains = new Map<string, Promise<void>>()
 
@@ -34,13 +32,13 @@ export function runInCentral<T>(centralId: string, fn: () => Promise<T>): Promis
 
 /** A etapa não ocupa vaga (isenta ou concluída): sair dela para executar depende de vaga livre. */
 export function needsSlotToRun(stage: string): boolean {
-    return NOT_OCCUPYING.includes(stage)
+    return NOT_OCCUPYING_STAGES.includes(stage)
 }
 
 /** Mesas da central que ocupam vaga (opcionalmente ignorando uma mesa). */
 export async function occupiedSlots(centralId: string, excludeId?: string | null): Promise<number> {
     await dbConnect()
-    return AgenticWorkbench.countDocuments({ centralId, stage: { $nin: [...NOT_OCCUPYING] }, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })
+    return AgenticWorkbench.countDocuments({ centralId, stage: { $nin: [...NOT_OCCUPYING_STAGES] }, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })
 }
 
 /** Retomadas aguardando vaga na central, na ordem de chegada (FIFO). */

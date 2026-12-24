@@ -274,12 +274,15 @@ export function resolveCentralCi(global: AgenticCi | undefined, git: Pick<Centra
 }
 
 /**
- * Fluxo efetivo das mesas novas: a escolha explícita da tarefa sempre vence; sem ela, o padrão da
- * central (`environment.publishPreview` ligado = `preview`, desligado = `auto_pr`).
+ * Fluxo efetivo das mesas novas: a escolha explícita da tarefa sempre vence; sem ela, o fluxo do épico (OPE-274) e, por
+ * fim, o padrão da central (`environment.publishPreview` ligado = `preview`, desligado = `auto_pr`).
  */
-export function resolveCentralFlow(publishPreview: boolean, taskFlow: TaskAgenticFlow | null | undefined): TaskAgenticFlow {
-    return taskFlow ?? (publishPreview ? "preview" : "auto_pr")
+export function resolveCentralFlow(publishPreview: boolean, taskFlow: TaskAgenticFlow | null | undefined, epicFlow?: TaskAgenticFlow | null): TaskAgenticFlow {
+    return taskFlow ?? epicFlow ?? (publishPreview ? "preview" : "auto_pr")
 }
+
+/** De onde veio o fluxo, para a tela (`null` = escolha da própria tarefa). */
+export const centralFlowOrigin = (taskFlow: TaskAgenticFlow | null | undefined, epicFlow?: TaskAgenticFlow | null): string | null => (taskFlow ? null : epicFlow ? "padrão do épico" : "padrão da central")
 
 /**
  * "Gerar plano após refinar" efetivo da mesa nova (OPE-137): a escolha da tarefa vence; sem ela, o padrão

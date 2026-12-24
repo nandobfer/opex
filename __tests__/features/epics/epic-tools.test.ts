@@ -122,6 +122,7 @@ beforeEach(async () => {
   mocks.github.reset()
   const project = await mocks.models.project!.create({ name: 'app', repo: REPO, sigla: 'APP', closedColumnKey: 'done', entryColumnKey: 'todo', enabled: true, taskSeq: 100 })
   projectId = String((project as unknown as { _id: string })._id)
+  await mocks.models.central!.create({ projectId, config: { enabled: true, columns: { inheritQueue: true, inheritMovement: true, queue: null, onStart: null, onPr: null, onDone: null } } })
   for (const key of ['backlog', 'todo', 'doing', 'done']) await mocks.models.column!.create({ key, name: key, color: '#808080', icon: 'inbox', description: null, wipLimit: null })
 })
 
@@ -140,6 +141,12 @@ describe('criação e leitura', () => {
     expect(children.map((child) => [child.title, child.blocked])).toEqual([['Tela', true], ['API', false], ['Tarefa APP-2', false]])
     expect(children[0]!.blockedBy).toHaveLength(2)
     expect((await run('list_epics', {})).epics).toMatchObject([{ code: created.epic }])
+  })
+
+  it('disponíveis: sem a central do projeto, diz o que falta em vez de omitir a tarefa', async () => {
+    mocks.models.central!.docs.length = 0
+    const epic = await seedEpic()
+    expect(await run('list_epic_available_tasks', { epic })).toEqual({ tasks: [], withoutCentral: [{ code: 'APP-2', reason: 'O projeto não tem central de desenvolvimento' }] })
   })
 
   it('disponíveis: só as filhas sem pré-requisito pendente, com o merge comprovado liberando a próxima', async () => {
@@ -237,6 +244,6 @@ describe('conversão', () => {
 })
 
 it('o que muda a estrutura do épico pede confirmação, e a exceção manual não existe para os agentes', () => {
-  expect(epicTools.filter((tool) => needsConfirmation(tool)).map((tool) => tool.name).sort()).toEqual(['archive_epic', 'conclude_epic', 'convert_to_epic', 'transfer_epic_tasks', 'unlink_epic_tasks'])
+  expect(epicTools.filter((tool) => needsConfirmation(tool)).map((tool) => tool.name).sort()).toEqual(['archive_epic', 'conclude_epic', 'convert_to_epic', 'reopen_epic', 'resume_epic_execution', 'start_epic_execution', 'start_epic_tasks', 'transfer_epic_tasks', 'unlink_epic_tasks'])
   expect(epicTools.some((tool) => /exception|excecao/.test(tool.name))).toBe(false)
 })

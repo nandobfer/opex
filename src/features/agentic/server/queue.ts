@@ -5,6 +5,8 @@ import { DevTask } from "@/lib/db/models/DevTask"
 import { DomainError } from "@/lib/api/route"
 import { logger } from "@/lib/logger"
 import { EPIC_ERROR } from "@/features/epics/constants"
+import { EPIC_EXECUTION_ERROR, HOLD_REASONS } from "@/features/epics/execution/constants"
+import { holdsFor, recordStartFailure } from "@/features/epics/server/execution/dispatches"
 import { blocksFor } from "@/features/epics/server/gate"
 import { parseCentralConfig, resolveCentralColumns } from "../logic"
 import type { AgenticColumns, CentralConfig } from "../schemas"
@@ -23,7 +25,10 @@ import { startPendingTurn, startWorkbenchFromQueue } from "./workflow"
  */
 
 /** Erros que não devem travar a fila (a tarefa não é mais candidata: segue para a próxima). */
-const SKIP_CODES = new Set<string>(["WORKBENCH_EXISTS", "TASK_OTHER_PROJECT", "TASK_NOT_FOUND", "CENTRAL_NOT_FOUND", "REFINEMENT_UNAVAILABLE", EPIC_ERROR.rootNotExecutable, EPIC_ERROR.taskBlocked])
+const SKIP_CODES = new Set<string>(["WORKBENCH_EXISTS", "TASK_OTHER_PROJECT", "TASK_NOT_FOUND", "CENTRAL_NOT_FOUND", "REFINEMENT_UNAVAILABLE", EPIC_ERROR.rootNotExecutable, EPIC_ERROR.taskBlocked, EPIC_EXECUTION_ERROR.held])
+
+/** Recusas normais da abertura: não contam como tentativa falha do card posto na fila pelo épico (OPE-274). */
+const EXPECTED_CODES = new Set<string>(["WORKBENCH_EXISTS", "TASK_NOT_FOUND", "CENTRAL_NOT_FOUND", EPIC_ERROR.rootNotExecutable, EPIC_ERROR.taskBlocked, EPIC_EXECUTION_ERROR.held])
 
 interface LoadedCentral {
     projectId: string
@@ -44,7 +49,7 @@ async function loadCentral(centralId: string): Promise<LoadedCentral | null> {
 
 /**
  * Tarefas aguardando na fila, na ordem dos cards no kanban; a posição é 1-based. A tarefa principal de um épico nunca
- * entra; a filha bloqueada aparece com o motivo, sem posição (OPE-272).
+ * entra; a filha bloqueada aparece com o motivo, sem posição (OPE-272), e a que o épico segura também (OPE-274).
  */
 async function waitingTasks(centralId: string, projectId: string, columnKey: string): Promise<QueueItemDto[]> {
     const [tasks, workbenches] = await Promise.all([
@@ -54,10 +59,12 @@ async function waitingTasks(centralId: string, projectId: string, columnKey: str
     const started = new Set(workbenches.map((item) => item.taskId))
     const waiting = tasks.filter((task) => !started.has(String(task._id)))
     const blocks = await blocksFor(waiting.filter((task) => task.epicId).map((task) => String(task._id)))
+    const holds = await holdsFor(waiting.map((task) => String(task._id)).filter((id) => !blocks.has(id)))
     let position = 0
     return waiting.map((task) => {
         const own = blocks.get(String(task._id)) ?? []
-        return { taskId: String(task._id), code: task.code, title: task.title, columnId: task.columnId, position: own.length ? null : ++position, blocks: own }
+        const reason = holds.get(String(task._id))
+        return { taskId: String(task._id), code: task.code, title: task.title, columnId: task.columnId, position: own.length || reason ? null : ++position, blocks: own, hold: reason ? { reason, label: HOLD_REASONS[reason] } : null }
     })
 }
 
@@ -71,8 +78,9 @@ export async function listCentralQueue(centralId: string): Promise<QueueItemDto[
 
 export interface QueuePlacement {
     centralId: string
-    /** `null` = bloqueada na fila (não disputa vaga). */
+    /** `null` = bloqueada ou segurada pelo épico (não disputa vaga). */
     position: number | null
+    hold: QueueItemDto["hold"]
 }
 
 /** Lugar na fila das tarefas dos projetos pedidos (tarefa → posição na central dela). */
@@ -84,7 +92,7 @@ export async function queuePlacements(projectIds: readonly string[]): Promise<Ma
     await Promise.all(
         centrals.map(async (central) => {
             const centralId = String(central._id)
-            for (const item of await listCentralQueue(centralId)) placements.set(item.taskId, { centralId, position: item.position })
+            for (const item of await listCentralQueue(centralId)) placements.set(item.taskId, { centralId, position: item.position, hold: item.hold })
         }),
     )
     return placements
@@ -127,7 +135,7 @@ async function runPump(centralId: string): Promise<void> {
         if (open >= central.config.maxConcurrent) return
         for (const item of await waitingTasks(centralId, central.projectId, columnKey)) {
             if (open >= central.config.maxConcurrent) break
-            if (item.blocks.length) continue
+            if (item.blocks.length || item.hold) continue
             try {
                 await startWorkbenchFromQueue(centralId, item.taskId)
                 open++
@@ -135,6 +143,7 @@ async function runPump(centralId: string): Promise<void> {
                 const code = error instanceof DomainError ? error.code : undefined
                 if (code && !SKIP_CODES.has(code)) break
                 logger.warn({ err: error, centralId, taskId: item.taskId }, "[agentic-queue] Mesa não aberta para a tarefa da fila")
+                if (!code || !EXPECTED_CODES.has(code)) await recordStartFailure(item.taskId)
             }
         }
     } catch (error) {
@@ -162,9 +171,14 @@ export async function pumpAllCentralQueues(): Promise<string> {
 export async function notifyTasksColumnChanged(taskIds: string[]): Promise<void> {
     if (!taskIds.length) return
     await dbConnect()
-    const tasks = await DevTask.find({ _id: { $in: taskIds } }).select({ projectId: 1 }).lean()
+    const tasks = await DevTask.find({ _id: { $in: taskIds } }).select({ projectId: 1, epicId: 1 }).lean()
     const projectIds = [...new Set(tasks.map((task) => task.projectId))]
     if (!projectIds.length) return
+    // Antes da fila: o card que o dono tirou ou devolveu muda o que o épico encaminha (OPE-274).
+    if (tasks.some((task) => task.epicId)) {
+        const { reconcileEpics } = await import("@/features/epics/server/execution/reconcile")
+        await reconcileEpics(tasks.map((task) => task.epicId))
+    }
     const centrals = await AgenticCentral.find({ projectId: { $in: projectIds } }).select({ _id: 1 }).lean()
     await Promise.all(centrals.map((central) => pumpCentralQueue(String(central._id))))
 }

@@ -4,6 +4,7 @@ import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDependency, type ITaskDependency } from "@/lib/db/models/Epic"
 import { blockedMessage, DEPENDENCY_REASONS, EPIC_ERROR, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "../constants"
 import type { DependencyStateDto, TaskBlockDto, TaskRefDto } from "../types"
+import { assertNotHeld, settleOpened } from "./execution/dispatches"
 import { withLinksLock } from "./lock"
 import { loadNodeStates, type LeanTask, type NodeState } from "./states"
 
@@ -79,10 +80,16 @@ export async function assertTaskStartable(taskId: string): Promise<void> {
 /**
  * Confere o portão e abre a mesa sob a mesma trava que grava filiação, dependências e exceções: nada muda entre a
  * conferência e a criação. `create` deve ser curto (só a gravação da mesa).
+ *
+ * `origin` = abertura de uma mesa nova (OPE-274): pela fila, o que o épico segura (pausa, limite) é conferido aqui; à mão,
+ * nada disso vale. Nos dois casos o encaminhamento da tarefa é encerrado com a mesa criada.
  */
-export async function withStartableTask<T>(taskId: string, create: () => Promise<T>): Promise<T> {
+export async function withStartableTask<T>(taskId: string, create: () => Promise<T>, origin?: "manual" | "queue"): Promise<T> {
     return withLinksLock(async () => {
         await assertTaskStartable(taskId)
-        return create()
+        if (origin === "queue") await assertNotHeld(taskId)
+        const created = await create()
+        if (origin) await settleOpened(taskId, created && typeof created === "object" && "_id" in created ? String(created._id) : null, origin)
+        return created
     })
 }

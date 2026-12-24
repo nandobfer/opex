@@ -19,6 +19,7 @@ import type { EpicOperationDto } from "../types"
 import { assertChildCapacity, linkChildren, loadActiveEpic, loadEpic, reorderChildren } from "./children"
 import { assertConvertible, convertRoot } from "./convert"
 import { listDependencies, resolveBlockers } from "./dependencies"
+import { executionOf } from "../execution/eligibility"
 import { publishEpicUpdated } from "./events"
 import { loadLinkGraph } from "./graph"
 import { importIssue } from "./import"
@@ -190,7 +191,7 @@ async function createRoot(input: CreateEpicInput, rootId: string, previousStart:
     const known = await Epic.findOne({ taskId: rootId }).lean()
     const identity = { color: input.color, icon: input.icon, columnName: input.columnName }
     const columnKey = await ensureEpicColumn({ ...identity, columnKey: known?.columnKey ?? null }, actorId)
-    await Epic.updateOne({ taskId: rootId }, { $set: { ...identity, columnKey, status: "active" } }, { upsert: true })
+    await Epic.updateOne({ taskId: rootId }, { $set: { ...identity, columnKey, status: "active" }, ...(input.execution ? { $setOnInsert: { execution: { ...executionOf({ execution: null }), ...input.execution } } } : {}) }, { upsert: true })
     try {
         await createReserved(rootId, { title: input.title, description: input.description, projectId: input.projectId, priority: input.priority, columnId: columnKey }, previousStart, actorId, true)
     } catch (error) {
