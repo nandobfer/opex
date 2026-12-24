@@ -3,7 +3,8 @@ import type { RawGuideItem } from "../schemas"
 
 /**
  * Prova de que a tela citada desenha um X de fechar (módulo PURO). Um X em qualquer lugar do projeto não prova nada: o agente
- * informa o caminho de componentes, da tela até o que desenha o ícone, e cada elo é conferido no código da versão.
+ * informa o caminho de componentes, da tela até o que desenha o ícone, e cada elo é conferido no código da versão. E o texto
+ * precisa dizer de qual parte é o X, pelo título que a pessoa vê: sem isso, o X do painel validaria "o X da linha".
  */
 
 type Chain = NonNullable<RawGuideItem["closeIcon"]>
@@ -39,8 +40,39 @@ function imports(source: string, from: string, component: string, target: string
     })
 }
 
-export function rendersCloseIcon(chain: Chain, files: ReadonlyMap<string, string>): boolean {
+/** Toda menção ao X de fechar; "eixo X" também conta, e na dúvida o X fica sem prova. */
+const MENTION = /(?<![\p{L}\p{N}])[X×](?![\p{L}\p{N}])|(?<=(?:botão|ícone) ["'“‘«]?)(?:de |para )?[Ff]echar/gu
+/** Forma única aceita depois da menção: "X (no canto superior direito) da folha “Mais ações”", sem outro lugar em seguida. */
+const OWNER = /^["'”’»]?(?: no (?:topo|alto|canto(?: superior| inferior)?(?: direito| esquerdo)?)| à (?:direita|esquerda))? (?:d[aeo]|n[ao]|em) (?:(?:painel|folha|janela|diálogo|modal|gaveta|tela|menu|aviso) )?["“‘«]([^"“”‘’«»\n]{2,})["”’»](?!,? (?:d[aeo]s?|n[ao]s?|em|ao|à|junto|perto|dentro)(?!\p{L}))/u
+
+/** Títulos das partes a que o texto atribui o X; `null` = alguma menção não diz de qual parte ele é. */
+function ownerTitles(text: string): string[] | null {
+    const owners = [...text.matchAll(MENTION)].map((mention) => OWNER.exec(text.slice(mention.index + mention[0].length))?.[1]?.trim())
+    return owners.length && owners.every((owner) => owner !== undefined) ? (owners as string[]) : null
+}
+
+/** O título é o da parte que tem o X: passado a ela por quem a usa, ou escrito num cabeçalho dentro dela. */
+function isTitled(title: string, chain: Chain, bodies: readonly string[]): boolean {
+    // Os componentes compartilhados do fim só desenham o X; a parte da tela é o último componente antes deles.
+    const part = chain.findLastIndex((link) => !SHARED.test(link.file))
+    const prop = (index: number) => index > 0 && index < chain.length && new RegExp(String.raw`<${escape(chain[index]!.component)}\s[^<]*?(?<=\s)title=\{?["'\x60]${escape(title)}["'\x60]`).test(bodies[index - 1]!)
+    if (prop(part) || prop(part + 1)) return true
+    const inner = chain[part + 1]
+    const regions = inner ? [...bodies[part]!.matchAll(new RegExp(String.raw`<${escape(inner.component)}(?=[\s>])[\s\S]*?</${escape(inner.component)}>`, "g"))].map(([region]) => region) : [bodies[part]!]
+    const word = new RegExp(String.raw`(?<![\p{L}\p{N}])${escape(title)}(?![\p{L}\p{N}])`, "u")
+    return regions.some((region) => [...region.matchAll(/<(\w*Title|h[1-6])(?=[\s>])[\s\S]*?<\/\1>/g)].some(([heading]) => word.test(heading.replace(/<[^>]*>/g, " "))))
+}
+
+/** `text` são as instruções do item (onde encontrar, pré-requisitos e passos). */
+export function provesCloseIcon(text: string, chain: Chain, files: ReadonlyMap<string, string>): boolean {
     if (SHARED.test(chain[0]!.file) || chain.some((link) => NOT_APP.test(link.file))) return false
+    const titles = ownerTitles(text)
+    if (!titles) return false
+    const bodies = chain.map((link) => componentSource(files.get(link.file) ?? "", link.component) ?? "")
+    return titles.every((title) => isTitled(title, chain, bodies)) && drawsCloseIcon(chain, files)
+}
+
+function drawsCloseIcon(chain: Chain, files: ReadonlyMap<string, string>): boolean {
     return chain.every((link, index) => {
         const source = files.get(link.file)
         const body = source === undefined ? null : componentSource(source, link.component)

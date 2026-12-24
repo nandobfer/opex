@@ -3,7 +3,7 @@ import { runHostCommandFull, type HostShellClient } from "@/features/sentinel-ag
 import { nextPageRoute, pathnameOf, safePreviewPath } from "../preview-link"
 import type { RawGuideItem } from "../schemas"
 import type { DeliveryGuideItem } from "../types"
-import { rendersCloseIcon } from "./close-icon"
+import { provesCloseIcon } from "./close-icon"
 
 /** Conferência determinística do guia contra a árvore congelada (SOMENTE servidor). */
 
@@ -50,7 +50,7 @@ export function checkCommand(tree: string, items: readonly RawGuideItem[]): stri
 export interface CheckedItem {
     item: DeliveryGuideItem
     unconfirmed: string[]
-    /** A tela do item desenha um X de fechar. */
+    /** A parte da tela que as instruções nomeiam desenha um X de fechar. */
     closeIcon: boolean
 }
 
@@ -179,7 +179,8 @@ export function rejectedStillCited(item: Pick<RawGuideItem, "where" | "requireme
             longer.reduce((rest, control) => rest.replace(wholeWord(control, "giu"), "…"), text),
             name,
             [...confirmed, "…"],
-            closeIcon,
+            // O que se provou foi um ícone de fechar: ele não serve para cancelar uma edição nem para salvar.
+            closeIcon && /^(?:fechar|close)(?!\p{L})/iu.test(label),
         )
     })
 }
@@ -199,7 +200,7 @@ export async function checkItems(client: HostShellClient, input: { directory: st
     const found = new Set(result.output.split("\n").map((line) => line.trim()))
     const files = await readFiles(client, input, signal)
     return input.items.map((item, index) => {
-        const closeIcon = item.closeIcon !== null && rendersCloseIcon(item.closeIcon, files)
+        const closeIcon = item.closeIcon !== null && provesCloseIcon(instructionsOf(item), item.closeIcon, files)
         const unconfirmed = item.controls.filter((control, position) => !found.has(`OK c ${index} ${position}`) && !(closeIcon && CLOSE_ICON_NAME.test(control.trim())))
         const routed = !input.plugin && !unconfirmed.length && found.has(`OK r ${index}`)
         return { item: { title: item.title, where: item.where, requirements: item.requirements, steps: item.steps, expected: item.expected, previewPath: routed ? safePreviewPath(item.route?.path) : null }, unconfirmed, closeIcon }

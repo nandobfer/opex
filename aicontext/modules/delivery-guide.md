@@ -93,6 +93,10 @@ apaga os guias).
     em `closeIcon` o caminho de componentes, da tela até o que desenha o X, e o servidor confere cada elo (declaração, uso no
     trecho do componente e import direto) e o "Close"/"Fechar" junto do ícone. X de outra tela, de outro componente do mesmo
     arquivo ou só do componente compartilhado (`ui/`) não serve; import por barril ou `lazy` não é seguido e conta como sem prova.
+    O texto precisa dizer de qual parte é o X, pelo título dela na tela e entre aspas ("toque no X da folha “Mais ações”"), em toda
+    menção; o servidor confere que esse título é passado à parte que tem o X (`title="..."`) ou está num cabeçalho dentro dela. "O X
+    no canto da linha" fica sem prova. E o X só é alternativa a um nome recusado que seja de fechar ("Fechar painel"), não a
+    "Cancelar edição". O servidor não confere o efeito do clique.
     "Não pressione Escape para X" exige que o mesmo passo ou um seguinte mande usar outra tecla ou controle confirmado. "Selecione-o", "clique nele",
     "use esse botão" e "a opção correspondente" retomam o controle confirmado citado antes, no mesmo passo; sem ele, remetem
     ao nome recusado e contam. O lugar da ação ("neste campo") não muda nada.

@@ -171,37 +171,63 @@ describe('conferência do guia no código congelado', () => {
     const mobileBar = link('src/mesa/MobileBar.tsx', 'MobileBar')
     const actions = link('src/mesa/ActionSheet.tsx', 'ActionSheet')
     const shared = link('src/components/ui/sheet.tsx', 'SheetContent')
+    const dialog = link('src/mesa/StageDialog.tsx', 'StageDialog')
     const panel = 'src/chat/SessionsPanel.tsx'
+    const sheet = [mobileBar, actions, shared]
 
     beforeEach(() => {
       write(shared.file, 'import { X } from "lucide-react"\nconst SheetContent = forwardRef(({ children }, ref) => (\n  <Primitive.Close className="absolute">\n    <X className="h-4" />\n    <span>Close</span>\n  </Primitive.Close>\n))\nconst SheetTitle = () => <h2 />\nexport { SheetContent, SheetTitle }\n')
-      write(actions.file, 'import { Sheet, SheetContent } from "@/components/ui/sheet"\n/** Folha com <SheetTitle>. */\nexport function ActionSheet({\n  children,\n}: Props) {\n  return <Sheet><SheetContent className="p-4">{children}</SheetContent></Sheet>\n}\n\nexport function ActionSheetSection() {\n  /* Fica dentro de <SheetContent>. */\n  return <section />\n}\n\nexport function ActionSheetItem() {\n  return <button />\n}\n')
-      write(mobileBar.file, 'import { ActionSheet } from "./ActionSheet"\nexport function MobileBar() {\n  return <ActionSheet />\n}\n')
-      write(panel, 'import { X } from "lucide-react"\nimport { SheetContent } from "@/outra/sheet"\nexport function SessionsPanel({ onClose }) {\n  return <button aria-label="Fechar sessões" onClick={onClose}><X /></button>\n}\n\nfunction SessionRow() {\n  return <form><button aria-label="Salvar título"><Check /></button></form>\n}\n\nfunction Search({ onClose }) {\n' + '  // busca\n'.repeat(40) + '  return <button aria-label="Limpar busca"><X /></button>\n}\n\nfunction Other() {\n  return <SheetContent />\n}\n\nfunction Filters() {\n  return <FilterChip />\n}\n\nfunction FilterChip() {\n  return <button aria-label="Fechar filtro"><X /></button>\n}\n')
-      write('src/mesa/ActionSheet.test.tsx', 'export function Fake() {\n  return <button aria-label="Fechar"><X /></button>\n}\n')
+      write(actions.file, 'import { Sheet, SheetContent } from "@/components/ui/sheet"\n/** Folha com <SheetTitle>. */\nexport function ActionSheet({\n  children,\n}: Props) {\n  return <Sheet><SheetContent className="p-4"><SheetTitle>{title}</SheetTitle>{children}</SheetContent></Sheet>\n}\n\nexport function ActionSheetSection() {\n  /* Fica dentro de <SheetContent>. */\n  return <section />\n}\n\nexport function ActionSheetItem() {\n  return <button />\n}\n')
+      write(mobileBar.file, 'import { ActionSheet, ActionSheetItem, ActionSheetSection } from "./ActionSheet"\nexport function MobileBar() {\n  return <main><h1>Mesa</h1><ActionSheet open={open} onOpenChange={() => close()} title="Mais ações" /><Outro title="Avisos" /></main>\n}\n\nexport function Items() {\n  return <><ActionSheetItem title="Item" /><ActionSheetSection title="Seção" /></>\n}\n')
+      write(panel, 'import { X } from "lucide-react"\nimport { SheetContent } from "@/outra/sheet"\nexport function SessionsPanel({ onClose }) {\n  return <aside><h2 className="Painel"><Icone /> Sessões</h2><SessionRow /><button aria-label="Fechar sessões" onClick={onClose}><X /></button></aside>\n}\n\nfunction SessionRow() {\n  return <form><h3>Linha</h3><button aria-label="Salvar título"><Check /></button></form>\n}\n\nfunction Search({ onClose }) {\n' + '  // busca\n'.repeat(40) + '  return <div><h3>Busca</h3><button aria-label="Limpar busca"><X /></button></div>\n}\n\nfunction Other() {\n  return <SheetContent title="Outra" />\n}\n\nfunction Filters() {\n  return <div><h3>Filtros</h3><FilterChip title="Filtro ativo" /></div>\n}\n\nfunction FilterChip() {\n  return <button aria-label="Fechar filtro"><X /></button>\n}\n')
+      write(dialog.file, 'import { SheetContent } from "@/components/ui/sheet"\nexport function StageDialog() {\n  return <><h2>Etapas</h2><Sheet><SheetContent><SheetTitle>Mudar etapa</SheetTitle></SheetContent></Sheet></>\n}\n\nexport function Titled() {\n  return <SheetContent title="Direto" />\n}\n')
+      write('src/mesa/ActionSheet.test.tsx', 'export function Fake() {\n  return <div><h2>Falso</h2><button aria-label="Fechar"><X /></button></div>\n}\n')
     })
 
     it.each([
-      ['a folha de ações, pelo componente compartilhado', [actions, shared], true],
-      ['a barra que abre a folha de ações', [mobileBar, actions, shared], true],
-      ['o componente que desenha o próprio X', [link(panel, 'SessionsPanel')], true],
-      ['a parte que usa outro componente do mesmo arquivo', [link(panel, 'Filters'), link(panel, 'FilterChip')], true],
-      ['a parte seguida, no arquivo, por outra que desenha o X', [link(panel, 'Filters')], false],
-      ['uma parte que importa a folha e não a usa', [link(actions.file, 'ActionSheetItem'), shared], false],
-      ['a linha em edição, com o X em outro componente do mesmo arquivo', [link(panel, 'SessionRow')], false],
-      ['a linha em edição ligada à folha que ela não usa', [link(panel, 'SessionRow'), shared], false],
-      ['só o componente compartilhado, sem a tela', [shared], false],
-      ['um X que limpa a busca, com onClose longe dele', [link(panel, 'Search')], false],
-      ['um componente de mesmo nome importado de outro lugar', [link(panel, 'Other'), shared], false],
-      ['uma parte que só cita a folha em comentário', [link(actions.file, 'ActionSheetSection'), shared], false],
-      ['um elo pulado', [mobileBar, shared], false],
-      ['um componente que não existe', [link(panel, 'Inventado')], false],
-      ['um arquivo que não existe', [link('src/nada.tsx', 'Nada')], false],
-      ['um arquivo de teste', [link('src/mesa/ActionSheet.test.tsx', 'Fake')], false],
-      ['nenhum caminho', null, false],
-    ])('confere %s', async (_case, closeIcon, expected) => {
-      const [entry] = await check([item({ controls: ['X'], steps: ['Toque no X'], closeIcon })])
+      ['a barra que abre a folha de ações', sheet, 'da folha “Mais ações”', true],
+      ['o componente que desenha o próprio X', [link(panel, 'SessionsPanel')], 'do painel “Sessões”', true],
+      ['a parte que usa outro componente do mesmo arquivo', [link(panel, 'Filters'), link(panel, 'FilterChip')], 'de “Filtro ativo”', true],
+      ['o diálogo com o título dentro dele', [dialog, shared], 'do diálogo “Mudar etapa”', true],
+      ['o título passado ao componente compartilhado', [link(dialog.file, 'Titled'), shared], 'da janela “Direto”', true],
+      ['a folha sem quem lhe dá o título', [actions, shared], 'da folha “Mais ações”', false],
+      ['um título fora do diálogo', [dialog, shared], 'do diálogo “Etapas”', false],
+      ['o título da tela, e não o da folha', sheet, 'da tela “Mesa”', false],
+      ['o título de outro componente da tela', sheet, 'da folha “Avisos”', false],
+      ['um título que só aparece em classe', [link(panel, 'SessionsPanel')], 'do painel “Painel”', false],
+      ['um título que não existe', sheet, 'da folha “Inventada”', false],
+      ['a parte seguida, no arquivo, por outra que desenha o X', [link(panel, 'Filters')], 'de “Filtros”', false],
+      ['uma parte que importa a folha e não a usa', [link(mobileBar.file, 'Items'), link(actions.file, 'ActionSheetItem'), shared], 'de “Item”', false],
+      ['a linha em edição, com o X em outro componente do mesmo arquivo', [link(panel, 'SessionRow')], 'da linha “Linha”', false],
+      ['só o componente compartilhado, sem a tela', [shared], 'da folha “Folha”', false],
+      ['um X que limpa a busca, com onClose longe dele', [link(panel, 'Search')], 'de “Busca”', false],
+      ['um componente de mesmo nome importado de outro lugar', [link(panel, 'Other'), shared], 'de “Outra”', false],
+      ['uma parte que só cita a folha em comentário', [link(mobileBar.file, 'Items'), link(actions.file, 'ActionSheetSection'), shared], 'de “Seção”', false],
+      ['um elo pulado', [mobileBar, shared], 'da folha “Mais ações”', false],
+      ['um componente que não existe', [link(panel, 'Inventado')], 'do painel “Sessões”', false],
+      ['um arquivo que não existe', [link('src/nada.tsx', 'Nada')], 'do painel “Sessões”', false],
+      ['um arquivo de teste', [link('src/mesa/ActionSheet.test.tsx', 'Fake')], 'de “Falso”', false],
+      ['nenhum caminho', null, 'da folha “Mais ações”', false],
+    ])('confere %s', async (_case, closeIcon, owner, expected) => {
+      const [entry] = await check([item({ controls: ['X'], steps: [`Toque no X ${owner}`], closeIcon })])
       expect(entry).toMatchObject({ closeIcon: expected, unconfirmed: expected ? [] : ['X'] })
+    })
+
+    it.each([
+      ['Toque no X no canto superior direito da folha “Mais ações” para fechar', true],
+      ['Toque no “X” à direita de "Mais ações"', true],
+      ['Toque no ícone de fechar da folha “Mais ações”', true],
+      ['Toque no X no canto superior direito da linha', false],
+      ['Toque no X no canto superior direito', false],
+      ['Toque no X da linha “Mais ações”', false],
+      ['Toque no X da linha, na folha “Mais ações”', false],
+      ['Toque no X da folha “Mais ações”, na linha em edição', false],
+      ['Toque no X da folha “Mais ações” e depois no X da linha', false],
+      ['Toque no X da folha “Mais ações” e no X de “Avisos”', false],
+      ['Toque no X da folha Mais ações', false],
+    ])('o texto diz de qual parte é o X: %s', async (step, expected) => {
+      const [entry] = await check([item({ steps: [step], closeIcon: sheet })])
+      expect(entry!.closeIcon).toBe(expected)
     })
   })
 
@@ -383,6 +409,12 @@ describe('nome recusado ainda citado na correção', () => {
     ['confira o nome sem pressa e depois pressione Escape', false],
   ])('negação e "então": %s', (order, expected) => {
     expect(cited(`Para fechar painel, ${order}; confira se o foco volta ao botão de abertura`, 'Fechar painel', [])).toBe(expected)
+  })
+
+  it('o X de fechar não é alternativa a uma ação que não seja de fechar', () => {
+    const step = (action: string) => `Em vez de pressionar Escape para ${action}, toque no X do painel “Sessões”`
+    expect(cited(step('fechar edição'), 'Fechar edição', [], true)).toBe(false)
+    expect(cited(step('cancelar edição'), 'Cancelar edição', [], true)).toBe(true)
   })
 
   it('o X recusado por falta de prova vale quando a correção a traz', () => {

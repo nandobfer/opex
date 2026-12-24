@@ -258,13 +258,17 @@ describe('conferência e correção', () => {
   })
 
   it.each([
-    ['fica quando a tela citada desenha o ícone', [{ file: 'src/Painel.tsx', component: 'Painel' }], { state: 'done', omitted: 0, items: [{ title: 'Painel' }] }],
-    ['sai quando o X é de outro componente', [{ file: 'src/Painel.tsx', component: 'Linha' }], { state: 'failed', items: [] }],
-    ['sai quando não diz qual tela o desenha', undefined, { state: 'failed', items: [] }],
-  ])('mudança corrigida que manda tocar no X %s', async (_case, closeIcon, expected) => {
-    const steps = ['Em vez de pressionar Escape para fechar painel, toque no X no canto superior direito']
-    mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Painel', ['Fechar painel'])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Painel', []), steps, closeIcon }] })))
-    const source = 'export function Painel() {\n  return <button aria-label="Fechar"><X /></button>\n}\nfunction Linha() {\n  return <form />\n}\n'
+    ['fica quando a parte nomeada desenha o ícone', 'Fechar painel', 'do painel “Sessões”', 'Painel', { state: 'done', omitted: 0, items: [{ title: 'Painel' }] }],
+    ['sai quando fala da linha e a prova é do painel que a contém', 'Cancelar edição', 'no canto superior direito da linha', 'Painel', { state: 'failed', items: [] }],
+    ['sai mesmo se a ação recusada na linha for de fechar', 'Fechar edição', 'no canto superior direito da linha', 'Painel', { state: 'failed', items: [] }],
+    ['sai quando o X do painel não serve à ação', 'Cancelar edição', 'do painel “Sessões”', 'Painel', { state: 'failed', items: [] }],
+    ['sai quando o X é de outro componente', 'Fechar painel', 'do painel “Sessões”', 'Linha', { state: 'failed', items: [] }],
+    ['sai quando não diz qual tela o desenha', 'Fechar painel', 'do painel “Sessões”', null, { state: 'failed', items: [] }],
+  ])('mudança corrigida que manda tocar no X %s', async (_case, rejected, place, component, expected) => {
+    const steps = [`Em vez de pressionar Escape para ${rejected.toLowerCase()}, toque no X ${place}`]
+    const closeIcon = component && [{ file: 'src/Painel.tsx', component }]
+    mocks.runTurn.mockResolvedValueOnce(succeeded(JSON.stringify({ items: [entry('Painel', [rejected])] }))).mockResolvedValueOnce(succeeded(JSON.stringify({ items: [{ ...entry('Painel', []), steps, closeIcon }] })))
+    const source = 'export function Painel() {\n  return <aside><h2>Sessões</h2><button aria-label="Fechar"><X /></button><Linha /></aside>\n}\nfunction Linha() {\n  return <form />\n}\n'
     mocks.host.mockImplementation(async (_client: unknown, _directory: unknown, command: string) => ({ exitCode: 0, output: command.startsWith('git show') ? source : 'DONE\n' }))
     await ensureDeliveryGuide(id)
     expect(await getDeliveryGuide(id)).toMatchObject(expected)
