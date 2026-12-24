@@ -1,13 +1,12 @@
 import { z } from "zod"
+import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
+import { OPEX_PROVIDER_IDS } from "@/features/opex-agent/constants"
 
 /** Contratos da aba "Migração de memórias" (OPE-104): mesmos schemas na tela e nas rotas. */
 
-/** Provedores do curador (os mesmos do Redator: OpenCode e Jev ficam de fora). */
-export const CURATOR_PROVIDERS = ["gemini", "anthropic", "openai", "deepseek"] as const
-export type CuratorProvider = (typeof CURATOR_PROVIDERS)[number]
-
+/** O curador roda no Opex: vale todo provedor de texto por API, inclusive os customizados (OpenCode e JEV ficam de fora). */
 export const curatorRunSchema = z.object({
-    provider: z.enum(CURATOR_PROVIDERS, { error: "Escolha o provedor (OpenCode e Jev não entram)" }),
+    provider: aiProviderIdIn(OPEX_PROVIDER_IDS, { error: "Escolha o provedor (OpenCode e Jev não entram)" }),
     model: z.string().trim().min(1, "Escolha o modelo").max(200),
     variant: z.string().trim().max(50).nullish(),
 })

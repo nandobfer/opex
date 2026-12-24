@@ -20,6 +20,8 @@ export interface IEngramindAiSource {
     dimensions: number | null
     /** Temperatura do Redator aplicada (`null` = padrão do modelo). */
     temperature?: number | null
+    /** Raciocínio do modelo principal do Redator (`null` = padrão do modelo). */
+    variant?: string | null
     /** `version` da integração `ai_*` na última cópia da chave. */
     keyVersion: string | null
     syncedAt: Date | null

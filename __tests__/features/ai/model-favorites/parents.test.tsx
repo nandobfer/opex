@@ -53,7 +53,6 @@ import { ProviderModelCard } from "@nandobfer/integracoes/modules/integrations/i
 import { MentorModelFields } from '@/features/adversarial-agent/components/mentor/MentorModelFields'
 import { MaddoxModelCard } from '@/features/maddox-agent/components/settings/MaddoxModelCard'
 import { OpexModelCard } from '@/features/opex-agent/components/settings/OpexModelCard'
-import { OpexAiModelPicker } from '@/features/engramind/components/shared/OpexAiModelPicker'
 
 afterEach(() => cleanup())
 beforeEach(() => {
@@ -116,11 +115,6 @@ describe('pais dos pickers de modelo repassam o provedor', () => {
     }
     render(<Host />)
     expectScoped('ai-model', 'gemini')
-  })
-
-  it('Redator/curador do Engramind (OpexAiModelPicker): o provedor recebido', () => {
-    render(<OpexAiModelPicker id="redator" providers={PROVIDERS} allowed={['gemini', 'openai'] as never} provider="openai" modelId={null} models={{ data: ['a', 'b'].map((s) => ({ id: `openai-${s}`, name: `openai ${s}`, variants: [], group: null, contextWindow: null, free: false })), isLoading: false, isError: false, error: null } as never} emptyText="vazio" onProviderChange={vi.fn()} onModelPick={vi.fn()} />)
-    expectScoped('redator-model', 'openai')
   })
 
   it('sem provedor escolhido (Opex) o campo fica desabilitado e não há estrela', () => {

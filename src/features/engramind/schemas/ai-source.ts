@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { AI_SDK_REASONING_LEVELS } from "@nandobfer/integracoes/modules/integrations/ia/ai/reasoning-levels"
 import { AI_SOURCE_SECTIONS, EMBEDDING_SOURCE_PROVIDERS, MAX_FALLBACK_MODELS, REDATOR_SOURCE_PROVIDERS } from "../ai-source"
 
 /**
@@ -17,6 +18,7 @@ export const redatorSourceSchema = z
         model: modelId,
         fallbackModels: z.array(modelId).max(MAX_FALLBACK_MODELS, `Até ${MAX_FALLBACK_MODELS} modelos de reserva`).default([]),
         temperature: temperatureSchema,
+        variant: z.enum(AI_SDK_REASONING_LEVELS, { error: "Nível de raciocínio inválido" }).nullable().default(null),
     })
     .strict()
     .superRefine((value, ctx) => {
@@ -62,11 +64,12 @@ export const applyAiSourceToolSchema = z
         section: z.enum(AI_SOURCE_SECTIONS).describe("redator ou embedding"),
         source: z
             .object({
-                provider: z.enum([...new Set([...REDATOR_SOURCE_PROVIDERS, ...EMBEDDING_SOURCE_PROVIDERS])] as [string, ...string[]]).describe("Redator: gemini, anthropic, openai ou deepseek. Embedding: local, gemini, openai ou off"),
+                provider: z.enum([...new Set([...REDATOR_SOURCE_PROVIDERS, ...EMBEDDING_SOURCE_PROVIDERS])] as [string, ...string[]]).describe("Redator: gemini, anthropic, openai, deepseek, opencode-go ou command-code. Embedding: local, gemini, openai ou off"),
                 model: z.string().nullable().optional().describe("Id do modelo (embedding off: sem modelo)"),
                 fallbackModels: z.array(z.string()).optional().describe(`Só no Redator: até ${MAX_FALLBACK_MODELS} modelos de reserva`),
                 dimensions: z.number().int().nullable().optional().describe("Só no embedding remoto: dimensão (vazia = a do modelo)"),
                 temperature: z.number().nullable().optional().describe("Só no Redator: temperatura de 0 a 2; null/ausente = padrão do modelo (obrigatório nos modelos que recusam temperature, como a família 5.5 da Anthropic)"),
+                variant: z.string().nullable().optional().describe("Só no Redator: raciocínio do modelo principal (none, minimal, low, medium, high, xhigh ou max, conforme o modelo); null/ausente = padrão do modelo"),
             })
             .strict(),
     })

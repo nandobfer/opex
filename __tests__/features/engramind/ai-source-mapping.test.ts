@@ -13,9 +13,11 @@ describe('mapeamento do Redator', () => {
     ['anthropic', 'anthropic', null],
     ['openai', 'openai_compatible', OPENAI_API_URL],
     ['deepseek', 'openai_compatible', DEEPSEEK_API_URL],
+    ['opencode-go', 'opencode_go', null],
+    ['command-code', 'command_code', null],
   ] as const)('%s → %s com a URL do provedor', (provider, engramind, url) => {
-    const settings = redatorSettingsOf({ provider, model: 'm1', fallbackModels: ['m2'], temperature: null })
-    expect(settings).toEqual({ 'redator.provider': engramind, 'redator.model': 'm1', 'redator.base_url': url, 'redator.fallback_models': ['m2'], 'redator.temperature': null })
+    const settings = redatorSettingsOf({ provider, model: 'm1', fallbackModels: ['m2'], temperature: null, variant: 'low' })
+    expect(settings).toEqual({ 'redator.provider': engramind, 'redator.model': 'm1', 'redator.base_url': url, 'redator.fallback_models': ['m2'], 'redator.temperature': null, 'redator.reasoning_effort': 'low' })
     expect(redatorProviderOf(settings)).toBe(provider)
   })
 
@@ -36,13 +38,14 @@ describe('mapeamento do embedding', () => {
 
   it('integração do Opex → provedor da chave', () => {
     expect(opexKeyProviderOf('ai_openai')).toBe('openai')
+    expect(opexKeyProviderOf('ai_opencode_go')).toBe('opencode-go')
     expect(opexKeyProviderOf('ai_opencode')).toBeNull()
   })
 })
 
 describe('origem derivada do valor em uso', () => {
   const snapshot: AiSourceSnapshot = { provider: 'openai', model: 'gpt-4o', fallbackModels: [], dimensions: null, syncedAt: '2026-10-31T12:00:00.000Z', syncError: null, appliedAt: '2026-10-31T12:00:00.000Z' }
-  const current = redatorSettingsOf({ provider: 'openai', model: 'gpt-4o', fallbackModels: [], temperature: null })
+  const current = redatorSettingsOf({ provider: 'openai', model: 'gpt-4o', fallbackModels: [], temperature: null, variant: null })
 
   it('bate com o snapshot e a chave não mudou depois → opex', () => {
     expect(deriveOrigin('redator', current, snapshot, '2026-10-31T12:00:01.000Z')).toBe('opex')
@@ -61,6 +64,11 @@ describe('origem derivada do valor em uso', () => {
     expect(deriveOrigin('redator', current, snapshot, null)).toBe('opex')
     const withTemperature: AiSourceSnapshot = { ...snapshot, temperature: 0.3 }
     expect(deriveOrigin('redator', { ...current, 'redator.temperature': 0.3 }, withTemperature, null)).toBe('opex')
+  })
+
+  it('raciocínio mudado por fora → engramind; Engramind sem a chave e snapshot antigo continuam opex', () => {
+    expect(deriveOrigin('redator', { ...current, 'redator.reasoning_effort': 'high' }, snapshot, null)).toBe('engramind')
+    expect(deriveOrigin('redator', { ...current, 'redator.reasoning_effort': undefined }, snapshot, null)).toBe('opex')
   })
 
   it('sem snapshot → none', () => {
@@ -88,6 +96,7 @@ describe('schemas', () => {
     expect(redatorSourceSchema.safeParse({ provider: 'openai', model: 'a', baseUrl: 'https://x' }).success).toBe(false)
     expect(embeddingSourceSchema.safeParse({ provider: 'openai', model: 'a', base_url: 'https://x' }).success).toBe(false)
     expect(redatorSourceSchema.safeParse({ provider: 'opencode', model: 'a' }).success).toBe(false)
+    expect(redatorSourceSchema.safeParse({ provider: 'openai', model: 'a', variant: 'turbo' }).success).toBe(false)
     expect(applyAiSourceSchema.safeParse({ section: 'redator', source: { provider: 'gemini', model: 'g' }, url: 'x' }).success).toBe(false)
   })
 
@@ -106,7 +115,7 @@ describe('entrada da ferramenta do agente', () => {
     expect(applyAiSourceToolSchema.parse({ section: 'embedding', source: { provider: 'local', model: 'bge-m3' } })).toEqual({ section: 'embedding', source: { provider: 'local', model: 'bge-m3', dimensions: null } })
     expect(applyAiSourceToolSchema.safeParse({ section: 'embedding', source: { provider: 'gemini', model: 'g', fallbackModels: ['x'] } }).success).toBe(false)
     expect(applyAiSourceToolSchema.safeParse({ section: 'redator', source: { provider: 'local', model: 'x' } }).success).toBe(false)
-    expect(applyAiSourceToolSchema.parse({ section: 'redator', source: { provider: 'anthropic', model: 'claude-opus', temperature: null } })).toEqual({ section: 'redator', source: { provider: 'anthropic', model: 'claude-opus', fallbackModels: [], temperature: null } })
+    expect(applyAiSourceToolSchema.parse({ section: 'redator', source: { provider: 'anthropic', model: 'claude-opus', temperature: null } })).toEqual({ section: 'redator', source: { provider: 'anthropic', model: 'claude-opus', fallbackModels: [], temperature: null, variant: null } })
     expect(applyAiSourceToolSchema.safeParse({ section: 'embedding', source: { provider: 'local', model: 'bge-m3', temperature: 0.5 } }).success).toBe(false)
   })
 })

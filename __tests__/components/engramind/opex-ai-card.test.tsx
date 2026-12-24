@@ -30,11 +30,11 @@ vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAiM
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   useAiProviderStatuses: () => ({ providers: mocks.providers, isLoading: false }),
-  useAiModelsByModality: (provider: string | null) => ({ data: provider ? [{ id: `${provider}-m1`, name: `${provider}-m1`, variants: [], group: null, contextWindow: null, free: false }] : undefined, isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: provider ? [{ id: `${provider}-m1`, name: `${provider}-m1`, variants: [], group: null, contextWindow: null, free: false }] : undefined, isLoading: false, isError: false, error: null }),
+  useAiModelsByModality: (provider: string | null) => ({ data: provider ? [{ id: `${provider}-m1`, name: `${provider}-m1`, variants: provider === 'opencode-go' ? ['low', 'high'] : [], group: null, contextWindow: null, free: false }] : undefined, isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: provider ? [{ id: `${provider}-m1`, name: `${provider}-m1`, variants: provider === 'opencode-go' ? ['low', 'high'] : [], group: null, contextWindow: null, free: false }] : undefined, isLoading: false, isError: false, error: null }),
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   useAiProviderStatuses: () => ({ providers: mocks.providers, isLoading: false }),
-  useAiModelsByModality: (provider: string | null) => ({ data: provider ? [{ id: `${provider}-m1`, name: `${provider}-m1`, variants: [], group: null, contextWindow: null, free: false }] : undefined, isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: provider ? [{ id: `${provider}-m1`, name: `${provider}-m1`, variants: [], group: null, contextWindow: null, free: false }] : undefined, isLoading: false, isError: false, error: null }),
+  useAiModelsByModality: (provider: string | null) => ({ data: provider ? [{ id: `${provider}-m1`, name: `${provider}-m1`, variants: provider === 'opencode-go' ? ['low', 'high'] : [], group: null, contextWindow: null, free: false }] : undefined, isLoading: false, isError: false, error: null }), useAiModels: (provider: string | null) => ({ data: provider ? [{ id: `${provider}-m1`, name: `${provider}-m1`, variants: provider === 'opencode-go' ? ['low', 'high'] : [], group: null, contextWindow: null, free: false }] : undefined, isLoading: false, isError: false, error: null }),
 }))(importOriginal)) as Record<string, unknown>) }))
 vi.mock('@/features/engramind/hooks/useOpexAiSource', () => ({
   useOpexAiSource: () => ({ data: mocks.data, isLoading: false, error: null, refetch: vi.fn() }),
@@ -72,7 +72,8 @@ const section = (over: Section): Section => ({
   fallbackModels: [],
   dimensions: null,
   temperature: null,
-  current: { provider: null, model: null, temperature: null },
+  variant: null,
+  current: { provider: null, model: null, temperature: null, variant: null },
   currentOpexProvider: null,
   keyConfigured: true,
   keyUpdatedAt: null,
@@ -90,7 +91,7 @@ async function clickWhenEnabled(button: HTMLElement) {
 }
 
 beforeEach(() => {
-  mocks.providers = [status('opencode', 'OpenCode', true), status('gemini', 'Gemini', true), status('anthropic', 'Anthropic', false), status('openai', 'OpenAI', true), status('deepseek', 'DeepSeek', true)]
+  mocks.providers = [status('opencode', 'OpenCode', true), status('gemini', 'Gemini', true), status('anthropic', 'Anthropic', false), status('openai', 'OpenAI', true), status('deepseek', 'DeepSeek', true), status('opencode-go', 'OpenCode Go', true), status('command-code', 'Command Code', true), status('jev', 'JEV', true)]
   mocks.data = {
     redator: section({ section: 'redator', provider: 'openai', model: 'openai-m1', fallbackModels: ['gpt-4o-mini'], current: { provider: 'openai_compatible', model: 'openai-m1' }, currentOpexProvider: 'openai' }),
     embedding: section({ section: 'embedding', origin: 'none', provider: null, current: { provider: 'local', model: 'multilingual-e5-small' }, currentOpexProvider: 'local' }),
@@ -119,7 +120,7 @@ describe('OpexAiCard', () => {
   it('Redator só com os provedores do Opex (sem OpenCode), desconectado desabilitado; embedding com Local e Desligado', () => {
     render(<OpexAiCard />)
     const redator = screen.getByTestId('redator-source')
-    expect(radios(redator).map((radio) => radio.textContent)).toEqual(['Gemini', 'Anthropic', 'OpenAI', 'DeepSeek'])
+    expect(radios(redator).map((radio) => radio.textContent)).toEqual(['Gemini', 'Anthropic', 'OpenAI', 'DeepSeek', 'OpenCode Go', 'Command Code'])
     expect(radios(redator).find((radio) => radio.textContent === 'Anthropic')!.hasAttribute('disabled')).toBe(true)
     const embedding = screen.getByTestId('embedding-source')
     expect(radios(embedding).map((radio) => radio.textContent)).toEqual(['Local', 'Gemini', 'OpenAI', 'Desligado'])
@@ -140,12 +141,12 @@ describe('OpexAiCard', () => {
     expect(screen.getByTestId('source-status-redator').textContent).toContain('Configurado no Engramind · anthropic · claude-x')
   })
 
-  it('reservas aparecem como chips e Aplicar envia provedor, modelo e reservas, sem chave nem URL', async () => {
+  it('reservas aparecem na lista e Aplicar envia provedor, modelo e reservas, sem chave nem URL', async () => {
     render(<OpexAiCard />)
     expect(within(screen.getByTestId('redator-source')).getByText('gpt-4o-mini')).toBeTruthy()
     await clickWhenEnabled(screen.getByRole('button', { name: /Aplicar no Redator/ }))
     await waitFor(() => expect(mocks.applied).toHaveLength(1))
-    expect(mocks.applied[0]).toEqual({ section: 'redator', source: { provider: 'openai', model: 'openai-m1', fallbackModels: ['gpt-4o-mini'], temperature: null } })
+    expect(mocks.applied[0]).toEqual({ section: 'redator', source: { provider: 'openai', model: 'openai-m1', fallbackModels: ['gpt-4o-mini'], temperature: null, variant: null } })
   })
 
   it('temperatura: vazia envia null, 0,7 envia 0.7 e fora de 0 a 2 mostra o erro e bloqueia', async () => {
@@ -192,6 +193,15 @@ describe('OpexAiCard', () => {
     fireEvent.click(radios(redator).find((radio) => radio.textContent === 'Gemini')!)
     await waitFor(() => expect(within(redator).queryByText('gpt-4o-mini')).toBeNull())
     expect(within(redator).getAllByText('Escolha o modelo').length).toBeGreaterThan(0)
+  })
+
+  it('OpenCode Go: o raciocínio aplicado aparece no seletor e vai no Aplicar', async () => {
+    mocks.data = { ...mocks.data!, redator: section({ section: 'redator', provider: 'opencode-go', model: 'opencode-go-m1', variant: 'low', currentOpexProvider: 'opencode-go' }) }
+    render(<OpexAiCard />)
+    expect(document.getElementById('redator-source-variant')).toBeTruthy()
+    expect(screen.getByTestId('source-status-redator').textContent).toContain('raciocínio low')
+    await clickWhenEnabled(screen.getByRole('button', { name: /Aplicar no Redator/ }))
+    await waitFor(() => expect(mocks.applied[0]).toEqual({ section: 'redator', source: { provider: 'opencode-go', model: 'opencode-go-m1', variant: 'low', fallbackModels: [], temperature: null } }))
   })
 
   it('Testar com esta chave manda a proposta da seção', async () => {

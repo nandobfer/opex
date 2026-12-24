@@ -4,13 +4,14 @@ import type { IntegrationId } from "@/features/integrations/registry/definitions
 /**
  * "IA do Opex" no Engramind (módulo PURO): mapeamento entre o provedor escolhido no Opex e as chaves
  * do Engramind. Escolher o provedor já define a URL (nunca há campo de URL): Gemini e Anthropic usam a
- * URL oficial (`base_url` vazio); OpenAI e DeepSeek vão como `openai_compatible` com a URL oficial.
+ * URL oficial (`base_url` vazio); OpenAI e DeepSeek vão como `openai_compatible` com a URL oficial; OpenCode Go e Command
+ * Code são provedores próprios do Engramind (0.15.0), que escolhe a API de cada modelo.
  */
 
 export const AI_SOURCE_SECTIONS = ["redator", "embedding"] as const
 export type AiSourceSection = (typeof AI_SOURCE_SECTIONS)[number]
 
-export const REDATOR_SOURCE_PROVIDERS = ["gemini", "anthropic", "openai", "deepseek"] as const
+export const REDATOR_SOURCE_PROVIDERS = ["gemini", "anthropic", "openai", "deepseek", "opencode-go", "command-code"] as const
 export type RedatorSourceProvider = (typeof REDATOR_SOURCE_PROVIDERS)[number]
 
 /** Provedores do Opex que geram embeddings. */
@@ -30,8 +31,10 @@ export const OPEX_KEY_INTEGRATION: Record<OpexKeyProvider, IntegrationId> = {
     anthropic: "ai_anthropic",
     openai: "ai_openai",
     deepseek: "ai_deepseek",
+    "opencode-go": "ai_opencode_go",
+    "command-code": "ai_command_code",
 }
-export const OPEX_KEY_PROVIDER_NAMES: Record<OpexKeyProvider, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI", deepseek: "DeepSeek" }
+export const OPEX_KEY_PROVIDER_NAMES: Record<OpexKeyProvider, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI", deepseek: "DeepSeek", "opencode-go": "OpenCode Go", "command-code": "Command Code" }
 
 export function opexKeyProviderOf(integrationId: string): OpexKeyProvider | null {
     return (Object.entries(OPEX_KEY_INTEGRATION).find(([, id]) => id === integrationId)?.[0] as OpexKeyProvider | undefined) ?? null
@@ -42,7 +45,7 @@ export const SECTION_SECRET_KEY = { redator: "redator.api_key", embedding: "embe
 
 /** Chaves do Engramind controladas pela seção (somente leitura na aba Configurações). */
 export const SECTION_SETTING_KEYS = {
-    redator: ["redator.provider", "redator.model", "redator.base_url", "redator.fallback_models", "redator.temperature"],
+    redator: ["redator.provider", "redator.model", "redator.base_url", "redator.fallback_models", "redator.temperature", "redator.reasoning_effort"],
     embedding: ["embedding.provider", "embedding.model", "embedding.base_url", "embedding.dimensions"],
 } as const satisfies Record<AiSourceSection, readonly string[]>
 
@@ -56,6 +59,8 @@ export interface RedatorSource {
     fallbackModels: string[]
     /** Temperatura (0 a 2); `null` omite o campo no corpo e usa o padrão do modelo (Engramind 0.10.0). */
     temperature: number | null
+    /** Raciocínio do modelo principal; `null` omite o campo (Engramind 0.15.0). As reservas usam o padrão delas. */
+    variant: string | null
 }
 
 export interface EmbeddingSource {
@@ -69,6 +74,8 @@ const REDATOR_ENGRAMIND: Record<RedatorSourceProvider, { provider: string; baseU
     anthropic: { provider: "anthropic", baseUrl: null },
     openai: { provider: "openai_compatible", baseUrl: OPENAI_API_URL },
     deepseek: { provider: "openai_compatible", baseUrl: DEEPSEEK_API_URL },
+    "opencode-go": { provider: "opencode_go", baseUrl: null },
+    "command-code": { provider: "command_code", baseUrl: null },
 }
 
 const EMBEDDING_ENGRAMIND: Record<EmbeddingSourceProvider, { provider: string; baseUrl: string | null }> = {
@@ -84,7 +91,7 @@ export const usesOpexKey = (provider: string): provider is OpexKeyProvider => (R
 /** Mapa de configurações do Redator gravado no Engramind (com a URL implícita). */
 export function redatorSettingsOf(source: RedatorSource): Record<string, unknown> {
     const target = REDATOR_ENGRAMIND[source.provider]
-    return { "redator.provider": target.provider, "redator.model": source.model, "redator.base_url": target.baseUrl, "redator.fallback_models": source.fallbackModels, "redator.temperature": source.temperature ?? null }
+    return { "redator.provider": target.provider, "redator.model": source.model, "redator.base_url": target.baseUrl, "redator.fallback_models": source.fallbackModels, "redator.temperature": source.temperature ?? null, "redator.reasoning_effort": source.variant ?? null }
 }
 
 /** Mapa de configurações do embedding. Desligado não mexe no modelo (o Engramind exige um). */
@@ -120,6 +127,7 @@ export interface AiSourceSnapshot {
     fallbackModels?: string[]
     dimensions?: number | null
     temperature?: number | null
+    variant?: string | null
     syncedAt: string | null
     syncError: string | null
     appliedAt: string
@@ -139,7 +147,7 @@ const norm = (value: unknown) => JSON.stringify(value ?? null)
 export function deriveOrigin(section: AiSourceSection, current: Record<string, unknown>, snapshot: AiSourceSnapshot | null, secretUpdatedAt: string | null): AiSourceOrigin {
     if (!snapshot) return "none"
     const expected = section === "redator"
-        ? redatorSettingsOf({ provider: snapshot.provider as RedatorSourceProvider, model: snapshot.model ?? "", fallbackModels: snapshot.fallbackModels ?? [], temperature: snapshot.temperature ?? null })
+        ? redatorSettingsOf({ provider: snapshot.provider as RedatorSourceProvider, model: snapshot.model ?? "", fallbackModels: snapshot.fallbackModels ?? [], temperature: snapshot.temperature ?? null, variant: snapshot.variant ?? null })
         : embeddingSettingsOf({ provider: snapshot.provider as EmbeddingSourceProvider, model: snapshot.model, dimensions: snapshot.dimensions ?? null })
     for (const [key, value] of Object.entries(expected)) {
         if (key.endsWith(".base_url")) {
@@ -159,7 +167,7 @@ export function deriveOrigin(section: AiSourceSection, current: Record<string, u
 }
 
 /** Resumo legível da configuração atual (quando a origem é o Engramind). */
-export function describeCurrent(section: AiSourceSection, current: Record<string, unknown>): { provider: string | null; model: string | null; temperature: number | null } {
+export function describeCurrent(section: AiSourceSection, current: Record<string, unknown>): { provider: string | null; model: string | null; temperature: number | null; variant: string | null } {
     const temperature = section === "redator" && typeof current["redator.temperature"] === "number" ? current["redator.temperature"] : null
-    return { provider: asText(current[`${section}.provider`]), model: asText(current[`${section}.model`]), temperature }
+    return { provider: asText(current[`${section}.provider`]), model: asText(current[`${section}.model`]), temperature, variant: section === "redator" ? asText(current["redator.reasoning_effort"]) : null }
 }

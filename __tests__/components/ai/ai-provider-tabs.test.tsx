@@ -39,7 +39,6 @@ describe('AiProviderTabs', () => {
   it('as telas de IA, do Agente Opex, do Agente Mentor e do Engramind usam o componente, sem OptionTabs próprio', () => {
     const files = [
       'src/features/opex-agent/components/settings/OpexModelCard.tsx',
-      'src/features/engramind/components/shared/OpexAiModelPicker.tsx',
       'src/features/engramind/components/integration/providers/opex-ai/EmbeddingSourceSection.tsx',
     ]
     for (const file of files) {
@@ -47,10 +46,12 @@ describe('AiProviderTabs', () => {
       expect(source, file).toMatch(/<AiProviderTabs/)
       expect(source, file).not.toMatch(/from "@\/components\/ui\/option-tabs"/)
     }
-    // O Redator usa o seletor compartilhado (OPE-104), que é o dono do AiProviderTabs nessa tela.
-    const redator = readFileSync(join(process.cwd(), 'src/features/engramind/components/integration/providers/opex-ai/RedatorSourceSection.tsx'), 'utf8')
-    expect(redator).toMatch(/<OpexAiModelPicker/)
-    expect(redator).not.toMatch(/<AiProviderTabs/)
+    // O Redator e o curador do Engramind usam o ProviderModelCard da central, sem seletor próprio.
+    for (const file of ['providers/opex-ai/RedatorSourceSection.tsx', 'migration/CuratorStep.tsx']) {
+      const source = readFileSync(join(process.cwd(), 'src/features/engramind/components/integration', file), 'utf8')
+      expect(source, file).toMatch(/<ProviderModelCard/)
+      expect(source, file).not.toMatch(/<AiProviderTabs/)
+    }
     // O Mentor usa o ProviderModelCard da central (OPE-269), que monta o AiProviderTabs e lista os modelos de decisão.
     const mentor = readFileSync(join(process.cwd(), 'src/features/adversarial-agent/components/mentor/MentorModelFields.tsx'), 'utf8')
     expect(mentor).toMatch(/<ProviderModelCard/)

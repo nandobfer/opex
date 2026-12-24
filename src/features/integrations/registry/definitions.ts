@@ -25,11 +25,11 @@ configureIa({
     userAgent: { name: "Opex", url: "https://github.com/nandobfer/opex" },
     originLabels: OPEX_CONSUMPTION_ORIGIN_LABELS,
     // Engramind (Redator/embedding) aceita uma só chave: recebe a principal destes provedores.
-    keyRingNotes: Object.fromEntries(["gemini", "anthropic", "openai", "deepseek"].map((provider) => [provider, "O Engramind aceita uma só chave: ele recebe a chave principal."])),
+    keyRingNotes: Object.fromEntries(["gemini", "anthropic", "openai", "deepseek", "opencode-go", "command-code"].map((provider) => [provider, "O Engramind aceita uma só chave: ele recebe a chave principal."])),
 })
 
 /** Provedores que alimentam o Engramind (Redator/embedding): ele aceita uma chave só e recebe a principal. */
-export const AI_API_KEY_ENGRAMIND_PROVIDERS = ["gemini", "anthropic", "openai", "deepseek"] as const
+export const AI_API_KEY_ENGRAMIND_PROVIDERS = ["gemini", "anthropic", "openai", "deepseek", "opencode-go", "command-code"] as const
 
 const github = githubIntegration({ description: "Issues de repositórios vinculados viram tarefas dO Opex" })
 
