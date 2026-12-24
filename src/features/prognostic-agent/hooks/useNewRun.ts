@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -37,6 +37,8 @@ export function useNewRun(initialEpicId: string) {
     // As instruções não mudam a conferência do motor: fora da chave, digitar não refaz a consulta.
     const check = useEngineCheck(settings && step === NEW_RUN_STEPS.length - 1 ? { ...settings, instructions: "" } : null)
     const start = useStartRun()
+    /** O estado da mutação só chega na renderização seguinte: segura o segundo clique antes dela. */
+    const sending = useRef(false)
 
     const scopeReason = !epicId ? "Escolha o épico" : !preview ? "Aguarde os dados do épico" : (preview.blocked ?? (selection.ids.length === 0 ? "Escolha ao menos uma entrega" : null))
     const periodReason = !range ? "Escolha o início e o fim do período" : query.isError ? "O período escolhido não pode ser usado" : null
@@ -49,12 +51,14 @@ export function useNewRun(initialEpicId: string) {
     // `replace`: o Voltar do navegador não reabre este diálogo.
     const openRun = (id: string) => router.replace(prognosticRunPath(id))
     const submit = () => {
-        if (blockedReason || !range || start.isPending) return
+        if (blockedReason || !range || sending.current) return
+        sending.current = true
         start.mutate(
             { key: clickKey, epicId, taskIds: selection.whole ? [] : selection.ids, ...range, ...(custom && settings ? { settings } : {}) },
             {
                 onSuccess: ({ id }) => openRun(id),
                 onError: (error) => {
+                    sending.current = false
                     const running = conflictingRunId(error)
                     if (running) openRun(running)
                 },

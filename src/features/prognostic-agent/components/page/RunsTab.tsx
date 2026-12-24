@@ -2,17 +2,18 @@
 
 import { useMemo } from "react"
 import { AnimatePresence, motion } from "framer-motion"
-import { CircleDot, Cpu, Stethoscope } from "lucide-react"
+import { CircleDot, Cpu, Flag, Stethoscope } from "lucide-react"
 import { CadastroMultiSelect } from "@/components/list/CadastroMultiSelect"
+import { CadastroSearchPicker } from "@/components/list/CadastroSearchPicker"
 import { FilterGroup } from "@/components/list/FilterGroup"
 import { InfiniteListView } from "@/components/list/InfiniteListView"
 import { ListFilters } from "@/components/list/ListFilters"
 import { fadeUp } from "@/components/motion/presets"
 import { PresetDateRangeFilter } from "@/components/ui/preset-date-range-filter"
+import { useEpicGallery } from "@/features/epics/hooks/useEpicGraph"
 import { useUrlFilters } from "@/hooks/useUrlFilters"
 import { DEFAULT_RUN_FILTERS, ENGINE_OPTIONS, hasRunFilters, RUN_FILTER_SCHEMA, RUN_STATUS_OPTIONS, toRunListParams, type RunFilters } from "../../filters"
 import { useRunPages } from "../../hooks/usePrognostic"
-import { EpicPicker } from "../EpicPicker"
 import { HealthCard } from "../HealthList"
 import { RunList } from "./RunList"
 
@@ -21,6 +22,8 @@ export function RunsTab({ onNew }: { onNew: (epicId: string) => void }) {
     const [filters, setFilters, resetFilters] = useUrlFilters(DEFAULT_RUN_FILTERS, RUN_FILTER_SCHEMA)
     const params = useMemo(() => toRunListParams(filters), [filters])
     const query = useRunPages(params)
+    const gallery = useEpicGallery()
+    const epics = useMemo(() => (gallery.data?.items ?? []).map(({ id, code, title }) => ({ value: id, label: `${code} · ${title}` })), [gallery.data])
     const pages = query.data?.pages ?? []
     const items = pages.flatMap((page) => page.items)
     const total = pages[0]?.total ?? 0
@@ -43,7 +46,8 @@ export function RunsTab({ onNew }: { onNew: (epicId: string) => void }) {
                 }
             >
                 <FilterGroup label="Épico" className="min-w-[200px] flex-1">
-                    <EpicPicker id="prognostic-filter-epic" value={filters.epico} onChange={(epico) => change({ epico })} />
+                    {/* Um épico por vez: a situação das entregas abaixo é a dele. */}
+                    <CadastroSearchPicker aria-label="Épico" icon={Flag} options={epics} selected={filters.epico ? [filters.epico] : []} onSelect={(values) => change({ epico: values.at(-1) ?? "" })} />
                 </FilterGroup>
                 <FilterGroup label="Situação" className="min-w-[160px] flex-1">
                     <CadastroMultiSelect icon={CircleDot} searchable aria-label="Situação" placeholder="Todas" options={RUN_STATUS_OPTIONS} selected={filters.estados} onSelect={(values) => change({ estados: values as RunFilters["estados"] })} />

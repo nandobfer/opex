@@ -20,6 +20,7 @@ const EXPECTED: Record<string, string[]> = {
   adversario: ['adversarial-agent'],
   revisor: ['pr-review'],
   mentor: ['adversarial-mentor-decision', 'adversarial-mentor-router', 'adversarial-mentor-digest', 'adversarial-mentor-writer', 'adversarial-mentor-reorg-router', 'adversarial-mentor-reorg-writer'],
+  prognostico: ['prognostic-agent'],
   rotineiros: ['routine-agent', 'routine-agent-chat', 'routine-agent-chat-title', 'routine-agent-provisioning'],
   secretario: ['secretary-agent', 'secretary-decision', 'secretary-analysis'],
 }
