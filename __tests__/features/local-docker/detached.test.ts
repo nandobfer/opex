@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { detachedCancelCommand, detachedPollCommand, detachedStartCommand, parseDetachedPoll } from '@/features/local-docker/detached-commands'
+import { detachedCancelCommand, detachedPollCommand, detachedReleaseCommand, detachedStartCommand, parseDetachedPoll } from '@/features/local-docker/detached-commands'
 import { runDetached } from '@/features/local-docker/server/detached'
 import { HostShellLostError, type HostRunner } from '@/features/local-docker/server/shell'
 
@@ -147,6 +147,24 @@ describe('runDetached', () => {
     expect(cancelled).toBe(true)
   })
 
+  it.each([
+    ['sem confirmação do host, fecha o job mesmo sem ele ter começado', { exitCode: null, output: '' }, true],
+    ['já confirmado, só encerra o processo', { exitCode: 0, output: 'started' }, false],
+  ] as const)('cancelamento de um job %s', async (_name, started, closeUnstarted) => {
+    const controller = new AbortController()
+    const calls: string[] = []
+    const run: HostRunner = async (command) => {
+      calls.push(command)
+      if (command.includes('base64 -d >')) {
+        controller.abort()
+        return started
+      }
+      return { exitCode: 0, output: command.startsWith('d=') ? pollOutput(143, 0, '') : '' }
+    }
+    await runDetached(run, 'sleep 600', { id: 'job-18', timeoutMs: 60_000, pollMs: 1, signal: controller.signal, keep: true })
+    expect(calls[1]).toBe(detachedCancelCommand('job-18', { closeUnstarted }))
+  })
+
   it('confirma o job assim que o host responde ao início; sem confirmação, o fim é desconhecido', async () => {
     const host = fakeHost({ output: Buffer.from('ok\n'), exitAfterPolls: 2 })
     const onFollowing = vi.fn()
@@ -167,6 +185,14 @@ describe('runDetached', () => {
   it('não iniciou: devolve a falha do início sem consultar', async () => {
     const run: HostRunner = vi.fn(async () => ({ exitCode: 1, output: 'mkdir: permissão negada' }))
     expect(await runDetached(run, 'true', { id: 'job-6', timeoutMs: 60_000, pollMs: 1 })).toEqual({ exitCode: 1, output: 'mkdir: permissão negada' })
+  })
+
+  it.each([
+    ['uma chamada anterior pode ter chegado', { maybeStarted: true }, {}],
+    ['o canal se perdeu e esta é a repetição', {}, { resent: true }],
+  ])('recusa do início quando %s: o fim fica desconhecido', async (_name, options, answer) => {
+    const run: HostRunner = async () => ({ exitCode: 1, output: 'lock: permissão negada', ...answer })
+    expect(await runDetached(run, 'true', { id: 'job-17', timeoutMs: 60_000, pollMs: 1, ...options })).toEqual({ exitCode: 1, output: 'lock: permissão negada', outcomeUnknown: true })
   })
 
   it('acompanhamento de um job já iniciado: nunca inicia o comando e mantém a pasta até quem chamou gravar o resultado', async () => {
@@ -210,6 +236,7 @@ describe('início idempotente num shell de verdade', () => {
   const exec = promisify(execFile)
   let home = ''
   const job = () => join(home, '.cache/opex/jobs/job-1')
+  const sh = (command: string) => exec('bash', ['-c', command], { env: { ...process.env, HOME: home } })
   const start = () => exec('bash', ['-c', detachedStartCommand('job-1', `echo rodou >> "${home}/runs"`, 30)], { env: { ...process.env, HOME: home } })
   const runs = () => (existsSync(join(home, 'runs')) ? readFileSync(join(home, 'runs'), 'utf8').trim().split('\n').length : 0)
   const finished = () => vi.waitFor(() => expect(existsSync(join(job(), 'exit'))).toBe(true), { timeout: 4_000 })
@@ -241,6 +268,25 @@ describe('início idempotente num shell de verdade', () => {
     await start()
     await finished()
     expect(runs()).toBe(1)
+  })
+
+  it('envio atrasado depois do fim e da limpeza não roda o comando de novo nem recria a pasta', async () => {
+    await start()
+    await finished()
+    await sh(detachedReleaseCommand('job-1'))
+    expect(existsSync(job())).toBe(false)
+    expect((await start()).stdout.trim()).toBe('started')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(runs()).toBe(1)
+    expect(existsSync(job())).toBe(false)
+  })
+
+  it('cancelamento de um job sem confirmação do host: o envio que chega depois dele não roda', async () => {
+    await sh(detachedCancelCommand('job-1', { closeUnstarted: true }))
+    expect(parseDetachedPoll((await sh(detachedPollCommand('job-1', 0))).stdout).exitCode).toBe(143)
+    expect((await start()).stdout.trim()).toBe('started')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(runs()).toBe(0)
   })
 
   it('job cancelado antes de começar não é iniciado por um envio atrasado', async () => {

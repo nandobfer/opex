@@ -20,8 +20,10 @@ export interface DetachedOptions {
     pollMs?: number
     /** Só acompanha o job `id`, que já foi iniciado: nunca inicia o comando. Sem a pasta dele no host, o fim é desconhecido. */
     follow?: boolean
-    /** Chamado logo antes da primeira chamada que pode iniciar o comando; se falhar (ou abortar o `signal`), nada é iniciado. */
+    /** Chamado antes de cada chamada que pode iniciar o comando (inclusive a repetição, com o canal pronto); se falhar (ou abortar o `signal`), ela não sai. */
     beforeStart?: () => Promise<void>
+    /** Um envio anterior deste `id` pode ter chegado ao host: uma recusa deste início não prova que o comando não roda. */
+    maybeStarted?: boolean
     /** O host confirmou o job: respondeu que o início ocorreu ou, no `follow`, respondeu à primeira consulta. */
     onFollowing?: () => void
     /** Mantém a pasta do job no fim: quem chamou a apaga (`detachedCleanupCommand`) depois de gravar o resultado. */
@@ -53,22 +55,25 @@ export async function runDetached(run: HostRunner, command: string, options: Det
         if (!confirmed) options.onFollowing?.()
         confirmed = true
     }
-    /** O início pode ter chegado ao host nesta chamada. */
-    let sent = false
-    if (!options.follow) {
+    /** O início pode ter chegado ao host. */
+    let sent = options.maybeStarted === true
+    const canSend = async () => {
         await options.beforeStart?.()
+        return !aborted()
+    }
+    if (!options.follow) {
         // Cancelado antes do envio: nada é iniciado. O laço abaixo ainda cancela um job do mesmo id que outra chamada tenha iniciado.
-        if (!aborted()) {
-            const started = await run(detachedStartCommand(id, command, options.timeoutMs / 1000), 30_000, { redactedAs: `[job ${id}] ${options.redactedAs ?? command}`, retryOnLost: true, skipIfAborted: options.signal }).catch((error: unknown): HostResult => {
+        if (await canSend()) {
+            const started = await run(detachedStartCommand(id, command, options.timeoutMs / 1000), 30_000, { redactedAs: `[job ${id}] ${options.redactedAs ?? command}`, retryOnLost: true, canSend }).catch((error: unknown): HostResult => {
                 if (!aborted()) throw error
                 return { exitCode: null, output: "" }
             })
-            sent = !started.notSent
+            sent ||= !started.notSent
             if (started.exitCode === 0 && started.output.includes("started")) confirm()
-            else if (sent) {
-                // Recusa do host (código de saída) = não iniciou; sem código (o canal venceu sem resposta) ou sem a confirmação com
+            else if (!started.notSent) {
+                // Recusa do host (código de saída) = não iniciou, salvo se um envio anterior pode ter chegado; sem código (o canal venceu sem resposta) ou sem a confirmação com
                 // código 0, o job pode ter iniciado: o fim fica desconhecido (cancelado, o laço abaixo o encerra no host).
-                const unknown = started.exitCode === null || started.exitCode === 0
+                const unknown = started.exitCode === null || started.exitCode === 0 || started.resent === true || options.maybeStarted === true
                 if (!unknown || !aborted()) return { exitCode: started.exitCode ?? 1, output: started.output || "Não foi possível iniciar o comando em segundo plano no host", ...(unknown ? { outcomeUnknown: true } : {}) }
             }
         }
@@ -83,7 +88,7 @@ export async function runDetached(run: HostRunner, command: string, options: Det
     const cancel = async () => {
         if (cancelledAt !== null) return
         cancelledAt = Date.now()
-        await run(detachedCancelCommand(id), 30_000, { quiet: true, retryOnLost: true }).catch(() => undefined)
+        await run(detachedCancelCommand(id, { closeUnstarted: !options.follow && !confirmed }), 30_000, { quiet: true, retryOnLost: true }).catch(() => undefined)
     }
     const emit = (text: string) => {
         if (!text) return

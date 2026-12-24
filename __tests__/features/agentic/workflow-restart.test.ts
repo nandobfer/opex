@@ -664,7 +664,7 @@ describe('build da prévia', () => {
   describe('job reservado, sem confirmação do host', () => {
     const reserved = { method: 'local', port: 4010, docker: null, job: 'build-abc', jobConfirmed: false }
     /** Host com os jobs em pasta própria; `loseStarts`: o início chega, mas a resposta se perde (canal sem código de saída). */
-    const fakeHost = (options: { loseStarts?: number; jobs?: Record<string, number | null> } = {}) => {
+    const fakeHost = (options: { loseStarts?: number; refuseAfter?: number; jobs?: Record<string, number | null> } = {}) => {
       const jobs = new Map<string, number | null>(Object.entries(options.jobs ?? {}))
       const host = { jobs, starts: [] as string[], runs: [] as string[], cancels: [] as string[], cleanups: [] as string[], lose: options.loseStarts ?? 0 }
       const short: HostRunner = async (command) => {
@@ -673,9 +673,10 @@ describe('build da prévia', () => {
         if (command.startsWith('rm -rf')) host.cleanups.push(id)
         else if (command.includes('kill -TERM')) {
           host.cancels.push(id)
-          if (jobs.has(id)) jobs.set(id, jobs.get(id) ?? 143)
+          if (jobs.has(id) || command.startsWith('mkdir')) jobs.set(id, jobs.get(id) ?? 143)
         } else {
           host.starts.push(id)
+          if (host.starts.length > (options.refuseAfter ?? Infinity)) return { exitCode: 1, output: 'lock: permissão negada' }
           if (!jobs.has(id)) {
             jobs.set(id, null)
             host.runs.push(id)
@@ -749,6 +750,20 @@ describe('build da prévia', () => {
       expect(row(id)).toMatchObject({ runState: 'running', restart: null, previewBuild: { job: 'build-abc', jobConfirmed: true } })
       expect(new Set(host.starts)).toEqual(new Set(['build-abc']))
       expect(host.runs).toEqual(['build-abc'])
+      expect(mocks.runTurn).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['na mesma tentativa', { loseStarts: 1, refuseAfter: 1 }],
+      ['do envio de antes da queda', { refuseAfter: 0 }],
+    ])('recusa do reenvio com o início incerto %s: mantém o job e não chama o agente', async (_name, options) => {
+      const host = fakeHost(options)
+      const id = await workbench({ stage: 'building', previewBuild: reserved })
+      await boot()
+      await vi.advanceTimersByTimeAsync(4_500)
+      expect(host.starts).toHaveLength(3)
+      expect(row(id)).toMatchObject({ stage: 'building', runState: 'interrupted', restart: { status: 'pending' }, previewBuild: reserved })
+      expect(host.cleanups).toEqual([])
       expect(mocks.runTurn).not.toHaveBeenCalled()
     })
 

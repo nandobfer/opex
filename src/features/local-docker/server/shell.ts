@@ -21,8 +21,10 @@ export interface HostResult {
      * job venceu ou a pasta dele sumiu. O processo pode seguir no host; quem segura uma reserva por ele não a solta.
      */
     outcomeUnknown?: boolean
-    /** `skipIfAborted` já estava cancelado quando o canal ficou pronto: o comando não foi enviado. */
+    /** `canSend` recusou o envio com o canal pronto: o comando não foi enviado. */
     notSent?: boolean
+    /** Resposta da repetição de um comando com `canSend`: a primeira chamada se perdeu e pode ter rodado no host. */
+    resent?: boolean
 }
 
 export interface HostRunOptions {
@@ -48,6 +50,8 @@ export interface HostRunOptions {
     follow?: boolean
     /** Chamado logo antes de o início do job desacoplado ser enviado ao host (ver `detached.ts`). */
     beforeStart?: () => Promise<void>
+    /** Um envio anterior do job `jobId` pode ter chegado ao host (ver `detached.ts`). */
+    maybeStarted?: boolean
     /** O host confirmou o job desacoplado (ver `detached.ts`). */
     onFollowing?: () => void
     /** Mantém no host a pasta do job desacoplado: quem chamou a apaga depois de gravar o resultado. */
@@ -57,8 +61,8 @@ export interface HostRunOptions {
     /** Não escreve no debug da integração (consultas repetitivas do executor desacoplado). */
     quiet?: boolean
     signal?: AbortSignal
-    /** Conferido com o canal pronto, logo antes do envio: cancelado, o comando não é enviado (`notSent`). Depois do envio não age. */
-    skipIfAborted?: AbortSignal
+    /** Conferido com o canal pronto, logo antes de cada envio (inclusive a repetição do `retryOnLost`): `false` = não envia (`notSent`). */
+    canSend?: () => Promise<boolean>
     /**
      * Variáveis secretas (OPE-242: o token do GitHub no modo Clonar): o executor SSH as entrega pela entrada padrão, antes
      * do script, direto para variáveis exportadas: nunca no texto do comando, no arquivo temporário, no debug nem no log.
@@ -146,9 +150,9 @@ export const runOnHost: HostRunner = (command, timeoutMs, options) => runWithDeb
 
 async function runWithDebug(builderDebug: HostDebug, command: string, timeoutMs = 30_000, options: HostRunOptions = {}): Promise<HostResult> {
     if (options.detached) {
-        const { onOutput, signal, redactedAs, jobId, pollMs, follow, beforeStart, onFollowing, keep } = options
+        const { onOutput, signal, redactedAs, jobId, pollMs, follow, beforeStart, maybeStarted, onFollowing, keep } = options
         const short: HostRunner = (cmd, timeout, inner) => runWithDebug(builderDebug, cmd, timeout, { ...inner, detached: false })
-        const result = await runDetached(short, command, { id: jobId, timeoutMs, onOutput, signal, redactedAs, pollMs, follow, beforeStart, onFollowing, keep })
+        const result = await runDetached(short, command, { id: jobId, timeoutMs, onOutput, signal, redactedAs, pollMs, follow, beforeStart, maybeStarted, onFollowing, keep })
         const line = `exit ${result.exitCode ?? "?"}${result.output ? ` — ${clip(lastLine(result.output), 300)}` : ""}`
         if (result.exitCode === 0) builderDebug.response(line)
         else builderDebug.warn(line)
@@ -159,8 +163,9 @@ async function runWithDebug(builderDebug: HostDebug, command: string, timeoutMs 
             return await runOnce(builderDebug, command, timeoutMs, options)
         } catch (error) {
             if (!(error instanceof HostShellLostError)) throw error
+            const again = await runOnce(builderDebug, command, timeoutMs, options)
             // A primeira chamada chegou ao host: a repetição não pode responder que nada foi enviado.
-            return runOnce(builderDebug, command, timeoutMs, { ...options, skipIfAborted: undefined })
+            return options.canSend ? { ...again, notSent: false, resent: true } : again
         }
     }
     return runOnce(builderDebug, command, timeoutMs, options)
@@ -168,7 +173,7 @@ async function runWithDebug(builderDebug: HostDebug, command: string, timeoutMs 
 
 async function runOnce(builderDebug: HostDebug, command: string, timeoutMs: number, options: HostRunOptions): Promise<HostResult> {
     const client: OpencodeClient = await getOpencodeClient()
-    if (options.skipIfAborted?.aborted) return { exitCode: null, output: "", notSent: true }
+    if (options.canSend && !(await options.canSend())) return { exitCode: null, output: "", notSent: true }
     const shown = options.redactedAs ?? clip(command)
     if (!options.quiet) builderDebug.request(`$ ${shown}`)
     let created: Awaited<ReturnType<OpencodeClient["shell"]["create"]>>

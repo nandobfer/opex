@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { outputTail, releasePreviewBuild, runPreviewBuild } from '@/features/agentic/server/preview-build'
+import { detachedReleaseCommand } from '@/features/local-docker/detached-commands'
 import type { HostRunner } from '@/features/local-docker/server/shell'
 
 /**
@@ -48,6 +49,25 @@ describe('retomada e limpeza do job', () => {
     }
   })
 
+  it('recusa do reenvio depois de um início incerto: não vira falha do build', async () => {
+    vi.useFakeTimers()
+    try {
+      const run = vi.fn<HostRunner>(async () => ({ exitCode: 1, output: 'lock: permissão negada' })).mockResolvedValueOnce({ exitCode: null, output: '', outcomeUnknown: true })
+      const job = runPreviewBuild({ run: 'x', jobId: 'build-7', timeoutMs: 1_000, signal: new AbortController().signal, onOutput: vi.fn() }, run)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(await job).toEqual({ exitCode: null, tail: 'lock: permissão negada', outcomeUnknown: true })
+      expect(run.mock.calls.map(([, , options]) => options?.maybeStarted)).toEqual([undefined, true, true])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('recusa do primeiro envio: o desfecho é conhecido', async () => {
+    const run = vi.fn<HostRunner>(async () => ({ exitCode: 1, output: 'sem espaço' }))
+    expect(await runPreviewBuild({ run: 'x', jobId: 'build-8', timeoutMs: 1_000, signal: new AbortController().signal, onOutput: vi.fn() }, run)).toEqual({ exitCode: 1, tail: 'sem espaço' })
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it('fim desconhecido de um job já confirmado: devolve na hora, sem chamar o início de novo', async () => {
     const run = vi.fn<HostRunner>(async (_command, _timeout, options) => {
       options?.onFollowing?.()
@@ -64,10 +84,10 @@ describe('retomada e limpeza do job', () => {
     expect(run.mock.calls[0]![2]).toMatchObject({ beforeStart })
   })
 
-  it('a limpeza apaga a pasta do job e nunca lança', async () => {
+  it('a limpeza encerra e apaga o job e nunca lança', async () => {
     const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: '' }))
     await releasePreviewBuild('build-3', run)
-    expect(run.mock.calls[0]![0]).toBe('rm -rf "$HOME/.cache/opex/jobs/build-3"')
+    expect(run.mock.calls[0]![0]).toBe(detachedReleaseCommand('build-3'))
     await expect(releasePreviewBuild('build-3', async () => Promise.reject(new Error('fora')))).resolves.toBeUndefined()
   })
 })

@@ -133,11 +133,40 @@ describe('shell do host', () => {
     expect(result.truncated).toBe(true)
   })
 
-  it('skipIfAborted: cancelado enquanto o cliente do OpenCode era obtido, o comando não é enviado', async () => {
-    const controller = new AbortController()
-    controller.abort()
-    expect(await runOnHost('build', 30_000, { skipIfAborted: controller.signal })).toEqual({ exitCode: null, output: '', notSent: true })
+  it('canSend: envio recusado com o cliente do OpenCode pronto, o comando não é enviado', async () => {
+    expect(await runOnHost('build', 30_000, { canSend: async () => false })).toEqual({ exitCode: null, output: '', notSent: true })
     expect(mocks.create).not.toHaveBeenCalled()
+  })
+
+  it('shell perdido e envio recusado antes da repetição: não repete nem responde que nada foi enviado', async () => {
+    mocks.get.mockRejectedValueOnce(notFound())
+    const canSend = vi.fn(async () => false).mockResolvedValueOnce(true)
+    expect(await runOnHost('build', 30_000, { retryOnLost: true, canSend })).toEqual({ exitCode: null, output: '', notSent: false, resent: true })
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['o sinal', (controller: AbortController) => controller.abort(), async () => undefined],
+    ['a intenção gravada antes do sinal', () => undefined, async (controller: AbortController) => controller.abort()],
+  ] as const)('job desacoplado: shell do início perdido e Parar (%s) antes da repetição, só cancela e consulta', async (_name, onLost, onRecheck) => {
+    const controller = new AbortController()
+    const commands: string[] = []
+    let checks = 0
+    mocks.create.mockImplementation(async ({ command }: { command: string }) => {
+      commands.push(command)
+      return { data: command.includes('base64 -d >') ? { id: 'sh_start', status: 'running' } : { id: 'sh_x', status: 'exited', exit: 0 } }
+    })
+    mocks.get.mockImplementation(async () => {
+      onLost(controller)
+      throw notFound()
+    })
+    mocks.output.mockImplementation(async () => ({ data: { output: commands.at(-1)!.startsWith('d=') ? 'exit=143\nsize=0\n---\n' : '', cursor: 1 } }))
+    // As duas primeiras conferências são do primeiro envio (antes e depois de abrir o canal).
+    const beforeStart = async () => void (++checks > 2 && (await onRecheck(controller)))
+    const result = await runOnHost('docker compose up -d --build', 60_000, { detached: true, jobId: 'build-1', pollMs: 1, signal: controller.signal, beforeStart, keep: true })
+    expect(result.exitCode).toBe(143)
+    expect(commands.filter((command) => command.includes('base64 -d >'))).toHaveLength(1)
+    expect(commands.some((command) => command.includes('kill -TERM'))).toBe(true)
   })
 
   it('detached: o comando vai para o executor desacoplado (início, consultas e limpeza em shells curtos)', async () => {

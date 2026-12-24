@@ -191,12 +191,18 @@ describe('executor SSH dos ambientes', () => {
     await expect(run('docker ps', 30_000)).rejects.toThrow(/caiu no meio/)
   })
 
-  it('skipIfAborted: cancelado antes do envio, nenhum comando vai ao servidor', async () => {
-    const controller = new AbortController()
-    controller.abort()
+  it('canSend: envio recusado, nenhum comando vai ao servidor', async () => {
     const sent = h.commands.length
-    await expect(createSshRunner(async () => target())('docker ps', 30_000, { skipIfAborted: controller.signal })).resolves.toEqual({ exitCode: null, output: '', notSent: true })
+    await expect(createSshRunner(async () => target())('docker ps', 30_000, { canSend: async () => false })).resolves.toEqual({ exitCode: null, output: '', notSent: true })
     expect(h.commands).toHaveLength(sent)
+  })
+
+  it('conexão perdida e envio recusado antes da repetição: o comando não é repetido, e o primeiro envio segue incerto', async () => {
+    h.scripts.push({ dropConnection: true })
+    const sent = h.commands.length
+    const canSend = vi.fn(async () => false).mockResolvedValueOnce(true)
+    await expect(createSshRunner(async () => target())('docker compose up', 30_000, { retryOnLost: true, canSend })).resolves.toEqual({ exitCode: null, output: '', notSent: false, resent: true })
+    expect(h.commands).toHaveLength(sent + 1)
   })
 
   it('modo destacado passa pelo runDetached com o pr\u00f3prio executor SSH (mesmos jobs no host)', async () => {

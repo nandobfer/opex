@@ -1411,6 +1411,7 @@ async function buildTurn(
         const jobId = resumeJob ?? newJobId("build")
         await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, ...(resumeJob ? {} : { "previewBuild.jobConfirmed": false }), heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
         const resuming = resumeJob !== null && !unconfirmedJob
+        const maybeStarted = unconfirmedJob
         let following = resumeJob === null
         let confirmed = false
         if (resuming) {
@@ -1434,6 +1435,7 @@ async function buildTurn(
                 signal: controller.signal,
                 onOutput: (chunk) => (follower ? follower.output(chunk) : appendBuildOutput(id, chunk)),
                 follow: resuming,
+                maybeStarted,
                 // O Parar grava a intenção antes de abortar o turno: conferida aqui, nenhum comando sai depois dela.
                 beforeStart: async () => {
                     const allowed = await AgenticWorkbench.updateOne({ _id: doc._id, runState: "running", "previewBuild.job": jobId, stopRequestedAt: priorStop }, { $set: { heartbeatAt: new Date() } })
@@ -1457,7 +1459,8 @@ async function buildTurn(
         // O comando pode ter começado sem o host confirmar: o job fica reservado, para a próxima tentativa conferir o mesmo.
         if (run.outcomeUnknown && !confirmed && !controller.signal.aborted) {
             follower?.abort()
-            const message = "O host não confirmou se o build da prévia começou. Use Reconectar para conferir o mesmo build, sem rodar outro."
+            const answer = run.tail.split("\n").pop()?.trim().slice(0, 300)
+            const message = `O host não confirmou se o build da prévia começou. Use Reconectar para conferir o mesmo build, sem rodar outro.${answer ? ` Resposta do host: ${answer}` : ""}`
             throw following ? new Error(message) : new AttachUnavailableError(message)
         }
         // O host recusou o início: não houve o que acompanhar, mas o desfecho é conhecido.
