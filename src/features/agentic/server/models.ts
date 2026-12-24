@@ -1,5 +1,5 @@
 import type { IAgenticFork, IAgenticWorkbench } from "@/lib/db/models/Agentic"
-import { WORKBENCH_MODEL_ROLE_LABELS, WORKBENCH_MODEL_ROLES, type AgentRole, type WorkbenchModelRole } from "../constants"
+import { WORKBENCH_MODEL_ROLE_LABELS, WORKBENCH_MODEL_ROLES, type TurnAgentRole, type WorkbenchModelRole } from "../constants"
 import { loadTaskRefinementSettings } from "@/features/ai/server/settings"
 import { applyModelOverride, asModelOverride, modelSource, resolveAgent, roleBaseAgent, roleModelSource, toModelChoice, type AdversaryAgent, type ModelOverride, type RefinerAgent } from "../logic"
 import type { AgentConfig, AgenticSettings, CentralConfig, ModelOverrideInput } from "../schemas"
@@ -27,7 +27,7 @@ export function workbenchOverrides(doc: Pick<IAgenticWorkbench, "modelOverrides"
 }
 
 /** Agente do turno de um papel da conversa principal, com a troca de modelo da mesa aplicada. */
-export function workbenchTurnAgent(settings: AgenticSettings, config: Pick<CentralConfig, "agents">, doc: Pick<IAgenticWorkbench, "modelOverrides">, role: AgentRole): AgentConfig {
+export function workbenchTurnAgent(settings: AgenticSettings, config: Pick<CentralConfig, "agents">, doc: Pick<IAgenticWorkbench, "modelOverrides">, role: TurnAgentRole): AgentConfig {
     const base = resolveAgent(settings, config, role)
     return role === "fork" ? base : applyModelOverride(base, workbenchOverrides(doc)[role] ?? null)
 }

@@ -67,6 +67,7 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: vi.fn() }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
+import { ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { handlePrCiFailure, handlePrCiLimit } from '@/features/agentic/server/workflow'
@@ -176,6 +177,9 @@ describe('conclusão da correção de CI', () => {
     await vi.waitFor(() => expect(doc().stage).toBe('pr_open'))
     expect(doc().runState).toBe('idle')
     expect(doc().previewHealthy).toBe(false)
+    // O código mudou: a versão do guia da entrega é conferida de novo.
+    expect((doc() as unknown as { guideTicket?: number }).guideTicket).toBe(1)
+    await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledWith(String(wb._id)))
   })
 
   it('só reexecução volta a acompanhar o PR sem invalidar a prévia', async () => {

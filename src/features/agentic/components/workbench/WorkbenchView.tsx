@@ -27,6 +27,7 @@ import { RefinementWorkbenchView } from "./RefinementWorkbenchView"
 import { isRefinementStage } from "../../logic"
 import { AdversarialRoundsView, AdversarialTabNavProvider, useAdversarialTab } from "@/features/adversarial-agent/components/workbench/AdversarialRoundsView"
 import { ArchitectTab, useArchitectTab } from "@/features/architect-agent/components/workbench/ArchitectTab"
+import { DeliveryGuideTab, useDeliveryGuideTab } from "@/features/delivery-guide/components/DeliveryGuideTab"
 import { MentorLearningTab, useMentorLearningTab } from "@/features/adversarial-agent/components/workbench/MentorLearningTab"
 import { PluginContribution } from "@/features/plugins/client/PluginContribution"
 import { SentinelTab, useSentinelTab } from "@/features/sentinel-agent/components/workbench/SentinelTab"
@@ -35,7 +36,7 @@ import { HumanReviewGate } from "@/features/sentinel-agent/components/workbench/
 import { useSentinelRealtime, useSentinelSummarySync } from "@/features/sentinel-agent/hooks/useSentinel"
 import { isPluginTabId, usePluginSlotTabs, type PluginTabId } from "@/features/plugins/client/usePluginSlotTabs"
 
-type View = "description" | "spec" | "output" | "plan" | "sentinel" | "build" | "adversarial" | "architect" | "learning" | "forks" | PluginTabId
+type View = "description" | "spec" | "output" | "plan" | "sentinel" | "build" | "adversarial" | "architect" | "delivered" | "learning" | "forks" | PluginTabId
 
 /**
  * Mesa de trabalho: cabeçalho, etapas, descrição e spec. da tarefa (só leitura), saída ao vivo (ou o
@@ -61,6 +62,8 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
     const [adversarialRound, setAdversarialRound] = useState<string | null>(null)
     // Agente Arquiteto: diagrama do plano aprovado (paralelo à mesa; não é etapa).
     const architectTab = useArchitectTab(workbench)
+    // Guia da entrega (OPE-282): o que mudou, onde encontrar e como conferir. Nunca troca a aba em uso.
+    const deliveryTab = useDeliveryGuideTab(workbench)
     // Agente Mentor (OPE-165): o aprendizado de cada conclusão da mesa.
     const learningTab = useMentorLearningTab(workbench.id)
     // Slot `workbench.panel` (OPE-172): abas dos plugins ativos.
@@ -114,7 +117,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
     const lastCheck = latestPrWatch(timeline.items)
     const prWatch = watchingPr && schedule ? { enabled: schedule.enabled, nextCheckAt: nextPrWatchAt(schedule.nextCheckAt, lastCheck?.nextCheckAt), checking: lastCheck?.outcome === null } : null
     // Sem forks (todos descartados) ou sem rodadas do adversário, a aba some e a visão volta para a saída.
-    const view: View = (selected === "forks" && !forks.length) || (selected === "adversarial" && !adversarialTab.visible) || (selected === "architect" && !architectTab.visible) || (selected === "learning" && !learningTab.visible) || (selected === "sentinel" && !sentinelTab.visible) || (selected === "build" && !buildCount) || (isPluginTabId(selected) && !pluginTab) ? "output" : selected
+    const view: View = (selected === "forks" && !forks.length) || (selected === "adversarial" && !adversarialTab.visible) || (selected === "architect" && !architectTab.visible) || (selected === "delivered" && !deliveryTab.visible) || (selected === "learning" && !learningTab.visible) || (selected === "sentinel" && !sentinelTab.visible) || (selected === "build" && !buildCount) || (isPluginTabId(selected) && !pluginTab) ? "output" : selected
     const tabs: WorkbenchTab<View>[] = [
         { id: "description", label: "Descrição" },
         { id: "spec", label: "Especificação" },
@@ -124,6 +127,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
         { id: "build", label: `Build (${buildCount})`, hidden: !buildCount },
         { id: "adversarial", label: `Adversário (${adversarialTab.count})`, hidden: !adversarialTab.visible },
         { id: "architect", label: `Arquitetura (${architectTab.count})`, hidden: !architectTab.visible },
+        { id: "delivered", label: deliveryTab.label, hidden: !deliveryTab.visible },
         { id: "learning", label: `Aprendizado (${learningTab.count})`, hidden: !learningTab.visible },
         { id: "forks", label: `Forks (${forks.length})`, hidden: !forks.length },
         ...pluginTabs.map((item) => ({ id: item.id, label: item.label })),
@@ -155,6 +159,8 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
                         <AdversarialRoundsView workbenchId={workbench.id} selectedId={adversarialRound} onSelect={setAdversarialRound} />
                     ) : view === "architect" ? (
                         <ArchitectTab workbench={workbench} />
+                    ) : view === "delivered" ? (
+                        <DeliveryGuideTab workbench={workbench} />
                     ) : view === "learning" ? (
                         <MentorLearningTab workbenchId={workbench.id} />
                     ) : pluginTab ? (

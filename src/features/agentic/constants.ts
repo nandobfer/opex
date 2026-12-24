@@ -1,14 +1,18 @@
 /** Vocabulário do desenvolvimento agêntico (módulo puro: cliente e servidor). */
 
 /** Etapas em que um agente do OpenCode é usado (cada uma com agente e modelo próprios). */
-export const AGENT_ROLES = ["planning", "implementation", "build", "pr", "fork"] as const
+export const AGENT_ROLES = ["planning", "implementation", "build", "pr", "guide", "fork"] as const
 export type AgentRole = (typeof AGENT_ROLES)[number]
+/** Papéis que conduzem turnos da mesa; o Guia da entrega roda fora da conversa e não tem etapa nem troca de modelo na mesa. */
+export type TurnAgentRole = Exclude<AgentRole, "guide">
 
 export const AGENT_ROLE_LABELS: Record<AgentRole, { label: string; description: string }> = {
     planning: { label: "Planejamento", description: "Gera e corrige o plano (inclusive após correções da prévia e do PR)" },
     implementation: { label: "Implementação", description: "Cria o worktree, move a sessão e implementa o plano aprovado" },
     build: { label: "Build e ambiente", description: "Sobe a prévia com docker compose e, no fim, limpa o ambiente" },
     pr: { label: "Pull Request", description: "Valida, faz commit e push e abre o PR com o gh" },
+    /** OPE-282: aba "Entregue" da mesa; roda em paralelo, fora da conversa principal (e do seletor de modelos da mesa). */
+    guide: { label: "Guia da entrega", description: "Escreve, em paralelo à prévia e ao PR, o guia da aba Entregue (só leitura). Sem modelo próprio, usa o modelo e os fallbacks do Pull Request" },
     fork: { label: "Fork da conversa", description: "Responde nos forks da conversa e consolida o resumo para integrar. Com o agente plan, o fork abre em Plan (somente leitura); com outros (ex.: build), em Build (pode alterar arquivos). O modo pode ser trocado na conversa" },
 }
 
@@ -164,7 +168,7 @@ export function workbenchStageLabel(stage: WorkbenchStage, kind: "repo" | "plugi
 export const PLUGIN_MANUAL_STAGES = ["plan_review", "preview", "done"] as const satisfies readonly WorkbenchStage[]
 
 /** Agente usado por etapa de execução. */
-export const STAGE_ROLE: Partial<Record<WorkbenchStage, AgentRole>> = {
+export const STAGE_ROLE: Partial<Record<WorkbenchStage, TurnAgentRole>> = {
     planning: "planning",
     implementing: "implementation",
     building: "build",

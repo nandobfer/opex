@@ -54,6 +54,7 @@ export function toWorkbenchDto(doc: IAgenticWorkbench, buildQueuePosition: numbe
         port: doc.port ?? null,
         previewUrl: doc.previewUrl ?? null,
         previewHealthy: doc.previewHealthy ?? null,
+        guideTicket: doc.guideTicket ?? 0,
         agenticFlow: asAgenticFlow(doc.agenticFlow),
         kind: doc.kind === "plugin" ? "plugin" : "repo",
         plugin: doc.plugin

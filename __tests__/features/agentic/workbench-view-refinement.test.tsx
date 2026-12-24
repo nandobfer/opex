@@ -15,6 +15,8 @@ import { framerMotionMock } from '../../helpers/framer-motion'
 
 const mocks = vi.hoisted(() => ({ refinementAction: vi.fn(), workbenchAction: vi.fn(), refinementStream: vi.fn(), workbenchStream: vi.fn(), refinement: vi.fn() }))
 
+// Guia da entrega (OPE-282).
+vi.mock('@/features/delivery-guide/hooks/useDeliveryGuide', () => ({ useDeliveryGuide: () => ({ data: undefined, isError: false, refetch: vi.fn() }), useGenerateDeliveryGuide: () => ({ mutate: vi.fn(), isPending: false }) }))
 vi.mock('framer-motion', () => framerMotionMock())
 // Abas de plugins da mesa (slot `workbench.panel`, OPE-172): sem plugins ativos.
 vi.mock('@/features/plugins/client/usePluginSlotTabs', () => ({ usePluginSlotTabs: () => [], isPluginTabId: (id: string) => id.startsWith('plugin:') }))

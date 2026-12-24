@@ -13,7 +13,7 @@ const EXPECTED: Record<string, string[]> = {
   orcamentista: ['budget-preview', 'estimate-hours'],
   catalogador: ['task-summary', 'task-tags'],
   refinador: ['refinement'],
-  desenvolvedor: ['agentic'],
+  desenvolvedor: ['agentic', 'delivery-guide'],
   arquiteto: ['architect-agent'],
   // Agente Sentinela (OPE-232): redator/nota por modelo de texto e a calibração (o JEV usa `ai_usage_logs`).
   sentinela: ['sentinel-agent', 'sentinel-agent-triage', 'sentinel-agent-review', 'sentinel-agent-calibration'],
