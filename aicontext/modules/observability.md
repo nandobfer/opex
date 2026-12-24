@@ -70,6 +70,7 @@ mapeamento. Com amostragem abaixo de 100%, `count` é o que foi medido e `estima
 - A primeira consolidação marca `historyAt` no cadastro, na versão que leu. Sem a marca, o mapeamento novo vale desde o início dos
   dados; com ela, da hora corrente em diante. As duas gravações disputam o mesmo documento, então nunca se misturam.
 - Trocar o repositório guarda o anterior em `pastRepositories`: as versões publicadas a partir dele continuam com as entregas de lá.
+  Uma tarefa só mergeada no anterior, sem publicação neste projeto, não vira entrega nem opção dos filtros, salvo com vínculo confirmado.
 - **Prévia**: ela usa o banco da produção, então a mudança de mapeamento de um projeto já cadastrado é recusada. O resto funciona.
 
 **Conferência** (`server/project-check.ts`): mostra o que cada fonte devolve nas últimas 24 h, com amostra e o que falta. Usa a

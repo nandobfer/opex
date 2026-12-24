@@ -173,16 +173,19 @@ async function mergedDeliveries(repository: string, task?: string): Promise<Merg
 
 const deliveriesIn = async (repositories: readonly string[], task?: string) => (await Promise.all(repositories.map((repository) => mergedDeliveries(repository, task)))).flat()
 
-/** O projeto recebeu algum merge da tarefa. De um repositório anterior, só conta o que esteve numa versão publicada. */
-async function received({ id, repository, repositories }: ObservedProject, taskId: string): Promise<boolean> {
-    if (repository && (await mergedDeliveries(repository, taskId)).length > 0) return true
-    const past = await deliveriesIn(repositories.filter((item) => item !== repository), taskId)
-    return past.length > 0 && Boolean(await ObservabilityDiff.exists({ project: id, state: "ok", added: { $in: past.map(({ sha }) => sha.slice(0, COMMIT_LENGTH)) } }))
+/** Merges que contam como entrega do projeto. De um repositório anterior, só o que esteve numa versão publicada. */
+async function receivedIn({ id, repository }: ObservedProject, deliveries: readonly MergedDelivery[]): Promise<MergedDelivery[]> {
+    const short = ({ sha }: MergedDelivery) => sha.slice(0, COMMIT_LENGTH)
+    const past = deliveries.filter(({ pr }) => pr.repo !== repository)
+    if (past.length === 0) return [...deliveries]
+    const diffs = await ObservabilityDiff.find({ project: id, state: "ok", added: { $in: past.map(short) } }).select({ added: 1 }).lean<Pick<IObservabilityDiff, "added">[]>()
+    const published = new Set(diffs.flatMap(({ added }) => added))
+    return deliveries.filter((item) => item.pr.repo === repository || published.has(short(item)))
 }
 
 /** Projetos observados que receberam algum merge da tarefa. */
 export async function projectsWithDelivery(projects: readonly ObservedProject[], taskId: string): Promise<string[]> {
-    const found = await Promise.all(projects.map(async (project) => ((await received(project, taskId)) ? [project.id] : [])))
+    const found = await Promise.all(projects.map(async (project) => ((await receivedIn(project, await deliveriesIn(project.repositories, taskId))).length > 0 ? [project.id] : [])))
     return found.flat()
 }
 
@@ -212,6 +215,8 @@ export class ReleaseHistory {
         private readonly diffs: ReadonlyMap<string, IObservabilityDiff>,
         private readonly deliveries: readonly MergedDelivery[],
         private readonly tasks: ReadonlyMap<string, TaskRef>,
+        /** Tarefas com entrega no projeto. */
+        private readonly delivered: ReadonlySet<string>,
         /** Período do acesso: as versões de fora dele não são devolvidas. */
         private readonly range: ReadWindow | null = null,
     ) {}
@@ -223,7 +228,8 @@ export class ReleaseHistory {
         // Só a produção tem trocas conferidas: a prévia roda código que ainda não foi mergeado.
         const [diffs, deliveries] = await Promise.all([environment === "production" ? ObservabilityDiff.find({ project }).lean<IObservabilityDiff[]>() : [], spans.length > 0 ? deliveriesIn(observed.repositories) : []])
         const known = new Map(diffs.map((diff) => [diff._id.slice(project.length + 1), diff]))
-        return new ReleaseHistory(releases, spans, known, deliveries, await taskRefs(deliveries.map(({ taskId }) => taskId)), range)
+        const [tasks, received] = await Promise.all([taskRefs(deliveries.map(({ taskId }) => taskId)), receivedIn(observed, deliveries)])
+        return new ReleaseHistory(releases, spans, known, deliveries, tasks, new Set(received.map(({ taskId }) => taskId)), range)
     }
 
     private inRange({ startAt, endAt }: ReleaseSpan): boolean {
@@ -234,7 +240,7 @@ export class ReleaseHistory {
     static async current(project: string, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseDto | null> {
         const releases = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
         const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
-        return new ReleaseHistory(releases, spans, new Map(), [], new Map(), range).current
+        return new ReleaseHistory(releases, spans, new Map(), [], new Map(), new Set(), range).current
     }
 
     get list(): ReleaseDto[] {
@@ -322,6 +328,6 @@ export class ReleaseHistory {
     }
 
     get deliveredTasks(): TaskRef[] {
-        return [...this.tasks.values()]
+        return [...this.tasks.values()].filter(({ id }) => this.delivered.has(id))
     }
 }

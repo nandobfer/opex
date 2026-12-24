@@ -8,6 +8,7 @@ import { clearLiveCache } from '@/features/observability/server/live'
 import { setOperationLink } from '@/features/observability/server/links'
 import { getProjectMetrics, listObservabilitySources } from '@/features/observability/server/metric-discovery'
 import { checkObservabilityProject } from '@/features/observability/server/project-check'
+import { getObservabilityOptions } from '@/features/observability/server/options'
 import { listProjects } from '@/features/observability/server/projects'
 import { getTaskObservability } from '@/features/observability/server/task'
 import { observabilityFiltersSchema } from '@/features/observability/schemas'
@@ -191,10 +192,21 @@ describe('edição', () => {
     expect(await delivered()).toEqual([['zaturno', 1]])
     await update('zaturno', { version: version + 1, repository: null })
     expect(await delivered()).toEqual([['zaturno', 1]])
-    // Um merge do repositório anterior que nunca foi publicado por este projeto não é entrega dele.
-    addTask(taskId(2), 'OPE-2')
+    // Um merge do repositório anterior que nunca foi publicado por este projeto não é entrega dele, nem opção dos filtros.
+    addTask(taskId(8), 'OPE-8')
+    addTask(taskId(9), 'OPE-9')
+    Object.assign(db.tasks.docs.find(({ _id }) => _id === taskId(1))!, { epicId: taskId(8) })
+    addTask(taskId(2), 'OPE-2', { epicId: taskId(9) })
     addDelivery(taskId(2), sha(7), 'nandobfer/outro', 2)
     expect((await getTaskObservability(taskId(2))).projects).toEqual([])
+    const options = async () => {
+      const { tasks, epics } = await getObservabilityOptions('zaturno', 'production')
+      return [tasks, epics].map((items) => items.map(({ value }) => value))
+    }
+    expect(await options()).toEqual([[taskId(1)], [taskId(8)]])
+    // Com vínculo confirmado, a tarefa entra mesmo sem publicação.
+    db.links.docs.push({ _id: 'l1', project: 'zaturno', operation: 'api.x', taskId: taskId(2), state: 'confirmed' })
+    expect(await options()).toEqual([[taskId(2), taskId(1)], [taskId(8), taskId(9)]])
   })
 
   it('a rotina começa o histórico depois de a edição ter lido o cadastro: as horas gravadas não mudam de significado', async () => {
