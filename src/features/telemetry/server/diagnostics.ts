@@ -1,20 +1,26 @@
-import { bucketQuantile, TELEMETRY_BUCKETS, type TelemetryEnvironment, type TelemetryErrorType } from "@nandobfer/integracoes/telemetria"
+import { bucketQuantile, TELEMETRY_BUCKETS, TELEMETRY_REJECTIONS, type TelemetryEnvironment, type TelemetryErrorType } from "@nandobfer/integracoes/telemetria"
 import { dbConnect } from "@/lib/db"
-import { TelemetryProject, TelemetryRelease, TelemetryRollup, TelemetrySource, type ITelemetryProject, type ITelemetryRelease, type ITelemetryRollup, type ITelemetrySource } from "@/lib/db/models/Telemetry"
+import { TelemetryProject, TelemetryRelease, TelemetryRollup, TelemetrySource, type ITelemetryProject, type ITelemetryRelease, type ITelemetryRollup, type ITelemetrySource, type PrometheusOperationCount } from "@/lib/db/models/Telemetry"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
 import { TELEMETRY_CATALOG } from "../catalog"
 import { DIAGNOSTICS_HOURS } from "../constants"
-import type { TelemetryDiagnosticsDto, TelemetryOperationDto, TelemetryTransportDto } from "../types"
+import type { TelemetryDiagnosticsDto, TelemetryOperationDto, TelemetryReleaseOperationsDto, TelemetryTransportDto } from "../types"
 import { savedTelemetrySettings } from "./settings"
-import { appSource, iso, prometheusSource, umamiSource } from "./sources"
+import { browserSource, iso, prometheusSource, serverSource, umamiSource } from "./sources"
 
 const HOUR_MS = 3_600_000
 
-const sum = (docs: readonly ITelemetryRollup[], key: "count" | "estimated" | "totalMs" | "batches" | "dropped" | "failed" | "rejected" | "limited" | "sends" | "sendMs") => docs.reduce((total, doc) => total + (doc[key] ?? 0), 0)
+const sum = (docs: readonly ITelemetryRollup[], key: "count" | "estimated" | "totalMs" | "batches" | "dropped" | "failed" | "refused" | "rejected" | "limited" | "sends" | "sendMs") => docs.reduce((total, doc) => total + (doc[key] ?? 0), 0)
 
 const latest = (docs: readonly ITelemetryRollup[]) => docs.reduce<Date | null>((last, { lastAt }) => (last && last >= lastAt ? last : lastAt), null)
 
-function operationDto(definition: (typeof TELEMETRY_CATALOG)["operations"][number], docs: readonly ITelemetryRollup[], project: ITelemetryProject | undefined): TelemetryOperationDto {
+interface ExternalCounts {
+    /** `null` = sem leitura do Prometheus. */
+    prometheus: readonly PrometheusOperationCount[] | null
+    umami?: ITelemetryProject["umami"]
+}
+
+function operationDto(definition: (typeof TELEMETRY_CATALOG)["operations"][number], docs: readonly ITelemetryRollup[], { prometheus, umami }: ExternalCounts): TelemetryOperationDto {
     const outcome = (value: string) => sum(docs.filter((doc) => doc.outcome === value), "count")
     const errors = new Map<TelemetryErrorType, number>()
     for (const doc of docs) if (doc.outcome === "error") errors.set(doc.errorType ?? "unknown", (errors.get(doc.errorType ?? "unknown") ?? 0) + (doc.count ?? 0))
@@ -22,7 +28,7 @@ function operationDto(definition: (typeof TELEMETRY_CATALOG)["operations"][numbe
     const p95 = bucketQuantile(buckets, 0.95)
     const above = p95 === Number.POSITIVE_INFINITY
     const count = sum(docs, "count")
-    const prometheus = project?.prometheus
+    const external = prometheus?.find(({ operation }) => operation === definition.name)
     return {
         name: definition.name,
         label: definition.label,
@@ -38,29 +44,49 @@ function operationDto(definition: (typeof TELEMETRY_CATALOG)["operations"][numbe
         p95Ms: p95 === null ? null : (above ? TELEMETRY_BUCKETS.at(-1)! : p95) * 1000,
         p95Above: above,
         lastAt: iso(latest(docs)),
-        prometheus: prometheus?.sdk ? (prometheus.operations.find(({ operation }) => operation === definition.name)?.count ?? 0) : null,
-        umami: definition.event ? { event: definition.event, count: project?.umami ? (project.umami.events.find(({ name }) => name === definition.event)?.count ?? 0) : null } : null,
+        prometheus: prometheus ? { count: external?.count ?? 0, errors: external?.errors ?? 0 } : null,
+        umami: definition.event ? { event: definition.event, count: umami ? (umami.events.find(({ name }) => name === definition.event)?.count ?? 0) : null } : null,
     }
 }
 
 function transportDto(docs: readonly ITelemetryRollup[]): TelemetryTransportDto {
     const sends = sum(docs, "sends")
-    return { batches: sum(docs, "batches"), dropped: sum(docs, "dropped"), failed: sum(docs, "failed"), rejected: sum(docs, "rejected"), limited: sum(docs, "limited"), sends, averageSendMs: sends > 0 ? Math.round(sum(docs, "sendMs") / sends) : null }
+    const rejectedBy = TELEMETRY_REJECTIONS.map((reason) => ({ reason, count: docs.reduce((total, doc) => total + (doc.rejectedBy?.[reason] ?? 0), 0) })).filter(({ count }) => count > 0)
+    return {
+        batches: sum(docs, "batches"),
+        dropped: sum(docs, "dropped"),
+        failed: sum(docs, "failed"),
+        refused: sum(docs, "refused"),
+        rejected: sum(docs, "rejected"),
+        rejectedBy,
+        limited: sum(docs, "limited"),
+        sends,
+        averageSendMs: sends > 0 ? Math.round(sum(docs, "sendMs") / sends) : null,
+    }
 }
 
-async function releasesOf(environment: TelemetryEnvironment, docs: readonly ITelemetryRollup[]): Promise<TelemetryDiagnosticsDto["releases"]> {
-    const counts = new Map<string | null, { version: string | null; count: number }>()
-    for (const doc of docs) {
-        const buildId = doc.buildId ?? null
-        counts.set(buildId, { version: doc.version ?? null, count: (counts.get(buildId)?.count ?? 0) + (doc.count ?? 0) })
-    }
-    const ids = [...counts.keys()].flatMap((buildId) => (buildId ? [`${environment}|${buildId}`] : []))
-    const known = new Map((await TelemetryRelease.find({ _id: { $in: ids } }).lean<ITelemetryRelease[]>()).map((release) => [release.buildId, release]))
-    return [...counts]
-        .map(([buildId, { version, count }]) => {
-            const release = buildId ? known.get(buildId) : undefined
-            return { version: release?.version ?? version, buildId, commit: release?.commit ?? null, startedAt: iso(release?.startedAt), count }
+/** As mesmas operações, separadas pela versão que as mediu. */
+async function releasesOf(environment: TelemetryEnvironment, docs: readonly ITelemetryRollup[], project: ITelemetryProject | undefined): Promise<TelemetryReleaseOperationsDto[]> {
+    const external = project?.prometheus?.releases ?? []
+    const builds = [...new Set([...docs.map(({ buildId }) => buildId ?? null), ...external.map(({ buildId }) => buildId)])]
+    const ids = builds.flatMap((buildId) => (buildId ? [`${environment}|${buildId}`] : []))
+    const known = await TelemetryRelease.find({ _id: { $in: ids } }).lean<ITelemetryRelease[]>()
+    return builds
+        .map((buildId): TelemetryReleaseOperationsDto => {
+            const own = docs.filter((doc) => (doc.buildId ?? null) === buildId)
+            const release = known.find((item) => item.buildId === buildId)
+            const prometheus = external.find((item) => item.buildId === buildId)?.operations ?? null
+            const operations = TELEMETRY_CATALOG.operations.map((definition) => operationDto(definition, own.filter((doc) => doc.operation === definition.name), { prometheus }))
+            return {
+                version: release?.version ?? own[0]?.version ?? null,
+                buildId,
+                commit: release?.commit ?? null,
+                startedAt: iso(release?.startedAt),
+                count: sum(own, "count"),
+                operations: operations.filter((operation) => operation.count > 0 || (operation.prometheus?.count ?? 0) > 0),
+            }
         })
+        .filter(({ operations }) => operations.length > 0)
         .sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))
 }
 
@@ -79,6 +105,10 @@ export async function getTelemetryDiagnostics(requested?: TelemetryEnvironment, 
     const transport = transportDto(docs.filter((doc) => doc.kind === "transport"))
     const production = environment === "production"
     const shown = production ? (project ?? undefined) : undefined
+    const received = (side: "browser" | "server") => {
+        const own = operations.filter((doc) => doc.side === side)
+        return { enabled: settings.enabled, count: sum(own, "count"), lastAt: latest(own) }
+    }
     const external = (id: "prometheus" | "umami") => ({ production, enabled: settings.enabled, source: sources.find(({ _id }) => _id === `${currentEnvironment}|${id}`), project: shown })
     return {
         environment,
@@ -86,12 +116,13 @@ export async function getTelemetryDiagnostics(requested?: TelemetryEnvironment, 
         settings,
         hours: DIAGNOSTICS_HOURS,
         sources: [
-            appSource({ enabled: settings.enabled, count: sum(operations, "count"), lost: transport.failed + transport.rejected, lastAt: latest(operations) }),
+            browserSource({ ...received("browser"), transport }),
+            serverSource(received("server")),
             prometheusSource(external("prometheus")),
             umamiSource(external("umami")),
         ],
-        operations: TELEMETRY_CATALOG.operations.map((definition) => operationDto(definition, operations.filter((doc) => doc.operation === definition.name), shown)),
+        operations: TELEMETRY_CATALOG.operations.map((definition) => operationDto(definition, operations.filter((doc) => doc.operation === definition.name), { prometheus: shown?.prometheus?.sdk ? shown.prometheus.operations : null, umami: shown?.umami })),
         transport,
-        releases: await releasesOf(environment, operations),
+        releases: await releasesOf(environment, operations, shown),
     }
 }

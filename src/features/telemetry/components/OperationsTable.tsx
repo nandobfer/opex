@@ -9,7 +9,12 @@ const SIDES = { browser: "Navegador", server: "Servidor" } as const
 
 const errorsText = ({ errors }: TelemetryOperationDto) => errors.map(({ type, count }) => `${ERROR_LABELS[type]}: ${formatCount(count)}`).join(", ")
 
-function OperationRow({ operation, production }: { operation: TelemetryOperationDto; production: boolean }) {
+interface ExternalColumns {
+    prometheus?: boolean
+    umami?: boolean
+}
+
+export function OperationRow({ operation, ...columns }: ExternalColumns & { operation: TelemetryOperationDto }) {
     const { count, estimated, ok, error, cancelled, averageMs, p95Ms, p95Above, prometheus, umami } = operation
     return (
         <TableRow>
@@ -52,13 +57,42 @@ function OperationRow({ operation, production }: { operation: TelemetryOperation
                     </p>
                 )}
             </TableCell>
-            {production && (
-                <>
-                    <TableCell className="tabular-nums">{prometheus === null ? "—" : formatCount(prometheus)}</TableCell>
-                    <TableCell className="tabular-nums">{umami === null ? "Sem evento" : umami.count === null ? "—" : formatCount(umami.count)}</TableCell>
-                </>
+            {columns.prometheus && (
+                <TableCell className="whitespace-nowrap tabular-nums">
+                    {prometheus === null ? "—" : formatCount(prometheus.count)}
+                    {prometheus !== null && prometheus.errors > 0 && <p className="text-xs text-muted-foreground">Erros: {formatCount(prometheus.errors)}</p>}
+                </TableCell>
             )}
+            {columns.umami && <TableCell className="tabular-nums">{umami === null ? "Sem evento" : umami.count === null ? "—" : formatCount(umami.count)}</TableCell>}
         </TableRow>
+    )
+}
+
+export function OperationsHead({ hours, prometheus, umami }: ExternalColumns & { hours: number }) {
+    return (
+        <TableHeader>
+            <TableRow>
+                <TableHead>Operação</TableHead>
+                <TableHead>Medições</TableHead>
+                <TableHead>Concluídas</TableHead>
+                <TableHead>Erros</TableHead>
+                <TableHead>Tempo médio</TableHead>
+                {prometheus && (
+                    <TableHead>
+                        <span className="inline-flex items-center gap-1.5">
+                            Prometheus <InfoTooltip label="a contagem do Prometheus" text={`Medições nas últimas ${hours} horas, na última verificação. O Prometheus estima o total entre coletas, então pequenas diferenças são normais.`} />
+                        </span>
+                    </TableHead>
+                )}
+                {umami && (
+                    <TableHead>
+                        <span className="inline-flex items-center gap-1.5">
+                            Umami <InfoTooltip label="a contagem do Umami" text={`Eventos nos últimos ${COVERAGE_DAYS} dias, na última verificação. Só interações concluídas geram evento.`} />
+                        </span>
+                    </TableHead>
+                )}
+            </TableRow>
+        </TableHeader>
     )
 }
 
@@ -81,32 +115,10 @@ export function OperationsTable({ operations, hours, sampleRate, production }: O
                 </p>
             </header>
             <Table>
-                <TableHeader>
-                    <TableRow>
-                        <TableHead>Operação</TableHead>
-                        <TableHead>Medições</TableHead>
-                        <TableHead>Concluídas</TableHead>
-                        <TableHead>Erros</TableHead>
-                        <TableHead>Tempo médio</TableHead>
-                        {production && (
-                            <>
-                                <TableHead>
-                                    <span className="inline-flex items-center gap-1.5">
-                                        Prometheus <InfoTooltip label="a contagem do Prometheus" text={`Medições nas últimas ${hours} horas, na última verificação. O Prometheus estima o total entre coletas, então pequenas diferenças são normais.`} />
-                                    </span>
-                                </TableHead>
-                                <TableHead>
-                                    <span className="inline-flex items-center gap-1.5">
-                                        Umami <InfoTooltip label="a contagem do Umami" text={`Eventos nos últimos ${COVERAGE_DAYS} dias, na última verificação. Só interações concluídas geram evento.`} />
-                                    </span>
-                                </TableHead>
-                            </>
-                        )}
-                    </TableRow>
-                </TableHeader>
+                <OperationsHead hours={hours} prometheus={production} umami={production} />
                 <TableBody>
                     {operations.map((operation) => (
-                        <OperationRow key={operation.name} operation={operation} production={production} />
+                        <OperationRow key={operation.name} operation={operation} prometheus={production} umami={production} />
                     ))}
                 </TableBody>
             </Table>

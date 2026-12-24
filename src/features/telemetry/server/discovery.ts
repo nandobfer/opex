@@ -1,26 +1,52 @@
-import { prometheusReader, TelemetrySourceError, umamiAccessOf, umamiReader } from "@nandobfer/integracoes/telemetria/integration/server"
+import { prometheusReader, TelemetrySourceError, umamiAccessOf, umamiReader, type PrometheusOperation, type PrometheusReader, type PrometheusScope } from "@nandobfer/integracoes/telemetria/integration/server"
 import type { TelemetriaValues } from "@nandobfer/integracoes/telemetria/integration"
 import { dbConnect } from "@/lib/db"
-import { TelemetryProject, TelemetrySource, type ITelemetryProject, type ITelemetrySource } from "@/lib/db/models/Telemetry"
+import { TelemetryProject, TelemetryRelease, TelemetrySource, type ITelemetryProject, type ITelemetryRelease, type ITelemetrySource, type PrometheusOperationCount } from "@/lib/db/models/Telemetry"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { telemetryEnvironment } from "@/lib/telemetry/production"
 import { COVERAGE_DAYS, DIAGNOSTICS_HOURS, TELEMETRY_PROJECTS, TELEMETRY_UPDATED_EVENT, type TelemetryProjectDef } from "../constants"
+import { releaseRanges } from "./release-ranges"
 
 const save = (project: TelemetryProjectDef, change: Partial<ITelemetryProject>) => TelemetryProject.updateOne({ _id: project.id }, { $set: { name: project.name, ...change } }, { upsert: true })
+
+/** Só a produção: o mesmo Prometheus pode coletar um teste do projeto, e os dois não se somam. */
+const scopeOf = (project: TelemetryProjectDef): PrometheusScope => ({ project: project.id, environment: "production" })
+
+function countsOf(rows: readonly PrometheusOperation[]): PrometheusOperationCount[] {
+    const totals = new Map<string, PrometheusOperationCount>()
+    for (const { operation, outcome, count } of rows) {
+        const total = totals.get(operation) ?? { operation, count: 0, errors: 0 }
+        total.count += count
+        if (outcome === "error") total.errors += count
+        totals.set(operation, total)
+    }
+    return [...totals.values()].map(({ operation, count, errors }) => ({ operation, count: Math.round(count), errors: Math.round(errors) }))
+}
+
+/** Contagens de cada versão, somando os intervalos em que ela esteve no ar. Só o Opex registra as próprias versões. */
+async function countsByRelease(reader: PrometheusReader, project: TelemetryProjectDef, startAt: number, endAt: number) {
+    if (project.id !== "opex") return []
+    const releases = await TelemetryRelease.find({ environment: "production" }).lean<ITelemetryRelease[]>()
+    const rows = await Promise.all(releaseRanges(releases, startAt, endAt).map(async ({ buildId, ...range }) => ({ buildId, rows: await reader.operations(scopeOf(project), range) })))
+    return [...new Set(rows.map(({ buildId }) => buildId))].map((buildId) => ({ buildId, operations: countsOf(rows.filter((item) => item.buildId === buildId).flatMap((item) => item.rows)) }))
+}
 
 async function discoverPrometheus(values: TelemetriaValues, checkedAt: Date): Promise<void> {
     const reader = prometheusReader(values.prometheusUrl)
     const targets = await reader.targets()
+    const endAt = checkedAt.getTime()
+    const startAt = endAt - DIAGNOSTICS_HOURS * 3_600_000
     const found = await Promise.all(
         TELEMETRY_PROJECTS.map(async (project) => {
-            const target = targets.find((item) => item.project === project.id && item.environment === "production")
+            const scope = scopeOf(project)
+            const registered = targets.filter((item) => item.project === scope.project && item.environment === scope.environment)
+            const target = registered.find(({ up }) => up) ?? registered[0]
             if (!target) return { project, prometheus: null }
-            const enabled = await reader.collectionEnabled(project.id)
-            const totals = new Map<string, number>()
-            for (const { operation, count } of enabled === null ? [] : await reader.operations(project.id, DIAGNOSTICS_HOURS)) totals.set(operation, (totals.get(operation) ?? 0) + count)
-            const operations = [...totals].map(([operation, count]) => ({ operation, count: Math.round(count) }))
-            return { project, prometheus: { up: target.up, lastScrapeAt: target.lastScrapeAt ? new Date(target.lastScrapeAt) : null, sdk: enabled !== null, enabled, operations, checkedAt } }
+            const enabled = await reader.collectionEnabled(scope)
+            const sdk = enabled !== null
+            const [operations, releases] = sdk ? await Promise.all([reader.operations(scope, { startAt, endAt }).then(countsOf), countsByRelease(reader, project, startAt, endAt)]) : [[], []]
+            return { project, prometheus: { up: target.up, lastScrapeAt: target.lastScrapeAt ? new Date(target.lastScrapeAt) : null, sdk, enabled, operations, releases, checkedAt } }
         }),
     )
     await Promise.all(found.map(({ project, prometheus }) => save(project, { prometheus })))

@@ -3,7 +3,7 @@
 import '../../helpers/integrations-render'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { TelemetryCoverageDto, TelemetryDiagnosticsDto, TelemetryProjectDto } from '@/features/telemetry/types'
+import type { TelemetryCoverageDto, TelemetryDiagnosticsDto, TelemetryOperationDto, TelemetryProjectDto } from '@/features/telemetry/types'
 
 /** Integrações › Telemetria: situação das fontes, números por operação e cobertura dos projetos. */
 
@@ -52,21 +52,25 @@ const show = (tab: string) => {
   )
 }
 
+const operation: TelemetryOperationDto = { name: 'tasks.list.filter', label: 'Filtrar a lista de tarefas', description: null, side: 'browser', count: 10, estimated: 20, ok: 8, error: 1, cancelled: 1, errors: [{ type: 'network', count: 1 }], averageMs: 120, p95Ms: 250, p95Above: false, lastAt: null, prometheus: { count: 9, errors: 1 }, umami: { event: 'task_filter_apply', count: 4 } }
+
 const diagnostics: TelemetryDiagnosticsDto = {
   environment: 'production',
   currentEnvironment: 'production',
   settings: { enabled: true, sampleRate: 0.5 },
   hours: 24,
   sources: [
-    { id: 'app', state: 'receiving', message: null, lastAt: '2026-12-24T12:00:00.000Z', checkedAt: null },
+    { id: 'browser', state: 'partial', message: 'Medições perdidas por falha de envio: 2.', lastAt: '2026-12-24T12:00:00.000Z', checkedAt: null },
+    { id: 'server', state: 'receiving', message: null, lastAt: '2026-12-24T12:00:00.000Z', checkedAt: null },
     { id: 'prometheus', state: 'transport', message: 'O Prometheus não respondeu', lastAt: null, checkedAt: '2026-12-24T12:00:00.000Z' },
     { id: 'umami', state: 'denied', message: 'O Umami recusou a chave de API', lastAt: null, checkedAt: '2026-12-24T12:00:00.000Z' },
   ],
-  operations: [
-    { name: 'tasks.list.filter', label: 'Filtrar a lista de tarefas', description: null, side: 'browser', count: 10, estimated: 20, ok: 8, error: 1, cancelled: 1, errors: [{ type: 'network', count: 1 }], averageMs: 120, p95Ms: 250, p95Above: false, lastAt: null, prometheus: 9, umami: { event: 'task_filter_apply', count: 4 } },
+  operations: [operation],
+  transport: { batches: 3, dropped: 0, failed: 2, refused: 0, rejected: 3, rejectedBy: [{ reason: 'rate', count: 3 }], limited: 0, sends: 3, averageSendMs: 40 },
+  releases: [
+    { version: '1.2.4', buildId: 'c', commit: 'fedcba9876', startedAt: '2026-12-24T12:00:00.000Z', count: 2, operations: [{ ...operation, count: 2, estimated: 2, ok: 0, error: 2, cancelled: 0, errors: [{ type: 'server', count: 2 }], prometheus: { count: 2, errors: 2 } }] },
+    { version: '1.2.3', buildId: 'b', commit: 'abcdef1234', startedAt: '2026-12-23T12:00:00.000Z', count: 8, operations: [{ ...operation, count: 8, estimated: 8, error: 0, cancelled: 0, errors: [], prometheus: null }] },
   ],
-  transport: { batches: 3, dropped: 0, failed: 2, rejected: 0, limited: 0, sends: 3, averageSendMs: 40 },
-  releases: [{ version: '1.2.3', buildId: 'b', commit: 'abcdef1234', startedAt: '2026-12-24T12:00:00.000Z', count: 10 }],
 }
 
 const project = (change: Partial<TelemetryProjectDto> = {}): TelemetryProjectDto => ({ id: 'opex', name: 'Opex', prometheus: null, umami: null, version: null, commit: null, ...change })
@@ -100,7 +104,8 @@ describe('aba Geral', () => {
 describe('aba Diagnóstico', () => {
   it('mostra a situação de cada fonte com o motivo e os números com unidade e denominador', () => {
     show('diagnostico')
-    expect(within(screen.getByRole('article', { name: 'Opex' })).getByText('Recebendo')).toBeTruthy()
+    expect(within(screen.getByRole('article', { name: 'Navegador' })).getByText('Recebendo com perdas')).toBeTruthy()
+    expect(within(screen.getByRole('article', { name: 'Servidor' })).getByText('Recebendo')).toBeTruthy()
     expect(within(screen.getByRole('article', { name: 'Prometheus' })).getByText('Falha de transporte')).toBeTruthy()
     expect(within(screen.getByRole('article', { name: 'Umami' })).getByText('O Umami recusou a chave de API')).toBeTruthy()
     const table = screen.getByRole('region', { name: 'Operações' })
@@ -109,7 +114,14 @@ describe('aba Diagnóstico', () => {
     expect(table.textContent).toContain('≈ 20 no total')
     expect(table.textContent).toContain('Rede: 1')
     expect(table.textContent).toContain('95% em até 250 ms')
-    expect(screen.getByRole('region', { name: 'Versões medidas' }).textContent).toContain('v1.2.3 · abcdef1')
+    expect(screen.getByRole('region', { name: 'Envio do navegador' }).textContent).toContain('Limite de envios: 3')
+  })
+
+  it('mostra em qual versão cada erro aconteceu', () => {
+    show('diagnostico')
+    const versions = within(screen.getByRole('region', { name: 'Versões medidas' }))
+    expect(versions.getByRole('rowgroup', { name: 'v1.2.4 · fedcba9' }).textContent).toContain('Servidor: 2')
+    expect(versions.getByRole('rowgroup', { name: 'v1.2.3 · abcdef1' }).textContent).toContain('0 (0%)')
   })
 
   it('fora de produção não mostra as contagens do Prometheus e do Umami', () => {

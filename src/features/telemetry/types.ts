@@ -1,18 +1,19 @@
-import type { TelemetryEnvironment, TelemetryErrorType, TelemetrySettings, TelemetrySide } from "@nandobfer/integracoes/telemetria"
+import type { TelemetryEnvironment, TelemetryErrorType, TelemetryRejection, TelemetrySettings, TelemetrySide } from "@nandobfer/integracoes/telemetria"
 
 export interface TelemetryConfigDto extends TelemetrySettings {
     environment: TelemetryEnvironment
 }
 
 /** Situação de uma fonte de sinais. */
-export type TelemetrySourceState = "receiving" | "off" | "unused" | "denied" | "transport" | "unconfigured" | "unchecked" | "not_applicable"
+/** `partial`: chegaram medições, mas outras se perderam. */
+export type TelemetrySourceState = "receiving" | "partial" | "off" | "unused" | "denied" | "transport" | "unconfigured" | "unchecked" | "not_applicable"
 
 export interface TelemetrySourceDto {
-    id: "app" | "prometheus" | "umami"
+    id: "browser" | "server" | "prometheus" | "umami"
     state: TelemetrySourceState
     /** O que fazer ou o que aconteceu, em uma frase. */
     message: string | null
-    /** Último sinal recebido (app) ou última coleta (Prometheus). */
+    /** Último sinal recebido (navegador e servidor) ou última coleta (Prometheus). */
     lastAt: string | null
     /** Última verificação da fonte externa. */
     checkedAt: string | null
@@ -23,6 +24,12 @@ export interface TelemetryReleaseDto {
     buildId: string | null
     commit: string | null
     startedAt: string | null
+}
+
+/** Uma versão e o que ela mediu, por operação. */
+export interface TelemetryReleaseOperationsDto extends TelemetryReleaseDto {
+    count: number
+    operations: TelemetryOperationDto[]
 }
 
 export interface TelemetryOperationDto {
@@ -45,7 +52,7 @@ export interface TelemetryOperationDto {
     p95Above: boolean
     lastAt: string | null
     /** Contagem no Prometheus no mesmo período; `null` = não verificada. */
-    prometheus: number | null
+    prometheus: { count: number; errors: number } | null
     /** Evento correspondente no Umami e a contagem em 7 dias; `null` = a operação não gera evento. */
     umami: { event: string; count: number | null } | null
 }
@@ -54,7 +61,12 @@ export interface TelemetryTransportDto {
     batches: number
     dropped: number
     failed: number
+    /** Medições em lotes que o servidor recusou. */
+    refused: number
+    /** Lotes recusados e a divisão por motivo. */
     rejected: number
+    rejectedBy: { reason: TelemetryRejection; count: number }[]
+    /** Medições sem espaço por causa do limite de séries. */
     limited: number
     sends: number
     /** Tempo médio de um envio, em ms. */
@@ -71,7 +83,7 @@ export interface TelemetryDiagnosticsDto {
     operations: TelemetryOperationDto[]
     transport: TelemetryTransportDto
     /** Versões com medições no período, da mais recente para a mais antiga. */
-    releases: (TelemetryReleaseDto & { count: number })[]
+    releases: TelemetryReleaseOperationsDto[]
 }
 
 export interface TelemetryProjectDto {

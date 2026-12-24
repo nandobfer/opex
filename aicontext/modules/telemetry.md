@@ -1,7 +1,7 @@
 # Módulo: Telemetria (OPE-275)
 
 Mede uso, erros e tempo das operações do Opex, no navegador e no servidor, com o SDK `@nandobfer/integracoes/telemetria`
-(≥ 0.30.0, `docs/telemetria.md` da lib). O Opex é o piloto do SDK. A coleta nunca impede nem atrasa a ação medida.
+(≥ 0.30.2, `docs/telemetria.md` da lib). O Opex é o piloto do SDK. A coleta nunca impede nem atrasa a ação medida.
 
 Três coisas diferentes, que a tela nunca mistura: **cadastro** (o projeto tem alvo no Prometheus ou site no Umami),
 **instrumentação** (a versão publicada usa o SDK) e **coleta efetiva** (chegaram sinais). Cadastro não comprova coleta.
@@ -63,7 +63,16 @@ fala com o Prometheus.
 `docker-compose.deploy.yml` repassa em `OPEX_IMAGE`; fora do deploy oficial fica vazio. O deploy da produção sai pelo GitHub
 Actions, sem registro em Ambientes, e a versão do `package.json` se repete entre deploys: só o commit distingue as entregas.
 
-Versão e commit ficam só no MongoDB. No Prometheus, a associação é pelo intervalo entre os `startedAt` de `telemetry_releases`.
+Versão e commit ficam só no MongoDB. Cada início de processo entra em `starts` de `telemetry_releases`, e `releaseRanges`
+(`server/release-ranges.ts`) calcula os intervalos em que cada build esteve no ar, inclusive ao voltar a um build anterior.
+**Verificar agora** consulta o Prometheus uma vez por intervalo. Duas diferenças esperadas entre as fontes:
+
+- O Prometheus atribui a medição à versão que o **servidor** executava; o MongoDB, à versão carregada no **navegador**. Uma aba
+  aberta antes do deploy aparece em versões diferentes.
+- A coleta é a cada 30 s: medições nos últimos segundos antes de um deploy podem faltar, e um intervalo com menos de duas
+  coletas fica sem contagem.
+
+O Umami não informa versão, então aparece só no total.
 
 ## Coleções (`src/lib/db/models/Telemetry.ts`)
 
@@ -82,20 +91,26 @@ só o que não entrou é repetido. Um processo encerrado pode perder até 15 s d
 
 - **Geral**: interruptores, amostragem, endereço do Prometheus e acesso ao Umami, com o passo a passo.
 - **Diagnóstico**: situação de cada fonte, números por operação nas últimas 24 h (contagem, resultados sobre o total, erros por
-  categoria, média e p95 pela faixa), envio do navegador e versões medidas, por ambiente. **Verificar agora** consulta o
-  Prometheus e o Umami; não há consulta periódica.
+  categoria, média e p95 pela faixa), envio do navegador e as mesmas operações separadas por versão, por ambiente. **Verificar
+  agora** consulta o Prometheus e o Umami; não há consulta periódica. As consultas ao Prometheus filtram projeto e ambiente
+  (`production`): um alvo de teste do mesmo projeto não entra na soma.
 - **Cobertura**: os oito projetos (`TELEMETRY_PROJECTS`) com cadastro, instrumentação, coleta e versão em colunas separadas.
 - **Debug**: console padrão da central.
 
 | Situação | Significado |
 |---|---|
 | Recebendo | Chegaram sinais no período |
+| Recebendo com perdas | Chegaram sinais do navegador, mas outros se perderam ou foram recusados |
 | Coleta desligada | O interruptor do ambiente está desligado |
-| Sem uso | A fonte funciona, mas não há sinais |
+| Sem uso | A fonte funciona, mas não há sinais (séries em zero no Prometheus não contam) |
 | Acesso negado | A credencial foi recusada |
 | Falha de transporte | A fonte não respondeu, ou não alcança o app |
 | Não se aplica a este ambiente | Prometheus e Umami fora de produção |
 | Não configurado / Não verificado | Falta o acesso, ou ninguém usou Verificar agora |
+
+**Navegador** e **Servidor** têm situações separadas: `tasks.list.read` é medida no servidor e não comprova o envio do navegador.
+As perdas do navegador aparecem por categoria (falha de envio, fila cheia, medições recusadas) e os lotes recusados, por motivo
+(sem acesso, outra origem, limite de envios, tipo de conteúdo, tamanho, fora do contrato).
 
 Uma fonte que falha mantém a última leitura dos projetos e mostra o motivo.
 
@@ -125,6 +140,7 @@ Tempo real em `private-app`: `telemetry-updated` (`{ environment }`, a cada grav
 
 ## Testes
 
-`__tests__/features/telemetry/` (`telemetry-server`, `telemetry-screen`), `__tests__/lib/telemetry/`,
+`__tests__/features/telemetry/` (`telemetry-server`, `telemetry-screen` e `telemetry-flow`, que leva um filtro da tela
+até o diagnóstico com o SDK e os leitores reais), `__tests__/lib/telemetry/`,
 `__tests__/features/tasks/use-task-list-telemetry.test.tsx` e `__tests__/features/layout/AdminAnalytics.test.tsx`. O SDK, os
 leitores e o adaptador são testados na lib.

@@ -19,6 +19,8 @@ expirar a sessão. A indisponibilidade do script não impede usar o app.
 - O interceptor do axios registra só POSTs confirmados com `success: true`: `task_create`, `task_move`,
   `workbench_start`, `workbench_refine`, `workbench_implement` e `workbench_approve`. São ações aceitas pela API,
   inclusive quando aguardam vaga. A execução posterior do agente tem métricas próprias.
+- Visitas e eventos anteriores à carga do script esperam em memória (até 50) e saem quando ele carrega, com a página em que
+  aconteceram. Script bloqueado, saída do layout ou sessão expirada descartam o que esperava.
 - `task_filter_apply` vem do catálogo do SDK, quando um filtro de Tarefas termina de ser aplicado, sem o valor escolhido.
 - A coleta automática fica desligada. Antes de enviar, o filtro reconstrói cada evento apenas com site, host,
   URL de caminho fixo e nome permitido, sem título, referência, query, hash, IDs de entidades, tokens, dados da

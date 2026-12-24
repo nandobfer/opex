@@ -76,6 +76,30 @@ describe('Umami do dono', () => {
     expect(track.mock.calls).toEqual([[{ ...page, name: 'task_filter_apply' }]])
   })
 
+  it('guarda a visita e o filtro até o script carregar e envia cada um uma vez, com a página em que aconteceu', () => {
+    const view = render(<AdminAnalytics expiresAt={expiresAt} />)
+    const script = vi.mocked(document.head.appendChild).mock.calls[0][0] as HTMLScriptElement
+    client.record('tasks.list.filter', { outcome: 'ok', durationMs: 5 })
+    navigate(`${origin}/dashboard`)
+    view.rerender(<AdminAnalytics expiresAt={expiresAt} />)
+    window.umami = { track }
+    script.dispatchEvent(new Event('load'))
+    script.dispatchEvent(new Event('load'))
+    const sent = [page, { ...page, name: 'task_filter_apply' }, { ...page, url: `${origin}/dashboard` }]
+    expect(track.mock.calls).toEqual(sent.map((event) => [event]))
+    expect(sent.map((event) => window.opexBeforeSend?.('event', event))).toEqual(sent)
+    expect(window.opexBeforeSend?.('event', { ...page, url: `${origin}/tarefas/privado?token=privado` })).toEqual({ ...page, url: `${origin}/dashboard` })
+  })
+
+  it('o que esperava o script não é enviado depois de a sessão expirar', () => {
+    render(<AdminAnalytics expiresAt={expiresAt} />)
+    const script = vi.mocked(document.head.appendChild).mock.calls[0][0] as HTMLScriptElement
+    window.umami = { track }
+    vi.spyOn(Date, 'now').mockReturnValue(expiresAt)
+    script.dispatchEvent(new Event('load'))
+    expect(track).not.toHaveBeenCalled()
+  })
+
   it.each(['https://outro.example/tarefas', `${origin}/cliente?t=privado`, `${origin}/login`, `${origin}/privado`])('ignora %s', (url) => {
     navigate(url)
     render(<AdminAnalytics expiresAt={expiresAt} />)

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import { usePathname } from "next/navigation"
 import { useTelemetry } from "@nandobfer/integracoes/telemetria/react"
 import { normalizePath } from "@/features/auth/paths"
@@ -13,6 +13,11 @@ const origin = `https://${hostname}`
 const website = "010e7d53-b0ec-4af7-b3f9-ade19b997385"
 const pages = ["/dashboard", "/tarefas", "/tarefas/nova", "/tarefas/horas", "/tarefas/previa", "/desenvolvimento"]
 const sections = ["/ambientes", "/configuracoes", "/engramind", "/financeiro", "/integracoes", "/plugins", "/agentes-rotineiros"]
+
+/** Endereços que `pageName` devolve: só eles podem vir de um evento guardado. */
+const pageUrls = new Set([...pages, ...sections, "/tarefas/detalhe", "/desenvolvimento/mesa", "/agentes"].map((page) => `${origin}${page}`))
+/** Eventos guardados até o script carregar. Bloqueado, ele nunca carrega: o excedente é descartado. */
+const MAX_WAITING = 50
 
 /** Só devolve constantes. Nenhum segmento dinâmico, parâmetro ou fragmento é reaproveitado. */
 function pageName(path: string) {
@@ -35,7 +40,7 @@ interface EventPayload {
 declare global {
     interface Window {
         umami?: { track: (event: EventPayload) => Promise<void> }
-        opexBeforeSend?: (type: string, payload: { name?: unknown }) => EventPayload | null
+        opexBeforeSend?: (type: string, payload: { name?: unknown; url?: unknown }) => EventPayload | null
     }
 }
 
@@ -49,10 +54,15 @@ function safeEvent(expiresAt: number, name?: unknown): EventPayload | null {
     return page ? { website, hostname, url: `${origin}${page}`, ...(name && { name }) } : null
 }
 
-async function track(expiresAt: number, name?: string) {
+/** Refaz o payload no envio. O evento guardado mantém a página em que aconteceu, não a atual. */
+function beforeSend(expiresAt: number, { name, url }: { name?: unknown; url?: unknown }): EventPayload | null {
     const event = safeEvent(expiresAt, name)
+    return event && typeof url === "string" && pageUrls.has(url) ? { ...event, url } : event
+}
+
+async function send(event: EventPayload) {
     try {
-        if (event) await window.umami?.track(event)
+        await window.umami?.track(event)
     } catch {
         // Bloqueio ou falha do coletor não altera o resultado da operação do dono.
     }
@@ -66,9 +76,20 @@ export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
     const pathname = usePathname()
     const telemetry = useTelemetry()
     const knownPage = Boolean(pageName(pathname))
+    const waiting = useRef<EventPayload[]>([])
+    const flush = useCallback(() => {
+        if (!window.umami) return
+        const events = waiting.current.splice(0)
+        if (Date.now() < expiresAt) for (const event of events) void send(event)
+    }, [expiresAt])
+    const track = useCallback((name?: string) => {
+        const event = safeEvent(expiresAt, name)
+        if (event && waiting.current.length < MAX_WAITING) waiting.current.push(event)
+        flush()
+    }, [expiresAt, flush])
     useEffect(() => {
         if (!knownPage || !safeEvent(expiresAt)) return
-        window.opexBeforeSend = (type, payload) => type === "event" ? safeEvent(expiresAt, payload.name) : null
+        window.opexBeforeSend = (type, payload) => type === "event" ? beforeSend(expiresAt, payload) : null
         const script = document.createElement("script")
         if (!window.umami) {
             script.src = "https://analytics.nandoburgos.dev/script.js"
@@ -79,9 +100,7 @@ export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
             script.dataset.excludeSearch = "true"
             script.dataset.excludeHash = "true"
             script.dataset.beforeSend = "opexBeforeSend"
-            script.onload = () => {
-                if (telemetry.sampled(telemetryPageScope(window.location.pathname))) void track(expiresAt)
-            }
+            script.onload = flush
             document.head.appendChild(script)
         }
 
@@ -89,11 +108,11 @@ export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
         const interceptor = api.interceptors.response.use((response) => {
             if (active && response.data?.success === true) {
                 const name = mutationName(response.config.method ?? "", response.config.url ?? "")
-                if (name && telemetry.sampled()) void track(expiresAt, name)
+                if (name && telemetry.sampled()) track(name)
             }
             return response
         })
-        const stopEvents = telemetry.onEvent((name) => void track(expiresAt, name))
+        const stopEvents = telemetry.onEvent((name) => track(name))
         return () => {
             active = false
             stopEvents()
@@ -103,10 +122,10 @@ export function AdminAnalytics({ expiresAt }: { expiresAt: number }) {
             // O script pode continuar em memória depois de navegar para o portal ou sair.
             window.opexBeforeSend = () => null
         }
-    }, [expiresAt, knownPage, telemetry])
+    }, [expiresAt, knownPage, telemetry, track, flush])
 
     useEffect(() => {
-        if (telemetry.sampled(telemetryPageScope(pathname))) void track(expiresAt)
-    }, [pathname, expiresAt, telemetry])
+        if (telemetry.sampled(telemetryPageScope(pathname))) track()
+    }, [pathname, telemetry, track])
     return null
 }

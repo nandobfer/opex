@@ -40,12 +40,14 @@ vi.mock('@/lib/logger', () => ({ logApiError: vi.fn(), logger: { error: vi.fn(),
 import { TelemetrySourceError } from '@nandobfer/integracoes/telemetria/integration/server'
 import { POST } from '@/app/api/telemetry/route'
 import { GET as GET_CONFIG } from '@/app/api/telemetry/config/route'
+import { GET as GET_COVERAGE } from '@/app/api/telemetry/coverage/route'
 import { GET as GET_DIAGNOSTICS } from '@/app/api/telemetry/diagnostics/route'
 import * as models from '@/lib/db/models/Telemetry'
 import { telemetry } from '@/lib/telemetry/server'
 import { getTelemetryCoverage } from '@/features/telemetry/server/coverage'
 import { getTelemetryDiagnostics } from '@/features/telemetry/server/diagnostics'
 import { discoverTelemetry } from '@/features/telemetry/server/discovery'
+import { releaseRanges } from '@/features/telemetry/server/release-ranges'
 import { syncTelemetrySettings } from '@/features/telemetry/server/settings'
 import { flushTelemetry, registerTelemetryRelease } from '@/features/telemetry/server/store'
 import { runTelemetryCycle } from '@/features/telemetry/server/boot'
@@ -150,9 +152,22 @@ describe('resumos por hora', () => {
     expect(mocks.publish).toHaveBeenLastCalledWith('telemetry-updated', { environment: 'development' })
 
     const diagnostics = await getTelemetryDiagnostics()
-    expect(diagnostics.sources.map(({ id, state }) => [id, state])).toEqual([['app', 'receiving'], ['prometheus', 'not_applicable'], ['umami', 'not_applicable']])
+    expect(diagnostics.sources.map(({ id, state }) => [id, state])).toEqual([['browser', 'partial'], ['server', 'unused'], ['prometheus', 'not_applicable'], ['umami', 'not_applicable']])
     expect(diagnostics.operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ count: 4, ok: 2, error: 1, cancelled: 1, errors: [{ type: 'network', count: 1 }], averageMs: 830, p95Ms: 5000, prometheus: null })
     expect(diagnostics.transport).toMatchObject({ batches: 2, dropped: 2, failed: 1, averageSendMs: 45 })
+  })
+
+  it('separa por versão as operações, os erros e os tempos quando há deploy no meio do período', async () => {
+    const at = (hour: number) => new Date(Date.now() - hour * 3_600_000)
+    for (const [buildId, version, hour] of [['antigo', '1.0.0', 5], ['novo', '2.0.0', 1]] as const) await models.TelemetryRelease.updateOne({ _id: `development|${buildId}` }, { $set: { version, buildId, commit: null, startedAt: at(hour) } }, { upsert: true })
+    await send(batch([signal({ durationMs: 100 }), signal({ durationMs: 100 })], { release: { version: '1.0.0', buildId: 'antigo' } }))
+    await send(batch([signal({ outcome: 'error', errorType: 'server', durationMs: 900 })], { release: { version: '2.0.0', buildId: 'novo' } }))
+    await flushTelemetry()
+    const { releases, operations } = await getTelemetryDiagnostics()
+    expect(operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ count: 3, error: 1 })
+    expect(releases.map(({ version, count }) => [version, count])).toEqual([['2.0.0', 1], ['1.0.0', 2]])
+    expect(releases[0]!.operations).toEqual([expect.objectContaining({ name: 'tasks.list.filter', ok: 0, error: 1, errors: [{ type: 'server', count: 1 }], averageMs: 900 })])
+    expect(releases[1]!.operations).toEqual([expect.objectContaining({ name: 'tasks.list.filter', ok: 2, error: 0, errors: [], averageMs: 100 })])
   })
 
   it('falha do banco devolve os contadores para a próxima gravação', async () => {
@@ -187,8 +202,60 @@ describe('resumos por hora', () => {
     vi.stubEnv('OPEX_IMAGE', `opex:${'a'.repeat(40)}`)
     const now = new Date('2026-12-24T12:00:00Z')
     await registerTelemetryRelease(now)
-    expect(memory('TelemetryRelease').docs[0]).toMatchObject({ _id: 'development|1.2.3-abc', version: '1.2.3', commit: 'a'.repeat(40), startedAt: now, expiresAt: new Date('2027-01-23T12:00:00Z') })
+    expect(memory('TelemetryRelease').docs[0]).toMatchObject({ _id: 'development|1.2.3-abc', version: '1.2.3', commit: 'a'.repeat(40), startedAt: now, starts: [now], expiresAt: new Date('2027-01-23T12:00:00Z') })
     expect(memory('TelemetryCatalog').docs.map(({ operation }) => operation)).toEqual(['tasks.list.open', 'tasks.list.read', 'tasks.list.filter'])
+  })
+})
+
+describe('situação do navegador e do servidor', () => {
+  const states = async () => Object.fromEntries((await getTelemetryDiagnostics()).sources.map((source) => [source.id, source]))
+
+  it('medição do servidor não faz o navegador parecer funcionando', async () => {
+    telemetry.start('tasks.list.read').ok()
+    await flushTelemetry()
+    expect(await states()).toMatchObject({ server: { state: 'receiving' }, browser: { state: 'unused', lastAt: null } })
+  })
+
+  it('lotes que chegam não escondem as perdas nem o motivo das recusas', async () => {
+    await send(batch([signal()], { loss: { dropped: 0, failed: 4, refused: 3, sends: 1, sendMs: 10 } }))
+    await send(batch([signal({ operation: 'tasks.privado' })]))
+    await send(batch(), { origin: 'https://outro.example' })
+    await flushTelemetry()
+    const { browser } = await states()
+    expect(browser).toMatchObject({ state: 'partial', message: 'Medições perdidas por falha de envio: 4; medições recusadas: 3; lotes recusados: 2 (Outra origem: 1, Fora do contrato: 1).' })
+    expect((await getTelemetryDiagnostics()).transport).toMatchObject({ failed: 4, refused: 3, rejected: 2, rejectedBy: [{ reason: 'origin', count: 1 }, { reason: 'schema', count: 1 }] })
+  })
+
+  it.each([
+    ['só outra origem', 'denied', () => send(batch(), { origin: 'https://outro.example' })],
+    ['lote fora do contrato', 'transport', () => send('{')],
+  ])('sem medição recebida, %s vira %s', async (_name, state, refuse) => {
+    await refuse()
+    await flushTelemetry()
+    expect((await states()).browser).toMatchObject({ state })
+  })
+})
+
+describe('intervalos das versões', () => {
+  const release = (buildId: string, ...starts: number[]) => ({ buildId, startedAt: new Date(starts[0]!), starts: starts.map((at) => new Date(at)) })
+
+  it('o início seguinte encerra o intervalo; reinício continua e voltar à versão anterior abre outro', () => {
+    expect(releaseRanges([release('a', 10, 50, 90), release('b', 70)], 30, 100)).toEqual([
+      { buildId: 'a', startAt: 30, endAt: 70 },
+      { buildId: 'b', startAt: 70, endAt: 90 },
+      { buildId: 'a', startAt: 90, endAt: 100 },
+    ])
+  })
+})
+
+describe('GET /api/telemetry/coverage', () => {
+  it('responde ao dono com os projetos e recusa os demais', async () => {
+    const get = () => GET_COVERAGE(new NextRequest('http://opex.local/api/telemetry/coverage'), { params: Promise.resolve({}) })
+    const response = await get()
+    expect(response.status).toBe(200)
+    expect((await response.json()).data.projects).toHaveLength(8)
+    mocks.session = null
+    expect((await get()).status).toBe(401)
   })
 })
 
@@ -208,7 +275,7 @@ describe('descoberta e cobertura', () => {
   beforeEach(() => {
     production()
     mocks.prometheus.targets.mockResolvedValue([target('opex', true), target('zaturno', false)])
-    mocks.prometheus.collectionEnabled.mockImplementation(async (project: string) => (project === 'opex' ? true : null))
+    mocks.prometheus.collectionEnabled.mockImplementation(async ({ project }: { project: string }) => (project === 'opex' ? true : null))
     mocks.prometheus.operations.mockResolvedValue([{ operation: 'tasks.list.filter', outcome: 'ok', count: 3.4 }])
     mocks.umami.websites.mockResolvedValue([{ id: 's1', name: 'Opex', domain: 'opex.nandoburgos.dev' }, { id: 's2', name: 'Zaturno', domain: 'zaturno.com.br' }])
     mocks.umami.pageviews.mockImplementation(async (id: string) => (id === 's1' ? 7 : 0))
@@ -226,8 +293,33 @@ describe('descoberta e cobertura', () => {
     expect(projects.find(({ id }) => id === 'fomia')).toMatchObject({ prometheus: null, umami: null })
 
     const { operations, sources: states } = await getTelemetryDiagnostics()
-    expect(states.map(({ state }) => state)).toEqual(['unused', 'receiving', 'receiving'])
-    expect(operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ prometheus: 3, umami: { event: 'task_filter_apply', count: 2 } })
+    expect(states.map(({ state }) => state)).toEqual(['unused', 'unused', 'receiving', 'receiving'])
+    expect(operations.find(({ name }) => name === 'tasks.list.filter')).toMatchObject({ prometheus: { count: 3, errors: 0 }, umami: { event: 'task_filter_apply', count: 2 } })
+  })
+
+  it('consulta só a produção e divide o período pelos deploys', async () => {
+    const now = new Date('2026-12-24T12:00:00Z')
+    const deploy = new Date('2026-12-24T09:00:00Z')
+    for (const [buildId, at] of [['antigo', new Date('2026-12-20T00:00:00Z')], ['novo', deploy]] as const) await models.TelemetryRelease.updateOne({ _id: `production|${buildId}` }, { $set: { environment: 'production', version: buildId, buildId, commit: null, startedAt: at, starts: [at] } }, { upsert: true })
+    mocks.prometheus.targets.mockResolvedValue([{ ...target('opex', false), environment: 'test' }, target('opex', true)])
+    mocks.prometheus.operations.mockImplementation(async (_scope: object, { startAt }: { startAt: number }) => (startAt === deploy.getTime() ? [{ operation: 'tasks.list.filter', outcome: 'error', count: 2 }] : [{ operation: 'tasks.list.filter', outcome: 'ok', count: 5 }]))
+    await discoverTelemetry(now)
+    const scope = { project: 'opex', environment: 'production' }
+    const from = now.getTime() - 24 * 3_600_000
+    expect(mocks.prometheus.collectionEnabled.mock.calls).toEqual([[scope]])
+    expect(mocks.prometheus.operations.mock.calls).toEqual([
+      [scope, { startAt: from, endAt: now.getTime() }],
+      [scope, { startAt: from, endAt: deploy.getTime() }],
+      [scope, { startAt: deploy.getTime(), endAt: now.getTime() }],
+    ])
+    const { releases } = await getTelemetryDiagnostics('production', now)
+    expect(releases.map(({ version, operations }) => [version, operations.map(({ prometheus }) => prometheus)])).toEqual([['novo', [{ count: 2, errors: 2 }]], ['antigo', [{ count: 5, errors: 0 }]]])
+  })
+
+  it('séries em zero não contam como recepção', async () => {
+    mocks.prometheus.operations.mockResolvedValue([{ operation: 'tasks.list.filter', outcome: 'ok', count: 0 }])
+    await discoverTelemetry()
+    expect((await getTelemetryDiagnostics()).sources.find(({ id }) => id === 'prometheus')).toMatchObject({ state: 'unused' })
   })
 
   it('acesso negado guarda o motivo e mantém a última leitura', async () => {
@@ -241,12 +333,12 @@ describe('descoberta e cobertura', () => {
       expect.objectContaining({ id: 'umami', state: 'denied', message: 'O Umami recusou a chave de API' }),
     ])
     expect(projects.find(({ id }) => id === 'opex')).toMatchObject({ prometheus: { up: true }, umami: { pageviews: 7 } })
-    expect((await getTelemetryDiagnostics()).sources.map(({ state }) => state)).toEqual(['unused', 'transport', 'denied'])
+    expect((await getTelemetryDiagnostics()).sources.map(({ state }) => state)).toEqual(['unused', 'unused', 'transport', 'denied'])
   })
 
   it('coleta desligada em produção não vira falha das fontes', async () => {
     mocks.values = { productionEnabled: false }
     await discoverTelemetry()
-    expect((await getTelemetryDiagnostics()).sources.map(({ state }) => state)).toEqual(['off', 'off', 'off'])
+    expect((await getTelemetryDiagnostics()).sources.map(({ state }) => state)).toEqual(['off', 'off', 'off', 'off'])
   })
 })

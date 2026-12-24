@@ -1,5 +1,5 @@
 import { Schema, model, models, type Model } from "mongoose"
-import type { TelemetryEnvironment, TelemetryErrorType, TelemetryOutcome, TelemetrySide } from "@nandobfer/integracoes/telemetria"
+import type { TelemetryEnvironment, TelemetryErrorType, TelemetryOutcome, TelemetryRejection, TelemetrySide } from "@nandobfer/integracoes/telemetria"
 
 /** Coleções da telemetria (OPE-275). Ver aicontext/modules/telemetry.md. */
 
@@ -24,9 +24,13 @@ export interface ITelemetryRollup {
     batches?: number
     dropped?: number
     failed?: number
+    /** Medições em lotes que o servidor recusou. */
+    refused?: number
     sends?: number
     sendMs?: number
+    /** Lotes recusados e a divisão por motivo. */
     rejected?: number
+    rejectedBy?: Partial<Record<TelemetryRejection, number>>
     limited?: number
     lastAt: Date
     expiresAt: Date
@@ -52,9 +56,11 @@ const TelemetryRollupSchema = new Schema<ITelemetryRollup>(
         batches: number,
         dropped: number,
         failed: number,
+        refused: number,
         sends: number,
         sendMs: number,
         rejected: number,
+        rejectedBy: { type: Schema.Types.Mixed },
         limited: number,
         lastAt: { type: Date, required: true },
         expiresAt: { type: Date, required: true },
@@ -72,9 +78,11 @@ export interface ITelemetryRelease {
     version: string | null
     buildId: string
     commit: string | null
-    /** Primeiro início: o Prometheus é associado à versão por este intervalo. */
+    /** Primeiro início. */
     startedAt: Date
     lastStartedAt: Date
+    /** Inícios de processo: definem os intervalos em que a versão esteve no ar, inclusive depois de voltar a uma anterior. */
+    starts?: Date[]
     expiresAt: Date
 }
 
@@ -87,6 +95,7 @@ const TelemetryReleaseSchema = new Schema<ITelemetryRelease>(
         commit: { type: String, default: null },
         startedAt: { type: Date, required: true },
         lastStartedAt: { type: Date, required: true },
+        starts: { type: [Date], default: [] },
         expiresAt: { type: Date, required: true },
     },
     { collection: "telemetry_releases", versionKey: false },
@@ -124,11 +133,18 @@ const TelemetryCatalogSchema = new Schema<ITelemetryCatalog>(
     { collection: "telemetry_catalog", versionKey: false },
 )
 
+/** Contagem de uma operação no Prometheus. */
+export interface PrometheusOperationCount {
+    operation: string
+    count: number
+    errors: number
+}
+
 /** O que cada fonte sabe de um projeto. Uma fonte fora do ar não apaga a última leitura. */
 export interface ITelemetryProject {
     _id: string
     name: string
-    prometheus?: { up: boolean; lastScrapeAt: Date | null; sdk: boolean; enabled: boolean | null; operations: { operation: string; count: number }[]; checkedAt: Date } | null
+    prometheus?: { up: boolean; lastScrapeAt: Date | null; sdk: boolean; enabled: boolean | null; operations: PrometheusOperationCount[]; releases: { buildId: string; operations: PrometheusOperationCount[] }[]; checkedAt: Date } | null
     umami?: { websiteId: string; domain: string | null; pageviews: number; events: { name: string; count: number }[]; checkedAt: Date } | null
 }
 

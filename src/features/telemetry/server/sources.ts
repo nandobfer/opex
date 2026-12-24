@@ -1,24 +1,41 @@
 import type { ITelemetryProject, ITelemetrySource } from "@/lib/db/models/Telemetry"
-import type { TelemetrySourceDto } from "../types"
+import { lossText } from "../format"
+import type { TelemetrySourceDto, TelemetryTransportDto } from "../types"
 
 /** Situação de cada fonte (funções puras). Ordem: o ambiente se aplica, a coleta está ligada, a fonte responde, há sinais. */
 
 export const iso = (value: Date | string | null | undefined) => (value ? new Date(value).toISOString() : null)
 
-export interface AppSignals {
+interface ReceivedSignals {
     enabled: boolean
     count: number
-    /** Sinais que o navegador não conseguiu entregar e lotes recusados. */
-    lost: number
     lastAt: Date | null
 }
 
-export function appSource({ enabled, count, lost, lastAt }: AppSignals): TelemetrySourceDto {
-    const base = { id: "app" as const, lastAt: iso(lastAt), checkedAt: null }
-    if (!enabled) return { ...base, state: "off", message: "Ligue a coleta deste ambiente na aba Geral." }
+const receivedBase = (id: "browser" | "server", lastAt: Date | null) => ({ id, lastAt: iso(lastAt), checkedAt: null })
+const OFF_MESSAGE = "Ligue a coleta deste ambiente na aba Geral."
+
+/** Medições feitas no próprio servidor: não passam pelo envio do navegador nem comprovam que ele funciona. */
+export function serverSource({ enabled, count, lastAt }: ReceivedSignals): TelemetrySourceDto {
+    const base = receivedBase("server", lastAt)
+    if (!enabled) return { ...base, state: "off", message: OFF_MESSAGE }
     if (count > 0) return { ...base, state: "receiving", message: null }
-    if (lost > 0) return { ...base, state: "transport", message: "O navegador mediu, mas os envios falharam ou foram recusados." }
-    return { ...base, state: "unused", message: "Nenhuma medição no período. Abra Tarefas e aplique um filtro para testar." }
+    return { ...base, state: "unused", message: "Nenhuma medição no período. Abra Tarefas para testar." }
+}
+
+/** Medições do navegador. Perdas aparecem mesmo quando outras medições chegaram, com a categoria de cada uma. */
+export function browserSource({ enabled, count, lastAt, transport }: ReceivedSignals & { transport: TelemetryTransportDto }): TelemetrySourceDto {
+    const base = receivedBase("browser", lastAt)
+    if (!enabled) return { ...base, state: "off", message: OFF_MESSAGE }
+    const { dropped, failed, refused, rejected, rejectedBy } = transport
+    if (dropped + failed + refused + rejected === 0) {
+        if (count > 0) return { ...base, state: "receiving", message: null }
+        return { ...base, state: "unused", message: "Nenhuma medição chegou no período. Abra Tarefas e aplique um filtro para testar." }
+    }
+    const message = lossText(transport)
+    if (count > 0) return { ...base, state: "partial", message }
+    const denied = rejectedBy.reduce((total, item) => total + (item.reason === "unauthorized" || item.reason === "origin" ? item.count : 0), 0)
+    return { ...base, state: denied > 0 && denied === rejected && dropped + failed === 0 ? "denied" : "transport", message }
 }
 
 interface ExternalInput {
@@ -46,7 +63,8 @@ export function prometheusSource(input: ExternalInput): TelemetrySourceDto {
     if (!target) return { ...base, state: "transport", message: "O Opex não está entre os alvos do Prometheus." }
     if (!target.up) return { ...base, state: "transport", message: "O Prometheus não alcança o servidor de métricas do Opex." }
     if (!target.sdk) return { ...base, state: "unused", message: "A coleta funciona, mas a versão publicada ainda não usa o SDK." }
-    if (target.operations.length === 0) return { ...base, state: "unused", message: "A coleta funciona, mas nenhuma operação foi medida no período." }
+    // As séries nascem em zero: existir não quer dizer que houve medição.
+    if (target.operations.every(({ count }) => count === 0)) return { ...base, state: "unused", message: "A coleta funciona, mas nenhuma operação foi medida no período." }
     return { ...base, state: "receiving", message: null }
 }
 

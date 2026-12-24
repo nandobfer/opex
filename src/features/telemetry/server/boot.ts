@@ -23,7 +23,7 @@ export async function runTelemetryCycle(): Promise<void> {
         await step("settings", syncTelemetrySettings)
         if (!registered) {
             await step("release", async () => {
-                await registerTelemetryRelease()
+                await registerTelemetryRelease(new Date(performance.timeOrigin))
                 registered = true
             })
         }

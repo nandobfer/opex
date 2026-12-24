@@ -11,6 +11,7 @@ import { TELEMETRY_CATALOG } from "../catalog"
 import { TELEMETRY_UPDATED_EVENT } from "../constants"
 
 const DAY_MS = 86_400_000
+const MAX_STARTS = 200
 
 const expiresAt = (environment: TelemetryEnvironment, from: number) => new Date(from + (environment === "production" ? 400 : 30) * DAY_MS)
 
@@ -32,12 +33,13 @@ function operationWrite(environment: TelemetryEnvironment, now: Date, rollup: Ro
     }
 }
 
-function transportWrite(environment: TelemetryEnvironment, now: Date, { hour: start, ...counters }: TelemetryTransport): AnyBulkWriteOperation<ITelemetryRollup> {
+function transportWrite(environment: TelemetryEnvironment, now: Date, { hour: start, rejectedBy, ...counters }: TelemetryTransport): AnyBulkWriteOperation<ITelemetryRollup> {
     const hour = new Date(start)
+    const reasons = Object.fromEntries(Object.entries(rejectedBy).map(([reason, count]) => [`rejectedBy.${reason}`, count]))
     return {
         updateOne: {
             filter: { _id: [environment, hour.toISOString(), "transport"].join("|") },
-            update: { $setOnInsert: { kind: "transport", environment, hour, expiresAt: expiresAt(environment, start) }, $inc: counters, $max: { lastAt: now } },
+            update: { $setOnInsert: { kind: "transport", environment, hour, expiresAt: expiresAt(environment, start) }, $inc: { ...counters, ...reasons }, $max: { lastAt: now } },
             upsert: true,
         },
     }
@@ -69,7 +71,7 @@ export async function flushTelemetry(now = new Date()): Promise<void> {
     await publishAppEvent(TELEMETRY_UPDATED_EVENT, { environment })
 }
 
-/** Registra a versão em execução e as operações que ela sabe medir. */
+/** Registra a versão em execução, desde `now` (início do processo), e as operações que ela sabe medir. */
 export async function registerTelemetryRelease(now = new Date()): Promise<void> {
     await dbConnect()
     const environment = telemetryEnvironment()
@@ -77,7 +79,7 @@ export async function registerTelemetryRelease(now = new Date()): Promise<void> 
     if (buildId) {
         await TelemetryRelease.updateOne(
             { _id: `${environment}|${buildId}` },
-            { $setOnInsert: { environment, version, buildId, commit, startedAt: now }, $set: { lastStartedAt: now, expiresAt: expiresAt(environment, now.getTime()) } },
+            { $setOnInsert: { environment, version, buildId, commit, startedAt: now }, $set: { lastStartedAt: now, expiresAt: expiresAt(environment, now.getTime()) }, $push: { starts: { $each: [now], $slice: -MAX_STARTS } } },
             { upsert: true },
         )
     }
