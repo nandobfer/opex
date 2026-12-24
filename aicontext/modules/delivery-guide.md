@@ -96,7 +96,8 @@ apaga os guias).
     O texto precisa dizer de qual parte é o X, pelo título dela na tela e entre aspas ("toque no X da folha “Mais ações”"), em toda
     menção; o servidor confere que esse título é passado à parte que tem o X (`title="..."`) ou está num cabeçalho dentro dela. Título
     montado em execução (`Fork ${fork.number}`) vale só com a parte fixa ("Fork") ou preenchido com um valor que o código
-    comprova: número, reconhecido pelo nome do campo ("Fork 2"), ou um dos textos escritos na própria expressão. Outro texto
+    comprova: número, reconhecido pelo nome do campo ("Fork 2"), ou um dos textos escritos na própria expressão. O título
+    citado precisa ter alguma palavra que identifique a parte: só número ("42", "3 de 5") é recusado. Outro texto
     ("Fork Configurações") é recusado, assim como nome vindo dos dados ("Editar agente opex": cita-se "Editar agente") e título que
     vem só deles. "O X
     no canto da linha" fica sem prova. E o X só é alternativa a um nome recusado que seja de fechar ("Fechar painel"), não a

@@ -86,10 +86,11 @@ function matchesTitle(title: string, { fixed: raw, slots }: Written): boolean {
     const fixed = raw.map((text) => text.replace(/\s+/g, " "))
     fixed[0] = fixed[0]!.trimStart()
     fixed.push(fixed.pop()!.trimEnd())
+    // O que identifica a parte é texto escrito no código: só número ("42", "3 de 5") serviria para qualquer item aberto.
+    if (slots.length && !/\p{Lu}|\p{L}{3}/u.test(title)) return false
     const whole = filled({ fixed, slots })
     if (whole !== null && new RegExp(`^${whole}$`, "u").test(title)) return true
-    // Uma ligação solta ("de", em `${a} de ${b}`) não identifica a parte.
-    return fixed.some((part) => /\p{Lu}|\p{L}{3}/u.test(part) && part.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === title)
+    return fixed.some((part) => part.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === title)
 }
 
 /** Textos possíveis de um cabeçalho. */
