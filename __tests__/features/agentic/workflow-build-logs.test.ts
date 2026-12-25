@@ -109,6 +109,7 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: vi.fn() }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
+import { releasePreviewBuild } from '@/features/agentic/server/preview-build'
 import { readBuiltVersion } from '@/features/agentic/server/preview-version'
 import { checkDeliveryGuide, ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
@@ -404,36 +405,27 @@ describe('workflow — build da prévia rodado pelo app', () => {
   it('job reservado antes da queda: a prévia fica com a versão provada pelo mesmo job, não com uma guardada antes', async () => {
     mocks.probe.mockResolvedValue({ outcome: 'finished' })
     vi.mocked(readBuiltVersion).mockResolvedValueOnce('v2')
-    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc', jobConfirmed: false, fingerprint: 'v1' } })
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc', jobConfirmed: false }, previewFingerprint: 'v1' })
     await reconnect(String(wb._id))
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
-    expect(doc().previewFingerprint).toBe('v2')
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('v2'))
     expect(vi.mocked(readBuiltVersion).mock.calls[0]![1]).toEqual({ jobId: 'build-abc' })
   })
 
-  it('Parar durante a leitura da versão: o build que passou continua valendo, e a retomada não o refaz', async () => {
-    let beforeStart: () => Promise<void> = async () => undefined
-    mocks.runBuild.mockImplementationOnce(async (input: { beforeStart: () => Promise<void> }) => {
-      beforeStart = input.beforeStart
-      return { exitCode: 0, tail: '' }
-    })
-    vi.mocked(readBuiltVersion).mockImplementationOnce(async () => {
-      // O Parar grava a intenção; a conferência dela aborta o turno.
-      await AgenticWorkbench.updateOne({ _id: doc()._id as never }, { $set: { stopRequestedAt: new Date() } })
-      await beforeStart()
-      return null
-    })
-    const wb = await workbench()
-    await startBuildTurn(String(wb._id))
-    await vi.waitFor(() => expect(doc().runState).toBe('interrupted'))
-    expect(doc().previewBuild).toMatchObject({ passed: true })
+  it('app caiu com o build aprovado e a leitura pela metade: a retomada lê de novo, pelo mesmo job, sem refazer o build', async () => {
+    vi.mocked(readBuiltVersion).mockResolvedValueOnce('v1')
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewVersionFor: 'build-abc', previewFingerprint: null, previewBuild: { method: 'local', port: 4015, docker: null, passed: true } })
     await reconnect(String(wb._id))
-    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
-    expect(mocks.runBuild).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(doc()).toMatchObject({ stage: 'preview', previewFingerprint: 'v1' }))
+    expect(vi.mocked(readBuiltVersion).mock.calls[0]![1]).toEqual({ jobId: 'build-abc' })
+    expect(mocks.runBuild).not.toHaveBeenCalled()
+    // O job só sai do host depois da leitura, que depende dele.
+    await vi.waitFor(() => expect(releasePreviewBuild).toHaveBeenCalledWith('build-abc'))
+    expect(vi.mocked(readBuiltVersion).mock.invocationCallOrder[0]!).toBeLessThan(vi.mocked(releasePreviewBuild).mock.invocationCallOrder.at(-1)!)
   })
 
   it('retomada sem prova da versão: a prévia fica sem versão', async () => {
-    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc', fingerprint: 'v1' } })
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc' }, previewFingerprint: 'v1' })
     await reconnect(String(wb._id))
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
     expect(doc().previewFingerprint).toBeNull()
@@ -469,8 +461,19 @@ describe('workflow — prévia no GitHub Action rodada pelo app', () => {
   it('publicação sem commit legível: a prévia sobe sem versão, sem ler o worktree no lugar', async () => {
     await startRemote()
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
-    expect(readBuiltVersion).not.toHaveBeenCalled()
+    expect(vi.mocked(readBuiltVersion).mock.calls.map((call) => call[1])).toEqual([{ sha: null }])
     expect(doc().previewFingerprint).toBeNull()
+  })
+
+  it('leitura do commit publicado que não responde: a mesa chega à prévia sem esperar, e a versão entra depois', async () => {
+    let resolve!: (value: string) => void
+    mocks.assertRemote.mockResolvedValueOnce('abc')
+    vi.mocked(readBuiltVersion).mockReturnValueOnce(new Promise((done) => (resolve = done)))
+    await startRemote()
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    expect(doc().previewFingerprint).toBeNull()
+    resolve('remota')
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('remota'))
   })
 
   it('o agente commita, o app roda o script da tentativa e confere a publicação', async () => {
@@ -493,7 +496,7 @@ describe('workflow — prévia no GitHub Action rodada pelo app', () => {
     expect(mocks.assertRemote).toHaveBeenCalledTimes(1)
     // A versão da prévia remota é a do commit que o script confirmou ter publicado, e não a do worktree.
     expect(vi.mocked(readBuiltVersion).mock.calls.map((call) => call[1])).toEqual([{ sha: 'abc' }])
-    expect(doc().previewFingerprint).toBe('remota')
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('remota'))
     expect(mocks.invalidateRemote).not.toHaveBeenCalled()
     // A tentativa remota leva a faixa efetiva (central nova herda a padrão global, 5002–5998).
     expect(mocks.reserveRemote.mock.calls[0]?.[5]).toEqual({ min: 5002, max: 5998 })

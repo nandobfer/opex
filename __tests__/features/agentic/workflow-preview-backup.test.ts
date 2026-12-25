@@ -331,7 +331,7 @@ describe('build sem backup do banco (OPE-72)', () => {
     await startBuildTurn(String(wb._id))
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
 
-    expect(doc().previewBuild).toEqual({ method: 'local', fingerprint: null, dumpRequired: false, port: 4015, docker: null })
+    expect(doc().previewBuild).toEqual({ method: 'local', dumpRequired: false, port: 4015, docker: null })
     expect(doc().previewBackup).toBeNull()
     // Nada a preparar: nenhum turno do agente, só o build rodado pelo app.
     expect(mocks.runTurn).not.toHaveBeenCalled()

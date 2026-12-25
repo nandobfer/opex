@@ -225,8 +225,6 @@ export interface IAgenticWorkbench {
          */
         jobConfirmed?: boolean
         port?: number
-        /** Impressão digital do código que o build local comprovadamente usou (guia da entrega); vira `previewFingerprint` se a prévia subir. */
-        fingerprint?: string | null
         docker?: { prefix: string; files?: string[] } | null
         prepared?: boolean
         /** O comando terminou com exit 0 e faltava só o teste de saúde (OPE-281): a reconexão segue direto para ele. */
@@ -236,6 +234,8 @@ export interface IAgenticWorkbench {
     previewHealthy: boolean | null
     /** Impressão digital do código que a prévia publicada executa; `null` ou ausente = desconhecida (o guia não oferece links). Plugin: `plugin.previewTree`. */
     previewFingerprint?: string | null
+    /** Job do último build da prévia: só a leitura da versão pedida por ele grava `previewFingerprint`. */
+    previewVersionFor?: string | null
     /** Fluxo escolhido na abertura da mesa (`preview` sobe a prévia; `auto_pr` vai direto ao PR). */
     agenticFlow: string
     /**
@@ -345,6 +345,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         previewUrl: { type: String, default: null },
         previewHealthy: { type: Boolean, default: null },
         previewFingerprint: { type: String, default: null },
+        previewVersionFor: { type: String, default: null },
         agenticFlow: { type: String, default: "preview" },
         kind: { type: String, enum: ["repo", "plugin"], default: "repo" },
         plugin: { type: Schema.Types.Mixed, default: null },

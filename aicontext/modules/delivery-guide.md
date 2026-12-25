@@ -34,15 +34,19 @@ Os pontos que **publicam** uma versão (fim do build, PR aberto, conflito, CI, p
 gravação da publicação (`guideCheckPending`) e só depois disparam a conferência. Até ela terminar, o guia guardado
 aparece como **versão anterior** e sem os botões: a prévia nova nunca abre com o caminho de um guia não conferido.
 
-**Versão da prévia**: a versão do código que a prévia no ar executa, gravada quando ela sobe e só com prova. Nenhuma leitura
+**Versão da prévia**: a versão do código que a prévia no ar executa, gravada só com prova. Nenhuma leitura
 antecede o build nem a compilação, entra no job do build, gasta o prazo dele ou muda o resultado (`agentic/server/preview-version.ts`,
-prazo de 10 s).
+prazo de 10 s). Depois do build ela roda em segundo plano (`trackPreviewVersion` em `workflow.ts`): a mesa vai para a prévia ou para o
+PR sem esperar, e os links aparecem quando a versão chega. `previewVersionFor` guarda o job do último build: começar outro build apaga
+a versão, e só a leitura pedida por ele grava. Se o app cair com a mesa já na prévia e a leitura em curso, a versão fica desconhecida
+até o próximo build.
 
-- **Build local** (`previewFingerprint` na mesa): depois do exit 0, congela a árvore do worktree e confere que nada do código mudou
+- **Build local** (`previewFingerprint` na mesa): depois do exit 0, congela a árvore do worktree e confere que nada nele mudou
   desde o início do job, pela data de mudança (ctime) dos arquivos e pastas contra a do `cmd.sh`, que o host grava uma vez só, logo
   antes de o comando começar. Parado desde então, o worktree é o que o Docker leu. Comparar duas leituras não bastaria: ambas podem
-  vir depois de o Docker já ter lido o código. O que o git ignora (`node_modules`, `.next`) não conta; qualquer outra mudança, mesmo
-  desfeita ou na raiz do worktree, deixa a prévia sem versão. Vale também na retomada, enquanto o job está no host.
+  vir depois de o Docker já ter lido o código. O que o git ignora também conta, porque o Docker pode copiá-lo para a imagem (ex.: um
+  manifesto gerado). Qualquer mudança, mesmo desfeita, deixa a prévia sem versão. Vale também na retomada, enquanto o job está no
+  host: a leitura o descarta ao terminar.
 - **GitHub Action** (`previewFingerprint`): a versão do commit que o script confirmou ter publicado (`assertRemotePreview`).
 - **Plugin** (`plugin.previewTree`): a árvore do git das fontes gravadas com a compilação publicada, calculada sem o host
   (`server/git-tree.ts`). A versão do plugin guarda só caminho e conteúdo, então o guia lê a pasta de trabalho pela mesma regra,

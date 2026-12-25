@@ -13,7 +13,7 @@ export interface CodeRevision {
 interface RevisionOptions {
     /** Ignora a permissão de execução: a versão de um plugin guarda só caminho e conteúdo. */
     plainFiles?: boolean
-    /** Caminho (já entre aspas para o shell) de um arquivo: só aceita a versão se o código não mudou depois da data dele. */
+    /** Caminho (já entre aspas para o shell) de um arquivo: só aceita a versão se nada no worktree mudou depois da data dele. */
     unchangedSince?: string
 }
 
@@ -40,17 +40,17 @@ export function revisionCommand(worktree: string, baseRef: string, options: Revi
 }
 
 /**
- * Falha se algo do código mudou depois da data do arquivo `mark`. Rodado DEPOIS de congelar a árvore, prova que ela é o
- * código que estava no worktree desde então. Usa a data de mudança do inode (ctime), que nenhuma ferramenta comum volta
- * atrás; criar, renomear ou apagar muda a da pasta. O que o git ignora não conta. Na dúvida (sem o arquivo, relógio ou
- * `find` que não servem, pasta que o git recusa), também falha.
+ * Falha se algo no worktree mudou depois da data do arquivo `mark`. Rodado DEPOIS de congelar a árvore, prova que ela é o
+ * código que estava ali desde então. Usa a data de mudança do inode (ctime), que nenhuma ferramenta comum volta atrás;
+ * criar, renomear ou apagar muda a da pasta. O que o git ignora também conta: o Docker pode copiá-lo para a imagem. Na
+ * dúvida (sem o arquivo, relógio ou `find` que não servem), também falha.
  */
 function unchangedSteps(mark: string): string[] {
     return [
         `[ -n "$(find "$tmp" -prune -cnewer ${mark})" ]`,
-        `find . -name .git -prune -o -cnewer ${mark} -print0 > "$tmp/changed" || true`,
-        'git check-ignore -z --stdin < "$tmp/changed" > "$tmp/ignored" || [ $? -eq 1 ]',
-        'cmp -s "$tmp/changed" "$tmp/ignored"',
+        // Em duas linhas: com o `set -e`, a atribuição falha junto com o `find` (pasta ilegível), em vez de passar por "nada mudou".
+        `changed=$(find . -name .git -prune -o -cnewer ${mark} -print -quit)`,
+        '[ -z "$changed" ]',
     ]
 }
 

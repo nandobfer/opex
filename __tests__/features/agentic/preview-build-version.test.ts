@@ -102,11 +102,26 @@ describe('versão do código que o build usou', () => {
     expect(await version()).toBeNull()
   })
 
-  it('o que o git ignora, inclusive criado dentro de pasta que já existia, não tira a prova', async () => {
+  it('arquivo ignorado pelo git que entra na imagem e é regenerado depois: sem versão, mesmo com o código igual', async () => {
+    write('rotas v1\n', 'cache/rotas.json')
+    const context = join(root, 'contexto')
+    const before = await fingerprint()
+    await build(`cp -r "${worktree}" "${context}"`)
+    expect(await version()).toBe(before)
+    write('rotas v2\n', 'cache/rotas.json')
+    expect(readFileSync(join(context, 'cache', 'rotas.json'), 'utf8')).toBe('rotas v1\n')
+    // O git não vê diferença: só a data do arquivo denuncia a mudança.
+    expect(await fingerprint()).toBe(before)
+    expect(await version()).toBeNull()
+  })
+
+  it('pasta que não dá para ler: não passa por "nada mudou"', async () => {
+    write('rotas v1\n', 'cache/rotas.json')
     await build('true')
-    writeFileSync(join(worktree, 'cache', 'novo'), 'x')
-    write('v1 ignorado\n', 'cache/velho')
-    expect(await version()).toBe(await fingerprint())
+    // O `find` de verdade, com o erro de quem não consegue entrar numa pasta.
+    writeFileSync(join(bin, 'find'), '#!/bin/sh\ncase "$1" in .) echo "Permission denied" >&2; exit 1;; esac\nexec /usr/bin/find "$@"\n')
+    chmodSync(join(bin, 'find'), 0o755)
+    expect(await version()).toBeNull()
   })
 
   it('app cai entre a reserva e o envio e o código muda: vale o código da primeira execução', async () => {
@@ -148,5 +163,6 @@ describe('versão do código que o build usou', () => {
     expect(await readBuiltVersion({ worktree, baseRef: 'main' }, { sha }, undefined, host)).toBe(published)
     expect(published).not.toBe(await fingerprint())
     expect(await readBuiltVersion({ worktree, baseRef: 'main' }, { sha: 'f'.repeat(40) }, undefined, host)).toBeNull()
+    expect(await readBuiltVersion({ worktree, baseRef: 'main' }, { sha: null }, undefined, host)).toBeNull()
   })
 })

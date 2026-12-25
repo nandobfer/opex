@@ -93,7 +93,7 @@ import { agenticAvailability, loadAgenticSettings } from "./settings"
 import { fallbackNotice, runWithFallback } from "./model-fallback"
 import { syncWorkbenchTimer } from "./timer-sync"
 import { needsSlotToRun, occupiedSlots, runInCentral, slotQueuePosition, slotQueuePositions } from "./slots"
-import { readBuiltVersion } from "./preview-version"
+import { readBuiltVersion, type BuiltFrom } from "./preview-version"
 import { reserveRemotePreview, invalidateRemotePreview, assertRemotePreview, remotePreviewTimeoutMinutes } from "./remote-preview"
 import { currentPlanVersion, sentinelCanRetriage } from "@/features/sentinel-agent/workbench-gate"
 import { SENTINEL_AGENT_LABEL, sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, sentinelUnavailableNotice } from "@/features/sentinel-agent/output"
@@ -1367,6 +1367,8 @@ async function buildTurn(
         // A publicação no GitHub Action é conferida no host: sem o OpenCode, a retomada tenta de novo.
         if (remote && (await probeReconnect(sessionId, stepStart(doc))).outcome === "transient") throw new AttachUnavailableError()
         onAttached()
+        // A leitura da versão parou com o app: o job, se ainda estiver no host, serve de prova.
+        if (!remote && doc.previewVersionFor && !doc.previewFingerprint) void trackPreviewVersion(loaded, doc.previewVersionFor, { jobId: doc.previewVersionFor })
         return afterBuild(client, loaded)
     }
     // O app reiniciou antes de o host confirmar o job reservado (OPE-281): o início é repetido com o mesmo id, e o host o
@@ -1434,7 +1436,7 @@ async function buildTurn(
         }
         const jobId = resumeJob ?? newJobId("build")
         const started = resumeJob ? {} : { "previewBuild.jobConfirmed": false }
-        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, ...started, heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, ...started, previewVersionFor: jobId, previewFingerprint: null, heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
         const resuming = resumeJob !== null && !unconfirmedJob
         const maybeStarted = unconfirmedJob
         let following = resumeJob === null
@@ -1493,14 +1495,13 @@ async function buildTurn(
         const remoteFailure = follower ? await follower.finish() : null
         appendBuildOutput(id, buildExitLine(run.exitCode))
         const passed = run.exitCode === 0 && !controller.signal.aborted
-        // Versão do código (guia da entrega), com o job ainda no host: a data dele prova que o código não mudou desde o início.
-        // O resultado do build já está decidido: nem o prazo desta leitura nem um Parar durante ela mudam o que ele foi.
-        const fingerprint = passed && !remote ? await readBuiltVersion(builtCode(loaded), { jobId }, controller.signal) : null
         // Com o fim desconhecido, o comando pode seguir no host: o job e a pasta dele ficam para o Reconectar.
         if (!run.outcomeUnknown) {
-            await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true, "previewBuild.fingerprint": fingerprint } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobConfirmed": 1 } })
+            await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobConfirmed": 1 } })
             // Só depois da gravação: até ela, o resultado no host é a única prova de que o build terminou.
-            void releasePreviewBuild(jobId)
+            // No build local que passou, o job ainda serve de prova da versão do código: a leitura o descarta ao terminar.
+            if (passed && !remote) void trackPreviewVersion(loaded, jobId, { jobId })
+            else void releasePreviewBuild(jobId)
         }
         if (controller.signal.aborted) {
             const message = errorText(controller.signal.reason ?? "Interrompido")
@@ -1526,8 +1527,28 @@ async function buildTurn(
     }
 }
 
-/** Onde ler a versão do código que um build usou. */
-const builtCode = (loaded: Loaded) => ({ worktree: contextOf(loaded).worktreePath, baseRef: `origin/${loaded.config.git.baseBranch}` })
+/**
+ * Versão do código que a prévia executa (guia da entrega), lida em segundo plano: a mesa nunca espera por ela, e os links do
+ * guia só aparecem quando ela chega. Só vale para o build que a pediu (`job`): se outro começou, o resultado é descartado.
+ */
+async function trackPreviewVersion(loaded: Loaded, job: string, from: BuiltFrom): Promise<void> {
+    const { doc, config } = loaded
+    const id = String(doc._id)
+    try {
+        const fingerprint = await readBuiltVersion({ worktree: contextOf(loaded).worktreePath, baseRef: `origin/${config.git.baseBranch}` }, from)
+        const pending = { _id: doc._id, previewVersionFor: job, previewFingerprint: null }
+        if (fingerprint) {
+            const saved = await AgenticWorkbench.updateOne(pending, { $set: { previewFingerprint: fingerprint } })
+            if (saved.matchedCount) await publishAgentic({ centralId: doc.centralId, workbenchId: id, taskId: doc.taskId })
+        } else if (await AgenticWorkbench.findOne(pending).lean()) {
+            publishWorkbenchEvent(id, { type: "notice", level: "warn", message: 'Não foi possível comprovar qual versão do código esta prévia executa. Ela segue normalmente, mas a aba Entregue não vai oferecer "Abrir na prévia".' })
+        }
+    } catch (error) {
+        logger.warn({ workbenchId: id, err: errorText(error) }, "[prévia] versão do código não gravada")
+    } finally {
+        if ("jobId" in from) void releasePreviewBuild(from.jobId)
+    }
+}
 
 /**
  * Build da prévia passou (exit 0): no GitHub Action confere a publicação confirmada da tentativa;
@@ -1539,27 +1560,25 @@ async function afterBuild(client: OpencodeClient, loaded: Loaded): Promise<TurnP
     const notice = (level: "info" | "warn" | "success" | "error", message: string) => publishWorkbenchEvent(id, { type: "notice", level, message })
     const remote = doc.previewBuild?.method === "github"
     const sha = await assertRemotePreview(client, doc, config.sessionDirectory)
-    const fresh = await AgenticWorkbench.findById(id).select({ port: 1, agenticFlow: 1, previewBuild: 1 }).lean()
+    const fresh = await AgenticWorkbench.findById(id).select({ port: 1, agenticFlow: 1, previewVersionFor: 1 }).lean()
     if (typeof fresh?.port !== "number") throw new Error("A mesa ficou sem porta reservada")
     const env = config.environment
     const previewUrl = `http://${env.previewHost}:${fresh.port}`
-    const [healthy, previewFingerprint] = await Promise.all([
-        waitForPreview(`${previewUrl}${env.healthPath || "/"}`),
-        sha ? readBuiltVersion(builtCode(loaded), { sha }) : remote ? null : (fresh.previewBuild?.fingerprint ?? null),
-    ])
+    // GitHub Action: a versão é a do commit publicado (`null`, sem um commit legível, fica sem versão e a mesa avisa).
+    if (remote && fresh.previewVersionFor) void trackPreviewVersion(loaded, fresh.previewVersionFor, { sha })
+    const healthy = await waitForPreview(`${previewUrl}${env.healthPath || "/"}`)
     if (!healthy && remote) throw new Error(`A prévia não respondeu em ${previewUrl}`)
     notice(healthy ? "success" : "warn", healthy ? `Prévia no ar em ${previewUrl}` : `O build terminou, mas ${previewUrl} não respondeu ao app`)
-    if (!previewFingerprint) notice("warn", 'Não foi possível comprovar qual versão do código esta prévia executa. Ela segue normalmente, mas a aba Entregue não vai oferecer "Abrir na prévia".')
     await trackBuild(id, () => settleBuild(id, healthy ? "succeeded" : "unhealthy", healthy ? null : `${previewUrl} não respondeu ao app`))
     // A chave "Gerar prévia" foi desligada durante o build: publica no PR sem parar na prévia.
     if (asAgenticFlow(fresh.agenticFlow) === "auto_pr") {
-        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewUrl, previewHealthy: healthy, previewFingerprint }, $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewUrl, previewHealthy: healthy }, $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
         refreshDeliveryGuide(id)
         notice("info", "Geração de prévia desligada: publicando no Pull Request sem parar na prévia.")
         return await autoPrTurn(loaded)
     }
     // O agente pode ter corrigido o código durante o build: confere de novo a versão do guia da entrega.
-    await update(doc, { stage: "preview", runState: "idle", previewUrl, previewHealthy: healthy, previewFingerprint }, { $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
+    await update(doc, { stage: "preview", runState: "idle", previewUrl, previewHealthy: healthy }, { $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
     refreshDeliveryGuide(id)
     pumpQueue(doc)
     return null

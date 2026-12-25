@@ -120,6 +120,7 @@ vi.mock('@/features/ai/server/self-memory/mcp', async () => (await import('../..
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
+import { releasePreviewBuild } from '@/features/agentic/server/preview-build'
 import { approve, handlePrCiFailure, handlePrConflict, implement, requestCorrection, retry, startBuildTurn } from '@/features/agentic/server/workflow'
 import { DeliveryGuide } from '@/features/delivery-guide/server/models'
 import { getDeliveryGuide, requestDeliveryGuide } from '@/features/delivery-guide/server/guides'
@@ -306,7 +307,7 @@ describe('uma execução automática por mesa', () => {
     const id = await workbench()
     await startBuildTurn(id)
     await waitForStage('preview')
-    expect(doc().previewFingerprint).toBe('v2')
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('v2'))
     // Só o build que passou é lido.
     expect(builtVersion).toHaveBeenCalledTimes(1)
   })
@@ -319,7 +320,7 @@ describe('uma execução automática por mesa', () => {
     const id = await workbench()
     await startBuildTurn(id)
     await waitForStage('pr_open')
-    expect(doc().previewFingerprint).toBe('v1')
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('v1'))
   })
 
   it('leitura do guia que nunca responde: o build começa e a prévia sobe mesmo assim', async () => {
@@ -329,7 +330,61 @@ describe('uma execução automática por mesa', () => {
     await waitForStage('preview')
     expect(guide.revision.mock.calls[0]![1]).toMatchObject({ plainFiles: false })
     expect(builtVersion.mock.calls[0]!.slice(0, 2)).toEqual([{ worktree: '/home/u/app/worktrees/ope-285', baseRef: 'origin/main' }, { jobId: expect.stringMatching(/^build-/) }])
-    expect(doc().previewFingerprint).toBe('v1')
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('v1'))
+  })
+
+  it.each(['preview', 'pr_open'])('leitura da versão que não responde: a mesa chega a %s sem esperar, e a versão entra depois', async (stage) => {
+    const reading = deferred<string | null>()
+    builtVersion.mockReturnValue(reading.promise)
+    mocks.runBuild.mockImplementationOnce(async () => {
+      if (stage === 'pr_open') doc().agenticFlow = 'auto_pr'
+      return { exitCode: 0, tail: '' }
+    })
+    const id = await workbench()
+    await startBuildTurn(id)
+    await waitForStage(stage)
+    expect(builtVersion).toHaveBeenCalled()
+    expect(doc()).toMatchObject({ previewHealthy: true, previewFingerprint: null })
+    // A data do job no host é a prova da versão: ele só sai depois da leitura.
+    expect(releasePreviewBuild).not.toHaveBeenCalled()
+    // As conferências do guia também publicam: só depois delas a publicação contada é a da versão.
+    await settled(stage === 'preview' ? 3 : 6)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    mocks.publishAgentic.mockClear()
+    reading.resolve('v1')
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('v1'))
+    await vi.waitFor(() => expect(mocks.publishAgentic).toHaveBeenCalledWith({ centralId: 'c1', workbenchId: id, taskId: 't1' }))
+    expect(releasePreviewBuild).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['v1', null])('leitura (%s) que termina depois de outro build começar: não vale para a prévia nova nem avisa sobre ela', async (late) => {
+    const first = deferred<string | null>()
+    const second = deferred<string | null>()
+    builtVersion.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const id = await workbench()
+    await startBuildTurn(id)
+    await waitForStage('preview')
+    Object.assign(doc(), { stage: 'build_queued', runState: 'idle' })
+    await startBuildTurn(id)
+    await waitForStage('preview')
+    await vi.waitFor(() => expect(builtVersion).toHaveBeenCalledTimes(2))
+    first.resolve(late)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(doc().previewFingerprint).toBeNull()
+    expect(mocks.publish).not.toHaveBeenCalledWith(id, expect.objectContaining({ message: expect.stringContaining('Abrir na prévia') }))
+    second.resolve('v2')
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('v2'))
+  })
+
+  it('build novo: a versão da prévia anterior deixa de valer assim que o comando começa', async () => {
+    const id = await workbench({ previewFingerprint: 'antiga' })
+    const build = deferred<{ exitCode: number; tail: string }>()
+    mocks.runBuild.mockReturnValue(build.promise)
+    await startBuildTurn(id)
+    await vi.waitFor(() => expect(mocks.runBuild).toHaveBeenCalled())
+    expect(doc().previewFingerprint).toBeNull()
+    build.resolve({ exitCode: 0, tail: '' })
+    await waitForStage('preview')
   })
 
   it('build sem prova da versão: a prévia segue, sem links, e a mesa avisa', async () => {
@@ -338,7 +393,7 @@ describe('uma execução automática por mesa', () => {
     await startBuildTurn(id)
     await waitForStage('preview')
     expect(doc()).toMatchObject({ previewHealthy: true, previewFingerprint: null })
-    expect(mocks.publish).toHaveBeenCalledWith(id, expect.objectContaining({ type: 'notice', level: 'warn', message: expect.stringContaining('Abrir na prévia') }))
+    await vi.waitFor(() => expect(mocks.publish).toHaveBeenCalledWith(id, expect.objectContaining({ type: 'notice', level: 'warn', message: expect.stringContaining('Abrir na prévia') })))
   })
 
   it('guia que falhou e build repetido: não executa de novo nem segura a mesa', async () => {
