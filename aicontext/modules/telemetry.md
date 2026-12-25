@@ -30,6 +30,8 @@ fala com o Prometheus.
 | `epics.health.read` | Servidor | Consulta da saúde de um épico | — |
 | `prognostic.findings.open` | Navegador | Da abertura da aba Saúde de uma entrega até os achados aparecerem | `prognostic_findings_open` |
 | `prognostic.proposal.convert` | Servidor | Criação da tarefa e da issue de uma proposta aprovada; a nova tentativa conta de novo | — |
+| `prognostic.monitor.check` | Servidor | Conferência de um épico acompanhado (agenda, cobrança, orçamento e dados), sem IA | — |
+| `prognostic.cycle.compare` | Servidor | Leitura do período depois de cada correção, sem IA | — |
 
 - Métrica única `app_operation_duration_seconds` (histograma, em segundos; a contagem dá o total), com labels fechadas
   `feature`, `operation`, `side`, `outcome` (`ok`, `error`, `cancelled`) e `error_type`. Versão, commit, id, URL e texto nunca

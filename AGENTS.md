@@ -304,8 +304,9 @@ sem pedido explícito.
   de um projeto muda (`project`, OPE-283) (ver `aicontext/modules/observability.md`).
 - Agente Prognóstico (OPE-277): `prognostic-run-updated` (`{ id, epicId, status, stage }`) a cada mudança de uma análise,
   `prognostic-health-updated` (`{ epicId }`) quando a saúde das entregas muda, `prognostic-proposals-updated` (`{ epicId }`, OPE-278) a
-  cada decisão sobre uma proposta ou passo da criação da tarefa e `prognostic-settings-updated` (`{ epicId }`, `null`
-  para o padrão do agente), todos em `private-app` (ver `aicontext/modules/prognostic-agent.md`).
+  cada decisão sobre uma proposta ou passo da criação da tarefa, `prognostic-settings-updated` (`{ epicId }`, `null`
+  para o padrão do agente) e `prognostic-monitor-updated` (`{ epicId, notice? }`, OPE-279) a cada mudança do acompanhamento contínuo
+  (`notice` = chave de um aviso novo, que vira toast em qualquer tela), todos em `private-app` (ver `aicontext/modules/prognostic-agent.md`).
 - Payloads mínimos (ids e o que mudou), sem dados sensíveis. O cliente reage invalidando ou
   atualizando o cache do TanStack Query, em hooks da feature (`use*Realtime`) com assinatura em
   `useEffect` e cancelamento na desmontagem.

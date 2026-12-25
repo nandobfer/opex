@@ -201,7 +201,7 @@ Numa concessão:
 `issueObservabilityGrant` cria a concessão com projetos, ambientes, período e validade (até 24 h) e devolve o segredo uma única
 vez; o banco guarda só o hash. `revokeObservabilityGrant` a encerra. Sem concessão válida, 401; fora dela, `OUT_OF_SCOPE`. Quem
 emite é o Agente Prognóstico, uma por análise no host, e o segredo também autentica o MCP temporário dela (ver
-`modules/prognostic-agent.md`).
+`modules/prognostic-agent.md`). O acompanhamento contínuo lê pelo mesmo contrato, dentro do servidor, sem emitir concessão.
 
 ## Ocorrências
 
