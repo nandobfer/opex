@@ -170,6 +170,8 @@ export interface MeasureComparisonDto {
     problem: LevelDto
     /** Depois da correção; `null` = sem leitura. */
     after: LevelDto | null
+    /** Correções no ar durante todo o período medido: a medição só vale para elas. */
+    corrections?: string[]
     result: ComparisonResult
     reason: string
 }

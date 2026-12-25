@@ -10,7 +10,7 @@ const run = (id: string, day: number, change: Partial<CycleRun> = {}): CycleRun 
 /** Conferência da correção `t1`: `ready` = teve tempo no ar, coleta e medições suficientes. */
 const measured = (ready = true) => ({ checks: [{ taskId: 't1', ready }] })
 /** Correção medida nas operações da entrega original. */
-const compared = (after: Record<string, unknown> | null) => ({ ...comparison('a', 'inconclusive'), window: { from: '', to: '', hours: 48 }, corrections: [{ taskId: 't1', code: 'OPE-1', publishedAt: '' }], measures: [{ metric: 'error_rate', after: after && { count: 100, attempts: 100, hours: 48, coverage: { state: 'ok', ratio: 1 }, ...after } }] }) as unknown as FindingComparisonDto
+const compared = (after: Record<string, unknown> | null, covered = ['t1']) => ({ ...comparison('a', 'inconclusive'), window: { from: '', to: '', hours: 48 }, corrections: [{ taskId: 't1', code: 'OPE-1', publishedAt: '' }], measures: [{ metric: 'error_rate', corrections: covered, after: after && { count: 100, attempts: 100, hours: 48, coverage: { state: 'ok', ratio: 1 }, ...after } }] }) as unknown as FindingComparisonDto
 const task = (change: Partial<NonNullable<CycleProposal['task']>> = {}) => ({ id: 't1', code: 'OPE-1', title: 'Correção', delivered: true, cancelled: false, ...change })
 const proposal = (runId: string, change: Partial<CycleProposal> = {}): CycleProposal => ({ runId, status: 'accepted', task: task(), ...change })
 
@@ -41,6 +41,13 @@ describe('ciclos', () => {
     // A análise foi concluída com os dados de outra entrega.
     const other = { taskId: 't9', ready: true }
     expect(cyclesOf([run('a', 1), run('c', 10, { checks: [other, { taskId: 't1', ready: false }], comparisons: [compared(after)] })], [proposal('a')])[0]).toMatchObject({ nextRunId, settled: nextRunId !== null })
+  })
+
+  it('duas correções do mesmo achado: a medição só de uma não encerra o ciclo da outra', () => {
+    const proposals = [proposal('a'), proposal('a', { task: task({ id: 't2' }) })]
+    const only = run('b', 5, { comparisons: [compared({}, ['t2'])] })
+    expect(cyclesOf([run('a', 1), only], proposals)[0]).toMatchObject({ nextRunId: null, settled: false })
+    expect(cyclesOf([run('a', 1), only, run('c', 10, { comparisons: [compared({}, ['t1', 't2'])] })], proposals)[0]).toMatchObject({ nextRunId: 'c', settled: true })
   })
 
   it('com várias correções, o ciclo fecha na análise que completa a medição delas', () => {

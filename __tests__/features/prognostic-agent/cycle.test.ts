@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     status: vi.fn(),
     revoke: vi.fn(async (..._args: unknown[]) => true),
     scope: { deliveries: [] as unknown[], links: [] as unknown[] },
+    nodes: new Map<string, unknown>(),
     log: vi.fn(),
 }))
 
@@ -32,7 +33,7 @@ vi.mock("@/lib/db/models/Epic", async () => {
     const { memoryModel } = await import("../../helpers/memory-model")
     return { Epic: memoryModel(), TaskDependency: memoryModel(), TaskDelivery: memoryModel() }
 })
-vi.mock("@/features/epics/server/states", () => ({ loadNodeStates: async () => new Map() }))
+vi.mock("@/features/epics/server/states", () => ({ loadNodeStates: async () => mocks.nodes }))
 vi.mock("@/features/observability/server/contract", () => ({ runObservabilityRead: mocks.read }))
 vi.mock("@/features/observability/server/grants", () => ({ revokeObservabilityGrant: mocks.revoke }))
 vi.mock("@/features/prognostic-agent/server/scope", async (original) => ({
@@ -53,6 +54,8 @@ import type { IPrognosticHealth, IPrognosticRun } from "@/lib/db/models/Prognost
 import { HEARTBEAT_STALE_MS } from "@/features/prognostic-agent/constants"
 import type { PrognosticSettings, StartRunData } from "@/features/prognostic-agent/schemas"
 import { StopError } from "@/features/prognostic-agent/server/engines/types"
+import { taskKey } from "@/features/epics/keys"
+import { listCycles } from "@/features/prognostic-agent/server/cycles"
 import { loadEvolution } from "@/features/prognostic-agent/server/evolution"
 import { previewRun } from "@/features/prognostic-agent/server/plan"
 import { cancelRun, getRun, retryRun, startRun } from "@/features/prognostic-agent/server/runs"
@@ -116,6 +119,7 @@ const ready = async (chosen: PrognosticSettings) => ({ ok: true, reason: null, p
 beforeEach(async () => {
     vi.clearAllMocks()
     resetPrognostic()
+    mocks.nodes.clear()
     mocks.scope.deliveries = [delivery()] satisfies DeliveryScopeDto[]
     mocks.scope.links = [link()] satisfies LinkCandidateDto[]
     mocks.read.mockImplementation(readsOf())
@@ -538,6 +542,27 @@ describe("reavaliação das correções (OPE-279)", () => {
         const at = (days: number) => new Date(Date.now() - days * 24 * 3_600_000).toISOString()
         Object.assign(mocks.scope.deliveries[1] as DeliveryScopeDto, { lastPublishedAt: at(4), exposure: [{ from: at(10), to: at(6) }, { from: at(4), to: at(0) }] })
         expect((await reassess()).comparisons).toMatchObject([{ result: "inconclusive", measures: [{ reason: expect.stringContaining("Tempos no ar diferentes") }] }])
+    })
+
+    it.each([
+        ["a primeira saiu do ar antes da segunda: só a segunda foi medida e o ciclo continua aberto", 15, false],
+        ["a primeira continua nas versões da segunda: a medição vale para as duas e encerra o ciclo", 0, true],
+    ])("duas correções do mesmo achado, %s", async (_, endedDaysAgo, closed) => {
+        const first = await corrected()
+        const T3 = objectId(3)
+        prognosticDb.proposals.docs.push({ ...prognosticDb.proposals.docs[0]!, _id: "segunda", createdTaskId: T3 })
+        const at = (days: number) => new Date(Date.now() - days * 24 * 3_600_000).toISOString()
+        const second = { ...(mocks.scope.deliveries[1] as DeliveryScopeDto), taskId: T3, code: "OPE-3" }
+        mocks.scope.deliveries = [delivery(), delivery({ taskId: T2, code: "OPE-2", publishedAt: at(20), lastPublishedAt: at(20), exposure: [{ from: at(20), to: at(endedDaysAgo) }] }), second]
+        mocks.scope.links = [link(), link({ taskId: T2 }), link({ taskId: T3 })]
+        for (const [id, code] of [[T2, "OPE-2"], [T3, "OPE-3"]] as const) mocks.nodes.set(taskKey(id), { task: { code, title: "Correção" }, proof: { delivered: true }, cancelled: false })
+
+        const [comparison] = (await reassess()).comparisons ?? []
+        expect(comparison).toMatchObject({ result: "resolved", measures: [{ after: { count: 1_000 } }] })
+        expect(comparison!.corrections.map(({ code }) => code).sort()).toEqual(["OPE-2", "OPE-3"])
+        expect([...comparison!.measures[0]!.corrections!].sort()).toEqual(closed ? [T2, T3] : [T3])
+        expect((await listCycles(EPIC))[0]).toMatchObject({ runId: first, settled: closed })
+        expect((await loadEvolution(EPIC, [T1, T2, T3])).cycles).toMatchObject([{ key: `cycle:${first}`, superseded: closed }, {}])
     })
 
     it("o que já foi resolvido e volta a piorar é regressão", async () => {

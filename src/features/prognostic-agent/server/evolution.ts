@@ -46,7 +46,7 @@ export async function loadEvolution(epicId: string, childIds: readonly string[])
         PrognosticRun.find({ activeEpicId: epicId }).select({ _id: 1 }).lean<Pick<IPrognosticRun, "_id">[]>(),
         PrognosticRun.findOne({ epicId, status: { $nin: [...ACTIVE_STATUSES] } }).sort({ createdAt: -1 }).select({ _id: 1 }).lean<Pick<IPrognosticRun, "_id"> | null>(),
         PrognosticProposal.find({ epicId, status: { $in: ["open", "converting", "accepted"] } }).sort({ createdAt: 1, _id: 1 }).lean<IPrognosticProposal[]>(),
-        PrognosticRun.find({ epicId, status: "completed" }).select({ "checks.taskId": 1, "checks.ready": 1, "comparisons.measures.metric": 1, "comparisons.measures.after": 1, "comparisons.corrections.taskId": 1, "comparisons.key": 1, "comparisons.runId": 1, "comparisons.result": 1 }).sort({ createdAt: 1 }).lean<Pick<IPrognosticRun, "_id" | "checks" | "comparisons">[]>(),
+        PrognosticRun.find({ epicId, status: "completed" }).select({ "checks.taskId": 1, "checks.ready": 1, "comparisons.measures.metric": 1, "comparisons.measures.after": 1, "comparisons.measures.corrections": 1, "comparisons.key": 1, "comparisons.runId": 1, "comparisons.result": 1 }).sort({ createdAt: 1 }).lean<Pick<IPrognosticRun, "_id" | "checks" | "comparisons">[]>(),
     ])
     const originated = saved.filter(({ createdTaskId }) => createdTaskId && children.has(createdTaskId))
     const pending = saved.filter((proposal) => proposal.status !== "accepted" && !originated.includes(proposal))

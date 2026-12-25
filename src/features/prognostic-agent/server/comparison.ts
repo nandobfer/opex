@@ -95,12 +95,19 @@ function citedBy(finding: FindingDto, source: SourceRun, facts: ReadonlyMap<stri
 
 interface After {
     levels: Map<string, LevelDto>
+    /** Correções que cada leitura cobre. */
+    covered: Map<string, string[]>
     window: FindingComparisonDto["window"]
     releases: string[]
     failure: string | null
 }
 
 const levelKey = ({ projectId, operation, levels }: Pick<Cited, "projectId" | "operation" | "levels">) => `${projectId}|${operation}|${levels.after.hours}`
+const readKey = ({ projectId, levels }: Pick<Cited, "projectId" | "levels">) => `${projectId}|${levels.after.hours}`
+
+/** Correções presentes nas versões do projeto em todos os trechos medidos. Uma que já tinha saído não foi medida. */
+const coveredBy = (corrections: readonly DeliveryScopeDto[], projectId: string, stretches: readonly Stretch[]) =>
+    corrections.filter(({ project, exposure }) => project?.id === projectId && stretches.every((stretch) => exposure.some(({ from, to }) => Date.parse(from) <= stretch.from && Date.parse(to) >= stretch.to))).map(({ taskId }) => taskId)
 
 /**
  * O período depois da última correção em que ela esteve no ar: uma versão revertida fica de fora. Cada medição é lida pelo mesmo
@@ -112,15 +119,17 @@ async function readAfter({ scope, window, epicScope, signal }: CompareInput, { c
     const range = { from: Math.max(published, window.previousFrom), to: Math.floor(window.to / HOUR_MS) * HOUR_MS }
     const onAir = range.to > range.from ? exposureIn(correction.exposure, range) : []
     const levels = new Map<string, LevelDto>()
-    if (onAir.length === 0) return { levels, window: null, releases: [], failure: "A correção ainda não ficou uma hora inteira no ar no período analisado." }
+    const covered = new Map<string, string[]>()
+    if (onAir.length === 0) return { levels, covered, window: null, releases: [], failure: "A correção ainda não ficou uma hora inteira no ar no período analisado." }
     const failures: string[] = []
     const releases = new Set<string>()
     const measured: Stretch[][] = []
-    for (const group of Map.groupBy(cited, ({ projectId, levels: { after } }) => `${projectId}|${after.hours}`).values()) {
+    for (const group of Map.groupBy(cited, readKey).values()) {
         const { projectId, levels: base } = group[0]!
         const stretches = base.after.hours ? lastHours(onAir, base.after.hours) : onAir
         const span = spanOf(stretches) as Stretch
         measured.push(stretches)
+        covered.set(readKey(group[0]!), coveredBy(corrections, projectId, stretches))
         const refs = [...new Set(group.map(({ operation }) => operation))].map((operation) => ({ operation, label: operation }))
         const { items, failure } = await readChunks({ signal }, projectId, refs, (chunk) => readOnAir({ scope, signal }, correction.taskId, projectId, stretches, chunk))
         if (failure) failures.push(failure)
@@ -131,20 +140,20 @@ async function readAfter({ scope, window, epicScope, signal }: CompareInput, { c
     // Todos terminam juntos: o mais longo contém os demais.
     const longest = measured.sort((a, b) => hoursOf(b) - hoursOf(a))[0]!
     const { from, to } = spanOf(longest) as Stretch
-    return { levels, window: { from: new Date(from).toISOString(), to: new Date(to).toISOString(), hours: hoursOf(longest) }, releases: [...releases], failure: failures[0] ?? null }
+    return { levels, covered, window: { from: new Date(from).toISOString(), to: new Date(to).toISOString(), hours: hoursOf(longest) }, releases: [...releases], failure: failures[0] ?? null }
 }
 
 async function compareFinding(input: CompareInput, target: Target, source: SourceRun, facts: ReadonlyMap<string, FactDto>, previous: readonly Previous[]): Promise<FindingComparisonDto> {
     const { finding, runId, corrections } = target
     const key = `${runId}:${finding.id}`
     const cited = citedBy(finding, source, facts)
-    const after: After = cited.length ? await readAfter(input, target, cited) : { levels: new Map(), window: null, releases: [], failure: null }
+    const after: After = cited.length ? await readAfter(input, target, cited) : { levels: new Map(), covered: new Map(), window: null, releases: [], failure: null }
     const resolved = resolvedLevels(previous, key)
     const measures = cited.map((item): MeasureComparisonDto => {
         const { levels, ...measure } = item
         const level = after.levels.get(levelKey(item)) ?? null
         const outcome = compareMeasure({ metric: item.metric, before: levels.before, problem: levels.after, after: level, resolved: resolved.get(measureKey(item)) ?? null, minSample: input.minSample })
-        return { ...measure, before: levels.before, problem: levels.after, after: level, result: outcome.result, reason: level === null && after.failure ? after.failure : outcome.reason }
+        return { ...measure, before: levels.before, problem: levels.after, after: level, corrections: after.covered.get(readKey(item)) ?? [], result: outcome.result, reason: level === null && after.failure ? after.failure : outcome.reason }
     })
     const joined = joinOutcomes(measures.map((measure) => ({ result: measure.result, reason: measure.reason, label: measureLabel(measure) })))
     return {

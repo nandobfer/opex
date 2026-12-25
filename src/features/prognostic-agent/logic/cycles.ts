@@ -45,16 +45,19 @@ export const taskSettled = ({ delivered, cancelled }: { delivered: boolean; canc
 
 interface Evaluation {
     checks?: readonly Pick<EvidenceCheckDto, "taskId" | "ready">[]
-    comparisons?: readonly (Pick<FindingComparisonDto, "runId"> & { corrections: readonly { taskId: string }[]; measures: readonly Pick<MeasureComparisonDto, "metric" | "after">[] })[]
+    comparisons?: readonly (Pick<FindingComparisonDto, "runId"> & { measures: readonly Pick<MeasureComparisonDto, "metric" | "after" | "corrections">[] })[]
 }
 
 /** Leitura feita depois da correção com tempo no ar, coleta e medições suficientes: o mesmo mínimo de qualquer avaliação. */
 const measured = ({ metric, after }: Pick<MeasureComparisonDto, "metric" | "after">) =>
     after !== null && (after.hours ?? 0) >= MIN_HOURS_ON_AIR && covered(after.coverage) && (metric === "error_rate" ? after.attempts : after.count) >= MIN_SAMPLE_COMPARE
 
-/** A análise mediu esta correção do ciclo depois de publicada? Tempo no ar sem medição não conta: faltou uso ou coleta. */
+/**
+ * A análise mediu esta correção do ciclo depois de publicada? Tempo no ar sem medição não conta: faltou uso ou coleta. A medição de
+ * outra correção do mesmo achado também não, se esta já tinha saído do ar.
+ */
 function evaluated({ checks = [], comparisons = [] }: Evaluation, cycleRunId: string, taskId: string): boolean {
-    const compared = comparisons.some(({ runId, corrections, measures }) => runId === cycleRunId && corrections.some((correction) => correction.taskId === taskId) && measures.some(measured))
+    const compared = comparisons.some(({ runId, measures }) => runId === cycleRunId && measures.some((measure) => measure.corrections?.includes(taskId) && measured(measure)))
     return compared || checks.some((check) => check.taskId === taskId && check.ready)
 }
 

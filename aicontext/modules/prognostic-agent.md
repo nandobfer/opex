@@ -224,7 +224,9 @@ depois da publicação da correção.
 
 Um ciclo é derivado, sem registro próprio (`logic/cycles.ts`): cada análise concluída abre um, com as tarefas aprovadas dela. Com
 correção, ele só se encerra quando todas foram entregues e medidas, na primeira análise que completa isso: ao menos 24 h no ar, coleta de
-90% e 30 medições. Tempo no ar sem medição não conta; uma análise que não as mediu o deixa aberto. Sem correção, a análise seguinte o encerra. O card **Ciclos** compara antes, no achado e depois da correção, com valores, medições, cobertura, versões e o
+90% e 30 medições. Tempo no ar sem medição não conta; uma análise que não as mediu o deixa aberto. Cada medição da reavaliação guarda
+em `measures[].corrections` as correções que estavam nas versões do projeto em todo o período medido: com duas correções do mesmo achado,
+a que já tinha saído do ar não é dada como medida pela outra. Sem correção, a análise seguinte o encerra. O card **Ciclos** compara antes, no achado e depois da correção, com valores, medições, cobertura, versões e o
 atalho para `/observabilidade`. No grafo, o ciclo encerrado vira um cartão (ver `epics.md`, "Ciclos encerrados").
 
 ## Saúde das entregas
