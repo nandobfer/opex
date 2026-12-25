@@ -48,7 +48,7 @@ describe('excluir central', () => {
   it('host fora do ar ao excluir a central: o job de build pendente sai quando o host volta', async () => {
     await holdBuildJob('mesa-1', 'build-a')
     mocks.releaseJob.mockResolvedValueOnce(false)
-    expect(await releaseBuildJob('build-a')).toBe(false)
+    expect(await releaseBuildJob('mesa-1', 'build-a')).toBe(false)
     await deleteCentral(CENTRAL, 'local')
     expect(mocks.deleteWorkbenches).toHaveBeenCalledWith({ centralId: CENTRAL })
     const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + BUILD_JOB_RETRY_MS + 1_000)

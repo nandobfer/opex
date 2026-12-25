@@ -235,7 +235,7 @@ describe('exclusão com limpeza de ambiente', () => {
     const wb = await workbench({ stage: 'plan_review', sessionId: null, sessionDirectory: null, worktreePath: null, branch: null, port: null, previewBuild: null, previewUrl: null, previewHealthy: null })
     await holdBuildJob(String(wb._id), 'build-a')
     vi.mocked(releasePreviewBuild).mockResolvedValueOnce(false)
-    expect(await releaseBuildJob('build-a')).toBe(false)
+    expect(await releaseBuildJob(String(wb._id), 'build-a')).toBe(false)
 
     expect(await deleteWorkbench(String(wb._id))).toEqual({ deleted: true })
     expect(model.docs.length).toBe(0)

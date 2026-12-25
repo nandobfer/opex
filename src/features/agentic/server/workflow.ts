@@ -1507,7 +1507,7 @@ async function buildTurn(
             // Só depois da gravação: até ela, o resultado no host é a única prova de que o build terminou.
             // No build local que passou, o job ainda serve de prova da versão do código: a leitura o descarta ao terminar.
             if (passed && !remote) void trackPreviewVersion(loaded, jobId, { jobId })
-            else void releaseBuildJob(jobId)
+            else void releaseBuildJob(id, jobId)
         }
         if (controller.signal.aborted) {
             const message = errorText(controller.signal.reason ?? "Interrompido")
@@ -1552,7 +1552,7 @@ async function trackPreviewVersion(loaded: Loaded, job: string, from: BuiltFrom)
     } catch (error) {
         logger.warn({ workbenchId: id, err: errorText(error) }, "[prévia] versão do código não gravada")
     } finally {
-        if ("jobId" in from) void releaseBuildJob(from.jobId)
+        if ("jobId" in from) void releaseBuildJob(id, from.jobId)
     }
 }
 

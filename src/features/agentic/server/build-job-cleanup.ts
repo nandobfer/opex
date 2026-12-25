@@ -22,12 +22,12 @@ export async function holdBuildJob(workbenchId: string, jobId: string): Promise<
 }
 
 /** Apaga o job no host e, só com a confirmação, o registro dele. Nunca lança. */
-export async function releaseBuildJob(jobId: string): Promise<boolean> {
+export async function releaseBuildJob(workbenchId: string, jobId: string): Promise<boolean> {
     try {
         // Antes da tentativa: vale também se ela falhar ou o app cair no meio.
         await AgenticBuildJob.updateOne({ _id: jobId }, { $set: { nextAttemptAt: new Date(Date.now() + BUILD_JOB_RETRY_MS) } })
         // O app caiu entre o registro e a gravação do fim do build: a retomada da mesa ainda precisa do resultado no host.
-        if (await AgenticWorkbench.exists({ "previewBuild.job": jobId })) return false
+        if (await AgenticWorkbench.exists({ _id: workbenchId, "previewBuild.job": jobId })) return false
         if (!(await releasePreviewBuild(jobId))) throw new Error("o host não confirmou")
         await AgenticBuildJob.deleteOne({ _id: jobId })
         return true
@@ -46,7 +46,7 @@ export async function processPendingBuildJobs(limit = 5): Promise<number> {
             .limit(limit)
             .lean()
         // Em paralelo: com o host fora do ar, a espera é a de uma tentativa só.
-        const released = await Promise.all(due.map((job) => releaseBuildJob(job._id)))
+        const released = await Promise.all(due.map((job) => releaseBuildJob(job.workbenchId, job._id)))
         return released.filter(Boolean).length
     } catch (error) {
         logger.warn({ err: errorText(error) }, "[agentic-build-job] Falha ao retomar as limpezas pendentes")
