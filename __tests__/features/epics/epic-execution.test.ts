@@ -122,6 +122,7 @@ import { OBSERVE_BUDGET_MS, observeRunningEpics } from '@/features/epics/server/
 import { executionMetricKey } from '@/features/epics/server/execution/telemetry'
 import { getEpicExecution } from '@/features/epics/server/execution/view'
 import { epicTools } from '@/features/opex-agent/server/tools/epics'
+import { prognosticDb, resetPrognostic } from '../../helpers/prognostic'
 
 const epicModels = [Epic, EpicLock, TaskDelivery, TaskDependency, TaskRelationSync] as unknown as MemoryModel[]
 const REPO = 'o/app'
@@ -192,6 +193,7 @@ beforeEach(async () => {
   mocks.columns = ['backlog', 'todo', 'doing', 'done', 'col-epico']
   mocks.onBoard = null
   for (const model of [...Object.values(mocks.models), ...epicModels]) model.docs.length = 0
+  resetPrognostic()
   const project = (await mocks.models.project!.create({ name: 'app', repo: REPO, sigla: 'APP', closedColumnKey: 'done', entryColumnKey: 'backlog' })) as unknown as { _id: string }
   projectId = String(project._id)
   const central = (await mocks.models.central!.create({ projectId, config: {} })) as unknown as { _id: string }
@@ -506,6 +508,55 @@ describe('encaminhamento que perdeu o sentido', () => {
     expect(benches()).toHaveLength(0)
     expect(taskDoc(card).columnId).toBe('backlog')
     expect(dispatchesOf(card)).toMatchObject([{ status: 'cancelled', reason: 'epic_closed' }])
+  })
+})
+
+describe('tarefa aprovada numa análise (OPE-278)', () => {
+  /** Tarefa que nasceu de uma proposta e ainda não foi liberada. */
+  const approved = async (code: string) => {
+    const id = await task(code)
+    await prognosticDb.proposals.create({ epicId, status: 'accepted', createdTaskId: id, releasedAt: null })
+    return id
+  }
+  const ineligible = async (id: string) => (await getEpicExecution(epicId)).tasks.find((item) => item.taskId === id)?.ineligible
+
+  it('iniciar, pausar e retomar o épico não a começam; "Liberar para o automático" sim', async () => {
+    const [a, held] = [await task('APP-2'), await approved('APP-3')]
+    await automatic()
+    expect(opened()).toEqual(['APP-2'])
+    await pauseEpicExecution(epicId, null, ACTOR)
+    await resumeEpicExecution(epicId, ACTOR)
+    await settle()
+    expect([benchOf(held), dispatchesOf(held).length, await ineligible(held)]).toEqual([undefined, 0, 'awaiting_release'])
+    await changeTaskExecution(epicId, held, 'release', ACTOR)
+    await settle()
+    expect(benchOf(held)).toBeDefined()
+    await expect(changeTaskExecution(epicId, a, 'release', ACTOR)).rejects.toThrow('não está aguardando liberação')
+  })
+
+  it('liberar não passa por cima de pausa nem de dependência', async () => {
+    const [a, held] = [await task('APP-2'), await approved('APP-3')]
+    await depends(held, a)
+    await automatic()
+    await changeTaskExecution(epicId, held, 'release', ACTOR)
+    await settle()
+    expect(benchOf(held)).toBeUndefined()
+    await pauseEpicExecution(epicId, null, ACTOR)
+    await deliver(a)
+    expect(benchOf(held)).toBeUndefined()
+  })
+
+  it('no Assistido ela não vira sugestão; "Iniciar disponíveis" e a mesa à mão valem como liberação', async () => {
+    const [first, second] = [await approved('APP-2'), await approved('APP-3')]
+    await reconcileEpicExecution(epicId)
+    expect((await getEpicExecution(epicId)).eligible).toEqual([])
+    expect(kinds()).not.toContain('released')
+    await startEpicTasks(epicId, [first], ACTOR)
+    await settle()
+    expect(benchOf(first)).toBeDefined()
+    expect(prognosticDb.proposals.docs.find((doc) => doc.createdTaskId === first)!.releasedAt).toBeInstanceOf(Date)
+    await openBench(second, 'manual')
+    expect(benchOf(second)).toBeDefined()
   })
 })
 

@@ -97,6 +97,10 @@ import { applyTaskLinks } from '@/features/epics/server/task-links'
 import { issueTaskMarker, NO_TASK_MARKER, reservedTaskOfIssue, toIssueLite } from '@/features/github/logic'
 import { processIssue } from '@/features/github/server/sync'
 import { deleteTask, moveTask } from '@/features/tasks/server/service'
+import { proposalContentSchema } from '@/features/prognostic-agent/schemas'
+import { approveProposals } from '@/features/prognostic-agent/server/conversion'
+import { discardProposal, editProposal, getProposal, reopenProposal } from '@/features/prognostic-agent/server/proposals'
+import { delivery, fact, finding, objectId, prognosticDb, proposalInput, report, resetPrognostic } from '../../helpers/prognostic'
 
 const epicModels = [Epic, EpicLock, EpicOperation, TaskDelivery, TaskDependency, TaskRelationSync] as unknown as MemoryModel[]
 const model = (value: unknown) => value as MemoryModel
@@ -1314,5 +1318,119 @@ describe('edição estrutural do grafo', () => {
   it('o vínculo do grafo exige a origem', () => {
     const base = { key: 'op-grafo-1', revision: 'a'.repeat(24), dependencies: [], changes: [] }
     expect(saveStructureSchema.safeParse({ ...base, children: [{ kind: 'task', key: 'x', taskId: 'b'.repeat(24) }] }).success).toBe(false)
+  })
+})
+
+describe('aprovação de propostas (OPE-278)', () => {
+  const OWNER = { id: ACTOR, name: 'Dono' } as Parameters<typeof approveProposals>[2]
+  const [RUN, P1, P2] = [objectId(21), objectId(31), objectId(32)]
+
+  const proposed = async (id: string, change: Record<string, unknown> = {}) => {
+    const { findings: _findings, ...content } = proposalInput()
+    await prognosticDb.proposals.create({ _id: id, runId: RUN, fingerprint: id, status: 'open', taskId: null, code: null, findings: ['A1'], seenIn: [], latest: null, edit: null, decision: null, operationKey: null, createdTaskId: null, origin: null, releasedAt: null, ...content, title: `Proposta ${id.slice(-2)}`, ...change })
+  }
+  const stored = (id: string) => prognosticDb.proposals.docs.find((doc) => doc._id === id)!
+  const choose = async (...ids: string[]) => Promise.all(ids.map(async (id) => ({ id, version: (await getProposal(id)).version, dependencies: [] as string[] })))
+  const approve = async (epicId: string, key: string, items: Awaited<ReturnType<typeof choose>>) => {
+    await approveProposals(epicId, { key, items }, OWNER)
+    await settle()
+    return stored(items[0]!.id)
+  }
+
+  const setup = async () => {
+    resetPrognostic()
+    const epicId = (await createEpic()).epicTaskId!
+    const [examined, other] = (await getEpic(epicId)).children.map((child) => child.task)
+    await prognosticDb.runs.create({ _id: RUN, epicId, status: 'completed', appVersion: '1.0.0', window: { from: new Date('2026-12-17T03:00:00Z'), to: new Date('2026-12-24T03:00:00Z') }, scope: { whole: false, deliveries: [delivery({ taskId: examined!.id, code: examined!.code })] }, report: report([finding({ taskId: examined!.id })]) })
+    await prognosticDb.evidence.create({ ...fact(), layer: 'operation', runId: RUN, seq: 1, collectedAt: new Date() })
+    await proposed(P1, { epicId, taskId: examined!.id, code: examined!.code })
+    await proposed(P2, { epicId, taskId: examined!.id, code: examined!.code })
+    return { epicId, examined: examined!, other: other!, before: tasks().length }
+  }
+
+  it('cria a tarefa com issue no épico, retida, com a descrição que o dono viu e sem dependência da origem', async () => {
+    const { epicId, before, other } = await setup()
+    const seen = await getProposal(P1, [other.id])
+    const saved = await approve(epicId, 'op-aprovar-1', [{ id: P1, version: seen.version, dependencies: [other.id] }])
+    expect(saved).toMatchObject({ status: 'accepted', releasedAt: null, origin: { runId: RUN, findings: ['A1'], releases: ['1.0.0'] } })
+    expect(tasks()).toHaveLength(before + 1)
+    const child = (await getEpic(epicId)).children.find(({ task }) => task.id === saved.createdTaskId)!
+    expect(child.issue).toBeTruthy()
+    expect(tasks().find((doc) => String(doc._id) === saved.createdTaskId)).toMatchObject({ title: seen.title, description: seen.description, epicId })
+    expect((TaskDependency as unknown as MemoryModel).docs.filter((doc) => doc.taskId === saved.createdTaskId).map((doc) => doc.blockerTaskId)).toEqual([other.id])
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ entidadeId: P1, depois: expect.objectContaining({ situacao: 'Aprovada' }) }))
+  })
+
+  it('dois pedidos ao mesmo tempo, com chaves diferentes, criam uma tarefa e uma issue', async () => {
+    const { epicId, before } = await setup()
+    const items = await choose(P1)
+    const issues = mocks.github.issues.size
+    await Promise.allSettled([approveProposals(epicId, { key: 'op-aprovar-1', items }, OWNER), approveProposals(epicId, { key: 'op-aprovar-2', items }, OWNER)])
+    await settle()
+    expect(tasks()).toHaveLength(before + 1)
+    expect(mocks.github.issues.size).toBe(issues + 1)
+    expect(stored(P1).status).toBe('accepted')
+    await expect(approveProposals(epicId, { key: 'op-aprovar-1', items }, OWNER)).resolves.toBeTruthy()
+    await settle()
+    expect(tasks()).toHaveLength(before + 1)
+  })
+
+  it('falha no meio: a que deu certo fica, e a retomada cria só a que faltou, sem duplicar a issue', async () => {
+    const { epicId, before } = await setup()
+    const issues = mocks.github.issues.size
+    let posts = 0
+    mocks.github.loseResponseWhen((path) => path === `/repos/${REPO}/issues` && ++posts === 2)
+    await approve(epicId, 'op-aprovar-1', await choose(P1, P2))
+    mocks.github.loseResponseWhen(null)
+    expect([P1, P2].map((id) => stored(id).status).sort()).toEqual(['accepted', 'converting'])
+    expect(mocks.github.issues.size).toBe(issues + 2)
+    expect((await resumeOperation('op-aprovar-1', { wait: true })).status).toBe('done')
+    await settle()
+    expect([P1, P2].map((id) => stored(id).status)).toEqual(['accepted', 'accepted'])
+    expect(tasks()).toHaveLength(before + 2)
+    expect(mocks.github.issues.size).toBe(issues + 2)
+  })
+
+  it('texto alterado depois da conferência: nada é gravado, nem no envio nem na reserva', async () => {
+    const { epicId, before } = await setup()
+    const { findings: _findings, ...content } = proposalInput({ title: 'Texto do dono' })
+    const edited = proposalContentSchema.parse(content)
+    const items = await choose(P1, P2)
+    await editProposal(P2, { version: items[1]!.version, content: edited }, OWNER)
+    await expect(approveProposals(epicId, { key: 'op-aprovar-1', items }, OWNER)).rejects.toMatchObject({ status: 409, code: 'PROPOSAL_CHANGED' })
+
+    // A edição grava depois da conferência do servidor e antes da reserva: nenhuma das duas fica presa.
+    const { startOperation: start } = await import('@/features/epics/server/operations')
+    const by = { id: ACTOR, name: 'Dono' }
+    const reservation = (id: string, editedAt: Date | null) => ({ id, editedAt, latestAt: null, origin: null as never })
+    const operation = await start({ kind: 'proposals', epicId, input: { key: 'op-aprovar-2', children: [P1, P2].map((id) => ({ kind: 'new' as const, key: id, title: id, description: '', projectId, taskType: 'feature' as const, priority: 'medium' as const })), dependencies: [], reservations: [reservation(P1, null), reservation(P2, null)], by } } as never, ACTOR, { wait: true })
+    expect(operation).toMatchObject({ status: 'failed', error: expect.stringContaining('Nada foi criado') })
+    expect([P1, P2].map((id) => [stored(id).status, stored(id).createdTaskId])).toEqual([['open', null], ['open', null]])
+    expect(tasks()).toHaveLength(before)
+  })
+
+  it('descartar guarda autor, data e motivo, tira da fila de aprovação e pode ser desfeito', async () => {
+    const { epicId, before } = await setup()
+    const [item] = await choose(P1)
+    const discarded = await discardProposal(P1, { version: item!.version, reason: 'Já resolvido' }, OWNER)
+    expect(discarded).toMatchObject({ status: 'discarded', decision: { by: 'Dono', reason: 'Já resolvido', at: expect.any(String) } })
+    await expect(approveProposals(epicId, { key: 'op-aprovar-1', items: [item!] }, OWNER)).rejects.toMatchObject({ code: 'PROPOSAL_STATUS' })
+    expect((await reopenProposal(P1, { version: discarded.version }, OWNER)).status).toBe('open')
+    expect(tasks()).toHaveLength(before)
+  })
+
+  it('sem o conteúdo da tarefa, na coluna da fila ou com o épico concluído, não aprova e diz o que fazer', async () => {
+    const { epicId, before } = await setup()
+    await proposed(objectId(33), { epicId, brief: null })
+    await expect(approveProposals(epicId, { key: 'op-aprovar-1', items: await choose(objectId(33)) }, OWNER)).rejects.toMatchObject({ code: 'PROPOSAL_INCOMPLETE' })
+    const items = await choose(P1)
+    const columnKey = (await getEpic(epicId)).columnKey
+    await mocks.models.central!.create({ projectId, archived: false, config: { enabled: true, columns: { inheritQueue: false, inheritMovement: true, queue: columnKey } } })
+    await expect(approveProposals(epicId, { key: 'op-aprovar-2', items }, OWNER)).rejects.toMatchObject({ code: 'EPIC_COLUMN_IS_QUEUE' })
+    mocks.models.central!.docs.length = 0
+    epicModels[0]!.docs[0]!.status = 'completed'
+    await expect(approveProposals(epicId, { key: 'op-aprovar-3', items }, OWNER)).rejects.toMatchObject({ status: 409 })
+    expect(tasks()).toHaveLength(before)
+    expect(stored(P1).status).toBe('open')
   })
 })

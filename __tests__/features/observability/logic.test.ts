@@ -224,7 +224,8 @@ describe('entrada, endereços e textos', () => {
 
   it('o caminho de volta só aceita o próprio painel', () => {
     expect(safeReturnPath('/observabilidade/opex?aba=associacoes')).toBe('/observabilidade/opex?aba=associacoes')
-    for (const value of [null, '', '//mal.example', 'https://mal.example/observabilidade', '/observabilidade/../tarefas', '/observabilidade\\@mal.example', '/tarefas']) expect(safeReturnPath(value)).toBeNull()
+    for (const value of ['/tarefas/epicos/ope-271?no=analysis%3Ar1', `/agente-prognostico/analises/${'a'.repeat(24)}?aba=propostas`]) expect(safeReturnPath(value)).toBe(value)
+    for (const value of [null, '', '//mal.example', 'https://mal.example/observabilidade', '/observabilidade/../tarefas', '/observabilidade\\@mal.example', '/tarefas', '/tarefas/ope-1', '/tarefas/epicos/ope-1/../../x', '/agente-prognostico/analises/x@y']) expect(safeReturnPath(value)).toBeNull()
   })
 
   it('o épico abre o projeto observado dele, ou a lista', () => {

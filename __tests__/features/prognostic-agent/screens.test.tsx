@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock("framer-motion", async () => (await import("../../helpers/framer-motion")).framerMotionMock())
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push, replace: mocks.replace }) }))
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push, replace: mocks.replace }), usePathname: () => window.location.pathname }))
 vi.mock("next/link", () => ({ default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/lib/api")>()), api: { get: mocks.get, post: mocks.post, put: mocks.put } }))
@@ -84,7 +84,7 @@ const run = (change: Partial<RunDetailDto> = {}): RunDetailDto => ({
     checks: [check()],
     report: report([finding({ hypotheses: ["Consulta lenta no banco."], counterEvidence: [{ text: "O uso não caiu.", facts: ["F1"] }] })]),
     facts: [fact()],
-    proposalsList: [{ id: "p1", runId: RUN, epicId: EPIC, taskId: T1, code: "OPE-1", title: "Corrigir a falha", type: "fix", findings: ["A1"], impact: "Menos falhas", risk: "Baixo", effort: "small", expectedResult: "Sem falhas", reassessment: "Repetir em 7 dias", status: "open", createdAt: "2026-12-24T12:02:00.000Z", seenIn: [] }],
+    proposalsList: [{ id: "p1", runId: RUN, epicId: EPIC, taskId: T1, code: "OPE-1", title: "Corrigir a falha", type: "fix", findings: ["A1"], impact: "Menos falhas", risk: "Baixo", effort: "small", expectedResult: "Sem falhas", reassessment: "Repetir em 7 dias", status: "open", createdAt: "2026-12-24T12:02:00.000Z", seenIn: [], brief: null, version: "v1", edited: null, decision: null, operationKey: null, task: null }],
     health: [{ taskId: T1, state: "problem", reason: "Erros ao abrir a lista" }],
     failedStage: null,
     retriedBy: null,
@@ -93,7 +93,7 @@ const run = (change: Partial<RunDetailDto> = {}): RunDetailDto => ({
     expiredFacts: {},
     ...change,
 })
-const health: HealthDto = { taskId: T1, code: "OPE-1", title: "Lista de tarefas", state: "stable", reason: "Sem piora.", result: { state: "stable", reason: "Sem piora.", runId: RUN, at: "2026-12-20T12:00:00.000Z", windowTo: "2026-12-20T12:00:00.000Z" }, lastAttempt: { runId: "d".repeat(24), status: "failed", at: "2026-12-23T12:00:00.000Z" } }
+const health: HealthDto = { taskId: T1, code: "OPE-1", title: "Lista de tarefas", state: "stable", reason: "Sem piora.", result: { state: "stable", reason: "Sem piora.", runId: RUN, at: "2026-12-20T12:00:00.000Z", windowTo: "2026-12-20T12:00:00.000Z", expired: false }, lastAttempt: { runId: "d".repeat(24), status: "failed", at: "2026-12-23T12:00:00.000Z" } }
 
 const reply = (data: unknown) => ({ data: { success: true, data } })
 const routes = { get: {} as Record<string, unknown>, post: {} as Record<string, unknown> }
@@ -237,11 +237,13 @@ describe("página da análise", () => {
         expect(document.body.textContent).toContain("original expirado em parte: cópia guardada na análise")
     })
 
-    it("propostas são só leitura e avisam que a decisão ainda não existe", async () => {
+    it("proposta antiga, sem o conteúdo da tarefa, pode ser editada e descartada, mas não aprovada", async () => {
         await openTab("propostas")
         expect(screen.getByText("Corrigir a falha")).toBeTruthy()
-        expect(screen.getByText("Em desenvolvimento")).toBeTruthy()
-        expect(screen.queryByRole("button", { name: /aceitar|descartar/i })).toBeNull()
+        expect(refused(button("Aprovar"))).toBe(true)
+        expect(refused(button("Descartar"))).toBe(false)
+        fireEvent.click(button("Editar"))
+        expect(await screen.findByRole("dialog")).toBeTruthy()
     })
 
     it("proposta repetida mostra o achado e a meta desta análise e leva à primeira", async () => {
