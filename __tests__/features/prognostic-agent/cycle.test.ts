@@ -532,6 +532,15 @@ describe("reavaliação das correções (OPE-279)", () => {
         expect((await reassess(stats(1_000, 40))).comparisons).toMatchObject([{ result: "regression", reason: expect.stringContaining("depois de resolvido") }])
     })
 
+    it("a linha de base não depende da observabilidade: vale a cópia guardada, e sem ela não há resultado inventado", async () => {
+        const first = await corrected()
+        // Análise antiga, sem a linha de base por operação: o fato citado dá o nível do achado, mas não o de antes dele.
+        doc(first).baseline = undefined
+        expect((await reassess()).comparisons).toMatchObject([{ result: "partial", measures: [{ problem: { errors: 80 } }] }])
+        prognosticDb.evidence.docs.splice(0)
+        expect((await reassess()).comparisons).toMatchObject([{ result: "inconclusive", measures: [] }])
+    })
+
     it("o agente recebe o resultado calculado, sem poder mudá-lo", async () => {
         await corrected()
         const asked = engineAnswers(() => reportText({ findings: [], proposals: [] }))
