@@ -480,3 +480,62 @@ describe("queda do servidor", () => {
         expect(mocks.revoke).toHaveBeenCalledWith("novo", expect.anything())
     })
 })
+
+describe("reavaliação das correções (OPE-279)", () => {
+    const [BEFORE, PROBLEM] = [stats(1_000, 5), stats(1_000, 80)]
+    /** Primeira análise com um problema; a correção aprovada dela entrou em produção há cinco dias. */
+    const corrected = async ({ published = true } = {}) => {
+        engineAnswers(goodReport, () => reportText({ findings: [], proposals: [] }), goodReport)
+        const first = await startRun(request(), owner)
+        await settled(first.id)
+        Object.assign(prognosticDb.proposals.docs[0]!, { status: "accepted", createdTaskId: T2 })
+        const at = new Date(Date.now() - 5 * 24 * 3_600_000).toISOString()
+        mocks.scope.deliveries = [delivery(), delivery({ taskId: T2, code: "OPE-2", publishedAt: published ? at : null, lastPublishedAt: published ? at : null })]
+        mocks.scope.links = [link(), link({ taskId: T2 })]
+        return first.id
+    }
+    const reassess = async (after = BEFORE) => {
+        mocks.read.mockImplementation(readsOf([row({ a: PROBLEM, b: after, verdict: "better" })]))
+        const { id } = await startRun(request({ taskIds: [T1] }), owner)
+        await settled(id)
+        return doc(id)
+    }
+
+    it("mede depois da publicação contra a linha de base do achado e diz que voltou ao nível anterior", async () => {
+        const first = await corrected()
+        const run = await reassess()
+        expect(run.comparisons).toMatchObject([{ key: `${first}:A1`, taskId: T1, result: "resolved", corrections: [{ code: "OPE-2" }], measures: [{ metric: "error_rate", before: { errors: 5 }, problem: { errors: 80 }, after: { errors: 5 } }] }])
+        expect(run.status).toBe("completed")
+    })
+
+    it("sem melhora continua persistente, pior vira regressão, e as duas viram problema na entrega original", async () => {
+        // Volume alto: com poucas medições, taxas iguais ainda são inconclusivas.
+        mocks.read.mockImplementation(readsOf([row({ a: stats(100_000, 500), b: stats(100_000, 8_000) })]))
+        await corrected()
+        expect((await reassess(stats(100_000, 8_000))).comparisons).toMatchObject([{ result: "persistent" }])
+        expect(healthOf(T1)).toMatchObject({ result: { state: "problem", reason: expect.stringContaining("Persistente") } })
+        expect((await reassess(stats(100_000, 20_000))).comparisons).toMatchObject([{ result: "regression" }])
+        expect(healthOf(T1)).toMatchObject({ result: { state: "problem" } })
+    })
+
+    it("poucas medições não provam nada, e correção fora do ar não entra", async () => {
+        await corrected()
+        expect((await reassess(stats(12))).comparisons).toMatchObject([{ result: "inconclusive" }])
+        const correction = mocks.scope.deliveries[1] as DeliveryScopeDto
+        Object.assign(correction, { publishedAt: null, lastPublishedAt: null, exposure: [] })
+        expect((await reassess()).comparisons).toEqual([])
+    })
+
+    it("o que já foi resolvido e volta a piorar é regressão", async () => {
+        await corrected()
+        expect((await reassess()).comparisons).toMatchObject([{ result: "resolved" }])
+        expect((await reassess(stats(1_000, 40))).comparisons).toMatchObject([{ result: "regression", reason: expect.stringContaining("depois de resolvido") }])
+    })
+
+    it("o agente recebe o resultado calculado, sem poder mudá-lo", async () => {
+        await corrected()
+        const asked = engineAnswers(() => reportText({ findings: [], proposals: [] }))
+        await reassess()
+        expect(asked[0]).toContain("Resolvido | OPE-1")
+    })
+})
