@@ -1,0 +1,347 @@
+import type { ColumnIcon } from "@/features/tasks/board"
+import type { ObservabilityEnvironment, ObservabilityQuery, ObservabilityTab } from "@/features/observability/constants"
+import type { MetricLayer } from "@/features/observability/metric-types"
+import type { AssociationDto, CoverageDto, SourceId, Verdict } from "@/features/observability/types"
+import type { Confidence, ConfigSource, Effort, FindingCategory, FindingKind, HealthResult, HealthState, PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, Severity } from "./constants"
+import type { PrognosticLimits, PrognosticSettings } from "./schemas"
+
+export type FactMetric = "usage" | "error_rate" | "average" | "p50" | "p95" | "occurrences" | "pageviews" | "event"
+export type FactUnit = "medições" | "ms" | "fração" | "ocorrências" | "visitas" | "eventos"
+
+/** Consulta que devolveu a medição, no formato dos filtros da observabilidade: abrir de novo mostra o mesmo recorte. */
+export interface FactView {
+    tab: ObservabilityTab
+    from: string
+    to: string
+    releases: string[]
+    features: string[]
+    operations: string[]
+    tasks: string[]
+    epics: string[]
+    /** Comparação entre duas versões; `null` = com o período anterior ou sem comparação. */
+    versions: { a: string; b: string } | null
+    kind: "error" | "slow" | null
+}
+
+export interface FactReference {
+    label: string
+    value: number | null
+    denominator: number | null
+    /** Dá para dizer se subiu ou desceu? Contagens exigem o mesmo tempo no ar e uma mudança maior que a falta de coleta. */
+    comparable: boolean
+    from: string
+    to: string
+    /** Consulta própria da referência; `null` = a mesma da medição. */
+    view: FactView | null
+}
+
+/** Uma medição lida da E05. O relatório cita o id; número, unidade, período e referência vêm sempre daqui. */
+export interface FactDraft {
+    /** A mesma medição tem sempre a mesma chave: ler de novo não cria outro fato. */
+    key: string
+    metric: FactMetric
+    label: string
+    /** `null` = sem medição: a coleta não comprova que foi zero. */
+    value: number | null
+    unit: FactUnit
+    /** Total sobre o qual o valor foi calculado; `null` quando não se aplica. */
+    denominator: number | null
+    reference: FactReference | null
+    verdict: Verdict | null
+    projectId: string
+    environment: ObservabilityEnvironment
+    layer: MetricLayer | null
+    operation: string | null
+    /** Entrega a que a medição pertence: só com vínculo confirmado e exclusivo. `null` = fica no épico. */
+    taskId: string | null
+    window: { from: string; to: string }
+    coverage: CoverageDto
+    /** Fração das medições recebidas; `null` = não informado. */
+    sampling: number | null
+    approximate: boolean
+    source: SourceId
+    gaps: string[]
+    evidenceId: string
+    query: ObservabilityQuery
+    view: FactView
+}
+
+export interface FactDto extends FactDraft {
+    id: string
+    collectedAt: string
+}
+
+export interface DeliveryScopeDto {
+    taskId: string
+    code: string
+    title: string
+    order: number
+    /** Primeira entrada em produção; `null` = não publicada ou sem registro. */
+    publishedAt: string | null
+    /** Publicação mais recente que trouxe um PR da entrega. */
+    lastPublishedAt: string | null
+    releases: { id: string; label: string }[]
+    /** Trechos em que a entrega esteve no ar: um rollback encerra um, uma nova publicação abre outro. */
+    exposure: { from: string; to: string }[]
+    project: { id: string; name: string } | null
+    /** Pode entrar na análise? Sem isto, `reason` explica. */
+    selectable: boolean
+    reason: string | null
+}
+
+export type GapCode = "project" | "publication" | "time" | "link" | "shared" | "usage" | "sample" | "coverage" | "reference" | "source"
+export interface EvidenceGapDto {
+    code: GapCode
+    message: string
+}
+
+/** O que a coleta sem IA encontrou para uma entrega (ou para o épico, com `taskId` nulo). */
+export interface EvidenceCheckDto {
+    taskId: string | null
+    code: string | null
+    title: string
+    ready: boolean
+    publishedAt: string | null
+    hoursOnAir: number | null
+    count: number
+    coverage: CoverageDto | null
+    operations: { operation: string; label: string }[]
+    missing: EvidenceGapDto[]
+}
+
+export interface FindingDto {
+    id: string
+    title: string
+    kind: FindingKind
+    category: FindingCategory
+    severity: Severity
+    confidence: Confidence
+    confidenceReason: string
+    /** Ajuste feito pelo Opex (confiança reduzida ou atribuição levada ao épico). */
+    adjustments: string[]
+    taskId: string | null
+    code: string | null
+    impact: string
+    /** O que os dados mostram, escrito pelo Opex: uma frase por fato citado. */
+    statements: string[]
+    facts: string[]
+    hypotheses: string[]
+    counterEvidence: { text: string; facts: string[] }[]
+}
+
+export interface ProposalDraft {
+    /** Mesma sugestão para o mesmo alvo: evita repetir uma proposta aberta. */
+    fingerprint: string
+    title: string
+    type: ProposalType
+    taskId: string | null
+    code: string | null
+    findings: string[]
+    impact: string
+    risk: string
+    effort: Effort
+    expectedResult: string
+    reassessment: string
+}
+
+export interface ProposalDto extends ProposalDraft {
+    id: string
+    /** Primeira análise que fez a sugestão. */
+    runId: string
+    epicId: string
+    status: ProposalStatus
+    createdAt: string
+    /** Análises posteriores que chegaram à mesma sugestão. */
+    seenIn: string[]
+}
+
+export interface ReportDto {
+    summary: string
+    findings: FindingDto[]
+    limitations: string[]
+    /** O que não passou na validação, com o motivo. */
+    discarded: { findings: number; proposals: number; reasons: string[] }
+}
+
+export interface HealthDecision {
+    taskId: string
+    /** `null` = sem evidência para mudar: o último resultado válido continua. */
+    state: HealthResult | null
+    reason: string
+}
+
+export interface HealthDto {
+    taskId: string
+    code: string
+    title: string
+    state: HealthState
+    reason: string
+    /** Último resultado válido. */
+    result: { state: HealthResult; reason: string; runId: string; at: string; windowTo: string } | null
+    /** A tentativa mais recente não chegou a um resultado novo. */
+    lastAttempt: { runId: string; status: RunStatus; at: string } | null
+}
+
+export interface StageDto {
+    id: RunStage
+    startedAt: string | null
+    finishedAt: string | null
+    outcome: "ok" | "error" | "skipped" | null
+}
+
+export interface RunStepDto {
+    at: string
+    stage: RunStage
+    kind: "info" | "read" | "model" | "warning" | "error"
+    label: string
+}
+
+export interface UsageDto {
+    inputTokens: number
+    outputTokens: number
+    cachedTokens: number
+    reasoningTokens: number
+    totalTokens: number
+    steps: number
+}
+
+export interface RunCostDto {
+    /** Preço de tabela dos tokens usados; `null` = sem preço conhecido. */
+    tableUsd: number | null
+    /** O que foi de fato cobrado; `null` = desconhecido (nunca é zero presumido). */
+    effectiveUsd: number | null
+    /** Informado pelo motor, sem confirmação de cobrança. */
+    estimatedUsd: number | null
+    note: string | null
+}
+
+/** Consumo e limites mostrados antes do disparo e congelados na análise. */
+export interface ConsumptionDto {
+    origin: string
+    /** Cota conhecida da assinatura ou da conta. */
+    quota: { state: "ok" | "exhausted" | "unknown"; message: string; windows: { label: string; percentUsed: number; resetsAt: string | null }[] }
+    pricing: { known: boolean; message: string }
+}
+
+export interface FrozenConfigDto {
+    source: ConfigSource
+    settings: PrognosticSettings
+    provider: string | null
+    providerLabel: string
+    model: string
+    modelLabel: string
+    variant: string | null
+}
+
+export interface EpicRefDto {
+    id: string
+    code: string
+    title: string
+    color: string
+    icon: ColumnIcon
+}
+
+export interface RunSummaryDto {
+    id: string
+    epic: EpicRefDto
+    status: RunStatus
+    stage: RunStage
+    message: string | null
+    engine: PrognosticEngine
+    model: string
+    window: { from: string; to: string }
+    deliveries: number
+    findings: number | null
+    proposals: number | null
+    usage: UsageDto
+    cost: RunCostDto
+    author: string
+    createdAt: string
+    startedAt: string
+    finishedAt: string | null
+    retryOf: string | null
+}
+
+export interface RunDetailDto extends RunSummaryDto {
+    /** Versão do Opex que executou. */
+    appVersion: string
+    scope: { whole: boolean; deliveries: DeliveryScopeDto[]; excluded: { taskId: string; code: string; title: string; reason: string }[] }
+    previousFrom: string
+    config: FrozenConfigDto
+    consumption: ConsumptionDto
+    stages: StageDto[]
+    steps: RunStepDto[]
+    checks: EvidenceCheckDto[]
+    report: ReportDto | null
+    facts: FactDto[]
+    proposalsList: ProposalDto[]
+    health: HealthDecision[]
+    failedStage: RunStage | null
+    /** Nova tentativa feita a partir desta. */
+    retriedBy: string | null
+    canCancel: boolean
+    canRetry: boolean
+    /** Fatos cujo original já expirou na E05, no todo ou em parte: vale a cópia. */
+    expiredFacts: Record<string, "partial" | "full">
+}
+
+export interface RunListDto {
+    items: RunSummaryDto[]
+    total: number
+    page: number
+    pageSize: number
+}
+
+export interface EngineCheckDto {
+    ok: boolean
+    /** Motivo acionável do bloqueio. */
+    reason: string | null
+}
+
+export interface SettingsDto {
+    settings: PrognosticSettings
+    isDefault: boolean
+    updatedAt: string | null
+    check: EngineCheckDto
+}
+
+export interface EpicSettingsDto {
+    epicId: string
+    /** `null` = usa o padrão do agente. */
+    override: PrognosticSettings | null
+    inherited: PrognosticSettings
+    updatedAt: string | null
+}
+
+export interface LinkCandidateDto extends AssociationDto {
+    projectId: string
+    /** A operação aparece em mais de uma entrega: mesmo confirmada, fica no épico. */
+    shared: boolean
+}
+
+export interface PreviewDto {
+    epic: EpicRefDto
+    window: { from: string; to: string; previousFrom: string }
+    deliveries: DeliveryScopeDto[]
+    /** Entrega → as que dependem dela dentro do épico (P2). */
+    dependents: Record<string, string[]>
+    links: LinkCandidateDto[]
+    settings: { source: Exclude<ConfigSource, "run">; settings: PrognosticSettings }
+    activeRun: { id: string; status: RunStatus } | null
+    /** Motivo que impede qualquer análise deste épico agora. */
+    blocked: string | null
+}
+
+export interface EngineStatusDto extends EngineCheckDto {
+    providerLabel: string
+    modelLabel: string
+    consumption: ConsumptionDto
+    limits: PrognosticLimits
+}
+
+export interface PrognosticRunEvent {
+    id: string
+    epicId: string
+    status: RunStatus
+    stage: RunStage
+}

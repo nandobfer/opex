@@ -94,6 +94,8 @@ URL). Token inválido leva ao `/login` com aviso.
   acesso anterior e nunca autoriza; ver `telemetry.md`). As demais `/api/telemetry/*` seguem na guarda;
 - `/api/observability/mcp` (exato) — MCP somente leitura da observabilidade, autenticado pelo segredo de uma concessão temporária,
   que também fixa projetos, ambientes e período (ver `observability.md`). As demais `/api/observability/*` seguem na guarda;
+- `/api/prognostic-agent/mcp/*` — MCP temporário de uma análise do Agente Prognóstico, só leitura, autenticado pelo segredo da
+  concessão emitida para ela (ver `prognostic-agent.md`). As demais `/api/prognostic-agent/*` seguem na guarda;
 - `/manifest.webmanifest`, `/sw.js` e `/offline` (exatos) — PWA (OPE-196): o Chrome busca o manifest e
   o service worker sem cookie e a página offline não tem dado (ver `pwa.md`). Os ícones `.png` já ficam
   fora do `matcher` do middleware. Sub-rotas (`/offline/x`) continuam exigindo sessão.

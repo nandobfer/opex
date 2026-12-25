@@ -29,6 +29,7 @@ import { seedOpexEnvironmentServer } from "./seed-opex-environment-server"
 import { copyBuilderToOpexServer } from "./copy-builder-to-opex-server"
 import { ensureEpicIndexes } from "./ensure-epic-indexes"
 import { ensureObservabilityIndexes } from "./ensure-observability-indexes"
+import { ensurePrognosticIndexes } from "./ensure-prognostic-indexes"
 
 registerMigrations(
     { name: "seed-integrations-from-env", run: () => seedIntegrationsFromEnv() },
@@ -73,4 +74,6 @@ registerMigrations(
     { name: "ensure-observability-indexes", run: () => ensureObservabilityIndexes() },
     // OPE-283: os oito projetos e os mapeamentos que ficavam no código (só cria; não altera o que o dono editou).
     { name: "seed-observability-projects", run: async () => void (await seedObservabilityProjects()) },
+    // OPE-277: índices do Agente Prognóstico.
+    { name: "ensure-prognostic-indexes", run: () => ensurePrognosticIndexes() },
 )

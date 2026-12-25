@@ -127,6 +127,8 @@ Importar uma issue (épico ou rotina do GitHub) passa pela mesma reserva por rep
 - **Visualização Épicos e grafo**: ver "Grafo interativo".
 - **Observabilidade**: o painel da raiz tem um botão que abre a observabilidade do projeto com o épico já filtrado (ver
   `modules/observability.md`).
+- **Prognóstico**: o botão **Analisar** do painel da raiz abre a nova análise do Agente Prognóstico já com o épico escolhido (ver
+  `modules/prognostic-agent.md`).
 - **Portal do cliente**: nada de épico é exposto (ver `modules/orcamentos.md`).
 
 ## Grafo interativo (OPE-273)

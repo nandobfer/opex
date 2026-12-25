@@ -199,8 +199,9 @@ Numa concessão:
 
 **MCP** (`POST /api/observability/mcp`, fora da guarda de sessão): exige `Authorization: Bearer obs_<id>.<segredo>`.
 `issueObservabilityGrant` cria a concessão com projetos, ambientes, período e validade (até 24 h) e devolve o segredo uma única
-vez; o banco guarda só o hash. `revokeObservabilityGrant` a encerra. Sem concessão válida, 401; fora dela, `OUT_OF_SCOPE`. Ainda
-não há quem emita concessões: isso é do Agente Prognóstico (E06 do épico OPE-271).
+vez; o banco guarda só o hash. `revokeObservabilityGrant` a encerra. Sem concessão válida, 401; fora dela, `OUT_OF_SCOPE`. Quem
+emite é o Agente Prognóstico, uma por análise no host, e o segredo também autentica o MCP temporário dela (ver
+`modules/prognostic-agent.md`).
 
 ## Ocorrências
 

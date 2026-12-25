@@ -16,6 +16,8 @@
  *   segredo derivado da chave das integrações e com a mesa resolvida pela sessão do OpenCode;
  * - o **MCP da observabilidade** (`/api/observability/mcp`, exato, OPE-276), somente leitura, autenticado pelo segredo de uma
  *   concessão temporária, que também fixa projetos, ambientes e período;
+ * - o **MCP temporário do Agente Prognóstico** (`/api/prognostic-agent/mcp/<análise>`, OPE-277), somente leitura, autenticado pelo
+ *   segredo da concessão emitida para aquela análise;
  * - a **documentação OpenAPI da API interna** (`/api/openapi.json` e `/api/docs`): expõem só o
  *   contrato, nenhum dado;
  * - o **webhook do Engramind** (`/api/engramind/webhook`, exato), autenticado só pela assinatura
@@ -67,7 +69,7 @@ export const PUBLIC_ROUTES: readonly string[] = [
 ]
 
 /** Prefixos de rota liberados sem sessão (API pública por token e tick de cron). */
-export const PUBLIC_PREFIXES: readonly string[] = ["/api/v1", "/api/routines", "/api/maddox/mcp", "/api/agent-memory/mcp", "/api/routine-agents/mcp"]
+export const PUBLIC_PREFIXES: readonly string[] = ["/api/v1", "/api/routines", "/api/maddox/mcp", "/api/agent-memory/mcp", "/api/routine-agents/mcp", "/api/prognostic-agent/mcp"]
 
 /**
  * Caminho sem o subcaminho público (`BASE_PATH`), com barra inicial e sem barra final.

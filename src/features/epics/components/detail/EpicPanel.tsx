@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
-import { Activity, Archive, CheckCircle2, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Workflow } from "lucide-react"
+import { Activity, Archive, CheckCircle2, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Stethoscope, Workflow } from "lucide-react"
 import { ActionsMenu } from "@/components/ui/actions-menu"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -14,6 +14,7 @@ import type { BoardColumnView } from "@/features/tasks/board"
 import { formatDateTime } from "@/features/tasks/format"
 import type { TaskDto } from "@/features/tasks/types"
 import { epicObservabilityPath } from "@/features/observability/epic-path"
+import { prognosticNewRunPath } from "@/features/prognostic-agent/constants"
 import { epicGraphPath } from "../../constants"
 import { useEpicDetail, useEpicMutations } from "../../hooks/useEpics"
 import { useSaveEpic } from "../../hooks/useSaveEpic"
@@ -91,6 +92,11 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
                         <Button asChild variant="outline" size="sm">
                             <Link href={epicObservabilityPath(epic)}>
                                 <Activity aria-hidden /> Observabilidade
+                            </Link>
+                        </Button>
+                        <Button asChild variant="outline" size="sm">
+                            <Link href={prognosticNewRunPath(epic.id)}>
+                                <Stethoscope aria-hidden /> Analisar
                             </Link>
                         </Button>
                         <Button type="button" variant="outline" size="sm" onClick={() => sync.mutate()} disabled={sync.isPending}>

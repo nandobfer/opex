@@ -713,6 +713,7 @@ mensagem do Magic Context) e com cercas de código, chaves soltas e aspas **dent
   | Adversário | `agente-adversario` | Revisor da implementação (ícone `Swords`) — `modules/adversarial-agent.md` |
   | Revisor | `revisao-pr` | Só a configuração; as revisões ficam em `/agente-revisor` — `modules/pr-review.md` |
   | Mentor | `agente-mentor` | Lições das mesas que viram memórias (ícone `GraduationCap`) — `modules/adversarial-agent.md`, "Agente Mentor" |
+  | Prognóstico | `agente-prognostico` | Diagnóstico das entregas de um épico (ícone `Stethoscope`, OPE-277): motor, instruções, limites, teto em dólares e leitura do código publicado — `modules/prognostic-agent.md` |
   | Rotineiros | `rotineiros` | Agentes rotineiros (ícone `Repeat`): lista, editor (`?agente=<id>`/`novo`) e o modelo do subagente de provisionamento — `modules/routine-agents.md` |
   | Bootstrap | `agente-bootstrap` | Agente de Bootstrap (ícone `Rocket`, OPE-215): só a aba, **fora** do `AGENT_CATALOG` (sem item na sidebar nem página `/agente-*`); seções Configuração, Skills, Catálogo de tecnologias e Histórico; assistente em `/integracoes/ia/bootstraps/novo` e `/integracoes/ia/bootstraps/[id]` — `modules/project-bootstrap.md` |
 

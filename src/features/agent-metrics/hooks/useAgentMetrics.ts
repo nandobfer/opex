@@ -14,6 +14,7 @@ import { MENTOR_UPDATED_EVENT } from "@/features/adversarial-agent/mentor/consta
 import { ARCHITECT_UPDATED_EVENT } from "@/features/architect-agent/constants"
 import { MADDOX_SESSION_DELETED_EVENT, MADDOX_SESSION_UPDATED_EVENT, OPEX_SESSION_DELETED_EVENT, OPEX_SESSION_UPDATED_EVENT } from "@/features/opex-agent/constants"
 import { ORCAMENTOS_UPDATED_EVENT } from "@/features/orcamentos/constants"
+import { PROGNOSTIC_RUN_EVENT } from "@/features/prognostic-agent/constants"
 import { PR_REVIEW_UPDATED_EVENT } from "@/features/pr-review/constants"
 import { REFINEMENT_UPDATED_EVENT } from "@/features/refinement/constants"
 import { SENTINEL_UPDATED_EVENT } from "@/features/sentinel-agent/constants"
@@ -65,6 +66,7 @@ export const AGENT_REALTIME_EVENTS: Record<AgentId, readonly string[]> = {
     adversario: [ADVERSARIAL_UPDATED_EVENT, AGENTIC_UPDATED_EVENT],
     revisor: [PR_REVIEW_UPDATED_EVENT, AGENTIC_UPDATED_EVENT],
     mentor: [MENTOR_UPDATED_EVENT],
+    prognostico: [PROGNOSTIC_RUN_EVENT],
     rotineiros: [ROUTINE_RUN_UPDATED_EVENT],
     secretario: ["secretary-decision-recorded", "secretary-conversation-updated"],
 }

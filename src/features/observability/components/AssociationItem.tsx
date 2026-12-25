@@ -27,10 +27,10 @@ const History = ({ items }: { items: AssociationDto["history"] }) => (
 )
 
 /** Um vínculo entre operação e entrega. Hipótese é sugestão: só entra nos totais depois de confirmada. */
-export function AssociationItem({ project, readOnly, item, children }: { project: string; readOnly: boolean; item: AssociationDto; children: ReactNode }) {
+export function AssociationItem({ project, readOnly, item, onDecided, children }: { project: string; readOnly: boolean; item: AssociationDto; onDecided?: () => void; children: ReactNode }) {
     const link = useOperationLink(project)
     const { operation, task, state, reason, releases, since, history } = item
-    const decide = (next: LinkState | null) => link.mutate({ operation, taskId: task.id, state: next, origin: state === "hypothesis" ? "hypothesis" : "manual" })
+    const decide = (next: LinkState | null) => link.mutate({ operation, taskId: task.id, state: next, origin: state === "hypothesis" ? "hypothesis" : "manual" }, { onSettled: onDecided })
     const { label, variant } = STATES[state]
     return (
         <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between">

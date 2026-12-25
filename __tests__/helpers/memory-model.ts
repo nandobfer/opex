@@ -25,6 +25,8 @@ function matchValue(actual: unknown, expected: unknown): boolean {
         const same = (value: unknown) => value === actual || (value != null && actual != null && typeof value !== "boolean" && String(value) === String(actual))
         // Campo array: basta um elemento estar na lista (como no Mongo).
         const inList = (value: unknown) => (ops.$in as unknown[]).some((item) => item === value || (item != null && value != null && typeof item !== "boolean" && String(item) === String(value)))
+        // Só `string`: é o único tipo que os serviços testados filtram.
+        if ("$type" in ops) return ops.$type === "string" && typeof actual === "string"
         if ("$elemMatch" in ops) return Array.isArray(actual) && actual.some((item) => matches(item as Doc, ops.$elemMatch as Doc))
         if ("$in" in ops && !(Array.isArray(actual) ? actual.some(inList) : (ops.$in as unknown[]).some(same))) return false
         // Objeto é comparado pelo conteúdo (`{}`), como no Mongo.

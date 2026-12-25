@@ -30,6 +30,7 @@ import { AdversarialAgentTab } from "@/features/adversarial-agent/components/set
 import { MentorAgentTab } from "@/features/adversarial-agent/components/mentor/MentorAgentTab"
 import { ArchitectAgentTab } from "@/features/architect-agent/components/settings/ArchitectAgentTab"
 import { SentinelAgentTab } from "@/features/sentinel-agent/components/settings/SentinelAgentTab"
+import { PrognosticAgentTab } from "@/features/prognostic-agent/components/settings/PrognosticAgentTab"
 import { RoutineAgentsTab } from "@/features/routine-agents/components/settings/RoutineAgentsTab"
 import { ProjectBootstrapTab } from "@/features/project-bootstrap/components/settings/ProjectBootstrapTab"
 import { NewBootstrapPage } from "@/features/project-bootstrap/components/new/NewBootstrapPage"
@@ -68,6 +69,7 @@ const AGENT_TAB_COMPONENTS: Record<AiTab, HubTabComponent> = {
     "agente-adversario": AdversarialAgentTab,
     "revisao-pr": PrReviewTab,
     "agente-mentor": MentorAgentTab,
+    "agente-prognostico": PrognosticAgentTab,
     rotineiros: () => <RoutineAgentsTab />,
     "agente-bootstrap": ProjectBootstrapTab,
 }

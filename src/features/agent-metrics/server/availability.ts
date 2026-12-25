@@ -45,6 +45,11 @@ export async function agentAvailability(agent: AgentId): Promise<AgentAvailabili
                 return (await settings.getPrReviewSettings()).availability
             case "mentor":
                 return (await (await import("@/features/adversarial-agent/server/mentor/settings")).getMentorSettings()).availability
+            case "prognostico": {
+                const { settings: chosen } = await (await import("@/features/prognostic-agent/server/settings")).getAgentSettings()
+                const { ok, reason } = await (await import("@/features/prognostic-agent/server/consumption")).engineStatus(chosen)
+                return { available: ok, reason }
+            }
             case "rotineiros":
                 return OK
         }
