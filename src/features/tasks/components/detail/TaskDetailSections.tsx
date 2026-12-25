@@ -166,7 +166,7 @@ export function TimeLogsSection({ task }: { task: TaskDetailDto }) {
                 return (
                     <motion.li key={log.id} variants={listItem} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
                         <div className="min-w-0 flex-1 max-sm:basis-full">
-                            <span className="block text-xs text-muted-foreground max-lg:break-words lg:truncate" title={log.description ?? undefined}>
+                            <span className="block text-xs text-muted-foreground break-words lg:pointer-fine:truncate" title={log.description ?? undefined}>
                                 {log.description ?? "Sem descrição"}
                             </span>
                             {(log.agent || log.model || tokens > 0 || log.costUsd > 0) && (

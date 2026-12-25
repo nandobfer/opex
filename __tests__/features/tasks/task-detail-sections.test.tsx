@@ -66,12 +66,12 @@ describe('Histórico e Horas em tela estreita (OPE-284)', () => {
     expect(screen.getByText(long).classList.contains('break-words')).toBe(true)
   })
 
-  it('a descrição das horas quebra no celular nas duas orientações (abaixo de lg) e só fica em uma linha no desktop', () => {
+  it('a descrição das horas quebra em tela de toque de qualquer largura (girar o celular pode passar de lg) e só fica em uma linha no desktop com mouse', () => {
     const log = { id: 'l1', description: long, startTime: '2026-12-01T10:00:00.000Z', endTime: '2026-12-01T11:00:00.000Z', duration: 3600, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, costUsd: 0 }
     render(<TimeLogsSection task={task({ timeLogs: [log] as never })} />)
     const description = screen.getByText(long)
-    expect(description.classList.contains('max-lg:break-words')).toBe(true)
-    expect([...description.classList].filter((name) => name.endsWith('truncate'))).toEqual(['lg:truncate'])
+    expect(description.classList.contains('break-words')).toBe(true)
+    expect([...description.classList].filter((name) => name.endsWith('truncate'))).toEqual(['lg:pointer-fine:truncate'])
     expect(description.parentElement?.classList.contains('max-sm:basis-full')).toBe(true)
   })
 })
