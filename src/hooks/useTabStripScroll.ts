@@ -21,7 +21,8 @@ export function revealScrollLeft(left: number, width: number, scrollLeft: number
 /**
  * Faixa de abas que rola na horizontal quando não cabe: a aba ativa entra na área visível ao ser escolhida e quando a
  * largura muda (girar o celular), e `edges` diz de que lado há abas escondidas. A faixa precisa ser `relative` (a posição
- * da aba é medida em relação a ela) e chamar `measure` no `onScroll`.
+ * da aba é medida em relação a ela) e chamar `measure` no `onScroll`. `revealActive` traz de volta a aba já ativa que ficou
+ * cortada: tocar nela não muda `value`.
  */
 export function useTabStripScroll(value: string, tabCount: number) {
     const listRef = useRef<HTMLDivElement>(null)
@@ -55,9 +56,10 @@ export function useTabStripScroll(value: string, tabCount: number) {
         observer.observe(list)
         return () => observer.disconnect()
     }, [measure, reveal, tabCount])
+    const revealActive = useCallback(() => reveal(reduceMotion ? "auto" : "smooth"), [reduceMotion, reveal])
     useEffect(() => {
-        reveal(reduceMotion ? "auto" : "smooth")
-    }, [value, reduceMotion, reveal])
+        revealActive()
+    }, [value, revealActive])
 
-    return { listRef, edges, measure }
+    return { listRef, edges, measure, revealActive }
 }

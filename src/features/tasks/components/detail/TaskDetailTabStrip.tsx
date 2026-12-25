@@ -20,7 +20,7 @@ interface TaskDetailTabStripProps<T extends string> {
  * conteúdo; abaixo de `lg`, um esmaecido na borda (no lugar da barra de rolagem) avisa que há mais abas.
  */
 export function TaskDetailTabStrip<T extends string>({ tabs, value, onValueChange, baseId, indicatorId }: TaskDetailTabStripProps<T>) {
-    const { listRef, edges, measure } = useTabStripScroll(value, tabs.length)
+    const { listRef, edges, measure, revealActive } = useTabStripScroll(value, tabs.length)
     useHorizontalWheelScroll(listRef)
 
     return (
@@ -36,7 +36,7 @@ export function TaskDetailTabStrip<T extends string>({ tabs, value, onValueChang
                             role="tab"
                             aria-selected={isActive}
                             aria-controls={panelElementId(baseId, id)}
-                            onClick={() => onValueChange(id)}
+                            onClick={() => (isActive ? revealActive() : onValueChange(id))}
                             className={cn("relative shrink-0 whitespace-nowrap px-3 pb-2.5 pt-1 text-sm transition-colors", isActive ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
                         >
                             {label}

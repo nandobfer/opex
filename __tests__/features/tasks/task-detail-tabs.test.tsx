@@ -102,6 +102,20 @@ describe('TaskDetailTabs', () => {
     expect(screen.getByText('Nenhuma hora apontada.')).toBeTruthy()
   })
 
+  it('tocar na aba já selecionada a traz inteira de volta, sem trocar de aba', () => {
+    const onValueChange = vi.fn()
+    render(<TaskDetailTabs task={task({ description: 'Corpo' })} value="description" onValueChange={onValueChange} />)
+    const list = screen.getByRole('tablist', { name: 'Seções da tarefa' })
+    const active = screen.getByRole('tab', { name: 'Descrição' })
+    const scrollTo = vi.fn()
+    Object.defineProperties(list, { clientWidth: { configurable: true, value: 280 }, scrollTo: { configurable: true, value: scrollTo } })
+    Object.defineProperties(active, { offsetLeft: { configurable: true, value: 0 }, offsetWidth: { configurable: true, value: 90 } })
+    list.scrollLeft = 60
+    fireEvent.click(active)
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ left: 0, behavior: 'auto' })
+    expect(onValueChange).not.toHaveBeenCalled()
+  })
+
   it('ao abrir Comentários renderiza o formulário sem estourar o número de hooks (regressão React #310)', () => {
     const commented = task({ description: 'Corpo', comments: [{ id: 'c1', content: 'Primeiro comentário', body: 'Primeiro comentário', lineRef: null, authorType: 'owner', authorName: 'Dono', createdAt: null }] })
     render(<Harness task={commented} />)

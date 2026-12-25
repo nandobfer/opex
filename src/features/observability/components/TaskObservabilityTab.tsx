@@ -21,7 +21,7 @@ function ProjectSection({ taskId, item }: { taskId: string; item: TaskObservabil
         <section className="space-y-2">
             <h3 className="text-sm font-semibold">
                 {/* Sem vínculo confirmado, o filtro por tarefa não teria o que somar. */}
-                <ItemNameLink href={observabilityProjectPath(id, confirmed.length > 0 ? { tarefas: taskId } : undefined)} className="block">{name}</ItemNameLink>
+                <ItemNameLink href={observabilityProjectPath(id, confirmed.length > 0 ? { tarefas: taskId } : undefined)} className="block whitespace-normal break-words">{name}</ItemNameLink>
             </h3>
             <p className="text-xs text-muted-foreground">
                 {first ? (
@@ -35,7 +35,7 @@ function ProjectSection({ taskId, item }: { taskId: string; item: TaskObservabil
                 )}
             </p>
             {confirmed.length + hypotheses.length > 0 ? (
-                <AssociationList project={id} readOnly={archived} items={[...confirmed, ...hypotheses]} title={({ operation, label }) => <ItemNameLink href={observabilityProjectPath(id, { [DETAIL_PARAM]: operation })} className="block">{label}</ItemNameLink>} />
+                <AssociationList project={id} readOnly={archived} items={[...confirmed, ...hypotheses]} title={({ operation, label }) => <ItemNameLink href={observabilityProjectPath(id, { [DETAIL_PARAM]: operation })} className="block whitespace-normal break-words">{label}</ItemNameLink>} />
             ) : (
                 <p className="text-sm text-muted-foreground">Nenhuma operação ligada a esta tarefa. {archived ? "O projeto está arquivado." : "Vincule pela aba Associações do projeto."}</p>
             )}
