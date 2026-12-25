@@ -74,6 +74,7 @@ describe('rotinas internas nos Crons salvos', () => {
       { id: EPICS_SYNC_JOB_ID, label: 'Épicos', kind: 'internal', schedule: { type: 'interval', minutes: 10 }, enabled: true },
       { id: OBSERVABILITY_ROLLUP_JOB_ID, label: 'Observabilidade', kind: 'internal', schedule: { type: 'interval', minutes: 30 }, enabled: false },
       { id: PROGNOSTIC_SWEEP_JOB_ID, label: 'Prognóstico', kind: 'internal', schedule: { type: 'interval', minutes: 5 }, enabled: false },
+      { id: PROGNOSTIC_MONITOR_JOB_ID, label: 'Acompanhamento', kind: 'internal', schedule: { type: 'interval', minutes: 10 }, enabled: false },
     ]
     // A lib (0.7.x) devolve a lista como cópia: vale o conteúdo (nada muda), não a mesma referência.
     expect(withBuiltInJobs(saved)).toStrictEqual(saved)

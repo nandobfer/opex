@@ -265,7 +265,7 @@ describe('resumos por hora', () => {
     const now = new Date('2026-12-24T12:00:00Z')
     await registerTelemetryRelease(now)
     expect(memory('TelemetryRelease').docs[0]).toMatchObject({ _id: 'development|1.2.3-abc', version: '1.2.3', commit: 'a'.repeat(40), startedAt: now, starts: [now], expiresAt: new Date('2027-01-23T12:00:00Z') })
-    expect(memory('TelemetryCatalog').docs.map(({ operation }) => operation)).toEqual(['tasks.list.open', 'tasks.list.read', 'tasks.list.filter', ...['projects', 'overview', 'series', 'operations', 'compare', 'evidence', 'associations'].map((query) => `observability.${query}.read`), 'observability.project.save', 'observability.project.check', 'observability.detail.open', 'epics.health.open', 'epics.health.read', 'prognostic.findings.open', 'prognostic.proposal.convert'])
+    expect(memory('TelemetryCatalog').docs.map(({ operation }) => operation)).toEqual(['tasks.list.open', 'tasks.list.read', 'tasks.list.filter', ...['projects', 'overview', 'series', 'operations', 'compare', 'evidence', 'associations'].map((query) => `observability.${query}.read`), 'observability.project.save', 'observability.project.check', 'observability.detail.open', 'epics.health.open', 'epics.health.read', 'prognostic.findings.open', 'prognostic.proposal.convert', 'prognostic.monitor.check', 'prognostic.cycle.compare'])
   })
 })
 

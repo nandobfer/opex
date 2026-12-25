@@ -24,6 +24,7 @@ vi.mock("next/link", () => ({
     }),
 }))
 vi.mock("@/features/epics/hooks/useEpicExecution", () => ({ useEpicExecutionToasts: vi.fn() }))
+vi.mock("@/features/prognostic-agent/hooks/usePrognosticToasts", () => ({ usePrognosticToasts: vi.fn() }))
 vi.mock("@/lib/pusher/RealtimeStatusBanner", () => ({ RealtimeStatusBanner: () => null }))
 vi.mock("@/features/opex-agent/components/agents/AgentChatNavItem", () => ({ AgentChatNavItem: () => <li data-testid="agent-nav-item-mock" /> }))
 vi.mock("@/features/host-metrics/components/ServerQuotaSidebarItem", () => ({ ServerQuotaSidebarItem: () => <li data-testid="server-quota-item-mock" /> }))
