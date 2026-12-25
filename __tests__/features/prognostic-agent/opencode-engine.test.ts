@@ -21,6 +21,8 @@ const host = vi.hoisted(() => ({
     /** O que acontece com a resposta da criação. */
     create: "ok" as "ok" | "lost" | "late",
     model: [] as string[],
+    /** Processo do host. */
+    pid: 100,
     added: [] as { server: string; config: { url: string; headers: Record<string, string>; codemode: boolean } }[],
     turns: [] as { text: string; signal: AbortSignal }[],
     replies: [] as unknown[],
@@ -52,6 +54,7 @@ vi.mock("@/lib/ai/opencode-run", () => ({
 }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client", () => ({
     getOpencodeClient: async () => ({
+        server: { info: async () => ({ pid: host.pid, hostname: "servidor" }) },
         mcp: {
             list: async () => ({ data: host.added.map(({ server }) => ({ name: server, status: { status: host.status } })) }),
             add: async (input: (typeof host.added)[number]) => {
@@ -152,7 +155,7 @@ const usage = { costUsd: 0.01, tokens: { input: 100, output: 20, reasoning: 5, c
 const tokenOf = () => host.added[0]!.config.headers.Authorization!
 
 beforeEach(async () => {
-    Object.assign(host, { status: "connected", reread: null, created: null, script: null, outcome: { outcome: "succeeded", text: "relatório", message: null }, calls: [], added: [], turns: [], replies: [], commands: [], failRemove: false, sessions: [], create: "ok", model: [] })
+    Object.assign(host, { status: "connected", reread: null, created: null, script: null, outcome: { outcome: "succeeded", text: "relatório", message: null }, calls: [], added: [], turns: [], replies: [], commands: [], failRemove: false, sessions: [], create: "ok", model: [], pid: 100 })
     host.read.mockReset().mockResolvedValue(compareEnvelope())
     grants.length = 0
     resetPrognostic()
@@ -281,18 +284,28 @@ describe("limpeza", () => {
         expect(run().resources).toMatchObject({ sessionRequestedAt: null, directory: null })
     })
 
-    it("sessão que ainda não apareceu no host continua sendo procurada até o prazo", async () => {
+    it("sessão que ainda não apareceu no host continua sendo procurada, por mais que demore", async () => {
         host.create = "late"
         await expect(openOpencodeEngine(engineInput().input)).rejects.toMatchObject({ kind: "engine" })
+        expect(await releaseResources(RUN, run().resources)).toBe(false)
+        expect(run().resources).toMatchObject({ sessionRequestedAt: expect.any(String), directory: expect.any(String) })
+        // Dias depois, no mesmo processo, a lista vazia ainda não prova que a criação não vai terminar.
+        run().resources.sessionRequestedAt = new Date(Date.now() - 3 * DAY).toISOString()
         expect(await releaseResources(RUN, run().resources)).toBe(false)
         expect(run().resources).toMatchObject({ sessionRequestedAt: expect.any(String), directory: expect.any(String) })
         host.sessions.push({ id: "ses_1", directory: run().resources.directory!, metadata: host.created!.metadata })
         expect(await releaseResources(RUN, run().resources)).toBe(true)
         expect(host.sessions).toEqual([])
+        expect(run().resources).toMatchObject({ sessionRequestedAt: null, sessionServer: null, directory: null })
+    })
 
-        // Nunca criada: depois do prazo a busca termina.
-        run().resources = { grantId: null, mcpName: null, sessionId: null, sessionRequestedAt: new Date(Date.now() - 10 * 60_000).toISOString(), directory: `/home/dono/opex-prognostico/${RUN}` }
+    it("sessão nunca criada: a busca termina quando o processo do host que recebeu o pedido acaba", async () => {
+        host.create = "late"
+        await expect(openOpencodeEngine(engineInput().input)).rejects.toMatchObject({ kind: "engine" })
+        expect(await releaseResources(RUN, run().resources)).toBe(false)
+        host.pid = 200
         expect(await releaseResources(RUN, run().resources)).toBe(true)
+        expect(run().resources).toMatchObject({ sessionRequestedAt: null, sessionServer: null, directory: null })
     })
 
     it("o que falhou continua registrado para a próxima limpeza", async () => {

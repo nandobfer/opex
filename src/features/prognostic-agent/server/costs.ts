@@ -29,7 +29,7 @@ const tokens = (input: number, output: number): TokenBreakdown => ({ input, noCa
  * Maior resposta de um passo. Com raciocínio ligado, a SDK da Anthropic (usada também por outros provedores) soma o raciocínio
  * ao limite de saída, até o máximo do modelo.
  */
-const maxOutput = (variant: string | null) => (variant ? MAX_REASONING_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS)
+export const maxOutput = (variant: string | null) => (variant ? MAX_REASONING_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS)
 
 /** Pior caso de um passo: toda a entrada sem cache, ou gravada no cache quando isso custa mais, e a resposta no tamanho máximo. */
 export function worstStepUsd(pricer: StepPricer | null, inputTokens: number, variant: string | null, at = new Date()): number | null {

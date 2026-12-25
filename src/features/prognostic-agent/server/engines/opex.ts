@@ -8,15 +8,15 @@ import { isAiProviderId, type AiProviderId } from "@nandobfer/integracoes/module
 import { describeAiError, prepareModel, samplingOptions } from "@nandobfer/integracoes/modules/integrations/ia/ai/stream"
 import { MAX_OUTPUT_TOKENS, PROGNOSTIC_AGENT_NAME, PROGNOSTIC_ORIGIN } from "../../constants"
 import { costBlock, limitReached, tokenCeiling } from "../../logic/budget"
-import { loadPricer, worstStepUsd } from "../costs"
-import { extraUsageBlock } from "../extra-usage"
+import { loadPricer, maxOutput, worstStepUsd } from "../costs"
+import { reserveStep } from "../extra-usage"
 import { errorForLog } from "../log"
 import { runPrognosticTool, toolDefinitions } from "../tools"
 import { StopError, type EngineInput, type EngineSession } from "./types"
 
 /**
- * Motor Opex: um passo do modelo por vez. Antes de cada um o Opex confere passos, tokens, a cobrança além da cota da
- * assinatura e, com teto financeiro, se o pior caso do passo cabe no que resta. O agente só recebe as leituras da análise.
+ * Motor Opex: um passo do modelo por vez. Antes de cada um o Opex confere passos, tokens e se o pior caso do passo cabe na
+ * cota da assinatura e, com teto financeiro, no que resta dele. O agente só recebe as leituras da análise.
  */
 
 const REPORT_NOW = "Os passos estão acabando. Não leia mais nada: entregue o relatório com o que já tem."
@@ -37,7 +37,9 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
     if (!provider || !isAiProviderId(provider)) throw new StopError("engine", "Escolha o provedor e o modelo do agente.")
     const { maxCostUsd, maxSteps } = settings.limits
     const pricer = await loadPricer(provider, model, signal)
-    const prepared = await prepareModel({ provider, model, variant, title: PROGNOSTIC_AGENT_NAME, session: `opex-prognostic-${runId}`, signal })
+    /** Preparado no primeiro passo, com a chave conferida; ela vale até o fim da análise. */
+    let prepared: Awaited<ReturnType<typeof prepareModel>> | null = null
+    let apiKeyId: string | null = null
     const instructions = input.instructions((tool) => tool)
     const definitions = toolDefinitions(context)
     const tools: ToolSet = Object.fromEntries(
@@ -59,18 +61,25 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
     const messages: ModelMessage[] = []
     /** Preço de tabela já usado; `null` = algum passo sem preço. */
     let spentUsd: number | null = 0
+    /** Gasto desta análise que o medidor da assinatura ainda pode não mostrar. */
+    let recentUsd = 0
     let blocked: string | null = null
 
     const assertRoom = async () => {
         signal.throwIfAborted()
-        const worst = maxCostUsd === null ? null : worstStepUsd(pricer, tokenCeiling(fixedText + JSON.stringify(messages)), variant)
-        const reason = blocked ?? limitReached(spent, settings.limits) ?? costBlock(maxCostUsd, spentUsd, worst) ?? (await extraUsageBlock("opex", provider))
-        signal.throwIfAborted()
+        const inputTokens = tokenCeiling(fixedText + JSON.stringify(messages))
+        const worst = maxCostUsd === null ? null : worstStepUsd(pricer, inputTokens, variant)
+        const reason = blocked ?? limitReached(spent, settings.limits) ?? costBlock(maxCostUsd, spentUsd, worst)
         if (reason) throw new StopError("limit", reason)
+        const reserved = await reserveStep(provider, { model, inputTokens, outputTokens: maxOutput(variant), recentUsd, apiKeyId, signal })
+        signal.throwIfAborted()
+        if (reserved.reason !== null) throw new StopError("limit", reserved.reason)
+        apiKeyId = reserved.apiKeyId
+        return (prepared ??= await prepareModel({ provider, model, variant, title: PROGNOSTIC_AGENT_NAME, session: `opex-prognostic-${runId}`, signal, apiKeyId }))
     }
 
     const runStep = async (): Promise<{ text: string; more: boolean }> => {
-        await assertRoom()
+        const prepared = await assertRoom()
         await input.beginCall()
         const startedAt = new Date()
         const result = streamText({
@@ -101,6 +110,7 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
                 const outputTokens = tokens.output ?? 0
                 const totalTokens = part.usage?.totalTokens ?? inputTokens + outputTokens
                 spentUsd = spentUsd === null || listCost.usd === null ? null : spentUsd + Math.max(listCost.usd, cost?.costUsd ?? 0)
+                recentUsd += cost?.costUsd ?? listCost.usd ?? Infinity
                 await recordAiConsumption({
                     dedupKey: `${PROGNOSTIC_ORIGIN}:${runId}:${spent.steps + 1}`,
                     provider,
@@ -143,7 +153,7 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
             }
         },
         close: async () => {
-            await prepared.dispose().catch(() => undefined)
+            await prepared?.dispose().catch(() => undefined)
         },
     }
 }

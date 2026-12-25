@@ -135,7 +135,9 @@ Por análise: 40 leituras, 12 delas de código, e 400 fatos.
 6. No fim, por qualquer motivo, revoga a concessão e remove MCP, sessão e pasta.
 
 O pedido de criação da sessão é gravado antes de ser enviado (`sessionRequestedAt`). Se a resposta se perder, a limpeza procura a
-sessão pela pasta e pela metadata da análise e remove só ela; a busca continua por 5 minutos.
+sessão pela pasta e pela metadata da análise e remove só ela. Lista vazia não encerra a busca, por mais tempo que passe, porque o
+host ainda pode terminar a criação: a limpeza guarda o processo do host (`sessionServer`, do `server.info`) e só desiste quando ele
+muda. Até lá o pedido e a pasta continuam registrados na análise.
 
 O segredo do MCP é o da concessão. Só abre a análise que a recebeu, enquanto ela está analisando ou validando.
 
@@ -154,9 +156,13 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 - **Teto em dólares**: cada passo só começa se o pior caso dele couber no que resta: um token por byte de entrada, sem cache, e a
   maior resposta possível, com o raciocínio. O motor Opex não repete chamada sozinho. Preço desconhecido com teto bloqueia o disparo.
 - **Cota**: só a comprovadamente esgotada bloqueia. A que não dá para medir aparece assim.
-- **Cobrança além da cota** (`server/extra-usage.ts`): nas assinaturas OpenCode Go e Command Code, nada é enviado sem prova de que
-  ela está desligada: "Use balance" no Go, créditos comprados no Command Code. É conferida no disparo e antes de cada passo; ligada
-  ou sem resposta, bloqueia. No host o Opex não vê a conta usada, então esses dois provedores são recusados lá.
+- **Cobrança além da cota** (`server/extra-usage.ts`): nas assinaturas, nada é enviado sem garantia de que a chamada cabe na cota.
+  - **OpenCode Go**: antes de cada passo o Opex lê a conta da chave na hora, sem cópia em memória. Só envia com "Use balance"
+    desligado e o pior caso do passo, somado ao que a análise já gastou, dentro do que resta nas três janelas. Assim o passo cabe na
+    cota mesmo que a opção seja ligada logo depois. A chave conferida é a única usada até o fim da análise, sem rodízio. Opção
+    ligada, sem espaço ou sem resposta: bloqueia. O disparo confere só a opção.
+  - **Command Code**: recusado. A API da conta não informa a recarga automática de créditos nem quanto a chamada desconta da cota.
+  - **No host** o Opex não vê a conta usada, então os dois são recusados lá.
 - **Custo desconhecido aparece como "Desconhecido"**, nunca como zero. Zero só quando nada foi enviado ao modelo.
   Cada chamada é registrada antes do envio (`calls.started`) e confirmada quando o consumo chega (`calls.settled`); com alguma sem
   confirmação, o custo total é desconhecido.
@@ -210,7 +216,8 @@ host também não vai para a tela, os passos ou a auditoria: vira uma mensagem f
 ## Limpeza (rotina `prognostic-sweep`, 1 min)
 
 Encerra as análises sem batimento, reaplica efeitos que não foram gravados (custo, saúde e propostas) e remove concessão, MCP,
-sessão e pasta que sobraram. Na prévia a rotina não roda, então o disparo e as leituras também encerram as análises paradas.
+sessão e pasta que sobraram. As pendentes se revezam: a que não sai não atrasa as outras. Na prévia a rotina não
+roda, então o disparo e as leituras também encerram as análises paradas.
 
 ## Testes
 

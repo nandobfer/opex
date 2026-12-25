@@ -1,15 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-/** Bloqueio do disparo pela origem do consumo (OPE-277): assinatura só roda com a cobrança além da cota comprovadamente desligada. */
+/** Bloqueio do disparo pela origem do consumo (OPE-277): assinatura só roda quando dá para garantir que nada é cobrado além da cota. */
 
 const { usage, ...mocks } = vi.hoisted(() => ({
     go: vi.fn(),
-    command: vi.fn(),
     usage: async () => ({ state: "ok", message: null, meters: [{ label: "5h", percent: 20, resetsAt: null }], limitReached: false }),
 }))
 
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/server/go-usage", () => ({ getOpencodeGoUsage: usage, getOpencodeGoExtraUsage: mocks.go }))
-vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/command-code-usage/server/usage", () => ({ getCommandCodeUsage: usage, getCommandCodeExtraUsage: mocks.command }))
+vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/command-code-usage/server/usage", () => ({ getCommandCodeUsage: usage }))
 vi.mock("@/features/opencode-quota/server/service", () => ({ getOpencodeQuota: async () => ({ state: "error", message: "Sem leitura.", providers: [] }) }))
 vi.mock("@/features/prognostic-agent/server/costs", () => ({ loadPricer: async () => null, pricingKnown: () => true }))
 
@@ -22,17 +21,17 @@ const host = (model: string) => engineStatus(settings({ engine: "opencode", open
 beforeEach(() => {
     vi.clearAllMocks()
     mocks.go.mockResolvedValue({ state: "off", keys: [] })
-    mocks.command.mockResolvedValue({ state: "off", keys: [] })
 })
 
 describe("cobrança além da cota", () => {
     it("desligada libera; ligada bloqueia com o que fazer", async () => {
         expect(await opex("opencode-go")).toMatchObject({ ok: true, reason: null })
-        expect(await opex("command-code")).toMatchObject({ ok: true, reason: null })
         mocks.go.mockResolvedValue({ state: "on", keys: ["Principal"] })
-        mocks.command.mockResolvedValue({ state: "on", keys: ["Reserva"] })
         expect(await opex("opencode-go")).toMatchObject({ ok: false, reason: expect.stringMatching(/Use balance.*Principal.*Desligue/) })
-        expect(await opex("command-code")).toMatchObject({ ok: false, reason: expect.stringMatching(/créditos comprados.*Reserva/) })
+    })
+
+    it("Command Code não informa a recarga automática: bloqueia mesmo com a cota livre", async () => {
+        expect(await opex("command-code")).toMatchObject({ ok: false, reason: expect.stringContaining("recarga automática") })
     })
 
     it("sem resposta do provedor não há prova: bloqueia", async () => {

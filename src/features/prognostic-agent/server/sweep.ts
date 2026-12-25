@@ -49,9 +49,13 @@ export async function runPrognosticSweep(now = new Date()): Promise<string> {
         $or: [{ applied: false }, ...["grantId", "mcpName", "sessionId", "sessionRequestedAt", "directory"].map((key) => ({ [`resources.${key}`]: { $type: "string" } }))],
     })
         .select({ _id: 1 })
-        .sort({ finishedAt: 1 })
+        // Uma sessão que nunca aparece no host pode ficar pendente por dias: quem espera há mais tempo passa na frente.
+        .sort({ sweptAt: 1, finishedAt: 1 })
         .limit(BATCH)
         .lean<{ _id: unknown }[]>()
-    for (const { _id } of pending) await settleRun(String(_id))
+    for (const id of pending.map(({ _id }) => String(_id))) {
+        await PrognosticRun.updateOne({ _id: id }, { $set: { sweptAt: now } })
+        await settleRun(id)
+    }
     return `${interrupted} análise(s) interrompida(s), ${pending.length} limpeza(s) refeita(s)`
 }

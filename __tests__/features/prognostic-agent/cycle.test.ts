@@ -414,4 +414,20 @@ describe("queda do servidor", () => {
         expect(prognosticDb.proposals.docs).toHaveLength(1)
         expect(await runPrognosticSweep()).toContain("0 limpeza(s)")
     })
+
+    it("pendências que não saem não impedem a limpeza das mais novas", async () => {
+        engineAnswers(goodReport)
+        const { id } = await startRun(request(), owner)
+        await settled(id)
+        const base = prognosticDb.runs.docs[0]!
+        const pending = (index: number, grantId: string) => ({ ...base, _id: objectId(900 + index), sweptAt: null, finishedAt: new Date(Date.now() - 600_000 + index * 1_000), resources: { grantId, mcpName: null, sessionId: null, sessionRequestedAt: null, directory: null } })
+        prognosticDb.runs.docs.push(...Array.from({ length: 20 }, (_, index) => pending(index, "preso")), pending(20, "novo"))
+        mocks.revoke.mockImplementation(async (grantId: string) => {
+            if (grantId === "preso") throw new Error("fora do ar")
+        })
+        await runPrognosticSweep()
+        expect(mocks.revoke).not.toHaveBeenCalledWith("novo", expect.anything())
+        await runPrognosticSweep()
+        expect(mocks.revoke).toHaveBeenCalledWith("novo", expect.anything())
+    })
 })

@@ -18,6 +18,8 @@ export interface PrognosticResources {
     sessionId: string | null
     /** Quando a criação da sessão foi pedida e a resposta ainda não chegou (ISO). */
     sessionRequestedAt: string | null
+    /** Processo do host visto pela limpeza depois do pedido: só quando ele muda a criação não pode mais terminar. */
+    sessionServer?: string | null
     directory: string | null
 }
 
@@ -62,6 +64,8 @@ export interface IPrognosticRun {
     resources: PrognosticResources
     /** Saúde, propostas e custo já aplicados: o que faltar depois de uma queda é refeito pela limpeza. */
     applied: boolean
+    /** Última passada da limpeza, para as pendentes se revezarem. */
+    sweptAt?: Date | null
     createdAt: Date
     startedAt: Date
     finishedAt: Date | null
@@ -100,6 +104,7 @@ const PrognosticRunSchema = new Schema<IPrognosticRun>(
         heartbeatAt: { type: Date, required: true },
         resources: { type: Schema.Types.Mixed, required: true },
         applied: { type: Boolean, default: false },
+        sweptAt: { type: Date, default: null },
         createdAt: { type: Date, default: () => new Date() },
         startedAt: { type: Date, required: true },
         finishedAt: { type: Date, default: null },

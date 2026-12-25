@@ -12,18 +12,16 @@ import { errorForLog } from "./log"
 
 const log = loggerFor({ feature: "prognostic-agent" })
 const TIMEOUT_MS = 15_000
-/** Uma criação sem resposta ainda pode terminar no host dentro deste prazo; até lá a busca continua. */
-const SESSION_SETTLE_MS = 5 * 60_000
 /** Dono da sessão no host: é por aqui que uma sessão sem id gravado é encontrada. */
 export const sessionMetadata = (runId: string) => ({ app: "opex", kind: "prognostic-agent", runId })
 /** Pasta vazia da análise, relativa à home do host. */
 export const HOST_ROOT = "opex-prognostico"
 
-export const emptyResources = (): PrognosticResources => ({ grantId: null, mcpName: null, sessionId: null, sessionRequestedAt: null, directory: null })
+export const emptyResources = (): PrognosticResources => ({ grantId: null, mcpName: null, sessionId: null, sessionRequestedAt: null, sessionServer: null, directory: null })
 
 /** Remove o que ainda existe e esquece só o que saiu: o resto fica para a próxima limpeza. */
 export async function releaseResources(runId: string, resources: PrognosticResources): Promise<boolean> {
-    const { grantId, mcpName, sessionId, sessionRequestedAt, directory } = resources
+    const { grantId, mcpName, sessionId, sessionRequestedAt, sessionServer, directory } = resources
     const pending: Partial<Record<keyof PrognosticResources, () => Promise<void>>> = {}
     // A concessão vem primeiro: sem ela o MCP já não responde a ninguém.
     if (grantId) {
@@ -45,11 +43,17 @@ export async function releaseResources(runId: string, resources: PrognosticResou
         if (sessionRequestedAt && directory) {
             pending.sessionRequestedAt = async () => {
                 const client = await getOpencodeClient()
+                // O processo é lido antes da lista: se ele já mudou, a lista mostra tudo o que o anterior gravou.
+                const { pid, hostname } = await client.server.info(signal())
+                const server = `${hostname ?? ""}#${pid}`
                 // A pasta é só desta análise; a metadata confirma o dono antes de remover.
                 const { data } = await client.session.list({ directory, limit: 50 }, signal())
                 const own = data.filter(({ metadata }) => metadata?.kind === sessionMetadata(runId).kind && metadata.runId === runId)
                 for (const { id } of own) await removeSession(id)
-                if (own.length === 0 && Date.now() - Date.parse(sessionRequestedAt) < SESSION_SETTLE_MS) throw new Error("sessão ainda não localizada")
+                if (own.length > 0 || (sessionServer && sessionServer !== server)) return
+                // Lista vazia não prova nada: o mesmo processo ainda pode terminar a criação, por mais tempo que passe.
+                if (!sessionServer) await PrognosticRun.updateOne({ _id: runId }, { $set: { "resources.sessionServer": server } })
+                throw new Error("sessão ainda não localizada")
             }
         }
         if (mcpName) {
@@ -75,7 +79,7 @@ export async function releaseResources(runId: string, resources: PrognosticResou
         if (!remove || (key === "directory" && !clean)) continue
         try {
             await remove()
-            await PrognosticRun.updateOne({ _id: runId }, { $set: { [`resources.${key}`]: null } })
+            await PrognosticRun.updateOne({ _id: runId }, { $set: { [`resources.${key}`]: null, ...(key === "sessionRequestedAt" ? { "resources.sessionServer": null } : {}) } })
         } catch (error) {
             clean = false
             log.warn({ ...errorForLog(error), runId, resource: key }, "[prognostic] recurso temporário não removido; a limpeza tenta de novo")

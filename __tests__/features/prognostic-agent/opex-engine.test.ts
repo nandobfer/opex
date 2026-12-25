@@ -18,8 +18,10 @@ const model = vi.hoisted(() => ({
     current: null as unknown,
     /** Preço por token; `null` = desconhecido. */
     price: 0.000001 as number | null,
-    /** Cobrança além da cota, na ordem em que é conferida; depois da lista vale `off`. */
-    extra: [] as ("off" | "on" | "unknown" | Error)[],
+    /** Espaço na cota, na ordem em que é conferido; depois da lista vale `ok`. */
+    rooms: [] as ("ok" | "balance-on" | "no-room" | "unknown" | Error)[],
+    asked: [] as { model: string; inputTokens: number; outputTokens: number; recentUsd: number; apiKeyId: string | null }[],
+    prepared: [] as { apiKeyId?: string | null }[],
     calls: [] as string[],
     dispose: vi.fn(async () => undefined),
     runTool: vi.fn(async (..._args: unknown[]) => ({ text: "F1 taxa", isError: false })),
@@ -48,7 +50,10 @@ vi.mock("ai", () => ({
     },
 }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/stream", () => ({
-    prepareModel: async () => ({ model: {}, providerOptions: {}, reasoning: null, apiKeyId: "k1", takeStepCost: () => (model.current as Step).cost ?? null, dispose: model.dispose }),
+    prepareModel: async (request: { apiKeyId?: string | null }) => {
+        model.prepared.push(request)
+        return { model: {}, providerOptions: {}, reasoning: null, apiKeyId: "k1", takeStepCost: () => (model.current as Step).cost ?? null, dispose: model.dispose }
+    },
     // Como na lib: status conhecido tem texto próprio, o resto devolve a mensagem do provedor.
     describeAiError: (error: { statusCode?: number; message: string }) => (error.statusCode === 429 ? "A cota acabou." : error.message),
     samplingOptions: () => ({}),
@@ -57,13 +62,15 @@ vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/consumption", () => (
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/pricing/server", () => ({
     createStepPricer: async () => ({ price: ({ input, output }: { input: number | null; output: number | null }) => ({ usd: model.price === null ? null : ((input ?? 0) + (output ?? 0)) * model.price, estimated: false }) }),
 }))
-const extraUsage = async () => {
-    const state = model.extra.shift() ?? "off"
-    if (state instanceof Error) throw state
-    return { state, keys: state === "on" ? ["Principal"] : [] }
-}
-vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/server/go-usage", () => ({ getOpencodeGoExtraUsage: extraUsage }))
-vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/command-code-usage/server/usage", () => ({ getCommandCodeExtraUsage: extraUsage }))
+vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/server/go-step-room", () => ({
+    checkOpencodeGoStep: async (request: (typeof model.asked)[number]) => {
+        model.calls.push("cota")
+        model.asked.push(request)
+        const state = model.rooms.shift() ?? "ok"
+        if (state instanceof Error) throw state
+        return state === "ok" ? { state, apiKeyId: "k1" } : { state, keyName: "Principal" }
+    },
+}))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/models/AiConsumption", () => ({ AiConsumption: {} }))
 vi.mock("@/features/prognostic-agent/server/tools", async () => {
     const { z } = await import("zod")
@@ -102,7 +109,7 @@ const reading: Step = { call: { name: "read_observability", args: { query: "comp
 
 beforeEach(() => {
     vi.clearAllMocks()
-    Object.assign(model, { steps: [], requests: [], results: [], consumption: [], current: null, price: 0.000001, extra: [], calls: [] })
+    Object.assign(model, { steps: [], requests: [], results: [], consumption: [], current: null, price: 0.000001, rooms: [], asked: [], prepared: [], calls: [] })
 })
 
 describe("conversa", () => {
@@ -183,16 +190,35 @@ describe("limites antes de cada passo", () => {
         expect(model.consumption[0]).toMatchObject({ costUsd: null, listCost: { usd: null } })
     })
 
-    it.each(["opencode-go", "command-code"])("%s: sem prova de que a cobrança além da cota está desligada, nada é enviado", async (provider) => {
-        for (const state of ["on", "unknown", new Error("fora do ar")] as const) {
-            model.extra = [state]
-            await expect((await open({}, provider)).engine.ask("a")).rejects.toMatchObject({ kind: "limit" })
+    it("OpenCode Go: sem garantia de que o passo cabe na cota, nada é enviado", async () => {
+        for (const state of ["balance-on", "no-room", "unknown", new Error("fora do ar")] as const) {
+            model.rooms = [state]
+            await expect((await open({}, "opencode-go")).engine.ask("a")).rejects.toMatchObject({ kind: "limit" })
         }
+        expect(model.calls).toEqual(["cota", "cota", "cota", "cota"])
+        expect(model.prepared).toEqual([])
+    })
+
+    it("OpenCode Go: confere antes de cada passo, com o pior caso e o que já gastou, e só usa a chave conferida", async () => {
+        const cost = { costUsd: 0.5, billing: { allowanceUsd: 0.5 } }
+        queue({ ...reading, cost }, { text: "relatório", cost })
+        await (await open({}, "opencode-go", "high")).engine.ask("a")
+        expect(model.calls).toEqual(["cota", "registro", "envio", "consumo", "cota", "registro", "envio", "consumo"])
+        expect(model.asked).toMatchObject([
+            { model: "gemini-pro", outputTokens: MAX_REASONING_OUTPUT_TOKENS, recentUsd: 0, apiKeyId: null },
+            { outputTokens: MAX_REASONING_OUTPUT_TOKENS, recentUsd: 0.5, apiKeyId: "k1" },
+        ])
+        expect(model.asked[1]!.inputTokens).toBeGreaterThan(model.asked[0]!.inputTokens)
+        expect(model.prepared).toMatchObject([{ apiKeyId: "k1" }])
+    })
+
+    it("Command Code: sem como garantir, nada é enviado", async () => {
+        await expect((await open({}, "command-code")).engine.ask("a")).rejects.toMatchObject({ kind: "limit", message: expect.stringContaining("recarga automática") })
         expect(model.calls).toEqual([])
     })
 
     it("a cobrança ligada no meio da análise impede o passo seguinte, inclusive o do relatório", async () => {
-        model.extra = ["off", "on"]
+        model.rooms = ["ok", "balance-on"]
         queue(reading, { text: "relatório" })
         await expect((await open({}, "opencode-go")).engine.ask("a")).rejects.toMatchObject({ kind: "limit", message: expect.stringContaining("Use balance") })
         expect(model.requests).toHaveLength(1)
