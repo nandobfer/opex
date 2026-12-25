@@ -28,6 +28,7 @@ interface CloseEpicDialogProps {
 export function CloseEpicDialog({ epic, mode, columns, remaining, pending, onConfirm, onClose }: CloseEpicDialogProps) {
     const [removeColumn, setRemoveColumn] = useState(false)
     const [target, setTarget] = useState<string | null>(null)
+    const [keepMonitoring, setKeepMonitoring] = useState(true)
     // Mantém o texto durante a animação de saída.
     const [shown, setShown] = useState<CloseEpicMode>("conclude")
     const [previous, setPrevious] = useState<CloseEpicMode | null>(null)
@@ -37,9 +38,11 @@ export function CloseEpicDialog({ epic, mode, columns, remaining, pending, onCon
             setShown(mode)
             setRemoveColumn(false)
             setTarget(null)
+            setKeepMonitoring(true)
         }
     }
     const conclude = shown === "conclude"
+    const monitored = epic.monitoring !== "disabled"
     const missingTarget = removeColumn && remaining > 0 && !target
 
     return (
@@ -50,8 +53,22 @@ export function CloseEpicDialog({ epic, mode, columns, remaining, pending, onCon
             description={conclude ? "A tarefa principal vai para a coluna de conclusão do projeto e a issue dela é fechada." : "O épico sai das listas ativas. As tarefas continuam vinculadas e ele pode ser reaberto."}
             confirmLabel={conclude ? "Concluir épico" : "Arquivar épico"}
             pending={pending}
-            onConfirm={() => !missingTarget && mode && onConfirm(mode, { removeColumn, moveRemainingTo: removeColumn ? target : null })}
+            onConfirm={() => !missingTarget && mode && onConfirm(mode, { removeColumn, moveRemainingTo: removeColumn ? target : null, ...(conclude && monitored ? { keepMonitoring } : {}) })}
         >
+            {monitored &&
+                (conclude ? (
+                    <div className="mb-3 flex items-center justify-between gap-3 rounded-md border p-3">
+                        <div className="min-w-0 space-y-1">
+                            <Label htmlFor="epic-keep-monitoring" className="text-sm">
+                                Manter o acompanhamento
+                            </Label>
+                            <p className="text-xs text-muted-foreground">O Opex continua reavaliando o épico em produção depois da entrega.</p>
+                        </div>
+                        <Switch id="epic-keep-monitoring" checked={keepMonitoring} onCheckedChange={setKeepMonitoring} disabled={pending} />
+                    </div>
+                ) : (
+                    <p className="mb-3 text-sm">O acompanhamento é desativado e a análise automática em andamento é cancelada. Reabrir o épico não o ativa de novo.</p>
+                ))}
             {epic.columnKey && (
                 <div className="space-y-3">
                     <div className="flex items-center justify-between gap-3 rounded-md border p-3">

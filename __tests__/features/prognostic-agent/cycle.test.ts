@@ -37,7 +37,7 @@ vi.mock("@/features/observability/server/contract", () => ({ runObservabilityRea
 vi.mock("@/features/observability/server/grants", () => ({ revokeObservabilityGrant: mocks.revoke }))
 vi.mock("@/features/prognostic-agent/server/scope", async (original) => ({
     ...(await original<typeof import("@/features/prognostic-agent/server/scope")>()),
-    loadEpicRef: async (id: string) => ({ id, code: "OPE-9", title: "Épico", color: "#fff", icon: "layers" }),
+    loadEpicRef: async (id: string) => ({ id, code: "OPE-9", title: "Épico", color: "#fff", icon: "layers", status: "active" }),
     epicRefs: async () => new Map(),
     loadEpicScope: async () => ({ deliveries: mocks.scope.deliveries, projects: new Map([["opex", {}]]), observed: 1 }),
     loadLinks: async () => mocks.scope.links,

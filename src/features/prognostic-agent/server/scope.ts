@@ -35,7 +35,7 @@ export function resolveAnalysisWindow(input: { period?: WindowPeriod; from?: str
 export async function loadEpicRef(epicId: string): Promise<EpicRefDto> {
     const [epic, root] = await Promise.all([Epic.findOne({ taskId: epicId }).lean(), DevTask.findById(epicId).select({ code: 1, title: 1 }).lean()])
     if (!epic || !root) throw new DomainError(404, "Épico não encontrado", "EPIC_NOT_FOUND")
-    return { id: epicId, code: root.code, title: root.title, color: epic.color, icon: epic.icon as ColumnIcon }
+    return { id: epicId, code: root.code, title: root.title, color: epic.color, icon: epic.icon as ColumnIcon, status: epic.status }
 }
 
 export async function epicRefs(ids: readonly string[]): Promise<Map<string, EpicRefDto>> {
@@ -46,7 +46,7 @@ export async function epicRefs(ids: readonly string[]): Promise<Map<string, Epic
     return new Map(
         epics.flatMap((epic) => {
             const root = tasks.get(epic.taskId)
-            return root ? [[epic.taskId, { id: epic.taskId, code: root.code, title: root.title, color: epic.color, icon: epic.icon as ColumnIcon }] as const] : []
+            return root ? [[epic.taskId, { id: epic.taskId, code: root.code, title: root.title, color: epic.color, icon: epic.icon as ColumnIcon, status: epic.status }] as const] : []
         }),
     )
 }

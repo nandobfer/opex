@@ -3,8 +3,8 @@
 import { Controller, type UseFormReturn } from "react-hook-form"
 import { Field } from "@/components/ui/field"
 import { FORM_GRID } from "@/components/ui/form-grid"
-import { Input } from "@/components/ui/input"
 import type { PrognosticLimits, PrognosticSettings } from "../../schemas"
+import { NumberInput } from "./NumberInput"
 
 const FIELDS: { name: keyof PrognosticLimits; label: string; placeholder?: string; step?: string }[] = [
     { name: "maxMinutes", label: "Duração máxima (minutos)" },
@@ -25,18 +25,16 @@ export function LimitFields({ form, idPrefix }: { form: UseFormReturn<Prognostic
                             control={form.control}
                             name={`limits.${name}`}
                             render={({ field }) => (
-                                <Input
+                                <NumberInput
                                     ref={field.ref}
                                     id={`${idPrefix}-${name}`}
-                                    type="number"
-                                    inputMode="decimal"
-                                    min={0}
-                                    step={step ?? "1"}
+                                    step={step}
                                     placeholder={placeholder}
                                     aria-invalid={Boolean(errors?.[name])}
-                                    value={typeof field.value === "number" && !Number.isNaN(field.value) ? field.value : ""}
+                                    optional={name === "maxCostUsd"}
+                                    value={field.value}
                                     onBlur={field.onBlur}
-                                    onChange={(event) => field.onChange(event.target.value === "" ? (name === "maxCostUsd" ? null : Number.NaN) : event.target.valueAsNumber)}
+                                    onChange={field.onChange}
                                 />
                             )}
                         />

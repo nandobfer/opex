@@ -20,8 +20,10 @@ import { useReturnTarget } from "@/features/observability/components/ReturnLink"
 import { isActiveStatus, PROGNOSTIC_AGENT_PATH, prognosticRunPath, RUNS_TAB, STAGE_LABELS } from "../../constants"
 import { formatWindow, runElapsed } from "../../format"
 import { useCancelRun, usePrognosticRealtime, useRetryRun, useRun } from "../../hooks/usePrognostic"
+import { CORRECTIONS_TAB } from "../../monitor/paths"
 import type { RunDetailDto } from "../../types"
 import { RunStatusBadge } from "../badges"
+import { CorrectionsTab } from "./CorrectionsTab"
 import { ExecutionTab } from "./ExecutionTab"
 import { FindingsTab } from "./FindingsTab"
 import { HistoryTab } from "./HistoryTab"
@@ -33,6 +35,7 @@ const TABS = {
     "visao-geral": { label: "Visão geral", View: OverviewTab },
     achados: { label: "Achados", View: FindingsTab },
     metricas: { label: "Métricas", View: MetricsTab },
+    [CORRECTIONS_TAB]: { label: "Correções", View: CorrectionsTab },
     propostas: { label: "Propostas", View: ProposalsTab },
     execucao: { label: "Execução", View: ExecutionTab },
     historico: { label: "Histórico", View: HistoryTab },
@@ -60,7 +63,7 @@ function RunContent({ run }: { run: RunDetailDto }) {
     const now = useNow(1_000, isActiveStatus(run.status))
     const back = useReturnTarget() ?? { href: BACK, label: "Voltar para as análises" }
     const { View } = TABS[aba]
-    const counts: Partial<Record<TabId, number>> = { achados: run.report?.findings.length, metricas: run.facts.length, propostas: run.proposalsList.length }
+    const counts: Partial<Record<TabId, number>> = { achados: run.report?.findings.length, metricas: run.facts.length, [CORRECTIONS_TAB]: run.comparisons.length, propostas: run.proposalsList.length }
     return (
         <AgentPageFrame
             id="prognostic-run"

@@ -212,7 +212,7 @@ function toSummary(run: IPrognosticRun, epic: EpicRefDto): RunSummaryDto {
     }
 }
 
-const missingEpic = (id: string): EpicRefDto => ({ id, code: "—", title: "Épico removido", color: "", icon: "layers" as EpicRefDto["icon"] })
+const missingEpic = (id: string): EpicRefDto => ({ id, code: "—", title: "Épico removido", color: "", icon: "layers" as EpicRefDto["icon"], status: "archived" })
 
 /** Propostas como esta análise as escreveu, com os achados dela; situação e primeira aparição vêm da coleção. */
 async function proposalsOf(run: IPrognosticRun, saved: readonly IPrognosticProposal[]): Promise<ProposalDto[]> {

@@ -44,8 +44,12 @@ export const prognosticModels = () => ({
     PrognosticSettingsDoc: prognosticDb.settings,
 })
 
+/** Acompanhamento contínuo (OPE-279): um documento por épico, com o id dele como chave. */
+export const monitorDb = { monitors: uniqueModel([["_id"]]), days: memoryModel() }
+export const monitorModels = () => ({ PrognosticMonitor: monitorDb.monitors, PrognosticMonitorDay: monitorDb.days })
+
 export function resetPrognostic(): void {
-    for (const { docs } of Object.values(prognosticDb)) docs.length = 0
+    for (const { docs } of [...Object.values(prognosticDb), ...Object.values(monitorDb)]) docs.length = 0
 }
 
 export const HOUR = 3_600_000

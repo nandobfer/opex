@@ -58,7 +58,8 @@ import { createSceneBuilder } from "./graph-scene"
 import { createGraphStore, GraphUiContext, type GraphUi } from "./graph-store"
 import { HealthNotice } from "./HealthNotice"
 import { AnalysisPanel } from "./panel/AnalysisPanel"
-import { approvalBlock, EpicGraphPanel } from "./panel/EpicGraphPanel"
+import { approvalBlock } from "@/features/prognostic-agent/approval-block"
+import { EpicGraphPanel } from "./panel/EpicGraphPanel"
 import { ProposalPanel } from "./panel/ProposalPanel"
 
 type MobileView = "graph" | "list"
@@ -126,14 +127,14 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const selectedCycle = cycleHolding(settled, selectedKey)
     const cycles = useMemo(() => (view.collapseCycles && !drafting ? settled.filter(({ key }) => !openCycles.has(key) && key !== selectedCycle) : []), [view.collapseCycles, drafting, settled, openCycles, selectedCycle])
     const expandCycle = useCallback((key: string) => setOpenCycles((current) => new Set([...current, key])), [])
-    const toggleCycles = () => {
-        setOpenCycles(new Set())
-        onView({ collapseCycles: scene.cycles.length === 0 })
-    }
     const scene = useMemo(
         () => buildScene({ nodes, edges, epic, rootKey, collapseDone: view.collapseDone && !drafting, waveOf: byWave ? waves.waveOf : null, critical, evolution, cycles }),
         [buildScene, nodes, edges, epic, rootKey, view.collapseDone, drafting, byWave, waves, critical, evolution, cycles],
     )
+    const toggleCycles = () => {
+        setOpenCycles(new Set())
+        onView({ collapseCycles: scene.cycles.length === 0 })
+    }
     const collapsible = useMemo(() => collapsibleKeys(nodes, edges).size, [nodes, edges])
     const running = useMemo(() => runningKeys(nodes), [nodes])
     const size = { nodes: scene.nodes.length, edges: scene.edges.length }

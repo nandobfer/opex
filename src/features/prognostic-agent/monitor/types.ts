@@ -68,6 +68,8 @@ export interface MonitorDto {
     authorized: boolean
     /** O orçamento em dólares é obrigatório nesta origem. */
     usdRequired: boolean
+    /** Esta tela é de uma prévia: a rotina não roda aqui, mas o que for salvo vale no Opex original. */
+    preview: boolean
 }
 
 export interface MonitorEvent {

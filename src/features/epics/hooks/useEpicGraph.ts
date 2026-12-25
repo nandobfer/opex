@@ -12,6 +12,7 @@ import { workbenchEventTarget } from "@/features/agentic/realtime-invalidation"
 import { TASK_COLUMNS_UPDATED_EVENT, TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
 import { EPIC_UPDATED_EVENT, EPICS_QUERY_KEY, TASK_DEPENDENCIES_UPDATED_EVENT } from "../constants"
 import { EPIC_EXECUTION_UPDATED_EVENT } from "../execution/constants"
+import { PROGNOSTIC_MONITOR_EVENT } from "@/features/prognostic-agent/monitor/constants"
 import { isActiveStatus, PROGNOSTIC_PROPOSALS_EVENT, PROGNOSTIC_RUN_EVENT } from "@/features/prognostic-agent/constants"
 import type { EpicGalleryDto, EpicGraphDto } from "../graph/types"
 
@@ -45,7 +46,7 @@ export function useEpicGraph(id: string, enabled = true) {
     })
 }
 
-const EVENTS = [EPIC_UPDATED_EVENT, TASK_DEPENDENCIES_UPDATED_EVENT, TASKS_UPDATED_EVENT, TASK_COLUMNS_UPDATED_EVENT, AGENTIC_UPDATED_EVENT, EPIC_EXECUTION_UPDATED_EVENT, PROGNOSTIC_RUN_EVENT, PROGNOSTIC_PROPOSALS_EVENT] as const
+const EVENTS = [EPIC_UPDATED_EVENT, TASK_DEPENDENCIES_UPDATED_EVENT, TASKS_UPDATED_EVENT, TASK_COLUMNS_UPDATED_EVENT, AGENTIC_UPDATED_EVENT, EPIC_EXECUTION_UPDATED_EVENT, PROGNOSTIC_RUN_EVENT, PROGNOSTIC_PROPOSALS_EVENT, PROGNOSTIC_MONITOR_EVENT] as const
 
 /** Relê a galeria, o grafo e a mesa do painel quando tarefas, vínculos ou mesas mudam. A reconexão é tratada pelo provider. */
 export function useEpicGraphRealtime(enabled = true): void {

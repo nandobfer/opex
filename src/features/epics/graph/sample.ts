@@ -109,6 +109,8 @@ export function sampleGraph(count: number, links = 0): EpicGraphDto {
             checkedAt: DATE,
             concludedAt: null,
             execution: { mode: "assisted", maxParallel: null, flow: null, state: "idle" },
+            development: "developing",
+            monitoring: "disabled",
             repo: "amostra/projeto",
             projectName: "Amostra",
             issue: null,

@@ -1,7 +1,7 @@
 import { EMPTY_METRIC, formatMetricValue } from "@/components/metrics/format"
 import { formatCount, formatMoment, formatMs, formatRate } from "@/features/observability/format"
 import { DAY_MS, EVIDENCE_RETENTION_DAYS, HISTORY_RETENTION_DAYS, observabilityProjectPath } from "@/features/observability/constants"
-import type { FactDto, FactUnit, FactView, RunCostDto, RunSummaryDto } from "./types"
+import type { ComparedMetric, FactDto, FactUnit, FactView, LevelDto, RunCostDto, RunSummaryDto } from "./types"
 
 /** Textos das análises. Módulo puro. */
 
@@ -15,6 +15,15 @@ export function formatFactValue(value: number | null, unit: FactUnit): string {
     if (unit === "ms") return formatMs(value)
     if (unit === "fração") return formatRate(value)
     return `${formatCount(value)} ${unit}`
+}
+
+export const METRIC_LABELS: Record<ComparedMetric, string> = { error_rate: "taxa de erro", average: "tempo médio", p50: "tempo do meio (p50)", p95: "tempo dos 5% mais lentos (p95)" }
+
+/** Valor de um período comparado; sem leitura, nunca zero. */
+export function formatLevel(level: LevelDto | null, metric: ComparedMetric): string {
+    if (!level) return EMPTY_METRIC
+    if (metric === "error_rate") return level.attempts > 0 ? formatRate(level.errors / level.attempts) : EMPTY_METRIC
+    return formatMs({ average: level.averageMs, p50: level.p50Ms, p95: level.p95Ms }[metric])
 }
 
 export function formatElapsed(ms: number): string {

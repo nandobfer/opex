@@ -97,6 +97,8 @@ vi.mock('@/lib/db/models/Epic', async () => {
 })
 // Agente Prognóstico (OPE-278): o grafo e a execução dos épicos consultam as propostas; sem análises por padrão.
 vi.mock('@/lib/db/models/Prognostic', async () => (await import('./helpers/prognostic')).prognosticModels())
+// Acompanhamento contínuo (OPE-279): nenhum épico acompanhado por padrão; as coleções ficam em memória.
+vi.mock('@/lib/db/models/PrognosticMonitor', async () => (await import('./helpers/prognostic')).monitorModels())
 // Execução dos épicos (OPE-274): encaminhamentos em memória e motor desligado; os testes dela usam o real (`vi.unmock`).
 vi.mock('@/lib/db/models/EpicExecution', async () => {
   const { memoryModel } = await import('./helpers/memory-model')

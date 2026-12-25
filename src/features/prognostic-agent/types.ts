@@ -1,3 +1,4 @@
+import type { EpicStatus } from "@/lib/db/models/Epic"
 import type { ColumnIcon } from "@/features/tasks/board"
 import type { ObservabilityEnvironment, ObservabilityQuery, ObservabilityTab } from "@/features/observability/constants"
 import type { MetricLayer } from "@/features/observability/metric-types"
@@ -377,6 +378,7 @@ export interface EpicRefDto {
     title: string
     color: string
     icon: ColumnIcon
+    status: EpicStatus
 }
 
 export interface RunSummaryDto {

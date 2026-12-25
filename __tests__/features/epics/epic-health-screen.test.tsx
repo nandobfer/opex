@@ -61,8 +61,9 @@ function graphWith({ status = 'active', evolution = true } = {}): EpicGraphDto {
           analyses: [{ key: ANALYSIS, id: 'r1', status: 'completed', stage: 'validating', message: null, engine: 'opex', modelLabel: 'Modelo', window: WINDOW, whole: false, taskIds: ['a'], uncheckedIds: [], findings: 1, proposals: 1, createdAt: WINDOW.to, finishedAt: WINDOW.to }],
           proposals: [{ key: PROPOSAL, id: 'p1', analysisKey: ANALYSIS, status: 'open', title: 'Corrigir a falha', type: 'fix', severity: 'high', code: 'A', operationKey: null, createdTaskId: null, edited: false }],
           origins: [],
+          cycles: [],
         }
-      : { analyses: [], proposals: [], origins: [] },
+      : { analyses: [], proposals: [], origins: [], cycles: [] },
   }
 }
 

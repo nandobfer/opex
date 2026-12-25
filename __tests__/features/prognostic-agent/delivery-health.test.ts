@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({ tasks: null as unknown as MemoryModel, deliver
 
 vi.mock("@/lib/db", () => ({ dbConnect: vi.fn(), recordAudit: vi.fn(), AcaoAuditoria: { CRIAR: "CRIAR", ATUALIZAR: "ATUALIZAR" } }))
 vi.mock("@/lib/pusher/channels", () => ({ publishAppEvent: vi.fn() }))
-vi.mock("@/features/prognostic-agent/server/scope", () => ({ loadEpicScope: async () => ({ deliveries: mocks.deliveries }), loadEpicRef: async () => ({}) }))
+vi.mock("@/features/prognostic-agent/server/scope", () => ({ loadEpicScope: async () => ({ deliveries: mocks.deliveries }), loadEpicRef: async () => ({}), loadLineage: async () => new Map() }))
 vi.mock("@/lib/db/models/DevTask", async () => {
     mocks.tasks = (await import("../../helpers/memory-model")).memoryModel()
     return { DevTask: mocks.tasks }

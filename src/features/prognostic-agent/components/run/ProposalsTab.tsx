@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/feedback/EmptyState"
 import { listContainer, listItem } from "@/components/motion/presets"
 import { prognosticRunPath } from "../../constants"
 import { formatDay } from "../../format"
+import { approvalBlock } from "../../approval-block"
 import type { RunDetailDto } from "../../types"
 import { ProposalActions } from "../proposals/ProposalActions"
 import { ProposalBadges, ProposalText } from "../proposals/ProposalText"
@@ -42,7 +43,7 @@ export function ProposalsTab({ run }: { run: RunDetailDto }) {
                                   ]),
                         ]}
                     />
-                    <ProposalActions proposal={proposal} />
+                    <ProposalActions proposal={proposal} blocked={approvalBlock(run.epic)} />
                 </motion.li>
             ))}
         </motion.ul>

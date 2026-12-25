@@ -4,6 +4,7 @@ import Link from "next/link"
 import { MoreHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DeliveryHealthView } from "@/features/prognostic-agent/components/health/DeliveryHealthView"
+import { approvalBlock } from "@/features/prognostic-agent/approval-block"
 import { cn } from "@/lib/utils"
 import type { AttentionItem } from "../../../execution/attention"
 import type { EpicTaskExecutionDto } from "../../../execution/types"
@@ -51,9 +52,6 @@ export interface EpicGraphPanelProps {
 
 /** A tarefa só do rascunho e a issue sem tarefa não têm mesa nem histórico para ler. */
 const tabsOf = (node: GraphNodeDto, readOnly: boolean) => NODE_KINDS[node.kind].tabs.filter((tab) => (tab !== "historico" && tab !== "saude") || (Boolean(node.task) && !readOnly)).filter((tab) => tab !== "desenvolvimento" || Boolean(node.task)).filter((tab) => tab !== "metricas" || !readOnly)
-
-/** Por que as propostas não podem virar tarefa agora. Editar e descartar continuam valendo. */
-export const approvalBlock = (epic: Pick<EpicSummaryDto, "status">) => (epic.status === "active" ? null : "Retome o desenvolvimento do épico para aprovar propostas")
 
 function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, execution, onResumeCreation, attention, onTab, onAction, onMenu, onNavigate, onRemoveEdge, onAnalyze }: Omit<EpicGraphPanelProps, "onClose" | "mobile">) {
     const state = nodeStateOf(node)
