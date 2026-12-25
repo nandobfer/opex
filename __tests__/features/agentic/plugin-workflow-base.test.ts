@@ -22,7 +22,7 @@ vi.mock('@/lib/logger', () => ({ loggerFor: () => ({ info: vi.fn(), warn: vi.fn(
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@/lib/db/models/Agentic', () => ({ AgenticWorkbench: { updateOne: async (filter: unknown, update: unknown) => void holder.updates.push({ filter, update }) } }))
 vi.mock('@/lib/db/models/Orcamento', () => ({ OrcamentoClient: {} }))
-vi.mock('@/lib/db/models/Plugin', () => ({ Plugin: {}, PluginVersion: { findById: () => ({ lean: async () => ({ manifest: { pages: [], slots: [] } }) }) } }))
+vi.mock('@/lib/db/models/Plugin', () => ({ Plugin: {}, PluginVersion: { findById: () => ({ lean: async () => ({ manifest: { pages: [], slots: [] }, files: [{ path: 'plugin.json', content: '{"v":3}' }] }) }) } }))
 vi.mock('@/features/opencode-resources/server/host', () => ({
   openHost: async () => ({
     // A pasta "existe" (sobra de outra rodada) até um rm -rf: só então o `test -d` falha.
@@ -41,6 +41,7 @@ vi.mock('@/features/plugins/server/service', () => ({
 }))
 
 import { DomainError } from '@/lib/api/route'
+import { gitTree } from '@/features/delivery-guide/server/git-tree'
 import { consolidatePluginWorkbench, preparePluginImplementation, publishPluginPreview, releasePluginPreview } from '@/features/agentic/server/plugin-workflow'
 
 const doc = () =>
@@ -76,6 +77,14 @@ describe('base desatualizada na mesa Plugin', () => {
     holder.publish.mockRejectedValueOnce(new DomainError(409, 'O plugin já tem uma prévia da tarefa OPE-1 (v2). Aguarde ela ser consolidada ou descartada', 'PLUGIN_PREVIEW_BUSY'))
     await expect(publishPluginPreview(doc())).rejects.toMatchObject({ code: 'PLUGIN_PREVIEW_BUSY' })
     expect(holder.updates).toEqual([])
+    expect(holder.commands).toEqual([])
+  })
+})
+
+describe('prévia publicada', () => {
+  it('identifica a versão pelas fontes gravadas com ela, sem ler o host', async () => {
+    holder.publish.mockResolvedValue({ number: 3, runtimeError: null })
+    expect(await publishPluginPreview(doc())).toMatchObject({ number: 3, tree: gitTree([{ path: 'plugin.json', content: '{"v":3}' }]) })
     expect(holder.commands).toEqual([])
   })
 })

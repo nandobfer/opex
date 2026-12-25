@@ -84,11 +84,13 @@ describe('retomada e limpeza do job', () => {
     expect(run.mock.calls[0]![2]).toMatchObject({ beforeStart })
   })
 
-  it('a limpeza encerra e apaga o job e nunca lança', async () => {
+  it('a limpeza encerra e apaga o job, diz se o host confirmou e nunca lança', async () => {
     const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: '' }))
-    await releasePreviewBuild('build-3', run)
+    expect(await releasePreviewBuild('build-3', run)).toBe(true)
     expect(run.mock.calls[0]![0]).toBe(detachedReleaseCommand('build-3'))
-    await expect(releasePreviewBuild('build-3', async () => Promise.reject(new Error('fora')))).resolves.toBeUndefined()
+    await expect(releasePreviewBuild('build-3', async () => Promise.reject(new Error('fora')))).resolves.toBe(false)
+    expect(await releasePreviewBuild('build-3', async () => ({ exitCode: 1, output: '' }))).toBe(false)
+    expect(await releasePreviewBuild('build-3', async () => ({ exitCode: null, output: '' }))).toBe(false)
   })
 })
 

@@ -126,6 +126,13 @@ export interface IWorkbenchPlugin {
     baseVersionId: string | null
     /** Última versão compilada nesta mesa. */
     draftVersionId: string | null
+    /**
+     * Fontes de partida exportadas para a mesa quando não há `baseVersionId` (plugin novo): o esqueleto do SDK como era na
+     * abertura. Nunca muda na rodada; o nome do plugin e o SDK do app, sim.
+     */
+    baseFiles?: { path: string; content: string }[] | null
+    /** Árvore do git das fontes da versão publicada na prévia (guia da entrega). */
+    previewTree?: string | null
     /** Pasta de trabalho no host do OpenCode. */
     workDir: string | null
     /** Prévia aprovada: depois de uma correção dos testes, a mesa testa e consolida sem nova aprovação. */
@@ -225,6 +232,10 @@ export interface IAgenticWorkbench {
     } | null
     previewUrl: string | null
     previewHealthy: boolean | null
+    /** Impressão digital do código que a prévia publicada executa; `null` ou ausente = desconhecida (o guia não oferece links). Plugin: `plugin.previewTree`. */
+    previewFingerprint?: string | null
+    /** Job do último build da prévia: só a leitura da versão pedida por ele grava `previewFingerprint`. */
+    previewVersionFor?: string | null
     /** Fluxo escolhido na abertura da mesa (`preview` sobe a prévia; `auto_pr` vai direto ao PR). */
     agenticFlow: string
     /**
@@ -284,8 +295,14 @@ export interface IAgenticWorkbench {
      * merge. Não muda `runState` (a leitura da mesa não a trata como turno órfão) e expira sozinha.
      */
     turnClaim?: { id: string; at: Date } | null
-    /** Guia da entrega (OPE-282): guia da última versão conferida do código (`agentic_delivery_guides`) e quando. */
-    deliveryGuide?: { id: string | null; ticket: number; checkedAt: Date; error: string | null } | null
+    /**
+     * Guia da entrega (OPE-282): `id` é o último guia gerado (`agentic_delivery_guides`), gravado só pela geração; o resto
+     * é a última conferência da versão do código (OPE-285). Sem `version`: referência anterior à OPE-285. `request` é o
+     * número do pedido de geração que gravou `id`: só um pedido mais novo o troca, e uma conferência sozinha não conta.
+     */
+    deliveryGuide?: { id: string | null; request?: number | null; ticket: number; checkedAt: Date; error: string | null; version?: { fingerprint: string; tree: string; base: string } | null } | null
+    /** Execução automática do guia, uma na vida da mesa (OPE-285): quando foi gasta e por que não chegou a criar o guia. */
+    guideAutoRun?: { at: Date; error: string | null } | null
     /**
      * Número da última conferência pedida da versão do código, crescente. Sobe na mesma gravação que publica uma
      * versão: enquanto `deliveryGuide.ticket` for outro, não se sabe se o guia é o da versão publicada.
@@ -327,6 +344,8 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         previewBuild: { type: Schema.Types.Mixed, default: null },
         previewUrl: { type: String, default: null },
         previewHealthy: { type: Boolean, default: null },
+        previewFingerprint: { type: String, default: null },
+        previewVersionFor: { type: String, default: null },
         agenticFlow: { type: String, default: "preview" },
         kind: { type: String, enum: ["repo", "plugin"], default: "repo" },
         plugin: { type: Schema.Types.Mixed, default: null },
@@ -355,6 +374,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         heartbeatAt: { type: Date, default: null },
         turnClaim: { type: Schema.Types.Mixed, default: null },
         deliveryGuide: { type: Schema.Types.Mixed, default: null },
+        guideAutoRun: { type: Schema.Types.Mixed, default: null },
         guideTicket: { type: Number, default: 0 },
         guideRequestedAt: { type: Date, default: null },
         startedAt: { type: Date, default: () => new Date() },
@@ -535,6 +555,27 @@ const AgenticBuildSchema = new Schema<IAgenticBuild>(
 AgenticBuildSchema.index({ workbenchId: 1, number: 1 }, { unique: true })
 
 /**
+ * Job de build já encerrado cuja pasta ainda precisa sair do host (`_id` = id do job; ver `build-job-cleanup.ts`).
+ * Sobrevive de propósito à exclusão da mesa e da central.
+ */
+export interface IAgenticBuildJob {
+    _id: string
+    workbenchId: string
+    /** Quando a rotina pode tentar (de novo). */
+    nextAttemptAt: Date
+}
+
+const AgenticBuildJobSchema = new Schema<IAgenticBuildJob>(
+    {
+        _id: { type: String, required: true },
+        workbenchId: { type: String, required: true },
+        nextAttemptAt: { type: Date, required: true },
+    },
+    { collection: "agentic_build_jobs", versionKey: false },
+)
+AgenticBuildJobSchema.index({ nextAttemptAt: 1 })
+
+/**
  * Arquivo anexado a uma mensagem da mesa de trabalho (ou de um fork). O binário fica no Storage S3
  * (`uploadKey` temporária até a confirmação, `key` definitiva); sem `workbenchId`, ainda não foi numa
  * mensagem (a limpeza oportunista remove depois de 24 h).
@@ -578,6 +619,7 @@ if (process.env.NODE_ENV === "development") {
     delete models.AgenticFork
     delete models.AgenticEvent
     delete models.AgenticBuild
+    delete models.AgenticBuildJob
 }
 
 export const AgenticCentral: Model<IAgenticCentral> = (models.AgenticCentral as Model<IAgenticCentral>) || model<IAgenticCentral>("AgenticCentral", AgenticCentralSchema)
@@ -586,4 +628,5 @@ export const AgenticWorkbench: Model<IAgenticWorkbench> =
 export const AgenticFork: Model<IAgenticFork> = (models.AgenticFork as Model<IAgenticFork>) || model<IAgenticFork>("AgenticFork", AgenticForkSchema)
 export const AgenticEvent: Model<IAgenticEvent> = (models.AgenticEvent as Model<IAgenticEvent>) || model<IAgenticEvent>("AgenticEvent", AgenticEventSchema)
 export const AgenticBuild: Model<IAgenticBuild> = (models.AgenticBuild as Model<IAgenticBuild>) || model<IAgenticBuild>("AgenticBuild", AgenticBuildSchema)
+export const AgenticBuildJob: Model<IAgenticBuildJob> = (models.AgenticBuildJob as Model<IAgenticBuildJob>) || model<IAgenticBuildJob>("AgenticBuildJob", AgenticBuildJobSchema)
 export const AgenticFile: Model<IAgenticFile> = (models.AgenticFile as Model<IAgenticFile>) || model<IAgenticFile>("AgenticFile", AgenticFileSchema)

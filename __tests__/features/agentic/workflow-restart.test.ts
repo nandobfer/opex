@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   pumpBuild: vi.fn(),
   probe: vi.fn(),
   runBuild: vi.fn(),
-  releaseBuild: vi.fn(async (_job: string) => undefined),
+  releaseBuild: vi.fn(async (_job: string) => true),
   savedReview: vi.fn(async () => false),
   savedTriage: vi.fn(async () => false),
   savedDeviations: vi.fn(async () => false),
@@ -66,12 +66,13 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
     },
   })),
 }))
+vi.unmock('@/features/agentic/server/build-job-cleanup')
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
   const workbench = memoryModel()
   const baseCreate = workbench.create
   workbench.create = (doc: Record<string, unknown>) => baseCreate({ startedAt: new Date(), ...doc })
-  return { AgenticWorkbench: workbench, AgenticCentral: memoryModel(), AgenticEvent: memoryModel(), AgenticBuild: memoryModel(), AgenticFork: memoryModel() }
+  return { AgenticWorkbench: workbench, AgenticCentral: memoryModel(), AgenticBuildJob: memoryModel(), AgenticEvent: memoryModel(), AgenticBuild: memoryModel(), AgenticFork: memoryModel() }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({ loadCentral: mocks.loadCentral, repoForProject: vi.fn(async () => null), publishAgentic: mocks.publishAgentic, entryColumnForProject: vi.fn(async () => null) }))
 vi.mock('@/features/agentic/server/hub', () => ({
@@ -627,7 +628,7 @@ describe('build da prévia', () => {
     mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '' })
     const id = await workbench({ stage: 'building', previewBuild: { method: 'local', port: 4010, docker: null, job: 'build-abc' } })
     const saved: unknown[] = []
-    mocks.releaseBuild.mockImplementationOnce(async () => void saved.push({ ...(row(id).previewBuild as Row) }))
+    mocks.releaseBuild.mockImplementationOnce(async () => saved.push({ ...(row(id).previewBuild as Row) }) > 0)
     await settled()
     await vi.waitFor(() => expect(row(id)).toMatchObject({ stage: 'preview' }))
     expect(mocks.releaseBuild).toHaveBeenCalledWith('build-abc')

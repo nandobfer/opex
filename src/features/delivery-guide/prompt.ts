@@ -32,7 +32,8 @@ Você só lê o código. Use um comando por vez, sem encadear nem redirecionar, 
 Troque ARVORE e BASE pelos identificadores completos do pedido. Todo comando precisa trazer um deles, com as opções antes: qualquer outra referência, ou nenhuma, é recusada, porque os arquivos da pasta atual podem ser de outra versão.
 
 Regras do guia:
-- Um item por mudança que a pessoa consegue perceber no app. Junte no mesmo item os detalhes que se conferem juntos. No máximo ${DELIVERY_GUIDE_MAX_ITEMS} itens.
+- Um item por mudança que a pessoa consegue perceber no app. Detalhes e passos que se conferem juntos ficam no mesmo item; mudanças distintas ficam em itens separados.
+- Esta é a única resposta sobre a entrega: percorra o diff inteiro e não deixe nenhuma mudança perceptível de fora. No máximo ${DELIVERY_GUIDE_MAX_ITEMS} itens.
 - Cite apenas telas, botões, abas, menus e rotas que você leu no código da árvore. Copie os nomes como aparecem na tela. Se não encontrou, não cite.
 - Não cite arquivos, commits, funções nem outros detalhes técnicos nos textos: eles não ajudam a conferir.
 - "expected" descreve o que deve acontecer. Você não testou nada: nunca diga que algo foi testado, verificado ou aprovado.

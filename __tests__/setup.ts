@@ -43,7 +43,18 @@ vi.mock('@/features/adversarial-agent/server/workflow-hook', () => ({
 // Guia da entrega (OPE-282): fora dos testes da mesa por padrão (leria o git do host pelo OpenCode).
 vi.mock('@/features/delivery-guide/server/workflow-hook', () => ({
   ensureDeliveryGuide: vi.fn(async () => undefined),
+  checkDeliveryGuide: vi.fn(async () => undefined),
   cleanupDeliveryGuides: vi.fn(async () => undefined),
+}))
+
+// Versão do código que a prévia executa (OPE-285): lida no host. Os testes dela restauram o módulo real.
+vi.mock('@/features/agentic/server/preview-version', () => ({ readBuiltVersion: vi.fn(async () => null) }))
+
+// Limpeza dos jobs de build no host (OPE-285): grava num registro próprio. Os testes dela usam `vi.unmock`.
+vi.mock('@/features/agentic/server/build-job-cleanup', () => ({
+  holdBuildJob: vi.fn(async () => undefined),
+  releaseBuildJob: vi.fn(async () => true),
+  processPendingBuildJobs: vi.fn(async () => 0),
 }))
 
 // Agente Arquiteto: paralelo à mesa (plano pronto, aprovação, exclusão e DTO). Fica de fora por padrão; os

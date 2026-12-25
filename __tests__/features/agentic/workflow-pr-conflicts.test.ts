@@ -67,7 +67,7 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: vi.fn() }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
-import { ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
+import { checkDeliveryGuide, ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { handlePrConflict } from '@/features/agentic/server/workflow'
@@ -165,7 +165,8 @@ describe('conclusão da resolução de conflito', () => {
     expect(doc().runState).toBe('idle')
     expect(doc().pr.conflictHeadSha).toBe('head-1')
     expect((doc() as unknown as { guideTicket?: number }).guideTicket).toBe(1)
-    await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledWith(String(wb._id)))
+    await vi.waitFor(() => expect(checkDeliveryGuide).toHaveBeenCalledWith(String(wb._id)))
+    expect(ensureDeliveryGuide).not.toHaveBeenCalled()
   })
 
   it('marca falha quando o agente não conclui a resolução', async () => {

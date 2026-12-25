@@ -21,6 +21,7 @@ const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({
   state: 'done',
   ticket: 1,
   previous: false,
+  onPreview: true,
   checking: false,
   omitted: 0,
   items: [
@@ -101,7 +102,39 @@ describe('aba "Entregue"', () => {
   it('"nenhuma mudança" de uma versão anterior à da mesa não vale para a nova', () => {
     show(guide({ state: 'empty', items: [] }), workbench({ guideTicket: 2 }))
     expect(screen.queryByText('Nenhuma mudança para conferir')).toBeNull()
-    expect(screen.getByRole('status').textContent).toContain('Gerando o guia')
+    // Conferir não é gerar.
+    expect(screen.queryByText(/Gerando o guia/)).toBeNull()
+    expect(screen.getByText(/está sendo conferida/)).toBeTruthy()
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('código mudou depois do guia: mantém os itens, tira o link e oferece gerar novamente', () => {
+    show(guide({ previous: true, canGenerate: true }))
+    expect(screen.getByText('O código mudou depois deste guia. Ele não é refeito sozinho.')).toBeTruthy()
+    expect(screen.getByText('Exportar tarefas')).toBeTruthy()
+    expect(screen.queryByRole('link')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Gerar novamente' }))
+    expect(mocks.mutate).toHaveBeenCalledTimes(1)
+  })
+
+  it('"nenhuma mudança" com código alterado depois: avisa e oferece gerar novamente', () => {
+    show(guide({ state: 'empty', items: [], previous: true, canGenerate: true }))
+    expect(screen.queryByText('Nenhuma mudança para conferir')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Gerar novamente' }))
+    expect(mocks.mutate).toHaveBeenCalledTimes(1)
+  })
+
+  it('dois itens de mesmo título aparecem os dois', () => {
+    const [entry] = guide().items
+    show(guide({ items: [entry!, { ...entry!, where: 'Orçamentos' }] }))
+    expect(screen.getAllByText('Exportar tarefas')).toHaveLength(2)
+    expect(screen.getByText('Orçamentos')).toBeTruthy()
+  })
+
+  it('geração interrompida: oferece tentar de novo', () => {
+    show(guide({ state: 'interrupted', items: [], canGenerate: true }))
+    expect(screen.getByText('A geração do guia foi interrompida')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Tentar novamente' })).toBeTruthy()
   })
 
   it('guia incompleto: diz quantas mudanças ficaram de fora e tenta de novo', () => {

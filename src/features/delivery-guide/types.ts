@@ -18,6 +18,8 @@ export interface DeliveryGuideDto {
     ticket: number
     /** O guia é de uma versão anterior do código, ou ainda não se sabe se vale para a atual. */
     previous: boolean
+    /** A prévia publicada executa a mesma versão do código que este guia descreve. */
+    onPreview: boolean
     /** A versão publicada está sendo conferida agora. */
     checking: boolean
     items: DeliveryGuideItem[]

@@ -402,6 +402,12 @@ descartar o shell) e cada trecho da saída vai ao vivo para a aba **Build (N)** 
   remove o job: se a conexão cair antes do teste de saúde, a retomada segue direto para ele, sem outro build.
   O resultado fica na pasta do job no host até essa gravação (`keep`; depois, `releasePreviewBuild` a apaga e
   deixa no host a marca de job encerrado, para um envio atrasado não rodar o build de novo).
+  - **Limpeza do job** (`server/build-job-cleanup.ts`): antes de a mesa deixar de apontar para o job, ele entra em
+    `agentic_build_jobs` (um registro por job, com a próxima tentativa) e só sai dali quando o host confirma que apagou a
+    pasta. Se o app reiniciar ou o host não responder, a rotina `agentic-queue-pump` conclui a limpeza (folga de 1 min), em
+    qualquer etapa da mesa, sem refazer o build nem chamar o agente. O registro não depende da mesa: outro build, a exclusão da
+    mesa e a da central não apagam a pendência. São até 5 por passada, da mais antiga para a mais nova; cada tentativa adia a
+    seguinte em 10 min, então um job que sempre falha não segura os outros.
   - **Job confirmado:** o job é reservado com `previewBuild.jobConfirmed: false`, que vira `true` quando o host responde que
     ele começou (`onFollowing`). Com `true`, ou sem o campo (mesas antigas), a retomada **só acompanha** (`follow`) e nunca
     inicia o comando. Com `false`, ela **repete o início com o mesmo `jobId`**: o host inicia o comando que nunca chegou e
@@ -836,9 +842,14 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   publica na Saída da IA e nunca muda a etapa da mesa; a exclusão da mesa aborta a geração
   (`cleanupWorkbenchDiagrams`). Aba **Arquitetura (N)** depois de "Adversário (N)" e campo
   `WorkbenchDto.architect` (`applies`, `planVersion`: o plano mais recente). Ver `modules/architect-agent.md`.
-- **Guia da entrega (OPE-282)**: `refreshDeliveryGuide` roda em segundo plano no início de `building` e de
-  `opening_pr`, no fim do build, com o PR aberto, o conflito resolvido ou o CI corrigido e na versão publicada do plugin.
-  Um agente só de leitura escreve, para a versão do código, o que mudou, onde encontrar e como conferir (aba
+- **Guia da entrega (OPE-282, OPE-285)**: `startDeliveryGuide` roda em segundo plano no início de `building` e de
+  `opening_pr` e na versão publicada do plugin, e chama o agente **uma única vez por mesa** (`guideAutoRun`); nas vezes
+  seguintes só confere a versão. No fim do build, com o PR aberto, o conflito resolvido ou o CI corrigido,
+  `refreshDeliveryGuide` só confere se o guia ainda é o da versão, sem chamar o agente; outra geração é pedida pelo dono.
+  Depois de o build passar, `trackPreviewVersion` grava em segundo plano a versão do código que ele comprovadamente usou (`previewFingerprint`; no
+  plugin, a árvore das fontes publicadas, `plugin.previewTree`), fora do job, sem mudar o resultado nem segurar a mesa: o guia só oferece "Abrir na
+  prévia" quando ela é a dele.
+  Um agente só de leitura escreve o que mudou, onde encontrar e como conferir (aba
   **Entregue (N)**, depois de "Arquitetura (N)"). **Não é etapa** e nunca segura a mesa; a exclusão chama
   `cleanupDeliveryGuides`. Ver `modules/delivery-guide.md`.
 - **Agente Mentor (OPE-165)**: chamado **só na conclusão** — `completeWorkbench` grava `done` e

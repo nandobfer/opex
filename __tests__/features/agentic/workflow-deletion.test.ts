@@ -48,9 +48,10 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
     },
   })),
 }))
+vi.unmock('@/features/agentic/server/build-job-cleanup')
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
-  return { AgenticWorkbench: memoryModel(), AgenticCentral: memoryModel(), AgenticEvent: memoryModel() }
+  return { AgenticWorkbench: memoryModel(), AgenticCentral: memoryModel(), AgenticBuildJob: memoryModel(), AgenticEvent: memoryModel() }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({
   loadCentral: mocks.loadCentral,
@@ -70,6 +71,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   subscribeWorkbench: vi.fn(),
   listWorkbenchEvents: vi.fn(),
 }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: vi.fn(), releasePreviewBuild: vi.fn(async () => true) }))
 vi.mock('@/features/agentic/server/log', () => ({ centralLogger: () => ({ info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
 vi.mock('@/features/agentic/server/ports', () => ({ releasePreviewPort: mocks.releasePort, allocatePreviewPort: mocks.allocatePort, waitForPreview: mocks.waitPreview }))
 vi.mock('@/features/agentic/server/build-queue', () => ({ pumpBuildQueue: mocks.pumpBuild, buildQueuePosition: vi.fn(async () => null), buildQueuePositions: vi.fn(async () => new Map()) }))
@@ -83,8 +85,10 @@ vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: 
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
 import { cleanupDeliveryGuides } from '@/features/delivery-guide/server/workflow-hook'
-import { AgenticWorkbench, type IPreviewBackup } from '@/lib/db/models/Agentic'
+import { AgenticBuildJob, AgenticWorkbench, type IPreviewBackup } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
+import { BUILD_JOB_RETRY_MS, holdBuildJob, processPendingBuildJobs, releaseBuildJob } from '@/features/agentic/server/build-job-cleanup'
+import { releasePreviewBuild } from '@/features/agentic/server/preview-build'
 import { deleteWorkbench, retry } from '@/features/agentic/server/workflow'
 import { mentorOnDone } from '@/features/adversarial-agent/server/workflow-hook'
 
@@ -225,6 +229,25 @@ describe('exclusão com limpeza de ambiente', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
     // O guia da entrega (gerações, sessões e registros) sai junto com a mesa.
     expect(cleanupDeliveryGuides).toHaveBeenCalledWith(String(wb._id))
+  })
+
+  it('host fora do ar ao excluir a mesa: o job continua registrado e sai quando o host volta', async () => {
+    const wb = await workbench({ stage: 'plan_review', sessionId: null, sessionDirectory: null, worktreePath: null, branch: null, port: null, previewBuild: null, previewUrl: null, previewHealthy: null })
+    await holdBuildJob(String(wb._id), 'build-a')
+    vi.mocked(releasePreviewBuild).mockResolvedValueOnce(false)
+    expect(await releaseBuildJob(String(wb._id), 'build-a')).toBe(false)
+
+    expect(await deleteWorkbench(String(wb._id))).toEqual({ deleted: true })
+    expect(model.docs.length).toBe(0)
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + BUILD_JOB_RETRY_MS + 1_000)
+    try {
+      expect(await processPendingBuildJobs()).toBe(1)
+    } finally {
+      now.mockRestore()
+    }
+    expect(vi.mocked(releasePreviewBuild).mock.calls).toEqual([['build-a'], ['build-a']])
+    expect(await AgenticBuildJob.countDocuments({})).toBe(0)
   })
 
   it('falha ao limpar o guia da entrega não impede a exclusão', async () => {

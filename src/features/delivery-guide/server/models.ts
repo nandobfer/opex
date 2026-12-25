@@ -22,8 +22,7 @@ export interface IDeliveryGuide {
     model: string | null
     /** Execução dona do registro: toda gravação da geração exige este id (resposta atrasada não grava). */
     runId: string
-    autoAttempts: number
-    /** Conferência mais nova da mesa que usou este guia: uma conferência só substitui guias de números menores. */
+    /** Pedido de geração mais novo da mesa que usou este guia (o mesmo número de `deliveryGuide.request`): um pedido só substitui guias de números menores. */
     ticket: number
     heartbeatAt: Date
     /** Sessões do OpenCode ainda não excluídas (as que sobrarem são tentadas de novo na próxima geração da mesa). */
@@ -49,7 +48,6 @@ const DeliveryGuideSchema = new Schema<IDeliveryGuide>(
         error: { type: String, default: null },
         model: { type: String, default: null },
         runId: { type: String, required: true },
-        autoAttempts: { type: Number, default: 0 },
         ticket: { type: Number, default: 0 },
         heartbeatAt: { type: Date, required: true },
         sessions: { type: [String], default: [] },

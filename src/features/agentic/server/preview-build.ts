@@ -85,12 +85,12 @@ export async function runPreviewBuild(input: PreviewBuildInput, runner?: HostRun
     }
 }
 
-/** Encerra e apaga o job do host depois de o resultado estar gravado na mesa (melhor esforço); um envio atrasado dele não roda mais. */
-export async function releasePreviewBuild(jobId: string, runner?: HostRunner): Promise<void> {
+/** Encerra e apaga o job do host depois de o resultado estar gravado na mesa; um envio atrasado dele não roda mais. `false` = não confirmado. */
+export async function releasePreviewBuild(jobId: string, runner?: HostRunner): Promise<boolean> {
     try {
         const run = runner ?? (await defaultRunner())
-        await run(detachedReleaseCommand(jobId), 30_000, { quiet: true, retryOnLost: true })
+        return (await run(detachedReleaseCommand(jobId), 30_000, { quiet: true, retryOnLost: true })).exitCode === 0
     } catch {
-        // a pasta fica no host; o resultado já está gravado
+        return false
     }
 }

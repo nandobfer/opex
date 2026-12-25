@@ -107,6 +107,7 @@ import { POST as selectionRoute } from '@/app/api/epics/[id]/execution/selection
 import { POST as startRoute } from '@/app/api/epics/[id]/execution/start/route'
 import { POST as taskRoute } from '@/app/api/epics/[id]/execution/tasks/[taskId]/route'
 import { DomainError } from '@/lib/api/route'
+import { processPendingBuildJobs } from '@/features/agentic/server/build-job-cleanup'
 import { AGENTIC_QUEUE_JOB_ID } from '@/features/integrations/registry/jobs'
 import '@/features/integrations/adapters/crons.server'
 import { Epic, EpicLock, TaskDelivery, TaskDependency, TaskRelationSync } from '@/lib/db/models/Epic'
@@ -684,6 +685,8 @@ describe('telemetria das esperas', () => {
   }
   const routine = async () => {
     await mocks.runners[AGENTIC_QUEUE_JOB_ID]!()
+    // A mesma rotina conclui a limpeza dos jobs de build que ficaram no host (OPE-285).
+    expect(processPendingBuildJobs).toHaveBeenCalled()
     await settle()
   }
   /** Soma tudo o que já foi observado, sem mexer no relógio do cenário. */

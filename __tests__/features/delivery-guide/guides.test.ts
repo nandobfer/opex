@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-/** Um guia por versão do código: reaproveitamento, respostas atrasadas, falhas e reinício (agente e git simulados). */
+/**
+ * Uma execução automática por mesa, conferência da versão sem agente e geração manual (agente e git simulados).
+ * As execuções são contadas pelas sessões do agente criadas (`runs`), não por turnos nem por chamadas ao gancho.
+ */
 
 const mocks = vi.hoisted(() => ({
   readRevision: vi.fn(),
@@ -15,12 +18,29 @@ const mocks = vi.hoisted(() => ({
   reply: vi.fn(async () => undefined),
   publish: vi.fn(async () => undefined),
   background: [] as Promise<unknown>[],
+  restore: vi.fn(),
+  removeDir: vi.fn(async () => undefined),
 }))
+vi.mock('@/features/agentic/server/plugin-workflow', () => ({ restorePluginRepository: mocks.restore, removePluginWorkDir: mocks.removeDir }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: vi.fn(async () => undefined), AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR' } }))
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_label: string, task: () => Promise<unknown>) => void mocks.background.push(task()) }))
-vi.mock('@/lib/db/models/Agentic', async () => ({ AgenticWorkbench: (await import('../../helpers/memory-model')).memoryModel() }))
+vi.mock('@/lib/db/models/Agentic', async () => {
+  const model = (await import('../../helpers/memory-model')).memoryModel()
+  type Fields = { $set?: Record<string, unknown> }
+  // Como o MongoDB: gravar `deliveryGuide.campo` com o pai nulo é erro (o modelo em memória criaria o objeto).
+  const strict = <T extends (filter: Record<string, unknown>, update: Record<string, unknown>) => unknown>(write: T) =>
+    ((filter: Record<string, unknown>, update: Fields) => {
+      const doc = model.docs.find((item) => String(item._id) === String(filter._id))
+      for (const path of Object.keys(update.$set ?? {})) {
+        const [parent, child] = path.split('.')
+        if (child && doc && doc[parent!] === null) throw new Error(`Cannot create field '${child}' in element {${parent}: null}`)
+      }
+      return write(filter, update)
+    }) as unknown as T
+  return { AgenticWorkbench: { ...model, updateOne: strict(model.updateOne), findOneAndUpdate: strict(model.findOneAndUpdate) } }
+})
 vi.mock('@/features/delivery-guide/server/models', async () => ({ DeliveryGuide: (await import('../../helpers/memory-model')).memoryModel(), deliveryGuideDb: vi.fn(async () => undefined) }))
 vi.mock('@/features/delivery-guide/server/revision', async (original) => ({ ...(await original<typeof import('@/features/delivery-guide/server/revision')>()), readRevision: mocks.readRevision, readPublishedRevision: mocks.readPublished }))
 vi.mock('@/features/delivery-guide/server/registry', async (original) => {
@@ -44,7 +64,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DeliveryGuide } from '@/features/delivery-guide/server/models'
-import { cleanupDeliveryGuides, ensureDeliveryGuide, getDeliveryGuide, requestDeliveryGuide } from '@/features/delivery-guide/server/guides'
+import { checkDeliveryGuide, cleanupDeliveryGuides, ensureDeliveryGuide, getDeliveryGuide, requestDeliveryGuide } from '@/features/delivery-guide/server/guides'
 import { toWorkbenchDto } from '@/features/agentic/server/dto'
 import type { IAgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DELIVERY_GUIDE_SESSION_PERMISSIONS } from '@/features/delivery-guide/permission-policy'
@@ -62,6 +82,13 @@ const deferred = <T,>() => {
   return { promise, resolve }
 }
 let id = ''
+/** Execuções do agente: uma sessão por execução. */
+const runs = () => mocks.create.mock.calls.length
+/** Geração pedida pelo dono, até o fim. */
+const generate = async () => {
+  await requestDeliveryGuide(id)
+  await Promise.all(mocks.background)
+}
 
 beforeEach(async () => {
   vi.clearAllMocks()
@@ -78,7 +105,7 @@ beforeEach(async () => {
   let sessions = 0
   mocks.create.mockImplementation(async () => ({ id: `ses-${++sessions}` }))
   mocks.client.mockResolvedValue({ session: { create: mocks.create, remove: mocks.remove, form: { cancel: vi.fn() } }, permission: { reply: mocks.reply } })
-  id = String((await benches.create({ centralId: 'c1', taskId: 't1', taskCode: 'OPE-1', taskTitle: 'Tarefa', stage: 'building', runState: 'running', kind: 'repo', worktreePath: '/repo/wt', plans: [{ version: 1, text: 'Plano', feedback: null }] }))._id)
+  id = String((await benches.create({ centralId: 'c1', taskId: 't1', taskCode: 'OPE-1', taskTitle: 'Tarefa', stage: 'building', runState: 'running', kind: 'repo', worktreePath: '/repo/wt', plans: [{ version: 1, text: 'Plano', feedback: null }], deliveryGuide: null, guideAutoRun: null, guideTicket: 0 }))._id)
 })
 const stage = (value: string) => Object.assign(benches.docs[0]!, { stage: value })
 
@@ -115,7 +142,7 @@ describe('geração', () => {
     await ensureDeliveryGuide(id)
     stage('opening_pr')
     await ensureDeliveryGuide(id)
-    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+    expect(runs()).toBe(1)
     expect(guides.docs).toHaveLength(1)
   })
 
@@ -133,39 +160,75 @@ describe('geração', () => {
     expect((await getDeliveryGuide(id)).items).toHaveLength(1)
   })
 
-  it('código novo substitui os itens, sem acumular; voltar à versão antiga reaproveita o guia dela', async () => {
+  it('código novo não chama o agente: o guia fica como da versão anterior e só o dono gera outro', async () => {
     await ensureDeliveryGuide(id)
     mocks.readRevision.mockResolvedValue(version('v2'))
     mocks.runTurn.mockResolvedValue(succeeded(answer('Só a nova')))
+    // Fim do build, PR, conflito e CI conferem; prévia e PR recomeçados encontram a execução automática já gasta.
+    await checkDeliveryGuide(id)
     await ensureDeliveryGuide(id)
-    expect((await getDeliveryGuide(id)).items.map((item) => item.title)).toEqual(['Só a nova'])
-    mocks.readRevision.mockResolvedValue(version('v1'))
-    await ensureDeliveryGuide(id)
-    expect((await getDeliveryGuide(id)).items).toHaveLength(2)
-    expect(mocks.runTurn).toHaveBeenCalledTimes(2)
+    expect(runs()).toBe(1)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, checking: false, error: null, canGenerate: true, items: [{ title: 'Mudança 1' }, { title: 'Mudança 2' }] })
+    await generate()
+    expect(runs()).toBe(2)
+    // Substitui os itens, sem acumular.
+    expect(await getDeliveryGuide(id)).toMatchObject({ previous: false, canGenerate: false, items: [{ title: 'Só a nova' }] })
   })
 
-  it('resposta atrasada da versão anterior é descartada', async () => {
-    const old = deferred<unknown>()
-    mocks.runTurn.mockReturnValueOnce(old.promise)
+  it('de volta a uma versão que já tem guia: o pedido do dono o reaproveita sem chamar o agente', async () => {
+    await ensureDeliveryGuide(id)
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    await generate()
+    mocks.readRevision.mockResolvedValue(version('v1'))
+    await checkDeliveryGuide(id)
+    expect(await getDeliveryGuide(id)).toMatchObject({ previous: true, canGenerate: true })
+    await generate()
+    expect(runs()).toBe(2)
+    expect(guides.docs).toHaveLength(2)
+    expect(await getDeliveryGuide(id)).toMatchObject({ previous: false, canGenerate: false })
+  })
+
+  it('código que muda durante a geração: ela termina e o guia já nasce como da versão anterior', async () => {
+    const turn = deferred<unknown>()
+    mocks.runTurn.mockReturnValue(turn.promise)
     const first = ensureDeliveryGuide(id)
     await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(1))
     const signal = (mocks.runTurn.mock.calls[0]![1] as { signal: AbortSignal }).signal
     mocks.readRevision.mockResolvedValue(version('v2'))
-    mocks.runTurn.mockResolvedValue(succeeded(answer('Nova')))
-    await ensureDeliveryGuide(id)
-    expect(signal.aborted).toBe(true)
-    old.resolve(succeeded(answer('Velha')))
+    await checkDeliveryGuide(id)
+    expect(signal.aborted).toBe(false)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'generating', canGenerate: false })
+    turn.resolve(succeeded(answer('A')))
     await first
-    expect((await getDeliveryGuide(id)).items.map((item) => item.title)).toEqual(['Nova'])
-    expect(guides.docs.find((doc) => doc.fingerprint === 'v1')).toMatchObject({ state: 'superseded', items: [] })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, canGenerate: true, items: [{ title: 'A' }] })
+    expect(runs()).toBe(1)
+  })
+
+  it('uma execução com várias mudanças: todos os itens entram, inclusive dois de mesmo título', async () => {
+    const entry = (title: string, where: string) => ({ title, where, steps: ['Abra', 'Confira'], expected: 'Aparece' })
+    mocks.runTurn.mockResolvedValue(succeeded(JSON.stringify({ items: [entry('Botão Exportar', 'Tarefas'), entry('Botão Exportar', 'Orçamentos'), entry('Filtro', 'Tarefas'), entry('Rótulo', 'Perfil')] })))
+    await ensureDeliveryGuide(id)
+    expect((await getDeliveryGuide(id)).items.map((item) => `${item.title}/${item.where}`)).toEqual(['Botão Exportar/Tarefas', 'Botão Exportar/Orçamentos', 'Filtro/Tarefas', 'Rótulo/Perfil'])
+    expect(runs()).toBe(1)
   })
 
   it('sem mudanças não chama o agente', async () => {
     mocks.readRevision.mockResolvedValue(version('empty'))
     await ensureDeliveryGuide(id)
     expect(mocks.runTurn).not.toHaveBeenCalled()
-    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'empty', canGenerate: false })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'empty', previous: false, canGenerate: false })
+  })
+
+  it('"nenhuma mudança" com código alterado depois: avisa e deixa o dono gerar, sem execução automática', async () => {
+    mocks.readRevision.mockResolvedValue(version('empty'))
+    await ensureDeliveryGuide(id)
+    mocks.readRevision.mockResolvedValue(version('v1'))
+    await ensureDeliveryGuide(id)
+    expect(runs()).toBe(0)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'empty', previous: true, canGenerate: true })
+    await generate()
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false })
   })
 })
 
@@ -179,7 +242,7 @@ describe('ligação com a prévia da mesa', () => {
     // Mesma gravação do fim do build (`guideCheckPending`).
     await AgenticWorkbench.updateOne({ _id: id }, { $set: { stage: 'preview', previewUrl: 'http://h:1', previewHealthy: true }, $inc: { guideTicket: 1 } })
     expect(mesa().guideTicket).toBeGreaterThan(cached.ticket)
-    await ensureDeliveryGuide(id)
+    await checkDeliveryGuide(id)
     expect((await getDeliveryGuide(id)).ticket).toBe(mesa().guideTicket)
   })
 })
@@ -334,23 +397,38 @@ describe('falhas não chegam à mesa', () => {
     expect(benches.docs[0]).toMatchObject({ stage: 'building', runState: 'running' })
   })
 
-  it('para depois de duas tentativas automáticas; o Tentar novamente do dono sempre gera', async () => {
+  it('falha do agente: nenhum gatilho tenta de novo; o Tentar novamente do dono gera', async () => {
     mocks.runTurn.mockResolvedValue({ outcome: 'failed', text: '', message: 'sem crédito' })
-    for (let index = 0; index < 4; index++) await ensureDeliveryGuide(id)
-    expect(guides.docs[0]).toMatchObject({ state: 'failed', autoAttempts: 2, error: 'sem crédito' })
-    const calls = mocks.runTurn.mock.calls.length
+    for (let index = 0; index < 3; index++) await ensureDeliveryGuide(id)
+    await checkDeliveryGuide(id)
+    expect(runs()).toBe(1)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'failed', error: 'sem crédito', canGenerate: true })
     mocks.runTurn.mockResolvedValue(succeeded(answer('Agora foi')))
     expect((await requestDeliveryGuide(id)).state).toBe('generating')
     await Promise.all(mocks.background)
-    expect(mocks.runTurn.mock.calls.length).toBe(calls + 1)
+    expect(runs()).toBe(2)
     expect((await getDeliveryGuide(id)).state).toBe('done')
     await expect(requestDeliveryGuide(id)).rejects.toThrow('não pode ser gerado')
+  })
+
+  it('OpenCode fora do ar antes de ler o código: a execução automática é gasta, o motivo fica na aba e o dono tenta de novo', async () => {
+    mocks.client.mockRejectedValueOnce(new Error('OpenCode indisponível'))
+    await ensureDeliveryGuide(id)
+    expect(guides.docs).toHaveLength(0)
+    // O fim do build confere a versão com sucesso: o motivo continua e o agente não é chamado.
+    await checkDeliveryGuide(id)
+    await ensureDeliveryGuide(id)
+    expect(runs()).toBe(0)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'failed', error: 'OpenCode indisponível', canGenerate: true })
+    await generate()
+    expect(runs()).toBe(1)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', error: null })
   })
 
   it('não conseguir conferir a versão mantém os itens, avisados como da versão anterior', async () => {
     await ensureDeliveryGuide(id)
     mocks.readRevision.mockRejectedValue(new Error('sem worktree'))
-    await ensureDeliveryGuide(id)
+    await checkDeliveryGuide(id)
     expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, error: 'sem worktree', canGenerate: true })
   })
 
@@ -360,14 +438,15 @@ describe('falhas não chegam à mesa', () => {
     expect(guides.docs[0]!.sessions).toEqual(['ses-1'])
     mocks.remove.mockResolvedValue(undefined)
     mocks.readRevision.mockResolvedValue(version('v2'))
-    await ensureDeliveryGuide(id)
+    await checkDeliveryGuide(id)
+    await generate()
     expect(guides.docs.every((doc) => (doc.sessions as string[]).length === 0)).toBe(true)
   })
 })
 
 describe('reinício do processo', () => {
   const orphan = async (beat: Date) => {
-    const guide = await guides.create({ workbenchId: id, taskId: 't1', taskCode: 'OPE-1', ...version('v1'), state: 'generating', items: [], error: null, runId: 'outro', autoAttempts: 1, heartbeatAt: beat, startedAt: beat, sessions: [] })
+    const guide = await guides.create({ workbenchId: id, taskId: 't1', taskCode: 'OPE-1', ...version('v1'), state: 'generating', items: [], error: null, runId: 'outro', ticket: 0, heartbeatAt: beat, startedAt: beat, sessions: [] })
     Object.assign(benches.docs[0]!, { deliveryGuide: { id: String(guide._id), ticket: 0, checkedAt: new Date(), error: null } })
   }
 
@@ -378,11 +457,38 @@ describe('reinício do processo', () => {
     expect((await getDeliveryGuide(id)).state).toBe('generating')
   })
 
-  it('sem batimento aparece como interrompida e o gatilho seguinte gera de novo', async () => {
+  it('sem batimento aparece como interrompida: nenhum gatilho gera de novo, só o dono', async () => {
     await orphan(new Date(Date.now() - 10 * 60_000))
     expect(await getDeliveryGuide(id)).toMatchObject({ state: 'interrupted', canGenerate: true })
     await ensureDeliveryGuide(id)
+    await checkDeliveryGuide(id)
+    expect(runs()).toBe(0)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'interrupted', canGenerate: true })
+    await generate()
+    expect(runs()).toBe(1)
     expect((await getDeliveryGuide(id)).state).toBe('done')
+  })
+
+  it('queda depois de gastar a execução automática e antes de criar o guia: gerando, depois interrompida, sem outra automática', async () => {
+    Object.assign(benches.docs[0]!, { guideAutoRun: { at: new Date(), error: null } })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'generating', canGenerate: false })
+    Object.assign(benches.docs[0]!, { guideAutoRun: { at: new Date(Date.now() - 10 * 60_000), error: null } })
+    await ensureDeliveryGuide(id)
+    expect(runs()).toBe(0)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'interrupted', canGenerate: true })
+    await generate()
+    expect((await getDeliveryGuide(id)).state).toBe('done')
+  })
+
+  it('mesa anterior à OPE-285, com guia e sem a versão conferida: não executa de novo e passa a comparar a versão', async () => {
+    const at = new Date()
+    const guide = await guides.create({ workbenchId: id, taskId: 't1', taskCode: 'OPE-1', ...version('v1'), state: 'done', items: [{ title: 'Antiga' }], omitted: 0, error: null, runId: 'velho', ticket: 0, heartbeatAt: at, startedAt: at, sessions: [] })
+    Object.assign(benches.docs[0]!, { stage: 'preview', guideAutoRun: undefined, deliveryGuide: { id: String(guide._id), ticket: 0, checkedAt: at, error: null } })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, canGenerate: false })
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await ensureDeliveryGuide(id)
+    expect(runs()).toBe(0)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, canGenerate: true, items: [{ title: 'Antiga' }] })
   })
 })
 
@@ -396,21 +502,21 @@ describe('versão publicada antes da conferência', () => {
     expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, checking: true, canGenerate: false })
     const reading = deferred<unknown>()
     mocks.readRevision.mockReturnValue(reading.promise)
-    const check = ensureDeliveryGuide(id)
+    const check = checkDeliveryGuide(id)
     await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(2))
     expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, checking: true })
-    mocks.runTurn.mockResolvedValue(succeeded(answer('Corrigida')))
     reading.resolve(version('v2'))
     await check
-    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, checking: false, items: [{ title: 'Corrigida' }] })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, checking: false, error: null, canGenerate: true })
+    expect(runs()).toBe(1)
   })
 
   it('código igual: o guia volta a valer sem chamar o agente de novo', async () => {
     await ensureDeliveryGuide(id)
     publishPreview()
-    await ensureDeliveryGuide(id)
+    await checkDeliveryGuide(id)
     expect(await getDeliveryGuide(id)).toMatchObject({ previous: false, checking: false })
-    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+    expect(runs()).toBe(1)
   })
 
   it('conferência que nunca termina (processo caiu) deixa tentar de novo', async () => {
@@ -419,6 +525,41 @@ describe('versão publicada antes da conferência', () => {
     benches.docs[0]!.guideRequestedAt = new Date(Date.now() - 10 * 60_000)
     expect(await getDeliveryGuide(id)).toMatchObject({ previous: true, checking: false, canGenerate: true, error: expect.stringContaining('interrompida') })
   })
+
+  it('só conferindo, sem guia: não diz que está gerando', async () => {
+    Object.assign(benches.docs[0]!, { stage: 'preview', guideTicket: 1, guideRequestedAt: new Date() })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'none', checking: true, canGenerate: false })
+  })
+})
+
+describe('eventos simultâneos', () => {
+  it.each([
+    ['no mesmo processo', false],
+    ['em processos diferentes', true],
+  ])('%s: uma única execução', async (_case, otherProcess) => {
+    mocks.otherProcess = otherProcess
+    await Promise.all([ensureDeliveryGuide(id), ensureDeliveryGuide(id), checkDeliveryGuide(id), ensureDeliveryGuide(id)])
+    expect(runs()).toBe(1)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false })
+  })
+
+  it.each([
+    ['no mesmo processo', false],
+    ['em outro processo', true],
+  ])('fim do build durante a primeira leitura do código, %s: a execução única não se perde', async (_case, otherProcess) => {
+    mocks.otherProcess = otherProcess
+    const reading = deferred<unknown>()
+    mocks.readRevision.mockReturnValueOnce(reading.promise).mockResolvedValue(version('v2'))
+    const first = ensureDeliveryGuide(id)
+    await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(1))
+    // Mesma gravação do fim do build (`guideCheckPending`).
+    await AgenticWorkbench.updateOne({ _id: id }, { $set: { stage: 'preview' }, $inc: { guideTicket: 1 } })
+    const second = checkDeliveryGuide(id)
+    reading.resolve(version('v1'))
+    await Promise.all([first, second])
+    expect(runs()).toBe(1)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, canGenerate: true, items: [{ title: 'Mudança 1' }, { title: 'Mudança 2' }] })
+  })
 })
 
 describe('conferências em processos diferentes', () => {
@@ -426,112 +567,247 @@ describe('conferências em processos diferentes', () => {
     mocks.otherProcess = true
   })
 
-  it('quem leu a versão antiga e grava por último não toma o lugar da nova', async () => {
+  it('conferência que leu a versão antiga e termina por último não toma o lugar da nova', async () => {
+    await ensureDeliveryGuide(id)
     const reading = deferred<unknown>()
     mocks.readRevision.mockReturnValueOnce(reading.promise).mockResolvedValue(version('v2'))
-    const turn = deferred<unknown>()
-    mocks.runTurn.mockReturnValue(turn.promise)
-    const old = ensureDeliveryGuide(id)
-    await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(1))
-    const fresh = ensureDeliveryGuide(id)
-    await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(1))
+    const old = checkDeliveryGuide(id)
+    await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(2))
+    await checkDeliveryGuide(id)
     reading.resolve(version('v1'))
     await old
-    expect(guides.docs.find((doc) => doc.fingerprint === 'v2')).toMatchObject({ state: 'generating' })
-    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
-    turn.resolve(succeeded(answer('Nova')))
-    await fresh
-    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, items: [{ title: 'Nova' }] })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, canGenerate: true })
   })
 
   it('leitura antiga que falha também não marca erro na versão nova', async () => {
-    let fail: (error: Error) => void = () => undefined
-    mocks.readRevision.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject))).mockResolvedValue(version('v2'))
-    const old = ensureDeliveryGuide(id)
-    await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(1))
     await ensureDeliveryGuide(id)
+    let fail: (error: Error) => void = () => undefined
+    mocks.readRevision.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)))
+    const old = checkDeliveryGuide(id)
+    await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(2))
+    await checkDeliveryGuide(id)
     fail(new Error('sem worktree'))
     await old
     expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, error: null })
   })
 
-  /** Para a primeira conferência depois de reservar a geração e antes de gravar o ponteiro da mesa. */
-  const pausedBeforePointer = async () => {
-    const paused = deferred<undefined>()
-    const write = AgenticWorkbench.updateOne.bind(AgenticWorkbench) as unknown as (...args: unknown[]) => Promise<unknown>
-    const spy = vi.spyOn(AgenticWorkbench, 'updateOne').mockImplementationOnce((async (...args: unknown[]) => {
-      await paused.promise
-      return write(...args)
-    }) as never)
-    const old = ensureDeliveryGuide(id)
-    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
-    expect(guides.docs).toHaveLength(1)
-    return { old, resume: () => paused.resolve(undefined) }
+  /** Falha da execução automática: a partir daqui as gerações são do dono. */
+  const failedGuide = async () => {
+    mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', text: '', message: 'sem crédito' })
+    await ensureDeliveryGuide(id)
+    mocks.create.mockClear()
   }
 
-  it('reserva adotada por uma conferência mais nova da mesma versão: não é descartada e gera uma única vez', async () => {
-    const { old, resume } = await pausedBeforePointer()
-    const { runId } = guides.docs[0]!
-    stage('opening_pr')
-    await ensureDeliveryGuide(id)
-    expect(mocks.runTurn).not.toHaveBeenCalled()
-    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'generating' })
-    resume()
-    await old
-    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
-    expect(guides.docs).toHaveLength(1)
-    expect(guides.docs[0]).toMatchObject({ runId, state: 'done', autoAttempts: 1 })
-    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, items: [{ title: 'Mudança 1' }, { title: 'Mudança 2' }] })
-  })
-
-  it('reserva que ninguém adotou é descartada sem executar o agente', async () => {
-    const { old, resume } = await pausedBeforePointer()
-    mocks.readRevision.mockResolvedValue(version('v2'))
-    // A conferência mais nova só abriu: ainda lê o código quando a antiga volta.
-    const reading = deferred<unknown>()
-    mocks.readRevision.mockReturnValueOnce(reading.promise)
-    const fresh = ensureDeliveryGuide(id)
-    await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(2))
-    resume()
-    await old
-    expect(guides.docs[0]).toMatchObject({ fingerprint: 'v1', state: 'superseded' })
-    expect(mocks.runTurn).not.toHaveBeenCalled()
-    reading.resolve(version('v2'))
-    await fresh
-    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+  it('dois pedidos do dono ao mesmo tempo para a mesma versão: uma única execução', async () => {
+    await failedGuide()
+    const requests = [requestDeliveryGuide(id), requestDeliveryGuide(id)]
+    await Promise.allSettled(requests)
+    await Promise.all(mocks.background)
+    expect(runs()).toBe(1)
     expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false })
   })
 
-  it('conferência antiga não reserva por cima do que a mais nova já decidiu para a mesma versão', async () => {
-    const reading = deferred<unknown>()
-    mocks.readRevision.mockReturnValueOnce(reading.promise)
-    mocks.runTurn.mockResolvedValue({ outcome: 'failed', text: '', message: 'sem crédito' })
-    const old = ensureDeliveryGuide(id)
-    await vi.waitFor(() => expect(mocks.readRevision).toHaveBeenCalledTimes(1))
+  /** Para o pedido do dono depois de reservar a geração e antes de gravar o guia na mesa. */
+  const pausedBeforeGuide = async () => {
+    const paused = deferred<undefined>()
+    const write = AgenticWorkbench.updateOne.bind(AgenticWorkbench) as unknown as (...args: unknown[]) => Promise<unknown>
+    const spy = vi.spyOn(AgenticWorkbench, 'updateOne').mockImplementation((async (...args: unknown[]) => {
+      if ('deliveryGuide.id' in ((args[1] as { $set: Record<string, unknown> }).$set ?? {})) {
+        spy.mockImplementation(write as never)
+        await paused.promise
+      }
+      return write(...args)
+    }) as never)
+    const old = requestDeliveryGuide(id)
+    await vi.waitFor(() => expect(guides.docs.some((doc) => doc.state === 'generating')).toBe(true))
+    return { old, resume: () => (paused.resolve(undefined), old), restore: () => spy.mockRestore() }
+  }
+
+  it('reserva adotada por um pedido mais novo da mesma versão: não é descartada e executa uma única vez', async () => {
     await ensureDeliveryGuide(id)
-    reading.resolve(version('v1'))
-    await old
-    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
-    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'failed', error: 'sem crédito', canGenerate: true })
+    mocks.create.mockClear()
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    const { resume, restore } = await pausedBeforeGuide()
+    await requestDeliveryGuide(id)
+    expect(runs()).toBe(0)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'generating' })
+    await resume()
+    await Promise.all(mocks.background)
+    restore()
+    expect(runs()).toBe(1)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false })
   })
 
-  it('parada entre gravar a referência e encerrar as outras, não encerra uma geração mais nova', async () => {
-    const paused = deferred<undefined>()
-    mocks.publish.mockReturnValueOnce(paused.promise)
+  it('reserva que perdeu a vez para a geração de outra versão é descartada sem executar o agente', async () => {
+    await ensureDeliveryGuide(id)
+    mocks.create.mockClear()
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    const { resume, restore } = await pausedBeforeGuide()
+    mocks.readRevision.mockResolvedValue(version('v3'))
+    await generate()
+    expect(runs()).toBe(1)
+    // O pedido que perdeu avisa, em vez de responder como se tivesse gerado.
+    await expect(resume()).rejects.toMatchObject({ status: 409, code: 'DELIVERY_GUIDE_SUPERSEDED' })
+    await Promise.all(mocks.background)
+    restore()
+    expect(runs()).toBe(1)
+    expect(guides.docs.find((doc) => doc.fingerprint === 'v2')).toMatchObject({ state: 'superseded' })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false })
+  })
+
+  it('pedido mais antigo que grava o guia primeiro não derruba o mais novo, de outra versão', async () => {
+    await ensureDeliveryGuide(id)
+    mocks.create.mockClear()
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    // O mais antigo lê a v2; o mais novo, a v3, e para antes de gravar o guia na mesa.
+    const reading = deferred<unknown>()
+    mocks.readRevision.mockReset().mockReturnValueOnce(reading.promise).mockResolvedValue(version('v3'))
+    const older = requestDeliveryGuide(id)
+    const { old: newer, resume, restore } = await pausedBeforeGuide()
+    reading.resolve(version('v2'))
+    await older
+    const ofVersion = (name: string) => String(guides.docs.find((doc) => doc.fingerprint === name)!._id)
+    expect((benches.docs[0]!.deliveryGuide as { id: string }).id).toBe(ofVersion('v2'))
+    await resume()
+    await newer
+    await Promise.all(mocks.background)
+    restore()
+    expect((benches.docs[0]!.deliveryGuide as { id: string }).id).toBe(ofVersion('v3'))
+    expect(guides.docs.find((doc) => doc.fingerprint === 'v3')).toMatchObject({ state: 'done' })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, canGenerate: false })
+  })
+
+  it('pedido antigo que reaproveitaria um guia pronto também avisa que perdeu a vez', async () => {
+    await ensureDeliveryGuide(id)
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    const reading = deferred<unknown>()
+    mocks.readRevision.mockReset().mockReturnValueOnce(reading.promise).mockResolvedValue(version('v2'))
+    const requests = [requestDeliveryGuide(id), requestDeliveryGuide(id)] as const
+    await requests[1]
+    // O código tinha voltado à v1, que já tem guia, quando o antigo leu.
+    reading.resolve(version('v1'))
+    await expect(requests[0]).rejects.toMatchObject({ code: 'DELIVERY_GUIDE_SUPERSEDED' })
+    await Promise.all(mocks.background)
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false })
+  })
+
+  it('pedido do dono encerra a geração parada da versão anterior, e a resposta atrasada dela é descartada', async () => {
+    const old = deferred<unknown>()
+    mocks.runTurn.mockReturnValueOnce(old.promise)
+    const first = ensureDeliveryGuide(id)
+    await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(1))
+    // O processo da primeira geração parou de dar sinal, mas ainda vai responder.
+    const stale = new Date(Date.now() - 10 * 60_000)
+    Object.assign(guides.docs[0]!, { heartbeatAt: stale, startedAt: stale })
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    mocks.runTurn.mockResolvedValue(succeeded(answer('Nova')))
+    await checkDeliveryGuide(id)
+    await generate()
+    old.resolve(succeeded(answer('Velha')))
+    await first
+    expect(guides.docs.find((doc) => doc.fingerprint === 'v1')).toMatchObject({ state: 'superseded', items: [] })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, items: [{ title: 'Nova' }] })
+  })
+})
+
+describe('versão que a prévia executa', () => {
+  it('só o guia da mesma versão vale para os links, também depois de gerar de novo', async () => {
+    await ensureDeliveryGuide(id)
+    // Sem a versão registrada (prévia anterior à OPE-285 ou leitura que falhou), não há como afirmar.
+    expect((await getDeliveryGuide(id)).onPreview).toBe(false)
+    Object.assign(benches.docs[0]!, { stage: 'pr_open', previewFingerprint: 'v1' })
+    expect(await getDeliveryGuide(id)).toMatchObject({ previous: false, onPreview: true })
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    await generate()
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, onPreview: false })
+  })
+
+  it('plugin: vale a árvore das fontes publicadas, inclusive quando só a base mudou', async () => {
+    const onPreview = async (previewTree: string | null) => {
+      Object.assign(benches.docs[0]!, { kind: 'plugin', plugin: { pluginId: 'relogio', previewTree } })
+      return (await getDeliveryGuide(id)).onPreview
+    }
+    await ensureDeliveryGuide(id)
+    expect(await onPreview(null)).toBe(false)
+    expect(await onPreview('tree-v1')).toBe(true)
+    expect(await onPreview('tree-v2')).toBe(false)
+    // As mesmas mudanças sobre outra base: o guia ainda vale, com outra árvore.
+    mocks.readRevision.mockResolvedValue({ ...version('v1'), tree: 'tree-rebase' })
+    await checkDeliveryGuide(id)
+    expect(await onPreview('tree-rebase')).toBe(true)
+    // Outra versão conferida não empresta a árvore dela a este guia.
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    expect(await onPreview('tree-v2')).toBe(false)
+  })
+})
+
+describe('plugin de mesa concluída, com a pasta de trabalho já removida', () => {
+  const restored = '/repo/worktrees/plugins/ope-1-guia-x'
+  beforeEach(async () => {
+    const plugin = { pluginId: 'relogio', draftVersionId: 'ver-1', baseVersionId: null, baseFiles: [{ path: 'plugin.json', content: '{}' }], workDir: '/repo/wt' }
+    Object.assign(benches.docs[0]!, { stage: 'preview', kind: 'plugin', plugin })
+    await ensureDeliveryGuide(id)
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    mocks.create.mockClear()
+    mocks.readRevision.mockClear()
+    mocks.removeDir.mockClear()
+    mocks.restore.mockReset().mockResolvedValue(restored)
+    // Só o repositório remontado existe no host.
+    mocks.host.mockImplementation(async (_client: unknown, directory: string) => (directory === restored ? { exitCode: 0, output: 'DONE\n' } : { exitCode: 1, output: '' }))
+    stage('done')
+  })
+
+  it('gera a partir da versão guardada e remove o repositório temporário só no fim', async () => {
     const turn = deferred<unknown>()
     mocks.runTurn.mockReturnValue(turn.promise)
-    const old = ensureDeliveryGuide(id)
-    await vi.waitFor(() => expect(mocks.publish).toHaveBeenCalledTimes(1))
-    mocks.readRevision.mockResolvedValue(version('v2'))
-    const fresh = ensureDeliveryGuide(id)
-    await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(1))
-    paused.resolve(undefined)
-    await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(2))
-    expect(guides.docs.find((doc) => doc.fingerprint === 'v2')).toMatchObject({ state: 'generating' })
-    turn.resolve(succeeded(answer('Nova')))
-    await Promise.all([old, fresh])
-    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', items: [{ title: 'Nova' }] })
-    expect(guides.docs.find((doc) => doc.fingerprint === 'v1')).toMatchObject({ state: 'superseded', items: [] })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, canGenerate: true })
+    await requestDeliveryGuide(id)
+    await vi.waitFor(() => expect(runs()).toBe(1))
+    expect(mocks.create.mock.calls[0]![0]).toMatchObject({ location: { directory: restored } })
+    expect(mocks.readRevision.mock.calls[0]![1]).toMatchObject({ directory: restored, worktree: restored, baseRef: 'origin/opex-base' })
+    expect(mocks.removeDir).not.toHaveBeenCalled()
+    turn.resolve(succeeded(answer('Do banco')))
+    await Promise.all(mocks.background)
+    expect(mocks.removeDir.mock.calls).toEqual([[restored]])
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, items: [{ title: 'Do banco' }] })
+  })
+
+  it('remontagem ou leitura que falha: mostra o motivo, não deixa pasta e continua disponível', async () => {
+    mocks.restore.mockRejectedValueOnce(new Error('host fora do ar'))
+    expect(await requestDeliveryGuide(id)).toMatchObject({ error: 'host fora do ar', canGenerate: true })
+    expect(mocks.removeDir).not.toHaveBeenCalled()
+    mocks.readRevision.mockRejectedValueOnce(new Error('git falhou'))
+    expect(await requestDeliveryGuide(id)).toMatchObject({ error: 'git falhou', canGenerate: true })
+    expect(mocks.removeDir.mock.calls).toEqual([[restored]])
+    expect(runs()).toBe(0)
+  })
+
+  it('versão que já tem guia: reaproveita e remove o repositório temporário', async () => {
+    mocks.readRevision.mockResolvedValue(version('v1'))
+    await generate()
+    expect(runs()).toBe(0)
+    expect(mocks.removeDir.mock.calls).toEqual([[restored]])
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false })
+  })
+
+  it('sem versão guardada não oferece a geração', async () => {
+    Object.assign(benches.docs[0]!, { plugin: { pluginId: 'relogio', draftVersionId: null, baseVersionId: 'ver-0', workDir: null } })
+    expect(await getDeliveryGuide(id)).toMatchObject({ previous: true, canGenerate: false })
+  })
+
+  it('sem as fontes de partida (mesa anterior a elas) não oferece a geração; com versão base, sim', async () => {
+    const plugin = { pluginId: 'relogio', draftVersionId: 'ver-1', baseVersionId: null as string | null, workDir: '/repo/wt' }
+    Object.assign(benches.docs[0]!, { plugin })
+    expect(await getDeliveryGuide(id)).toMatchObject({ previous: true, canGenerate: false })
+    Object.assign(benches.docs[0]!, { plugin: { ...plugin, baseVersionId: 'ver-0' } })
+    expect(await getDeliveryGuide(id)).toMatchObject({ canGenerate: true })
   })
 })
 
@@ -573,7 +849,7 @@ describe('mesa concluída ou excluída', () => {
     await ensureDeliveryGuide(id)
     await (async () => {
       mocks.client.mockRejectedValueOnce(new Error('fora do ar'))
-      await ensureDeliveryGuide(id)
+      await checkDeliveryGuide(id)
     })()
     Object.assign(benches.docs[0]!, { stage: 'done', pr: pr() })
     expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, canGenerate: true })
@@ -582,6 +858,18 @@ describe('mesa concluída ou excluída', () => {
     await requestDeliveryGuide(id)
     await Promise.all(mocks.background)
     expect(await getDeliveryGuide(id)).toMatchObject({ previous: false, items: [{ title: 'Do PR' }] })
+  })
+
+  it('código mudou e a mesa foi concluída: gera pela última versão conferida, não pela do guia antigo', async () => {
+    await ensureDeliveryGuide(id)
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    stage('done')
+    mocks.readRevision.mockClear()
+    await generate()
+    expect(mocks.readRevision).not.toHaveBeenCalled()
+    expect(guides.docs.map((doc) => doc.tree)).toEqual(['tree-v1', 'tree-v2'])
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, canGenerate: false })
   })
 
   it('OpenCode ainda fora do ar: a nova tentativa falha e continua disponível', async () => {

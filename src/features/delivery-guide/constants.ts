@@ -16,8 +16,6 @@ export const DELIVERY_GUIDE_REVISION_TIMEOUT_MS = 60_000
 export const DELIVERY_GUIDE_CHECK_STALE_MS = 2 * 60_000 + 30_000
 /** Releitura da aba enquanto o guia está em andamento: um processo que caiu não publica o fim. */
 export const DELIVERY_GUIDE_POLL_MS = 15_000
-/** Tentativas automáticas da mesma versão do código (o "Tentar novamente" do dono não conta). */
-export const DELIVERY_GUIDE_MAX_AUTO_ATTEMPTS = 2
 export const DELIVERY_GUIDE_MAX_ITEMS = 30
 
 /** Etapas em que a mesa está preparando outra versão do código: o guia que existe é o da versão anterior. */

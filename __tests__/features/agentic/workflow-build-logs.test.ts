@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => ({
   runShell: vi.fn(async () => ({ exitCode: 0, status: 'exited', output: '' })),
   reserveRemote: vi.fn(),
   invalidateRemote: vi.fn(async () => undefined),
-  assertRemote: vi.fn(async () => undefined),
+  assertRemote: vi.fn(async (): Promise<string | null> => null),
 }))
 
 // OPE-214: o acompanhamento do run do GitHub Actions usa a integração GitHub (mockada, sem rede).
@@ -63,9 +63,10 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
     },
   })),
 }))
+vi.unmock('@/features/agentic/server/build-job-cleanup')
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
-  return { AgenticWorkbench: memoryModel(), AgenticCentral: memoryModel(), AgenticEvent: memoryModel() }
+  return { AgenticWorkbench: memoryModel(), AgenticCentral: memoryModel(), AgenticBuildJob: memoryModel(), AgenticEvent: memoryModel() }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({
   loadCentral: mocks.loadCentral,
@@ -95,7 +96,7 @@ vi.mock('@/features/agentic/server/build-logs', () => ({
   restartBuildSection: mocks.restartSection,
   setBuildRun: mocks.setRun,
 }))
-vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => undefined) }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => true) }))
 vi.mock('@/features/agentic/server/reconnect', () => ({ probeReconnect: mocks.probe }))
 vi.mock('@/features/agentic/server/remote-preview', () => ({ reserveRemotePreview: mocks.reserveRemote, invalidateRemotePreview: mocks.invalidateRemote, assertRemotePreview: mocks.assertRemote, remotePreviewTimeoutMinutes: (minutes: number) => Math.max(25, minutes) }))
 vi.mock('@/features/agentic/server/log', () => ({ centralLogger: () => ({ info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
@@ -109,13 +110,15 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: vi.fn() }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
-import { ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
-import { AgenticWorkbench } from '@/lib/db/models/Agentic'
+import { releasePreviewBuild } from '@/features/agentic/server/preview-build'
+import { readBuiltVersion } from '@/features/agentic/server/preview-version'
+import { checkDeliveryGuide, ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
+import { AgenticBuildJob, AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { reconnect, retry, startBuildTurn } from '@/features/agentic/server/workflow'
 
 const model = AgenticWorkbench as unknown as { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
-const doc = () => model.docs[0] as { stage: string; runState: string; error: string | null; previewBuild: Record<string, unknown> | null; previewBackup: unknown }
+const doc = () => model.docs[0] as { stage: string; runState: string; error: string | null; previewBuild: Record<string, unknown> | null; previewBackup: unknown; previewFingerprint?: string | null }
 
 const UP = 'PORT=4015 docker compose -p app-ope-88 up -d --build'
 
@@ -224,12 +227,14 @@ describe('workflow — build da prévia rodado pelo app', () => {
 
   it('guia da entrega: começa junto com o build e é conferido de novo ao fim, sem segurar a prévia', async () => {
     // O guia nunca termina: a prévia não pode depender dele.
-    const seen: [string, number][] = []
+    const seen: [string, string, number][] = []
     const state = () => doc() as unknown as { stage: string; guideTicket?: number }
-    vi.mocked(ensureDeliveryGuide).mockImplementation(() => {
-      seen.push([state().stage, state().guideTicket ?? 0])
-      return new Promise(() => undefined)
-    })
+    const never = (call: string) => () => {
+      seen.push([call, state().stage, state().guideTicket ?? 0])
+      return new Promise<void>(() => undefined)
+    }
+    vi.mocked(ensureDeliveryGuide).mockImplementation(never('gera'))
+    vi.mocked(checkDeliveryGuide).mockImplementation(never('confere'))
     let finishBuild: (value: { exitCode: number; tail: string }) => void = () => undefined
     mocks.runBuild.mockImplementation(() => new Promise((resolve) => (finishBuild = resolve)))
     const wb = await workbench()
@@ -242,28 +247,31 @@ describe('workflow — build da prévia rodado pelo app', () => {
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
     // A prévia já entra marcada como não conferida; a conferência começa depois (senão a marca a descartaria).
     expect(state().guideTicket).toBe(1)
-    await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledTimes(2))
-    expect(seen).toEqual([['building', 0], ['preview', 1]])
+    await vi.waitFor(() => expect(checkDeliveryGuide).toHaveBeenCalledTimes(1))
+    expect(seen).toEqual([['gera', 'building', 0], ['confere', 'preview', 1]])
   })
 
   it('guia da entrega: chave "Gerar prévia" desligada durante o build também marca e confere a versão publicada', async () => {
-    const tickets: number[] = []
-    vi.mocked(ensureDeliveryGuide).mockImplementation(async () => void tickets.push((doc() as unknown as { guideTicket?: number }).guideTicket ?? 0))
+    const calls: [string, number][] = []
+    const note = (call: string) => async () => void calls.push([call, (doc() as unknown as { guideTicket?: number }).guideTicket ?? 0])
+    vi.mocked(ensureDeliveryGuide).mockImplementation(note('gera'))
+    vi.mocked(checkDeliveryGuide).mockImplementation(note('confere'))
     mocks.runTurn.mockReturnValue(new Promise(() => undefined))
     let finishBuild: (value: { exitCode: number; tail: string }) => void = () => undefined
     mocks.runBuild.mockImplementation(() => new Promise((resolve) => (finishBuild = resolve)))
     const wb = await workbench()
     await startBuildTurn(String(wb._id))
-    await vi.waitFor(() => expect(tickets).toEqual([0]))
+    await vi.waitFor(() => expect(calls).toEqual([['gera', 0]]))
     model.docs[0]!.agenticFlow = 'auto_pr'
     finishBuild({ exitCode: 0, tail: '' })
     await vi.waitFor(() => expect(doc().stage).toBe('opening_pr'))
     // Início do build, prévia publicada e "Abrindo o PR".
-    await vi.waitFor(() => expect(tickets).toEqual([0, 1, 1]))
+    await vi.waitFor(() => expect(calls).toEqual([['gera', 0], ['confere', 1], ['gera', 1]]))
   })
 
   it('guia da entrega que falha não muda o resultado do build', async () => {
     vi.mocked(ensureDeliveryGuide).mockRejectedValue(new Error('OpenCode fora do ar'))
+    vi.mocked(checkDeliveryGuide).mockRejectedValue(new Error('OpenCode fora do ar'))
     const wb = await workbench()
     await startBuildTurn(String(wb._id))
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
@@ -395,6 +403,43 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect((mocks.runBuild.mock.calls[0]![0] as { jobId: string }).jobId).toBe('build-abc')
   })
 
+  it('job reservado antes da queda: a prévia fica com a versão provada pelo mesmo job, não com uma guardada antes', async () => {
+    mocks.probe.mockResolvedValue({ outcome: 'finished' })
+    vi.mocked(readBuiltVersion).mockResolvedValueOnce('v2')
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc', jobConfirmed: false }, previewFingerprint: 'v1' })
+    await reconnect(String(wb._id))
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('v2'))
+    expect(vi.mocked(readBuiltVersion).mock.calls[0]![1]).toEqual({ jobId: 'build-abc' })
+  })
+
+  it('app caiu com o build aprovado e a leitura pela metade: a retomada lê de novo, pelo mesmo job, sem refazer o build', async () => {
+    // O registro do job enquanto a leitura roda (ele sai logo depois dela).
+    let heldUntil = 0
+    vi.mocked(readBuiltVersion).mockImplementationOnce(async () => {
+      const [held] = await AgenticBuildJob.find({ _id: 'build-abc' }).lean()
+      heldUntil = held?.nextAttemptAt.getTime() ?? 0
+      return 'v1'
+    })
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewVersionFor: 'build-abc', previewFingerprint: null, previewBuild: { method: 'local', port: 4015, docker: null, passed: true } })
+    await reconnect(String(wb._id))
+    await vi.waitFor(() => expect(doc()).toMatchObject({ stage: 'preview', previewFingerprint: 'v1' }))
+    expect(vi.mocked(readBuiltVersion).mock.calls[0]![1]).toEqual({ jobId: 'build-abc' })
+    expect(mocks.runBuild).not.toHaveBeenCalled()
+    // Folga nova: a rotina de limpeza não tira o job do host no meio desta leitura.
+    expect(heldUntil).toBeGreaterThan(Date.now() + 30_000)
+    // O job só sai do host depois da leitura, que depende dele.
+    await vi.waitFor(() => expect(releasePreviewBuild).toHaveBeenCalledWith('build-abc'))
+    expect(vi.mocked(readBuiltVersion).mock.invocationCallOrder[0]!).toBeLessThan(vi.mocked(releasePreviewBuild).mock.invocationCallOrder.at(-1)!)
+  })
+
+  it('retomada sem prova da versão: a prévia fica sem versão', async () => {
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc' }, previewFingerprint: 'v1' })
+    await reconnect(String(wb._id))
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    expect(doc().previewFingerprint).toBeNull()
+  })
+
   it('com o backup ligado, um turno curto do agente só faz o dump e o servidor confere antes do build', async () => {
     mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: defaultCentralConfig('/home/u/app') })
     const wb = await workbench()
@@ -422,7 +467,27 @@ describe('workflow — prévia no GitHub Action rodada pelo app', () => {
     return wb
   }
 
+  it('publicação sem commit legível: a prévia sobe sem versão, sem ler o worktree no lugar', async () => {
+    await startRemote()
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    expect(vi.mocked(readBuiltVersion).mock.calls.map((call) => call[1])).toEqual([{ sha: null }])
+    expect(doc().previewFingerprint).toBeNull()
+  })
+
+  it('leitura do commit publicado que não responde: a mesa chega à prévia sem esperar, e a versão entra depois', async () => {
+    let resolve!: (value: string) => void
+    mocks.assertRemote.mockResolvedValueOnce('abc')
+    vi.mocked(readBuiltVersion).mockReturnValueOnce(new Promise((done) => (resolve = done)))
+    await startRemote()
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    expect(doc().previewFingerprint).toBeNull()
+    resolve('remota')
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('remota'))
+  })
+
   it('o agente commita, o app roda o script da tentativa e confere a publicação', async () => {
+    mocks.assertRemote.mockResolvedValueOnce('abc')
+    vi.mocked(readBuiltVersion).mockResolvedValueOnce('remota')
     mocks.runBuild.mockImplementation(async (input: { onOutput: (chunk: string) => void }) => {
       input.onOutput('Prévia GitHub: https://github.com/org/app/actions/runs/42\n')
       return { exitCode: 0, tail: '' }
@@ -438,6 +503,9 @@ describe('workflow — prévia no GitHub Action rodada pelo app', () => {
     expect(input.timeoutMs).toBeGreaterThanOrEqual(25 * 60_000)
     expect(appended()).toContain('actions/runs/42')
     expect(mocks.assertRemote).toHaveBeenCalledTimes(1)
+    // A versão da prévia remota é a do commit que o script confirmou ter publicado, e não a do worktree.
+    expect(vi.mocked(readBuiltVersion).mock.calls.map((call) => call[1])).toEqual([{ sha: 'abc' }])
+    await vi.waitFor(() => expect(doc().previewFingerprint).toBe('remota'))
     expect(mocks.invalidateRemote).not.toHaveBeenCalled()
     // A tentativa remota leva a faixa efetiva (central nova herda a padrão global, 5002–5998).
     expect(mocks.reserveRemote.mock.calls[0]?.[5]).toEqual({ min: 5002, max: 5998 })
