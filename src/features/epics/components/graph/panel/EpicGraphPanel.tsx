@@ -14,6 +14,7 @@ import type { GraphEdgeDto, GraphNodeDto } from "../../../graph/types"
 import type { EpicSummaryDto } from "../../../types"
 import { TaskExecutionNotice } from "../../execution/TaskExecutionNotice"
 import { EpicMetricsTab } from "../../metrics/EpicMetricsTab"
+import { UNFINISHED_CREATION } from "../DeliveryNode"
 import { StateLabel } from "../NodeShell"
 import { DependenciesTab } from "./DependenciesTab"
 import { DevelopmentTab } from "./DevelopmentTab"
@@ -33,6 +34,8 @@ export interface EpicGraphPanelProps {
     readOnly: boolean
     /** Situação da entrega na execução do épico. */
     execution: EpicTaskExecutionDto | null
+    /** Proposta aprovada cuja criação ainda não terminou: acompanha e retoma a mesma operação. */
+    onResumeCreation: (() => void) | null
     /** O que espera o dono neste nó. */
     attention: AttentionItem | null
     onTab: (tab: EpicPanelTab) => void
@@ -52,7 +55,7 @@ const tabsOf = (node: GraphNodeDto, readOnly: boolean) => NODE_KINDS[node.kind].
 /** Por que as propostas não podem virar tarefa agora. Editar e descartar continuam valendo. */
 export const approvalBlock = (epic: Pick<EpicSummaryDto, "status">) => (epic.status === "active" ? null : "Retome o desenvolvimento do épico para aprovar propostas")
 
-function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, execution, attention, onTab, onAction, onMenu, onNavigate, onRemoveEdge, onAnalyze }: Omit<EpicGraphPanelProps, "onClose" | "mobile">) {
+function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, execution, onResumeCreation, attention, onTab, onAction, onMenu, onNavigate, onRemoveEdge, onAnalyze }: Omit<EpicGraphPanelProps, "onClose" | "mobile">) {
     const state = nodeStateOf(node)
     const primary = actions.find((action) => action.group === "primary")
     const tabs = tabsOf(node, readOnly)
@@ -69,6 +72,14 @@ function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, 
                     {node.projectName && <span className="truncate text-xs text-muted-foreground">{node.projectName}</span>}
                 </div>
                 {state.warning && <p className="text-xs text-warning">{state.warning}</p>}
+                {onResumeCreation && (
+                    <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
+                        <p>{UNFINISHED_CREATION}. Acompanhe ou tente de novo: nada é criado em dobro.</p>
+                        <Button type="button" size="sm" variant="outline" className="h-9 w-full" onClick={onResumeCreation}>
+                            Acompanhar a criação
+                        </Button>
+                    </div>
+                )}
                 {execution && !readOnly && <TaskExecutionNotice epicId={epic.id} label={node.label} task={execution} />}
                 {attention?.kind === "divergence" && attention.action.href && (
                     <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">

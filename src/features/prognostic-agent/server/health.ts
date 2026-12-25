@@ -6,7 +6,7 @@ import { currentHealth } from "../logic/health"
 import { worstSeverity } from "../logic/task-draft"
 import type { DeliveryHealthDto, EpicHealthDto, FindingDto } from "../types"
 import { listFacts } from "./fact-store"
-import { createdTasks, factsOf, toProposal } from "./proposals"
+import { createdTasks, evidenceOf, toProposal } from "./proposals"
 import { loadEpicRef, loadEpicScope } from "./scope"
 
 const iso = (date: Date) => new Date(date).toISOString()
@@ -50,7 +50,8 @@ export async function getEpicHealth(epicId: string, now = Date.now()): Promise<E
 }
 
 const HISTORY_LIMIT = 20
-type HistoryRow = Pick<IPrognosticRun, "_id" | "status" | "message" | "window" | "health" | "checks" | "report" | "createdAt" | "finishedAt">
+type HistoryRow = Pick<IPrognosticRun, "_id" | "status" | "message" | "window" | "health" | "checks" | "createdAt" | "finishedAt">
+type SourceRow = Pick<IPrognosticRun, "_id" | "window" | "report" | "createdAt" | "finishedAt">
 
 /**
  * Aba Saúde (OPE-278). Com o id da tarefa principal vem o que as análises atribuíram só ao épico: um achado sem vínculo comprovado
@@ -61,19 +62,23 @@ export async function getDeliveryHealth(epicId: string, taskId: string, now = Da
     const target = root ? null : taskId
     const all = await getEpicHealth(epicId, now)
     const health = all.find((item) => item.taskId === taskId) ?? null
-    const [rows, saved] = await Promise.all([
-        PrognosticRun.find({ epicId, status: { $nin: [...ACTIVE_STATUSES] }, ...(root ? {} : { "scope.deliveries.taskId": taskId }) })
-            .select({ status: 1, message: 1, window: 1, health: 1, checks: 1, report: 1, createdAt: 1, finishedAt: 1 })
+    const examined = root ? { epicId } : { epicId, "scope.deliveries.taskId": taskId }
+    const [source, rows, saved] = await Promise.all([
+        // Os achados são os do resultado em vigor, mesmo fora do histórico mostrado; sem ele, os da análise concluída mais recente.
+        PrognosticRun.findOne(health?.result ? { _id: health.result.runId, epicId } : { ...examined, status: "completed" })
+            .sort({ createdAt: -1 })
+            .select({ window: 1, report: 1, createdAt: 1, finishedAt: 1 })
+            .lean<SourceRow | null>(),
+        PrognosticRun.find({ ...examined, status: { $nin: [...ACTIVE_STATUSES] } })
+            .select({ status: 1, message: 1, window: 1, health: 1, checks: 1, createdAt: 1, finishedAt: 1 })
             .sort({ createdAt: -1 })
             .limit(HISTORY_LIMIT)
             .lean<HistoryRow[]>(),
         PrognosticProposal.find({ epicId, taskId: target }).sort({ createdAt: -1 }).lean<IPrognosticProposal[]>(),
     ])
-    // Os achados são os do resultado em vigor; sem ele, os da análise concluída mais recente.
-    const source = rows.find((run) => String(run._id) === health?.result?.runId) ?? rows.find(({ status }) => status === "completed") ?? null
     const facts = source ? await listFacts(String(source._id)) : []
     const byId = new Map(facts.map((fact) => [fact.id, fact]))
-    const findings = (source?.report?.findings ?? []).filter((finding) => finding.taskId === target).map((finding) => ({ finding, facts: factsOf(finding.facts, byId) }))
+    const findings = (source?.report?.findings ?? []).filter((finding) => finding.taskId === target).map((finding) => ({ finding, facts: evidenceOf(finding, byId) }))
     const indicators = facts.filter((fact) => fact.taskId === target)
     const shown = [...new Map([...indicators, ...findings.flatMap((item) => item.facts)].map((fact) => [fact.id, fact])).values()]
     const tasks = await createdTasks(saved)

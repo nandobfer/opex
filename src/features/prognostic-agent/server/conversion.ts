@@ -29,6 +29,13 @@ async function operationOf(key: string, epicId: string): Promise<EpicOperationDt
     return getOperation(key)
 }
 
+/** Na coluna da fila a tarefa nasceria como candidata a mesa. Conferida no pedido e de novo antes de cada criação: a fila pode mudar no meio. */
+export async function assertNotQueueColumn(columnKey: string | null, projectIds: readonly string[]): Promise<void> {
+    if (!columnKey) return
+    const centrals = await centralsByProject(projectIds)
+    if (projectIds.some((projectId) => centrals.get(projectId)?.queueColumn === columnKey)) throw new DomainError(409, "A coluna deste épico é a fila da central. Escolha outra coluna para o épico ou para a fila antes de criar a tarefa", "EPIC_COLUMN_IS_QUEUE")
+}
+
 export async function approveProposals(epicId: string, { key, items }: ApproveProposalsData, user: LocalUser): Promise<EpicOperationDto> {
     await dbConnect()
     if (await operationOf(key, epicId)) return resumeOperation(key)
@@ -61,9 +68,7 @@ export async function approveProposals(epicId: string, { key, items }: ApprovePr
     if (chosen.some(({ dependencies }) => dependencies.some((id) => !known.has(id)))) throw new DomainError(400, "Uma das dependências não é mais deste épico", "DEPENDENCY_INVALID")
 
     const plans = await Promise.all(chosen.map(async ({ id, proposal, dependencies }) => ({ id, proposal, dependencies, plan: await planTask(proposal, tasks, dependencies) })))
-    const centrals = await centralsByProject(plans.map(({ plan }) => plan.projectId))
-    // Na coluna da fila a tarefa abriria mesa sozinha.
-    if (plans.some(({ plan }) => centrals.get(plan.projectId)?.queueColumn === epic.columnKey)) throw new DomainError(409, "A coluna deste épico é a fila da central: a tarefa começaria sozinha. Escolha outra coluna para o épico ou para a fila antes de aprovar", "EPIC_COLUMN_IS_QUEUE")
+    await assertNotQueueColumn(epic.columnKey, plans.map(({ plan }) => plan.projectId))
 
     return startOperation(
         {

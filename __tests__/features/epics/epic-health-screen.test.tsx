@@ -58,7 +58,7 @@ function graphWith({ status = 'active', evolution = true } = {}): EpicGraphDto {
     edges: projectEdges(nodes[0]!.key, nodes, [sampleLink(A, B)]),
     evolution: evolution
       ? {
-          analyses: [{ key: ANALYSIS, id: 'r1', status: 'completed', stage: 'validating', message: null, engine: 'opex', modelLabel: 'Modelo', window: WINDOW, whole: false, taskIds: ['a'], findings: 1, proposals: 1, createdAt: WINDOW.to, finishedAt: WINDOW.to }],
+          analyses: [{ key: ANALYSIS, id: 'r1', status: 'completed', stage: 'validating', message: null, engine: 'opex', modelLabel: 'Modelo', window: WINDOW, whole: false, taskIds: ['a'], uncheckedIds: [], findings: 1, proposals: 1, createdAt: WINDOW.to, finishedAt: WINDOW.to }],
           proposals: [{ key: PROPOSAL, id: 'p1', analysisKey: ANALYSIS, status: 'open', title: 'Corrigir a falha', type: 'fix', severity: 'high', code: 'A', operationKey: null, createdTaskId: null, edited: false }],
           origins: [],
         }
@@ -171,6 +171,42 @@ describe('análise e proposta no grafo', () => {
     fireEvent.click(create)
     expect(mocks.post).toHaveBeenCalledTimes(1)
     expect(mocks.post).toHaveBeenCalledWith(`/prognostic-agent/epics/${graph.epic.id}/proposals/approve`, { key: expect.any(String), items: [{ id: 'p1', version: 'v1', dependencies: ['b'] }] })
+  })
+
+  it('o painel da análise traz a variante e o consumo, sem inventar custo', async () => {
+    const usual = mocks.get.getMockImplementation()!
+    const cost = { tableUsd: 0.42, effectiveUsd: null, estimatedUsd: null, note: null }
+    mocks.get.mockImplementation((url: string, config?: object) => (url.endsWith('/runs/r1') ? success({ id: 'r1', status: 'completed', config: { variant: 'high' }, usage: { totalTokens: 12345, steps: 7 }, cost, report: { summary: 'Os erros subiram.' } }) : usual(url, config)))
+    mount(graphWith())
+    fireEvent.click(card(ANALYSIS))
+    const panel = within(screen.getByRole('complementary'))
+    expect(await panel.findByText('12.345 tokens em 7 passos')).toBeTruthy()
+    expect(panel.getByText('Opex · Modelo · high')).toBeTruthy()
+    expect(panel.getByText(/^Custo:/).textContent).toMatch(/desconhecido/i)
+    expect(panel.getByText(/^Preço de tabela:/).textContent).toContain('0,42')
+  })
+
+  it('em andamento, separa o que foi conferido do que só foi escolhido, e liga só o conferido', async () => {
+    const graph = graphWith()
+    Object.assign(graph.evolution!.analyses[0]!, { status: 'collecting', stage: 'collecting', taskIds: ['a'], uncheckedIds: ['b'], findings: null, proposals: null })
+    mount(graph)
+    expect(within(screen.getByTestId(`rf-node-${ANALYSIS}`)).getByText(/1 de 2 entregas conferidas/)).toBeTruthy()
+    const edges = (mocks.flow as { edges: { source: string; target: string }[] }).edges
+    expect(edges.filter(({ target }) => target === ANALYSIS).map(({ source }) => source)).toEqual([A])
+    fireEvent.click(card(ANALYSIS))
+    const panel = within(screen.getByRole('complementary'))
+    expect(panel.getByText('Entregas escolhidas, ainda não conferidas')).toBeTruthy()
+  })
+
+  it('tarefa criada pela metade: o painel dela, no grafo reaberto, retoma a mesma operação', async () => {
+    const graph = graphWith()
+    graph.evolution!.origins = [{ taskId: 'b', analysisKey: ANALYSIS, proposalId: 'p2', findings: 1, operationKey: 'op-parada' }]
+    mount(graph)
+    fireEvent.click(card(B))
+    fireEvent.click(within(screen.getByRole('complementary')).getByRole('button', { name: 'Acompanhar a criação' }))
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    await waitFor(() => expect(asked('/operations/op-parada').length).toBeGreaterThan(0))
+    expect(mocks.post).not.toHaveBeenCalled()
   })
 
   it('com o épico concluído a proposta continua visível, mas não pode ser aprovada', async () => {

@@ -31,6 +31,8 @@ vi.mock("@/features/epics/hooks/useEpicGraph", () => ({ useEpicGallery: () => ({
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi", () => ({ useAiProviderStatuses: () => ({ providers: [] }) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard", () => ({ ProviderModelCard: ({ idPrefix }: { idPrefix: string }) => <div data-testid={idPrefix} /> }))
 
+import { OBSERVABILITY_UPDATED_EVENT } from "@/features/observability/constants"
+import { useDeliveryHealth, usePrognosticRealtime } from "@/features/prognostic-agent/hooks/usePrognostic"
 import { PROGNOSTIC_RUN_EVENT, PROGNOSTIC_SETTINGS_EVENT } from "@/features/prognostic-agent/constants"
 import { NewRunDialog } from "@/features/prognostic-agent/components/new-run/NewRunDialog"
 import { RunPage } from "@/features/prognostic-agent/components/run/RunPage"
@@ -159,6 +161,28 @@ describe("nova análise", () => {
         expect(started()[0]![1]).toEqual({ key: expect.any(String), epicId: EPIC, taskIds: [], period: expect.any(String) })
     })
 
+    it("a escolha avulsa vai só nesta análise e a seguinte volta à configuração herdada", async () => {
+        const onStarted = vi.fn()
+        const start = async (custom: boolean) => {
+            mount(<NewRunDialog open epicId={EPIC} taskIds={[T1]} onStarted={onStarted} onClose={vi.fn()} />)
+            await screen.findByRole("checkbox", { name: /OPE-1/ })
+            next(3)
+            await screen.findByText("Chave da API: Gemini")
+            const toggle = screen.getByRole("switch", { name: /Configurar só esta análise/ })
+            expect(toggle.getAttribute("aria-checked")).toBe("false")
+            if (custom) fireEvent.click(toggle)
+            await waitFor(() => expect(refused(button(/Iniciar análise/))).toBe(false))
+            fireEvent.click(button(/Iniciar análise/))
+            await waitFor(() => expect(onStarted).toHaveBeenCalledWith(RUN))
+            onStarted.mockClear()
+            cleanup()
+        }
+        await start(true)
+        await start(false)
+        expect(started().map(([, body]) => (body as { settings?: unknown }).settings)).toEqual([expect.objectContaining({ engine: settings().engine }), undefined])
+        expect(mocks.replace).not.toHaveBeenCalled()
+    })
+
     it("motor bloqueado mostra o motivo e não inicia", async () => {
         routes.post["/check"] = engine({ ok: false, reason: 'A cota "5h" acabou.' })
         await open()
@@ -176,6 +200,25 @@ describe("nova análise", () => {
         next(3)
         await screen.findByText("Chave da API: Gemini")
         expect(refused(button(/Iniciar análise/))).toBe(true)
+    })
+})
+
+describe("tempo real", () => {
+    it("uma versão publicada relê a saúde aberta; as horas medidas não", async () => {
+        const Probe = () => {
+            usePrognosticRealtime()
+            useDeliveryHealth(EPIC, T1)
+            return null
+        }
+        const path = `/prognostic-agent/epics/${EPIC}/health/${T1}`
+        const reads = () => mocks.get.mock.calls.filter(([url]) => url === path).length
+        mount(<Probe />)
+        await waitFor(() => expect(reads()).toBe(1))
+        act(() => mocks.handlers.get(OBSERVABILITY_UPDATED_EVENT)?.({ project: "opex", part: "hours" }))
+        await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))))
+        expect(reads()).toBe(1)
+        act(() => mocks.handlers.get(OBSERVABILITY_UPDATED_EVENT)?.({ project: "opex", part: "releases" }))
+        await waitFor(() => expect(reads()).toBe(2))
     })
 })
 

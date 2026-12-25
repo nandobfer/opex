@@ -115,7 +115,8 @@ continua valendo, mas só pode ser aprovada depois que o dono completar o texto.
   3. marca a proposta como aprovada, com a tarefa e a origem congelada (análise, achados e versões).
   Dois cliques ou duas abas acompanham a mesma operação. O índice único de `createdTaskId` impede duas propostas com a mesma tarefa.
 - **Nada começa sozinho**: a tarefa nasce retida e espera a liberação do dono (ver `epics.md`, "Tarefa aprovada numa análise"). A
-  aprovação é recusada se a coluna do épico for a fila da central.
+  aprovação é recusada se a coluna do épico for a fila da central. A coluna é conferida de novo antes de criar cada tarefa, porque a
+  fila pode mudar até a retomada.
 - **Dependências** sugeridas aparecem desmarcadas; só as que o dono marcar são gravadas. A origem não é dependência.
 - **Épico concluído ou arquivado**: dá para ler, editar e descartar. Aprovar exige "Retomar desenvolvimento" antes.
 
@@ -141,7 +142,8 @@ dados", com o último resultado e a data à vista. Só a estabilidade vence: um 
 contrário. A conta é feita na leitura, sem rotina.
 
 A saúde aparece no modo Saúde do grafo (`epics.md`), na aba Saúde da entrega (achados, indicadores, o que faltou e histórico) e na
-página da tarefa, só no app do dono.
+página da tarefa, só no app do dono. Os achados da aba são sempre os da análise do resultado em vigor, mesmo fora das 20 últimas do
+histórico, com a medição de cada evidência, inclusive a contrária.
 
 ## Motores
 
@@ -246,7 +248,8 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 
 Tempo real em `private-app`: `prognostic-run-updated` (`{ id, epicId, status, stage }`), `prognostic-health-updated`
 (`{ epicId }`), `prognostic-proposals-updated` (`{ epicId }`, a cada decisão e passo da criação) e `prognostic-settings-updated`
-(`{ epicId }`, `null` para o padrão do agente).
+(`{ epicId }`, `null` para o padrão do agente). A saúde aberta também é relida em `observability-updated` com `part` `releases` ou
+`project`: uma publicação nova muda a situação sem nenhuma análise.
 
 Auditoria: `PrognosticoAnalise` (iniciar e encerrar), `PrognosticoProposta` (editar, descartar, reabrir e aprovar) e
 `PrognosticoConfiguracao`.

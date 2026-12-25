@@ -7,6 +7,7 @@ import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import type { ApiResponse } from "@/lib/types/api"
+import { OBSERVABILITY_UPDATED_EVENT, type ObservabilityPart } from "@/features/observability/constants"
 import { isActiveStatus, PROGNOSTIC_HEALTH_EVENT, PROGNOSTIC_PROPOSALS_EVENT, PROGNOSTIC_QUERY_KEY, PROGNOSTIC_RUN_EVENT, PROGNOSTIC_SETTINGS_EVENT } from "../constants"
 import type { RunListParams } from "../filters"
 import type { PreviewRunInput, PrognosticSettings, StartRunInput } from "../schemas"
@@ -152,15 +153,21 @@ export function usePrognosticRealtime(): void {
         const onSettings = () => {
             for (const part of ["settings", "epic-settings", "preview", "check"]) refresh(part)
         }
+        // Uma publicação nova ou outro projeto muda a situação das entregas sem nenhuma análise.
+        const onObservability = (event: { part?: ObservabilityPart } | undefined) => {
+            if (event?.part === "releases" || event?.part === "project") for (const part of ["health", "delivery-health"]) refresh(part)
+        }
         channel.bind(PROGNOSTIC_RUN_EVENT, onRun)
         channel.bind(PROGNOSTIC_HEALTH_EVENT, onHealth)
         channel.bind(PROGNOSTIC_PROPOSALS_EVENT, onProposals)
         channel.bind(PROGNOSTIC_SETTINGS_EVENT, onSettings)
+        channel.bind(OBSERVABILITY_UPDATED_EVENT, onObservability)
         return () => {
             channel.unbind(PROGNOSTIC_RUN_EVENT, onRun)
             channel.unbind(PROGNOSTIC_HEALTH_EVENT, onHealth)
             channel.unbind(PROGNOSTIC_PROPOSALS_EVENT, onProposals)
             channel.unbind(PROGNOSTIC_SETTINGS_EVENT, onSettings)
+            channel.unbind(OBSERVABILITY_UPDATED_EVENT, onObservability)
             releaseChannel(name)
         }
     }, [queryClient])

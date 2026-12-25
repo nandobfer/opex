@@ -6,9 +6,9 @@ import { worstSeverity } from "../logic/task-draft"
 
 /** Análises e propostas que o grafo do épico mostra (OPE-278). */
 
-type Row = Pick<IPrognosticRun, "_id" | "status" | "stage" | "message" | "config" | "window" | "scope" | "report" | "proposals" | "createdAt" | "finishedAt">
+type Row = Pick<IPrognosticRun, "_id" | "status" | "stage" | "message" | "config" | "window" | "scope" | "checks" | "report" | "proposals" | "createdAt" | "finishedAt">
 
-const FIELDS = { status: 1, stage: 1, message: 1, "config.settings.engine": 1, "config.modelLabel": 1, window: 1, "scope.whole": 1, "scope.deliveries.taskId": 1, "report.findings.id": 1, "report.findings.severity": 1, "proposals.fingerprint": 1, createdAt: 1, finishedAt: 1 } as const
+const FIELDS = { status: 1, stage: 1, message: 1, "config.settings.engine": 1, "config.modelLabel": 1, window: 1, "scope.whole": 1, "scope.deliveries.taskId": 1, "checks.taskId": 1, "report.findings.id": 1, "report.findings.severity": 1, "proposals.fingerprint": 1, createdAt: 1, finishedAt: 1 } as const
 
 const iso = (date: Date) => new Date(date).toISOString()
 export const analysisKey = (runId: string) => `analysis:${runId}`
@@ -16,6 +16,8 @@ export const analysisKey = (runId: string) => `analysis:${runId}`
 function toAnalysis(run: Row, children: ReadonlySet<string>): GraphAnalysisDto {
     const id = String(run._id)
     const finished = run.status === "completed"
+    const checked = new Set((run.checks ?? []).map(({ taskId }) => taskId))
+    const chosen = run.scope.deliveries.map(({ taskId }) => taskId).filter((taskId) => children.has(taskId))
     return {
         key: analysisKey(id),
         id,
@@ -26,7 +28,8 @@ function toAnalysis(run: Row, children: ReadonlySet<string>): GraphAnalysisDto {
         modelLabel: run.config.modelLabel,
         window: { from: iso(run.window.from), to: iso(run.window.to) },
         whole: run.scope.whole,
-        taskIds: run.scope.deliveries.map(({ taskId }) => taskId).filter((taskId) => children.has(taskId)),
+        taskIds: chosen.filter((taskId) => checked.has(taskId)),
+        uncheckedIds: chosen.filter((taskId) => !checked.has(taskId)),
         findings: finished ? (run.report?.findings.length ?? 0) : null,
         proposals: finished ? run.proposals.length : null,
         createdAt: iso(run.createdAt),
@@ -59,6 +62,6 @@ export async function loadEvolution(epicId: string, childIds: readonly string[])
             const id = String(proposal._id)
             return [{ key: `proposal:${id}`, id, analysisKey: analysisKey(String(run._id)), status: proposal.status, title, type, severity: cited.length ? worstSeverity(cited) : null, code: proposal.code, operationKey: proposal.operationKey ?? null, createdTaskId: proposal.createdTaskId ?? null, edited: Boolean(proposal.edit) }]
         }),
-        origins: originated.flatMap((proposal) => (byId.has(runOf(proposal)) ? [{ taskId: proposal.createdTaskId!, analysisKey: analysisKey(runOf(proposal)), proposalId: String(proposal._id), findings: proposal.origin?.findings.length ?? 0 }] : [])),
+        origins: originated.flatMap((proposal) => (byId.has(runOf(proposal)) ? [{ taskId: proposal.createdTaskId!, analysisKey: analysisKey(runOf(proposal)), proposalId: String(proposal._id), findings: proposal.origin?.findings.length ?? 0, operationKey: proposal.status === "converting" ? (proposal.operationKey ?? null) : null }] : [])),
     }
 }

@@ -11,6 +11,7 @@ const LABELS: Record<NonNullable<QueueItemDto["hold"]>["reason"], string> = {
     attempts: "Mesa não abriu",
     finished: "Já terminada",
     old_cycle: "Ciclo anterior",
+    awaiting_release: "Aguarda liberação",
 }
 
 /** Tarefa que o épico pôs na fila e está segurando: sem posição, porque não disputa vaga (OPE-274). */

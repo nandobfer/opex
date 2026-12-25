@@ -13,7 +13,7 @@ import { wavesOf } from '@/features/epics/graph/waves'
 
 const base = sampleGraph(3)
 const root = base.nodes[0]!
-const analysis = (id: string, change: Partial<GraphAnalysisDto> = {}): GraphAnalysisDto => ({ key: `analysis:${id}`, id, status: 'completed', stage: 'validating', message: null, engine: 'opex', modelLabel: 'Modelo', window: { from: '2026-12-17T00:00:00.000Z', to: '2026-12-24T00:00:00.000Z' }, whole: false, taskIds: ['a'], findings: 1, proposals: 1, createdAt: '2026-12-24T00:00:00.000Z', finishedAt: null, ...change })
+const analysis = (id: string, change: Partial<GraphAnalysisDto> = {}): GraphAnalysisDto => ({ key: `analysis:${id}`, id, status: 'completed', stage: 'validating', message: null, engine: 'opex', modelLabel: 'Modelo', window: { from: '2026-12-17T00:00:00.000Z', to: '2026-12-24T00:00:00.000Z' }, whole: false, taskIds: ['a'], uncheckedIds: [], findings: 1, proposals: 1, createdAt: '2026-12-24T00:00:00.000Z', finishedAt: null, ...change })
 const proposal = (id: string, analysisKey: string, change: Partial<GraphProposalDto> = {}): GraphProposalDto => ({ key: `proposal:${id}`, id, analysisKey, status: 'open', title: `Proposta ${id}`, type: 'fix', severity: 'high', code: 'A', operationKey: null, createdTaskId: null, edited: false, ...change })
 const evolution = (change: Partial<GraphEvolutionDto> = {}): GraphEvolutionDto => ({ analyses: [], proposals: [], origins: [], ...change })
 
@@ -30,7 +30,7 @@ const relations = (scene: ReturnType<typeof build>) => scene.edges.map(({ type, 
 describe('ligações', () => {
   it('entrega → análise → proposta, e a tarefa aprovada parte da análise no lugar da raiz', () => {
     const born = sampleNode('nova')
-    const scene = build([A, B, born], links, evolution({ analyses: [analysis('r1')], proposals: [proposal('p1', 'analysis:r1')], origins: [{ taskId: 'nova', analysisKey: 'analysis:r1', proposalId: 'p2', findings: 1 }] }))
+    const scene = build([A, B, born], links, evolution({ analyses: [analysis('r1')], proposals: [proposal('p1', 'analysis:r1')], origins: [{ taskId: 'nova', analysisKey: 'analysis:r1', proposalId: 'p2', findings: 1, operationKey: null }] }))
     expect(relations(scene)).toEqual(expect.arrayContaining([`analysis_scope ${A.key} analysis:r1`, 'analysis_proposal analysis:r1 proposal:p1', `analysis_origin analysis:r1 ${born.key}`]))
     expect(scene.edges.some(({ type, target }) => type === 'membership' && target === born.key)).toBe(false)
   })
@@ -66,7 +66,7 @@ describe('posições', () => {
     expect(proposed.layout.get('analysis:r1')!.x).toBeGreaterThan(right)
 
     const born = sampleNode('nova')
-    const approved = build([A, B, born], links, evolution({ analyses, proposals: [proposal('p2', 'analysis:r1')], origins: [{ taskId: 'nova', analysisKey: 'analysis:r1', proposalId: 'p1', findings: 1 }] }))
+    const approved = build([A, B, born], links, evolution({ analyses, proposals: [proposal('p2', 'analysis:r1')], origins: [{ taskId: 'nova', analysisKey: 'analysis:r1', proposalId: 'p1', findings: 1, operationKey: null }] }))
     expect(positions(approved, [...kept, 'proposal:p2'])).toEqual(positions(proposed, [...kept, 'proposal:p2']))
     // A tarefa ocupa o lugar exato da proposta.
     expect(approved.layout.get(born.key)).toMatchObject({ x: proposed.layout.get('proposal:p1')!.x, y: proposed.layout.get('proposal:p1')!.y })
@@ -74,7 +74,7 @@ describe('posições', () => {
 
   it('quem depende da tarefa originada vai para depois dela, e um ciclo gravado não trava', () => {
     const [born, next] = [sampleNode('nova'), sampleNode('depois')]
-    const origins = [{ taskId: 'nova', analysisKey: 'analysis:r1', proposalId: 'p1', findings: 1 }]
+    const origins = [{ taskId: 'nova', analysisKey: 'analysis:r1', proposalId: 'p1', findings: 1, operationKey: null }]
     const evo = evolution({ analyses: [analysis('r1')], origins })
     const places = (extra: DependencyLink[]) => evolutionPlaces([root, born, next], projectEdges(root.key, [root, born, next], [sampleLink(born.key, next.key), ...extra]), evo)
     expect(places([]).get(next.key)).toMatchObject({ group: 0, column: 2 })
@@ -82,7 +82,7 @@ describe('posições', () => {
   })
 
   it('em ondas os diagnósticos ficam numa coluna final, sem linhas, e nada se sobrepõe', () => {
-    const scene = build([A, B, sampleNode('nova')], links, evolution({ analyses: [analysis('r1'), analysis('r2')], proposals: [proposal('p1', 'analysis:r1')], origins: [{ taskId: 'nova', analysisKey: 'analysis:r2', proposalId: 'p2', findings: 1 }] }), { waves: true })
+    const scene = build([A, B, sampleNode('nova')], links, evolution({ analyses: [analysis('r1'), analysis('r2')], proposals: [proposal('p1', 'analysis:r1')], origins: [{ taskId: 'nova', analysisKey: 'analysis:r2', proposalId: 'p2', findings: 1, operationKey: null }] }), { waves: true })
     expect(scene.edges.some(({ type }) => type.startsWith('analysis_'))).toBe(false)
     const boxes = [...scene.layout.values()]
     for (const one of boxes) for (const other of boxes) if (one !== other) expect(one.x < other.x + other.width && other.x < one.x + one.width && one.y < other.y + other.height && other.y < one.y + one.height).toBe(false)

@@ -99,6 +99,7 @@ import { processIssue } from '@/features/github/server/sync'
 import { deleteTask, moveTask } from '@/features/tasks/server/service'
 import { proposalContentSchema } from '@/features/prognostic-agent/schemas'
 import { approveProposals } from '@/features/prognostic-agent/server/conversion'
+import { loadEvolution } from '@/features/prognostic-agent/server/evolution'
 import { discardProposal, editProposal, getProposal, reopenProposal } from '@/features/prognostic-agent/server/proposals'
 import { delivery, fact, finding, objectId, prognosticDb, proposalInput, report, resetPrognostic } from '../../helpers/prognostic'
 
@@ -1341,7 +1342,7 @@ describe('aprovação de propostas (OPE-278)', () => {
     resetPrognostic()
     const epicId = (await createEpic()).epicTaskId!
     const [examined, other] = (await getEpic(epicId)).children.map((child) => child.task)
-    await prognosticDb.runs.create({ _id: RUN, epicId, status: 'completed', appVersion: '1.0.0', window: { from: new Date('2026-12-17T03:00:00Z'), to: new Date('2026-12-24T03:00:00Z') }, scope: { whole: false, deliveries: [delivery({ taskId: examined!.id, code: examined!.code })] }, report: report([finding({ taskId: examined!.id })]) })
+    await prognosticDb.runs.create({ _id: RUN, epicId, status: 'completed', stage: 'validating', message: null, config: { settings: { engine: 'opex' }, modelLabel: 'Modelo' }, checks: [], proposals: [], createdAt: new Date('2026-12-24T03:00:00Z'), finishedAt: null, appVersion: '1.0.0', window: { from: new Date('2026-12-17T03:00:00Z'), to: new Date('2026-12-24T03:00:00Z') }, scope: { whole: false, deliveries: [delivery({ taskId: examined!.id, code: examined!.code })] }, report: report([finding({ taskId: examined!.id })]) })
     await prognosticDb.evidence.create({ ...fact(), layer: 'operation', runId: RUN, seq: 1, collectedAt: new Date() })
     await proposed(P1, { epicId, taskId: examined!.id, code: examined!.code })
     await proposed(P2, { epicId, taskId: examined!.id, code: examined!.code })
@@ -1389,6 +1390,37 @@ describe('aprovação de propostas (OPE-278)', () => {
     expect([P1, P2].map((id) => stored(id).status)).toEqual(['accepted', 'accepted'])
     expect(tasks()).toHaveLength(before + 2)
     expect(mocks.github.issues.size).toBe(issues + 2)
+  })
+
+  it('a coluna que vira fila entre a aprovação e a retomada não deixa a tarefa nascer como candidata a mesa', async () => {
+    const { epicId, before } = await setup()
+    mocks.github.failWhen((path) => path === `/repos/${REPO}/issues`)
+    await approve(epicId, 'op-aprovar-1', await choose(P1))
+    mocks.github.failWhen(null)
+    expect(stored(P1).status).toBe('converting')
+    expect(tasks()).toHaveLength(before)
+    const columnKey = (await getEpic(epicId)).columnKey
+    await mocks.models.central!.create({ projectId, archived: false, config: { enabled: true, columns: { inheritQueue: false, inheritMovement: true, queue: columnKey } } })
+    const stopped = await resumeOperation('op-aprovar-1', { wait: true })
+    expect(JSON.stringify(stopped)).toContain('é a fila da central')
+    expect(tasks()).toHaveLength(before)
+    mocks.models.central!.docs.length = 0
+    expect((await resumeOperation('op-aprovar-1', { wait: true })).status).toBe('done')
+    expect([stored(P1).status, stored(P1).releasedAt, tasks().length]).toEqual(['accepted', null, before + 1])
+  })
+
+  it('tarefa gravada e vínculo da issue perdido: o grafo reaberto ainda leva à mesma operação', async () => {
+    const { epicId, before } = await setup()
+    const lost = vi.spyOn(mocks.models.link!, 'create').mockRejectedValueOnce(new Error('banco fora do ar'))
+    await approve(epicId, 'op-aprovar-1', await choose(P1))
+    lost.mockRestore()
+    expect(stored(P1).status).toBe('converting')
+    expect(tasks()).toHaveLength(before + 1)
+    const origin = async () => (await loadEvolution(epicId, tasks().map((doc) => String(doc._id)))).origins
+    expect(await origin()).toMatchObject([{ taskId: stored(P1).createdTaskId, operationKey: 'op-aprovar-1' }])
+    expect((await resumeOperation('op-aprovar-1', { wait: true })).status).toBe('done')
+    expect(await origin()).toMatchObject([{ taskId: stored(P1).createdTaskId, operationKey: null }])
+    expect(tasks()).toHaveLength(before + 1)
   })
 
   it('texto alterado depois da conferência: nada é gravado, nem no envio nem na reserva', async () => {

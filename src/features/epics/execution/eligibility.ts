@@ -85,10 +85,10 @@ export function ineligibleReason(input: EligibilityInput): IneligibleReason | nu
     if (input.concluded || input.delivered) return "finished"
     if (input.hasWorkbench) return "workbench"
     if (input.lastDispatch === "failed") return "failed"
+    // Antes da fila e do bloqueio: a central também segura o card até o dono liberar.
+    if (input.awaitingRelease) return "awaiting_release"
     // Na fila de uma central que não abre mesa: o que falta é a central.
     if (input.inQueue) return input.centralProblem ?? "queued"
-    // Antes do bloqueio: quando ele acabar, a entrega ainda depende do dono.
-    if (input.awaitingRelease) return "awaiting_release"
     if (input.blocked) return "blocked"
     if (input.lastDispatch === "withdrawn") return "withdrawn"
     return input.centralProblem

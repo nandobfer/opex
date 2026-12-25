@@ -7,7 +7,7 @@ import type { EpicNodeKind, GraphAnalysisDto, GraphEdgeDto, GraphNodeDto, GraphO
 
 /** Nós e arestas entregues ao React Flow, reaproveitando o objeto anterior de tudo o que não mudou. */
 
-export type CardNode = Node<{ node: GraphNodeDto; rank: number; epic: EpicSummaryDto | null; critical: boolean; /** Nasceu de uma proposta. */ originated: boolean } & LinkCounts, EpicNodeKind>
+export type CardNode = Node<{ node: GraphNodeDto; rank: number; epic: EpicSummaryDto | null; critical: boolean; /** Nasceu de uma proposta. */ originated: boolean; /** A criação dela ainda não terminou. */ unfinished: boolean } & LinkCounts, EpicNodeKind>
 export type CollapsedNode = Node<{ count: number; rank: number }, "collapsed">
 export type AnalysisFlowNode = Node<{ analysis: GraphAnalysisDto; rank: number }, "analysis">
 export type ProposalFlowNode = Node<{ proposal: GraphProposalDto; rank: number }, "proposal">
@@ -72,7 +72,7 @@ export function buildFlowItems({ nodes, edges, collapsed, epic, layout, redundan
     }
 
     const flowNodes = nodes.flatMap((node): EpicFlowNode[] => {
-        const item = place<CardNode>(node.key, node.kind, { node, rank: layout.get(node.key)?.rank ?? 0, epic: node.kind === "epic" ? epic : null, critical: criticalStep.has(node.key), originated: origins?.has(node.key) ?? false, ...(links.get(node.key) ?? NO_LINKS) })
+        const item = place<CardNode>(node.key, node.kind, { node, rank: layout.get(node.key)?.rank ?? 0, epic: node.kind === "epic" ? epic : null, critical: criticalStep.has(node.key), originated: origins?.has(node.key) ?? false, unfinished: Boolean(origins?.get(node.key)?.operationKey), ...(links.get(node.key) ?? NO_LINKS) })
         return item ? [item] : []
     })
     const group = collapsed && place<CollapsedNode>(collapsed.key, "collapsed", { count: collapsed.count, rank: layout.get(collapsed.key)?.rank ?? 0 })

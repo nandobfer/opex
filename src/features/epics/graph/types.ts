@@ -127,8 +127,10 @@ export interface GraphAnalysisDto {
     window: { from: string; to: string }
     /** O épico inteiro foi examinado. */
     whole: boolean
-    /** Entregas examinadas que continuam no épico. */
+    /** Entregas que a coleta conferiu e continuam no épico. */
     taskIds: string[]
+    /** Escolhidas no disparo e ainda não conferidas, ou que a análise não chegou a conferir. */
+    uncheckedIds: string[]
     /** `null` = sem relatório. */
     findings: number | null
     proposals: number | null
@@ -161,6 +163,8 @@ export interface GraphOriginDto {
     analysisKey: string
     proposalId: string
     findings: number
+    /** A criação ainda não terminou (falta a issue, por exemplo): operação a acompanhar e retomar. */
+    operationKey: string | null
 }
 
 export interface GraphEvolutionDto {

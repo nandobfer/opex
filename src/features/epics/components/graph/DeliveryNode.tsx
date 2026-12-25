@@ -20,6 +20,9 @@ import { FarContent, MenuButton, NodeShell, only, StateLabel } from "./NodeShell
 
 const isPriority = (value: string | null): value is TaskPriority => TASK_PRIORITIES.includes(value as TaskPriority)
 
+/** A tarefa já existe, mas falta terminar a criação dela (a issue, por exemplo). */
+export const UNFINISHED_CREATION = "A criação desta tarefa ainda não terminou"
+
 const SYNC_WARNINGS = new Set(["error", "divergent"])
 
 function Flags({ node, warning, originated }: { node: GraphNodeDto; warning: string | null; originated: boolean }) {
@@ -73,17 +76,18 @@ export function DeliveryNodeView({ id, data }: NodeProps<CardNode>) {
     const { store, runAction, readOnly, reducedMotion, health } = useGraphUi()
     const level = useInteraction(store, (current) => current.get().level)
     const editing = useInteraction(store, (current) => current.get().editing)
-    const { node, rank, done, total, unlocks, critical, originated } = data
+    const { node, rank, done, total, unlocks, critical, originated, unfinished } = data
     const picking = useInteraction(store, (current) => current.get().picking !== null)
     const links = { done, total, unlocks }
-    const state = nodeStateOf(node)
+    const base = nodeStateOf(node)
+    const state = unfinished ? { ...base, warning: [UNFINISHED_CREATION, base.warning].filter(Boolean).join(". ") } : base
     const workbench = hasActiveWorkbench(node) ? node.workbench : null
     const action = primaryAction(node)
     const pr = node.workbench?.pr ?? node.pr
     if (health) {
         const item = health.byKey.get(id)
         return (
-            <NodeShell id={id} rank={rank} label={[`${node.label}: ${node.title}`, `Saúde: ${healthLabel(health, item)}`, item?.reason, originated && "Nasceu de uma análise"].filter(Boolean).join(". ")} className={healthBorder(item)} connectable={{ source: true, target: true }} critical={critical}>
+            <NodeShell id={id} rank={rank} label={[`${node.label}: ${node.title}`, `Saúde: ${healthLabel(health, item)}`, item?.reason, unfinished && UNFINISHED_CREATION, originated && "Nasceu de uma análise"].filter(Boolean).join(". ")} className={healthBorder(item)} connectable={{ source: true, target: true }} critical={critical}>
                 <HealthCard node={node} health={health} item={item} />
             </NodeShell>
         )

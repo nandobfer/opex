@@ -11,6 +11,7 @@ import { nodeStateOf } from "../../graph/delivery-state"
 import type { GraphLayout } from "../../graph/layout"
 import { NO_EVOLUTION, originsByTask, type DiagnosticNode } from "../../graph/evolution"
 import type { GraphEvolutionDto, GraphNodeDto } from "../../graph/types"
+import { UNFINISHED_CREATION } from "./DeliveryNode"
 import { DiagnosticRow } from "./DiagnosticRow"
 import { healthBorder, healthLabel, healthVisual } from "./HealthCard"
 import { PickMark, StateLabel, ToneLabel } from "./NodeShell"
@@ -45,7 +46,7 @@ export function evolutionRows({ analyses, proposals }: GraphEvolutionDto): Row[]
     ]
 }
 
-function NodeRow({ node, critical, originated, onSelect }: { node: GraphNodeDto; critical: boolean; originated: boolean; onSelect: (key: string) => void }) {
+function NodeRow({ node, critical, originated, unfinished, onSelect }: { node: GraphNodeDto; critical: boolean; originated: boolean; unfinished: boolean; onSelect: (key: string) => void }) {
     const { store, health, runAction, openMenu, readOnly } = useGraphUi()
     const selected = useInteraction(store, (current) => current.get().selected === node.key)
     const editing = useInteraction(store, (current) => current.get().editing)
@@ -94,6 +95,7 @@ function NodeRow({ node, critical, originated, onSelect }: { node: GraphNodeDto;
                 </div>
                 {healthy && item && <p className="text-xs text-muted-foreground">{item.reason}</p>}
                 {originated && <p className="text-xs text-info">Nasceu de uma análise</p>}
+                {unfinished && <p className="text-xs text-warning">{UNFINISHED_CREATION}</p>}
                 {state.warning && <p className="text-xs text-warning">{state.warning}</p>}
                 {node.blockers.length > 0 && !node.concluded && <p className="text-xs text-muted-foreground">Espera por {node.blockers.map((item) => item.label).join(", ")}</p>}
             </div>
@@ -116,7 +118,7 @@ export function EpicGraphList({ nodes, layout, waves = false, critical = null, e
                 estimateSize={116}
                 renderItem={(index) => {
                     const row = rows[index]!
-                    if (row.type === "node") return <NodeRow node={row.node} critical={critical?.includes(row.node.key) ?? false} originated={origins.has(row.node.key)} onSelect={onSelect} />
+                    if (row.type === "node") return <NodeRow node={row.node} critical={critical?.includes(row.node.key) ?? false} originated={origins.has(row.node.key)} unfinished={Boolean(origins.get(row.node.key)?.operationKey)} onSelect={onSelect} />
                     if (row.type === "diagnostic") return <DiagnosticRow item={row.item} onSelect={onSelect} />
                     return (
                         <h3 className="flex items-center gap-2 pb-2 pt-1 text-xs font-semibold text-muted-foreground">

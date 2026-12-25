@@ -3,7 +3,6 @@ import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { Epic, type IEpicExecution } from "@/lib/db/models/Epic"
 import { EpicDispatch } from "@/lib/db/models/EpicExecution"
-import { PrognosticProposal } from "@/lib/db/models/Prognostic"
 import { TASK_AGENTIC_FLOW_LABELS } from "@/features/tasks/constants"
 import { EPIC_AUDIT_ENTITY } from "../../constants"
 import { EPIC_EXECUTION_ERROR, EPIC_EXECUTION_MODE_LABELS, EPIC_FLOW_INHERIT_LABEL, type EpicCommandSource, type EpicExecutionChange } from "../../execution/constants"
@@ -13,7 +12,7 @@ import type { EpicExecutionDto } from "../../execution/types"
 import { loadActiveEpic, type EpicRoot } from "../children"
 import { publishEpicUpdated, wakeQueues } from "../events"
 import { withLinksLock } from "../lock"
-import { publishExecution } from "./dispatches"
+import { publishExecution, releaseTasks } from "./dispatches"
 import { createDispatch, reconcileEpicsLater } from "./reconcile"
 import { loadExecutionSnapshot } from "./snapshot"
 import { recordExecutionMetric } from "./telemetry"
@@ -37,9 +36,6 @@ async function announce(epicId: string, kind: EpicExecutionChange, execution: IE
     await publishExecution(epicId, kind)
     await publishEpicUpdated(epicId, "updated")
 }
-
-/** A tarefa aprovada numa análise passa a valer como qualquer outra entrega. */
-const releaseTasks = (taskIds: readonly string[]) => PrognosticProposal.updateMany({ createdTaskId: { $in: taskIds }, releasedAt: null }, { $set: { releasedAt: new Date() } })
 
 /** Troca o estado sob a trava; `next` recusa a transição inválida. */
 async function transition(epicId: string, next: (current: IEpicExecution, loaded: EpicRoot) => IEpicExecution | Promise<IEpicExecution>): Promise<EpicRoot & { before: IEpicExecution; after: IEpicExecution }> {
@@ -155,7 +151,8 @@ export async function changeTaskExecution(epicId: string, taskId: string, action
     })
     await audit(root as EpicRoot["root"], actorId, source, {}, action === "release" ? { liberadaParaOAutomatico: code } : action === "return" ? { devolvidaAAutomacao: code } : { novaTentativaDeAbrir: code })
     await announce(epicId, action === "release" ? "config" : "dispatched", execution)
-    if (action === "retry") wakeQueues([taskId])
+    // O card pode já estar na coluna da fila, segurado só pela retenção.
+    if (action !== "return") wakeQueues([taskId])
     reconcileEpicsLater([epicId])
     return getEpicExecution(epicId)
 }

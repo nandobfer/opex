@@ -3,6 +3,7 @@ import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agenti
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, type IEpic } from "@/lib/db/models/Epic"
 import { EpicDispatch, type IEpicDispatch } from "@/lib/db/models/EpicExecution"
+import { PrognosticProposal } from "@/lib/db/models/Prognostic"
 import { logger } from "@/lib/logger"
 import { publishAppEvent, publishAppEventStrict } from "@/lib/pusher/channels"
 import { NOT_OCCUPYING_STAGES } from "@/features/agentic/constants"
@@ -45,11 +46,28 @@ export async function runningInEpic(epicId: string): Promise<number> {
     return docs.filter(occupiesLimit).length
 }
 
-/** O que segura cada card posto na fila pelo épico. Passe as tarefas na ordem da fila. */
+/**
+ * Tarefas aprovadas numa análise que o dono ainda não liberou, por qualquer caminho até a fila (OPE-278). Fora de um épico a retenção
+ * não vale: não haveria onde liberá-la. Durante a criação vale sempre.
+ */
+async function retainedTasks(taskIds: readonly string[]): Promise<ReadonlySet<string>> {
+    const proposals = await PrognosticProposal.find({ createdTaskId: { $in: [...taskIds] }, releasedAt: null }).select({ createdTaskId: 1, status: 1 }).lean()
+    if (!proposals.length) return new Set()
+    const inEpic = await DevTask.find({ _id: { $in: proposals.map((proposal) => proposal.createdTaskId) }, epicId: { $ne: null } }).select({ _id: 1 }).lean()
+    const children = new Set(inEpic.map((task) => String(task._id)))
+    return new Set(proposals.flatMap(({ createdTaskId, status }) => (createdTaskId && (status === "converting" || children.has(createdTaskId)) ? [createdTaskId] : [])))
+}
+
+/** A tarefa aprovada numa análise passa a valer como qualquer outra entrega. */
+export const releaseTasks = (taskIds: readonly string[]) => PrognosticProposal.updateMany({ createdTaskId: { $in: taskIds }, releasedAt: null }, { $set: { releasedAt: new Date() } })
+
+/** O que segura cada card na fila: a retenção da tarefa aprovada ou o épico que o pôs lá. Passe as tarefas na ordem da fila. */
 export async function holdsFor(taskIds: readonly string[], now = new Date()): Promise<Map<string, HoldReason>> {
     const holds = new Map<string, HoldReason>()
     if (!taskIds.length) return holds
-    const dispatches = (await EpicDispatch.find({ taskId: { $in: [...taskIds] }, status: { $in: [...OPEN] } }).lean()) as LeanDispatch[]
+    const [open, retained] = await Promise.all([EpicDispatch.find({ taskId: { $in: [...taskIds] }, status: { $in: [...OPEN] } }).lean(), retainedTasks(taskIds)])
+    for (const taskId of retained) holds.set(taskId, "awaiting_release")
+    const dispatches = (open as LeanDispatch[]).filter(({ taskId }) => !retained.has(taskId))
     if (!dispatches.length) return holds
     const byTask = new Map(dispatches.map((dispatch) => [dispatch.taskId, dispatch]))
     const epicIds = [...new Set(dispatches.map((dispatch) => dispatch.epicId))]
@@ -95,6 +113,8 @@ export async function assertNotHeld(taskId: string): Promise<void> {
  */
 export async function settleOpened(taskId: string, workbenchId: string | null, origin: "manual" | "queue"): Promise<void> {
     try {
+        // Abrir a mesa à mão vale como liberação, mesmo que ela seja desfeita depois.
+        if (origin === "manual") await releaseTasks([taskId])
         const dispatch = (await EpicDispatch.findOneAndUpdate({ taskId, status: { $in: [...OPEN] } }, { $set: { status: "started", workbenchId, reason: origin === "queue" ? "opened" : "opened_by_owner", endedAt: new Date() } }).lean()) as LeanDispatch | null
         if (dispatch) announceOpened(dispatch, origin === "queue" ? "opened" : "opened_by_owner")
     } catch (error) {

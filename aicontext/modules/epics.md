@@ -194,7 +194,11 @@ do grafo (`evolution`). A análise e as propostas são do Agente Prognóstico (`
 - **O que aparece**: a análise em curso, a última encerrada e todas as que têm proposta à espera ou tarefa no épico. As demais
   ficam no histórico do agente.
 - **Ligações**: entrega → análise (ou a raiz, se nada dela está no épico), análise → proposta e análise → tarefa aprovada, no lugar da
-  linha da raiz. Nenhuma tem efeito na execução.
+  linha da raiz. Nenhuma tem efeito na execução. Só a entrega que a coleta já conferiu (`taskIds`) conta como examinada e ganha linha;
+  as escolhidas que faltam (`uncheckedIds`) aparecem à parte no painel da análise.
+- **Painel da análise**: motor, modelo, variante e o consumo do relatório, com custo efetivo, estimado ou "Desconhecido".
+- **Criação pela metade**: se a tarefa já existe e a operação parou depois (falta a issue, por exemplo), o cartão dela avisa e o painel
+  traz "Acompanhar a criação", que retoma a mesma operação.
 - **Lugar**: um bloco à direita das entregas, com as análises em ordem de tempo. Análise nova, proposta ou aprovação não move o que já
   estava na tela, e a tarefa aprovada ocupa o lugar exato da proposta. Em Ondas, análises e propostas ficam numa coluna final, sem linhas.
 - **Seleção**: entrega em `?tarefa=`, análise e proposta em `?no=analysis:<id>` ou `?no=proposal:<id>`. Aba Saúde: `aba=saude`.
@@ -300,6 +304,9 @@ o épico em execução. **Iniciar ou retomar o épico não a libera**, e o diál
 
 A retenção é gravada na proposta antes de a tarefa existir (`createdTaskId` com `releasedAt` vazio), então não há momento em que o
 automático a encontre livre.
+
+Ela vale também na **fila da central**, na escolha e na conferência final antes de abrir a mesa (`holdsFor`): o card que chega à coluna da
+fila por qualquer caminho fica lá com "Aguarda liberação". Fora de um épico a retenção não vale, porque não haveria onde liberar.
 
 ### Ciclos (`epics.cycles`)
 

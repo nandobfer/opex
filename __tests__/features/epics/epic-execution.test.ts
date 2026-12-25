@@ -557,6 +557,31 @@ describe('tarefa aprovada numa análise (OPE-278)', () => {
     expect(prognosticDb.proposals.docs.find((doc) => doc.createdTaskId === first)!.releasedAt).toBeInstanceOf(Date)
     await openBench(second, 'manual')
     expect(benchOf(second)).toBeDefined()
+    expect(prognosticDb.proposals.docs.find((doc) => doc.createdTaskId === second)!.releasedAt).toBeInstanceOf(Date)
+  })
+
+  it('na coluna da fila da central ela não abre mesa, nem na seleção nem na guarda final, até o dono liberar', async () => {
+    const held = await approved('APP-2')
+    // Sem encaminhamento do épico: a coluna virou a da fila depois da aprovação.
+    taskDoc(held).columnId = 'todo'
+    await notifyTasksColumnChanged([held])
+    await pumpAllCentralQueues()
+    await settle()
+    expect([benchOf(held), dispatchesOf(held).length]).toEqual([undefined, 0])
+    expect((await listCentralQueue(centralId)).find((item) => item.taskId === held)?.hold?.reason).toBe('awaiting_release')
+    await expect(openBench(held, 'queue')).rejects.toMatchObject({ status: 409 })
+    expect(await ineligible(held)).toBe('awaiting_release')
+    await changeTaskExecution(epicId, held, 'release', ACTOR)
+    await settle()
+    expect(benchOf(held)).toBeDefined()
+  })
+
+  it('fora de um épico a retenção não prende a tarefa já criada', async () => {
+    const loose = await approved('APP-2')
+    Object.assign(taskDoc(loose), { epicId: null, columnId: 'todo' })
+    await pumpAllCentralQueues()
+    await settle()
+    expect(benchOf(loose)).toBeDefined()
   })
 })
 

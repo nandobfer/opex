@@ -5,12 +5,14 @@ import Link from "next/link"
 import { ArrowRight } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { formatMoment } from "@/features/observability/format"
+import { formatMetricValue } from "@/components/metrics/format"
+import { formatCount, formatMoment } from "@/features/observability/format"
 import { useWithReturn } from "@/features/observability/hooks/useWithReturn"
 import { RunStatusBadge } from "@/features/prognostic-agent/components/badges"
 import { ENGINE_LABELS, isActiveStatus, prognosticRunPath, PROPOSAL_STATUS_LABELS } from "@/features/prognostic-agent/constants"
-import { formatWindow } from "@/features/prognostic-agent/format"
+import { formatRunCost, formatWindow } from "@/features/prognostic-agent/format"
 import { useRun } from "@/features/prognostic-agent/hooks/usePrognostic"
+import type { RunDetailDto } from "@/features/prognostic-agent/types"
 import type { GraphAnalysisDto, GraphEvolutionDto, GraphNodeDto } from "../../../graph/types"
 import { taskKey } from "../../../keys"
 import { analysisOutcome } from "../AnalysisNode"
@@ -48,6 +50,18 @@ function NodeLinks({ title, items, onNavigate }: { title: string; items: readonl
     )
 }
 
+/** O mesmo consumo do relatório: custo efetivo, estimado ou desconhecido, com o preço de tabela à parte. */
+function Consumption({ usage, cost }: Pick<RunDetailDto, "usage" | "cost">) {
+    return (
+        <>
+            <span className="block">{`${formatCount(usage.totalTokens)} tokens em ${formatCount(usage.steps)} ${usage.steps === 1 ? "passo" : "passos"}`}</span>
+            <span className="block">Custo: {formatRunCost(cost)}</span>
+            <span className="block text-xs text-muted-foreground">Preço de tabela: {cost.tableUsd === null ? "Desconhecido" : formatMetricValue(cost.tableUsd, "usd")}</span>
+            {cost.note && <span className="block text-xs text-muted-foreground">{cost.note}</span>}
+        </>
+    )
+}
+
 interface AnalysisPanelProps extends Pick<PanelFrameProps, "mobile" | "onClose"> {
     analysis: GraphAnalysisDto
     nodes: readonly GraphNodeDto[]
@@ -66,6 +80,9 @@ export function AnalysisPanel({ analysis, nodes, evolution, mobile, onNavigate, 
     let summary: ReactNode = analysis.message
     if (run.data?.report) summary = run.data.report.summary
     else if (run.isLoading && !active) summary = <Skeleton className="h-16 w-full" />
+    let consumption: ReactNode = "Não foi possível carregar"
+    if (run.data) consumption = <Consumption usage={run.data.usage} cost={run.data.cost} />
+    else if (run.isLoading) consumption = <Skeleton className="h-14 w-full" />
     return (
         <PanelFrame label="Análise" title={`Análise de ${period}`} mobile={mobile} onClose={onClose}>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-3 pt-1">
@@ -83,13 +100,15 @@ export function AnalysisPanel({ analysis, nodes, evolution, mobile, onNavigate, 
                 </div>
                 <dl className="space-y-3">
                     <PanelField label="Motor e modelo">
-                        {ENGINE_LABELS[analysis.engine]} · {analysis.modelLabel}
+                        {[ENGINE_LABELS[analysis.engine], analysis.modelLabel, run.data?.config.variant].filter(Boolean).join(" · ")}
                     </PanelField>
+                    <PanelField label="Consumo">{consumption}</PanelField>
                     <PanelField label={analysis.finishedAt ? "Terminou em" : "Começou em"}>{formatMoment(analysis.finishedAt ?? analysis.createdAt)}</PanelField>
                 </dl>
                 <NodeLinks title="Propostas" items={evolution.proposals.filter(({ analysisKey }) => analysisKey === analysis.key).map(({ key, code, title, status }) => ({ key, title, label: code ?? "Épico", detail: PROPOSAL_STATUS_LABELS[status] }))} onNavigate={onNavigate} />
                 <NodeLinks title="Tarefas criadas" items={tasks(evolution.origins.filter(({ analysisKey }) => analysisKey === analysis.key).map(({ taskId }) => taskId))} onNavigate={onNavigate} />
-                <NodeLinks title={analysis.whole ? "Entregas examinadas, o épico inteiro" : "Entregas examinadas"} items={tasks(analysis.taskIds)} onNavigate={onNavigate} />
+                <NodeLinks title={analysis.whole && !analysis.uncheckedIds.length ? "Entregas examinadas, o épico inteiro" : "Entregas examinadas"} items={tasks(analysis.taskIds)} onNavigate={onNavigate} />
+                <NodeLinks title={active ? "Entregas escolhidas, ainda não conferidas" : "Entregas escolhidas que não foram conferidas"} items={tasks(analysis.uncheckedIds)} onNavigate={onNavigate} />
             </div>
         </PanelFrame>
     )

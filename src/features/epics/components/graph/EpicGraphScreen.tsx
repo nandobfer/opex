@@ -282,6 +282,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
 
     const menuNode = menu && nodes.find((node) => node.key === menu.key)
     const NextPanel = isMobile ? NextDeliveriesDrawer : NextDeliveriesPanel
+    const creating = selected?.task && evolution.origins.find(({ taskId }) => taskId === selected.task?.id)
     const selectedExecution = (selected?.task && execution?.tasks.find((task) => task.taskId === selected.task?.id)) || null
     const empty = !nodes.some((node) => node.kind === "delivery")
 
@@ -386,6 +387,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                             editing={draft.editing && !readOnly}
                                             readOnly={readOnly}
                                             execution={selectedExecution}
+                                            onResumeCreation={!readOnly && creating?.operationKey ? () => analysis.approve({ ids: [creating.proposalId], operationKey: creating.operationKey }) : null}
                                             attention={readOnly ? null : (attention.items.find((item) => item.key === selected.key) ?? null)}
                                             onTab={setTab}
                                             onAction={runAction}

@@ -13,7 +13,13 @@ import { TONE_CLASSES } from "./tones"
 
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`
 
-export const analysisScope = ({ whole, taskIds }: GraphAnalysisDto) => (whole ? "Épico inteiro" : count(taskIds.length, "entrega", "entregas"))
+/** O que já foi conferido. Enquanto falta alguma, diz quantas das escolhidas a coleta alcançou. */
+export function analysisScope({ status, whole, taskIds, uncheckedIds }: Pick<GraphAnalysisDto, "status" | "whole" | "taskIds" | "uncheckedIds">): string {
+    const total = taskIds.length + uncheckedIds.length
+    if (!uncheckedIds.length) return whole ? "Épico inteiro" : count(total, "entrega", "entregas")
+    if (!taskIds.length) return isActiveStatus(status) ? `${count(total, "entrega", "entregas")} a conferir` : "nenhuma entrega conferida"
+    return `${taskIds.length} de ${count(total, "entrega conferida", "entregas conferidas")}`
+}
 export const analysisOutcome = ({ status, stage, findings, proposals }: GraphAnalysisDto) =>
     isActiveStatus(status) ? STAGE_LABELS[stage] : findings === null || proposals === null ? null : `${count(findings, "achado", "achados")} · ${count(proposals, "proposta", "propostas")}`
 

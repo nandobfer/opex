@@ -241,6 +241,7 @@ async function runChild(child: EpicChildInput, operation: OperationInput, epicId
     const blockers = blockersOf(child, operation, progress)
     if (child.kind === "new") {
         const input: CreateTaskInput = { title: child.title, description: child.description, projectId: child.projectId ?? root.projectId, columnId: child.columnId ?? epic.columnKey!, taskType: child.taskType, priority: child.priority, epicId, blockers }
+        if (operation.kind === "proposals" && !(await DevTask.exists({ _id: item.taskId! }))) await (await conversion()).assertNotQueueColumn(input.columnId ?? null, [input.projectId])
         const created = await createReserved(item.taskId!, input, previousStart, actorId, false)
         item.taskId = created.taskId
         if (created.adopted && operation.kind === "proposals") await (await conversion()).bindProposalTask(operation.input.key, child.key, created.taskId)

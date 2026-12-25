@@ -115,7 +115,45 @@ describe("aba Saúde", () => {
     })
 })
 
+describe("evidência da aba Saúde", () => {
+    it("com mais de 20 tentativas depois, os achados continuam sendo os do resultado em vigor", async () => {
+        await run(R1, { createdAt: at(-30) })
+        for (let index = 0; index < 21; index++) await run(objectId(100 + index), { status: "completed", report: report([finding({ title: "De outra análise" })]), createdAt: at(-20 + index / 2) })
+        await saved("problem", at(-2))
+        const data = await getDeliveryHealth(EPIC, T1, NOW)
+        expect(data.history).toHaveLength(20)
+        expect(data.history.map(({ runId }) => runId)).not.toContain(R1)
+        expect(data.source?.runId).toBe(R1)
+        expect(data.findings.map(({ finding: item }) => item.title)).toEqual([finding().title])
+    })
+
+    it("a evidência contrária vem com a medição, mesmo quando ela é do épico e não da entrega", async () => {
+        await run(R1, { report: report([finding({ counterEvidence: [{ text: "O volume caiu", facts: ["F9"] }] })]) })
+        await saved("problem", at(-2))
+        await prognosticDb.evidence.create({ ...fact(), runId: R1, seq: 1, collectedAt: at(-1) })
+        await prognosticDb.evidence.create({ ...fact({ id: "F9", key: "F9", taskId: null }), runId: R1, seq: 9, collectedAt: at(-1) })
+        const data = await getDeliveryHealth(EPIC, T1, NOW)
+        expect(data.indicators.map(({ id }) => id)).toEqual(["F1"])
+        expect(data.findings[0]!.facts.map(({ id }) => id)).toEqual(["F1", "F9"])
+    })
+})
+
 describe("nós do grafo", () => {
+    it("só é examinada a entrega que a coleta conferiu; as outras escolhidas ficam à parte", async () => {
+        const scope = { whole: true, deliveries: [delivery(), delivery({ taskId: T2 })] }
+        const view = async () => (await loadEvolution(EPIC, [T1, T2])).analyses[0]
+        await run(R1, { status: "collecting", activeEpicId: EPIC, scope, checks: [] })
+        expect(await view()).toMatchObject({ taskIds: [], uncheckedIds: [T1, T2] })
+        prognosticDb.runs.docs[0]!.checks = [check()]
+        expect(await view()).toMatchObject({ taskIds: [T1], uncheckedIds: [T2] })
+    })
+
+    it("tarefa já gravada com a criação pela metade guarda a operação para retomar", async () => {
+        await run(R1)
+        await propose(objectId(31), { status: "converting", createdTaskId: T2, operationKey: "op" })
+        expect((await loadEvolution(EPIC, [T1, T2])).origins).toMatchObject([{ taskId: T2, operationKey: "op" }])
+    })
+
     it("mostra a última encerrada e as que têm proposta ou tarefa; o resto fica no histórico", async () => {
         const [old, last] = [objectId(41), objectId(42)]
         await run(objectId(40), { createdAt: at(-9) })
@@ -127,7 +165,7 @@ describe("nós do grafo", () => {
         const view = await loadEvolution(EPIC, [T1, T2])
         expect(view.analyses.map(({ id }) => id)).toEqual([old, last])
         expect(view.proposals).toMatchObject([{ id: objectId(31), analysisKey: `analysis:${old}`, severity: "high" }])
-        expect(view.origins).toEqual([{ taskId: T2, analysisKey: `analysis:${old}`, proposalId: objectId(32), findings: 1 }])
+        expect(view.origins).toEqual([{ taskId: T2, analysisKey: `analysis:${old}`, proposalId: objectId(32), findings: 1, operationKey: null }])
     })
 
     it("proposta reservada cuja tarefa ainda não existe continua como proposta", async () => {

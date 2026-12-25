@@ -9,7 +9,7 @@ import { PROGNOSTIC_PROPOSAL_AUDIT_ENTITY, PROGNOSTIC_PROPOSALS_EVENT, PROPOSAL_
 import { currentText, editOutdated, isIncomplete, refusal, sourceOf, versionOf, type ProposalAction } from "../logic/proposals"
 import { buildTaskDescription, priorityOf, taskTypeOf } from "../logic/task-draft"
 import type { ProposalContent } from "../schemas"
-import type { FactDto, ProposalDetailDto, ProposalDto, ProposalOrigin } from "../types"
+import type { FactDto, FindingDto, ProposalDetailDto, ProposalDto, ProposalOrigin } from "../types"
 import { listFacts } from "./fact-store"
 
 /** Propostas de evolução (OPE-278): leitura e decisões do dono. A criação da tarefa fica em `conversion.ts`. */
@@ -66,6 +66,9 @@ export const factsOf = (ids: readonly string[], byId: ReadonlyMap<string, FactDt
     return fact ? [fact] : []
 })
 
+/** Tudo o que o achado cita, inclusive a evidência contrária: sem isso ela apareceria sem o link da medição. */
+export const evidenceOf = (finding: FindingDto, byId: ReadonlyMap<string, FactDto>): FactDto[] => factsOf([...new Set([...finding.facts, ...finding.counterEvidence.flatMap(({ facts }) => facts)])], byId)
+
 type SourceRun = Pick<IPrognosticRun, "report" | "scope" | "window" | "appVersion">
 
 interface EpicTasks {
@@ -100,7 +103,7 @@ export async function planTask(proposal: IPrognosticProposal, { root, children }
     const [run, facts] = await Promise.all([PrognosticRun.findById(source.runId).select({ report: 1, scope: 1, window: 1, appVersion: 1 }).lean<SourceRun | null>(), listFacts(source.runId)])
     if (!run) throw new DomainError(409, "A análise que originou esta proposta não existe mais", "PROPOSAL_SOURCE_MISSING")
     const byId = new Map(facts.map((fact) => [fact.id, fact]))
-    const evidence = (run.report?.findings ?? []).filter(({ id }) => source.findings.includes(id)).map((finding) => ({ finding, facts: factsOf(finding.facts, byId) }))
+    const findings = (run.report?.findings ?? []).filter(({ id }) => source.findings.includes(id))
     const examined = run.scope.deliveries.find(({ taskId }) => taskId === proposal.taskId)
     const releases = examined?.releases.map(({ label }) => label) ?? []
     const delivery = proposal.taskId ? { code: proposal.code ?? examined?.code ?? "", title: examined?.title ?? "", releases } : null
@@ -111,15 +114,15 @@ export async function planTask(proposal: IPrognosticProposal, { root, children }
             delivery,
             text,
             window: { from: iso(run.window.from), to: iso(run.window.to) },
-            evidence,
+            evidence: findings.map((finding) => ({ finding, facts: factsOf(finding.facts, byId) })),
             dependencies: children.filter(({ id }) => dependencyIds.includes(id)),
         }),
         // A correção vai para o projeto da entrega investigada, mesmo que ele não seja o da tarefa principal.
         projectId: children.find(({ id }) => id === proposal.taskId)?.projectId ?? root.projectId,
         taskType: taskTypeOf(text.type),
-        priority: priorityOf(evidence.map(({ finding }) => finding)),
+        priority: priorityOf(findings),
         origin: { runId: source.runId, appVersion: run.appVersion, taskId: proposal.taskId, findings: source.findings, releases },
-        evidence,
+        evidence: findings.map((finding) => ({ finding, facts: evidenceOf(finding, byId) })),
     }
 }
 
