@@ -109,8 +109,27 @@ export interface OpexFormPart {
     status: OpexFormStatus
 }
 
+/**
+ * Situação de uma mensagem enviada durante a execução (steer, OPE-280): `pending` = aceita e ainda não entregue ao
+ * modelo; `delivered` = entrou no turno em andamento; `turn` = abriu (ou entrou no começo de) um turno seguinte;
+ * `failed` = o turno seguinte não pôde começar (o motivo fica em `error`).
+ */
+export type OpexSteerState = "pending" | "delivered" | "turn" | "failed"
+
+/** Mensagem do usuário enviada durante a execução, no ponto da resposta em que foi enviada (OPE-280). */
+export interface OpexSteerPart {
+    type: "steer"
+    /** Id da mensagem gravada. */
+    id: string
+    /** Chave de envio do navegador: casa a parte com a mensagem otimista. */
+    clientId?: string | null
+    text: string
+    files: OpexFileDto[]
+    state: "pending" | "delivered"
+}
+
 /** Parte exibida de uma resposta do agente. */
-export type OpexPart = { type: "text"; text: string } | { type: "reasoning"; text: string } | OpexToolPart | OpexFormPart
+export type OpexPart = { type: "text"; text: string } | { type: "reasoning"; text: string } | OpexToolPart | OpexFormPart | OpexSteerPart
 
 export interface OpexUsageDto {
     inputTokens: number | null
@@ -150,6 +169,10 @@ export interface OpexMessageDto {
     usage: OpexUsageDto | null
     durationMs: number | null
     model: string | null
+    /** Mensagem enviada durante a execução (OPE-280); ausente nas demais. */
+    steer?: { turnId: string; state: OpexSteerState; error: string | null } | null
+    /** Chave de envio do navegador (evita duplicar quando a resposta do envio se perde). */
+    clientId?: string | null
     createdAt: string
 }
 
@@ -167,12 +190,17 @@ export interface OpexLiveMessage {
     thinking: boolean
     /** Agente Maddox (OPE-216): subagentes/comandos em segundo plano que o turno aguarda. */
     background?: { subagents: number; shells: number; other: number } | null
+    /** Mensagens que esperavam e abriram este turno (OPE-280): ficam acima da resposta. */
+    absorbed?: string[]
 }
 
 /** Linha do stream NDJSON `GET /api/opex/sessions/[id]/stream`. */
 export type OpexStreamLine =
     | { type: "snapshot"; status: OpexSessionStatus; live: OpexLiveMessage | null }
-    | { type: "turn-start"; messageId: string; startedAt: string }
+    | { type: "turn-start"; messageId: string; startedAt: string; absorbed?: string[] }
+    /** Mensagem enviada durante a execução (OPE-280) e a entrega dela ao modelo. */
+    | { type: "steer"; id: string; clientId?: string | null; text: string; files: OpexFileDto[] }
+    | { type: "steer-state"; id: string; state: "delivered" }
     | { type: "text-delta"; text: string }
     | { type: "reasoning-delta"; text: string }
     | { type: "tool-start"; id: string; name: string; group: OpexToolPartGroup | null; label: string }

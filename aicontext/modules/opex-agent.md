@@ -125,6 +125,13 @@ Página `/agente-opex` (categoria **Agentes** da sidebar, OPE-122): Visão geral
   ver `aicontext/use-para-atualizar-tema-e-componentes-ui.md`, "Copiar bloco de código").
 - **Tentar novamente** quando a resposta falha ou é interrompida; **Parar** durante o turno (a
   resposta parcial é mantida); **Ir para o fim**; conversa virtualizada acima de 50 mensagens.
+- **Mensagem durante a execução (steer, OPE-280):** com o agente trabalhando, o campo continua enviando e **Parar** fica
+  ao lado de **Enviar**. A mensagem entra no turno em andamento; regras em "Mensagem durante a execução".
+- **Envio que falha:** a mensagem otimista some com um toast, o texto volta ao campo **antes** do que foi digitado depois
+  (`joinDrafts`; com o chat fechado, volta ao campo quando ele reabrir) e os anexos continuam na fila. Se os dois textos
+  não couberem no limite do campo, o recusado fica inteiro acima dele ("Mensagem não enviada", `OpexReturnedMessages`,
+  guardado por aba), com **Voltar ao campo** (troca de lugar com o rascunho) e **Descartar**. Os anexos de um envio aceito
+  saem da fila mesmo com o chat fechado.
 - **Abre sempre no fim (OPE-188):** ao abrir o agente ou voltar a uma sessão, a conversa começa na última
   mensagem e acompanha o fim enquanto o usuário não sobe (`useStickToBottom` de `src/hooks/`, o mesmo da Saída
   da IA da mesa): o bloco interno é observado (mensagem que cresce depois de medida — Markdown, imagem — mantém
@@ -202,7 +209,55 @@ Página `/agente-opex` (categoria **Agentes** da sidebar, OPE-122): Visão geral
   próprios (ou os do agente principal). Renomear à mão fixa o título; o resumo continua.
 - **Turnos em segundo plano** (barramento em memória `server/hub.ts`, em `globalThis`): fechar o
   popover não interrompe. Quem conecta no meio recebe o retrato (`snapshot`). Sessão "respondendo"
-  sem turno vivo (servidor reiniciou) volta a erro com aviso.
+  sem turno vivo (servidor reiniciou) volta a erro com aviso; turno ainda começando (`markTurnStarting`) não conta como
+  perdido.
+
+## Mensagem durante a execução (steer, OPE-280)
+
+Vale para o Agente Opex, o Agente Maddox (dono e portal) e a conversa com um agente rotineiro (sem anexos). Fora do
+escopo: editar ou cancelar a mensagem enviada, responder confirmação por texto e o chat ao vivo das mesas.
+
+- **Aceite** (`acceptSteer`, `server/steer.ts`): o mesmo `POST .../messages`. Com turno vivo, a mensagem é gravada em
+  `opex_messages` com `steer.state: "pending"` **antes** de ir ao turno, publicada como linha `steer` do stream e repassada
+  pelo hub (`pushSteer`/`setSteerSink`; o que chega na preparação do turno espera). Iniciar turno, aceitar mensagem e
+  encerrar turno rodam na mesma trava por sessão (`withSessionLock`): duas mensagens simultâneas nunca abrem dois turnos.
+- **Entrega no Agente Opex** (`server/model-steering.ts`): `experimental_steering` do `streamText`, o único arquivo que usa
+  essa API experimental (a `ai` tem versão fixa: ao atualizá-la, rode os testes `steer*`). Entra entre as etapas, na ordem,
+  sem cancelar ferramentas; se o modelo já ia terminar, abre mais uma etapa. A mensagem só conta como entregue na
+  **primeira saída do modelo** na etapa em que entrou: se o provedor falha ou a pessoa para antes disso, ela segue
+  pendente e abre o turno seguinte. No Agente Maddox, ver `maddox-agent.md`.
+- **Acesso no ponto da entrega (portal):** além da conferência no envio, o vínculo e a habilitação do agente são relidos
+  imediatamente antes de a mensagem ir ao modelo ou ao OpenCode, inclusive no pedido que **abre** o turno seguinte (depois
+  de preparar os anexos). Sem acesso, ela não é entregue e o motivo aparece na mensagem.
+- **Estados** (`steer.state`): `pending` → `delivered` (o modelo recebeu: faz parte da resposta em andamento), `turn` (abriu
+  o turno seguinte ou entrou nele) ou `failed` (o turno seguinte não pôde começar: o motivo aparece na mensagem e ela entra
+  junto da próxima enviada). A que abre um turno fica `pending` com `steer.absorbedBy` (a resposta daquele turno) até o
+  modelo receber o pedido (`reserveSteers` → `confirmReservedSteers`): se o processo cair na preparação, ela ainda é
+  recuperada. Na tela, já aparece como mensagem comum.
+- **Turno que falha antes de o modelo receber o pedido** (`settleReservedSteers`): gravar a resposta de erro não confirma a
+  mensagem. Ela volta a `pending`, depois da resposta que falhou, e o agendador tenta de novo sozinho **até o serviço
+  voltar**, com intervalo que dobra a cada falha (30 s até 1 h: `steerRetryDelay`, em `steer.attempts` e `steer.retryAt`).
+  Só a recusa que se repete igual (`isPermanentOpeningError`, pelo tipo ou status do erro: credencial, modelo, pedido
+  inválido) desiste, no 3º turno (`STEER_OPENING_ATTEMPTS`), e vira `failed` com o motivo. Se a pessoa **parou** esse
+  turno, ele não volta sozinho: a mensagem vai junto da próxima enviada (se outra já tinha sido enviada durante ele, as
+  duas são respondidas em seguida).
+- **Provedor fora do ar ao abrir o turno** (`isTransientOpeningFailure`): falha passageira de conexão ou do banco mantém a
+  mensagem `pending` e o agendador tenta no próximo tick. Agente desligado, sem modelo, provedor não configurado ou acesso
+  revogado não se resolvem sozinhos: `failed`.
+- **Nenhuma se perde:** as não entregues até o fim do turno abrem **um** turno só, com todas na ordem do envio, antes do
+  subagente de título. Vale também depois de **Parar** e de erro. Servidor reiniciado: o tick do agendador
+  (`recoverPendingSteers`, pendentes há mais de 30 s) abre o turno que faltou; a já entregue não é reexecutada. As aceitas
+  numa prévia (`steer.origin: "preview"`) não são retomadas pelo app.
+- **Sem duplicar:** o navegador envia uma chave (`clientId`) e repetir o mesmo conteúdo após uma falha usa a mesma chave: o
+  servidor devolve a mensagem já gravada.
+- **Exibição:** a entregue fica dentro da resposta, no ponto do envio (parte `{ type: "steer" }` de `OpexPart`), com a marca
+  "Enviada durante a execução" e, enquanto espera, "aguardando a próxima etapa". O texto que estava sendo escrito termina
+  acima dela. A posição vai no retrato do turno: recarregar ou abrir outra aba mostra a mesma ordem.
+- **Histórico do modelo** (`turn-history.ts`): a resposta grava, por etapa, as mensagens que ele recebeu e as que produziu
+  (anexos só como marcador `opex-file`); a `delivered` contida na resposta não é repetida e a `pending` fica de fora,
+  salvo a que abre o turno atual. Turno interrompido ou com erro grava as etapas concluídas do mesmo jeito, e o texto de
+  reserva traz só o que a etapa inacabada produziu.
+- **Limite:** hub e trava ficam na memória e valem para um processo.
 
 ## Ferramentas sob demanda e cache de prompt (OPE-267)
 
@@ -1150,11 +1205,11 @@ Código: `watches.ts` (puro: catálogo, schema `opexWatchInputSchema`, `matchesW
 | `GET/PUT /api/ai/features/opex-agent` | Configuração (+ `tools`: nome, grupo, rótulo, descrição, risco e `alwaysOn` de cada ferramenta do dono, e disponibilidade) |
 | `GET/POST /api/opex/sessions` | Listar; criar (com `text` opcional, que já envia a primeira mensagem) |
 | `GET/PATCH/DELETE /api/opex/sessions/[id]` | Detalhe com mensagens; renomear/arquivar; excluir (com os arquivos) |
-| `POST /api/opex/sessions/[id]/messages` | `{ text?, fileIds? }` (409 `OPEX_SESSION_BUSY` / `OPEX_UNAVAILABLE`; 400 `OPEX_FILE_NOT_FOUND` / `OPEX_TOO_MANY_FILES`) |
+| `POST /api/opex/sessions/[id]/messages` | `{ text?, fileIds?, clientId? }`; com um turno em andamento, a mensagem entra nele (OPE-280). (409 `OPEX_UNAVAILABLE`, ou `OPEX_SESSION_BUSY` se a sessão está ocupada sem turno neste processo; 400 `OPEX_FILE_NOT_FOUND` / `OPEX_TOO_MANY_FILES`) |
 | `POST /api/opex/sessions/[id]/files` | Reserva `{ name, size, mediaType? }` → URL assinada do PUT (413 `OPEX_FILE_TOO_LARGE`) |
 | `POST /api/opex/files/[id]/complete` | Confirma o envio (HeadObject + tamanho; idempotente; 502 preserva a reserva) |
 | `GET/DELETE /api/opex/files/[id]` | Conteúdo (`?download=1` baixa; `Range`); remove pendente (409 `OPEX_FILE_SENT`) |
-| `GET /api/opex/sessions/[id]/stream` | `?snapshot=1`: só o retrato em JSON (`{ lines }`, OPE-188). NDJSON: `snapshot`, `turn-start`, `text-delta`, `reasoning-delta`, `tool-start`, `tool-input`, `tool-end`, `turn-end`, `ping` (o Agente Maddox usa também `tool-confirmation`, `form` e `form-status`) |
+| `GET /api/opex/sessions/[id]/stream` | `?snapshot=1`: só o retrato em JSON (`{ lines }`, OPE-188). NDJSON: `snapshot`, `turn-start`, `text-delta`, `reasoning-delta`, `tool-start`, `tool-input`, `tool-end`, `steer`, `steer-state`, `turn-end`, `ping` (o Agente Maddox usa também `tool-confirmation`, `form` e `form-status`) |
 | `POST /api/opex/sessions/[id]/interrupt` | Para a resposta |
 | `POST /api/opex/actions/[id]` | `{ decision: "confirm" \| "cancel" }` |
 | `GET /api/opex/jobs?filter=scheduled\|finished\|all&origin=all\|owner\|client&clientId=&userId=` | Jobs do dono e do portal (agendados por horário; demais do mais recente) |
@@ -1178,7 +1233,7 @@ Código: `watches.ts` (puro: catálogo, schema `opexWatchInputSchema`, `matchesW
 | `GET /api/cliente/opex/status` | `{ enabled, available, reason, modelLabel, files }` |
 | `GET/POST /api/cliente/opex/sessions` | Sessões do próprio usuário; criar (com `text` opcional) |
 | `GET/PATCH/DELETE /api/cliente/opex/sessions/[id]` | Detalhe; renomear/arquivar; excluir |
-| `POST /api/cliente/opex/sessions/[id]/messages` | `{ text?, fileIds? }` |
+| `POST /api/cliente/opex/sessions/[id]/messages` | `{ text?, fileIds?, clientId? }`, com o mesmo steer do dono |
 | `POST /api/cliente/opex/sessions/[id]/files` · `POST /api/cliente/opex/files/[id]/complete` · `GET/DELETE /api/cliente/opex/files/[id]` | Mesmo fluxo de arquivos do dono |
 | `GET /api/cliente/opex/sessions/[id]/stream` · `POST …/interrupt` · `POST /api/cliente/opex/actions/[id]` | Resposta ao vivo, parar e confirmar/cancelar |
 | `GET /api/cliente/opex/sessions/[id]/watches` · `DELETE /api/cliente/opex/watches/[id]` | Observações ativas da própria sessão; cancela (só as do próprio usuário; outra é 404) |
@@ -1195,7 +1250,7 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
 ## Dados
 
 - Modelos em `src/lib/db/models/Opex.ts`: `opex_sessions` (com `clientId`/`userId` do escopo),
-  `opex_messages` (`kind: "job"` + `job`; `kind: "event"` + `watch: { ids, label }`, índice esparso em `watch.ids`), `opex_pending_actions`, `opex_jobs` (ver "Jobs"), `opex_watches` (ver "Observação de eventos"; índices `{status, target.kind, target.id}`, `{status, expiresAt}`, `{sessionId, status}`, `{clientId, userId, createdAt:-1}` e TTL `purge_ttl`; migração `ensure-opex-watch-indexes`), `opex_watch_facts` (fatos das transições observadas: `kind`, `targetId`, `source`, `at`, `status` `pending`/`processing`/`done`/`failed`, lease e tentativas; índices `{status, at}` e TTL `purge_ttl`), `opex_mcp_servers` (ver "MCPs"; índice único em `slug`), `opex_skills` (ver "Skills"; índice único em `name`) e `opex_files` (só metadados: sessão, nome, mime,
+  `opex_messages` (`kind: "job"` + `job`; `kind: "event"` + `watch: { ids, label }`, índice esparso em `watch.ids`; `steer: { turnId, state, inboxId?, absorbedBy?, attempts?, retryAt?, origin, error? }` e `clientId` das enviadas durante a execução e `openingPromptId` na resposta do Maddox a elas, índice parcial `steer_pending`), `opex_pending_actions`, `opex_jobs` (ver "Jobs"), `opex_watches` (ver "Observação de eventos"; índices `{status, target.kind, target.id}`, `{status, expiresAt}`, `{sessionId, status}`, `{clientId, userId, createdAt:-1}` e TTL `purge_ttl`; migração `ensure-opex-watch-indexes`), `opex_watch_facts` (fatos das transições observadas: `kind`, `targetId`, `source`, `at`, `status` `pending`/`processing`/`done`/`failed`, lease e tentativas; índices `{status, at}` e TTL `purge_ttl`), `opex_mcp_servers` (ver "MCPs"; índice único em `slug`), `opex_skills` (ver "Skills"; índice único em `name`) e `opex_files` (só metadados: sessão, nome, mime,
   tamanho, `key`/`uploadKey`, `pending`, `ready`, `messageId`). Índices pela migração
   `ensure-opex-indexes`. A configuração do portal fica em `orcamento_clients.opexAgent`
   (`enabled`, `disabledTools`, `enabledOptInTools`, `enabledMcpServers`).
@@ -1206,7 +1261,7 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
 - Módulos puros: `constants`, `schemas`, `types`, `files`, `history`, `live-message`, `title`, `watches` (observação de eventos),
   `scope`, `dynamic-tools` (ferramentas sob demanda, OPE-267), `client-tools` (catálogo do portal + `buildOpexClientToolTree`), `tool-tree` (árvore,
   confirmação por ferramenta e migração da configuração antiga), `repo-search` (busca nos snapshots), `host-terminal` (diretórios do terminal do host), `issue-readiness` e `issue-nodes` (entrega, veredito e ranking das issues), `mcp` (MCPs: schemas, nomes, risco e confirmação), `skills`, `skill-source` e `skill-form-schemas` (Skills).
-- `server/`: `sessions`, `settings`, `hub`, `runner`, `stream`, `titler`, `confirmations`, `watches` e `watch-events` (observação de eventos),
+- `server/`: `sessions`, `settings`, `hub`, `steer` e `model-steering` (mensagem durante a execução, OPE-280), `runner`, `stream`, `titler`, `confirmations`, `watches` e `watch-events` (observação de eventos),
   `tool-runtime`, `dynamic-tools` e `turn-metrics` (OPE-267), `files`, `scope`, `client-config`, `repo-tar`, `repo-snapshot`, `host-shell`, `issue-graph`, `server/mcp/` (`connect`, `service`, `tools`), `server/skills/` (`service`, `github`, `size`, `unlink`, `turn`); `server/tools/` (um arquivo por grupo +
   `define`, `helpers`, `json`, `registry`) e `server/client-tools/` (catálogo executável do portal
   + `registry`).
@@ -1229,7 +1284,8 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
 
 `__tests__/features/opex-agent/`: `pure` (módulos puros, entrega de arquivos), `dynamic-tools` (lista fixa, busca, proxy
 pelo caminho nativo e meta-ferramentas travadas, OPE-267), `history-stable` (prefixo estável, corte com histerese e
-métricas do turno), `tools` (registro,
+métricas do turno), `steer-pure`, `steer` e `steer-ui` (mensagem durante a execução, OPE-280: redutor, runner real com
+entrega, fim de turno, Parar, recuperação e portal, campo e envio), `tools` (registro,
 riscos — inclui a varredura que garante `destructive` nas exclusões/arquivamentos/integração/
 credenciais —, redação de segredos e chamadas aos serviços), `runner`, `confirmations`, `files`
 (reserva/confirmação/limpeza com S3 mockado), `opex-ui` (componentes), `client-config` (padrão

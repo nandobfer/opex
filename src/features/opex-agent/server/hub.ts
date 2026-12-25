@@ -1,4 +1,5 @@
 import { applyLiveLine, startLiveMessage } from "../live-message"
+import type { IOpexFileRef } from "@/lib/db/models/Opex"
 import type { OpexLiveMessage, OpexMessageKind, OpexMessageWatchRef, OpexStreamLine } from "../types"
 
 /**
@@ -29,9 +30,23 @@ export interface OpexFollowUp {
     previewPlugins?: string[]
 }
 
+/** Mensagem aceita durante a execução (OPE-280), já gravada, a caminho do modelo. */
+export interface OpexSteerEntry {
+    id: string
+    text: string
+    files: IOpexFileRef[]
+    /** Conteúdo no formato da AI SDK, com os arquivos como marcadores `opex-file`. */
+    content: unknown
+}
+
+type SteerSink = (entry: OpexSteerEntry) => void
+
 interface LiveTurn {
     controller: AbortController
     live: OpexLiveMessage
+    /** Quem entrega as mensagens ao modelo; sem ele (turno em preparação), elas esperam em `steers`. */
+    sink?: SteerSink
+    steers?: OpexSteerEntry[]
 }
 
 interface HubState {
@@ -39,10 +54,44 @@ interface HubState {
     listeners: Map<string, Set<Listener>>
     /** Mensagens que chegaram durante um turno (ex.: decisão de uma confirmação). */
     queues: Map<string, OpexFollowUp[]>
+    /** Sessões reservadas cujo turno ainda não está em `turns`. */
+    starting?: Set<string>
+    /** Trava por sessão: iniciar turno, aceitar mensagem e encerrar o turno, um por vez. */
+    locks?: Map<string, Promise<unknown>>
 }
 
 const globalHub = globalThis as unknown as { __opexHub?: HubState }
 const hub: HubState = (globalHub.__opexHub ??= { turns: new Map(), listeners: new Map(), queues: new Map() })
+const starting = (hub.starting ??= new Set())
+const locks = (hub.locks ??= new Map())
+
+/**
+ * Executa `task` com a sessão travada (um processo). Não é reentrante: quem já está dentro da trava chama as funções
+ * internas, sem pedir a trava de novo.
+ */
+export async function withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const run = (locks.get(sessionId) ?? Promise.resolve()).then(task, task)
+    const settled = run.then(
+        () => undefined,
+        () => undefined,
+    )
+    locks.set(sessionId, settled)
+    try {
+        return await run
+    } finally {
+        if (locks.get(sessionId) === settled) locks.delete(sessionId)
+    }
+}
+
+/** Marca a sessão como "iniciando": reservada no banco, com o turno ainda fora da memória. */
+export function markTurnStarting(sessionId: string): () => void {
+    starting.add(sessionId)
+    return () => void starting.delete(sessionId)
+}
+
+export function isTurnStarting(sessionId: string): boolean {
+    return starting.has(sessionId)
+}
 
 function emit(sessionId: string, line: OpexStreamLine): void {
     for (const listener of hub.listeners.get(sessionId) ?? []) {
@@ -62,11 +111,30 @@ export function liveMessageOf(sessionId: string): OpexLiveMessage | null {
     return hub.turns.get(sessionId)?.live ?? null
 }
 
-/** Marca o turno como ativo e avisa os ouvintes (`turn-start`). */
-export function beginTurn(sessionId: string, messageId: string, controller: AbortController): void {
+/** Marca o turno como ativo e avisa os ouvintes (`turn-start`). `absorbed`: mensagens que esperavam e abrem o turno. */
+export function beginTurn(sessionId: string, messageId: string, controller: AbortController, absorbed: readonly string[] = []): void {
     const startedAt = new Date().toISOString()
-    hub.turns.set(sessionId, { controller, live: startLiveMessage(messageId, startedAt) })
-    emit(sessionId, { type: "turn-start", messageId, startedAt })
+    hub.turns.set(sessionId, { controller, live: startLiveMessage(messageId, startedAt, absorbed) })
+    emit(sessionId, { type: "turn-start", messageId, startedAt, ...(absorbed.length ? { absorbed: [...absorbed] } : {}) })
+}
+
+/** Repassa a mensagem ao turno em andamento, ou a guarda até ele poder receber. */
+export function pushSteer(sessionId: string, entry: OpexSteerEntry): void {
+    const turn = hub.turns.get(sessionId)
+    if (!turn) return
+    if (turn.sink) turn.sink(entry)
+    else turn.steers = [...(turn.steers ?? []), entry]
+}
+
+/** Liga (ou, com `null`, desliga) a entrega do turno; ao ligar, as que esperavam saem na ordem. */
+export function setSteerSink(sessionId: string, controller: AbortController, sink: SteerSink | null): void {
+    const turn = hub.turns.get(sessionId)
+    if (!turn || turn.controller !== controller) return
+    turn.sink = sink ?? undefined
+    if (!sink) return
+    const waiting = turn.steers ?? []
+    turn.steers = []
+    waiting.forEach(sink)
 }
 
 /** Linha do turno em andamento: atualiza o retrato e repassa. */

@@ -494,7 +494,8 @@ carrega só as ferramentas e as memórias dele e **nenhuma instrução** além d
   `AgentChatPanel`) num `OpexScopeProvider` do agente (`routineChatUiScope`: rotas
   `/api/routine-agents/[id]/chat`, eventos `routine-chat-session-*`, cache e abas por agente, descritor
   `id: "routine"`, `attachments: false`). Cabeçalho com o agente e o modelo (`ActiveAgent`), Sessões,
-  Nova sessão e **Recolher**. Sem sugestões no estado vazio: a primeira mensagem é a do dono.
+  Nova sessão e **Recolher**. Mensagem enviada com o agente respondendo entra no turno em andamento (OPE-280, ver
+  `opex-agent.md`, "Mensagem durante a execução"). Sem sugestões no estado vazio: a primeira mensagem é a do dono.
 - **Coluna recolhível** (`RoutineChatColumn`): a partir de `lg` fica à direita das métricas (440 px, presa
   ao topo com a altura da área visível); recolhida vira um contêiner compacto de 56 px (`RoutineChatRail`)
   com Expandir, o avatar com a situação (`chatRailStatus`: aguardando confirmação > respondendo > erro da

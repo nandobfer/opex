@@ -109,6 +109,39 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
 8. Fim: grava a resposta (partes, modelo, tokens somados dos passos), situação da sessão, título e
    resumo (subagente pelo OpenCode, `refreshSessionTitleWith`; decide pelo conteúdo do turno, inclusive
    em turnos iniciados por aviso/retomada) e a fila de follow-ups.
+9. **Mensagem durante a execução (steer, OPE-280)**: regras comuns em `opex-agent.md`, "Mensagem durante a execução". A
+   entrega (`server/steering.ts`) usa a caixa de entrada do OpenCode (`steerAgentTurn` com `delivery: "steer"` e um id
+   próprio, gravado em `steer.inboxId` antes do envio), confirmada por `session.inbox.delivered`:
+   - só começa depois que o OpenCode aceita o prompt do turno (`onAccepted`); na preparação e na troca de modelo ela espera;
+   - com um card de confirmação aberto, é aceita e entregue **depois** da decisão; o texto não conta como resposta;
+   - no fim da execução, a não entregue é **retirada da caixa** (`reclaimInboxItem`) antes de abrir o turno seguinte, senão
+     seria respondida duas vezes. Se já tinha chegado à sessão, o turno seguinte pede a resposta sem repetir o texto. Sem
+     conseguir conferir no OpenCode, o turno das pendentes não abre: elas mantêm `steer.inboxId` e o agendador confere de
+     novo no próximo tick. Uma mensagem nova enviada nesse estado termina com erro, sem levar as pendentes embora;
+   - a conferência vale só para a sessão do OpenCode em que foi feita: se a conversa passou a usar outra, a nova recebe o
+     texto e os anexos;
+   - o prompt que abre o turno das pendentes também leva um id próprio (`messageId`, gravado em `steer.inboxId` antes do
+     envio). Se a resposta do envio se perde, a execução é interrompida e o turno seguinte confere se o prompt chegou antes
+     de repeti-lo; a troca de modelo faz a mesma conferência;
+   - a resposta do envio e os eventos da execução chegam em qualquer ordem: `session.inbox.delivered` com esse id também
+     prova a aceitação. Se a execução termina sem nenhuma das duas provas (`TurnResult.unacknowledged`), o runner confere o
+     item pelo id; se o OpenCode não responder à conferência, a resposta fica gravada, a mensagem espera e o agendador só
+     confere depois, sem responder de novo ao que já foi respondido;
+   - a prova de que a mensagem foi respondida fica **na própria resposta**, gravada na mesma escrita: `openingPromptId`, o
+     id do prompt que ela respondeu. A recuperação lê a resposta do turno ao qual a mensagem está ligada
+     (`steer.absorbedBy`) e confere aquele prompt no OpenCode: se chegou, a mensagem sai da espera sem outro turno, mesmo
+     que o processo tenha caído logo depois de gravar a resposta. A prova vale só para aquela tentativa: abrir outro turno
+      troca a ligação;
+    - enquanto a conferência não responde, **nada que a pessoa enviou depois passa à frente**: a mensagem nova não abre
+      turno, fica `pending` na fila (`acceptSteer` com `hold`), e a não respondida (`failed`) que iria com ela volta à fila
+      junto. A gravação da mensagem nova decide as duas coisas, porque leva a lista das que voltam (`steer.requeue`): se ela
+      falha, o envio dá erro e as não respondidas continuam paradas; se passa, quem lê a fila (`loadWaitingSteers`) conclui
+      a volta antes de abrir qualquer turno, mesmo que o banco tenha falhado no meio. Quando a conferência responde, um
+      turno só leva as que faltam, na ordem do envio. Um aviso do sistema abre o turno sozinho nesse intervalo, sem levar
+      **nenhuma** da fila, e o que for enviado durante ele também espera (`hasEarlierWaiting`);
+   - no portal, o acesso é relido antes de **cada** prompt desse turno (`beforePrompt`), inclusive o do modelo de fallback,
+     que repete o texto das mensagens;
+   - o turno não fecha com um envio a caminho.
 - Tempo limite do turno: 24 h (um pedido de permissão pode esperar). Parar interrompe a sessão do
   OpenCode. Servidor reiniciado com a sessão "respondendo"/"aguardando": vira erro com aviso e a
   sessão do OpenCode é interrompida.
@@ -242,7 +275,7 @@ auditado (`ClienteOrcamentoMaddoxAgent`) e publica `maddox-client-config-updated
 
 `__tests__/features/maddox-agent/`: `pure` (permissões, catálogo sem jobs, nomes do MCP, cor e
 contraste, troca de agente, atalhos, protocolo MCP, linhas ao vivo, eventos do OpenCode e escolha do
-modelo), `runner` (turno no OpenCode, permissão pendente e Confirmar, modelo fora do catálogo,
+modelo), `steer` (OPE-280: entrega, preparação, fallback, confirmação, Parar, envio sem resposta e reinício), `runner` (turno no OpenCode, permissão pendente e Confirmar, modelo fora do catálogo,
 indisponível, 404 entre agentes, turno iniciado por aviso atualizando o título), `mcp-server`
 (execução real, sessão desconhecida, subagente, escopo cruzado, ferramenta desligada, jobs fora,
 revalidação do portal, segredo), `client-config` (padrão desligado, auditoria/eventos, nomes fora do

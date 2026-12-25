@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { AxiosInstance } from "axios"
 import { toast } from "sonner"
@@ -75,17 +75,40 @@ const OPTIMISTIC_PREFIX = "optimistic-"
 export interface OpexSendInput {
     text: string
     files?: OpexFileDto[]
+    /** Turno em andamento na hora do envio: a mensagem entra nele (steer, OPE-280). */
+    turnId?: string | null
 }
 
-/** Envia a mensagem com resposta otimista: aparece na hora e some (com toast) se falhar. */
-export function useSendOpexMessage(sessionId: string) {
+interface FailedSend {
+    signature: string
+    clientId: string
+}
+
+const sendSignature = ({ text, files = [] }: OpexSendInput) => JSON.stringify([text, files.map((file) => file.id)])
+
+/**
+ * Envia a mensagem com resposta otimista: aparece na hora e, se falhar, some (com toast) e volta para `onFailed`. Repetir
+ * o mesmo conteúdo depois de uma falha usa a mesma chave de envio: se o servidor já tinha aceitado, não duplica.
+ * `onSent` e `onFailed` rodam mesmo com o chat desmontado (as opções do `mutate` não).
+ */
+export function useSendOpexMessage(sessionId: string, options: { onSent?: (input: OpexSendInput) => void; onFailed?: (text: string) => void } = {}) {
     const queryClient = useQueryClient()
     const { http, apiBase, queryPrefix } = useOpexScope()
     const key = opexSessionKey(queryPrefix, sessionId)
+    const failed = useRef<FailedSend | null>(null)
+    const clientIds = useRef(new WeakMap<OpexSendInput, string>())
+    const clientIdOf = (input: OpexSendInput): string => {
+        const current = clientIds.current.get(input)
+        if (current) return current
+        const id = failed.current?.signature === sendSignature(input) ? failed.current.clientId : randomId()
+        clientIds.current.set(input, id)
+        return id
+    }
     return useMutation({
-        mutationFn: async ({ text, files = [] }: OpexSendInput) =>
-            unwrapApi((await http.post<ApiResponse<OpexMessageDto>>(`${apiBase}/sessions/${sessionId}/messages`, { text, fileIds: files.map((file) => file.id) })).data),
-        onMutate: async ({ text, files = [] }) => {
+        mutationFn: async (input: OpexSendInput) =>
+            unwrapApi((await http.post<ApiResponse<OpexMessageDto>>(`${apiBase}/sessions/${sessionId}/messages`, { text: input.text, fileIds: (input.files ?? []).map((file) => file.id), clientId: clientIdOf(input) })).data),
+        onMutate: async (input) => {
+            const { text, files = [], turnId } = input
             await queryClient.cancelQueries({ queryKey: key })
             const previous = queryClient.getQueryData<OpexSessionDetailDto>(key)
             const optimistic: OpexMessageDto = {
@@ -102,19 +125,38 @@ export function useSendOpexMessage(sessionId: string) {
                 usage: null,
                 durationMs: null,
                 model: null,
+                ...(turnId ? { steer: { turnId, state: "pending" as const, error: null } } : {}),
+                clientId: clientIdOf(input),
                 createdAt: new Date().toISOString(),
             }
-            if (previous) queryClient.setQueryData<OpexSessionDetailDto>(key, { session: { ...previous.session, status: "running", lastError: null }, messages: [...previous.messages, optimistic] })
+            // Com um turno em andamento, a situação da sessão é a dele (ex.: aguardando confirmação).
+            if (previous) queryClient.setQueryData<OpexSessionDetailDto>(key, { session: turnId ? previous.session : { ...previous.session, status: "running", lastError: null }, messages: [...previous.messages, optimistic] })
             return { previous, optimisticId: optimistic.id }
         },
-        onSuccess: (message, _input, context) => {
-            queryClient.setQueryData<OpexSessionDetailDto>(key, (current) =>
-                current ? { ...current, messages: current.messages.map((item) => (item.id === context?.optimisticId ? message : item)) } : current,
-            )
+        onSuccess: (message, input, context) => {
+            failed.current = null
+            options.onSent?.(input)
+            queryClient.setQueryData<OpexSessionDetailDto>(key, (current) => {
+                if (!current) return current
+                // Uma releitura no meio do envio pode já ter trazido a mensagem gravada (ou apagado a otimista).
+                const others = current.messages.filter((item) => item.id !== message.id)
+                const index = others.findIndex((item) => item.id === context?.optimisticId)
+                // Entregue e já gravada dentro da resposta: a avulsa seria uma segunda cópia.
+                if (others.some((item) => item.parts?.some((part) => part.type === "steer" && part.id === message.id))) {
+                    return { ...current, messages: others.filter((_item, position) => position !== index) }
+                }
+                if (index < 0) return others.length < current.messages.length ? current : { ...current, messages: [...others, message] }
+                return { ...current, messages: others.map((item, position) => (position === index ? message : item)) }
+            })
         },
-        onError: (error, _input, context) => {
-            if (context?.previous) queryClient.setQueryData(key, context.previous)
+        onError: (error, input, context) => {
+            failed.current = { signature: sendSignature(input), clientId: clientIdOf(input) }
+            queryClient.setQueryData<OpexSessionDetailDto>(key, (current) =>
+                current ? { session: input.turnId ? current.session : (context?.previous?.session ?? current.session), messages: current.messages.filter((item) => item.id !== context?.optimisticId) } : current,
+            )
+            options.onFailed?.(input.text)
             toast.error(apiErrorMessage(error, "Não foi possível enviar a mensagem"))
+            void queryClient.invalidateQueries({ queryKey: key })
         },
     })
 }

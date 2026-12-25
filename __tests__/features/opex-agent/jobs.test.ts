@@ -18,8 +18,12 @@ const mocks = vi.hoisted(() => ({
 // Observações do Agente Opex (OPE-194): o fim do job avisa quem observa o job.
 vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchJobSettled: mocks.watchJobSettled }))
 
+// O primeiro turno do arquivo carrega os módulos sob demanda do runner (~5 s a frio, no limite do prazo antigo).
+vi.setConfig({ testTimeout: 20_000 })
+
 vi.mock('ai', () => ({
   isLoopFinished: () => () => false,
+  experimental_createSteering: () => ({ steer: async () => true }),
   dynamicTool: (def: unknown) => def,
   streamText: (options: unknown) => {
     mocks.streamText(options)
@@ -173,7 +177,7 @@ describe('jobs do dono', () => {
     expect(job.status).toBe('running')
     expect(job.origin).toEqual({ kind: 'owner' })
     expect(sessions().docs[0]).toMatchObject({ title: 'Resumo dos PRs', clientId: null })
-    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 5_000 })
+    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 15_000 })
 
     const user = messages().docs.find((doc) => doc.role === 'user')!
     expect(user).toMatchObject({ kind: 'job', text: 'Liste os PRs abertos', job: { id: job.id, title: 'Resumo dos PRs' } })
@@ -196,7 +200,7 @@ describe('jobs do dono', () => {
 
     const late = new Date(NOW.getTime() + 45 * 60_000)
     expect(await runDueOpexJobs(late)).toHaveLength(1)
-    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 5_000 })
+    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 15_000 })
     expect(jobDoc().delayMs).toBe(15 * 60_000)
     expect(String(jobDoc().resultSessionId)).toBe(sessionId)
     const modelText = JSON.parse(messages().docs.find((doc) => doc.role === 'user')!.modelMessages as string)[0].content as string
@@ -213,7 +217,7 @@ describe('jobs do dono', () => {
 
     mocks.available = true
     expect(await runDueOpexJobs(new Date(NOW.getTime() + 20 * 60_000))).toHaveLength(1)
-    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 5_000 })
+    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 15_000 })
     expect(jobDoc().delayMs).toBe(20 * 60_000)
   })
 
@@ -227,7 +231,7 @@ describe('jobs do dono', () => {
     expect(messages().docs.filter((doc) => doc.kind === 'job')).toHaveLength(0)
     mocks.gate = null
     release()
-    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 5_000 })
+    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 15_000 })
     expect(messages().docs.filter((doc) => doc.kind === 'job')).toHaveLength(1)
     await vi.waitFor(() => expect(isTurnActive(sessionId)).toBe(false))
   })
@@ -281,7 +285,7 @@ describe('jobs do portal do cliente', () => {
     const job = await createOpexJob(input(), { actorId: USER, createdBy: 'agent' }, clientScope(), NOW)
     expect(job.origin).toEqual({ kind: 'client', clientId: CLIENT, clientName: 'ACME', userId: USER, userName: 'ana' })
     expect(sessions().docs[0]).toMatchObject({ clientId: CLIENT, userId: USER, title: 'Resumo dos PRs' })
-    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 5_000 })
+    await vi.waitFor(() => expect(jobDoc().status).toBe('done'), { timeout: 15_000 })
     expect(jobDoc()).toMatchObject({ clientId: CLIENT, userId: USER })
     expect(mocks.clientActorFor).toHaveBeenCalledWith(USER, CLIENT)
     expect(eventsOf('opex-job-finished')).toEqual([expect.objectContaining({ id: job.id, status: 'done', origin: 'client' })])

@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { withBasePath } from "@/lib/base-path"
 import { fetchStreamJson } from "@/lib/stream-json"
 import { snapshotUrl, type StreamSnapshot } from "@/features/agentic/stream-query"
-import { applyLiveLine } from "../live-message"
+import { applyLiveLine, dropPendingSteers } from "../live-message"
 import type { OpexLiveMessage, OpexSessionStatus, OpexStreamLine } from "../types"
 import { opexSessionKey, opexSessionsKey } from "./useOpexSessions"
 import { useOpexScope } from "../components/OpexScopeProvider"
@@ -16,7 +16,7 @@ const STALE_MS = 45_000
 
 export interface OpexStreamState {
     live: OpexLiveMessage | null
-    /** Resposta que acabou de terminar, exibida até a mensagem gravada chegar (sem piscar). */
+    /** Resposta que acabou de terminar, exibida até a gravada chegar (sem piscar), inclusive com o turno seguinte já ao vivo. */
     settled: OpexLiveMessage | null
     /** Situação informada pelo servidor no último `snapshot`/turno (`null` antes de conectar). */
     status: OpexSessionStatus | null
@@ -44,8 +44,8 @@ export function splitLines(buffer: string): { lines: OpexStreamLine[]; rest: str
 export function reduceStream(state: OpexStreamState, line: OpexStreamLine): OpexStreamState {
     const live = applyLiveLine(state.live, line)
     if (line.type === "snapshot") return { ...state, live, status: line.status }
-    if (line.type === "turn-start") return { ...state, live, settled: null, status: "running" }
-    if (line.type === "turn-end") return { ...state, live, settled: state.live, status: line.status === "error" ? "error" : "idle" }
+    if (line.type === "turn-start") return { ...state, live, status: "running" }
+    if (line.type === "turn-end") return { ...state, live, settled: state.live && { ...state.live, parts: dropPendingSteers(state.live.parts) }, status: line.status === "error" ? "error" : "idle" }
     return { ...state, live }
 }
 

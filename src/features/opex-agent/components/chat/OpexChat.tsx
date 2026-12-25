@@ -13,12 +13,14 @@ import { useOpexView } from "../../hooks/useOpexSettings"
 import { useOpexScope, OWNER_OPEX_SETTINGS_HREF } from "../OpexScopeProvider"
 import { useDecideOpexAction, useInterruptOpex, useOpexSession, useSendOpexMessage } from "../../hooks/useOpexSessions"
 import { useOpexStream } from "../../hooks/useOpexStream"
+import { returnToComposer } from "../../hooks/useComposerDraft"
+import { buildChatItems } from "../../chat-items"
 import { DEFAULT_OPEX_AGENT_SETTINGS } from "../../schemas"
 import { useOpexUploads } from "../../hooks/useOpexUploads"
 import { OpexComposer, type OpexComposerAttachments, type OpexComposerHandle } from "./OpexComposer"
 import { OpexDropZone } from "./OpexDropZone"
 import { OpexEmptyChat } from "./OpexEmptyChat"
-import { buildChatItems, OpexMessageList } from "./OpexMessageList"
+import { OpexMessageList } from "./OpexMessageList"
 import { OpexSessionWatches } from "./OpexSessionWatches"
 
 export const OPEX_SETTINGS_HREF = OWNER_OPEX_SETTINGS_HREF
@@ -43,15 +45,23 @@ export function OpexUnavailable({ reason }: { reason: string }) {
 
 /** Sessão aberta: mensagens gravadas + resposta ao vivo + campo de mensagem. */
 export function OpexChat({ sessionId, initialText }: { sessionId: string; initialText?: string }) {
-    const { agent } = useOpexScope()
+    const { agent, tabsKey } = useOpexScope()
     const view = useOpexView()
     const query = useOpexSession(sessionId)
     const stream = useOpexStream(sessionId)
-    const send = useSendOpexMessage(sessionId)
     const interrupt = useInterruptOpex(sessionId)
     const decide = useDecideOpexAction(sessionId)
     const composerRef = useRef<OpexComposerHandle>(null)
+    // Envio que falhou: o texto volta para o campo (os anexos continuam na fila) ou, com o chat fechado, para o rascunho.
     const uploads = useOpexUploads(sessionId)
+    const send = useSendOpexMessage(sessionId, {
+        // A fila de anexos fica acima do chat: os enviados saem dela mesmo com ele fechado.
+        onSent: ({ files = [] }) => {
+            const sent = new Set(files.map((file) => file.id))
+            uploads.clearSent(uploads.ready.flatMap((item) => (item.uploaded && sent.has(item.uploaded.id) ? [item.localId] : [])))
+        },
+        onFailed: (text) => (composerRef.current ? composerRef.current.restoreText(text) : returnToComposer(tabsKey, sessionId, text)),
+    })
     const limits = view.data?.files ?? DEFAULT_OPEX_AGENT_SETTINGS.files
 
     const availability = view.data?.availability
@@ -73,8 +83,7 @@ export function OpexChat({ sessionId, initialText }: { sessionId: string; initia
 
     const items = buildChatItems(query.data.messages, stream.live, stream.settled)
     const onSend = (text: string) => {
-        const ready = uploads.ready
-        send.mutate({ text, files: ready.map((item) => item.uploaded!) }, { onSuccess: () => uploads.clearSent(ready.map((item) => item.localId)) })
+        send.mutate({ text, files: uploads.ready.map((item) => item.uploaded!), turnId: stream.live?.id ?? null })
     }
     const attachments: OpexComposerAttachments = {
         items: uploads.items,

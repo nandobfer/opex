@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('ai', () => ({
   isLoopFinished: () => () => false,
+  experimental_createSteering: () => ({ steer: async () => true }),
   dynamicTool: (def: unknown) => def,
   streamText: (options: unknown) => {
     mocks.streamText(options)
