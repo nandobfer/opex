@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { formatMoment } from "@/features/observability/format"
 import { useWithReturn } from "@/features/observability/hooks/useWithReturn"
 import { COVERAGE_LABELS } from "@/features/observability/logic/coverage"
+import { useOpenTelemetry } from "@/features/telemetry/hooks/useOpenTelemetry"
 import { apiErrorMessage } from "@/lib/api"
 import { CONFIDENCE_LABELS, HEALTH_LABELS, prognosticRunPath, RUN_STATUS_LABELS } from "../../constants"
 import { formatWindow } from "../../format"
@@ -45,6 +46,7 @@ interface DeliveryHealthViewProps {
 /** Saúde de uma entrega: situação, base, achados, propostas e histórico das análises. */
 export function DeliveryHealthView({ epicId, taskId, blocked, onAnalyze }: DeliveryHealthViewProps) {
     const query = useDeliveryHealth(epicId, taskId)
+    useOpenTelemetry("prognostic.findings.open", query.status, query.error)
     if (!query.data)
         return query.isError ? (
             <ErrorState title="Não foi possível carregar a saúde" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />

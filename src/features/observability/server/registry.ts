@@ -1,4 +1,4 @@
-import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
+import { TELEMETRY_CATALOG, TELEMETRY_FEATURE_LABELS } from "@/features/telemetry/catalog"
 import { DomainError } from "@/lib/api/route"
 import { ObservabilityProject, type IObservabilityProject } from "@/lib/db/models/Observability"
 import { OPEX_PROJECT } from "../constants"
@@ -64,7 +64,8 @@ export class ObservedProject {
     }
 
     featureLabel(feature: string): string {
-        return this.features.get(feature) ?? (feature === OTHER_FEATURE ? "Outros" : feature)
+        const known = this.features.get(feature) ?? (this.id === OPEX_PROJECT ? TELEMETRY_FEATURE_LABELS[feature] : undefined)
+        return known ?? (feature === OTHER_FEATURE ? "Outros" : feature)
     }
 
     /** Nome, funcionalidade e texto atuais de uma operação gravada (`grupo.valor` ou nome do SDK). */

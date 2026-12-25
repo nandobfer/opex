@@ -4,6 +4,7 @@ import { DevTask } from "@/lib/db/models/DevTask"
 import { EpicOperation } from "@/lib/db/models/Epic"
 import { PrognosticProposal, type IPrognosticProposal } from "@/lib/db/models/Prognostic"
 import type { LocalUser } from "@/lib/local-user"
+import { telemetry } from "@/lib/telemetry/server"
 import { taskKey } from "@/features/epics/keys"
 import { loadActiveEpic } from "@/features/epics/server/children"
 import { centralsByProject } from "@/features/epics/server/execution/snapshot"
@@ -97,6 +98,9 @@ export async function reserveProposals(key: string, epicId: string, reservations
 
 /** A issue já tinha sido importada: a retenção passa para a tarefa importada antes de ela entrar no épico. */
 export const bindProposalTask = (key: string, id: string, taskId: string) => PrognosticProposal.updateOne({ _id: id, operationKey: key }, { $set: { createdTaskId: taskId } })
+
+/** Cada tentativa de criar a tarefa de uma proposta, com o resultado e o tempo. */
+export const measureConversion = (run: () => Promise<void>) => telemetry.measure("prognostic.proposal.convert", run)
 
 export async function settleProposal(key: string, epicId: string, id: string, taskId: string, actorId: string): Promise<void> {
     const { matchedCount } = await PrognosticProposal.updateOne({ _id: id, operationKey: key, status: "converting" }, { $set: { status: "accepted", createdTaskId: taskId } })

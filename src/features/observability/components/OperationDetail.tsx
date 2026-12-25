@@ -1,12 +1,10 @@
 "use client"
 
-import { useEffect, useRef } from "react"
-import { useTelemetry } from "@nandobfer/integracoes/telemetria/react"
-import type { TelemetryInteraction } from "@nandobfer/integracoes/telemetria/browser"
 import { SearchX } from "lucide-react"
 import { EmptyState } from "@/components/feedback/EmptyState"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useOpenTelemetry } from "@/features/telemetry/hooks/useOpenTelemetry"
 import type { ReadFilters } from "../filters"
 import { useObservabilityRead } from "../hooks/useObservability"
 import type { ObservabilityOptionsDto } from "../types"
@@ -19,21 +17,6 @@ import { SeriesCharts, SeriesChartsSkeleton } from "./SeriesCharts"
 import { StatsKpis, StatsKpisSkeleton } from "./StatsKpis"
 
 const EVIDENCE_PREVIEW = 10
-
-/** Mede o clique até os indicadores aparecerem. Fechar antes conta como cancelamento. */
-function useDetailTelemetry(state: "pending" | "success" | "error", error: unknown) {
-    const telemetry = useTelemetry()
-    const interaction = useRef<TelemetryInteraction | null>(null)
-    useEffect(() => {
-        const started = telemetry.start("observability.detail.open")
-        interaction.current = started
-        return () => started.cancel()
-    }, [telemetry])
-    useEffect(() => {
-        if (state === "success") interaction.current?.ok()
-        if (state === "error") interaction.current?.error(error)
-    }, [state, error])
-}
 
 interface OperationDetailProps {
     project: string
@@ -50,7 +33,7 @@ function DetailBody({ project, archived, operation, filters, onRange }: Operatio
     const evidence = useObservabilityRead("evidence", scoped)
     // Todas as entregas da operação, mesmo com um filtro de tarefa ativo.
     const associations = useObservabilityRead("associations", { project, environment: filters.environment, period: filters.period, from: filters.from, to: filters.to, operations: [operation] })
-    useDetailTelemetry(stats.status, stats.error)
+    useOpenTelemetry("observability.detail.open", stats.status, stats.error)
     const links = associations.data?.data.items ?? []
     const linkTotal = associations.data?.data.total ?? 0
     const occurrences = evidence.data?.data.items.slice(0, EVIDENCE_PREVIEW) ?? []

@@ -318,8 +318,13 @@ async function execute(doc: IEpicOperation): Promise<void> {
                     if (Boolean(progress.find(childItem(key)).afterLinks) !== afterLinks) continue
                     await runItem(progress, childItem(key), async (item, previousStart) => {
                         if (afterLinks && progress.find(LINKS_ITEM).status !== "done") throw new DomainError(409, "Aguarda a gravação dos vínculos e dependências", EPIC_ERROR.dependencyInvalid)
-                        await runChild(children.get(key)!, operation, rootId, progress, item, previousStart, actorId)
-                        if (operation.kind === "proposals") await (await conversion()).settleProposal(operation.input.key, rootId, key, item.taskId!, actorId)
+                        const create = () => runChild(children.get(key)!, operation, rootId, progress, item, previousStart, actorId)
+                        if (operation.kind !== "proposals") return create()
+                        const { measureConversion, settleProposal } = await conversion()
+                        await measureConversion(async () => {
+                            await create()
+                            await settleProposal(operation.input.key, rootId, key, item.taskId!, actorId)
+                        })
                     })
                 }
             }
