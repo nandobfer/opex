@@ -37,7 +37,8 @@ vi.mock('@/lib/ai/opencode-run', () => ({ runAgentTurn: guide.run }))
 // Observações do Agente Opex: consultariam o banco a cada mudança de etapa.
 vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchWorkbenchChanged: vi.fn(async () => undefined) }))
 vi.mock('@/features/architect-agent/server/generate', () => ({ withTimeout: (promise: Promise<unknown>) => promise }))
-vi.mock('@/features/sentinel-agent/server/host-shell', () => ({ runHostCommandFull: vi.fn(async () => ({ exitCode: 0, output: 'DONE\n' })) }))
+const hostShell = vi.hoisted(() => vi.fn())
+vi.mock('@/features/sentinel-agent/server/host-shell', () => ({ runHostCommandFull: hostShell }))
 vi.mock('@/features/agentic/server/plugin-workflow', async () => {
   const actual = await vi.importActual<typeof import('@/features/agentic/server/plugin-workflow')>('@/features/agentic/server/plugin-workflow')
   return {
@@ -120,6 +121,9 @@ import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agent
 import { approve, handlePrCiFailure, handlePrConflict, implement, requestCorrection, retry, startBuildTurn } from '@/features/agentic/server/workflow'
 import { DeliveryGuide } from '@/features/delivery-guide/server/models'
 import { getDeliveryGuide, requestDeliveryGuide } from '@/features/delivery-guide/server/guides'
+import { guideItemLink } from '@/features/delivery-guide/view-state'
+import { toWorkbenchDto } from '@/features/agentic/server/dto'
+import type { IAgenticWorkbench } from '@/lib/db/models/Agentic'
 
 type Docs = { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
 const benches = AgenticWorkbench as unknown as Docs
@@ -186,7 +190,8 @@ beforeEach(async () => {
     succeeded(request.stage === 'opening_pr' ? '```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```' : '```json\n{"ok": true, "sha": "abc1234"}\n```'),
   )
   guide.create.mockImplementation(async () => ({ id: 'guia-1' }))
-  guide.revision.mockResolvedValue(version('v1'))
+  guide.revision.mockReset().mockResolvedValue(version('v1'))
+  hostShell.mockResolvedValue({ exitCode: 0, output: 'DONE\n' })
   guide.run.mockResolvedValue(answer('Mudança 1', 'Mudança 2', 'Mudança 3'))
 })
 
@@ -261,6 +266,68 @@ describe('uma execução automática por mesa', () => {
     expect(runs()).toBe(2)
   })
 
+  it('código corrigido ao abrir o PR: o guia gerado de novo não abre a prévia, que ainda é a da versão anterior', async () => {
+    const withRoute = (title: string) => succeeded(JSON.stringify({ items: [{ title, where: 'Topo', steps: ['Abra'], expected: 'Aparece', route: { path: '/tarefas', file: 'src/app/tarefas/page.tsx' } }] }))
+    guide.run.mockResolvedValue(withRoute('Antes'))
+    hostShell.mockResolvedValue({ exitCode: 0, output: 'OK r 0\nDONE\n' })
+    const link = async () => {
+      const dto = await getDeliveryGuide(id)
+      return guideItemLink(dto.items[0]!, dto, toWorkbenchDto(doc() as unknown as IAgenticWorkbench))
+    }
+    const id = await workbench()
+    await startBuildTurn(id)
+    await waitForStage('preview')
+    await settled(3)
+    await vi.waitFor(async () => expect((await getDeliveryGuide(id)).state).toBe('done'))
+    expect(await link()).toMatch(/:4010\/tarefas$/)
+
+    mocks.runTurn.mockImplementation(async () => {
+      guide.revision.mockResolvedValue(version('v2'))
+      return succeeded('```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```')
+    })
+    await approve(id)
+    await waitForStage('pr_open')
+    await settled(6)
+    expect(await getDeliveryGuide(id)).toMatchObject({ previous: true, canGenerate: true })
+
+    guide.run.mockResolvedValue(withRoute('Depois'))
+    await requestDeliveryGuide(id)
+    await vi.waitFor(async () => expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, items: [{ title: 'Depois', previewPath: '/tarefas' }] }))
+    expect(doc().previewHealthy).toBe(true)
+    expect(await link()).toBeNull()
+  })
+
+  it('build corrigido e refeito: vale a versão do comando que subiu a prévia', async () => {
+    mocks.runBuild.mockImplementationOnce(async () => {
+      guide.revision.mockResolvedValue(version('v2'))
+      return { exitCode: 1, tail: 'erro' }
+    })
+    const id = await workbench()
+    await startBuildTurn(id)
+    await waitForStage('preview')
+    expect(doc().previewFingerprint).toBe('v2')
+  })
+
+  it('"Gerar prévia" desligada durante o build: a prévia no ar também guarda a versão dela', async () => {
+    mocks.runBuild.mockImplementationOnce(async () => {
+      doc().agenticFlow = 'auto_pr'
+      return { exitCode: 0, tail: '' }
+    })
+    const id = await workbench()
+    await startBuildTurn(id)
+    await waitForStage('pr_open')
+    expect(doc().previewFingerprint).toBe('v1')
+  })
+
+  it('versão ilegível ao subir a prévia: a prévia segue, sem links, e a mesa avisa', async () => {
+    guide.revision.mockRejectedValue(new Error('git fora do ar'))
+    const id = await workbench()
+    await startBuildTurn(id)
+    await waitForStage('preview')
+    expect(doc()).toMatchObject({ previewHealthy: true, previewFingerprint: null })
+    expect(mocks.publish).toHaveBeenCalledWith(id, expect.objectContaining({ type: 'notice', level: 'warn', message: expect.stringContaining('Abrir na prévia') }))
+  })
+
   it('guia que falhou e build repetido: não executa de novo nem segura a mesa', async () => {
     guide.run.mockResolvedValue({ outcome: 'failed', text: '', message: 'sem crédito' })
     mocks.runBuild.mockResolvedValueOnce({ exitCode: null, tail: 'O comando sumiu do host' })
@@ -314,7 +381,7 @@ describe('mesa de plugin', () => {
     const id = await workbench({ kind: 'plugin', plugin, stage: 'plan_review', worktreePath: plugin.workDir })
     await implement(id)
     await waitForStage('preview')
-    await vi.waitFor(async () => expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false }))
+    await vi.waitFor(async () => expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, onPreview: true }))
     expect(runs()).toBe(1)
 
     guide.revision.mockResolvedValue(version('v2'))
@@ -327,10 +394,10 @@ describe('mesa de plugin', () => {
     await waitForStage('preview')
     await settled(4)
     expect(runs()).toBe(1)
-    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, canGenerate: true })
+    expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: true, onPreview: false, canGenerate: true })
 
     await requestDeliveryGuide(id)
-    await vi.waitFor(async () => expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false }))
+    await vi.waitFor(async () => expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, onPreview: true }))
     expect(runs()).toBe(2)
   })
 })

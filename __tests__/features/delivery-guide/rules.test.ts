@@ -134,7 +134,7 @@ describe('permissões do agente', () => {
 })
 
 describe('aba e botão', () => {
-  const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({ state: 'done', ticket: 1, previous: false, checking: false, omitted: 0, items: [{ title: 'A', where: 'B', requirements: [], steps: ['C'], expected: 'D', previewPath: '/tarefas' }], error: null, model: null, startedAt: null, finishedAt: null, canGenerate: false, ...patch })
+  const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({ state: 'done', ticket: 1, previous: false, onPreview: true, checking: false, omitted: 0, items: [{ title: 'A', where: 'B', requirements: [], steps: ['C'], expected: 'D', previewPath: '/tarefas' }], error: null, model: null, startedAt: null, finishedAt: null, canGenerate: false, ...patch })
   const preview = { stage: 'preview' as const, kind: 'repo' as const, previewUrl: 'http://h:1', previewHealthy: true, guideTicket: 1 }
 
   it('conta só o guia pronto e aparece a partir da prévia ou quando já existe guia', () => {
@@ -152,6 +152,9 @@ describe('aba e botão', () => {
     expect(guideItemLink(entry!, guide(), preview)).toBe('http://h:1/tarefas')
     expect(guideItemLink(entry!, guide({ previous: true }), preview)).toBeNull()
     expect(guideItemLink(entry!, guide(), { ...preview, previewHealthy: false })).toBeNull()
+    // Guia da versão atual, mas a prévia no ar foi construída com outra.
+    expect(guideItemLink(entry!, guide({ onPreview: false }), preview)).toBeNull()
+    expect(guideItemLink({ previewPath: null }, guide({ onPreview: false }), { ...preview, kind: 'plugin', previewUrl: '/dashboard' })).toBeNull()
     expect(guideItemLink(entry!, guide(), { ...preview, stage: 'building' })).toBeNull()
     expect(guideItemLink({ previewPath: null }, guide(), preview)).toBeNull()
     expect(guideItemLink({ previewPath: null }, guide(), { ...preview, kind: 'plugin', previewUrl: '/dashboard' })).toBe('/dashboard')

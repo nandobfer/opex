@@ -22,7 +22,7 @@ export interface IDeliveryGuide {
     model: string | null
     /** Execução dona do registro: toda gravação da geração exige este id (resposta atrasada não grava). */
     runId: string
-    /** Pedido de geração mais novo da mesa que usou este guia: um pedido só substitui guias de números menores. */
+    /** Pedido de geração mais novo da mesa que usou este guia (o mesmo número de `deliveryGuide.request`): um pedido só substitui guias de números menores. */
     ticket: number
     heartbeatAt: Date
     /** Sessões do OpenCode ainda não excluídas (as que sobrarem são tentadas de novo na próxima geração da mesa). */

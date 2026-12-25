@@ -63,8 +63,10 @@ export interface GuidePreviewContext {
 }
 
 /** Endereço do botão "Abrir na prévia" do item, ou `null` (sem botão). */
-export function guideItemLink(item: Pick<DeliveryGuideItem, "previewPath">, guide: Pick<DeliveryGuideDto, "state" | "previous" | "ticket">, preview: GuidePreviewContext): string | null {
+export function guideItemLink(item: Pick<DeliveryGuideItem, "previewPath">, guide: Pick<DeliveryGuideDto, "state" | "previous" | "onPreview" | "ticket">, preview: GuidePreviewContext): string | null {
     if (guide.state !== "done" || guide.previous || !preview.previewUrl || preview.previewHealthy !== true) return null
+    // O guia pode ser de uma versão mais nova que a prévia (código corrigido na abertura do PR): a rota pode não existir nela.
+    if (!guide.onPreview) return null
     // Números diferentes: uma das duas consultas está atrasada e a prévia pode não ser a versão do guia.
     if (guide.ticket !== preview.guideTicket) return null
     if (preview.stage === "building" || preview.stage === "finishing" || preview.stage === "done") return null

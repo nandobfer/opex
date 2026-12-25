@@ -14,7 +14,7 @@ import { loadAgenticSettings } from "@/features/agentic/server/settings"
 import { withTimeout } from "@/features/architect-agent/server/generate"
 import { isBeatStale } from "@/features/routine-agents/heartbeat-rules"
 import { getOpencodeClient } from "@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client"
-import { DELIVERY_GUIDE_AUDIT_ENTITY, DELIVERY_GUIDE_CHECK_STALE_MS, DELIVERY_GUIDE_REVISION_TIMEOUT_MS, DELIVERY_GUIDE_TAB_STAGES } from "../constants"
+import { DELIVERY_GUIDE_AUDIT_ENTITY, DELIVERY_GUIDE_CHECK_STALE_MS, DELIVERY_GUIDE_PREVIEW_READ_TIMEOUT_MS, DELIVERY_GUIDE_REVISION_TIMEOUT_MS, DELIVERY_GUIDE_TAB_STAGES } from "../constants"
 import type { DeliveryGuideDto } from "../types"
 import { isOutdatedGuide, isPreviousGuide } from "../view-state"
 import { removeLeftoverSessions, runDeliveryGuide, type GuideRunContext } from "./generate"
@@ -40,8 +40,14 @@ const isRunning = (guide: IDeliveryGuide) => guide.state === "generating" && !is
 
 /** A versão da mesa é conhecida: a última conferência terminou e nenhuma versão saiu depois dela. */
 const isChecked = (pointer: IAgenticWorkbench["deliveryGuide"], ticket: number): boolean => Boolean(pointer && (pointer.version || pointer.id) && !pointer.error && pointer.ticket === ticket)
-/** Mesa encerrada sem versão conhecida: ela ainda pode ser lida do PR ou, com a limpeza concluída, do worktree. */
-const isRecoverable = (doc: IAgenticWorkbench): boolean => isRecoverablePr(doc.pr) || (doc.stage === "done" && Boolean(doc.worktreePath))
+/** Plugin de mesa encerrada: o repositório saiu com a pasta de trabalho, e a versão guardada no banco é a fonte. */
+const isStoredPlugin = (doc: IAgenticWorkbench): boolean => doc.kind === "plugin" && CLOSED_STAGES.includes(doc.stage) && Boolean(doc.plugin?.pluginId && doc.plugin.draftVersionId)
+/** Mesa encerrada: o código da versão ainda pode ser lido (no repositório, do PR ou, com a limpeza concluída, do worktree)? */
+function isRecoverable(doc: IAgenticWorkbench, known: boolean): boolean {
+    if (doc.kind === "plugin") return isStoredPlugin(doc)
+    return known || isRecoverablePr(doc.pr) || (doc.stage === "done" && Boolean(doc.worktreePath))
+}
+const pluginFlow = () => import("@/features/agentic/server/plugin-workflow")
 
 const publish = (doc: IAgenticWorkbench): Promise<void> => publishAgentic({ centralId: doc.centralId, workbenchId: String(doc._id), taskId: doc.taskId })
 
@@ -72,9 +78,17 @@ async function saveCheck(doc: IAgenticWorkbench, result: { version: CodeRevision
     if (saved.matchedCount > 0) await publish(doc)
 }
 
-/** Troca o guia da mesa se ele ainda for o lido no início; uma conferência mais nova não impede. `false` = outra geração assumiu. */
+/**
+ * Troca o guia da mesa se nenhum pedido de geração mais novo já o trocou, em qualquer ordem de gravação. O número do pedido é
+ * o da conferência que o abriu, mas só a geração o grava em `request`: conferências mais novas não impedem a troca.
+ */
 async function setGuide(doc: IAgenticWorkbench, guideId: string): Promise<boolean> {
-    const result = await AgenticWorkbench.updateOne({ _id: doc._id, "deliveryGuide.id": doc.deliveryGuide?.id ?? null }, { $set: { "deliveryGuide.id": guideId } }, { timestamps: false })
+    const request = doc.guideTicket ?? 0
+    const result = await AgenticWorkbench.updateOne(
+        { _id: doc._id, $or: [{ "deliveryGuide.request": null }, { "deliveryGuide.request": { $lt: request } }] },
+        { $set: { "deliveryGuide.id": guideId, "deliveryGuide.request": request } },
+        { timestamps: false },
+    )
     if (result.matchedCount === 0) return false
     await publish(doc)
     return true
@@ -89,6 +103,8 @@ async function retireOthers(workbenchId: string, ticket: number, keep: IDelivery
 interface Prepared {
     guide: IDeliveryGuide
     context: GuideRunContext
+    /** Repositório temporário do plugin, removido quando a geração termina. */
+    restored: string | null
 }
 
 type CentralConfig = Awaited<ReturnType<typeof loadCentral>>["config"]
@@ -96,13 +112,40 @@ type CentralConfig = Awaited<ReturnType<typeof loadCentral>>["config"]
 interface CheckedVersion {
     config: CentralConfig
     worktree: string | null
+    /** Repositório temporário remontado para esta leitura (plugin de mesa encerrada). */
+    restored: string | null
     revision: CodeRevision
+}
+
+const baseRefOf = (doc: IAgenticWorkbench, config: CentralConfig) => `origin/${doc.kind === "plugin" ? PLUGIN_BASE_BRANCH : config.git.baseBranch}`
+const worktreeOf = (doc: IAgenticWorkbench, config: CentralConfig) => doc.worktreePath || (doc.kind === "plugin" ? null : worktreePathFor(config, doc.taskCode))
+
+async function readWorktree(doc: IAgenticWorkbench, config: CentralConfig, worktree: string | null, signal: AbortSignal): Promise<CodeRevision> {
+    if (!worktree) throw new Error("A mesa ainda não tem código para conferir")
+    const client = await withTimeout(getOpencodeClient(), "O OpenCode", signal)
+    return readRevision(client, { directory: doc.kind === "plugin" ? worktree : config.sessionDirectory, worktree, baseRef: baseRefOf(doc, config) }, signal)
+}
+
+/** Impressão digital do código que a prévia está para publicar, ou `null` se não deu para ler no prazo. Nunca lança. */
+export async function readPreviewFingerprint(workbenchId: string): Promise<string | null> {
+    const signal = AbortSignal.timeout(DELIVERY_GUIDE_PREVIEW_READ_TIMEOUT_MS)
+    const read = async (): Promise<string | null> => {
+        await deliveryGuideDb()
+        const doc = await AgenticWorkbench.findById(workbenchId).lean()
+        if (!doc) return null
+        const { config } = await loadCentral(doc.centralId)
+        return (await readWorktree(doc, config, worktreeOf(doc, config), signal)).fingerprint
+    }
+    try {
+        return await withTimeout(read(), "A leitura da versão da prévia", signal)
+    } catch (error) {
+        log.warn({ err: errorText(error), workbenchId }, "[guia] não foi possível identificar a versão da prévia")
+        return null
+    }
 }
 
 /** Versão do código da mesa: do worktree ou, com ela encerrada, da última conferência ou do PR publicado. */
 async function revisionOf(doc: IAgenticWorkbench, config: CentralConfig, worktree: string | null): Promise<CodeRevision> {
-    const plugin = doc.kind === "plugin"
-    const baseRef = `origin/${plugin ? PLUGIN_BASE_BRANCH : config.git.baseBranch}`
     const closed = CLOSED_STAGES.includes(doc.stage)
     // A conferência atual já somou 1 ao número da mesa.
     if (closed && isChecked(doc.deliveryGuide, (doc.guideTicket ?? 0) - 1)) {
@@ -111,25 +154,51 @@ async function revisionOf(doc: IAgenticWorkbench, config: CentralConfig, worktre
         if (known) return { fingerprint: known.fingerprint, tree: known.tree, base: known.base }
     }
     const signal = AbortSignal.timeout(DELIVERY_GUIDE_REVISION_TIMEOUT_MS + 30_000)
-    if (closed && isRecoverablePr(doc.pr)) return readPublishedRevision(await withTimeout(getOpencodeClient(), "O OpenCode", signal), { directory: config.sessionDirectory, baseRef, pr: doc.pr }, signal)
+    if (closed && isRecoverablePr(doc.pr)) return readPublishedRevision(await withTimeout(getOpencodeClient(), "O OpenCode", signal), { directory: config.sessionDirectory, baseRef: baseRefOf(doc, config), pr: doc.pr }, signal)
     // Em "Finalizando" o worktree pode estar sendo apagado: lê-lo daria uma versão pela metade.
     if (closed && doc.stage !== "done") throw new Error("A mesa está sendo finalizada")
-    if (!worktree) throw new Error("A mesa ainda não tem código para conferir")
-    return readRevision(await withTimeout(getOpencodeClient(), "O OpenCode", signal), { directory: plugin ? worktree : config.sessionDirectory, worktree, baseRef }, signal)
+    return readWorktree(doc, config, worktree, signal)
 }
 
 /** Lê a versão do código e grava o resultado na mesa. Só leitura do git: nenhum caminho daqui chama o agente. */
 async function checkVersion(doc: IAgenticWorkbench): Promise<CheckedVersion | { error: string }> {
+    let restored: string | null = null
     try {
         const { config } = await loadCentral(doc.centralId)
-        const worktree = doc.worktreePath || (doc.kind === "plugin" ? null : worktreePathFor(config, doc.taskCode))
-        const revision = await revisionOf(doc, config, worktree)
+        if (isStoredPlugin(doc)) restored = await (await pluginFlow()).restorePluginRepository(doc, config)
+        const worktree = restored ?? worktreeOf(doc, config)
+        const revision = restored ? await readWorktree(doc, config, restored, AbortSignal.timeout(DELIVERY_GUIDE_REVISION_TIMEOUT_MS + 30_000)) : await revisionOf(doc, config, worktree)
         await saveCheck(doc, { version: revision })
-        return { config, worktree, revision }
+        return { config, worktree, restored, revision }
     } catch (error) {
+        await dropRestored(restored)
         log.warn({ err: errorText(error), workbenchId: String(doc._id) }, "[guia] não foi possível conferir a versão do código")
         await saveCheck(doc, { error: errorText(error) })
         return { error: errorText(error) }
+    }
+}
+
+async function dropRestored(directory: string | null): Promise<void> {
+    if (directory) await (await pluginFlow()).removePluginWorkDir(directory)
+}
+
+/** Confere a versão e a entrega a `reserve`; o repositório temporário só continua se uma geração for usá-lo. */
+async function withCheckedVersion(doc: IAgenticWorkbench, reserve: (checked: CheckedVersion | { error: string }) => Promise<Prepared | null>): Promise<Prepared | null> {
+    const checked = await checkVersion(doc)
+    let prepared: Prepared | null = null
+    try {
+        prepared = await reserve(checked)
+        return prepared
+    } finally {
+        if (!prepared && "restored" in checked) await dropRestored(checked.restored)
+    }
+}
+
+async function runPrepared({ guide, context, restored }: Prepared): Promise<void> {
+    try {
+        await runDeliveryGuide(guide, context)
+    } finally {
+        await dropRestored(restored)
     }
 }
 
@@ -148,6 +217,13 @@ async function reserveGuide(doc: IAgenticWorkbench, checked: CheckedVersion, man
         if (adopted && manual) await retireOthers(workbenchId, ticket, guide)
         return adopted
     }
+    // Um pedido mais novo assumiu a mesa. O dono só não é avisado se o guia que ficou é o mesmo que ele pediu.
+    const lost = async (guideId: string): Promise<null> => {
+        if (!manual) return null
+        const current = await AgenticWorkbench.findById(workbenchId).lean()
+        if (String(current?.deliveryGuide?.id ?? "") === guideId) return null
+        throw new DomainError(409, "Outro pedido mais recente assumiu o guia desta mesa, então este foi descartado", "DELIVERY_GUIDE_SUPERSEDED")
+    }
 
     // Outra instância pode mexer no mesmo guia entre a leitura e a gravação: relê e decide de novo.
     for (let round = 0; round < 3; round += 1) {
@@ -157,8 +233,7 @@ async function reserveGuide(doc: IAgenticWorkbench, checked: CheckedVersion, man
         if (existing && ((existing.state === "done" && !existing.omitted) || existing.state === "empty" || isRunning(existing))) {
             const kept = await DeliveryGuide.updateOne({ _id: existing._id, runId: existing.runId, state: existing.state }, { $max: { ticket } })
             if (kept.matchedCount === 0) continue
-            await adopt(existing)
-            return null
+            return (await adopt(existing)) ? null : lost(String(existing._id))
         }
 
         const now = new Date()
@@ -191,16 +266,17 @@ async function reserveGuide(doc: IAgenticWorkbench, checked: CheckedVersion, man
         }
         if (!guide) continue
         if (!(await adopt(guide))) {
+            const guideId = String(guide._id)
             // Outra geração assumiu a mesa. A reserva só é descartada se ela não a adotou (o número é o desta).
             await DeliveryGuide.updateOne({ _id: guide._id, runId: reservation.runId, ticket }, { $set: { state: "superseded", finishedAt: new Date() } })
             // Se foi adotada, continua em geração: a outra aponta para ela e não a executa. Quem a reservou continua sendo quem executa.
             guide = await DeliveryGuide.findOneAndUpdate({ _id: guide._id, runId: reservation.runId, state: "generating" }, { $set: { heartbeatAt: new Date() } }, { returnDocument: "after" }).lean()
-            if (!guide) return null
+            if (!guide) return lost(guideId)
         }
         if (empty) return null
         const plan = doc.plans?.[(doc.approvedPlanVersion ?? doc.plans.length) - 1]?.text ?? null
         const directories = [...new Set([plugin ? worktree : config.sessionDirectory, worktree].filter((value): value is string => Boolean(value)))]
-        return { guide, context: { centralId: doc.centralId, directories, agent, instructions: config.instructions.guide, plan, title: doc.taskTitle, plugin } }
+        return { guide, restored: checked.restored, context: { centralId: doc.centralId, directories, agent, instructions: config.instructions.guide, plan, title: doc.taskTitle, plugin } }
     }
     throw new DomainError(409, "Outra geração do guia estava em andamento", "DELIVERY_GUIDE_UNAVAILABLE")
 }
@@ -215,15 +291,16 @@ async function failAutoRun(doc: IAgenticWorkbench, error: string): Promise<void>
 async function prepareAutoRun(workbenchId: string): Promise<Prepared | null> {
     const { doc, claimed } = await openCheck(workbenchId, true)
     if (!doc) return null
-    const checked = await checkVersion(doc)
-    if (!claimed) return null
-    try {
-        if ("error" in checked) throw new Error(checked.error)
-        return await reserveGuide(doc, checked, false)
-    } catch (error) {
-        await failAutoRun(doc, errorText(error))
-        throw error
-    }
+    return withCheckedVersion(doc, async (checked) => {
+        if (!claimed) return null
+        try {
+            if ("error" in checked) throw new Error(checked.error)
+            return await reserveGuide(doc, checked, false)
+        } catch (error) {
+            await failAutoRun(doc, errorText(error))
+            throw error
+        }
+    })
 }
 
 /** Início da entrega (prévia, PR ou plugin publicado): gera o guia na primeira vez da mesa. Nunca lança nem segura quem chamou. */
@@ -231,7 +308,7 @@ export async function ensureDeliveryGuide(workbenchId: string): Promise<void> {
     try {
         await deliveryGuideDb()
         const prepared = await withGuideLock(workbenchId, () => prepareAutoRun(workbenchId))
-        if (prepared) await runDeliveryGuide(prepared.guide, prepared.context)
+        if (prepared) await runPrepared(prepared)
     } catch (error) {
         log.error({ err: errorText(error), workbenchId }, "[guia] falha no gatilho do guia da entrega")
     }
@@ -243,7 +320,7 @@ export async function checkDeliveryGuide(workbenchId: string): Promise<void> {
         await deliveryGuideDb()
         await withGuideLock(workbenchId, async () => {
             const { doc } = await openCheck(workbenchId, false)
-            if (doc) await checkVersion(doc)
+            if (doc) await withCheckedVersion(doc, async () => null)
         })
     } catch (error) {
         log.error({ err: errorText(error), workbenchId }, "[guia] falha na conferência da versão do guia da entrega")
@@ -271,13 +348,14 @@ function toDto(doc: IAgenticWorkbench, guide: IDeliveryGuide | null): DeliveryGu
     const previous = Boolean(guide && pointer && isPreviousGuide({ stage, turnStartedAt: doc.turnStartedAt, pointer, ticket, fingerprint: guide.fingerprint }))
     const known = isChecked(pointer, ticket)
     const complete = Boolean(known && guide && !isOutdatedGuide(pointer!, guide.fingerprint) && (own === "empty" || (own === "done" && !guide.omitted)))
-    const canGenerate = !doc.deletionRequestedAt && state !== "generating" && !checking && !complete && DELIVERY_GUIDE_TAB_STAGES.includes(stage) && (!CLOSED_STAGES.includes(stage) || known || isRecoverable(doc))
+    const canGenerate = !doc.deletionRequestedAt && state !== "generating" && !checking && !complete && DELIVERY_GUIDE_TAB_STAGES.includes(stage) && (!CLOSED_STAGES.includes(stage) || isRecoverable(doc, known))
     // Itens de outra versão: o erro da última tentativa dela não explica por que o guia é o anterior.
     const ownError = guide ? (state === "done" && previous ? null : guide.error) : (doc.guideAutoRun?.error ?? null)
     return {
         state,
         ticket,
         previous,
+        onPreview: Boolean(guide && doc.previewFingerprint && doc.previewFingerprint === guide.fingerprint),
         checking,
         items: state === "done" ? (guide?.items ?? []) : [],
         omitted: state === "done" ? (guide?.omitted ?? 0) : 0,
@@ -303,12 +381,11 @@ export async function requestDeliveryGuide(workbenchId: string): Promise<Deliver
     if (!before.canGenerate) throw new DomainError(409, before.state === "generating" ? "O guia já está sendo gerado" : "O guia não pode ser gerado nesta etapa da mesa", "DELIVERY_GUIDE_UNAVAILABLE")
     const prepared = await withGuideLock(workbenchId, async () => {
         const { doc } = await openCheck(workbenchId, false)
-        const checked = doc && (await checkVersion(doc))
-        return doc && checked && !("error" in checked) ? reserveGuide(doc, checked, true) : null
+        return doc ? withCheckedVersion(doc, async (checked) => ("error" in checked ? null : reserveGuide(doc, checked, true))) : null
     })
     if (prepared) {
         await recordAudit({ userId: getLocalUser().id, entidade: DELIVERY_GUIDE_AUDIT_ENTITY, entidadeId: String(prepared.guide._id), acao: AcaoAuditoria.ATUALIZAR, antes: { estado: before.state }, depois: { tarefa: prepared.guide.taskCode, estado: "generating" } })
-        runAfterResponse("delivery-guide", () => runDeliveryGuide(prepared.guide, prepared.context))
+        runAfterResponse("delivery-guide", () => runPrepared(prepared))
     }
     return getDeliveryGuide(workbenchId)
 }

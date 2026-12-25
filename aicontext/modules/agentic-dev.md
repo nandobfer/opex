@@ -840,6 +840,8 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   `opening_pr` e na versão publicada do plugin, e chama o agente **uma única vez por mesa** (`guideAutoRun`); nas vezes
   seguintes só confere a versão. No fim do build, com o PR aberto, o conflito resolvido ou o CI corrigido,
   `refreshDeliveryGuide` só confere se o guia ainda é o da versão, sem chamar o agente; outra geração é pedida pelo dono.
+  Antes de cada comando de build e de cada compilação de plugin, `previewFingerprintFor` lê a versão do código que a prévia
+  vai executar (`previewFingerprint`): o guia só oferece "Abrir na prévia" quando ela é a dele.
   Um agente só de leitura escreve o que mudou, onde encontrar e como conferir (aba
   **Entregue (N)**, depois de "Arquitetura (N)"). **Não é etapa** e nunca segura a mesa; a exclusão chama
   `cleanupDeliveryGuides`. Ver `modules/delivery-guide.md`.

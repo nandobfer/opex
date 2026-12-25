@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { readdir, readFile } from "node:fs/promises"
 import path from "node:path"
 import { dbConnect } from "@/lib/db"
@@ -104,6 +105,16 @@ async function writeWorkspace(workDir: string, files: PluginSourceFile[]): Promi
     for (const file of files) await h.writeText(path.posix.join(workDir, file.path), file.content)
 }
 
+/** Fontes de partida da mesa: a versão base ou, num plugin novo, o esqueleto do SDK. */
+async function baseSources(sdk: PluginSourceFile[], plugin: { pluginId: string; name: string; scope: "owner" | "client" }, baseVersionId: string | null): Promise<PluginSourceFile[]> {
+    return baseVersionId ? pluginVersionFiles(plugin.pluginId, baseVersionId) : skeletonFiles(sdk, { pluginId: plugin.pluginId, name: plugin.name, scope: plugin.scope })
+}
+
+async function initWorkspaceGit(workDir: string): Promise<void> {
+    const init = await (await host()).run(workspaceInitCommand(workDir), 60_000)
+    if (init.exitCode !== 0) throw new Error(`Não foi possível iniciar o git da pasta do plugin: ${init.output.slice(-300)}`)
+}
+
 /**
  * Prepara a implementação de uma mesa Plugin: garante o cadastro do plugin (novo: id pelo título),
  * fixa a versão base (a stable do início) e exporta fontes + SDK para a pasta de trabalho no host,
@@ -139,10 +150,9 @@ export async function preparePluginImplementation(doc: IAgenticWorkbench, config
     const exists = await h.run(`test -d ${shellQuote(`${workDir}/.git`)}`, 15_000, { quiet: true })
     if (exists.exitCode !== 0) {
         const sdk = await sdkFiles()
-        const sources = baseVersionId ? await pluginVersionFiles(plugin.pluginId, baseVersionId) : skeletonFiles(sdk, { pluginId: plugin.pluginId, name: plugin.name, scope: plugin.scope })
+        const sources = await baseSources(sdk, plugin, baseVersionId)
         await writeWorkspace(workDir, [...sdk.map((file) => ({ path: `.opex-sdk/${file.path}`, content: file.content })), ...environmentFiles(sdk), ...sources])
-        const init = await h.run(workspaceInitCommand(workDir), 60_000)
-        if (init.exitCode !== 0) throw new Error(`Não foi possível iniciar o git da pasta do plugin: ${init.output.slice(-300)}`)
+        await initWorkspaceGit(workDir)
         log().info({ workbenchId: String(doc._id), pluginId: plugin.pluginId, workDir, base: baseVersionId }, "[plugins] Pasta de trabalho exportada")
     }
     await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { plugin: next } })
@@ -235,6 +245,34 @@ export async function removePluginWorkDir(workDir: string | null): Promise<void>
         await (await host()).run(`rm -rf ${shellQuote(workDir)}`, 60_000)
     } catch (error) {
         log().warn({ err: error, workDir }, "[plugins] Falha ao remover a pasta de trabalho")
+    }
+}
+
+/**
+ * Remonta, numa pasta TEMPORÁRIA do host, o repositório da última versão da mesa (base e mudanças) a partir das versões
+ * guardadas no banco: a pasta de trabalho sai na conclusão (guia da entrega, OPE-285). Quem chama a remove
+ * (`removePluginWorkDir`); as que sobrarem de um processo que caiu saem na próxima remontagem.
+ */
+export async function restorePluginRepository(doc: IAgenticWorkbench, config: CentralConfig): Promise<string> {
+    const state = doc.plugin
+    if (!state?.pluginId || !state.draftVersionId) throw new Error("A mesa não tem uma versão do plugin guardada")
+    const plugin = await findPlugin(state.pluginId)
+    if (!plugin) throw new Error(`Plugin "${state.pluginId}" não encontrado`)
+    const [files, base] = await Promise.all([pluginVersionFiles(state.pluginId, state.draftVersionId), sdkFiles().then((sdk) => baseSources(sdk, plugin, state.baseVersionId))])
+    const prefix = `${state.workDir ?? pluginWorkDirFor(config, doc.taskCode)}-guia-`
+    const directory = `${prefix}${randomUUID()}`
+    const h = await host()
+    await h.run(`find ${shellQuote(path.posix.dirname(prefix))} -maxdepth 1 -type d -name ${shellQuote(`${path.posix.basename(prefix)}*`)} -mmin +60 -exec rm -rf {} +`, 30_000, { quiet: true }).catch(() => undefined)
+    try {
+        await writeWorkspace(directory, base)
+        await initWorkspaceGit(directory)
+        const cleared = await h.run(`find ${shellQuote(directory)} -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +`, 30_000)
+        if (cleared.exitCode !== 0) throw new Error(`Não foi possível remontar as fontes do plugin: ${cleared.output.slice(-300)}`)
+        await writeWorkspace(directory, files)
+        return directory
+    } catch (error) {
+        await removePluginWorkDir(directory)
+        throw error
     }
 }
 

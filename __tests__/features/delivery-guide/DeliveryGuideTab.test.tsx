@@ -21,6 +21,7 @@ const guide = (patch: Partial<DeliveryGuideDto> = {}): DeliveryGuideDto => ({
   state: 'done',
   ticket: 1,
   previous: false,
+  onPreview: true,
   checking: false,
   omitted: 0,
   items: [

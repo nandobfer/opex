@@ -34,6 +34,12 @@ Os pontos que **publicam** uma versão (fim do build, PR aberto, conflito, CI, p
 gravação da publicação (`guideCheckPending`) e só depois disparam a conferência. Até ela terminar, o guia guardado
 aparece como **versão anterior** e sem os botões: a prévia nova nunca abre com o caminho de um guia não conferido.
 
+**Versão da prévia** (`previewFingerprint` na mesa): a impressão digital do código que a prévia no ar executa. É lida logo
+antes de cada comando de build (`previewBuild.fingerprint`) ou da compilação do plugin (`plugin.draftFingerprint`), com prazo
+de 15 s, e gravada quando a prévia sobe. O código pode mudar sem a prévia ser refeita (ex.: corrigido ao abrir o PR): o guia
+gerado depois é o da versão atual, mas `DeliveryGuideDto.onPreview` fica falso e **Abrir na prévia** não aparece. Se a leitura
+falhar, a prévia segue, a mesa avisa e os links ficam de fora; o mesmo vale para prévias anteriores a este campo.
+
 A mesa e o guia chegam à tela por consultas separadas, então os dois DTOs levam o número (`WorkbenchDto.guideTicket` e
 `DeliveryGuideDto.ticket`). Mesa mais nova que a resposta do guia: `guideForWorkbench` a trata como versão anterior e a aba
 relê até alcançar. O botão só aparece com os números **iguais**.
@@ -57,10 +63,11 @@ apaga os guias).
 ## Guia e versão conferida (`server/guides.ts`)
 
 - Coleção `agentic_delivery_guides`, única por mesa + impressão digital. A mesa guarda a referência `deliveryGuide`
-  `{ id, ticket, checkedAt, error, version }`, com dois donos:
+  `{ id, request, ticket, checkedAt, error, version }`, com dois donos:
   - a **conferência** grava `ticket`, `checkedAt`, `error` e `version` (impressão digital, árvore e base), só se ainda for a
     mais nova. Nunca troca `id` nem encerra uma geração;
-  - a **geração** (automática ou manual) grava só `id`, e só se ele ainda for o lido no início.
+  - a **geração** (automática ou manual) grava `id` e `request` (o número do pedido), e só se nenhum pedido de número maior já
+    os gravou. Vale o pedido mais novo em qualquer ordem de gravação; uma conferência sozinha não conta como pedido.
 - **Versão anterior** (`isPreviousGuide`): a impressão digital do guia difere da `version` conferida, ou a conferência está
   pendente ou falhou, ou a mesa está numa etapa de ajuste. Se o código volta a ser o do guia, ele volta a valer. Código que
   muda durante a geração faz o guia nascer como versão anterior. Referência sem `version` (anterior à OPE-285) é tratada
@@ -71,12 +78,18 @@ apaga os guias).
 - Toda gravação da geração exige o `runId` da execução: resposta atrasada é descartada.
 - **Ordem entre processos** (`guideTicket`): cada conferência recebe o próximo número da mesa ANTES de ler o código. Duas
   gerações disputando a mesma mesa: quem perde o `id` descarta a própria reserva, a não ser que a outra já a tenha
-  **adotado** (mesma versão, o número gravado no guia avançou). Nesse caso quem reservou executa, uma única vez.
+  **adotado** (mesma versão, o número gravado no guia avançou). Nesse caso quem reservou executa, uma única vez. O pedido
+  manual descartado responde 409 `DELIVERY_GUIDE_SUPERSEDED`, a não ser que o guia que ficou seja o mesmo que ele pediu.
 - Batimento no banco a cada 15 s; sem batimento por 90 s, aparece como **interrompida** e pode ser gerada de novo (a
   prévia do Opex usa o mesmo banco, então o mapa em memória não decide isso).
 - Mesa em `finishing`/`done`: só o Tentar novamente. Usa a `version` guardada se a última conferência deu certo; senão
   (ex.: OpenCode fora do ar antes da primeira reserva), a do PR, sem republicar nada. Sem PR, o worktree, só em `done` e
   se ele ficou; sem nenhum dos dois, não oferece o botão.
+- **Plugin em `finishing`/`done`**: a consolidação remove a pasta de trabalho, que era o repositório. A geração remonta um
+  repositório **temporário** com a base e a última versão da mesa guardadas em `PluginVersion`
+  (`restorePluginRepository`, em `agentic/server/plugin-workflow.ts`): mesma árvore e mesma impressão digital. Ele é removido
+  ao terminar, com ou sem geração; o que sobrar de um processo que caiu sai na próxima remontagem, depois de uma hora. Sem
+  versão guardada, não oferece o botão.
 
 ## Geração (`server/generate.ts`)
 
@@ -122,7 +135,7 @@ apaga os guias).
     "use esse botão" e "a opção correspondente" retomam o controle confirmado citado antes, no mesmo passo; sem ele, remetem
     ao nome recusado e contam. O lugar da ação ("neste campo") não muda nada.
   - Na dúvida a mudança sai, e o dono ainda pode tentar novamente. Espaços repetidos já chegam unidos (`schemas.ts`).
-- **Abrir na prévia** (`preview-link.ts`, `view-state.ts`): prévia saudável, guia da versão atual e caminho interno sem
+- **Abrir na prévia** (`preview-link.ts`, `view-state.ts`): prévia saudável, executando a mesma versão do guia, guia da versão atual e caminho interno sem
   outro domínio, `//`, `..`, `/api` ou parâmetro. No plugin, o botão abre a tela dele e um aviso lembra de ligar a prévia.
 
 ## Tela
@@ -137,12 +150,14 @@ apaga os guias).
 ## API
 
 `GET /api/agentic/workbenches/[id]/delivery-guide` lê o guia; `POST` gera ou tenta novamente (409
-`DELIVERY_GUIDE_UNAVAILABLE` quando já está gerando ou a etapa não permite).
+`DELIVERY_GUIDE_UNAVAILABLE` quando já está gerando ou a etapa não permite; 409 `DELIVERY_GUIDE_SUPERSEDED` quando um
+pedido mais recente assumiu a mesa).
 
 ## Testes
 
 `__tests__/features/delivery-guide/`: `rules` (resposta, rota, permissões, aba e papel), `revision` (git real em pasta
-temporária), `guides` (execução única, conferência sem agente, geração manual, atraso, falhas, reinício, exclusão, conferências em processos diferentes, versão pelo PR), `useDeliveryGuide` (releitura) e `DeliveryGuideTab`. `__tests__/features/agentic/workflow-delivery-guide`
+temporária), `guides` (execução única, conferência sem agente, geração manual, atraso, falhas, reinício, exclusão, conferências em processos diferentes, versão pelo PR, versão da prévia, plugin sem a pasta), `plugin-restore`
+(repositório do plugin remontado, com git real), `useDeliveryGuide` (releitura) e `DeliveryGuideTab`. `__tests__/features/agentic/workflow-delivery-guide`
 usa o fluxo real da mesa com o guia real e conta as execuções pelas sessões de agente criadas. Os disparos também são
 conferidos nos testes da mesa (`workflow-build-logs`, `-flow-mode`, `-pr-ci`, `-pr-conflicts`, `-plugin-flow`,
 `-deletion`) e a aba em `WorkbenchView`. Nos demais testes o gancho é simulado em `__tests__/setup.ts`.

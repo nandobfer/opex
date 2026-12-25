@@ -400,6 +400,15 @@ const refreshDeliveryGuide = (id: string) => runAfterResponse("delivery-guide", 
  * guia é o da versão anterior e não oferece os links. A conferência vem sempre depois dessa gravação.
  */
 const guideCheckPending = () => ({ $inc: { guideTicket: 1 }, $max: { guideRequestedAt: new Date() } })
+/**
+ * Código que a prévia vai executar, lido ANTES de construí-la: o guia só oferece links da versão que está no ar. Leitura
+ * curta do git, com prazo; sem ela a prévia segue e os links ficam de fora.
+ */
+async function previewFingerprintFor(id: string): Promise<string | null> {
+    const fingerprint = await deliveryGuideModule().then((module) => module.readPreviewFingerprint(id)).catch(() => null)
+    if (!fingerprint) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: 'Não foi possível identificar a versão do código desta prévia. Ela segue normalmente, mas a aba Entregue não vai oferecer "Abrir na prévia".' })
+    return fingerprint
+}
 
 /** Builder Machine (import dinâmico, uma vez por processo): só com a integração ativa. Ver aicontext/modules/builder-machine.md. */
 let localDockerImport: Promise<typeof import("@/features/local-docker/server/agentic-hooks")> | null = null
@@ -680,7 +689,7 @@ async function afterPluginImplementation(loaded: Loaded): Promise<TurnPlan | nul
     const fresh = (await AgenticWorkbench.findById(id).lean()) ?? doc
     const published = await (await pluginFlow()).publishPluginPreview(fresh)
     if (published.runtimeError) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `Prévia publicada, mas o código de servidor não ativou: ${published.runtimeError}` })
-    await update(doc, { previewUrl: published.previewUrl, previewHealthy: !published.runtimeError }, guideCheckPending())
+    await update(doc, { previewUrl: published.previewUrl, previewHealthy: !published.runtimeError, previewFingerprint: fresh.plugin?.draftFingerprint ?? null }, guideCheckPending())
     startDeliveryGuide(id)
     if (fresh.plugin?.approved) {
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Versão ${published.number} publicada na prévia; a aprovação continua valendo: rodando os testes do plugin.` })
@@ -730,8 +739,9 @@ async function pluginCompileTurn(loaded: Loaded, implementerText: string): Promi
     const changeSummary = pluginChangeSummaryFrom(implementerText)
     await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "plugin.compilePending": true, ...(changeSummary ? { "plugin.changeSummary": changeSummary } : {}) } })
     const fresh = (await AgenticWorkbench.findById(id).lean()) ?? doc
+    const draftFingerprint = await previewFingerprintFor(id)
     const draft = await (await pluginFlow()).buildPluginDraft(fresh)
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "plugin.compilePending": false } })
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "plugin.compilePending": false, ...(draft.ok ? { "plugin.draftFingerprint": draftFingerprint } : {}) } })
     if (!draft.ok) {
         const attempts = (fresh.plugin?.compileAttempts ?? 0) + 1
         if (attempts > PLUGIN_COMPILE_ATTEMPTS_MAX) throw new Error(`A versão do plugin não compilou depois de ${PLUGIN_COMPILE_ATTEMPTS_MAX} correções: ${draft.issues.join("; ")}`)
@@ -1432,7 +1442,8 @@ async function buildTurn(
             commands = previewBuildCommands(config, ctx, port, docker)
         }
         const jobId = resumeJob ?? newJobId("build")
-        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, ...(resumeJob ? {} : { "previewBuild.jobConfirmed": false }), heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
+        const started = resumeJob ? {} : { "previewBuild.jobConfirmed": false, "previewBuild.fingerprint": await previewFingerprintFor(id) }
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, ...started, heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
         const resuming = resumeJob !== null && !unconfirmedJob
         const maybeStarted = unconfirmedJob
         let following = resumeJob === null
@@ -1531,8 +1542,9 @@ async function afterBuild(client: OpencodeClient, loaded: Loaded): Promise<TurnP
     const notice = (level: "info" | "warn" | "success" | "error", message: string) => publishWorkbenchEvent(id, { type: "notice", level, message })
     const remote = doc.previewBuild?.method === "github"
     await assertRemotePreview(client, doc, config.sessionDirectory)
-    const fresh = await AgenticWorkbench.findById(id).select({ port: 1, agenticFlow: 1 }).lean()
+    const fresh = await AgenticWorkbench.findById(id).select({ port: 1, agenticFlow: 1, previewBuild: 1 }).lean()
     if (typeof fresh?.port !== "number") throw new Error("A mesa ficou sem porta reservada")
+    const previewFingerprint = fresh.previewBuild?.fingerprint ?? null
     const env = config.environment
     const previewUrl = `http://${env.previewHost}:${fresh.port}`
     const healthy = await waitForPreview(`${previewUrl}${env.healthPath || "/"}`)
@@ -1541,13 +1553,13 @@ async function afterBuild(client: OpencodeClient, loaded: Loaded): Promise<TurnP
     await trackBuild(id, () => settleBuild(id, healthy ? "succeeded" : "unhealthy", healthy ? null : `${previewUrl} não respondeu ao app`))
     // A chave "Gerar prévia" foi desligada durante o build: publica no PR sem parar na prévia.
     if (asAgenticFlow(fresh.agenticFlow) === "auto_pr") {
-        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewUrl, previewHealthy: healthy }, $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
+        await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewUrl, previewHealthy: healthy, previewFingerprint }, $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
         refreshDeliveryGuide(id)
         notice("info", "Geração de prévia desligada: publicando no Pull Request sem parar na prévia.")
         return await autoPrTurn(loaded)
     }
     // O agente pode ter corrigido o código durante o build: confere de novo a versão do guia da entrega.
-    await update(doc, { stage: "preview", runState: "idle", previewUrl, previewHealthy: healthy }, { $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
+    await update(doc, { stage: "preview", runState: "idle", previewUrl, previewHealthy: healthy, previewFingerprint }, { $unset: { "previewBuild.passed": 1 }, ...guideCheckPending() })
     refreshDeliveryGuide(id)
     pumpQueue(doc)
     return null

@@ -126,6 +126,8 @@ export interface IWorkbenchPlugin {
     baseVersionId: string | null
     /** Última versão compilada nesta mesa. */
     draftVersionId: string | null
+    /** Impressão digital do código compilado em `draftVersionId` (guia da entrega); `null` = não identificada. */
+    draftFingerprint?: string | null
     /** Pasta de trabalho no host do OpenCode. */
     workDir: string | null
     /** Prévia aprovada: depois de uma correção dos testes, a mesa testa e consolida sem nova aprovação. */
@@ -218,6 +220,8 @@ export interface IAgenticWorkbench {
          */
         jobConfirmed?: boolean
         port?: number
+        /** Impressão digital do código lida ao iniciar o comando (guia da entrega); vira `previewFingerprint` se a prévia subir. */
+        fingerprint?: string | null
         docker?: { prefix: string; files?: string[] } | null
         prepared?: boolean
         /** O comando terminou com exit 0 e faltava só o teste de saúde (OPE-281): a reconexão segue direto para ele. */
@@ -225,6 +229,8 @@ export interface IAgenticWorkbench {
     } | null
     previewUrl: string | null
     previewHealthy: boolean | null
+    /** Impressão digital do código que a prévia publicada executa; `null` ou ausente = desconhecida (o guia não oferece links). */
+    previewFingerprint?: string | null
     /** Fluxo escolhido na abertura da mesa (`preview` sobe a prévia; `auto_pr` vai direto ao PR). */
     agenticFlow: string
     /**
@@ -286,9 +292,10 @@ export interface IAgenticWorkbench {
     turnClaim?: { id: string; at: Date } | null
     /**
      * Guia da entrega (OPE-282): `id` é o último guia gerado (`agentic_delivery_guides`), gravado só pela geração; o resto
-     * é a última conferência da versão do código (OPE-285). Sem `version`: referência anterior à OPE-285.
+     * é a última conferência da versão do código (OPE-285). Sem `version`: referência anterior à OPE-285. `request` é o
+     * número do pedido de geração que gravou `id`: só um pedido mais novo o troca, e uma conferência sozinha não conta.
      */
-    deliveryGuide?: { id: string | null; ticket: number; checkedAt: Date; error: string | null; version?: { fingerprint: string; tree: string; base: string } | null } | null
+    deliveryGuide?: { id: string | null; request?: number | null; ticket: number; checkedAt: Date; error: string | null; version?: { fingerprint: string; tree: string; base: string } | null } | null
     /** Execução automática do guia, uma na vida da mesa (OPE-285): quando foi gasta e por que não chegou a criar o guia. */
     guideAutoRun?: { at: Date; error: string | null } | null
     /**
@@ -332,6 +339,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         previewBuild: { type: Schema.Types.Mixed, default: null },
         previewUrl: { type: String, default: null },
         previewHealthy: { type: Boolean, default: null },
+        previewFingerprint: { type: String, default: null },
         agenticFlow: { type: String, default: "preview" },
         kind: { type: String, enum: ["repo", "plugin"], default: "repo" },
         plugin: { type: Schema.Types.Mixed, default: null },
