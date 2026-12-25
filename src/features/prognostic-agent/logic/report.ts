@@ -1,7 +1,7 @@
 import type { z } from "zod"
 import { MIN_COVERAGE, MIN_SAMPLE_COMPARE } from "@/features/observability/constants"
 import { CATEGORY_LABELS, CATEGORY_METRICS, CONFIDENCES, type Confidence, type FactReading, type FindingKind } from "../constants"
-import { reportFindingSchema, reportProposalSchema, reportShellSchema, type ReportFindingInput } from "../schemas"
+import { proposalBriefSchema, reportFindingSchema, reportProposalBaseSchema, reportShellSchema, type ReportFindingInput } from "../schemas"
 import type { FactDto, FindingDto, ProposalDraft, ReportDto } from "../types"
 import { claimText, directionOf } from "./facts"
 import { writtenDirections, writtenMeasures } from "./numbers"
@@ -169,7 +169,7 @@ export function checkReport(text: string, scope: ReportScope): ReportCheck {
             discardedProposals++
             reasons.push(...problems)
         }
-        const parsed = reportProposalSchema.safeParse(raw)
+        const parsed = reportProposalBaseSchema.safeParse(raw)
         if (!parsed.success) return reject(issuesOf(parsed.error).map((issue) => `${name}: ${issue}`))
         const origins = parsed.data.findings.flatMap((position) => byPosition.get(`A${position}`) ?? [])
         if (origins.length === 0) return reject([`${name}: nenhum achado de origem é válido.`])
@@ -184,7 +184,10 @@ export function checkReport(text: string, scope: ReportScope): ReportCheck {
         const fingerprint = proposalFingerprint(draft)
         if (seen.has(fingerprint)) return
         seen.add(fingerprint)
-        proposals.push({ ...draft, fingerprint })
+        const brief = proposalBriefSchema.safeParse((raw as { brief?: unknown }).brief)
+        // Sem o detalhamento a sugestão continua valendo: o agente corrige uma vez e, se não vier, o dono completa.
+        if (!brief.success) reasons.push(...issuesOf(brief.error).map((issue) => `${name}: brief, ${issue}`))
+        proposals.push({ ...draft, brief: brief.data ?? null, fingerprint })
     })
 
     const shown = new Set(findings.flatMap(({ facts }) => facts.flatMap((id) => directionOf(factById.get(id)!) ?? [])))

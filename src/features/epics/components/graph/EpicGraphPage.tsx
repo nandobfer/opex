@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from "react"
 import Link from "next/link"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { Button } from "@/components/ui/button"
+import { usePrognosticRealtime } from "@/features/prognostic-agent/hooks/usePrognostic"
 import { apiErrorMessage } from "@/lib/api"
 import { EPIC_GALLERY_PATH } from "../../constants"
 import { useEpicGraph, useEpicGraphRealtime } from "../../hooks/useEpicGraph"
@@ -14,6 +15,7 @@ import { EpicGraphSkeleton } from "./EpicGraphSkeleton"
 /** Grafo de um épico (`/tarefas/epicos/ope-271`). */
 export function EpicGraphPage({ epicId }: { epicId: string }) {
     useEpicGraphRealtime()
+    usePrognosticRealtime()
     const query = useEpicGraph(epicId)
     const record = useGraphMetrics()
     const started = useRef<number | null>(null)

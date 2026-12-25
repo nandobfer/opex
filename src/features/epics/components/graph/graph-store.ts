@@ -5,6 +5,7 @@ import { focusOf, type FocusMode, type GraphFocus } from "../../graph/focus"
 import type { ActionContext, GraphActionId } from "../../graph/actions"
 import type { GraphEdgeDto } from "../../graph/types"
 import type { ZoomLevel } from "../../graph/view-state"
+import type { EpicHealthDto } from "@/features/prognostic-agent/types"
 
 /**
  * Interação do canvas (hover, seleção, zoom, edição) fora da lista de nós: cada cartão lê só o que muda para ele. Recriar
@@ -80,8 +81,16 @@ export function createGraphStore(initial: Partial<GraphInteraction> = {}): Graph
     }
 }
 
+/** Saúde das entregas, pela chave do nó. */
+export interface GraphHealth {
+    status: "loading" | "error" | "ready"
+    byKey: ReadonlyMap<string, EpicHealthDto>
+}
+
 export interface GraphUi {
     store: GraphStore
+    /** Modo Saúde; `null` = os cartões mostram o desenvolvimento. */
+    health: GraphHealth | null
     reducedMotion: boolean
     /** Amostra: o cartão não oferece ação. */
     readOnly: boolean

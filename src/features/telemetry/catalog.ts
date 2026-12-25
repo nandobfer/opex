@@ -19,7 +19,14 @@ export const TELEMETRY_CATALOG = defineTelemetryCatalog([
     { name: "observability.project.save", feature: "observability", side: "server", label: "Salvar um projeto", description: "Cadastro, edição, arquivamento e restauração, pela tela ou por um agente" },
     { name: "observability.project.check", feature: "observability", side: "server", label: "Conferir um projeto", description: "Leitura das fontes antes de salvar, pela tela ou por um agente" },
     { name: "observability.detail.open", feature: "observability", side: "browser", label: "Abrir o detalhe de uma operação", description: "Do clique na operação até o detalhe aparecer" },
+    { name: "epics.health.open", feature: "epics", side: "browser", label: "Abrir o modo Saúde do grafo", description: "Da troca de modo até a saúde aparecer nos cartões", event: "epic_health_open" },
+    { name: "epics.health.read", feature: "epics", side: "server", label: "Ler a saúde das entregas", description: "Consulta da saúde de um épico na API" },
+    { name: "prognostic.findings.open", feature: "prognostic", side: "browser", label: "Abrir os achados de uma entrega", description: "Da abertura da aba Saúde até os achados aparecerem", event: "prognostic_findings_open" },
+    { name: "prognostic.proposal.convert", feature: "prognostic", side: "server", label: "Criar a tarefa de uma proposta", description: "Tarefa e issue de cada proposta aprovada; a nova tentativa conta de novo" },
 ])
+
+/** Nome de cada área do catálogo, quando o cadastro do projeto não tem um próprio. */
+export const TELEMETRY_FEATURE_LABELS: Readonly<Record<string, string>> = { tasks: "Tarefas", observability: "Observabilidade", epics: "Épicos", prognostic: "Agente Prognóstico" }
 
 export type OpexTelemetryOperation = (typeof TELEMETRY_CATALOG)["names"][number]
 

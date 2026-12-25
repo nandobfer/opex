@@ -16,6 +16,7 @@ import { urlFilterCodecs, useUrlFilters, type UrlFilterSchema } from "@/hooks/us
 import { apiErrorCode, apiErrorMessage } from "@/lib/api"
 import { randomId } from "@/lib/random-id"
 import { agentDef } from "@/features/agent-metrics/catalog"
+import { useReturnTarget } from "@/features/observability/components/ReturnLink"
 import { isActiveStatus, PROGNOSTIC_AGENT_PATH, prognosticRunPath, RUNS_TAB, STAGE_LABELS } from "../../constants"
 import { formatWindow, runElapsed } from "../../format"
 import { useCancelRun, usePrognosticRealtime, useRetryRun, useRun } from "../../hooks/usePrognostic"
@@ -57,6 +58,7 @@ export function RunPage({ id }: { id: string }) {
 function RunContent({ run }: { run: RunDetailDto }) {
     const [{ aba }, setTab] = useUrlFilters(TAB_DEFAULTS, TAB_SCHEMA)
     const now = useNow(1_000, isActiveStatus(run.status))
+    const back = useReturnTarget() ?? { href: BACK, label: "Voltar para as análises" }
     const { View } = TABS[aba]
     const counts: Partial<Record<TabId, number>> = { achados: run.report?.findings.length, metricas: run.facts.length, propostas: run.proposalsList.length }
     return (
@@ -65,8 +67,8 @@ function RunContent({ run }: { run: RunDetailDto }) {
             icon={agentDef("prognostico").icon}
             title={`${run.epic.code} · ${run.epic.title}`}
             description={`Análise de ${formatWindow(run.window)} · ${runElapsed(run, now)}`}
-            backHref={BACK}
-            backLabel="Voltar para as análises"
+            backHref={back.href}
+            backLabel={back.label}
             actions={<RunActions run={run} />}
             notice={<RunNotice run={run} />}
             tabs={TAB_IDS.map((value) => ({ value, label: counts[value] ? `${TABS[value].label} (${counts[value]})` : TABS[value].label }))}

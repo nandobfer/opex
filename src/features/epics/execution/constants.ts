@@ -55,6 +55,7 @@ export const HOLD_REASONS = {
     attempts: "Não foi possível abrir a mesa",
     finished: "Entrega já terminada",
     old_cycle: "De um ciclo anterior do épico",
+    awaiting_release: "Aguarda sua liberação",
 } as const
 export type HoldReason = keyof typeof HOLD_REASONS
 

@@ -1,16 +1,17 @@
 "use client"
 
 import { useEffect } from "react"
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import type { ApiResponse } from "@/lib/types/api"
-import { isActiveStatus, PROGNOSTIC_HEALTH_EVENT, PROGNOSTIC_QUERY_KEY, PROGNOSTIC_RUN_EVENT, PROGNOSTIC_SETTINGS_EVENT } from "../constants"
+import { OBSERVABILITY_UPDATED_EVENT, type ObservabilityPart } from "@/features/observability/constants"
+import { isActiveStatus, PROGNOSTIC_HEALTH_EVENT, PROGNOSTIC_PROPOSALS_EVENT, PROGNOSTIC_QUERY_KEY, PROGNOSTIC_RUN_EVENT, PROGNOSTIC_SETTINGS_EVENT } from "../constants"
 import type { RunListParams } from "../filters"
 import type { PreviewRunInput, PrognosticSettings, StartRunInput } from "../schemas"
-import type { EngineStatusDto, EpicSettingsDto, HealthDto, PreviewDto, PrognosticRunEvent, RunDetailDto, RunListDto, SettingsDto } from "../types"
+import type { DeliveryHealthDto, EngineStatusDto, EpicHealthDto, EpicSettingsDto, PreviewDto, PrognosticRunEvent, RunDetailDto, RunListDto, SettingsDto } from "../types"
 
 /** Consultas, ações e tempo real do Agente Prognóstico (OPE-277). */
 
@@ -43,7 +44,11 @@ const ACTIVE_REFETCH_MS = 10_000
 export const useRun = (id: string) =>
     useQuery({ queryKey: runKey(id), queryFn: () => get<RunDetailDto>(`/runs/${id}`), refetchInterval: ({ state }) => (state.data && isActiveStatus(state.data.status) ? ACTIVE_REFETCH_MS : false) })
 
-export const useEpicHealth = (epicId: string) => useQuery({ queryKey: healthKey(epicId), queryFn: () => get<HealthDto[]>(`/epics/${epicId}/health`), enabled: Boolean(epicId) })
+export const useEpicHealth = (epicId: string, enabled = true) => useQuery({ queryKey: healthKey(epicId), queryFn: () => get<EpicHealthDto[]>(`/epics/${epicId}/health`), enabled: enabled && Boolean(epicId) })
+
+/** Aba Saúde de uma entrega; com o id da tarefa principal, o que as análises deixaram só no épico. */
+export const useDeliveryHealth = (epicId: string, taskId: string, enabled = true) =>
+    useQuery({ queryKey: key("delivery-health", epicId, taskId), queryFn: () => get<DeliveryHealthDto>(`/epics/${epicId}/health/${taskId}`), enabled })
 
 /** Entregas, vínculos e configuração de uma nova análise; não usa IA nem grava. */
 export const useRunPreview = (input: PreviewRunInput | null) => useQuery({ queryKey: [...PREVIEW, input], queryFn: () => post<PreviewDto>("/preview", input), enabled: input !== null, placeholderData: keepPreviousData, staleTime: 15_000 })
@@ -122,6 +127,11 @@ export function useRetryRun(id: string) {
     })
 }
 
+/** O que mostra propostas: o detalhe dela, o relatório e a aba Saúde. */
+export function refreshProposals(queryClient: QueryClient): void {
+    for (const part of ["proposal", "run", "delivery-health"]) void queryClient.invalidateQueries({ queryKey: key(part) })
+}
+
 /** Relê só o que cada aviso do servidor afeta; ao reconectar, o provider refaz as consultas ativas. */
 export function usePrognosticRealtime(): void {
     const queryClient = useQueryClient()
@@ -133,19 +143,31 @@ export function usePrognosticRealtime(): void {
         const onRun = (event: PrognosticRunEvent | undefined) => {
             refresh("runs")
             refresh("preview")
+            refresh("delivery-health")
             if (event?.id) refresh("run", event.id)
         }
-        const onHealth = (event: { epicId?: string } | undefined) => (event?.epicId ? refresh("health", event.epicId) : refresh("health"))
+        const onHealth = (event: { epicId?: string } | undefined) => {
+            for (const part of ["health", "delivery-health"]) refresh(part, ...(event?.epicId ? [event.epicId] : []))
+        }
+        const onProposals = () => refreshProposals(queryClient)
         const onSettings = () => {
             for (const part of ["settings", "epic-settings", "preview", "check"]) refresh(part)
         }
+        // Uma publicação nova ou outro projeto muda a situação das entregas sem nenhuma análise.
+        const onObservability = (event: { part?: ObservabilityPart } | undefined) => {
+            if (event?.part === "releases" || event?.part === "project") for (const part of ["health", "delivery-health"]) refresh(part)
+        }
         channel.bind(PROGNOSTIC_RUN_EVENT, onRun)
         channel.bind(PROGNOSTIC_HEALTH_EVENT, onHealth)
+        channel.bind(PROGNOSTIC_PROPOSALS_EVENT, onProposals)
         channel.bind(PROGNOSTIC_SETTINGS_EVENT, onSettings)
+        channel.bind(OBSERVABILITY_UPDATED_EVENT, onObservability)
         return () => {
             channel.unbind(PROGNOSTIC_RUN_EVENT, onRun)
             channel.unbind(PROGNOSTIC_HEALTH_EVENT, onHealth)
+            channel.unbind(PROGNOSTIC_PROPOSALS_EVENT, onProposals)
             channel.unbind(PROGNOSTIC_SETTINGS_EVENT, onSettings)
+            channel.unbind(OBSERVABILITY_UPDATED_EVENT, onObservability)
             releaseChannel(name)
         }
     }, [queryClient])

@@ -1,3 +1,5 @@
+import type { SourceId } from "./types"
+
 /** Constantes da observabilidade dos projetos (OPE-276). Módulo puro. Ver aicontext/modules/observability.md. */
 
 export const OBSERVABILITY_PATH = "/observabilidade"
@@ -78,15 +80,20 @@ export const TAB_LABELS: Record<ObservabilityTab, string> = { geral: "Visão ger
 export const NEW_PROJECT_PATH = `${OBSERVABILITY_PATH}/projetos/novo`
 export const projectEditPath = (project: string) => `${OBSERVABILITY_PATH}/${project}/editar`
 
+export const SOURCE_LABELS: Record<SourceId, string> = { mongodb: "Histórico do Opex", prometheus: "Prometheus", umami: "Umami", github: "GitHub" }
+
 export const observabilityProjectPath = (project: string, params?: Record<string, string>) => {
     const query = params ? new URLSearchParams(params).toString() : ""
     return `${OBSERVABILITY_PATH}/${project}${query ? `?${query}` : ""}`
 }
 
-/** Aceita só endereços do painel: o parâmetro `voltar` vem da URL e não pode levar para fora. */
+/** Telas que oferecem uma volta: o painel, o grafo de um épico e o relatório de uma análise. */
+const RETURN_PATHS = [/^\/observabilidade(?:\/[a-z0-9-]+)?(?:\?[^\s\\#]*)?$/, /^\/tarefas\/epicos\/[a-z0-9-]+(?:\?[^\s\\#]*)?$/, /^\/agente-prognostico\/analises\/[a-f0-9]{24}(?:\?[^\s\\#]*)?$/]
+
+/** Aceita só endereços dessas telas: o parâmetro `voltar` vem da URL e não pode levar para fora. */
 export function safeReturnPath(value: string | null | undefined): string | null {
     if (!value || value.length > 2_000) return null
-    return /^\/observabilidade(?:\/[a-z0-9-]+)?(?:\?[^\s\\#]*)?$/.test(value) ? value : null
+    return RETURN_PATHS.some((pattern) => pattern.test(value)) ? value : null
 }
 
 /** Ações do produto e chamadas HTTP medem o mesmo uso por ângulos diferentes: nunca são somadas. */

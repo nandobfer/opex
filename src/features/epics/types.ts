@@ -139,7 +139,7 @@ export interface EpicListDto {
 
 export interface EpicOperationDto {
     key: string
-    kind: "create" | "convert" | "structure"
+    kind: "create" | "convert" | "structure" | "proposals"
     status: EpicOperationStatus
     epicTaskId: string | null
     epicCode: string | null

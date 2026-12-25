@@ -22,6 +22,19 @@ export function occupancyText({ running, maxParallel }: Pick<EpicExecutionDto, "
     return maxParallel === null ? `${running} em execução` : `${running} de ${maxParallel} em execução`
 }
 
+/** Tarefas aprovadas numa análise que ainda esperam a liberação do dono. */
+export const retainedIds = ({ tasks }: Pick<EpicExecutionDto, "tasks">): string[] => tasks.filter((task) => task.ineligible === "awaiting_release").map((task) => task.taskId)
+
+/** O que o dono pode escolher em "Iniciar disponíveis": as liberadas e as aprovadas numa análise que já caberiam (escolher é liberar). */
+export function startableIds(execution: Pick<EpicExecutionDto, "eligible" | "tasks" | "centrals">, nodes: readonly GraphNodeDto[]): string[] {
+    const byTask = new Map(nodes.flatMap((node) => (node.task ? [[node.task.id, node] as const] : [])))
+    const ready = retainedIds(execution).filter((id) => {
+        const node = byTask.get(id)
+        return node && node.blockers.length === 0 && execution.centrals.some((central) => central.projectId === node.projectId)
+    })
+    return [...execution.eligible, ...ready]
+}
+
 export interface StartForecast {
     projectId: string
     /** Abrem agora. */
@@ -78,6 +91,8 @@ export function waitingReasons({ execution, nodes, attention }: WaitingInput): s
         if (withdrawn.length) reasons.push(`${named(withdrawn)}: você retirou da fila. Devolva à automação para continuar.`)
     }
 
+    const retained = having((task) => task.ineligible === "awaiting_release")
+    if (retained.length) reasons.push(`${named(retained)}: ${retained.length === 1 ? "aprovada" : "aprovadas"} na análise, ${retained.length === 1 ? "aguarda" : "aguardam"} sua liberação. Iniciar ou retomar o épico não ${retained.length === 1 ? "a" : "as"} libera.`)
     const failed = having((task) => task.ineligible === "failed")
     if (failed.length) reasons.push(`${named(failed)}: não foi possível abrir a mesa.`)
     for (const problem of CENTRAL_PROBLEMS) {

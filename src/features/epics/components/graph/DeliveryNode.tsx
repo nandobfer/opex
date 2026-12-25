@@ -2,7 +2,7 @@
 
 import type { NodeProps } from "@xyflow/react"
 import { motion } from "framer-motion"
-import { CloudAlert, GitPullRequest, ListChecks, Split, TriangleAlert } from "lucide-react"
+import { Activity, CloudAlert, GitPullRequest, ListChecks, Split, TriangleAlert } from "lucide-react"
 import { TaskPriorityIcon } from "@/features/tasks/components/TaskBadges"
 import { TASK_PRIORITIES, TASK_PRIORITY_LABELS, type TaskPriority } from "@/features/tasks/constants"
 import { cn } from "@/lib/utils"
@@ -12,6 +12,7 @@ import { hasActiveWorkbench, nodeStateOf } from "../../graph/delivery-state"
 import type { LinkCounts } from "../../graph/relations"
 import type { GraphNodeDto } from "../../graph/types"
 import { useGraphUi, useInteraction } from "./graph-store"
+import { HealthCard, healthBorder, healthLabel } from "./HealthCard"
 import type { CardNode } from "./flow-items"
 import { TONE_CLASSES } from "./tones"
 import { WorkbenchProgressBar, WorkbenchTime } from "./WorkbenchProgress"
@@ -19,12 +20,21 @@ import { FarContent, MenuButton, NodeShell, only, StateLabel } from "./NodeShell
 
 const isPriority = (value: string | null): value is TaskPriority => TASK_PRIORITIES.includes(value as TaskPriority)
 
+/** A tarefa já existe, mas falta terminar a criação dela (a issue, por exemplo). */
+export const UNFINISHED_CREATION = "A criação desta tarefa ainda não terminou"
+
 const SYNC_WARNINGS = new Set(["error", "divergent"])
 
-function Flags({ node, warning }: { node: GraphNodeDto; warning: string | null }) {
+function Flags({ node, warning, originated }: { node: GraphNodeDto; warning: string | null; originated: boolean }) {
     const sync = SYNC_WARNINGS.has(node.sync) ? `GitHub: ${node.syncError ?? SYNC_STATE_LABELS[node.sync]}` : null
     return (
         <>
+            {originated && (
+                <span title="Nasceu de uma análise" className="relative z-10 text-info">
+                    <Activity className="h-3.5 w-3.5" aria-hidden />
+                    <span className="sr-only">Nasceu de uma análise</span>
+                </span>
+            )}
             {warning && (
                 <span title={warning} className="relative z-10 text-warning">
                     <TriangleAlert className="h-3.5 w-3.5" aria-hidden />
@@ -63,18 +73,27 @@ function LinkStats({ done, total, unlocks, large }: LinkCounts & { large?: boole
 }
 
 export function DeliveryNodeView({ id, data }: NodeProps<CardNode>) {
-    const { store, runAction, readOnly, reducedMotion } = useGraphUi()
+    const { store, runAction, readOnly, reducedMotion, health } = useGraphUi()
     const level = useInteraction(store, (current) => current.get().level)
     const editing = useInteraction(store, (current) => current.get().editing)
-    const { node, rank, done, total, unlocks, critical } = data
+    const { node, rank, done, total, unlocks, critical, originated, unfinished } = data
     const picking = useInteraction(store, (current) => current.get().picking !== null)
     const links = { done, total, unlocks }
-    const state = nodeStateOf(node)
+    const base = nodeStateOf(node)
+    const state = unfinished ? { ...base, warning: [UNFINISHED_CREATION, base.warning].filter(Boolean).join(". ") } : base
     const workbench = hasActiveWorkbench(node) ? node.workbench : null
     const action = primaryAction(node)
     const pr = node.workbench?.pr ?? node.pr
+    if (health) {
+        const item = health.byKey.get(id)
+        return (
+            <NodeShell id={id} rank={rank} label={[`${node.label}: ${node.title}`, `Saúde: ${healthLabel(health, item)}`, item?.reason, unfinished && UNFINISHED_CREATION, originated && "Nasceu de uma análise"].filter(Boolean).join(". ")} className={healthBorder(item)} connectable={{ source: true, target: true }} critical={critical}>
+                <HealthCard node={node} health={health} item={item} />
+            </NodeShell>
+        )
+    }
     return (
-        <NodeShell id={id} rank={rank} label={[`${node.label}: ${node.title}`, state.label, linksText(links), state.warning].filter(Boolean).join(". ")} className={TONE_CLASSES[state.tone].border} connectable={{ source: true, target: true }} critical={critical}>
+        <NodeShell id={id} rank={rank} label={[`${node.label}: ${node.title}`, state.label, linksText(links), state.warning, originated && "Nasceu de uma análise"].filter(Boolean).join(". ")} className={TONE_CLASSES[state.tone].border} connectable={{ source: true, target: true }} critical={critical}>
             {level === "far" ? (
                 <FarContent node={node} state={state} />
             ) : (
@@ -87,7 +106,7 @@ export function DeliveryNodeView({ id, data }: NodeProps<CardNode>) {
                             </span>
                         )}
                         <span className="ml-auto flex shrink-0 items-center gap-1">
-                            <Flags node={node} warning={state.warning} />
+                            <Flags node={node} warning={state.warning} originated={originated} />
                             <MenuButton node={node} />
                         </span>
                     </div>

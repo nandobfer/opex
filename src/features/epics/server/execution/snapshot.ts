@@ -1,6 +1,7 @@
 import { AgenticCentral, AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { EpicDispatch } from "@/lib/db/models/EpicExecution"
 import { Epic, type IEpicExecution } from "@/lib/db/models/Epic"
+import { PrognosticProposal } from "@/lib/db/models/Prognostic"
 import { parseCentralConfig, resolveCentralColumns } from "@/features/agentic/logic"
 import { loadAgenticSettings } from "@/features/agentic/server/settings"
 import { executionOf, ineligibleReason, type EligibilityInput, type IneligibleReason } from "../../execution/eligibility"
@@ -60,7 +61,7 @@ export interface ExecutionSnapshot extends EpicData {
 
 const NO_CENTRAL: CentralTarget = { centralId: null, queueColumn: null, limit: 0, problem: "no_central" }
 
-async function centralsByProject(projectIds: readonly string[]): Promise<Map<string, CentralTarget>> {
+export async function centralsByProject(projectIds: readonly string[]): Promise<Map<string, CentralTarget>> {
     if (!projectIds.length) return new Map()
     const [docs, { settings }] = await Promise.all([AgenticCentral.find({ projectId: { $in: [...new Set(projectIds)] } }).select({ projectId: 1, config: 1 }).lean(), loadAgenticSettings()])
     return new Map(
@@ -84,14 +85,17 @@ export async function loadExecutionSnapshot(epicId: string): Promise<ExecutionSn
     const data = await loadEpicData(epicId)
     const execution = executionOf(data.epic)
     const ids = data.children.map((child) => String(child._id))
-    const [states, dependencies, docs, own, orphans, centrals] = await Promise.all([
+    const [states, dependencies, docs, own, orphans, centrals, retained] = await Promise.all([
         loadNodeStates(ids.map(taskKey)),
         dependencyStatesFor(ids),
         ids.length ? AgenticWorkbench.find({ taskId: { $in: ids } }).select({ taskId: 1, stage: 1, runState: 1, pendingTurn: 1, restart: 1 }).lean() : [],
         ids.length ? EpicDispatch.find({ epicId, taskId: { $in: ids } }).sort({ createdAt: 1 }).lean() : [],
         EpicDispatch.find({ epicId, status: { $in: ["queued", "failed"] } }).lean(),
         centralsByProject(data.children.map((child) => child.projectId)),
+        // Aprovar uma proposta não inicia nada: a tarefa espera a liberação do dono, mesmo com o épico em execução.
+        ids.length ? PrognosticProposal.find({ createdTaskId: { $in: ids }, releasedAt: null }).select({ createdTaskId: 1 }).lean() : [],
     ])
+    const awaitingRelease = new Set(retained.map((proposal) => proposal.createdTaskId))
     const workbenches = new Map(docs.map((doc) => [doc.taskId, doc]))
     const latest = new Map((own as LeanDispatch[]).map((dispatch) => [dispatch.taskId, dispatch]))
 
@@ -123,6 +127,7 @@ export async function loadExecutionSnapshot(epicId: string): Promise<ExecutionSn
                 hasWorkbench: Boolean(workbench),
                 inQueue: dispatch?.status === "queued" || (Boolean(central.queueColumn) && central.problem === null && task.columnId === central.queueColumn),
                 blocked,
+                awaitingRelease: awaitingRelease.has(id),
                 centralProblem: central.problem,
                 lastDispatch: lastDispatchOf(dispatch, execution.runId, Boolean(workbench)),
             }),

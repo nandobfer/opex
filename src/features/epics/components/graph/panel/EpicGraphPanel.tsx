@@ -1,11 +1,9 @@
 "use client"
 
-import { useState } from "react"
 import Link from "next/link"
-import { motion } from "framer-motion"
-import { ChevronDown, ChevronUp, MoreHorizontal, X } from "lucide-react"
+import { MoreHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
+import { DeliveryHealthView } from "@/features/prognostic-agent/components/health/DeliveryHealthView"
 import { cn } from "@/lib/utils"
 import type { AttentionItem } from "../../../execution/attention"
 import type { EpicTaskExecutionDto } from "../../../execution/types"
@@ -16,11 +14,13 @@ import type { GraphEdgeDto, GraphNodeDto } from "../../../graph/types"
 import type { EpicSummaryDto } from "../../../types"
 import { TaskExecutionNotice } from "../../execution/TaskExecutionNotice"
 import { EpicMetricsTab } from "../../metrics/EpicMetricsTab"
+import { UNFINISHED_CREATION } from "../DeliveryNode"
 import { StateLabel } from "../NodeShell"
 import { DependenciesTab } from "./DependenciesTab"
 import { DevelopmentTab } from "./DevelopmentTab"
 import { HistoryTab } from "./HistoryTab"
 import { OverviewTab } from "./OverviewTab"
+import { PanelFrame } from "./PanelFrame"
 import { PanelTabs } from "./PanelTabs"
 
 export interface EpicGraphPanelProps {
@@ -34,6 +34,8 @@ export interface EpicGraphPanelProps {
     readOnly: boolean
     /** Situação da entrega na execução do épico. */
     execution: EpicTaskExecutionDto | null
+    /** Proposta aprovada cuja criação ainda não terminou: acompanha e retoma a mesma operação. */
+    onResumeCreation: (() => void) | null
     /** O que espera o dono neste nó. */
     attention: AttentionItem | null
     onTab: (tab: EpicPanelTab) => void
@@ -41,13 +43,19 @@ export interface EpicGraphPanelProps {
     onMenu: (key: string, point: { x: number; y: number }) => void
     onNavigate: (key: string) => void
     onRemoveEdge: (edgeId: string) => void
+    /** Abre a nova análise: de uma entrega ou do épico inteiro. */
+    onAnalyze: (taskId: string | null) => void
+    mobile: boolean
     onClose: () => void
 }
 
 /** A tarefa só do rascunho e a issue sem tarefa não têm mesa nem histórico para ler. */
-const tabsOf = (node: GraphNodeDto, readOnly: boolean) => NODE_KINDS[node.kind].tabs.filter((tab) => tab !== "historico" || (Boolean(node.task) && !readOnly)).filter((tab) => tab !== "desenvolvimento" || Boolean(node.task)).filter((tab) => tab !== "metricas" || !readOnly)
+const tabsOf = (node: GraphNodeDto, readOnly: boolean) => NODE_KINDS[node.kind].tabs.filter((tab) => (tab !== "historico" && tab !== "saude") || (Boolean(node.task) && !readOnly)).filter((tab) => tab !== "desenvolvimento" || Boolean(node.task)).filter((tab) => tab !== "metricas" || !readOnly)
 
-function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, execution, attention, onTab, onAction, onMenu, onNavigate, onRemoveEdge }: Omit<EpicGraphPanelProps, "onClose">) {
+/** Por que as propostas não podem virar tarefa agora. Editar e descartar continuam valendo. */
+export const approvalBlock = (epic: Pick<EpicSummaryDto, "status">) => (epic.status === "active" ? null : "Retome o desenvolvimento do épico para aprovar propostas")
+
+function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, execution, onResumeCreation, attention, onTab, onAction, onMenu, onNavigate, onRemoveEdge, onAnalyze }: Omit<EpicGraphPanelProps, "onClose" | "mobile">) {
     const state = nodeStateOf(node)
     const primary = actions.find((action) => action.group === "primary")
     const tabs = tabsOf(node, readOnly)
@@ -64,6 +72,14 @@ function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, 
                     {node.projectName && <span className="truncate text-xs text-muted-foreground">{node.projectName}</span>}
                 </div>
                 {state.warning && <p className="text-xs text-warning">{state.warning}</p>}
+                {onResumeCreation && (
+                    <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
+                        <p>{UNFINISHED_CREATION}. Acompanhe ou tente de novo: nada é criado em dobro.</p>
+                        <Button type="button" size="sm" variant="outline" className="h-9 w-full" onClick={onResumeCreation}>
+                            Acompanhar a criação
+                        </Button>
+                    </div>
+                )}
                 {execution && !readOnly && <TaskExecutionNotice epicId={epic.id} label={node.label} task={execution} />}
                 {attention?.kind === "divergence" && attention.action.href && (
                     <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
@@ -100,6 +116,8 @@ function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, 
             <PanelTabs key={node.key} tabs={tabs} value={current} onChange={onTab}>
                 {current === "visao-geral" ? (
                     <OverviewTab node={node} epic={epic} readOnly={readOnly} />
+                ) : current === "saude" ? (
+                    <DeliveryHealthView epicId={epic.id} taskId={node.task!.id} blocked={approvalBlock(epic)} onAnalyze={() => onAnalyze(node.kind === "epic" ? null : node.task!.id)} />
                 ) : current === "dependencias" ? (
                     <DependenciesTab node={node} nodes={nodes} edges={edges} editing={editing} onNavigate={onNavigate} onRemove={onRemoveEdge} onAdd={add} />
                 ) : current === "metricas" ? (
@@ -114,49 +132,11 @@ function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, 
     )
 }
 
-/** Painel lateral do nó, por cima do canvas (a câmera não se move ao abrir). */
-export function EpicGraphPanel({ onClose, ...body }: EpicGraphPanelProps) {
+/** Painel de uma tarefa do grafo. */
+export function EpicGraphPanel({ mobile, onClose, ...body }: EpicGraphPanelProps) {
     return (
-        <motion.aside
-            aria-label={`Detalhes de ${body.node.label}`}
-            initial={{ x: 24, opacity: 0 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: 24, opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            className="absolute inset-y-0 right-0 z-10 flex w-[min(380px,90%)] flex-col border-l bg-card shadow-xl"
-            onKeyDown={(event) => {
-                if (event.key !== "Escape" || event.defaultPrevented) return
-                event.preventDefault()
-                onClose()
-            }}
-        >
-            <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
-                <span className="truncate font-mono text-xs font-semibold text-primary">{body.node.label}</span>
-                <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0" aria-label="Fechar detalhes" onClick={onClose}>
-                    <X className="h-4 w-4" aria-hidden />
-                </Button>
-            </div>
+        <PanelFrame label={body.node.label} title={body.node.title} mobile={mobile} onClose={onClose}>
             <PanelBody {...body} />
-        </motion.aside>
-    )
-}
-
-/** No celular, folha que sobe de baixo com duas alturas. */
-export function EpicGraphDrawer({ onClose, ...body }: EpicGraphPanelProps) {
-    const [expanded, setExpanded] = useState(false)
-    const Icon = expanded ? ChevronDown : ChevronUp
-    return (
-        <Sheet open onOpenChange={(open) => !open && onClose()}>
-            <SheetContent className={cn("flex flex-col gap-0 overflow-hidden p-0 transition-[height] duration-200 motion-reduce:transition-none", expanded ? "h-[85dvh]" : "h-[55dvh]")}>
-                <div className="flex shrink-0 items-center gap-2 pl-3 pr-12 pt-2">
-                    <SheetTitle className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-primary">{body.node.label}</SheetTitle>
-                    <SheetDescription className="sr-only">Detalhes de {body.node.title}</SheetDescription>
-                    <Button type="button" variant="ghost" size="icon" className="h-10 w-10 shrink-0" aria-label={expanded ? "Reduzir detalhes" : "Expandir detalhes"} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
-                        <Icon className="h-5 w-5" aria-hidden />
-                    </Button>
-                </div>
-                <PanelBody {...body} />
-            </SheetContent>
-        </Sheet>
+        </PanelFrame>
     )
 }

@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock("framer-motion", async () => (await import("../../helpers/framer-motion")).framerMotionMock())
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push, replace: mocks.replace }) }))
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push, replace: mocks.replace }), usePathname: () => window.location.pathname }))
 vi.mock("next/link", () => ({ default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/lib/api")>()), api: { get: mocks.get, post: mocks.post, put: mocks.put } }))
@@ -31,6 +31,8 @@ vi.mock("@/features/epics/hooks/useEpicGraph", () => ({ useEpicGallery: () => ({
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAi", () => ({ useAiProviderStatuses: () => ({ providers: [] }) }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/components/shared/ProviderModelCard", () => ({ ProviderModelCard: ({ idPrefix }: { idPrefix: string }) => <div data-testid={idPrefix} /> }))
 
+import { OBSERVABILITY_UPDATED_EVENT } from "@/features/observability/constants"
+import { useDeliveryHealth, usePrognosticRealtime } from "@/features/prognostic-agent/hooks/usePrognostic"
 import { PROGNOSTIC_RUN_EVENT, PROGNOSTIC_SETTINGS_EVENT } from "@/features/prognostic-agent/constants"
 import { NewRunDialog } from "@/features/prognostic-agent/components/new-run/NewRunDialog"
 import { RunPage } from "@/features/prognostic-agent/components/run/RunPage"
@@ -84,7 +86,7 @@ const run = (change: Partial<RunDetailDto> = {}): RunDetailDto => ({
     checks: [check()],
     report: report([finding({ hypotheses: ["Consulta lenta no banco."], counterEvidence: [{ text: "O uso não caiu.", facts: ["F1"] }] })]),
     facts: [fact()],
-    proposalsList: [{ id: "p1", runId: RUN, epicId: EPIC, taskId: T1, code: "OPE-1", title: "Corrigir a falha", type: "fix", findings: ["A1"], impact: "Menos falhas", risk: "Baixo", effort: "small", expectedResult: "Sem falhas", reassessment: "Repetir em 7 dias", status: "open", createdAt: "2026-12-24T12:02:00.000Z", seenIn: [] }],
+    proposalsList: [{ id: "p1", runId: RUN, epicId: EPIC, taskId: T1, code: "OPE-1", title: "Corrigir a falha", type: "fix", findings: ["A1"], impact: "Menos falhas", risk: "Baixo", effort: "small", expectedResult: "Sem falhas", reassessment: "Repetir em 7 dias", status: "open", createdAt: "2026-12-24T12:02:00.000Z", seenIn: [], brief: null, version: "v1", edited: null, decision: null, operationKey: null, task: null }],
     health: [{ taskId: T1, state: "problem", reason: "Erros ao abrir a lista" }],
     failedStage: null,
     retriedBy: null,
@@ -93,7 +95,7 @@ const run = (change: Partial<RunDetailDto> = {}): RunDetailDto => ({
     expiredFacts: {},
     ...change,
 })
-const health: HealthDto = { taskId: T1, code: "OPE-1", title: "Lista de tarefas", state: "stable", reason: "Sem piora.", result: { state: "stable", reason: "Sem piora.", runId: RUN, at: "2026-12-20T12:00:00.000Z", windowTo: "2026-12-20T12:00:00.000Z" }, lastAttempt: { runId: "d".repeat(24), status: "failed", at: "2026-12-23T12:00:00.000Z" } }
+const health: HealthDto = { taskId: T1, code: "OPE-1", title: "Lista de tarefas", state: "stable", reason: "Sem piora.", result: { state: "stable", reason: "Sem piora.", runId: RUN, at: "2026-12-20T12:00:00.000Z", windowTo: "2026-12-20T12:00:00.000Z", expired: false }, lastAttempt: { runId: "d".repeat(24), status: "failed", at: "2026-12-23T12:00:00.000Z" } }
 
 const reply = (data: unknown) => ({ data: { success: true, data } })
 const routes = { get: {} as Record<string, unknown>, post: {} as Record<string, unknown> }
@@ -159,6 +161,28 @@ describe("nova análise", () => {
         expect(started()[0]![1]).toEqual({ key: expect.any(String), epicId: EPIC, taskIds: [], period: expect.any(String) })
     })
 
+    it("a escolha avulsa vai só nesta análise e a seguinte volta à configuração herdada", async () => {
+        const onStarted = vi.fn()
+        const start = async (custom: boolean) => {
+            mount(<NewRunDialog open epicId={EPIC} taskIds={[T1]} onStarted={onStarted} onClose={vi.fn()} />)
+            await screen.findByRole("checkbox", { name: /OPE-1/ })
+            next(3)
+            await screen.findByText("Chave da API: Gemini")
+            const toggle = screen.getByRole("switch", { name: /Configurar só esta análise/ })
+            expect(toggle.getAttribute("aria-checked")).toBe("false")
+            if (custom) fireEvent.click(toggle)
+            await waitFor(() => expect(refused(button(/Iniciar análise/))).toBe(false))
+            fireEvent.click(button(/Iniciar análise/))
+            await waitFor(() => expect(onStarted).toHaveBeenCalledWith(RUN))
+            onStarted.mockClear()
+            cleanup()
+        }
+        await start(true)
+        await start(false)
+        expect(started().map(([, body]) => (body as { settings?: unknown }).settings)).toEqual([expect.objectContaining({ engine: settings().engine }), undefined])
+        expect(mocks.replace).not.toHaveBeenCalled()
+    })
+
     it("motor bloqueado mostra o motivo e não inicia", async () => {
         routes.post["/check"] = engine({ ok: false, reason: 'A cota "5h" acabou.' })
         await open()
@@ -179,12 +203,38 @@ describe("nova análise", () => {
     })
 })
 
+describe("tempo real", () => {
+    it("uma versão publicada relê a saúde aberta; as horas medidas não", async () => {
+        const Probe = () => {
+            usePrognosticRealtime()
+            useDeliveryHealth(EPIC, T1)
+            return null
+        }
+        const path = `/prognostic-agent/epics/${EPIC}/health/${T1}`
+        const reads = () => mocks.get.mock.calls.filter(([url]) => url === path).length
+        mount(<Probe />)
+        await waitFor(() => expect(reads()).toBe(1))
+        act(() => mocks.handlers.get(OBSERVABILITY_UPDATED_EVENT)?.({ project: "opex", part: "hours" }))
+        await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))))
+        expect(reads()).toBe(1)
+        act(() => mocks.handlers.get(OBSERVABILITY_UPDATED_EVENT)?.({ project: "opex", part: "releases" }))
+        await waitFor(() => expect(reads()).toBe(2))
+    })
+})
+
 describe("página da análise", () => {
     const openTab = async (tab: string) => {
         window.history.replaceState(null, "", `/agente-prognostico/analises/${RUN}?aba=${tab}`)
         mount(<RunPage id={RUN} />)
         await screen.findByText("OPE-9 · Épico")
     }
+
+    it("parou no meio da coleta: mostra a entrega conferida e diz qual ficou sem conferir", async () => {
+        routes.get[`/runs/${RUN}`] = run({ status: "cancelled", stage: "collecting", report: null, health: [], scope: { whole: false, deliveries: [delivery(), delivery({ taskId: "2".repeat(24), code: "OPE-2", title: "Quadro" })], excluded: [] } })
+        await openTab("visao-geral")
+        expect(screen.getByText("Dados suficientes").closest("li")?.textContent).toContain("OPE-1")
+        expect(screen.getByText("Não conferida").closest("li")?.textContent).toContain("OPE-2")
+    })
 
     it("em andamento: etapa ao vivo, cancelamento confirmado e releitura pelo aviso do servidor", async () => {
         const active = run({ status: "analyzing", stage: "analyzing", report: null, canCancel: true, finishedAt: null, health: [], stages: [{ id: "collecting", startedAt: "2026-12-24T12:00:00.000Z", finishedAt: "2026-12-24T12:01:00.000Z", outcome: "ok" }, { id: "analyzing", startedAt: "2026-12-24T12:01:00.000Z", finishedAt: null, outcome: null }, { id: "validating", startedAt: null, finishedAt: null, outcome: null }] })
@@ -237,11 +287,13 @@ describe("página da análise", () => {
         expect(document.body.textContent).toContain("original expirado em parte: cópia guardada na análise")
     })
 
-    it("propostas são só leitura e avisam que a decisão ainda não existe", async () => {
+    it("proposta antiga, sem o conteúdo da tarefa, pode ser editada e descartada, mas não aprovada", async () => {
         await openTab("propostas")
         expect(screen.getByText("Corrigir a falha")).toBeTruthy()
-        expect(screen.getByText("Em desenvolvimento")).toBeTruthy()
-        expect(screen.queryByRole("button", { name: /aceitar|descartar/i })).toBeNull()
+        expect(refused(button("Aprovar"))).toBe(true)
+        expect(refused(button("Descartar"))).toBe(false)
+        fireEvent.click(button("Editar"))
+        expect(await screen.findByRole("dialog")).toBeTruthy()
     })
 
     it("proposta repetida mostra o achado e a meta desta análise e leva à primeira", async () => {

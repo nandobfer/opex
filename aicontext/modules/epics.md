@@ -1,4 +1,4 @@
-# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274)
+# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278)
 
 Um **épico** é uma tarefa principal que organiza outras. Ele tem coluna própria no quadro, progresso calculado pelas
 tarefas filhas e dependências que **travam o início** até a entrega anterior ser comprovada. O Opex é a fonte de verdade;
@@ -89,6 +89,8 @@ Enquanto houver operação em aberto, a rotina do GitHub deixa para depois a iss
 (`server/open-operations.ts`): a marcada com o id de um item ou, sem marca, a do **mesmo repositório** criada depois do início do
 item e cuja origem não dá para excluir. Ela é relida a cada ciclo (`modules/github.md`).
 
+A aprovação de propostas (`proposals`, OPE-278) usa a mesma operação: a raiz é a reserva das propostas e cada filha é uma tarefa nova.
+
 Importar uma issue (épico ou rotina do GitHub) passa pela mesma reserva por repositório e número (`modules/github.md`).
 
 - **Criar** (`/tarefas/epicos/novo`): identidade, tarefas (novas, existentes ou issues), dependências e revisão. O rascunho
@@ -144,7 +146,7 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
   aparece uma vez e não conta no progresso). O registro declara tamanho, abas e capacidades (`executable`, `countsInProgress`,
   `canBlock`). Tipo novo entra ali e no mapa de componentes do canvas.
 - **Relações** (`relations.ts`): `membership` (filiação, não editável), `code_dependency` (a única editável e a única que muda
-  a prontidão) e `analysis_origin` (só o contrato, nada a emite). Ligação redundante (A → C quando já há A → B → C) fica mais
+  a prontidão) e as da evolução (`analysis_scope`, `analysis_proposal` e `analysis_origin`; ver "Saúde, análises e propostas"). Ligação redundante (A → C quando já há A → B → C) fica mais
   discreta, nunca escondida.
 - **Estado** (`delivery-state.ts`): o fim da entrega vence a mesa, que vence a fila, o bloqueio e o disponível. Etapa nova de
   mesa sem entrada em `STAGE_STATES` é erro de tipo. Cada estado define a ação principal do cartão.
@@ -179,6 +181,29 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
 - **Iniciar mesa** confirma central, fluxo e modelo. Sem vaga (`CENTRAL_BUSY`), oferece a coluna de fila da central.
 - **Amostra** em `/tarefas/epicos/amostra`: 24 tarefas com 58 dependências, 50 e 100. Só no desenvolvimento e na prévia (404 em
   produção), sem ler nem gravar nada.
+
+### Saúde, análises e propostas (OPE-278)
+
+Regras puras em `graph/evolution.ts` e `graph/evolution-layout.ts`; leitura em `prognostic-agent/server/evolution.ts`, na mesma resposta
+do grafo (`evolution`). A análise e as propostas são do Agente Prognóstico (`prognostic-agent.md`).
+
+- **Desenvolvimento | Saúde**: troca só o conteúdo dos cartões. Posições, seleção, câmera, foco e recolhimento não mudam, e a escolha
+  fica no navegador, por épico. A saúde só é lida com o modo ligado. Carregando ou com erro, o cartão diz isso: nunca "Estável".
+- **Análises e propostas têm tipo próprio** (`DiagnosticNode`), fora de `GraphNodeDto`: não têm mesa, issue nem dependência e não
+  entram em progresso, ondas, caminho crítico ou prontidão. São vistas nos dois modos.
+- **O que aparece**: a análise em curso, a última encerrada e todas as que têm proposta à espera ou tarefa no épico. As demais
+  ficam no histórico do agente.
+- **Ligações**: entrega → análise (ou a raiz, se nada dela está no épico), análise → proposta e análise → tarefa aprovada, no lugar da
+  linha da raiz. Nenhuma tem efeito na execução. Só a entrega que a coleta já conferiu (`taskIds`) conta como examinada e ganha linha;
+  as escolhidas que faltam (`uncheckedIds`) aparecem à parte no painel da análise.
+- **Painel da análise**: motor, modelo, variante e o consumo do relatório, com custo efetivo, estimado ou "Desconhecido".
+- **Criação pela metade**: se a tarefa já existe e a operação parou depois (falta a issue, por exemplo), o cartão dela avisa e o painel
+  traz "Acompanhar a criação", que retoma a mesma operação.
+- **Lugar**: um bloco à direita das entregas, com as análises em ordem de tempo. Análise nova, proposta ou aprovação não move o que já
+  estava na tela, e a tarefa aprovada ocupa o lugar exato da proposta. Em Ondas, análises e propostas ficam numa coluna final, sem linhas.
+- **Seleção**: entrega em `?tarefa=`, análise e proposta em `?no=analysis:<id>` ou `?no=proposal:<id>`. Aba Saúde: `aba=saude`.
+- **Ações**: Analisar (o épico, uma entrega ou o mesmo recorte de novo) abre a nova análise do agente; as propostas podem ser
+  escolhidas em conjunto e aprovadas. No celular, tudo está também na Lista.
 
 ### Editar estrutura
 
@@ -268,6 +293,21 @@ outro motor nem outro agendador. Regras puras em `execution/`, servidor em `serv
   estava na fila continua lá, mas não reserva posição no limite do épico.
 - Com todas as entregas terminadas, a execução volta a `idle` sozinha e sugere concluir. Filha nova exige outro "Iniciar épico".
 
+### Tarefa aprovada numa análise (OPE-278)
+
+Nasce com a situação "Aprovada na análise: aguarda sua liberação" (`awaiting_release`): fica fora do automático e das sugestões, mesmo com
+o épico em execução. **Iniciar ou retomar o épico não a libera**, e o diálogo diz quantas estão retidas. Ela sai da retenção por:
+
+- **Liberar para o automático** (ação `release`): passa a valer como qualquer outra entrega;
+- **Iniciar disponíveis**: escolher a entrega já é liberá-la;
+- mesa aberta à mão.
+
+A retenção é gravada na proposta antes de a tarefa existir (`createdTaskId` com `releasedAt` vazio), então não há momento em que o
+automático a encontre livre.
+
+Ela vale também na **fila da central**, na escolha e na conferência final antes de abrir a mesa (`holdsFor`): o card que chega à coluna da
+fila por qualquer caminho fica lá com "Aguarda liberação". Fora de um épico a retenção não vale, porque não haveria onde liberar.
+
 ### Ciclos (`epics.cycles`)
 
 Concluir ou arquivar desliga a execução, cancela o que estava na fila (o card volta à coluna de origem) e fecha o ciclo com as
@@ -334,7 +374,7 @@ Nos contadores, nunca ids de tarefa ou épico nem textos.
 | `GET/PATCH /api/epics/[id]/execution` | Situação da execução · modo, limite e fluxo |
 | `POST /api/epics/[id]/execution/{start,pause,resume}` | Inicia · pausa (motivo opcional) · retoma a execução automática |
 | `POST /api/epics/[id]/execution/selection` | Inicia as entregas escolhidas (`taskIds`) |
-| `POST /api/epics/[id]/execution/tasks/[taskId]` | `return` devolve à automação · `retry` tenta abrir de novo |
+| `POST /api/epics/[id]/execution/tasks/[taskId]` | `return` devolve à automação · `retry` tenta abrir de novo · `release` libera a tarefa aprovada numa análise |
 | `GET /api/epics/[id]/metrics` | Indicadores do épico, com cobertura |
 | `POST /api/epics/[id]/sync` · `/reconcile` | Sincroniza agora · decide uma divergência |
 | `POST /api/epics/sub-issues` | Sub-issues de uma issue, para o assistente (só leitura) |
@@ -363,7 +403,7 @@ tela, com o tipo da pendência, a ação e o link.
 ## Testes
 
 `__tests__/features/epics/`: `epic-rules` (ciclos, prova e progresso), `index-parser`, `epic-services` (portão, vínculos,
-envio e entregas), `epic-lifecycle` (criação, retomada, conversão, reconciliação e ciclo de vida), `epic-tools`,
+envio e entregas), `epic-lifecycle` (criação, retomada, conversão, reconciliação, ciclo de vida e aprovação de propostas), `epic-tools`,
 `wizard-draft` e `epic-wizard`. Do grafo: `graph-rules`, `graph-view` (leituras), `graph-draft`, `epic-gallery`,
-`epic-graph-screen` e `graph-metrics`. Da execução: `epic-planning`, `epic-execution` (fila real, com só a abertura da mesa
+`epic-graph-screen`, `graph-metrics`, `epic-evolution` (análises, propostas e lugar no desenho) e `epic-health-screen`. Da execução: `epic-planning`, `epic-execution` (fila real, com só a abertura da mesa
 simulada, e um caso por gatilho), `epic-metrics` e `epic-execution-screen`; os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`.

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { ReasonButton } from "@/components/ui/reason-button"
 import { tabSwap } from "@/components/motion/presets"
-import { NEW_RUN_STEPS, useNewRun } from "../../hooks/useNewRun"
+import { NEW_RUN_STEPS, useNewRun, type NewRunOptions } from "../../hooks/useNewRun"
 import { EngineStep } from "./EngineStep"
 import { LinksStep } from "./LinksStep"
 import { PeriodStep } from "./PeriodStep"
@@ -14,7 +14,7 @@ import { ScopeStep } from "./ScopeStep"
 
 const STEPS = [ScopeStep, PeriodStep, LinksStep, EngineStep]
 
-interface NewRunDialogProps {
+interface NewRunDialogProps extends NewRunOptions {
     open: boolean
     /** Épico já escolhido; vazio = o usuário escolhe. */
     epicId: string
@@ -22,16 +22,16 @@ interface NewRunDialogProps {
 }
 
 /** Nova análise em etapas. Nada roda nem gasta IA antes de "Iniciar análise". */
-export const NewRunDialog = ({ open, epicId, onClose }: NewRunDialogProps) => (
+export const NewRunDialog = ({ open, onClose, ...content }: NewRunDialogProps) => (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
         <DialogContent className="flex max-h-[90dvh] max-w-2xl flex-col overflow-hidden">
-            <NewRunContent epicId={epicId} onClose={onClose} />
+            <NewRunContent {...content} onClose={onClose} />
         </DialogContent>
     </Dialog>
 )
 
-function NewRunContent({ epicId, onClose }: Omit<NewRunDialogProps, "open">) {
-    const state = useNewRun(epicId)
+function NewRunContent({ epicId, onClose, taskIds, onStarted }: Omit<NewRunDialogProps, "open">) {
+    const state = useNewRun(epicId, { taskIds, onStarted })
     const { step, setStep, blockedReason, submit, submitting } = state
     const Step = STEPS[step]!
     const last = step === STEPS.length - 1

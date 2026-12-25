@@ -1,8 +1,8 @@
-# Agente Prognóstico (OPE-277)
+# Agente Prognóstico (OPE-277, OPE-278)
 
 Analisa como as entregas de um épico se comportam em produção: uso, erros e tempo. Entrega achados com evidência, a saúde de cada
-entrega e propostas. Só roda quando o dono pede, só lê, e não cria tarefa nem altera código. O que fazer com as propostas é da
-E07 do épico OPE-271.
+entrega e propostas. Só roda quando o dono pede, só lê, e não cria tarefa nem altera código: quem aprova uma proposta, e assim cria
+a tarefa, é o dono (ver "Propostas e tarefas"). O agente não tem ferramenta de aprovação.
 
 - Código: `src/features/prognostic-agent/` (`logic/` é puro; `server/` tem o ciclo e os motores).
 - Página: `/agente-prognostico`. Configuração: Integrações › Agentes › Agente Prognóstico (`agente-prognostico`).
@@ -35,7 +35,9 @@ E07 do épico OPE-271.
 
 1. **Disparo**: confere escopo, motor, modelo, cota e teto, congela a configuração e responde. O trabalho segue fora da requisição.
    A `key` do pedido é única: repetir o pedido devolve a mesma análise.
-2. **Coleta**, sem IA: compara os períodos e grava cada medição como um **fato** numerado (`F1`, `F2`).
+2. **Coleta**, sem IA: compara os períodos e grava cada medição como um **fato** numerado (`F1`, `F2`). A conferência de cada entrega
+   (`checks`) é gravada assim que termina, antes de avisar o passo: se a análise parar no meio, as já conferidas continuam registradas
+   e o relatório mostra as outras como "Não conferida".
 3. **Análise**: o motor recebe um dossiê com os fatos, as entregas, o resultado anterior, as propostas e as tarefas abertas do
    épico, e pode pedir mais leituras. O conteúdo das fontes vai delimitado como dado, não como instrução.
 4. **Validação**: ver "Relatório".
@@ -91,7 +93,34 @@ tela. Se nada sobrar, a análise falha.
 Cada achado separa o que os dados mostram, as hipóteses e a evidência contrária. Propostas são identificadas por tipo, alvo e
 título: a mesma sugestão em outra análise não se repete, só ganha a referência (`seenIn`). Cada análise mostra o próprio texto e os
 próprios achados, com um link para a primeira que sugeriu. A coleção guarda a origem (`runId`) e a versão mais recente (`latest`,
-com `runId`, achados e versão do app), que é o que a E07 deve usar.
+com `runId`, achados e versão do app), que é a usada ao decidir e ao criar a tarefa.
+
+Cada proposta traz também o `brief`: experiência, regras, critérios de aceite, testes e dependências sugeridas. Sem ele a proposta
+continua valendo, mas só pode ser aprovada depois que o dono completar o texto.
+
+## Propostas e tarefas (OPE-278)
+
+`Aguardando decisão → Criando a tarefa → Aprovada`, ou `Descartada` (com motivo, pode ser reaberta). Regras puras em
+`logic/proposals.ts`, decisões em `server/proposals.ts` e criação em `server/conversion.ts`.
+
+- **Versão vista**: toda decisão leva a `version` do texto que estava na tela. Se o texto ou a análise de origem mudou, nada é gravado
+  (409 `PROPOSAL_CHANGED`).
+- **Editar**: o texto do dono fica em `edit` e uma análise nova não o substitui; a tela avisa que existe outro texto. Evidência, alvo
+  e achados não são editáveis.
+- **Descrição** (`logic/task-draft.ts`, sem IA): segue o modelo da skill `planejar-epico` e basta sozinha. Medida, referência,
+  operação, fonte e versão vêm dos fatos guardados. Endereços internos e ids de evidência ficam de fora, porque o texto vai para a
+  issue. A aprovação mostra o texto exato que será gravado. A gravidade mais alta dos achados define a prioridade, e a tarefa vai
+  para o projeto da entrega investigada.
+- **Aprovar** (até 20 por vez) é uma operação retomável do épico (`epic_operations`, tipo `proposals`; ver `epics.md`):
+  1. reserva todas as propostas ou nenhuma, com o id da tarefa já definido;
+  2. cria tarefa e issue de cada uma. Se parar no meio, "Tentar novamente" continua de onde parou, sem repetir tarefa nem issue;
+  3. marca a proposta como aprovada, com a tarefa e a origem congelada (análise, achados e versões).
+  Dois cliques ou duas abas acompanham a mesma operação. O índice único de `createdTaskId` impede duas propostas com a mesma tarefa.
+- **Nada começa sozinho**: a tarefa nasce retida e espera a liberação do dono (ver `epics.md`, "Tarefa aprovada numa análise"). A
+  aprovação é recusada se a coluna do épico for a fila da central. A coluna é conferida de novo antes de criar cada tarefa, porque a
+  fila pode mudar até a retomada.
+- **Dependências** sugeridas aparecem desmarcadas; só as que o dono marcar são gravadas. A origem não é dependência.
+- **Épico concluído ou arquivado**: dá para ler, editar e descartar. Aprovar exige "Retomar desenvolvimento" antes.
 
 ## Saúde das entregas
 
@@ -100,7 +129,7 @@ Calculada pelo servidor (`logic/health.ts`), nunca pelo agente.
 | Estado | Regra |
 |---|---|
 | Não avaliada | Sem publicação, sem análise, ou só tentativas sem resultado |
-| Aguardando dados | A última análise não teve base para esta entrega |
+| Aguardando dados | A última análise não teve base para esta entrega, ou o "Estável" venceu |
 | Estável | Sem achados **e** com prova: em todas as operações usadas, o aumento da taxa de erro fica até 2 pontos no pior caso do intervalo de 95%, e o tempo médio não sobe mais que 10% |
 | Pode melhorar | O pior achado é uma oportunidade |
 | Atenção | Há problema, mas de gravidade menor ou de confiança baixa |
@@ -109,6 +138,14 @@ Calculada pelo servidor (`logic/health.ts`), nunca pelo agente.
 
 Comparação inconclusiva ou achado recusado na validação nunca viram "Estável". Falha, cancelamento ou falta de dados não apagam o
 último resultado válido: a tela mantém o resultado e avisa da tentativa.
+
+**Validade** (OPE-278): "Estável" vale por 30 dias (`STABLE_VALID_DAYS`) contados do fim do período analisado. Depois vira "Aguardando
+dados", com o último resultado e a data à vista. Só a estabilidade vence: um problema continua valendo até uma análise mostrar o
+contrário. A conta é feita na leitura, sem rotina.
+
+A saúde aparece no modo Saúde do grafo (`epics.md`), na aba Saúde da entrega (achados, indicadores, o que faltou e histórico) e na
+página da tarefa, só no app do dono. Os achados da aba são sempre os da análise do resultado em vigor, mesmo fora das 20 últimas do
+histórico, com a medição de cada evidência, inclusive a contrária.
 
 ## Motores
 
@@ -190,7 +227,9 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
   Valem os períodos medidos do fato e da referência, não a janela da consulta.
 - A Visão geral separa falhas de interrupções, mostra a etapa em que as análises pararam e as entregas com evidência suficiente
   sobre as conferidas na coleta. Os mesmos dados vão para o painel comum (`agent_runs.data`).
-- Propostas são só leitura, marcadas "Em desenvolvimento".
+- A aba Propostas permite aprovar, editar, descartar e reabrir, com o link para a tarefa criada. Os links para outras telas levam o
+  endereço de volta (`?voltar=`, `useWithReturn`).
+- A Visão geral mostra a parte aprovada das propostas decididas no período, no total e por categoria dos achados.
 
 ## APIs (`/api/prognostic-agent`)
 
@@ -199,6 +238,10 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 | `GET` e `PUT /settings` | Padrão do agente |
 | `GET` e `PUT /epics/[id]/settings` | Ajuste do épico; `settings: null` volta ao padrão |
 | `GET /epics/[id]/health` | Saúde das entregas |
+| `GET /epics/[id]/health/[taskId]` | Achados, indicadores, histórico e propostas de uma entrega; com o id da tarefa principal, o que ficou só no épico |
+| `POST /epics/[id]/proposals/approve` | Aprova propostas (`key` e, em cada uma, `version` e `dependencies`) |
+| `GET` e `PATCH /proposals/[id]` | Proposta com evidência e descrição final (`?dependencies=` = as marcadas) · edita |
+| `POST /proposals/[id]/discard` e `/reopen` | Descarta com motivo · reabre |
 | `POST /preview` | Entregas, dependentes, vínculos e bloqueios de um recorte |
 | `POST /check` | Situação do motor, da cota e do preço, sem iniciar |
 | `GET` e `POST /runs` | Listar e iniciar |
@@ -206,9 +249,12 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 | `POST /mcp/[runId]` | MCP temporário, só com a concessão da análise (fora da guarda de sessão) |
 
 Tempo real em `private-app`: `prognostic-run-updated` (`{ id, epicId, status, stage }`), `prognostic-health-updated`
-(`{ epicId }`) e `prognostic-settings-updated` (`{ epicId }`, `null` para o padrão do agente).
+(`{ epicId }`), `prognostic-proposals-updated` (`{ epicId }`, a cada decisão e passo da criação) e `prognostic-settings-updated`
+(`{ epicId }`, `null` para o padrão do agente). A saúde aberta também é relida em `observability-updated` com `part` `releases` ou
+`project`: uma publicação nova muda a situação sem nenhuma análise.
 
-Auditoria: `PrognosticoAnalise` (iniciar e encerrar) e `PrognosticoConfiguracao`.
+Auditoria: `PrognosticoAnalise` (iniciar e encerrar), `PrognosticoProposta` (editar, descartar, reabrir e aprovar) e
+`PrognosticoConfiguracao`.
 
 Os logs do módulo levam só a classe, o status e o local do erro (`server/log.ts`), nunca a mensagem. O texto livre do provedor ou do
 host também não vai para a tela, os passos ou a auditoria: vira uma mensagem fixa em pt-BR.
@@ -220,7 +266,7 @@ host também não vai para a tela, os passos ou a auditoria: vira uma mensagem f
 | `prognostic_runs` | Análise: recorte, configuração congelada, etapas, relatório, consumo, custo e recursos temporários |
 | `prognostic_evidence` | Cópia dos fatos lidos |
 | `prognostic_health` | Último resultado válido e última tentativa de cada entrega |
-| `prognostic_proposals` | Propostas, com impressão digital única por épico |
+| `prognostic_proposals` | Propostas, com impressão digital única por épico, edição e decisão do dono, tarefa criada, origem e liberação |
 | `prognostic_settings` | Padrão do agente (`agent`) e ajustes por épico |
 
 ## Limpeza (rotina `prognostic-sweep`, 1 min)
@@ -233,5 +279,6 @@ roda, então o disparo e as leituras também encerram as análises paradas.
 
 `__tests__/features/prognostic-agent/`: `rules` e `report` (regras puras), `collect` (contra o contrato real da E05: rollback,
 republicação e zero), `cycle` (disparo, corrida, cancelamento, queda e nova tentativa), `engine-status` (cobrança além da cota),
-`opex-engine`, `opencode-engine` (isolamento e MCP), `metrics` e `screens`. `__tests__/helpers/prognostic.ts` tem os dados de
+`opex-engine`, `opencode-engine` (isolamento e MCP), `proposals` (regras, descrição e decisões), `delivery-health` (validade e detalhe),
+`metrics` e `screens`. A criação das tarefas é testada em `__tests__/features/epics/epic-lifecycle.test.ts`. `__tests__/helpers/prognostic.ts` tem os dados de
 exemplo. Provedores e host são simulados: **o isolamento no host precisa ser conferido com uma análise real na prévia**.

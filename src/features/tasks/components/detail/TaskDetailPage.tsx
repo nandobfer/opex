@@ -33,6 +33,7 @@ import { epicConvertPath } from "@/features/epics/constants"
 import { useTaskDependencies } from "@/features/epics/hooks/useTaskDependencies"
 import { ReturnLink } from "@/features/observability/components/ReturnLink"
 import { TaskObservabilityTab } from "@/features/observability/components/TaskObservabilityTab"
+import { TaskHealthCard } from "@/features/prognostic-agent/components/health/TaskHealthCard"
 import { TimerIndicator } from "@/features/time/components/TimerIndicator"
 import { TaskSummaryButton } from "@/features/ai/components/task-summary/TaskSummaryButton"
 import { RefineTaskButton } from "@/features/refinement/components/RefineTaskButton"
@@ -187,7 +188,12 @@ export function TaskDetailPage({ id }: { id: string }) {
                                         </CardContent>
                                     </Card>
                                 </div>
-                                <TaskDetailSidebar task={task} links={<TaskDependenciesCard taskId={task.id} onEdit={() => setEditing(true)} />} updating={update.isPending} onUpdate={(priority) => update.mutate({ task, body: { priority }, patch: { priority }, success: `${task.code} com prioridade ${priority}` })} />
+                                <TaskDetailSidebar task={task} links={
+                                    <>
+                                        <TaskDependenciesCard taskId={task.id} onEdit={() => setEditing(true)} />
+                                        {task.epicId && <TaskHealthCard epicId={task.epicId} taskId={task.id} code={task.code} />}
+                                    </>
+                                } updating={update.isPending} onUpdate={(priority) => update.mutate({ task, body: { priority }, patch: { priority }, success: `${task.code} com prioridade ${priority}` })} />
                             </div>
                         </div>
                     )}

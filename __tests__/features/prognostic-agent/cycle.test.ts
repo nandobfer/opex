@@ -53,6 +53,7 @@ import type { IPrognosticHealth, IPrognosticRun } from "@/lib/db/models/Prognost
 import { HEARTBEAT_STALE_MS } from "@/features/prognostic-agent/constants"
 import type { PrognosticSettings, StartRunData } from "@/features/prognostic-agent/schemas"
 import { StopError } from "@/features/prognostic-agent/server/engines/types"
+import { loadEvolution } from "@/features/prognostic-agent/server/evolution"
 import { previewRun } from "@/features/prognostic-agent/server/plan"
 import { cancelRun, getRun, retryRun, startRun } from "@/features/prognostic-agent/server/runs"
 import { saveAgentSettings, saveEpicSettings } from "@/features/prognostic-agent/server/settings"
@@ -303,6 +304,54 @@ describe("cancelamento e resultado tardio", () => {
         const never = await startRun(request(), owner)
         await settled(never.id)
         expect(doc(never.id)).toMatchObject({ status: "failed", cost: { tableUsd: 0, effectiveUsd: 0, note: "Nenhum uso de IA." } })
+    })
+})
+
+describe("coleta interrompida", () => {
+    it.each([
+        ["cancelada", async (id: string) => void (await cancelRun(id, owner))],
+        ["interrompida", async () => void (await interruptStale(new Date(Date.now() + HEARTBEAT_STALE_MS + 1_000)))],
+    ] as const)("%s na segunda entrega, a primeira continua examinada no grafo e a segunda não", async (status, end) => {
+        mocks.scope.deliveries = [delivery(), delivery({ taskId: T2, code: "OPE-2" })]
+        mocks.scope.links = [link(), link({ taskId: T2, operation: "tasks.board.read" })]
+        const read = readsOf()
+        let release!: () => void
+        const held = new Promise<void>((resolve) => (release = resolve))
+        const second = vi.fn()
+        mocks.read.mockImplementation(async (input: Parameters<typeof read>[0] & { tasks?: string[] }) => {
+            if (input.tasks?.includes(T2)) {
+                second()
+                await held
+            }
+            return read(input)
+        })
+        const analysis = async () => (await loadEvolution(EPIC, [T1, T2])).analyses[0]
+        const examined = { taskIds: [T1], uncheckedIds: [T2] }
+
+        const { id } = await startRun(request(), owner)
+        await vi.waitFor(() => expect(second).toHaveBeenCalled())
+        expect(await analysis()).toMatchObject({ status: "collecting", ...examined })
+        await end(id)
+        // A leitura da segunda ainda responde, mas a análise já terminou.
+        release()
+        await settled(id)
+        expect(await analysis()).toMatchObject({ status: status === "cancelada" ? "cancelled" : "interrupted", ...examined })
+        expect(doc(id).steps.map(({ label }) => label).filter((label) => label.startsWith("OPE-"))).toEqual(["OPE-1: com base para avaliar"])
+        expect(mocks.openOpex).not.toHaveBeenCalled()
+    })
+
+    it("a conferência já está gravada quando o passo dela é avisado", async () => {
+        engineAnswers(goodReport)
+        const saved: number[] = []
+        mocks.publish.mockImplementation(async (event) => {
+            const run = prognosticDb.runs.docs[0] as unknown as IPrognosticRun
+            if (event === "prognostic-run-updated" && run.steps.at(-1)?.label.startsWith("OPE-1:")) saved.push(run.checks.length)
+            return undefined
+        })
+        const { id } = await startRun(request(), owner)
+        await settled(id)
+        mocks.publish.mockImplementation(async () => undefined)
+        expect(saved[0]).toBe(1)
     })
 })
 

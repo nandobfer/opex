@@ -98,7 +98,7 @@ export function useEpicExecutionMutations(epicId: string) {
         mutationFn: ({ taskId, action }) => post(`tasks/${taskId}`, { action }),
         onSuccess: (execution, { action }) => {
             save(execution)
-            toast.success(action === "return" ? "Tarefa devolvida à automação" : "Nova tentativa de abrir a mesa")
+            toast.success(action === "release" ? "Tarefa liberada para o automático" : action === "return" ? "Tarefa devolvida à automação" : "Nova tentativa de abrir a mesa")
         },
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível alterar a tarefa")),
         onSettled,

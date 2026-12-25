@@ -10,11 +10,10 @@ import { Badge } from "@/components/ui/badge"
 import { InfoTooltip } from "@/components/ui/info-tooltip"
 import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { SOURCE_LABELS } from "../constants"
 import { formatMoment, formatRate } from "../format"
 import { COVERAGE_HINTS, COVERAGE_LABELS } from "../logic/coverage"
-import type { ObservabilityEnvelope, SourceId } from "../types"
-
-const SOURCE_LABELS: Record<SourceId, string> = { mongodb: "Histórico do Opex", prometheus: "Prometheus", umami: "Umami", github: "GitHub" }
+import type { ObservabilityEnvelope } from "../types"
 
 /** Com que base os números foram lidos: janela, coleta, fontes fora do ar e lacunas. */
 export function ReadNotice({ envelope }: { envelope: ObservabilityEnvelope<unknown> }) {

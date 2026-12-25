@@ -9,6 +9,7 @@ export const PROGNOSTIC_QUERY_KEY = "prognostic"
 export const PROGNOSTIC_ORIGIN = "prognostic-agent"
 export const PROGNOSTIC_AUDIT_ENTITY = "PrognosticoAnalise"
 export const PROGNOSTIC_SETTINGS_AUDIT_ENTITY = "PrognosticoConfiguracao"
+export const PROGNOSTIC_PROPOSAL_AUDIT_ENTITY = "PrognosticoProposta"
 
 export const prognosticRunPath = (id: string, tab?: string) => `${PROGNOSTIC_AGENT_PATH}/analises/${id}${tab ? `?aba=${tab}` : ""}`
 export const RUNS_TAB = "analises"
@@ -21,6 +22,8 @@ export const PROGNOSTIC_RUN_EVENT = "prognostic-run-updated"
 export const PROGNOSTIC_HEALTH_EVENT = "prognostic-health-updated"
 /** `{ epicId }` quando a configuração muda; `null` = o padrão do agente. */
 export const PROGNOSTIC_SETTINGS_EVENT = "prognostic-settings-updated"
+/** `{ epicId }` quando o dono edita, descarta, reabre ou aprova uma proposta. */
+export const PROGNOSTIC_PROPOSALS_EVENT = "prognostic-proposals-updated"
 
 export const PROGNOSTIC_ENGINES = ["opex", "opencode"] as const
 export type PrognosticEngine = (typeof PROGNOSTIC_ENGINES)[number]
@@ -91,8 +94,12 @@ export const PROPOSAL_TYPES = ["fix", "optimization", "improvement", "expansion"
 export type ProposalType = (typeof PROPOSAL_TYPES)[number]
 export const PROPOSAL_TYPE_LABELS: Record<ProposalType, string> = { fix: "Correção", optimization: "Otimização", improvement: "Melhoria", expansion: "Expansão" }
 
-/** As demais situações são gravadas pela decisão do dono (E07). */
-export type ProposalStatus = "open" | "accepted" | "discarded"
+/** `converting` = reservada por uma aprovação em andamento ou que parou no meio (OPE-278). */
+export const PROPOSAL_STATUSES = ["open", "converting", "accepted", "discarded"] as const
+export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number]
+export const PROPOSAL_STATUS_LABELS: Record<ProposalStatus, string> = { open: "Aguardando decisão", converting: "Criando tarefa", accepted: "Aprovada", discarded: "Descartada" }
+/** Propostas aprovadas de uma vez. */
+export const MAX_APPROVALS = 20
 
 export const EFFORTS = ["small", "medium", "large"] as const
 export type Effort = (typeof EFFORTS)[number]
@@ -114,6 +121,9 @@ export const MIN_HOURS_ON_AIR = 24
 /** Estável exige prova: a taxa de erro não pode ter subido mais que isto (limite do intervalo de 95%) nem o tempo médio mais que o fator. */
 export const STABLE_ERROR_MARGIN = 0.02
 export const STABLE_DURATION_FACTOR = 1.1
+
+/** "Estável" vale por este tempo depois do fim do período analisado; depois disso a entrega volta a aguardar dados (OPE-278). */
+export const STABLE_VALID_DAYS = 30
 
 /** Análises em andamento ao mesmo tempo, somando todos os épicos. */
 export const MAX_ACTIVE_RUNS = 2

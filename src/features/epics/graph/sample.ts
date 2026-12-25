@@ -117,6 +117,7 @@ export function sampleGraph(count: number, links = 0): EpicGraphDto {
         edges: projectEdges(root.key, nodes, dependencies),
         divergences: [],
         structureRevision: "amostra",
+        evolution: { analyses: [], proposals: [], origins: [] },
         fetchedAt: DATE,
     }
 }

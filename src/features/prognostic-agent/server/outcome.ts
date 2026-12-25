@@ -48,8 +48,9 @@ async function applyProposals(run: IPrognosticRun): Promise<void> {
             if (!isDuplicate(error)) throw error
         })
         await PrognosticProposal.updateOne({ ...target, runId: { $ne: runId } }, { $addToSet: { seenIn: runId } })
+        // Depois de aprovada, a proposta guarda o texto que virou tarefa.
         // A versão mais recente aponta para os achados da própria análise; uma aplicação atrasada não a substitui.
-        await PrognosticProposal.updateOne({ ...target, $or: [{ latest: null }, { "latest.at": { $lte: at } }] }, { $set: { latest: { ...draft, runId, appVersion: run.appVersion, at } } })
+        await PrognosticProposal.updateOne({ ...target, status: { $in: ["open", "discarded"] }, $or: [{ latest: null }, { "latest.at": { $lte: at } }] }, { $set: { latest: { ...draft, runId, appVersion: run.appVersion, at } } })
     }
 }
 

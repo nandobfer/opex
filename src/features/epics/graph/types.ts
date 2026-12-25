@@ -3,6 +3,7 @@ import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import type { DependencyReason, RelationSyncState } from "../constants"
 import type { DeliveryPrRef } from "../delivery-proof"
 import type { HoldReason } from "../execution/constants"
+import type { PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, Severity } from "@/features/prognostic-agent/constants"
 import type { EpicDivergenceDto, EpicSummaryDto, TaskRefDto } from "../types"
 
 /**
@@ -13,8 +14,8 @@ import type { EpicDivergenceDto, EpicSummaryDto, TaskRefDto } from "../types"
 export const EPIC_NODE_KINDS = ["epic", "delivery", "external"] as const
 export type EpicNodeKind = (typeof EPIC_NODE_KINDS)[number]
 
-/** `analysis_origin` é só contrato: nada o emite nesta entrega. */
-export const GRAPH_RELATION_TYPES = ["membership", "code_dependency", "analysis_origin"] as const
+/** As três da análise (OPE-278) só informam: nunca entram em prontidão, ondas ou caminho crítico. */
+export const GRAPH_RELATION_TYPES = ["membership", "code_dependency", "analysis_scope", "analysis_proposal", "analysis_origin"] as const
 export type GraphRelationType = (typeof GRAPH_RELATION_TYPES)[number]
 
 /** Mesa da entrega, com o mesmo motivo de espera da lista "Trabalhos em andamento". */
@@ -113,6 +114,66 @@ export interface GraphEdgeDto {
     syncError: string | null
 }
 
+/** Análise do Agente Prognóstico no grafo. Não é um nó de desenvolvimento: não tem mesa, issue nem dependência. */
+export interface GraphAnalysisDto {
+    /** `analysis:<id>` */
+    key: string
+    id: string
+    status: RunStatus
+    stage: RunStage
+    message: string | null
+    engine: PrognosticEngine
+    modelLabel: string
+    window: { from: string; to: string }
+    /** O épico inteiro foi examinado. */
+    whole: boolean
+    /** Entregas que a coleta conferiu e continuam no épico. */
+    taskIds: string[]
+    /** Escolhidas no disparo e ainda não conferidas, ou que a análise não chegou a conferir. */
+    uncheckedIds: string[]
+    /** `null` = sem relatório. */
+    findings: number | null
+    proposals: number | null
+    createdAt: string
+    finishedAt: string | null
+}
+
+/** Proposta à espera de decisão ou virando tarefa. Fora do progresso do épico. */
+export interface GraphProposalDto {
+    /** `proposal:<id>` */
+    key: string
+    id: string
+    analysisKey: string
+    status: ProposalStatus
+    title: string
+    type: ProposalType
+    severity: Severity | null
+    /** Entrega investigada; `null` = o épico. */
+    code: string | null
+    /** Aprovação em andamento ou parada no meio. */
+    operationKey: string | null
+    /** Tarefa reservada: a filha ocupa o lugar da proposta assim que existe. */
+    createdTaskId: string | null
+    edited: boolean
+}
+
+/** Filha que nasceu de uma proposta. Origem não é dependência. */
+export interface GraphOriginDto {
+    taskId: string
+    analysisKey: string
+    proposalId: string
+    findings: number
+    /** A criação ainda não terminou (falta a issue, por exemplo): operação a acompanhar e retomar. */
+    operationKey: string | null
+}
+
+export interface GraphEvolutionDto {
+    /** Da mais antiga para a mais nova. */
+    analyses: GraphAnalysisDto[]
+    proposals: GraphProposalDto[]
+    origins: GraphOriginDto[]
+}
+
 export interface EpicGraphDto {
     epic: EpicSummaryDto & { repo: string | null; projectName: string | null; issue: GraphIssueDto | null }
     nodes: GraphNodeDto[]
@@ -121,6 +182,8 @@ export interface EpicGraphDto {
     divergences: EpicDivergenceDto[]
     /** Muda quando filhas ou dependências mudam; conferida ao salvar a edição estrutural. */
     structureRevision: string
+    /** Análises, propostas e a origem das tarefas aprovadas. */
+    evolution: GraphEvolutionDto
     fetchedAt: string
 }
 

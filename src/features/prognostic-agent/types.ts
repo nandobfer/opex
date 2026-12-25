@@ -3,7 +3,7 @@ import type { ObservabilityEnvironment, ObservabilityQuery, ObservabilityTab } f
 import type { MetricLayer } from "@/features/observability/metric-types"
 import type { AssociationDto, CoverageDto, SourceId, Verdict } from "@/features/observability/types"
 import type { Confidence, ConfigSource, Effort, FindingCategory, FindingKind, HealthResult, HealthState, PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, Severity } from "./constants"
-import type { PrognosticLimits, PrognosticSettings } from "./schemas"
+import type { PrognosticLimits, PrognosticSettings, ProposalBrief, ProposalContent } from "./schemas"
 
 export type FactMetric = "usage" | "error_rate" | "average" | "p50" | "p95" | "occurrences" | "pageviews" | "event"
 export type FactUnit = "medições" | "ms" | "fração" | "ocorrências" | "visitas" | "eventos"
@@ -142,6 +142,8 @@ export interface ProposalDraft {
     effort: Effort
     expectedResult: string
     reassessment: string
+    /** Ausente ou `null` nas análises anteriores à OPE-278 ou quando o agente não a escreveu direito. */
+    brief?: ProposalBrief | null
 }
 
 export interface ProposalDto extends ProposalDraft {
@@ -153,6 +155,49 @@ export interface ProposalDto extends ProposalDraft {
     createdAt: string
     /** Análises posteriores que chegaram à mesma sugestão. */
     seenIn: string[]
+    brief: ProposalBrief | null
+    /** Identifica o texto e a análise de origem mostrados; toda decisão leva a versão vista. */
+    version: string
+    /** O texto atual é do dono. `outdated`: uma análise mais nova trouxe outro texto, que não o substituiu. */
+    edited: { at: string; outdated: boolean } | null
+    decision: { by: string; at: string; reason: string | null } | null
+    /** Aprovação em andamento ou parada no meio. */
+    operationKey: string | null
+    /** Tarefa criada pela aprovação. */
+    task: { id: string; code: string; title: string } | null
+}
+
+/** Proposta com tudo o que o painel mostra (OPE-278). */
+export interface ProposalDetailDto extends ProposalDto {
+    /** Análise a que os achados e fatos pertencem (a mais recente que chegou à sugestão). */
+    sourceRunId: string
+    evidence: { finding: FindingDto; facts: FactDto[] }[]
+    /** Descrição da tarefa como será gravada e enviada à issue. */
+    description: string
+    /** Falta conteúdo: completar antes de aprovar. */
+    incomplete: boolean
+    /** Para onde a tarefa e a issue irão. */
+    target: { projectId: string | null; projectName: string | null; repo: string | null }
+    suggestedDependencies: { id: string; code: string; title: string }[]
+    /** Tarefas do épico que podem ser marcadas como dependência. */
+    dependencyOptions: { id: string; code: string; title: string }[]
+}
+
+export interface ProposalEditDto {
+    content: ProposalContent
+    at: Date
+    by: { id: string; name: string }
+}
+
+/** De onde veio a tarefa aprovada, congelado na aprovação. Não é dependência. */
+export interface ProposalOrigin {
+    runId: string
+    appVersion: string
+    /** Entrega investigada; `null` = o épico. */
+    taskId: string | null
+    findings: string[]
+    /** Versões publicadas que a análise examinou. */
+    releases: string[]
 }
 
 export interface ReportDto {
@@ -177,9 +222,31 @@ export interface HealthDto {
     state: HealthState
     reason: string
     /** Último resultado válido. */
-    result: { state: HealthResult; reason: string; runId: string; at: string; windowTo: string } | null
+    result: { state: HealthResult; reason: string; runId: string; at: string; windowTo: string; /** "Estável" cujo período já venceu. */ expired: boolean } | null
     /** A tentativa mais recente não chegou a um resultado novo. */
     lastAttempt: { runId: string; status: RunStatus; at: string } | null
+}
+
+/** Saúde com a base em que o último resultado se apoia (OPE-278). */
+export interface EpicHealthDto extends HealthDto {
+    coverage: CoverageDto | null
+    /** Do achado mais grave da entrega; `null` = resultado sem achado. */
+    confidence: Confidence | null
+}
+
+/** Aba Saúde de uma entrega ou, na tarefa principal, o que vale só para o épico. */
+export interface DeliveryHealthDto {
+    /** `null` na tarefa principal: a saúde é de cada entrega. */
+    health: EpicHealthDto | null
+    /** Análise de onde vêm os achados e indicadores. */
+    source: { runId: string; window: { from: string; to: string }; at: string } | null
+    findings: { finding: FindingDto; facts: FactDto[] }[]
+    indicators: FactDto[]
+    /** O que faltou para avaliar na última análise. */
+    missing: EvidenceGapDto[]
+    history: { runId: string; status: RunStatus; state: HealthResult | null; reason: string; window: { from: string; to: string }; at: string }[]
+    proposals: ProposalDto[]
+    expiredFacts: Record<string, "partial" | "full">
 }
 
 export interface StageDto {

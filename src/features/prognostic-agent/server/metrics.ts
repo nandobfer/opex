@@ -2,18 +2,34 @@ import { eachBucketLabel, valueSeries } from "@/features/agent-metrics/logic/com
 import { kpi, type MetricsContext } from "@/features/agent-metrics/server/context"
 import type { AgentMetricsPart } from "@/features/agent-metrics/types"
 import { dbConnect } from "@/lib/db"
-import { PrognosticRun, type IPrognosticRun } from "@/lib/db/models/Prognostic"
-import { CATEGORY_LABELS, FINDING_CATEGORIES, RUN_STAGES, RUN_STATUS_LABELS, STAGE_LABELS, type RunStatus } from "../constants"
+import { PrognosticProposal, PrognosticRun, type IPrognosticProposal, type IPrognosticRun } from "@/lib/db/models/Prognostic"
+import { CATEGORY_LABELS, FINDING_CATEGORIES, RUN_STAGES, RUN_STATUS_LABELS, STAGE_LABELS, type FindingCategory, type RunStatus } from "../constants"
+import { sourceOf } from "../logic/proposals"
 
 type Row = Pick<IPrognosticRun, "status" | "stage" | "checks" | "report" | "proposals" | "finishedAt">
 
 /** Fins sem resultado, separados: cada um pede uma ação diferente. */
 const UNFINISHED = ["failed", "interrupted", "cancelled"] as const satisfies readonly RunStatus[]
 
+/** Propostas decididas no período, com as categorias dos achados que as originaram. */
+async function loadDecisions({ from, to }: MetricsContext["range"]): Promise<{ accepted: boolean; categories: FindingCategory[] }[]> {
+    const proposals = await PrognosticProposal.find({ status: { $in: ["accepted", "discarded"] }, "decision.at": { $gte: from, $lte: to } }).lean<IPrognosticProposal[]>()
+    if (!proposals.length) return []
+    const sources = proposals.map((proposal) => proposal.origin ?? sourceOf(proposal))
+    const runs = await PrognosticRun.find({ _id: { $in: [...new Set(sources.map(({ runId }) => runId))] } }).select({ "report.findings.id": 1, "report.findings.category": 1 }).lean<Pick<IPrognosticRun, "_id" | "report">[]>()
+    const reports = new Map(runs.map((run) => [String(run._id), run.report?.findings ?? []]))
+    return proposals.map(({ status }, index) => {
+        const { runId, findings } = sources[index]!
+        return { accepted: status === "accepted", categories: [...new Set((reports.get(runId) ?? []).filter(({ id }) => findings.includes(id)).map(({ category }) => category))] }
+    })
+}
+
 /** Visão geral do Agente Prognóstico: análises encerradas no período. */
 export async function prognosticMetrics(ctx: MetricsContext): Promise<AgentMetricsPart> {
     await dbConnect()
     const rows = await PrognosticRun.find({ finishedAt: { $gte: ctx.range.from, $lte: ctx.range.to } }).select({ status: 1, stage: 1, "checks.taskId": 1, "checks.ready": 1, "report.findings.category": 1, "proposals.fingerprint": 1, finishedAt: 1 }).lean<Row[]>()
+    const decisions = await loadDecisions(ctx.range)
+    const accepted = decisions.filter((decision) => decision.accepted).length
     const count = (...statuses: RunStatus[]) => rows.filter(({ status }) => statuses.includes(status)).length
     const completed = rows.filter(({ status }) => status === "completed").map(({ report, proposals, finishedAt }) => ({ at: new Date(finishedAt!).getTime(), findings: report?.findings ?? [], proposals: proposals?.length ?? 0 }))
     const findings = completed.flatMap((run) => run.findings)
@@ -34,6 +50,7 @@ export async function prognosticMetrics(ctx: MetricsContext): Promise<AgentMetri
             kpi("interrupted", "Interrompidas", count("interrupted"), "count", "O servidor parou durante a análise"),
             kpi("findings", "Achados", findings.length, "count", "Achados validados das análises concluídas"),
             kpi("proposals", "Propostas", proposals, "count", "Propostas validadas das análises concluídas"),
+            kpi("approval", "Propostas aprovadas", decisions.length ? accepted / decisions.length : null, "percent", `${accepted} de ${decisions.length} propostas decididas no período`),
         ],
         lines: [
             {
@@ -67,6 +84,17 @@ export async function prognosticMetrics(ctx: MetricsContext): Promise<AgentMetri
                 description: "Achados validados no período.",
                 format: "count",
                 items: FINDING_CATEGORIES.map((category) => ({ key: category, label: CATEGORY_LABELS[category], value: findings.filter((finding) => finding.category === category).length })).filter(({ value }) => value > 0),
+            },
+            {
+                id: "approval",
+                title: "Aprovação por categoria",
+                description: "Parte aprovada das propostas decididas no período; o restante foi descartado. Uma proposta conta em cada categoria dos achados que a originaram.",
+                format: "percent",
+                items: FINDING_CATEGORIES.flatMap((category) => {
+                    const own = decisions.filter(({ categories }) => categories.includes(category))
+                    const approved = own.filter((decision) => decision.accepted).length
+                    return own.length ? [{ key: category, label: `${CATEGORY_LABELS[category]} (${approved} de ${own.length})`, value: approved / own.length }] : []
+                }),
             },
         ],
         notices: [],

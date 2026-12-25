@@ -239,7 +239,8 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
   (`src/components/metrics/charts/use-range-selection.tsx`).
 - **Detalhe da operação**: painel sobre a página (`?detalhe=`), com entrada própria no histórico; o Voltar do navegador o fecha.
 - **Tarefa do dono**: aba "Observabilidade", passada por `extraTabs` do `TaskDetailTabs`. O portal usa as mesmas abas sem ela.
-  Aberta pelo painel, a tarefa mostra "Voltar à observabilidade" (`?voltar=`, só endereços do painel: `safeReturnPath`).
+  Aberta pelo painel, a tarefa mostra "Voltar à observabilidade" (`?voltar=`: `safeReturnPath` só aceita endereços do painel, do grafo
+  de um épico e do relatório de uma análise, e o texto do link muda com a origem).
 - **Épico**: botão "Observabilidade", com o épico já filtrado.
 - Confirmar e recusar têm resposta otimista, com reversão e aviso na falha.
 

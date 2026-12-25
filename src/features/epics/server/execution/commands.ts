@@ -12,7 +12,7 @@ import type { EpicExecutionDto } from "../../execution/types"
 import { loadActiveEpic, type EpicRoot } from "../children"
 import { publishEpicUpdated, wakeQueues } from "../events"
 import { withLinksLock } from "../lock"
-import { publishExecution } from "./dispatches"
+import { publishExecution, releaseTasks } from "./dispatches"
 import { createDispatch, reconcileEpicsLater } from "./reconcile"
 import { loadExecutionSnapshot } from "./snapshot"
 import { recordExecutionMetric } from "./telemetry"
@@ -117,9 +117,12 @@ export async function startEpicTasks(epicId: string, taskIds: readonly string[],
         // O card que a automação já pôs na fila passa a ser uma escolha do dono.
         const held = chosen.filter((item) => item.ineligible === "queued" && item.dispatch?.status === "queued")
         const fresh = chosen.filter((item) => !held.includes(item))
-        const refused = fresh.filter((item) => item.ineligible !== null && !((item.ineligible === "withdrawn" || item.ineligible === "failed") && !item.central.problem && !item.blocked))
+        const refused = fresh.filter((item) => item.ineligible !== null && !((item.ineligible === "withdrawn" || item.ineligible === "failed" || item.ineligible === "awaiting_release") && !item.central.problem && !item.blocked))
         if (refused.length) throw new DomainError(409, refused.map((item) => `${item.task.code}: ${INELIGIBLE_LABELS[item.ineligible!].toLowerCase()}`).join("; "), EPIC_EXECUTION_ERROR.notEligible, { taskIds: refused.map((item) => item.id) })
         for (const item of held) await EpicDispatch.updateOne({ _id: item.dispatch!._id, status: "queued" }, { $set: { origin: "selection", runId: null, actorId, attempts: 0, nextAttemptAt: null } })
+        // Escolher a entrega já é liberá-la.
+        const retained = fresh.filter((item) => item.ineligible === "awaiting_release").map((item) => item.id)
+        if (retained.length) await releaseTasks(retained)
         for (const item of fresh) await createDispatch(snapshot, item, "selection", actorId)
         return { root: snapshot.root, codes: chosen.map((item) => item.task.code), released: held.map((item) => item.id), execution: snapshot.execution }
     })
@@ -136,14 +139,20 @@ export async function changeTaskExecution(epicId: string, taskId: string, action
         const snapshot = await loadExecutionSnapshot(epicId)
         const item = snapshot.items.find((child) => child.id === taskId)
         if (!item) throw new DomainError(404, "A tarefa não é deste épico", EPIC_EXECUTION_ERROR.notEligible)
+        if (action === "release") {
+            if (item.ineligible !== "awaiting_release") throw new DomainError(409, `${item.task.code} não está aguardando liberação`, EPIC_EXECUTION_ERROR.notEligible)
+            await releaseTasks([taskId])
+            return { root: snapshot.root, code: item.task.code, execution: snapshot.execution }
+        }
         const expected = action === "return" ? "withdrawn" : "failed"
         if (!item.dispatch || item.ineligible !== expected) throw new DomainError(409, action === "return" ? `${item.task.code} não foi retirada da automação` : `${item.task.code} não tem abertura de mesa com falha`, EPIC_EXECUTION_ERROR.notEligible)
         await EpicDispatch.updateOne({ _id: item.dispatch._id }, { $set: action === "return" ? { status: "cancelled" } : { status: "queued", attempts: 0, nextAttemptAt: null, reason: null, endedAt: null } })
         return { root: snapshot.root, code: item.task.code, execution: snapshot.execution }
     })
-    await audit(root as EpicRoot["root"], actorId, source, {}, action === "return" ? { devolvidaAAutomacao: code } : { novaTentativaDeAbrir: code })
-    await announce(epicId, "dispatched", execution)
-    if (action === "retry") wakeQueues([taskId])
+    await audit(root as EpicRoot["root"], actorId, source, {}, action === "release" ? { liberadaParaOAutomatico: code } : action === "return" ? { devolvidaAAutomacao: code } : { novaTentativaDeAbrir: code })
+    await announce(epicId, action === "release" ? "config" : "dispatched", execution)
+    // O card pode já estar na coluna da fila, segurado só pela retenção.
+    if (action !== "return") wakeQueues([taskId])
     reconcileEpicsLater([epicId])
     return getEpicExecution(epicId)
 }

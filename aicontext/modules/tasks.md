@@ -344,6 +344,8 @@ página e não só a coluna de conteúdo), o **Resumo (IA)** aparece em um **car
 continua na lateral).
 - **Observabilidade** (OPE-276): aba só da página do dono, passada por `extraTabs`; o portal usa as mesmas abas sem ela. Tarefa
   aberta pelo painel mostra "Voltar à observabilidade" ao lado de "Tarefas". Ver `modules/observability.md`.
+- **Saúde em produção** (OPE-278): card na lateral da filha de épico, só na página do dono, com a situação, o motivo e o link para a aba
+  Saúde no grafo. Ver `modules/prognostic-agent.md`.
 - **Largura no celular** (OPE-284): a grade da página (conteúdo + lateral) é `TASK_DETAIL_GRID` (`detail/task-detail-layout.ts`), a
   mesma no skeleton e no portal, com colunas `minmax(0, 1fr)`; a lateral leva `min-w-0`. Nunca deixe a coluna do celular implícita
   (`auto`): um texto de uma linha da lateral alargava a página e o `overflow-x-hidden` do `AppShell` cortava o painel das abas.

@@ -12,6 +12,7 @@ import { workbenchEventTarget } from "@/features/agentic/realtime-invalidation"
 import { TASK_COLUMNS_UPDATED_EVENT, TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
 import { EPIC_UPDATED_EVENT, EPICS_QUERY_KEY, TASK_DEPENDENCIES_UPDATED_EVENT } from "../constants"
 import { EPIC_EXECUTION_UPDATED_EVENT } from "../execution/constants"
+import { isActiveStatus, PROGNOSTIC_PROPOSALS_EVENT, PROGNOSTIC_RUN_EVENT } from "@/features/prognostic-agent/constants"
 import type { EpicGalleryDto, EpicGraphDto } from "../graph/types"
 
 /** Galeria e grafo de épicos: consultas e tempo real. */
@@ -31,16 +32,20 @@ export function useEpicGallery(enabled = true) {
     })
 }
 
+/** Com o Pusher fora do ar, a análise em andamento ainda avança no grafo. */
+const ANALYSIS_REFETCH_MS = 10_000
+
 export function useEpicGraph(id: string, enabled = true) {
     return useQuery({
         queryKey: epicGraphKey(id),
         queryFn: async () => unwrapApi((await api.get<ApiResponse<EpicGraphDto>>(`/epics/${id}/graph`)).data),
         enabled,
         staleTime: 15_000,
+        refetchInterval: ({ state }) => (state.data?.evolution.analyses.some(({ status }) => isActiveStatus(status)) ? ANALYSIS_REFETCH_MS : false),
     })
 }
 
-const EVENTS = [EPIC_UPDATED_EVENT, TASK_DEPENDENCIES_UPDATED_EVENT, TASKS_UPDATED_EVENT, TASK_COLUMNS_UPDATED_EVENT, AGENTIC_UPDATED_EVENT, EPIC_EXECUTION_UPDATED_EVENT] as const
+const EVENTS = [EPIC_UPDATED_EVENT, TASK_DEPENDENCIES_UPDATED_EVENT, TASKS_UPDATED_EVENT, TASK_COLUMNS_UPDATED_EVENT, AGENTIC_UPDATED_EVENT, EPIC_EXECUTION_UPDATED_EVENT, PROGNOSTIC_RUN_EVENT, PROGNOSTIC_PROPOSALS_EVENT] as const
 
 /** Relê a galeria, o grafo e a mesa do painel quando tarefas, vínculos ou mesas mudam. A reconexão é tratada pelo provider. */
 export function useEpicGraphRealtime(enabled = true): void {

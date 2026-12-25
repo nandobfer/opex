@@ -2,6 +2,7 @@ import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agenti
 import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDependency, TaskRelationSync, type ITaskRelationSync } from "@/lib/db/models/Epic"
 import { asAgenticFlow } from "@/features/agentic/logic"
+import { loadEvolution } from "@/features/prognostic-agent/server/evolution"
 import { slotQueuePositions } from "@/features/agentic/server/slots"
 import { workbenchActivity, WORKBENCH_ACTIVITY_FIELDS } from "@/features/agentic/server/workbench-activity"
 import { projectEdges, type DependencyLink } from "../graph/project"
@@ -22,7 +23,7 @@ import { structureRevision } from "./structure"
 
 type QueuePlacements = Awaited<ReturnType<typeof import("@/features/agentic/server/queue").queuePlacements>>
 
-export interface EpicGraphData extends EpicGraphDto {
+export interface EpicGraphData extends Omit<EpicGraphDto, "evolution"> {
     /** Última mudança em qualquer tarefa ou mesa do épico. */
     lastActivityAt: string | null
 }
@@ -248,7 +249,9 @@ export async function buildEpicGraphs(items: readonly EpicData[]): Promise<EpicG
 }
 
 export async function getEpicGraph(epicId: string): Promise<EpicGraphDto> {
-    const [graph] = await buildEpicGraphs([await loadEpicData(epicId)])
+    const item = await loadEpicData(epicId)
+    // Na mesma resposta: a tarefa aprovada nunca aparece antes da análise que a originou.
+    const [[graph], evolution] = await Promise.all([buildEpicGraphs([item]), loadEvolution(epicId, item.children.map((child) => String(child._id)))])
     const { lastActivityAt: _, ...dto } = graph!
-    return dto
+    return { ...dto, evolution }
 }
