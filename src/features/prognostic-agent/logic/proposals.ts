@@ -55,3 +55,22 @@ const REFUSED: Record<ProposalStatus, string> = {
 
 /** Por que a ação não vale na situação atual; `null` = vale. */
 export const refusal = (action: ProposalAction, status: ProposalStatus): string | null => (ALLOWED[action].includes(status) ? null : REFUSED[status])
+
+type Known = { fingerprint: string; signalKey?: string | null; status: ProposalStatus; createdTaskId?: string | null; runId: string; seenIn: readonly string[] }
+
+/** A mesma sugestão, feita de novo depois de a tarefa dela ser entregue, é outra proposta. */
+export const repeatedFingerprint = (fingerprint: string, runId: string) => `${fingerprint}|${runId}`
+
+/**
+ * A proposta que esta sugestão repete, com o mesmo título ou o mesmo sinal; `null` = é nova. A pendente, a descartada e a que virou
+ * tarefa ainda não entregue só recebem a evidência nova. `proposals` vem da mais nova para a mais antiga.
+ */
+export function matchProposal<T extends Known>(draft: Pick<ProposalDraft, "fingerprint" | "signalKey">, proposals: readonly T[], { runId, delivered, used }: { runId: string; delivered: ReadonlySet<string>; used: ReadonlySet<string> }): T | null {
+    const free = proposals.filter(({ fingerprint }) => !used.has(fingerprint))
+    const titled = free.filter(({ fingerprint }) => fingerprint === draft.fingerprint || fingerprint.startsWith(`${draft.fingerprint}|`))
+    const signaled = draft.signalKey ? free.filter(({ signalKey, fingerprint }) => signalKey === draft.signalKey && !titled.some((item) => item.fingerprint === fingerprint)) : []
+    const candidates = [...titled, ...signaled]
+    // Repetir a aplicação de uma análise encontra o que ela mesma gravou.
+    const own = candidates.find((proposal) => proposal.runId === runId || proposal.seenIn.includes(runId))
+    return own ?? candidates.find(({ status, createdTaskId }) => status !== "accepted" || !createdTaskId || !delivered.has(createdTaskId)) ?? null
+}

@@ -1,7 +1,7 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
 import type { HealthResult, PrognosticEngine, ProposalStatus, RunStage, RunStatus } from "@/features/prognostic-agent/constants"
 import type { PrognosticSettings } from "@/features/prognostic-agent/schemas"
-import type { ConsumptionDto, DeliveryScopeDto, EvidenceCheckDto, FactDraft, FrozenConfigDto, HealthDecision, ProposalDraft, ProposalEditDto, ProposalOrigin, ReportDto, RunCostDto, RunStepDto, UsageDto } from "@/features/prognostic-agent/types"
+import type { ConsumptionDto, DeliveryScopeDto, EvidenceCheckDto, FactDraft, FindingComparisonDto, FrozenConfigDto, HealthDecision, OperationBaseline, ProposalDraft, ProposalEditDto, ProposalOrigin, ReportDto, RunCostDto, RunStepDto, RunTriggerDto, UsageDto } from "@/features/prognostic-agent/types"
 
 /** Coleções do Agente Prognóstico (OPE-277). Ver aicontext/modules/prognostic-agent.md. */
 
@@ -37,6 +37,8 @@ export interface IPrognosticRun {
     message: string | null
     author: { id: string; name: string }
     appVersion: string
+    /** Ausente nas análises anteriores à OPE-279: foram todas manuais. */
+    trigger?: RunTriggerDto | null
     scope: { whole: boolean; deliveries: DeliveryScopeDto[]; excluded: { taskId: string; code: string; title: string; reason: string }[] }
     window: { from: Date; to: Date; previousFrom: Date }
     config: FrozenConfigDto
@@ -44,6 +46,10 @@ export interface IPrognosticRun {
     stages: PrognosticStage[]
     steps: RunStepDto[]
     checks: EvidenceCheckDto[]
+    /** Nível de cada operação avaliada, para as próximas análises compararem depois de a medição original expirar. */
+    baseline?: OperationBaseline[]
+    /** Correções reavaliadas nesta análise, calculadas antes da IA. */
+    comparisons?: FindingComparisonDto[]
     report: ReportDto | null
     /** Sugestões validadas desta análise; a coleção de propostas junta as repetidas. */
     proposals: ProposalDraft[]
@@ -84,6 +90,7 @@ const PrognosticRunSchema = new Schema<IPrognosticRun>(
         message: { type: String, default: null },
         author: { type: Schema.Types.Mixed, required: true },
         appVersion: { type: String, default: "" },
+        trigger: { type: Schema.Types.Mixed, default: null },
         scope: { type: Schema.Types.Mixed, required: true },
         window: { type: new Schema({ from: Date, to: Date, previousFrom: Date }, { _id: false }), required: true },
         config: { type: Schema.Types.Mixed, required: true },
@@ -91,6 +98,8 @@ const PrognosticRunSchema = new Schema<IPrognosticRun>(
         stages: mixed([]),
         steps: mixed([]),
         checks: mixed([]),
+        baseline: mixed([]),
+        comparisons: mixed([]),
         report: { type: Schema.Types.Mixed, default: null },
         proposals: mixed([]),
         health: mixed([]),
@@ -117,6 +126,7 @@ PrognosticRunSchema.index({ activeEpicId: 1 }, { unique: true, partialFilterExpr
 PrognosticRunSchema.index({ activeSlot: 1 }, { unique: true, partialFilterExpression: { activeSlot: { $type: "number" } } })
 PrognosticRunSchema.index({ epicId: 1, createdAt: -1 })
 PrognosticRunSchema.index({ status: 1, heartbeatAt: 1 })
+PrognosticRunSchema.index({ "trigger.kind": 1, createdAt: -1 })
 PrognosticRunSchema.index({ createdAt: -1 })
 // Uma análise tem no máximo uma nova tentativa, mesmo com dois pedidos ao mesmo tempo.
 PrognosticRunSchema.index({ retryOf: 1 }, { unique: true, partialFilterExpression: { retryOf: { $type: "string" } } })
@@ -182,6 +192,7 @@ const PrognosticProposalSchema = new Schema<IPrognosticProposal>(
         epicId: { type: String, required: true },
         runId: { type: String, required: true },
         fingerprint: { type: String, required: true },
+        signalKey: { type: String, default: null },
         status: { type: String, required: true, default: "open" },
         title: { type: String, required: true },
         type: { type: String, required: true },
@@ -207,6 +218,7 @@ const PrognosticProposalSchema = new Schema<IPrognosticProposal>(
     { collection: "prognostic_proposals" },
 )
 PrognosticProposalSchema.index({ epicId: 1, fingerprint: 1 }, { unique: true })
+PrognosticProposalSchema.index({ epicId: 1, signalKey: 1 })
 PrognosticProposalSchema.index({ runId: 1 })
 PrognosticProposalSchema.index({ operationKey: 1 })
 // Uma tarefa nasce de uma única proposta.

@@ -23,6 +23,8 @@ export const TELEMETRY_CATALOG = defineTelemetryCatalog([
     { name: "epics.health.read", feature: "epics", side: "server", label: "Ler a saúde das entregas", description: "Consulta da saúde de um épico na API" },
     { name: "prognostic.findings.open", feature: "prognostic", side: "browser", label: "Abrir os achados de uma entrega", description: "Da abertura da aba Saúde até os achados aparecerem", event: "prognostic_findings_open" },
     { name: "prognostic.proposal.convert", feature: "prognostic", side: "server", label: "Criar a tarefa de uma proposta", description: "Tarefa e issue de cada proposta aprovada; a nova tentativa conta de novo" },
+    { name: "prognostic.monitor.check", feature: "prognostic", side: "server", label: "Conferir um épico acompanhado", description: "Agenda, cobrança, orçamento e dados de um épico, sem IA" },
+    { name: "prognostic.cycle.compare", feature: "prognostic", side: "server", label: "Comparar as correções", description: "Leitura do período depois de cada correção, sem IA" },
 ])
 
 /** Nome de cada área do catálogo, quando o cadastro do projeto não tem um próprio. */

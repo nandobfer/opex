@@ -119,7 +119,10 @@ function applyUpdate(doc: Doc, update: Doc, inserting: boolean): void {
     for (const [key, value] of Object.entries(ops.$push ?? {})) {
         // `{ $each: [...] }` acrescenta todos, como no Mongo.
         const each = value !== null && typeof value === "object" && "$each" in (value as Doc) ? ((value as { $each: unknown[] }).$each ?? []) : [value]
-        doc[key] = [...(Array.isArray(doc[key]) ? (doc[key] as unknown[]) : []), ...each]
+        const list = [...(Array.isArray(doc[key]) ? (doc[key] as unknown[]) : []), ...each]
+        // `$slice` negativo guarda só os últimos, como no Mongo.
+        const keep = value !== null && typeof value === "object" ? (value as { $slice?: number }).$slice : undefined
+        doc[key] = keep !== undefined && keep < 0 ? list.slice(keep) : list
     }
     for (const [key, value] of Object.entries(ops.$addToSet ?? {})) {
         const list = Array.isArray(doc[key]) ? (doc[key] as unknown[]) : []

@@ -1,8 +1,9 @@
+import type { EpicStatus } from "@/lib/db/models/Epic"
 import type { ColumnIcon } from "@/features/tasks/board"
 import type { ObservabilityEnvironment, ObservabilityQuery, ObservabilityTab } from "@/features/observability/constants"
 import type { MetricLayer } from "@/features/observability/metric-types"
 import type { AssociationDto, CoverageDto, SourceId, Verdict } from "@/features/observability/types"
-import type { Confidence, ConfigSource, Effort, FindingCategory, FindingKind, HealthResult, HealthState, PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, Severity } from "./constants"
+import type { ComparisonResult, Confidence, ConfigSource, Effort, FindingCategory, FindingKind, HealthResult, HealthState, PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, RunTrigger, Severity } from "./constants"
 import type { PrognosticLimits, PrognosticSettings, ProposalBrief, ProposalContent } from "./schemas"
 
 export type FactMetric = "usage" | "error_rate" | "average" | "p50" | "p95" | "occurrences" | "pageviews" | "event"
@@ -129,6 +130,79 @@ export interface FindingDto {
     counterEvidence: { text: string; facts: string[] }[]
 }
 
+/** Medição de uma operação num período, guardada na análise: a original da E05 expira. */
+export interface LevelDto {
+    count: number
+    attempts: number
+    errors: number
+    averageMs: number | null
+    p50Ms: number | null
+    p95Ms: number | null
+    sampling: number | null
+    coverage: CoverageDto
+    from: string
+    to: string
+    /** Horas efetivamente no ar entre `from` e `to`, sem os trechos em que saiu; `null` = desconhecido. */
+    hours: number | null
+}
+
+/** Linha de base de uma operação avaliada: o período anterior e o analisado. */
+export interface OperationBaseline {
+    taskId: string | null
+    projectId: string
+    operation: string
+    label: string
+    layer: MetricLayer
+    before: LevelDto | null
+    after: LevelDto
+}
+
+export type ComparedMetric = "error_rate" | "average" | "p50" | "p95"
+
+export interface MeasureComparisonDto {
+    projectId: string
+    operation: string
+    label: string
+    metric: ComparedMetric
+    /** Antes do problema; `null` = nível desconhecido. */
+    before: LevelDto | null
+    /** Quando o achado foi feito. */
+    problem: LevelDto
+    /** Depois da correção; `null` = sem leitura. */
+    after: LevelDto | null
+    /** Correções no ar durante todo o período medido: a medição só vale para elas. */
+    corrections?: string[]
+    result: ComparisonResult
+    reason: string
+}
+
+/** Um achado com correção publicada, reavaliado nesta análise. */
+export interface FindingComparisonDto {
+    /** `<análise>:<achado>` de origem: a mesma em todas as reavaliações. */
+    key: string
+    signal: string
+    runId: string
+    findingId: string
+    title: string
+    severity: Severity
+    taskId: string | null
+    code: string | null
+    corrections: { taskId: string; code: string; publishedAt: string }[]
+    /** Período medido depois da correção, com as horas em que ela esteve no ar; `null` = não houve leitura. */
+    window: { from: string; to: string; hours: number } | null
+    /** Versões no ar no período: outras mudanças também podem ter influenciado. */
+    releases: string[]
+    result: ComparisonResult
+    reason: string
+    measures: MeasureComparisonDto[]
+}
+
+export interface RunTriggerDto {
+    kind: RunTrigger
+    /** Medições exigidas por operação nesta análise. */
+    minSample: number
+}
+
 export interface ProposalDraft {
     /** Mesma sugestão para o mesmo alvo: evita repetir uma proposta aberta. */
     fingerprint: string
@@ -142,6 +216,8 @@ export interface ProposalDraft {
     effort: Effort
     expectedResult: string
     reassessment: string
+    /** Alvo, tipo e operações citadas: reconhece a mesma sugestão com outro título. `null` = sem operação citada. */
+    signalKey?: string | null
     /** Ausente ou `null` nas análises anteriores à OPE-278 ou quando o agente não a escreveu direito. */
     brief?: ProposalBrief | null
 }
@@ -306,6 +382,7 @@ export interface EpicRefDto {
     title: string
     color: string
     icon: ColumnIcon
+    status: EpicStatus
 }
 
 export interface RunSummaryDto {
@@ -327,6 +404,7 @@ export interface RunSummaryDto {
     startedAt: string
     finishedAt: string | null
     retryOf: string | null
+    trigger: RunTrigger
 }
 
 export interface RunDetailDto extends RunSummaryDto {
@@ -343,6 +421,7 @@ export interface RunDetailDto extends RunSummaryDto {
     facts: FactDto[]
     proposalsList: ProposalDto[]
     health: HealthDecision[]
+    comparisons: FindingComparisonDto[]
     failedStage: RunStage | null
     /** Nova tentativa feita a partir desta. */
     retriedBy: string | null
@@ -357,6 +436,27 @@ export interface RunListDto {
     total: number
     page: number
     pageSize: number
+}
+
+/** Um ciclo de evolução: a análise, as tarefas aprovadas dela e a análise que as reavaliou. */
+export interface CycleDto {
+    number: number
+    runId: string
+    trigger: RunTrigger
+    startedAt: string
+    window: { from: string; to: string }
+    findings: number
+    tasks: { id: string; code: string; title: string; delivered: boolean; /** Cancelada: não será entregue. */ cancelled: boolean }[]
+    openProposals: number
+    /** Análise que mediu as correções entregues, ou a seguinte quando não há correção; `null` = ciclo aberto. */
+    nextRunId: string | null
+    endedAt: string | null
+    /** Reavaliação das correções deste ciclo. */
+    comparisons: FindingComparisonDto[]
+    /** Encerrado e sem nada pendente: pode aparecer recolhido no grafo. */
+    settled: boolean
+    durationMs: number | null
+    cost: RunCostDto
 }
 
 export interface EngineCheckDto {

@@ -39,6 +39,7 @@ export const EPICS_SYNC_JOB_ID = "epics-sync"
 export const OBSERVABILITY_ROLLUP_JOB_ID = "observability-rollup"
 /** Agente Prognóstico (OPE-277): encerra as análises paradas e remove concessão, MCP, sessão e pasta que sobraram. */
 export const PROGNOSTIC_SWEEP_JOB_ID = "prognostic-sweep"
+export const PROGNOSTIC_MONITOR_JOB_ID = "prognostic-monitor"
 /** Ambientes: mantém as últimas tags de cada ambiente no registry e roda o garbage-collect. */
 export const ENVIRONMENTS_REGISTRY_CLEANUP_JOB_ID = "environments-registry-cleanup"
 /** Exclui as sessões do servidor OpenCode sem interação há X dias (nunca as vinculadas ao Opex nem as em execução). */
@@ -94,6 +95,7 @@ export const OPEX_CRON_JOBS: readonly CronJobDeclaration[] = [
     internal(EPICS_SYNC_JOB_ID, "Sincronizar épicos e dependências com o GitHub", { type: "interval", minutes: 5 }, true),
     internal(OBSERVABILITY_ROLLUP_JOB_ID, "Consolidar o histórico da observabilidade dos projetos", { type: "interval", minutes: 15 }, true),
     internal(PROGNOSTIC_SWEEP_JOB_ID, "Limpar análises interrompidas do Agente Prognóstico", { type: "interval", minutes: 1 }, true),
+    internal(PROGNOSTIC_MONITOR_JOB_ID, "Reavaliar os épicos acompanhados pelo Agente Prognóstico", { type: "interval", minutes: 1 }, true),
 ]
 
 /** Rotinas padrão (a configuração das rotinas internas antes de o dono salvar os Crons). */

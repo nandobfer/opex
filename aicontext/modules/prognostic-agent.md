@@ -1,8 +1,9 @@
-# Agente Prognóstico (OPE-277, OPE-278)
+# Agente Prognóstico (OPE-277, OPE-278, OPE-279)
 
 Analisa como as entregas de um épico se comportam em produção: uso, erros e tempo. Entrega achados com evidência, a saúde de cada
-entrega e propostas. Só roda quando o dono pede, só lê, e não cria tarefa nem altera código: quem aprova uma proposta, e assim cria
-a tarefa, é o dono (ver "Propostas e tarefas"). O agente não tem ferramenta de aprovação.
+entrega e propostas. Roda quando o dono pede ou, nos épicos que ele deixou sob acompanhamento, pela rotina (ver "Acompanhamento
+contínuo"). Só lê, e não cria tarefa nem altera código: quem aprova uma proposta, e assim cria a tarefa, é o dono (ver "Propostas e
+tarefas"). O agente não tem ferramenta de aprovação.
 
 - Código: `src/features/prognostic-agent/` (`logic/` é puro; `server/` tem o ciclo e os motores).
 - Página: `/agente-prognostico`. Configuração: Integrações › Agentes › Agente Prognóstico (`agente-prognostico`).
@@ -15,7 +16,7 @@ a tarefa, é o dono (ver "Propostas e tarefas"). O agente não tem ferramenta de
 - **Janela**: 7 (padrão), 14, 30 ou 90 dias, ou datas próprias de 24 horas a 90 dias. É comparada com o período anterior do mesmo
   tamanho.
 - **Vínculos**: uma medição só pertence a uma entrega quando o dono confirmou a operação e ela é só daquela entrega. Operação
-  compartilhada ou ainda não confirmada conta para o épico. A nova análise lista as hipóteses para confirmar ou recusar ali mesmo;
+  compartilhada ou ainda não confirmada conta para o épico (a entrega e as correções nascidas dela contam como uma só). A nova análise lista as hipóteses para confirmar ou recusar ali mesmo;
   é opcional.
 - **A entrega só é medida enquanto esteve no ar**: a leitura usa o filtro `tasks` da E05, que recorta pelas versões. O uso depois
   de um rollback não entra, e a entrega republicada soma os trechos. Só contam horas cheias, e a cobertura é a desses trechos.
@@ -31,7 +32,7 @@ a tarefa, é o dono (ver "Propostas e tarefas"). O agente não tem ferramenta de
 | Sem evidência suficiente | Nenhum alvo tem base para avaliar. Nenhuma IA é usada |
 | Falhou | Motor, limite, isolamento ou relatório inválido. A tela diz a etapa e o motivo |
 | Cancelada | O dono cancelou |
-| Interrompida | O servidor parou: sem batimento por 90 s. Não retoma sozinha |
+| Interrompida | O servidor parou: sem batimento por 90 s. Não retoma sozinha; no acompanhamento há uma nova tentativa |
 
 1. **Disparo**: confere escopo, motor, modelo, cota e teto, congela a configuração e responde. O trabalho segue fora da requisição.
    A `key` do pedido é única: repetir o pedido devolve a mesma análise.
@@ -91,7 +92,8 @@ Com problemas, o relatório volta ao agente **uma vez**, dentro dos mesmos limit
 tela. Se nada sobrar, a análise falha.
 
 Cada achado separa o que os dados mostram, as hipóteses e a evidência contrária. Propostas são identificadas por tipo, alvo e
-título: a mesma sugestão em outra análise não se repete, só ganha a referência (`seenIn`). Cada análise mostra o próprio texto e os
+título, ou pelas operações medidas (ver "Sem repetir proposta nem aviso"): a mesma sugestão em outra análise não se repete, só ganha a
+referência (`seenIn`). Cada análise mostra o próprio texto e os
 próprios achados, com um link para a primeira que sugeriu. A coleção guarda a origem (`runId`) e a versão mais recente (`latest`,
 com `runId`, achados e versão do app), que é a usada ao decidir e ao criar a tarefa.
 
@@ -120,7 +122,112 @@ continua valendo, mas só pode ser aprovada depois que o dono completar o texto.
   aprovação é recusada se a coluna do épico for a fila da central. A coluna é conferida de novo antes de criar cada tarefa, porque a
   fila pode mudar até a retomada.
 - **Dependências** sugeridas aparecem desmarcadas; só as que o dono marcar são gravadas. A origem não é dependência.
-- **Épico concluído ou arquivado**: dá para ler, editar e descartar. Aprovar exige "Retomar desenvolvimento" antes.
+- **Épico concluído ou arquivado**: dá para ler, editar e descartar. Aprovar exige "Retomar desenvolvimento" antes; o botão fica junto da
+  proposta.
+
+## Acompanhamento contínuo (OPE-279)
+
+O dono pode deixar um épico sob acompanhamento, inclusive depois de concluído. O Opex decide quando há base para reavaliar e pede
+**uma** análise. Código em `monitor/` (`logic/` é puro). Nenhum gatilho aprova proposta, libera tarefa ou abre mesa, e pausar o
+acompanhamento não mexe na execução das mesas, nem o contrário.
+
+- **Estado**: só Desativado, ativo e Pausado são gravados. Na leitura, o ativo aparece como Analisando (há análise em curso), Coletando
+  dados (nenhuma conferência ainda, ou faltam dados) ou Monitorando.
+- **Configuração** por épico (`monitor/schemas.ts`): frequência (7 dias), reavaliar após publicação (ligado), período de observação (7
+  dias), intervalo mínimo entre análises (24 h), medições por operação (30, que é o piso), orçamento mensal e gravidade dos avisos
+  (Alta). O ambiente é sempre Produção, o único com versões registradas. Motor, modelo e limites continuam na configuração do agente e do
+  épico; a escolha avulsa de uma análise manual não muda a recorrência.
+- Mudar a configuração, autorizar, pausar ou desativar sobe a `revision`: uma decisão tomada com a anterior é descartada. A análise já
+  iniciada segue com a configuração congelada.
+
+### Rotina `prognostic-monitor` (1 min)
+
+Até 5 épicos por passada, cada um reservado por 5 min (`claimToken`). As publicações são relidas a cada 15 min. **A primeira publicação
+ainda não avaliada marca a data** (publicação mais o período de observação) e as seguintes não a adiam: ficam para o ciclo seguinte.
+A conferência vai da mais barata à mais cara e para no primeiro motivo, sem criar análise nem relatório vazio:
+
+| Motivo | Próxima tentativa |
+|---|---|
+| Análise em andamento no épico · vaga ocupada | 5 min |
+| Intervalo mínimo | Quando ele terminar |
+| Sem medição nem versão nova das entregas · faltam dados · motor indisponível | 6 h |
+| Cota esgotada | Na renovação informada; sem ela, 6 h |
+| Orçamento do mês | Dia 1º do mês seguinte |
+| Origem da cobrança mudou | Só depois de nova autorização |
+| Origem da cobrança não pôde ser lida | 5 min, com a autorização mantida |
+| As medições novas não puderam ser lidas | 6 h, sem chamar a IA |
+| A análise falhou duas vezes | Na próxima janela da frequência |
+
+- **Dado novo** (`findNewData`): publicação de uma entrega do épico, ou medição posterior ao último período analisado nas operações
+  exclusivas dela e nas versões em que esteve no ar. O uso do resto do projeto não conta. Uma leitura
+  que falhou não comprova novidade: sem outra leitura que a comprove, a rotina espera com o motivo, mesmo com amostra antiga na janela.
+- **Dados sem IA** (`checkEvidence`): a mesma coleta da análise, sem criá-la. Basta uma entrega com base. "Conferir agora" faz só isso.
+- **Uma vez só**: a chave da análise (`auto_<épico>_<ocorrência>_<revisão>`) é gravada antes de criá-la. Depois de uma queda a mesma chave
+  é repetida, e o índice único impede a segunda. Cobrança e revisão são conferidas de novo logo antes de criar.
+- **Falha ou interrupção**: uma nova tentativa, com dados, cobrança e orçamento conferidos outra vez e a configuração
+  congelada da análise que falhou. Um padrão novo só vale no ciclo seguinte.
+- **Padrão trocado com a tentativa pendente** (`monitor/server/chosen.ts`): a tela mostra a origem da tentativa e a do próximo ciclo; a
+  autorização é sempre a do próximo ciclo. Se a tentativa não puder rodar (cobrança não autorizada, ou uma espera que passe de 24 h desde
+  que foi criada), ela é encerrada com aviso e a agenda segue na próxima janela da frequência. Ela nunca troca de motor.
+- **Mesma configuração do começo ao fim**: orçamento, cobrança e plano saem dela. Se mudar antes de a análise ser gravada, nada é criado e
+  a próxima passada confere tudo de novo.
+- **Vagas**: a rotina ocupa no máximo uma das duas; a outra fica para o clique do dono.
+- Na prévia a rotina não roda, mas o banco é o mesmo: o que for salvo nela vale na produção. A tela avisa.
+
+### Cobrança e orçamento
+
+- Ao ativar, o dono autoriza a **origem** mostrada: motor, provedor, chaves ou contas em uso e plano. O Opex guarda só um resumo
+  irreversível (`fingerprint`); o segredo entra nele por HMAC e nunca aparece em DTO, log ou auditoria. Trocar chave, conta, plano ou motor
+  pede nova autorização e avisa uma vez. Trocar só o modelo, na mesma origem, não. Na tela, o aceite vale para a origem visível quando foi marcado: se ela
+  mudar, a caixa é desmarcada.
+- **Contas do host**: o Opex não vê a cobrança delas nem garante que não usem créditos extras. A ativação é permitida com esse aviso.
+- **Orçamento do mês** (São Paulo): em tokens, sempre; em dólares, obrigatório quando a origem é paga por uso ou créditos, junto do teto
+  por análise. Conta só as análises automáticas do épico. O pior caso da próxima precisa caber no que resta. Análise em curso, ou com
+  chamada sem consumo confirmado, conta pelo teto; custo desconhecido sem teto bloqueia o orçamento em dólares.
+
+### A correção funcionou?
+
+Calculado pelo Opex, sem IA (`logic/comparison.ts`, `server/comparison.ts`), e gravado em `comparisons` antes de o motor ser chamado: vale
+mesmo que ele falhe. O agente recebe o resultado como dado e não pode mudá-lo. Compara o nível em que o achado foi feito com o período
+depois da publicação da correção.
+
+| Resultado | Regra |
+|---|---|
+| Regressão | Piora comprovada sobre o nível do achado, ou volta de algo já resolvido |
+| Resolvido | Melhora comprovada e retorno ao nível anterior ao problema |
+| Parcialmente resolvido | Melhora comprovada, sem voltar ao nível anterior ou sem conhecê-lo |
+| Persistente | Diferença comprovadamente dentro da margem |
+| Inconclusivo | Todo o resto, com o motivo |
+
+- Taxa de erro usa o intervalo de 95% e a margem de 2 pontos; tempo usa a variação de 10%, sem intervalo estatístico, e a tela diz isso.
+- Coleta abaixo de 90%, menos de 30 medições, volumes acima de 5 vezes, amostragens diferentes ou operação sem medição são inconclusivos.
+- **Tempo no ar**: o período depois da correção tem as mesmas horas no ar do período do achado, sem contar os trechos em que ela saiu. Se
+  o menor for menos de 90% do maior (`MIN_EXPOSURE_RATIO`), ou se um deles for desconhecido, o resultado é inconclusivo e mostra os dois.
+- Regressão prevalece, e "Resolvido" exige todas as medições do achado. A tela escreve "depois da correção", sem afirmar causa.
+- A linha de base é a cópia guardada na análise (`baseline`), então não depende do prazo da observabilidade. Análise antiga, sem ela,
+  usa os fatos citados.
+- **Linhagem** (`logic/lineage.ts`): a entrega e as correções nascidas dela contam como uma só. A operação ligada às duas continua
+  exclusiva e é medida na entrega original.
+- **Saúde**: regressão ou persistência viram "Com problema" ou "Atenção", conforme a gravidade, mesmo que o agente não repita o achado.
+  Parcial vira "Pode melhorar". Inconclusivo mantém o último resultado.
+
+### Sem repetir proposta nem aviso
+
+- Além da impressão digital do título, a proposta tem uma chave pelo sinal: alvo, tipo e operações medidas (`signalKey`). A equivalente
+  pendente, descartada ou com tarefa ainda não entregue só recebe a evidência nova. Se a tarefa dela já foi entregue, é outra proposta.
+- **Avisos** (`monitor/logic/notices.ts`): regressão, sempre; problema que continua ou achado novo, a partir da gravidade escolhida;
+  cobrança a confirmar e falha repetida. Cada um tem chave própria e sai uma vez; as chaves ficam guardadas à parte da
+  lista, então um aviso antigo não volta. O toast aparece em qualquer
+  tela (`usePrognosticToasts`) com link para o achado, e os últimos 50 ficam no épico.
+
+### Ciclos
+
+Um ciclo é derivado, sem registro próprio (`logic/cycles.ts`): cada análise concluída abre um, com as tarefas aprovadas dela. Com
+correção, ele só se encerra quando todas foram entregues e medidas, na primeira análise que completa isso: ao menos 24 h no ar, coleta de
+90% e 30 medições. Tempo no ar sem medição não conta; uma análise que não as mediu o deixa aberto. Cada medição da reavaliação guarda
+em `measures[].corrections` as correções que estavam nas versões do projeto em todo o período medido: com duas correções do mesmo achado,
+a que já tinha saído do ar não é dada como medida pela outra. Sem correção, a análise seguinte o encerra. O card **Ciclos** compara antes, no achado e depois da correção, com valores, medições, cobertura, versões e o
+atalho para `/observabilidade`. No grafo, o ciclo encerrado vira um cartão (ver `epics.md`, "Ciclos encerrados").
 
 ## Saúde das entregas
 
@@ -217,10 +324,11 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 ## Telas
 
 - `/agente-prognostico`: Visão geral (métricas), Análises (filtros na URL; com um épico escolhido, mostra também a saúde das
-  entregas) e Configuração dos épicos.
+  entregas, o acompanhamento e os ciclos) e Configuração dos épicos, onde o acompanhamento é ativado.
 - **Nova análise**, em etapas: entregas, período, vínculos e motor. A última mostra motor, modelo, origem da escolha e do consumo,
   cota, preço e limites. Abre também pelo botão **Analisar** do painel do épico (`?aba=analises&nova=<épico>`).
-- `/agente-prognostico/analises/[id]`: Visão geral, Achados, Métricas, Propostas, Execução e Histórico (`?aba=`). Etapas e passos
+- `/agente-prognostico/analises/[id]`: Visão geral, Achados, Correções (se algo foi reavaliado), Métricas, Propostas, Execução e Histórico
+  (`?aba=`). Etapas e passos
   aparecem ao vivo.
 - Cada evidência abre `/observabilidade` com o mesmo recorte. O original expira na observabilidade, contado pela data da medição
   (ocorrências em 30 dias, totais em 13 meses); a tela mostra a cópia guardada e avisa se expirou inteiro ou em parte.
@@ -229,7 +337,9 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
   sobre as conferidas na coleta. Os mesmos dados vão para o painel comum (`agent_runs.data`).
 - A aba Propostas permite aprovar, editar, descartar e reabrir, com o link para a tarefa criada. Os links para outras telas levam o
   endereço de volta (`?voltar=`, `useWithReturn`).
-- A Visão geral mostra a parte aprovada das propostas decididas no período, no total e por categoria dos achados.
+- A Visão geral mostra a parte aprovada das propostas decididas no período, no total e por categoria dos achados. Do acompanhamento,
+  mostra conferências, análises evitadas por motivo, falhas da rotina, custo e duração por ciclo, correções confirmadas e regressões,
+  somados por dia, sem identificar o épico.
 
 ## APIs (`/api/prognostic-agent`)
 
@@ -237,6 +347,9 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 |---|---|
 | `GET` e `PUT /settings` | Padrão do agente |
 | `GET` e `PUT /epics/[id]/settings` | Ajuste do épico; `settings: null` volta ao padrão |
+| `GET`, `PUT` e `DELETE /epics/[id]/monitor` | Acompanhamento: ler · ativar ou editar (`config` e `billing`, a origem autorizada) · desativar |
+| `POST /epics/[id]/monitor/{pause,resume,authorize,check}` | Pausar · retomar · autorizar a origem da cobrança · conferir os dados agora, sem IA |
+| `GET /epics/[id]/cycles` | Ciclos e resultado das correções |
 | `GET /epics/[id]/health` | Saúde das entregas |
 | `GET /epics/[id]/health/[taskId]` | Achados, indicadores, histórico e propostas de uma entrega; com o id da tarefa principal, o que ficou só no épico |
 | `POST /epics/[id]/proposals/approve` | Aprova propostas (`key` e, em cada uma, `version` e `dependencies`) |
@@ -250,11 +363,12 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 
 Tempo real em `private-app`: `prognostic-run-updated` (`{ id, epicId, status, stage }`), `prognostic-health-updated`
 (`{ epicId }`), `prognostic-proposals-updated` (`{ epicId }`, a cada decisão e passo da criação) e `prognostic-settings-updated`
-(`{ epicId }`, `null` para o padrão do agente). A saúde aberta também é relida em `observability-updated` com `part` `releases` ou
+(`{ epicId }`, `null` para o padrão do agente) e `prognostic-monitor-updated` (`{ epicId, notice? }`; `notice` é a chave de um aviso novo).
+A saúde aberta também é relida em `observability-updated` com `part` `releases` ou
 `project`: uma publicação nova muda a situação sem nenhuma análise.
 
-Auditoria: `PrognosticoAnalise` (iniciar e encerrar), `PrognosticoProposta` (editar, descartar, reabrir e aprovar) e
-`PrognosticoConfiguracao`.
+Auditoria: `PrognosticoAnalise` (iniciar, com o disparo, e encerrar), `PrognosticoProposta` (editar, descartar, reabrir e aprovar),
+`PrognosticoConfiguracao` e `PrognosticoAcompanhamento` (ativar, editar, autorizar, pausar, retomar e desativar).
 
 Os logs do módulo levam só a classe, o status e o local do erro (`server/log.ts`), nunca a mensagem. O texto livre do provedor ou do
 host também não vai para a tela, os passos ou a auditoria: vira uma mensagem fixa em pt-BR.
@@ -268,6 +382,8 @@ host também não vai para a tela, os passos ou a auditoria: vira uma mensagem f
 | `prognostic_health` | Último resultado válido e última tentativa de cada entrega |
 | `prognostic_proposals` | Propostas, com impressão digital única por épico, edição e decisão do dono, tarefa criada, origem e liberação |
 | `prognostic_settings` | Padrão do agente (`agent`) e ajustes por épico |
+| `prognostic_monitors` | Um por épico (`models/PrognosticMonitor.ts`): configuração, autorização, agenda, espera, tentativa em curso e avisos |
+| `prognostic_monitor_days` | Contadores da rotina por dia, somando todos os épicos |
 
 ## Limpeza (rotina `prognostic-sweep`, 1 min)
 
@@ -280,5 +396,7 @@ roda, então o disparo e as leituras também encerram as análises paradas.
 `__tests__/features/prognostic-agent/`: `rules` e `report` (regras puras), `collect` (contra o contrato real da E05: rollback,
 republicação e zero), `cycle` (disparo, corrida, cancelamento, queda e nova tentativa), `engine-status` (cobrança além da cota),
 `opex-engine`, `opencode-engine` (isolamento e MCP), `proposals` (regras, descrição e decisões), `delivery-health` (validade e detalhe),
-`metrics` e `screens`. A criação das tarefas é testada em `__tests__/features/epics/epic-lifecycle.test.ts`. `__tests__/helpers/prognostic.ts` tem os dados de
+`metrics` e `screens`. Do acompanhamento: `monitor-rules` (agenda, esperas e orçamento), `monitor-tick` (rotina, corrida e queda),
+`monitor-billing`, `monitor-notices`, `monitor-screen`, `comparison`, `lineage` e `evolution-cycles`; `cycle` cobre a reavaliação de ponta a
+ponta. A criação das tarefas é testada em `__tests__/features/epics/epic-lifecycle.test.ts`. `__tests__/helpers/prognostic.ts` tem os dados de
 exemplo. Provedores e host são simulados: **o isolamento no host precisa ser conferido com uma análise real na prévia**.

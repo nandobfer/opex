@@ -14,6 +14,7 @@ import type { BoardColumnView } from "@/features/tasks/board"
 import { formatDateTime } from "@/features/tasks/format"
 import type { TaskDto } from "@/features/tasks/types"
 import { epicObservabilityPath } from "@/features/observability/epic-path"
+import { MonitorCard } from "@/features/prognostic-agent/components/monitor/MonitorCard"
 import { prognosticNewRunPath } from "@/features/prognostic-agent/constants"
 import { epicGraphPath } from "../../constants"
 import { useEpicDetail, useEpicMutations } from "../../hooks/useEpics"
@@ -24,12 +25,11 @@ import { EpicEditDialog } from "../dialogs/EpicEditDialog"
 import { ReopenEpicDialog } from "../dialogs/ReopenEpicDialog"
 import { EpicCounters } from "../EpicCounters"
 import { EpicProgressBar } from "../EpicProgressBar"
+import { EpicStateBadges } from "../EpicStateBadges"
 import { EpicSyncBadge } from "../EpicSyncBadge"
 import { EpicAddChildren } from "./EpicAddChildren"
 import { EpicChildrenList } from "./EpicChildrenList"
 import { EpicDivergences } from "./EpicDivergences"
-
-const STATUS_LABELS: Record<EpicDetailDto["status"], string> = { active: "Ativo", concluded: "Concluído", archived: "Arquivado" }
 
 interface EpicPanelProps {
     epicId: string
@@ -60,7 +60,12 @@ export function EpicPanel({ epicId, columns, tasks }: EpicPanelProps) {
                 </CardContent>
             </Card>
         )
-    return <EpicPanelContent epic={query.data} columns={columns} tasks={tasks} />
+    return (
+        <div className="space-y-4">
+            <EpicPanelContent epic={query.data} columns={columns} tasks={tasks} />
+            <MonitorCard epicId={epicId} archived={query.data.status === "archived"} linkCycles />
+        </div>
+    )
 }
 
 function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; columns: readonly BoardColumnView[]; tasks: readonly TaskDto[] }) {
@@ -79,7 +84,8 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
             <CardContent className="space-y-4 pt-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <h2 className="text-sm font-semibold text-foreground">Épico · {STATUS_LABELS[status]}</h2>
+                        <h2 className="text-sm font-semibold text-foreground">Épico</h2>
+                        <EpicStateBadges epic={epic} />
                         <EpicSyncBadge state={epic.sync} error={epic.checkError} />
                         {epic.checkedAt && <span>Conferido em {formatDateTime(epic.checkedAt)}</span>}
                     </div>

@@ -5,6 +5,7 @@ import { AgentChatNavItem } from "@/features/opex-agent/components/agents/AgentC
 import { ServerQuotaSidebarItem } from "@/features/host-metrics/components/ServerQuotaSidebarItem"
 import { IntegrationsSidebarItem } from "@/features/integrations/components/sidebar/IntegrationsSidebarItem"
 import { useEpicExecutionToasts } from "@/features/epics/hooks/useEpicExecution"
+import { usePrognosticToasts } from "@/features/prognostic-agent/hooks/usePrognosticToasts"
 import { useRoutineAttentionToasts } from "@/features/routine-agents/hooks/useRoutineRealtime"
 import { AppShell } from "./AppShell"
 import type { AppSidebarItemPanels } from "./AppSidebar"
@@ -51,6 +52,7 @@ export function AppLayoutShell({ ownerName, version, children }: AppLayoutShellP
     // Agentes rotineiros (OPE-130): confirmação pendente e fim de execução viram toast em qualquer tela.
     useRoutineAttentionToasts()
     useEpicExecutionToasts()
+    usePrognosticToasts()
     // Slot `sidebar.nav` (OPE-172): itens de menu declarados pelos plugins ativos.
     const sections = useNavWithPlugins(APP_NAV)
     return (

@@ -3,11 +3,12 @@ import { PrognosticHealth, PrognosticProposal, PrognosticRun, type IPrognosticHe
 import { ACTIVE_STATUSES } from "../constants"
 import { expiredState } from "../format"
 import { currentHealth } from "../logic/health"
+import { lastPublication } from "../logic/lineage"
 import { worstSeverity } from "../logic/task-draft"
 import type { DeliveryHealthDto, EpicHealthDto, FindingDto } from "../types"
 import { listFacts } from "./fact-store"
 import { createdTasks, evidenceOf, toProposal } from "./proposals"
-import { loadEpicRef, loadEpicScope } from "./scope"
+import { loadEpicRef, loadEpicScope, loadLineage } from "./scope"
 
 const iso = (date: Date) => new Date(date).toISOString()
 const windowOf = ({ from, to }: IPrognosticRun["window"]) => ({ from: iso(from), to: iso(to) })
@@ -26,12 +27,13 @@ function baseOf(run: Evidence | undefined, taskId: string): Pick<EpicHealthDto, 
 /** Saúde atual de cada entrega: último resultado válido, última tentativa e publicações mais novas que ele. */
 export async function getEpicHealth(epicId: string, now = Date.now()): Promise<EpicHealthDto[]> {
     await dbConnect()
-    const [{ deliveries }, saved] = await Promise.all([loadEpicScope(epicId, null), PrognosticHealth.find({ epicId }).lean<IPrognosticHealth[]>(), loadEpicRef(epicId)])
+    const [{ deliveries }, saved, lineage] = await Promise.all([loadEpicScope(epicId, null), PrognosticHealth.find({ epicId }).lean<IPrognosticHealth[]>(), loadLineage(), loadEpicRef(epicId)])
+    const publications = new Map(deliveries.map(({ taskId, lastPublishedAt }) => [taskId, lastPublishedAt]))
     const byTask = new Map(saved.map((item) => [item.taskId, item]))
     const runIds = [...new Set(saved.flatMap(({ result }) => result?.runId ?? []))]
     const runs = runIds.length ? await PrognosticRun.find({ _id: { $in: runIds } }).select({ "checks.taskId": 1, "checks.coverage": 1, "report.findings.taskId": 1, "report.findings.severity": 1, "report.findings.confidence": 1 }).lean<Evidence[]>() : []
     const byRun = new Map(runs.map((run) => [String(run._id), run]))
-    return deliveries.map(({ taskId, code, title, publishedAt, lastPublishedAt }) => {
+    return deliveries.map(({ taskId, code, title, publishedAt }) => {
         const { result, lastAttempt } = byTask.get(taskId) ?? { result: null, lastAttempt: null }
         const health = currentHealth(
             {
@@ -39,7 +41,8 @@ export async function getEpicHealth(epicId: string, now = Date.now()): Promise<E
                 code,
                 title,
                 published: publishedAt !== null,
-                lastPublishedAt,
+                // A publicação de uma correção também pede a reavaliação da entrega que a originou.
+                lastPublishedAt: lastPublication(taskId, publications, lineage),
                 result: result && { ...result, at: iso(result.at), windowTo: iso(result.windowTo) },
                 lastAttempt: lastAttempt && { ...lastAttempt, at: iso(lastAttempt.at) },
             },

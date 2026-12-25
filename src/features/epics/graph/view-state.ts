@@ -7,6 +7,8 @@ import type { GraphNodeDto } from "./types"
 
 export const epicGraphViewSchema = z.object({
     collapseDone: z.boolean().default(false),
+    /** Ciclos de evolução encerrados num só cartão. */
+    collapseCycles: z.boolean().default(true),
     focusMode: z.enum(["direct", "chain"]).default("direct"),
     minimap: z.boolean().default(true),
     arrangement: z.enum(["dependencies", "waves"]).default("dependencies"),
@@ -16,7 +18,7 @@ export const epicGraphViewSchema = z.object({
 })
 export type EpicGraphView = z.infer<typeof epicGraphViewSchema>
 
-export const DEFAULT_GRAPH_VIEW: EpicGraphView = { collapseDone: false, focusMode: "direct", minimap: true, arrangement: "dependencies", criticalPath: false, mode: "development" }
+export const DEFAULT_GRAPH_VIEW: EpicGraphView = { collapseDone: false, collapseCycles: true, focusMode: "direct", minimap: true, arrangement: "dependencies", criticalPath: false, mode: "development" }
 
 export const epicGraphViewKey = (epicId: string) => `opex:epicos:grafo:${epicId}:v1`
 

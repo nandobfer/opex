@@ -11,6 +11,7 @@ import { patchTasksInCache, TASKS_QUERY_KEY } from "@/features/tasks/hooks/useTa
 import { TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
 import { OBSERVABILITY_UPDATED_EVENT } from "@/features/observability/constants"
 import type { ObservabilityUpdatedEvent } from "@/features/observability/types"
+import { PROGNOSTIC_MONITOR_EVENT } from "@/features/prognostic-agent/monitor/constants"
 import { EPIC_UPDATED_EVENT, EPICS_QUERY_KEY, TASK_DEPENDENCIES_UPDATED_EVENT } from "../constants"
 import type { CloseEpicInput, ReconcileEpicInput, UpdateEpicInput } from "../schemas"
 import type { EpicDetailDto, EpicListDto, EpicSummaryDto, EpicUpdatedEvent, TaskBlockDto, TaskDependenciesUpdatedEvent } from "../types"
@@ -79,11 +80,13 @@ export function useEpicsRealtime(): void {
         channel.bind(TASKS_UPDATED_EVENT, onTasks)
         channel.bind(OBSERVABILITY_UPDATED_EVENT, onObservability)
         channel.bind(EPIC_UPDATED_EVENT, onEpic)
+        channel.bind(PROGNOSTIC_MONITOR_EVENT, onEpic)
         channel.bind(TASK_DEPENDENCIES_UPDATED_EVENT, onDependencies)
         return () => {
             channel.unbind(TASKS_UPDATED_EVENT, onTasks)
             channel.unbind(OBSERVABILITY_UPDATED_EVENT, onObservability)
             channel.unbind(EPIC_UPDATED_EVENT, onEpic)
+            channel.unbind(PROGNOSTIC_MONITOR_EVENT, onEpic)
             channel.unbind(TASK_DEPENDENCIES_UPDATED_EVENT, onDependencies)
             releaseChannel(name)
         }

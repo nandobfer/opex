@@ -9,7 +9,8 @@ import { HOUR_MS } from "../constants"
 import { factsFromCompare, factsFromExposure, factsFromOverview, type ViewInput } from "../logic/facts"
 import type { Stability } from "../logic/health"
 import { checkTarget, exposureIn, floorHour, hoursOf, joinCoverage, provesStability, provesZero, referenceOf, spanOf, type Stretch } from "../logic/precheck"
-import type { DeliveryScopeDto, EvidenceCheckDto, FactDraft } from "../types"
+import { levelOf } from "../logic/comparison"
+import type { DeliveryScopeDto, EvidenceCheckDto, FactDraft, OperationBaseline } from "../types"
 import type { AnalysisWindow, OperationOwnership, OperationRef } from "./scope"
 import { errorForLog } from "./log"
 
@@ -27,6 +28,10 @@ export interface CollectInput {
     epic: { code: string; title: string }
     deliveries: readonly DeliveryScopeDto[]
     ownership: OperationOwnership
+    /** Medições exigidas por operação; ausente = o mínimo do Opex. */
+    minSample?: number
+    /** Só confere se há base, sem ler o contexto do projeto. */
+    checkOnly?: boolean
     signal: AbortSignal
     /** Chamado a cada conferência, com todas até ali e antes do passo dela: é o que resta se a coleta for interrompida. */
     onCheck: (checks: readonly EvidenceCheckDto[]) => Promise<void>
@@ -37,11 +42,13 @@ export interface Collected {
     checks: EvidenceCheckDto[]
     facts: FactDraft[]
     stability: Stability
+    baseline: OperationBaseline[]
 }
 
 const iso = (at: number) => new Date(at).toISOString()
+export const hoursBetween = ({ from, to }: { from: string; to: string }) => Math.floor((Date.parse(to) - Date.parse(from)) / HOUR_MS)
 
-interface Reading<T> {
+export interface Reading<T> {
     items: T[]
     failure: string | null
 }
@@ -49,7 +56,7 @@ interface Reading<T> {
 const chunksOf = (operations: readonly OperationRef[]) => Array.from({ length: Math.ceil(operations.length / OPERATIONS_PER_READ) }, (_, index) => operations.slice(index * OPERATIONS_PER_READ, (index + 1) * OPERATIONS_PER_READ).map(({ operation }) => operation))
 
 /** Lê em blocos de operações. Uma falha da fonte vira motivo; só o cancelamento interrompe a coleta. */
-async function readChunks<T>({ signal }: Pick<CollectInput, "signal">, project: string, operations: readonly OperationRef[], read: (operations: string[]) => Promise<T>): Promise<Reading<T>> {
+export async function readChunks<T>({ signal }: Pick<CollectInput, "signal">, project: string, operations: readonly OperationRef[], read: (operations: string[]) => Promise<T>): Promise<Reading<T>> {
     const items: T[] = []
     try {
         for (const chunk of chunksOf(operations)) {
@@ -75,10 +82,24 @@ function rowsBetween(current: readonly OperationDto[], before: readonly Operatio
     })
 }
 
+/** Lê a entrega só nas versões em que ela esteve no ar. A cobertura é a desses trechos. */
+export async function readOnAir({ scope, signal }: Pick<CollectInput, "scope" | "signal">, taskId: string, project: string, stretches: readonly Stretch[], operations: string[]) {
+    const read = async (range: Stretch) => {
+        signal.throwIfAborted()
+        return runObservabilityRead({ query: "operations", operations, tasks: [taskId], ...rangeOf(project, range) }, scope)
+    }
+    const envelope = await read(spanOf(stretches) as Stretch)
+    const parts: { stretch: Stretch; coverage: CoverageDto }[] = []
+    for (const stretch of stretches) parts.push({ stretch, coverage: stretches.length === 1 ? envelope.coverage : (await read(stretch)).coverage })
+    return { envelope, coverage: joinCoverage(parts) ?? envelope.coverage }
+}
+
 interface ExposureRead {
     envelope: ObservabilityEnvelope<OperationsDto>
     coverage: CoverageDto
-    before: { envelope: ObservabilityEnvelope<OperationsDto>; input: ViewInput; uneven: string | null } | null
+    /** Horas no ar no período. */
+    hours: number
+    before: { envelope: ObservabilityEnvelope<OperationsDto>; input: ViewInput; uneven: string | null; hours: number | null } | null
     rows: ComparisonRowDto[]
 }
 
@@ -87,25 +108,24 @@ interface ExposureRead {
  * entra. A cobertura é a dos trechos em que ela esteve no ar.
  */
 async function readExposure({ scope, window, signal }: CollectInput, delivery: DeliveryScopeDto, project: string, stretches: readonly Stretch[], operations: string[]): Promise<ExposureRead> {
-    const read = async (input: ViewInput, range: Stretch) => {
-        signal.throwIfAborted()
-        return runObservabilityRead({ ...input, query: "operations", ...rangeOf(project, range) }, scope)
-    }
-    const span = spanOf(stretches) as Stretch
     const own = { query: "operations" as const, operations, tasks: [delivery.taskId] }
-    const envelope = await read(own, span)
-    const parts: { stretch: Stretch; coverage: CoverageDto }[] = []
-    for (const stretch of stretches) parts.push({ stretch, coverage: stretches.length === 1 ? envelope.coverage : (await read(own, stretch)).coverage })
-    const coverage = joinCoverage(parts) ?? envelope.coverage
+    const { envelope, coverage } = await readOnAir({ scope, signal }, delivery.taskId, project, stretches, operations)
     // A referência tem o tempo que a entrega ficou no ar, não o do primeiro ao último trecho.
     const hours = hoursOf(stretches)
     const reference = referenceOf(hours * HOUR_MS, window, delivery.publishedAt as string)
     const referenceHours = reference && hoursOf(reference.exposed ? exposureIn(delivery.exposure, reference) : [reference])
     const uneven = referenceHours === hours ? null : `A entrega ficou ${hours} h no ar e a referência tem ${referenceHours} h: a contagem não mostra se o uso subiu ou desceu.`
     const input = reference?.exposed ? own : { query: "operations" as const, operations }
-    const before = reference ? { envelope: await read(input, reference), input, uneven } : null
-    return { envelope, coverage, before, rows: rowsBetween(envelope.data.items, before?.envelope.data.items ?? [], { a: before?.envelope.coverage ?? { state: "unknown", ratio: null }, b: coverage }) }
+    signal.throwIfAborted()
+    const before = reference ? { envelope: await runObservabilityRead({ ...input, ...rangeOf(project, reference) }, scope), input, uneven, hours: referenceHours } : null
+    return { envelope, coverage, hours, before, rows: rowsBetween(envelope.data.items, before?.envelope.data.items ?? [], { a: before?.envelope.coverage ?? { state: "unknown", ratio: null }, b: coverage }) }
 }
+
+/** Nível de cada operação medida, dos dois lados, para as análises seguintes compararem. */
+const baselineOf = (project: string, taskId: string, reads: readonly ExposureRead[]): OperationBaseline[] =>
+    reads.flatMap(({ envelope, coverage, hours, before, rows }) =>
+        rows.map(({ operation, label, layer, a, b }) => ({ taskId, projectId: project, operation, label, layer, before: before && levelOf(a, before.envelope.coverage, before.envelope.window, before.hours), after: levelOf(b, coverage, envelope.window, hours) })),
+    )
 
 async function collectDelivery(input: CollectInput, delivery: DeliveryScopeDto) {
     const { ownership, window } = input
@@ -126,6 +146,8 @@ async function collectDelivery(input: CollectInput, delivery: DeliveryScopeDto) 
         shared: ownership.shared.get(delivery.taskId) ?? [],
         rows,
         coverage: reads[0]?.coverage ?? null,
+        minSample: input.minSample,
+        inherited: ownership.inherited.get(delivery.taskId),
         zeroProven: reads.length > 0 && failure === null && reads.every(({ coverage, envelope }) => provesZero(coverage, envelope.gaps)),
         failure,
     })
@@ -141,7 +163,7 @@ async function collectDelivery(input: CollectInput, delivery: DeliveryScopeDto) 
     )
     const first = reads[0]
     const stability = rows && first?.before ? provesStability(rows, { a: first.before.envelope.coverage, b: first.coverage }) : { ok: false, reason: "Sem medições para comparar." }
-    return { check, facts, stability }
+    return { check, facts, stability, baseline: project ? baselineOf(project, delivery.taskId, reads) : [] }
 }
 
 /** Sinais compartilhados ou sem vínculo confirmado: valem para o épico, nunca para uma entrega. */
@@ -174,8 +196,22 @@ async function collectEpic(input: CollectInput) {
         coverage: envelopes.map(({ coverage }) => coverage).sort((a, b) => (a.ratio ?? -1) - (b.ratio ?? -1))[0] ?? null,
         zeroProven: envelopes.length > 0 && readings.every(({ failure }) => failure === null) && envelopes.every(({ coverage, gaps }) => provesZero(coverage, gaps)),
         failure: readings.find(({ failure }) => failure)?.failure ?? null,
+        minSample: input.minSample,
     })
-    return { check, facts: reads.flatMap(({ envelope, input: question }) => factsFromCompare(envelope, { filter: "operations", ownerOf: () => null, input: question })) }
+    const baseline = reads.flatMap(({ envelope }) =>
+        envelope.data.items.map(
+            ({ operation, label, layer, a, b }): OperationBaseline => ({
+                taskId: null,
+                projectId: envelope.project ?? "",
+                operation,
+                label,
+                layer,
+                before: levelOf(a, envelope.data.a.coverage, envelope.data.a, hoursBetween(envelope.data.a)),
+                after: levelOf(b, envelope.data.b.coverage, envelope.data.b, hoursBetween(envelope.data.b)),
+            }),
+        ),
+    )
+    return { check, baseline, facts: reads.flatMap(({ envelope, input: question }) => factsFromCompare(envelope, { filter: "operations", ownerOf: () => null, input: question })) }
 }
 
 /** Contexto do projeto inteiro: totais e comportamento. Uma falha aqui não impede a análise. */
@@ -200,6 +236,7 @@ async function collectContext({ scope, window, signal, onStep }: CollectInput, p
 export async function collectEvidence(input: CollectInput): Promise<Collected> {
     const checks: EvidenceCheckDto[] = []
     const facts: FactDraft[] = []
+    const baseline: OperationBaseline[] = []
     const stability: Record<string, { ok: boolean; reason: string }> = {}
     const conclude = async (check: EvidenceCheckDto, label: string) => {
         checks.push(check)
@@ -210,15 +247,17 @@ export async function collectEvidence(input: CollectInput): Promise<Collected> {
         input.signal.throwIfAborted()
         const found = await collectDelivery(input, delivery)
         facts.push(...found.facts)
+        baseline.push(...found.baseline)
         stability[delivery.taskId] = found.stability
         await conclude(found.check, delivery.code)
     }
     const epic = await collectEpic(input)
     facts.push(...epic.facts)
+    baseline.push(...epic.baseline)
     await conclude(epic.check, "Sinais do épico")
     // Sem base em nenhum alvo a análise termina aqui: não há por que ler o contexto.
-    if (checks.some(({ ready }) => ready)) {
+    if (!input.checkOnly && checks.some(({ ready }) => ready)) {
         for (const project of new Set(input.deliveries.flatMap((delivery) => delivery.project?.id ?? []))) facts.push(...(await collectContext(input, project)))
     }
-    return { checks, facts, stability }
+    return { checks, facts, stability, baseline }
 }

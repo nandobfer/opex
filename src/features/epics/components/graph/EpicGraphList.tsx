@@ -8,17 +8,18 @@ import { cn } from "@/lib/utils"
 import { primaryAction } from "../../graph/actions"
 import { isDraftNode } from "../../graph/draft"
 import { nodeStateOf } from "../../graph/delivery-state"
+import type { CycleGroup } from "../../graph/cycles"
 import type { GraphLayout } from "../../graph/layout"
 import { NO_EVOLUTION, originsByTask, type DiagnosticNode } from "../../graph/evolution"
 import type { GraphEvolutionDto, GraphNodeDto } from "../../graph/types"
 import { UNFINISHED_CREATION } from "./DeliveryNode"
-import { DiagnosticRow } from "./DiagnosticRow"
+import { CycleRow, DiagnosticRow } from "./DiagnosticRow"
 import { healthBorder, healthLabel, healthVisual } from "./HealthCard"
 import { PickMark, StateLabel, ToneLabel } from "./NodeShell"
 import { pickStateOf, useGraphUi, useInteraction, type PickState } from "./graph-store"
 import { TONE_CLASSES } from "./tones"
 
-type Row = { type: "layer"; key: string; label: string; count: number } | { type: "node"; key: string; node: GraphNodeDto } | { type: "diagnostic"; key: string; item: DiagnosticNode }
+type Row = { type: "layer"; key: string; label: string; count: number } | { type: "node"; key: string; node: GraphNodeDto } | { type: "diagnostic"; key: string; item: DiagnosticNode } | { type: "cycle"; key: string; group: CycleGroup }
 
 /** Linhas da lista: cada camada do grafo (ou onda) com as entregas dela, na ordem em que podem acontecer. */
 export function listRows(nodes: readonly GraphNodeDto[], layout: GraphLayout, waves = false): Row[] {
@@ -34,11 +35,12 @@ export function listRows(nodes: readonly GraphNodeDto[], layout: GraphLayout, wa
     ])
 }
 
-/** Cada análise com as propostas dela logo abaixo. */
-export function evolutionRows({ analyses, proposals }: GraphEvolutionDto): Row[] {
-    if (!analyses.length) return []
+/** Os ciclos recolhidos e cada análise com as propostas dela logo abaixo. */
+export function evolutionRows({ analyses, proposals }: GraphEvolutionDto, cycles: readonly CycleGroup[] = []): Row[] {
+    if (!analyses.length && !cycles.length) return []
     return [
-        { type: "layer", key: "layer:evolution", label: "Análises e propostas", count: analyses.length + proposals.length },
+        { type: "layer", key: "layer:evolution", label: "Análises e propostas", count: analyses.length + proposals.length + cycles.length },
+        ...cycles.map((group): Row => ({ type: "cycle", key: group.key, group })),
         ...analyses.flatMap((analysis): Row[] => [
             { type: "diagnostic", key: analysis.key, item: { kind: "analysis", key: analysis.key, analysis } },
             ...proposals.filter(({ analysisKey }) => analysisKey === analysis.key).map((proposal): Row => ({ type: "diagnostic", key: proposal.key, item: { kind: "proposal", key: proposal.key, proposal } })),
@@ -104,9 +106,9 @@ function NodeRow({ node, critical, originated, unfinished, onSelect }: { node: G
 }
 
 /** Alternativa ao canvas no celular. */
-export function EpicGraphList({ nodes, layout, waves = false, critical = null, evolution = NO_EVOLUTION, onSelect }: { nodes: readonly GraphNodeDto[]; layout: GraphLayout; waves?: boolean; critical?: readonly string[] | null; evolution?: GraphEvolutionDto; onSelect: (key: string) => void }) {
+export function EpicGraphList({ nodes, layout, waves = false, critical = null, evolution = NO_EVOLUTION, cycles, onSelect }: { nodes: readonly GraphNodeDto[]; layout: GraphLayout; waves?: boolean; critical?: readonly string[] | null; evolution?: GraphEvolutionDto; cycles?: readonly CycleGroup[]; onSelect: (key: string) => void }) {
     const scrollRef = useRef<HTMLDivElement>(null)
-    const rows = useMemo(() => [...listRows(nodes, layout, waves), ...evolutionRows(evolution)], [nodes, layout, waves, evolution])
+    const rows = useMemo(() => [...listRows(nodes, layout, waves), ...evolutionRows(evolution, cycles)], [nodes, layout, waves, evolution, cycles])
     const origins = useMemo(() => originsByTask(evolution), [evolution])
     return (
         <div ref={scrollRef} className="absolute inset-0 overflow-y-auto p-3" data-testid="epic-graph-list">
@@ -119,6 +121,7 @@ export function EpicGraphList({ nodes, layout, waves = false, critical = null, e
                 renderItem={(index) => {
                     const row = rows[index]!
                     if (row.type === "node") return <NodeRow node={row.node} critical={critical?.includes(row.node.key) ?? false} originated={origins.has(row.node.key)} unfinished={Boolean(origins.get(row.node.key)?.operationKey)} onSelect={onSelect} />
+                    if (row.type === "cycle") return <CycleRow group={row.group} />
                     if (row.type === "diagnostic") return <DiagnosticRow item={row.item} onSelect={onSelect} />
                     return (
                         <h3 className="flex items-center gap-2 pb-2 pt-1 text-xs font-semibold text-muted-foreground">

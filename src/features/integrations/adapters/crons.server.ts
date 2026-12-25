@@ -15,6 +15,7 @@ import {
     OPENCODE_ACCOUNTS_JOB_ID,
     MADDOX_AGENT_SESSIONS_CLEANUP_JOB_ID,
     OBSERVABILITY_ROLLUP_JOB_ID,
+    PROGNOSTIC_MONITOR_JOB_ID,
     PROGNOSTIC_SWEEP_JOB_ID,
     OPENCODE_QUOTA_JOB_ID,
     OPENCODE_SESSIONS_CLEANUP_JOB_ID,
@@ -82,6 +83,7 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
     [EPICS_SYNC_JOB_ID]: async () => (await import("@/features/epics/server/sync")).runEpicsSync(),
     [OBSERVABILITY_ROLLUP_JOB_ID]: async () => (await import("@/features/observability/server/consolidate")).runObservabilityRollup(),
     [PROGNOSTIC_SWEEP_JOB_ID]: async () => (await import("@/features/prognostic-agent/server/sweep")).runPrognosticSweep(),
+    [PROGNOSTIC_MONITOR_JOB_ID]: async () => (await import("@/features/prognostic-agent/monitor/server/tick")).runPrognosticMonitor(),
     // Builder Machine (só faz algo com a integração ativa) — ver aicontext/modules/builder-machine.md.
     [BUILDER_MACHINE_CLEANUP_JOB_ID]: async () => (await import("@/features/local-docker/server/cleanup")).runBuilderMachineCleanup(),
     // Limpezas de sessões sem interação há X dias (`retentionDays` da rotina) — ver aicontext/modules/integrations.md.

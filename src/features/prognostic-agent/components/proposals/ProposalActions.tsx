@@ -5,6 +5,7 @@ import Link from "next/link"
 import { ArrowRight, Check, Loader2, Pencil, RotateCcw, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ReasonButton } from "@/components/ui/reason-button"
+import { ResumeEpicButton } from "@/features/epics/components/dialogs/ResumeEpicButton"
 import { useWithReturn } from "@/features/observability/hooks/useWithReturn"
 import { taskPath } from "@/features/tasks/constants"
 import { useProposalActions } from "../../hooks/useProposals"
@@ -38,6 +39,7 @@ export function ProposalActions({ proposal, blocked = null, onApprove }: Proposa
                     <ReasonButton size="sm" disabledReason={blocked ?? (proposal.brief ? null : "Edite a proposta e complete a experiência, o aceite e os testes")} onClick={approve}>
                         <Check aria-hidden /> Aprovar
                     </ReasonButton>
+                    {blocked && <ResumeEpicButton epicId={proposal.epicId} />}
                     <Button type="button" size="sm" variant="outline" onClick={() => setDialog("edit")}>
                         <Pencil aria-hidden /> Editar
                     </Button>

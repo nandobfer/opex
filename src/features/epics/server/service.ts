@@ -4,6 +4,8 @@ import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskRelationSync, type IEpic, type ITaskRelationSync } from "@/lib/db/models/Epic"
 import { Project } from "@/lib/db/models/Project"
+import { PrognosticProposal } from "@/lib/db/models/Prognostic"
+import { getLocalUser } from "@/lib/local-user"
 import { logger } from "@/lib/logger"
 import { DEFAULT_COLUMN_COLOR, normalizeColor } from "@/lib/colors"
 import type { ColumnIcon } from "@/features/tasks/board"
@@ -11,14 +13,17 @@ import { assertColumnUnused, createColumn, deleteColumn, getBoard, updateColumn 
 import { moveTask, setTaskArchived, updateTask } from "@/features/tasks/server/service"
 import { pushTaskToIssue } from "@/features/github/server/task-sync"
 import { EPIC_AUDIT_ENTITY, EPIC_ERROR, EPIC_SYNC_STALE_MS, type RelationSyncState } from "../constants"
+import { developmentState } from "../development-state"
 import { blockedByRelationKey, subIssueRelationKey, taskKey } from "../keys"
 import { countsInProgress, epicProgress, isAvailable, type EpicChildState } from "../progress"
 import type { CloseEpicInput, UpdateEpicInput } from "../schemas"
 import type { DependencyStateDto, EpicChildDto, EpicDetailDto, EpicDivergenceDto, EpicListDto, EpicSummaryDto, TaskBlockDto } from "../types"
+import type { MonitorState } from "@/features/prognostic-agent/monitor/constants"
+import { monitorStates } from "@/features/prognostic-agent/monitor/server/states"
 import { observedProjectOf } from "@/features/observability/server/registry"
 import { loadEpic, type EpicRoot } from "./children"
 import { closingFields, reopeningFields } from "../execution/cycles"
-import { toExecutionSummary } from "../execution/eligibility"
+import { cyclesOf, toExecutionSummary } from "../execution/eligibility"
 import { publishEpicUpdated } from "./events"
 import { withLinksLock } from "./lock"
 import { dependencyStatesFor, toTaskRef } from "./gate"
@@ -48,17 +53,23 @@ export interface EpicContext {
     /** Relações divergentes de cada épico. */
     divergent: Map<string, ITaskRelationSync[]>
     workbenches: Map<string, LeanWorkbench>
+    /** Filhas criadas a partir de uma proposta do Agente Prognóstico. */
+    fromAnalysis: Set<string>
+    /** Acompanhamento contínuo de cada épico; ausente = desativado. */
+    monitoring: Map<string, MonitorState>
 }
 
 export async function loadContext(items: readonly EpicData[]): Promise<EpicContext> {
     const children = items.flatMap((item) => item.children)
     const childIds = children.map((task) => String(task._id))
     const rootKeys = items.map((item) => taskKey(String(item.root._id)))
-    const [states, dependencies, relations, workbenches] = await Promise.all([
+    const [states, dependencies, relations, workbenches, proposals, monitoring] = await Promise.all([
         loadNodeStates([...rootKeys, ...childIds.map(taskKey)]),
         dependencyStatesFor(childIds),
         TaskRelationSync.find({ $or: [{ targetKey: { $in: rootKeys } }, { taskId: { $in: childIds } }] }).lean(),
         childIds.length ? AgenticWorkbench.find({ taskId: { $in: childIds }, stage: { $ne: "done" } }).select({ taskId: 1, stage: 1, runState: 1 }).lean() : [],
+        childIds.length ? PrognosticProposal.find({ createdTaskId: { $in: childIds } }).select({ createdTaskId: 1 }).lean<{ createdTaskId?: string | null }[]>() : [],
+        monitorStates(items.map((item) => String(item.root._id))),
     ])
     const epicOf = new Map(children.map((task) => [String(task._id), task.epicId!]))
     const divergent = new Map<string, ITaskRelationSync[]>()
@@ -73,6 +84,8 @@ export async function loadContext(items: readonly EpicData[]): Promise<EpicConte
         relations: new Map((relations as ITaskRelationSync[]).map((item) => [item.key, item])),
         divergent,
         workbenches: new Map((workbenches as unknown as LeanWorkbench[]).map((doc) => [doc.taskId, doc])),
+        fromAnalysis: new Set(proposals.flatMap(({ createdTaskId }) => createdTaskId ?? [])),
+        monitoring,
     }
 }
 
@@ -126,6 +139,7 @@ export const epicRefOf = (epic: IEpic, root: Pick<LeanTask, "_id" | "code" | "ti
 export function toSummary(item: EpicData, context: EpicContext): EpicSummaryDto {
     const id = String(item.root._id)
     const issue = context.states.get(taskKey(id))?.issue
+    const children = item.children.map((child) => ({ ...childState(child, context), fromAnalysis: context.fromAnalysis.has(String(child._id)) }))
     const checkedAt = item.epic.checkedAt ? new Date(item.epic.checkedAt) : null
     const states: RelationSyncState[] = item.children.map((child) => childSync(child, id, context).sync)
     if (issue) {
@@ -138,7 +152,13 @@ export function toSummary(item: EpicData, context: EpicContext): EpicSummaryDto 
         columnKey: item.epic.columnKey,
         columnName: item.epic.columnName,
         projectId: item.root.projectId,
-        progress: epicProgress(item.children.map((child) => childState(child, context))),
+        progress: epicProgress(children),
+        development: developmentState({
+            status: item.epic.status,
+            cycle: cyclesOf(item.epic).at(-1)!.number,
+            children: children.filter(countsInProgress).map(({ delivered, active, concluded, fromAnalysis }) => ({ delivered, started: active || concluded, fromAnalysis })),
+        }),
+        monitoring: context.monitoring.get(id) ?? "disabled",
         sync: worstState(states),
         checkedAt: checkedAt?.toISOString() ?? null,
         concludedAt: item.epic.concludedAt ? new Date(item.epic.concludedAt).toISOString() : null,
@@ -327,6 +347,16 @@ async function assertConcludable(epicId: string): Promise<string[]> {
 
 const deliveredOf = (children: readonly EpicChildDto[]) => children.filter((child) => child.delivered).map((child) => child.task.id)
 
+/** O épico já mudou de situação: a falha fica no log, e a rotina também desliga o de um épico arquivado. */
+async function stopMonitoring(epicId: string, actorId: string, cancelActive: boolean): Promise<void> {
+    try {
+        const { disableMonitor } = await import("@/features/prognostic-agent/monitor/server/service")
+        await disableMonitor(epicId, { ...getLocalUser(), id: actorId }, { cancelActive })
+    } catch (error) {
+        logger.warn({ err: error, epicId }, "[epicos] O acompanhamento do épico encerrado não foi desativado")
+    }
+}
+
 /** Põe o épico ativo de volta na coluna dele (recriada, se já tinha saído). */
 async function restoreColumn(epicId: string, actorId: string): Promise<void> {
     const { epic } = await loadEpic(epicId)
@@ -358,6 +388,7 @@ export async function concludeEpic(epicId: string, input: CloseEpicInput, actorI
         throw error
     }
     await audit(loaded.root, actorId, { situacao: "ativo" }, { situacao: "concluído", colunaRemovida })
+    if (input.keepMonitoring === false) await stopMonitoring(epicId, actorId, false)
     await pushTaskToIssue(epicId, { state: "closed" })
     await publishEpicUpdated(epicId, "concluded")
     return getEpic(epicId)
@@ -401,6 +432,7 @@ export async function archiveEpic(epicId: string, input: CloseEpicInput, actorId
         await Epic.updateOne({ taskId: epicId }, { $set: { status: "archived", archivedAt: new Date(), ...closingFields(epic, delivered, "Épico arquivado") } })
     })
     await audit(loaded.root, actorId, { situacao: loaded.epic.status === "concluded" ? "concluído" : "ativo" }, { situacao: "arquivado", colunaRemovida })
+    await stopMonitoring(epicId, actorId, true)
     await publishEpicUpdated(epicId, "archived")
     return getEpic(epicId)
 }

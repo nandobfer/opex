@@ -41,7 +41,7 @@ import { PrognosticAgentTab } from "@/features/prognostic-agent/components/setti
 import { check, delivery, EPIC, fact, finding, link, report, settings, T1, T2 } from "../../helpers/prognostic"
 
 const RUN = "b".repeat(24)
-const epic = { id: EPIC, code: "OPE-9", title: "Épico", color: "#fff", icon: "layers" } as unknown as PreviewDto["epic"]
+const epic = { id: EPIC, code: "OPE-9", title: "Épico", color: "#fff", icon: "layers", status: "active" } as unknown as PreviewDto["epic"]
 const consumption = { origin: "Chave da API: Gemini", quota: { state: "unknown" as const, message: "Não há como medir a cota.", windows: [] }, pricing: { known: false, message: "Preço desconhecido" } }
 
 const preview = (change: Partial<PreviewDto> = {}): PreviewDto => ({
@@ -77,6 +77,8 @@ const run = (change: Partial<RunDetailDto> = {}): RunDetailDto => ({
     startedAt: "2026-12-24T12:00:00.000Z",
     finishedAt: "2026-12-24T12:02:00.000Z",
     retryOf: null,
+    trigger: "manual",
+    comparisons: [],
     appVersion: "1.2.3 (abc)",
     scope: { whole: false, deliveries: [delivery()], excluded: [] },
     config: { source: "epic", settings: settings(), provider: "gemini", providerLabel: "Gemini", model: "gemini-pro", modelLabel: "Gemini Pro", variant: null },

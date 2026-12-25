@@ -101,7 +101,7 @@ import { proposalContentSchema } from '@/features/prognostic-agent/schemas'
 import { approveProposals } from '@/features/prognostic-agent/server/conversion'
 import { loadEvolution } from '@/features/prognostic-agent/server/evolution'
 import { discardProposal, editProposal, getProposal, reopenProposal } from '@/features/prognostic-agent/server/proposals'
-import { delivery, fact, finding, objectId, prognosticDb, proposalInput, report, resetPrognostic } from '../../helpers/prognostic'
+import { delivery, fact, finding, objectId, prognosticDb, monitorDb, proposalInput, report, resetPrognostic } from '../../helpers/prognostic'
 
 const epicModels = [Epic, EpicLock, EpicOperation, TaskDelivery, TaskDependency, TaskRelationSync] as unknown as MemoryModel[]
 const model = (value: unknown) => value as MemoryModel
@@ -634,6 +634,28 @@ describe('ciclo de vida', () => {
     expect(byCode('APP-80').columnId).not.toBe('todo')
     expect(mocks.models.workbench!.docs).toHaveLength(0)
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ situacao: 'ativo', ciclo: 2, motivo: 'segunda fase' }) }))
+  })
+
+  it('acompanhamento: concluir mantém ou desativa, arquivar desativa e cancela a análise automática, retomar não reativa (OPE-279)', async () => {
+    resetPrognostic()
+    const epicId = (await createEpic()).epicTaskId!
+    const monitor = () => monitorDb.monitors.docs[0]!
+    monitorDb.monitors.docs.push({ _id: epicId, state: 'active', revision: 1, wait: null, checkedAt: new Date(), nextAt: new Date(), attempt: { key: 'a' }, publication: null })
+    expect(await getEpic(epicId)).toMatchObject({ development: 'planned', monitoring: 'monitoring' })
+    for (const child of (await getEpic(epicId)).children) await moveTask(child.task.id, { targetColumn: 'done' }, ACTOR)
+    expect(await concludeEpic(epicId, { removeColumn: true }, ACTOR)).toMatchObject({ development: 'delivered', monitoring: 'monitoring' })
+    await reopenEpic(epicId, ACTOR)
+    expect(await concludeEpic(epicId, { removeColumn: true, keepMonitoring: false }, ACTOR)).toMatchObject({ status: 'concluded', monitoring: 'disabled' })
+    expect(monitor()).toMatchObject({ state: 'disabled', nextAt: null, attempt: null, revision: 2 })
+    expect(await reopenEpic(epicId, ACTOR)).toMatchObject({ development: 'evolving', monitoring: 'disabled' })
+
+    Object.assign(monitor(), { state: 'active' })
+    const run = { _id: objectId(71), activationId: 'r', epicId, activeEpicId: epicId, status: 'collecting', stage: 'collecting', trigger: { kind: 'schedule' }, createdAt: new Date(), startedAt: new Date(), stages: [], proposals: [] }
+    prognosticDb.runs.docs.push(run)
+    expect(await getEpic(epicId)).toMatchObject({ monitoring: 'analyzing' })
+    expect(await archiveEpic(epicId, { removeColumn: false }, ACTOR)).toMatchObject({ development: 'archived', monitoring: 'disabled' })
+    expect(prognosticDb.runs.docs[0]).toMatchObject({ status: 'cancelled' })
+    resetPrognostic()
   })
 
   it('arquivar removendo a coluna exige destino para as tarefas que restam', async () => {

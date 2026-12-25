@@ -1,7 +1,7 @@
 import type { CompareDto, ComparisonRowDto, ObservabilityEnvelope, OperationsDto, StatsDto } from "@/features/observability/types"
 import { DEFAULT_PROGNOSTIC_SETTINGS, type PrognosticSettings, type ReportFindingInput, type ReportProposalInput } from "@/features/prognostic-agent/schemas"
 import type { DeliveryScopeDto, EvidenceCheckDto, FactDto, FactView, FindingDto, LinkCandidateDto, ReportDto } from "@/features/prognostic-agent/types"
-import { memoryModel, type Doc } from "./memory-model"
+import { memoryModel, type Doc, type MemoryModel } from "./memory-model"
 
 /** Banco em memória e medições de exemplo dos testes do Agente Prognóstico (OPE-277). */
 
@@ -25,6 +25,19 @@ function uniqueModel(indexes: readonly (readonly string[])[]) {
     }
 }
 
+/** Valores padrão do esquema ao criar por `upsert`, como o Mongoose faz. */
+function withDefaults(model: MemoryModel, defaults: Doc): MemoryModel {
+    return {
+        ...model,
+        updateOne: async (filter, update, options) => {
+            const result = await model.updateOne(filter, update, options)
+            const created = result.upsertedCount ? model.docs.at(-1)! : null
+            if (created) Object.assign(created, { ...structuredClone(defaults), ...created })
+            return result
+        },
+    }
+}
+
 export const prognosticDb = {
     runs: uniqueModel([["key"], ["activeEpicId"], ["activeSlot"], ["retryOf"]]),
     evidence: uniqueModel([
@@ -44,8 +57,12 @@ export const prognosticModels = () => ({
     PrognosticSettingsDoc: prognosticDb.settings,
 })
 
+/** Acompanhamento contínuo (OPE-279): um documento por épico, com o id dele como chave. */
+export const monitorDb = { monitors: withDefaults(uniqueModel([["_id"]]), { billing: null, publicationsReadAt: null, wait: null, attempt: null, checkedAt: null, checks: [], claimToken: null, claimedUntil: null, notices: [] }), days: memoryModel() }
+export const monitorModels = () => ({ PrognosticMonitor: monitorDb.monitors, PrognosticMonitorDay: monitorDb.days })
+
 export function resetPrognostic(): void {
-    for (const { docs } of Object.values(prognosticDb)) docs.length = 0
+    for (const { docs } of [...Object.values(prognosticDb), ...Object.values(monitorDb)]) docs.length = 0
 }
 
 export const HOUR = 3_600_000

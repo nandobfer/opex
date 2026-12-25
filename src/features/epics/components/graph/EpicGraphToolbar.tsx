@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { Activity, CheckCheck, ListChecks, Expand, Focus, GitBranch, Info, Map as MapIcon, Maximize2, Minimize2, Pencil, Play, Route, Search, Shrink } from "lucide-react"
+import { Activity, CheckCheck, ListChecks, Expand, Focus, GitBranch, Info, Map as MapIcon, Maximize2, Minimize2, Pencil, Play, RefreshCcw, Route, Search, Shrink } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -70,6 +70,8 @@ interface EpicGraphToolbarProps {
     running: number
     /** Terminadas que podem ser recolhidas. */
     collapsible: number
+    /** Ciclos de evolução encerrados; ausente = nada a recolher nesta organização. */
+    cycles?: { count: number; collapsed: boolean; onToggle: () => void }
     maximized: boolean
     /** `null` = o navegador não oferece tela cheia (ex.: iPhone). */
     fullscreen: boolean | null
@@ -102,7 +104,7 @@ const MODES = [
 const SEARCH_KEYS = ["label", "title"]
 
 /** Controles do canvas. Quebra em linhas quando o quadro é estreito. */
-export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, maximized, fullscreen, editing, editBlock, onPick, onFit, onRunning, onMaximize, onFullscreen, onEdit, onAnalyze, proposals, onPickProposals }: EpicGraphToolbarProps) {
+export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, cycles, maximized, fullscreen, editing, editBlock, onPick, onFit, onRunning, onMaximize, onFullscreen, onEdit, onAnalyze, proposals, onPickProposals }: EpicGraphToolbarProps) {
     return (
         <div role="toolbar" aria-label="Controles do grafo" className="flex flex-wrap items-center gap-1 border-b bg-card px-2 py-1.5">
             <SearchPicker
@@ -145,6 +147,11 @@ export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, ma
             <GraphTool label={view.collapseDone ? "Mostrar terminadas" : "Recolher terminadas"} pressed={view.collapseDone} disabled={editing || (!view.collapseDone && collapsible < 2)} onClick={() => onView({ collapseDone: !view.collapseDone })}>
                 <CheckCheck className="h-4 w-4" aria-hidden />
             </GraphTool>
+            {cycles && cycles.count > 0 && (
+                <GraphTool label={cycles.collapsed ? "Mostrar ciclos encerrados" : "Recolher ciclos encerrados"} pressed={cycles.collapsed} disabled={editing} onClick={cycles.onToggle}>
+                    <RefreshCcw className="h-4 w-4" aria-hidden />
+                </GraphTool>
+            )}
             <GraphTool label={view.minimap ? "Ocultar minimapa" : "Mostrar minimapa"} pressed={view.minimap} onClick={() => onView({ minimap: !view.minimap })} className="hidden md:inline-flex">
                 <MapIcon className="h-4 w-4" aria-hidden />
             </GraphTool>

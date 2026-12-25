@@ -148,8 +148,11 @@ export const linkEpicChildrenSchema = z.object({
 export const unlinkEpicChildrenSchema = z.object({ taskIds: childIds })
 export const reorderEpicChildrenSchema = z.object({ order: childIds })
 
-/** Concluir ou arquivar: a remoção da coluna é opcional e exige o destino dos cards que restarem. */
-export const closeEpicSchema = z.object({ removeColumn: z.boolean(), moveRemainingTo: columnKey.nullable().optional() })
+/**
+ * Concluir ou arquivar: a remoção da coluna é opcional e exige o destino dos cards que restarem. `keepMonitoring: false` desativa o
+ * acompanhamento ao concluir; ausente o mantém. Arquivar sempre o desativa.
+ */
+export const closeEpicSchema = z.object({ removeColumn: z.boolean(), moveRemainingTo: columnKey.nullable().optional(), keepMonitoring: z.boolean().optional() })
 export type CloseEpicInput = z.infer<typeof closeEpicSchema>
 
 export const reconcileEpicSchema = z.object({ key: z.string().min(1).max(300), side: z.enum(["opex", "github"]) })

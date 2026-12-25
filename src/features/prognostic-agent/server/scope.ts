@@ -8,7 +8,9 @@ import { dbConnect } from "@/lib/db"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDependency } from "@/lib/db/models/Epic"
 import { OperationLink } from "@/lib/db/models/Observability"
+import { PrognosticProposal } from "@/lib/db/models/Prognostic"
 import { DAY_MS, HOUR_MS, WINDOW_PERIOD_DAYS, type WindowPeriod } from "../constants"
+import { lineageOf, rootIn, type Lineage } from "../logic/lineage"
 import type { DeliveryScopeDto, EpicRefDto, LinkCandidateDto } from "../types"
 
 /** O que uma análise pode olhar: entregas publicadas do épico, projetos observados, versões e período. */
@@ -33,7 +35,7 @@ export function resolveAnalysisWindow(input: { period?: WindowPeriod; from?: str
 export async function loadEpicRef(epicId: string): Promise<EpicRefDto> {
     const [epic, root] = await Promise.all([Epic.findOne({ taskId: epicId }).lean(), DevTask.findById(epicId).select({ code: 1, title: 1 }).lean()])
     if (!epic || !root) throw new DomainError(404, "Épico não encontrado", "EPIC_NOT_FOUND")
-    return { id: epicId, code: root.code, title: root.title, color: epic.color, icon: epic.icon as ColumnIcon }
+    return { id: epicId, code: root.code, title: root.title, color: epic.color, icon: epic.icon as ColumnIcon, status: epic.status }
 }
 
 export async function epicRefs(ids: readonly string[]): Promise<Map<string, EpicRefDto>> {
@@ -44,7 +46,7 @@ export async function epicRefs(ids: readonly string[]): Promise<Map<string, Epic
     return new Map(
         epics.flatMap((epic) => {
             const root = tasks.get(epic.taskId)
-            return root ? [[epic.taskId, { id: epic.taskId, code: root.code, title: root.title, color: epic.color, icon: epic.icon as ColumnIcon }] as const] : []
+            return root ? [[epic.taskId, { id: epic.taskId, code: root.code, title: root.title, color: epic.color, icon: epic.icon as ColumnIcon, status: epic.status }] as const] : []
         }),
     )
 }
@@ -123,22 +125,29 @@ export async function loadDependents(taskIds: readonly string[]): Promise<Record
     return Object.fromEntries(taskIds.map((id) => [id, reach(id)]))
 }
 
-/** Operações confirmadas em mais de uma entrega, de qualquer épico: `projeto|operação`. */
-async function sharedOperations(projectId: string, operations: readonly string[]): Promise<Set<string>> {
+/** Tarefas nascidas de propostas, com a entrega que cada análise investigou. */
+export async function loadLineage(): Promise<Lineage> {
+    const accepted = await PrognosticProposal.find({ createdTaskId: { $type: "string" }, status: "accepted" }).select({ createdTaskId: 1, taskId: 1, origin: 1 }).lean()
+    return lineageOf(accepted.map(({ createdTaskId, taskId, origin }) => ({ taskId: createdTaskId as string, originId: origin?.taskId ?? taskId ?? null })))
+}
+
+/** Operações confirmadas em mais de uma linhagem de entregas, de qualquer épico. */
+async function sharedOperations(projectId: string, operations: readonly string[], lineage: Lineage): Promise<Set<string>> {
     const links = await OperationLink.find({ project: projectId, operation: { $in: operations }, state: "confirmed" }).select({ operation: 1, taskId: 1 }).lean<{ operation: string; taskId: string }[]>()
     const owners = new Map<string, Set<string>>()
-    for (const { operation, taskId } of links) owners.set(operation, (owners.get(operation) ?? new Set()).add(taskId))
+    for (const { operation, taskId } of links) owners.set(operation, (owners.get(operation) ?? new Set()).add(rootIn(lineage, taskId)))
     return new Set([...owners].filter(([, tasks]) => tasks.size > 1).map(([operation]) => operation))
 }
 
 /** Vínculos das entregas: confirmados, recusados e hipóteses ainda sem decisão. */
-export async function loadLinks(scope: Pick<EpicScope, "projects">, deliveries: readonly DeliveryScopeDto[]): Promise<LinkCandidateDto[]> {
+export async function loadLinks(scope: Pick<EpicScope, "projects">, deliveries: readonly DeliveryScopeDto[], lineage?: Lineage): Promise<LinkCandidateDto[]> {
+    const known = lineage ?? (await loadLineage())
     const found = await Promise.all(
         [...scope.projects.values()].map(async ({ project, history }) => {
             const tasks = deliveries.filter((delivery) => delivery.project?.id === project.id).map(({ taskId }) => taskId)
             if (tasks.length === 0) return []
             const { items } = await listAssociations(project, "production", history, { tasks })
-            const shared = await sharedOperations(project.id, [...new Set(items.map(({ operation }) => operation))])
+            const shared = await sharedOperations(project.id, [...new Set(items.map(({ operation }) => operation))], known)
             return items.map((item: AssociationDto): LinkCandidateDto => ({ ...item, projectId: project.id, shared: shared.has(item.operation) }))
         }),
     )
@@ -155,26 +164,41 @@ export interface OperationOwnership {
     exclusive: Map<string, OperationRef[]>
     /** Confirmadas também em outra entrega. */
     shared: Map<string, string[]>
+    /** Correções cujas operações são medidas na entrega que as originou. */
+    inherited: Map<string, number>
     /** Por projeto, o que fica no épico: compartilhadas e hipóteses. */
     epic: Map<string, OperationRef[]>
 }
 
-export function splitOwnership(links: readonly LinkCandidateDto[]): OperationOwnership {
+/** Quem mede cada operação da linhagem: a entrega original, se também a confirma; senão, a primeira correção. */
+function ownersOf(links: readonly LinkCandidateDto[], lineage: Lineage): Map<string, string> {
+    const owners = new Map<string, string>()
+    for (const { state, shared, projectId, operation, task } of links) {
+        if (state !== "confirmed" || shared) continue
+        const key = `${projectId}|${operation}`
+        if (!owners.has(key) || !lineage.has(task.id)) owners.set(key, task.id)
+    }
+    return owners
+}
+
+export function splitOwnership(links: readonly LinkCandidateDto[], lineage: Lineage = new Map()): OperationOwnership {
+    const owners = ownersOf(links, lineage)
+    const inherited = new Map<string, number>()
     const exclusive = new Map<string, OperationRef[]>()
     const shared = new Map<string, string[]>()
     const epic = new Map<string, Map<string, OperationRef>>()
-    const owned = new Set(links.filter((link) => link.state === "confirmed" && !link.shared).map(({ projectId, operation }) => `${projectId}|${operation}`))
     for (const { state, shared: isShared, projectId, operation, label, task } of links) {
         if (state === "rejected") continue
         if (state === "confirmed" && !isShared) {
-            exclusive.set(task.id, [...(exclusive.get(task.id) ?? []), { operation, label }])
+            if (owners.get(`${projectId}|${operation}`) === task.id) exclusive.set(task.id, [...(exclusive.get(task.id) ?? []), { operation, label }])
+            else inherited.set(task.id, (inherited.get(task.id) ?? 0) + 1)
             continue
         }
         if (state === "confirmed") shared.set(task.id, [...(shared.get(task.id) ?? []), operation])
         // Já medida na entrega dona: a hipótese de outra entrega não a repete no épico.
-        if (owned.has(`${projectId}|${operation}`)) continue
+        if (owners.has(`${projectId}|${operation}`)) continue
         const operations = epic.get(projectId) ?? new Map<string, OperationRef>()
         epic.set(projectId, operations.set(operation, { operation, label }))
     }
-    return { exclusive, shared, epic: new Map([...epic].map(([projectId, operations]) => [projectId, [...operations.values()]])) }
+    return { exclusive, shared, inherited, epic: new Map([...epic].map(([projectId, operations]) => [projectId, [...operations.values()]])) }
 }

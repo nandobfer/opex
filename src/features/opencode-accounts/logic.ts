@@ -28,6 +28,8 @@ function toAccount(credential: CredentialEntry, needsAuth: string | null): Openc
 /** Estado da rotação lido do plugin opencode-multiaccount; `available: false` quando o RPC não existe. */
 export interface RotationSnapshot {
     available: boolean
+    /** O plugin existe, mas a leitura falhou agora. */
+    failed?: true
     states: readonly RotationState[]
 }
 
@@ -65,7 +67,7 @@ export function mergeAuthProviders(
     now = Date.now(),
 ): OpencodeAuthProviderDto[] {
     const states = new Map(rotation.states.map((state) => [state.integrationID, state]))
-    const rotationDto: OpencodeRotationDto = rotation.available ? { available: true, reason: null } : UNAVAILABLE_ROTATION
+    const rotationDto: OpencodeRotationDto = rotation.available ? { available: true, reason: null } : { ...UNAVAILABLE_ROTATION, ...(rotation.failed ? { failed: true as const } : {}) }
     const withRotation = (integrationId: string, accounts: OpencodeAccountDto[]) => applyRotation(accounts, rotation.available ? states.get(integrationId) : undefined, now)
     const byIntegration = new Map<string, CredentialEntry[]>()
     for (const credential of credentials) byIntegration.set(credential.integrationID, [...(byIntegration.get(credential.integrationID) ?? []), credential])

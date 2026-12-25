@@ -30,6 +30,7 @@ import { copyBuilderToOpexServer } from "./copy-builder-to-opex-server"
 import { ensureEpicIndexes } from "./ensure-epic-indexes"
 import { ensureObservabilityIndexes } from "./ensure-observability-indexes"
 import { ensurePrognosticIndexes } from "./ensure-prognostic-indexes"
+import { ensurePrognosticMonitorIndexes } from "./ensure-prognostic-monitor-indexes"
 
 registerMigrations(
     { name: "seed-integrations-from-env", run: () => seedIntegrationsFromEnv() },
@@ -76,4 +77,5 @@ registerMigrations(
     { name: "seed-observability-projects", run: async () => void (await seedObservabilityProjects()) },
     // OPE-277: índices do Agente Prognóstico.
     { name: "ensure-prognostic-indexes", run: () => ensurePrognosticIndexes() },
+    { name: "ensure-prognostic-monitor-indexes", run: () => ensurePrognosticMonitorIndexes() },
 )

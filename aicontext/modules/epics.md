@@ -1,4 +1,4 @@
-# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278)
+# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278, OPE-279)
 
 Um **épico** é uma tarefa principal que organiza outras. Ele tem coluna própria no quadro, progresso calculado pelas
 tarefas filhas e dependências que **travam o início** até a entrega anterior ser comprovada. O Opex é a fonte de verdade;
@@ -63,7 +63,12 @@ percentual nem pode ser concluído.
 ### Ciclo de vida (`server/service.ts`)
 
 - **Concluir**: exige todas as filhas que contam concluídas; fecha a issue da raiz e a leva à coluna de conclusão do projeto.
-- **Arquivar**: a raiz sai das listas; as filhas mantêm vínculo e coluna.
+- **Arquivar**: a raiz sai das listas; as filhas mantêm vínculo e coluna. Desativa o acompanhamento contínuo e cancela a análise que a
+  rotina dele tenha em curso.
+- **Acompanhamento ao concluir** (OPE-279): se está ativo, o diálogo oferece mantê-lo, já marcado. Reabrir não reativa o que foi desativado.
+- **Estado de desenvolvimento** (`development-state.ts`, puro): calculado na leitura, sem mudar `Epic.status`. Arquivado; Entregue (concluído
+  ou com todas as entregas comprovadas); Em evolução (retomado, ou com tarefa nascida de análise); Em desenvolvimento (alguma entrega
+  iniciada); Planejado. É independente do acompanhamento, mostrado ao lado.
 - Nos dois, remover a coluna é opcional e pede o destino dos cards que restarem. O quadro muda primeiro e a situação do épico
   por último: se um card chegar à coluna no meio, ela e a raiz ficam como estavam, o épico segue ativo e a ação pode ser
   repetida. A auditoria registra se a coluna saiu de fato.
@@ -204,6 +209,17 @@ do grafo (`evolution`). A análise e as propostas são do Agente Prognóstico (`
 - **Seleção**: entrega em `?tarefa=`, análise e proposta em `?no=analysis:<id>` ou `?no=proposal:<id>`. Aba Saúde: `aba=saude`.
 - **Ações**: Analisar (o épico, uma entrega ou o mesmo recorte de novo) abre a nova análise do agente; as propostas podem ser
   escolhidas em conjunto e aprovadas. No celular, tudo está também na Lista.
+
+### Ciclos encerrados (OPE-279)
+
+Regras puras em `graph/cycles.ts`; o que é um ciclo está em `prognostic-agent.md`, "Ciclos".
+
+- **Recolhe** só o ciclo cujas correções outra análise já mediu depois de publicadas (ou sem correção, com uma análise seguinte), sem
+  proposta à espera, sem criação pela metade e com todas as tarefas terminadas.
+  O cartão fica no lugar da análise, mostra o resultado das correções e herda as ligações externas; as demais posições não mudam.
+- Se agrupar fechasse um laço nas ligações, o ciclo continua aberto.
+- Clicar no cartão (ou Enter) abre o ciclo sem mexer na câmera. A busca e os links diretos (`?tarefa=`, `?no=`) abrem o ciclo do item.
+- O botão da barra mostra ou recolhe todos; a escolha fica no navegador, por épico. No celular, o ciclo é uma linha da Lista.
 
 ### Editar estrutura
 
@@ -405,5 +421,6 @@ tela, com o tipo da pendência, a ação e o link.
 `__tests__/features/epics/`: `epic-rules` (ciclos, prova e progresso), `index-parser`, `epic-services` (portão, vínculos,
 envio e entregas), `epic-lifecycle` (criação, retomada, conversão, reconciliação, ciclo de vida e aprovação de propostas), `epic-tools`,
 `wizard-draft` e `epic-wizard`. Do grafo: `graph-rules`, `graph-view` (leituras), `graph-draft`, `epic-gallery`,
-`epic-graph-screen`, `graph-metrics`, `epic-evolution` (análises, propostas e lugar no desenho) e `epic-health-screen`. Da execução: `epic-planning`, `epic-execution` (fila real, com só a abertura da mesa
+`epic-graph-screen`, `graph-metrics`, `epic-evolution` (análises, propostas e lugar no desenho), `epic-health-screen`, `epic-cycles` (regras
+e estado de desenvolvimento) e `epic-cycles-screen`. Da execução: `epic-planning`, `epic-execution` (fila real, com só a abertura da mesa
 simulada, e um caso por gatilho), `epic-metrics` e `epic-execution-screen`; os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`.

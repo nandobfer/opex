@@ -13,6 +13,7 @@ import { epicGraphPath } from "../../constants"
 import type { EpicGalleryItemDto } from "../../graph/types"
 import { EpicBadge } from "../EpicBadge"
 import { EpicProgressBar } from "../EpicProgressBar"
+import { EpicStateBadges } from "../EpicStateBadges"
 import { EpicSyncBadge } from "../EpicSyncBadge"
 import { EpicMiniGraph } from "./EpicMiniGraph"
 import { GALLERY_CARD_CLASS, GALLERY_COUNTERS_CLASS } from "./gallery-layout"
@@ -37,9 +38,9 @@ export function EpicGalleryCard({ epic }: { epic: EpicGalleryItemDto }) {
                 <EpicMiniGraph graph={epic.graph} color={epic.color} />
             </div>
             <div className="flex flex-1 flex-col gap-3 p-4">
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <EpicBadge epic={epic} />
-                    {epic.status !== "active" && <span className="text-[11px] text-muted-foreground">{epic.status === "concluded" ? "Concluído" : "Arquivado"}</span>}
+                    <EpicStateBadges epic={epic} />
                     {attentionSync && <EpicSyncBadge state={epic.sync} className="ml-auto" />}
                 </div>
                 {/* O link cobre o cartão inteiro, com um só alvo de foco. */}

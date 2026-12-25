@@ -1,7 +1,9 @@
 import type { ColumnIcon } from "@/features/tasks/board"
 import type { EpicOperationItemStatus, EpicOperationStatus, EpicStatus } from "@/lib/db/models/Epic"
+import type { MonitorState } from "@/features/prognostic-agent/monitor/constants"
 import type { DependencyReason, RelationSyncState } from "./constants"
 import type { DeliveryPrRef } from "./delivery-proof"
+import type { DevelopmentState } from "./development-state"
 import type { EpicExecutionSummaryDto } from "./execution/types"
 import type { EpicProgress } from "./progress"
 
@@ -79,6 +81,9 @@ export interface EpicSummaryDto extends EpicRefDto {
     checkedAt: string | null
     concludedAt: string | null
     execution: EpicExecutionSummaryDto
+    development: DevelopmentState
+    /** Acompanhamento contínuo do Agente Prognóstico. */
+    monitoring: MonitorState
 }
 
 export interface EpicChildDto {

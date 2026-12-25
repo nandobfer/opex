@@ -8,7 +8,7 @@ import { taskKey } from "../keys"
  * progresso ou caminho crítico.
  */
 
-export const NO_EVOLUTION: GraphEvolutionDto = { analyses: [], proposals: [], origins: [] }
+export const NO_EVOLUTION: GraphEvolutionDto = { analyses: [], proposals: [], origins: [], cycles: [] }
 
 export const ANALYSIS_NODE_SIZE = { width: 240, height: 152 } as const
 /** O mesmo tamanho da entrega: a tarefa aprovada ocupa o lugar da proposta. */

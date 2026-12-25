@@ -1,10 +1,10 @@
 import { z } from "zod"
 import { MIN_COVERAGE, MIN_SAMPLE_COMPARE, MIN_SAMPLE_P95 } from "@/features/observability/constants"
 import { READ_TOOL_NAME } from "@/features/observability/tool"
-import { MAX_DOSSIER_CHARS, READ_CODE_TOOL, READ_DELIVERY_TOOL, type HealthState, type ProposalStatus } from "./constants"
+import { COMPARISON_LABELS, MAX_DOSSIER_CHARS, READ_CODE_TOOL, READ_DELIVERY_TOOL, type HealthState, type ProposalStatus } from "./constants"
 import { factLine } from "./logic/facts"
 import { reportSchema } from "./schemas"
-import type { DeliveryScopeDto, EvidenceCheckDto, FactDto } from "./types"
+import type { DeliveryScopeDto, EvidenceCheckDto, FactDto, FindingComparisonDto } from "./types"
 
 /** Textos enviados ao agente. Todo conteúdo vindo das fontes entra em blocos de dados, nunca solto entre as instruções. */
 
@@ -14,6 +14,8 @@ export interface DossierInput {
     deliveries: readonly DeliveryScopeDto[]
     checks: readonly EvidenceCheckDto[]
     facts: readonly FactDto[]
+    /** Correções publicadas, já comparadas pelo Opex. */
+    comparisons?: readonly FindingComparisonDto[]
     previous: { at: string; findings: { title: string; code: string | null; severity: string }[]; health: { code: string; state: HealthState }[] } | null
     proposals: readonly { title: string; type: string; code: string | null; status: ProposalStatus }[]
     openTasks: readonly { code: string; title: string }[]
@@ -52,6 +54,7 @@ export function buildInstructions({ extra, readCode, toolName }: { extra: string
         "- Quando os limites do fato dizem que a contagem não mostra se o uso subiu ou desceu, use só `value`.",
         "- Comparação inconclusiva não prova piora nem estabilidade. Não crie achado para dizer que está tudo bem.",
         "- Separe os ambientes, as camadas (ações do produto e chamadas HTTP não se somam) e as entregas.",
+        "- O bloco `correções reavaliadas` traz o resultado de cada correção já publicada, calculado pelo Opex. Não o recalcule nem o contrarie. Uma mudança depois da correção não prova que ela foi a causa. Regressão ou problema persistente só vira achado novo se os fatos desta análise o mostrarem.",
         "- Só proponha o que um achado seu sustenta. Não repita proposta aberta ou descartada nem tarefa que já existe. Nenhum achado e nenhuma proposta é um resultado válido.",
         "- Cada proposta pode virar uma tarefa para quem não leu este relatório. Em `brief`, escreva: `experience` (o que a pessoa vê e faz, passo a passo), `rules` (comportamento e casos de borda), `acceptance` (o que conferir na tela para aceitar), `tests` (o que cobrir com testes) e `dependencies` (só códigos de tarefas do épico que precisam estar prontas antes; normalmente vazia). Frases curtas, sem ids de fatos e sem repetir medições: o Opex acrescenta a evidência.",
         "",
@@ -66,6 +69,8 @@ export function buildInstructions({ extra, readCode, toolName }: { extra: string
 const deliveryLine = ({ taskId, code, title, publishedAt, lastPublishedAt, releases }: DeliveryScopeDto) =>
     `${code} | id ${taskId} | ${title} | ${publishedAt ? `em produção desde ${publishedAt}` : "sem registro em produção"}${lastPublishedAt && lastPublishedAt !== publishedAt ? ` | última publicação ${lastPublishedAt}` : ""}${releases.length ? ` | versões ${releases.map(({ label }) => label).join(", ")}` : ""}`
 
+const comparisonLine = ({ code, title, corrections, result, reason }: FindingComparisonDto) => `${COMPARISON_LABELS[result]} | ${code ?? "Épico"} | ${title} | correção ${corrections.map((item) => item.code).join(", ")} | ${reason}`
+
 const checkLine = ({ code, title, ready, count, missing }: EvidenceCheckDto) => `${code ?? "Épico"} | ${ready ? "com base para avaliar" : "sem base suficiente"} | ${count} medições${missing.length ? ` | ${missing.map(({ message }) => message).join(" ")}` : ` | ${title}`}`
 
 export function buildRequest(input: DossierInput): string {
@@ -76,6 +81,7 @@ export function buildRequest(input: DossierInput): string {
         dataBlock("entregas", input.deliveries.map(deliveryLine).join("\n") || "Nenhuma"),
         dataBlock("situação da coleta", input.checks.map(checkLine).join("\n") || "Nenhuma"),
         dataBlock("análise anterior", input.previous ? [`Em ${input.previous.at}`, ...input.previous.findings.map(({ title, code, severity }) => `${code ?? "Épico"} | ${severity} | ${title}`), ...input.previous.health.map(({ code, state }) => `${code} | saúde ${state}`)].join("\n") : "Nenhuma"),
+        dataBlock("correções reavaliadas", (input.comparisons ?? []).map(comparisonLine).join("\n") || "Nenhuma"),
         dataBlock("propostas já feitas", input.proposals.map(({ title, type, code, status }) => `${status} | ${type} | ${code ?? "Épico"} | ${title}`).join("\n") || "Nenhuma"),
         dataBlock("tarefas abertas do épico", input.openTasks.map(({ code, title }) => `${code} | ${title}`).join("\n") || "Nenhuma"),
     ]

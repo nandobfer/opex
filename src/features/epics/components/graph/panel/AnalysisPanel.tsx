@@ -15,6 +15,7 @@ import { useRun } from "@/features/prognostic-agent/hooks/usePrognostic"
 import type { RunDetailDto } from "@/features/prognostic-agent/types"
 import type { GraphAnalysisDto, GraphEvolutionDto, GraphNodeDto } from "../../../graph/types"
 import { taskKey } from "../../../keys"
+import { cycleResults } from "../CycleNode"
 import { analysisOutcome } from "../AnalysisNode"
 import { PanelField } from "./PanelFields"
 import { PanelFrame, type PanelFrameProps } from "./PanelFrame"
@@ -76,6 +77,7 @@ export function AnalysisPanel({ analysis, nodes, evolution, mobile, onNavigate, 
     const byKey = new Map(nodes.map((node) => [node.key, node]))
     const tasks = (ids: readonly string[]) => ids.flatMap((id) => byKey.get(taskKey(id)) ?? []).map(({ key, label, title }): NodeLink => ({ key, label, title }))
     const active = isActiveStatus(analysis.status)
+    const cycle = evolution.cycles.find(({ analysisKey }) => analysisKey === analysis.key)
     const period = formatWindow(analysis.window)
     let summary: ReactNode = analysis.message
     if (run.data?.report) summary = run.data.report.summary
@@ -102,6 +104,7 @@ export function AnalysisPanel({ analysis, nodes, evolution, mobile, onNavigate, 
                     <PanelField label="Motor e modelo">
                         {[ENGINE_LABELS[analysis.engine], analysis.modelLabel, run.data?.config.variant].filter(Boolean).join(" · ")}
                     </PanelField>
+                    {cycle && <PanelField label={`Ciclo ${cycle.number}`}>{cycle.superseded || Object.keys(cycle.results).length ? cycleResults(cycle) : "Em andamento: a próxima análise reavalia as correções."}</PanelField>}
                     <PanelField label="Consumo">{consumption}</PanelField>
                     <PanelField label={analysis.finishedAt ? "Terminou em" : "Começou em"}>{formatMoment(analysis.finishedAt ?? analysis.createdAt)}</PanelField>
                 </dl>

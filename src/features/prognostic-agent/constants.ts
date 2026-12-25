@@ -34,6 +34,18 @@ export const CONFIG_SOURCES = ["agent", "epic", "run"] as const
 export type ConfigSource = (typeof CONFIG_SOURCES)[number]
 export const CONFIG_SOURCE_LABELS: Record<ConfigSource, string> = { agent: "Padrão do agente", epic: "Ajuste do épico", run: "Só esta análise" }
 
+/** O que disparou a análise: o dono ou o acompanhamento do épico (OPE-279). */
+export const RUN_TRIGGERS = ["manual", "periodic", "publication"] as const
+export type RunTrigger = (typeof RUN_TRIGGERS)[number]
+export const RUN_TRIGGER_LABELS: Record<RunTrigger, string> = { manual: "Manual", periodic: "Periódica", publication: "Depois de uma publicação" }
+
+export const isAutomatic = (trigger: RunTrigger) => trigger !== "manual"
+
+/** Resultado de uma correção, calculado pelo Opex entre a linha de base do achado e o período depois da publicação dela. */
+export const COMPARISON_RESULTS = ["regression", "persistent", "partial", "resolved", "inconclusive"] as const
+export type ComparisonResult = (typeof COMPARISON_RESULTS)[number]
+export const COMPARISON_LABELS: Record<ComparisonResult, string> = { regression: "Regressão", persistent: "Persistente", partial: "Parcialmente resolvido", resolved: "Resolvido", inconclusive: "Inconclusivo" }
+
 export const RUN_STATUSES = ["collecting", "analyzing", "validating", "completed", "no_evidence", "failed", "cancelled", "interrupted"] as const
 export type RunStatus = (typeof RUN_STATUSES)[number]
 export const ACTIVE_STATUSES = ["collecting", "analyzing", "validating"] as const satisfies readonly RunStatus[]
@@ -121,6 +133,12 @@ export const MIN_HOURS_ON_AIR = 24
 /** Estável exige prova: a taxa de erro não pode ter subido mais que isto (limite do intervalo de 95%) nem o tempo médio mais que o fator. */
 export const STABLE_ERROR_MARGIN = 0.02
 export const STABLE_DURATION_FACTOR = 1.1
+
+/** Dois períodos só são comparados quando o menor tempo no ar é ao menos esta fração do maior. */
+export const MIN_EXPOSURE_RATIO = 0.9
+
+/** Amostragens mais distantes que isto não são comparáveis. */
+export const MAX_SAMPLING_GAP = 0.05
 
 /** "Estável" vale por este tempo depois do fim do período analisado; depois disso a entrega volta a aguardar dados (OPE-278). */
 export const STABLE_VALID_DAYS = 30

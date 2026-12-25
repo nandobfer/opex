@@ -8,6 +8,7 @@ import { EPIC_GALLERY_PATH } from "../../constants"
 import type { EpicGraphDto } from "../../graph/types"
 import { EpicCounters } from "../EpicCounters"
 import { EpicProgressBar } from "../EpicProgressBar"
+import { EpicStateBadges } from "../EpicStateBadges"
 import { EpicSyncBadge } from "../EpicSyncBadge"
 import { EpicSwitcher } from "./EpicSwitcher"
 import { GRAPH_HEADER_CLASS } from "./graph-layout-classes"
@@ -35,7 +36,12 @@ export function EpicGraphHeader({ graph, readOnly }: { graph: EpicGraphDto; read
                     )}
                 </h1>
                 {!readOnly && <EpicSwitcher epicId={epic.id} />}
-                {readOnly ? <span className="text-xs text-muted-foreground">Dados de demonstração</span> : <EpicSyncBadge state={epic.sync} />}
+                {readOnly ? <span className="text-xs text-muted-foreground">Dados de demonstração</span> : (
+                    <>
+                        <EpicStateBadges epic={epic} />
+                        <EpicSyncBadge state={epic.sync} />
+                    </>
+                )}
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 <EpicProgressBar progress={epic.progress} color={epic.color} className="min-w-[180px] flex-1" />

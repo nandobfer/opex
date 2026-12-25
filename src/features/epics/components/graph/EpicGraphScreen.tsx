@@ -21,6 +21,7 @@ import { ATTENTION_TABS, type AttentionItem } from "../../execution/attention"
 import { startableIds } from "../../execution/status"
 import { contextActions, type ActionContext } from "../../graph/actions"
 import { collapseFinished, collapsibleKeys } from "../../graph/collapse"
+import { cycleHolding, settledCycles } from "../../graph/cycles"
 import { connectionProblem, disconnectOperation } from "../../graph/draft"
 import { diagnosticOf } from "../../graph/evolution"
 import { focusOf } from "../../graph/focus"
@@ -57,7 +58,8 @@ import { createSceneBuilder } from "./graph-scene"
 import { createGraphStore, GraphUiContext, type GraphUi } from "./graph-store"
 import { HealthNotice } from "./HealthNotice"
 import { AnalysisPanel } from "./panel/AnalysisPanel"
-import { approvalBlock, EpicGraphPanel } from "./panel/EpicGraphPanel"
+import { approvalBlock } from "@/features/prognostic-agent/approval-block"
+import { EpicGraphPanel } from "./panel/EpicGraphPanel"
 import { ProposalPanel } from "./panel/ProposalPanel"
 
 type MobileView = "graph" | "list"
@@ -119,10 +121,20 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const waves = useMemo(() => wavesOf(nodes, edges), [nodes, edges])
     const byWave = view.arrangement === "waves"
     const critical = view.criticalPath ? planning.criticalPath.keys : null
+    // Ciclos encerrados ficam num só cartão, menos os que a pessoa abriu e o que contém o nó selecionado.
+    const settled = useMemo(() => settledCycles(nodes, evolution), [nodes, evolution])
+    const [openCycles, setOpenCycles] = useState<ReadonlySet<string>>(() => new Set([cycleHolding(settled, selectedKey)].filter((key) => key !== null)))
+    const selectedCycle = cycleHolding(settled, selectedKey)
+    const cycles = useMemo(() => (view.collapseCycles && !drafting ? settled.filter(({ key }) => !openCycles.has(key) && key !== selectedCycle) : []), [view.collapseCycles, drafting, settled, openCycles, selectedCycle])
+    const expandCycle = useCallback((key: string) => setOpenCycles((current) => new Set([...current, key])), [])
     const scene = useMemo(
-        () => buildScene({ nodes, edges, epic, rootKey, collapseDone: view.collapseDone && !drafting, waveOf: byWave ? waves.waveOf : null, critical, evolution }),
-        [buildScene, nodes, edges, epic, rootKey, view.collapseDone, drafting, byWave, waves, critical, evolution],
+        () => buildScene({ nodes, edges, epic, rootKey, collapseDone: view.collapseDone && !drafting, waveOf: byWave ? waves.waveOf : null, critical, evolution, cycles }),
+        [buildScene, nodes, edges, epic, rootKey, view.collapseDone, drafting, byWave, waves, critical, evolution, cycles],
     )
+    const toggleCycles = () => {
+        setOpenCycles(new Set())
+        onView({ collapseCycles: scene.cycles.length === 0 })
+    }
     const collapsible = useMemo(() => collapsibleKeys(nodes, edges).size, [nodes, edges])
     const running = useMemo(() => runningKeys(nodes), [nodes])
     const size = { nodes: scene.nodes.length, edges: scene.edges.length }
@@ -197,7 +209,9 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const show = (keys: readonly string[]) => {
         setMobileView("graph")
         // Quem estava recolhido volta à tela; a câmera espera o layout novo.
-        if (view.collapseDone && keys.some((key) => !scene.layout.has(key))) onView({ collapseDone: false })
+        const held = keys.flatMap((key) => cycleHolding(cycles, key) ?? [])
+        held.forEach(expandCycle)
+        if (view.collapseDone && keys.some((key) => !scene.layout.has(key) && !cycleHolding(cycles, key))) onView({ collapseDone: false })
         camera.show(keys)
     }
     const goTo = (node: GraphNodeDto, tab?: EpicPanelTab) => {
@@ -208,6 +222,8 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
         const node = nodes.find((item) => item.key === key)
         if (node) return goTo(node)
         if (!diagnosticOf(evolution, key)) return
+        const held = cycleHolding(settled, key)
+        if (held) expandCycle(held)
         selectDiagnostic(key)
         if (!listing) camera.show([key])
     }
@@ -268,7 +284,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
         [edges, nodes, push],
     )
     const expandDone = useCallback(() => onView({ collapseDone: false }), [onView])
-    const ui = useMemo<GraphUi>(() => ({ store, health, reducedMotion, readOnly, context, runAction, openMenu, expandDone, removeEdge }), [store, health, reducedMotion, readOnly, context, runAction, openMenu, expandDone, removeEdge])
+    const ui = useMemo<GraphUi>(() => ({ store, health, reducedMotion, readOnly, context, runAction, openMenu, expandDone, expandCycle, removeEdge }), [store, health, reducedMotion, readOnly, context, runAction, openMenu, expandDone, expandCycle, removeEdge])
 
     const connect = (sourceKey: string, targetKey: string) => {
         const problem = connectionProblem(shown, sourceKey, targetKey)
@@ -320,6 +336,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                 onView={onView}
                                 running={running.length}
                                 collapsible={collapsible}
+                                cycles={byWave ? undefined : { count: settled.length, collapsed: scene.cycles.length > 0, onToggle: toggleCycles }}
                                 maximized={maximized}
                                 fullscreen={fullscreenSupported(frame) ? fullscreen.active : null}
                                 editing={drafting}
@@ -345,7 +362,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                             <AnimatePresence initial={false}>{healthMode && (healthFailed || evolution.analyses.length === 0) && <HealthNotice key="health" failed={healthFailed} onRetry={retryHealth} onAnalyze={() => analysis.analyze(null)} />}</AnimatePresence>
                             <div className="relative min-h-0 flex-1 overflow-hidden">
                                 {listing ? (
-                                    <EpicGraphList nodes={scene.nodes} layout={scene.layout} waves={byWave} critical={critical} evolution={evolution} onSelect={selectKey} />
+                                    <EpicGraphList nodes={scene.nodes} layout={scene.layout} waves={byWave} critical={critical} evolution={scene.evolution} cycles={scene.cycles} onSelect={selectKey} />
                                 ) : (
                                     <EpicGraphCanvas epicId={epic.id} items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} waves={byWave ? waves.waves : null} initialKey={initialKey} onReady={() => (camera.onCanvasReady(), onReady?.(size))} onSelect={selectKey} onConnect={connect} canConnect={(source, target) => source !== target} />
                                 )}

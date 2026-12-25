@@ -136,7 +136,7 @@ export async function readRotation(session: Session): Promise<RotationSnapshot> 
     } catch (error) {
         const kind = error instanceof MultiaccountRpcFailure ? error.detail.kind : "failed"
         if (kind !== "unavailable") log.warn({ action: "rotation.state", kind }, "[opencode-accounts] Falha ao ler a rotação do opencode-multiaccount")
-        return { available: false, states: [] }
+        return { available: false, states: [], ...(kind === "unavailable" ? {} : { failed: true as const }) }
     }
 }
 

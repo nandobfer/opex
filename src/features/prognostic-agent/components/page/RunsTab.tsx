@@ -14,7 +14,9 @@ import { useEpicGallery } from "@/features/epics/hooks/useEpicGraph"
 import { useUrlFilters } from "@/hooks/useUrlFilters"
 import { DEFAULT_RUN_FILTERS, ENGINE_OPTIONS, hasRunFilters, RUN_FILTER_SCHEMA, RUN_STATUS_OPTIONS, toRunListParams, type RunFilters } from "../../filters"
 import { useRunPages } from "../../hooks/usePrognostic"
+import { CyclesCard } from "../cycles/CyclesCard"
 import { HealthCard } from "../HealthList"
+import { MonitorCard } from "../monitor/MonitorCard"
 import { RunList } from "./RunList"
 
 /** Aba Análises: todas as análises, com os filtros na URL. Com um épico escolhido, mostra a situação das entregas dele. */
@@ -24,6 +26,7 @@ export function RunsTab({ onNew }: { onNew: (epicId: string) => void }) {
     const query = useRunPages(params)
     const gallery = useEpicGallery()
     const epics = useMemo(() => (gallery.data?.items ?? []).map(({ id, code, title }) => ({ value: id, label: `${code} · ${title}` })), [gallery.data])
+    const archived = gallery.data?.items.find(({ id }) => id === filters.epico)?.status === "archived"
     const pages = query.data?.pages ?? []
     const items = pages.flatMap((page) => page.items)
     const total = pages[0]?.total ?? 0
@@ -55,8 +58,10 @@ export function RunsTab({ onNew }: { onNew: (epicId: string) => void }) {
             </ListFilters>
             <AnimatePresence initial={false} mode="wait">
                 {filters.epico && (
-                    <motion.div key={filters.epico} variants={fadeUp} initial="hidden" animate="visible" exit="exit">
+                    <motion.div key={filters.epico} variants={fadeUp} initial="hidden" animate="visible" exit="exit" className="space-y-4">
+                        <MonitorCard epicId={filters.epico} archived={archived} />
                         <HealthCard epicId={filters.epico} />
+                        <CyclesCard epicId={filters.epico} />
                     </motion.div>
                 )}
             </AnimatePresence>
