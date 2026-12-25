@@ -6,13 +6,14 @@ const mocks = vi.hoisted(() => ({ bulkWrite: vi.fn() }))
 
 vi.mock("@/lib/db", () => ({ dbConnect: vi.fn() }))
 vi.mock("@/lib/db/models/Prognostic", async () => (await import("../../helpers/prognostic")).prognosticModels())
+vi.mock("@/lib/db/models/PrognosticMonitor", async () => (await import("../../helpers/prognostic")).monitorModels())
 vi.mock("@/lib/db/models/AgentMetrics", () => ({ AgentRun: { bulkWrite: mocks.bulkWrite }, AgentMetricTracking: {} }))
 vi.mock("@/features/agent-metrics/server/links", () => ({ createLinkResolver: () => async () => ({ clientId: null, projectId: null, taskId: null, taskCode: null, taskTitle: "Épico" }) }))
 
 import type { MetricsContext } from "@/features/agent-metrics/server/context"
 import { syncAgentRuns } from "@/features/agent-metrics/server/sync"
 import { prognosticMetrics } from "@/features/prognostic-agent/server/metrics"
-import { check, DAY, EPIC, finding, objectId, prognosticDb, report, resetPrognostic } from "../../helpers/prognostic"
+import { check, DAY, EPIC, finding, monitorDb, objectId, prognosticDb, report, resetPrognostic } from "../../helpers/prognostic"
 
 const checks = (ready: number, total: number) => [check({ taskId: null, code: null, ready: false }), ...Array.from({ length: total }, (_, index) => check({ taskId: objectId(index), ready: index < ready }))]
 const add = (change: Record<string, unknown>) =>
@@ -33,7 +34,7 @@ it("a página soma as entregas com base e separa cada fim sem resultado pela eta
     const part = await prognosticMetrics({ range, mode: "day", bucket: { mode: "day", from: range.from, to: range.to } } as unknown as MetricsContext)
     const evidence = part.kpis.find(({ id }) => id === "evidence")
     expect(evidence).toMatchObject({ hint: "12 de 21 entregas conferidas na coleta" })
-    expect(evidence?.value).toBeCloseTo(12 / 21)
+    expect(evidence?.value).toBeCloseTo((12 / 21) * 100)
     expect(part.kpis.filter(({ id }) => ["failed", "interrupted"].includes(id)).map(({ value }) => value)).toEqual([2, 1])
     expect(part.bars.find(({ id }) => id === "terminalStage")?.items.map(({ key, value }) => [key, value])).toEqual([
         ["failed:collecting", 1],
@@ -52,4 +53,24 @@ it("o painel comum recebe a etapa e o numerador e denominador das entregas", asy
         { status: "failed", stage: "validating", deliveriesChecked: 1, deliveriesReady: 1 },
         { status: "interrupted", stage: "analyzing", deliveriesChecked: 0, deliveriesReady: 0 },
     ])
+})
+
+it("o acompanhamento mostra o que poupou, por que esperou e o resultado das correções", async () => {
+    const day = (id: string, change: Record<string, unknown>) => monitorDb.days.create({ _id: id, checks: 0, started: 0, failures: 0, waits: {}, ...change })
+    await day("2026-12-20", { checks: 4, started: 1, failures: 1, waits: { evidence: 2, budget: 1 } })
+    await day("2026-12-21", { checks: 1, waits: { evidence: 1 } })
+    await day("2026-11-01", { checks: 9, waits: { quota: 9 } })
+    prognosticDb.runs.docs.length = 0
+    const finishedAt = new Date("2026-12-21T12:00:00.000Z")
+    const run = { startedAt: new Date(finishedAt.getTime() - 120_000), finishedAt }
+    await add({ ...run, cost: { effectiveUsd: 0.4 }, comparisons: [{ result: "resolved" }, { result: "regression" }] })
+    await add({ ...run, comparisons: [{ result: "inconclusive" }] })
+
+    const range = { from: new Date("2026-12-20T03:00:00.000Z"), to: new Date("2026-12-22T02:59:59.000Z") }
+    const part = await prognosticMetrics({ range, mode: "day", bucket: { mode: "day", from: range.from.getTime(), to: range.to.getTime() } } as unknown as MetricsContext)
+    const values = Object.fromEntries(part.kpis.map(({ id, value }) => [id, value]))
+    // Custo desconhecido fica fora da média, nunca como zero.
+    expect(values).toMatchObject({ monitorChecks: 5, monitorSaved: 4, monitorFailures: 1, cycleCost: 0.4, cycleDuration: 2, resolved: 1, regressions: 1 })
+    expect(part.bars.find(({ id }) => id === "waits")?.items.map(({ key, value }) => [key, value])).toEqual([["evidence", 3], ["budget", 1]])
+    expect(part.bars.find(({ id }) => id === "comparisons")?.items.map(({ key }) => key)).toEqual(["regression", "resolved", "inconclusive"])
 })

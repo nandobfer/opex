@@ -1,12 +1,13 @@
-import { eachBucketLabel, valueSeries } from "@/features/agent-metrics/logic/common"
+import { eachBucketLabel, pct, valueSeries } from "@/features/agent-metrics/logic/common"
 import { kpi, type MetricsContext } from "@/features/agent-metrics/server/context"
 import type { AgentMetricsPart } from "@/features/agent-metrics/types"
 import { dbConnect } from "@/lib/db"
 import { PrognosticProposal, PrognosticRun, type IPrognosticProposal, type IPrognosticRun } from "@/lib/db/models/Prognostic"
 import { CATEGORY_LABELS, FINDING_CATEGORIES, RUN_STAGES, RUN_STATUS_LABELS, STAGE_LABELS, type FindingCategory, type RunStatus } from "../constants"
 import { sourceOf } from "../logic/proposals"
+import { monitorMetrics } from "../monitor/server/metrics"
 
-type Row = Pick<IPrognosticRun, "status" | "stage" | "checks" | "report" | "proposals" | "finishedAt">
+type Row = Pick<IPrognosticRun, "status" | "stage" | "checks" | "report" | "proposals" | "startedAt" | "finishedAt" | "cost" | "comparisons">
 
 /** Fins sem resultado, separados: cada um pede uma ação diferente. */
 const UNFINISHED = ["failed", "interrupted", "cancelled"] as const satisfies readonly RunStatus[]
@@ -27,8 +28,8 @@ async function loadDecisions({ from, to }: MetricsContext["range"]): Promise<{ a
 /** Visão geral do Agente Prognóstico: análises encerradas no período. */
 export async function prognosticMetrics(ctx: MetricsContext): Promise<AgentMetricsPart> {
     await dbConnect()
-    const rows = await PrognosticRun.find({ finishedAt: { $gte: ctx.range.from, $lte: ctx.range.to } }).select({ status: 1, stage: 1, "checks.taskId": 1, "checks.ready": 1, "report.findings.category": 1, "proposals.fingerprint": 1, finishedAt: 1 }).lean<Row[]>()
-    const decisions = await loadDecisions(ctx.range)
+    const rows = await PrognosticRun.find({ finishedAt: { $gte: ctx.range.from, $lte: ctx.range.to } }).select({ status: 1, stage: 1, "checks.taskId": 1, "checks.ready": 1, "report.findings.category": 1, "proposals.fingerprint": 1, startedAt: 1, finishedAt: 1, "cost.effectiveUsd": 1, "comparisons.result": 1 }).lean<Row[]>()
+    const [decisions, monitor] = await Promise.all([loadDecisions(ctx.range), monitorMetrics(ctx.range, rows)])
     const accepted = decisions.filter((decision) => decision.accepted).length
     const count = (...statuses: RunStatus[]) => rows.filter(({ status }) => statuses.includes(status)).length
     const completed = rows.filter(({ status }) => status === "completed").map(({ report, proposals, finishedAt }) => ({ at: new Date(finishedAt!).getTime(), findings: report?.findings ?? [], proposals: proposals?.length ?? 0 }))
@@ -38,19 +39,21 @@ export async function prognosticMetrics(ctx: MetricsContext): Promise<AgentMetri
     const checked = rows.flatMap(({ checks }) => (checks ?? []).filter(({ taskId }) => taskId !== null))
     const ready = checked.filter((check) => check.ready).length
     return {
-        baseCount: rows.length,
+        // Só conferências automáticas também contam: sem elas, um épico em espera pareceria parado.
+        baseCount: rows.length || monitor.checks,
         baseLabel: `${rows.length} ${rows.length === 1 ? "análise" : "análises"}`,
-        emptyReason: "Nenhuma análise encerrada no período.",
+        emptyReason: "Nenhuma análise encerrada nem conferência automática no período.",
         kpis: [
             kpi("analyses", "Análises", rows.length, "count", "Encerradas no período, com qualquer resultado"),
             kpi("completed", "Concluídas", completed.length, "count", "Chegaram a um relatório validado"),
             kpi("noEvidence", "Sem evidência suficiente", count("no_evidence"), "count", "Pararam antes de usar IA por falta de dados"),
-            kpi("evidence", "Entregas com evidência suficiente", checked.length ? ready / checked.length : null, "percent", `${ready} de ${checked.length} entregas conferidas na coleta`),
+            kpi("evidence", "Entregas com evidência suficiente", pct(ready, checked.length), "percent", `${ready} de ${checked.length} entregas conferidas na coleta`),
             kpi("failed", "Falhas", count("failed"), "count", "Motor, limite, isolamento ou relatório inválido"),
             kpi("interrupted", "Interrompidas", count("interrupted"), "count", "O servidor parou durante a análise"),
             kpi("findings", "Achados", findings.length, "count", "Achados validados das análises concluídas"),
             kpi("proposals", "Propostas", proposals, "count", "Propostas validadas das análises concluídas"),
-            kpi("approval", "Propostas aprovadas", decisions.length ? accepted / decisions.length : null, "percent", `${accepted} de ${decisions.length} propostas decididas no período`),
+            kpi("approval", "Propostas aprovadas", pct(accepted, decisions.length), "percent", `${accepted} de ${decisions.length} propostas decididas no período`),
+            ...monitor.kpis,
         ],
         lines: [
             {
@@ -93,9 +96,10 @@ export async function prognosticMetrics(ctx: MetricsContext): Promise<AgentMetri
                 items: FINDING_CATEGORIES.flatMap((category) => {
                     const own = decisions.filter(({ categories }) => categories.includes(category))
                     const approved = own.filter((decision) => decision.accepted).length
-                    return own.length ? [{ key: category, label: `${CATEGORY_LABELS[category]} (${approved} de ${own.length})`, value: approved / own.length }] : []
+                    return own.length ? [{ key: category, label: `${CATEGORY_LABELS[category]} (${approved} de ${own.length})`, value: pct(approved, own.length)! }] : []
                 }),
             },
+            ...monitor.bars,
         ],
         notices: [],
     }
