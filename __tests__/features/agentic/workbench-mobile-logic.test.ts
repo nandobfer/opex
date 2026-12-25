@@ -3,7 +3,7 @@ import { dockLayout, DELETING_REASON, PENDING_REASON, requestsLabel, workbenchAc
 import { workbenchActions } from '@/features/agentic/logic'
 import { workbenchNotices } from '@/features/agentic/workbench-notices'
 import { keyboardInset } from '@/features/agentic/hooks/useKeyboardInset'
-import { revealScrollLeft, scrollEdges } from '@/features/agentic/components/workbench/WorkbenchTabs'
+import { revealScrollLeft, scrollEdges } from '@/hooks/useTabStripScroll'
 import type { WorkbenchDto } from '@/features/agentic/types'
 
 const input = (patch: Partial<ActionItemsInput>): ActionItemsInput => ({ actions: [], failed: false, pending: false, prOpen: false, deleting: false, implementBlockReason: null, ...patch })

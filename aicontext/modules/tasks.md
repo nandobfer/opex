@@ -344,6 +344,14 @@ página e não só a coluna de conteúdo), o **Resumo (IA)** aparece em um **car
 continua na lateral).
 - **Observabilidade** (OPE-276): aba só da página do dono, passada por `extraTabs`; o portal usa as mesmas abas sem ela. Tarefa
   aberta pelo painel mostra "Voltar à observabilidade" ao lado de "Tarefas". Ver `modules/observability.md`.
+- **Largura no celular** (OPE-284): a grade da página (conteúdo + lateral) é `TASK_DETAIL_GRID` (`detail/task-detail-layout.ts`), a
+  mesma no skeleton e no portal, com colunas `minmax(0, 1fr)`; a lateral leva `min-w-0`. Nunca deixe a coluna do celular implícita
+  (`auto`): um texto de uma linha da lateral alargava a página e o `overflow-x-hidden` do `AppShell` cortava o painel das abas.
+  Texto livre (título, resumo, citação, histórico, nomes na Observabilidade) quebra linha; a descrição das horas só
+  fica em uma linha no desktop com mouse (`lg:pointer-fine:`), porque um celular deitado pode passar de `lg`; tabela e código largos rolam no próprio bloco.
+- Quando as abas não cabem, a faixa (`TaskDetailTabStrip`, também do portal) rola **só dentro dela**: a aba ativa é trazida à vista
+  ao ser escolhida, ao ser tocada de novo e ao mudar a largura (girar o celular), sem rolar a página, e abaixo de `lg` um esmaecido na borda avisa que há
+  mais abas. A lógica é a de `useTabStripScroll` (`src/hooks`), a mesma das abas da mesa.
 - Abas em uma linha rolável horizontalmente **sem barra de scroll vertical** (`TaskDetailTabs`),
 animadas com `AnimatePresence`: **Descrição** (só a descrição em Markdown, **sem título próprio**),
   **Especificação técnica** (aba própria: a especificação atual em Markdown e, **abaixo**, o painel do

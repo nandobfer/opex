@@ -34,7 +34,7 @@ function Row({ icon: Icon, label, children }: { icon: typeof Github; label: stri
  */
 export function ClienteTaskSidebar({ task, repoIndex, onUpdate, updating = false }: { task: ClienteTaskDetailDto; repoIndex?: ReadonlyMap<string, GithubRepoLabelData>; onUpdate?: (priority: TaskPriority) => void; updating?: boolean }) {
     return (
-        <motion.aside variants={fadeUp} initial="hidden" animate="visible" transition={{ delay: 0.05 }}>
+        <motion.aside className="min-w-0" variants={fadeUp} initial="hidden" animate="visible" transition={{ delay: 0.05 }}>
             <div className="space-y-4">
                 <Card>
                     <CardContent className="divide-y pt-4">

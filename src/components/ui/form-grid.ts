@@ -7,7 +7,7 @@
 const LAST_ODD_FULL_ROW = "sm:[&>*:last-child:nth-child(odd)]:col-span-2"
 
 /** Espaçamento padrão dos formulários (cards e diálogos). */
-export const FORM_GRID = `grid gap-4 sm:grid-cols-2 ${LAST_ODD_FULL_ROW}`
+export const FORM_GRID = `grid grid-cols-1 gap-4 sm:grid-cols-2 ${LAST_ODD_FULL_ROW}`
 
 /** Espaçamento compacto (listas dinâmicas de campos, ex.: variáveis, parâmetros). */
 export const FORM_GRID_COMPACT = `grid gap-3 sm:grid-cols-2 ${LAST_ODD_FULL_ROW}`

@@ -365,4 +365,13 @@ describe('aba da tarefa', () => {
     expect((await screen.findByRole('link', { name: 'Opex' })).getAttribute('href')).toBe('/observabilidade/opex?tarefas=t1')
     expect(screen.getByRole('link', { name: 'API de tarefas' }).getAttribute('href')).toBe('/observabilidade/opex?detalhe=api.tasks')
   })
+
+  it('nome longo de projeto e de operação quebra linha em vez de ser cortado (OPE-284)', async () => {
+    const project = 'Projeto com um nome bem longo para caber em 320 px'
+    const operation = 'Operação com um rótulo bem longo para caber em 320 px'
+    answers.task = { projects: [{ id: 'opex', name: project, archived: false, state: 'ok', releases: [], confirmed: [association({ state: 'confirmed', label: operation })], hypotheses: [] }] }
+    show(<TaskObservabilityTab taskId="t1" />, '/tarefas/ope-1')
+    await screen.findByRole('link', { name: project })
+    for (const name of [project, operation]) expect([...screen.getByRole('link', { name }).classList]).toEqual(expect.arrayContaining(['block', 'whitespace-normal', 'break-words']))
+  })
 })

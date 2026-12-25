@@ -22,6 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { apiErrorCode, apiErrorMessage } from "@/lib/api"
+import { cn } from "@/lib/utils"
 import { TASKS_PATH } from "../../constants"
 import { useTaskBoard } from "../../hooks/useTaskBoard"
 import { useDeleteTask, useTaskDetail, useTaskList, useTaskOptions, useTasksRealtime, useUpdateTask } from "../../hooks/useTasks"
@@ -47,6 +48,7 @@ import { TaskDetailSidebar } from "./TaskDetailSidebar"
 import { TaskEditForm } from "./TaskEditForm"
 import { TaskSummaryCard } from "./TaskSummaryCard"
 import { TaskDetailTabs, type TaskDetailTabId } from "./TaskDetailTabs"
+import { TASK_DETAIL_GRID } from "./task-detail-layout"
 import { TaskLineCommentsProvider } from "./line-comments/LineCommentsContext"
 
 /** Página da tarefa (`/tarefas/[código]`; a rota resolve o código e entrega o id). */
@@ -99,7 +101,7 @@ export function TaskDetailPage({ id }: { id: string }) {
             <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={view} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2 }}>
                     {view === "loading" && (
-                        <div className="grid gap-4 lg:grid-cols-[1fr_320px]" aria-label="Carregando tarefa">
+                        <div className={TASK_DETAIL_GRID} aria-label="Carregando tarefa">
                             <div className="space-y-3">
                                 <Skeleton className="h-8 w-2/3" />
                                 <Skeleton className="h-64 w-full" />
@@ -126,7 +128,7 @@ export function TaskDetailPage({ id }: { id: string }) {
                                         {task.archived && <ArchivedBadge />}
                                         {task.issue?.notice && <IssueNoticeBadge notice={task.issue.notice} />}
                                     </div>
-                                    <h1 className="text-xl font-semibold leading-tight md:text-2xl">{task.title}</h1>
+                                    <h1 className="break-words text-xl font-semibold leading-tight md:text-2xl">{task.title}</h1>
                                 </div>
                                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                                     <TimerIndicator />
@@ -155,7 +157,7 @@ export function TaskDetailPage({ id }: { id: string }) {
                                 {(task.tags?.length ?? 0) > 0 && <TaskTagsBadge tags={task.tags ?? []} max={6} />}
                             </header>
 
-                            <div className="grid items-start gap-4 lg:grid-cols-[1fr_320px]">
+                            <div className={cn(TASK_DETAIL_GRID, "items-start")}>
                                 <div className="min-w-0 space-y-4">
                                     {isEpic && <EpicPanel epicId={task.id} columns={board.columns} tasks={taskList.data?.tasks ?? []} />}
                                     <Card className="min-w-0">

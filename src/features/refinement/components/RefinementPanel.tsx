@@ -77,7 +77,7 @@ export function RefinementPanel({ taskId, taskCode, autoStart = false, onAutoSta
                     <h3 className="flex items-center gap-2 text-sm font-semibold">
                         <Wand2 className="h-4 w-4 text-primary" aria-hidden /> Refinamento com IA
                     </h3>
-                    <p className="text-xs text-muted-foreground">{description}</p>
+                    <p className="break-words text-xs text-muted-foreground">{description}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                     <AnimatePresence mode="wait" initial={false}>
