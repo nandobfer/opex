@@ -20,8 +20,10 @@ const model = vi.hoisted(() => ({
     price: 0.000001 as number | null,
     /** Espaço na cota, na ordem em que é conferido; depois da lista vale `ok`. */
     rooms: [] as ("ok" | "balance-on" | "no-room" | "unknown" | Error)[],
-    asked: [] as { model: string; inputTokens: number; outputTokens: number; recentUsd: number; apiKeyId: string | null }[],
-    prepared: [] as { apiKeyId?: string | null }[],
+    /** Segredo cadastrado agora na chave `k1`. */
+    secret: "conta-a",
+    asked: [] as { model: string; inputTokens: number; outputTokens: number; recentUsd: number; apiKeyId: string | null; credential: string | null }[],
+    prepared: [] as { apiKeyId?: string | null; credential?: string | null }[],
     calls: [] as string[],
     dispose: vi.fn(async () => undefined),
     runTool: vi.fn(async (..._args: unknown[]) => ({ text: "F1 taxa", isError: false })),
@@ -68,7 +70,10 @@ vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/
         model.asked.push(request)
         const state = model.rooms.shift() ?? "ok"
         if (state instanceof Error) throw state
-        return state === "ok" ? { state, apiKeyId: "k1" } : { state, keyName: "Principal" }
+        // Como na lib: o segredo de agora precisa ser o da conferência anterior.
+        const credential = `impressao-${model.secret}`
+        if (request.credential && request.credential !== credential) return { state: "changed", keyName: "Principal" }
+        return state === "ok" ? { state, apiKeyId: "k1", credential } : { state, keyName: "Principal" }
     },
 }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/models/AiConsumption", () => ({ AiConsumption: {} }))
@@ -109,7 +114,7 @@ const reading: Step = { call: { name: "read_observability", args: { query: "comp
 
 beforeEach(() => {
     vi.clearAllMocks()
-    Object.assign(model, { steps: [], requests: [], results: [], consumption: [], current: null, price: 0.000001, rooms: [], asked: [], prepared: [], calls: [] })
+    Object.assign(model, { steps: [], requests: [], results: [], consumption: [], current: null, price: 0.000001, rooms: [], secret: "conta-a", asked: [], prepared: [], calls: [] })
 })
 
 describe("conversa", () => {
@@ -205,11 +210,23 @@ describe("limites antes de cada passo", () => {
         await (await open({}, "opencode-go", "high")).engine.ask("a")
         expect(model.calls).toEqual(["cota", "registro", "envio", "consumo", "cota", "registro", "envio", "consumo"])
         expect(model.asked).toMatchObject([
-            { model: "gemini-pro", outputTokens: MAX_REASONING_OUTPUT_TOKENS, recentUsd: 0, apiKeyId: null },
-            { outputTokens: MAX_REASONING_OUTPUT_TOKENS, recentUsd: 0.5, apiKeyId: "k1" },
+            { model: "gemini-pro", outputTokens: MAX_REASONING_OUTPUT_TOKENS, recentUsd: 0, apiKeyId: null, credential: null },
+            { outputTokens: MAX_REASONING_OUTPUT_TOKENS, recentUsd: 0.5, apiKeyId: "k1", credential: "impressao-conta-a" },
         ])
         expect(model.asked[1]!.inputTokens).toBeGreaterThan(model.asked[0]!.inputTokens)
-        expect(model.prepared).toMatchObject([{ apiKeyId: "k1" }])
+        expect(model.prepared).toMatchObject([{ apiKeyId: "k1", credential: "impressao-conta-a" }])
+    })
+
+    it("OpenCode Go: segredo trocado no mesmo cadastro entre dois passos impede a segunda chamada", async () => {
+        model.runTool.mockImplementationOnce(async () => {
+            model.secret = "conta-b"
+            return { text: "F1 taxa", isError: false }
+        })
+        queue(reading, { text: "não chega" })
+        await expect((await open({}, "opencode-go")).engine.ask("a")).rejects.toMatchObject({ kind: "limit", message: expect.stringContaining("foi trocado durante a análise") })
+        expect(model.calls).toEqual(["cota", "registro", "envio", "consumo", "cota"])
+        expect(model.requests).toHaveLength(1)
+        expect(model.prepared).toHaveLength(1)
     })
 
     it("Command Code: sem como garantir, nada é enviado", async () => {

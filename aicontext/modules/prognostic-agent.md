@@ -166,7 +166,9 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 - **Cobrança além da cota** (`server/extra-usage.ts`): nas assinaturas, nada é enviado sem garantia de que a chamada cabe na cota.
   - **OpenCode Go**: antes de cada passo o Opex lê a conta da chave na hora, sem cópia em memória. Só envia com "Use balance"
     desligado e o pior caso do passo, somado ao que a análise já gastou, dentro do que resta nas três janelas. Assim o passo cabe na
-    cota mesmo que a opção seja ligada logo depois. A chave conferida é a única usada até o fim da análise, sem rodízio. Opção
+    cota mesmo que a opção seja ligada logo depois. A chave conferida é a única usada até o fim da análise, sem rodízio. A
+    conferência e o envio usam o mesmo segredo: se ele for trocado no mesmo cadastro durante a análise, ela para antes da próxima
+    chamada, porque a nova conta não é a que seria cobrada. Opção
     ligada, sem espaço ou sem resposta: bloqueia. O disparo confere só a opção.
   - **Command Code**: recusado. A API da conta não informa a recarga automática de créditos nem quanto a chamada desconta da cota.
   - **No host** o Opex não vê a conta usada, então os dois são recusados lá.

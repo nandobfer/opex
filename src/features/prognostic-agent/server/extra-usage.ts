@@ -47,12 +47,12 @@ export async function extraUsageBlock(engine: PrognosticEngine, provider: string
 /**
  * Confere a próxima chamada do motor Opex. No OpenCode Go a conta da própria chave é lida na hora, sem cópia, e o pior caso
  * precisa caber no que resta da cota: mesmo que "Use balance" seja ligado logo depois, a chamada não chega a gastar saldo.
- * Devolve a chave conferida, que é a única que pode fazer a chamada.
+ * Devolve a chave e a credencial conferidas, as únicas que podem fazer a chamada: segredo trocado no mesmo cadastro é outra conta.
  */
-export async function reserveStep(provider: string, request: GoStepRequest): Promise<{ reason: string } | { reason: null; apiKeyId: string | null }> {
+export async function reserveStep(provider: string, request: GoStepRequest): Promise<{ reason: string } | { reason: null; apiKeyId: string | null; credential: string | null }> {
     const never = neverSafe("opex", provider)
     if (never) return { reason: never }
-    if (provider !== GO) return { reason: null, apiKeyId: null }
+    if (provider !== GO) return { reason: null, apiKeyId: null, credential: null }
     let room: GoStepRoom
     try {
         room = await (await import("@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/server/go-step-room")).checkOpencodeGoStep(request)
@@ -61,8 +61,9 @@ export async function reserveStep(provider: string, request: GoStepRequest): Pro
         log.warn({ ...errorForLog(error), provider }, "[prognostic] falha ao conferir o espaço na cota")
         return { reason: UNCONFIRMED }
     }
-    if (room.state === "ok") return { reason: null, apiKeyId: room.apiKeyId }
+    if (room.state === "ok") return { reason: null, apiKeyId: room.apiKeyId, credential: room.credential }
     if (room.state === "balance-on") return { reason: balanceOn(room.keyName ?? "chave em uso") }
+    if (room.state === "changed") return { reason: `O segredo da chave ${room.keyName ?? "em uso"} do OpenCode Go foi trocado durante a análise, então ela parou antes da próxima chamada. Inicie uma nova análise para usar a chave atual.` }
     if (room.state === "no-room") return { reason: "O próximo passo poderia passar do que resta da cota do OpenCode Go. Espere a renovação ou escolha outro modelo." }
     return { reason: UNCONFIRMED }
 }

@@ -37,9 +37,11 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
     if (!provider || !isAiProviderId(provider)) throw new StopError("engine", "Escolha o provedor e o modelo do agente.")
     const { maxCostUsd, maxSteps } = settings.limits
     const pricer = await loadPricer(provider, model, signal)
-    /** Preparado no primeiro passo, com a chave conferida; ela vale até o fim da análise. */
+    /** Preparado no primeiro passo, com a chave e o segredo conferidos; os dois valem até o fim da análise. */
     let prepared: Awaited<ReturnType<typeof prepareModel>> | null = null
     let apiKeyId: string | null = null
+    /** Impressão do segredo conferido: só em memória, nunca em log nem no banco. */
+    let credential: string | null = null
     const instructions = input.instructions((tool) => tool)
     const definitions = toolDefinitions(context)
     const tools: ToolSet = Object.fromEntries(
@@ -71,11 +73,12 @@ export async function openOpexEngine(input: EngineInput): Promise<EngineSession>
         const worst = maxCostUsd === null ? null : worstStepUsd(pricer, inputTokens, variant)
         const reason = blocked ?? limitReached(spent, settings.limits) ?? costBlock(maxCostUsd, spentUsd, worst)
         if (reason) throw new StopError("limit", reason)
-        const reserved = await reserveStep(provider, { model, inputTokens, outputTokens: maxOutput(variant), recentUsd, apiKeyId, signal })
+        const reserved = await reserveStep(provider, { model, inputTokens, outputTokens: maxOutput(variant), recentUsd, apiKeyId, credential, signal })
         signal.throwIfAborted()
         if (reserved.reason !== null) throw new StopError("limit", reserved.reason)
         apiKeyId = reserved.apiKeyId
-        return (prepared ??= await prepareModel({ provider, model, variant, title: PROGNOSTIC_AGENT_NAME, session: `opex-prognostic-${runId}`, signal, apiKeyId }))
+        credential = reserved.credential
+        return (prepared ??= await prepareModel({ provider, model, variant, title: PROGNOSTIC_AGENT_NAME, session: `opex-prognostic-${runId}`, signal, apiKeyId, credential }))
     }
 
     const runStep = async (): Promise<{ text: string; more: boolean }> => {
