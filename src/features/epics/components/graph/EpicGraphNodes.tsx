@@ -12,6 +12,7 @@ import type { CardNode, CollapsedNode } from "./flow-items"
 import { TONE_CLASSES } from "./tones"
 import { FarContent, MenuButton, NodeShell, only, StateLabel } from "./NodeShell"
 import { AnalysisNodeView } from "./AnalysisNode"
+import { CycleNodeView } from "./CycleNode"
 import { DeliveryNodeView } from "./DeliveryNode"
 import { ProposalNodeView } from "./ProposalNode"
 import { RootNodeView } from "./RootNode"
@@ -84,4 +85,5 @@ export const EPIC_NODE_TYPES = {
     collapsed: memo(CollapsedNodeView),
     analysis: memo(AnalysisNodeView),
     proposal: memo(ProposalNodeView),
+    cycle: memo(CycleNodeView),
 } as NodeTypes

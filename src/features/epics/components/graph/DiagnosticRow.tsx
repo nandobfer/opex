@@ -1,13 +1,15 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { Loader2, SquareDashed, type LucideIcon } from "lucide-react"
+import { Loader2, RefreshCcw, SquareDashed, type LucideIcon } from "lucide-react"
 import { isActiveStatus, PROPOSAL_STATUS_LABELS, PROPOSAL_TYPE_LABELS, RUN_STATUS_LABELS } from "@/features/prognostic-agent/constants"
 import { formatWindow } from "@/features/prognostic-agent/format"
 import { cn } from "@/lib/utils"
+import type { CycleGroup } from "../../graph/cycles"
 import type { DiagnosticNode } from "../../graph/evolution"
 import type { DeliveryTone } from "../../graph/types"
 import { analysisOutcome, analysisScope } from "./AnalysisNode"
+import { cycleResults, cycleSize } from "./CycleNode"
 import { pickStateOf, useGraphUi, useInteraction, type PickState } from "./graph-store"
 import { analysisVisual } from "./health-tones"
 import { PickMark, ToneLabel } from "./NodeShell"
@@ -42,6 +44,16 @@ function Row({ id, label, detail, title, status, className, onSelect, children }
                 {children && <p className="text-xs text-muted-foreground">{children}</p>}
             </div>
         </div>
+    )
+}
+
+/** Ciclo encerrado na lista do celular: tocar mostra a análise e as tarefas dele. */
+export function CycleRow({ group }: { group: CycleGroup }) {
+    const { expandCycle } = useGraphUi()
+    return (
+        <Row id={group.key} label={`Ciclo ${group.cycle.number}`} detail={cycleSize(group)} title={cycleResults(group.cycle)} status={{ icon: RefreshCcw, tone: "done", label: "Encerrado", spin: false }} className="border-dashed" onSelect={expandCycle}>
+            Toque para mostrar a análise e as tarefas.
+        </Row>
     )
 }
 

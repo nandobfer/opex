@@ -440,7 +440,7 @@ export interface CycleDto {
     startedAt: string
     window: { from: string; to: string }
     findings: number
-    tasks: { id: string; code: string; title: string; delivered: boolean }[]
+    tasks: { id: string; code: string; title: string; delivered: boolean; /** Cancelada: não será entregue. */ cancelled: boolean }[]
     openProposals: number
     /** Análise que encerrou o ciclo; `null` = ciclo atual. */
     nextRunId: string | null
@@ -450,7 +450,7 @@ export interface CycleDto {
     /** Encerrado e sem nada pendente: pode aparecer recolhido no grafo. */
     settled: boolean
     durationMs: number | null
-    costUsd: number | null
+    cost: RunCostDto
 }
 
 export interface EngineCheckDto {

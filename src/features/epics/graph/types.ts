@@ -3,7 +3,7 @@ import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import type { DependencyReason, RelationSyncState } from "../constants"
 import type { DeliveryPrRef } from "../delivery-proof"
 import type { HoldReason } from "../execution/constants"
-import type { PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, Severity } from "@/features/prognostic-agent/constants"
+import type { ComparisonResult, PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, Severity } from "@/features/prognostic-agent/constants"
 import type { EpicDivergenceDto, EpicSummaryDto, TaskRefDto } from "../types"
 
 /**
@@ -167,11 +167,24 @@ export interface GraphOriginDto {
     operationKey: string | null
 }
 
+/** Análise concluída que abriu um ciclo. As tarefas aprovadas dele vêm das origens. */
+export interface GraphCycleDto {
+    /** `cycle:<id da análise>` */
+    key: string
+    number: number
+    analysisKey: string
+    /** Uma análise posterior já o reavaliou. */
+    superseded: boolean
+    /** Resultado das correções dele, por tipo. */
+    results: Partial<Record<ComparisonResult, number>>
+}
+
 export interface GraphEvolutionDto {
     /** Da mais antiga para a mais nova. */
     analyses: GraphAnalysisDto[]
     proposals: GraphProposalDto[]
     origins: GraphOriginDto[]
+    cycles: GraphCycleDto[]
 }
 
 export interface EpicGraphDto {

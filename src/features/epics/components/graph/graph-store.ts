@@ -100,6 +100,8 @@ export interface GraphUi {
     /** Coordenadas da janela. */
     openMenu: (key: string, point: { x: number; y: number }) => void
     expandDone: () => void
+    /** Abre um ciclo de evolução recolhido. */
+    expandCycle: (key: string) => void
     /** Só na edição: tira a dependência do rascunho. */
     removeEdge: (edgeId: string) => void
 }
