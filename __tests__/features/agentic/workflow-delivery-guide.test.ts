@@ -74,13 +74,14 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
 }))
 // Refinamento na mesa (OPE-137): a tarefa não tem refinamento (abre direto no planejamento).
 vi.mock('@/features/refinement/server/service', () => ({ refinementSnapshot: vi.fn(async () => null), releaseRefinementSession: vi.fn(async () => undefined) }))
+vi.unmock('@/features/agentic/server/build-job-cleanup')
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
   const workbench = memoryModel()
   // O schema real aplica `startedAt` por padrão; o dublê em memória precisa do mesmo default.
   const baseCreate = workbench.create
   workbench.create = (doc: Record<string, unknown>) => baseCreate({ startedAt: new Date(), ...doc })
-  return { AgenticWorkbench: workbench, AgenticCentral: memoryModel(), AgenticEvent: memoryModel(), AgenticBuild: memoryModel() }
+  return { AgenticWorkbench: workbench, AgenticCentral: memoryModel(), AgenticBuildJob: memoryModel(), AgenticEvent: memoryModel(), AgenticBuild: memoryModel() }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({
   loadCentral: mocks.loadCentral,
@@ -118,7 +119,7 @@ vi.mock('@/features/ai/server/agent-memory-context', async () => (await import('
 vi.mock('@/features/ai/server/self-memory/settings', async () => (await import('../../helpers/memory-context')).selfMemorySettingsModule())
 vi.mock('@/features/ai/server/self-memory/mcp', async () => (await import('../../helpers/memory-context')).selfMemoryMcpModule())
 
-import { AgenticWorkbench } from '@/lib/db/models/Agentic'
+import { AgenticBuildJob, AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 import { BUILD_JOB_GRACE_MS, processPendingBuildJobs } from '@/features/agentic/server/build-job-cleanup'
 import { releasePreviewBuild } from '@/features/agentic/server/preview-build'
@@ -132,6 +133,9 @@ import type { IAgenticWorkbench } from '@/lib/db/models/Agentic'
 type Docs = { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
 const benches = AgenticWorkbench as unknown as Docs
 const guides = DeliveryGuide as unknown as Docs
+const jobs = AgenticBuildJob as unknown as Docs
+/** Jobs de build ainda por limpar no host. */
+const pendingJobs = () => jobs.docs.map((job) => job._id)
 
 const workbench = async (overrides: Record<string, unknown> = {}) =>
   String(
@@ -184,6 +188,7 @@ beforeEach(async () => {
   mocks.active.clear()
   benches.docs.length = 0
   guides.docs.length = 0
+  jobs.docs.length = 0
   const config = defaultCentralConfig('/home/u/app')
   mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: { ...config, environment: { ...config.environment, backupDatabase: false } } })
   mocks.repoForProject.mockResolvedValue({ repo: 'org/app', repoUrl: 'https://github.com/org/app' })
@@ -367,8 +372,7 @@ describe('uma execução automática por mesa', () => {
     await waitForStage('preview')
     await settled(3)
     const job = doc().previewVersionFor as string
-    const pending = () => Object.keys((doc().pendingBuildJobs as Record<string, Date>) ?? {})
-    expect(pending()).toEqual([job])
+    expect(pendingJobs()).toEqual([job])
     const before = { builds: mocks.runBuild.mock.calls.length, turns: mocks.runTurn.mock.calls.length, guides: runs() }
 
     // Dentro da folga, a leitura ainda pode precisar do job.
@@ -383,7 +387,7 @@ describe('uma execução automática por mesa', () => {
       now.mockRestore()
     }
     expect(vi.mocked(releasePreviewBuild).mock.calls).toEqual([[job]])
-    expect(pending()).toEqual([])
+    expect(pendingJobs()).toEqual([])
     expect(doc()).toMatchObject({ stage: 'preview', runState: 'idle', previewHealthy: true })
     expect({ builds: mocks.runBuild.mock.calls.length, turns: mocks.runTurn.mock.calls.length, guides: runs() }).toEqual(before)
   })
@@ -393,9 +397,7 @@ describe('uma execução automática por mesa', () => {
     guide.create.mockResolvedValue({ id: 'guia' })
     await startBuildTurn(await workbench())
     await vi.waitFor(() => expect(releasePreviewBuild).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() => expect(doc().pendingBuildJobs).toEqual({}))
-    // O build seguinte não apaga o rastro do anterior: aqui, nada ficou para trás.
-    expect(doc().runState).toBe(exitCode ? 'failed' : doc().runState)
+    await vi.waitFor(() => expect(pendingJobs()).toEqual([]))
   })
 
   it.each(['v1', null])('leitura (%s) que termina depois de outro build começar: não vale para a prévia nova nem avisa sobre ela', async (late) => {

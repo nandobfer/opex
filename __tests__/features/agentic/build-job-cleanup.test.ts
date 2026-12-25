@@ -1,58 +1,99 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ release: vi.fn<(jobId: string) => Promise<boolean>>(async () => true) }))
 
+vi.unmock('@/features/agentic/server/build-job-cleanup')
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/features/agentic/server/preview-build', () => ({ releasePreviewBuild: mocks.release }))
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
-  return { AgenticWorkbench: memoryModel() }
+  return { AgenticWorkbench: memoryModel(), AgenticBuildJob: memoryModel() }
 })
 
-import { AgenticWorkbench } from '@/lib/db/models/Agentic'
-import { BUILD_JOB_GRACE_MS, processPendingBuildJobs, releaseBuildJobsOf } from '@/features/agentic/server/build-job-cleanup'
+import { AgenticBuildJob, AgenticWorkbench } from '@/lib/db/models/Agentic'
+import { BUILD_JOB_GRACE_MS, BUILD_JOB_RETRY_MS, holdBuildJob, processPendingBuildJobs, releaseBuildJob } from '@/features/agentic/server/build-job-cleanup'
 
-const model = AgenticWorkbench as unknown as { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
-const old = () => new Date(Date.now() - BUILD_JOB_GRACE_MS - 1_000)
-const pending = (index = 0) => Object.keys(model.docs[index]!.pendingBuildJobs as object)
+type Docs = { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<unknown> }
+const jobs = AgenticBuildJob as unknown as Docs
+const benches = AgenticWorkbench as unknown as Docs
+const pending = () => jobs.docs.map((job) => job._id)
+const pass = (ms: number) => void vi.setSystemTime(Date.now() + ms)
+const MINUTE = 60_000
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
   vi.clearAllMocks()
-  model.docs.length = 0
+  mocks.release.mockImplementation(async () => true)
+  jobs.docs.length = 0
+  benches.docs.length = 0
 })
+afterEach(() => void vi.useRealTimers())
 
 describe('limpeza pendente dos jobs de build', () => {
-  it('job do build anterior continua pendente depois de outro build: os dois saem, em qualquer etapa da mesa', async () => {
-    await model.create({ stage: 'pr_open', pendingBuildJobs: { 'build-1': old(), 'build-2': old() } })
-    await model.create({ stage: 'done', pendingBuildJobs: { 'build-3': old() } })
-    await model.create({ stage: 'preview' })
-    await model.create({ stage: 'preview', pendingBuildJobs: {} })
-    expect(await processPendingBuildJobs()).toBe(3)
-    expect(mocks.release.mock.calls.flat().sort()).toEqual(['build-1', 'build-2', 'build-3'])
-    expect([pending(0), pending(1)]).toEqual([[], []])
+  it('espera a folga (a leitura da versão ainda pode usar o job) e então limpa; registrar de novo renova a folga', async () => {
+    await holdBuildJob('mesa-1', 'build-1')
+    await holdBuildJob('mesa-1', 'build-2')
+    pass(BUILD_JOB_GRACE_MS - 1_000)
+    expect(await processPendingBuildJobs()).toBe(0)
+    await holdBuildJob('mesa-1', 'build-2')
+    pass(2_000)
+    expect(await processPendingBuildJobs()).toBe(1)
+    expect(mocks.release.mock.calls).toEqual([['build-1']])
+    expect(pending()).toEqual(['build-2'])
   })
 
-  it('host fora do ar ou erro: a pendência fica, sem lançar, e a próxima passada conclui', async () => {
-    await model.create({ pendingBuildJobs: { 'build-1': old(), 'build-2': old() } })
+  it('host fora do ar ou erro: a pendência fica, sem lançar, e sai quando o host volta', async () => {
+    await holdBuildJob('mesa-1', 'build-1')
+    await holdBuildJob('mesa-2', 'build-2')
     mocks.release.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('fora'))
+    pass(BUILD_JOB_GRACE_MS)
     expect(await processPendingBuildJobs()).toBe(0)
     expect(pending()).toEqual(['build-1', 'build-2'])
+    pass(BUILD_JOB_RETRY_MS)
     expect(await processPendingBuildJobs()).toBe(2)
     expect(pending()).toEqual([])
   })
 
-  it('job recente espera: a leitura da versão ainda pode usá-lo', async () => {
-    await model.create({ pendingBuildJobs: { 'build-1': old(), 'build-2': new Date() } })
+  it('cinco jobs que sempre falham não seguram o sexto', async () => {
+    for (let i = 1; i <= 6; i++) await holdBuildJob('mesa-1', `build-${i}`)
+    mocks.release.mockImplementation(async (jobId) => jobId === 'build-6')
+    pass(BUILD_JOB_GRACE_MS)
+    expect(await processPendingBuildJobs()).toBe(0)
+    expect(mocks.release).toHaveBeenCalledTimes(5)
+    pass(MINUTE)
     expect(await processPendingBuildJobs()).toBe(1)
-    expect(pending()).toEqual(['build-2'])
+    expect(pending()).toEqual(['build-1', 'build-2', 'build-3', 'build-4', 'build-5'])
   })
 
-  it('exclusão: só as mesas do filtro, sem folga', async () => {
-    await model.create({ centralId: 'c1', pendingBuildJobs: { 'build-1': new Date() } })
-    await model.create({ centralId: 'c2', pendingBuildJobs: { 'build-2': new Date() } })
-    await releaseBuildJobsOf({ centralId: 'c1' })
-    expect(mocks.release.mock.calls).toEqual([['build-1']])
-    expect(pending(1)).toEqual(['build-2'])
+  it('mesmo com todos vencidos de novo, quem falhou vai para o fim da fila', async () => {
+    for (let i = 1; i <= 6; i++) await holdBuildJob('mesa-1', `build-${i}`)
+    mocks.release.mockImplementation(async (jobId) => jobId === 'build-6')
+    pass(BUILD_JOB_GRACE_MS)
+    await processPendingBuildJobs()
+    // A rotina ficou parada além da espera: os seis estão vencidos.
+    pass(BUILD_JOB_RETRY_MS + MINUTE)
+    expect(await processPendingBuildJobs()).toBe(1)
+    expect(pending()).not.toContain('build-6')
+  })
+
+  it('app que cai no meio da tentativa: a próxima espera já está gravada', async () => {
+    await holdBuildJob('mesa-1', 'build-1')
+    mocks.release.mockReturnValueOnce(new Promise(() => undefined))
+    pass(BUILD_JOB_GRACE_MS)
+    void processPendingBuildJobs()
+    await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledTimes(1))
+    expect((jobs.docs[0]!.nextAttemptAt as Date).getTime()).toBeGreaterThan(Date.now() + BUILD_JOB_RETRY_MS - 5_000)
+  })
+
+  it('app que caiu antes de a mesa gravar o fim do build: o resultado fica no host até a mesa soltá-lo', async () => {
+    await benches.create({ previewBuild: { method: 'local', job: 'build-1' } })
+    await holdBuildJob('mesa-1', 'build-1')
+    expect(await releaseBuildJob('build-1')).toBe(false)
+    expect(mocks.release).not.toHaveBeenCalled()
+    expect(pending()).toEqual(['build-1'])
+    benches.docs[0]!.previewBuild = { method: 'local', passed: true }
+    pass(BUILD_JOB_RETRY_MS)
+    expect(await processPendingBuildJobs()).toBe(1)
   })
 })

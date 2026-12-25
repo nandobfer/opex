@@ -57,7 +57,6 @@ vi.mock('@nandobfer/integracoes/crons/server', async (original) => {
   }
 })
 vi.mock('@/features/agentic/server/build-queue', () => ({ pumpBuildQueue: vi.fn() }))
-vi.mock('@/features/agentic/server/build-job-cleanup', () => ({ processPendingBuildJobs: vi.fn(async () => 0), releaseBuildJob: vi.fn(), releaseBuildJobsOf: vi.fn() }))
 vi.mock('@/features/agentic/server/session-cleanup', () => ({ processPendingSessionDeletions: async () => 0 }))
 vi.mock('@/features/pr-review/server/session-cleanup', async (original) => Object.fromEntries(Object.keys(await original<object>()).map((name) => [name, async () => 0])))
 vi.mock('@/features/refinement/server/session-cleanup', () => ({ processPendingRefinementSessionDeletions: async () => 0 }))

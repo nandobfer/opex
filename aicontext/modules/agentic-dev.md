@@ -402,11 +402,12 @@ descartar o shell) e cada trecho da saída vai ao vivo para a aba **Build (N)** 
   remove o job: se a conexão cair antes do teste de saúde, a retomada segue direto para ele, sem outro build.
   O resultado fica na pasta do job no host até essa gravação (`keep`; depois, `releasePreviewBuild` a apaga e
   deixa no host a marca de job encerrado, para um envio atrasado não rodar o build de novo).
-  - **Limpeza do job** (`server/build-job-cleanup.ts`): a mesma gravação do fim do build põe o job em
-    `pendingBuildJobs` (id → data), e ele só sai dali quando o host confirma que o apagou. Se o app reiniciar ou o host não
-    responder, a rotina `agentic-queue-pump` conclui a limpeza depois de 1 min, em qualquer etapa da mesa, sem refazer o build
-    nem chamar o agente; outro build não apaga a pendência do anterior. Excluir a mesa ou a central tenta a limpeza antes
-    (melhor esforço: com o host fora do ar, a pasta fica).
+  - **Limpeza do job** (`server/build-job-cleanup.ts`): antes de a mesa deixar de apontar para o job, ele entra em
+    `agentic_build_jobs` (um registro por job, com a próxima tentativa) e só sai dali quando o host confirma que apagou a
+    pasta. Se o app reiniciar ou o host não responder, a rotina `agentic-queue-pump` conclui a limpeza (folga de 1 min), em
+    qualquer etapa da mesa, sem refazer o build nem chamar o agente. O registro não depende da mesa: outro build, a exclusão da
+    mesa e a da central não apagam a pendência. São até 5 por passada, da mais antiga para a mais nova; cada tentativa adia a
+    seguinte em 10 min, então um job que sempre falha não segura os outros.
   - **Job confirmado:** o job é reservado com `previewBuild.jobConfirmed: false`, que vira `true` quando o host responde que
     ele começou (`onFollowing`). Com `true`, ou sem o campo (mesas antigas), a retomada **só acompanha** (`follow`) e nunca
     inicia o comando. Com `false`, ela **repete o início com o mesmo `jobId`**: o host inicia o comando que nunca chegou e

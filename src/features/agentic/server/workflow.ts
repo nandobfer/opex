@@ -62,7 +62,7 @@ import { buildExitLine, buildFixSeparator, buildPrepareSeparator, terminalBuildF
 import { createRunFollower } from "./github-run-follow"
 import { appendBuildOutput, beginBuildSection, dropBuilds, restartBuildSection, resumeBuild, setBuildRun, settleBuild, startBuild } from "./build-logs"
 import { AttachUnavailableError, launchInBackground } from "./attach"
-import { releaseBuildJob, releaseBuildJobsOf } from "./build-job-cleanup"
+import { holdBuildJob, releaseBuildJob } from "./build-job-cleanup"
 import { runPreviewBuild } from "./preview-build"
 import { buildQueuePosition, buildQueuePositions, pumpBuildQueue } from "./build-queue"
 import { cleanupTargets, cleanupVerificationCommands, deletionContext, hasCleanupWork, type CleanupTargets } from "./environment-cleanup"
@@ -1370,8 +1370,8 @@ async function buildTurn(
         onAttached()
         // A leitura da versão parou com o app: o job, se ainda estiver no host, serve de prova.
         if (!remote && doc.previewVersionFor && !doc.previewFingerprint) {
-            // Data nova: a rotina de limpeza não apaga o job no meio desta leitura.
-            await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { [`pendingBuildJobs.${doc.previewVersionFor}`]: new Date() } })
+            // Folga nova: a rotina de limpeza não apaga o job no meio desta leitura.
+            await holdBuildJob(id, doc.previewVersionFor)
             void trackPreviewVersion(loaded, doc.previewVersionFor, { jobId: doc.previewVersionFor })
         }
         return afterBuild(client, loaded)
@@ -1502,11 +1502,12 @@ async function buildTurn(
         const passed = run.exitCode === 0 && !controller.signal.aborted
         // Com o fim desconhecido, o comando pode seguir no host: o job e a pasta dele ficam para o Reconectar.
         if (!run.outcomeUnknown) {
-            await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { [`pendingBuildJobs.${jobId}`]: new Date(), ...(passed ? { "previewBuild.passed": true } : {}) }, $unset: { "previewBuild.job": 1, "previewBuild.jobConfirmed": 1 } })
+            await holdBuildJob(id, jobId)
+            await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobConfirmed": 1 } })
             // Só depois da gravação: até ela, o resultado no host é a única prova de que o build terminou.
             // No build local que passou, o job ainda serve de prova da versão do código: a leitura o descarta ao terminar.
             if (passed && !remote) void trackPreviewVersion(loaded, jobId, { jobId })
-            else void releaseBuildJob(id, jobId)
+            else void releaseBuildJob(jobId)
         }
         if (controller.signal.aborted) {
             const message = errorText(controller.signal.reason ?? "Interrompido")
@@ -1551,7 +1552,7 @@ async function trackPreviewVersion(loaded: Loaded, job: string, from: BuiltFrom)
     } catch (error) {
         logger.warn({ workbenchId: id, err: errorText(error) }, "[prévia] versão do código não gravada")
     } finally {
-        if ("jobId" in from) void releaseBuildJob(id, from.jobId)
+        if ("jobId" in from) void releaseBuildJob(from.jobId)
     }
 }
 
@@ -3489,7 +3490,6 @@ async function finalizeDeletion(doc: IAgenticWorkbench): Promise<void> {
     await (await architectModule()).cleanupWorkbenchDiagrams(id).catch((error: unknown) => centralLogger(doc.centralId, doc.taskCode).warn("Falha ao limpar o agente arquiteto da mesa", { workbenchId: id, error: errorText(error) }))
     await (await deliveryGuideModule()).cleanupDeliveryGuides(id).catch((error: unknown) => centralLogger(doc.centralId, doc.taskCode).warn("Falha ao limpar o guia da entrega da mesa", { workbenchId: id, error: errorText(error) }))
     await releasePreviewPort(id)
-    await releaseBuildJobsOf({ _id: doc._id })
     await dropWorkbenchEvents(id)
     await trackBuild(id, () => dropBuilds(id))
     // Anexos das mensagens da mesa e dos forks (melhor esforço: falha no storage não segura a exclusão).

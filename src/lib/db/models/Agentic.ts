@@ -236,8 +236,6 @@ export interface IAgenticWorkbench {
     previewFingerprint?: string | null
     /** Job do último build da prévia: só a leitura da versão pedida por ele grava `previewFingerprint`. */
     previewVersionFor?: string | null
-    /** Jobs de build já encerrados que ainda precisam sair do host (id → desde quando); ver `build-job-cleanup.ts`. */
-    pendingBuildJobs?: Record<string, Date>
     /** Fluxo escolhido na abertura da mesa (`preview` sobe a prévia; `auto_pr` vai direto ao PR). */
     agenticFlow: string
     /**
@@ -348,8 +346,6 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         previewHealthy: { type: Boolean, default: null },
         previewFingerprint: { type: String, default: null },
         previewVersionFor: { type: String, default: null },
-        // Sem padrão `null`: o MongoDB recusa gravar uma chave dentro dele.
-        pendingBuildJobs: { type: Schema.Types.Mixed },
         agenticFlow: { type: String, default: "preview" },
         kind: { type: String, enum: ["repo", "plugin"], default: "repo" },
         plugin: { type: Schema.Types.Mixed, default: null },
@@ -559,6 +555,27 @@ const AgenticBuildSchema = new Schema<IAgenticBuild>(
 AgenticBuildSchema.index({ workbenchId: 1, number: 1 }, { unique: true })
 
 /**
+ * Job de build já encerrado cuja pasta ainda precisa sair do host (`_id` = id do job; ver `build-job-cleanup.ts`).
+ * Sobrevive de propósito à exclusão da mesa e da central.
+ */
+export interface IAgenticBuildJob {
+    _id: string
+    workbenchId: string
+    /** Quando a rotina pode tentar (de novo). */
+    nextAttemptAt: Date
+}
+
+const AgenticBuildJobSchema = new Schema<IAgenticBuildJob>(
+    {
+        _id: { type: String, required: true },
+        workbenchId: { type: String, required: true },
+        nextAttemptAt: { type: Date, required: true },
+    },
+    { collection: "agentic_build_jobs", versionKey: false },
+)
+AgenticBuildJobSchema.index({ nextAttemptAt: 1 })
+
+/**
  * Arquivo anexado a uma mensagem da mesa de trabalho (ou de um fork). O binário fica no Storage S3
  * (`uploadKey` temporária até a confirmação, `key` definitiva); sem `workbenchId`, ainda não foi numa
  * mensagem (a limpeza oportunista remove depois de 24 h).
@@ -602,6 +619,7 @@ if (process.env.NODE_ENV === "development") {
     delete models.AgenticFork
     delete models.AgenticEvent
     delete models.AgenticBuild
+    delete models.AgenticBuildJob
 }
 
 export const AgenticCentral: Model<IAgenticCentral> = (models.AgenticCentral as Model<IAgenticCentral>) || model<IAgenticCentral>("AgenticCentral", AgenticCentralSchema)
@@ -610,4 +628,5 @@ export const AgenticWorkbench: Model<IAgenticWorkbench> =
 export const AgenticFork: Model<IAgenticFork> = (models.AgenticFork as Model<IAgenticFork>) || model<IAgenticFork>("AgenticFork", AgenticForkSchema)
 export const AgenticEvent: Model<IAgenticEvent> = (models.AgenticEvent as Model<IAgenticEvent>) || model<IAgenticEvent>("AgenticEvent", AgenticEventSchema)
 export const AgenticBuild: Model<IAgenticBuild> = (models.AgenticBuild as Model<IAgenticBuild>) || model<IAgenticBuild>("AgenticBuild", AgenticBuildSchema)
+export const AgenticBuildJob: Model<IAgenticBuildJob> = (models.AgenticBuildJob as Model<IAgenticBuildJob>) || model<IAgenticBuildJob>("AgenticBuildJob", AgenticBuildJobSchema)
 export const AgenticFile: Model<IAgenticFile> = (models.AgenticFile as Model<IAgenticFile>) || model<IAgenticFile>("AgenticFile", AgenticFileSchema)

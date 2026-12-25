@@ -63,9 +63,10 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
     },
   })),
 }))
+vi.unmock('@/features/agentic/server/build-job-cleanup')
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
-  return { AgenticWorkbench: memoryModel(), AgenticCentral: memoryModel(), AgenticEvent: memoryModel() }
+  return { AgenticWorkbench: memoryModel(), AgenticCentral: memoryModel(), AgenticBuildJob: memoryModel(), AgenticEvent: memoryModel() }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({
   loadCentral: mocks.loadCentral,
@@ -95,7 +96,7 @@ vi.mock('@/features/agentic/server/build-logs', () => ({
   restartBuildSection: mocks.restartSection,
   setBuildRun: mocks.setRun,
 }))
-vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => undefined) }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => true) }))
 vi.mock('@/features/agentic/server/reconnect', () => ({ probeReconnect: mocks.probe }))
 vi.mock('@/features/agentic/server/remote-preview', () => ({ reserveRemotePreview: mocks.reserveRemote, invalidateRemotePreview: mocks.invalidateRemote, assertRemotePreview: mocks.assertRemote, remotePreviewTimeoutMinutes: (minutes: number) => Math.max(25, minutes) }))
 vi.mock('@/features/agentic/server/log', () => ({ centralLogger: () => ({ info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
@@ -112,7 +113,7 @@ vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi
 import { releasePreviewBuild } from '@/features/agentic/server/preview-build'
 import { readBuiltVersion } from '@/features/agentic/server/preview-version'
 import { checkDeliveryGuide, ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
-import { AgenticWorkbench } from '@/lib/db/models/Agentic'
+import { AgenticBuildJob, AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { reconnect, retry, startBuildTurn } from '@/features/agentic/server/workflow'
 
@@ -413,14 +414,20 @@ describe('workflow — build da prévia rodado pelo app', () => {
   })
 
   it('app caiu com o build aprovado e a leitura pela metade: a retomada lê de novo, pelo mesmo job, sem refazer o build', async () => {
-    vi.mocked(readBuiltVersion).mockResolvedValueOnce('v1')
-    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewVersionFor: 'build-abc', previewFingerprint: null, previewBuild: { method: 'local', port: 4015, docker: null, passed: true }, pendingBuildJobs: { 'build-abc': new Date(0) } })
+    // O registro do job enquanto a leitura roda (ele sai logo depois dela).
+    let heldUntil = 0
+    vi.mocked(readBuiltVersion).mockImplementationOnce(async () => {
+      const [held] = await AgenticBuildJob.find({ _id: 'build-abc' }).lean()
+      heldUntil = held?.nextAttemptAt.getTime() ?? 0
+      return 'v1'
+    })
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewVersionFor: 'build-abc', previewFingerprint: null, previewBuild: { method: 'local', port: 4015, docker: null, passed: true } })
     await reconnect(String(wb._id))
     await vi.waitFor(() => expect(doc()).toMatchObject({ stage: 'preview', previewFingerprint: 'v1' }))
     expect(vi.mocked(readBuiltVersion).mock.calls[0]![1]).toEqual({ jobId: 'build-abc' })
     expect(mocks.runBuild).not.toHaveBeenCalled()
-    // Data nova: a rotina de limpeza não tira o job do host no meio desta leitura.
-    expect((doc().pendingBuildJobs as Record<string, Date>)['build-abc']!.getTime()).toBeGreaterThan(Date.now() - 10_000)
+    // Folga nova: a rotina de limpeza não tira o job do host no meio desta leitura.
+    expect(heldUntil).toBeGreaterThan(Date.now() + 30_000)
     // O job só sai do host depois da leitura, que depende dele.
     await vi.waitFor(() => expect(releasePreviewBuild).toHaveBeenCalledWith('build-abc'))
     expect(vi.mocked(readBuiltVersion).mock.invocationCallOrder[0]!).toBeLessThan(vi.mocked(releasePreviewBuild).mock.invocationCallOrder.at(-1)!)

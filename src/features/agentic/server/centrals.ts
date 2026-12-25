@@ -108,7 +108,6 @@ export async function deleteCentral(id: string, actorId: string): Promise<void> 
     await AgenticEvent.deleteMany({ workbenchId: { $in: finished.map((item) => String(item._id)) } })
     const { deleteWorkbenchFiles } = await import("./files")
     for (const item of finished) await deleteWorkbenchFiles(String(item._id)).catch(() => undefined)
-    await (await import("./build-job-cleanup")).releaseBuildJobsOf({ centralId: id })
     await AgenticWorkbench.deleteMany({ centralId: id })
     // Memórias do agente desenvolvedor desta central: o canal é arquivado no Engramind (recuperável); falha não bloqueia.
     const archived = await (await import("@/features/ai/server/agent-memory-service")).archiveCentralMemories(id)

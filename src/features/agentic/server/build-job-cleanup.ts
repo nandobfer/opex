@@ -1,54 +1,53 @@
 import { dbConnect } from "@/lib/db"
-import { AgenticWorkbench } from "@/lib/db/models/Agentic"
+import { AgenticBuildJob, AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { logger } from "@/lib/logger"
 import { releasePreviewBuild } from "./preview-build"
 
 /**
- * Limpeza dos jobs de build da prévia no host. O job entra em `pendingBuildJobs` na mesma gravação que registra o fim do
- * build e só sai depois de o host confirmar que o apagou: reinício ou host fora do ar deixam a pendência para a rotina
- * `agentic-queue-pump`. Apagar é idempotente, por id explícito, e não toca no build nem na etapa da mesa.
+ * Limpeza dos jobs de build da prévia no host. Cada job encerrado tem um registro próprio (`agentic_build_jobs`), que só
+ * sai depois de o host confirmar que apagou a pasta: reinício, host fora do ar e exclusão da mesa ou da central não perdem
+ * a pendência, retomada pela rotina `agentic-queue-pump`. Apagar é idempotente e não toca no build nem na etapa da mesa.
  */
 
 /** Folga antes de a rotina assumir: até lá, a leitura da versão da prévia (10 s) ainda pode precisar do job. */
 export const BUILD_JOB_GRACE_MS = 60_000
+/** Espera depois de uma tentativa: o job vai para o fim da fila, e um que sempre falha não segura os outros. */
+export const BUILD_JOB_RETRY_MS = 10 * 60_000
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** Apaga o job no host e, só com a confirmação, tira a pendência. Nunca lança. */
-export async function releaseBuildJob(workbenchId: string, jobId: string): Promise<boolean> {
+/** Registra o job a limpar. Chamado ANTES de a mesa deixar de apontar para ele; repetir só renova a folga. */
+export async function holdBuildJob(workbenchId: string, jobId: string): Promise<void> {
+    await AgenticBuildJob.updateOne({ _id: jobId }, { $set: { workbenchId, nextAttemptAt: new Date(Date.now() + BUILD_JOB_GRACE_MS) } }, { upsert: true })
+}
+
+/** Apaga o job no host e, só com a confirmação, o registro dele. Nunca lança. */
+export async function releaseBuildJob(jobId: string): Promise<boolean> {
     try {
+        // Antes da tentativa: vale também se ela falhar ou o app cair no meio.
+        await AgenticBuildJob.updateOne({ _id: jobId }, { $set: { nextAttemptAt: new Date(Date.now() + BUILD_JOB_RETRY_MS) } })
+        // O app caiu entre o registro e a gravação do fim do build: a retomada da mesa ainda precisa do resultado no host.
+        if (await AgenticWorkbench.exists({ "previewBuild.job": jobId })) return false
         if (!(await releasePreviewBuild(jobId))) throw new Error("o host não confirmou")
-        await AgenticWorkbench.updateOne({ _id: workbenchId }, { $unset: { [`pendingBuildJobs.${jobId}`]: 1 } })
+        await AgenticBuildJob.deleteOne({ _id: jobId })
         return true
     } catch (error) {
-        logger.warn({ workbenchId, jobId, err: errorText(error) }, "[agentic-build-job] Limpeza não confirmada; ficou pendente")
+        logger.warn({ jobId, err: errorText(error) }, "[agentic-build-job] Limpeza não confirmada; ficou pendente")
         return false
     }
 }
 
-async function releaseFrom(filter: Record<string, unknown>, graceMs: number, limit: number): Promise<number> {
-    const docs = await AgenticWorkbench.find({ ...filter, pendingBuildJobs: { $exists: true, $nin: [{}] } })
-        .select({ _id: 1, pendingBuildJobs: 1 })
-        .lean()
-    const due = docs
-        .flatMap((doc) => Object.entries(doc.pendingBuildJobs ?? {}).map(([jobId, at]) => ({ workbenchId: String(doc._id), jobId, at: new Date(at).getTime() })))
-        .filter((job) => job.at <= Date.now() - graceMs)
-        .slice(0, limit)
-    // Em paralelo: com o host fora do ar, a espera é a de uma tentativa só.
-    const released = await Promise.all(due.map((job) => releaseBuildJob(job.workbenchId, job.jobId)))
-    return released.filter(Boolean).length
-}
-
-/** Antes de apagar as mesas do filtro: depois, ninguém mais conhece os jobs delas. Melhor esforço, nunca lança. */
-export async function releaseBuildJobsOf(filter: { _id: unknown } | { centralId: string }): Promise<void> {
-    await releaseFrom(filter, 0, Number.POSITIVE_INFINITY).catch((error: unknown) => logger.warn({ err: errorText(error) }, "[agentic-build-job] Falha ao limpar os jobs antes da exclusão"))
-}
-
-/** Retoma as limpezas pendentes (rotina `agentic-queue-pump`). Nunca lança; devolve quantos jobs foram apagados. */
+/** Retoma as limpezas vencidas, da mais antiga para a mais nova (rotina `agentic-queue-pump`). Nunca lança; devolve quantos jobs foram apagados. */
 export async function processPendingBuildJobs(limit = 5): Promise<number> {
     try {
         await dbConnect()
-        return await releaseFrom({}, BUILD_JOB_GRACE_MS, limit)
+        const due = await AgenticBuildJob.find({ nextAttemptAt: { $lte: new Date(Date.now()) } })
+            .sort({ nextAttemptAt: 1 })
+            .limit(limit)
+            .lean()
+        // Em paralelo: com o host fora do ar, a espera é a de uma tentativa só.
+        const released = await Promise.all(due.map((job) => releaseBuildJob(job._id)))
+        return released.filter(Boolean).length
     } catch (error) {
         logger.warn({ err: errorText(error) }, "[agentic-build-job] Falha ao retomar as limpezas pendentes")
         return 0
