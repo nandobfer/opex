@@ -26,6 +26,10 @@ fala com o Prometheus.
 | `tasks.list.filter` | Navegador | Da mudança do filtro até a lista atualizar | `task_filter_apply` (só quando termina com `ok`) |
 | `observability.<consulta>.read` | Servidor | Consulta do painel ou de um agente, uma operação por tipo (`OBSERVABILITY_QUERIES`) | — |
 | `observability.detail.open` | Navegador | Do clique na operação até o detalhe aparecer | — |
+| `epics.health.open` | Navegador | Da troca para o modo Saúde até a saúde aparecer nos cartões | `epic_health_open` |
+| `epics.health.read` | Servidor | Consulta da saúde de um épico | — |
+| `prognostic.findings.open` | Navegador | Da abertura da aba Saúde de uma entrega até os achados aparecerem | `prognostic_findings_open` |
+| `prognostic.proposal.convert` | Servidor | Criação da tarefa e da issue de uma proposta aprovada; a nova tentativa conta de novo | — |
 
 - Métrica única `app_operation_duration_seconds` (histograma, em segundos; a contagem dá o total), com labels fechadas
   `feature`, `operation`, `side`, `outcome` (`ok`, `error`, `cancelled`) e `error_type`. Versão, commit, id, URL e texto nunca
