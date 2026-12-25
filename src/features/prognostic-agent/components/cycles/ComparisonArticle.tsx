@@ -46,7 +46,7 @@ export function ComparisonArticle({ comparison, headingLevel: Heading = "h3" }: 
                 </ul>
             )}
             <div className="space-y-1 text-xs text-muted-foreground">
-                {window && <p>Medido depois da correção: {formatWindow(window)}.</p>}
+                {window && <p>Medido depois da correção: {formatWindow(window)}, {formatCount(window.hours)} h no ar.</p>}
                 {releases.length > 0 && <p className="break-words">Versões no ar nesse período: {releases.join(", ")}. Outras mudanças delas também podem ter influenciado.</p>}
             </div>
             <Link href={prognosticRunPath(runId, "achados")} className="inline-block text-sm underline underline-offset-4">
@@ -80,6 +80,7 @@ function Measure({ measure: { projectId, operation, label, metric, before, probl
                             {level && (
                                 <span className="block text-xs text-muted-foreground">
                                     {formatCount(level.count)} medições · cobertura {formatRate(level.coverage.ratio)}
+                                    {level.hours !== null && ` · ${formatCount(level.hours)} h no ar`}
                                 </span>
                             )}
                         </dd>

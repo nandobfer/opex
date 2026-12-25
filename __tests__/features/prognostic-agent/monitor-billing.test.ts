@@ -42,6 +42,15 @@ it("contas do host: a rotação trocar a ativa não muda a origem; entrar ou sai
     expect(await print({ engine: "opencode" })).not.toBe(before)
 })
 
+it("falha ao ler a rotação não parece troca de contas; sem o plugin vale a conta ativa", async () => {
+    const rotation = (failed?: true) => ({ available: false, reason: "", ...(failed ? { failed } : {}) })
+    const provider = { id: "anthropic", name: "Anthropic", providers: ["anthropic"], accounts: [account("c1", { active: true })], envConnections: [] }
+    mocks.hosts.mockResolvedValue([{ ...provider, rotation: rotation(true) }])
+    expect(await readBilling(settings({ engine: "opencode" }))).toBeNull()
+    mocks.hosts.mockResolvedValue([{ ...provider, rotation: rotation() }])
+    expect(await print({ engine: "opencode" })).toMatch(/^[a-f0-9]{64}$/)
+})
+
 it("o que é mostrado não leva segredo nem resumo de cada chave", async () => {
     const dto = await readBilling(settings())
     expect(dto).toMatchObject({ engine: "opex", kind: "usage", warning: null })

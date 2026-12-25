@@ -53,7 +53,7 @@ const monitor = (change: Partial<MonitorDto> = {}): MonitorDto => ({
     preview: false,
     ...change,
 })
-const level = (errors: number): LevelDto => ({ count: 1_000, attempts: 1_000, errors, averageMs: 100, p50Ms: null, p95Ms: null, sampling: 1, coverage: { state: "ok", ratio: 1 }, from: "2026-12-10T00:00:00.000Z", to: "2026-12-17T00:00:00.000Z" })
+const level = (errors: number): LevelDto => ({ count: 1_000, attempts: 1_000, errors, averageMs: 100, p50Ms: null, p95Ms: null, sampling: 1, coverage: { state: "ok", ratio: 1 }, from: "2026-12-10T00:00:00.000Z", to: "2026-12-17T00:00:00.000Z", hours: 144 })
 const comparison: FindingComparisonDto = {
     key: `${RUN}:A1`,
     runId: RUN,
@@ -63,7 +63,7 @@ const comparison: FindingComparisonDto = {
     code: "OPE-1",
     severity: "high",
     corrections: [{ taskId: T2, code: "OPE-2", publishedAt: "2026-12-18T12:00:00.000Z" }],
-    window: { from: "2026-12-18T12:00:00.000Z", to: "2026-12-24T12:00:00.000Z" },
+    window: { from: "2026-12-18T12:00:00.000Z", to: "2026-12-24T12:00:00.000Z", hours: 144 },
     releases: ["1.0.1"],
     result: "regression",
     reason: "Piorou em relação ao nível do achado.",
@@ -136,6 +136,42 @@ describe("acompanhamento do épico", () => {
         await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`/prognostic-agent/epics/${EPIC}/monitor/authorize`, { billing: FINGERPRINT }))
     })
 
+    it.each([
+        ["reautorizar", "Autorizar cobrança", {}],
+        ["ativar", "Ativar", { state: "disabled" }],
+    ] as const)("%s: a origem trocada com a caixa marcada pede novo aceite", async (_, action, change) => {
+        current = monitor({ authorized: false, ...change })
+        render(<MonitorCard epicId={EPIC} />, { wrapper })
+        if (action === "Ativar") fireEvent.click(await screen.findByRole("button", { name: "Acompanhar" }))
+        const box = () => screen.getByRole("checkbox", { name: /Autorizo/ }) as HTMLInputElement
+        const checked = () => box().getAttribute("aria-checked") === "true" || box().checked
+        await screen.findByRole("button", { name: action })
+        fireEvent.click(box())
+        expect(checked()).toBe(true)
+        expect(refused(button(action))).toBe(false)
+        const other = "e".repeat(64)
+        current = monitor({ authorized: false, ...change, billing: { ...billing, fingerprint: other, accounts: [{ name: "Outra chave", plan: "Por uso" }] } })
+        await act(async () => void (await mocks.handlers.get(PROGNOSTIC_MONITOR_EVENT)!({ epicId: EPIC })))
+        expect((await screen.findAllByText(/Outra chave/)).length).toBeGreaterThan(0)
+        expect(checked()).toBe(false)
+        expect(refused(button(action))).toBe(true)
+        fireEvent.click(button(action))
+        expect(mocks.post).not.toHaveBeenCalled()
+        expect(mocks.put).not.toHaveBeenCalled()
+        fireEvent.click(box())
+        expect(refused(button(action))).toBe(false)
+        if (action === "Ativar") return
+        fireEvent.click(button(action))
+        await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`/prognostic-agent/epics/${EPIC}/monitor/authorize`, { billing: other }))
+    })
+
+    it("origem que não pôde ser lida não é mostrada como trocada", async () => {
+        current = monitor({ authorized: false, billing: null })
+        render(<MonitorCard epicId={EPIC} />, { wrapper })
+        expect(await screen.findByText(/A sua autorização não mudou/)).toBeTruthy()
+        expect(screen.queryByRole("button", { name: "Autorizar cobrança" })).toBeNull()
+    })
+
     it("pausar aparece na hora e volta atrás quando o servidor recusa", async () => {
         let refuse: (error: Error) => void = () => undefined
         mocks.post.mockImplementation(() => new Promise((_, reject) => (refuse = reject)))
@@ -179,7 +215,7 @@ describe("ciclos de evolução", () => {
         render(<CyclesCard epicId={EPIC} />, { wrapper })
         const links = await screen.findAllByRole("link", { name: /^Ciclo \d$/ })
         expect(links.map(({ textContent }) => textContent)).toEqual(["Ciclo 2", "Ciclo 1"])
-        expect(screen.getByText("Atual")).toBeTruthy()
+        expect(screen.getByText("Aberto")).toBeTruthy()
         expect(screen.getByText(/2 propostas em aberto/)).toBeTruthy()
         fireEvent.click(button(/Ver o resultado das correções \(1\)/))
         expect(await screen.findByRole("heading", { name: "Erros ao abrir a lista" })).toBeTruthy()

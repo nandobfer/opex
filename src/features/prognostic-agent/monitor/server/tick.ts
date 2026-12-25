@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import { DomainError } from "@/lib/api/route"
 import { dbConnect } from "@/lib/db"
 import { Epic } from "@/lib/db/models/Epic"
@@ -13,9 +14,10 @@ import { errorForLog } from "../../server/log"
 import { startAutomaticRun } from "../../server/runs"
 import { loadEpicScope, type EpicScope } from "../../server/scope"
 import { settingsForRun } from "../../server/settings"
+import { loadRun } from "../../server/store"
 import { CLAIM_MS, MAX_AUTOMATIC_RUNS, MONITORS_PER_TICK, PUBLICATIONS_EVERY_MS, RETRY_LATER_MS, RETRY_SLOTS_MS } from "../constants"
 import { usdRequired } from "../logic/billing"
-import { evidenceWait, scheduleWait, slotsWait, spendingWait, type Wait } from "../logic/decision"
+import { billingWait, evidenceWait, noChangeWait, scheduleWait, slotsWait, spendingWait, type Wait } from "../logic/decision"
 import { analysisWindow, isCurrentAttempt, occurrenceKey, publicationDue } from "../logic/schedule"
 import { readBilling } from "./authorization"
 import { addNotices, countDay, publishMonitor } from "./events"
@@ -44,13 +46,14 @@ async function patch(monitor: IPrognosticMonitor, set: Patch): Promise<boolean> 
 }
 
 const changed = () => new DomainError(409, "O acompanhamento mudou durante a conferência.", "MONITOR_CHANGED")
-const billingChanged = () => new DomainError(409, "A origem da cobrança mudou desde a sua autorização. Confira e autorize de novo.", "BILLING_CHANGED")
+const billingRefused = ({ reason, message }: Wait) => new DomainError(409, message, reason === "billing" ? "BILLING_CHANGED" : "BILLING_UNREADABLE")
 
 /** Uma recusa do disparo é uma espera como as outras. */
 function refusalWait(error: DomainError, now: number): Wait {
     if (error.code === "RUNS_FULL") return slotsWait(now)
     if (error.code === "BILLING_CHANGED") return { reason: "billing", message: error.message, nextAt: null }
     if (error.code === "NOTHING_PUBLISHED" || error.code === "INVALID_RANGE") return { reason: "evidence", message: error.message, nextAt: now + RETRY_LATER_MS }
+    if (error.code === "BILLING_UNREADABLE") return { reason: "engine", message: error.message, nextAt: now + RETRY_SLOTS_MS }
     if (error.code === "ENGINE_BLOCKED") return { reason: "engine", message: error.message, nextAt: now + RETRY_LATER_MS }
     return { reason: "running", message: error.message, nextAt: now + RETRY_SLOTS_MS }
 }
@@ -85,6 +88,12 @@ async function readPublications(monitor: IPrognosticMonitor, scope: EpicScope, n
     return { ...monitor, nextAt, ...set }
 }
 
+/** A nova tentativa repete a configuração congelada da análise que falhou: um padrão novo só vale no ciclo seguinte. */
+async function settingsOf(epicId: string, attempt: MonitorAttempt | null) {
+    const failed = attempt?.retryOf ? await loadRun(attempt.retryOf) : null
+    return failed ? { source: failed.config.source, settings: failed.config.settings } : settingsForRun(epicId)
+}
+
 type LastRun = Pick<IPrognosticRun, "createdAt" | "window">
 
 async function evaluate(monitor: IPrognosticMonitor, scope: EpicScope, now: Date): Promise<Result> {
@@ -102,18 +111,19 @@ async function evaluate(monitor: IPrognosticMonitor, scope: EpicScope, now: Date
         lastRunAt: last ? new Date(last.createdAt).getTime() : null,
         running: running !== null,
         slotTaken: slot !== null,
-        newData: await hasNewData(last ? new Date(last.window.to).getTime() : null, scope),
     })
     if (early) return hold(monitor, early, now)
+    const since = last && new Date(last.window.to).getTime()
+    if (!(await hasNewData({ epicId, since, scope, config, signal: AbortSignal.timeout(CLAIM_MS / 4) }, at))) return hold(monitor, noChangeWait(at), now)
 
-    const { settings } = await settingsForRun(epicId)
+    const chosen = await settingsOf(epicId, attempt)
+    const { settings } = chosen
     const [status, billing, spent] = await Promise.all([engineStatus(settings), readBilling(settings), monthSpend(epicId, at)])
-    const authorized = billing !== null && billing.fingerprint === monitor.billing?.fingerprint
     const spending = spendingWait({
         now: at,
         engine: status,
         quota: status.consumption.quota,
-        authorized,
+        billing: billingWait(billing, monitor.billing?.fingerprint, at),
         budget: { monthlyTokens: config.monthlyTokens, monthlyUsd: config.monthlyUsd, limits: limitsOf(settings), usdRequired: billing !== null && usdRequired(billing.kind) },
         spent,
     })
@@ -136,12 +146,14 @@ async function evaluate(monitor: IPrognosticMonitor, scope: EpicScope, now: Date
     // A chave vem antes da análise: se o processo cair entre as duas, a próxima passada repete a mesma.
     if (!(await patch(monitor, { attempt: next, checks, checkedAt: now, wait: null, nextAt: new Date(at + RETRY_SLOTS_MS) }))) return "idle"
     const confirm = async () => {
-        const current = await readBilling((await settingsForRun(epicId)).settings)
-        if (current?.fingerprint !== monitor.billing?.fingerprint) throw billingChanged()
+        // Orçamento, cobrança e plano saem da mesma configuração: se ela mudou no caminho, a próxima passada confere tudo de novo.
+        if (!next.retryOf && !isDeepStrictEqual(await settingsForRun(epicId), chosen)) throw changed()
+        const refused = billingWait(await readBilling(settings), monitor.billing?.fingerprint, at)
+        if (refused) throw billingRefused(refused)
         if (!(await PrognosticMonitor.exists(ownedBy(monitor)))) throw changed()
     }
     try {
-        await startAutomaticRun({ key: next.key, epicId, ...window, retryOf: next.retryOf, trigger: { kind: next.publicationAt ? "publication" : "periodic", minSample: config.minSample }, confirm }, getLocalUser())
+        await startAutomaticRun({ key: next.key, chosen, epicId, ...window, retryOf: next.retryOf, trigger: { kind: next.publicationAt ? "publication" : "periodic", minSample: config.minSample }, confirm }, getLocalUser())
     } catch (error) {
         if (!(error instanceof DomainError)) throw error
         return hold({ ...monitor, attempt: next }, refusalWait(error, at), now)

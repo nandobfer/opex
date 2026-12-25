@@ -142,6 +142,8 @@ export interface LevelDto {
     coverage: CoverageDto
     from: string
     to: string
+    /** Horas efetivamente no ar entre `from` e `to`, sem os trechos em que saiu; `null` = desconhecido. */
+    hours: number | null
 }
 
 /** Linha de base de uma operação avaliada: o período anterior e o analisado. */
@@ -184,8 +186,8 @@ export interface FindingComparisonDto {
     taskId: string | null
     code: string | null
     corrections: { taskId: string; code: string; publishedAt: string }[]
-    /** Período medido depois da correção; `null` = não houve leitura. */
-    window: { from: string; to: string } | null
+    /** Período medido depois da correção, com as horas em que ela esteve no ar; `null` = não houve leitura. */
+    window: { from: string; to: string; hours: number } | null
     /** Versões no ar no período: outras mudanças também podem ter influenciado. */
     releases: string[]
     result: ComparisonResult
@@ -444,7 +446,7 @@ export interface CycleDto {
     findings: number
     tasks: { id: string; code: string; title: string; delivered: boolean; /** Cancelada: não será entregue. */ cancelled: boolean }[]
     openProposals: number
-    /** Análise que encerrou o ciclo; `null` = ciclo atual. */
+    /** Análise que mediu as correções entregues, ou a seguinte quando não há correção; `null` = ciclo aberto. */
     nextRunId: string | null
     endedAt: string | null
     /** Reavaliação das correções deste ciclo. */

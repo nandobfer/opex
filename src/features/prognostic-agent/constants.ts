@@ -134,6 +134,9 @@ export const MIN_HOURS_ON_AIR = 24
 export const STABLE_ERROR_MARGIN = 0.02
 export const STABLE_DURATION_FACTOR = 1.1
 
+/** Dois períodos só são comparados quando o menor tempo no ar é ao menos esta fração do maior. */
+export const MIN_EXPOSURE_RATIO = 0.9
+
 /** Amostragens mais distantes que isto não são comparáveis. */
 export const MAX_SAMPLING_GAP = 0.05
 

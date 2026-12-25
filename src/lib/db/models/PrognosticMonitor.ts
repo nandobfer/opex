@@ -42,7 +42,10 @@ export interface IPrognosticMonitor {
     /** Reserva da rotina: vence se o processo cair no meio. */
     claimToken: string | null
     claimedUntil: Date | null
+    /** Os últimos avisos, para a tela. */
     notices: NoticeDto[]
+    /** Chaves de todos os avisos já dados: continuam valendo depois que o aviso sai da lista. */
+    noticeKeys: string[]
     createdAt: Date
     updatedAt: Date
 }
@@ -65,6 +68,7 @@ const PrognosticMonitorSchema = new Schema<IPrognosticMonitor>(
         claimToken: { type: String, default: null },
         claimedUntil: { type: Date, default: null },
         notices: { type: Schema.Types.Mixed, default: [] },
+        noticeKeys: { type: [String], default: [] },
         createdAt: { type: Date, required: true },
         updatedAt: { type: Date, required: true },
     },

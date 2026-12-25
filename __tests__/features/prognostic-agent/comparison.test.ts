@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 /** A correção funcionou? Comparação calculada pelo Opex, sem IA (OPE-279). */
 
 import { baselineFromFact, compareMeasure, incomparable, joinOutcomes, measuredBy, type MeasureInput } from "@/features/prognostic-agent/logic/comparison"
+import { lastHours } from "@/features/prognostic-agent/logic/precheck"
 import type { LevelDto } from "@/features/prognostic-agent/types"
 import { fact, finding } from "../../helpers/prognostic"
 
@@ -17,6 +18,7 @@ const level = (errors: number, change: Partial<LevelDto> = {}): LevelDto => ({
     coverage: { state: "ok", ratio: 1 },
     from: "2026-12-10T00:00:00.000Z",
     to: "2026-12-17T00:00:00.000Z",
+    hours: 168,
     ...change,
 })
 const compare = (change: Partial<MeasureInput> = {}) => compareMeasure({ metric: "error_rate", before: level(5), problem: level(80), after: level(5), resolved: null, ...change })
@@ -56,11 +58,18 @@ describe("períodos que não podem ser comparados são inconclusivos", () => {
         ["amostragem diferente", level(5, { sampling: 0.1 })],
         ["volume muito maior", level(5, { count: 6_000, attempts: 6_000 })],
         ["poucas medições", level(0, { count: 20, attempts: 20 })],
+        ["uma hora intensa contra uma semana", level(5, { hours: 1 })],
+        ["tempo no ar desconhecido", level(5, { hours: null })],
         ["operação ausente", level(0, { count: 0, attempts: 0, averageMs: null })],
     ] as const)("%s", (_, after) => {
         const { result, reason } = compare({ after })
         expect(result).toBe("inconclusive")
         expect(reason).not.toBe("")
+    })
+
+    it("o motivo mostra os dois tempos no ar, e uma diferença pequena é aceita", () => {
+        expect(incomparable(level(80), level(5, { hours: 1 }), "error_rate")).toBe("Tempos no ar diferentes: 168 h antes e 1 h depois da correção.")
+        expect(incomparable(level(80), level(5, { hours: 160 }), "error_rate")).toBeNull()
     })
 
     it("a amostra exigida pelo acompanhamento vale para o período novo", () => {
@@ -103,12 +112,22 @@ describe("achado com várias medições", () => {
     })
 })
 
+describe("últimas horas no ar", () => {
+    const [H, stretches] = [3_600_000, [{ from: 0, to: 10 * 3_600_000 }, { from: 20 * 3_600_000, to: 25 * 3_600_000 }]]
+
+    it("pula o intervalo em que a entrega saiu", () => {
+        expect(lastHours(stretches, 8)).toEqual([{ from: 7 * H, to: 10 * H }, stretches[1]])
+        expect(lastHours(stretches, 5)).toEqual([stretches[1]])
+        expect(lastHours(stretches, 100)).toEqual(stretches)
+    })
+})
+
 describe("análise antiga, sem linha de base guardada", () => {
     it("o fato citado dá o nível do achado, mas o anterior sem cobertura conhecida não prova a volta ao normal", () => {
-        const base = baselineFromFact(fact(), "error_rate")!
+        const base = baselineFromFact(fact(), "error_rate", 168)!
         expect(base.after).toMatchObject({ attempts: 1_000, errors: 80 })
         expect(compareMeasure({ metric: "error_rate", before: base.before, problem: base.after, after: level(5), resolved: null }).result).toBe("partial")
     })
 
-    it("só reconstrói a métrica do próprio fato", () => expect(baselineFromFact(fact(), "average")).toBeNull())
+    it("só reconstrói a métrica do próprio fato", () => expect(baselineFromFact(fact(), "average", 168)).toBeNull())
 })

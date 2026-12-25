@@ -173,7 +173,7 @@ export interface GraphCycleDto {
     key: string
     number: number
     analysisKey: string
-    /** Uma análise posterior já o reavaliou. */
+    /** Uma análise posterior já mediu as correções dele, ou não havia correção a medir. */
     superseded: boolean
     /** Resultado das correções dele, por tipo. */
     results: Partial<Record<ComparisonResult, number>>

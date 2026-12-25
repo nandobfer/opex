@@ -1,10 +1,10 @@
 import type { GraphAnalysisDto, GraphCycleDto, GraphEvolutionDto } from "@/features/epics/graph/types"
 import { PrognosticProposal, PrognosticRun, type IPrognosticProposal, type IPrognosticRun } from "@/lib/db/models/Prognostic"
 import { ACTIVE_STATUSES } from "../constants"
-import { comparisonsByRun, countResults } from "../logic/cycles"
+import { comparisonsByRun, countResults, endOf } from "../logic/cycles"
 import { currentText, sourceOf } from "../logic/proposals"
 import { worstSeverity } from "../logic/task-draft"
-import { proposalRunId } from "./cycles"
+import { loadCycleTasks, proposalRunId } from "./cycles"
 
 /** Análises e propostas que o grafo do épico mostra (OPE-278). */
 
@@ -46,16 +46,18 @@ export async function loadEvolution(epicId: string, childIds: readonly string[])
         PrognosticRun.find({ activeEpicId: epicId }).select({ _id: 1 }).lean<Pick<IPrognosticRun, "_id">[]>(),
         PrognosticRun.findOne({ epicId, status: { $nin: [...ACTIVE_STATUSES] } }).sort({ createdAt: -1 }).select({ _id: 1 }).lean<Pick<IPrognosticRun, "_id"> | null>(),
         PrognosticProposal.find({ epicId, status: { $in: ["open", "converting", "accepted"] } }).sort({ createdAt: 1, _id: 1 }).lean<IPrognosticProposal[]>(),
-        PrognosticRun.find({ epicId, status: "completed" }).select({ "comparisons.key": 1, "comparisons.runId": 1, "comparisons.result": 1 }).sort({ createdAt: 1 }).lean<Pick<IPrognosticRun, "_id" | "comparisons">[]>(),
+        PrognosticRun.find({ epicId, status: "completed" }).select({ "checks.taskId": 1, "checks.hoursOnAir": 1, "comparisons.window": 1, "comparisons.corrections.taskId": 1, "comparisons.key": 1, "comparisons.runId": 1, "comparisons.result": 1 }).sort({ createdAt: 1 }).lean<Pick<IPrognosticRun, "_id" | "checks" | "comparisons">[]>(),
     ])
     const originated = saved.filter(({ createdTaskId }) => createdTaskId && children.has(createdTaskId))
     const pending = saved.filter((proposal) => proposal.status !== "accepted" && !originated.includes(proposal))
     const ids = [...new Set([...active, ...(latest ? [latest] : [])].map(({ _id }) => String(_id)).concat([...pending, ...originated].map(proposalRunId)))]
     const runs = ids.length ? await PrognosticRun.find({ _id: { $in: ids } }).select(FIELDS).sort({ createdAt: 1 }).lean<Row[]>() : []
     const compared = comparisonsByRun(completed)
+    const tasks = await loadCycleTasks(saved)
+    const tasksOf = (runId: string) => saved.flatMap((proposal) => (proposalRunId(proposal) === runId ? (tasks.get(proposal.createdTaskId ?? "") ?? []) : []))
     const cycles = completed.flatMap(({ _id }, index): GraphCycleDto[] => {
         const id = String(_id)
-        return ids.includes(id) ? [{ key: `cycle:${id}`, number: index + 1, analysisKey: analysisKey(id), superseded: index < completed.length - 1, results: countResults(compared.get(id) ?? []) }] : []
+        return ids.includes(id) ? [{ key: `cycle:${id}`, number: index + 1, analysisKey: analysisKey(id), superseded: endOf(id, completed.slice(index + 1), tasksOf(id)) !== null, results: countResults(compared.get(id) ?? []) }] : []
     })
     const byId = new Map(runs.map((run) => [String(run._id), run]))
     return {

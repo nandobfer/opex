@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
     pool: vi.fn(),
     keys: vi.fn(),
     hosts: vi.fn(),
-    hour: vi.fn(),
     scope: { deliveries: [] as unknown[], links: [] as unknown[] },
 }))
 
@@ -24,7 +23,6 @@ vi.mock("@/lib/db", () => ({ dbConnect: vi.fn(async () => undefined), recordAudi
 vi.mock("@/lib/pusher/channels", () => ({ publishAppEvent: mocks.publish }))
 vi.mock("@/lib/db/models/Prognostic", async () => (await import("../../helpers/prognostic")).prognosticModels())
 vi.mock("@/lib/db/models/PrognosticMonitor", async () => (await import("../../helpers/prognostic")).monitorModels())
-vi.mock("@/lib/db/models/Observability", () => ({ ObservabilityHour: { exists: mocks.hour } }))
 vi.mock("@/lib/db/models/DevTask", async () => ({ DevTask: (await import("../../helpers/memory-model")).memoryModel() }))
 vi.mock("@/lib/db/models/Epic", async () => {
     const { memoryModel } = await import("../../helpers/memory-model")
@@ -54,6 +52,7 @@ import type { IPrognosticRun } from "@/lib/db/models/Prognostic"
 import type { IPrognosticMonitor } from "@/lib/db/models/PrognosticMonitor"
 import { DEFAULT_MONITOR_CONFIG, type MonitorConfig } from "@/features/prognostic-agent/monitor/schemas"
 import { authorizeMonitor, checkMonitorNow, disableMonitor, getMonitor, saveMonitor, setMonitorPaused } from "@/features/prognostic-agent/monitor/server/service"
+import { addNotices } from "@/features/prognostic-agent/monitor/server/events"
 import { runPrognosticMonitor } from "@/features/prognostic-agent/monitor/server/tick"
 import type { PrognosticSettings } from "@/features/prognostic-agent/schemas"
 import type { DeliveryScopeDto } from "@/features/prognostic-agent/types"
@@ -117,7 +116,6 @@ beforeEach(async () => {
     mocks.pool.mockResolvedValue([{ id: "k1", name: "Principal", apiKey: "segredo-1" }])
     mocks.keys.mockResolvedValue([{ id: "k1", billing: { mode: "usage" } }])
     mocks.hosts.mockResolvedValue([{ id: "anthropic", name: "Anthropic", providers: ["anthropic"], accounts: [{ id: "c1", label: "Conta", method: "oauth", active: true, inRotation: true }], envConnections: [] }])
-    mocks.hour.mockResolvedValue({ _id: "h" })
     ;(Epic as unknown as { docs: Record<string, unknown>[] }).docs.splice(0, Infinity, { _id: "e", taskId: EPIC, status: "active" })
     engine()
     await saveAgentSettings(limited(), owner)
@@ -165,14 +163,26 @@ describe("uma análise quando há base", () => {
         expect(runs()).toHaveLength(0)
     })
 
-    it("sem hora consolidada nem versão nova, não repete a análise", async () => {
-        await activate()
+    it("sem medição nova das entregas do épico não repete a análise, mesmo com amostra antiga na janela", async () => {
+        await activate({ frequencyDays: 1 })
         await tick()
-        mocks.hour.mockResolvedValue(null)
-        pass(8 * DAY)
+        await vi.waitFor(() => expect(monitor().attempt).toBeNull())
+        // A operação do épico deixou de ser usada depois da primeira análise; a janela de 7 dias ainda tem a amostra antiga.
+        const [used, unused] = [readsOf(), readsOf([row({ a: stats(0), b: stats(0) })])]
+        mocks.read.mockClear()
+        mocks.read.mockImplementation((input: Parameters<typeof used>[0]) => (Date.parse(input.from) >= START ? unused : used)(input))
+        pass(DAY + HOUR)
         await tick()
         expect(monitor().wait).toMatchObject({ reason: "no_change" })
         expect(runs()).toHaveLength(1)
+        // Só as operações e as versões da entrega são consultadas: o resto do projeto não conta.
+        expect(mocks.read.mock.calls.length).toBeGreaterThan(0)
+        for (const [input] of mocks.read.mock.calls) expect(input).toMatchObject({ operations: ["tasks.list.read"], tasks: [T1], environment: "production" })
+        // Uma medição nova da própria entrega libera a análise.
+        mocks.read.mockImplementation(used)
+        pass(6 * HOUR + MINUTE)
+        await tick()
+        expect(runs()).toHaveLength(2)
     })
 
     it("depois de uma publicação reavalia no fim da observação, e novas publicações não adiam", async () => {
@@ -336,6 +346,72 @@ describe("cobrança e orçamento", () => {
         await tick()
         expect(runs()).toHaveLength(0)
         expect(monitor().wait).toMatchObject({ reason: "billing" })
+    })
+
+    it.each([1, 2])("falha passageira ao ler a cobrança (leitura %i) mantém a autorização e é conferida de novo sozinha", async (failing) => {
+        await activate()
+        const authorization = monitor().billing
+        mocks.pool.mockClear()
+        mocks.pool.mockImplementation(async () => {
+            if (mocks.pool.mock.calls.length === failing) throw new Error("banco fora")
+            return [{ id: "k1", name: "Principal", apiKey: "segredo-1" }]
+        })
+        await tick()
+        expect(runs()).toHaveLength(0)
+        expect(monitor()).toMatchObject({ billing: authorization, wait: { reason: "engine" }, notices: [], nextAt: new Date(START + 5 * MINUTE) })
+        pass(5 * MINUTE)
+        await tick()
+        expect(runs()).toHaveLength(1)
+    })
+
+    it("teto alterado durante a coleta: a análise não começa com o orçamento conferido por outro valor", async () => {
+        await activate({ monthlyUsd: 2 })
+        const raised = limited({ limits: { ...settings().limits, maxCostUsd: 10 } })
+        const read = readsOf()
+        let saved = false
+        mocks.read.mockImplementation(async (...args: Parameters<typeof read>) => {
+            if (!saved) {
+                saved = true
+                await saveAgentSettings(raised, owner)
+            }
+            return read(...args)
+        })
+        await tick()
+        expect(runs()).toHaveLength(0)
+        pass(HOUR)
+        await tick()
+        expect(runs()).toHaveLength(0)
+        expect(monitor().wait).toMatchObject({ reason: "budget" })
+    })
+
+    it("a nova tentativa repete a configuração congelada; o padrão novo só vale no ciclo seguinte", async () => {
+        engine(() => new Error("motor fora"))
+        await activate()
+        await tick()
+        await vi.waitFor(() => expect(monitor().attempt?.retryOf).toBeTruthy())
+        // O padrão novo não caberia no orçamento: a tentativa é conferida e feita com o antigo.
+        await saveAgentSettings(limited({ opex: { provider: "gemini", model: "gemini-flash", variant: null }, limits: { ...settings().limits, maxCostUsd: 90 } }), owner)
+        engine()
+        pass(MINUTE)
+        await tick()
+        expect(runs()).toHaveLength(2)
+        expect(runs()[1]!.config).toEqual(runs()[0]!.config)
+        await vi.waitFor(() => expect(monitor().attempt).toBeNull())
+        pass(8 * DAY)
+        await tick()
+        expect(runs()[2]!.config.settings.opex.model).toBe("gemini-flash")
+    })
+
+    it("um aviso que já saiu da lista visível não é dado de novo", async () => {
+        await activate()
+        const notice = (key: string) => ({ key, kind: "regression" as const, title: "Regressão", message: "", severity: "high" as const, runId: null, findingId: null })
+        expect(await addNotices(EPIC, [notice("primeiro"), notice("primeiro")])).toBe(1)
+        for (let index = 0; index < 50; index++) await addNotices(EPIC, [notice(`outro-${index}`)])
+        expect(monitor().notices).toHaveLength(50)
+        expect(monitor().notices.some(({ key }) => key === "primeiro")).toBe(false)
+        mocks.publish.mockClear()
+        expect(await addNotices(EPIC, [notice("primeiro")])).toBe(0)
+        expect(mocks.publish).not.toHaveBeenCalled()
     })
 
     it("só o modelo mudou na mesma origem: o próximo ciclo usa o novo; a análise feita não muda", async () => {

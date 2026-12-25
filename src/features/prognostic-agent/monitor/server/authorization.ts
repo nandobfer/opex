@@ -33,6 +33,8 @@ async function apiAccounts(provider: string): Promise<BillingAccount[]> {
 async function hostAccounts(provider: string | null): Promise<{ label: string; accounts: BillingAccount[] }> {
     const { listAuthProviders } = await import("@/features/opencode-accounts/server/service")
     const found = (await listAuthProviders()).find(({ id, providers }) => provider !== null && (id === provider || providers.includes(provider)))
+    // Sem a rotação só a conta ativa aparece: uma falha de leitura pareceria troca de contas.
+    if (found?.rotation?.failed) throw new Error("A rotação das contas do OpenCode não pôde ser lida")
     const accounts = (found?.accounts ?? [])
         .filter(({ active, inRotation }) => active || inRotation)
         .map(({ id, label, method }): BillingAccount => ({ id, name: label, plan: method === "key" ? "Chave de API" : "Conta conectada", kind: "host", secret: null }))

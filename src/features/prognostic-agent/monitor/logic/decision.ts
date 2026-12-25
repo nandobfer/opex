@@ -21,20 +21,19 @@ export interface ScheduleFacts {
     running: boolean
     /** Análises automáticas ocupando a vaga da rotina, em qualquer épico. */
     slotTaken: boolean
-    /** Horas consolidadas ou versão nova desde o fim do último período analisado. */
-    newData: boolean
 }
 
-export function scheduleWait({ now, minIntervalHours, lastRunAt, running, slotTaken, newData }: ScheduleFacts): Wait | null {
+export function scheduleWait({ now, minIntervalHours, lastRunAt, running, slotTaken }: ScheduleFacts): Wait | null {
     if (running) return wait("running", "O épico já tem uma análise em andamento.", now + RETRY_SLOTS_MS)
     const free = (lastRunAt ?? 0) + minIntervalHours * HOUR_MS
     if (free > now) return wait("interval", `A última análise tem menos de ${minIntervalHours} h.`, free)
-    if (!newData) return wait("no_change", "Nenhuma medição nem versão nova desde a última análise.", now + RETRY_LATER_MS)
     if (slotTaken) return slotsWait(now)
     return null
 }
 
 export const slotsWait = (now: number) => wait("slots", "As vagas de análise estão ocupadas.", now + RETRY_SLOTS_MS)
+
+export const noChangeWait = (now: number) => wait("no_change", "Nenhuma medição nem versão nova das entregas deste épico desde a última análise.", now + RETRY_LATER_MS)
 
 /** Renovação mais próxima entre as janelas esgotadas. */
 export function quotaReset(windows: ConsumptionDto["quota"]["windows"], now: number): number | null {
@@ -46,16 +45,22 @@ export interface SpendingFacts {
     now: number
     engine: { ok: boolean; reason: string | null }
     quota: ConsumptionDto["quota"]
-    /** A origem atual é a que o dono autorizou. */
-    authorized: boolean
+    /** O que impede cobrar da origem atual (`billingWait`). */
+    billing: Wait | null
     budget: BudgetInput
     spent: Spend
 }
 
-export function spendingWait({ now, engine, quota, authorized, budget, spent }: SpendingFacts): Wait | null {
+/** Origem que não pôde ser lida não é origem trocada: a autorização continua valendo e a leitura é repetida. */
+export function billingWait(current: { fingerprint: string } | null, authorized: string | undefined, now: number): Wait | null {
+    if (!current) return wait("engine", "Não foi possível ler a origem da cobrança agora. A sua autorização continua valendo.", now + RETRY_SLOTS_MS)
+    return current.fingerprint === authorized ? null : wait("billing", "A origem da cobrança mudou desde a sua autorização. Confira e autorize de novo.", null)
+}
+
+export function spendingWait({ now, engine, quota, billing, budget, spent }: SpendingFacts): Wait | null {
     if (quota.state === "exhausted") return wait("quota", quota.message, quotaReset(quota.windows, now) ?? now + RETRY_LATER_MS)
     if (!engine.ok) return wait("engine", engine.reason ?? "O motor escolhido não está disponível.", now + RETRY_LATER_MS)
-    if (!authorized) return wait("billing", "A origem da cobrança mudou desde a sua autorização. Confira e autorize de novo.", null)
+    if (billing) return billing
     const problem = budgetProblem(budget)
     if (problem) return wait("budget", problem, now + RETRY_LATER_MS)
     const blocked = budgetWait(budget, spent)

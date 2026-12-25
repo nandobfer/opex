@@ -46,6 +46,7 @@ export interface Collected {
 }
 
 const iso = (at: number) => new Date(at).toISOString()
+export const hoursBetween = ({ from, to }: { from: string; to: string }) => Math.floor((Date.parse(to) - Date.parse(from)) / HOUR_MS)
 
 export interface Reading<T> {
     items: T[]
@@ -96,7 +97,9 @@ export async function readOnAir({ scope, signal }: Pick<CollectInput, "scope" | 
 interface ExposureRead {
     envelope: ObservabilityEnvelope<OperationsDto>
     coverage: CoverageDto
-    before: { envelope: ObservabilityEnvelope<OperationsDto>; input: ViewInput; uneven: string | null } | null
+    /** Horas no ar no período. */
+    hours: number
+    before: { envelope: ObservabilityEnvelope<OperationsDto>; input: ViewInput; uneven: string | null; hours: number | null } | null
     rows: ComparisonRowDto[]
 }
 
@@ -114,14 +117,14 @@ async function readExposure({ scope, window, signal }: CollectInput, delivery: D
     const uneven = referenceHours === hours ? null : `A entrega ficou ${hours} h no ar e a referência tem ${referenceHours} h: a contagem não mostra se o uso subiu ou desceu.`
     const input = reference?.exposed ? own : { query: "operations" as const, operations }
     signal.throwIfAborted()
-    const before = reference ? { envelope: await runObservabilityRead({ ...input, ...rangeOf(project, reference) }, scope), input, uneven } : null
-    return { envelope, coverage, before, rows: rowsBetween(envelope.data.items, before?.envelope.data.items ?? [], { a: before?.envelope.coverage ?? { state: "unknown", ratio: null }, b: coverage }) }
+    const before = reference ? { envelope: await runObservabilityRead({ ...input, ...rangeOf(project, reference) }, scope), input, uneven, hours: referenceHours } : null
+    return { envelope, coverage, hours, before, rows: rowsBetween(envelope.data.items, before?.envelope.data.items ?? [], { a: before?.envelope.coverage ?? { state: "unknown", ratio: null }, b: coverage }) }
 }
 
 /** Nível de cada operação medida, dos dois lados, para as análises seguintes compararem. */
 const baselineOf = (project: string, taskId: string, reads: readonly ExposureRead[]): OperationBaseline[] =>
-    reads.flatMap(({ envelope, coverage, before, rows }) =>
-        rows.map(({ operation, label, layer, a, b }) => ({ taskId, projectId: project, operation, label, layer, before: before && levelOf(a, before.envelope.coverage, before.envelope.window), after: levelOf(b, coverage, envelope.window) })),
+    reads.flatMap(({ envelope, coverage, hours, before, rows }) =>
+        rows.map(({ operation, label, layer, a, b }) => ({ taskId, projectId: project, operation, label, layer, before: before && levelOf(a, before.envelope.coverage, before.envelope.window, before.hours), after: levelOf(b, coverage, envelope.window, hours) })),
     )
 
 async function collectDelivery(input: CollectInput, delivery: DeliveryScopeDto) {
@@ -203,8 +206,8 @@ async function collectEpic(input: CollectInput) {
                 operation,
                 label,
                 layer,
-                before: levelOf(a, envelope.data.a.coverage, envelope.data.a),
-                after: levelOf(b, envelope.data.b.coverage, envelope.data.b),
+                before: levelOf(a, envelope.data.a.coverage, envelope.data.a, hoursBetween(envelope.data.a)),
+                after: levelOf(b, envelope.data.b.coverage, envelope.data.b, hoursBetween(envelope.data.b)),
             }),
         ),
     )

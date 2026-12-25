@@ -146,13 +146,13 @@ export async function startRun({ settings, ...input }: StartRunData, user: Local
     return launch({ ...input, chosen: await settingsForRun(input.epicId, settings), retryOf: null }, user)
 }
 
-/** Análise pedida pela rotina do acompanhamento, já com cobrança, orçamento e dados conferidos. */
-export async function startAutomaticRun(input: Omit<Launch, "taskIds" | "chosen"> & { trigger: RunTriggerDto }, user: LocalUser): Promise<StartedRun> {
+/** Análise pedida pela rotina do acompanhamento, já com cobrança, orçamento e dados conferidos para a configuração `chosen`. */
+export async function startAutomaticRun(input: Omit<Launch, "taskIds"> & { trigger: RunTriggerDto }, user: LocalUser): Promise<StartedRun> {
     await dbConnect()
     const repeated = (await byKey(input.key)) ?? (input.retryOf ? await byRetry(input.retryOf) : null)
     if (repeated) return repeated
     await interruptStale()
-    return launch({ ...input, taskIds: [], chosen: await settingsForRun(input.epicId) }, user)
+    return launch({ ...input, taskIds: [] }, user)
 }
 
 const RETRYABLE = ["failed", "cancelled", "interrupted", "no_evidence"]

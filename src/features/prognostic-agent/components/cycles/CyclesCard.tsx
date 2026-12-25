@@ -22,7 +22,7 @@ export function CyclesCard({ epicId }: { epicId: string }) {
         <Card>
             <CardHeader>
                 <CardTitle className="text-base">Ciclos de evolução</CardTitle>
-                <CardDescription>Cada análise concluída abre um ciclo com as tarefas aprovadas dela. A próxima reavalia as correções.</CardDescription>
+                <CardDescription>Cada análise concluída abre um ciclo com as tarefas aprovadas dela. Ele se encerra quando uma análise mede as correções publicadas.</CardDescription>
             </CardHeader>
             <CardContent>
                 {query.data ? (
@@ -53,7 +53,7 @@ function Cycle({ cycle: { number, runId, trigger, window, findings, tasks, openP
                 <Link href={prognosticRunPath(runId)} className="font-semibold hover:underline">
                     Ciclo {number}
                 </Link>
-                <Badge variant="outline">{endedAt ? `Encerrado em ${formatDay(endedAt)}` : "Atual"}</Badge>
+                <Badge variant="outline">{endedAt ? `Encerrado em ${formatDay(endedAt)}` : "Aberto"}</Badge>
                 <span className="text-xs text-muted-foreground">{RUN_TRIGGER_LABELS[trigger]}</span>
             </div>
             <InfoList

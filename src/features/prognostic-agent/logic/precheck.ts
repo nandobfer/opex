@@ -107,6 +107,19 @@ export function exposureIn(exposure: readonly { from: string; to: string }[], wi
 
 export const hoursOf = (stretches: readonly Stretch[]) => Math.floor(stretches.reduce((sum, { from, to }) => sum + to - from, 0) / HOUR_MS)
 
+/** As últimas `hours` horas no ar, pulando os intervalos em que a entrega saiu. */
+export function lastHours(stretches: readonly Stretch[], hours: number): Stretch[] {
+    let left = hours * HOUR_MS
+    const kept: Stretch[] = []
+    for (const { from, to } of [...stretches].reverse()) {
+        if (left <= 0) break
+        const start = Math.max(from, to - left)
+        kept.unshift({ from: start, to })
+        left -= to - start
+    }
+    return kept
+}
+
 /** Do primeiro ao último trecho. O que há no meio sai pelo filtro de tarefa da E05. */
 export const spanOf = (stretches: readonly Stretch[]): Stretch | null => (stretches.length > 0 ? { from: stretches[0].from, to: stretches[stretches.length - 1].to } : null)
 

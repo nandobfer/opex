@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 /** Regras do acompanhamento contínuo (OPE-279): agenda, espera, orçamento e estado, com relógio fixo. */
 
 import { analysisWindow, consideredUntil, occurrenceKey, publicationDue } from "@/features/prognostic-agent/monitor/logic/schedule"
-import { evidenceWait, quotaReset, scheduleWait, spendingWait, type ScheduleFacts, type SpendingFacts } from "@/features/prognostic-agent/monitor/logic/decision"
+import { billingWait, evidenceWait, noChangeWait, quotaReset, scheduleWait, spendingWait, type ScheduleFacts, type SpendingFacts } from "@/features/prognostic-agent/monitor/logic/decision"
 import { budgetProblem, budgetWait, monthStart, spendOf, type RunSpend } from "@/features/prognostic-agent/monitor/logic/budget"
 import { identityText, kindOf, type BillingAccount } from "@/features/prognostic-agent/monitor/logic/billing"
 import { monitorState } from "@/features/prognostic-agent/monitor/logic/state"
@@ -39,14 +39,15 @@ describe("agenda", () => {
 })
 
 describe("esperas da agenda", () => {
-    const facts = (change: Partial<ScheduleFacts> = {}): ScheduleFacts => ({ now: NOW, minIntervalHours: 24, lastRunAt: NOW - 2 * DAY, running: false, slotTaken: false, newData: true, ...change })
+    const facts = (change: Partial<ScheduleFacts> = {}): ScheduleFacts => ({ now: NOW, minIntervalHours: 24, lastRunAt: NOW - 2 * DAY, running: false, slotTaken: false, ...change })
 
     it("sem impedimento, segue", () => expect(scheduleWait(facts())).toBeNull())
+
+    it("sem dado novo, tenta de novo em 6 h", () => expect(noChangeWait(NOW)).toMatchObject({ reason: "no_change", nextAt: NOW + 6 * HOUR }))
 
     it.each([
         ["running", { running: true }, NOW + 5 * 60_000],
         ["interval", { lastRunAt: NOW - HOUR }, NOW + 23 * HOUR],
-        ["no_change", { newData: false }, NOW + 6 * HOUR],
         ["slots", { slotTaken: true }, NOW + 5 * 60_000],
     ] as const)("%s", (reason, change, nextAt) => expect(scheduleWait(facts(change))).toMatchObject({ reason, nextAt }))
 })
@@ -56,7 +57,7 @@ describe("esperas do gasto", () => {
         now: NOW,
         engine: { ok: true, reason: null },
         quota: { state: "ok", message: "", windows: [] } as unknown as SpendingFacts["quota"],
-        authorized: true,
+        billing: null,
         budget: { monthlyTokens: 1_000_000, monthlyUsd: 10, limits: { maxTokens: 200_000, maxCostUsd: 2 }, usdRequired: true },
         spent: { tokens: 0, usd: 0 },
         ...change,
@@ -73,7 +74,11 @@ describe("esperas do gasto", () => {
         expect(quotaReset([window("2026-12-25T16:00:00.000Z", 40), window("2026-12-26T16:00:00.000Z")], NOW)).toBe(at("2026-12-26T16:00:00.000Z"))
     })
 
-    it("cobrança diferente da autorizada só anda com o dono", () => expect(spendingWait(facts({ authorized: false }))).toMatchObject({ reason: "billing", nextAt: null }))
+    it("cobrança diferente da autorizada só anda com o dono; a que não pôde ser lida é conferida de novo", () => {
+        expect(billingWait({ fingerprint: "a" }, "a", NOW)).toBeNull()
+        expect(spendingWait(facts({ billing: billingWait({ fingerprint: "b" }, "a", NOW) }))).toMatchObject({ reason: "billing", nextAt: null })
+        expect(spendingWait(facts({ billing: billingWait(null, "a", NOW) }))).toMatchObject({ reason: "engine", nextAt: NOW + 5 * 60_000 })
+    })
 
     it("motor indisponível não troca de motor: espera", () => expect(spendingWait(facts({ engine: { ok: false, reason: "Sem chave" } }))).toMatchObject({ reason: "engine", message: "Sem chave", nextAt: NOW + 6 * HOUR }))
 

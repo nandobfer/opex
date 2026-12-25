@@ -1,7 +1,7 @@
 import { MAX_VOLUME_RATIO, MIN_SAMPLE_COMPARE } from "@/features/observability/constants"
 import { rateDifference } from "@/features/observability/logic/compare"
 import type { StatsDto } from "@/features/observability/types"
-import { MAX_SAMPLING_GAP, STABLE_DURATION_FACTOR, STABLE_ERROR_MARGIN, type ComparisonResult, type FindingCategory } from "../constants"
+import { MAX_SAMPLING_GAP, MIN_EXPOSURE_RATIO, STABLE_DURATION_FACTOR, STABLE_ERROR_MARGIN, type ComparisonResult, type FindingCategory } from "../constants"
 import type { ComparedMetric, FactDraft, FindingDto, LevelDto, MeasureComparisonDto, OperationBaseline } from "../types"
 import { covered } from "./precheck"
 
@@ -17,8 +17,8 @@ export interface Outcome {
 
 const outcome = (result: ComparisonResult, reason: string): Outcome => ({ result, reason })
 
-export function levelOf(stats: StatsDto, coverage: LevelDto["coverage"], { from, to }: { from: string; to: string }): LevelDto {
-    return { count: stats.count, attempts: stats.attempts, errors: stats.errors, averageMs: stats.averageMs, p50Ms: percentile(stats.p50), p95Ms: percentile(stats.p95), sampling: stats.sampling, coverage, from, to }
+export function levelOf(stats: StatsDto, coverage: LevelDto["coverage"], { from, to }: { from: string; to: string }, hours: number | null): LevelDto {
+    return { count: stats.count, attempts: stats.attempts, errors: stats.errors, averageMs: stats.averageMs, p50Ms: percentile(stats.p50), p95Ms: percentile(stats.p95), sampling: stats.sampling, coverage, from, to, hours }
 }
 
 /** Acima da última faixa o valor é só um piso: não serve para comparar. */
@@ -28,6 +28,8 @@ const FIELDS: Record<Exclude<ComparedMetric, "error_rate">, "averageMs" | "p50Ms
 
 /** O que impede comparar dois períodos; `null` = podem ser comparados. */
 export function incomparable(base: LevelDto, after: LevelDto, metric: ComparedMetric, minSample = MIN_SAMPLE_COMPARE): string | null {
+    if (!base.hours || !after.hours) return "O tempo no ar de um dos períodos não é conhecido."
+    if (Math.min(base.hours, after.hours) < Math.max(base.hours, after.hours) * MIN_EXPOSURE_RATIO) return `Tempos no ar diferentes: ${base.hours} h antes e ${after.hours} h depois da correção.`
     if (!covered(base.coverage) || !covered(after.coverage)) return "Faltam coletas em um dos períodos."
     if (after.count === 0) return "A operação ficou sem medição depois da correção."
     const [a, b] = metric === "error_rate" ? [base.attempts, after.attempts] : [base.count, after.count]
@@ -119,19 +121,19 @@ export function measuredBy(finding: Pick<FindingDto, "category" | "facts">, fact
     return [...found.values()]
 }
 
-/** Análise anterior à linha de base guardada: o que o fato citado permite reconstruir, só para a métrica dele. */
-export function baselineFromFact(fact: CitedFact, metric: ComparedMetric): Pick<OperationBaseline, "before" | "after"> | null {
+/** Análise anterior à linha de base guardada: o que o fato citado permite reconstruir, só para a métrica dele. `hours` = tempo no ar no período do fato. */
+export function baselineFromFact(fact: CitedFact, metric: ComparedMetric, hours: number | null): Pick<OperationBaseline, "before" | "after"> | null {
     if (fact.metric !== metric) return null
-    const level = (value: number | null, denominator: number | null, coverage: LevelDto["coverage"], { from, to }: { from: string; to: string }): LevelDto | null => {
+    const level = (value: number | null, denominator: number | null, coverage: LevelDto["coverage"], { from, to }: { from: string; to: string }, onAir: number | null): LevelDto | null => {
         if (value === null || denominator === null) return null
         const empty = { averageMs: null, p50Ms: null, p95Ms: null }
         const errors = metric === "error_rate" ? Math.round(value * denominator) : 0
-        return { count: denominator, attempts: denominator, errors, ...empty, ...(metric === "error_rate" ? {} : { [FIELDS[metric]]: value }), sampling: fact.sampling, coverage, from, to }
+        return { count: denominator, attempts: denominator, errors, ...empty, ...(metric === "error_rate" ? {} : { [FIELDS[metric]]: value }), sampling: fact.sampling, coverage, from, to, hours: onAir }
     }
-    const after = level(fact.value, fact.denominator, fact.coverage, fact.window)
+    const after = level(fact.value, fact.denominator, fact.coverage, fact.window, hours)
     if (!after) return null
     // A cobertura da referência não foi guardada: sem ela o nível anterior não prova a volta ao normal.
-    return { after, before: fact.reference && level(fact.reference.value, fact.reference.denominator, { state: "unknown", ratio: null }, fact.reference) }
+    return { after, before: fact.reference && level(fact.reference.value, fact.reference.denominator, { state: "unknown", ratio: null }, fact.reference, null) }
 }
 
 export const METRIC_LABELS: Record<ComparedMetric, string> = { error_rate: "Taxa de erro", average: "Tempo médio", p50: "Tempo mediano (p50)", p95: "Tempo no p95" }

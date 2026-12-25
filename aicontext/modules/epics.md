@@ -214,7 +214,8 @@ do grafo (`evolution`). A análise e as propostas são do Agente Prognóstico (`
 
 Regras puras em `graph/cycles.ts`; o que é um ciclo está em `prognostic-agent.md`, "Ciclos".
 
-- **Recolhe** só o ciclo já reavaliado por outra análise, sem proposta à espera, sem criação pela metade e com todas as tarefas terminadas.
+- **Recolhe** só o ciclo cujas correções outra análise já mediu depois de publicadas (ou sem correção, com uma análise seguinte), sem
+  proposta à espera, sem criação pela metade e com todas as tarefas terminadas.
   O cartão fica no lugar da análise, mostra o resultado das correções e herda as ligações externas; as demais posições não mudam.
 - Se agrupar fechasse um laço nas ligações, o ciclo continua aberto.
 - Clicar no cartão (ou Enter) abre o ciclo sem mexer na câmera. A busca e os links diretos (`?tarefa=`, `?no=`) abrem o ciclo do item.

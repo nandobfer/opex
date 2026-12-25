@@ -483,14 +483,14 @@ describe("queda do servidor", () => {
 
 describe("reavaliação das correções (OPE-279)", () => {
     const [BEFORE, PROBLEM] = [stats(1_000, 5), stats(1_000, 80)]
-    /** Primeira análise com um problema; a correção aprovada dela entrou em produção há cinco dias. */
-    const corrected = async ({ published = true } = {}) => {
+    /** Primeira análise com um problema; a correção aprovada dela entrou em produção há dez dias. */
+    const corrected = async ({ days = 10 } = {}) => {
         engineAnswers(goodReport, () => reportText({ findings: [], proposals: [] }), goodReport)
         const first = await startRun(request(), owner)
         await settled(first.id)
         Object.assign(prognosticDb.proposals.docs[0]!, { status: "accepted", createdTaskId: T2 })
-        const at = new Date(Date.now() - 5 * 24 * 3_600_000).toISOString()
-        mocks.scope.deliveries = [delivery(), delivery({ taskId: T2, code: "OPE-2", publishedAt: published ? at : null, lastPublishedAt: published ? at : null })]
+        const at = new Date(Date.now() - days * 24 * 3_600_000).toISOString()
+        mocks.scope.deliveries = [delivery(), delivery({ taskId: T2, code: "OPE-2", publishedAt: at, lastPublishedAt: at })]
         mocks.scope.links = [link(), link({ taskId: T2 })]
         return first.id
     }
@@ -524,6 +524,20 @@ describe("reavaliação das correções (OPE-279)", () => {
         const correction = mocks.scope.deliveries[1] as DeliveryScopeDto
         Object.assign(correction, { publishedAt: null, lastPublishedAt: null, exposure: [] })
         expect((await reassess()).comparisons).toEqual([])
+    })
+
+    it("uma hora intensa depois da correção não é comparada com uma semana", async () => {
+        await corrected({ days: 2 / 24 })
+        const [comparison] = (await reassess()).comparisons ?? []
+        expect(comparison).toMatchObject({ result: "inconclusive", measures: [{ result: "inconclusive", reason: expect.stringContaining("Tempos no ar diferentes: 168 h antes"), problem: { hours: 168 } }] })
+        expect(comparison!.window!.hours).toBeLessThan(3)
+    })
+
+    it("depois de um rollback conta só o tempo no ar desde a volta", async () => {
+        await corrected()
+        const at = (days: number) => new Date(Date.now() - days * 24 * 3_600_000).toISOString()
+        Object.assign(mocks.scope.deliveries[1] as DeliveryScopeDto, { lastPublishedAt: at(4), exposure: [{ from: at(10), to: at(6) }, { from: at(4), to: at(0) }] })
+        expect((await reassess()).comparisons).toMatchObject([{ result: "inconclusive", measures: [{ reason: expect.stringContaining("Tempos no ar diferentes") }] }])
     })
 
     it("o que já foi resolvido e volta a piorar é regressão", async () => {

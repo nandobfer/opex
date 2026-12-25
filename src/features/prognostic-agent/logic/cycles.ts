@@ -1,9 +1,9 @@
-import type { ComparisonResult, RunStatus, RunTrigger } from "../constants"
-import type { CycleDto, FindingComparisonDto, RunCostDto } from "../types"
+import { MIN_HOURS_ON_AIR, type ComparisonResult, type RunStatus, type RunTrigger } from "../constants"
+import type { CycleDto, EvidenceCheckDto, FindingComparisonDto, RunCostDto } from "../types"
 
 /**
- * Ciclos de evolução, derivados: cada análise concluída abre um, com as tarefas aprovadas dela, e a próxima concluída o encerra.
- * Não há registro próprio, então não há dois lugares para divergir.
+ * Ciclos de evolução, derivados: cada análise concluída abre um, com as tarefas aprovadas dela, e a primeira que
+ * mediu as correções entregues o encerra; sem correção, a seguinte. Não há registro próprio, então não há dois lugares para divergir.
  */
 
 export interface CycleRun {
@@ -15,6 +15,7 @@ export interface CycleRun {
     createdAt: string
     durationMs: number | null
     cost: RunCostDto
+    checks: readonly Pick<EvidenceCheckDto, "taskId" | "hoursOnAir">[]
     comparisons: readonly FindingComparisonDto[]
 }
 
@@ -40,13 +41,34 @@ export function countResults(comparisons: readonly { result: ComparisonResult }[
 /** Entregue ou cancelada: não há mais o que esperar dela. */
 export const taskSettled = ({ delivered, cancelled }: { delivered: boolean; cancelled: boolean }) => delivered || cancelled
 
+interface Evaluation {
+    checks?: readonly Pick<EvidenceCheckDto, "taskId" | "hoursOnAir">[]
+    comparisons?: readonly Pick<FindingComparisonDto, "runId" | "window" | "corrections">[]
+}
+
+/** A análise mediu esta correção do ciclo depois de publicada? Precisa do mesmo tempo no ar de qualquer avaliação. */
+function evaluated({ checks = [], comparisons = [] }: Evaluation, cycleRunId: string, taskId: string): boolean {
+    const compared = comparisons.some(({ runId, window, corrections }) => runId === cycleRunId && (window?.hours ?? 0) >= MIN_HOURS_ON_AIR && corrections.some((correction) => correction.taskId === taskId))
+    return compared || checks.some((check) => check.taskId === taskId && (check.hoursOnAir ?? 0) >= MIN_HOURS_ON_AIR)
+}
+
+/** Análise que encerra o ciclo, entre as concluídas depois dele. Uma que terminou sem medir as correções não o encerra. */
+export function endOf<T extends Evaluation>(cycleRunId: string, later: readonly T[], tasks: readonly { id: string; delivered: boolean; cancelled: boolean }[]): T | null {
+    if (!tasks.every(taskSettled)) return null
+    const waiting = new Set(tasks.filter(({ cancelled }) => !cancelled).map(({ id }) => id))
+    return later.find((run) => {
+        for (const id of waiting) if (evaluated(run, cycleRunId, id)) waiting.delete(id)
+        return waiting.size === 0
+    }) ?? null
+}
+
 export function cyclesOf(runs: readonly CycleRun[], proposals: readonly CycleProposal[]): CycleDto[] {
     const completed = runs.filter(({ status }) => status === "completed").sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
     const compared = comparisonsByRun(completed)
     return completed.map((run, index) => {
-        const next = completed[index + 1] ?? null
         const own = proposals.filter(({ runId }) => runId === run.id)
         const tasks = own.flatMap(({ task }) => task ?? [])
+        const next = endOf(run.id, completed.slice(index + 1), tasks)
         const openProposals = own.filter(({ status }) => status === "open" || status === "converting").length
         return {
             number: index + 1,
@@ -60,7 +82,7 @@ export function cyclesOf(runs: readonly CycleRun[], proposals: readonly CyclePro
             nextRunId: next?.id ?? null,
             endedAt: next ? next.createdAt : null,
             comparisons: compared.get(run.id) ?? [],
-            settled: next !== null && openProposals === 0 && tasks.every(taskSettled),
+            settled: next !== null && openProposals === 0,
             durationMs: run.durationMs,
             cost: run.cost,
         }

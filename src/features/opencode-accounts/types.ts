@@ -36,6 +36,8 @@ export interface OpencodeAccountCooldownDto {
 /** Rotação do plugin opencode-multiaccount para o provider. */
 export interface OpencodeRotationDto {
     available: boolean
+    /** O plugin existe, mas a leitura falhou agora. */
+    failed?: true
     /** Aviso em pt-BR quando indisponível. */
     reason: string | null
 }

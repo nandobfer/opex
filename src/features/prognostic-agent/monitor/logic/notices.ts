@@ -34,9 +34,3 @@ export function noticesOf({ epicId, runId, findings, comparisons, facts, minimum
     })
     return [...compared, ...found]
 }
-
-/** Só os que ainda não foram dados, sem repetir dentro do mesmo lote. */
-export function newNotices<T extends { key: string }>(drafts: readonly T[], given: readonly { key: string }[]): T[] {
-    const known = new Set(given.map(({ key }) => key))
-    return drafts.filter(({ key }) => !known.has(key) && known.add(key))
-}

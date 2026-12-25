@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { apiErrorMessage } from "@/lib/api"
 import { formatCount, formatMoment } from "@/features/observability/format"
 import { prognosticRunPath, RUN_STATUS_LABELS } from "../../constants"
+import { useBillingConsent } from "../../hooks/useBillingConsent"
 import { useMonitor, useMonitorActions, useMonitorRealtime } from "../../hooks/useMonitor"
 import { WAIT_LABELS } from "../../monitor/constants"
 import { epicCyclesPath } from "../../monitor/paths"
@@ -94,7 +95,7 @@ function Active({ monitor, onEdit }: { monitor: MonitorDto; onEdit: () => void }
     const { epicId, state, config, nextAt, publicationAt, wait, checkedAt, checks, lastRun, activeRunId, spend, billing, authorized } = monitor
     const { setPaused, disable, authorize, check } = useMonitorActions(epicId)
     const [confirming, setConfirming] = useState(false)
-    const [accepted, setAccepted] = useState(false)
+    const { accepted, accept } = useBillingConsent(billing)
     const paused = state === "paused"
     // Sem base em nenhuma entrega, o que falta em cada uma é a informação útil.
     const lacking = state === "collecting" ? checks.filter(({ ready }) => !ready) : []
@@ -138,10 +139,10 @@ function Active({ monitor, onEdit }: { monitor: MonitorDto; onEdit: () => void }
             )}
             {!authorized && (
                 <div className="space-y-2">
-                    <p className="text-sm">A origem da cobrança mudou. Nenhuma análise automática roda até você autorizar a nova.</p>
-                    <BillingField monitor={monitor} accepted={accepted} onAccept={setAccepted} disabled={authorize.isPending} />
+                    <p className="text-sm">{billing ? "A origem da cobrança mudou. Nenhuma análise automática roda até você autorizar a nova." : "Não foi possível ler a origem da cobrança agora. A sua autorização não mudou."}</p>
+                    <BillingField monitor={monitor} accepted={accepted !== null} onAccept={accept} disabled={authorize.isPending} />
                     {billing && (
-                        <Button type="button" size="sm" disabled={!accepted || authorize.isPending} onClick={() => authorize.mutate(billing.fingerprint, { onSuccess: () => setAccepted(false) })}>
+                        <Button type="button" size="sm" disabled={!accepted || authorize.isPending} onClick={() => accepted && authorize.mutate(accepted, { onSuccess: () => accept(false) })}>
                             {authorize.isPending && <Loader2 className="animate-spin" aria-hidden />} Autorizar cobrança
                         </Button>
                     )}

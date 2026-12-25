@@ -1,11 +1,11 @@
 import { PrognosticProposal, PrognosticRun, type IPrognosticProposal, type IPrognosticRun } from "@/lib/db/models/Prognostic"
 import { baselineFromFact, compareMeasure, joinOutcomes, levelOf, measuredBy, measureLabel } from "../logic/comparison"
 import { ownerIn, type Lineage } from "../logic/lineage"
-import { exposureIn, spanOf } from "../logic/precheck"
+import { exposureIn, hoursOf, lastHours, spanOf, type Stretch } from "../logic/precheck"
 import { sourceOf } from "../logic/proposals"
 import { findingSignal } from "../logic/signals"
-import type { DeliveryScopeDto, FactDto, FindingComparisonDto, FindingDto, LevelDto, MeasureComparisonDto } from "../types"
-import { readChunks, readOnAir, type GrantScope } from "./collect"
+import type { DeliveryScopeDto, FactDto, FindingComparisonDto, FindingDto, LevelDto, MeasureComparisonDto, OperationBaseline } from "../types"
+import { hoursBetween, readChunks, readOnAir, type GrantScope } from "./collect"
 import { listFacts } from "./fact-store"
 import type { AnalysisWindow, EpicScope } from "./scope"
 
@@ -15,7 +15,7 @@ import type { AnalysisWindow, EpicScope } from "./scope"
 const MAX_COMPARED = 30
 const HOUR_MS = 3_600_000
 
-type SourceRun = Pick<IPrognosticRun, "_id" | "report" | "baseline">
+type SourceRun = Pick<IPrognosticRun, "_id" | "report" | "baseline" | "scope">
 type Previous = Pick<IPrognosticRun, "comparisons">
 
 export interface CompareInput {
@@ -53,7 +53,7 @@ async function loadTargets({ run, epicScope, lineage }: CompareInput): Promise<{
         }
     }
     const ids = [...new Set([...byFinding.values()].map(({ runId }) => runId))].filter((id) => id !== String(run._id))
-    const runs = ids.length ? await PrognosticRun.find({ _id: { $in: ids } }).select({ report: 1, baseline: 1 }).lean<SourceRun[]>() : []
+    const runs = ids.length ? await PrognosticRun.find({ _id: { $in: ids } }).select({ report: 1, baseline: 1, "scope.deliveries.taskId": 1, "scope.deliveries.exposure": 1 }).lean<SourceRun[]>() : []
     const sources = new Map(runs.map((source) => [String(source._id), source]))
     const targets = [...byFinding.values()].flatMap(({ runId, findingId, corrections }): Target[] => {
         const finding = sources.get(runId)?.report?.findings.find(({ id, kind }) => id === findingId && kind === "problem")
@@ -71,6 +71,28 @@ function resolvedLevels(previous: readonly Previous[], key: string): Map<string,
     return new Map(last?.result === "resolved" ? last.measures.flatMap((measure) => (measure.after ? [[measureKey(measure), measure.after] as const] : [])) : [])
 }
 
+/** Medição citada pelo achado, com o nível de antes e o do problema. */
+interface Cited extends Pick<MeasureComparisonDto, "projectId" | "operation" | "metric" | "label"> {
+    levels: Pick<OperationBaseline, "before" | "after">
+}
+
+/** Horas no ar no período de um fato antigo: as da entrega dele, ou o período inteiro quando o fato é do épico. */
+function factHours({ scope }: SourceRun, { taskId, window }: FactDto): number {
+    const exposure = scope?.deliveries.find((delivery) => delivery.taskId === taskId)?.exposure
+    return exposure ? hoursOf(exposureIn(exposure, { from: Date.parse(window.from), to: Date.parse(window.to) })) : hoursBetween(window)
+}
+
+function citedBy(finding: FindingDto, source: SourceRun, facts: ReadonlyMap<string, FactDto>): Cited[] {
+    return measuredBy(finding, facts).flatMap(({ projectId, operation, metric, fact }): Cited[] => {
+        const saved = (source.baseline ?? []).filter((item) => item.projectId === projectId && item.operation === operation)
+        const base = saved.find(({ taskId }) => taskId === finding.taskId) ?? saved[0]
+        const levels = base ?? baselineFromFact(fact, metric, factHours(source, fact as FactDto))
+        // O fato guarda a métrica no rótulo ("Taxa de erro: Abrir a lista").
+        const label = base?.label ?? fact.label.slice(fact.label.indexOf(": ") + 1).trim()
+        return levels ? [{ projectId, operation, metric, label, levels }] : []
+    })
+}
+
 interface After {
     levels: Map<string, LevelDto>
     window: FindingComparisonDto["window"]
@@ -78,46 +100,51 @@ interface After {
     failure: string | null
 }
 
-/** O período depois da última correção em que ela esteve no ar: uma versão revertida fica de fora. */
-async function readAfter({ scope, window, epicScope, signal }: CompareInput, { corrections }: Target, operations: ReadonlyMap<string, Set<string>>): Promise<After> {
+const levelKey = ({ projectId, operation, levels }: Pick<Cited, "projectId" | "operation" | "levels">) => `${projectId}|${operation}|${levels.after.hours}`
+
+/**
+ * O período depois da última correção em que ela esteve no ar: uma versão revertida fica de fora. Cada medição é lida pelo mesmo
+ * tempo no ar do período do achado; se ainda não houve tanto, vale o que há, e a comparação diz que ele não basta.
+ */
+async function readAfter({ scope, window, epicScope, signal }: CompareInput, { corrections }: Target, cited: readonly Cited[]): Promise<After> {
     const correction = latestOf(corrections)
     const published = Math.ceil(Date.parse(correction.lastPublishedAt ?? "") / HOUR_MS) * HOUR_MS
-    const range = { from: Math.max(published, window.from), to: Math.floor(window.to / HOUR_MS) * HOUR_MS }
-    const stretches = range.to > range.from ? exposureIn(correction.exposure, range) : []
-    const span = spanOf(stretches)
+    const range = { from: Math.max(published, window.previousFrom), to: Math.floor(window.to / HOUR_MS) * HOUR_MS }
+    const onAir = range.to > range.from ? exposureIn(correction.exposure, range) : []
     const levels = new Map<string, LevelDto>()
-    if (!span) return { levels, window: null, releases: [], failure: "A correção ainda não ficou uma hora inteira no ar no período analisado." }
+    if (onAir.length === 0) return { levels, window: null, releases: [], failure: "A correção ainda não ficou uma hora inteira no ar no período analisado." }
     const failures: string[] = []
     const releases = new Set<string>()
-    for (const [projectId, names] of operations) {
-        const refs = [...names].map((operation) => ({ operation, label: operation }))
+    const measured: Stretch[][] = []
+    for (const group of Map.groupBy(cited, ({ projectId, levels: { after } }) => `${projectId}|${after.hours}`).values()) {
+        const { projectId, levels: base } = group[0]!
+        const stretches = base.after.hours ? lastHours(onAir, base.after.hours) : onAir
+        const span = spanOf(stretches) as Stretch
+        measured.push(stretches)
+        const refs = [...new Set(group.map(({ operation }) => operation))].map((operation) => ({ operation, label: operation }))
         const { items, failure } = await readChunks({ signal }, projectId, refs, (chunk) => readOnAir({ scope, signal }, correction.taskId, projectId, stretches, chunk))
         if (failure) failures.push(failure)
-        for (const { envelope, coverage } of items) for (const item of envelope.data.items) levels.set(`${projectId}|${item.operation}`, levelOf(item, coverage, envelope.window))
+        for (const { envelope, coverage } of items) for (const item of envelope.data.items) levels.set(levelKey({ projectId, operation: item.operation, levels: base }), levelOf(item, coverage, envelope.window, hoursOf(stretches)))
         const history = epicScope.projects.get(projectId)?.history
         for (const { id, startAt, endAt } of history?.spans ?? []) if (startAt < span.to && endAt > span.from) releases.add(history?.label(id) ?? id)
     }
-    return { levels, window: { from: new Date(span.from).toISOString(), to: new Date(span.to).toISOString() }, releases: [...releases], failure: failures[0] ?? null }
+    // Todos terminam juntos: o mais longo contém os demais.
+    const longest = measured.sort((a, b) => hoursOf(b) - hoursOf(a))[0]!
+    const { from, to } = spanOf(longest) as Stretch
+    return { levels, window: { from: new Date(from).toISOString(), to: new Date(to).toISOString(), hours: hoursOf(longest) }, releases: [...releases], failure: failures[0] ?? null }
 }
 
 async function compareFinding(input: CompareInput, target: Target, source: SourceRun, facts: ReadonlyMap<string, FactDto>, previous: readonly Previous[]): Promise<FindingComparisonDto> {
     const { finding, runId, corrections } = target
     const key = `${runId}:${finding.id}`
-    const cited = measuredBy(finding, facts)
-    const operations = new Map<string, Set<string>>()
-    for (const { projectId, operation } of cited) operations.set(projectId, (operations.get(projectId) ?? new Set()).add(operation))
-    const after: After = cited.length ? await readAfter(input, target, operations) : { levels: new Map(), window: null, releases: [], failure: null }
+    const cited = citedBy(finding, source, facts)
+    const after: After = cited.length ? await readAfter(input, target, cited) : { levels: new Map(), window: null, releases: [], failure: null }
     const resolved = resolvedLevels(previous, key)
-    const measures = cited.flatMap(({ projectId, operation, metric, fact }): MeasureComparisonDto[] => {
-        const saved = (source.baseline ?? []).filter((item) => item.projectId === projectId && item.operation === operation)
-        const base = saved.find(({ taskId }) => taskId === finding.taskId) ?? saved[0]
-        const levels = base ?? baselineFromFact(fact, metric)
-        if (!levels) return []
-        const level = after.levels.get(`${projectId}|${operation}`) ?? null
-        const outcome = compareMeasure({ metric, before: levels.before, problem: levels.after, after: level, resolved: resolved.get(measureKey({ projectId, operation, metric })) ?? null, minSample: input.minSample })
-        // O fato guarda a métrica no rótulo ("Taxa de erro: Abrir a lista").
-        const label = base?.label ?? fact.label.slice(fact.label.indexOf(": ") + 1).trim()
-        return [{ projectId, operation, label, metric, before: levels.before, problem: levels.after, after: level, result: outcome.result, reason: level === null && after.failure ? after.failure : outcome.reason }]
+    const measures = cited.map((item): MeasureComparisonDto => {
+        const { levels, ...measure } = item
+        const level = after.levels.get(levelKey(item)) ?? null
+        const outcome = compareMeasure({ metric: item.metric, before: levels.before, problem: levels.after, after: level, resolved: resolved.get(measureKey(item)) ?? null, minSample: input.minSample })
+        return { ...measure, before: levels.before, problem: levels.after, after: level, result: outcome.result, reason: level === null && after.failure ? after.failure : outcome.reason }
     })
     const joined = joinOutcomes(measures.map((measure) => ({ result: measure.result, reason: measure.reason, label: measureLabel(measure) })))
     return {

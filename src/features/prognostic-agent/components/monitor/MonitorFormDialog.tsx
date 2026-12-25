@@ -1,6 +1,5 @@
 "use client"
 
-import { useState } from "react"
 import { Controller, useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { Loader2 } from "lucide-react"
@@ -12,6 +11,7 @@ import { OptionTabs } from "@/components/ui/option-tabs"
 import { ReasonButton } from "@/components/ui/reason-button"
 import { FormToggleCard } from "@/components/ui/toggle-card"
 import { SEVERITIES, SEVERITY_LABELS, WINDOW_PERIOD_LABELS, WINDOW_PERIODS } from "../../constants"
+import { useBillingConsent } from "../../hooks/useBillingConsent"
 import { useMonitorActions } from "../../hooks/useMonitor"
 import { FREQUENCY_OPTIONS } from "../../monitor/constants"
 import { DEFAULT_MONITOR_CONFIG, monitorConfigSchema, type MonitorConfig } from "../../monitor/schemas"
@@ -27,13 +27,13 @@ const TABS = "w-full overflow-x-auto"
 /** Ativar ou editar o acompanhamento. O motor, o modelo e os limites vêm da configuração do agente ou do épico. */
 export function MonitorFormDialog({ monitor, onClose }: { monitor: MonitorDto; onClose: () => void }) {
     const { save } = useMonitorActions(monitor.epicId)
-    const [accepted, setAccepted] = useState(false)
     const form = useForm<MonitorConfig>({ resolver: zodResolver(monitorConfigSchema), mode: "onChange", defaultValues: monitor.config ?? { ...DEFAULT_MONITOR_CONFIG, monthlyTokens: Number.NaN } })
     const { errors } = form.formState
     const activating = monitor.state === "disabled"
     const { billing, authorized, engine, usdRequired } = monitor
+    const { accepted, accept } = useBillingConsent(billing)
     const blocked = !billing ? "Configure o motor e a cobrança do agente antes" : authorized || accepted ? null : "Autorize a origem da cobrança"
-    const submit = form.handleSubmit((config) => save.mutate({ config, ...(!authorized && accepted && billing ? { billing: billing.fingerprint } : {}) }, { onSuccess: onClose }))
+    const submit = form.handleSubmit((config) => save.mutate({ config, ...(!authorized && accepted ? { billing: accepted } : {}) }, { onSuccess: onClose }))
     const number = (name: "minIntervalHours" | "minSample" | "monthlyTokens" | "monthlyUsd", label: string, extra: { hint?: string; step?: string; placeholder?: string } = {}) => (
         <Field id={`monitor-${name}`} label={label} error={errors[name]?.message}>
             <Controller
@@ -92,7 +92,7 @@ export function MonitorFormDialog({ monitor, onClose }: { monitor: MonitorDto; o
                         </p>
                     </Field>
                     <Field id="monitor-billing-origin" label="Cobrança">
-                        <BillingField monitor={monitor} accepted={accepted} onAccept={setAccepted} disabled={save.isPending} />
+                        <BillingField monitor={monitor} accepted={accepted !== null} onAccept={accept} disabled={save.isPending} />
                     </Field>
                 </form>
                 <DialogFooter className="gap-2 sm:space-x-0">

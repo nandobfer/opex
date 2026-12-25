@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 /** Avisos do acompanhamento e identidade dos achados (OPE-279): nada se repete por causa do texto. */
 
-import { newNotices, noticesOf, type NoticeInput } from "@/features/prognostic-agent/monitor/logic/notices"
+import { noticesOf, type NoticeInput } from "@/features/prognostic-agent/monitor/logic/notices"
 import { findingSignal, proposalSignal } from "@/features/prognostic-agent/logic/signals"
 import type { FindingComparisonDto } from "@/features/prognostic-agent/types"
 import { fact, finding } from "../../helpers/prognostic"
@@ -26,9 +26,8 @@ describe("avisos", () => {
 
     it("a mesma situação não é avisada de novo; gravidade maior é", () => {
         const first = notices({ findings: [finding()] })
-        expect(newNotices(notices({ runId: "r3", findings: [finding({ title: "Outro texto" })] }), first)).toEqual([])
-        expect(newNotices(notices({ findings: [finding({ severity: "critical" })] }), first)).toHaveLength(1)
-        expect(newNotices([...first, ...first], [])).toHaveLength(1)
+        expect(notices({ runId: "r3", findings: [finding({ title: "Outro texto" })] })[0]!.key).toBe(first[0]!.key)
+        expect(notices({ findings: [finding({ severity: "critical" })] })[0]!.key).not.toBe(first[0]!.key)
     })
 })
 

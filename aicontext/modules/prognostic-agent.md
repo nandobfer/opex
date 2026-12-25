@@ -150,16 +150,22 @@ A conferência vai da mais barata à mais cara e para no primeiro motivo, sem cr
 |---|---|
 | Análise em andamento no épico · vaga ocupada | 5 min |
 | Intervalo mínimo | Quando ele terminar |
-| Sem medição nem versão nova · faltam dados · motor indisponível | 6 h |
+| Sem medição nem versão nova das entregas · faltam dados · motor indisponível | 6 h |
 | Cota esgotada | Na renovação informada; sem ela, 6 h |
 | Orçamento do mês | Dia 1º do mês seguinte |
 | Origem da cobrança mudou | Só depois de nova autorização |
+| Origem da cobrança não pôde ser lida | 5 min, com a autorização mantida |
 | A análise falhou duas vezes | Na próxima janela da frequência |
 
+- **Dado novo** (`hasNewData`): publicação de uma entrega do épico, ou medição posterior ao último período analisado nas operações
+  exclusivas dela e nas versões em que esteve no ar. O uso do resto do projeto não conta.
 - **Dados sem IA** (`checkEvidence`): a mesma coleta da análise, sem criá-la. Basta uma entrega com base. "Conferir agora" faz só isso.
 - **Uma vez só**: a chave da análise (`auto_<épico>_<ocorrência>_<revisão>`) é gravada antes de criá-la. Depois de uma queda a mesma chave
   é repetida, e o índice único impede a segunda. Cobrança e revisão são conferidas de novo logo antes de criar.
-- **Falha ou interrupção**: uma nova tentativa, com dados, cobrança e orçamento conferidos outra vez.
+- **Falha ou interrupção**: uma nova tentativa, com dados, cobrança e orçamento conferidos outra vez e a configuração
+  congelada da análise que falhou. Um padrão novo só vale no ciclo seguinte.
+- **Mesma configuração do começo ao fim**: orçamento, cobrança e plano saem dela. Se mudar antes de a análise ser gravada, nada é criado e
+  a próxima passada confere tudo de novo.
 - **Vagas**: a rotina ocupa no máximo uma das duas; a outra fica para o clique do dono.
 - Na prévia a rotina não roda, mas o banco é o mesmo: o que for salvo nela vale na produção. A tela avisa.
 
@@ -167,7 +173,8 @@ A conferência vai da mais barata à mais cara e para no primeiro motivo, sem cr
 
 - Ao ativar, o dono autoriza a **origem** mostrada: motor, provedor, chaves ou contas em uso e plano. O Opex guarda só um resumo
   irreversível (`fingerprint`); o segredo entra nele por HMAC e nunca aparece em DTO, log ou auditoria. Trocar chave, conta, plano ou motor
-  pede nova autorização e avisa uma vez. Trocar só o modelo, na mesma origem, não.
+  pede nova autorização e avisa uma vez. Trocar só o modelo, na mesma origem, não. Na tela, o aceite vale para a origem visível quando foi marcado: se ela
+  mudar, a caixa é desmarcada.
 - **Contas do host**: o Opex não vê a cobrança delas nem garante que não usem créditos extras. A ativação é permitida com esse aviso.
 - **Orçamento do mês** (São Paulo): em tokens, sempre; em dólares, obrigatório quando a origem é paga por uso ou créditos, junto do teto
   por análise. Conta só as análises automáticas do épico. O pior caso da próxima precisa caber no que resta. Análise em curso, ou com
@@ -189,6 +196,8 @@ depois da publicação da correção.
 
 - Taxa de erro usa o intervalo de 95% e a margem de 2 pontos; tempo usa a variação de 10%, sem intervalo estatístico, e a tela diz isso.
 - Coleta abaixo de 90%, menos de 30 medições, volumes acima de 5 vezes, amostragens diferentes ou operação sem medição são inconclusivos.
+- **Tempo no ar**: o período depois da correção tem as mesmas horas no ar do período do achado, sem contar os trechos em que ela saiu. Se
+  o menor for menos de 90% do maior (`MIN_EXPOSURE_RATIO`), ou se um deles for desconhecido, o resultado é inconclusivo e mostra os dois.
 - Regressão prevalece, e "Resolvido" exige todas as medições do achado. A tela escreve "depois da correção", sem afirmar causa.
 - A linha de base é a cópia guardada na análise (`baseline`), então não depende do prazo da observabilidade. Análise antiga, sem ela,
   usa os fatos citados.
@@ -202,13 +211,15 @@ depois da publicação da correção.
 - Além da impressão digital do título, a proposta tem uma chave pelo sinal: alvo, tipo e operações medidas (`signalKey`). A equivalente
   pendente, descartada ou com tarefa ainda não entregue só recebe a evidência nova. Se a tarefa dela já foi entregue, é outra proposta.
 - **Avisos** (`monitor/logic/notices.ts`): regressão, sempre; problema que continua ou achado novo, a partir da gravidade escolhida;
-  cobrança a confirmar e falha repetida. Cada um tem chave própria, conferida na gravação, e sai uma vez. O toast aparece em qualquer
+  cobrança a confirmar e falha repetida. Cada um tem chave própria e sai uma vez; as chaves ficam guardadas à parte da
+  lista, então um aviso antigo não volta. O toast aparece em qualquer
   tela (`usePrognosticToasts`) com link para o achado, e os últimos 50 ficam no épico.
 
 ### Ciclos
 
-Um ciclo é derivado, sem registro próprio (`logic/cycles.ts`): cada análise concluída abre um, com as tarefas aprovadas dela, e a próxima
-concluída o encerra. O card **Ciclos** compara antes, no achado e depois da correção, com valores, medições, cobertura, versões e o
+Um ciclo é derivado, sem registro próprio (`logic/cycles.ts`): cada análise concluída abre um, com as tarefas aprovadas dela. Com
+correção, ele só se encerra quando todas foram entregues e medidas por ao menos 24 h no ar, na primeira análise que completa isso; uma
+análise que não as mediu o deixa aberto. Sem correção, a análise seguinte o encerra. O card **Ciclos** compara antes, no achado e depois da correção, com valores, medições, cobertura, versões e o
 atalho para `/observabilidade`. No grafo, o ciclo encerrado vira um cartão (ver `epics.md`, "Ciclos encerrados").
 
 ## Saúde das entregas
