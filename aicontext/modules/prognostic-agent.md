@@ -62,6 +62,13 @@ Sem nenhuma medição, só é "ninguém usou" quando a coleta respondeu no perí
 (`provesZero`); os 90% não bastam para isso. No resto dos casos é "pode ser falta de coleta". Faltar o período anterior não
 impede a análise, mas impede provar estabilidade.
 
+Zero não comprovado é gravado como **sem medição** (`value: null`): não mostra queda, não sustenta achado e não muda a saúde da
+entrega. Uma operação usada antes e sem medição no período também impede provar estabilidade.
+
+**Referência equivalente** (`reference.comparable`): a contagem de uso só diz que subiu ou desceu quando os dois lados têm o mesmo
+tempo no ar e a mudança é maior do que a falta de coleta explicaria. O tempo no ar não conta os intervalos em que a entrega foi
+retirada. Entre versões, tarefas ou épicos, a contagem nunca indica sentido. Taxas e tempos médios continuam comparáveis.
+
 ## Relatório
 
 O agente devolve JSON e o Opex confere tudo em `logic/report.ts`:
@@ -69,8 +76,8 @@ O agente devolve JSON e o Opex confere tudo em `logic/report.ts`:
 - fato, entrega e achado citados precisam existir na análise;
 - **o agente não escreve medidas**. Em cada fato citado ele diz só a leitura: `value` (o valor), `up` (subiu) ou `down` (desceu). O
   Opex confere o sentido contra a referência gravada e escreve a frase com métrica, valor, unidade e comparação;
-- número, porcentagem ou quantidade por extenso nos textos do agente é recusado. Metas cabem só em `expectedResult` e
-  `reassessment`;
+- número, porcentagem ou quantidade por extenso nos textos do agente é recusado, inclusive entre crases. Só escapam formatos
+  reconhecidos, como códigos de tarefa, versões e datas. Metas cabem só em `expectedResult` e `reassessment`;
 - o achado precisa de um fato que meça a categoria dele, e fatos de melhora não sustentam um problema;
 - título, impacto, motivo da confiança, resumo e evidência contrária não podem afirmar subida ou queda que os fatos não mostram. A
   conferência reconhece os verbos mais comuns; o impacto aparece na tela como leitura do agente;
@@ -178,6 +185,7 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
   aparecem ao vivo.
 - Cada evidência abre `/observabilidade` com o mesmo recorte. O original expira na observabilidade, contado pela data da medição
   (ocorrências em 30 dias, totais em 13 meses); a tela mostra a cópia guardada e avisa se expirou inteiro ou em parte.
+  Valem os períodos medidos do fato e da referência, não a janela da consulta.
 - A Visão geral separa falhas de interrupções, mostra a etapa em que as análises pararam e as entregas com evidência suficiente
   sobre as conferidas na coleta. Os mesmos dados vão para o painel comum (`agent_runs.data`).
 - Propostas são só leitura, marcadas "Em desenvolvimento".
