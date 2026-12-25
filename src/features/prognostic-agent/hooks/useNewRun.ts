@@ -13,15 +13,22 @@ import { conflictingRunId, useEngineCheck, useRunPreview, useStartRun } from "./
 
 export const NEW_RUN_STEPS = ["Escopo", "Período", "Vínculos", "Motor"] as const
 
+export interface NewRunOptions {
+    /** Entregas já marcadas; ausente = todas as publicadas. */
+    taskIds?: string[]
+    /** Quem abriu continua na própria tela; ausente = abre a página da análise. */
+    onStarted?: (runId: string) => void
+}
+
 /** Estado da nova análise: escopo, período, configuração e o disparo. */
-export function useNewRun(initialEpicId: string) {
+export function useNewRun(initialEpicId: string, { taskIds, onStarted }: NewRunOptions = {}) {
     const router = useRouter()
     /** A mesma chave em todos os cliques deste diálogo: nunca saem duas análises. */
     const [clickKey] = useState(randomId)
     const [epicId, setEpicId] = useState(initialEpicId)
     const [step, setStep] = useState(0)
     const [period, setPeriod] = useState<PeriodChoice>({ kind: DEFAULT_PERIOD })
-    const [picked, setPicked] = useState<string[] | null>(null)
+    const [picked, setPicked] = useState<string[] | null>(taskIds ?? null)
     const [custom, setCustom] = useState(false)
     const form = useForm<PrognosticSettings>({ resolver: zodResolver(prognosticSettingsSchema), mode: "onChange", defaultValues: DEFAULT_PROGNOSTIC_SETTINGS })
     const values = useWatch({ control: form.control })
@@ -49,7 +56,7 @@ export function useNewRun(initialEpicId: string) {
     const blockedReason = [scopeReason, earlier, earlier, activeReason ?? earlier ?? engineReason][step] ?? null
 
     // `replace`: o Voltar do navegador não reabre este diálogo.
-    const openRun = (id: string) => router.replace(prognosticRunPath(id))
+    const openRun = (id: string) => (onStarted ? onStarted(id) : router.replace(prognosticRunPath(id)))
     const submit = () => {
         if (blockedReason || !range || sending.current) return
         sending.current = true

@@ -27,8 +27,8 @@ export interface NodeBox extends Point {
 
 export type GraphLayout = ReadonlyMap<string, NodeBox>
 
-const RANK_GAP = 96
-const NODE_GAP = 32
+export const RANK_GAP = 96
+export const NODE_GAP = 32
 
 type EdgeLike = Pick<GraphEdgeDto, "source" | "target">
 
@@ -51,7 +51,7 @@ export function layoutGraph(nodes: readonly LayoutNode[], edges: readonly EdgeLi
 }
 
 /** Faixa acima dos cartões onde fica o título da onda. */
-const WAVE_HEADER = 56
+export const WAVE_HEADER = 56
 
 /**
  * Uma coluna por onda: a raiz fica antes da primeira, e a externa logo antes da primeira entrega que espera por ela. Quem

@@ -7,7 +7,7 @@ import { CloudAlert, ShieldCheck, X } from "lucide-react"
 import { PathTraveler } from "@/components/flow/path-traveler"
 import { cn } from "@/lib/utils"
 import { SYNC_STATE_LABELS } from "../../constants"
-import type { GraphEdgeDto } from "../../graph/types"
+import type { GraphEdgeDto, GraphRelationType } from "../../graph/types"
 import type { EpicFlowEdge } from "./flow-items"
 import { edgeHighlight, useGraphUi, useInteraction } from "./graph-store"
 
@@ -16,21 +16,28 @@ import { edgeHighlight, useGraphUi, useInteraction } from "./graph-store"
  * `.react-flow__edge-path` e venceria classes e atributos.
  */
 
-export type EdgeTone = "membership" | "exception" | "satisfied" | "pending"
+export type EdgeTone = "membership" | "exception" | "satisfied" | "pending" | "scope" | "proposal" | "origin"
 
-export const edgeTone = (edge: Pick<GraphEdgeDto, "type" | "satisfied" | "via">): EdgeTone => (edge.type !== "code_dependency" ? "membership" : edge.via === "exception" ? "exception" : edge.satisfied ? "satisfied" : "pending")
+const TYPE_TONES: Partial<Record<GraphRelationType, EdgeTone>> = { membership: "membership", analysis_scope: "scope", analysis_proposal: "proposal", analysis_origin: "origin" }
+
+export const edgeTone = (edge: Pick<GraphEdgeDto, "type" | "satisfied" | "via">): EdgeTone => TYPE_TONES[edge.type] ?? (edge.via === "exception" ? "exception" : edge.satisfied ? "satisfied" : "pending")
+/** Só dependência tem seta: as demais ligações não seguram ninguém. */
+const DEPENDENCY_TONES: ReadonlySet<EdgeTone> = new Set(["exception", "satisfied", "pending"])
 
 const STROKE: Record<EdgeTone, string> = {
     membership: "var(--color-border)",
     exception: "var(--color-primary)",
     satisfied: "var(--color-success)",
     pending: "var(--color-warning)",
+    scope: "var(--color-muted-foreground)",
+    proposal: "var(--color-info)",
+    origin: "var(--color-info)",
 }
 const CRITICAL_STROKE = "var(--color-chart-3)"
 /** O traço também distingue o tipo, não só a cor. */
-const DASH: Record<EdgeTone, string | undefined> = { membership: "2 5", exception: "8 3 2 3", satisfied: undefined, pending: "7 4" }
+const DASH: Record<EdgeTone, string | undefined> = { membership: "2 5", exception: "8 3 2 3", satisfied: undefined, pending: "7 4", scope: "1 5", proposal: "5 5", origin: undefined }
 
-export const EDGE_TONE_LABELS: Record<EdgeTone, string> = { membership: "Faz parte do épico", exception: "Liberada com exceção", satisfied: "Pré-requisito entregue", pending: "Pré-requisito pendente" }
+export const EDGE_TONE_LABELS: Record<EdgeTone, string> = { membership: "Faz parte do épico", exception: "Liberada com exceção", satisfied: "Pré-requisito entregue", pending: "Pré-requisito pendente", scope: "Entrega examinada na análise", proposal: "Proposta da análise", origin: "Tarefa que nasceu da análise" }
 
 const arrowId = (id: string) => `epic-arrow-${id.replace(/[^\w-]/g, "_")}`
 
@@ -59,7 +66,7 @@ function EpicGraphEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosit
     const sync = failed ? `GitHub: ${edge.syncError ?? SYNC_STATE_LABELS[edge.sync]}` : null
     return (
         <>
-            {tone !== "membership" && (
+            {DEPENDENCY_TONES.has(tone) && (
                 <defs>
                     <marker id={arrowId(id)} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                         <path d="M 0 0 L 10 5 L 0 10 z" style={{ fill: critical ? CRITICAL_STROKE : STROKE[tone] }} />
@@ -81,7 +88,7 @@ function EpicGraphEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosit
                 animate={drawn ? { opacity } : { opacity, pathLength: 1 }}
                 transition={{ duration: reducedMotion ? 0 : drawn ? 0.2 : 0.3, delay: drawn || highlight !== "none" ? 0 : Math.min(rank + 1, 10) * 0.04 }}
                 onAnimationComplete={() => setDrawn(true)}
-                markerEnd={tone === "membership" || !drawn ? undefined : `url(#${arrowId(id)})`}
+                markerEnd={!DEPENDENCY_TONES.has(tone) || !drawn ? undefined : `url(#${arrowId(id)})`}
             />
             {pulse && <PathTraveler path={path} durationMs={700} radius={4} testId={`epic-edge-pulse-${id}`} onDone={() => setPulse(false)} />}
             {(removable || failed || edge.exception) && (

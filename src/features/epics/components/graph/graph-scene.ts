@@ -1,8 +1,10 @@
 import type { EpicSummaryDto } from "../../types"
 import { collapseFinished, type CollapsedGraph } from "../../graph/collapse"
-import { layoutGraph, layoutSignature, layoutWaves, type GraphLayout } from "../../graph/layout"
+import { evolutionEdges, evolutionPlaces, ANALYSIS_NODE_SIZE, NO_EVOLUTION, originsByTask, PROPOSAL_NODE_SIZE } from "../../graph/evolution"
+import { layoutEpic, placesSignature } from "../../graph/evolution-layout"
+import { layoutSignature, type GraphLayout } from "../../graph/layout"
 import { linkCounts, redundantEdges } from "../../graph/relations"
-import type { GraphEdgeDto, GraphNodeDto } from "../../graph/types"
+import type { GraphEdgeDto, GraphEvolutionDto, GraphNodeDto } from "../../graph/types"
 import { buildFlowItems, nodeSize, type FlowItems } from "./flow-items"
 
 /** Do grafo ao que o canvas desenha. O layout só é refeito quando nós, ligações ou recolhimento mudam. */
@@ -17,6 +19,8 @@ export interface SceneInput {
     waveOf?: ReadonlyMap<string, number> | null
     /** Entregas do caminho crítico em destaque. */
     critical?: readonly string[] | null
+    /** Análises, propostas e origens; ausente = nenhuma. */
+    evolution?: GraphEvolutionDto
 }
 
 export interface GraphScene extends CollapsedGraph {
@@ -31,19 +35,24 @@ export function createSceneBuilder() {
     let layout: GraphLayout = new Map()
     let items: FlowItems | null = null
     let run: GraphScene["run"] = { count: 0, durationMs: 0 }
-    return ({ nodes, edges, epic, rootKey, collapseDone, waveOf = null, critical = null }: SceneInput): GraphScene => {
+    return ({ nodes, edges, epic, rootKey, collapseDone, waveOf = null, critical = null, evolution = NO_EVOLUTION }: SceneInput): GraphScene => {
         const visible: CollapsedGraph = collapseDone ? collapseFinished(nodes, edges, rootKey) : { nodes: [...nodes], edges: [...edges], collapsed: null }
         const boxes = visible.nodes.map((node) => ({ key: node.key, ...nodeSize(node.kind) }))
         if (visible.collapsed) boxes.push({ key: visible.collapsed.key, ...nodeSize("collapsed") })
-        const next = layoutSignature(boxes, visible.edges, waveOf)
+        const { analyses, proposals } = evolution
+        boxes.push(...analyses.map(({ key }) => ({ key, ...ANALYSIS_NODE_SIZE })), ...proposals.map(({ key }) => ({ key, ...PROPOSAL_NODE_SIZE })))
+        const places = evolutionPlaces(visible.nodes, visible.edges, evolution)
+        // Em ondas a origem aparece como selo: as linhas atravessariam todas as colunas.
+        const drawn = waveOf ? visible.edges : evolutionEdges(visible, evolution, rootKey)
+        const next = `${layoutSignature(boxes, visible.edges, waveOf)}#${placesSignature(places)}`
         if (next !== signature) {
             const start = performance.now()
-            layout = waveOf ? layoutWaves(boxes, visible.edges, waveOf) : layoutGraph(boxes, visible.edges)
+            layout = layoutEpic({ boxes, edges: visible.edges, places, waveOf }, new Set([...analyses, ...proposals].map(({ key }) => key)))
             run = { count: run.count + 1, durationMs: performance.now() - start }
             signature = next
         }
         // Conta sobre o grafo inteiro: recolher entregues não muda o total de pré-requisitos.
-        items = buildFlowItems({ links: linkCounts(edges), nodes: visible.nodes, edges: visible.edges, collapsed: visible.collapsed, epic, layout, redundant: redundantEdges(visible.edges), critical }, items)
-        return { ...visible, layout, items, run }
+        items = buildFlowItems({ links: linkCounts(edges), nodes: visible.nodes, edges: drawn, collapsed: visible.collapsed, epic, layout, redundant: redundantEdges(visible.edges), critical, analyses, proposals, origins: originsByTask(evolution) }, items)
+        return { ...visible, edges: drawn, layout, items, run }
     }
 }

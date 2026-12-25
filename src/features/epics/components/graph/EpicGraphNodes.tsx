@@ -11,7 +11,9 @@ import { nodeHighlight, useGraphUi, useInteraction, type NodeHighlight } from ".
 import type { CardNode, CollapsedNode } from "./flow-items"
 import { TONE_CLASSES } from "./tones"
 import { FarContent, MenuButton, NodeShell, only, StateLabel } from "./NodeShell"
+import { AnalysisNodeView } from "./AnalysisNode"
 import { DeliveryNodeView } from "./DeliveryNode"
+import { ProposalNodeView } from "./ProposalNode"
 import { RootNodeView } from "./RootNode"
 
 /** Cartões do canvas. Tamanho fixo em todos os níveis de zoom; o que muda é o conteúdo. */
@@ -80,4 +82,6 @@ export const EPIC_NODE_TYPES = {
     delivery: memo(DeliveryNodeView),
     external: memo(ExternalNodeView),
     collapsed: memo(CollapsedNodeView),
+    analysis: memo(AnalysisNodeView),
+    proposal: memo(ProposalNodeView),
 } as NodeTypes

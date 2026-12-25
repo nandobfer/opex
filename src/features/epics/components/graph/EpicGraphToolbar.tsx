@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { CheckCheck, Expand, Focus, GitBranch, Info, Map as MapIcon, Maximize2, Minimize2, Pencil, Play, Route, Search, Shrink } from "lucide-react"
+import { Activity, CheckCheck, ListChecks, Expand, Focus, GitBranch, Info, Map as MapIcon, Maximize2, Minimize2, Pencil, Play, Route, Search, Shrink } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -35,6 +35,9 @@ const LEGEND: { tone: EdgeTone; className: string; dash?: string }[] = [
     { tone: "satisfied", className: "stroke-success" },
     { tone: "exception", className: "stroke-primary", dash: "8 3 2 3" },
     { tone: "membership", className: "stroke-border", dash: "2 5" },
+    { tone: "scope", className: "stroke-muted-foreground", dash: "1 5" },
+    { tone: "proposal", className: "stroke-info", dash: "5 5" },
+    { tone: "origin", className: "stroke-info" },
 ]
 
 function Legend() {
@@ -54,7 +57,7 @@ function Legend() {
                         {EDGE_TONE_LABELS[tone]}
                     </p>
                 ))}
-                <p className="border-t pt-2 text-muted-foreground">A seta sai de quem vem antes. Traço apagado: a ordem já é garantida por outro caminho.</p>
+                <p className="border-t pt-2 text-muted-foreground">A seta sai de quem vem antes. Traço apagado: a ordem já é garantida por outro caminho. As ligações das análises não seguram nenhuma entrega.</p>
             </PopoverContent>
         </Popover>
     )
@@ -79,6 +82,11 @@ interface EpicGraphToolbarProps {
     onMaximize: () => void
     onFullscreen: () => void
     onEdit: () => void
+    /** Abre a nova análise; ausente = sem análise nesta tela. */
+    onAnalyze?: () => void
+    /** Propostas à espera de decisão. */
+    proposals: number
+    onPickProposals: () => void
 }
 
 const ARRANGEMENTS = [
@@ -86,10 +94,15 @@ const ARRANGEMENTS = [
     { value: "waves" as const, label: "Ondas" },
 ]
 
+const MODES = [
+    { value: "development" as const, label: "Desenvolvimento" },
+    { value: "health" as const, label: "Saúde" },
+]
+
 const SEARCH_KEYS = ["label", "title"]
 
 /** Controles do canvas. Quebra em linhas quando o quadro é estreito. */
-export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, maximized, fullscreen, editing, editBlock, onPick, onFit, onRunning, onMaximize, onFullscreen, onEdit }: EpicGraphToolbarProps) {
+export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, maximized, fullscreen, editing, editBlock, onPick, onFit, onRunning, onMaximize, onFullscreen, onEdit, onAnalyze, proposals, onPickProposals }: EpicGraphToolbarProps) {
     return (
         <div role="toolbar" aria-label="Controles do grafo" className="flex flex-wrap items-center gap-1 border-b bg-card px-2 py-1.5">
             <SearchPicker
@@ -118,6 +131,7 @@ export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, ma
                 emptySearchText="Nenhuma tarefa encontrada"
                 contentClassName="w-80"
             />
+            {onAnalyze && <OptionTabs aria-label="O que os cartões mostram" size="xs" className="w-60" options={MODES} value={view.mode} onChange={(mode) => onView({ mode })} />}
             <OptionTabs aria-label="Organização do grafo" size="xs" className="w-48" options={ARRANGEMENTS} value={view.arrangement} onChange={(arrangement) => onView({ arrangement })} />
             <GraphTool label={view.criticalPath ? "Tirar o destaque do caminho crítico" : "Destacar o caminho crítico"} pressed={view.criticalPath} onClick={() => onView({ criticalPath: !view.criticalPath })}>
                 <Route className="h-4 w-4" aria-hidden />
@@ -145,6 +159,16 @@ export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, ma
                 <GraphTool label={fullscreen ? "Sair da tela cheia" : "Tela cheia"} pressed={fullscreen} onClick={onFullscreen}>
                     {fullscreen ? <Shrink className="h-4 w-4" aria-hidden /> : <Expand className="h-4 w-4" aria-hidden />}
                 </GraphTool>
+            )}
+            {onAnalyze && !editing && proposals > 0 && (
+                <Button type="button" variant="outline" size="sm" className="h-8" title="Escolher propostas para aprovar juntas" onClick={onPickProposals}>
+                    <ListChecks className="h-3.5 w-3.5" aria-hidden /> Propostas ({proposals})
+                </Button>
+            )}
+            {onAnalyze && !editing && (
+                <Button type="button" variant="outline" size="sm" className="h-8" onClick={onAnalyze}>
+                    <Activity className="h-3.5 w-3.5" aria-hidden /> Analisar
+                </Button>
             )}
             {editBlock !== false && !editing && (
                 <Button type="button" variant="outline" size="sm" className="h-8" disabled={editBlock !== null} title={editBlock ?? undefined} onClick={onEdit}>

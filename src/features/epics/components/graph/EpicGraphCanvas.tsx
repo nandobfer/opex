@@ -15,8 +15,9 @@ import type { EpicWave } from "../../graph/waves"
 import { useFlowNodes } from "../../hooks/useFlowNodes"
 import { EPIC_EDGE_TYPES } from "./EpicGraphEdge"
 import { EPIC_NODE_TYPES } from "./EpicGraphNodes"
-import type { EpicFlowNode, FlowItems } from "./flow-items"
+import { isDiagnosticNode, type AnalysisFlowNode, type EpicFlowNode, type FlowItems, type ProposalFlowNode } from "./flow-items"
 import { useGraphUi } from "./graph-store"
+import { analysisVisual, HEALTH_VISUAL } from "./health-tones"
 import { TONE_CLASSES } from "./tones"
 
 const ARROWS: Record<string, WalkDirection> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" }
@@ -61,7 +62,7 @@ function WaveTitles({ waves, layout }: { waves: readonly EpicWave[]; layout: Gra
 }
 
 export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, waves, initialKey, onReady, onSelect, onConnect, canConnect }: EpicGraphCanvasProps) {
-    const { store, reducedMotion, openMenu } = useGraphUi()
+    const { store, reducedMotion, openMenu, health } = useGraphUi()
     const flow = useReactFlow()
     const frame = useRef<HTMLDivElement>(null)
     const { nodes: flowNodes, onNodesChange } = useFlowNodes<EpicFlowNode>(items.nodes, !reducedMotion)
@@ -126,7 +127,7 @@ export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, 
                 onInit={openCamera}
                 onMove={(_event, viewport) => store.set({ level: zoomLevelOf(viewport.zoom) })}
                 onMoveEnd={(_event, { x, y, zoom }) => writePersistentState(epicGraphCameraKey(epicId), { x, y, zoom })}
-                onNodeClick={(_event, node) => byKey.has(node.id) && onSelect(node.id)}
+                onNodeClick={(_event, node) => (byKey.has(node.id) || isDiagnosticNode(node)) && onSelect(node.id)}
                 onNodeMouseEnter={(_event, node) => store.set({ hovered: node.id })}
                 onNodeMouseLeave={() => store.set({ hovered: null })}
                 onNodeContextMenu={(event, node) => {
@@ -160,6 +161,9 @@ export function EpicGraphCanvas({ epicId, items, layout, nodes, edges, minimap, 
                         className="!bottom-2 !left-2 !right-auto !m-0 hidden overflow-hidden rounded-md border md:block"
                         nodeClassName={(node) => {
                             const own = byKey.get(node.id)
+                            if (node.type === "analysis") return TONE_CLASSES[analysisVisual((node as AnalysisFlowNode).data.analysis.status).tone].fill
+                            if (node.type === "proposal") return TONE_CLASSES[(node as ProposalFlowNode).data.proposal.status === "converting" ? "running" : "available"].fill
+                            if (health && own?.kind === "delivery") return TONE_CLASSES[HEALTH_VISUAL[health.byKey.get(own.key)?.state ?? "not_evaluated"].tone].fill
                             return own ? TONE_CLASSES[own.kind === "epic" ? "running" : nodeStateOf(own).tone].fill : TONE_CLASSES.done.fill
                         }}
                         nodeBorderRadius={8}

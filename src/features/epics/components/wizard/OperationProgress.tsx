@@ -1,5 +1,6 @@
 "use client"
 
+import type { ReactNode } from "react"
 import { motion } from "framer-motion"
 import { AlertCircle, CheckCircle2, Circle, Loader2, RotateCw } from "lucide-react"
 import { ErrorState } from "@/components/feedback/ErrorState"
@@ -22,6 +23,34 @@ interface OperationProgressProps {
 }
 
 const TITLES = { running: "Gravando o épico", done: "Épico pronto", failed: "Faltou concluir uma parte" } as const
+
+type OperationItem = EpicOperationDto["items"][number]
+
+/** Itens da operação com a situação de cada um. */
+export function OperationItems({ items, action }: { items: readonly OperationItem[]; action?: (item: OperationItem) => ReactNode }) {
+    return (
+        <ul className="divide-y rounded-md border">
+            {items.map((item) => (
+                <li key={item.key} className="flex items-start gap-3 px-3 py-2 text-sm">
+                    <motion.span key={item.status} initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: 0.18 }} className="mt-0.5 shrink-0">
+                        {item.status === "done" ? (
+                            <CheckCircle2 className="h-4 w-4 text-success" aria-label="Concluído" />
+                        ) : item.status === "failed" ? (
+                            <AlertCircle className="h-4 w-4 text-destructive" aria-label="Falhou" />
+                        ) : (
+                            <Circle className="h-4 w-4 text-muted-foreground" aria-label="Pendente" />
+                        )}
+                    </motion.span>
+                    <span className="min-w-0 flex-1">
+                        <span className="block break-words">{item.label}</span>
+                        {item.error && <span className="block break-words text-xs text-destructive">{item.error}</span>}
+                    </span>
+                    {action?.(item)}
+                </li>
+            ))}
+        </ul>
+    )
+}
 
 /** Andamento da operação item a item; a falha parcial continua de onde parou. */
 export function OperationProgress({ operationKey, onEdit, onOpen, onRestart, restartLabel }: OperationProgressProps) {
@@ -68,25 +97,7 @@ export function OperationProgress({ operationKey, onEdit, onOpen, onRestart, res
                     <Progress value={data.items.length ? (done / data.items.length) * 100 : 0} aria-label="Andamento da operação" />
                     {data.error && state === "failed" && <p className="text-sm text-destructive">{data.error}</p>}
                 </div>
-                <ul className="divide-y rounded-md border">
-                    {data.items.map((item) => (
-                        <li key={item.key} className="flex items-start gap-3 px-3 py-2 text-sm">
-                            <motion.span key={item.status} initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: 0.18 }} className="mt-0.5 shrink-0">
-                                {item.status === "done" ? (
-                                    <CheckCircle2 className="h-4 w-4 text-success" aria-label="Concluído" />
-                                ) : item.status === "failed" ? (
-                                    <AlertCircle className="h-4 w-4 text-destructive" aria-label="Falhou" />
-                                ) : (
-                                    <Circle className="h-4 w-4 text-muted-foreground" aria-label="Pendente" />
-                                )}
-                            </motion.span>
-                            <span className="min-w-0 flex-1">
-                                <span className="block break-words">{item.label}</span>
-                                {item.error && <span className="block break-words text-xs text-destructive">{item.error}</span>}
-                            </span>
-                        </li>
-                    ))}
-                </ul>
+                <OperationItems items={data.items} />
                 {state !== "running" && (
                     <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
                         <Button type="button" variant="ghost" onClick={onRestart}>

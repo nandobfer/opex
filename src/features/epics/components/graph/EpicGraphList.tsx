@@ -9,12 +9,15 @@ import { primaryAction } from "../../graph/actions"
 import { isDraftNode } from "../../graph/draft"
 import { nodeStateOf } from "../../graph/delivery-state"
 import type { GraphLayout } from "../../graph/layout"
-import type { GraphNodeDto } from "../../graph/types"
-import { PickMark, StateLabel } from "./NodeShell"
+import { NO_EVOLUTION, originsByTask, type DiagnosticNode } from "../../graph/evolution"
+import type { GraphEvolutionDto, GraphNodeDto } from "../../graph/types"
+import { DiagnosticRow } from "./DiagnosticRow"
+import { healthBorder, healthLabel, healthVisual } from "./HealthCard"
+import { PickMark, StateLabel, ToneLabel } from "./NodeShell"
 import { pickStateOf, useGraphUi, useInteraction, type PickState } from "./graph-store"
 import { TONE_CLASSES } from "./tones"
 
-type Row = { type: "layer"; key: string; label: string; count: number } | { type: "node"; key: string; node: GraphNodeDto }
+type Row = { type: "layer"; key: string; label: string; count: number } | { type: "node"; key: string; node: GraphNodeDto } | { type: "diagnostic"; key: string; item: DiagnosticNode }
 
 /** Linhas da lista: cada camada do grafo (ou onda) com as entregas dela, na ordem em que podem acontecer. */
 export function listRows(nodes: readonly GraphNodeDto[], layout: GraphLayout, waves = false): Row[] {
@@ -30,17 +33,33 @@ export function listRows(nodes: readonly GraphNodeDto[], layout: GraphLayout, wa
     ])
 }
 
-function NodeRow({ node, critical, onSelect }: { node: GraphNodeDto; critical: boolean; onSelect: (key: string) => void }) {
-    const { store, runAction, openMenu, readOnly } = useGraphUi()
+/** Cada análise com as propostas dela logo abaixo. */
+export function evolutionRows({ analyses, proposals }: GraphEvolutionDto): Row[] {
+    if (!analyses.length) return []
+    return [
+        { type: "layer", key: "layer:evolution", label: "Análises e propostas", count: analyses.length + proposals.length },
+        ...analyses.flatMap((analysis): Row[] => [
+            { type: "diagnostic", key: analysis.key, item: { kind: "analysis", key: analysis.key, analysis } },
+            ...proposals.filter(({ analysisKey }) => analysisKey === analysis.key).map((proposal): Row => ({ type: "diagnostic", key: proposal.key, item: { kind: "proposal", key: proposal.key, proposal } })),
+        ]),
+    ]
+}
+
+function NodeRow({ node, critical, originated, onSelect }: { node: GraphNodeDto; critical: boolean; originated: boolean; onSelect: (key: string) => void }) {
+    const { store, health, runAction, openMenu, readOnly } = useGraphUi()
     const selected = useInteraction(store, (current) => current.get().selected === node.key)
     const editing = useInteraction(store, (current) => current.get().editing)
     const pick = useInteraction<PickState>(store, (current) => pickStateOf(current.get().picking, node.key))
     const pressed = pick === "off" ? selected : pick === "chosen"
     const state = nodeStateOf(node)
+    /** Só a entrega do épico tem saúde. */
+    const healthy = node.kind === "delivery" ? health : null
+    const item = healthy?.byKey.get(node.key)
+    const label = healthy ? healthLabel(healthy, item) : state.label
     const action = readOnly || editing || pick !== "off" || isDraftNode(node.key) ? null : primaryAction(node)
     return (
-        <div className={cn("relative mb-2 rounded-lg border bg-card p-3", TONE_CLASSES[state.tone].border, critical && "ring-2 ring-chart-3", pressed && "ring-2 ring-primary", pick === "unavailable" && "opacity-50")} data-list-node={node.key}>
-            <button type="button" onClick={() => onSelect(node.key)} aria-pressed={pressed} aria-disabled={pick === "unavailable" || undefined} aria-label={`${node.label}: ${node.title}. ${state.label}`} className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+        <div className={cn("relative mb-2 rounded-lg border bg-card p-3", healthy ? healthBorder(item) : TONE_CLASSES[state.tone].border, critical && "ring-2 ring-chart-3", pressed && "ring-2 ring-primary", pick === "unavailable" && "opacity-50")} data-list-node={node.key}>
+            <button type="button" onClick={() => onSelect(node.key)} aria-pressed={pressed} aria-disabled={pick === "unavailable" || undefined} aria-label={`${node.label}: ${node.title}. ${label}`} className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
             <div className="pointer-events-none space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                     {(pick === "available" || pick === "chosen") && <PickMark chosen={pick === "chosen"} className="shrink-0" />}
@@ -66,13 +85,15 @@ function NodeRow({ node, critical, onSelect }: { node: GraphNodeDto; critical: b
                 </div>
                 <p className="break-words text-sm font-medium">{node.title}</p>
                 <div className="flex items-center justify-between gap-2">
-                    <StateLabel state={state} />
+                    {healthy ? <ToneLabel icon={healthVisual(item).icon} tone={healthVisual(item).tone} label={label} spin={item?.state === "reassessing"} /> : <StateLabel state={state} />}
                     {action && (
                         <Button type="button" size="sm" variant={action.id === "start" ? "default" : "outline"} className="pointer-events-auto relative z-10 h-9 shrink-0" onClick={() => runAction(node.key, action.id)}>
                             {action.label}
                         </Button>
                     )}
                 </div>
+                {healthy && item && <p className="text-xs text-muted-foreground">{item.reason}</p>}
+                {originated && <p className="text-xs text-info">Nasceu de uma análise</p>}
                 {state.warning && <p className="text-xs text-warning">{state.warning}</p>}
                 {node.blockers.length > 0 && !node.concluded && <p className="text-xs text-muted-foreground">Espera por {node.blockers.map((item) => item.label).join(", ")}</p>}
             </div>
@@ -81,9 +102,10 @@ function NodeRow({ node, critical, onSelect }: { node: GraphNodeDto; critical: b
 }
 
 /** Alternativa ao canvas no celular. */
-export function EpicGraphList({ nodes, layout, waves = false, critical = null, onSelect }: { nodes: readonly GraphNodeDto[]; layout: GraphLayout; waves?: boolean; critical?: readonly string[] | null; onSelect: (key: string) => void }) {
+export function EpicGraphList({ nodes, layout, waves = false, critical = null, evolution = NO_EVOLUTION, onSelect }: { nodes: readonly GraphNodeDto[]; layout: GraphLayout; waves?: boolean; critical?: readonly string[] | null; evolution?: GraphEvolutionDto; onSelect: (key: string) => void }) {
     const scrollRef = useRef<HTMLDivElement>(null)
-    const rows = useMemo(() => listRows(nodes, layout, waves), [nodes, layout, waves])
+    const rows = useMemo(() => [...listRows(nodes, layout, waves), ...evolutionRows(evolution)], [nodes, layout, waves, evolution])
+    const origins = useMemo(() => originsByTask(evolution), [evolution])
     return (
         <div ref={scrollRef} className="absolute inset-0 overflow-y-auto p-3" data-testid="epic-graph-list">
             {rows.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">Este épico ainda não tem tarefas.</p>}
@@ -94,7 +116,8 @@ export function EpicGraphList({ nodes, layout, waves = false, critical = null, o
                 estimateSize={116}
                 renderItem={(index) => {
                     const row = rows[index]!
-                    if (row.type === "node") return <NodeRow node={row.node} critical={critical?.includes(row.node.key) ?? false} onSelect={onSelect} />
+                    if (row.type === "node") return <NodeRow node={row.node} critical={critical?.includes(row.node.key) ?? false} originated={origins.has(row.node.key)} onSelect={onSelect} />
+                    if (row.type === "diagnostic") return <DiagnosticRow item={row.item} onSelect={onSelect} />
                     return (
                         <h3 className="flex items-center gap-2 pb-2 pt-1 text-xs font-semibold text-muted-foreground">
                             {row.label} <span className="font-mono font-normal">{row.count}</span>

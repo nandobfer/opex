@@ -3,10 +3,10 @@
 import { type CSSProperties, type MouseEvent, type ReactNode } from "react"
 import { Handle, Position } from "@xyflow/react"
 import { motion } from "framer-motion"
-import { Check, MoreHorizontal } from "lucide-react"
+import { Check, MoreHorizontal, type LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { type DeliveryState } from "../../graph/delivery-state"
-import type { GraphNodeDto } from "../../graph/types"
+import type { DeliveryTone, GraphNodeDto } from "../../graph/types"
 import { nodeHighlight, pickStateOf, useGraphUi, useInteraction, type NodeHighlight, type PickState } from "./graph-store"
 import { STATE_ICONS, TONE_CLASSES } from "./tones"
 
@@ -81,15 +81,24 @@ export function PickMark({ chosen, className }: { chosen: boolean; className?: s
     )
 }
 
-export function StateLabel({ state, className }: { state: DeliveryState; className?: string }) {
-    const Icon = STATE_ICONS[state.id]
+interface ToneProps {
+    icon: LucideIcon
+    tone: DeliveryTone
+    label: string
+    spin?: boolean
+    className?: string
+}
+
+export function ToneLabel({ icon: Icon, tone, label, spin, className }: ToneProps) {
     return (
-        <span className={cn("flex min-w-0 items-center gap-1.5 text-xs font-medium", TONE_CLASSES[state.tone].text, className)} title={state.label}>
-            <Icon className={cn("h-3.5 w-3.5 shrink-0", state.id === "working" && "motion-safe:animate-spin")} aria-hidden />
-            <span className="truncate">{state.label}</span>
+        <span className={cn("flex min-w-0 items-center gap-1.5 text-xs font-medium", TONE_CLASSES[tone].text, className)} title={label}>
+            <Icon className={cn("h-3.5 w-3.5 shrink-0", spin && "motion-safe:animate-spin")} aria-hidden />
+            <span className="truncate">{label}</span>
         </span>
     )
 }
+
+export const StateLabel = ({ state, className }: { state: DeliveryState; className?: string }) => <ToneLabel icon={STATE_ICONS[state.id]} tone={state.tone} label={state.label} spin={state.id === "working"} className={className} />
 
 export function MenuButton({ node }: { node: GraphNodeDto }) {
     const { openMenu } = useGraphUi()
@@ -110,13 +119,14 @@ export function MenuButton({ node }: { node: GraphNodeDto }) {
     )
 }
 
-/** Longe: só o código e o ícone do estado, grandes o bastante para o zoom afastado. */
-export function FarContent({ node, state }: { node: GraphNodeDto; state: DeliveryState }) {
-    const Icon = STATE_ICONS[state.id]
+/** Longe: só o nome e o ícone do estado, grandes o bastante para o zoom afastado. */
+export function FarMark({ icon: Icon, tone, label, spin, small, className }: ToneProps & { small?: boolean }) {
     return (
-        <div className={cn("pointer-events-none flex h-full items-center justify-center gap-3 rounded-lg px-3", TONE_CLASSES[state.tone].badge)}>
-            <Icon className="h-10 w-10 shrink-0" aria-hidden />
-            <span className={cn("truncate font-mono font-bold text-foreground", node.kind === "external" ? "text-2xl" : "text-4xl")}>{node.label}</span>
+        <div className={cn("pointer-events-none flex h-full items-center justify-center gap-3 rounded-lg px-3", TONE_CLASSES[tone].badge, className)}>
+            <Icon className={cn("h-10 w-10 shrink-0", spin && "motion-safe:animate-spin")} aria-hidden />
+            <span className={cn("truncate font-mono font-bold text-foreground", small ? "text-2xl" : "text-4xl")}>{label}</span>
         </div>
     )
 }
+
+export const FarContent = ({ node, state }: { node: GraphNodeDto; state: DeliveryState }) => <FarMark label={node.label} icon={STATE_ICONS[state.id]} tone={state.tone} small={node.kind === "external"} />

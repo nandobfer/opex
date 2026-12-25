@@ -11,10 +11,12 @@ export const epicGraphViewSchema = z.object({
     minimap: z.boolean().default(true),
     arrangement: z.enum(["dependencies", "waves"]).default("dependencies"),
     criticalPath: z.boolean().default(false),
+    /** O que os cartões mostram. Não muda posições, seleção nem câmera. */
+    mode: z.enum(["development", "health"]).default("development"),
 })
 export type EpicGraphView = z.infer<typeof epicGraphViewSchema>
 
-export const DEFAULT_GRAPH_VIEW: EpicGraphView = { collapseDone: false, focusMode: "direct", minimap: true, arrangement: "dependencies", criticalPath: false }
+export const DEFAULT_GRAPH_VIEW: EpicGraphView = { collapseDone: false, focusMode: "direct", minimap: true, arrangement: "dependencies", criticalPath: false, mode: "development" }
 
 export const epicGraphViewKey = (epicId: string) => `opex:epicos:grafo:${epicId}:v1`
 
