@@ -225,7 +225,7 @@ export interface IAgenticWorkbench {
          */
         jobConfirmed?: boolean
         port?: number
-        /** Impressão digital do código que o job do build registrou (guia da entrega); vira `previewFingerprint` se a prévia subir. */
+        /** Impressão digital do código que o build local comprovadamente usou (guia da entrega); vira `previewFingerprint` se a prévia subir. */
         fingerprint?: string | null
         docker?: { prefix: string; files?: string[] } | null
         prepared?: boolean

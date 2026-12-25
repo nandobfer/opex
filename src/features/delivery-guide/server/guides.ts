@@ -130,7 +130,7 @@ const worktreeOf = (doc: IAgenticWorkbench, config: CentralConfig) => doc.worktr
 async function readWorktree(doc: IAgenticWorkbench, config: CentralConfig, worktree: string | null, signal: AbortSignal): Promise<CodeRevision> {
     if (!worktree) throw new Error("A mesa ainda não tem código para conferir")
     const client = await withTimeout(getOpencodeClient(), "O OpenCode", signal)
-    return readRevision(client, { directory: doc.kind === "plugin" ? worktree : config.sessionDirectory, worktree, baseRef: baseRefOf(doc, config) }, signal)
+    return readRevision(client, { directory: doc.kind === "plugin" ? worktree : config.sessionDirectory, worktree, baseRef: baseRefOf(doc, config), plainFiles: doc.kind === "plugin" }, signal)
 }
 
 /** Versão do código da mesa: do worktree ou, com ela encerrada, da última conferência ou do PR publicado. */

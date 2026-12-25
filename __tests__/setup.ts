@@ -47,6 +47,9 @@ vi.mock('@/features/delivery-guide/server/workflow-hook', () => ({
   cleanupDeliveryGuides: vi.fn(async () => undefined),
 }))
 
+// Versão do código que a prévia executa (OPE-285): lida no host. Os testes dela restauram o módulo real.
+vi.mock('@/features/agentic/server/preview-version', () => ({ readBuiltVersion: vi.fn(async () => null) }))
+
 // Agente Arquiteto: paralelo à mesa (plano pronto, aprovação, exclusão e DTO). Fica de fora por padrão; os
 // testes do arquiteto redefinem este mock.
 vi.mock('@/features/architect-agent/server/workflow-hook', () => ({

@@ -93,6 +93,7 @@ import { agenticAvailability, loadAgenticSettings } from "./settings"
 import { fallbackNotice, runWithFallback } from "./model-fallback"
 import { syncWorkbenchTimer } from "./timer-sync"
 import { needsSlotToRun, occupiedSlots, runInCentral, slotQueuePosition, slotQueuePositions } from "./slots"
+import { readBuiltVersion } from "./preview-version"
 import { reserveRemotePreview, invalidateRemotePreview, assertRemotePreview, remotePreviewTimeoutMinutes } from "./remote-preview"
 import { currentPlanVersion, sentinelCanRetriage } from "@/features/sentinel-agent/workbench-gate"
 import { SENTINEL_AGENT_LABEL, sentinelTurnModel, sentinelTurnOutcome, sentinelTurnTitle, sentinelUnavailableNotice } from "@/features/sentinel-agent/output"
@@ -1454,7 +1455,6 @@ async function buildTurn(
         try {
             run = await runPreviewBuild({
                 run: commands.run,
-                version: { worktree: ctx.worktreePath, baseRef: `origin/${config.git.baseBranch}` },
                 jobId,
                 timeoutMs: timeoutMinutes * 60_000,
                 signal: controller.signal,
@@ -1493,11 +1493,12 @@ async function buildTurn(
         const remoteFailure = follower ? await follower.finish() : null
         appendBuildOutput(id, buildExitLine(run.exitCode))
         const passed = run.exitCode === 0 && !controller.signal.aborted
+        // Versão do código (guia da entrega), com o job ainda no host: a data dele prova que o código não mudou desde o início.
+        // O resultado do build já está decidido: nem o prazo desta leitura nem um Parar durante ela mudam o que ele foi.
+        const fingerprint = passed && !remote ? await readBuiltVersion(builtCode(loaded), { jobId }, controller.signal) : null
         // Com o fim desconhecido, o comando pode seguir no host: o job e a pasta dele ficam para o Reconectar.
         if (!run.outcomeUnknown) {
-            // A versão do código (guia da entrega) é a que o próprio job registrou, também numa retomada.
-            if (passed && !run.fingerprint) notice("warn", 'Não foi possível identificar a versão do código desta prévia. Ela segue normalmente, mas a aba Entregue não vai oferecer "Abrir na prévia".')
-            await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true, "previewBuild.fingerprint": run.fingerprint ?? null } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobConfirmed": 1 } })
+            await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true, "previewBuild.fingerprint": fingerprint } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobConfirmed": 1 } })
             // Só depois da gravação: até ela, o resultado no host é a única prova de que o build terminou.
             void releasePreviewBuild(jobId)
         }
@@ -1525,6 +1526,9 @@ async function buildTurn(
     }
 }
 
+/** Onde ler a versão do código que um build usou. */
+const builtCode = (loaded: Loaded) => ({ worktree: contextOf(loaded).worktreePath, baseRef: `origin/${loaded.config.git.baseBranch}` })
+
 /**
  * Build da prévia passou (exit 0): no GitHub Action confere a publicação confirmada da tentativa;
  * espera a prévia responder e segue para a prévia (ou o PR automático).
@@ -1534,15 +1538,18 @@ async function afterBuild(client: OpencodeClient, loaded: Loaded): Promise<TurnP
     const id = String(doc._id)
     const notice = (level: "info" | "warn" | "success" | "error", message: string) => publishWorkbenchEvent(id, { type: "notice", level, message })
     const remote = doc.previewBuild?.method === "github"
-    await assertRemotePreview(client, doc, config.sessionDirectory)
+    const sha = await assertRemotePreview(client, doc, config.sessionDirectory)
     const fresh = await AgenticWorkbench.findById(id).select({ port: 1, agenticFlow: 1, previewBuild: 1 }).lean()
     if (typeof fresh?.port !== "number") throw new Error("A mesa ficou sem porta reservada")
-    const previewFingerprint = fresh.previewBuild?.fingerprint ?? null
     const env = config.environment
     const previewUrl = `http://${env.previewHost}:${fresh.port}`
-    const healthy = await waitForPreview(`${previewUrl}${env.healthPath || "/"}`)
+    const [healthy, previewFingerprint] = await Promise.all([
+        waitForPreview(`${previewUrl}${env.healthPath || "/"}`),
+        sha ? readBuiltVersion(builtCode(loaded), { sha }) : remote ? null : (fresh.previewBuild?.fingerprint ?? null),
+    ])
     if (!healthy && remote) throw new Error(`A prévia não respondeu em ${previewUrl}`)
     notice(healthy ? "success" : "warn", healthy ? `Prévia no ar em ${previewUrl}` : `O build terminou, mas ${previewUrl} não respondeu ao app`)
+    if (!previewFingerprint) notice("warn", 'Não foi possível comprovar qual versão do código esta prévia executa. Ela segue normalmente, mas a aba Entregue não vai oferecer "Abrir na prévia".')
     await trackBuild(id, () => settleBuild(id, healthy ? "succeeded" : "unhealthy", healthy ? null : `${previewUrl} não respondeu ao app`))
     // A chave "Gerar prévia" foi desligada durante o build: publica no PR sem parar na prévia.
     if (asAgenticFlow(fresh.agenticFlow) === "auto_pr") {

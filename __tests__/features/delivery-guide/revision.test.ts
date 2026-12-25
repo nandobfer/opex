@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -72,6 +72,23 @@ describe('versão do código', () => {
     await step(() => chmodSync(join(root, 'outro.txt'), 0o755))
     await step(() => rmSync(join(root, 'outro.txt')))
     expect(seen.size).toBe(7)
+  })
+
+  it('vê a mudança de mesmo tamanho feita no instante do último git add', async () => {
+    // Sem a data de mudança, tamanho e data iguais só se distinguem pela data do índice.
+    git('config', 'core.trustctime', 'false')
+    const instant = new Date(Math.floor(Date.now() / 1000) * 1000 - 3_600_000)
+    const touch = (path: string) => utimesSync(join(root, path), instant, instant)
+    write('outro.txt', 'v1\n')
+    touch('outro.txt')
+    git('add', '-A')
+    const before = await read()
+    write('outro.txt', 'v2\n')
+    touch('outro.txt')
+    touch('.git/index')
+    const after = await read()
+    expect(after.fingerprint).not.toBe(before.fingerprint)
+    expect(git('show', `${after.tree}:outro.txt`)).toBe('v2')
   })
 
   it('ignora o backup da prévia e recusa diretório sem repositório', async () => {

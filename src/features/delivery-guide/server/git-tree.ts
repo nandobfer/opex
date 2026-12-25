@@ -8,7 +8,7 @@ function objectId(type: "blob" | "tree", content: Buffer): string {
 
 /**
  * Hash da árvore do git que estes arquivos formam, sem repositório nem host: o mesmo que `git write-tree` dá para eles.
- * Arquivo executável ou link simbólico teria outro modo no git; aí os hashes diferem, e a versão conta como outra.
+ * Todo arquivo entra como comum; `plainFiles` (`revision.ts`) lê a pasta de trabalho do plugin pela mesma regra.
  */
 export function gitTree(files: readonly { path: string; content: string }[]): string {
     const entries: Entry[] = []

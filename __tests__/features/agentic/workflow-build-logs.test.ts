@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => ({
   runShell: vi.fn(async () => ({ exitCode: 0, status: 'exited', output: '' })),
   reserveRemote: vi.fn(),
   invalidateRemote: vi.fn(async () => undefined),
-  assertRemote: vi.fn(async () => undefined),
+  assertRemote: vi.fn(async (): Promise<string | null> => null),
 }))
 
 // OPE-214: o acompanhamento do run do GitHub Actions usa a integração GitHub (mockada, sem rede).
@@ -109,13 +109,14 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: vi.fn() }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
+import { readBuiltVersion } from '@/features/agentic/server/preview-version'
 import { checkDeliveryGuide, ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { reconnect, retry, startBuildTurn } from '@/features/agentic/server/workflow'
 
 const model = AgenticWorkbench as unknown as { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
-const doc = () => model.docs[0] as { stage: string; runState: string; error: string | null; previewBuild: Record<string, unknown> | null; previewBackup: unknown }
+const doc = () => model.docs[0] as { stage: string; runState: string; error: string | null; previewBuild: Record<string, unknown> | null; previewBackup: unknown; previewFingerprint?: string | null }
 
 const UP = 'PORT=4015 docker compose -p app-ope-88 up -d --build'
 
@@ -400,16 +401,38 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect((mocks.runBuild.mock.calls[0]![0] as { jobId: string }).jobId).toBe('build-abc')
   })
 
-  it('job reservado antes da queda: a prévia fica com a versão que o job registrou, não com uma guardada antes', async () => {
+  it('job reservado antes da queda: a prévia fica com a versão provada pelo mesmo job, não com uma guardada antes', async () => {
     mocks.probe.mockResolvedValue({ outcome: 'finished' })
-    mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '', fingerprint: 'v2' })
+    vi.mocked(readBuiltVersion).mockResolvedValueOnce('v2')
     const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc', jobConfirmed: false, fingerprint: 'v1' } })
     await reconnect(String(wb._id))
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
     expect(doc().previewFingerprint).toBe('v2')
+    expect(vi.mocked(readBuiltVersion).mock.calls[0]![1]).toEqual({ jobId: 'build-abc' })
   })
 
-  it('retomada em que o job não registrou a versão: a prévia fica sem versão', async () => {
+  it('Parar durante a leitura da versão: o build que passou continua valendo, e a retomada não o refaz', async () => {
+    let beforeStart: () => Promise<void> = async () => undefined
+    mocks.runBuild.mockImplementationOnce(async (input: { beforeStart: () => Promise<void> }) => {
+      beforeStart = input.beforeStart
+      return { exitCode: 0, tail: '' }
+    })
+    vi.mocked(readBuiltVersion).mockImplementationOnce(async () => {
+      // O Parar grava a intenção; a conferência dela aborta o turno.
+      await AgenticWorkbench.updateOne({ _id: doc()._id as never }, { $set: { stopRequestedAt: new Date() } })
+      await beforeStart()
+      return null
+    })
+    const wb = await workbench()
+    await startBuildTurn(String(wb._id))
+    await vi.waitFor(() => expect(doc().runState).toBe('interrupted'))
+    expect(doc().previewBuild).toMatchObject({ passed: true })
+    await reconnect(String(wb._id))
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    expect(mocks.runBuild).toHaveBeenCalledTimes(1)
+  })
+
+  it('retomada sem prova da versão: a prévia fica sem versão', async () => {
     const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc', fingerprint: 'v1' } })
     await reconnect(String(wb._id))
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
@@ -443,7 +466,16 @@ describe('workflow — prévia no GitHub Action rodada pelo app', () => {
     return wb
   }
 
+  it('publicação sem commit legível: a prévia sobe sem versão, sem ler o worktree no lugar', async () => {
+    await startRemote()
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    expect(readBuiltVersion).not.toHaveBeenCalled()
+    expect(doc().previewFingerprint).toBeNull()
+  })
+
   it('o agente commita, o app roda o script da tentativa e confere a publicação', async () => {
+    mocks.assertRemote.mockResolvedValueOnce('abc')
+    vi.mocked(readBuiltVersion).mockResolvedValueOnce('remota')
     mocks.runBuild.mockImplementation(async (input: { onOutput: (chunk: string) => void }) => {
       input.onOutput('Prévia GitHub: https://github.com/org/app/actions/runs/42\n')
       return { exitCode: 0, tail: '' }
@@ -459,6 +491,9 @@ describe('workflow — prévia no GitHub Action rodada pelo app', () => {
     expect(input.timeoutMs).toBeGreaterThanOrEqual(25 * 60_000)
     expect(appended()).toContain('actions/runs/42')
     expect(mocks.assertRemote).toHaveBeenCalledTimes(1)
+    // A versão da prévia remota é a do commit que o script confirmou ter publicado, e não a do worktree.
+    expect(vi.mocked(readBuiltVersion).mock.calls.map((call) => call[1])).toEqual([{ sha: 'abc' }])
+    expect(doc().previewFingerprint).toBe('remota')
     expect(mocks.invalidateRemote).not.toHaveBeenCalled()
     // A tentativa remota leva a faixa efetiva (central nova herda a padrão global, 5002–5998).
     expect(mocks.reserveRemote.mock.calls[0]?.[5]).toEqual({ min: 5002, max: 5998 })

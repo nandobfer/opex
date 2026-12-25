@@ -10,6 +10,13 @@ export interface CodeRevision {
     base: string
 }
 
+interface RevisionOptions {
+    /** Ignora a permissão de execução: a versão de um plugin guarda só caminho e conteúdo. */
+    plainFiles?: boolean
+    /** Caminho (já entre aspas para o shell) de um arquivo: só aceita a versão se o código não mudou depois da data dele. */
+    unchangedSince?: string
+}
+
 export const EMPTY_REVISION = "empty"
 const MARK = "OPEX_GUIDE_REVISION"
 
@@ -18,15 +25,38 @@ const MARK = "OPEX_GUIDE_REVISION"
  * calcula a impressão digital das mudanças contra a base. `patch-id --verbatim` ignora commits e números de linha,
  * mas conta espaços; a segunda parte cobre arquivo vazio e permissão, que o patch-id não vê.
  */
-export function revisionCommand(worktree: string, baseRef: string): string {
+export function revisionCommand(worktree: string, baseRef: string, options: RevisionOptions = {}): string {
     return fingerprintCommand(worktree, [
         "index=$(git rev-parse --git-path index)",
-        'if [ -f "$index" ]; then cp "$index" "$tmp/index"; fi',
+        // `-p`: com a data original do índice, o git relê o arquivo de mesmo tamanho alterado no instante do último `git add`.
+        'if [ -f "$index" ]; then cp -p "$index" "$tmp/index"; fi',
         'export GIT_INDEX_FILE="$tmp/index"',
         `git add -A -- . ${shellQuote(`:(exclude,glob)**/${PREVIEW_BACKUP_FILE}`)}`,
+        ...(options.plainFiles ? ['git ls-files -s -z > "$tmp/entries"', 'sed -z "s/^100755 /100644 /" "$tmp/entries" | git update-index -z --index-info'] : []),
         "tree=$(git write-tree)",
         `base=$(git merge-base HEAD ${shellQuote(baseRef)})`,
+        ...(options.unchangedSince ? unchangedSteps(options.unchangedSince) : []),
     ])
+}
+
+/**
+ * Falha se algo do código mudou depois da data do arquivo `mark`. Rodado DEPOIS de congelar a árvore, prova que ela é o
+ * código que estava no worktree desde então. Usa a data de mudança do inode (ctime), que nenhuma ferramenta comum volta
+ * atrás; criar, renomear ou apagar muda a da pasta. O que o git ignora não conta. Na dúvida (sem o arquivo, relógio ou
+ * `find` que não servem, pasta que o git recusa), também falha.
+ */
+function unchangedSteps(mark: string): string[] {
+    return [
+        `[ -n "$(find "$tmp" -prune -cnewer ${mark})" ]`,
+        `find . -name .git -prune -o -cnewer ${mark} -print0 > "$tmp/changed" || true`,
+        'git check-ignore -z --stdin < "$tmp/changed" > "$tmp/ignored" || [ $? -eq 1 ]',
+        'cmp -s "$tmp/changed" "$tmp/ignored"',
+    ]
+}
+
+/** A mesma versão, a partir de um commit do repositório (o que o GitHub Action construiu). */
+export function commitRevisionCommand(directory: string, baseRef: string, sha: string): string {
+    return fingerprintCommand(directory, [`tree=$(git rev-parse --verify ${shellQuote(`${sha}^{tree}`)})`, `base=$(git merge-base ${shellQuote(sha)} ${shellQuote(baseRef)})`])
 }
 
 export interface PublishedPr {
@@ -85,8 +115,8 @@ export function parseRevision(output: string): CodeRevision | null {
     return match ? { base: match[1]!, tree: match[2]!, fingerprint: match[3]! } : null
 }
 
-export const readRevision = (client: HostShellClient, input: { directory: string; worktree: string; baseRef: string }, signal?: AbortSignal): Promise<CodeRevision> =>
-    runRevision(client, input.directory, revisionCommand(input.worktree, input.baseRef), signal)
+export const readRevision = (client: HostShellClient, input: { directory: string; worktree: string; baseRef: string; plainFiles?: boolean }, signal?: AbortSignal): Promise<CodeRevision> =>
+    runRevision(client, input.directory, revisionCommand(input.worktree, input.baseRef, { plainFiles: input.plainFiles }), signal)
 
 export const readPublishedRevision = (client: HostShellClient, input: { directory: string; baseRef: string; pr: PublishedPr }, signal?: AbortSignal): Promise<CodeRevision> =>
     runRevision(client, input.directory, publishedRevisionCommand(input.directory, input.baseRef, input.pr), signal)

@@ -24,6 +24,8 @@ export function assertJobId(id: string): string {
 }
 
 export const jobDir = (id: string) => `"${DETACHED_JOBS_DIR}/${assertJobId(id)}"`
+/** Script do job: gravado uma vez só, logo antes de o comando começar (a data dele marca o início). */
+export const jobScript = (id: string) => `${jobDir(id)}/cmd.sh`
 const doneMark = (id: string) => `"${DETACHED_DONE_DIR}/${assertJobId(id)}"`
 /** Trava do job (descritor 9), quando o host tem `flock`. */
 const LOCK = "! command -v flock > /dev/null || flock 9"

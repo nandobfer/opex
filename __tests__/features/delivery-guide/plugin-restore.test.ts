@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -34,7 +34,7 @@ import { localShellClient } from '../../helpers/host-shell'
 let root: string
 const config = () => ({ ...defaultCentralConfig(root), worktreeRoot: root })
 const doc = (patch: Record<string, unknown> = {}) => ({ _id: 'wb1', taskCode: 'OPE-9', taskTitle: 'Relógio', plugin: { pluginId: 'relogio', scope: 'owner', clientId: null, baseVersionId: null, draftVersionId: null, workDir: null, ...patch } }) as never
-const revision = (directory: string) => readRevision(localShellClient(), { directory, worktree: directory, baseRef: 'origin/opex-base' })
+const revision = (directory: string) => readRevision(localShellClient(), { directory, worktree: directory, baseRef: 'origin/opex-base', plainFiles: true })
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'opex plugin-'))
@@ -56,6 +56,9 @@ describe('repositório do plugin depois da conclusão', () => {
     writeFileSync(join(workDir, 'src/novo/tela.tsx'), 'export const tela = "Olá"\n')
     writeFileSync(join(workDir, 'plugin.json'), '{"name":"Outro"}')
     if (baseVersionId) rmSync(join(workDir, 'src/antigo.ts'))
+    // Executável: a versão guardada só tem caminho e conteúdo, e o guia compara pela mesma regra.
+    writeFileSync(join(workDir, 'gerar.sh'), '#!/bin/sh\n')
+    chmodSync(join(workDir, 'gerar.sh'), 0o755)
     const original = await revision(workDir)
     stored['draft-1'] = await readPluginWorkspace(workDir)
     // A árvore calculada das fontes gravadas é a do git: identifica a prévia sem ler o host.

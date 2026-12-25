@@ -31,6 +31,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.unmock('@/features/delivery-guide/server/workflow-hook')
+const builtVersion = vi.hoisted(() => vi.fn())
+vi.mock('@/features/agentic/server/preview-version', () => ({ readBuiltVersion: builtVersion }))
 vi.mock('@/features/delivery-guide/server/models', async () => ({ DeliveryGuide: (await import('../../helpers/memory-model')).memoryModel(), deliveryGuideDb: vi.fn(async () => undefined) }))
 vi.mock('@/features/delivery-guide/server/revision', async (original) => ({ ...(await original<typeof import('@/features/delivery-guide/server/revision')>()), readRevision: guide.revision }))
 vi.mock('@/lib/ai/opencode-run', () => ({ runAgentTurn: guide.run }))
@@ -185,7 +187,8 @@ beforeEach(async () => {
   mocks.repoForProject.mockResolvedValue({ repo: 'org/app', repoUrl: 'https://github.com/org/app' })
   mocks.settings.mockResolvedValue({ settings: DEFAULT_AGENTIC_SETTINGS })
   mocks.getTask.mockResolvedValue({ id: 't1', code: 'OPE-285', title: 'Execução única', description: 'Pedido', technicalSpec: null })
-  mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '', fingerprint: 'v1' })
+  mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '' })
+  builtVersion.mockResolvedValue('v1')
   mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string }) =>
     succeeded(request.stage === 'opening_pr' ? '```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```' : '```json\n{"ok": true, "sha": "abc1234"}\n```'),
   )
@@ -298,17 +301,20 @@ describe('uma execução automática por mesa', () => {
   })
 
   it('build corrigido e refeito: vale a versão do comando que subiu a prévia', async () => {
-    mocks.runBuild.mockResolvedValueOnce({ exitCode: 1, tail: 'erro' }).mockResolvedValueOnce({ exitCode: 0, tail: '', fingerprint: 'v2' })
+    mocks.runBuild.mockResolvedValueOnce({ exitCode: 1, tail: 'erro' }).mockResolvedValueOnce({ exitCode: 0, tail: '' })
+    builtVersion.mockResolvedValue('v2')
     const id = await workbench()
     await startBuildTurn(id)
     await waitForStage('preview')
     expect(doc().previewFingerprint).toBe('v2')
+    // Só o build que passou é lido.
+    expect(builtVersion).toHaveBeenCalledTimes(1)
   })
 
   it('"Gerar prévia" desligada durante o build: a prévia no ar também guarda a versão dela', async () => {
     mocks.runBuild.mockImplementationOnce(async () => {
       doc().agenticFlow = 'auto_pr'
-      return { exitCode: 0, tail: '', fingerprint: 'v1' }
+      return { exitCode: 0, tail: '' }
     })
     const id = await workbench()
     await startBuildTurn(id)
@@ -321,12 +327,13 @@ describe('uma execução automática por mesa', () => {
     const id = await workbench()
     await startBuildTurn(id)
     await waitForStage('preview')
-    expect(mocks.runBuild).toHaveBeenCalledWith(expect.objectContaining({ version: { worktree: '/home/u/app/worktrees/ope-285', baseRef: 'origin/main' } }))
+    expect(guide.revision.mock.calls[0]![1]).toMatchObject({ plainFiles: false })
+    expect(builtVersion.mock.calls[0]!.slice(0, 2)).toEqual([{ worktree: '/home/u/app/worktrees/ope-285', baseRef: 'origin/main' }, { jobId: expect.stringMatching(/^build-/) }])
     expect(doc().previewFingerprint).toBe('v1')
   })
 
-  it('build que não identificou a versão: a prévia segue, sem links, e a mesa avisa', async () => {
-    mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '' })
+  it('build sem prova da versão: a prévia segue, sem links, e a mesa avisa', async () => {
+    builtVersion.mockResolvedValue(null)
     const id = await workbench()
     await startBuildTurn(id)
     await waitForStage('preview')
@@ -417,5 +424,7 @@ describe('mesa de plugin', () => {
     await implement(id)
     await waitForStage('preview')
     expect(doc().plugin).toMatchObject({ previewTree: 'tree-v1' })
+    // A versão do plugin guarda só caminho e conteúdo: o guia lê a pasta pela mesma regra.
+    expect(guide.revision.mock.calls[0]![1]).toMatchObject({ plainFiles: true })
   })
 })
