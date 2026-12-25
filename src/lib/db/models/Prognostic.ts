@@ -1,7 +1,7 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
 import type { HealthResult, PrognosticEngine, ProposalStatus, RunStage, RunStatus } from "@/features/prognostic-agent/constants"
 import type { PrognosticSettings } from "@/features/prognostic-agent/schemas"
-import type { ConsumptionDto, DeliveryScopeDto, EvidenceCheckDto, FactDraft, FrozenConfigDto, HealthDecision, ProposalDraft, ReportDto, RunCostDto, RunStepDto, UsageDto } from "@/features/prognostic-agent/types"
+import type { ConsumptionDto, DeliveryScopeDto, EvidenceCheckDto, FactDraft, FrozenConfigDto, HealthDecision, ProposalDraft, ProposalEditDto, ProposalOrigin, ReportDto, RunCostDto, RunStepDto, UsageDto } from "@/features/prognostic-agent/types"
 
 /** Coleções do Agente Prognóstico (OPE-277). Ver aicontext/modules/prognostic-agent.md. */
 
@@ -164,6 +164,16 @@ export interface IPrognosticProposal extends ProposalDraft {
     seenIn: string[]
     /** Texto e achados da análise mais recente que chegou a esta sugestão. */
     latest: (Omit<ProposalDraft, "fingerprint"> & { runId: string; appVersion: string; at: Date }) | null
+    /** Texto do dono: uma análise nova não o substitui (OPE-278). */
+    edit?: ProposalEditDto | null
+    decision?: { by: { id: string; name: string }; at: Date; reason: string | null } | null
+    /** Operação que reservou a proposta para virar tarefa. */
+    operationKey?: string | null
+    /** Tarefa criada pela aprovação (`taskId` é a entrega investigada). Reservada antes de a tarefa existir. */
+    createdTaskId?: string | null
+    origin?: ProposalOrigin | null
+    /** A tarefa aprovada só entra no automático do épico depois desta liberação. */
+    releasedAt?: Date | null
     createdAt: Date
 }
 
@@ -185,12 +195,22 @@ const PrognosticProposalSchema = new Schema<IPrognosticProposal>(
         reassessment: { type: String, default: "" },
         seenIn: { type: [String], default: [] },
         latest: { type: Schema.Types.Mixed, default: null },
+        brief: { type: Schema.Types.Mixed, default: null },
+        edit: { type: Schema.Types.Mixed, default: null },
+        decision: { type: Schema.Types.Mixed, default: null },
+        operationKey: { type: String, default: null },
+        createdTaskId: { type: String },
+        origin: { type: Schema.Types.Mixed, default: null },
+        releasedAt: { type: Date, default: null },
         createdAt: { type: Date, default: () => new Date() },
     },
     { collection: "prognostic_proposals" },
 )
 PrognosticProposalSchema.index({ epicId: 1, fingerprint: 1 }, { unique: true })
 PrognosticProposalSchema.index({ runId: 1 })
+PrognosticProposalSchema.index({ operationKey: 1 })
+// Uma tarefa nasce de uma única proposta.
+PrognosticProposalSchema.index({ createdTaskId: 1 }, { unique: true, partialFilterExpression: { createdTaskId: { $type: "string" } } })
 
 /** `agent` = padrão do agente; os demais ids são de épicos. */
 export interface IPrognosticSettings {

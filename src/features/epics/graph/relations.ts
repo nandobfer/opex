@@ -14,6 +14,8 @@ export interface RelationRules {
 export const RELATION_RULES: Record<GraphRelationType, RelationRules> = {
     membership: { editable: false, affectsReadiness: false, label: "Faz parte do épico" },
     code_dependency: { editable: true, affectsReadiness: true, label: "Depende da conclusão" },
+    analysis_scope: { editable: false, affectsReadiness: false, label: "Entrega examinada na análise" },
+    analysis_proposal: { editable: false, affectsReadiness: false, label: "Proposta da análise" },
     analysis_origin: { editable: false, affectsReadiness: false, label: "Origem na análise" },
 }
 

@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { apiErrorMessage } from "@/lib/api"
 import { PAUSE_REASON_MAX } from "../../execution/constants"
 import { INELIGIBLE_LABELS, type IneligibleReason } from "../../execution/eligibility"
-import { startForecast, type StartForecast } from "../../execution/status"
+import { retainedIds, startableIds, startForecast, type StartForecast } from "../../execution/status"
 import type { EpicExecutionDto } from "../../execution/types"
 import type { GraphNodeDto } from "../../graph/types"
 import { useEpicExecutionMutations } from "../../hooks/useEpicExecution"
@@ -27,7 +27,7 @@ const deliveries = (count: number) => (count === 1 ? "1 entrega" : `${count} ent
 const total = (rows: readonly StartForecast[], key: "now" | "later") => rows.reduce((sum, row) => sum + row[key], 0)
 
 /** Impedimento que o dono pode resolver ou que explica a espera; o que já anda ou terminou não entra. */
-const EXPLAINED: ReadonlySet<IneligibleReason> = new Set(["blocked", "no_central", "central_disabled", "no_queue", "failed", "withdrawn"])
+const EXPLAINED: ReadonlySet<IneligibleReason> = new Set(["blocked", "no_central", "central_disabled", "no_queue", "failed", "withdrawn", "awaiting_release"])
 
 function Facts({ label, children }: { label: string; children: ReactNode }) {
     return (
@@ -61,6 +61,7 @@ function StartEpicDialog({ resume, execution, nodes, onClose, onFailure }: { res
     const rows = startForecast(projects, execution.centrals, room)
     const now = total(rows, "now")
     const later = total(rows, "later")
+    const retained = retainedIds(execution).length
     return (
         <ConfirmDialog
             open
@@ -77,6 +78,7 @@ function StartEpicDialog({ resume, execution, nodes, onClose, onFailure }: { res
                     {later > 0 && `; ${deliveries(later)} ${later === 1 ? "espera" : "esperam"} vaga`}.
                 </li>
                 <li>{maxParallel === null ? "Sem limite próprio: vale o limite de mesas de cada central." : `Até ${maxParallel} em paralelo neste épico, sem passar do limite de cada central.`}</li>
+                {retained > 0 && <li>{retained === 1 ? "1 tarefa aprovada numa análise continua esperando" : `${retained} tarefas aprovadas em análises continuam esperando`} sua liberação: abra a tarefa no grafo e escolha Liberar para o automático.</li>}
                 <li>Cada entrega libera as próximas só depois do merge na branch de destino.</li>
                 <li>Você continua aprovando os planos, respondendo às perguntas{flow === "auto_pr" ? "" : ", testando as prévias"} e fazendo o merge dos PRs.</li>
             </Facts>
@@ -112,10 +114,10 @@ function StartTasksDialog({ taskIds, execution, nodes, onClose, onDone, onFailur
     const { startTasks } = useEpicExecutionMutations(execution.epicId)
     const byTask = new Map(nodes.flatMap((node) => (node.task ? [[node.task.id, node] as const] : [])))
     // Enquanto o diálogo está aberto, uma entrega pode deixar de estar disponível.
-    const chosen = execution.eligible.filter((id) => taskIds.includes(id))
+    const chosen = startableIds(execution, nodes).filter((id) => taskIds.includes(id))
     const rows = startForecast(chosen.flatMap((id) => byTask.get(id)?.projectId ?? []), execution.centrals)
     const later = total(rows, "later")
-    const impeded = execution.tasks.flatMap((task) => (task.ineligible && EXPLAINED.has(task.ineligible) && byTask.has(task.taskId) ? [{ node: byTask.get(task.taskId)!, reason: task.ineligible }] : []))
+    const impeded = execution.tasks.flatMap((task) => (task.ineligible && EXPLAINED.has(task.ineligible) && !chosen.includes(task.taskId) && byTask.has(task.taskId) ? [{ node: byTask.get(task.taskId)!, reason: task.ineligible }] : []))
     return (
         <ConfirmDialog
             open

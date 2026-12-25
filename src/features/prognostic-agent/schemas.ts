@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { OPEX_PROVIDER_IDS } from "@/features/opex-agent/constants"
-import { CONFIDENCES, DAY_MS, EFFORTS, FINDING_CATEGORIES, FACT_READINGS, FINDING_KINDS, HOUR_MS, MAX_FINDINGS, MAX_PROPOSALS, MAX_WINDOW_DAYS, MIN_WINDOW_HOURS, PROGNOSTIC_ENGINES, PROPOSAL_TYPES, RUN_STATUSES, SEVERITIES, WINDOW_PERIODS } from "./constants"
+import { CONFIDENCES, DAY_MS, EFFORTS, FINDING_CATEGORIES, FACT_READINGS, FINDING_KINDS, HOUR_MS, MAX_APPROVALS, MAX_FINDINGS, MAX_PROPOSALS, MAX_WINDOW_DAYS, MIN_WINDOW_HOURS, PROGNOSTIC_ENGINES, PROPOSAL_TYPES, RUN_STATUSES, SEVERITIES, WINDOW_PERIODS } from "./constants"
 
 /** Contratos do Agente Prognóstico: os mesmos schemas valem na API, nos formulários e na validação do relatório. */
 
@@ -133,6 +133,20 @@ export const reportFindingSchema = z.object({
 })
 export type ReportFindingInput = z.output<typeof reportFindingSchema>
 
+const items = (max: number, length = 300) => z.array(text(length)).max(max, `No máximo ${max} itens`)
+
+/** O que a tarefa precisa dizer além da evidência (OPE-278). */
+export const proposalBriefSchema = z.object({
+    /** O que a pessoa vê e faz, passo a passo. */
+    experience: items(10).min(1, "Descreva a experiência"),
+    rules: items(12).default([]),
+    acceptance: items(12).min(1, "Escreva ao menos um critério de aceite"),
+    tests: items(10).min(1, "Escreva ao menos um teste"),
+    /** Códigos de tarefas do épico que precisam estar entregues antes. Sugestão: o dono confirma. */
+    dependencies: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
+})
+export type ProposalBrief = z.output<typeof proposalBriefSchema>
+
 export const reportProposalSchema = z.object({
     title: text(160),
     type: z.enum(PROPOSAL_TYPES),
@@ -145,8 +159,40 @@ export const reportProposalSchema = z.object({
     expectedResult: text(800),
     /** Como reavaliar: que medição olhar e quando. */
     reassessment: text(600),
+    brief: proposalBriefSchema,
 })
 export type ReportProposalInput = z.output<typeof reportProposalSchema>
+/** Conferida à parte: sem ela a proposta continua, e o dono completa antes de aprovar. */
+export const reportProposalBaseSchema = reportProposalSchema.omit({ brief: true })
+
+/** Texto que o dono pode mudar; evidência, alvo e achados vêm da análise. */
+export const proposalContentSchema = reportProposalSchema.omit({ findings: true })
+export type ProposalContent = z.output<typeof proposalContentSchema>
+
+/** Muda com o texto ou com a análise de origem: quem decide prova que viu a versão atual. */
+const proposalVersion = z.string().regex(/^[a-f0-9]{16}$/, "Versão inválida")
+export const editProposalSchema = z.object({ version: proposalVersion, content: proposalContentSchema })
+export const discardProposalSchema = z.object({ version: proposalVersion, reason: z.string().trim().min(3, "Diga por que a proposta não serve").max(500, "Máximo de 500 caracteres") })
+export type DiscardProposalInput = z.input<typeof discardProposalSchema>
+export const reopenProposalSchema = z.object({ version: proposalVersion })
+
+export const approveProposalsSchema = z.object({
+    /** Chave do clique: repetir o pedido devolve a mesma operação. */
+    key: startRunSchema.shape.key,
+    items: z
+        .array(z.object({ id: objectIdSchema, version: proposalVersion, /** Tarefas do épico que o dono confirmou como dependência. */ dependencies: z.array(objectIdSchema).max(20).default([]) }))
+        .min(1, "Escolha ao menos uma proposta")
+        .max(MAX_APPROVALS, `Aprove no máximo ${MAX_APPROVALS} por vez`)
+        .refine((list) => new Set(list.map(({ id }) => id)).size === list.length, "Há proposta repetida"),
+})
+export type ApproveProposalsInput = z.input<typeof approveProposalsSchema>
+export type ApproveProposalsData = z.output<typeof approveProposalsSchema>
+
+/** Dependências marcadas, na consulta da proposta: ids separados por vírgula. */
+export const proposalDependenciesSchema = z
+    .string()
+    .transform((value) => value.split(",").filter(Boolean))
+    .pipe(z.array(objectIdSchema).max(20))
 
 /** Moldura do relatório. Achados e propostas são conferidos um a um: um item ruim não derruba os demais. */
 export const reportShellSchema = z.object({

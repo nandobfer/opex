@@ -45,7 +45,7 @@ export function freeSlots(limit: { maxParallel: number | null; running: number; 
     return limit.maxParallel === null ? Number.POSITIVE_INFINITY : Math.max(0, limit.maxParallel - limit.running - limit.queued)
 }
 
-export type IneligibleReason = "not_counted" | "finished" | "workbench" | "queued" | "blocked" | "withdrawn" | "failed" | "no_central" | "central_disabled" | "no_queue"
+export type IneligibleReason = "not_counted" | "finished" | "workbench" | "queued" | "blocked" | "awaiting_release" | "withdrawn" | "failed" | "no_central" | "central_disabled" | "no_queue"
 
 export const INELIGIBLE_LABELS: Record<IneligibleReason, string> = {
     not_counted: "Cancelada ou arquivada",
@@ -53,6 +53,7 @@ export const INELIGIBLE_LABELS: Record<IneligibleReason, string> = {
     workbench: "Já tem mesa",
     queued: "Já está na fila",
     blocked: "Bloqueada por pré-requisito",
+    awaiting_release: "Aprovada na análise: aguarda sua liberação",
     withdrawn: "Retirada por você",
     failed: "Não foi possível abrir a mesa",
     no_central: "O projeto não tem central de desenvolvimento",
@@ -70,6 +71,8 @@ export interface EligibilityInput {
     hasWorkbench: boolean
     inQueue: boolean
     blocked: boolean
+    /** Nasceu de uma proposta aprovada e o dono ainda não a liberou (OPE-278). */
+    awaitingRelease: boolean
     /** Situação da central do projeto; `null` = pronta para receber. */
     centralProblem: "no_central" | "central_disabled" | "no_queue" | null
     /** Último encaminhamento da tarefa na execução em curso. */
@@ -84,6 +87,8 @@ export function ineligibleReason(input: EligibilityInput): IneligibleReason | nu
     if (input.lastDispatch === "failed") return "failed"
     // Na fila de uma central que não abre mesa: o que falta é a central.
     if (input.inQueue) return input.centralProblem ?? "queued"
+    // Antes do bloqueio: quando ele acabar, a entrega ainda depende do dono.
+    if (input.awaitingRelease) return "awaiting_release"
     if (input.blocked) return "blocked"
     if (input.lastDispatch === "withdrawn") return "withdrawn"
     return input.centralProblem

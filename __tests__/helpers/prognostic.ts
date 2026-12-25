@@ -204,6 +204,7 @@ export const proposalInput = (change: Partial<ReportProposalInput> = {}): Report
     effort: "small",
     expectedResult: "Taxa de erro abaixo de 1%.",
     reassessment: "Repetir a análise 7 dias depois da publicação.",
+    brief: { experience: ["A pessoa abre a lista e vê as tarefas."], rules: ["Manter a ordenação atual."], acceptance: ["A lista abre sem erro."], tests: ["Falha do banco mostra o aviso."], dependencies: [] },
     ...change,
 })
 

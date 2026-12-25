@@ -1,4 +1,4 @@
-import type { HealthResult, HealthState, RunStatus } from "../constants"
+import { DAY_MS, STABLE_VALID_DAYS, type HealthResult, type HealthState, type RunStatus } from "../constants"
 import type { EvidenceCheckDto, FindingDto, HealthDecision, HealthDto, ReportDto } from "../types"
 
 /** Saúde das entregas: calculada pelo Opex a partir dos achados validados, nunca escolhida pelo agente. */
@@ -39,7 +39,7 @@ export interface HealthFacts {
     published: boolean
     /** Publicação mais recente da entrega. */
     lastPublishedAt: string | null
-    result: HealthDto["result"]
+    result: Omit<NonNullable<HealthDto["result"]>, "expired"> | null
     lastAttempt: (NonNullable<HealthDto["lastAttempt"]> & { reason: string }) | null
 }
 
@@ -49,11 +49,16 @@ const FAILED_REASONS: Partial<Record<RunStatus, string>> = {
     interrupted: "A análise mais recente foi interrompida.",
 }
 
-export function currentHealth({ taskId, code, title, published, lastPublishedAt, result, lastAttempt }: HealthFacts): HealthDto {
+/** Só a estabilidade vence: um problema continua valendo até uma análise mostrar o contrário. */
+export const isExpired = ({ state, windowTo }: Pick<NonNullable<HealthFacts["result"]>, "state" | "windowTo">, now: number): boolean => state === "stable" && now - Date.parse(windowTo) > STABLE_VALID_DAYS * DAY_MS
+
+export function currentHealth({ taskId, code, title, published, lastPublishedAt, result: saved, lastAttempt }: HealthFacts, now: number): HealthDto {
+    const result = saved && { ...saved, expired: isExpired(saved, now) }
     const pending = lastAttempt && (!result || lastAttempt.runId !== result.runId) ? { runId: lastAttempt.runId, status: lastAttempt.status, at: lastAttempt.at } : null
     const dto = (state: HealthState, reason: string): HealthDto => ({ taskId, code, title, state, reason, result, lastAttempt: pending })
     if (result) {
         if (lastPublishedAt && Date.parse(lastPublishedAt) > Date.parse(result.windowTo)) return dto("reassessing", "Houve uma nova publicação depois do último resultado.")
+        if (result.expired) return dto("waiting", `O último resultado foi Estável, mas o período analisado terminou há mais de ${STABLE_VALID_DAYS} dias. Analise de novo para confirmar.`)
         return dto(result.state, result.reason)
     }
     if (!published) return dto("not_evaluated", "Ainda não há registro da entrega em produção.")

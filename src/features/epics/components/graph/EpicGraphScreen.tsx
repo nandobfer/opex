@@ -16,6 +16,7 @@ import { usePersistentState } from "@/hooks/usePersistentState"
 import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { ATTENTION_TABS, type AttentionItem } from "../../execution/attention"
+import { startableIds } from "../../execution/status"
 import { contextActions, type ActionContext } from "../../graph/actions"
 import { collapseFinished, collapsibleKeys } from "../../graph/collapse"
 import { connectionProblem, disconnectOperation } from "../../graph/draft"
@@ -139,7 +140,8 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const executionQuery = useEpicExecution(epic.id, !readOnly)
     const execution = executionQuery.data
     const attention = useEpicAttention(graph, execution?.tasks, selected?.key ?? null)
-    const { picking, taskIds: pickedIds, start: startPicking, stop: stopPicking, toggle: togglePick, toggleAll: toggleAllPicks } = useEpicPicking(nodes, execution?.eligible)
+    const startable = useMemo(() => execution && startableIds(execution, graph.nodes), [execution, graph.nodes])
+    const { picking, taskIds: pickedIds, start: startPicking, stop: stopPicking, toggle: togglePick, toggleAll: toggleAllPicks } = useEpicPicking(nodes, startable)
     const [nextOpen, setNextOpen] = useState(false)
     useEffect(() => store.set({ picking }), [store, picking])
 

@@ -53,6 +53,7 @@ export function buildInstructions({ extra, readCode, toolName }: { extra: string
         "- Comparação inconclusiva não prova piora nem estabilidade. Não crie achado para dizer que está tudo bem.",
         "- Separe os ambientes, as camadas (ações do produto e chamadas HTTP não se somam) e as entregas.",
         "- Só proponha o que um achado seu sustenta. Não repita proposta aberta ou descartada nem tarefa que já existe. Nenhum achado e nenhuma proposta é um resultado válido.",
+        "- Cada proposta pode virar uma tarefa para quem não leu este relatório. Em `brief`, escreva: `experience` (o que a pessoa vê e faz, passo a passo), `rules` (comportamento e casos de borda), `acceptance` (o que conferir na tela para aceitar), `tests` (o que cobrir com testes) e `dependencies` (só códigos de tarefas do épico que precisam estar prontas antes; normalmente vazia). Frases curtas, sem ids de fatos e sem repetir medições: o Opex acrescenta a evidência.",
         "",
         "## Formato da resposta",
         "Responda por último com um único objeto JSON, em pt-BR, sem texto depois dele, neste formato:",

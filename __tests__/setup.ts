@@ -84,6 +84,8 @@ vi.mock('@/lib/db/models/Epic', async () => {
   const { memoryModel } = await import('./helpers/memory-model')
   return { Epic: memoryModel(), TaskDependency: memoryModel(), TaskDelivery: memoryModel(), TaskRelationSync: memoryModel(), EpicOperation: memoryModel(), EpicLock: memoryModel() }
 })
+// Agente Prognóstico (OPE-278): o grafo e a execução dos épicos consultam as propostas; sem análises por padrão.
+vi.mock('@/lib/db/models/Prognostic', async () => (await import('./helpers/prognostic')).prognosticModels())
 // Execução dos épicos (OPE-274): encaminhamentos em memória e motor desligado; os testes dela usam o real (`vi.unmock`).
 vi.mock('@/lib/db/models/EpicExecution', async () => {
   const { memoryModel } = await import('./helpers/memory-model')

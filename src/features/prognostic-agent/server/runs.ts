@@ -14,6 +14,7 @@ import type { EpicRefDto, ProposalDto, RunDetailDto, RunListDto, RunSummaryDto, 
 import { StopError } from "./engines/types"
 import { listFacts } from "./fact-store"
 import { planRun } from "./plan"
+import { createdTasks, proposalState } from "./proposals"
 import { emptyResources } from "./resources"
 import { abortLocalRun, launchRun } from "./runner"
 import { epicRefs, loadEpicRef } from "./scope"
@@ -192,11 +193,14 @@ function toSummary(run: IPrognosticRun, epic: EpicRefDto): RunSummaryDto {
 const missingEpic = (id: string): EpicRefDto => ({ id, code: "—", title: "Épico removido", color: "", icon: "layers" as EpicRefDto["icon"] })
 
 /** Propostas como esta análise as escreveu, com os achados dela; situação e primeira aparição vêm da coleção. */
-function proposalsOf(run: IPrognosticRun, saved: readonly IPrognosticProposal[]): ProposalDto[] {
+async function proposalsOf(run: IPrognosticRun, saved: readonly IPrognosticProposal[]): Promise<ProposalDto[]> {
+    const tasks = await createdTasks(saved)
     const known = new Map(saved.map((proposal) => [proposal.fingerprint, proposal]))
     return run.proposals.map((draft) => {
-        const { _id, runId, status, seenIn, createdAt } = known.get(draft.fingerprint) ?? {}
-        return { ...draft, id: String(_id ?? draft.fingerprint), epicId: run.epicId, runId: runId ?? String(run._id), status: status ?? "open", seenIn: seenIn ?? [], createdAt: iso(createdAt ?? run.finishedAt ?? run.createdAt) }
+        const proposal = known.get(draft.fingerprint)
+        // Ainda não aplicada à coleção: sem versão, não há o que decidir.
+        const state = proposal ? proposalState(proposal, tasks) : { id: draft.fingerprint, status: "open" as const, seenIn: [], createdAt: iso(run.finishedAt ?? run.createdAt), version: "", edited: null, decision: null, operationKey: null, task: null }
+        return { ...draft, ...state, brief: draft.brief ?? null, epicId: run.epicId, runId: proposal?.runId ?? String(run._id) }
     })
 }
 
@@ -254,7 +258,7 @@ export async function getRun(id: string): Promise<RunDetailDto> {
         checks: run.checks,
         report: run.report,
         facts,
-        proposalsList: proposalsOf(run, proposals),
+        proposalsList: await proposalsOf(run, proposals),
         health: run.health,
         failedStage: run.stages.find(({ outcome }) => outcome === "error")?.id ?? null,
         retriedBy: retried ? String(retried._id) : null,
