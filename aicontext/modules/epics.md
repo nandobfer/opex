@@ -19,6 +19,7 @@ o GitHub recebe a filiação (sub-issues) e os bloqueios (`blocked by`). Código
 - **O início só é travado em filha de épico.** Em tarefa avulsa as dependências são informativas.
 - **Épico ativo sempre tem coluna.** A coluna e o épico têm a mesma identidade (nome, cor e ícone): editar um lado atualiza o
   outro. A coluna de um épico não pode ser excluída pelo quadro (409 `COLUMN_OF_EPIC`).
+  O diálogo de edição (`EpicEditDialog`) cabe na altura da janela: os campos rolam e o título e as ações ficam sempre visíveis.
 - As gravações que conferem ciclo e filiação passam pela trava `epic_locks`, no banco e com prazo, porque a prévia e a
   produção usam a mesma base (409 `EPIC_LOCKED`). Na troca de bloqueadoras, as novas entram antes de as antigas saírem: a
   tarefa nunca aparece livre no meio. Mudança de vínculo não altera o `updatedAt` da tarefa: ela não pode

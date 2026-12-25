@@ -34,18 +34,20 @@ export function EpicEditDialog({ epic, open, submitting, onSubmit, onClose }: { 
 
     return (
         <Dialog open={open} onOpenChange={(next) => !next && !submitting && onClose()}>
-            <DialogContent className="sm:max-w-xl">
-                <form className="space-y-4" onSubmit={form.handleSubmit(submit)}>
-                    <DialogHeader>
+            <DialogContent className="flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
+                <form className="flex min-h-0 flex-1 flex-col" onSubmit={form.handleSubmit(submit)}>
+                    <DialogHeader className="shrink-0 border-b p-6 pr-12">
                         <DialogTitle>Editar o épico {epic.code}</DialogTitle>
                         <DialogDescription>O nome, a cor e o ícone também valem para a coluna do épico no quadro. Mudar a execução não abre nenhuma mesa.</DialogDescription>
                     </DialogHeader>
-                    <Field id="epic-edit-title" label="Título" error={errors.title?.message}>
-                        <Input id="epic-edit-title" aria-invalid={errors.title ? true : undefined} {...form.register("title")} />
-                    </Field>
-                    <EpicAppearanceFields control={form.control as unknown as Control<EpicAppearanceValues>} errors={errors} idPrefix="epic-edit" />
-                    <EpicExecutionFields control={form.control as unknown as Control<EpicExecutionValues>} errors={errors as FieldErrors<EpicExecutionValues>} idPrefix="epic-edit-execution" />
-                    <DialogFooter>
+                    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-6">
+                        <Field id="epic-edit-title" label="Título" error={errors.title?.message}>
+                            <Input id="epic-edit-title" aria-invalid={errors.title ? true : undefined} {...form.register("title")} />
+                        </Field>
+                        <EpicAppearanceFields control={form.control as unknown as Control<EpicAppearanceValues>} errors={errors} idPrefix="epic-edit" />
+                        <EpicExecutionFields control={form.control as unknown as Control<EpicExecutionValues>} errors={errors as FieldErrors<EpicExecutionValues>} idPrefix="epic-edit-execution" />
+                    </div>
+                    <DialogFooter className="shrink-0 border-t px-6 py-4">
                         <Button type="button" variant="ghost" onClick={onClose} disabled={submitting}>
                             Cancelar
                         </Button>
