@@ -11,7 +11,7 @@ export function TaskSummaryCard({ summary }: { summary: string }) {
             <Card>
                 <CardContent className="flex items-start gap-2.5 pt-4">
                     <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
-                    <p className="min-w-0 text-xs leading-relaxed text-muted-foreground">{summary}</p>
+                    <p className="min-w-0 break-words text-xs leading-relaxed text-muted-foreground">{summary}</p>
                 </CardContent>
             </Card>
         </motion.div>

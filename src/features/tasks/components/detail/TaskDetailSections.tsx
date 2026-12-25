@@ -149,7 +149,7 @@ export function HistorySection({ task }: { task: TaskDetailDto }) {
             {task.history.map((entry) => (
                 <motion.li key={entry.id} variants={listItem} className="relative">
                     <span className="absolute -left-[25px] top-1 h-2.5 w-2.5 rounded-full border-2 border-background bg-primary" aria-hidden />
-                    <p className="text-sm">{entry.description}</p>
+                    <p className="break-words text-sm">{entry.description}</p>
                     <p className="text-xs text-muted-foreground">{formatDateTime(entry.createdAt)}</p>
                 </motion.li>
             ))}
@@ -165,8 +165,8 @@ export function TimeLogsSection({ task }: { task: TaskDetailDto }) {
                 const tokens = log.inputTokens + log.outputTokens + log.reasoningTokens
                 return (
                     <motion.li key={log.id} variants={listItem} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
-                        <div className="min-w-0 flex-1">
-                            <span className="block truncate text-xs text-muted-foreground" title={log.description ?? undefined}>
+                        <div className="min-w-0 flex-1 max-sm:basis-full">
+                            <span className="block text-xs text-muted-foreground break-words lg:pointer-fine:truncate" title={log.description ?? undefined}>
                                 {log.description ?? "Sem descrição"}
                             </span>
                             {(log.agent || log.model || tokens > 0 || log.costUsd > 0) && (

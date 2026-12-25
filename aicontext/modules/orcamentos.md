@@ -125,7 +125,8 @@ aprovados e prévias corrigidas) — ver `modules/agent-metrics.md`.
 - **Página da tarefa**: detalhes equivalentes aos do dono, **exceto Histórico e Horas apontadas**;
   abas Descrição, Especificação técnica, **Anexos** e Comentários; coluna lateral com prioridade
   editável e a estimativa do cliente (só `H × fator` e o custo). O **autor** dos comentários/ações é o
-  **usuário** (não o nome do cliente); em pré-visualização, o dono.
+  **usuário** (não o nome do cliente); em pré-visualização, o dono. A grade e a faixa de abas são as mesmas da página do dono
+  (`TASK_DETAIL_GRID`, `TaskDetailTabStrip`; ver `modules/tasks.md`, "Largura no celular").
 - **Tempo real**: canal privado `private-client-{clientId}` (`src/lib/pusher/channel-auth.ts`).
   Eventos publicados **só pelo servidor**, depois da mutação e da auditoria; o cliente invalida as
   tarefas (`useClienteRealtime`). O dono (e a sincronização do GitHub) publica nos canais dos clientes

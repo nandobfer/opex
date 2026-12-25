@@ -1,7 +1,7 @@
 "use client"
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
+import { AnimatePresence, motion } from "framer-motion"
+import { useTabStripScroll } from "@/hooks/useTabStripScroll"
 import { cn } from "@/lib/utils"
 
 export interface WorkbenchTab<T extends string> {
@@ -22,21 +22,6 @@ interface WorkbenchTabsProps<T extends string> {
     className?: string
 }
 
-/** Há conteúdo escondido antes/depois da faixa (com 1 px de folga para o arredondamento). */
-export function scrollEdges(scrollLeft: number, clientWidth: number, scrollWidth: number): { start: boolean; end: boolean } {
-    return { start: scrollLeft > 1, end: scrollLeft + clientWidth < scrollWidth - 1 }
-}
-
-/**
- * `scrollLeft` que deixa a aba (`left`/`width` relativos ao conteúdo da faixa) inteira à vista, mexendo o mínimo;
- * `null` quando ela já está visível.
- */
-export function revealScrollLeft(left: number, width: number, scrollLeft: number, clientWidth: number): number | null {
-    if (left < scrollLeft) return left
-    if (left + width > scrollLeft + clientWidth) return left + width - clientWidth
-    return null
-}
-
 /**
  * Faixa de abas da mesa de trabalho (sublinhado primário animado): usada na mesa em andamento, na mesa
  * no refinamento e no bloco da tarefa da tela inicial (OPE-137). Quando não cabe (celular, OPE-166), rola
@@ -44,32 +29,7 @@ export function revealScrollLeft(left: number, width: number, scrollLeft: number
  * lugar da barra de rolagem) avisa que há mais abas.
  */
 export function WorkbenchTabs<T extends string>({ tabs, value, onChange, label, indicatorId, className }: WorkbenchTabsProps<T>) {
-    const listRef = useRef<HTMLDivElement>(null)
-    const reduceMotion = useReducedMotion()
-    const [edges, setEdges] = useState({ start: false, end: false })
-    const measure = useCallback(() => {
-        const list = listRef.current
-        if (!list) return
-        const next = scrollEdges(list.scrollLeft, list.clientWidth, list.scrollWidth)
-        setEdges((current) => (current.start === next.start && current.end === next.end ? current : next))
-    }, [])
-    useLayoutEffect(() => {
-        measure()
-        const list = listRef.current
-        if (!list || typeof ResizeObserver === "undefined") return
-        const observer = new ResizeObserver(measure)
-        observer.observe(list)
-        return () => observer.disconnect()
-    }, [measure, tabs.length])
-    // A aba ativa sempre à vista (ex.: "Adversário" ou "Aprendizado" no fim da faixa do celular). Só na horizontal e só
-    // na própria faixa (OPE-249): o `scrollIntoView` também rolava a mesa e a página na vertical.
-    useEffect(() => {
-        const list = listRef.current
-        const active = list?.querySelector<HTMLElement>('[aria-selected="true"]')
-        if (!list || !active) return
-        const left = revealScrollLeft(active.offsetLeft, active.offsetWidth, list.scrollLeft, list.clientWidth)
-        if (left !== null) list.scrollTo?.({ left, behavior: reduceMotion ? "auto" : "smooth" })
-    }, [value, reduceMotion])
+    const { listRef, edges, measure } = useTabStripScroll(value, tabs.length)
 
     return (
         <div className="relative border-b">

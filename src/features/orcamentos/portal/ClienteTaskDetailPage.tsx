@@ -10,7 +10,9 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { apiErrorCode, apiErrorMessage } from "@/lib/api"
+import { cn } from "@/lib/utils"
 import { ArchivedBadge, TaskTypeBadge } from "@/features/tasks/components/TaskBadges"
+import { TASK_DETAIL_GRID } from "@/features/tasks/components/detail/task-detail-layout"
 import { TaskSummaryCard } from "@/features/tasks/components/detail/TaskSummaryCard"
 import { clienteTarefasPath } from "../constants"
 import { repoLabelIndex } from "../logic"
@@ -50,7 +52,7 @@ export function ClienteTaskDetailPage({ id }: { id: string }) {
             <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={view} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2 }}>
                     {view === "loading" && (
-                        <div className="grid gap-4 lg:grid-cols-[1fr_320px]" aria-label="Carregando tarefa">
+                        <div className={TASK_DETAIL_GRID} aria-label="Carregando tarefa">
                             <div className="space-y-3">
                                 <Skeleton className="h-8 w-2/3" />
                                 <Skeleton className="h-64 w-full" />
@@ -74,10 +76,10 @@ export function ClienteTaskDetailPage({ id }: { id: string }) {
                                     <TaskTypeBadge type={task.taskType} long />
                                     {task.archived && <ArchivedBadge />}
                                 </div>
-                                <h1 className="text-xl font-semibold leading-tight md:text-2xl">{task.title}</h1>
+                                <h1 className="break-words text-xl font-semibold leading-tight md:text-2xl">{task.title}</h1>
                             </header>
 
-                            <div className="grid items-start gap-4 lg:grid-cols-[1fr_320px]">
+                            <div className={cn(TASK_DETAIL_GRID, "items-start")}>
                                 <div className="min-w-0 space-y-4">
                                     {task.summary && <TaskSummaryCard summary={task.summary} />}
                                     <Card className="min-w-0">

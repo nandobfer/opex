@@ -47,7 +47,7 @@ export function TaskDetailSidebar({ task, links, updating, onUpdate }: TaskDetai
     const { byId } = useEpics()
     const epic = task.epicId ? byId.get(task.epicId) : undefined
     return (
-        <motion.aside variants={fadeUp} initial="hidden" animate="visible" transition={{ delay: 0.05 }}>
+        <motion.aside className="min-w-0" variants={fadeUp} initial="hidden" animate="visible" transition={{ delay: 0.05 }}>
             <div className="space-y-4">
                 <Card>
                     <CardContent className="divide-y pt-4">
