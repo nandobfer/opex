@@ -34,11 +34,18 @@ Os pontos que **publicam** uma versão (fim do build, PR aberto, conflito, CI, p
 gravação da publicação (`guideCheckPending`) e só depois disparam a conferência. Até ela terminar, o guia guardado
 aparece como **versão anterior** e sem os botões: a prévia nova nunca abre com o caminho de um guia não conferido.
 
-**Versão da prévia** (`previewFingerprint` na mesa): a impressão digital do código que a prévia no ar executa. É lida logo
-antes de cada comando de build (`previewBuild.fingerprint`) ou da compilação do plugin (`plugin.draftFingerprint`), com prazo
-de 15 s, e gravada quando a prévia sobe. O código pode mudar sem a prévia ser refeita (ex.: corrigido ao abrir o PR): o guia
-gerado depois é o da versão atual, mas `DeliveryGuideDto.onPreview` fica falso e **Abrir na prévia** não aparece. Se a leitura
-falhar, a prévia segue, a mesa avisa e os links ficam de fora; o mesmo vale para prévias anteriores a este campo.
+**Versão da prévia**: a versão do código que a prévia no ar executa, registrada por quem a construiu e gravada quando ela sobe.
+Nenhuma leitura antecede o build nem a compilação.
+
+- **Build** (`previewFingerprint` na mesa): o próprio job no host lê a impressão digital em paralelo ao comando (prazo de 15 s) e
+  a confere no fim (prazo de 5 s); só sai, na última linha da saída, se o código era o mesmo nos dois momentos. O host roda o job
+  uma vez só, então a retomada recebe a versão que ele usou, e não a do worktree de agora.
+- **Plugin** (`plugin.previewTree`): a árvore do git das fontes gravadas com a compilação publicada, calculada sem o host
+  (`server/git-tree.ts`).
+
+O código pode mudar sem a prévia ser refeita (ex.: corrigido ao abrir o PR): o guia
+gerado depois é o da versão atual, mas `DeliveryGuideDto.onPreview` fica falso e **Abrir na prévia** não aparece. Sem a
+versão registrada, a prévia segue, a mesa avisa e os links ficam de fora; o mesmo vale para prévias anteriores a este campo.
 
 A mesa e o guia chegam à tela por consultas separadas, então os dois DTOs levam o número (`WorkbenchDto.guideTicket` e
 `DeliveryGuideDto.ticket`). Mesa mais nova que a resposta do guia: `guideForWorkbench` a trata como versão anterior e a aba
@@ -86,10 +93,11 @@ apaga os guias).
   (ex.: OpenCode fora do ar antes da primeira reserva), a do PR, sem republicar nada. Sem PR, o worktree, só em `done` e
   se ele ficou; sem nenhum dos dois, não oferece o botão.
 - **Plugin em `finishing`/`done`**: a consolidação remove a pasta de trabalho, que era o repositório. A geração remonta um
-  repositório **temporário** com a base e a última versão da mesa guardadas em `PluginVersion`
+  repositório **temporário** com a última versão da mesa (`PluginVersion`) e as fontes de partida dela: a versão base ou, no plugin novo,
+  a cópia do esqueleto guardada na mesa (`plugin.baseFiles`), que não muda se o plugin for renomeado
   (`restorePluginRepository`, em `agentic/server/plugin-workflow.ts`): mesma árvore e mesma impressão digital. Ele é removido
   ao terminar, com ou sem geração; o que sobrar de um processo que caiu sai na próxima remontagem, depois de uma hora. Sem
-  versão guardada, não oferece o botão.
+  a versão ou as fontes de partida guardadas, não oferece o botão.
 
 ## Geração (`server/generate.ts`)
 

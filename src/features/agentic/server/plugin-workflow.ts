@@ -15,6 +15,7 @@ import { normalizePluginFiles, type PluginSourceFile } from "@/features/plugins/
 import { createDraftVersion, createPluginRecord, discardPreview, findPlugin, pluginVersionFiles, publishPreviewVersion, consolidateVersion } from "@/features/plugins/server/service"
 import { PLUGIN_BASE_BRANCH, PLUGIN_TESTS_TIMEOUT_MS, PLUGIN_WORK_BRANCH, pluginPreviewPath, pluginWorkDirFor } from "../plugin-flow"
 import { shellQuote } from "../preview-backup"
+import { gitTree } from "@/features/delivery-guide/server/git-tree"
 import type { CentralConfig } from "../schemas"
 
 /**
@@ -137,7 +138,7 @@ export async function preparePluginImplementation(doc: IAgenticWorkbench, config
     const baseVersionId = state.baseVersionId ?? plugin.stableVersionId ?? null
     // Novo turno do agente: a marca de compilação pendente e o descritivo da rodada anterior não valem
     // mais (senão o Tentar novamente de uma falha deste turno só recompilaria a pasta, sem o agente).
-    const next = { ...state, pluginId: plugin.pluginId, baseVersionId, workDir, compileAttempts: 0, compilePending: false, changeSummary: null }
+    const next = { ...state, pluginId: plugin.pluginId, baseVersionId, workDir, compileAttempts: 0, compilePending: false, changeSummary: null, baseFiles: state.workDir ? (state.baseFiles ?? null) : null }
 
     const h = await host()
     // Rodada nova (`workDir` zerado: primeira implementação, reabertura ou base desatualizada): a pasta
@@ -150,7 +151,9 @@ export async function preparePluginImplementation(doc: IAgenticWorkbench, config
     const exists = await h.run(`test -d ${shellQuote(`${workDir}/.git`)}`, 15_000, { quiet: true })
     if (exists.exitCode !== 0) {
         const sdk = await sdkFiles()
-        const sources = await baseSources(sdk, plugin, baseVersionId)
+        const sources = (baseVersionId ? null : next.baseFiles) ?? (await baseSources(sdk, plugin, baseVersionId))
+        // Versão gravada não muda; o esqueleto depende do nome do plugin e do SDK de agora, então a mesa guarda o dela.
+        next.baseFiles = baseVersionId ? null : sources
         await writeWorkspace(workDir, [...sdk.map((file) => ({ path: `.opex-sdk/${file.path}`, content: file.content })), ...environmentFiles(sdk), ...sources])
         await initWorkspaceGit(workDir)
         log().info({ workbenchId: String(doc._id), pluginId: plugin.pluginId, workDir, base: baseVersionId }, "[plugins] Pasta de trabalho exportada")
@@ -197,15 +200,16 @@ export async function buildPluginDraft(doc: IAgenticWorkbench): Promise<PluginDr
 }
 
 /** Publica a draft da mesa como prévia ao vivo e grava o endereço da prévia na mesa. */
-export async function publishPluginPreview(doc: IAgenticWorkbench): Promise<{ previewUrl: string; number: number; runtimeError: string | null }> {
+export async function publishPluginPreview(doc: IAgenticWorkbench): Promise<{ previewUrl: string; number: number; runtimeError: string | null; tree: string }> {
     const state = doc.plugin
     if (!state?.pluginId || !state.draftVersionId) throw new Error("A mesa de plugin não tem versão para a prévia")
     const published = await publishPreviewVersion(state.pluginId, state.draftVersionId, { workbenchId: String(doc._id), actorId: getLocalUser().id }).catch((error: unknown) => restartOnOutdatedBase(doc, error))
     const { PluginVersion } = await import("@/lib/db/models/Plugin")
-    const version = await PluginVersion.findById(state.draftVersionId, { manifest: 1 }).lean()
+    const version = await PluginVersion.findById(state.draftVersionId, { manifest: 1, files: 1 }).lean()
     // Com o subcaminho público: o link da mesa é um `<a>` comum (abre em nova guia).
     const previewUrl = withBasePath(pluginPreviewPath({ pluginId: state.pluginId, scope: state.scope }, version?.manifest ?? { pages: [], slots: [] }))
-    return { previewUrl, number: published.number, runtimeError: published.runtimeError }
+    // As fontes gravadas com a compilação publicada, e não a pasta de trabalho, dizem qual versão está no ar.
+    return { previewUrl, number: published.number, runtimeError: published.runtimeError, tree: gitTree(version?.files ?? []) }
 }
 
 /** Testes do plugin no host (comando determinístico, sem agente): código de saída e o fim da saída. */
@@ -234,7 +238,7 @@ async function restartOnOutdatedBase(doc: IAgenticWorkbench, error: unknown): Pr
     if (!(error instanceof DomainError) || error.code !== "PLUGIN_BASE_OUTDATED" || !doc.plugin) throw error
     // Descarta a prévia da mesa e remove a pasta de trabalho.
     await releasePluginPreview(doc).catch(() => undefined)
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "plugin.baseVersionId": null, "plugin.draftVersionId": null, "plugin.workDir": null, "plugin.approved": false, "plugin.testAttempts": 0, "plugin.changeSummary": null, previewUrl: null } })
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "plugin.baseVersionId": null, "plugin.draftVersionId": null, "plugin.workDir": null, "plugin.approved": false, "plugin.testAttempts": 0, "plugin.changeSummary": null, "plugin.baseFiles": null, "plugin.previewTree": null, previewUrl: null } })
     throw new DomainError(409, `${error.message}: use "Voltar ao planejamento" e a próxima implementação parte da estável atual.`, error.code)
 }
 
@@ -249,16 +253,17 @@ export async function removePluginWorkDir(workDir: string | null): Promise<void>
 }
 
 /**
- * Remonta, numa pasta TEMPORÁRIA do host, o repositório da última versão da mesa (base e mudanças) a partir das versões
- * guardadas no banco: a pasta de trabalho sai na conclusão (guia da entrega, OPE-285). Quem chama a remove
+ * Remonta, numa pasta TEMPORÁRIA do host, o repositório da última versão da mesa (base e mudanças) a partir do que está
+ * guardado no banco: a pasta de trabalho sai na conclusão (guia da entrega, OPE-285). Quem chama a remove
  * (`removePluginWorkDir`); as que sobrarem de um processo que caiu saem na próxima remontagem.
  */
 export async function restorePluginRepository(doc: IAgenticWorkbench, config: CentralConfig): Promise<string> {
     const state = doc.plugin
     if (!state?.pluginId || !state.draftVersionId) throw new Error("A mesa não tem uma versão do plugin guardada")
-    const plugin = await findPlugin(state.pluginId)
-    if (!plugin) throw new Error(`Plugin "${state.pluginId}" não encontrado`)
-    const [files, base] = await Promise.all([pluginVersionFiles(state.pluginId, state.draftVersionId), sdkFiles().then((sdk) => baseSources(sdk, plugin, state.baseVersionId))])
+    // As fontes da própria mesa vêm antes: `baseVersionId` pode ter chegado depois, com a estável publicada por outra mesa.
+    const base = state.baseFiles ?? (state.baseVersionId ? await pluginVersionFiles(state.pluginId, state.baseVersionId) : null)
+    if (!base?.length) throw new Error("A mesa não tem as fontes de partida do plugin guardadas")
+    const files = await pluginVersionFiles(state.pluginId, state.draftVersionId)
     const prefix = `${state.workDir ?? pluginWorkDirFor(config, doc.taskCode)}-guia-`
     const directory = `${prefix}${randomUUID()}`
     const h = await host()

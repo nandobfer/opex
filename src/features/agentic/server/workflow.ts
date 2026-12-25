@@ -400,15 +400,6 @@ const refreshDeliveryGuide = (id: string) => runAfterResponse("delivery-guide", 
  * guia é o da versão anterior e não oferece os links. A conferência vem sempre depois dessa gravação.
  */
 const guideCheckPending = () => ({ $inc: { guideTicket: 1 }, $max: { guideRequestedAt: new Date() } })
-/**
- * Código que a prévia vai executar, lido ANTES de construí-la: o guia só oferece links da versão que está no ar. Leitura
- * curta do git, com prazo; sem ela a prévia segue e os links ficam de fora.
- */
-async function previewFingerprintFor(id: string): Promise<string | null> {
-    const fingerprint = await deliveryGuideModule().then((module) => module.readPreviewFingerprint(id)).catch(() => null)
-    if (!fingerprint) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: 'Não foi possível identificar a versão do código desta prévia. Ela segue normalmente, mas a aba Entregue não vai oferecer "Abrir na prévia".' })
-    return fingerprint
-}
 
 /** Builder Machine (import dinâmico, uma vez por processo): só com a integração ativa. Ver aicontext/modules/builder-machine.md. */
 let localDockerImport: Promise<typeof import("@/features/local-docker/server/agentic-hooks")> | null = null
@@ -689,7 +680,7 @@ async function afterPluginImplementation(loaded: Loaded): Promise<TurnPlan | nul
     const fresh = (await AgenticWorkbench.findById(id).lean()) ?? doc
     const published = await (await pluginFlow()).publishPluginPreview(fresh)
     if (published.runtimeError) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `Prévia publicada, mas o código de servidor não ativou: ${published.runtimeError}` })
-    await update(doc, { previewUrl: published.previewUrl, previewHealthy: !published.runtimeError, previewFingerprint: fresh.plugin?.draftFingerprint ?? null }, guideCheckPending())
+    await update(doc, { previewUrl: published.previewUrl, previewHealthy: !published.runtimeError, "plugin.previewTree": published.tree }, guideCheckPending())
     startDeliveryGuide(id)
     if (fresh.plugin?.approved) {
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Versão ${published.number} publicada na prévia; a aprovação continua valendo: rodando os testes do plugin.` })
@@ -739,9 +730,8 @@ async function pluginCompileTurn(loaded: Loaded, implementerText: string): Promi
     const changeSummary = pluginChangeSummaryFrom(implementerText)
     await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "plugin.compilePending": true, ...(changeSummary ? { "plugin.changeSummary": changeSummary } : {}) } })
     const fresh = (await AgenticWorkbench.findById(id).lean()) ?? doc
-    const draftFingerprint = await previewFingerprintFor(id)
     const draft = await (await pluginFlow()).buildPluginDraft(fresh)
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "plugin.compilePending": false, ...(draft.ok ? { "plugin.draftFingerprint": draftFingerprint } : {}) } })
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "plugin.compilePending": false } })
     if (!draft.ok) {
         const attempts = (fresh.plugin?.compileAttempts ?? 0) + 1
         if (attempts > PLUGIN_COMPILE_ATTEMPTS_MAX) throw new Error(`A versão do plugin não compilou depois de ${PLUGIN_COMPILE_ATTEMPTS_MAX} correções: ${draft.issues.join("; ")}`)
@@ -1442,7 +1432,7 @@ async function buildTurn(
             commands = previewBuildCommands(config, ctx, port, docker)
         }
         const jobId = resumeJob ?? newJobId("build")
-        const started = resumeJob ? {} : { "previewBuild.jobConfirmed": false, "previewBuild.fingerprint": await previewFingerprintFor(id) }
+        const started = resumeJob ? {} : { "previewBuild.jobConfirmed": false }
         await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { "previewBuild.job": jobId, ...started, heartbeatAt: new Date() }, $unset: { "previewBuild.passed": 1 } })
         const resuming = resumeJob !== null && !unconfirmedJob
         const maybeStarted = unconfirmedJob
@@ -1464,6 +1454,7 @@ async function buildTurn(
         try {
             run = await runPreviewBuild({
                 run: commands.run,
+                version: { worktree: ctx.worktreePath, baseRef: `origin/${config.git.baseBranch}` },
                 jobId,
                 timeoutMs: timeoutMinutes * 60_000,
                 signal: controller.signal,
@@ -1504,7 +1495,9 @@ async function buildTurn(
         const passed = run.exitCode === 0 && !controller.signal.aborted
         // Com o fim desconhecido, o comando pode seguir no host: o job e a pasta dele ficam para o Reconectar.
         if (!run.outcomeUnknown) {
-            await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobConfirmed": 1 } })
+            // A versão do código (guia da entrega) é a que o próprio job registrou, também numa retomada.
+            if (passed && !run.fingerprint) notice("warn", 'Não foi possível identificar a versão do código desta prévia. Ela segue normalmente, mas a aba Entregue não vai oferecer "Abrir na prévia".')
+            await AgenticWorkbench.updateOne({ _id: doc._id }, { ...(passed ? { $set: { "previewBuild.passed": true, "previewBuild.fingerprint": run.fingerprint ?? null } } : {}), $unset: { "previewBuild.job": 1, "previewBuild.jobConfirmed": 1 } })
             // Só depois da gravação: até ela, o resultado no host é a única prova de que o build terminou.
             void releasePreviewBuild(jobId)
         }
@@ -2936,7 +2929,7 @@ export async function reopen(id: string, feedback: string, fileIds?: string[]): 
     if (isPluginDoc(loaded.doc) && loaded.doc.plugin) {
         // Mesa Plugin reaberta (OPE-172): a nova rodada parte da stable atual, numa pasta de trabalho nova.
         await (await pluginFlow()).removePluginWorkDir(loaded.doc.plugin.workDir)
-        await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { plugin: { ...loaded.doc.plugin, baseVersionId: null, draftVersionId: null, workDir: null, approved: false, compileAttempts: 0, testAttempts: 0, compilePending: false, changeSummary: null }, worktreePath: null } })
+        await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { plugin: { ...loaded.doc.plugin, baseVersionId: null, draftVersionId: null, workDir: null, approved: false, compileAttempts: 0, testAttempts: 0, compilePending: false, changeSummary: null, baseFiles: null, previewTree: null }, worktreePath: null } })
     }
     // Com o limite cheio, a reabertura aguarda vaga; os efeitos (PR para o histórico, card) só rodam ao ganhar a vaga.
     await launchOrQueue(

@@ -64,7 +64,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DeliveryGuide } from '@/features/delivery-guide/server/models'
-import { checkDeliveryGuide, cleanupDeliveryGuides, ensureDeliveryGuide, getDeliveryGuide, readPreviewFingerprint, requestDeliveryGuide } from '@/features/delivery-guide/server/guides'
+import { checkDeliveryGuide, cleanupDeliveryGuides, ensureDeliveryGuide, getDeliveryGuide, requestDeliveryGuide } from '@/features/delivery-guide/server/guides'
 import { toWorkbenchDto } from '@/features/agentic/server/dto'
 import type { IAgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DELIVERY_GUIDE_SESSION_PERMISSIONS } from '@/features/delivery-guide/permission-policy'
@@ -727,18 +727,30 @@ describe('versão que a prévia executa', () => {
     expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, onPreview: false })
   })
 
-  it('lê a versão do worktree e não lança quando não consegue', async () => {
-    expect(await readPreviewFingerprint(id)).toBe('v1')
-    mocks.readRevision.mockRejectedValueOnce(new Error('sem git'))
-    expect(await readPreviewFingerprint(id)).toBeNull()
-    expect(benches.docs[0]).toMatchObject({ guideTicket: 0, deliveryGuide: null })
+  it('plugin: vale a árvore das fontes publicadas, inclusive quando só a base mudou', async () => {
+    const onPreview = async (previewTree: string | null) => {
+      Object.assign(benches.docs[0]!, { kind: 'plugin', plugin: { pluginId: 'relogio', previewTree } })
+      return (await getDeliveryGuide(id)).onPreview
+    }
+    await ensureDeliveryGuide(id)
+    expect(await onPreview(null)).toBe(false)
+    expect(await onPreview('tree-v1')).toBe(true)
+    expect(await onPreview('tree-v2')).toBe(false)
+    // As mesmas mudanças sobre outra base: o guia ainda vale, com outra árvore.
+    mocks.readRevision.mockResolvedValue({ ...version('v1'), tree: 'tree-rebase' })
+    await checkDeliveryGuide(id)
+    expect(await onPreview('tree-rebase')).toBe(true)
+    // Outra versão conferida não empresta a árvore dela a este guia.
+    mocks.readRevision.mockResolvedValue(version('v2'))
+    await checkDeliveryGuide(id)
+    expect(await onPreview('tree-v2')).toBe(false)
   })
 })
 
 describe('plugin de mesa concluída, com a pasta de trabalho já removida', () => {
   const restored = '/repo/worktrees/plugins/ope-1-guia-x'
   beforeEach(async () => {
-    const plugin = { pluginId: 'relogio', draftVersionId: 'ver-1', baseVersionId: null, workDir: '/repo/wt' }
+    const plugin = { pluginId: 'relogio', draftVersionId: 'ver-1', baseVersionId: null, baseFiles: [{ path: 'plugin.json', content: '{}' }], workDir: '/repo/wt' }
     Object.assign(benches.docs[0]!, { stage: 'preview', kind: 'plugin', plugin })
     await ensureDeliveryGuide(id)
     mocks.readRevision.mockResolvedValue(version('v2'))
@@ -786,8 +798,16 @@ describe('plugin de mesa concluída, com a pasta de trabalho já removida', () =
   })
 
   it('sem versão guardada não oferece a geração', async () => {
-    Object.assign(benches.docs[0]!, { plugin: { pluginId: 'relogio', draftVersionId: null, workDir: null } })
+    Object.assign(benches.docs[0]!, { plugin: { pluginId: 'relogio', draftVersionId: null, baseVersionId: 'ver-0', workDir: null } })
     expect(await getDeliveryGuide(id)).toMatchObject({ previous: true, canGenerate: false })
+  })
+
+  it('sem as fontes de partida (mesa anterior a elas) não oferece a geração; com versão base, sim', async () => {
+    const plugin = { pluginId: 'relogio', draftVersionId: 'ver-1', baseVersionId: null as string | null, workDir: '/repo/wt' }
+    Object.assign(benches.docs[0]!, { plugin })
+    expect(await getDeliveryGuide(id)).toMatchObject({ previous: true, canGenerate: false })
+    Object.assign(benches.docs[0]!, { plugin: { ...plugin, baseVersionId: 'ver-0' } })
+    expect(await getDeliveryGuide(id)).toMatchObject({ canGenerate: true })
   })
 })
 

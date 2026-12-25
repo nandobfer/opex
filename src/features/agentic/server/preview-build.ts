@@ -1,5 +1,6 @@
 import { detachedReleaseCommand } from "@/features/local-docker/detached-commands"
 import type { HostRunner } from "@/features/local-docker/server/shell"
+import { parseRevision, revisionCommand } from "@/features/delivery-guide/server/revision"
 
 /**
  * Build da prévia rodado pelo app (etapa "Subindo a prévia"): o `docker compose … up -d --build` roda
@@ -18,10 +19,15 @@ const START_RETRY_MS = 2_000
 /** Final da saída levado ao agente quando o build falha. */
 const TAIL_LINES = 150
 const TAIL_CHARS = 12_000
+/** Prazos, em segundos, das leituras da versão do código dentro do job: no início (em paralelo ao comando) e no fim. */
+const VERSION_START_SECONDS = 15
+const VERSION_END_SECONDS = 5
 
 export interface PreviewBuildInput {
     /** Comando completo (entra no worktree e roda o compose). */
     run: string
+    /** Código que o comando vai usar: o job identifica a versão dele (guia da entrega) sem segurar o comando. */
+    version?: { worktree: string; baseRef: string }
     jobId: string
     timeoutMs: number
     signal: AbortSignal
@@ -43,6 +49,8 @@ export interface PreviewBuildResult {
     exitCode: number | null
     /** Final da saída (onde ficam os erros). */
     tail: string
+    /** Impressão digital do código que o job usou, registrada por ele mesmo; ausente = não identificada. */
+    fingerprint?: string
     /** Não se sabe se o comando rodou ou como terminou: ele pode seguir no host, e o job não pode ser descartado. */
     outcomeUnknown?: boolean
 }
@@ -53,12 +61,37 @@ export function outputTail(output: string, lines = TAIL_LINES, maxChars = TAIL_C
     return plain.split("\n").slice(-lines).join("\n").slice(-maxChars).trim()
 }
 
+/**
+ * O comando com a leitura da versão do código. Ela faz parte do job, que o host roda uma vez só: um envio repetido ou uma
+ * retomada recebe a versão que ESTE job usou, e não a do worktree de agora. A leitura corre em paralelo e nunca segura nem
+ * derruba o comando. A versão só sai (última linha da saída) se o código era o mesmo no início e no fim.
+ */
+function withVersion(run: string, version: { worktree: string; baseRef: string }): string {
+    const read = `TMPDIR="$opex_version" timeout -k 2 "$1" ${revisionCommand(version.worktree, version.baseRef)} 2> /dev/null`
+    return [
+        "opex_version=$(mktemp -d)",
+        `opex_read_version() { ${read}; }`,
+        `if [ -n "$opex_version" ]; then opex_read_version ${VERSION_START_SECONDS} > "$opex_version/start" & fi`,
+        "(",
+        run,
+        ")",
+        "opex_exit=$?",
+        'if [ "$opex_exit" -eq 0 ] && [ -n "$opex_version" ] && [ -s "$opex_version/start" ]; then',
+        `    opex_read_version ${VERSION_END_SECONDS} > "$opex_version/end"`,
+        `    if [ "$(cat "$opex_version/start")" = "$(cat "$opex_version/end")" ]; then printf '\\n'; cat "$opex_version/end"; fi`,
+        "fi",
+        'if [ -n "$opex_version" ]; then rm -rf "$opex_version" 2> /dev/null; fi',
+        'exit "$opex_exit"',
+    ].join("\n")
+}
+
 async function defaultRunner(): Promise<HostRunner> {
     return (await import("@/features/local-docker/server/shell")).runOnHost
 }
 
 export async function runPreviewBuild(input: PreviewBuildInput, runner?: HostRunner): Promise<PreviewBuildResult> {
     const run = runner ?? (await defaultRunner())
+    const command = input.version ? withVersion(input.run, input.version) : input.run
     const beat = input.heartbeat ? setInterval(() => void input.heartbeat?.().catch(() => undefined), HEARTBEAT_MS) : null
     beat?.unref?.()
     try {
@@ -70,7 +103,7 @@ export async function runPreviewBuild(input: PreviewBuildInput, runner?: HostRun
             input.onFollowing?.()
         }
         for (let attempt = 1; ; attempt++) {
-            const result = await run(input.run, input.timeoutMs, { detached: true, jobId: input.jobId, pollMs: POLL_MS, signal: input.signal, onOutput: input.onOutput, keep: true, ...(input.follow ? { follow: true } : {}), ...(maybeStarted ? { maybeStarted: true } : {}), beforeStart: input.beforeStart, onFollowing })
+            const result = await run(command, input.timeoutMs, { detached: true, redactedAs: input.run, jobId: input.jobId, pollMs: POLL_MS, signal: input.signal, onOutput: input.onOutput, keep: true, ...(input.follow ? { follow: true } : {}), ...(maybeStarted ? { maybeStarted: true } : {}), beforeStart: input.beforeStart, onFollowing })
             const unknown = result.outcomeUnknown === true || (maybeStarted && !confirmed)
             // Início sem confirmação: repete a chamada com o mesmo job, que o host reencontra se ele já começou.
             if (unknown && !confirmed && !input.follow && !input.signal.aborted && attempt < START_ATTEMPTS) {
@@ -78,7 +111,10 @@ export async function runPreviewBuild(input: PreviewBuildInput, runner?: HostRun
                 await new Promise((resolve) => setTimeout(resolve, START_RETRY_MS))
                 continue
             }
-            return { exitCode: unknown ? null : result.exitCode, tail: outputTail(result.output), ...(unknown ? { outcomeUnknown: true } : {}) }
+            const exitCode = unknown ? null : result.exitCode
+            const tail = outputTail(result.output)
+            const version = exitCode === 0 ? parseRevision(tail.slice(tail.lastIndexOf("\n") + 1)) : null
+            return { exitCode, tail, ...(version ? { fingerprint: version.fingerprint } : {}), ...(unknown ? { outcomeUnknown: true } : {}) }
         }
     } finally {
         if (beat) clearInterval(beat)

@@ -12,8 +12,6 @@ export type DeliveryGuideState = (typeof DELIVERY_GUIDE_STATES)[number]
 export const DELIVERY_GUIDE_TIMEOUT_MS = 10 * 60_000
 /** Prazo do cálculo da versão do código no host. */
 export const DELIVERY_GUIDE_REVISION_TIMEOUT_MS = 60_000
-/** Prazo da leitura da versão que a prévia vai executar: ela antecede o build e não pode segurá-lo. */
-export const DELIVERY_GUIDE_PREVIEW_READ_TIMEOUT_MS = 15_000
 /** Conferência pedida há mais tempo que isto sem resultado: o processo dela caiu. */
 export const DELIVERY_GUIDE_CHECK_STALE_MS = 2 * 60_000 + 30_000
 /** Releitura da aba enquanto o guia está em andamento: um processo que caiu não publica o fim. */

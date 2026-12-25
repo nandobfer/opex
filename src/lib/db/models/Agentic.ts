@@ -126,8 +126,13 @@ export interface IWorkbenchPlugin {
     baseVersionId: string | null
     /** Última versão compilada nesta mesa. */
     draftVersionId: string | null
-    /** Impressão digital do código compilado em `draftVersionId` (guia da entrega); `null` = não identificada. */
-    draftFingerprint?: string | null
+    /**
+     * Fontes de partida exportadas para a mesa quando não há `baseVersionId` (plugin novo): o esqueleto do SDK como era na
+     * abertura. Nunca muda na rodada; o nome do plugin e o SDK do app, sim.
+     */
+    baseFiles?: { path: string; content: string }[] | null
+    /** Árvore do git das fontes da versão publicada na prévia (guia da entrega). */
+    previewTree?: string | null
     /** Pasta de trabalho no host do OpenCode. */
     workDir: string | null
     /** Prévia aprovada: depois de uma correção dos testes, a mesa testa e consolida sem nova aprovação. */
@@ -220,7 +225,7 @@ export interface IAgenticWorkbench {
          */
         jobConfirmed?: boolean
         port?: number
-        /** Impressão digital do código lida ao iniciar o comando (guia da entrega); vira `previewFingerprint` se a prévia subir. */
+        /** Impressão digital do código que o job do build registrou (guia da entrega); vira `previewFingerprint` se a prévia subir. */
         fingerprint?: string | null
         docker?: { prefix: string; files?: string[] } | null
         prepared?: boolean
@@ -229,7 +234,7 @@ export interface IAgenticWorkbench {
     } | null
     previewUrl: string | null
     previewHealthy: boolean | null
-    /** Impressão digital do código que a prévia publicada executa; `null` ou ausente = desconhecida (o guia não oferece links). */
+    /** Impressão digital do código que a prévia publicada executa; `null` ou ausente = desconhecida (o guia não oferece links). Plugin: `plugin.previewTree`. */
     previewFingerprint?: string | null
     /** Fluxo escolhido na abertura da mesa (`preview` sobe a prévia; `auto_pr` vai direto ao PR). */
     agenticFlow: string

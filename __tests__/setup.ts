@@ -45,7 +45,6 @@ vi.mock('@/features/delivery-guide/server/workflow-hook', () => ({
   ensureDeliveryGuide: vi.fn(async () => undefined),
   checkDeliveryGuide: vi.fn(async () => undefined),
   cleanupDeliveryGuides: vi.fn(async () => undefined),
-  readPreviewFingerprint: vi.fn(async () => 'versao'),
 }))
 
 // Agente Arquiteto: paralelo à mesa (plano pronto, aprovação, exclusão e DTO). Fica de fora por padrão; os

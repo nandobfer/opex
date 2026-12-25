@@ -185,7 +185,7 @@ beforeEach(async () => {
   mocks.repoForProject.mockResolvedValue({ repo: 'org/app', repoUrl: 'https://github.com/org/app' })
   mocks.settings.mockResolvedValue({ settings: DEFAULT_AGENTIC_SETTINGS })
   mocks.getTask.mockResolvedValue({ id: 't1', code: 'OPE-285', title: 'Execução única', description: 'Pedido', technicalSpec: null })
-  mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '' })
+  mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '', fingerprint: 'v1' })
   mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string }) =>
     succeeded(request.stage === 'opening_pr' ? '```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```' : '```json\n{"ok": true, "sha": "abc1234"}\n```'),
   )
@@ -298,10 +298,7 @@ describe('uma execução automática por mesa', () => {
   })
 
   it('build corrigido e refeito: vale a versão do comando que subiu a prévia', async () => {
-    mocks.runBuild.mockImplementationOnce(async () => {
-      guide.revision.mockResolvedValue(version('v2'))
-      return { exitCode: 1, tail: 'erro' }
-    })
+    mocks.runBuild.mockResolvedValueOnce({ exitCode: 1, tail: 'erro' }).mockResolvedValueOnce({ exitCode: 0, tail: '', fingerprint: 'v2' })
     const id = await workbench()
     await startBuildTurn(id)
     await waitForStage('preview')
@@ -311,7 +308,7 @@ describe('uma execução automática por mesa', () => {
   it('"Gerar prévia" desligada durante o build: a prévia no ar também guarda a versão dela', async () => {
     mocks.runBuild.mockImplementationOnce(async () => {
       doc().agenticFlow = 'auto_pr'
-      return { exitCode: 0, tail: '' }
+      return { exitCode: 0, tail: '', fingerprint: 'v1' }
     })
     const id = await workbench()
     await startBuildTurn(id)
@@ -319,8 +316,17 @@ describe('uma execução automática por mesa', () => {
     expect(doc().previewFingerprint).toBe('v1')
   })
 
-  it('versão ilegível ao subir a prévia: a prévia segue, sem links, e a mesa avisa', async () => {
-    guide.revision.mockRejectedValue(new Error('git fora do ar'))
+  it('leitura do guia que nunca responde: o build começa e a prévia sobe mesmo assim', async () => {
+    guide.revision.mockReturnValue(new Promise(() => undefined))
+    const id = await workbench()
+    await startBuildTurn(id)
+    await waitForStage('preview')
+    expect(mocks.runBuild).toHaveBeenCalledWith(expect.objectContaining({ version: { worktree: '/home/u/app/worktrees/ope-285', baseRef: 'origin/main' } }))
+    expect(doc().previewFingerprint).toBe('v1')
+  })
+
+  it('build que não identificou a versão: a prévia segue, sem links, e a mesa avisa', async () => {
+    mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '' })
     const id = await workbench()
     await startBuildTurn(id)
     await waitForStage('preview')
@@ -377,7 +383,7 @@ describe('mesa de plugin', () => {
     const plugin = { pluginId: 'relogio', scope: 'owner', clientId: null, baseVersionId: null, draftVersionId: 'v1', workDir: '/home/u/app/worktrees/ope-285', approved: false, compileAttempts: 0, testAttempts: 0 }
     mocks.prepare.mockResolvedValue(plugin)
     mocks.buildDraft.mockResolvedValue({ ok: true, versionId: 'v1', number: 1 })
-    mocks.publishPreview.mockResolvedValue({ previewUrl: '/dashboard', number: 1, runtimeError: null })
+    mocks.publishPreview.mockResolvedValueOnce({ previewUrl: '/dashboard', number: 1, runtimeError: null, tree: 'tree-v1' }).mockResolvedValueOnce({ previewUrl: '/dashboard', number: 2, runtimeError: null, tree: 'tree-v2' })
     const id = await workbench({ kind: 'plugin', plugin, stage: 'plan_review', worktreePath: plugin.workDir })
     await implement(id)
     await waitForStage('preview')
@@ -399,5 +405,17 @@ describe('mesa de plugin', () => {
     await requestDeliveryGuide(id)
     await vi.waitFor(async () => expect(await getDeliveryGuide(id)).toMatchObject({ state: 'done', previous: false, onPreview: true }))
     expect(runs()).toBe(2)
+  })
+
+  it('leitura do guia que nunca responde: a versão compila e vai para a prévia mesmo assim', async () => {
+    guide.revision.mockReturnValue(new Promise(() => undefined))
+    const plugin = { pluginId: 'relogio', scope: 'owner', clientId: null, baseVersionId: null, draftVersionId: 'v1', workDir: '/home/u/app/worktrees/ope-285', approved: false, compileAttempts: 0, testAttempts: 0 }
+    mocks.prepare.mockResolvedValue(plugin)
+    mocks.buildDraft.mockResolvedValue({ ok: true, versionId: 'v1', number: 1 })
+    mocks.publishPreview.mockResolvedValue({ previewUrl: '/dashboard', number: 1, runtimeError: null, tree: 'tree-v1' })
+    const id = await workbench({ kind: 'plugin', plugin, stage: 'plan_review', worktreePath: plugin.workDir })
+    await implement(id)
+    await waitForStage('preview')
+    expect(doc().plugin).toMatchObject({ previewTree: 'tree-v1' })
   })
 })

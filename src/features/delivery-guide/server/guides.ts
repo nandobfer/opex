@@ -14,7 +14,7 @@ import { loadAgenticSettings } from "@/features/agentic/server/settings"
 import { withTimeout } from "@/features/architect-agent/server/generate"
 import { isBeatStale } from "@/features/routine-agents/heartbeat-rules"
 import { getOpencodeClient } from "@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client"
-import { DELIVERY_GUIDE_AUDIT_ENTITY, DELIVERY_GUIDE_CHECK_STALE_MS, DELIVERY_GUIDE_PREVIEW_READ_TIMEOUT_MS, DELIVERY_GUIDE_REVISION_TIMEOUT_MS, DELIVERY_GUIDE_TAB_STAGES } from "../constants"
+import { DELIVERY_GUIDE_AUDIT_ENTITY, DELIVERY_GUIDE_CHECK_STALE_MS, DELIVERY_GUIDE_REVISION_TIMEOUT_MS, DELIVERY_GUIDE_TAB_STAGES } from "../constants"
 import type { DeliveryGuideDto } from "../types"
 import { isOutdatedGuide, isPreviousGuide } from "../view-state"
 import { removeLeftoverSessions, runDeliveryGuide, type GuideRunContext } from "./generate"
@@ -41,11 +41,18 @@ const isRunning = (guide: IDeliveryGuide) => guide.state === "generating" && !is
 /** A versão da mesa é conhecida: a última conferência terminou e nenhuma versão saiu depois dela. */
 const isChecked = (pointer: IAgenticWorkbench["deliveryGuide"], ticket: number): boolean => Boolean(pointer && (pointer.version || pointer.id) && !pointer.error && pointer.ticket === ticket)
 /** Plugin de mesa encerrada: o repositório saiu com a pasta de trabalho, e a versão guardada no banco é a fonte. */
-const isStoredPlugin = (doc: IAgenticWorkbench): boolean => doc.kind === "plugin" && CLOSED_STAGES.includes(doc.stage) && Boolean(doc.plugin?.pluginId && doc.plugin.draftVersionId)
+const isStoredPlugin = (doc: IAgenticWorkbench): boolean => doc.kind === "plugin" && CLOSED_STAGES.includes(doc.stage) && Boolean(doc.plugin?.pluginId && doc.plugin.draftVersionId && (doc.plugin.baseVersionId || doc.plugin.baseFiles?.length))
 /** Mesa encerrada: o código da versão ainda pode ser lido (no repositório, do PR ou, com a limpeza concluída, do worktree)? */
 function isRecoverable(doc: IAgenticWorkbench, known: boolean): boolean {
     if (doc.kind === "plugin") return isStoredPlugin(doc)
     return known || isRecoverablePr(doc.pr) || (doc.stage === "done" && Boolean(doc.worktreePath))
+}
+/** A prévia no ar executa a versão do guia? A de plugin é identificada pela árvore das fontes publicadas. */
+function isOnPreview(doc: IAgenticWorkbench, guide: IDeliveryGuide): boolean {
+    if (doc.kind !== "plugin") return Boolean(doc.previewFingerprint && doc.previewFingerprint === guide.fingerprint)
+    const checked = doc.deliveryGuide?.version
+    const tree = doc.plugin?.previewTree
+    return Boolean(tree && (tree === guide.tree || (checked?.fingerprint === guide.fingerprint && checked.tree === tree)))
 }
 const pluginFlow = () => import("@/features/agentic/server/plugin-workflow")
 
@@ -124,24 +131,6 @@ async function readWorktree(doc: IAgenticWorkbench, config: CentralConfig, workt
     if (!worktree) throw new Error("A mesa ainda não tem código para conferir")
     const client = await withTimeout(getOpencodeClient(), "O OpenCode", signal)
     return readRevision(client, { directory: doc.kind === "plugin" ? worktree : config.sessionDirectory, worktree, baseRef: baseRefOf(doc, config) }, signal)
-}
-
-/** Impressão digital do código que a prévia está para publicar, ou `null` se não deu para ler no prazo. Nunca lança. */
-export async function readPreviewFingerprint(workbenchId: string): Promise<string | null> {
-    const signal = AbortSignal.timeout(DELIVERY_GUIDE_PREVIEW_READ_TIMEOUT_MS)
-    const read = async (): Promise<string | null> => {
-        await deliveryGuideDb()
-        const doc = await AgenticWorkbench.findById(workbenchId).lean()
-        if (!doc) return null
-        const { config } = await loadCentral(doc.centralId)
-        return (await readWorktree(doc, config, worktreeOf(doc, config), signal)).fingerprint
-    }
-    try {
-        return await withTimeout(read(), "A leitura da versão da prévia", signal)
-    } catch (error) {
-        log.warn({ err: errorText(error), workbenchId }, "[guia] não foi possível identificar a versão da prévia")
-        return null
-    }
 }
 
 /** Versão do código da mesa: do worktree ou, com ela encerrada, da última conferência ou do PR publicado. */
@@ -355,7 +344,7 @@ function toDto(doc: IAgenticWorkbench, guide: IDeliveryGuide | null): DeliveryGu
         state,
         ticket,
         previous,
-        onPreview: Boolean(guide && doc.previewFingerprint && doc.previewFingerprint === guide.fingerprint),
+        onPreview: Boolean(guide && isOnPreview(doc, guide)),
         checking,
         items: state === "done" ? (guide?.items ?? []) : [],
         omitted: state === "done" ? (guide?.omitted ?? 0) : 0,

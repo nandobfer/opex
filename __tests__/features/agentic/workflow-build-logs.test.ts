@@ -400,6 +400,22 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect((mocks.runBuild.mock.calls[0]![0] as { jobId: string }).jobId).toBe('build-abc')
   })
 
+  it('job reservado antes da queda: a prévia fica com a versão que o job registrou, não com uma guardada antes', async () => {
+    mocks.probe.mockResolvedValue({ outcome: 'finished' })
+    mocks.runBuild.mockResolvedValue({ exitCode: 0, tail: '', fingerprint: 'v2' })
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc', jobConfirmed: false, fingerprint: 'v1' } })
+    await reconnect(String(wb._id))
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    expect(doc().previewFingerprint).toBe('v2')
+  })
+
+  it('retomada em que o job não registrou a versão: a prévia fica sem versão', async () => {
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewBuild: { method: 'local', port: 4015, docker: null, job: 'build-abc', fingerprint: 'v1' } })
+    await reconnect(String(wb._id))
+    await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    expect(doc().previewFingerprint).toBeNull()
+  })
+
   it('com o backup ligado, um turno curto do agente só faz o dump e o servidor confere antes do build', async () => {
     mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: defaultCentralConfig('/home/u/app') })
     const wb = await workbench()
