@@ -10,6 +10,10 @@ describe('form-grid (campos ocupam toda a largura)', () => {
     }
   })
 
+  it('FORM_GRID limita a coluna única do celular (sem ela, um campo com texto longo alarga o formulário)', () => {
+    expect(FORM_GRID.split(' ')).toContain('grid-cols-1')
+  })
+
   it('grade de 3 colunas divide a linha a partir de sm (um campo por linha abaixo)', () => {
     expect(FORM_GRID_3).toContain('sm:grid-cols-3')
     expect(FORM_GRID_3).not.toMatch(/(^|\s)grid-cols-|max-w-/)

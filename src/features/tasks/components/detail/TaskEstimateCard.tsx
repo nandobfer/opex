@@ -85,7 +85,7 @@ export function TaskEstimateCard({ task }: { task: TaskDetailDto }) {
                             onKeyDown={(event) => {
                                 if (event.key === "Enter") void submit()
                             }}
-                            className="flex-1 font-mono"
+                            className="min-w-0 flex-1 font-mono"
                             aria-label="Horas estimadas"
                             aria-invalid={parsed.status === "invalid"}
                             aria-describedby={hintId}

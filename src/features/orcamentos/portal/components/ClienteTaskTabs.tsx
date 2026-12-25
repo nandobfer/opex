@@ -2,8 +2,8 @@
 
 import { useId } from "react"
 import { AnimatePresence, motion } from "framer-motion"
-import { cn } from "@/lib/utils"
 import { TaskDescription, TaskTechnicalSpec } from "@/features/tasks/components/detail/TaskDetailSections"
+import { panelElementId, tabElementId, TaskDetailTabStrip } from "@/features/tasks/components/detail/TaskDetailTabStrip"
 import type { ClienteTaskDetailDto } from "../../types"
 import { ClienteAttachmentsSection } from "./ClienteAttachmentsSection"
 import { ClienteCommentsSection } from "./ClienteCommentsSection"
@@ -47,34 +47,13 @@ export function ClienteTaskTabs({ task, value, onValueChange }: { task: ClienteT
     ]
     return (
         <>
-            <div role="tablist" aria-label="Seções da tarefa" className="flex gap-1 overflow-x-auto overflow-y-hidden border-b pb-px">
-                {tabs.map((item) => {
-                    const isActive = value === item.id
-                    const count = item.count
-                    return (
-                        <button
-                            key={item.id}
-                            id={`${baseId}-tab-${item.id}`}
-                            type="button"
-                            role="tab"
-                            aria-selected={isActive}
-                            aria-controls={`${baseId}-panel-${item.id}`}
-                            onClick={() => onValueChange(item.id)}
-                            className={cn("relative whitespace-nowrap px-3 pb-2.5 pt-1 text-sm transition-colors", isActive ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
-                        >
-                            {item.label}
-                            {count ? <span className="ml-1.5 rounded bg-muted px-1.5 font-mono text-[11px]">{count}</span> : null}
-                            {isActive && <motion.span layoutId="cliente-task-detail-tab" className="absolute inset-x-0 -bottom-px h-0.5 rounded bg-primary" transition={{ type: "spring", stiffness: 500, damping: 40 }} />}
-                        </button>
-                    )
-                })}
-            </div>
+            <TaskDetailTabStrip tabs={tabs} value={value} onValueChange={onValueChange} baseId={baseId} indicatorId="cliente-task-detail-tab" />
             <AnimatePresence mode="wait" initial={false}>
                 <motion.div
                     key={value}
-                    id={`${baseId}-panel-${value}`}
+                    id={panelElementId(baseId, value)}
                     role="tabpanel"
-                    aria-labelledby={`${baseId}-tab-${value}`}
+                    aria-labelledby={tabElementId(baseId, value)}
                     initial={{ opacity: 0, x: 10 }}
                     animate={{ opacity: 1, x: 0 }}
                     exit={{ opacity: 0, x: -10 }}
