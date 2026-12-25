@@ -414,11 +414,13 @@ describe('workflow — build da prévia rodado pelo app', () => {
 
   it('app caiu com o build aprovado e a leitura pela metade: a retomada lê de novo, pelo mesmo job, sem refazer o build', async () => {
     vi.mocked(readBuiltVersion).mockResolvedValueOnce('v1')
-    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewVersionFor: 'build-abc', previewFingerprint: null, previewBuild: { method: 'local', port: 4015, docker: null, passed: true } })
+    const wb = await workbench({ stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP }, previewVersionFor: 'build-abc', previewFingerprint: null, previewBuild: { method: 'local', port: 4015, docker: null, passed: true }, pendingBuildJobs: { 'build-abc': new Date(0) } })
     await reconnect(String(wb._id))
     await vi.waitFor(() => expect(doc()).toMatchObject({ stage: 'preview', previewFingerprint: 'v1' }))
     expect(vi.mocked(readBuiltVersion).mock.calls[0]![1]).toEqual({ jobId: 'build-abc' })
     expect(mocks.runBuild).not.toHaveBeenCalled()
+    // Data nova: a rotina de limpeza não tira o job do host no meio desta leitura.
+    expect((doc().pendingBuildJobs as Record<string, Date>)['build-abc']!.getTime()).toBeGreaterThan(Date.now() - 10_000)
     // O job só sai do host depois da leitura, que depende dele.
     await vi.waitFor(() => expect(releasePreviewBuild).toHaveBeenCalledWith('build-abc'))
     expect(vi.mocked(readBuiltVersion).mock.invocationCallOrder[0]!).toBeLessThan(vi.mocked(releasePreviewBuild).mock.invocationCallOrder.at(-1)!)

@@ -110,7 +110,7 @@ vi.mock('@/features/agentic/server/build-queue', () => ({ buildQueuePosition: vi
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: mocks.settings, agenticAvailability: mocks.availability }))
 vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn }))
 // O app roda o comando do build no host (aba Build).
-vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => undefined) }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => true) }))
 vi.mock('@/features/tasks/server/service', () => ({ getTask: mocks.getTask, moveTask: mocks.moveTask }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 // OPE-117: memórias (contexto e MCP) mockadas, para o turno não depender do Engramind nem do OpenCode.
@@ -120,6 +120,7 @@ vi.mock('@/features/ai/server/self-memory/mcp', async () => (await import('../..
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
+import { BUILD_JOB_GRACE_MS, processPendingBuildJobs } from '@/features/agentic/server/build-job-cleanup'
 import { releasePreviewBuild } from '@/features/agentic/server/preview-build'
 import { approve, handlePrCiFailure, handlePrConflict, implement, requestCorrection, retry, startBuildTurn } from '@/features/agentic/server/workflow'
 import { DeliveryGuide } from '@/features/delivery-guide/server/models'
@@ -355,6 +356,46 @@ describe('uma execução automática por mesa', () => {
     await vi.waitFor(() => expect(doc().previewFingerprint).toBe('v1'))
     await vi.waitFor(() => expect(mocks.publishAgentic).toHaveBeenCalledWith({ centralId: 'c1', workbenchId: id, taskId: 't1' }))
     expect(releasePreviewBuild).toHaveBeenCalledTimes(1)
+  })
+
+  it('app reiniciado com a mesa já na prévia e a leitura pela metade: a rotina tira o job do host, sem refazer o build nem chamar o agente', async () => {
+    // A leitura nunca termina: é o app que caiu no meio dela.
+    builtVersion.mockReturnValueOnce(new Promise(() => undefined))
+    guide.create.mockResolvedValue({ id: 'guia' })
+    const id = await workbench()
+    await startBuildTurn(id)
+    await waitForStage('preview')
+    await settled(3)
+    const job = doc().previewVersionFor as string
+    const pending = () => Object.keys((doc().pendingBuildJobs as Record<string, Date>) ?? {})
+    expect(pending()).toEqual([job])
+    const before = { builds: mocks.runBuild.mock.calls.length, turns: mocks.runTurn.mock.calls.length, guides: runs() }
+
+    // Dentro da folga, a leitura ainda pode precisar do job.
+    expect(await processPendingBuildJobs()).toBe(0)
+    expect(releasePreviewBuild).not.toHaveBeenCalled()
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + BUILD_JOB_GRACE_MS + 1_000)
+    try {
+      expect(await processPendingBuildJobs()).toBe(1)
+      expect(await processPendingBuildJobs()).toBe(0)
+    } finally {
+      now.mockRestore()
+    }
+    expect(vi.mocked(releasePreviewBuild).mock.calls).toEqual([[job]])
+    expect(pending()).toEqual([])
+    expect(doc()).toMatchObject({ stage: 'preview', runState: 'idle', previewHealthy: true })
+    expect({ builds: mocks.runBuild.mock.calls.length, turns: mocks.runTurn.mock.calls.length, guides: runs() }).toEqual(before)
+  })
+
+  it.each([['que passou', 0], ['que falhou de vez', 124]])('build %s: o job sai do host e não fica pendência', async (_name, exitCode) => {
+    mocks.runBuild.mockResolvedValueOnce({ exitCode, tail: '' })
+    guide.create.mockResolvedValue({ id: 'guia' })
+    await startBuildTurn(await workbench())
+    await vi.waitFor(() => expect(releasePreviewBuild).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(doc().pendingBuildJobs).toEqual({}))
+    // O build seguinte não apaga o rastro do anterior: aqui, nada ficou para trás.
+    expect(doc().runState).toBe(exitCode ? 'failed' : doc().runState)
   })
 
   it.each(['v1', null])('leitura (%s) que termina depois de outro build começar: não vale para a prévia nova nem avisa sobre ela', async (late) => {

@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   recordAudit: vi.fn<(...args: unknown[]) => Promise<undefined>>(async () => undefined),
   archiveCentralMemories: vi.fn<(id: string) => Promise<boolean>>(async () => true),
   centralDeleteOne: vi.fn(async () => undefined),
+  deleteWorkbenches: vi.fn(async () => undefined),
+  releaseBuildJobs: vi.fn(async () => undefined),
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(async () => undefined), recordAudit: mocks.recordAudit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR' } }))
@@ -15,11 +17,12 @@ vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: vi.fn(async () => und
 vi.mock('@/lib/db/models/Project', () => ({ Project: {} }))
 vi.mock('@/lib/db/models/Agentic', () => ({
   AgenticCentral: { findById: () => ({ lean: async () => ({ _id: CENTRAL, projectName: 'opex', config: {} }) }), deleteOne: mocks.centralDeleteOne },
-  AgenticWorkbench: { countDocuments: async () => mocks.active, find: () => ({ select: () => ({ lean: async () => [] }) }), deleteMany: async () => undefined },
+  AgenticWorkbench: { countDocuments: async () => mocks.active, find: () => ({ select: () => ({ lean: async () => [] }) }), deleteMany: mocks.deleteWorkbenches },
   AgenticEvent: { deleteMany: async () => undefined },
 }))
 vi.mock('@/features/agentic/logic', () => ({ parseCentralConfig: () => ({}) }))
 vi.mock('@/features/agentic/server/forks', () => ({ deleteCentralForks: vi.fn(async () => undefined) }))
+vi.mock('@/features/agentic/server/build-job-cleanup', () => ({ releaseBuildJobsOf: mocks.releaseBuildJobs }))
 vi.mock('@/features/agentic/server/files', () => ({ deleteWorkbenchFiles: vi.fn(async () => undefined) }))
 vi.mock('@/features/agentic/server/settings', () => ({ assertAgentConfigs: vi.fn() }))
 vi.mock('@/features/ai/server/agent-memory-service', () => ({ archiveCentralMemories: mocks.archiveCentralMemories }))
@@ -37,6 +40,12 @@ describe('excluir central', () => {
     expect(mocks.archiveCentralMemories).toHaveBeenCalledWith(CENTRAL)
     expect(mocks.centralDeleteOne).toHaveBeenCalled()
     expect(mocks.recordAudit.mock.calls[0]?.[0]).toMatchObject({ acao: 'EXCLUIR', antes: { produto: 'opex' }, depois: { canalMemoriasArquivado: true } })
+  })
+
+  it('limpa os jobs de build que ficaram no host antes de apagar as mesas', async () => {
+    await deleteCentral(CENTRAL, 'local')
+    expect(mocks.releaseBuildJobs).toHaveBeenCalledWith({ centralId: CENTRAL })
+    expect(mocks.releaseBuildJobs.mock.invocationCallOrder[0]!).toBeLessThan(mocks.deleteWorkbenches.mock.invocationCallOrder[0]!)
   })
 
   it('Engramind fora do ar: a central é excluída mesmo assim (canal não arquivado)', async () => {

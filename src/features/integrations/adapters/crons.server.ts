@@ -57,6 +57,8 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
         await (await import("@/features/epics/server/execution/holds")).drainHoldCounts()
         // Sessões de mesas concluídas ainda pendentes de exclusão no OpenCode (independe da fila).
         const deleted = await processPendingSessionDeletions()
+        // Jobs de build da prévia que ficaram no host (o app caiu ou o host não respondeu).
+        await (await import("@/features/agentic/server/build-job-cleanup")).processPendingBuildJobs()
         // Sessões de refinamentos concluídos ainda pendentes de exclusão no OpenCode.
         const refinementDeleted = await processPendingRefinementSessionDeletions()
         const { processPendingReviewSessionDeletions } = await import("@/features/pr-review/server/session-cleanup")

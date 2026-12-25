@@ -95,11 +95,12 @@ export const detachedCleanupCommand = (id: string) => `rm -rf ${jobDir(id)}`
 
 /**
  * Encerra o job de vez: grava a marca de encerrado e só então apaga a pasta, sob a trava do início. Um envio atrasado do
- * mesmo id não roda o comando de novo. Não serve para id que pode ser reaproveitado (o passo de um deploy retomado).
+ * mesmo id não roda o comando de novo. Sai com 0 só se a pasta foi mesmo apagada. Não serve para id que pode ser
+ * reaproveitado (o passo de um deploy retomado).
  */
 export function detachedReleaseCommand(id: string): string {
     const dir = jobDir(id)
-    return `mkdir -p ${dir} "${DETACHED_DONE_DIR}" && { ${LOCK}; : > ${doneMark(id)} && rm -rf ${dir}; } 9> ${dir}/lock; find "${DETACHED_DONE_DIR}" -type f -mtime +${DONE_KEEP_DAYS} -delete`
+    return `mkdir -p ${dir} "${DETACHED_DONE_DIR}" && { ${LOCK}; : > ${doneMark(id)} && rm -rf ${dir}; } 9> ${dir}/lock; released=$?; find "${DETACHED_DONE_DIR}" -type f -mtime +${DONE_KEEP_DAYS} -delete; [ $released -eq 0 ]`
 }
 
 export interface DetachedPoll {

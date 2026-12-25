@@ -45,8 +45,8 @@ até o próximo build.
   desde o início do job, pela data de mudança (ctime) dos arquivos e pastas contra a do `cmd.sh`, que o host grava uma vez só, logo
   antes de o comando começar. Parado desde então, o worktree é o que o Docker leu. Comparar duas leituras não bastaria: ambas podem
   vir depois de o Docker já ter lido o código. O que o git ignora também conta, porque o Docker pode copiá-lo para a imagem (ex.: um
-  manifesto gerado). Qualquer mudança, mesmo desfeita, deixa a prévia sem versão. Vale também na retomada, enquanto o job está no
-  host: a leitura o descarta ao terminar.
+  manifesto gerado), assim como o `.git` de um checkout aninhado (uma tag nova dele basta). Qualquer mudança, mesmo desfeita, deixa a prévia sem versão. Vale também na retomada, enquanto o job está no
+  host: a leitura o descarta ao terminar (limpeza em `modules/agentic-dev.md`, "Retomada").
 - **GitHub Action** (`previewFingerprint`): a versão do commit que o script confirmou ter publicado (`assertRemotePreview`).
 - **Plugin** (`plugin.previewTree`): a árvore do git das fontes gravadas com a compilação publicada, calculada sem o host
   (`server/git-tree.ts`). A versão do plugin guarda só caminho e conteúdo, então o guia lê a pasta de trabalho pela mesma regra,

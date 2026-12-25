@@ -70,6 +70,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
   subscribeWorkbench: vi.fn(),
   listWorkbenchEvents: vi.fn(),
 }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: vi.fn(), releasePreviewBuild: vi.fn(async () => true) }))
 vi.mock('@/features/agentic/server/log', () => ({ centralLogger: () => ({ info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
 vi.mock('@/features/agentic/server/ports', () => ({ releasePreviewPort: mocks.releasePort, allocatePreviewPort: mocks.allocatePort, waitForPreview: mocks.waitPreview }))
 vi.mock('@/features/agentic/server/build-queue', () => ({ pumpBuildQueue: mocks.pumpBuild, buildQueuePosition: vi.fn(async () => null), buildQueuePositions: vi.fn(async () => new Map()) }))
@@ -85,6 +86,7 @@ vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi
 import { cleanupDeliveryGuides } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench, type IPreviewBackup } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
+import { releasePreviewBuild } from '@/features/agentic/server/preview-build'
 import { deleteWorkbench, retry } from '@/features/agentic/server/workflow'
 import { mentorOnDone } from '@/features/adversarial-agent/server/workflow-hook'
 
@@ -225,6 +227,15 @@ describe('exclusão com limpeza de ambiente', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
     // O guia da entrega (gerações, sessões e registros) sai junto com a mesa.
     expect(cleanupDeliveryGuides).toHaveBeenCalledWith(String(wb._id))
+  })
+
+  it.each([['confirma', async () => true], ['está fora do ar', async () => false]])('job de build ainda no host (%s): a exclusão pede a limpeza antes de esquecer a mesa', async (_name, release) => {
+    vi.mocked(releasePreviewBuild).mockImplementationOnce(release)
+    // Recém-terminado: na exclusão não há folga a esperar.
+    const wb = await workbench({ stage: 'plan_review', sessionId: null, sessionDirectory: null, worktreePath: null, branch: null, port: null, previewBuild: null, previewUrl: null, previewHealthy: null, pendingBuildJobs: { 'build-a': new Date() } })
+    expect(await deleteWorkbench(String(wb._id))).toEqual({ deleted: true })
+    expect(releasePreviewBuild).toHaveBeenCalledWith('build-a')
+    expect(model.docs.length).toBe(0)
   })
 
   it('falha ao limpar o guia da entrega não impede a exclusão', async () => {

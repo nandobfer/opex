@@ -42,14 +42,16 @@ export function revisionCommand(worktree: string, baseRef: string, options: Revi
 /**
  * Falha se algo no worktree mudou depois da data do arquivo `mark`. Rodado DEPOIS de congelar a árvore, prova que ela é o
  * código que estava ali desde então. Usa a data de mudança do inode (ctime), que nenhuma ferramenta comum volta atrás;
- * criar, renomear ou apagar muda a da pasta. O que o git ignora também conta: o Docker pode copiá-lo para a imagem. Na
- * dúvida (sem o arquivo, relógio ou `find` que não servem), também falha.
+ * criar, renomear ou apagar muda a da pasta. O que o git ignora e os `.git` de repositórios aninhados também contam: o
+ * Docker pode copiá-los para a imagem. O repositório da mesa fica fora do worktree (o `.git` da raiz é só um arquivo que
+ * aponta para ele), então esta leitura não invalida a própria prova. Na dúvida (sem o arquivo, relógio ou `find` que não
+ * servem), também falha.
  */
 function unchangedSteps(mark: string): string[] {
     return [
         `[ -n "$(find "$tmp" -prune -cnewer ${mark})" ]`,
         // Em duas linhas: com o `set -e`, a atribuição falha junto com o `find` (pasta ilegível), em vez de passar por "nada mudou".
-        `changed=$(find . -name .git -prune -o -cnewer ${mark} -print -quit)`,
+        `changed=$(find . -cnewer ${mark} -print -quit)`,
         '[ -z "$changed" ]',
     ]
 }

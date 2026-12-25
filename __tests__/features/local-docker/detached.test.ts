@@ -281,6 +281,23 @@ describe('início idempotente num shell de verdade', () => {
     expect(existsSync(job())).toBe(false)
   })
 
+  it('limpeza repetida do mesmo job: confirma de novo, sem deixar pasta', async () => {
+    await start()
+    await finished()
+    for (let i = 0; i < 2; i++) {
+      // `sh` rejeita com qualquer código diferente de 0.
+      await expect(sh(detachedReleaseCommand('job-1'))).resolves.toBeDefined()
+      expect(existsSync(job())).toBe(false)
+    }
+  })
+
+  it('limpeza que não conseguiu apagar a pasta não se diz feita', async () => {
+    await start()
+    await finished()
+    await expect(sh(`rm() { return 1; }; ${detachedReleaseCommand('job-1')}`)).rejects.toThrow()
+    expect(existsSync(job())).toBe(true)
+  })
+
   it('cancelamento de um job sem confirmação do host: o envio que chega depois dele não roda', async () => {
     await sh(detachedCancelCommand('job-1', { closeUnstarted: true }))
     expect(parseDetachedPoll((await sh(detachedPollCommand('job-1', 0))).stdout).exitCode).toBe(143)

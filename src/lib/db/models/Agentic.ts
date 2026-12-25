@@ -236,6 +236,8 @@ export interface IAgenticWorkbench {
     previewFingerprint?: string | null
     /** Job do último build da prévia: só a leitura da versão pedida por ele grava `previewFingerprint`. */
     previewVersionFor?: string | null
+    /** Jobs de build já encerrados que ainda precisam sair do host (id → desde quando); ver `build-job-cleanup.ts`. */
+    pendingBuildJobs?: Record<string, Date>
     /** Fluxo escolhido na abertura da mesa (`preview` sobe a prévia; `auto_pr` vai direto ao PR). */
     agenticFlow: string
     /**
@@ -346,6 +348,8 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         previewHealthy: { type: Boolean, default: null },
         previewFingerprint: { type: String, default: null },
         previewVersionFor: { type: String, default: null },
+        // Sem padrão `null`: o MongoDB recusa gravar uma chave dentro dele.
+        pendingBuildJobs: { type: Schema.Types.Mixed },
         agenticFlow: { type: String, default: "preview" },
         kind: { type: String, enum: ["repo", "plugin"], default: "repo" },
         plugin: { type: Schema.Types.Mixed, default: null },
