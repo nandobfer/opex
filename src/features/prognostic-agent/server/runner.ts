@@ -4,15 +4,18 @@ import { loadNodeStates } from "@/features/epics/server/states"
 import { taskKey } from "@/features/epics/keys"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { loggerFor } from "@/lib/logger"
+import { telemetry } from "@/lib/telemetry/server"
 import { HEARTBEAT_MS, HEARTBEAT_STALE_MS, STAGE_LABELS, type RunStage } from "../constants"
 import { timeLimitMessage, type Spent } from "../logic/budget"
 import { decideHealth } from "../logic/health"
 import { checkReport, isUnusable, type ReportCheck } from "../logic/report"
+import { proposalSignal } from "../logic/signals"
 import { buildInstructions, buildRepair, buildRequest, type DossierInput } from "../prompt"
 import { collectEvidence } from "./collect"
 import { StopError, type EngineSession } from "./engines/types"
 import { addFacts, listFacts } from "./fact-store"
-import { loadEpicScope, loadLinks, splitOwnership } from "./scope"
+import { loadEpicScope, loadLineage, loadLinks, splitOwnership } from "./scope"
+import { compareCorrections } from "./comparison"
 import { addStep, addUsage, beat, beginCall, endCall, finishRun, loadRun, patchRun, saveResources, scopeOfRun, startStage, toolContextOf } from "./store"
 import { refreshCost } from "./outcome"
 import { settleRun } from "./sweep"
@@ -54,6 +57,7 @@ async function loadDossier(run: IPrognosticRun): Promise<Omit<DossierInput, "fac
         window: { from: new Date(run.window.from).toISOString(), to: new Date(run.window.to).toISOString(), previousFrom: new Date(run.window.previousFrom).toISOString() },
         deliveries: run.scope.deliveries,
         checks: run.checks,
+        comparisons: run.comparisons ?? [],
         previous: previous?.report
             ? {
                   at: new Date(previous.finishedAt ?? run.createdAt).toISOString(),
@@ -93,8 +97,9 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
     await step("collecting", "info", STAGE_LABELS.collecting)
     const { deliveries } = initial.scope
     const window = { from: new Date(initial.window.from).getTime(), to: new Date(initial.window.to).getTime(), previousFrom: new Date(initial.window.previousFrom).getTime() }
-    const { projects } = await loadEpicScope(initial.epicId, window)
-    const ownership = splitOwnership(await loadLinks({ projects }, deliveries))
+    const [epicScope, lineage] = await Promise.all([loadEpicScope(initial.epicId, window), loadLineage()])
+    const ownership = splitOwnership(await loadLinks(epicScope, deliveries, lineage), lineage)
+    const minSample = initial.trigger?.minSample
     signal.throwIfAborted()
     const root = await DevTask.findById(initial.epicId).select({ code: 1, title: 1 }).lean()
     const collected = await collectEvidence({
@@ -103,6 +108,7 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
         epic: { code: root?.code ?? "", title: root?.title ?? "Épico" },
         deliveries,
         ownership,
+        minSample,
         signal,
         onCheck: async (checks) => {
             if (!(await patchRun(initial, { checks: [...checks] }))) throw lost()
@@ -112,8 +118,13 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
     const { omitted } = await addFacts(runId, collected.facts)
     if (omitted > 0) await step("collecting", "warning", `${omitted} medições passaram do limite da análise`)
 
+    // Gravadas antes da IA: valem mesmo que ela falhe.
+    const comparisons = await telemetry.measure("prognostic.cycle.compare", () => compareCorrections({ run: initial, scope: scopeOfRun(initial), window, epicScope, lineage, minSample, signal }))
+    if (!(await patchRun(initial, { baseline: collected.baseline, comparisons }))) throw lost()
+    if (comparisons.length > 0) await step("collecting", "read", `${comparisons.length} ${comparisons.length === 1 ? "correção reavaliada" : "correções reavaliadas"}`)
+
     if (!collected.checks.some(({ ready }) => ready)) {
-        await finishRun(initial, { status: "no_evidence", message: "Ainda não há dados suficientes para avaliar este recorte. Nenhuma IA foi usada.", fields: { health: decideHealth(collected.checks, null, collected.stability) } })
+        await finishRun(initial, { status: "no_evidence", message: "Ainda não há dados suficientes para avaliar este recorte. Nenhuma IA foi usada.", fields: { health: decideHealth(collected.checks, null, collected.stability, comparisons) } })
         return
     }
 
@@ -167,7 +178,10 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
         }
         signal.throwIfAborted()
         if (isUnusable(result) || !result.report) throw new StopError("engine", "O agente não entregou um relatório válido, mesmo depois da correção.")
-        await finishRun(initial, { status: "completed", message: null, fields: { report: result.report, proposals: result.proposals, health: decideHealth(collected.checks, result.report, collected.stability) } })
+        const { report } = result
+        const cited = new Map((await listFacts(runId)).map((fact) => [fact.id, fact]))
+        const proposals = result.proposals.map((proposal) => ({ ...proposal, signalKey: proposalSignal(proposal, report.findings, cited) }))
+        await finishRun(initial, { status: "completed", message: null, fields: { report, proposals, health: decideHealth(collected.checks, report, collected.stability, comparisons) } })
     } finally {
         await engine?.close()
     }

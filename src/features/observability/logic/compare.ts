@@ -15,7 +15,7 @@ export function wilson(errors: number, attempts: number): { low: number; high: n
 }
 
 /** Diferença entre duas taxas (B − A), pelo método de Newcombe. */
-export function rateDifference(a: StatsDto, b: StatsDto): { low: number; high: number } | null {
+export function rateDifference(a: Pick<StatsDto, "errors" | "attempts">, b: Pick<StatsDto, "errors" | "attempts">): { low: number; high: number } | null {
     const intervalA = wilson(a.errors, a.attempts)
     const intervalB = wilson(b.errors, b.attempts)
     if (!intervalA || !intervalB) return null

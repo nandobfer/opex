@@ -24,6 +24,10 @@ export interface CheckTarget {
     /** A fonte comprova que não houve medição alguma no recorte (ver `provesZero`). */
     zeroProven: boolean
     failure: string | null
+    /** Medições exigidas por operação; ausente = o mínimo do Opex. */
+    minSample?: number
+    /** Operações da entrega medidas na entrega que originou a correção. */
+    inherited?: number
 }
 
 const gap = (code: EvidenceGapDto["code"], message: string): EvidenceGapDto => ({ code, message })
@@ -38,7 +42,7 @@ export const provesZero = (coverage: CoverageDto | null, gaps: readonly GapDto[]
 
 export function checkTarget(target: CheckTarget): EvidenceCheckDto {
     const missing: EvidenceGapDto[] = []
-    const { hoursOnAir } = target
+    const { hoursOnAir, minSample = MIN_SAMPLE_COMPARE, inherited = 0 } = target
     const rows = target.rows ?? []
     const count = rows.reduce((sum, { b }) => sum + b.count, 0)
     const result = (ready: boolean): EvidenceCheckDto => ({ taskId: target.taskId, code: target.code, title: target.title, ready, publishedAt: target.publishedAt, hoursOnAir, count, coverage: target.coverage, operations: target.operations, missing })
@@ -50,7 +54,8 @@ export function checkTarget(target: CheckTarget): EvidenceCheckDto {
     if (target.shared.length > 0) missing.push(gap("shared", `${target.shared.length === 1 ? "Uma operação é compartilhada" : `${target.shared.length} operações são compartilhadas`} com outra entrega: o sinal fica no épico.`))
     if (missing.some(({ code }) => code === "project" || code === "publication")) return result(false)
     if (target.operations.length === 0) {
-        missing.push(gap("link", target.taskId ? "Nenhuma operação confirmada só para esta entrega. Confirme os vínculos na nova análise." : "Nenhuma operação ligada às entregas escolhidas."))
+        if (inherited > 0) missing.push(gap("link", "As operações desta correção são medidas na entrega original."))
+        else missing.push(gap("link", target.taskId ? "Nenhuma operação confirmada só para esta entrega. Confirme os vínculos na nova análise." : "Nenhuma operação ligada às entregas escolhidas."))
         return result(false)
     }
     if (target.failure) {
@@ -59,7 +64,7 @@ export function checkTarget(target: CheckTarget): EvidenceCheckDto {
     }
     if (!covered(target.coverage)) missing.push(gap("coverage", target.coverage?.ratio === null || !target.coverage ? "Não dá para saber se a coleta funcionou no período." : `A coleta cobriu ${Math.round(target.coverage.ratio * 100)}% do período; são necessários ${MIN_COVERAGE * 100}%.`))
     if (count === 0) missing.push(gap("usage", target.zeroProven ? "Nenhum uso das operações no período, com a coleta comprovada." : "Nenhuma medição recebida, e a coleta não comprova o período inteiro: pode ser falta de coleta, não falta de uso."))
-    else if (!rows.some(({ b }) => b.count >= MIN_SAMPLE_COMPARE)) missing.push(gap("sample", `Poucas medições: nenhuma operação chegou a ${MIN_SAMPLE_COMPARE}.`))
+    else if (!rows.some(({ b }) => b.count >= minSample)) missing.push(gap("sample", `Poucas medições: nenhuma operação chegou a ${minSample}.`))
     if (count > 0 && !rows.some(({ a, b }) => Math.min(a.attempts, b.attempts) >= MIN_SAMPLE_COMPARE)) missing.push(gap("reference", "Sem período anterior com medições suficientes para comparar."))
 
     const blocking = missing.some(({ code }) => code !== "reference" && code !== "shared")
