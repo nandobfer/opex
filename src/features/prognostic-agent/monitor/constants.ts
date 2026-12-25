@@ -32,6 +32,8 @@ export const WAIT_LABELS: Record<WaitReason, string> = {
 
 export const RETRY_LATER_MS = 6 * HOUR_MS
 export const RETRY_SLOTS_MS = 5 * 60_000
+/** Quanto uma nova tentativa com configuração já trocada pode esperar antes de dar lugar ao próximo ciclo. */
+export const OUTDATED_RETRY_MS = DAY_MS
 
 /** Reserva do épico pela rotina: vence se o processo cair no meio. */
 export const CLAIM_MS = 5 * 60_000

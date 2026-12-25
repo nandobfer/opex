@@ -185,6 +185,28 @@ describe("uma análise quando há base", () => {
         expect(runs()).toHaveLength(2)
     })
 
+    it("sem conseguir ler o período novo, espera sem chamar a IA, mesmo com amostra antiga na janela", async () => {
+        await activate({ frequencyDays: 1 })
+        await tick()
+        await vi.waitFor(() => expect(monitor().attempt).toBeNull())
+        const used = readsOf()
+        // Só a leitura do trecho novo falha; a da janela inteira responde com as medições antigas.
+        mocks.read.mockImplementation((input: Parameters<typeof used>[0]) => {
+            if (Date.parse(input.from) >= START) throw new Error("fonte fora")
+            return used(input)
+        })
+        pass(DAY + HOUR)
+        const [before, retryAt] = [calls(), new Date(Date.now() + 6 * HOUR)]
+        await tick()
+        expect(monitor()).toMatchObject({ wait: { reason: "evidence", message: expect.stringContaining("dados novos") }, nextAt: retryAt })
+        expect(calls()).toBe(before)
+        expect(runs()).toHaveLength(1)
+        mocks.read.mockImplementation(used)
+        pass(6 * HOUR + MINUTE)
+        await tick()
+        expect(runs()).toHaveLength(2)
+    })
+
     it("depois de uma publicação reavalia no fim da observação, e novas publicações não adiam", async () => {
         await activate()
         await tick()
@@ -400,6 +422,59 @@ describe("cobrança e orçamento", () => {
         pass(8 * DAY)
         await tick()
         expect(runs()[2]!.config.settings.opex.model).toBe("gemini-flash")
+    })
+
+    describe("origem trocada com uma nova tentativa pendente", () => {
+        const host = () => limited({ engine: "opencode" })
+        const interrupted = async () => {
+            engine(() => new Error("motor fora"))
+            await activate()
+            await tick()
+            await vi.waitFor(() => expect(monitor().attempt?.retryOf).toBeTruthy())
+            engine()
+            mocks.openOpex.mockClear()
+            await saveAgentSettings(host(), owner)
+            mocks.status.mockImplementation(async (chosen: PrognosticSettings) => status({ providerLabel: chosen.engine === "opencode" ? "Anthropic" : "Gemini" })(chosen))
+        }
+
+        it("a tela mostra as duas origens; autorizar a nova encerra a tentativa e o ciclo seguinte roda com ela", async () => {
+            await interrupted()
+            const dto = await getMonitor(EPIC)
+            expect(dto).toMatchObject({ authorized: false, billing: { kind: "host" }, engine: { providerLabel: "Anthropic" }, retry: { providerLabel: "Gemini" } })
+            await authorizeMonitor(EPIC, dto.billing!.fingerprint, owner)
+            pass(MINUTE)
+            await tick()
+            expect(runs()).toHaveLength(1)
+            expect(calls()).toBe(0)
+            expect(monitor()).toMatchObject({ attempt: null, wait: { reason: "failure", message: expect.stringContaining("nova tentativa foi encerrada") }, notices: [{ kind: "failure" }] })
+            expect(await getMonitor(EPIC)).toMatchObject({ authorized: true, retry: null })
+            vi.setSystemTime(new Date(monitor().nextAt!).getTime() + MINUTE)
+            await tick()
+            expect(runs()).toHaveLength(2)
+            expect(runs()[1]).toMatchObject({ retryOf: null, config: { settings: { engine: "opencode" } } })
+            expect(mocks.openOpex).not.toHaveBeenCalled()
+        })
+
+        it("sem autorizar a nova, a tentativa ainda roda com a origem autorizada", async () => {
+            await interrupted()
+            pass(MINUTE)
+            await tick()
+            expect(runs()).toHaveLength(2)
+            expect(runs()[1]!.config.settings.engine).toBe("opex")
+            expect(mocks.openHost).not.toHaveBeenCalled()
+        })
+
+        it("falha passageira ao ler a cobrança não encerra a tentativa; passadas 24 h, encerra", async () => {
+            await interrupted()
+            mocks.pool.mockRejectedValue(new Error("banco fora"))
+            pass(MINUTE)
+            await tick()
+            expect(monitor()).toMatchObject({ attempt: { retryOf: String(runs()[0]!._id) }, wait: { reason: "engine" } })
+            pass(DAY)
+            await tick()
+            expect(monitor()).toMatchObject({ attempt: null, wait: { reason: "failure" } })
+            expect(runs()).toHaveLength(1)
+        })
     })
 
     it("um aviso que já saiu da lista visível não é dado de novo", async () => {

@@ -1,6 +1,6 @@
 import { HOUR_MS } from "../../constants"
 import type { ConsumptionDto, EvidenceCheckDto } from "../../types"
-import { RETRY_LATER_MS, RETRY_SLOTS_MS, type WaitReason } from "../constants"
+import { OUTDATED_RETRY_MS, RETRY_LATER_MS, RETRY_SLOTS_MS, type WaitReason } from "../constants"
 import { budgetProblem, budgetWait, monthStart, type BudgetInput, type Spend } from "./budget"
 
 /** Conferências antes de gastar, da mais barata à mais cara. Cada uma devolve no máximo um motivo e a próxima tentativa. */
@@ -35,6 +35,9 @@ export const slotsWait = (now: number) => wait("slots", "As vagas de análise es
 
 export const noChangeWait = (now: number) => wait("no_change", "Nenhuma medição nem versão nova das entregas deste épico desde a última análise.", now + RETRY_LATER_MS)
 
+/** Sem ler o período novo não dá para saber se há novidade: a amostra antiga não justifica gastar. */
+export const unreadWait = (failure: string, now: number) => wait("evidence", `${failure} Sem essa leitura não dá para saber se há dados novos.`, now + RETRY_LATER_MS)
+
 /** Renovação mais próxima entre as janelas esgotadas. */
 export function quotaReset(windows: ConsumptionDto["quota"]["windows"], now: number): number | null {
     const resets = windows.flatMap(({ percentUsed, resetsAt }) => (percentUsed >= 100 && resetsAt && Date.parse(resetsAt) > now ? [Date.parse(resetsAt)] : []))
@@ -66,6 +69,12 @@ export function spendingWait({ now, engine, quota, billing, budget, spent }: Spe
     const blocked = budgetWait(budget, spent)
     return blocked ? wait("budget", blocked, monthStart(now, 1)) : null
 }
+
+/**
+ * A nova tentativa usa uma configuração que o dono já trocou, e a tela só autoriza e ajusta a atual. Se esperar não resolve, ou só resolve
+ * depois do prazo, ela dá lugar ao próximo ciclo. Uma falha passageira ainda é esperada.
+ */
+export const endsRetry = ({ nextAt }: Pick<Wait, "nextAt">, since: number) => nextAt === null || nextAt > since + OUTDATED_RETRY_MS
 
 /** Basta uma entrega com base. Sem nenhuma, a análise paga não acontece. */
 export function evidenceWait(checks: readonly EvidenceCheckDto[], now: number): Wait | null {

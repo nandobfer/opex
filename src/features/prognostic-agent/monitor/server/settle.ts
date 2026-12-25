@@ -33,6 +33,8 @@ export function afterRun({ config, attempt }: Pick<IPrognosticMonitor, "config" 
     }
 }
 
+export const failureNotice = (epicId: string, run: Pick<Outcome, "_id" | "key">, message: string) => ({ key: `${epicId}|failure|${run.key}`, kind: "failure" as const, title: "A reavaliação automática falhou", message, severity: null, runId: String(run._id), findingId: null })
+
 export async function settleMonitor(run: Outcome, now = new Date()): Promise<void> {
     const monitor = await PrognosticMonitor.findById(run.epicId).lean<IPrognosticMonitor | null>()
     if (!monitor || monitor.state === "disabled") return
@@ -45,7 +47,7 @@ export async function settleMonitor(run: Outcome, now = new Date()): Promise<voi
         const next = afterRun(monitor, run, now)
         const saved = await PrognosticMonitor.updateOne({ _id: run.epicId, "attempt.key": run.key }, { $set: { ...next, updatedAt: now } })
         if (saved.modifiedCount > 0 && next.wait?.reason === "failure") {
-            await addNotices(run.epicId, [{ key: `${run.epicId}|failure|${run.key}`, kind: "failure", title: "A reavaliação automática falhou", message: next.wait.message, severity: null, runId, findingId: null }], now)
+            await addNotices(run.epicId, [failureNotice(run.epicId, run, next.wait.message)], now)
         }
     }
     await publishMonitor(run.epicId)

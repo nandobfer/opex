@@ -34,7 +34,7 @@ export async function listCycles(epicId: string): Promise<CycleDto[]> {
     await dbConnect()
     if (!(await Epic.exists({ taskId: epicId }))) throw new DomainError(404, "Épico não encontrado", "EPIC_NOT_FOUND")
     const [runs, proposals] = await Promise.all([
-        PrognosticRun.find({ epicId, status: "completed" }).select({ status: 1, trigger: 1, window: 1, "report.findings.id": 1, "checks.taskId": 1, "checks.hoursOnAir": 1, comparisons: 1, cost: 1, createdAt: 1, startedAt: 1, finishedAt: 1 }).sort({ createdAt: 1 }).lean<Row[]>(),
+        PrognosticRun.find({ epicId, status: "completed" }).select({ status: 1, trigger: 1, window: 1, "report.findings.id": 1, "checks.taskId": 1, "checks.ready": 1, comparisons: 1, cost: 1, createdAt: 1, startedAt: 1, finishedAt: 1 }).sort({ createdAt: 1 }).lean<Row[]>(),
         PrognosticProposal.find({ epicId }).sort({ createdAt: 1, _id: 1 }).lean<IPrognosticProposal[]>(),
     ])
     const tasks = await loadCycleTasks(proposals)

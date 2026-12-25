@@ -39,27 +39,35 @@ export interface NewDataInput {
     signal: AbortSignal
 }
 
+/** `failure` = nada novo foi comprovado, mas parte das medições não pôde ser lida: não é o mesmo que não haver novidade. */
+export interface NewData {
+    found: boolean
+    failure: string | null
+}
+
 /**
  * Publicação do épico ou medição nova de uma entrega dele, só nas operações confirmadas dela e nas versões em que esteve no ar. O uso
- * do resto do projeto não conta. Se a leitura falhar, segue: a conferência da base diz o motivo.
+ * do resto do projeto não conta, e uma leitura que falhou não comprova novidade.
  */
-export async function hasNewData({ epicId, since, scope, config, signal }: NewDataInput, now: number): Promise<boolean> {
-    if (since === null || publicationsOf(scope.deliveries).some((at) => at > since)) return true
+export async function findNewData({ epicId, since, scope, config, signal }: NewDataInput, now: number): Promise<NewData> {
+    if (since === null || publicationsOf(scope.deliveries).some((at) => at > since)) return { found: true, failure: null }
     const deliveries = scope.deliveries.filter(({ selectable }) => selectable)
     // Antes da observação nada entra na próxima análise.
     const range = { from: floorHour(Math.max(since, now - WINDOW_PERIOD_DAYS[config.observation] * DAY_MS)), to: floorHour(now) }
-    if (deliveries.length === 0 || range.to <= range.from) return false
+    if (deliveries.length === 0 || range.to <= range.from) return { found: false, failure: null }
     const lineage = await loadLineage()
     const { exclusive } = splitOwnership(await loadLinks(scope, deliveries, lineage), lineage)
     const grant = { kind: "grant" as const, id: `monitor:${epicId}`, projects: projectsOf(deliveries), environments: ["production" as const], ...range }
+    let unread: string | null = null
     for (const { taskId, project, exposure } of deliveries) {
         const operations = exclusive.get(taskId) ?? []
         const stretches = exposureIn(exposure, range)
         if (!project || operations.length === 0 || stretches.length === 0) continue
         const { items, failure } = await readChunks({ signal }, project.id, operations, (chunk) => readOnAir({ scope: grant, signal }, taskId, project.id, stretches, chunk))
-        if (failure || items.some(({ envelope }) => envelope.data.items.some(({ count }) => count > 0))) return true
+        if (items.some(({ envelope }) => envelope.data.items.some(({ count }) => count > 0))) return { found: true, failure: null }
+        unread ??= failure
     }
-    return false
+    return { found: false, failure: unread }
 }
 
 export interface EvidenceInput {

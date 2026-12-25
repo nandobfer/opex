@@ -66,6 +66,8 @@ export interface MonitorDto {
     billing: BillingDto | null
     /** A origem atual é a autorizada pelo dono. */
     authorized: boolean
+    /** Nova tentativa pendente com a configuração de antes da troca; a cobrança acima é a do próximo ciclo. */
+    retry: { providerLabel: string; modelLabel: string } | null
     /** O orçamento em dólares é obrigatório nesta origem. */
     usdRequired: boolean
     /** Esta tela é de uma prévia: a rotina não roda aqui, mas o que for salvo vale no Opex original. */

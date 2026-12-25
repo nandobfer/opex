@@ -7,8 +7,10 @@ import type { FindingComparisonDto } from '@/features/prognostic-agent/types'
 const cost = { usd: null, brl: null, status: 'unknown', note: null } as unknown as CycleRun['cost']
 const comparison = (runId: string, result: FindingComparisonDto['result'], findingId = 'f1') => ({ key: `${runId}:${findingId}`, runId, findingId, result }) as FindingComparisonDto
 const run = (id: string, day: number, change: Partial<CycleRun> = {}): CycleRun => ({ id, status: 'completed', trigger: 'manual', window: { from: '2026-12-01T00:00:00.000Z', to: '2026-12-08T00:00:00.000Z' }, findings: 1, createdAt: `2026-12-${String(day).padStart(2, '0')}T00:00:00.000Z`, durationMs: 60_000, cost, checks: [], comparisons: [], ...change })
-/** Mediu a correção `t1` do ciclo por este tempo no ar. */
-const measured = (hoursOnAir = 48) => ({ checks: [{ taskId: 't1', hoursOnAir }] })
+/** Conferência da correção `t1`: `ready` = teve tempo no ar, coleta e medições suficientes. */
+const measured = (ready = true) => ({ checks: [{ taskId: 't1', ready }] })
+/** Correção medida nas operações da entrega original. */
+const compared = (after: Record<string, unknown> | null) => ({ ...comparison('a', 'inconclusive'), window: { from: '', to: '', hours: 48 }, corrections: [{ taskId: 't1', code: 'OPE-1', publishedAt: '' }], measures: [{ metric: 'error_rate', after: after && { count: 100, attempts: 100, hours: 48, coverage: { state: 'ok', ratio: 1 }, ...after } }] }) as unknown as FindingComparisonDto
 const task = (change: Partial<NonNullable<CycleProposal['task']>> = {}) => ({ id: 't1', code: 'OPE-1', title: 'Correção', delivered: true, cancelled: false, ...change })
 const proposal = (runId: string, change: Partial<CycleProposal> = {}): CycleProposal => ({ runId, status: 'accepted', task: task(), ...change })
 
@@ -20,20 +22,30 @@ describe('ciclos', () => {
     expect(second).toMatchObject({ number: 2, runId: 'b', trigger: 'publication', nextRunId: null, endedAt: null, settled: false })
   })
 
-  it('análise que terminou antes da correção, ou que a mediu por pouco tempo, não encerra o ciclo dela', () => {
+  it('análise que terminou antes da correção, ou que não a mediu o bastante, não encerra o ciclo dela', () => {
     const early = run('b', 5)
     const proposals = [proposal('a')]
     expect(cyclesOf([run('a', 1), early], proposals)[0]).toMatchObject({ nextRunId: null, endedAt: null, settled: false })
-    expect(cyclesOf([run('a', 1), early, run('c', 10, measured(5))], proposals)[0]).toMatchObject({ nextRunId: null, settled: false })
+    expect(cyclesOf([run('a', 1), early, run('c', 10, measured(false))], proposals)[0]).toMatchObject({ nextRunId: null, settled: false })
     expect(cyclesOf([run('a', 1), early, run('c', 10, measured())], proposals)[0]).toMatchObject({ nextRunId: 'c', settled: true })
-    // A correção medida nas operações da entrega original também conta.
-    const compared = { ...comparison('a', 'inconclusive'), window: { from: '', to: '', hours: 48 }, corrections: [{ taskId: 't1', code: 'OPE-1', publishedAt: '' }] } as FindingComparisonDto
-    expect(cyclesOf([run('a', 1), early, run('c', 10, { comparisons: [compared] })], proposals)[0]).toMatchObject({ nextRunId: 'c', settled: true })
+  })
+
+  it.each([
+    ['medida', {}, 'c'],
+    ['sem nenhuma medição', { count: 0, attempts: 0 }, null],
+    ['com poucas medições', { attempts: 5 }, null],
+    ['com a coleta incompleta', { coverage: { state: 'partial', ratio: 0.4 } }, null],
+    ['com pouco tempo no ar', { hours: 5 }, null],
+    ['sem leitura', null, null],
+  ] as const)('correção há 48 h no ar, %s nas operações da entrega original: decide o fim do ciclo', (_, after, nextRunId) => {
+    // A análise foi concluída com os dados de outra entrega.
+    const other = { taskId: 't9', ready: true }
+    expect(cyclesOf([run('a', 1), run('c', 10, { checks: [other, { taskId: 't1', ready: false }], comparisons: [compared(after)] })], [proposal('a')])[0]).toMatchObject({ nextRunId, settled: nextRunId !== null })
   })
 
   it('com várias correções, o ciclo fecha na análise que completa a medição delas', () => {
     const proposals = [proposal('a'), proposal('a', { task: task({ id: 't2' }) })]
-    const runs = [run('a', 1), run('b', 5, measured()), run('c', 10, { checks: [{ taskId: 't2', hoursOnAir: 30 }] })]
+    const runs = [run('a', 1), run('b', 5, measured()), run('c', 10, { checks: [{ taskId: 't2', ready: true }] })]
     expect(cyclesOf(runs.slice(0, 2), proposals)[0]!.nextRunId).toBeNull()
     expect(cyclesOf(runs, proposals)[0]!.nextRunId).toBe('c')
   })

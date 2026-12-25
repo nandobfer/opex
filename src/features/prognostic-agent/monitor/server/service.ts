@@ -20,6 +20,7 @@ import { monitorState } from "../logic/state"
 import type { MonitorConfig, SaveMonitorData } from "../schemas"
 import type { BillingDto, MonitorDto } from "../types"
 import { readBilling } from "./authorization"
+import { chosenSettings } from "./chosen"
 import { publishMonitor } from "./events"
 import { checkEvidence, limitsOf, monthSpend, publicationsOf } from "./precheck"
 
@@ -33,8 +34,9 @@ const lastRunOf = (epicId: string, filter: object = {}) => PrognosticRun.findOne
 export async function getMonitor(epicId: string, now = Date.now()): Promise<MonitorDto> {
     await dbConnect()
     if (!(await Epic.exists({ taskId: epicId }))) throw new DomainError(404, "Épico não encontrado", "EPIC_NOT_FOUND")
-    const [monitor, { settings }, last, active, spend] = await Promise.all([load(epicId), settingsForRun(epicId), lastRunOf(epicId), lastRunOf(epicId, { status: { $in: [...ACTIVE_STATUSES] } }), monthSpend(epicId, now)])
-    const [status, billing] = await Promise.all([engineStatus(settings), readBilling(settings)])
+    const monitor = await load(epicId)
+    const [{ current: { settings }, outdated }, last, active, spend] = await Promise.all([chosenSettings(epicId, monitor?.attempt), lastRunOf(epicId), lastRunOf(epicId, { status: { $in: [...ACTIVE_STATUSES] } }), monthSpend(epicId, now)])
+    const [status, billing, retry] = await Promise.all([engineStatus(settings), readBilling(settings), outdated && engineStatus(outdated.config.settings)])
     const { state, config, nextAt, publication, wait, checkedAt, checks, notices } = monitor ?? { state: "disabled" as const, config: null, nextAt: null, publication: null, wait: null, checkedAt: null, checks: [], notices: [] }
     return {
         epicId,
@@ -52,6 +54,7 @@ export async function getMonitor(epicId: string, now = Date.now()): Promise<Moni
         engine: { ok: status.ok, reason: status.reason, engine: settings.engine, providerLabel: status.providerLabel, modelLabel: status.modelLabel, ...limitsOf(settings) },
         billing,
         authorized: billing !== null && billing.fingerprint === monitor?.billing?.fingerprint,
+        retry: retry && { providerLabel: retry.providerLabel, modelLabel: retry.modelLabel },
         usdRequired: billing !== null && usdRequired(billing.kind),
         preview: isPreviewInstance(),
     }
@@ -98,14 +101,15 @@ export async function saveMonitor(epicId: string, { config, billing: accepted }:
     }
     const problem = budgetProblem({ monthlyTokens: config.monthlyTokens, monthlyUsd: config.monthlyUsd, limits: limitsOf(settings), usdRequired: usdRequired(billing.kind) })
     if (problem) throw new DomainError(422, problem, "INVALID_BUDGET")
-    const agenda = await schedule(epicId, config, now)
+    const { nextAt, ...agenda } = await schedule(epicId, config, now)
+    // Com uma análise já pedida, a agenda só muda quando ela terminar; parada em uma espera, ela é conferida de novo.
+    const kept = before?.attempt && { nextAt: before.wait || !before.nextAt ? now : before.nextAt }
     const state = before?.state === "paused" ? "paused" : "active"
     await PrognosticMonitor.updateOne(
         { _id: epicId },
         {
-            // Com uma análise já pedida, a agenda só muda quando ela terminar.
-            $set: { state, config, wait: null, updatedAt: now, ...(before?.attempt ? {} : agenda), ...(accepted ? { billing: authorization(billing, user, now) } : {}) },
-            $setOnInsert: { createdAt: now, ...(before?.attempt ? agenda : {}) },
+            $set: { state, config, wait: null, updatedAt: now, ...(kept ?? { ...agenda, nextAt }), ...(accepted ? { billing: authorization(billing, user, now) } : {}) },
+            $setOnInsert: { createdAt: now, ...(kept ? agenda : {}) },
             $inc: { revision: 1 },
         },
         { upsert: true },

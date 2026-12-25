@@ -92,7 +92,7 @@ function Content({ monitor, archived, linkCycles }: { monitor: MonitorDto } & Re
 }
 
 function Active({ monitor, onEdit }: { monitor: MonitorDto; onEdit: () => void }) {
-    const { epicId, state, config, nextAt, publicationAt, wait, checkedAt, checks, lastRun, activeRunId, spend, billing, authorized } = monitor
+    const { epicId, state, config, nextAt, publicationAt, wait, checkedAt, checks, lastRun, activeRunId, spend, billing, authorized, retry, engine } = monitor
     const { setPaused, disable, authorize, check } = useMonitorActions(epicId)
     const [confirming, setConfirming] = useState(false)
     const { accepted, accept } = useBillingConsent(billing)
@@ -115,6 +115,13 @@ function Active({ monitor, onEdit }: { monitor: MonitorDto; onEdit: () => void }
                             "Nenhuma ainda"
                         ),
                     },
+                    // Com o padrão trocado no meio, a tentativa e o próximo ciclo têm origens diferentes.
+                    ...(retry
+                        ? [
+                              { label: "Nova tentativa pendente", value: `${retry.providerLabel} · ${retry.modelLabel}, a configuração da análise que falhou` },
+                              { label: "Próximo ciclo", value: `${engine.providerLabel} · ${engine.modelLabel}` },
+                          ]
+                        : []),
                     { label: "Tokens no mês", value: `${formatCount(spend.tokens)}${config ? ` de ${formatCount(config.monthlyTokens)}` : ""}` },
                     { label: "Custo no mês", value: config?.monthlyUsd ? `${usd} de ${formatMetricValue(config.monthlyUsd, "usd")}` : usd },
                     { label: "Última conferência", value: checkedAt ? formatMoment(checkedAt) : "Ainda não conferido" },
@@ -139,7 +146,7 @@ function Active({ monitor, onEdit }: { monitor: MonitorDto; onEdit: () => void }
             )}
             {!authorized && (
                 <div className="space-y-2">
-                    <p className="text-sm">{billing ? "A origem da cobrança mudou. Nenhuma análise automática roda até você autorizar a nova." : "Não foi possível ler a origem da cobrança agora. A sua autorização não mudou."}</p>
+                    <p className="text-sm">{billing && retry ? "A cobrança do próximo ciclo mudou e precisa da sua autorização. A tentativa pendente só roda com a origem dela autorizada; se não for a mesma, ela é encerrada e o próximo ciclo segue." : billing ? "A origem da cobrança mudou. Nenhuma análise automática roda até você autorizar a nova." : "Não foi possível ler a origem da cobrança agora. A sua autorização não mudou."}</p>
                     <BillingField monitor={monitor} accepted={accepted !== null} onAccept={accept} disabled={authorize.isPending} />
                     {billing && (
                         <Button type="button" size="sm" disabled={!accepted || authorize.isPending} onClick={() => accepted && authorize.mutate(accepted, { onSuccess: () => accept(false) })}>

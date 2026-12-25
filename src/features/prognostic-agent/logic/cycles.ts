@@ -1,5 +1,7 @@
+import { MIN_SAMPLE_COMPARE } from "@/features/observability/constants"
 import { MIN_HOURS_ON_AIR, type ComparisonResult, type RunStatus, type RunTrigger } from "../constants"
-import type { CycleDto, EvidenceCheckDto, FindingComparisonDto, RunCostDto } from "../types"
+import type { CycleDto, EvidenceCheckDto, FindingComparisonDto, MeasureComparisonDto, RunCostDto } from "../types"
+import { covered } from "./precheck"
 
 /**
  * Ciclos de evolução, derivados: cada análise concluída abre um, com as tarefas aprovadas dela, e a primeira que
@@ -15,7 +17,7 @@ export interface CycleRun {
     createdAt: string
     durationMs: number | null
     cost: RunCostDto
-    checks: readonly Pick<EvidenceCheckDto, "taskId" | "hoursOnAir">[]
+    checks: readonly Pick<EvidenceCheckDto, "taskId" | "ready">[]
     comparisons: readonly FindingComparisonDto[]
 }
 
@@ -42,14 +44,18 @@ export function countResults(comparisons: readonly { result: ComparisonResult }[
 export const taskSettled = ({ delivered, cancelled }: { delivered: boolean; cancelled: boolean }) => delivered || cancelled
 
 interface Evaluation {
-    checks?: readonly Pick<EvidenceCheckDto, "taskId" | "hoursOnAir">[]
-    comparisons?: readonly Pick<FindingComparisonDto, "runId" | "window" | "corrections">[]
+    checks?: readonly Pick<EvidenceCheckDto, "taskId" | "ready">[]
+    comparisons?: readonly (Pick<FindingComparisonDto, "runId"> & { corrections: readonly { taskId: string }[]; measures: readonly Pick<MeasureComparisonDto, "metric" | "after">[] })[]
 }
 
-/** A análise mediu esta correção do ciclo depois de publicada? Precisa do mesmo tempo no ar de qualquer avaliação. */
+/** Leitura feita depois da correção com tempo no ar, coleta e medições suficientes: o mesmo mínimo de qualquer avaliação. */
+const measured = ({ metric, after }: Pick<MeasureComparisonDto, "metric" | "after">) =>
+    after !== null && (after.hours ?? 0) >= MIN_HOURS_ON_AIR && covered(after.coverage) && (metric === "error_rate" ? after.attempts : after.count) >= MIN_SAMPLE_COMPARE
+
+/** A análise mediu esta correção do ciclo depois de publicada? Tempo no ar sem medição não conta: faltou uso ou coleta. */
 function evaluated({ checks = [], comparisons = [] }: Evaluation, cycleRunId: string, taskId: string): boolean {
-    const compared = comparisons.some(({ runId, window, corrections }) => runId === cycleRunId && (window?.hours ?? 0) >= MIN_HOURS_ON_AIR && corrections.some((correction) => correction.taskId === taskId))
-    return compared || checks.some((check) => check.taskId === taskId && (check.hoursOnAir ?? 0) >= MIN_HOURS_ON_AIR)
+    const compared = comparisons.some(({ runId, corrections, measures }) => runId === cycleRunId && corrections.some((correction) => correction.taskId === taskId) && measures.some(measured))
+    return compared || checks.some((check) => check.taskId === taskId && check.ready)
 }
 
 /** Análise que encerra o ciclo, entre as concluídas depois dele. Uma que terminou sem medir as correções não o encerra. */

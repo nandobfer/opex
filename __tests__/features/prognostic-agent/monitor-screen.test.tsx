@@ -49,6 +49,7 @@ const monitor = (change: Partial<MonitorDto> = {}): MonitorDto => ({
     engine: { ok: true, reason: null, engine: "opex", providerLabel: "Gemini", modelLabel: "Gemini Pro", maxTokens: 400_000, maxCostUsd: 2 } as unknown as MonitorDto["engine"],
     billing,
     authorized: true,
+    retry: null,
     usdRequired: true,
     preview: false,
     ...change,
@@ -163,6 +164,15 @@ describe("acompanhamento do épico", () => {
         if (action === "Ativar") return
         fireEvent.click(button(action))
         await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`/prognostic-agent/epics/${EPIC}/monitor/authorize`, { billing: other }))
+    })
+
+    it("tentativa pendente com a configuração anterior aparece separada do próximo ciclo", async () => {
+        current = monitor({ authorized: false, retry: { providerLabel: "Anthropic", modelLabel: "Claude" } })
+        render(<MonitorCard epicId={EPIC} />, { wrapper })
+        expect(await screen.findByText(/Anthropic · Claude/)).toBeTruthy()
+        expect(screen.getByText("Nova tentativa pendente")).toBeTruthy()
+        expect(screen.getByText("Próximo ciclo").parentElement!.textContent).toContain("Gemini · Gemini Pro")
+        expect(screen.getByText(/cobrança do próximo ciclo mudou/)).toBeTruthy()
     })
 
     it("origem que não pôde ser lida não é mostrada como trocada", async () => {

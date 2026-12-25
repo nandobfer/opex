@@ -155,15 +155,20 @@ A conferência vai da mais barata à mais cara e para no primeiro motivo, sem cr
 | Orçamento do mês | Dia 1º do mês seguinte |
 | Origem da cobrança mudou | Só depois de nova autorização |
 | Origem da cobrança não pôde ser lida | 5 min, com a autorização mantida |
+| As medições novas não puderam ser lidas | 6 h, sem chamar a IA |
 | A análise falhou duas vezes | Na próxima janela da frequência |
 
-- **Dado novo** (`hasNewData`): publicação de uma entrega do épico, ou medição posterior ao último período analisado nas operações
-  exclusivas dela e nas versões em que esteve no ar. O uso do resto do projeto não conta.
+- **Dado novo** (`findNewData`): publicação de uma entrega do épico, ou medição posterior ao último período analisado nas operações
+  exclusivas dela e nas versões em que esteve no ar. O uso do resto do projeto não conta. Uma leitura
+  que falhou não comprova novidade: sem outra leitura que a comprove, a rotina espera com o motivo, mesmo com amostra antiga na janela.
 - **Dados sem IA** (`checkEvidence`): a mesma coleta da análise, sem criá-la. Basta uma entrega com base. "Conferir agora" faz só isso.
 - **Uma vez só**: a chave da análise (`auto_<épico>_<ocorrência>_<revisão>`) é gravada antes de criá-la. Depois de uma queda a mesma chave
   é repetida, e o índice único impede a segunda. Cobrança e revisão são conferidas de novo logo antes de criar.
 - **Falha ou interrupção**: uma nova tentativa, com dados, cobrança e orçamento conferidos outra vez e a configuração
   congelada da análise que falhou. Um padrão novo só vale no ciclo seguinte.
+- **Padrão trocado com a tentativa pendente** (`monitor/server/chosen.ts`): a tela mostra a origem da tentativa e a do próximo ciclo; a
+  autorização é sempre a do próximo ciclo. Se a tentativa não puder rodar (cobrança não autorizada, ou uma espera que passe de 24 h desde
+  que foi criada), ela é encerrada com aviso e a agenda segue na próxima janela da frequência. Ela nunca troca de motor.
 - **Mesma configuração do começo ao fim**: orçamento, cobrança e plano saem dela. Se mudar antes de a análise ser gravada, nada é criado e
   a próxima passada confere tudo de novo.
 - **Vagas**: a rotina ocupa no máximo uma das duas; a outra fica para o clique do dono.
@@ -218,8 +223,8 @@ depois da publicação da correção.
 ### Ciclos
 
 Um ciclo é derivado, sem registro próprio (`logic/cycles.ts`): cada análise concluída abre um, com as tarefas aprovadas dela. Com
-correção, ele só se encerra quando todas foram entregues e medidas por ao menos 24 h no ar, na primeira análise que completa isso; uma
-análise que não as mediu o deixa aberto. Sem correção, a análise seguinte o encerra. O card **Ciclos** compara antes, no achado e depois da correção, com valores, medições, cobertura, versões e o
+correção, ele só se encerra quando todas foram entregues e medidas, na primeira análise que completa isso: ao menos 24 h no ar, coleta de
+90% e 30 medições. Tempo no ar sem medição não conta; uma análise que não as mediu o deixa aberto. Sem correção, a análise seguinte o encerra. O card **Ciclos** compara antes, no achado e depois da correção, com valores, medições, cobertura, versões e o
 atalho para `/observabilidade`. No grafo, o ciclo encerrado vira um cartão (ver `epics.md`, "Ciclos encerrados").
 
 ## Saúde das entregas

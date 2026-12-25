@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 /** Regras do acompanhamento contínuo (OPE-279): agenda, espera, orçamento e estado, com relógio fixo. */
 
 import { analysisWindow, consideredUntil, occurrenceKey, publicationDue } from "@/features/prognostic-agent/monitor/logic/schedule"
-import { billingWait, evidenceWait, noChangeWait, quotaReset, scheduleWait, spendingWait, type ScheduleFacts, type SpendingFacts } from "@/features/prognostic-agent/monitor/logic/decision"
+import { billingWait, endsRetry, evidenceWait, noChangeWait, quotaReset, scheduleWait, spendingWait, type ScheduleFacts, type SpendingFacts } from "@/features/prognostic-agent/monitor/logic/decision"
 import { budgetProblem, budgetWait, monthStart, spendOf, type RunSpend } from "@/features/prognostic-agent/monitor/logic/budget"
 import { identityText, kindOf, type BillingAccount } from "@/features/prognostic-agent/monitor/logic/billing"
 import { monitorState } from "@/features/prognostic-agent/monitor/logic/state"
@@ -53,6 +53,12 @@ describe("esperas da agenda", () => {
 })
 
 describe("esperas do gasto", () => {
+    it("a nova tentativa com configuração trocada só espera o que se resolve em 24 h", () => {
+        expect(endsRetry({ nextAt: NOW + 6 * HOUR }, NOW)).toBe(false)
+        expect(endsRetry({ nextAt: NOW + 25 * HOUR }, NOW)).toBe(true)
+        expect(endsRetry({ nextAt: null }, NOW)).toBe(true)
+    })
+
     const facts = (change: Partial<SpendingFacts> = {}): SpendingFacts => ({
         now: NOW,
         engine: { ok: true, reason: null },

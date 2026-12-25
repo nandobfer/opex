@@ -14,15 +14,15 @@ import { errorForLog } from "../../server/log"
 import { startAutomaticRun } from "../../server/runs"
 import { loadEpicScope, type EpicScope } from "../../server/scope"
 import { settingsForRun } from "../../server/settings"
-import { loadRun } from "../../server/store"
-import { CLAIM_MS, MAX_AUTOMATIC_RUNS, MONITORS_PER_TICK, PUBLICATIONS_EVERY_MS, RETRY_LATER_MS, RETRY_SLOTS_MS } from "../constants"
+import { CLAIM_MS, MAX_AUTOMATIC_RUNS, MONITORS_PER_TICK, PUBLICATIONS_EVERY_MS, RETRY_LATER_MS, RETRY_SLOTS_MS, WAIT_LABELS } from "../constants"
 import { usdRequired } from "../logic/billing"
-import { billingWait, evidenceWait, noChangeWait, scheduleWait, slotsWait, spendingWait, type Wait } from "../logic/decision"
+import { billingWait, endsRetry, evidenceWait, noChangeWait, scheduleWait, slotsWait, spendingWait, unreadWait, type Wait } from "../logic/decision"
 import { analysisWindow, isCurrentAttempt, occurrenceKey, publicationDue } from "../logic/schedule"
 import { readBilling } from "./authorization"
+import { chosenSettings } from "./chosen"
 import { addNotices, countDay, publishMonitor } from "./events"
-import { checkEvidence, hasNewData, limitsOf, monthSpend, publicationsOf } from "./precheck"
-import { settleMonitor } from "./settle"
+import { checkEvidence, findNewData, limitsOf, monthSpend, publicationsOf } from "./precheck"
+import { afterRun, failureNotice, settleMonitor } from "./settle"
 
 /**
  * Rotina do acompanhamento (OPE-279): decide quando reavaliar cada épico e pede uma única análise. Nunca aprova proposta, libera
@@ -69,6 +69,19 @@ async function hold(monitor: IPrognosticMonitor, wait: Wait, now: Date, extra: P
     return "waiting"
 }
 
+/**
+ * Encerra a nova tentativa que ficou presa a uma configuração já trocada pelo dono. O próximo ciclo segue na próxima janela com a atual; a
+ * tentativa nunca troca de motor.
+ */
+async function endRetry(monitor: IPrognosticMonitor, failed: IPrognosticRun, { reason }: Wait, now: Date): Promise<Result> {
+    const message = `A nova tentativa foi encerrada: ela repetiria a configuração da análise que falhou, que já foi trocada, e não pôde rodar (${WAIT_LABELS[reason].toLowerCase()}). A próxima avaliação usa a configuração atual.`
+    if (!(await patch(monitor, afterRun(monitor, { ...failed, message }, now)))) return "idle"
+    await countDay(now, { checks: 1, wait: "failure" })
+    await addNotices(monitor._id, [failureNotice(monitor._id, failed, message)], now)
+    await publishMonitor(monitor._id)
+    return "waiting"
+}
+
 /** Termina ou espera a análise já pedida. `null` = ela não chegou a ser criada. */
 async function followAttempt(monitor: IPrognosticMonitor, attempt: MonitorAttempt, now: Date): Promise<Result | null> {
     const run = await PrognosticRun.findOne({ key: attempt.key }).lean<IPrognosticRun | null>()
@@ -86,12 +99,6 @@ async function readPublications(monitor: IPrognosticMonitor, scope: EpicScope, n
     if (!(await patch(monitor, set))) return null
     if (found) await publishMonitor(monitor._id)
     return { ...monitor, nextAt, ...set }
-}
-
-/** A nova tentativa repete a configuração congelada da análise que falhou: um padrão novo só vale no ciclo seguinte. */
-async function settingsOf(epicId: string, attempt: MonitorAttempt | null) {
-    const failed = attempt?.retryOf ? await loadRun(attempt.retryOf) : null
-    return failed ? { source: failed.config.source, settings: failed.config.settings } : settingsForRun(epicId)
 }
 
 type LastRun = Pick<IPrognosticRun, "createdAt" | "window">
@@ -114,10 +121,12 @@ async function evaluate(monitor: IPrognosticMonitor, scope: EpicScope, now: Date
     })
     if (early) return hold(monitor, early, now)
     const since = last && new Date(last.window.to).getTime()
-    if (!(await hasNewData({ epicId, since, scope, config, signal: AbortSignal.timeout(CLAIM_MS / 4) }, at))) return hold(monitor, noChangeWait(at), now)
+    const news = await findNewData({ epicId, since, scope, config, signal: AbortSignal.timeout(CLAIM_MS / 4) }, at)
+    if (!news.found) return hold(monitor, news.failure ? unreadWait(news.failure, at) : noChangeWait(at), now)
 
-    const chosen = await settingsOf(epicId, attempt)
+    const { chosen, outdated } = await chosenSettings(epicId, attempt)
     const { settings } = chosen
+    const refuse = (held: IPrognosticMonitor, wait: Wait) => (outdated && attempt && endsRetry(wait, new Date(attempt.at).getTime()) ? endRetry(held, outdated, wait, now) : hold(held, wait, now))
     const [status, billing, spent] = await Promise.all([engineStatus(settings), readBilling(settings), monthSpend(epicId, at)])
     const spending = spendingWait({
         now: at,
@@ -127,7 +136,7 @@ async function evaluate(monitor: IPrognosticMonitor, scope: EpicScope, now: Date
         budget: { monthlyTokens: config.monthlyTokens, monthlyUsd: config.monthlyUsd, limits: limitsOf(settings), usdRequired: billing !== null && usdRequired(billing.kind) },
         spent,
     })
-    if (spending) return hold(monitor, spending, now)
+    if (spending) return refuse(monitor, spending)
 
     const publication = monitor.publication && new Date(monitor.publication.dueAt).getTime() <= at ? { at: new Date(monitor.publication.at).getTime(), dueAt: new Date(monitor.publication.dueAt).getTime() } : null
     const window = attempt ? { from: new Date(attempt.from).toISOString(), to: new Date(attempt.to).toISOString() } : analysisWindow(at, config.observation, publication)
@@ -156,7 +165,7 @@ async function evaluate(monitor: IPrognosticMonitor, scope: EpicScope, now: Date
         await startAutomaticRun({ key: next.key, chosen, epicId, ...window, retryOf: next.retryOf, trigger: { kind: next.publicationAt ? "publication" : "periodic", minSample: config.minSample }, confirm }, getLocalUser())
     } catch (error) {
         if (!(error instanceof DomainError)) throw error
-        return hold({ ...monitor, attempt: next }, refusalWait(error, at), now)
+        return refuse({ ...monitor, attempt: next }, refusalWait(error, at))
     }
     await countDay(now, { checks: 1, started: 1 })
     await publishMonitor(epicId)
