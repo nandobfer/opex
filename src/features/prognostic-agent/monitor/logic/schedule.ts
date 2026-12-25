@@ -39,3 +39,5 @@ export const consideredUntil = (windowTo: number, observation: WindowPeriod, min
 /** Chave da ocorrência: a mesma depois de uma queda, para o índice único impedir a segunda análise. */
 export const occurrenceKey = (epicId: string, dueAt: number, revision: number) => `auto_${epicId}_${dueAt.toString(36)}_${revision}`
 export const retryKey = (key: string) => `${key}_r`
+/** A ocorrência decidida com outra configuração não vale mais; a nova tentativa segue a análise que ela repete. */
+export const isCurrentAttempt = ({ key, retryOf }: { key: string; retryOf: string | null }, revision: number) => retryOf !== null || key.endsWith(`_${revision}`)

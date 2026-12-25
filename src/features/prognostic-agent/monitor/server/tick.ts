@@ -16,7 +16,7 @@ import { settingsForRun } from "../../server/settings"
 import { CLAIM_MS, MAX_AUTOMATIC_RUNS, MONITORS_PER_TICK, PUBLICATIONS_EVERY_MS, RETRY_LATER_MS, RETRY_SLOTS_MS } from "../constants"
 import { usdRequired } from "../logic/billing"
 import { evidenceWait, scheduleWait, slotsWait, spendingWait, type Wait } from "../logic/decision"
-import { analysisWindow, occurrenceKey, publicationDue } from "../logic/schedule"
+import { analysisWindow, isCurrentAttempt, occurrenceKey, publicationDue } from "../logic/schedule"
 import { readBilling } from "./authorization"
 import { addNotices, countDay, publishMonitor } from "./events"
 import { checkEvidence, hasNewData, limitsOf, monthSpend, publicationsOf } from "./precheck"
@@ -88,7 +88,8 @@ async function readPublications(monitor: IPrognosticMonitor, scope: EpicScope, n
 type LastRun = Pick<IPrognosticRun, "createdAt" | "window">
 
 async function evaluate(monitor: IPrognosticMonitor, scope: EpicScope, now: Date): Promise<Result> {
-    const { _id: epicId, config, attempt, revision } = monitor
+    const { _id: epicId, config, revision } = monitor
+    const attempt = monitor.attempt && isCurrentAttempt(monitor.attempt, revision) ? monitor.attempt : null
     const at = now.getTime()
     const [last, running, slot] = await Promise.all([
         PrognosticRun.findOne({ epicId, status: { $in: ["completed", "no_evidence"] } }).sort({ createdAt: -1 }).select({ createdAt: 1, window: 1 }).lean<LastRun | null>(),
