@@ -391,11 +391,13 @@ const architectModule = () => (architectImport ??= import("@/features/architect-
 /** Guia da entrega (OPE-282; import dinâmico, uma vez por processo): paralelo à mesa, nunca muda a etapa nem a segura. */
 let deliveryGuideImport: Promise<typeof import("@/features/delivery-guide/server/workflow-hook")> | null = null
 const deliveryGuideModule = () => (deliveryGuideImport ??= import("@/features/delivery-guide/server/workflow-hook"))
-/** Confere a versão do código e, se ela ainda não tem guia, gera em segundo plano (sem `await` no fluxo da mesa). */
-const refreshDeliveryGuide = (id: string) => runAfterResponse("delivery-guide", async () => (await deliveryGuideModule()).ensureDeliveryGuide(id))
+/** Início da entrega (prévia, PR ou plugin): gera o guia na primeira vez da mesa; depois só confere a versão (OPE-285). Sem `await` no fluxo. */
+const startDeliveryGuide = (id: string) => runAfterResponse("delivery-guide", async () => (await deliveryGuideModule()).ensureDeliveryGuide(id))
+/** Versão publicada no meio da entrega: só confere se o guia ainda é o dela, sem nunca chamar o agente. */
+const refreshDeliveryGuide = (id: string) => runAfterResponse("delivery-guide", async () => (await deliveryGuideModule()).checkDeliveryGuide(id))
 /**
  * Vai na MESMA gravação que publica uma versão (prévia, PR, push): até ela ser conferida, a aba "Entregue" avisa que o
- * guia é o da versão anterior e não oferece os links. O `refreshDeliveryGuide` vem sempre depois dessa gravação.
+ * guia é o da versão anterior e não oferece os links. A conferência vem sempre depois dessa gravação.
  */
 const guideCheckPending = () => ({ $inc: { guideTicket: 1 }, $max: { guideRequestedAt: new Date() } })
 
@@ -679,7 +681,7 @@ async function afterPluginImplementation(loaded: Loaded): Promise<TurnPlan | nul
     const published = await (await pluginFlow()).publishPluginPreview(fresh)
     if (published.runtimeError) publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `Prévia publicada, mas o código de servidor não ativou: ${published.runtimeError}` })
     await update(doc, { previewUrl: published.previewUrl, previewHealthy: !published.runtimeError }, guideCheckPending())
-    refreshDeliveryGuide(id)
+    startDeliveryGuide(id)
     if (fresh.plugin?.approved) {
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Versão ${published.number} publicada na prévia; a aprovação continua valendo: rodando os testes do plugin.` })
         return { stage: "fixing_ci", text: "" }
@@ -1155,8 +1157,8 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
         const log = centralLogger(loaded.doc.centralId, loaded.doc.taskCode)
         if (turn !== first) await update(loaded.doc, { stage: turn.stage, runState: "running", error: null, lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text }, heartbeatAt: new Date(), stepStartedAt: new Date() })
         let next: TurnPlan | null = null
-        // Guia da entrega (OPE-282): começa junto com a prévia e com o PR (que reaproveita o guia da mesma versão).
-        if (turn.stage === "building" || turn.stage === "opening_pr") refreshDeliveryGuide(id)
+        // Guia da entrega (OPE-282): gerado junto com a primeira prévia ou o primeiro PR da mesa; nos demais inícios, só conferido.
+        if (turn.stage === "building" || turn.stage === "opening_pr") startDeliveryGuide(id)
         // Agente Adversário: a revisão roda numa sessão própria (contexto limpo), fora da sessão da mesa.
         // Agente Sentinela (OPE-232): triagem e conferência rodam no servidor do app, fora da sessão da mesa.
         if (turn.stage === "adversarial_review" || turn.stage === "plan_triage" || turn.stage === "sentinel_review") {

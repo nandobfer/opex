@@ -3,7 +3,7 @@ import { rawGuideSchema, type RawGuideItem } from "./schemas"
 
 export type ParsedGuide = { ok: true; items: RawGuideItem[] } | { ok: false; error: string }
 
-/** Resposta do agente → lista de mudanças (o último objeto JSON do texto), sem títulos repetidos. */
+/** Resposta do agente → lista de mudanças (o último objeto JSON do texto), sem repetições idênticas. */
 export function parseGuide(text: string): ParsedGuide {
     const raw = extractModelJson(text, { from: "last" })
     if (raw === null) return { ok: false, error: "a resposta não trouxe o JSON pedido" }
@@ -14,7 +14,8 @@ export function parseGuide(text: string): ParsedGuide {
     }
     const seen = new Set<string>()
     const items = parsed.data.items.filter((item) => {
-        const key = item.title.toLocaleLowerCase("pt-BR")
+        // Mesmo título com outro conteúdo é outra mudança.
+        const key = JSON.stringify({ ...item, title: item.title.toLocaleLowerCase("pt-BR") })
         if (seen.has(key)) return false
         seen.add(key)
         return true

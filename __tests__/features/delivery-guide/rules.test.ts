@@ -6,15 +6,15 @@ import { parseGuide, technicalItems } from '@/features/delivery-guide/parse'
 import { decideGuidePermission, isAllowedGuideCommand } from '@/features/delivery-guide/permission-policy'
 import { nextPageRoute, previewLink, safePreviewPath } from '@/features/delivery-guide/preview-link'
 import type { DeliveryGuideDto } from '@/features/delivery-guide/types'
-import { deliveryGuideTabLabel, deliveryGuideTabVisible, guideItemLink, isPreviousGuide } from '@/features/delivery-guide/view-state'
+import { deliveryGuideTabLabel, deliveryGuideTabVisible, guideForWorkbench, guideItemLink, isPreviousGuide, previousGuideText } from '@/features/delivery-guide/view-state'
 
 const item = (patch: Record<string, unknown> = {}) => ({ title: 'Botão Exportar', where: 'Tarefas, no topo', steps: ['Clique em Exportar'], expected: 'O arquivo baixa', ...patch })
 const answer = (items: unknown[]) => `Pronto.\n\`\`\`json\n${JSON.stringify({ items })}\n\`\`\``
 
 describe('resposta do agente', () => {
-  it('lê a lista, completa os campos opcionais e junta títulos repetidos', () => {
-    const parsed = parseGuide(answer([item(), item({ title: 'botão  exportar' }), item({ title: 'Filtro novo', route: { path: '/tarefas', file: 'src/app/tarefas/page.tsx' } })]))
-    expect(parsed.ok && parsed.items.map((entry) => entry.title)).toEqual(['Botão Exportar', 'Filtro novo'])
+  it('lê a lista, completa os campos opcionais e tira só a repetição idêntica', () => {
+    const parsed = parseGuide(answer([item(), item({ title: 'botão  exportar' }), item({ where: 'Orçamentos, no topo' }), item({ title: 'Filtro novo', route: { path: '/tarefas', file: 'src/app/tarefas/page.tsx' } })]))
+    expect(parsed.ok && parsed.items.map((entry) => entry.title)).toEqual(['Botão Exportar', 'Botão Exportar', 'Filtro novo'])
     expect(parsed.ok && parsed.items[0]).toMatchObject({ requirements: [], controls: [], route: null })
   })
 
@@ -159,14 +159,29 @@ describe('aba e botão', () => {
 
   it('marca o guia como da versão anterior durante um ajuste e até a versão nova ser conferida', () => {
     const pointer = { id: 'g', ticket: 2, checkedAt: new Date(1000), error: null }
-    expect(isPreviousGuide({ stage: 'implementing', turnStartedAt: null, pointer, ticket: 2 })).toBe(true)
-    expect(isPreviousGuide({ stage: 'building', turnStartedAt: new Date(2000), pointer, ticket: 2 })).toBe(true)
-    expect(isPreviousGuide({ stage: 'building', turnStartedAt: new Date(500), pointer, ticket: 2 })).toBe(false)
-    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: new Date(2000), pointer, ticket: 2 })).toBe(false)
-    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: null, pointer: { ...pointer, error: 'x' }, ticket: 2 })).toBe(true)
-    expect(isPreviousGuide({ stage: 'opening_pr', turnStartedAt: new Date(2000), pointer, ticket: 2 })).toBe(true)
+    expect(isPreviousGuide({ stage: 'implementing', turnStartedAt: null, pointer, ticket: 2, fingerprint: 'v1' })).toBe(true)
+    expect(isPreviousGuide({ stage: 'building', turnStartedAt: new Date(2000), pointer, ticket: 2, fingerprint: 'v1' })).toBe(true)
+    expect(isPreviousGuide({ stage: 'building', turnStartedAt: new Date(500), pointer, ticket: 2, fingerprint: 'v1' })).toBe(false)
+    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: new Date(2000), pointer, ticket: 2, fingerprint: 'v1' })).toBe(false)
+    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: null, pointer: { ...pointer, error: 'x' }, ticket: 2, fingerprint: 'v1' })).toBe(true)
+    expect(isPreviousGuide({ stage: 'opening_pr', turnStartedAt: new Date(2000), pointer, ticket: 2, fingerprint: 'v1' })).toBe(true)
     // Prévia publicada depois da última conferência.
-    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: null, pointer, ticket: 3 })).toBe(true)
+    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: null, pointer, ticket: 3, fingerprint: 'v1' })).toBe(true)
+    // Código conferido diferente do que o guia descreve; referência antiga, sem a versão, não compara.
+    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: null, pointer: { ...pointer, version: { fingerprint: 'v2' } }, ticket: 2, fingerprint: 'v1' })).toBe(true)
+    expect(isPreviousGuide({ stage: 'preview', turnStartedAt: null, pointer: { ...pointer, version: { fingerprint: 'v1' } }, ticket: 2, fingerprint: 'v1' })).toBe(false)
+  })
+
+  it('explica por que o guia é o anterior, sem prometer que ele se refaz sozinho', () => {
+    expect(previousGuideText({ checking: true, error: null }, 'preview')).toContain('sendo conferida')
+    expect(previousGuideText({ checking: false, error: 'sem worktree' }, 'preview')).toContain('sem worktree')
+    expect(previousGuideText({ checking: false, error: null }, 'implementing')).toContain('você poderá gerar')
+    expect(previousGuideText({ checking: false, error: null }, 'pr_open')).toBe('O código mudou depois deste guia. Ele não é refeito sozinho.')
+  })
+
+  it('resposta anterior à mesa vira conferência, nunca geração', () => {
+    expect(guideForWorkbench(guide({ state: 'empty', items: [] }), 2)).toMatchObject({ state: 'empty', previous: true, checking: true, canGenerate: false })
+    expect(guideForWorkbench(guide({ state: 'failed', items: [], canGenerate: true }), 2)).toMatchObject({ state: 'failed', canGenerate: false })
   })
 })
 

@@ -111,7 +111,7 @@ vi.mock('@/features/ai/server/agent-memory-context', async () => (await import('
 vi.mock('@/features/ai/server/self-memory/settings', async () => (await import('../../helpers/memory-context')).selfMemorySettingsModule())
 vi.mock('@/features/ai/server/self-memory/mcp', async () => (await import('../../helpers/memory-context')).selfMemoryMcpModule())
 
-import { ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
+import { checkDeliveryGuide, ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 import { approve, implement, requestCorrection, retry, startWorkbench } from '@/features/agentic/server/workflow'
@@ -212,6 +212,7 @@ describe('implementação de uma mesa Plugin', () => {
     expect(stages()).toEqual(['implementing'])
     expect(doc.guideTicket).toBe(1)
     await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledWith(wb._id))
+    expect(checkDeliveryGuide).not.toHaveBeenCalled()
   })
 
   it('versão que não compila volta ao agente com os problemas e segue quando passa', async () => {

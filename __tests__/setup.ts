@@ -43,6 +43,7 @@ vi.mock('@/features/adversarial-agent/server/workflow-hook', () => ({
 // Guia da entrega (OPE-282): fora dos testes da mesa por padrão (leria o git do host pelo OpenCode).
 vi.mock('@/features/delivery-guide/server/workflow-hook', () => ({
   ensureDeliveryGuide: vi.fn(async () => undefined),
+  checkDeliveryGuide: vi.fn(async () => undefined),
   cleanupDeliveryGuides: vi.fn(async () => undefined),
 }))
 

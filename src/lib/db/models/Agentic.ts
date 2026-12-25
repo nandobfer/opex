@@ -284,8 +284,13 @@ export interface IAgenticWorkbench {
      * merge. Não muda `runState` (a leitura da mesa não a trata como turno órfão) e expira sozinha.
      */
     turnClaim?: { id: string; at: Date } | null
-    /** Guia da entrega (OPE-282): guia da última versão conferida do código (`agentic_delivery_guides`) e quando. */
-    deliveryGuide?: { id: string | null; ticket: number; checkedAt: Date; error: string | null } | null
+    /**
+     * Guia da entrega (OPE-282): `id` é o último guia gerado (`agentic_delivery_guides`), gravado só pela geração; o resto
+     * é a última conferência da versão do código (OPE-285). Sem `version`: referência anterior à OPE-285.
+     */
+    deliveryGuide?: { id: string | null; ticket: number; checkedAt: Date; error: string | null; version?: { fingerprint: string; tree: string; base: string } | null } | null
+    /** Execução automática do guia, uma na vida da mesa (OPE-285): quando foi gasta e por que não chegou a criar o guia. */
+    guideAutoRun?: { at: Date; error: string | null } | null
     /**
      * Número da última conferência pedida da versão do código, crescente. Sobe na mesma gravação que publica uma
      * versão: enquanto `deliveryGuide.ticket` for outro, não se sabe se o guia é o da versão publicada.
@@ -355,6 +360,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         heartbeatAt: { type: Date, default: null },
         turnClaim: { type: Schema.Types.Mixed, default: null },
         deliveryGuide: { type: Schema.Types.Mixed, default: null },
+        guideAutoRun: { type: Schema.Types.Mixed, default: null },
         guideTicket: { type: Number, default: 0 },
         guideRequestedAt: { type: Date, default: null },
         startedAt: { type: Date, default: () => new Date() },

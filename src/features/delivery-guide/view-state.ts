@@ -5,7 +5,7 @@ import type { DeliveryGuideDto, DeliveryGuideItem } from "./types"
 
 /** Regras puras da aba "Entregue" (cliente e servidor). */
 
-/** Referência gravada na mesa: o guia atual e a última conferência da versão do código. */
+/** Referência gravada na mesa: o último guia gerado e a última conferência da versão do código. */
 export interface GuidePointer {
     id: string | null
     /** Conferência que gravou a referência (`guideTicket` da mesa). */
@@ -13,12 +13,17 @@ export interface GuidePointer {
     checkedAt: Date | string
     /** A última conferência falhou: não se sabe se o guia ainda é o da versão da mesa. */
     error: string | null
+    /** Versão do código na última conferência; ausente em referência anterior à OPE-285. */
+    version?: { fingerprint: string } | null
 }
 
-export function isPreviousGuide(input: { stage: WorkbenchStage; turnStartedAt: Date | string | null | undefined; pointer: GuidePointer; ticket: number }): boolean {
-    const { stage, turnStartedAt, pointer, ticket } = input
+/** O código conferido por último não é o que o guia descreve. */
+export const isOutdatedGuide = (pointer: GuidePointer, fingerprint: string): boolean => Boolean(pointer.version && pointer.version.fingerprint !== fingerprint)
+
+export function isPreviousGuide(input: { stage: WorkbenchStage; turnStartedAt: Date | string | null | undefined; pointer: GuidePointer; ticket: number; fingerprint: string }): boolean {
+    const { stage, turnStartedAt, pointer, ticket, fingerprint } = input
     // Versão publicada depois da última conferência: até o resultado, o guia não é dado como o dela.
-    if (pointer.error || pointer.ticket !== ticket || DELIVERY_GUIDE_PREVIOUS_STAGES.includes(stage)) return true
+    if (pointer.error || pointer.ticket !== ticket || DELIVERY_GUIDE_PREVIOUS_STAGES.includes(stage) || isOutdatedGuide(pointer, fingerprint)) return true
     // Build ou PR recém-iniciado: até a versão ser conferida, o guia ainda é o anterior.
     return (stage === "building" || stage === "opening_pr") && Boolean(turnStartedAt) && new Date(pointer.checkedAt).getTime() < new Date(turnStartedAt!).getTime()
 }
@@ -33,7 +38,15 @@ export const guidePollInterval = (guide: DeliveryGuideDto | undefined, workbench
  */
 export function guideForWorkbench(guide: DeliveryGuideDto, workbenchTicket: number): DeliveryGuideDto {
     if (guide.ticket >= workbenchTicket) return guide
-    return { ...guide, state: guide.state === "done" ? "done" : "generating", previous: true, checking: true, canGenerate: false }
+    return { ...guide, previous: true, checking: true, canGenerate: false }
+}
+
+/** Por que o guia (ou o "nenhuma mudança") exibido não vale para a versão atual. */
+export function previousGuideText(guide: Pick<DeliveryGuideDto, "checking" | "error">, stage: WorkbenchStage): string {
+    if (guide.checking) return "A versão publicada está sendo conferida. Se o código não mudou, este guia continua valendo."
+    if (guide.error) return `Não foi possível conferir a versão atual: ${guide.error}`
+    if (DELIVERY_GUIDE_PREVIOUS_STAGES.includes(stage)) return "O código está mudando. Quando a prévia ou o Pull Request começar, você poderá gerar o guia de novo."
+    return "O código mudou depois deste guia. Ele não é refeito sozinho."
 }
 
 export const deliveryGuideTabVisible = (stage: WorkbenchStage, guide: DeliveryGuideDto | undefined): boolean => DELIVERY_GUIDE_TAB_STAGES.includes(stage) || Boolean(guide && guide.state !== "none")

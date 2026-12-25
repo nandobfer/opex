@@ -836,9 +836,11 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   publica na Saída da IA e nunca muda a etapa da mesa; a exclusão da mesa aborta a geração
   (`cleanupWorkbenchDiagrams`). Aba **Arquitetura (N)** depois de "Adversário (N)" e campo
   `WorkbenchDto.architect` (`applies`, `planVersion`: o plano mais recente). Ver `modules/architect-agent.md`.
-- **Guia da entrega (OPE-282)**: `refreshDeliveryGuide` roda em segundo plano no início de `building` e de
-  `opening_pr`, no fim do build, com o PR aberto, o conflito resolvido ou o CI corrigido e na versão publicada do plugin.
-  Um agente só de leitura escreve, para a versão do código, o que mudou, onde encontrar e como conferir (aba
+- **Guia da entrega (OPE-282, OPE-285)**: `startDeliveryGuide` roda em segundo plano no início de `building` e de
+  `opening_pr` e na versão publicada do plugin, e chama o agente **uma única vez por mesa** (`guideAutoRun`); nas vezes
+  seguintes só confere a versão. No fim do build, com o PR aberto, o conflito resolvido ou o CI corrigido,
+  `refreshDeliveryGuide` só confere se o guia ainda é o da versão, sem chamar o agente; outra geração é pedida pelo dono.
+  Um agente só de leitura escreve o que mudou, onde encontrar e como conferir (aba
   **Entregue (N)**, depois de "Arquitetura (N)"). **Não é etapa** e nunca segura a mesa; a exclusão chama
   `cleanupDeliveryGuides`. Ver `modules/delivery-guide.md`.
 - **Agente Mentor (OPE-165)**: chamado **só na conclusão** — `completeWorkbench` grava `done` e

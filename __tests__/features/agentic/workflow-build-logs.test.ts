@@ -109,7 +109,7 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: vi.fn() }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
-import { ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
+import { checkDeliveryGuide, ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import { reconnect, retry, startBuildTurn } from '@/features/agentic/server/workflow'
@@ -224,12 +224,14 @@ describe('workflow — build da prévia rodado pelo app', () => {
 
   it('guia da entrega: começa junto com o build e é conferido de novo ao fim, sem segurar a prévia', async () => {
     // O guia nunca termina: a prévia não pode depender dele.
-    const seen: [string, number][] = []
+    const seen: [string, string, number][] = []
     const state = () => doc() as unknown as { stage: string; guideTicket?: number }
-    vi.mocked(ensureDeliveryGuide).mockImplementation(() => {
-      seen.push([state().stage, state().guideTicket ?? 0])
-      return new Promise(() => undefined)
-    })
+    const never = (call: string) => () => {
+      seen.push([call, state().stage, state().guideTicket ?? 0])
+      return new Promise<void>(() => undefined)
+    }
+    vi.mocked(ensureDeliveryGuide).mockImplementation(never('gera'))
+    vi.mocked(checkDeliveryGuide).mockImplementation(never('confere'))
     let finishBuild: (value: { exitCode: number; tail: string }) => void = () => undefined
     mocks.runBuild.mockImplementation(() => new Promise((resolve) => (finishBuild = resolve)))
     const wb = await workbench()
@@ -242,28 +244,31 @@ describe('workflow — build da prévia rodado pelo app', () => {
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
     // A prévia já entra marcada como não conferida; a conferência começa depois (senão a marca a descartaria).
     expect(state().guideTicket).toBe(1)
-    await vi.waitFor(() => expect(ensureDeliveryGuide).toHaveBeenCalledTimes(2))
-    expect(seen).toEqual([['building', 0], ['preview', 1]])
+    await vi.waitFor(() => expect(checkDeliveryGuide).toHaveBeenCalledTimes(1))
+    expect(seen).toEqual([['gera', 'building', 0], ['confere', 'preview', 1]])
   })
 
   it('guia da entrega: chave "Gerar prévia" desligada durante o build também marca e confere a versão publicada', async () => {
-    const tickets: number[] = []
-    vi.mocked(ensureDeliveryGuide).mockImplementation(async () => void tickets.push((doc() as unknown as { guideTicket?: number }).guideTicket ?? 0))
+    const calls: [string, number][] = []
+    const note = (call: string) => async () => void calls.push([call, (doc() as unknown as { guideTicket?: number }).guideTicket ?? 0])
+    vi.mocked(ensureDeliveryGuide).mockImplementation(note('gera'))
+    vi.mocked(checkDeliveryGuide).mockImplementation(note('confere'))
     mocks.runTurn.mockReturnValue(new Promise(() => undefined))
     let finishBuild: (value: { exitCode: number; tail: string }) => void = () => undefined
     mocks.runBuild.mockImplementation(() => new Promise((resolve) => (finishBuild = resolve)))
     const wb = await workbench()
     await startBuildTurn(String(wb._id))
-    await vi.waitFor(() => expect(tickets).toEqual([0]))
+    await vi.waitFor(() => expect(calls).toEqual([['gera', 0]]))
     model.docs[0]!.agenticFlow = 'auto_pr'
     finishBuild({ exitCode: 0, tail: '' })
     await vi.waitFor(() => expect(doc().stage).toBe('opening_pr'))
     // Início do build, prévia publicada e "Abrindo o PR".
-    await vi.waitFor(() => expect(tickets).toEqual([0, 1, 1]))
+    await vi.waitFor(() => expect(calls).toEqual([['gera', 0], ['confere', 1], ['gera', 1]]))
   })
 
   it('guia da entrega que falha não muda o resultado do build', async () => {
     vi.mocked(ensureDeliveryGuide).mockRejectedValue(new Error('OpenCode fora do ar'))
+    vi.mocked(checkDeliveryGuide).mockRejectedValue(new Error('OpenCode fora do ar'))
     const wb = await workbench()
     await startBuildTurn(String(wb._id))
     await vi.waitFor(() => expect(doc().stage).toBe('preview'))
