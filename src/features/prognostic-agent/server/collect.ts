@@ -28,6 +28,8 @@ export interface CollectInput {
     deliveries: readonly DeliveryScopeDto[]
     ownership: OperationOwnership
     signal: AbortSignal
+    /** Chamado a cada conferência, com todas até ali e antes do passo dela: é o que resta se a coleta for interrompida. */
+    onCheck: (checks: readonly EvidenceCheckDto[]) => Promise<void>
     onStep: (label: string, kind?: "read" | "warning") => Promise<void>
 }
 
@@ -199,18 +201,21 @@ export async function collectEvidence(input: CollectInput): Promise<Collected> {
     const checks: EvidenceCheckDto[] = []
     const facts: FactDraft[] = []
     const stability: Record<string, { ok: boolean; reason: string }> = {}
+    const conclude = async (check: EvidenceCheckDto, label: string) => {
+        checks.push(check)
+        await input.onCheck([...checks])
+        await input.onStep(`${label}: ${check.ready ? "com base para avaliar" : "sem base suficiente"}`, "read")
+    }
     for (const delivery of input.deliveries) {
         input.signal.throwIfAborted()
         const found = await collectDelivery(input, delivery)
-        checks.push(found.check)
         facts.push(...found.facts)
         stability[delivery.taskId] = found.stability
-        await input.onStep(`${delivery.code}: ${found.check.ready ? "com base para avaliar" : "sem base suficiente"}`, "read")
+        await conclude(found.check, delivery.code)
     }
     const epic = await collectEpic(input)
-    checks.push(epic.check)
     facts.push(...epic.facts)
-    await input.onStep(`Sinais do épico: ${epic.check.ready ? "com base para avaliar" : "sem base suficiente"}`, "read")
+    await conclude(epic.check, "Sinais do épico")
     // Sem base em nenhum alvo a análise termina aqui: não há por que ler o contexto.
     if (checks.some(({ ready }) => ready)) {
         for (const project of new Set(input.deliveries.flatMap((delivery) => delivery.project?.id ?? []))) facts.push(...(await collectContext(input, project)))

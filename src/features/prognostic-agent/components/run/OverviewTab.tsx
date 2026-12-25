@@ -16,6 +16,8 @@ import { RunStages } from "./RunStages"
 export function OverviewTab({ run }: { run: RunDetailDto }) {
     const { report, checks, health, scope, window, previousFrom } = run
     const decisions = new Map(health.map((decision) => [decision.taskId, decision]))
+    const checked = new Set(checks.map(({ taskId }) => taskId))
+    const unchecked = scope.deliveries.filter(({ taskId }) => !checked.has(taskId))
     const discarded = (report?.discarded.findings ?? 0) + (report?.discarded.proposals ?? 0)
     return (
         <div className="space-y-4">
@@ -75,12 +77,14 @@ export function OverviewTab({ run }: { run: RunDetailDto }) {
                         {checks.map((check) => (
                             <Check key={check.taskId ?? "epic"} check={check} state={check.taskId ? decisions.get(check.taskId) : undefined} />
                         ))}
-                        {checks.length === 0 &&
-                            scope.deliveries.map(({ taskId, code, title }) => (
-                                <li key={taskId} className="break-words py-2.5 text-sm">
+                        {unchecked.map(({ taskId, code, title }) => (
+                            <li key={taskId} className="flex items-start justify-between gap-3 py-2.5 text-sm">
+                                <p className="min-w-0 break-words">
                                     <span className="font-mono text-xs text-muted-foreground">{code}</span> {title}
-                                </li>
-                            ))}
+                                </p>
+                                <span className="shrink-0 text-xs text-muted-foreground">{isActiveStatus(run.status) ? "Ainda não conferida" : "Não conferida"}</span>
+                            </li>
+                        ))}
                         {scope.excluded.map(({ taskId, code, title, reason }) => (
                             <li key={taskId} className="py-2.5 text-sm text-muted-foreground">
                                 <p className="break-words">

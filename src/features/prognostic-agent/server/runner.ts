@@ -97,10 +97,20 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
     const ownership = splitOwnership(await loadLinks({ projects }, deliveries))
     signal.throwIfAborted()
     const root = await DevTask.findById(initial.epicId).select({ code: 1, title: 1 }).lean()
-    const collected = await collectEvidence({ scope: scopeOfRun(initial), window, epic: { code: root?.code ?? "", title: root?.title ?? "Épico" }, deliveries, ownership, signal, onStep: (label, kind = "read") => step("collecting", kind, label) })
+    const collected = await collectEvidence({
+        scope: scopeOfRun(initial),
+        window,
+        epic: { code: root?.code ?? "", title: root?.title ?? "Épico" },
+        deliveries,
+        ownership,
+        signal,
+        onCheck: async (checks) => {
+            if (!(await patchRun(initial, { checks: [...checks] }))) throw lost()
+        },
+        onStep: (label, kind = "read") => step("collecting", kind, label),
+    })
     const { omitted } = await addFacts(runId, collected.facts)
     if (omitted > 0) await step("collecting", "warning", `${omitted} medições passaram do limite da análise`)
-    if (!(await patchRun(initial, { checks: collected.checks }))) throw lost()
 
     if (!collected.checks.some(({ ready }) => ready)) {
         await finishRun(initial, { status: "no_evidence", message: "Ainda não há dados suficientes para avaliar este recorte. Nenhuma IA foi usada.", fields: { health: decideHealth(collected.checks, null, collected.stability) } })

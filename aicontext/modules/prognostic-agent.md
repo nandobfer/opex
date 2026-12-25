@@ -35,7 +35,9 @@ a tarefa, é o dono (ver "Propostas e tarefas"). O agente não tem ferramenta de
 
 1. **Disparo**: confere escopo, motor, modelo, cota e teto, congela a configuração e responde. O trabalho segue fora da requisição.
    A `key` do pedido é única: repetir o pedido devolve a mesma análise.
-2. **Coleta**, sem IA: compara os períodos e grava cada medição como um **fato** numerado (`F1`, `F2`).
+2. **Coleta**, sem IA: compara os períodos e grava cada medição como um **fato** numerado (`F1`, `F2`). A conferência de cada entrega
+   (`checks`) é gravada assim que termina, antes de avisar o passo: se a análise parar no meio, as já conferidas continuam registradas
+   e o relatório mostra as outras como "Não conferida".
 3. **Análise**: o motor recebe um dossiê com os fatos, as entregas, o resultado anterior, as propostas e as tarefas abertas do
    épico, e pode pedir mais leituras. O conteúdo das fontes vai delimitado como dado, não como instrução.
 4. **Validação**: ver "Relatório".

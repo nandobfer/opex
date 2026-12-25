@@ -41,7 +41,7 @@ async function collect(hours = 100) {
     const window = { from: NOW - hours * HOUR, to: NOW, previousFrom: NOW - 2 * hours * HOUR }
     const { deliveries, projects } = await loadEpicScope(EPIC, window, NOW)
     const ownership = splitOwnership(await loadLinks({ projects }, deliveries))
-    const { checks, facts } = await collectEvidence({ scope: { kind: "grant", id: "g", projects: ["opex"], environments: ["production"], from: window.previousFrom, to: window.to }, window, epic: { code: "OPE-9", title: "Épico" }, deliveries, ownership, signal: new AbortController().signal, onStep: async () => undefined })
+    const { checks, facts } = await collectEvidence({ scope: { kind: "grant", id: "g", projects: ["opex"], environments: ["production"], from: window.previousFrom, to: window.to }, window, epic: { code: "OPE-9", title: "Épico" }, deliveries, ownership, signal: new AbortController().signal, onCheck: async () => undefined, onStep: async () => undefined })
     const own = facts.filter((fact) => fact.taskId === T1)
     return { check: checks[0]!, own, usage: own.find(({ metric }) => metric === "usage"), codes: checks[0]!.missing.map(({ code }) => code) }
 }

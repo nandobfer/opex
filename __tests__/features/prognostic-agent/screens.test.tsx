@@ -229,6 +229,13 @@ describe("página da análise", () => {
         await screen.findByText("OPE-9 · Épico")
     }
 
+    it("parou no meio da coleta: mostra a entrega conferida e diz qual ficou sem conferir", async () => {
+        routes.get[`/runs/${RUN}`] = run({ status: "cancelled", stage: "collecting", report: null, health: [], scope: { whole: false, deliveries: [delivery(), delivery({ taskId: "2".repeat(24), code: "OPE-2", title: "Quadro" })], excluded: [] } })
+        await openTab("visao-geral")
+        expect(screen.getByText("Dados suficientes").closest("li")?.textContent).toContain("OPE-1")
+        expect(screen.getByText("Não conferida").closest("li")?.textContent).toContain("OPE-2")
+    })
+
     it("em andamento: etapa ao vivo, cancelamento confirmado e releitura pelo aviso do servidor", async () => {
         const active = run({ status: "analyzing", stage: "analyzing", report: null, canCancel: true, finishedAt: null, health: [], stages: [{ id: "collecting", startedAt: "2026-12-24T12:00:00.000Z", finishedAt: "2026-12-24T12:01:00.000Z", outcome: "ok" }, { id: "analyzing", startedAt: "2026-12-24T12:01:00.000Z", finishedAt: null, outcome: null }, { id: "validating", startedAt: null, finishedAt: null, outcome: null }] })
         routes.get[`/runs/${RUN}`] = active
