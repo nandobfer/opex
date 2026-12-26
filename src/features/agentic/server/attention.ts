@@ -1,4 +1,4 @@
-import { isValidObjectId } from "mongoose"
+import { isValidObjectId, type QueryFilter, type UpdateQuery } from "mongoose"
 import { dbConnect } from "@/lib/db"
 import { inTime } from "@/lib/db/in-time"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
@@ -70,12 +70,21 @@ async function serialized(id: string, run: () => Promise<void>): Promise<void> {
     }
 }
 
-/** Registra os pedidos ainda não vistos; `null` se todos já tinham sido avisados. */
+/**
+ * Toda mudança de um registro existente passa por aqui e soma 1 à versão. Uma gravação vencida (`inTime`) ainda pode chegar ao banco
+ * depois da observação seguinte: o filtro diz sobre qual entrega ou versão ela vale.
+ */
+const revise = (filter: QueryFilter<IWorkbenchAttention>, update: UpdateQuery<IWorkbenchAttention>) => WorkbenchAttention.updateOne(filter, { ...update, $inc: { rev: 1 } })
+
+/**
+ * Registra os pedidos ainda não vistos; `null` se todos já tinham sido avisados. Só vale sobre a versão lida: se o registro mudou, a
+ * leitura ficou velha, nada é gravado e a mesa é observada de novo.
+ */
 async function reserve(id: string, attention: AttentionRequest[], known: IWorkbenchAttention | null): Promise<IAttentionDelivery | null> {
     const fresh = attention.map((request) => request.key).filter((key) => !known?.keys.includes(key))
     if (fresh.length === 0) return null
     if (!known) {
-        await WorkbenchAttention.updateOne({ _id: id }, { $setOnInsert: { keys: [], delivery: null } }, { upsert: true }).catch((error: unknown) => {
+        await WorkbenchAttention.updateOne({ _id: id }, { $setOnInsert: { keys: [], delivery: null, rev: 0 } }, { upsert: true }).catch((error: unknown) => {
             if ((error as { code?: number }).code !== 11000) throw error
         })
     }
@@ -88,8 +97,10 @@ async function reserve(id: string, attention: AttentionRequest[], known: IWorkbe
     const devices = Object.fromEntries(ids.map((deviceId) => [deviceId, { attempts: 0, keys: [...fresh, ...owed(deviceId)] }]))
     const delivery: IAttentionDelivery = { key: fresh.at(-1)!, at: new Date(), devices }
     // O aviso por entregar entra na mesma gravação da reserva: se o processo cair aqui, a rotina ainda o entrega.
-    const written = await WorkbenchAttention.updateOne({ _id: id, $and: fresh.map((key) => ({ keys: { $ne: key } })) }, { $push: { keys: { $each: fresh, $slice: -KEEP_KEYS } }, $set: { delivery: ids.length ? delivery : null } })
-    return written.modifiedCount === 1 ? delivery : null
+    const { matchedCount } = await revise({ _id: id, rev: known?.rev ?? 0 }, { $push: { keys: { $each: fresh, $slice: -KEEP_KEYS } }, $set: { delivery: ids.length ? delivery : null } })
+    if (matchedCount === 1) return delivery
+    scheduleAttention(id)
+    throw new Error("O registro de avisos mudou durante a reserva")
 }
 
 /** Aviso com o que ainda está em aberto entre estes pedidos; `null` se nenhum está. */
@@ -124,7 +135,7 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
             /** Só enquanto esta tentativa é a atual: a gravação que o banco atrasa não alcança a tentativa seguinte. */
             const current = { ...mine, [`${path}.attempts`]: device.attempts }
             const finish = async () => {
-                await inTime(WorkbenchAttention.updateOne(mine, { $unset: { [path]: "" } }))
+                await inTime(revise(mine, { $unset: { [path]: "" } }))
                 return true
             }
             try {
@@ -140,7 +151,7 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
                     return latest && composePayload(latest, device.keys)
                 }
                 const mark = async () => {
-                    const { matchedCount } = await inTime(WorkbenchAttention.updateOne(current, { $set: { [`${path}.sending`]: true } }))
+                    const { matchedCount } = await inTime(revise(current, { $set: { [`${path}.sending`]: true } }))
                     if (matchedCount !== 1) throw new Error("A entrega mudou antes do envio")
                 }
                 const outcome = await sendToDevice(deviceId, compose, mark)
@@ -151,7 +162,7 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
                 const attempts = device.attempts + 1
                 if (outcome !== "retry" || attempts >= MAX_ATTEMPTS) return await finish()
                 // Nada foi entregue: a marca sai, mesmo que a gravação dela tenha falhado sem resposta. Se ainda chegar, `current` a barra.
-                await inTime(WorkbenchAttention.updateOne(current, { $set: { [`${path}.attempts`]: attempts }, $unset: { [`${path}.sending`]: "" } }))
+                await inTime(revise(current, { $set: { [`${path}.attempts`]: attempts }, $unset: { [`${path}.sending`]: "" } }))
                 return false
             } catch (error) {
                 failed(deviceId, "registrar", error)
@@ -159,7 +170,7 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
             }
         }),
     )
-    if (finished.every(Boolean)) await inTime(WorkbenchAttention.updateOne(mine, { $set: { delivery: null } }))
+    if (finished.every(Boolean)) await inTime(revise(mine, { $set: { delivery: null } }))
 }
 
 async function observe(id: string): Promise<void> {
@@ -173,7 +184,7 @@ async function observe(id: string): Promise<void> {
     const known = await inTime(WorkbenchAttention.findById(id).lean())
     const pending = known?.delivery ?? null
     if (!attention) {
-        if (pending) await inTime(WorkbenchAttention.updateOne({ _id: id }, { $set: { delivery: null } }))
+        if (pending) await inTime(revise({ _id: id, "delivery.key": pending.key }, { $set: { delivery: null } }))
         return
     }
     const reserved = await inTime(reserve(id, attention, known))

@@ -83,6 +83,8 @@ export interface IWorkbenchAttention {
     keys: string[]
     /** Aviso à espera de entrega em algum dispositivo; um pedido novo substitui o anterior. */
     delivery: IAttentionDelivery | null
+    /** Versão do registro: toda gravação soma 1. */
+    rev: number
 }
 
 const WorkbenchAttentionSchema = new Schema<IWorkbenchAttention>(
@@ -90,6 +92,7 @@ const WorkbenchAttentionSchema = new Schema<IWorkbenchAttention>(
         _id: { type: String, required: true },
         keys: { type: [String], default: [] },
         delivery: { type: Schema.Types.Mixed, default: null },
+        rev: { type: Number, default: 0 },
     },
     { collection: "workbench_attention", versionKey: false, timestamps: true, minimize: false },
 )

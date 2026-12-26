@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
     refinements: null as unknown as MemoryModel,
     attention: null as unknown as MemoryModel,
     devices: [] as string[],
+    listDevices: vi.fn(),
     send: vi.fn(),
     viewing: null as { workbenchId: string | null; at: Date; seenAt: Date | null } | null,
     preview: false,
@@ -23,14 +24,14 @@ vi.mock("@/features/agentic/server/dto", () => ({ asStage: (value: string) => va
 vi.mock("@/features/agentic/server/hub", () => ({ isWorkbenchActive: (id: string) => mocks.live.has(id) }))
 vi.mock("@/features/agentic/server/restart-state", () => ({ waitRestartSweep: mocks.sweep, runObserver: () => ({ id: "este", preview: mocks.preview }) }))
 vi.mock("@/features/push/server/subscriptions", () => ({
-    pushDeviceIds: async () => [...mocks.devices],
+    pushDeviceIds: () => mocks.listDevices(),
     pushViewing: async () => mocks.viewing,
     sendToDevice: mocks.send,
     workbenchPushPayload: (workbench: { id: string }, requests: { key: string; reason: string }[]) => ({ workbenchId: workbench.id, keys: requests.map((request) => request.key), body: requests[0]!.reason }),
 }))
 
 import { forgetWorkbenchAttention, observeAllWorkbenches, observeWorkbench } from "@/features/agentic/server/attention"
-import { ATTENTION_MAX_WAIT_MS, ATTENTION_SETTLE_MS, scheduleAttention } from "@/features/agentic/server/attention-schedule"
+import { ATTENTION_MAX_WAIT_MS, ATTENTION_SETTLE_MS, isAttentionScheduled, scheduleAttention } from "@/features/agentic/server/attention-schedule"
 
 const OLD = new Date(Date.now() - 60 * 60_000)
 
@@ -72,6 +73,7 @@ beforeEach(() => {
     vi.stubEnv("NODE_ENV", "production")
     for (const model of [mocks.workbenches, mocks.refinements, mocks.attention]) model.docs.length = 0
     mocks.devices = ["d1"]
+    mocks.listDevices.mockReset().mockImplementation(async () => [...mocks.devices])
     mocks.preview = false
     mocks.viewing = null
     mocks.live.clear()
@@ -332,6 +334,105 @@ describe("observeWorkbench", () => {
         spy.mockRestore()
         expect(record(id)).toBeUndefined()
         expect(mocks.send).not.toHaveBeenCalled()
+    })
+})
+
+describe("gravação que chega ao banco depois do prazo, com um pedido novo já reservado", () => {
+    /** Prende a operação até o teste soltá-la; `held` diz se ela já começou. */
+    function gate() {
+        let release = () => {}
+        const opened = new Promise<void>((resolve) => (release = resolve))
+        const state = { held: false, release, wait: () => ((state.held = true), opened) }
+        return state
+    }
+    /** A observação presa vence o prazo do banco (2 s) e termina. */
+    async function expire(observing: Promise<unknown>, held: () => boolean): Promise<void> {
+        await vi.waitFor(() => expect(held()).toBe(true))
+        await vi.advanceTimersByTimeAsync(2_000)
+        await observing
+    }
+    const ask = (id: string, form: string) => change(id, { pendingForms: [{ id: form }] })
+    const delivery = (id: string) => record(id)?.delivery as { key: string } | null
+
+    let id: string
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+        id = await workbench({ stage: "implementing", runState: "running", pendingForms: [{ id: "a" }] })
+        mocks.live.add(id)
+        // O serviço de entrega pede nova tentativa (503).
+        mocks.send.mockResolvedValue("retry")
+    })
+    afterEach(() => {
+        vi.clearAllTimers()
+        delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("opex.workbench-attention")]
+    })
+
+    it("a limpeza do pedido respondido não apaga a entrega do novo, que a rotina faz", async () => {
+        await observeWorkbench(id)
+        expect(delivery(id)?.key).toBe("form:a")
+
+        await change(id, { pendingForms: [] })
+        const updateOne = mocks.attention.updateOne
+        const late = gate()
+        const spy = vi.spyOn(mocks.attention, "updateOne").mockImplementationOnce((...args) => late.wait().then(() => updateOne(...args)))
+        await expire(observeWorkbench(id).catch(() => undefined), () => late.held)
+        await ask(id, "b")
+        await observeWorkbench(id)
+        late.release()
+        await spy.mock.results[0]!.value
+        spy.mockRestore()
+        expect(delivery(id)?.key).toBe("form:b")
+
+        mocks.send.mockImplementation((device: string, compose: Compose) => deliverAll(device, compose))
+        await observeAllWorkbenches()
+        expect(delivered.map((item) => item.keys)).toEqual([["form:b"]])
+        expect(delivery(id)).toBeNull()
+    })
+
+    it.each([
+        ["sem registro anterior", false],
+        ["com um registro anterior", true],
+    ])("a reserva do pedido respondido, %s, não sobrescreve a do novo, e a mesa é observada de novo", async (_, previous) => {
+        if (previous) {
+            await ask(id, "antigo")
+            mocks.send.mockResolvedValueOnce("sent")
+            await observeWorkbench(id)
+            await ask(id, "a")
+        }
+        const late = gate()
+        mocks.listDevices.mockImplementationOnce(() => late.wait().then(() => ["d1"]))
+        await expire(observeWorkbench(id).catch(() => undefined), () => late.held)
+        await ask(id, "b")
+        await observeWorkbench(id)
+        expect(delivery(id)?.key).toBe("form:b")
+        expect(isAttentionScheduled(id)).toBe(false)
+        late.release()
+        await vi.waitFor(() => expect(isAttentionScheduled(id)).toBe(true))
+        expect(delivery(id)?.key).toBe("form:b")
+        expect(record(id)?.keys).not.toContain("form:a")
+
+        mocks.send.mockImplementation((device: string, compose: Compose) => deliverAll(device, compose))
+        await vi.advanceTimersByTimeAsync(ATTENTION_SETTLE_MS)
+        await vi.waitFor(() => expect(delivered.map((item) => item.keys)).toEqual([["form:b"]]))
+        await vi.waitFor(() => expect(delivery(id)).toBeNull())
+    })
+
+    it("a reserva não devolve ao dispositivo o que ele recebeu enquanto ela esperava", async () => {
+        await observeWorkbench(id)
+        // Outra pergunta chega; a reserva dela fica presa com a entrega da primeira ainda por fazer.
+        await change(id, { pendingForms: [{ id: "a" }, { id: "b" }] })
+        const late = gate()
+        mocks.listDevices.mockImplementationOnce(() => late.wait().then(() => ["d1"]))
+        await expire(observeWorkbench(id).catch(() => undefined), () => late.held)
+        // Respondida a nova, a primeira é entregue.
+        await ask(id, "a")
+        mocks.send.mockImplementation((device: string, compose: Compose) => deliverAll(device, compose))
+        await observeWorkbench(id)
+        late.release()
+        await vi.waitFor(() => expect(isAttentionScheduled(id)).toBe(true))
+        await observeWorkbench(id)
+        expect(delivered.map((item) => item.keys)).toEqual([["form:a"]])
+        expect(delivery(id)).toBeNull()
     })
 })
 

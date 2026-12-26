@@ -49,6 +49,9 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
 - **Nenhuma consulta sem resposta segura a mesa** (`inTime`, `src/lib/db/in-time.ts`): cada leitura da mesa espera no máximo 1 s
   (`READ_LIMIT_MS`) e as outras consultas da observação, 2 s. Vencido o prazo, a observação termina, a próxima da mesa segue, e o aviso
   fica para a próxima tentativa.
+- **Gravação vencida não alcança o pedido seguinte**: o prazo não a cancela, e ela pode chegar ao banco depois de outra observação.
+  Toda gravação em `workbench_attention` soma 1 a `rev` (`revise`). A reserva só vale sobre a versão que leu; se o registro mudou, é
+  descartada e a mesa é observada de novo. As demais, inclusive a limpeza do pedido resolvido, filtram por `delivery.key`.
 - A chave é registrada mesmo sem dispositivo ativo: ativar depois não dispara avisos antigos. Excluir a mesa apaga o documento.
 
 ## Envio
