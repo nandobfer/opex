@@ -297,3 +297,13 @@ export function memoryModel() {
 }
 
 export type MemoryModel = ReturnType<typeof memoryModel>
+
+/** Modelo real do Mongoose (schema, conversões e ganchos) gravando numa coleção em memória. */
+export function backWithMemory(model: { collection: unknown }, memory: MemoryModel): void {
+    Object.assign(model.collection as object, {
+        // Projeção só do `_id`: é o `exists`.
+        findOne: (filter: Doc, options?: { projection?: Doc }) => (Object.keys(options?.projection ?? {}).join() === "_id" ? memory.exists(filter) : memory.findOne(filter).lean()),
+        updateOne: (filter: Doc, update: Doc) => memory.updateOne(filter, update),
+        deleteOne: (filter: Doc) => memory.deleteOne(filter),
+    })
+}

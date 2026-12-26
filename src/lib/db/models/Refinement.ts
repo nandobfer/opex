@@ -1,4 +1,5 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
+import { trackWrites } from "../write-watch"
 import type { IRestartMark, IRunOwner } from "./Agentic"
 
 /**
@@ -98,6 +99,8 @@ const TaskRefinementSchema = new Schema<ITaskRefinement>(
     },
     { collection: "task_refinements", versionKey: false, timestamps: true, minimize: false },
 )
+// O aviso ao dono confere na memória se a espera mudou enquanto o envio era liberado (OPE-286).
+trackWrites(TaskRefinementSchema)
 
 if (process.env.NODE_ENV === "development") {
     delete models.TaskRefinement

@@ -3,11 +3,12 @@ import { dbConnect } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { WorkbenchAttention, type IAttentionDelivery, type IWorkbenchAttention } from "@/lib/db/models/Push"
 import { TaskRefinement, type ITaskRefinement } from "@/lib/db/models/Refinement"
+import { watchWrites } from "@/lib/db/write-watch"
 import { logger } from "@/lib/logger"
 import { PUSH_VIEWING_TTL_MS, type PushPayload } from "@/features/push/constants"
 import { pushDeviceIds, pushViewing, sendToDevice, workbenchPushPayload } from "@/features/push/server/subscriptions"
 import { workbenchAttention, type AttentionRequest } from "../attention"
-import { ATTENTION_SETTLE_MS, attentionChanges, attentionEnabled, isAttentionScheduled, scheduleAttention } from "./attention-schedule"
+import { ATTENTION_SETTLE_MS, attentionEnabled, isAttentionScheduled, scheduleAttention } from "./attention-schedule"
 import { asRunState, asStage } from "./dto"
 import { isWorkbenchActive } from "./hub"
 import { runObserver, waitRestartSweep } from "./restart-state"
@@ -32,11 +33,9 @@ interface Reading {
     doc: IAgenticWorkbench
     refinement: Refinement | null
     requests: AttentionRequest[] | null
-    changes: number
 }
 
 async function readAttention(id: string): Promise<Reading | null> {
-    const changes = attentionChanges(id)
     const doc = (await AgenticWorkbench.findById(id).select(WORKBENCH_FIELDS).lean()) as IAgenticWorkbench | null
     if (!doc) return null
     const stage = asStage(doc.stage)
@@ -46,7 +45,7 @@ async function readAttention(id: string): Promise<Reading | null> {
         refinement ? { ...refinement, runState: asRunState(refinement.runState), live: isWorkbenchActive(String(refinement._id)) } : null,
         runObserver(),
     )
-    return { doc, refinement, requests, changes }
+    return { doc, refinement, requests }
 }
 
 type ReleaseChange = { $set: Record<string, string> } | { $unset: Record<string, 1> }
@@ -73,6 +72,9 @@ async function release(reading: Reading, deviceId: string, key: string): Promise
 
 /** Nada saiu para o dispositivo: a entrega pode ser tentada de novo. */
 const undoRelease = (reading: Reading, deviceId: string) => releaseSources(reading).at(-1)!.write({}, { $unset: { [`pushReleases.${deviceId}`]: 1 } })
+
+/** Documentos em que uma gravação pode encerrar a espera. */
+const sourceIds = ({ doc, refinement }: Reading): string[] => [String(doc._id), doc.taskId, ...(refinement ? [String(refinement._id)] : [])]
 
 /** Esta entrega já foi liberada para o dispositivo por um processo que não gravou o resultado: pode já ter sido mostrada. */
 const wasReleased = (reading: Reading, deviceId: string, key: string): boolean => releaseSources(reading).every(({ saved }) => saved.pushReleases?.[deviceId] === key)
@@ -155,7 +157,9 @@ async function deliver(id: string, reading: Reading, delivery: IAttentionDeliver
                 }
                 if (viewing === "seen") return await finish()
                 const attempt: { reading: Reading | null; released: boolean } = { reading: null, released: false }
+                const writes = watchWrites()
                 const compose = async () => {
+                    writes.restart()
                     attempt.reading = await readAttention(id)
                     return attempt.reading && composePayload(attempt.reading, device.keys)
                 }
@@ -164,15 +168,17 @@ async function deliver(id: string, reading: Reading, delivery: IAttentionDeliver
                     // Antes da gravação: se ela falhar sem resposta, a marca pode ter ficado.
                     attempt.released = true
                     if (!(await release(read, deviceId, delivery.key))) return false
-                    if (attentionChanges(id) === read.changes) return true
-                    // A mesa mudou enquanto a resposta do banco voltava: lê de novo.
+                    if (!writes.touched(sourceIds(read))) return true
+                    // Outra gravação chegou ao banco (ou está a caminho) enquanto a resposta desta voltava: lê de novo.
                     await undoRelease(read, deviceId)
                     return false
                 }
-                const outcome = await sendToDevice(deviceId, compose, releaseRead).catch((error: unknown) => {
-                    failed(deviceId, "preparar", error)
-                    return "retry" as const
-                })
+                const outcome = await sendToDevice(deviceId, compose, releaseRead)
+                    .catch((error: unknown) => {
+                        failed(deviceId, "preparar", error)
+                        return "retry" as const
+                    })
+                    .finally(writes.close)
                 const attempts = device.attempts + 1
                 if (outcome !== "retry" || attempts >= MAX_ATTEMPTS) return await finish()
                 if (attempt.reading && attempt.released) await undoRelease(attempt.reading, deviceId)

@@ -329,6 +329,30 @@ describe("observeWorkbench", () => {
     })
 })
 
+describe("memória do processo", () => {
+    it("mesa observada, avisada e excluída não deixa nada guardado", async () => {
+        // Sobras dos casos que simulam a queda do processo.
+        for (const key of ["opex.workbench-attention", "opex.workbench-attention-running", "opex.write-watch"]) delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(key)]
+        vi.useFakeTimers()
+        const ids = [await workbench(), await workbench({ stage: "done" })]
+        for (const id of ids) scheduleAttention(id)
+        await vi.advanceTimersByTimeAsync(ATTENTION_SETTLE_MS)
+        vi.useRealTimers()
+        await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(record(ids[0]!)?.delivery).toBeNull())
+        await forgetWorkbenchAttention(ids)
+
+        const kept = Object.getOwnPropertySymbols(globalThis)
+            .filter((key) => /^opex\.(workbench-attention|write-watch)/.test(key.description ?? ""))
+            .flatMap((key) => {
+                const value = (globalThis as unknown as Record<symbol, unknown>)[key]
+                return value instanceof Map ? [value] : Object.values(value as object)
+            }) as { size: number }[]
+        expect(kept.length).toBeGreaterThan(0)
+        await vi.waitFor(() => expect(kept.map((item) => item.size)).toEqual(kept.map(() => 0)))
+    })
+})
+
 describe("agenda", () => {
     it("espera 5 s sem mudanças e descarta o estado de passagem", async () => {
         const id = await workbench({ stage: "spec_ready" })

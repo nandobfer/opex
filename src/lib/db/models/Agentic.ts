@@ -1,4 +1,5 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
+import { trackWrites } from "../write-watch"
 
 /**
  * Desenvolvimento agêntico (Integrações › Agentes › Agente Desenvolvedor):
@@ -385,6 +386,8 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
     },
     { collection: "agentic_workbenches", versionKey: false, timestamps: true, minimize: false },
 )
+// O aviso ao dono confere na memória se a espera mudou enquanto o envio era liberado (OPE-286).
+trackWrites(AgenticWorkbenchSchema)
 // Uma porta por mesa ativa (as concluídas liberam a porta gravando null).
 AgenticWorkbenchSchema.index({ port: 1 }, { unique: true, partialFilterExpression: { port: { $type: "number" } } })
 // Fila global do build: mesas aguardando, na ordem de chegada.

@@ -23,16 +23,9 @@ const scheduled = (): Map<string, Scheduled> => (holder[STORE_KEY] ??= new Map()
 /** Só o Opex original observa e avisa: a prévia usa o mesmo banco. */
 export const attentionEnabled = (): boolean => process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build" && !isPreviewInstance()
 
-const CHANGES_KEY = Symbol.for("opex.workbench-attention-changes")
-const counters = globalThis as unknown as Record<symbol, Map<string, number> | undefined>
-
-/** Quantas mudanças da mesa este processo já publicou: responde na hora, sem banco, se ela mudou desde uma leitura. */
-export const attentionChanges = (workbenchId: string): number => counters[CHANGES_KEY]?.get(workbenchId) ?? 0
-
 /** Agenda a observação da mesa em segundo plano. Nunca lança nem segura quem chamou. */
 export function scheduleAttention(workbenchId: unknown): void {
     if (typeof workbenchId !== "string" || !workbenchId || !attentionEnabled()) return
-    ;(counters[CHANGES_KEY] ??= new Map()).set(workbenchId, attentionChanges(workbenchId) + 1)
     const store = scheduled()
     const current = store.get(workbenchId)
     if (current) clearTimeout(current.timer)

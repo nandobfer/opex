@@ -40,8 +40,11 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   altera). Validar e liberar são a mesma operação, então o banco não é consultado entre a liberação e o envio.
   - Em "Refinando" e "Especificação pronta" a espera vem de dois documentos (`agentic_workbenches` e `task_refinements`): a
     marca vai nos dois, por último naquele em que a resposta do dono é gravada, e só vale nos dois.
-  - Se algo mudou, a mesa é lida de novo (até 3 vezes; depois fica para a próxima tentativa). Mudança publicada enquanto a resposta
-    do banco voltava também conta (`attentionChanges`, em memória): a liberação é desfeita.
+  - Se algo mudou, a mesa é lida de novo (até 3 vezes; depois fica para a próxima tentativa). Se outra gravação da
+    mesa ou do refinamento terminou, ou ainda está em curso, enquanto a resposta do banco voltava, a liberação é desfeita.
+  - Quem responde isso é `src/lib/db/write-watch.ts`, pelos ganchos do Mongoose nos dois modelos: vale a gravação em si, sem
+    esperar o timer nem o Pusher, e sem consultar o banco. Só enxerga este processo e só guarda o que está em curso e o que um
+    envio aberto precisa. Escreva nesses modelos sempre pelo Mongoose; `timestamps: false` é só para anotação que não muda a espera.
   - Queda antes da liberação tenta de novo. Liberada e sem resultado gravado, ou com a conexão caindo sem resposta depois do envio
     (`unknown`), a entrega é encerrada. O que resta sem garantia é a queda enquanto a resposta dessa última gravação volta: não há
     como saber se o aviso saiu, e ele não se repete; o pedido seguinte avisa normalmente.
