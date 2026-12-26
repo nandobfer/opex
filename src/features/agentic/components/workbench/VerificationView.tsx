@@ -4,7 +4,7 @@ import { format, formatDistanceStrict } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { labels, type Verification } from "../../verification"
+import { canRetryDispatch, labels, type Verification } from "../../verification"
 import { useVerifications } from "../../hooks/useVerifications"
 
 export function VerificationSummary({ v }: { v: Verification }) {
@@ -99,9 +99,9 @@ export function VerificationView({ id, v, canRetry }: { id: string; v: Verificat
     return (
         <div className="min-h-0 space-y-4 overflow-auto p-3 text-sm">
             <Jobs v={v} />
-            {canRetry && v.status === "failed" && !v.waitingFix && v.runId && (
+            {canRetry && v.status === "failed" && !v.waitingFix && (canRetryDispatch(v) || (v.runId && v.runAttempt)) && (
                 <Button disabled={retry.isPending} onClick={() => retry.mutate()}>
-                    Reexecutar jobs com falha
+                    {canRetryDispatch(v)?'Tentar disparo novamente':'Reexecutar jobs com falha'}
                 </Button>
             )}
             {history.isPending ? (

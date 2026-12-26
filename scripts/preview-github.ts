@@ -181,7 +181,8 @@ export async function runPreview(statePath: string, attempt: string, mode?: stri
                     '.jobs[] | select(.name == "Build e artefato") | .conclusion // "pending"',
                 )
                 if (image === "success") break
-                if (run.status === "completed" || (image && image !== "pending")) throw new Error(`Falha no job da imagem (${image})`)
+                // Antes de corrigir o build, aguardar o diagnóstico do TypeScript que também roda no Dockerfile.
+                if (run.status === "completed" || (image && image !== "pending" && image !== "failure")) throw new Error(`Falha no job da imagem (${image})`)
                 await sleep(10000)
                 continue
             }

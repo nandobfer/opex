@@ -1,5 +1,6 @@
 import { vi, describe, it, expect, beforeEach } from "vitest"
-import { watchVerifications } from "@/features/agentic/server/verification-watch"
+import { rerun, watchVerifications } from "@/features/agentic/server/verification-watch"
+import type { IAgenticWorkbench } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from "@/features/agentic/schemas"
 import type { Verification } from "@/features/agentic/verification"
 const m = vi.hoisted(() => ({ request: vi.fn(), logs: vi.fn(), fix: vi.fn(), save: vi.fn(), read: vi.fn() }))
@@ -55,6 +56,63 @@ beforeEach(() => {
         .mockResolvedValueOnce({ jobs: [{ id: 14, name: "Types", status: "completed", conclusion: "failure" }] })
 })
 describe("retomada do CI", () => {
+    it('reconfere reexecução tardia antes da nova tentativa manual',async()=>{
+        Object.assign(doc.verification,{status:'failed',kind:'infrastructure',runId:4,runAttempt:1,retries:1,reruns:[{id:4,attempt:1,sentAt:'2026-01-01'}]})
+        m.request.mockReset().mockResolvedValue({...run,run_attempt:2})
+        await rerun(doc as unknown as IAgenticWorkbench,doc.verification)
+        expect(m.request).toHaveBeenCalledTimes(1)
+        expect(m.request).toHaveBeenCalledWith('/repos/org/app/actions/runs/4')
+        expect(doc.verification).toMatchObject({status:'rerunning',retries:1})
+    })
+    it("encerra a espera por um POST sem resposta e sem execução depois do prazo", async () => {
+        doc.verification.dispatch = { phase: "sending", at: new Date(Date.now() - 181000).toISOString(), ref: "main", revision: "abc" }
+        m.request.mockReset().mockResolvedValueOnce({ workflow_runs: [] })
+        await watchVerifications()
+        expect(doc.verification).toMatchObject({ status: "failed", kind: "unknown" })
+        expect(m.request).toHaveBeenCalledTimes(1)
+    })
+    it("retoma o envio da reexecução reservada antes do POST uma única vez", async () => {
+        Object.assign(doc.verification, { status: "rerunning", runId: 4, runAttempt: 1, retries: 1, reruns: [{ id: 4, attempt: 1 }] })
+        m.request.mockReset().mockResolvedValue(run)
+        await watchVerifications()
+        await watchVerifications()
+        expect(m.request.mock.calls.filter(([, opts]) => opts?.method === "POST")).toHaveLength(1)
+        expect(doc.verification.reruns?.[0]?.sentAt).toBeTruthy()
+    })
+    it("recupera a resposta perdida pelo avanço da tentativa, sem repetir POST", async () => {
+        m.logs.mockResolvedValue("runner disconnected")
+        m.request.mockRejectedValueOnce(new Error("timeout"))
+        await watchVerifications()
+        expect(doc.verification.status).toBe("rerunning")
+        m.request
+            .mockResolvedValueOnce({ ...run, run_attempt: 2 })
+            .mockResolvedValueOnce({ jobs: [{ id: 15, name: "Types", status: "completed", conclusion: "success", run_attempt: 2 }] })
+        await watchVerifications()
+        expect(doc.verification).toMatchObject({ status: "passed", runAttempt: 2 })
+        expect(m.request.mock.calls.filter(([, opts]) => opts?.method === "POST")).toHaveLength(1)
+    })
+    it("libera tentativa manual se a tentativa não avançar", async () => {
+        Object.assign(doc.verification, {
+            status: "rerunning",
+            runId: 4,
+            runAttempt: 1,
+            retries: 1,
+            reruns: [{ id: 4, attempt: 1, sentAt: new Date(Date.now() - 181000).toISOString() }],
+        })
+        m.request.mockReset().mockResolvedValue(run)
+        await watchVerifications()
+        expect(doc.verification).toMatchObject({ status: "failed", kind: "infrastructure", retries: 1 })
+        expect(m.request).toHaveBeenCalledTimes(1)
+    })
+    it("aciona o CI quando a imagem também falha, apenas após o build parar", async () => {
+        Object.assign(doc, { stage: "building", runState: "running", failedImageVerification: "check" })
+        m.logs.mockResolvedValue("error TS2345")
+        await watchVerifications()
+        expect(m.fix).not.toHaveBeenCalled()
+        doc.runState = "failed"
+        await watchVerifications()
+        expect(m.fix).toHaveBeenCalledWith("wb", "check")
+    })
     it("exige evidência do workflow complementar e reexecuta só o TypeScript", async () => {
         Object.assign(doc.verification, {
             expected: ["Tests", "Types"],

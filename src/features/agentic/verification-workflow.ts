@@ -6,7 +6,7 @@ interface Job {
     if?: string
     "runs-on": string
     strategy?: { matrix?: Record<string, unknown[]> }
-    steps?: { run?: string; uses?: string; with?: { ref?: string }; if?: string }[]
+    steps?: { name?: string; run?: string; uses?: string; with?: { ref?: string }; if?: string }[]
 }
 interface Workflow {
     on: Record<string, { inputs?: Record<string, { required?: boolean; default?: unknown }>; branches?: string[] } | null>
@@ -23,7 +23,13 @@ export function safePush(text: string, branch: string) {
 }
 
 // Contratos explícitos de dispatch. Expressões desconhecidas exigem revisão do dono.
-export function requiredJobs(text: string, settings: VerificationSettings, remote: boolean, scope: "both" | "tests" | "types" = "both") {
+export function requiredJobs(
+    text: string,
+    settings: VerificationSettings,
+    remote: boolean,
+    scope: "both" | "tests" | "types" = "both",
+    validationSteps?: Record<string, string>,
+) {
     const { on, jobs } = parse(text) as Workflow
     if (!on || typeof on !== "object" || !("workflow_dispatch" in on) || !jobs) return null
     const inputs = on.workflow_dispatch?.inputs ?? {}
@@ -101,13 +107,26 @@ export function requiredJobs(text: string, settings: VerificationSettings, remot
         const matrix = j.strategy?.matrix
         const shards = matrix?.shard
         if (matrix && (!Array.isArray(shards) || !shards.length || Object.keys(matrix).length !== 1 || shards.some((n, i) => n !== i + 1))) return null
+        const check = j.steps.find((s) => s.run === command)!
         for (const shard of shards ?? [null]) {
-            const name = (j.name ?? key).replace("${{ matrix.shard }}", String(shard)).replace("${{ strategy.job-total }}", String(shards?.length))
+            const expand = (value: string) =>
+                value.replaceAll("${{ matrix.shard }}", String(shard)).replaceAll("${{ strategy.job-total }}", String(shards?.length))
+            const name = expand(j.name ?? key)
             if (name.includes("${") || expected.includes(name)) return null
+            if (validationSteps) validationSteps[name] = expand(check.name ?? `Run ${command}`)
             expected.push(name)
         }
     }
     return (scope === "types" || Object.hasOwn(jobs, settings.tests)) && (scope === "tests" || Object.hasOwn(jobs, settings.types)) && (!remote || jobs.preview)
         ? expected
         : null
+}
+
+export function supportsImageOnly(text: string, settings: VerificationSettings) {
+    const { on, jobs } = parse(text) as Workflow
+    return (
+        !!on.workflow_dispatch?.inputs?.image_only &&
+        jobs[settings.tests]?.if === "${{ !inputs.image_only }}" &&
+        (!jobs[settings.types] || jobs[settings.types]?.if === "${{ !inputs.image_only }}")
+    )
 }

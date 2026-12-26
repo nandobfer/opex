@@ -3,7 +3,7 @@ import { AgenticWorkbench as Mesa, type IAgenticWorkbench } from "@/lib/db/model
 import { githubRequest } from "@/features/github/client"
 import { publishAgentic } from "./centrals"
 import { cleanHead, contract, publishBranch } from "./verification-branch"
-import type { Verification } from "../verification"
+import { canRetryDispatch, type Verification } from "../verification"
 import type { CentralConfig, VerificationSettings } from "../schemas"
 import { logger } from "@/lib/logger"
 
@@ -40,6 +40,9 @@ export async function saveVerification(doc: IAgenticWorkbench, next: Verificatio
                       "verification.complement.runId": v.complement?.runId ?? null,
                       "verification.complement.runAttempt": v.complement?.runAttempt ?? null,
                       "verification.retries": v.retries,
+                      "verification.dispatch.phase": v.dispatch?.phase ?? null,
+                      "verification.dispatch.at": v.dispatch?.at ?? null,
+                      "verification.reruns": v.reruns ?? null,
                   }
                 : { verification: null }),
         },
@@ -81,10 +84,15 @@ export async function startVerification(
         old.workflow === workflow &&
         old.status !== "unavailable" &&
         old.status !== "stale" &&
-        !(old.status === "failed" && !old.runId)
+        (!(old.status === "failed" && !old.runId) || canRetryDispatch(old))
     ) {
         if (old.status === "correcting") throw new Error("A correção precisa gerar um novo commit.")
-        return remote && old.attempt !== attempt && old.imageOnly !== false ? "image" : remote ? "integrated" : undefined
+        if (remote && old.attempt !== attempt && old.imageOnly === false) throw new Error(IMAGE_ONLY_UNAVAILABLE)
+        if (canRetryDispatch(old)) await retryDispatch(doc, old)
+        if (old.dispatch?.phase === "reserved") await resumeDispatch(doc, old)
+        if (!remote) return
+        if (old.attempt === attempt) return "integrated"
+        return "image"
     }
     const v: Verification = {
         id: randomUUID(),
@@ -126,36 +134,87 @@ export async function startVerification(
         return
     }
     v.expected = spec.expected
+    v.validationSteps = spec.validationSteps
     v.imageOnly = spec.imageOnly
     if (spec.complement) v.complement = { ...spec.complement, startedAt: v.startedAt }
+    if (!remote || v.complement) v.dispatch = { phase: "reserved", ref: spec.ref, revision: spec.revision, at: v.startedAt }
     if (!(await saveVerification(doc, v))) throw new Error("A mesa mudou durante a reserva do CI.")
-    if (remote && !v.complement) return "integrated"
+    if (v.dispatch) await resumeDispatch(doc, v)
+    if (remote) return "integrated"
+}
+
+export const IMAGE_ONLY_UNAVAILABLE =
+    "Este workflow não permite reconstruir só a imagem. Para evitar repetir a suíte, mantenha a prévia atual ou gere uma prévia de outro commit."
+
+export async function retryDispatch(doc: IAgenticWorkbench, old: Verification) {
+    if (!old.dispatch || !canRetryDispatch(old)) return
+    // Reconferir a janela anterior antes de repetir um disparo sem resposta.
+    const target = old.complement ? { ...old, ...old.complement, source: "workflow" as const, runId: old.complement.runId } : old
+    const found = old.dispatch.phase === "sending" ? await (await import("./verification-watch")).findRun(target) : null
+    const at = new Date().toISOString()
+    const retry: Verification = {
+        ...old,
+        status: "queued",
+        kind: undefined,
+        message: undefined,
+        dispatch: { ...old.dispatch, at, phase: found ? "confirmed" : "reserved" },
+        ...(old.complement ? { complement: { ...old.complement, runId: found?.id } } : { runId: found?.id }),
+    }
+    if (!(await saveVerification(doc, retry))) throw new Error("A mesa mudou durante a retomada do CI.")
+    if (!found) await resumeDispatch(doc, retry)
+}
+
+export async function resumeDispatch(doc: IAgenticWorkbench, v: Verification) {
+    const dispatch = v.dispatch
+    if (dispatch?.phase !== "reserved" || !doc.worktreePath || doc.branch !== v.branch) return
+    const { repo, branch, sha } = v
     try {
-        await publishBranch(doc.worktreePath, branch, repo, sha, spec.ref, spec.revision)
+        if ((await cleanHead(doc.worktreePath, branch)) !== sha) {
+            await saveVerification(doc, { ...v, status: "stale" })
+            return
+        }
+        await publishBranch(doc.worktreePath, branch, repo, sha, dispatch.ref, dispatch.revision)
     } catch {
-        if (remote) throw new Error("Não foi possível publicar a branch para verificar o TypeScript.")
         await saveVerification(doc, {
             ...v,
+            dispatch: { ...dispatch, phase: "rejected" },
             status: "failed",
             kind: "unknown",
             message: "Publicação recusada. Confira origin, alterações nos workflows e a branch.",
         })
         return
     }
-    if (v.source === "pr") return
+    const at = new Date().toISOString()
+    const sending: Verification = { ...v, dispatch: { ...dispatch, phase: v.source === "pr" ? "confirmed" : "sending", at } }
+    if (!(await saveVerification(doc, sending)) || v.source === "pr") return
+    let runId: number | undefined
     try {
-        const run = await githubRequest<{ workflow_run_id: number }>(`/repos/${repo}/actions/workflows/${v.complement?.workflow ?? workflow}/dispatches`, {
+        const run = await githubRequest<{ workflow_run_id: number }>(`/repos/${repo}/actions/workflows/${v.complement?.workflow ?? v.workflow}/dispatches`, {
             method: "POST",
             apiVersion: "2026-03-10",
             body: { ref: branch },
         })
-        if (run?.workflow_run_id)
-            await saveVerification(
-                doc,
-                v.complement ? { ...v, complement: { ...v.complement, runId: run.workflow_run_id } } : { ...v, runId: run.workflow_run_id },
-            )
-    } catch {
-        await saveVerification(doc, { ...v, message: "Disparo sem confirmação. Procurando a execução no GitHub." })
+        runId = run?.workflow_run_id
+    } catch (error) {
+        if (
+            error instanceof Error &&
+            "code" in error &&
+            ["NOT_CONFIGURED", "UNAUTHENTICATED", "FORBIDDEN", "REJECTED", "RATE_LIMITED", "NOT_FOUND"].includes(String(error.code))
+        ) {
+            await saveVerification(doc, {
+                ...sending,
+                status: "failed",
+                kind: "unknown",
+                dispatch: { ...dispatch, at, phase: "rejected" },
+                message: "O GitHub recusou o disparo. Confira as permissões e tente novamente na aba Verificações.",
+            })
+            return
+        }
     }
-    if (remote) return "integrated"
+    if (!runId) return saveVerification(doc, { ...sending, message: "Disparo sem confirmação. Procurando a execução no GitHub." })
+    await saveVerification(doc, {
+        ...sending,
+        dispatch: { ...dispatch, at, phase: "confirmed" },
+        ...(v.complement ? { complement: { ...v.complement, runId } } : { runId }),
+    })
 }

@@ -1,11 +1,18 @@
 import { describe, it, expect } from "vitest"
 import { readFileSync } from "node:fs"
 import { parse } from "yaml"
-import { requiredJobs, safePush } from "@/features/agentic/verification-workflow"
+import { requiredJobs, safePush, supportsImageOnly } from "@/features/agentic/verification-workflow"
 import { DEFAULT_VERIFICATION as config } from "@/features/agentic/schemas"
 const ci = readFileSync(".github/workflows/ci-cd.yml", "utf8")
 const preview = readFileSync(".github/workflows/preview.yml", "utf8")
 describe("contrato de verificação", () => {
+    it("identifica etapas de validação e exige o desvio de todos os jobs para reconstrução", () => {
+        const steps: Record<string, string> = {}
+        requiredJobs(preview, config, true, "both", steps)
+        expect(steps).toMatchObject({ "Vitest (1/4)": "Testes (shard)", TypeScript: "Run pnpm exec tsc --noEmit" })
+        expect(supportsImageOnly(preview, config)).toBe(true)
+        expect(supportsImageOnly(preview.replace("if: ${{ !inputs.image_only }}", ""), config)).toBe(false)
+    })
     it("exige que o complemento rode somente o TypeScript", () => {
         // Resolva as âncoras compartilhadas antes de remover um dos jobs.
         const without = (text: string, job: string) => {

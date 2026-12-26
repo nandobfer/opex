@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@/features/agentic/server/verification-service',()=>({startVerification:vi.fn()}))
+import { startVerification } from '@/features/agentic/server/verification-service'
 
 /**
  * "Subindo a prévia" (OPE-88): o app roda o comando do build no host (saída ao vivo na aba Build) —
@@ -78,7 +79,7 @@ vi.mock('@/features/agentic/server/centrals', () => ({
 vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: mocks.prepareHub,
   publishWorkbenchEvent: mocks.publish,
-  isWorkbenchActive: () => false,
+  isWorkbenchActive: vi.fn(() => false),
   tryMarkWorkbenchActive: vi.fn(() => true),
   clearWorkbenchActive: vi.fn(),
   abortWorkbenchRun: vi.fn(),
@@ -467,6 +468,24 @@ describe('workflow — prévia no GitHub Action rodada pelo app', () => {
     await retry(String(wb._id))
     return wb
   }
+
+  it('falha da imagem junto com TypeScript deixa a correção exclusivamente com o CI',async()=>{
+    const hub = await import('@/features/agentic/server/hub')
+    // A leitura do DTO durante o build precisa enxergar o turno que acabou de começar.
+    vi.mocked(hub.tryMarkWorkbenchActive).mockImplementationOnce(()=>{
+      vi.mocked(hub.isWorkbenchActive).mockReturnValueOnce(true)
+      return true
+    })
+    vi.mocked(startVerification).mockResolvedValueOnce('integrated')
+    mocks.runBuild.mockImplementationOnce(async()=>{
+      model.docs[0]!.verification={id:'ci',status:'failed',kind:'code',waitingFix:true,jobs:[{name:'TypeScript',conclusion:'failure'}]}
+      return {exitCode:1,tail:'Falha no job da imagem (failure)'}
+    })
+    await startRemote()
+    await vi.waitFor(()=>expect(doc()).toMatchObject({runState:'failed',failedImageVerification:'ci',publishedSha:null}))
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1)
+    expect(mocks.runBuild).toHaveBeenCalledTimes(1)
+  })
 
   it('publicação sem commit legível: a prévia sobe sem versão, sem ler o worktree no lugar', async () => {
     await startRemote()

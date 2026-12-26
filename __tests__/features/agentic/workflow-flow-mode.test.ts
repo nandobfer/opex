@@ -138,6 +138,23 @@ beforeEach(() => {
 describe('fluxo Publicar prévia (padrão)', () => {
   const sha='a'.repeat(40)
   const verification={id:'ci',sha,branch:'feat/ope-53-fluxo',repo:'org/app',runId:123,runAttempt:1,status:'failed',kind:'code',waitingFix:true,jobs:[{id:23,name:'Vitest',conclusion:'failure',status:'completed',output:{summary:'AssertionError: valor inesperado'}}]}
+  it('não registra aprovação excepcional se a reserva já pertence a outro turno',async()=>{
+    mocks.getTask.mockResolvedValue({code:'OPE-53',title:'Teste'})
+    mocks.repoForProject.mockResolvedValue({repo:'org/app'})
+    const wb=await workbench({stage:'preview',publishedSha:sha,verification,turnClaim:{id:'outro',at:new Date()}})
+    await expect(approve(wb._id,{approval:{id:'ci',sha,force:true}})).rejects.toMatchObject({code:'WORKBENCH_BUSY'})
+    expect(mocks.recordAudit).not.toHaveBeenCalledWith(expect.objectContaining({depois:expect.objectContaining({excepcional:true})}))
+  })
+  it('aplica limite e logs do CI sem exigir imagem publicada após falha de tipos',async()=>{
+    mocks.repoForProject.mockResolvedValue({repo:'org/app'})
+    const types={...verification,ciFixAttempts:1,jobs:[{...verification.jobs[0],name:'TypeScript',output:{summary:'error TS2345'}}]}
+    const wb=await workbench({stage:'building',runState:'failed',failedImageVerification:'ci',publishedSha:null,verification:types})
+    await fixVerification(wb._id,'ci')
+    await vi.waitFor(()=>expect(mocks.runTurn).toHaveBeenCalledTimes(1))
+    expect(mocks.runTurn.mock.calls[0]![1]).toMatchObject({stage:'fixing_ci',text:expect.stringContaining('error TS2345')})
+    expect(model.docs[0]?.verification).toMatchObject({ciFixAttempts:2,waitingFix:false})
+    await vi.waitFor(()=>expect(model.docs[0]?.runState).toBe('failed'))
+  })
   it('recusa a aprovação de falha sem confirmação e protege a identidade da exceção',async()=>{
     mocks.getTask.mockResolvedValue({code:'OPE-53',title:'Teste'})
     mocks.repoForProject.mockResolvedValue({repo:'org/app'})

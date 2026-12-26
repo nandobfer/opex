@@ -38,7 +38,7 @@ export function needsSlotToRun(stage: string): boolean {
 /** Mesas da central que ocupam vaga (opcionalmente ignorando uma mesa). */
 export async function occupiedSlots(centralId: string, excludeId?: string | null): Promise<number> {
     await dbConnect()
-    return AgenticWorkbench.countDocuments({ centralId, stage: { $nin: [...NOT_OCCUPYING_STAGES] }, $nor:[{stage:'building',remoteWaiting:true,runState:'running'}], ...(excludeId ? { _id: { $ne: excludeId } } : {}) })
+    return AgenticWorkbench.countDocuments({ centralId, stage: { $nin: [...NOT_OCCUPYING_STAGES] }, $nor:[{stage:'building',remoteWaiting:true,runState:'running'},{stage:'building',runState:'failed',failedImageVerification:{$ne:null}}], ...(excludeId ? { _id: { $ne: excludeId } } : {}) })
 }
 
 /** Retomadas aguardando vaga na central, na ordem de chegada (FIFO). */

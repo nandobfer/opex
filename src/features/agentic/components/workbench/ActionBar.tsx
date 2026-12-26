@@ -78,6 +78,8 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
     const composerDraft = useWorkbenchDraft(workbench.id, composer ?? "revise-plan")
     const [confirm, setConfirm] = useState<"interrupt" | "approve" | "cancel-wait" | null>(null)
     const [snapshot,setSnapshot]=useState(workbench.verification)
+    const stale = workbench.verification?.status === 'stale'
+    if (confirm === 'approve' && (stale || snapshot?.id !== workbench.verification?.id)) setConfirm(null)
     const force=confirm==='approve' && approvalBlocked(snapshot)
     const [forking, setForking] = useState(false)
     const [liveText, setLiveText] = useState("")
@@ -130,7 +132,7 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
     )
 
     const sentinelBlockReason = sentinelImplementBlockReason(workbench.sentinel, currentPlanVersion(workbench.plans))
-    const items = workbenchActionItems({ actions, failed, pending,blockedByCi:approvalBlocked(workbench.verification), prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason })
+    const items = workbenchActionItems({ actions, failed, pending,stale,blockedByCi:approvalBlocked(workbench.verification), prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason })
     const sentinelAvailable = actions.some((action) => action.startsWith("sentinel-"))
     const notices = workbenchNotices(workbench, { failed, reconnectNotice: autoReconnect.notice })
     const adversarialAvailable = actions.some((action) => action.startsWith("adversarial-"))

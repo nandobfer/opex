@@ -59,6 +59,20 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }) })
 
 describe('prévia remota', () => {
+  it('espera o CI quando a imagem falha antes do TypeScript',async()=>{
+    const original=mocks.exec.getMockImplementation()!
+    let reads=0
+    mocks.exec.mockImplementation((name:string,args:string[],options:unknown)=>{
+      if(name==='gh' && args[0]==='run' && args[1]==='view') return JSON.stringify({status:++reads===1?'in_progress':'completed',conclusion:'failure'})
+      if(name==='gh' && args[1]?.includes('/jobs')) return 'failure'
+      return original(name,args,options)
+    })
+    vi.useFakeTimers({toFake:['setTimeout']})
+    try {
+      await Promise.all([expect(runPreview(statePath,'one','integrated')).rejects.toThrow('Falha no job da imagem (failure)'),vi.advanceTimersByTimeAsync(10000)])
+      expect(reads).toBe(2)
+    } finally { vi.useRealTimers() }
+  })
   it('recupera o disparo sem confirmação e não repete ao retomar', async () => {
     const original = mocks.exec.getMockImplementation()!
     mocks.exec.mockImplementation((name: string, args: string[], options: unknown) => {

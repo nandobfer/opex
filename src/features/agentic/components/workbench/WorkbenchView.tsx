@@ -157,7 +157,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
                     ) : view === "sentinel" ? (
                         <SentinelTab workbench={workbench} />
                     ) : view==='verification' ? (
-                        workbench.verification && <VerificationView id={workbench.id} v={workbench.verification} canRetry={workbench.stage==='preview'&&!workbench.slotQueue}/>
+                        workbench.verification && <VerificationView id={workbench.id} v={workbench.verification} canRetry={(workbench.stage==='preview'||(workbench.stage==='building'&&workbench.runState==='failed'))&&!workbench.slotQueue}/>
                     ) : view === "build" ? (
                         <BuildLogView workbenchId={workbench.id} selectedId={buildId} onSelect={setBuildId} />
                     ) : view === "adversarial" ? (

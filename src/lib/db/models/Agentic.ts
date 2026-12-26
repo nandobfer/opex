@@ -167,6 +167,7 @@ export interface IAgenticWorkbench {
     verification?: import('@/features/agentic/verification').Verification|null
     publishedSha?:string|null
     remoteWaiting?:boolean
+    failedImageVerification?:string|null
     _id: Types.ObjectId
     centralId: string
     taskId: string
@@ -348,7 +349,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         previewBuild: { type: Schema.Types.Mixed, default: null },
         previewUrl: { type: String, default: null },
         previewHealthy: { type: Boolean, default: null },
-        verification: Schema.Types.Mixed, publishedSha:String, remoteWaiting:Boolean,
+        verification: Schema.Types.Mixed, publishedSha:String, remoteWaiting:Boolean, failedImageVerification:String,
         previewFingerprint: { type: String, default: null },
         previewVersionFor: { type: String, default: null },
         agenticFlow: { type: String, default: "preview" },

@@ -28,6 +28,9 @@ export interface Verification {
     ciFixLimitNotified?: boolean
     waitingFix?: boolean
     imageOnly?: boolean
+    validationSteps?: Record<string, string>
+    dispatch?: { phase: "reserved" | "sending" | "confirmed" | "rejected"; ref: string; revision: string; at: string }
+    reruns?: { id: number; attempt: number; sentAt?: string }[]
     complement?: { workflow: string; name: string; runId?: number; runAttempt?: number; startedAt: string }
 }
 export const labels = {
@@ -42,6 +45,9 @@ export const labels = {
 }
 export function approvalBlocked(v?: Verification | null) {
     return !!v && v.status !== "passed" && v.status !== "unavailable"
+}
+export function canRetryDispatch(v: Verification) {
+    return v.status === "failed" && (v.dispatch?.phase === "sending" || v.dispatch?.phase === "rejected")
 }
 export function canApprove(v: Verification, published: string | null | undefined, head: string, input?: { id: string; sha: string; force: boolean }) {
     return (
@@ -65,16 +71,11 @@ export function evaluateJobs(expected: string[], jobs: GithubCheckRun[], complet
         ? "passed"
         : "failed"
 }
-export function failureKind(jobs: GithubCheckRun[]): Verification["kind"] {
+export function failureKind(
+    jobs: (GithubCheckRun & { steps?: { name: string; conclusion: string | null }[] })[],
+    validationSteps?: Record<string, string>,
+): Verification["kind"] {
     const failures = jobs.filter((j) => j.conclusion !== "success")
-    if (
-        failures.some(
-            (j) =>
-                j.conclusion === "failure" &&
-                /error TS\d+|AssertionError|Test Files\s+\d+ failed|Tests\s+\d+ failed|FAIL\s+\S+\.(test|spec)\./i.test(j.output?.summary ?? ""),
-        )
-    )
-        return "code"
     if (
         failures.some(
             (j) =>
@@ -83,5 +84,16 @@ export function failureKind(jobs: GithubCheckRun[]): Verification["kind"] {
         )
     )
         return "infrastructure"
+    if (
+        failures.some((j) => {
+            if (j.conclusion !== "failure") return false
+            const failed = j.steps?.find((step) => step.conclusion === "failure")
+            if (failed && validationSteps?.[j.name]) return failed.name === validationSteps[j.name]
+            return /error TS\d+|AssertionError|Test Files\s+\d+ failed|Tests\s+\d+ failed|FAIL\s+\S+\.(test|spec)\.|No test files found/i.test(
+                j.output?.summary ?? "",
+            )
+        })
+    )
+        return "code"
     return "unknown"
 }

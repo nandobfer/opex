@@ -1,7 +1,7 @@
 import { GithubError, githubRequest } from "@/features/github/client"
 import { getOpencodeClient, runOpencodeShell } from "@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client"
 import { shellQuote as q } from "../preview-backup"
-import { requiredJobs, safePush } from "../verification-workflow"
+import { requiredJobs, safePush, supportsImageOnly } from "../verification-workflow"
 import type { VerificationSettings } from "../schemas"
 
 export async function contract(repo: string, file: string, settings: VerificationSettings, remote: boolean, branch: string) {
@@ -19,6 +19,8 @@ export async function contract(repo: string, file: string, settings: Verificatio
     let tests: string[] | null = null,
         types: string[] | null = null
     let imageOnly = false
+    const validationSteps: Record<string, string> = {}
+    const extraSteps: Record<string, string> = {}
     for (const f of files.filter((f) => /\.ya?ml$/i.test(f.name))) {
         if (f.type !== "file") return null
         const { content } = await githubRequest<{ content: string }>(`${base}/contents/.github/workflows/${encodeURIComponent(f.name)}?ref=${revision}`)
@@ -26,19 +28,26 @@ export async function contract(repo: string, file: string, settings: Verificatio
         try {
             if (!safePush(text, branch)) return null
             if (f.name === file) {
-                expected = requiredJobs(text, settings, remote)
-                if (remote && !expected) tests = requiredJobs(text, settings, true, "tests")
-                imageOnly = remote && text.includes("image_only:") && text.includes("!inputs.image_only")
+                expected = requiredJobs(text, settings, remote, "both", validationSteps)
+                if (remote && !expected) tests = requiredJobs(text, settings, true, "tests", validationSteps)
+                imageOnly = remote && !!(expected || tests) && supportsImageOnly(text, settings)
             }
-            if (remote && f.name === settings.workflow && file !== f.name) types = requiredJobs(text, settings, false, "types")
+            if (remote && f.name === settings.workflow && file !== f.name) types = requiredJobs(text, settings, false, "types", extraSteps)
         } catch {
             return null
         }
     }
-    if (expected) return { ref, expected, revision, imageOnly }
+    if (expected) return { ref, expected, revision, imageOnly, validationSteps }
     if (!tests || !types || types.length !== 1 || tests.includes(types[0]!)) return null
     if ((await githubRequest<{ state: string }>(`${base}/actions/workflows/${settings.workflow}`)).state !== "active") return null
-    return { ref, expected: [...tests, ...types], revision, imageOnly, complement: { workflow: settings.workflow, name: types[0]! } }
+    return {
+        ref,
+        expected: [...tests, ...types],
+        revision,
+        imageOnly,
+        validationSteps: { ...validationSteps, ...extraSteps },
+        complement: { workflow: settings.workflow, name: types[0]! },
+    }
 }
 
 async function git(path: string, command: string) {

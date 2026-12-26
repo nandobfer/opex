@@ -23,6 +23,15 @@ const v: Verification = {
     retries: 0,
 }
 describe("CI antes da aprovação", () => {
+    it.each([
+        ["Testes (shard)", "No test files found", "code"],
+        ["Testes (shard)", "configuração inválida", "code"],
+        ["Run pnpm install --frozen-lockfile", "instalação falhou", "unknown"],
+        ["Testes (shard)", "runner disconnected", "infrastructure"],
+    ])("classifica a etapa %s com %s", (name, summary, kind) => {
+        const job = { ...jobs[0]!, conclusion: "failure", steps: [{ name, conclusion: "failure" }], output: { summary } }
+        expect(failureKind([job], { [job.name]: "Testes (shard)" })).toBe(kind)
+    })
     it("herda a verificação de forma independente da correção", () => {
         const git = defaultCentralConfig("/app").git
         expect(verificationSettings({ ...git, inheritCi: false, inheritVerification: undefined, verification: undefined }).enabled).toBe(true)

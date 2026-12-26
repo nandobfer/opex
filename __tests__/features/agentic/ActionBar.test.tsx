@@ -265,6 +265,18 @@ describe('ActionBar', () => {
     expect(mocks.mutate).toHaveBeenLastCalledWith({ action, text: 'Ajuste o rodapé' }, expect.anything())
   })
 
+  it('orienta gerar nova prévia e fecha a confirmação quando o commit é superado',async()=>{
+    const verification={id:'v',sha:'a'.repeat(40),branch:'task',repo:'org/app',workflow:'ci.yml',source:'workflow' as const,expected:['Tests'],jobs:[],ciFixAttempts:0,limit:null,retries:0,startedAt:'2026-01-01'}
+    const bar=(status:'running'|'stale')=><ActionBar workbench={workbench({stage:'preview',previewUrl:'http://localhost:4001',verification:{...verification,status}})}/>
+    const {rerender}=render(bar('running'))
+    fireEvent.click(screen.getByRole('button',{name:'Aprovar mesmo assim'}))
+    expect(await screen.findByText(/Commit aaaaaaa/)).toBeTruthy()
+    rerender(bar('stale'))
+    expect(await screen.findByText(/O commit mudou/)).toBeTruthy()
+    expect(screen.queryByRole('button',{name:/Aprovar/})).toBeNull()
+    expect(mocks.mutate).not.toHaveBeenCalled()
+  })
+
   it('confirma a exceção para o SHA visível e permite cancelar', async()=>{
     const sha='a'.repeat(40)
     render(<ActionBar workbench={workbench({stage:'preview',previewUrl:'http://localhost:4001',verification:{id:'v',sha,branch:'task',repo:'org/app',workflow:'ci.yml',source:'workflow',status:'running',expected:['Tests'],jobs:[],ciFixAttempts:0,limit:null,retries:0,startedAt:'2026-01-01'}})}/> )

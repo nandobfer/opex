@@ -5,7 +5,7 @@ import { AgenticWorkbench as Mesa, type IAgenticWorkbench } from "@/lib/db/model
 import { githubRequest, githubRequestText } from "@/features/github/client"
 import { evaluateJobs, failureKind, type Verification } from "../verification"
 import { failureExcerpt, type GithubJob } from "../github-run-log"
-import { saveVerification } from "./verification-service"
+import { resumeDispatch, saveVerification } from "./verification-service"
 import { ciFailureState, ciFixDecision } from "../ci"
 import { loadCentral } from "./centrals"
 import { loadAgenticSettings } from "./settings"
@@ -29,7 +29,7 @@ export function matchesRun(v: Verification, r: Run) {
         (v.source === "preview" ? r.display_title === `preview-${v.attempt}` : r.head_sha === v.sha && r.head_branch === v.branch)
     )
 }
-async function findRun(v: Verification) {
+export async function findRun(v: Verification) {
     const base = `/repos/${v.repo}/actions`
     if (v.runId) {
         const run = await githubRequest<Run>(`${base}/runs/${v.runId}`)
@@ -37,17 +37,60 @@ async function findRun(v: Verification) {
     }
     const query = v.source === "preview" ? "event=workflow_dispatch" : `head_sha=${v.sha}&branch=${encodeURIComponent(v.branch)}`
     const { workflow_runs } = await githubRequest<{ workflow_runs: Run[] }>(`${base}/workflows/${v.workflow}/runs?per_page=100&${query}`)
-    const matches = workflow_runs.filter((r) => matchesRun(v, r) && (v.source !== "workflow" || Date.parse(r.created_at) >= Date.parse(v.startedAt) - 5000))
+    const matches = workflow_runs.filter(
+        (r) => matchesRun(v, r) && (v.source !== "workflow" || Date.parse(r.created_at) >= Date.parse(v.dispatch?.at ?? v.startedAt) - 5000),
+    )
+    if (matches.length > 1 || (!matches.length && workflow_runs.length === 100)) throw new Error("Execução ambígua")
     return matches.length === 1 ? matches[0] : null
 }
 export async function rerun(doc: IAgenticWorkbench, v: Verification) {
     if (!v.runId || v.status !== "failed" || v.waitingFix) return
-    const next: Verification = { ...v, status: "rerunning", retries: v.retries + 1, finishedAt: undefined, message: undefined }
+    // Após o prazo, uma confirmação tardia pode ter chegado antes do clique manual.
+    if (v.reruns?.length) {
+        const pending: NonNullable<Verification['reruns']> = []
+        for (const intent of v.reruns) {
+            const target = v.complement?.runId === intent.id ? {...v,...v.complement,source:'workflow' as const} : v
+            const run = await findRun(target)
+            if (!run || run.id !== intent.id || run.run_attempt < intent.attempt) throw new Error('Tentativa não confirmada.')
+            if (run.run_attempt === intent.attempt) pending.push({id:intent.id,attempt:intent.attempt})
+        }
+        const resumed:Verification = {...v,status:'rerunning',reruns:pending,finishedAt:undefined,message:undefined,retries:v.retries+Number(pending.length>0)}
+        if (await saveVerification(doc,resumed)) await sendRetries(doc,resumed,pending.map(r=>r.id))
+        return
+    }
+    const reruns = retryRuns(v).map((id) => ({ id, attempt: (id === v.runId ? v.runAttempt : v.complement?.runAttempt) ?? 1 }))
+    if (!reruns.length) return
+    const next: Verification = { ...v, reruns, status: "rerunning", retries: v.retries + 1, finishedAt: undefined, message: undefined }
     if (!(await saveVerification(doc, next))) return
-    try {
-        await Promise.all(retryRuns(v).map((id) => githubRequest(`/repos/${v.repo}/actions/runs/${id}/rerun-failed-jobs`, { method: "POST" })))
-    } catch {
-        await saveVerification(doc, { ...v, retries: next.retries, message: "O GitHub não confirmou a reexecução." })
+    await sendRetries(
+        doc,
+        next,
+        reruns.map((r) => r.id),
+    )
+}
+const confirmationMs = 180_000
+async function sendRetries(doc: IAgenticWorkbench, v: Verification, pending: number[]) {
+    let state = v
+    for (const id of pending) {
+        const intent = state.reruns?.find((r) => r.id === id)
+        if (!intent || (intent.sentAt && Date.now() - Date.parse(intent.sentAt) >= confirmationMs)) {
+            await saveVerification(doc, {
+                ...state,
+                status: "failed",
+                kind: "infrastructure",
+                message: "O GitHub não confirmou a reexecução. Confira a execução e tente novamente.",
+            })
+            return
+        }
+        if (intent.sentAt) continue
+        state = { ...state, reruns: state.reruns?.map((r) => (r.id === id ? { ...r, sentAt: new Date().toISOString() } : r)) }
+        if (!(await saveVerification(doc, state))) return
+        // Uma resposta perdida também pode significar que o GitHub já aceitou o POST.
+        try {
+            await githubRequest(`/repos/${v.repo}/actions/runs/${id}/rerun-failed-jobs`, { method: "POST" })
+        } catch {
+            logger.warn({ runId: id }, "Reexecução sem resposta. Aguardando confirmação da tentativa no GitHub.")
+        }
     }
 }
 function retryRuns(v: Verification) {
@@ -68,32 +111,60 @@ async function runJobs(v: Verification, run: Run, names: string[]) {
         )
         .map((j) => ({ ...j, runId: run.id }))
 }
-async function reconcile(doc: IAgenticWorkbench): Promise<unknown> {
+export async function reconcile(doc: IAgenticWorkbench): Promise<unknown> {
     const v = doc.verification
     if (!v) return
+    if (v.status === "queued" && v.dispatch?.phase === "reserved") return resumeDispatch(doc, v)
     if (v.status === "failed") {
         if (v.kind === "infrastructure" && !v.retries) return rerun(doc, v)
-        if (!v.waitingFix || doc.stage !== "preview" || doc.runState !== "idle") return
+        if (
+            !v.waitingFix ||
+            !(
+                (doc.stage === "preview" && doc.runState === "idle") ||
+                (doc.stage === "building" && doc.runState === "failed" && doc.failedImageVerification === v.id)
+            )
+        )
+            return
         const { fixVerification } = await import("./workflow")
         return fixVerification(String(doc._id), v.id)
     }
     const run = await findRun(v)
     if (!run) {
-        if (Date.now() - Date.parse(v.startedAt) > 180000 && !v.message)
-            await saveVerification(doc, { ...v, message: "Execução ainda sem identificação segura. Confira a integração GitHub." })
+        if (v.source === "workflow" && !v.runId && Date.now() - Date.parse(v.dispatch?.at ?? v.startedAt) > confirmationMs && v.status !== "rerunning")
+            await saveVerification(doc, {
+                ...v,
+                status: "failed",
+                kind: "unknown",
+                message: "Execução sem identificação segura. Confira a integração e gere nova prévia.",
+            })
         return
     }
     const extra = v.complement
     const types = extra ? await findRun({ ...v, ...extra, source: "workflow", runId: extra.runId }) : null
     if (extra && !types) {
+        if (v.dispatch?.phase === "sending" && Date.now() - Date.parse(v.dispatch.at) > confirmationMs) {
+            await saveVerification(doc, {
+                ...v,
+                runId: run.id,
+                status: "failed",
+                kind: "unknown",
+                message: "Não foi possível confirmar o disparo do TypeScript. Confira a integração e tente novamente.",
+            })
+            return
+        }
         if (!v.runId || !v.message) await saveVerification(doc, { ...v, runId: run.id, message: "Aguardando a identificação da execução de TypeScript." })
         return
     }
-    if (
-        v.status === "rerunning" &&
-        retryRuns(v).some((id) => (id === run.id ? run.run_attempt <= (v.runAttempt ?? 1) : !types || types.run_attempt <= (extra?.runAttempt ?? 1)))
-    )
-        return
+    if (v.status === "rerunning") {
+        const intents = v.reruns ?? retryRuns(v).map((id) => ({ id, attempt: (id === run.id ? v.runAttempt : extra?.runAttempt) ?? 1 }))
+        const pending = intents.filter((r) => (r.id === run.id ? run.run_attempt : (types?.run_attempt ?? 0)) <= r.attempt)
+        if (pending.length)
+            return sendRetries(
+                doc,
+                v,
+                pending.map((r) => r.id),
+            )
+    }
     if (run.run_attempt < (v.runAttempt ?? 1) || (types && types.run_attempt < (extra?.runAttempt ?? 1))) return
     const selected = await runJobs(
         v,
@@ -104,6 +175,8 @@ async function reconcile(doc: IAgenticWorkbench): Promise<unknown> {
     const status = evaluateJobs(v.expected, selected, run.status === "completed" && (!types || types.status === "completed"))
     const next: Verification = {
         ...v,
+        reruns: undefined,
+        dispatch: v.dispatch ? { ...v.dispatch, phase: "confirmed" } : undefined,
         status,
         runId: run.id,
         runAttempt: run.run_attempt,
@@ -138,7 +211,10 @@ async function reconcile(doc: IAgenticWorkbench): Promise<unknown> {
                     .slice(-4000),
             }
         }
-        next.kind = failureKind(next.jobs)
+        next.kind = failureKind(
+            next.jobs.map((j) => ({ ...j, steps: selected.find((s) => s.id === j.id)?.steps })),
+            v.validationSteps,
+        )
         const ci = resolveCentralCi((await loadAgenticSettings()).settings.ci, (await loadCentral(doc.centralId)).config.git)
         const decision = ciFixDecision(v, ci, v.sha, ciFailureState(next.jobs).failures)
         next.waitingFix = next.kind === "code" && decision.action === "fix"

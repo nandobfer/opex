@@ -2046,6 +2046,12 @@ retomada depois de um reinício (`restart-recovery`, `workflow-restart` e os cas
 das opções) e `__tests__/lib/ai/opencode-events.test.ts`. O OpenCode e o GitHub são sempre mockados.
 ## Verificações antes da aprovação (OPE-287)
 
+Quando o job da imagem falha junto com o CI, o build encerra sem iniciar correção genérica. A mesa vincula a falha da imagem à verificação; mesmo sem prévia publicada, o agendador pode reservar uma única correção de CI com os logs e o limite da central. A etapa de validação é identificada pelo comando declarado no workflow e pelo nome da etapa no job. Falhas de instalação sem evidência de código ficam para conferência. Evidência de indisponibilidade do runner tem prioridade.
+
+O disparo independente registra reserva, envio, confirmação ou recusa. A retomada pode publicar o mesmo SHA e concluir uma reserva. Após iniciar o envio, procura a execução antes de repetir. Uma resposta ambígua sem execução após três minutos permite recuperação manual. Na reexecução, cada run tem sua própria tentativa de origem e hora de envio. A rotina recupera intenções sem envio e, se a tentativa não avançar em três minutos, libera nova tentativa manual.
+
+Sem suporte a `image_only` em todos os jobs de verificação da prévia, a mesa recusa reconstruir o mesmo SHA e explica a limitação. Uma versão superada orienta a gerar nova prévia e não oferece aprovação excepcional. A auditoria de exceção ocorre depois que o início ou o enfileiramento é aceito.
+
 O script de prévia grava a intenção de disparar antes da chamada. Se a resposta se perder, busca o título exato da tentativa até o prazo da prévia. Duas execuções com o mesmo título impedem a publicação.
 
 Se a prévia executa somente a suíte, o workflow independente configurado pode fornecer exclusivamente o TypeScript. O Opex associa os dois runs ao mesmo SHA e reexecuta só os que contêm falhas. A reconstrução exclusiva da imagem depende do input `image_only` no workflow de prévia. Em caso de resposta ambígua do disparo, o agendador procura uma execução única antes de associar qualquer resultado.
