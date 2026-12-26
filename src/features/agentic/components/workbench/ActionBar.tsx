@@ -1,4 +1,5 @@
 "use client"
+import {approvalBlocked,labels} from '../../verification'
 
 import { useState } from "react"
 import { AnimatePresence } from "framer-motion"
@@ -76,6 +77,8 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
     const implementDraft = useWorkbenchDraft(workbench.id, "implement")
     const composerDraft = useWorkbenchDraft(workbench.id, composer ?? "revise-plan")
     const [confirm, setConfirm] = useState<"interrupt" | "approve" | "cancel-wait" | null>(null)
+    const [snapshot,setSnapshot]=useState(workbench.verification)
+    const force=confirm==='approve' && approvalBlocked(snapshot)
     const [forking, setForking] = useState(false)
     const [liveText, setLiveText] = useState("")
     const liveMessage = useSendWorkbenchLiveMessage(workbench.id)
@@ -127,7 +130,7 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
     )
 
     const sentinelBlockReason = sentinelImplementBlockReason(workbench.sentinel, currentPlanVersion(workbench.plans))
-    const items = workbenchActionItems({ actions, failed, pending, prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason })
+    const items = workbenchActionItems({ actions, failed, pending,blockedByCi:approvalBlocked(workbench.verification), prOpen: workbench.pr?.state === "open", deleting: Boolean(workbench.deletionRequestedAt), implementBlockReason: implementFiles.blockReason, plugin: workbench.kind === "plugin", sentinelBlockReason })
     const sentinelAvailable = actions.some((action) => action.startsWith("sentinel-"))
     const notices = workbenchNotices(workbench, { failed, reconnectNotice: autoReconnect.notice })
     const adversarialAvailable = actions.some((action) => action.startsWith("adversarial-"))
@@ -142,6 +145,7 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
         if (isFeedback(item.id)) return compact ? setComposer(item.id) : setOpenPopover(item.id)
         if (item.id === "implement") return run("implement", readWorkbenchDraft(workbench.id, "implement").trim() || undefined, implementFiles)
         if (item.id === "retry") return run("retry")
+        if(item.id==='approve')setSnapshot(workbench.verification)
         if (item.id === "approve" || item.id === "interrupt" || item.id === "cancel-wait") setConfirm(item.id)
     }
 
@@ -253,9 +257,9 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
             <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
-                        <AlertDialogTitle>{confirm === "interrupt" ? "Parar o agente?" : confirm === "cancel-wait" ? "Cancelar a espera por vaga?" : workbench.kind === "plugin" ? "Aprovar a prévia do plugin?" : "Aprovar e abrir o PR?"}</AlertDialogTitle>
+                        <AlertDialogTitle>{force?'Aprovar sem as verificações concluídas?':confirm === "interrupt" ? "Parar o agente?" : confirm === "cancel-wait" ? "Cancelar a espera por vaga?" : workbench.kind === "plugin" ? "Aprovar a prévia do plugin?" : "Aprovar e abrir o PR?"}</AlertDialogTitle>
                         <AlertDialogDescription>
-                            {confirm === "interrupt"
+                            {confirm==='approve' && snapshot && snapshot.status!=='unavailable'?`Commit ${snapshot.sha.slice(0,7)} · ${labels[snapshot.status]}. ${snapshot.jobs.filter(j=>j.conclusion&&j.conclusion!=='success').map(j=>j.name).join(', ')} O CI do PR continuará normalmente. ${force?'Esta decisão ficará registrada na auditoria.':''}`:confirm === "interrupt"
                                 ? "A etapa atual é interrompida no OpenCode. Depois você pode tentar de novo ou voltar ao planejamento."
                                 : confirm === "cancel-wait"
                                   ? `"${slotQueue ? PENDING_TURN_LABELS[slotQueue.action] : ""}" não será executado e a mesa volta a aguardar sua ação nesta etapa.`
@@ -268,11 +272,12 @@ export function ActionBar({ workbench, central = null, onForkOpened }: { workben
                         <AlertDialogCancel>Cancelar</AlertDialogCancel>
                         <AlertDialogAction
                             onClick={() => {
-                                if (confirm) run(confirm)
+                                if(confirm==='approve' && snapshot && snapshot.status!=='unavailable')mutation.mutate({action:confirm,approval:{id:snapshot.id,sha:snapshot.sha,force}})
+                                else if (confirm) run(confirm)
                                 setConfirm(null)
                             }}
                         >
-                            {confirm === "interrupt" ? "Parar" : confirm === "cancel-wait" ? "Cancelar espera" : "Aprovar"}
+                            {force?'Aprovar mesmo assim':confirm === "interrupt" ? "Parar" : confirm === "cancel-wait" ? "Cancelar espera" : "Aprovar"}
                         </AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>

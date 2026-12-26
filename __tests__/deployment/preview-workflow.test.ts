@@ -39,7 +39,8 @@ describe('workflow Preview: testes em paralelo com o build', () => {
   })
 
   it('os dois jobs validam os inputs antes do checkout do SHA', () => {
-    for (const job of [jobs.vitest, jobs.preview]) {
+    expect(runs(jobs.typecheck)).toContain('pnpm exec tsc --noEmit')
+    for (const job of [jobs.vitest, jobs.preview,jobs.typecheck]) {
       const steps = job?.steps ?? []
       const validate = steps.findIndex((step) => step.name === 'Validar inputs')
       const checkout = steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'))

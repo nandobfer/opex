@@ -9,6 +9,7 @@ import { FormToggleCard } from "@/components/ui/toggle-card"
 import { LIVE_CHAT_DESCRIPTION } from "../../constants"
 import type { AgenticSettings } from "../../schemas"
 import { CiFixCard } from "./CiFixCard"
+import {VerificationSettingsCard} from './VerificationSettingsCard'
 import { ColumnsCard } from "./ColumnsCard"
 
 type ColumnName = "columns.queue" | "columns.onStart" | "columns.onPr" | "columns.onDone"
@@ -20,6 +21,7 @@ type ColumnName = "columns.queue" | "columns.onStart" | "columns.onPr" | "column
 export function DefaultSettingsSection({ form }: { form: UseFormReturn<AgenticSettings> }) {
     const columns = useWatch({ control: form.control, name: "columns" })
     const ci = useWatch({ control: form.control, name: "ci" })
+    const verification=useWatch({control:form.control,name:'verification'})
     const portErrors = form.formState.errors.ports
     const setColumn = (name: ColumnName, value: string | null) => form.setValue(name, value, { shouldDirty: true, shouldValidate: true })
 
@@ -48,6 +50,7 @@ export function DefaultSettingsSection({ form }: { form: UseFormReturn<AgenticSe
                 ]}
             />
 
+            <VerificationSettingsCard value={verification} onChange={next=>form.setValue('verification',next,{shouldDirty:true,shouldValidate:true})}/>
             <CiFixCard idPrefix="agentic-ci" value={ci} limitError={form.formState.errors.ci?.ciFixLimit?.message} onChange={(next) => form.setValue("ci", next, { shouldDirty: true, shouldValidate: true })} />
 
             <Card>

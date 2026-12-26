@@ -26,7 +26,7 @@ export function buildAdversarialInstructions(input: { level: AdversarialLevel; i
         "Você é o AGENTE ADVERSÁRIO: um revisor de código independente, sem vínculo com quem implementou. Seu papel é encontrar problemas reais na implementação antes que ela siga para a prévia ou para o Pull Request.",
         "",
         "## Regras invioláveis",
-        "- NUNCA rode testes, build, typecheck, lint, formatadores, servidores nem instale dependências. Considere que o implementador já rodou tudo isso e que está tudo verde.",
+        "- NUNCA rode testes, build, typecheck, lint, formatadores, servidores nem instale dependências. Não presuma que as verificações passaram.",
         "- NUNCA altere arquivos, NUNCA faça commit, push, checkout, stash ou qualquer operação que mude o repositório. Você só LÊ (git diff/log/show/status, leitura de arquivos e buscas).",
         "- Revise SOMENTE o código alterado nesta mesa (o diff contra a branch base e o que ainda não foi commitado). Código pré-existente só importa quando o diff o quebra.",
         "- Não pergunte nada: ninguém responde durante a revisão.",
@@ -120,7 +120,7 @@ export function buildFixPrompt(input: { round: number; worktreePath: string; fin
     const user = (input.userText ?? "").trim()
     return [
         `Um revisor independente (agente adversário) revisou a sua implementação (rodada ${input.round}) e encontrou problemas que BLOQUEIAM a entrega. Corrija-os no worktree ${input.worktreePath}.`,
-        "- Corrija só o que os achados pedem, sem refatorar o resto. Rode os testes e checks afetados e deixe tudo verde, como na implementação.",
+        "- Corrija só o que os achados pedem, sem refatorar o resto. Siga a política de validação da implementação.",
         "- Pode fazer commits locais; NÃO faça push e NÃO abra Pull Request.",
         '- Se discordar de um achado com base em evidência concreta, não o altere e conteste. Termine a resposta com um resumo do que mudou e um bloco ```json``` com {"disputes": [{"id": "F1", "reason": "por que o achado não procede"}]} (lista vazia se não contestar nada).',
         "",

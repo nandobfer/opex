@@ -36,7 +36,7 @@ interface Reading {
 }
 
 async function readAttention(id: string): Promise<Reading | null> {
-    const doc = (await AgenticWorkbench.findById(id).select(WORKBENCH_FIELDS).lean()) as IAgenticWorkbench | null
+    const doc = (await AgenticWorkbench.findById(id).select({...WORKBENCH_FIELDS,verification:1}).lean()) as IAgenticWorkbench | null
     if (!doc) return null
     const stage = asStage(doc.stage)
     const refinement: Refinement | null = stage === "refining" || stage === "spec_ready" ? await TaskRefinement.findOne({ taskId: doc.taskId }).select(REFINEMENT_FIELDS).lean() : null

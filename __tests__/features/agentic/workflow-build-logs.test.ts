@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/features/agentic/server/verification-service',()=>({startVerification:vi.fn()}))
 
 /**
  * "Subindo a prévia" (OPE-88): o app roda o comando do build no host (saída ao vivo na aba Build) —

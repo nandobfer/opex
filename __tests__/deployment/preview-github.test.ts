@@ -39,7 +39,7 @@ beforeEach(() => {
     }
     if (name === 'gh') {
       if (args[0] === 'repo') return state.repo
-      if (args[0] === 'api') return 'main'
+      if (args[0] === 'api') return args[1]?.includes('/jobs')?'success':'main'
       if (args[1] === 'list') return JSON.stringify([{ databaseId: 9, displayTitle: 'preview-one' }])
       if (args[1] === 'view') return JSON.stringify({ status: 'completed', conclusion })
       if (args[1] === 'download') {
@@ -59,6 +59,27 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }) })
 
 describe('prévia remota', () => {
+  it('recupera o disparo sem confirmação e não repete ao retomar', async () => {
+    const original = mocks.exec.getMockImplementation()!
+    mocks.exec.mockImplementation((name: string, args: string[], options: unknown) => {
+      if (name === 'gh' && args[0] === 'workflow') throw new Error('timeout')
+      return original(name, args, options)
+    })
+    await runPreview(statePath, 'one', 'integrated')
+    expect(JSON.parse(readFileSync(statePath, 'utf8'))).toMatchObject({ dispatched: true, runId: 9, published: true })
+    writeFileSync(statePath, JSON.stringify({ ...state, sha, dispatched: true }))
+    await runPreview(statePath, 'one', 'integrated')
+    expect(mocks.exec.mock.calls.filter(([name, args]) => name === 'gh' && args[0] === 'workflow')).toHaveLength(1)
+  })
+  it('publica a imagem validada mesmo com falha da suíte integrada',async()=>{
+    conclusion='failure'
+    await runPreview(statePath,'one','integrated')
+    expect(JSON.parse(readFileSync(statePath,'utf8')).published).toBe(true)
+  })
+  it('reconstrói só a imagem quando o commit já foi verificado',async()=>{
+    await runPreview(statePath,'one','image')
+    expect(mocks.exec).toHaveBeenCalledWith('gh',expect.arrayContaining(['image_only=true']),expect.anything())
+  })
   it('testa/builda via dispatch e publica somente a imagem validada na porta reservada', async () => {
     await runPreview(statePath, 'one')
     const saved = JSON.parse(readFileSync(statePath, 'utf8'))

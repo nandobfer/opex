@@ -25,6 +25,7 @@ export class GithubError extends Error {
 export const GITHUB_NO_TOKEN_MESSAGE = "GitHub sem token: cadastre um token de acesso em Integrações › GitHub"
 
 export interface GithubRequestOptions {
+    apiVersion?: '2026-03-10'
     method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"
     body?: unknown
     /** ETag da última leitura: 304 devolve `notModified` (não gasta o limite de uso). */
@@ -69,7 +70,7 @@ async function githubSend(path: string, options: GithubRequestOptions): Promise<
     const headers: Record<string, string> = {
         Accept: options.accept ?? "application/vnd.github+json",
         Authorization: `Bearer ${config.token}`,
-        "X-GitHub-Api-Version": "2022-11-28",
+        "X-GitHub-Api-Version": options.apiVersion ?? "2022-11-28",
         "User-Agent": "opex",
     }
     if (options.body !== undefined) headers["Content-Type"] = "application/json"

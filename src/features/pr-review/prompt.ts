@@ -46,7 +46,7 @@ export function buildPrReviewPrompt(ctx: PrReviewContext): string {
         "## 2. Revisão",
         `- Carregue e siga a skill \`${ctx.skill}\` (ferramenta de skills do OpenCode) para revisar o PR #${ctx.number} (\`gh pr view ${ctx.number} -R ${ctx.repo}\`, \`gh pr diff ${ctx.number} -R ${ctx.repo}\`).`,
         `- Revise o commit ${ctx.headSha}. Não altere arquivos, não faça commit, push nem merge.`,
-        "- NÃO execute testes, build, typecheck, lint nem instale dependências (nada de `pnpm test`, `vitest`, `npm install`, `tsc` etc.). Considere que o desenvolvedor já rodou os testes antes de abrir o PR; como evidência de testes, lint e build, use apenas o status dos checks do CI (`gh pr checks`) e a leitura do código.",
+        "- NÃO execute testes, build, typecheck, lint nem instale dependências (nada de `pnpm test`, `vitest`, `npm install`, `tsc` etc.). Como evidência de testes, lint e build, use apenas o status dos checks do CI (`gh pr checks`) e a leitura do código.",
         "",
         "## 3. Publicação no GitHub",
         "- Publique o resultado seguindo a skill (aprovar sem bloqueios reais; pedir mudanças só com bloqueios comprovados).",

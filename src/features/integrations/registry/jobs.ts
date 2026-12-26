@@ -13,6 +13,7 @@ export { HEALTH_CHECK_JOB_ID, OPENCODE_GO_USAGE_JOB_ID, COMMAND_CODE_USAGE_JOB_I
 
 export const GITHUB_ISSUE_SYNC_JOB_ID = "github-issue-sync"
 export const AGENTIC_PR_WATCH_JOB_ID = "agentic-pr-watch"
+export const VERIFICATION_JOB_ID='agentic-verifications'
 export const AGENTIC_QUEUE_JOB_ID = "agentic-queue-pump"
 export const TASK_SUMMARY_JOB_ID = "ai-task-summary"
 export const TASK_TAGS_JOB_ID = "ai-task-tags"
@@ -96,6 +97,7 @@ export const OPEX_CRON_JOBS: readonly CronJobDeclaration[] = [
     internal(OBSERVABILITY_ROLLUP_JOB_ID, "Consolidar o histórico da observabilidade dos projetos", { type: "interval", minutes: 15 }, true),
     internal(PROGNOSTIC_SWEEP_JOB_ID, "Limpar análises interrompidas do Agente Prognóstico", { type: "interval", minutes: 1 }, true),
     internal(PROGNOSTIC_MONITOR_JOB_ID, "Reavaliar os épicos acompanhados pelo Agente Prognóstico", { type: "interval", minutes: 1 }, true),
+    internal(VERIFICATION_JOB_ID,'Acompanhar verificações antes da aprovação',{type:'interval',minutes:1},true),
 ]
 
 /** Rotinas padrão (a configuração das rotinas internas antes de o dono salvar os Crons). */

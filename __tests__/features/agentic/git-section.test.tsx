@@ -36,7 +36,14 @@ describe("GitSection", () => {
     render(<Harness />)
     expect(screen.getByText("Corrigir CI falho")).toBeTruthy()
     expect(screen.getByText("4 por PR")).toBeTruthy()
-    fireEvent.click(screen.getByRole("radio", { name: "Personalizar" }))
+    const modes=screen.getAllByRole('radio',{name:'Personalizar'})
+    expect(screen.getByText(/A branch da tarefa será publicada/)).toBeTruthy()
+    const workflow=screen.getByLabelText('Workflow de verificações') as HTMLInputElement
+    expect(workflow.disabled).toBe(true)
+    fireEvent.click(modes[0]!)
+    expect(workflow.disabled).toBe(false)
+    expect(workflow.value).toBe('ci-cd.yml')
+    fireEvent.click(modes[1]!)
     const limit = screen.getByLabelText(/Máximo de correções seguidas por PR/) as HTMLInputElement
     expect(limit.value).toBe("")
     expect(limit.placeholder).toBe("Sem limite")

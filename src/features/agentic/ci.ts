@@ -7,6 +7,8 @@ import type { AgenticCi } from "./schemas"
 
 /** Item de `GET /repos/{repo}/commits/{sha}/check-runs`. */
 export interface GithubCheckRun {
+    started_at?:string|null
+    completed_at?:string|null
     id: number
     name: string
     status: string

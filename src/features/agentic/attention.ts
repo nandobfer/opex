@@ -24,6 +24,7 @@ interface AttentionRun {
 }
 
 export interface AttentionWorkbench extends AttentionRun {
+    verification?:import('./verification').Verification|null
     stage: WorkbenchStage
     pendingTurn?: unknown
     deletionRequestedAt?: When
@@ -75,6 +76,11 @@ export function workbenchAttention(workbench: AttentionWorkbench, refinement: At
     const permissions = requestKeys("permission", run.pendingPermissions)
     const forms = requestKeys("form", run.pendingForms)
     const halted = runState === "failed" || runState === "interrupted"
+    const v=workbench.verification
+    if(stage==='preview' && v && !halted && !permissions.length && !forms.length){
+        if(v.waitingFix||['queued','running','rerunning','correcting'].includes(v.status)||v.kind==='infrastructure'&&!v.retries)return null
+        if(v.status==='failed'||v.status==='stale')return [{key:`verification:${v.id}:${v.runAttempt}`,reason:v.message??'Confira as falhas das verificações.'}]
+    }
     if (!halted && permissions.length + forms.length === 0 && stage !== "refining" && RUNNING_STAGES.includes(stage)) return null
 
     const requests = (keys: string[], pending: { pendingPermissions?: number; pendingForms?: number } = {}): AttentionRequest[] => {

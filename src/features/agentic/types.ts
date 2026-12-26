@@ -114,6 +114,7 @@ export interface ModelChoiceDto {
 export type WorkbenchModelsDto = Omit<Record<WorkbenchModelRole, ModelChoiceDto>, "refinement" | "adversarial"> & { refinement?: ModelChoiceDto; adversarial?: ModelChoiceDto }
 
 export interface WorkbenchDto {
+    verification?:import('./verification').Verification|null
     id: string
     centralId: string
     taskId: string

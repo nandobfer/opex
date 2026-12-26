@@ -142,3 +142,4 @@ fix(integrations): corrige teste do Pusher em modo host
 - Valide inputs no servidor com Zod.
 - O app pode ser exposto à internet **somente** atrás da tela de login (ver `modules/auth.md`).
   Outros sistemas acessam endpoints públicos por token de sistema (Integrações › API interna).
+> OPE-287: nas mesas com verificação remota prevalece a seção 2 do AGENTS.md. Execute no servidor só os arquivos individuais de teste criados ou corrigidos. Suíte e TypeScript ficam no GitHub Actions. Informe o que rodou e o que aguarda CI.

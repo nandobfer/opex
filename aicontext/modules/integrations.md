@@ -739,3 +739,4 @@ Todas as rotas abaixo de `/api/integrations` são atendidas pelo catch-all (`[..
 - O setup define `OPEX_INTEGRATIONS_STORE=memory` (nenhuma configuração salva nem provedor customizado:
   tudo resolve pelo `.env` e pelos padrões) e liga o runtime antes de cada caso quando o teste alcança o
   servidor da biblioteca.
+> OPE-287: a rotina interna `agentic-verifications` acompanha o CI pré-aprovação a cada minuto na instância principal. Requer leitura de conteúdo e Actions e escrita em Actions para disparar ou repetir execuções. O dispatch usa a versão REST `2026-03-10` para receber o ID da execução.

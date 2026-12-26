@@ -359,12 +359,12 @@ describe('abrir fork', () => {
 describe('modo Plan/Build e trava de somente leitura', () => {
   const permissionsOf = (sessionID: string) => mocks.client.session.update.mock.calls.map((call) => call[0]).filter((arg) => arg.sessionID === sessionID && 'permissions' in arg).at(-1)?.permissions
 
-  it('agente build no papel Fork: fork em Build pode alterar arquivos (sem restrição própria)', async () => {
+  it('agente build no papel Fork: pode alterar arquivos e segue a validação da mesa', async () => {
     mocks.forkAgent.value = 'build'
     const id = await workbench()
     const dto = await openFork(id, 'Corrija o teste')
     expect(dto).toMatchObject({ mode: 'build', readOnly: false })
-    expect(permissionsOf('fork-sess-1')).toEqual([])
+    expect(permissionsOf('fork-sess-1')).toContainEqual({action:'bash',resource:'*vitest*',effect:'deny'})
     expect(mocks.client.session.instructions.entry.put).toHaveBeenCalledWith(expect.objectContaining({ key: FORK_INSTRUCTIONS_KEY, value: expect.stringContaining('PODE alterar arquivos') }))
     expect(mocks.runTurn).toHaveBeenCalledWith(mocks.client, expect.objectContaining({ agent: expect.objectContaining({ agent: 'build' }) }), expect.anything())
     expect(mocks.publish).toHaveBeenCalledWith(dto.id, expect.objectContaining({ type: 'notice', message: expect.stringContaining('Build, pode alterar arquivos') }))
@@ -435,7 +435,7 @@ describe('modo Plan/Build e trava de somente leitura', () => {
     expect(turn.agent.agent).toBe('build')
     await settle(opened.id)
     await sendForkMessage(id, opened.id, 'e o Y?')
-    expect(mocks.runTurn.mock.lastCall![1].text).toBe('e o Y?')
+    expect(mocks.runTurn.mock.lastCall![1].text).toMatch(/^e o Y\?\n## Validação da mesa/)
   })
 
   it('não troca o modo com o agente respondendo', async () => {
@@ -466,7 +466,7 @@ describe('modo Plan/Build e trava de somente leitura', () => {
     mocks.client.session.fork.mockResolvedValueOnce({ id: 'child-sess', location: { directory: '/x' } })
     const child = await openFork(id, 'b', { parentForkId: parent.id })
     expect(child).toMatchObject({ mode: 'build', readOnly: false, parentForkId: parent.id })
-    expect(permissionsOf('child-sess')).toEqual([])
+    expect(permissionsOf('child-sess')).toContainEqual({action:'bash',resource:'*vitest*',effect:'deny'})
   })
 
   it('fork antigo sem modo nem trava é exibido em Plan, sem trava', async () => {

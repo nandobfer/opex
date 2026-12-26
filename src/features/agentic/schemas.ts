@@ -102,7 +102,15 @@ export type AgenticPorts = z.infer<typeof agenticPortsSchema>
 export const DEFAULT_AGENTIC_PORTS: AgenticPorts = { previewPortMin: PREVIEW_PORT_MIN, previewPortMax: PREVIEW_PORT_MAX }
 
 /** Configuração geral (aba "Agente Desenvolvedor"): liga a feature, define os agentes, as colunas, a correção de CI e as portas padrão. */
+const jobId = z.string().regex(/^[a-zA-Z_][\w-]*$/, 'Informe o identificador do job')
+export const verificationSchema = z.object({
+    enabled: z.boolean(), workflow: z.string().regex(/^[\w.-]+\.ya?ml$/, 'Informe o arquivo YAML'), tests: jobId, types: jobId,
+}).refine(v => v.tests !== v.types, {message:'Informe jobs diferentes', path:['types']})
+export type VerificationSettings = z.infer<typeof verificationSchema>
+export const DEFAULT_VERIFICATION: VerificationSettings = { enabled:true, workflow:'ci-cd.yml', tests:'vitest', types:'typecheck' }
+export const approvalSchema = z.object({id:z.string(), sha:z.string().regex(/^[a-f0-9]{40}$/), force:z.boolean()}).strict()
 export const agenticSettingsSchema = z.object({
+    verification: verificationSchema.optional(),
     enabled: z.boolean(),
     agents: z.object(agentsShape),
     columns: agenticColumnsSchema,
@@ -127,6 +135,7 @@ export const DEFAULT_AGENTIC_SETTINGS: AgenticSettings = {
     },
     columns: { ...DEFAULT_AGENTIC_COLUMNS },
     ci: { ...DEFAULT_AGENTIC_CI },
+    verification: DEFAULT_VERIFICATION,
     liveChat: false,
     ports: { ...DEFAULT_AGENTIC_PORTS },
 }
@@ -203,6 +212,8 @@ export const centralConfigSchema = z.object({
         autoMerge: z.boolean(),
         /** Correção de CI: `true` usa o padrão global da aba (`AgenticSettings.ci`); `false` personaliza nesta central. */
         inheritCi: z.boolean(),
+        verification: verificationSchema.optional(),
+        inheritVerification: z.boolean().optional(),
         /** CI falho no PR aberto: o agente corrige a branch do PR e faz push (vale quando a central personaliza). */
         fixCi: z.boolean(),
         /** Limite de correções de CI seguidas por PR (`null` = sem limite; vale quando a central personaliza). */
@@ -323,6 +334,8 @@ export function defaultCentralConfig(sessionDirectory: string): CentralConfig {
             autoMerge: false,
             // Central nova herda a correção de CI padrão (ligada); a personalização é explícita.
             inheritCi: true,
+            inheritVerification: true,
+            verification: DEFAULT_VERIFICATION,
             fixCi: true,
             ciFixLimit: null,
             prReviewers: [],

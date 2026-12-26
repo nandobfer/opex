@@ -91,7 +91,7 @@ describe("prompt", () => {
     it("proíbe rodar testes, build e lint: o desenvolvedor já testou antes do PR", () => {
         const prompt = buildPrReviewPrompt(ctx)
         expect(prompt).toContain("NÃO execute testes, build, typecheck, lint")
-        expect(prompt).toContain("o desenvolvedor já rodou os testes antes de abrir o PR")
+        expect(prompt).not.toContain("o desenvolvedor já rodou os testes antes de abrir o PR")
         expect(prompt).toContain("gh pr checks")
     })
 

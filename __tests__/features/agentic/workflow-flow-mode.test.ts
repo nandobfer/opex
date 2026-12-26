@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {startVerification} from '@/features/agentic/server/verification-service'
+import {approve,fixVerification} from '@/features/agentic/server/workflow'
+vi.mock('@/features/agentic/server/verification-service',()=>({startVerification:vi.fn()}))
+vi.mock('@/features/agentic/server/verification-branch',()=>({cleanHead:async()=>'a'.repeat(40)}))
 
 /**
  * Fluxo da mesa (OPE-53): a tarefa pode ser preparada para **Publicar prévia** (padrão) ou
@@ -132,6 +136,28 @@ beforeEach(() => {
 })
 
 describe('fluxo Publicar prévia (padrão)', () => {
+  const sha='a'.repeat(40)
+  const verification={id:'ci',sha,branch:'feat/ope-53-fluxo',repo:'org/app',runId:123,runAttempt:1,status:'failed',kind:'code',waitingFix:true,jobs:[{id:23,name:'Vitest',conclusion:'failure',status:'completed',output:{summary:'AssertionError: valor inesperado'}}]}
+  it('recusa a aprovação de falha sem confirmação e protege a identidade da exceção',async()=>{
+    mocks.getTask.mockResolvedValue({code:'OPE-53',title:'Teste'})
+    mocks.repoForProject.mockResolvedValue({repo:'org/app'})
+    const wb=await workbench({stage:'preview',publishedSha:sha,verification,previewUrl:'http://localhost:4100'})
+    await expect(approve(wb._id)).rejects.toMatchObject({code:'VERIFICATION_CHANGED'})
+    await expect(approve(wb._id,{approval:{id:'ci',sha:'b'.repeat(40),force:true}})).rejects.toMatchObject({code:'VERIFICATION_CHANGED'})
+    await approve(wb._id,{approval:{id:'ci',sha,force:true}})
+    await waitForStage('pr_open')
+    expect(mocks.recordAudit).toHaveBeenCalledWith(expect.objectContaining({depois:expect.objectContaining({sha,excepcional:true})}))
+    expect(mocks.runTurn.mock.calls[0]![1].text).toContain(sha)
+  })
+  it('corrige com logs e exige um novo commit',async()=>{
+    mocks.repoForProject.mockResolvedValue({repo:'org/app'})
+    const wb=await workbench({stage:'preview',publishedSha:sha,verification})
+    await fixVerification(wb._id,'ci')
+    await vi.waitFor(()=>expect(model.docs[0]?.runState).toBe('failed'))
+    expect(mocks.runTurn.mock.calls[0]![1].text).toContain('AssertionError: valor inesperado')
+    expect(model.docs[0]?.error).toContain('novo commit')
+    expect(startVerification).not.toHaveBeenCalled()
+  })
   it('ao fim da implementação vai para a fila do build, sem abrir PR', async () => {
     const wb = await workbench({ agenticFlow: 'preview' })
 
@@ -139,6 +165,7 @@ describe('fluxo Publicar prévia (padrão)', () => {
     await waitForStage('build_queued')
 
     expect(model.docs[0]!.buildQueuedAt).toBeInstanceOf(Date)
+    expect(startVerification).toHaveBeenCalledTimes(1)
     expect(model.docs[0]!.pr).toBeNull()
     expect(mocks.allocatePort).not.toHaveBeenCalled()
   })
@@ -251,6 +278,7 @@ describe('prévia GitHub Action', () => {
     await waitForStage('preview')
     expect(model.docs[0]!.buildQueuedAt ?? null).toBeNull()
     expect(model.docs[0]!.previewBuild).toMatchObject({ method: 'github', statePath: expect.stringContaining('remote-preview-') })
+    expect(startVerification).toHaveBeenCalledTimes(1)
     expect(model.docs[0]!.previewUrl).toBe('http://192.168.0.64:4010')
     expect(model.docs[0]!.pr).toBeNull()
     expect(mocks.runTurn.mock.calls.map(([, r]) => r.stage)).toEqual(['implementing', 'building'])
@@ -269,6 +297,7 @@ describe('prévia GitHub Action', () => {
     await waitForStage('pr_open')
     expect(mocks.allocatePort).not.toHaveBeenCalled()
     expect(model.docs[0]!.previewBuild).toBeUndefined()
+    expect(startVerification).not.toHaveBeenCalled()
   })
 
   it('retentativa remota não entra na fila mesmo se a central agora estiver Local', async () => {

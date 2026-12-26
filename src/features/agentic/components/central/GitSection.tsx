@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { FormToggleCard } from "@/components/ui/toggle-card"
 import { useAgenticSettings } from "../../hooks/useAgentic"
 import { CiFixCard } from "../settings/CiFixCard"
+import {VerificationSettingsCard} from '../settings/VerificationSettingsCard'
 import type { CentralForm } from "./form"
 
 /** Aba Git e PR: branches, padrões de nome, correção de CI, revisores, labels e comandos de preparo/validação. */
@@ -17,6 +18,7 @@ export function GitSection({ form }: { form: CentralForm }) {
     const errors = form.formState.errors.git
     const [inheritCi, fixCi, ciFixLimit] = useWatch({ control: form.control, name: ["git.inheritCi", "git.fixCi", "git.ciFixLimit"] })
     const settings = useAgenticSettings()
+    const [verification,inherit,env]=useWatch({control:form.control,name:['git.verification','git.inheritVerification','environment']})
     const options = { shouldDirty: true, shouldValidate: true } as const
     const text = (name: "baseBranch" | "prTargetBranch" | "branchPattern" | "commitPattern" | "prTitlePattern", label: string, mono = true) => (
         <Field id={`central-git-${name}`} label={label} error={errors?.[name]?.message}>
@@ -67,6 +69,7 @@ export function GitSection({ form }: { form: CentralForm }) {
                     </div>
                 </CardContent>
             </Card>
+            <VerificationSettingsCard value={verification} inherit={inherit??true} preview={env?.previewMethod==='github'?env.githubWorkflow:undefined} global={settings.data?.settings.verification} onInherit={v=>form.setValue('git.inheritVerification',v,options)} onChange={v=>form.setValue('git.verification',v,options)}/>
             <CiFixCard
                 idPrefix="central-git-ci"
                 value={{ fixCi, ciFixLimit }}

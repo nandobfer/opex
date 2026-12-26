@@ -265,6 +265,19 @@ describe('ActionBar', () => {
     expect(mocks.mutate).toHaveBeenLastCalledWith({ action, text: 'Ajuste o rodapé' }, expect.anything())
   })
 
+  it('confirma a exceção para o SHA visível e permite cancelar', async()=>{
+    const sha='a'.repeat(40)
+    render(<ActionBar workbench={workbench({stage:'preview',previewUrl:'http://localhost:4001',verification:{id:'v',sha,branch:'task',repo:'org/app',workflow:'ci.yml',source:'workflow',status:'running',expected:['Tests'],jobs:[],ciFixAttempts:0,limit:null,retries:0,startedAt:'2026-01-01'}})}/> )
+    const open=()=>fireEvent.click(screen.getByRole('button',{name:'Aprovar mesmo assim'}))
+    open()
+    fireEvent.click(await screen.findByText('Cancelar'))
+    expect(mocks.mutate).not.toHaveBeenCalled()
+    open()
+    expect(await screen.findByText(/Commit aaaaaaa/)).toBeTruthy()
+    fireEvent.click(screen.getAllByText('Aprovar mesmo assim').at(-1)!)
+    expect(mocks.mutate).toHaveBeenCalledWith({action:'approve',approval:{id:'v',sha,force:true}})
+  })
+
   it('campo de informações adicionais só aparece na revisão do plano', () => {
     render(<ActionBar workbench={workbench({ stage: 'preview', previewUrl: 'http://localhost:4001' })} />)
     expect(screen.queryByLabelText('Informações adicionais (opcional)')).toBeNull()

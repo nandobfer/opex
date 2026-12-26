@@ -2,7 +2,9 @@ import { dbConnect } from "@/lib/db"
 import { AgenticCentral, AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { githubPaginate, githubRequest } from "@/features/github/client"
 import { conflictUntried, parseCentralConfig, prMergeReady, pullHasConflict, repoFromPrUrl, resolveCentralCi } from "../logic"
-import { CI_CHECK_MERGE_STATES, ciFailureState, ciFixDecision, describeCiState, type CiResult, type GithubCheckRun, type GithubCommitStatus } from "../ci"
+import { CI_CHECK_MERGE_STATES, ciFixDecision, describeCiState, type CiResult } from "../ci"
+import {fetchCiState} from './ci-state'
+export {fetchCiState}
 import { DEFAULT_AGENTIC_CI, type AgenticCi } from "../schemas"
 import { formatPrFeedback } from "../prompts"
 import { centralLogger } from "./log"
@@ -147,14 +149,6 @@ export function describeChecks(pull: Pick<GithubPull, "mergeable_state">): { tex
     return null
 }
 
-/** Verificações do commit (check runs + status de commit) resumidas no estado do CI. */
-export async function fetchCiState(repo: string, sha: string): Promise<CiResult> {
-    const [checks, combined] = await Promise.all([
-        githubRequest<{ check_runs?: GithubCheckRun[] }>(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`),
-        githubRequest<{ statuses?: GithubCommitStatus[] }>(`/repos/${repo}/commits/${sha}/status`),
-    ])
-    return ciFailureState(checks.check_runs ?? [], combined.statuses ?? [])
-}
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 

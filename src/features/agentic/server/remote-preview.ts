@@ -52,5 +52,10 @@ export async function assertRemotePreview(client: OpencodeClient, doc: IAgenticW
     const command = `node -e ${shellQuote("const fs=require('fs'); const s=JSON.parse(fs.readFileSync(process.argv[1],'utf8')); if(s.attempt!==process.argv[2] || fs.readFileSync(s.currentPath,'utf8')!==s.attempt || !s.active || !s.published || !s.runId || !s.sha) process.exit(1); console.log('sha='+s.sha)")} ${shellQuote(doc.previewBuild.statePath)} ${shellQuote(doc.previewBuild.attempt)}`
     const result = await runOpencodeShell(client, directory, command, { timeoutMs: 15_000 })
     if (result.exitCode !== 0) throw new Error("A execução remota não confirmou a publicação desta tentativa")
+    const verification=doc.verification
+    if(verification?.source==='preview' && verification.runId && verification.attempt===doc.previewBuild.attempt){
+        const match=await runOpencodeShell(client,directory,`node -e ${shellQuote("const s=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));if(String(s.runId)!==process.argv[2]||s.sha!==process.argv[3])process.exit(1)")} ${shellQuote(doc.previewBuild.statePath)} ${shellQuote(String(verification.runId))} ${shellQuote(verification.sha)}`,{timeoutMs:15000})
+        if(match.exitCode!==0)throw new Error('A imagem não corresponde à execução de verificações.')
+    }
     return /^sha=([0-9a-f]{40})\s*$/m.exec(result.output)?.[1] ?? null
 }
