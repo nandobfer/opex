@@ -1596,6 +1596,10 @@ async function buildTurn(
         }
         if (run.exitCode === null) throw new Error(`O build da prévia não terminou${run.tail ? `: ${run.tail.split("\n").at(-1)}` : ""}`)
         if(mode){
+            if (mode.startsWith('recover:') && run.tail.includes('Artefato ausente ou expirado')) {
+                const status = /Reexecução da imagem sem confirmação \(HTTP (\d{3})\)/.exec(run.tail)?.[1]
+                throw new Error(`Artefato ausente ou expirado. Não foi possível recuperar a imagem${status ? ` (HTTP ${status})` : ''}. Confira o job de imagem e as permissões no GitHub Actions. Se o prazo de reexecução venceu, gere uma prévia de outro commit.`)
+            }
             if(!run.tail.includes('Falha no job da imagem (failure)'))throw new Error('Não foi possível confirmar a imagem da prévia. Confira a aba Build e tente novamente.')
             // O Dockerfile também roda tsc. Só entregar ao agente de build se o CI excluir uma falha compartilhada.
             const fresh = await AgenticWorkbench.findById(id).lean()

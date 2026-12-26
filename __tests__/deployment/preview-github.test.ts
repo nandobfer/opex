@@ -59,22 +59,41 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }) })
 
 describe('prévia remota', () => {
-  it('sem image_only retoma o run e reexecuta apenas a imagem antes de baixar o artefato original',async()=>{
+  it.each(['falha','expirado','ausente','expirou durante o download','disponível','recusa','rede','ausente após reexecução'])('sem image_only recupera somente a imagem: %s',async(caso)=>{
     writeFileSync(state.currentPath,'two')
     writeFileSync(statePath,JSON.stringify({...state,attempt:'two'}))
     const base=mocks.exec.getMockImplementation()!
     let retried=false
+    let downloads=0
     mocks.exec.mockImplementation((name:string,args:string[])=>{
       if(args[1]==='repos/org/app/actions/runs/9')return JSON.stringify({event:'workflow_dispatch',path:'.github/workflows/preview.yml',display_title:'preview-one'})
-      if(args[1]==='repos/org/app/actions/jobs/17/rerun'){retried=true;return ''}
-      if(args[1]?.includes('/jobs?'))return JSON.stringify({jobs:[{id:16,name:'Vitest',conclusion:'success'},{id:retried?18:17,name:'Build e artefato',conclusion:retried?'success':'failure'}]})
-      if(args[1]==='download')expect(retried).toBe(true)
+      if(args[1]==='repos/org/app/actions/jobs/17/rerun'){
+        if(caso==='recusa') throw Object.assign(new Error('erro'),{stderr:'gh: indisponível (HTTP 403)'})
+        retried=true;return ''
+      }
+      if(args[1]?.includes('/jobs?'))return JSON.stringify({jobs:[{id:16,name:'Vitest',conclusion:'success'},{id:retried?18:17,name:'Build e artefato',conclusion:!retried&&caso==='falha'?'failure':'success'}]})
+      if(args[1]?.includes('/runs/9/artifacts?name=preview-one')){
+        const missing=caso==='ausente após reexecução'||(!retried&&caso==='ausente')
+        const expired=!retried && (caso==='expirado'||caso==='recusa'||(caso==='expirou durante o download'&&downloads>0))
+        return JSON.stringify({artifacts:missing?[]:[{name:'preview-one',expired}]})
+      }
+      if(args[1]==='download'){
+        downloads++
+        if(caso==='rede'||(!retried&&caso==='expirou durante o download'))throw new Error('falha de download')
+        expect(retried).toBe(caso!=='disponível')
+      }
       return base(name,args)
     })
-    await runPreview(statePath,'two',`recover:9:one:${sha}`)
-    expect(mocks.exec.mock.calls.filter(([,args])=>args.includes('POST')).map(([,args])=>args[1])).toEqual(['repos/org/app/actions/jobs/17/rerun'])
+    const result=runPreview(statePath,'two',`recover:9:one:${sha}`)
+    if(caso==='recusa')await expect(result).rejects.toThrow(/HTTP 403.*outro commit/)
+    else if(caso==='rede')await expect(result).rejects.toThrow('falha de download')
+    else if(caso==='ausente após reexecução')await expect(result).rejects.toThrow('ausente ou expirado após a reexecução')
+    else {
+      await result
+      expect(JSON.parse(readFileSync(statePath,'utf8'))).toMatchObject({attempt:'two',runId:9,published:true})
+    }
+    expect(mocks.exec.mock.calls.filter(([,args])=>args.includes('POST')).map(([,args])=>args[1])).toEqual(['disponível','rede'].includes(caso)?[]:['repos/org/app/actions/jobs/17/rerun'])
     expect(mocks.exec).not.toHaveBeenCalledWith('gh',expect.arrayContaining(['workflow','run']),expect.anything())
-    expect(JSON.parse(readFileSync(statePath,'utf8'))).toMatchObject({attempt:'two',runId:9,published:true})
   })
   it('espera o CI quando a imagem falha antes do TypeScript',async()=>{
     const original=mocks.exec.getMockImplementation()!

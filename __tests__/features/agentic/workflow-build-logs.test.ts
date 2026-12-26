@@ -469,6 +469,15 @@ describe('workflow — prévia no GitHub Action rodada pelo app', () => {
     return wb
   }
 
+  it('mostra o motivo e a ação quando o GitHub recusa recuperar o artefato expirado',async()=>{
+    vi.mocked(startVerification).mockResolvedValueOnce('recover:9:one:abc')
+    mocks.runBuild.mockResolvedValueOnce({exitCode:1,tail:'[preview] Artefato ausente ou expirado. Reexecução da imagem sem confirmação (HTTP 403). detalhes privados'})
+    await startRemote()
+    await vi.waitFor(()=>expect(doc().error).toMatch(/Artefato ausente ou expirado.*HTTP 403.*outro commit/))
+    expect(doc().error).not.toContain('detalhes privados')
+    expect(mocks.runBuild).toHaveBeenCalledTimes(1)
+  })
+
   it('falha da imagem junto com TypeScript deixa a correção exclusivamente com o CI',async()=>{
     const hub = await import('@/features/agentic/server/hub')
     // A leitura do DTO durante o build precisa enxergar o turno que acabou de começar.

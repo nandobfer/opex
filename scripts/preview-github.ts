@@ -178,6 +178,18 @@ export async function runPreview(statePath: string, attempt: string, mode?: stri
             }
         }
         process.stdout.write(`Prévia GitHub: https://github.com/${s.repo}/actions/runs/${s.runId}\n`)
+        const artifactName = `preview-${artifactAttempt}`
+        const available = () => {
+            const path = `repos/${s.repo}/actions/runs/${s.runId}/artifacts?name=${artifactName}&per_page=100`
+            const { artifacts } = JSON.parse(gh('api', path)) as { artifacts: { name: string; expired: boolean }[] }
+            return artifacts.some(item => item.name === artifactName && item.expired === false)
+        }
+        const download = () => {
+            const dir = mkdtempSync(resolve(dirname(statePath), `artifact-${attempt}-`))
+            command('gh', ['run', 'download', String(s.runId), '--repo', s.repo, '--name', artifactName, '--dir', dir], cwd, process.env, TRANSFER_TIMEOUT_MS)
+            return dir
+        }
+        let downloaded: string | undefined
         while (true) {
             check()
             const run = JSON.parse(gh("run", "view", String(s.runId), "--repo", s.repo, "--json", "status,conclusion")) as { status: string; conclusion: string }
@@ -187,11 +199,28 @@ export async function runPreview(statePath: string, attempt: string, mode?: stri
                 const images = jobs.filter(job=>job.name==='Build e artefato')
                 const image = images[0]
                 if (images.length!==1 || !image || !Number.isSafeInteger(image.id)) throw new Error('Job da imagem não identificado')
-                if (image.conclusion==='success') break
+                if (image.conclusion === 'success' && image.id !== s.retriedImageJob) {
+                    if (available()) {
+                        try {
+                            downloaded = download()
+                            break
+                        } catch (error) {
+                            // Pode expirar entre a consulta e o download. Falha de rede não justifica outro build.
+                            if (available()) throw error
+                        }
+                    }
+                    if (s.retriedImageJob) throw new Error('Artefato ausente ou expirado após a reexecução. Confira o envio da imagem no GitHub Actions e tente novamente.')
+                }
                 if (run.status==='completed' && image.id!==s.retriedImageJob) {
-                    if (s.retriedImageJob || !['failure','cancelled','timed_out'].includes(image.conclusion??'')) throw new Error(`Falha no job da imagem (${image.conclusion})`)
+                    if (s.retriedImageJob || !['success','failure','cancelled','timed_out'].includes(image.conclusion??'')) throw new Error(`Falha no job da imagem (${image.conclusion})`)
                     save({retriedImageJob:image.id})
-                    gh('api',`repos/${s.repo}/actions/jobs/${image.id}/rerun`,'--method','POST')
+                    try {
+                        gh('api',`repos/${s.repo}/actions/jobs/${image.id}/rerun`,'--method','POST')
+                    } catch (error) {
+                        const status = /HTTP (\d{3})/.exec(String((error as {stderr?:unknown})?.stderr ?? error))?.[1]
+                        const reason = image.conclusion === 'success' ? 'Artefato ausente ou expirado.' : 'Falha na imagem.'
+                        throw new Error(`${reason} Reexecução da imagem sem confirmação${status ? ` (HTTP ${status})` : ''}. Confira as permissões e o prazo no GitHub Actions. Se o prazo venceu, gere uma prévia de outro commit.`)
+                    }
                     continue
                 }
                 await sleep(10000)
@@ -216,8 +245,7 @@ export async function runPreview(statePath: string, attempt: string, mode?: stri
             }
             await sleep(10_000)
         }
-        const artifactDir = mkdtempSync(resolve(dirname(statePath), `artifact-${attempt}-`))
-        command("gh", ["run", "download", String(s.runId), "--repo", s.repo, "--name", `preview-${artifactAttempt}`, "--dir", artifactDir], cwd, process.env, TRANSFER_TIMEOUT_MS)
+        const artifactDir = downloaded ?? download()
         const archive = resolve(artifactDir, "image.tar.gz")
         const hash = createHash("sha256")
         for await (const chunk of createReadStream(archive)) hash.update(chunk)
