@@ -1,5 +1,4 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
-import { trackWrites } from "../write-watch"
 import type { IRestartMark, IRunOwner } from "./Agentic"
 
 /**
@@ -58,8 +57,6 @@ export interface ITaskRefinement {
     pendingPermissions: unknown[]
     usage: { costUsd: number; inputTokens: number; outputTokens: number; reasoningTokens: number }
     heartbeatAt: Date | null
-    /** Avisos liberados, como na mesa (OPE-286): em "Refinando" quem espera o dono é o refinamento. */
-    pushReleases?: Record<string, string>
     startedAt: Date
     updatedAt: Date
     createdAt: Date
@@ -94,13 +91,10 @@ const TaskRefinementSchema = new Schema<ITaskRefinement>(
         pendingPermissions: { type: [Schema.Types.Mixed], default: [] },
         usage: { type: Schema.Types.Mixed, default: () => ({ costUsd: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0 }) },
         heartbeatAt: { type: Date, default: null },
-        pushReleases: { type: Schema.Types.Mixed },
         startedAt: { type: Date, default: () => new Date() },
     },
     { collection: "task_refinements", versionKey: false, timestamps: true, minimize: false },
 )
-// O aviso ao dono confere na memória se a espera mudou enquanto o envio era liberado (OPE-286).
-trackWrites(TaskRefinementSchema)
 
 if (process.env.NODE_ENV === "development") {
     delete models.TaskRefinement

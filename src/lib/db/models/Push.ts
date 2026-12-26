@@ -72,6 +72,8 @@ export interface IAttentionDevice {
     attempts: number
     /** Pedidos que ele ainda não recebeu. */
     keys: string[]
+    /** O aviso ia sair e ficou sem resultado gravado, só onde todo push precisa aparecer: pode já ter sido mostrado, não se repete. */
+    sending?: boolean
 }
 
 export interface IWorkbenchAttention {

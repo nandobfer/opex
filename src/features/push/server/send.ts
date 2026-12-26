@@ -10,8 +10,6 @@ const log = loggerFor({ module: "push" })
 const TTL_SECONDS = 24 * 60 * 60
 /** Do início da conexão até a resposta. */
 const TIMEOUT_MS = 15_000
-/** Vezes que o conteúdo é montado de novo porque o estado mudou antes da liberação; depois disso, fica para a próxima tentativa. */
-const MAX_ROUNDS = 3
 /** Contato exigido pelo protocolo quando a origem do dispositivo não é HTTPS (só `localhost`). */
 const FALLBACK_SUBJECT = "https://github.com/nandobfer/opex"
 
@@ -26,6 +24,14 @@ export interface PushTarget {
     origin: string | null
 }
 
+/** Onde o envio não pode ser refeito. */
+export interface PushGuard {
+    /** Registra que o aviso vai sair (`false`: a entrega já não existe). Depois dele nada é aguardado até o envio começar. */
+    before: () => Promise<boolean>
+    /** O aviso começou a sair. */
+    after: () => void
+}
+
 export function pushOutcomeOf(status: number): PushOutcome {
     if (status >= 200 && status < 300) return "sent"
     if (status === 404 || status === 410) return "gone"
@@ -34,34 +40,32 @@ export function pushOutcomeOf(status: number): PushOutcome {
 
 /**
  * Cifra, assina e entrega um aviso. Nunca lança por falha de rede. A conexão é aberta primeiro, e `compose` lê e monta o conteúdo
- * com ela pronta. `release`, onde o envio não pode ser refeito, registra isso e confere na mesma operação se o que foi lido ainda
- * vale (`false`: mudou, e o conteúdo é montado de novo). Depois dele nada é aguardado até o aviso sair.
+ * com ela pronta.
  */
-export async function sendPush(target: PushTarget, compose: () => Promise<PushPayload | null>, release?: () => Promise<boolean>): Promise<PushOutcome> {
+export async function sendPush(target: PushTarget, compose: () => Promise<PushPayload | null>, guard?: PushGuard): Promise<PushOutcome> {
     const [{ generateRequestDetails }, keys] = await Promise.all([import("web-push"), vapidKeys()])
     // Só a classe do erro: a mensagem pode trazer o endereço de entrega.
     const networkFailure = (error: unknown) => log.warn({ deviceId: target.id, reason: error instanceof Error ? error.name : "desconhecido" }, "[push] Falha de rede no envio")
     const connection = await openPushConnection(target.subscription.endpoint, AbortSignal.timeout(TIMEOUT_MS)).catch(networkFailure)
     if (!connection) return "retry"
     try {
-        for (let round = 0; round < MAX_ROUNDS; round++) {
-            const payload = await compose()
-            if (!payload) return "stale"
-            const { headers, body } = generateRequestDetails(target.subscription, JSON.stringify(payload), {
-                vapidDetails: { subject: target.origin ?? FALLBACK_SUBJECT, ...keys },
-                TTL: TTL_SECONDS,
-                urgency: "high",
-                topic: payload.tag,
-                contentEncoding: "aes128gcm",
-            })
-            if (release && !(await release())) continue
-            const status = await connection.post(headers as Record<string, string | number>, body!).catch(networkFailure)
-            if (status === undefined) return connection.posted ? "unknown" : "retry"
-            const outcome = pushOutcomeOf(status)
-            if (outcome !== "sent") log.warn({ deviceId: target.id, status, outcome }, "[push] Aviso não entregue")
-            return outcome
-        }
-        return "retry"
+        const payload = await compose()
+        if (!payload) return "stale"
+        const { headers, body } = generateRequestDetails(target.subscription, JSON.stringify(payload), {
+            vapidDetails: { subject: target.origin ?? FALLBACK_SUBJECT, ...keys },
+            TTL: TTL_SECONDS,
+            urgency: "high",
+            topic: payload.tag,
+            contentEncoding: "aes128gcm",
+        })
+        if (guard && !(await guard.before())) return "stale"
+        const reply = connection.post(headers as Record<string, string | number>, body!).catch(networkFailure)
+        guard?.after()
+        const status = await reply
+        if (status === undefined) return connection.posted ? "unknown" : "retry"
+        const outcome = pushOutcomeOf(status)
+        if (outcome !== "sent") log.warn({ deviceId: target.id, status, outcome }, "[push] Aviso não entregue")
+        return outcome
     } finally {
         connection.close()
     }

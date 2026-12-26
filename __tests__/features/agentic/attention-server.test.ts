@@ -49,19 +49,19 @@ async function crashAfterSending(id: string): Promise<void> {
     spy.mockRestore()
 }
 const change = (id: string, set: Record<string, unknown>) => mocks.workbenches.updateOne({ _id: id }, { $set: set })
-type Release = () => Promise<boolean>
-type Compose = () => Promise<{ keys: string[]; body: string } | null>
+type Guard = { before: () => Promise<boolean>; after: () => void }
+type Compose = (exclusive: boolean) => Promise<{ keys: string[]; body: string } | null>
 /** Envio que monta o conteúdo, como o real, e guarda o que foi entregue. */
 const delivered: { device: string; keys: string[]; body: string }[] = []
-const deliverAll = async (device: string, compose: Compose, release?: Release) => {
-    const payload = await compose()
-    if (!payload) return "stale"
-    if (release && !(await release())) return "retry"
+const deliverAll = async (device: string, compose: Compose, guard?: Guard) => {
+    const payload = await compose(guard !== undefined)
+    if (!payload || (guard && !(await guard.before()))) return "stale"
+    guard?.after()
     delivered.push({ device, keys: payload.keys, body: payload.body })
     return "sent"
 }
-/** Safari: registra que o envio não pode ser refeito, logo antes de ele sair. */
-const visibleOnly = (device: string, compose: Compose, release: Release) => deliverAll(device, compose, release)
+/** Safari: lê com a mesa travada e registra que o envio não pode ser refeito, logo antes de ele sair. */
+const visibleOnly = (device: string, compose: Compose, guard: Guard) => deliverAll(device, compose, guard)
 const record = (id: string) => mocks.attention.docs.find((doc) => doc._id === id)
 
 beforeEach(() => {
@@ -183,8 +183,10 @@ describe("observeWorkbench", () => {
     it("onde todo push precisa aparecer, a mesma queda não reenvia: o aviso pode já ter sido dispensado", async () => {
         mocks.send.mockImplementation(visibleOnly)
         const id = await workbench()
+        const before = structuredClone(mocks.workbenches.docs)
         await crashAfterSending(id)
-        expect(mocks.workbenches.docs[0]).toMatchObject({ pushReleases: { d1: expect.stringMatching(/^stage:plan_review:/) }, updatedAt: OLD })
+        expect(record(id)?.delivery).toMatchObject({ devices: { d1: { sending: true } } })
+        expect(mocks.workbenches.docs).toEqual(before)
         for (let round = 0; round < 3; round++) await observeWorkbench(id)
         expect(delivered).toHaveLength(1)
         expect(record(id)?.delivery).toBeNull()
@@ -205,9 +207,9 @@ describe("observeWorkbench", () => {
 
     it("onde todo push precisa aparecer, a falha que com certeza não entregou ainda tenta de novo", async () => {
         const id = await workbench()
-        mocks.send.mockImplementationOnce(async (_: string, compose: Compose, release: Release) => {
-            await compose()
-            expect(await release()).toBe(true)
+        mocks.send.mockImplementationOnce(async (_: string, compose: Compose, guard: Guard) => {
+            await compose(true)
+            expect(await guard.before()).toBe(true)
             return "retry"
         })
         await observeWorkbench(id)
@@ -332,7 +334,7 @@ describe("observeWorkbench", () => {
 describe("memória do processo", () => {
     it("mesa observada, avisada e excluída não deixa nada guardado", async () => {
         // Sobras dos casos que simulam a queda do processo.
-        for (const key of ["opex.workbench-attention", "opex.workbench-attention-running", "opex.write-watch"]) delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(key)]
+        for (const key of ["opex.workbench-attention", "opex.workbench-attention-running"]) delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(key)]
         vi.useFakeTimers()
         const ids = [await workbench(), await workbench({ stage: "done" })]
         for (const id of ids) scheduleAttention(id)
@@ -343,7 +345,7 @@ describe("memória do processo", () => {
         await forgetWorkbenchAttention(ids)
 
         const kept = Object.getOwnPropertySymbols(globalThis)
-            .filter((key) => /^opex\.(workbench-attention|write-watch)/.test(key.description ?? ""))
+            .filter((key) => /^opex\.workbench-attention/.test(key.description ?? ""))
             .flatMap((key) => {
                 const value = (globalThis as unknown as Record<symbol, unknown>)[key]
                 return value instanceof Map ? [value] : Object.values(value as object)

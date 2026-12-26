@@ -1,9 +1,8 @@
-import { isValidObjectId } from "mongoose"
+import { isValidObjectId, Types, type ClientSession } from "mongoose"
 import { dbConnect } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { WorkbenchAttention, type IAttentionDelivery, type IWorkbenchAttention } from "@/lib/db/models/Push"
 import { TaskRefinement, type ITaskRefinement } from "@/lib/db/models/Refinement"
-import { watchWrites } from "@/lib/db/write-watch"
 import { logger } from "@/lib/logger"
 import { PUSH_VIEWING_TTL_MS, type PushPayload } from "@/features/push/constants"
 import { pushDeviceIds, pushViewing, sendToDevice, workbenchPushPayload } from "@/features/push/server/subscriptions"
@@ -14,70 +13,72 @@ import { isWorkbenchActive } from "./hub"
 import { runObserver, waitRestartSweep } from "./restart-state"
 
 /**
- * Aviso ao dono quando uma mesa passa a esperar por ele (OPE-286). Observa o estado **salvo** (nunca muda a etapa, o turno nem as
- * pendências; só anota nele a entrega liberada), reserva
+ * Aviso ao dono quando uma mesa passa a esperar por ele (OPE-286). Observa o estado **salvo** (nunca altera a mesa), reserva
  * cada pedido uma única vez e entrega aos dispositivos. Quem dispara: `publishAgentic` (após uma pausa) e a rotina de 1 minuto,
  * que cobre reinício, gravações sem evento e entregas pendentes.
  */
 
 const MAX_ATTEMPTS = 5
 const KEEP_KEYS = 200
+/** Tentativas de travar a mesa quando outra gravação está em curso. */
+const LOCK_ROUNDS = 10
+const LOCK_WAIT_MS = 50
 
-const WORKBENCH_FIELDS = { taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, sentinel: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, deletionRequestedAt: 1, pushReleases: 1, updatedAt: 1 } as const
-const REFINEMENT_FIELDS = { runState: 1, pendingPermissions: 1, pendingForms: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, resolved: 1, closedAt: 1, pushReleases: 1, updatedAt: 1 } as const
+const WORKBENCH_FIELDS = { taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, sentinel: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, deletionRequestedAt: 1 } as const
+const REFINEMENT_FIELDS = { runState: 1, pendingPermissions: 1, pendingForms: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, resolved: 1, closedAt: 1 } as const
 
 type Refinement = Pick<ITaskRefinement, "_id" | keyof typeof REFINEMENT_FIELDS>
 
-/** O estado salvo num instante: o que a mesa pede e o documento de onde isso vem. */
+/** O estado salvo num instante: a mesa e o que ela pede. */
 interface Reading {
     doc: IAgenticWorkbench
-    refinement: Refinement | null
     requests: AttentionRequest[] | null
 }
 
-async function readAttention(id: string): Promise<Reading | null> {
-    const doc = (await AgenticWorkbench.findById(id).select(WORKBENCH_FIELDS).lean()) as IAgenticWorkbench | null
+/** Gravação que só serve para travar o documento: o valor precisa mudar, e o campo não existe no schema. */
+const lockUpdate = () => ({ $set: { pushLock: new Types.ObjectId() } })
+const lockOptions = (session: ClientSession) => ({ session, strict: false, timestamps: false }) as const
+
+/** Com `session`, lê travando os documentos na transação dela (ver `holdAttention`). */
+async function readAttention(id: string, session?: ClientSession): Promise<Reading | null> {
+    const doc = (await (session ? AgenticWorkbench.findOneAndUpdate({ _id: id }, lockUpdate(), lockOptions(session)).select(WORKBENCH_FIELDS).lean() : AgenticWorkbench.findById(id).select(WORKBENCH_FIELDS).lean())) as IAgenticWorkbench | null
     if (!doc) return null
     const stage = asStage(doc.stage)
-    const refinement: Refinement | null = stage === "refining" || stage === "spec_ready" ? await TaskRefinement.findOne({ taskId: doc.taskId }).select(REFINEMENT_FIELDS).lean() : null
+    const readRefinement = async (): Promise<Refinement | null> =>
+        session ? TaskRefinement.findOneAndUpdate({ taskId: doc.taskId }, lockUpdate(), lockOptions(session)).select(REFINEMENT_FIELDS).lean() : TaskRefinement.findOne({ taskId: doc.taskId }).select(REFINEMENT_FIELDS).lean()
+    const refinement = stage === "refining" || stage === "spec_ready" ? await readRefinement() : null
     const requests = workbenchAttention(
         { ...doc, stage, runState: asRunState(doc.runState), live: isWorkbenchActive(id) },
         refinement ? { ...refinement, runState: asRunState(refinement.runState), live: isWorkbenchActive(String(refinement._id)) } : null,
         runObserver(),
     )
-    return { doc, refinement, requests }
-}
-
-type ReleaseChange = { $set: Record<string, string> } | { $unset: Record<string, 1> }
-
-/** Os documentos de onde a espera vem, por último aquele em que a resposta do dono é gravada. `updatedAt` não muda: a liberação o compara. */
-function releaseSources({ doc, refinement }: Reading) {
-    const workbench = { saved: doc, write: (filter: { updatedAt?: Date }, change: ReleaseChange) => AgenticWorkbench.updateOne({ _id: doc._id, ...filter }, change, { timestamps: false }) }
-    if (!refinement) return [workbench]
-    const refining = { saved: refinement, write: (filter: { updatedAt?: Date }, change: ReleaseChange) => TaskRefinement.updateOne({ _id: refinement._id, ...filter }, change, { timestamps: false }) }
-    return asStage(doc.stage) === "refining" ? [workbench, refining] : [refining, workbench]
+    return { doc, requests }
 }
 
 /**
- * Libera o envio e confere o pedido **na mesma gravação**: ela só acontece se o documento não mudou desde a leitura. Assim o banco
- * não é consultado entre a liberação e o envio. Com dois documentos, só vale com a marca nos dois.
+ * Trava a mesa (e o refinamento, quando a espera vem dele) e a lê já travada. A trava é uma transação que grava nos documentos e é
+ * sempre desfeita: nada muda neles, e a gravação de **qualquer** processo do mesmo banco (a prévia inclusive) espera o `free`.
  */
-async function release(reading: Reading, deviceId: string, key: string): Promise<boolean> {
-    for (const { saved, write } of releaseSources(reading)) {
-        const { matchedCount } = await write({ updatedAt: saved.updatedAt }, { $set: { [`pushReleases.${deviceId}`]: key } })
-        if (matchedCount !== 1) return false
+async function holdAttention(id: string): Promise<{ reading: Reading | null; free: () => void }> {
+    const session = await AgenticWorkbench.startSession()
+    // Encerrar a sessão desfaz a transação aberta.
+    const free = () => void session.endSession().catch(() => undefined)
+    for (let round = 1; ; round++) {
+        session.startTransaction()
+        try {
+            return { reading: await readAttention(id, session), free }
+        } catch (error) {
+            // Outra gravação chegou antes (ou outro dispositivo está com a trava): começa de novo, a partir do que ela deixou.
+            const conflict = (error as { hasErrorLabel?: (label: string) => boolean }).hasErrorLabel?.("TransientTransactionError")
+            if (!conflict || round === LOCK_ROUNDS) {
+                free()
+                throw error
+            }
+            await session.abortTransaction().catch(() => undefined)
+            await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS))
+        }
     }
-    return true
 }
-
-/** Nada saiu para o dispositivo: a entrega pode ser tentada de novo. */
-const undoRelease = (reading: Reading, deviceId: string) => releaseSources(reading).at(-1)!.write({}, { $unset: { [`pushReleases.${deviceId}`]: 1 } })
-
-/** Documentos em que uma gravação pode encerrar a espera. */
-const sourceIds = ({ doc, refinement }: Reading): string[] => [String(doc._id), doc.taskId, ...(refinement ? [String(refinement._id)] : [])]
-
-/** Esta entrega já foi liberada para o dispositivo por um processo que não gravou o resultado: pode já ter sido mostrada. */
-const wasReleased = (reading: Reading, deviceId: string, key: string): boolean => releaseSources(reading).every(({ saved }) => saved.pushReleases?.[deviceId] === key)
 
 /** Uma observação por mesa de cada vez: a do evento e a da rotina não enviam o mesmo aviso em paralelo. */
 const STORE_KEY = Symbol.for("opex.workbench-attention-running")
@@ -96,7 +97,7 @@ async function serialized(id: string, run: () => Promise<void>): Promise<void> {
 }
 
 /** Registra os pedidos ainda não vistos; `null` se todos já tinham sido avisados. */
-async function reserve(id: string, reading: Reading, attention: AttentionRequest[], known: IWorkbenchAttention | null): Promise<IAttentionDelivery | null> {
+async function reserve(id: string, attention: AttentionRequest[], known: IWorkbenchAttention | null): Promise<IAttentionDelivery | null> {
     const fresh = attention.map((request) => request.key).filter((key) => !known?.keys.includes(key))
     if (fresh.length === 0) return null
     if (!known) {
@@ -106,8 +107,10 @@ async function reserve(id: string, reading: Reading, attention: AttentionRequest
     }
     const ids = await pushDeviceIds()
     // O dispositivo que ainda não recebeu o aviso anterior continua devendo aqueles pedidos, menos os que talvez já mostrou.
-    const previous = known?.delivery
-    const owed = (deviceId: string) => (previous && !wasReleased(reading, deviceId, previous.key) ? (previous.devices[deviceId]?.keys ?? []) : [])
+    const owed = (deviceId: string) => {
+        const previous = known?.delivery?.devices[deviceId]
+        return previous && !previous.sending ? previous.keys : []
+    }
     const devices = Object.fromEntries(ids.map((deviceId) => [deviceId, { attempts: 0, keys: [...fresh, ...owed(deviceId)] }]))
     const delivery: IAttentionDelivery = { key: fresh.at(-1)!, at: new Date(), devices }
     // O aviso por entregar entra na mesma gravação da reserva: se o processo cair aqui, a rotina ainda o entrega.
@@ -136,9 +139,9 @@ async function viewingState(deviceId: string, workbenchId: string, since: Date):
 /**
  * Entrega aos dispositivos que faltam. O resultado de cada um é gravado assim que sai, sem esperar os outros: um reinício no
  * meio só repete quem ainda não terminou, e o service worker reconhece a chave repetida. O Safari não aceita um push sem
- * aviso na tela, então lá não se repete: o que foi liberado e ficou sem resultado é encerrado.
+ * aviso na tela, então lá não se repete: o que ficou marcado como em envio e sem resultado é encerrado.
  */
-async function deliver(id: string, reading: Reading, delivery: IAttentionDelivery): Promise<void> {
+async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> {
     const mine = { _id: id, "delivery.key": delivery.key }
     const failed = (deviceId: string, step: string, error: unknown) => logger.warn({ reason: error instanceof Error ? error.name : "desconhecido", deviceId, workbenchId: id }, `[agentic-attention] Falha ao ${step} o aviso`)
     const finished = await Promise.all(
@@ -149,40 +152,34 @@ async function deliver(id: string, reading: Reading, delivery: IAttentionDeliver
                 return true
             }
             try {
-                if (wasReleased(reading, deviceId, delivery.key)) return await finish()
+                if (device.sending) return await finish()
                 const viewing = await viewingState(deviceId, id, delivery.at)
                 if (viewing === "hold") {
                     scheduleAttention(id)
                     return false
                 }
                 if (viewing === "seen") return await finish()
-                const attempt: { reading: Reading | null; released: boolean } = { reading: null, released: false }
-                const writes = watchWrites()
-                const compose = async () => {
-                    writes.restart()
-                    attempt.reading = await readAttention(id)
-                    return attempt.reading && composePayload(attempt.reading, device.keys)
+                let free = () => {}
+                const compose = async (exclusive: boolean) => {
+                    if (!exclusive) {
+                        const reading = await readAttention(id)
+                        return reading && composePayload(reading, device.keys)
+                    }
+                    const held = await holdAttention(id)
+                    free = held.free
+                    return held.reading && composePayload(held.reading, device.keys)
                 }
-                const releaseRead = async () => {
-                    const read = attempt.reading!
-                    // Antes da gravação: se ela falhar sem resposta, a marca pode ter ficado.
-                    attempt.released = true
-                    if (!(await release(read, deviceId, delivery.key))) return false
-                    if (!writes.touched(sourceIds(read))) return true
-                    // Outra gravação chegou ao banco (ou está a caminho) enquanto a resposta desta voltava: lê de novo.
-                    await undoRelease(read, deviceId)
-                    return false
-                }
-                const outcome = await sendToDevice(deviceId, compose, releaseRead)
+                const mark = async () => (await WorkbenchAttention.updateOne({ ...mine, [path]: { $exists: true } }, { $set: { [`${path}.sending`]: true } })).matchedCount === 1
+                const outcome = await sendToDevice(deviceId, compose, { before: mark, after: () => free() })
                     .catch((error: unknown) => {
                         failed(deviceId, "preparar", error)
                         return "retry" as const
                     })
-                    .finally(writes.close)
+                    .finally(() => free())
                 const attempts = device.attempts + 1
                 if (outcome !== "retry" || attempts >= MAX_ATTEMPTS) return await finish()
-                if (attempt.reading && attempt.released) await undoRelease(attempt.reading, deviceId)
-                await WorkbenchAttention.updateOne(mine, { $set: { [`${path}.attempts`]: attempts } })
+                // Nada foi entregue: a marca sai, mesmo que a gravação dela tenha falhado sem resposta.
+                await WorkbenchAttention.updateOne(mine, { $set: { [`${path}.attempts`]: attempts }, $unset: { [`${path}.sending`]: "" } })
                 return false
             } catch (error) {
                 failed(deviceId, "registrar", error)
@@ -207,13 +204,13 @@ async function observe(id: string): Promise<void> {
         if (pending) await WorkbenchAttention.updateOne({ _id: id }, { $set: { delivery: null } })
         return
     }
-    const reserved = await reserve(id, reading, attention, known)
+    const reserved = await reserve(id, attention, known)
     // Mesa excluída enquanto a reserva era gravada: o registro não pode sobrar.
     if (reserved && !(await AgenticWorkbench.exists({ _id: id }))) return forgetWorkbenchAttention([id])
-    if (reserved) return deliver(id, reading, reserved)
+    if (reserved) return deliver(id, reserved)
     if (!pending) return
     // Entrega que ficou para depois: cada dispositivo só recebe se a mesa ainda esperar o que ele não viu.
-    await deliver(id, reading, pending)
+    await deliver(id, pending)
 }
 
 export const observeWorkbench = (id: string): Promise<void> => serialized(id, () => observe(id))

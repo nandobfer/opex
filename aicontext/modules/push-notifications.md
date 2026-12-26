@@ -20,7 +20,7 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
 
 ## Observação
 
-- Lê o estado **salvo** e nunca muda a etapa, o turno nem as pendências da mesa (só anota `pushReleases`, abaixo). `publishAgentic` agenda (`scheduleAttention`) sem segurar o fluxo; a leitura
+- Lê o estado **salvo** e nunca altera a mesa. `publishAgentic` agenda (`scheduleAttention`) sem segurar o fluxo; a leitura
   acontece após 5 s sem mudanças (no máximo 20 s), o que descarta estados de passagem.
 - A rotina `agentic-queue-pump` (1 min) confere as mesas não concluídas: cobre reinício, gravações sem evento e entregas pendentes.
 - Só o Opex em produção observa: a prévia usa o mesmo banco e fica desligada (`attentionEnabled`).
@@ -35,20 +35,20 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   assim que o envio dele termina, sem esperar os outros. Uma queda entre o aceite e essa gravação reenvia as **mesmas chaves**, e
   o service worker não mostra de novo.
 - **No Safari não há reenvio** quando o resultado é incerto: todo push precisa aparecer, então repetir recriaria um aviso que o
-  dono já dispensou. Com a conexão já aberta (DNS e TLS prontos), a mesa é lida, o aviso é montado e o envio é **liberado**: uma
-  gravação em `pushReleases.<dispositivo>` que só acontece se o documento não mudou desde a leitura (`updatedAt`, que ela não
-  altera). Validar e liberar são a mesma operação, então o banco não é consultado entre a liberação e o envio.
-  - Em "Refinando" e "Especificação pronta" a espera vem de dois documentos (`agentic_workbenches` e `task_refinements`): a
-    marca vai nos dois, por último naquele em que a resposta do dono é gravada, e só vale nos dois.
-  - Se algo mudou, a mesa é lida de novo (até 3 vezes; depois fica para a próxima tentativa). Se outra gravação da
-    mesa ou do refinamento terminou, ou ainda está em curso, enquanto a resposta do banco voltava, a liberação é desfeita.
-  - Quem responde isso é `src/lib/db/write-watch.ts`, pelos ganchos do Mongoose nos dois modelos: vale a gravação em si, sem
-    esperar o timer nem o Pusher, e sem consultar o banco. Só enxerga este processo e só guarda o que está em curso e o que um
-    envio aberto precisa. Escreva nesses modelos sempre pelo Mongoose; `timestamps: false` é só para anotação que não muda a espera.
-  - Queda antes da liberação tenta de novo. Liberada e sem resultado gravado, ou com a conexão caindo sem resposta depois do envio
-    (`unknown`), a entrega é encerrada. O que resta sem garantia é a queda enquanto a resposta dessa última gravação volta: não há
+  dono já dispensou. Com a conexão já aberta (DNS e TLS prontos), a mesa é **travada** e lida, o aviso é montado, a entrega é
+  marcada como `sending`, o aviso sai e a trava é solta, sem esperar a resposta do serviço.
+  - A trava (`holdAttention`) é uma transação do MongoDB que grava um campo qualquer no documento e é **sempre desfeita**: nada
+    muda na mesa. Enquanto ela dura, a gravação de qualquer processo do mesmo banco (a prévia inclusive) espera. Assim, a resposta
+    do dono ou entra antes da leitura, e o aviso não sai, ou só entra depois que ele saiu. O banco não é consultado entre a marca e o envio.
+  - Em "Refinando" e "Especificação pronta" a espera vem de dois documentos (`agentic_workbenches` e `task_refinements`): os dois
+    são travados.
+  - Se outra gravação chega antes, ou outro dispositivo está com a trava, a transação recomeça (10 vezes, a cada 50 ms); depois
+    disso, fica para a próxima tentativa. Se o Opex cair com a trava, o MongoDB a desfaz sozinho em até 1 minuto (`transactionLifetimeLimitSeconds`).
+  - Transações exigem MongoDB em **replica set** (um nó basta). Sem ele, o aviso não sai no Safari; os outros navegadores não dependem disso.
+  - Queda antes da marca tenta de novo. Marcada e sem resultado gravado, ou com a conexão caindo sem resposta depois do envio
+    (`unknown`), a entrega é encerrada. O que resta sem garantia é a queda enquanto a resposta da gravação da marca volta: não há
     como saber se o aviso saiu, e ele não se repete; o pedido seguinte avisa normalmente.
-  - Falha certa (a conexão caiu antes do envio, 408, 429, 5xx) desfaz a liberação e continua tentando.
+  - Falha certa (a conexão caiu antes do envio, 408, 429, 5xx) tira a marca e continua tentando.
 - A chave é registrada mesmo sem dispositivo ativo: ativar depois não dispara avisos antigos. Excluir a mesa apaga o documento.
 
 ## Envio
@@ -105,7 +105,7 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
 
 ## Testes
 
-`__tests__/features/agentic/attention.test.ts` e `attention-server.test.ts`, `__tests__/features/push/` (`safari-restart.test.ts` cobre as quedas do processo no envio e `connection.test.ts` a conexão, com TLS local de `__tests__/helpers/push-service.ts`) e
+`__tests__/features/agentic/attention.test.ts` e `attention-server.test.ts`, `__tests__/features/push/` (`safari-restart.test.ts` cobre as quedas do processo no envio e a resposta gravada por outro processo, e `connection.test.ts` a conexão, com TLS local de `__tests__/helpers/push-service.ts`) e
 `__tests__/features/pwa/service-worker-push.test.ts`.
 
 ## Verificação pendente em aparelho
