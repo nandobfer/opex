@@ -47,16 +47,16 @@ let service: Awaited<ReturnType<typeof startPushService>>
 const STARTED = new Date(Date.now() - 60 * 60_000)
 const never = new Promise<never>(() => undefined)
 
-/** Vence o prazo da trava em curso. */
-let expireLock: (() => void) | null = null
-/** O prazo da trava só vence quando o teste manda: numa máquina lenta, o relógio real desistiria de um envio que o caso espera. */
-function controlLockLimit(): void {
+/** Vence o prazo da gravação da marca em curso. */
+let expireMark: (() => void) | null = null
+/** Os prazos só vencem quando o teste manda: numa máquina lenta, o relógio real desistiria de um envio que o caso espera. */
+function controlLimits(): void {
     const schedule = globalThis.setTimeout
-    expireLock = null
+    expireMark = null
     vi.spyOn(performance, "now").mockReturnValue(0)
     vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...args: []) => {
         if (ms !== 2_000) return schedule(run, ms, ...args)
-        expireLock = run
+        expireMark = run
         return schedule(() => undefined, 0)
     }) as typeof setTimeout)
 }
@@ -77,14 +77,13 @@ async function crashAt(id: string, reached: () => boolean): Promise<void> {
     void observeWorkbench(id)
     await vi.waitFor(() => expect(reached()).toBe(true), { timeout: 4_000 })
     vi.restoreAllMocks()
-    controlLockLimit()
+    controlLimits()
     forgetProcess()
-    for (const model of [workbenches, refinements]) model.expireLocks()
 }
 
 const delivery = (id: string) => mocks.attention.docs.find((doc) => doc._id === id)?.delivery
 const isMark = (update: Record<string, unknown>) => Object.keys((update.$set as object | undefined) ?? {}).some((path) => path.endsWith(".sending"))
-/** De onde vem a espera de cada etapa: o documento travado por último. */
+/** De onde vem a espera de cada etapa: o documento lido por último. */
 const lastSource = (stage: string) => (stage === "plan_review" ? workbenches : refinements)
 
 /** Intercepta a gravação da marca; as outras seguem. */
@@ -93,13 +92,23 @@ function onMark(handle: (write: () => ReturnType<MemoryModel["updateOne"]>) => R
     vi.spyOn(mocks.attention, "updateOne").mockImplementation((filter, update, options) => (isMark(update) ? handle(() => updateOne(filter, update, options)) : updateOne(filter, update, options)))
 }
 
+/** O banco deixa de responder às leituras. */
+function hangReads(models: MemoryModel[], onRead?: () => void) {
+    return models.map((model) =>
+        vi.spyOn(model, "findOne").mockImplementation(() => {
+            onRead?.()
+            return { lean: () => never } as never
+        }),
+    )
+}
+
 beforeEach(async () => {
     forgetProcess()
     vi.stubEnv("NODE_ENV", "production")
     vi.stubEnv("INTEGRATIONS_ENCRYPTION_KEY", randomBytes(32).toString("base64"))
     for (const model of [workbenches, refinements, mocks.attention, mocks.devices, mocks.vapid]) model.docs.length = 0
     service = await startPushService()
-    controlLockLimit()
+    controlLimits()
     mocks.check.mockReset().mockImplementation(async (url: string) => ({ url: new URL(url) }))
     mocks.lookup.mockReset().mockImplementation(localLookup)
     vi.mocked(assertUrlIsSafeToFetch).mockImplementation(mocks.check)
@@ -132,9 +141,9 @@ describe("reinício durante a entrega ao Safari", () => {
     it.each(["plan_review", "spec_ready", "refining"])("em %s, na leitura que antecede o envio, nada saiu: o processo novo avisa", async (stage) => {
         const id = await workbench(stage)
         let reading = false
-        vi.spyOn(lastSource(stage), "lockOne").mockImplementation(() => {
-            reading = true
-            return never
+        mocks.lookup.mockImplementationOnce((...args: Parameters<typeof localLookup>) => {
+            hangReads([lastSource(stage)], () => (reading = true))
+            localLookup(...args)
         })
         await crashAt(id, () => reading)
         expect(service.requests).toHaveLength(0)
@@ -166,10 +175,7 @@ describe("reinício durante a entrega ao Safari", () => {
             const result = await write()
             marked = true
             // O banco para de responder a partir da marca.
-            for (const model of [workbenches, refinements]) {
-                vi.spyOn(model, "findOne").mockImplementation(() => ({ lean: () => never }) as never)
-                vi.spyOn(model, "lockOne").mockImplementation(() => never)
-            }
+            hangReads([workbenches, refinements])
             vi.spyOn(mocks.attention, "updateOne").mockImplementation(() => never)
             return result
         })
@@ -212,57 +218,53 @@ describe("espera resolvida por outro processo (a prévia usa o mesmo banco)", ()
         ["spec_ready", [], () => TaskRefinement.collection.updateOne({ taskId: "t1" }, { $set: { closedAt: new Date() } })],
     ]
     const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+    /** Aguarda uma releitura inteira da mesa: a segunda a partir daqui só começa depois que a primeira terminou. */
+    const reread = async () => {
+        const reads = vi.spyOn(workbenches, "findOne")
+        await vi.waitFor(() => expect(reads.mock.calls.length).toBeGreaterThanOrEqual(2), { timeout: 4_000 })
+        reads.mockRestore()
+    }
 
-    it.each(CASES)("em %s, antes da leitura travada: o aviso não sai e a mesa fica solta", async (stage, forms, answer) => {
+    it.each(CASES)("em %s, antes da leitura que monta o aviso: ele não sai", async (stage, forms, answer) => {
         const id = await workbench(stage, forms)
         mocks.lookup.mockImplementationOnce((...args: Parameters<typeof localLookup>) => void answer().then(() => localLookup(...args)))
         await observeWorkbench(id)
         expect(service.requests).toHaveLength(0)
         expect(delivery(id)).toBeNull()
-        // Desistiu sem enviar: a mesa não pode continuar travada.
-        let free = false
-        void answer().then(() => (free = true))
-        await vi.waitFor(() => expect(free).toBe(true))
     })
 
-    it.each(CASES)("em %s, durante a leitura travada: começa de novo e o aviso não sai", async (stage, forms, answer) => {
+    it.each(CASES.flatMap(([stage, forms, answer]) => (["antes", "depois"] as const).map((moment) => [stage, moment, forms, answer] as const)))("em %s, %s de a marca ser gravada e com a confirmação pendente: o aviso não sai", async (stage, moment, forms, answer) => {
         const id = await workbench(stage, forms)
-        const model = stage === "implementing" ? workbenches : refinements
-        vi.spyOn(model, "lockOne").mockImplementationOnce(async () => {
-            // A outra gravação ganhou a corrida: o banco recusa a trava. A mesa já travada só é solta depois da recusa.
-            void answer()
-            throw Object.assign(new Error("WriteConflict"), { hasErrorLabel: (label: string) => label === "TransientTransactionError" })
+        onMark(async (write) => {
+            if (moment === "antes") await answer()
+            const result = await write()
+            if (moment === "depois") await answer()
+            await reread()
+            return result
         })
         await observeWorkbench(id)
         expect(service.requests).toHaveLength(0)
         expect(delivery(id)).toBeNull()
     })
 
-    it.each(CASES.flatMap(([stage, forms, answer]) => (["antes", "depois"] as const).map((moment) => [stage, moment, forms, answer] as const)))("em %s, %s de a marca ser gravada: a resposta só entra no banco depois que o aviso saiu", async (stage, moment, forms, answer) => {
-        const id = await workbench(stage, forms)
-        // O serviço nunca responde: a trava não pode durar até lá.
-        service.state.reply = "silence"
-        let answered = false
-        let held = false
+    it("uma de duas perguntas respondida enquanto a marca é gravada: o aviso montado não sai, e o seguinte traz só a que falta", async () => {
+        const id = await workbench("implementing", [{ id: "f1" }, { id: "f2" }])
         onMark(async (write) => {
-            const start = async () => {
-                void answer().then(() => (answered = true))
-                await settle()
-                held = !answered
-            }
-            if (moment === "antes") await start()
+            await AgenticWorkbench.collection.updateOne({ taskId: "t1" }, { $set: { pendingForms: [{ id: "f2" }] } })
             const result = await write()
-            if (moment === "depois") await start()
+            await reread()
             return result
         })
-        void observeWorkbench(id)
-        await vi.waitFor(() => expect(service.requests).toHaveLength(1), { timeout: 4_000 })
-        expect(held).toBe(true)
-        await vi.waitFor(() => expect(answered).toBe(true))
-        forgetProcess()
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(0)
+        expect(Object.values(delivery(id).devices)).toEqual([{ attempts: 1, keys: ["form:f1", "form:f2"] }])
+
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(1)
+        expect(delivery(id)).toBeNull()
     })
 
-    it("a trava não muda a mesa, e dois dispositivos com ela recebem na mesma passada", async () => {
+    it("dois dispositivos recebem na mesma passada, e o envio não muda a mesa", async () => {
         const ecdh = createECDH("prime256v1")
         ecdh.generateKeys()
         await registerPushDevice({ subscription: { endpoint: `https://web.push.apple.com:${service.port}/outro`, keys: { p256dh: ecdh.getPublicKey("base64url"), auth: randomBytes(16).toString("base64url") } } }, "https://opex.test", "dono")
@@ -274,23 +276,10 @@ describe("espera resolvida por outro processo (a prévia usa o mesmo banco)", ()
         expect([workbenches.docs, refinements.docs]).toEqual(before)
     })
 
-    it("mesa que outro processo não solta: nada sai agora, e a próxima tentativa avisa", async () => {
-        const id = await workbench("plan_review")
-        const other = await workbenches.startSession()
-        other.startTransaction()
-        await workbenches.lockOne({ taskId: "t1" }, other)
-        await observeWorkbench(id)
-        expect(service.requests).toHaveLength(0)
-        expect(delivery(id)).toMatchObject({ devices: expect.any(Object) })
-
-        await other.endSession()
-        await observeWorkbench(id)
-        expect(service.requests).toHaveLength(1)
-        expect(delivery(id)).toBeNull()
-    })
-
-    it.each(CASES)("em %s, com a gravação da marca sem resposta: a resposta do dono é gravada, e a confirmação atrasada não gera aviso", async (stage, forms, answer) => {
+    it.each(CASES)("em %s, com o banco sem responder ao aviso: a resposta do dono é gravada na hora, sem nada a cancelar, e a confirmação atrasada não gera aviso", async (stage, forms, answer) => {
         const id = await workbench(stage, forms)
+        const sessions = [AgenticWorkbench, TaskRefinement].map((model) => vi.spyOn(model, "startSession"))
+        const writes = [workbenches, refinements].map((model) => vi.spyOn(model, "updateOne"))
         let confirm = () => {}
         const confirmed = new Promise<void>((resolve) => (confirm = resolve))
         let marking = false
@@ -302,34 +291,16 @@ describe("espera resolvida por outro processo (a prévia usa o mesmo banco)", ()
         })
         const observing = observeWorkbench(id)
         await vi.waitFor(() => expect(marking).toBe(true), { timeout: 4_000 })
-        let answered = false
-        void answer().then(() => (answered = true))
-        await settle()
-        expect(answered).toBe(false)
-        // Vence o prazo da trava, com a confirmação ainda pendente.
-        expireLock!()
-        await vi.waitFor(() => expect(answered).toBe(true), { timeout: 4_000 })
+        // O envio não gravou na mesa nem abriu transação: não há trava que dependa de um comando dele para ser solta.
+        for (const spy of [...sessions, ...writes]) expect(spy).not.toHaveBeenCalled()
+        await answer()
 
-        confirm()
+        expireMark!()
         await observing
+        confirm()
         await settle()
         await observeWorkbench(id)
         expect(service.requests).toHaveLength(0)
-        expect(delivery(id)).toBeNull()
-    })
-
-    it("com a leitura do refinamento sem resposta, a mesa já travada é solta, e a próxima tentativa avisa", async () => {
-        const id = await workbench("spec_ready")
-        vi.spyOn(refinements, "lockOne").mockImplementationOnce(() => {
-            void settle().then(() => expireLock!())
-            return never
-        })
-        await observeWorkbench(id)
-        expect(service.requests).toHaveLength(0)
-        await workbenches.updateOne({ _id: id }, { $set: { taskTitle: "Outra" } })
-
-        await observeWorkbench(id)
-        expect(service.requests).toHaveLength(1)
         expect(delivery(id)).toBeNull()
     })
 
@@ -338,12 +309,12 @@ describe("espera resolvida por outro processo (a prévia usa o mesmo banco)", ()
         let late: () => ReturnType<MemoryModel["updateOne"]> = () => never
         onMark((write) => {
             late = write
-            void settle().then(() => expireLock!())
+            void settle().then(() => expireMark!())
             return never
         })
         await observeWorkbench(id)
         vi.restoreAllMocks()
-        controlLockLimit()
+        controlLimits()
         vi.mocked(assertUrlIsSafeToFetch).mockImplementation(mocks.check)
         vi.mocked(createGuardedLookup).mockImplementation(() => mocks.lookup as never)
         expect(await late()).toMatchObject({ matchedCount: 0 })
@@ -354,15 +325,23 @@ describe("espera resolvida por outro processo (a prévia usa o mesmo banco)", ()
         expect(delivery(id)).toBeNull()
     })
 
-    it("confirmação que chega com o prazo vencido, antes de o temporizador rodar: o aviso não sai", async () => {
+    it("releitura sem resposta enquanto a marca demora: a leitura velha não autoriza o aviso, e a próxima tentativa avisa", async () => {
         const id = await workbench("plan_review")
         onMark(async (write) => {
+            const [reads] = hangReads([workbenches])
             const result = await write()
-            vi.mocked(performance.now).mockReturnValue(2_000)
+            await settle()
+            vi.mocked(performance.now).mockReturnValue(1_001)
+            reads!.mockRestore()
             return result
         })
         await observeWorkbench(id)
         expect(service.requests).toHaveLength(0)
         expect(delivery(id)).toMatchObject({ devices: expect.any(Object) })
+
+        vi.mocked(mocks.attention.updateOne).mockRestore()
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(1)
+        expect(delivery(id)).toBeNull()
     })
 })

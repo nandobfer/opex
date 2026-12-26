@@ -7,24 +7,6 @@
 
 export type Doc = Record<string, unknown>
 
-/** Transação de um cliente do banco: segura os documentos que gravou até ser desfeita. */
-class MemorySession {
-    private held: (() => void)[] = []
-    private open = false
-    startTransaction() {
-        this.open = true
-    }
-    inTransaction = () => this.open
-    hold(release: () => void) {
-        this.held.push(release)
-    }
-    async abortTransaction() {
-        this.open = false
-        for (const release of this.held.splice(0)) release()
-    }
-    endSession = () => this.abortTransaction()
-}
-
 let seq = 0
 export const fakeId = () => (++seq).toString(16).padStart(24, "0")
 
@@ -208,7 +190,6 @@ function query<T>(result: () => T) {
 
 export function memoryModel() {
     const docs: Doc[] = []
-    const locks = new Map<Doc, { freed: Promise<void>; free: () => void }>()
     const first = (filter: Doc, sort?: Record<string, 1 | -1>) => {
         const found = docs.filter((doc) => matches(doc, filter))
         if (sort) {
@@ -224,12 +205,7 @@ export function memoryModel() {
         return found[0] ?? null
     }
     const updateOne = async (filter: Doc, update: Doc, options?: { upsert?: boolean }) => {
-        let found = docs.find((doc) => matches(doc, filter))
-        // Documento travado por uma transação: a gravação de fora espera, como no Mongo.
-        while (found && locks.has(found)) {
-            await locks.get(found)!.freed
-            found = docs.find((doc) => matches(doc, filter))
-        }
+        const found = docs.find((doc) => matches(doc, filter))
         if (found) {
             applyUpdate(found, update, false)
             return { matchedCount: 1, upsertedCount: 0, modifiedCount: 1 }
@@ -241,24 +217,6 @@ export function memoryModel() {
             return { matchedCount: 0, upsertedCount: 1, modifiedCount: 0 }
         }
         return { matchedCount: 0, upsertedCount: 0, modifiedCount: 0 }
-    }
-    /** Gravação dentro de uma transação que será desfeita: trava o documento e devolve o que havia nele. */
-    const lockOne = async (filter: Doc, session: MemorySession) => {
-        const found = docs.find((doc) => matches(doc, filter))
-        if (!found) return null
-        if (locks.has(found)) throw Object.assign(new Error("WriteConflict"), { hasErrorLabel: (label: string) => label === "TransientTransactionError" })
-        let resolve = () => {}
-        const freed = new Promise<void>((done) => (resolve = done))
-        const lock = {
-            freed,
-            free: () => {
-                if (locks.get(found) === lock) locks.delete(found)
-                resolve()
-            },
-        }
-        locks.set(found, lock)
-        session.hold(lock.free)
-        return { ...found }
     }
     return {
         docs,
@@ -317,18 +275,13 @@ export function memoryModel() {
             for (const doc of found) applyUpdate(doc, update, false)
             return { matchedCount: found.length, modifiedCount: found.length }
         },
-        findOneAndUpdate: (filter: Doc, update: Doc, options?: { session?: unknown }) =>
-            query((): Doc | null => {
-                if (options?.session) return lockOne(filter, options.session as MemorySession) as unknown as Doc | null
+        findOneAndUpdate: (filter: Doc, update: Doc) =>
+            query(() => {
                 const found = docs.find((doc) => matches(doc, filter))
                 if (!found) return null
                 applyUpdate(found, update, false)
                 return { ...found }
             }),
-        startSession: async () => new MemorySession(),
-        lockOne,
-        /** O banco desfaz sozinho a transação de um cliente que caiu. */
-        expireLocks: () => [...locks.values()].forEach((lock) => lock.free()),
         deleteOne: async (filter: Doc) => {
             const index = docs.findIndex((doc) => matches(doc, filter))
             if (index !== -1) docs.splice(index, 1)
@@ -345,18 +298,11 @@ export function memoryModel() {
 
 export type MemoryModel = ReturnType<typeof memoryModel>
 
-/** Modelo real do Mongoose (schema, conversões e ganchos) gravando numa coleção em memória. */
+/** Modelo real do Mongoose (schema, conversões e ganchos) lendo e gravando numa coleção em memória. */
 export function backWithMemory(model: { collection: unknown }, memory: MemoryModel): void {
-    Object.assign(model, { startSession: memory.startSession })
     Object.assign(model.collection as object, {
         // Projeção só do `_id`: é o `exists`.
         findOne: (filter: Doc, options?: { projection?: Doc }) => (Object.keys(options?.projection ?? {}).join() === "_id" ? memory.exists(filter) : memory.findOne(filter).lean()),
         updateOne: (filter: Doc, update: Doc) => memory.updateOne(filter, update),
-        deleteOne: (filter: Doc) => memory.deleteOne(filter),
-        // Só o que muda o documento o trava, e só dentro de uma transação.
-        findOneAndUpdate: (filter: Doc, update: { $set?: Doc }, options?: { session?: MemorySession }) => {
-            if (!options?.session?.inTransaction() || !Object.keys(update.$set ?? {}).length) throw new Error("findOneAndUpdate fora do que a coleção em memória cobre")
-            return memory.lockOne(filter, options.session)
-        },
     })
 }

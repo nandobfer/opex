@@ -120,7 +120,7 @@ describe("envio", () => {
     it("não conectou: nada foi entregue, tenta de novo até no Safari, sem registrar o envio", async () => {
         mocks.open.mockRejectedValue(new Error("conexão"))
         const mark = vi.fn()
-        expect(await sendToDevice((await register(subscription(APPLE))).id, compose, { before: mark, after: vi.fn() })).toBe("retry")
+        expect(await sendToDevice((await register(subscription(APPLE))).id, compose, mark)).toBe("retry")
         expect(mark).not.toHaveBeenCalled()
     })
 
@@ -134,17 +134,15 @@ describe("envio", () => {
         expect(await sendToDevice((await register()).id, compose)).toBe("retry")
     })
 
-    it("no Safari, lê travando, marca, envia e solta sem esperar a resposta; nos outros, só lê e envia", async () => {
+    it("no Safari, marca entre a leitura e o envio; nos outros, só lê e envia", async () => {
         const steps: string[] = []
-        const composeStep = async (exclusive: boolean) => {
-            steps.push(exclusive ? "ler travando" : "ler")
+        const composeStep = async () => {
+            steps.push("ler")
             return payload
         }
-        const guard = {
-            before: async () => {
-                steps.push("marcar")
-            },
-            after: () => void steps.push("soltar"),
+        const mark = async () => {
+            steps.push("marcar")
+            return true
         }
         mocks.open.mockImplementation(async () => {
             steps.push("conectar")
@@ -152,20 +150,23 @@ describe("envio", () => {
         })
         mocks.post.mockImplementation(async () => {
             steps.push("enviar")
-            await new Promise((resolve) => setTimeout(resolve, 5))
-            steps.push("resposta")
             return 201
         })
-        await sendToDevice((await register(subscription(APPLE))).id, composeStep, guard)
-        await sendToDevice((await register()).id, composeStep, guard)
-        expect(steps).toEqual(["conectar", "ler travando", "marcar", "enviar", "soltar", "resposta", "conectar", "ler", "enviar", "resposta"])
+        await sendToDevice((await register(subscription(APPLE))).id, composeStep, mark)
+        await sendToDevice((await register()).id, composeStep, mark)
+        expect(steps).toEqual(["conectar", "ler", "marcar", "enviar", "conectar", "ler", "enviar"])
     })
 
     it("sem a marca gravada, o aviso não sai", async () => {
         const failed = new Error("a entrega mudou")
-        await expect(sendToDevice((await register(subscription(APPLE))).id, compose, { before: () => Promise.reject(failed), after: vi.fn() })).rejects.toBe(failed)
+        await expect(sendToDevice((await register(subscription(APPLE))).id, compose, () => Promise.reject(failed))).rejects.toBe(failed)
         expect(mocks.post).not.toHaveBeenCalled()
         expect(mocks.close).toHaveBeenCalled()
+    })
+
+    it("a marca que descobre que o aviso deixou de valer encerra sem enviar", async () => {
+        expect(await sendToDevice((await register(subscription(APPLE))).id, compose, async () => false)).toBe("stale")
+        expect(mocks.post).not.toHaveBeenCalled()
     })
 
     it("falha de rede vira nova tentativa, sem o endereço no log", async () => {

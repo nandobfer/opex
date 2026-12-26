@@ -1,4 +1,4 @@
-import { isValidObjectId, Types, type ClientSession } from "mongoose"
+import { isValidObjectId } from "mongoose"
 import { dbConnect } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { WorkbenchAttention, type IAttentionDelivery, type IWorkbenchAttention } from "@/lib/db/models/Push"
@@ -20,11 +20,11 @@ import { runObserver, waitRestartSweep } from "./restart-state"
 
 const MAX_ATTEMPTS = 5
 const KEEP_KEYS = 200
-/** Tentativas de travar a mesa quando outra gravação está em curso. */
-const LOCK_ROUNDS = 10
-const LOCK_WAIT_MS = 50
-/** Tempo máximo com a mesa travada. O normal são poucos milissegundos; passou disso, o aviso fica para a próxima tentativa. */
-const LOCK_LIMIT_MS = 2_000
+/** Espera máxima pela gravação da marca de envio. Passou disso, o aviso fica para a próxima tentativa. */
+const MARK_LIMIT_MS = 2_000
+/** Intervalo entre as releituras da mesa enquanto a marca é gravada, e a idade máxima da última para o aviso sair. */
+const REREAD_MS = 20
+const READING_MAX_AGE_MS = 1_000
 
 const WORKBENCH_FIELDS = { taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, sentinel: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, deletionRequestedAt: 1 } as const
 const REFINEMENT_FIELDS = { runState: 1, pendingPermissions: 1, pendingForms: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, resolved: 1, closedAt: 1 } as const
@@ -37,18 +37,11 @@ interface Reading {
     requests: AttentionRequest[] | null
 }
 
-/** Gravação que só serve para travar o documento: o valor precisa mudar, e o campo não existe no schema. */
-const lockUpdate = () => ({ $set: { pushLock: new Types.ObjectId() } })
-const lockOptions = (session: ClientSession) => ({ session, strict: false, timestamps: false }) as const
-
-/** Com `session`, lê travando os documentos na transação dela (ver `holdAttention`). */
-async function readAttention(id: string, session?: ClientSession): Promise<Reading | null> {
-    const doc = (await (session ? AgenticWorkbench.findOneAndUpdate({ _id: id }, lockUpdate(), lockOptions(session)).select(WORKBENCH_FIELDS).lean() : AgenticWorkbench.findById(id).select(WORKBENCH_FIELDS).lean())) as IAgenticWorkbench | null
+async function readAttention(id: string): Promise<Reading | null> {
+    const doc = (await AgenticWorkbench.findById(id).select(WORKBENCH_FIELDS).lean()) as IAgenticWorkbench | null
     if (!doc) return null
     const stage = asStage(doc.stage)
-    const readRefinement = async (): Promise<Refinement | null> =>
-        session ? TaskRefinement.findOneAndUpdate({ taskId: doc.taskId }, lockUpdate(), lockOptions(session)).select(REFINEMENT_FIELDS).lean() : TaskRefinement.findOne({ taskId: doc.taskId }).select(REFINEMENT_FIELDS).lean()
-    const refinement = stage === "refining" || stage === "spec_ready" ? await readRefinement() : null
+    const refinement: Refinement | null = stage === "refining" || stage === "spec_ready" ? await TaskRefinement.findOne({ taskId: doc.taskId }).select(REFINEMENT_FIELDS).lean() : null
     const requests = workbenchAttention(
         { ...doc, stage, runState: asRunState(doc.runState), live: isWorkbenchActive(id) },
         refinement ? { ...refinement, runState: asRunState(refinement.runState), live: isWorkbenchActive(String(refinement._id)) } : null,
@@ -57,57 +50,44 @@ async function readAttention(id: string, session?: ClientSession): Promise<Readi
     return { doc, requests }
 }
 
-interface Hold {
+/** Leitura com o instante em que foi pedida: ela vale, no mínimo, a partir dele. */
+interface Snapshot {
     reading: Reading | null
-    /** Aguarda algo com a mesa travada. Falha assim que o prazo da trava acaba, para quem espera desistir e soltá-la. */
-    within: <T>(work: Promise<T>) => Promise<T>
-    free: () => void
+    at: number
+}
+
+async function snapshotAttention(id: string): Promise<Snapshot> {
+    const at = performance.now()
+    return { reading: await readAttention(id), at }
 }
 
 /**
- * Trava a mesa (e o refinamento, quando a espera vem dele) e a lê já travada. A trava é uma transação que grava nos documentos e é
- * sempre desfeita: nada muda neles, e a gravação de **qualquer** processo do mesmo banco (a prévia inclusive) espera o `free`.
- * Ela dura no máximo `LOCK_LIMIT_MS`, responda o banco ou não: a resposta do dono não pode esperar o aviso.
+ * Aguarda `work` relendo a mesa em paralelo e devolve a leitura mais nova que terminou antes dele (`from`, se nenhuma). A mesa só é
+ * lida, nunca travada: a resposta do dono, gravada por qualquer processo, não espera o aviso. Terminado `work`, nada mais é
+ * aguardado, nem a releitura em curso.
  */
-async function holdAttention(id: string): Promise<Hold> {
-    const session = await AgenticWorkbench.startSession()
-    const limit = performance.now() + LOCK_LIMIT_MS
-    const overdue = () => new Error("Prazo da trava da mesa esgotado")
-    let expire = () => {}
-    const expired = new Promise<never>((_, reject) => (expire = () => reject(overdue())))
-    expired.catch(() => undefined)
-    // Encerrar a sessão desfaz a transação aberta.
-    const free = () => {
-        clearTimeout(timer)
-        void session.endSession().catch(() => undefined)
-    }
-    const timer = setTimeout(() => expire(), LOCK_LIMIT_MS)
-    const within = async <T>(work: Promise<T>): Promise<T> => {
-        const result = await Promise.race([work, expired])
-        // O processo pode ter ficado parado: a confirmação chega antes de o temporizador rodar.
-        if (performance.now() >= limit) throw overdue()
-        return result
-    }
-    const read = async (): Promise<Reading | null> => {
-        for (let round = 1; ; round++) {
-            session.startTransaction()
-            try {
-                return await readAttention(id, session)
-            } catch (error) {
-                // Outra gravação chegou antes (ou outro dispositivo está com a trava): começa de novo, a partir do que ela deixou.
-                const conflict = (error as { hasErrorLabel?: (label: string) => boolean }).hasErrorLabel?.("TransientTransactionError")
-                if (!conflict || round === LOCK_ROUNDS || performance.now() >= limit) throw error
-                await session.abortTransaction().catch(() => undefined)
-                await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS))
-            }
+async function readWhile(id: string, from: Snapshot, work: Promise<unknown>): Promise<Reading | null> {
+    let last = from
+    let over = false
+    const follow = async () => {
+        while (!over) {
+            // Se falhar ou não responder, vale a anterior, até ficar velha demais.
+            const next = await snapshotAttention(id).catch(() => last)
+            if (!over) last = next
+            await new Promise((resolve) => setTimeout(resolve, REREAD_MS))
         }
     }
+    void follow()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const overdue = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("A gravação da marca demorou demais")), MARK_LIMIT_MS)))
     try {
-        return { reading: await within(read()), within, free }
-    } catch (error) {
-        free()
-        throw error
+        await Promise.race([work, overdue])
+    } finally {
+        over = true
+        clearTimeout(timer)
     }
+    if (performance.now() - last.at > READING_MAX_AGE_MS) throw new Error("Leitura da mesa velha demais para avisar")
+    return last.reading
 }
 
 /** Uma observação por mesa de cada vez: a do evento e a da rotina não enviam o mesmo aviso em paralelo. */
@@ -191,26 +171,24 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
                     return false
                 }
                 if (viewing === "seen") return await finish()
-                let hold: Hold | null = null
-                const compose = async (exclusive: boolean) => {
-                    if (!exclusive) {
-                        const reading = await readAttention(id)
-                        return reading && composePayload(reading, device.keys)
+                let read: Snapshot | null = null
+                const payloadOf = (reading: Reading | null) => reading && composePayload(reading, device.keys)
+                const compose = async () => payloadOf((read = await snapshotAttention(id)).reading)
+                /** Marca o envio e confere, sem esperar mais nada depois da marca, se o aviso montado ainda é o que a mesa pede. */
+                const mark = async (sending: PushPayload) => {
+                    const write = async () => {
+                        const { matchedCount } = await WorkbenchAttention.updateOne(current, { $set: { [`${path}.sending`]: true } })
+                        if (matchedCount !== 1) throw new Error("A entrega mudou antes do envio")
                     }
-                    hold = await holdAttention(id)
-                    return hold.reading && composePayload(hold.reading, device.keys)
+                    const latest = payloadOf(await readWhile(id, read!, write()))
+                    if (latest && (latest.body !== sending.body || String(latest.keys) !== String(sending.keys))) throw new Error("O pedido da mesa mudou antes do envio")
+                    return latest !== null
                 }
-                const mark = async () => {
-                    const write = async () => await WorkbenchAttention.updateOne(current, { $set: { [`${path}.sending`]: true } })
-                    const { matchedCount } = await hold!.within(write())
-                    if (matchedCount !== 1) throw new Error("A entrega mudou antes do envio")
-                }
-                const outcome = await sendToDevice(deviceId, compose, { before: mark, after: () => hold?.free() })
+                const outcome = await sendToDevice(deviceId, compose, mark)
                     .catch((error: unknown) => {
                         failed(deviceId, "preparar", error)
                         return "retry" as const
                     })
-                    .finally(() => hold?.free())
                 const attempts = device.attempts + 1
                 if (outcome !== "retry" || attempts >= MAX_ATTEMPTS) return await finish()
                 // Nada foi entregue: a marca sai, mesmo que a gravação dela tenha falhado sem resposta. Se ainda chegar, `current` a barra.

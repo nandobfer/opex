@@ -24,13 +24,11 @@ export interface PushTarget {
     origin: string | null
 }
 
-/** Onde o envio não pode ser refeito. */
-export interface PushGuard {
-    /** Registra que o aviso vai sair; se falhar, ele não sai. Depois dele nada é aguardado até o envio começar. */
-    before: () => Promise<void>
-    /** O aviso começou a sair. */
-    after: () => void
-}
+/**
+ * Onde o envio não pode ser refeito: registra que o aviso vai sair. Com `false` (deixou de valer) ou falha, ele não sai. Depois dele
+ * nada é aguardado até o envio começar.
+ */
+export type PushMark = (payload: PushPayload) => Promise<boolean>
 
 export function pushOutcomeOf(status: number): PushOutcome {
     if (status >= 200 && status < 300) return "sent"
@@ -42,7 +40,7 @@ export function pushOutcomeOf(status: number): PushOutcome {
  * Cifra, assina e entrega um aviso. Nunca lança por falha de rede. A conexão é aberta primeiro, e `compose` lê e monta o conteúdo
  * com ela pronta.
  */
-export async function sendPush(target: PushTarget, compose: () => Promise<PushPayload | null>, guard?: PushGuard): Promise<PushOutcome> {
+export async function sendPush(target: PushTarget, compose: () => Promise<PushPayload | null>, mark?: PushMark): Promise<PushOutcome> {
     const [{ generateRequestDetails }, keys] = await Promise.all([import("web-push"), vapidKeys()])
     // Só a classe do erro: a mensagem pode trazer o endereço de entrega.
     const networkFailure = (error: unknown) => log.warn({ deviceId: target.id, reason: error instanceof Error ? error.name : "desconhecido" }, "[push] Falha de rede no envio")
@@ -58,10 +56,8 @@ export async function sendPush(target: PushTarget, compose: () => Promise<PushPa
             topic: payload.tag,
             contentEncoding: "aes128gcm",
         })
-        await guard?.before()
-        const reply = connection.post(headers as Record<string, string | number>, body!).catch(networkFailure)
-        guard?.after()
-        const status = await reply
+        if (mark && !(await mark(payload))) return "stale"
+        const status = await connection.post(headers as Record<string, string | number>, body!).catch(networkFailure)
         if (status === undefined) return connection.posted ? "unknown" : "retry"
         const outcome = pushOutcomeOf(status)
         if (outcome !== "sent") log.warn({ deviceId: target.id, status, outcome }, "[push] Aviso não entregue")

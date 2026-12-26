@@ -49,20 +49,19 @@ async function crashAfterSending(id: string): Promise<void> {
     spy.mockRestore()
 }
 const change = (id: string, set: Record<string, unknown>) => mocks.workbenches.updateOne({ _id: id }, { $set: set })
-type Guard = { before: () => Promise<void>; after: () => void }
-type Compose = (exclusive: boolean) => Promise<{ keys: string[]; body: string } | null>
+type Payload = { keys: string[]; body: string }
+type Compose = () => Promise<Payload | null>
+type Mark = (payload: Payload) => Promise<boolean>
 /** Envio que monta o conteúdo, como o real, e guarda o que foi entregue. */
 const delivered: { device: string; keys: string[]; body: string }[] = []
-const deliverAll = async (device: string, compose: Compose, guard?: Guard) => {
-    const payload = await compose(guard !== undefined)
-    if (!payload) return "stale"
-    await guard?.before()
-    guard?.after()
+const deliverAll = async (device: string, compose: Compose, mark?: Mark) => {
+    const payload = await compose()
+    if (!payload || (mark && !(await mark(payload)))) return "stale"
     delivered.push({ device, keys: payload.keys, body: payload.body })
     return "sent"
 }
-/** Safari: lê com a mesa travada e registra que o envio não pode ser refeito, logo antes de ele sair. */
-const visibleOnly = (device: string, compose: Compose, guard: Guard) => deliverAll(device, compose, guard)
+/** Safari: registra que o envio não pode ser refeito, logo antes de ele sair. */
+const visibleOnly = (device: string, compose: Compose, mark: Mark) => deliverAll(device, compose, mark)
 const record = (id: string) => mocks.attention.docs.find((doc) => doc._id === id)
 
 beforeEach(() => {
@@ -208,9 +207,8 @@ describe("observeWorkbench", () => {
 
     it("onde todo push precisa aparecer, a falha que com certeza não entregou ainda tenta de novo", async () => {
         const id = await workbench()
-        mocks.send.mockImplementationOnce(async (_: string, compose: Compose, guard: Guard) => {
-            await compose(true)
-            await guard.before()
+        mocks.send.mockImplementationOnce(async (_: string, compose: Compose, mark: Mark) => {
+            await mark((await compose())!)
             return "retry"
         })
         await observeWorkbench(id)

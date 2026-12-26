@@ -35,19 +35,17 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   assim que o envio dele termina, sem esperar os outros. Uma queda entre o aceite e essa gravação reenvia as **mesmas chaves**, e
   o service worker não mostra de novo.
 - **No Safari não há reenvio** quando o resultado é incerto: todo push precisa aparecer, então repetir recriaria um aviso que o
-  dono já dispensou. Com a conexão já aberta (DNS e TLS prontos), a mesa é **travada** e lida, o aviso é montado, a entrega é
-  marcada como `sending`, o aviso sai e a trava é solta, sem esperar a resposta do serviço.
-  - A trava (`holdAttention`) é uma transação do MongoDB que grava um campo qualquer no documento e é **sempre desfeita**: nada
-    muda na mesa. Enquanto ela dura, a gravação de qualquer processo do mesmo banco (a prévia inclusive) espera. Assim, a resposta
-    do dono ou entra antes da leitura, e o aviso não sai, ou só entra depois que ele saiu. O banco não é consultado entre a marca e o envio.
-  - Em "Refinando" e "Especificação pronta" a espera vem de dois documentos (`agentic_workbenches` e `task_refinements`): os dois
-    são travados.
-  - Se outra gravação chega antes, ou outro dispositivo está com a trava, a transação recomeça (10 vezes, a cada 50 ms); depois
-    disso, fica para a próxima tentativa. Se o Opex cair com a trava, o MongoDB a desfaz sozinho em até 1 minuto (`transactionLifetimeLimitSeconds`).
-  - A trava dura no máximo 2 s (`LOCK_LIMIT_MS`), contados desde antes de ela ser pedida e sem depender do banco responder: passou
-    disso, a mesa é solta, o aviso não sai e fica para a próxima tentativa. Assim a resposta do dono não espera uma gravação lenta do
-    aviso. A marca vale só para a tentativa que a pediu (`attempts` no filtro): se for gravada depois, não alcança a seguinte.
-  - Transações exigem MongoDB em **replica set** (um nó basta). Sem ele, o aviso não sai no Safari; os outros navegadores não dependem disso.
+  dono já dispensou. Com a conexão já aberta (DNS e TLS prontos), a mesa é lida, o aviso é montado, a entrega é marcada como
+  `sending` e o aviso sai.
+  - A mesa **nunca é travada nem gravada** pelo envio: a resposta do dono, de qualquer processo do mesmo banco (a prévia inclusive),
+    não espera o aviso, mesmo com o banco lento.
+  - Enquanto a marca é gravada, a mesa (e o refinamento, em "Refinando" e "Especificação pronta") é relida em paralelo (`readWhile`,
+    a cada 20 ms). Confirmada a marca, vale a última leitura que terminou, e nada mais é aguardado: pedido resolvido encerra a
+    entrega, pedido que mudou fica para a próxima tentativa, já com o texto novo.
+  - O aviso não sai se a marca demora mais de 2 s (`MARK_LIMIT_MS`) ou se a última leitura tem mais de 1 s (`READING_MAX_AGE_MS`): fica
+    para a próxima tentativa. A marca vale só para a tentativa que a pediu (`attempts` no filtro): gravada depois, não alcança a seguinte.
+  - O que resta: uma resposta gravada depois da última leitura (normalmente poucos milissegundos antes do envio, no máximo 1 s) ainda pode
+    gerar o aviso, como a que chega com ele a caminho do aparelho. Fechar isso exigiria travar a mesa e atrasar a resposta.
   - Queda antes da marca tenta de novo. Marcada e sem resultado gravado, ou com a conexão caindo sem resposta depois do envio
     (`unknown`), a entrega é encerrada. O que resta sem garantia é a queda enquanto a resposta da gravação da marca volta: não há
     como saber se o aviso saiu, e ele não se repete; o pedido seguinte avisa normalmente.
