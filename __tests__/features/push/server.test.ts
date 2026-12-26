@@ -134,7 +134,7 @@ describe("envio", () => {
         expect(await sendToDevice((await register()).id, compose)).toBe("retry")
     })
 
-    it("no Safari, registra que o envio não se repete antes de montar e enviar", async () => {
+    it("no Safari, registra que o envio não se repete com a requisição pronta, logo antes de ela sair", async () => {
         const steps: string[] = []
         const step = (name: string) => async () => void steps.push(name)
         const composeStep = async () => {
@@ -147,7 +147,7 @@ describe("envio", () => {
         })
         await sendToDevice((await register(subscription(APPLE))).id, composeStep, step("registrar"))
         await sendToDevice((await register()).id, composeStep, step("registrar"))
-        expect(steps).toEqual(["registrar", "montar", "enviar", "montar", "enviar"])
+        expect(steps).toEqual(["montar", "registrar", "enviar", "montar", "enviar"])
     })
 
     it("falha de rede vira nova tentativa, sem o endereço no log", async () => {

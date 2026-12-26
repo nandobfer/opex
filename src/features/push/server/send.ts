@@ -45,8 +45,11 @@ function failedToConnect(error: unknown): boolean {
     return false
 }
 
-/** Cifra, assina e entrega um aviso. Nunca lança por falha de rede. `compose` roda por último, logo antes da requisição. */
-export async function sendPush(target: PushTarget, compose: () => Promise<PushPayload | null>): Promise<PushOutcome> {
+/**
+ * Cifra, assina e entrega um aviso. Nunca lança por falha de rede. `compose` roda depois de tudo que demora a preparar;
+ * `beforeRequest`, com a requisição já pronta, imediatamente antes de ela sair.
+ */
+export async function sendPush(target: PushTarget, compose: () => Promise<PushPayload | null>, beforeRequest?: () => Promise<unknown>): Promise<PushOutcome> {
     const [{ generateRequestDetails }, keys, deliver] = await Promise.all([import("web-push"), vapidKeys(), pushFetch()])
     const payload = await compose()
     if (!payload) return "stale"
@@ -59,8 +62,10 @@ export async function sendPush(target: PushTarget, compose: () => Promise<PushPa
     })
     // O tamanho do corpo é calculado pelo próprio fetch.
     const headers = Object.fromEntries(Object.entries(details.headers).filter(([name]) => name.toLowerCase() !== "content-length").map(([name, value]) => [name, String(value)]))
+    const body = details.body ? new Uint8Array(details.body) : null
+    await beforeRequest?.()
     try {
-        const response = await deliver(details.endpoint, { method: details.method, headers, body: details.body ? new Uint8Array(details.body) : null, signal: AbortSignal.timeout(TIMEOUT_MS) })
+        const response = await deliver(details.endpoint, { method: details.method, headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) })
         await response.body?.cancel().catch(() => undefined)
         const outcome = pushOutcomeOf(response.status)
         if (outcome !== "sent") log.warn({ deviceId: target.id, status: response.status, outcome }, "[push] Aviso não entregue")

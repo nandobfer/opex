@@ -93,7 +93,7 @@ async function viewingState(deviceId: string, workbenchId: string, since: Date):
 /**
  * Entrega aos dispositivos que faltam. O resultado de cada um é gravado assim que sai, sem esperar os outros: um reinício no
  * meio só repete quem ainda não terminou, e o service worker reconhece a chave repetida. O Safari não aceita um push sem
- * aviso na tela, então lá não se repete: a marca `sending`, gravada antes do envio, encerra o que ficou sem resultado.
+ * aviso na tela, então lá não se repete: a marca `sending`, gravada imediatamente antes da requisição, encerra o que ficou sem resultado.
  */
 async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> {
     const mine = { _id: id, "delivery.key": delivery.key }

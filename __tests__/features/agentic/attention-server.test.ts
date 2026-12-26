@@ -52,17 +52,15 @@ const change = (id: string, set: Record<string, unknown>) => mocks.workbenches.u
 type Compose = () => Promise<{ keys: string[]; body: string } | null>
 /** Envio que monta o conteúdo, como o real, e guarda o que foi entregue. */
 const delivered: { device: string; keys: string[]; body: string }[] = []
-const deliverAll = async (device: string, compose: Compose) => {
+const deliverAll = async (device: string, compose: Compose, beforeRequest?: () => Promise<unknown>) => {
     const payload = await compose()
     if (!payload) return "stale"
+    await beforeRequest?.()
     delivered.push({ device, keys: payload.keys, body: payload.body })
     return "sent"
 }
-/** Safari: registra que o envio não pode ser refeito antes de enviar. */
-const visibleOnly = async (device: string, compose: Compose, beforeOnlySend: () => Promise<unknown>) => {
-    await beforeOnlySend()
-    return deliverAll(device, compose)
-}
+/** Safari: registra que o envio não pode ser refeito, logo antes de ele sair. */
+const visibleOnly = (device: string, compose: Compose, beforeOnlySend: () => Promise<unknown>) => deliverAll(device, compose, beforeOnlySend)
 const record = (id: string) => mocks.attention.docs.find((doc) => doc._id === id)
 
 beforeEach(() => {
@@ -74,7 +72,7 @@ beforeEach(() => {
     mocks.live.clear()
     mocks.sweep.mockClear()
     delivered.length = 0
-    mocks.send.mockReset().mockImplementation(deliverAll)
+    mocks.send.mockReset().mockImplementation((device: string, compose: Compose) => deliverAll(device, compose))
 })
 afterEach(() => {
     vi.useRealTimers()
@@ -207,8 +205,8 @@ describe("observeWorkbench", () => {
     it("onde todo push precisa aparecer, a falha que com certeza não entregou ainda tenta de novo", async () => {
         const id = await workbench()
         mocks.send.mockImplementationOnce(async (_: string, compose: Compose, beforeOnlySend: () => Promise<unknown>) => {
-            await beforeOnlySend()
             await compose()
+            await beforeOnlySend()
             return "retry"
         })
         await observeWorkbench(id)
@@ -246,7 +244,7 @@ describe("observeWorkbench", () => {
         await observeWorkbench(id)
         // A permissão é concedida em outro dispositivo antes da nova tentativa.
         await change(id, { pendingPermissions: [] })
-        mocks.send.mockImplementation(deliverAll)
+        mocks.send.mockImplementation((device: string, compose: Compose) => deliverAll(device, compose))
         await observeWorkbench(id)
         expect(delivered).toEqual([{ device: "d1", keys: ["form:f1"], body: "Aguardando você responder uma pergunta" }])
     })

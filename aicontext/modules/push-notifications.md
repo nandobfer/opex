@@ -35,7 +35,8 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   assim que o envio dele termina, sem esperar os outros. Uma queda entre o aceite e essa gravação reenvia as **mesmas chaves**, e
   o service worker não mostra de novo.
 - **No Safari não há reenvio** quando o resultado é incerto: todo push precisa aparecer, então repetir recriaria um aviso que o
-  dono já dispensou. O item recebe a marca `sending` antes do envio; se ela sobrar de uma queda, ou se a conexão cair sem
+  dono já dispensou. O item recebe a marca `sending` com a requisição já pronta, imediatamente antes de ela sair: uma queda
+  na preparação (releitura da mesa, cifra) ainda tenta de novo. Se a marca sobrar de uma queda, ou se a conexão cair sem
   resposta (`unknown`), a entrega é encerrada. O preço é que, numa queda nesse instante exato, o aviso pode não chegar ao
   iPhone; o pedido seguinte avisa normalmente. Falha certa (não conectou, 408, 429, 5xx) continua tentando.
 - A chave é registrada mesmo sem dispositivo ativo: ativar depois não dispara avisos antigos. Excluir a mesa apaga o documento.
@@ -93,7 +94,7 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
 
 ## Testes
 
-`__tests__/features/agentic/attention.test.ts` e `attention-server.test.ts`, `__tests__/features/push/` e
+`__tests__/features/agentic/attention.test.ts` e `attention-server.test.ts`, `__tests__/features/push/` (`safari-restart.test.ts` cobre as quedas do processo no envio) e
 `__tests__/features/pwa/service-worker-push.test.ts`.
 
 ## Verificação pendente em aparelho

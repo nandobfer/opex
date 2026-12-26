@@ -3495,7 +3495,6 @@ async function finalizeDeletion(doc: IAgenticWorkbench): Promise<void> {
     // Anexos das mensagens da mesa e dos forks (melhor esforço: falha no storage não segura a exclusão).
     await deleteWorkbenchFiles(id).catch((error) => logger.warn({ err: error, workbenchId: id }, "[agentic] Falha ao remover os anexos da mesa"))
     await AgenticWorkbench.deleteOne({ _id: doc._id })
-    await import("./attention").then(({ forgetWorkbenchAttention }) => forgetWorkbenchAttention([id])).catch((error: unknown) => logger.warn({ err: error, workbenchId: id }, "[agentic] Falha ao remover os avisos da mesa"))
     await import("@/features/opex-agent/server/watch-events").then(({ watchTargetDeleted }) => watchTargetDeleted("workbench", id, doc.taskCode)).catch(() => undefined)
     await syncWorkbenchTimer(id)
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.EXCLUIR, antes: { tarefa: doc.taskCode, etapa: doc.stage, limpezaAmbiente: Boolean(doc.deletionRequestedAt) } })
@@ -3503,6 +3502,8 @@ async function finalizeDeletion(doc: IAgenticWorkbench): Promise<void> {
     await publishAgentic({ centralId: doc.centralId, workbenchId: id, taskId: doc.taskId })
     pumpQueue(doc)
     pumpBuildQueue()
+    // Auxiliar: por último, para não atrasar a auditoria nem as filas.
+    await import("./attention").then(({ forgetWorkbenchAttention }) => forgetWorkbenchAttention([id])).catch((error: unknown) => logger.warn({ err: error, workbenchId: id }, "[agentic] Falha ao remover os avisos da mesa"))
 }
 
 /**

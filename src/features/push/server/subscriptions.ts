@@ -57,8 +57,9 @@ export async function pushViewing(id: string): Promise<IPushViewing | null> {
 /**
  * Envia a um dispositivo; a inscrição que o navegador já descartou é apagada aqui. `compose` monta o conteúdo por último
  * (`null` = não há mais o que avisar). Onde todo push precisa aparecer, um envio repetido recriaria o aviso já dispensado:
- * `beforeOnlySend` é chamado antes dele, para quem envia registrar que ele não pode ser refeito, e a falha sem certeza da
- * entrega volta como `unknown`. Nos outros, o service worker reconhece a repetição, e a mesma falha é `retry`.
+ * `beforeOnlySend` é chamado com tudo pronto, imediatamente antes da requisição, para quem envia registrar que ela não pode
+ * ser refeita (uma queda na preparação ainda permite tentar de novo), e a falha sem certeza da entrega volta como `unknown`.
+ * Nos outros, o service worker reconhece a repetição, e a mesma falha é `retry`.
  */
 export async function sendToDevice(id: string, compose: () => Promise<PushPayload | null>, beforeOnlySend?: () => Promise<unknown>): Promise<PushOutcome> {
     await dbConnect()
@@ -66,11 +67,11 @@ export async function sendToDevice(id: string, compose: () => Promise<PushPayloa
     if (!doc) return "gone"
     const subscription = JSON.parse(decryptSecret(doc.secret)) as PushSubscriptionInput
     const mustShow = needsVisiblePush(subscription.endpoint)
-    const outcome = await sendPush({ id, subscription, origin: doc.origin }, async () => {
-        if (mustShow) await beforeOnlySend?.()
+    const composeForDevice = async () => {
         const payload = await compose()
         return payload && mustShow ? { ...payload, mustShow } : payload
-    })
+    }
+    const outcome = await sendPush({ id, subscription, origin: doc.origin }, composeForDevice, mustShow ? beforeOnlySend : undefined)
     if (outcome === "gone") await PushSubscription.deleteOne({ _id: id })
     return outcome === "unknown" && !mustShow ? "retry" : outcome
 }
