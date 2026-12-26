@@ -3,13 +3,13 @@ import * as webPush from "web-push"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { MemoryModel } from "../../helpers/memory-model"
 
-const mocks = vi.hoisted(() => ({ vapid: null as unknown as MemoryModel, devices: null as unknown as MemoryModel, fetch: vi.fn(), audit: vi.fn(), log: vi.fn() }))
+const mocks = vi.hoisted(() => ({ vapid: null as unknown as MemoryModel, devices: null as unknown as MemoryModel, open: vi.fn(), post: vi.fn(), close: vi.fn(), audit: vi.fn(), log: vi.fn() }))
 
 vi.mock("web-push", async (original) => {
     const actual = await original<typeof import("web-push")>()
     return { ...actual, generateRequestDetails: vi.fn(actual.generateRequestDetails) }
 })
-vi.mock("guarded-fetch", () => ({ createGuardedFetch: () => mocks.fetch }))
+vi.mock("@/features/push/server/connection", () => ({ openPushConnection: mocks.open }))
 vi.mock("@/lib/logger", () => ({ logger: { warn: mocks.log }, loggerFor: () => ({ warn: mocks.log }) }))
 vi.mock("@/lib/db", () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: "CRIAR", EXCLUIR: "EXCLUIR" } }))
 vi.mock("@/lib/db/models/Push", async () => {
@@ -41,7 +41,9 @@ beforeEach(() => {
     mocks.devices.docs.length = 0
     mocks.audit.mockReset()
     mocks.log.mockReset()
-    mocks.fetch.mockReset().mockResolvedValue(new Response(null, { status: 201 }))
+    mocks.post.mockReset().mockResolvedValue(201)
+    mocks.close.mockReset()
+    mocks.open.mockReset().mockImplementation(async () => ({ posted: true, post: mocks.post, close: mocks.close }))
 })
 
 describe("chaves e inscrições", () => {
@@ -72,19 +74,21 @@ describe("envio", () => {
     it("assina, cifra e envia com validade, tópico da mesa e prazo", async () => {
         const { id } = await register()
         expect(await sendToDevice(id, compose)).toBe("sent")
-        const [url, init] = mocks.fetch.mock.calls[0]!
+        const [url, signal] = mocks.open.mock.calls[0]!
+        const [headers, body] = mocks.post.mock.calls[0]!
         expect(url).toBe(ENDPOINT)
-        expect(init.headers).toMatchObject({ TTL: "86400", Topic: "a".repeat(24), Urgency: "high", "Content-Encoding": "aes128gcm" })
-        expect(init.headers.Authorization).toMatch(/^vapid /)
-        expect(init.signal).toBeInstanceOf(AbortSignal)
-        expect(Buffer.from(init.body).toString("latin1")).not.toContain("OPE-1")
+        expect(headers).toMatchObject({ TTL: 86400, Topic: "a".repeat(24), Urgency: "high", "Content-Encoding": "aes128gcm" })
+        expect(headers.Authorization).toMatch(/^vapid /)
+        expect(signal).toBeInstanceOf(AbortSignal)
+        expect(Buffer.from(body).toString("latin1")).not.toContain("OPE-1")
         expect(payload).toMatchObject({ title: "OPE-1 · Tarefa", body: "Aguardando você", tag: "a".repeat(24) })
     })
 
     it("não sai se o aviso deixou de valer, e a inscrição fica", async () => {
         const { id } = await register()
         expect(await sendToDevice(id, async () => null)).toBe("stale")
-        expect(mocks.fetch).not.toHaveBeenCalled()
+        expect(mocks.post).not.toHaveBeenCalled()
+        expect(mocks.close).toHaveBeenCalled()
         expect(mocks.devices.docs).toHaveLength(1)
     })
 
@@ -99,60 +103,60 @@ describe("envio", () => {
 
     it.each([404, 410])("%i remove a inscrição", async (status) => {
         const { id } = await register()
-        mocks.fetch.mockResolvedValue(new Response(null, { status }))
+        mocks.post.mockResolvedValue(status)
         expect(await sendToDevice(id, compose)).toBe("gone")
         expect(mocks.devices.docs).toHaveLength(0)
     })
 
     it.each([429, 503])("%i mantém a inscrição para tentar de novo", async (status) => {
         const { id } = await register()
-        mocks.fetch.mockResolvedValue(new Response(null, { status }))
+        mocks.post.mockResolvedValue(status)
         expect(await sendToDevice(id, compose)).toBe("retry")
         expect(mocks.devices.docs).toHaveLength(1)
     })
 
-    const connection = (extra: object) => new TypeError("fetch failed", { cause: Object.assign(new Error("conexão"), extra) })
     const APPLE = "https://web.push.apple.com/abc"
 
-    it.each([
-        ["endereço não resolvido", { code: "ENOTFOUND", syscall: "queryA" }],
-        ["conexão recusada", { code: "ECONNREFUSED", syscall: "connect" }],
-        ["conexão que não completou", { code: "UND_ERR_CONNECT_TIMEOUT" }],
-    ])("%s: nada foi entregue, tenta de novo até no Safari", async (_, extra) => {
-        const { id } = await register(subscription(APPLE))
-        mocks.fetch.mockRejectedValue(connection(extra))
-        expect(await sendToDevice(id, compose)).toBe("retry")
+    it("não conectou: nada foi entregue, tenta de novo até no Safari, sem registrar o envio", async () => {
+        mocks.open.mockRejectedValue(new Error("conexão"))
+        const mark = vi.fn()
+        expect(await sendToDevice((await register(subscription(APPLE))).id, compose, mark)).toBe("retry")
+        expect(mark).not.toHaveBeenCalled()
     })
 
     it.each([
-        ["conexão que caiu no meio", connection({ code: "UND_ERR_SOCKET" })],
-        ["conexão encerrada pelo outro lado", connection({ code: "ECONNRESET", syscall: "read" })],
-        ["sem resposta no prazo", new DOMException("prazo", "TimeoutError")],
-    ])("%s: pode ter sido entregue; só o Safari não repete", async (_, error) => {
-        mocks.fetch.mockRejectedValue(error)
-        expect(await sendToDevice((await register(subscription(APPLE))).id, compose)).toBe("unknown")
+        ["caiu antes de o aviso sair: nada foi entregue", false, "retry"],
+        ["caiu depois: pode ter sido entregue, e só o Safari não repete", true, "unknown"],
+    ])("a conexão %s", async (_, posted, safari) => {
+        mocks.post.mockRejectedValue(new Error("conexão"))
+        mocks.open.mockImplementation(async () => ({ posted, post: mocks.post, close: mocks.close }))
+        expect(await sendToDevice((await register(subscription(APPLE))).id, compose)).toBe(safari)
         expect(await sendToDevice((await register()).id, compose)).toBe("retry")
     })
 
-    it("no Safari, registra que o envio não se repete com a requisição pronta, logo antes de ela sair", async () => {
+    it("no Safari, registra com a conexão aberta e confere o pedido antes e depois de registrar", async () => {
         const steps: string[] = []
         const step = (name: string) => async () => void steps.push(name)
         const composeStep = async () => {
             steps.push("montar")
             return payload
         }
-        mocks.fetch.mockImplementation(async () => {
+        mocks.open.mockImplementation(async () => {
+            steps.push("conectar")
+            return { posted: true, post: mocks.post, close: mocks.close }
+        })
+        mocks.post.mockImplementation(async () => {
             steps.push("enviar")
-            return new Response(null, { status: 201 })
+            return 201
         })
         await sendToDevice((await register(subscription(APPLE))).id, composeStep, step("registrar"))
         await sendToDevice((await register()).id, composeStep, step("registrar"))
-        expect(steps).toEqual(["montar", "registrar", "enviar", "montar", "enviar"])
+        expect(steps).toEqual(["conectar", "montar", "registrar", "montar", "enviar", "conectar", "montar", "enviar"])
     })
 
     it("falha de rede vira nova tentativa, sem o endereço no log", async () => {
         const { id } = await register()
-        mocks.fetch.mockRejectedValue(new TypeError(`fetch failed: ${ENDPOINT}`))
+        mocks.post.mockRejectedValue(new TypeError(`falha: ${ENDPOINT}`))
         expect(await sendToDevice(id, compose)).toBe("retry")
         expect(mocks.log).toHaveBeenCalled()
         expect(JSON.stringify(mocks.log.mock.calls)).not.toContain("push.test")
@@ -161,7 +165,7 @@ describe("envio", () => {
     it("o teste explica a falha", async () => {
         const { id } = await register()
         await expect(sendTestPush(id)).resolves.toBeUndefined()
-        mocks.fetch.mockResolvedValue(new Response(null, { status: 503 }))
+        mocks.post.mockResolvedValue(503)
         await expect(sendTestPush(id)).rejects.toMatchObject({ code: "PUSH_SEND_FAILED" })
         await expect(sendTestPush("0".repeat(64))).rejects.toMatchObject({ code: "PUSH_DEVICE_GONE" })
     })

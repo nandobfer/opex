@@ -72,7 +72,7 @@ export interface IAttentionDevice {
     attempts: number
     /** Pedidos que ele ainda não recebeu. */
     keys: string[]
-    /** Requisição que saiu (gravado imediatamente antes) sem resultado gravado, só onde todo push precisa aparecer: pode já ter sido mostrado, não se repete. */
+    /** Envio liberado com a conexão já aberta e sem resultado gravado, só onde todo push precisa aparecer: pode já ter sido mostrado, não se repete. */
     sending?: boolean
 }
 

@@ -35,19 +35,21 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   assim que o envio dele termina, sem esperar os outros. Uma queda entre o aceite e essa gravação reenvia as **mesmas chaves**, e
   o service worker não mostra de novo.
 - **No Safari não há reenvio** quando o resultado é incerto: todo push precisa aparecer, então repetir recriaria um aviso que o
-  dono já dispensou. O item recebe a marca `sending` com a requisição já pronta, imediatamente antes de ela sair: uma queda
-  na preparação (releitura da mesa, cifra) ainda tenta de novo. Se a marca sobrar de uma queda, ou se a conexão cair sem
-  resposta (`unknown`), a entrega é encerrada. O preço é que, numa queda nesse instante exato, o aviso pode não chegar ao
-  iPhone; o pedido seguinte avisa normalmente. Falha certa (não conectou, 408, 429, 5xx) continua tentando.
+  dono já dispensou. O item recebe a marca `sending` só com a conexão já aberta (DNS e TLS prontos): uma queda na preparação
+  ainda tenta de novo. Gravar a marca é uma espera, então a mesa é relida depois dela, e o aviso resolvido nesse meio-tempo não
+  sai. Se a marca sobrar de uma queda, ou se a conexão cair sem resposta depois do envio (`unknown`), a entrega é encerrada. O
+  preço é que uma queda entre a marca e o envio (só essa releitura) pode deixar o iPhone sem o aviso; o pedido seguinte avisa
+  normalmente. Falha certa (a conexão caiu antes do envio, 408, 429, 5xx) continua tentando.
 - A chave é registrada mesmo sem dispositivo ativo: ativar depois não dispara avisos antigos. Excluir a mesa apaga o documento.
 
 ## Envio
 
-- `web-push` cifra e assina; a conexão sai pelo `guarded-fetch` (o endereço vem do navegador), com prazo de 15 s, validade
-  de 24 h e `Topic`/`tag` = id da mesa: o pedido novo substitui o anterior e alerta de novo.
+- `web-push` cifra e assina. `server/connection.ts` abre a conexão antes e só escreve no envio (o `fetch` não separa as duas
+  coisas), com o `node:https` e as checagens do `guarded-fetch`: o endereço vem do navegador, e destino interno é recusado antes de
+  conectar e de novo no endereço resolvido. Prazo de 15 s, sem redirecionamento, validade de 24 h e `Topic`/`tag` = id da mesa: o pedido novo substitui o anterior e alerta de novo.
 - Conteúdo: código e título da tarefa, motivo, link, id da mesa e chaves dos pedidos. Nada de texto do agente.
 - 404/410 apaga a inscrição. Rede, 408, 429 e 5xx tentam de novo na rotina, até 5 vezes, e só enquanto a mesa esperar o mesmo pedido.
-- Todo envio (o primeiro e as novas tentativas) relê a mesa logo antes da requisição e monta o conteúdo só com os pedidos daquele
+- Todo envio (o primeiro e as novas tentativas) relê a mesa por último, com a conexão pronta, e monta o conteúdo só com os pedidos daquele
   dispositivo que seguem abertos: cada um tem o próprio motivo, e o mais importante vai no texto. Sem nenhum, desiste (`stale`).
 - **Safari** (serviço `*.push.apple.com`): cancela a inscrição de quem recebe push sem mostrar nada, então a supressão da mesa em
   foco é decidida **antes** do envio. A janela em foco informa a mesa (`usePushViewingReport` → `POST /api/push/viewing`: ao
@@ -94,7 +96,7 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
 
 ## Testes
 
-`__tests__/features/agentic/attention.test.ts` e `attention-server.test.ts`, `__tests__/features/push/` (`safari-restart.test.ts` cobre as quedas do processo no envio) e
+`__tests__/features/agentic/attention.test.ts` e `attention-server.test.ts`, `__tests__/features/push/` (`safari-restart.test.ts` cobre as quedas do processo no envio e `connection.test.ts` a conexão, com TLS local de `__tests__/helpers/push-service.ts`) e
 `__tests__/features/pwa/service-worker-push.test.ts`.
 
 ## Verificação pendente em aparelho

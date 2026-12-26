@@ -3,8 +3,9 @@ import { createECDH, randomBytes } from "node:crypto"
 import "web-push"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MemoryModel } from "../../helpers/memory-model"
+import { localLookup, startPushService } from "../../helpers/push-service"
 
-/** Observador e envio reais, juntos: o processo cai em cada ponto da entrega ao Safari, que não aceita repetição. */
+/** Observador, envio e conexão reais, com um serviço de entrega local: o processo cai em cada ponto da entrega ao Safari. */
 
 const mocks = vi.hoisted(() => ({
     workbenches: null as unknown as MemoryModel,
@@ -12,10 +13,15 @@ const mocks = vi.hoisted(() => ({
     attention: null as unknown as MemoryModel,
     devices: null as unknown as MemoryModel,
     vapid: null as unknown as MemoryModel,
-    fetch: vi.fn(),
+    check: vi.fn(),
+    lookup: vi.fn(),
 }))
 
-vi.mock("guarded-fetch", () => ({ createGuardedFetch: () => mocks.fetch }))
+vi.mock("node:https", async (original) => {
+    const actual = await original<typeof import("node:https")>()
+    return { ...actual, request: (await import("../../helpers/push-service")).pskRequest(actual.request) }
+})
+vi.mock("guarded-fetch", () => ({ assertUrlIsSafeToFetch: mocks.check, createGuardedLookup: () => mocks.lookup }))
 vi.mock("@/lib/logger", () => ({ logger: { warn: vi.fn(), info: vi.fn() }, loggerFor: () => ({ warn: vi.fn(), info: vi.fn() }) }))
 vi.mock("@/lib/instance", () => ({ isPreviewInstance: () => false, INSTANCE_ID: "este" }))
 vi.mock("@/lib/db", () => ({ dbConnect: vi.fn(), recordAudit: vi.fn(), AcaoAuditoria: { CRIAR: "CRIAR", EXCLUIR: "EXCLUIR" } }))
@@ -32,6 +38,7 @@ vi.mock("@/features/agentic/server/restart-state", () => ({ waitRestartSweep: as
 import { observeWorkbench } from "@/features/agentic/server/attention"
 import { registerPushDevice } from "@/features/push/server/subscriptions"
 
+let service: Awaited<ReturnType<typeof startPushService>>
 const STARTED = new Date(Date.now() - 60 * 60_000)
 const never = new Promise<never>(() => undefined)
 
@@ -56,17 +63,35 @@ beforeEach(async () => {
     vi.stubEnv("NODE_ENV", "production")
     vi.stubEnv("INTEGRATIONS_ENCRYPTION_KEY", randomBytes(32).toString("base64"))
     for (const model of [mocks.workbenches, mocks.refinements, mocks.attention, mocks.devices, mocks.vapid]) model.docs.length = 0
-    mocks.fetch.mockReset().mockImplementation(async () => new Response(null, { status: 201 }))
+    service = await startPushService()
+    mocks.check.mockReset().mockImplementation(async (url: string) => ({ url: new URL(url) }))
+    mocks.lookup.mockReset().mockImplementation(localLookup)
     const ecdh = createECDH("prime256v1")
     ecdh.generateKeys()
-    await registerPushDevice({ subscription: { endpoint: "https://web.push.apple.com/abc", keys: { p256dh: ecdh.getPublicKey("base64url"), auth: randomBytes(16).toString("base64url") } } }, "https://opex.test", "dono")
+    await registerPushDevice({ subscription: { endpoint: `https://web.push.apple.com:${service.port}/abc`, keys: { p256dh: ecdh.getPublicKey("base64url"), auth: randomBytes(16).toString("base64url") } } }, "https://opex.test", "dono")
 })
-afterEach(() => {
+afterEach(async () => {
+    await service.close()
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
 })
 
 describe("reinício durante a entrega ao Safari", () => {
+    it.each([
+        ["na checagem do endereço", mocks.check],
+        ["ao abrir a conexão", mocks.lookup],
+    ])("com o DNS pendente %s, nada saiu: o processo novo avisa", async (_, step) => {
+        const id = await workbench("plan_review")
+        step.mockImplementationOnce(() => never)
+        await crashAt(id, () => step.mock.calls.length === 1)
+        expect(service.requests).toHaveLength(0)
+        expect(Object.values((delivery(id) as { devices: object }).devices)).toEqual([expect.not.objectContaining({ sending: true })])
+
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(1)
+        expect(delivery(id)).toBeNull()
+    })
+
     it.each([
         ["da mesa", "plan_review"],
         ["do refinamento", "spec_ready"],
@@ -83,10 +108,10 @@ describe("reinício durante a entrega ao Safari", () => {
             vi.spyOn(mocks.refinements, "findOne").mockImplementation((...args) => (++reads === 2 ? hang() : findOne(...args)))
         }
         await crashAt(id, () => reads === 2)
-        expect(mocks.fetch).not.toHaveBeenCalled()
+        expect(service.requests).toHaveLength(0)
 
         await observeWorkbench(id)
-        expect(mocks.fetch).toHaveBeenCalledTimes(1)
+        expect(service.requests).toHaveLength(1)
         expect(delivery(id)).toBeNull()
     })
 
@@ -100,10 +125,10 @@ describe("reinício durante a entrega ao Safari", () => {
             return never
         })
         await crashAt(id, () => marking)
-        expect(mocks.fetch).not.toHaveBeenCalled()
+        expect(service.requests).toHaveLength(0)
 
         await observeWorkbench(id)
-        expect(mocks.fetch).toHaveBeenCalledTimes(1)
+        expect(service.requests).toHaveLength(1)
     })
 
     it("depois do aceite, antes de gravar o resultado: o processo novo não repete", async () => {
@@ -116,11 +141,35 @@ describe("reinício durante a entrega ao Safari", () => {
             return never
         })
         await crashAt(id, () => accepted)
-        expect(mocks.fetch).toHaveBeenCalledTimes(1)
+        expect(service.requests).toHaveLength(1)
 
         await observeWorkbench(id)
         await observeWorkbench(id)
-        expect(mocks.fetch).toHaveBeenCalledTimes(1)
+        expect(service.requests).toHaveLength(1)
+        expect(delivery(id)).toBeNull()
+    })
+})
+
+describe("pedido resolvido enquanto a marca do envio é gravada", () => {
+    it.each([
+        ["da mesa", "plan_review"],
+        ["do refinamento", "spec_ready"],
+    ])("%s: o aviso não sai", async (_, stage) => {
+        const id = await workbench(stage)
+        const updateOne = mocks.attention.updateOne
+        let release: (() => void) | undefined
+        vi.spyOn(mocks.attention, "updateOne").mockImplementation(async (filter, update, options) => {
+            const written = await updateOne(filter, update, options)
+            if (isMark(update)) await new Promise<void>((resolve) => (release = resolve))
+            return written
+        })
+        const observing = observeWorkbench(id)
+        await vi.waitFor(() => expect(release).toBeDefined(), { timeout: 4_000 })
+        // O dono decide pelo computador: a mesa volta a trabalhar.
+        await mocks.workbenches.updateOne({ _id: id }, { $set: { stage: "implementing", runState: "running", heartbeatAt: new Date(), runOwner: "este" } })
+        release!()
+        await observing
+        expect(service.requests).toHaveLength(0)
         expect(delivery(id)).toBeNull()
     })
 })

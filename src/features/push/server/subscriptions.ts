@@ -57,8 +57,8 @@ export async function pushViewing(id: string): Promise<IPushViewing | null> {
 /**
  * Envia a um dispositivo; a inscrição que o navegador já descartou é apagada aqui. `compose` monta o conteúdo por último
  * (`null` = não há mais o que avisar). Onde todo push precisa aparecer, um envio repetido recriaria o aviso já dispensado:
- * `beforeOnlySend` é chamado com tudo pronto, imediatamente antes da requisição, para quem envia registrar que ela não pode
- * ser refeita (uma queda na preparação ainda permite tentar de novo), e a falha sem certeza da entrega volta como `unknown`.
+ * `beforeOnlySend` é chamado com a conexão já aberta, para quem envia registrar que ele não pode ser refeito (uma queda até
+ * ali ainda permite tentar de novo), `compose` roda antes e depois dele, e a falha sem certeza da entrega volta como `unknown`.
  * Nos outros, o service worker reconhece a repetição, e a mesma falha é `retry`.
  */
 export async function sendToDevice(id: string, compose: () => Promise<PushPayload | null>, beforeOnlySend?: () => Promise<unknown>): Promise<PushOutcome> {
