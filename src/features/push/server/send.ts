@@ -26,8 +26,8 @@ export interface PushTarget {
 
 /** Onde o envio não pode ser refeito. */
 export interface PushGuard {
-    /** Registra que o aviso vai sair (`false`: a entrega já não existe). Depois dele nada é aguardado até o envio começar. */
-    before: () => Promise<boolean>
+    /** Registra que o aviso vai sair; se falhar, ele não sai. Depois dele nada é aguardado até o envio começar. */
+    before: () => Promise<void>
     /** O aviso começou a sair. */
     after: () => void
 }
@@ -58,7 +58,7 @@ export async function sendPush(target: PushTarget, compose: () => Promise<PushPa
             topic: payload.tag,
             contentEncoding: "aes128gcm",
         })
-        if (guard && !(await guard.before())) return "stale"
+        await guard?.before()
         const reply = connection.post(headers as Record<string, string | number>, body!).catch(networkFailure)
         guard?.after()
         const status = await reply

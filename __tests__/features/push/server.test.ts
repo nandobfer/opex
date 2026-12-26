@@ -143,7 +143,6 @@ describe("envio", () => {
         const guard = {
             before: async () => {
                 steps.push("marcar")
-                return true
             },
             after: () => void steps.push("soltar"),
         }
@@ -162,9 +161,11 @@ describe("envio", () => {
         expect(steps).toEqual(["conectar", "ler travando", "marcar", "enviar", "soltar", "resposta", "conectar", "ler", "enviar", "resposta"])
     })
 
-    it("a entrega que deixou de existir antes da marca não sai", async () => {
-        expect(await sendToDevice((await register(subscription(APPLE))).id, compose, { before: async () => false, after: vi.fn() })).toBe("stale")
+    it("sem a marca gravada, o aviso não sai", async () => {
+        const failed = new Error("a entrega mudou")
+        await expect(sendToDevice((await register(subscription(APPLE))).id, compose, { before: () => Promise.reject(failed), after: vi.fn() })).rejects.toBe(failed)
         expect(mocks.post).not.toHaveBeenCalled()
+        expect(mocks.close).toHaveBeenCalled()
     })
 
     it("falha de rede vira nova tentativa, sem o endereço no log", async () => {

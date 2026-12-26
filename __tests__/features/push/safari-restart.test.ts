@@ -47,6 +47,20 @@ let service: Awaited<ReturnType<typeof startPushService>>
 const STARTED = new Date(Date.now() - 60 * 60_000)
 const never = new Promise<never>(() => undefined)
 
+/** Vence o prazo da trava em curso. */
+let expireLock: (() => void) | null = null
+/** O prazo da trava só vence quando o teste manda: numa máquina lenta, o relógio real desistiria de um envio que o caso espera. */
+function controlLockLimit(): void {
+    const schedule = globalThis.setTimeout
+    expireLock = null
+    vi.spyOn(performance, "now").mockReturnValue(0)
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...args: []) => {
+        if (ms !== 2_000) return schedule(run, ms, ...args)
+        expireLock = run
+        return schedule(() => undefined, 0)
+    }) as typeof setTimeout)
+}
+
 async function workbench(stage: string, forms: { id: string }[] = []): Promise<string> {
     const run = { runState: "idle", pendingPermissions: [], pendingForms: [], turnStartedAt: STARTED }
     await refinements.create({ taskId: "t1", ...run, updatedAt: STARTED, resolved: stage !== "refining", closedAt: null, ...(stage === "refining" ? { pendingForms: [{ id: "f1" }] } : {}) })
@@ -63,6 +77,7 @@ async function crashAt(id: string, reached: () => boolean): Promise<void> {
     void observeWorkbench(id)
     await vi.waitFor(() => expect(reached()).toBe(true), { timeout: 4_000 })
     vi.restoreAllMocks()
+    controlLockLimit()
     forgetProcess()
     for (const model of [workbenches, refinements]) model.expireLocks()
 }
@@ -84,6 +99,7 @@ beforeEach(async () => {
     vi.stubEnv("INTEGRATIONS_ENCRYPTION_KEY", randomBytes(32).toString("base64"))
     for (const model of [workbenches, refinements, mocks.attention, mocks.devices, mocks.vapid]) model.docs.length = 0
     service = await startPushService()
+    controlLockLimit()
     mocks.check.mockReset().mockImplementation(async (url: string) => ({ url: new URL(url) }))
     mocks.lookup.mockReset().mockImplementation(localLookup)
     vi.mocked(assertUrlIsSafeToFetch).mockImplementation(mocks.check)
@@ -170,7 +186,8 @@ describe("reinício durante a entrega ao Safari", () => {
         const updateOne = mocks.attention.updateOne
         let accepted = false
         vi.spyOn(mocks.attention, "updateOne").mockImplementation(async (filter, update, options) => {
-            if (!("$unset" in update)) return updateOne(filter, update, options)
+            // Só a deste caso: o processo caído em outro ainda desiste da conexão dele.
+            if (filter._id !== id || !("$unset" in update)) return updateOne(filter, update, options)
             accepted = true
             return never
         })
@@ -270,5 +287,82 @@ describe("espera resolvida por outro processo (a prévia usa o mesmo banco)", ()
         await observeWorkbench(id)
         expect(service.requests).toHaveLength(1)
         expect(delivery(id)).toBeNull()
+    })
+
+    it.each(CASES)("em %s, com a gravação da marca sem resposta: a resposta do dono é gravada, e a confirmação atrasada não gera aviso", async (stage, forms, answer) => {
+        const id = await workbench(stage, forms)
+        let confirm = () => {}
+        const confirmed = new Promise<void>((resolve) => (confirm = resolve))
+        let marking = false
+        onMark(async (write) => {
+            const result = await write()
+            marking = true
+            await confirmed
+            return result
+        })
+        const observing = observeWorkbench(id)
+        await vi.waitFor(() => expect(marking).toBe(true), { timeout: 4_000 })
+        let answered = false
+        void answer().then(() => (answered = true))
+        await settle()
+        expect(answered).toBe(false)
+        // Vence o prazo da trava, com a confirmação ainda pendente.
+        expireLock!()
+        await vi.waitFor(() => expect(answered).toBe(true), { timeout: 4_000 })
+
+        confirm()
+        await observing
+        await settle()
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(0)
+        expect(delivery(id)).toBeNull()
+    })
+
+    it("com a leitura do refinamento sem resposta, a mesa já travada é solta, e a próxima tentativa avisa", async () => {
+        const id = await workbench("spec_ready")
+        vi.spyOn(refinements, "lockOne").mockImplementationOnce(() => {
+            void settle().then(() => expireLock!())
+            return never
+        })
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(0)
+        await workbenches.updateOne({ _id: id }, { $set: { taskTitle: "Outra" } })
+
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(1)
+        expect(delivery(id)).toBeNull()
+    })
+
+    it("a marca gravada só depois da desistência não encerra a tentativa seguinte", async () => {
+        const id = await workbench("plan_review")
+        let late: () => ReturnType<MemoryModel["updateOne"]> = () => never
+        onMark((write) => {
+            late = write
+            void settle().then(() => expireLock!())
+            return never
+        })
+        await observeWorkbench(id)
+        vi.restoreAllMocks()
+        controlLockLimit()
+        vi.mocked(assertUrlIsSafeToFetch).mockImplementation(mocks.check)
+        vi.mocked(createGuardedLookup).mockImplementation(() => mocks.lookup as never)
+        expect(await late()).toMatchObject({ matchedCount: 0 })
+        expect(service.requests).toHaveLength(0)
+
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(1)
+        expect(delivery(id)).toBeNull()
+    })
+
+    it("confirmação que chega com o prazo vencido, antes de o temporizador rodar: o aviso não sai", async () => {
+        const id = await workbench("plan_review")
+        onMark(async (write) => {
+            const result = await write()
+            vi.mocked(performance.now).mockReturnValue(2_000)
+            return result
+        })
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(0)
+        expect(delivery(id)).toMatchObject({ devices: expect.any(Object) })
     })
 })

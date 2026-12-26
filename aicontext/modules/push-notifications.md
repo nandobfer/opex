@@ -44,6 +44,9 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
     são travados.
   - Se outra gravação chega antes, ou outro dispositivo está com a trava, a transação recomeça (10 vezes, a cada 50 ms); depois
     disso, fica para a próxima tentativa. Se o Opex cair com a trava, o MongoDB a desfaz sozinho em até 1 minuto (`transactionLifetimeLimitSeconds`).
+  - A trava dura no máximo 2 s (`LOCK_LIMIT_MS`), contados desde antes de ela ser pedida e sem depender do banco responder: passou
+    disso, a mesa é solta, o aviso não sai e fica para a próxima tentativa. Assim a resposta do dono não espera uma gravação lenta do
+    aviso. A marca vale só para a tentativa que a pediu (`attempts` no filtro): se for gravada depois, não alcança a seguinte.
   - Transações exigem MongoDB em **replica set** (um nó basta). Sem ele, o aviso não sai no Safari; os outros navegadores não dependem disso.
   - Queda antes da marca tenta de novo. Marcada e sem resultado gravado, ou com a conexão caindo sem resposta depois do envio
     (`unknown`), a entrega é encerrada. O que resta sem garantia é a queda enquanto a resposta da gravação da marca volta: não há

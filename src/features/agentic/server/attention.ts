@@ -23,6 +23,8 @@ const KEEP_KEYS = 200
 /** Tentativas de travar a mesa quando outra gravação está em curso. */
 const LOCK_ROUNDS = 10
 const LOCK_WAIT_MS = 50
+/** Tempo máximo com a mesa travada. O normal são poucos milissegundos; passou disso, o aviso fica para a próxima tentativa. */
+const LOCK_LIMIT_MS = 2_000
 
 const WORKBENCH_FIELDS = { taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, sentinel: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, deletionRequestedAt: 1 } as const
 const REFINEMENT_FIELDS = { runState: 1, pendingPermissions: 1, pendingForms: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, resolved: 1, closedAt: 1 } as const
@@ -55,28 +57,56 @@ async function readAttention(id: string, session?: ClientSession): Promise<Readi
     return { doc, requests }
 }
 
+interface Hold {
+    reading: Reading | null
+    /** Aguarda algo com a mesa travada. Falha assim que o prazo da trava acaba, para quem espera desistir e soltá-la. */
+    within: <T>(work: Promise<T>) => Promise<T>
+    free: () => void
+}
+
 /**
  * Trava a mesa (e o refinamento, quando a espera vem dele) e a lê já travada. A trava é uma transação que grava nos documentos e é
  * sempre desfeita: nada muda neles, e a gravação de **qualquer** processo do mesmo banco (a prévia inclusive) espera o `free`.
+ * Ela dura no máximo `LOCK_LIMIT_MS`, responda o banco ou não: a resposta do dono não pode esperar o aviso.
  */
-async function holdAttention(id: string): Promise<{ reading: Reading | null; free: () => void }> {
+async function holdAttention(id: string): Promise<Hold> {
     const session = await AgenticWorkbench.startSession()
+    const limit = performance.now() + LOCK_LIMIT_MS
+    const overdue = () => new Error("Prazo da trava da mesa esgotado")
+    let expire = () => {}
+    const expired = new Promise<never>((_, reject) => (expire = () => reject(overdue())))
+    expired.catch(() => undefined)
     // Encerrar a sessão desfaz a transação aberta.
-    const free = () => void session.endSession().catch(() => undefined)
-    for (let round = 1; ; round++) {
-        session.startTransaction()
-        try {
-            return { reading: await readAttention(id, session), free }
-        } catch (error) {
-            // Outra gravação chegou antes (ou outro dispositivo está com a trava): começa de novo, a partir do que ela deixou.
-            const conflict = (error as { hasErrorLabel?: (label: string) => boolean }).hasErrorLabel?.("TransientTransactionError")
-            if (!conflict || round === LOCK_ROUNDS) {
-                free()
-                throw error
+    const free = () => {
+        clearTimeout(timer)
+        void session.endSession().catch(() => undefined)
+    }
+    const timer = setTimeout(() => expire(), LOCK_LIMIT_MS)
+    const within = async <T>(work: Promise<T>): Promise<T> => {
+        const result = await Promise.race([work, expired])
+        // O processo pode ter ficado parado: a confirmação chega antes de o temporizador rodar.
+        if (performance.now() >= limit) throw overdue()
+        return result
+    }
+    const read = async (): Promise<Reading | null> => {
+        for (let round = 1; ; round++) {
+            session.startTransaction()
+            try {
+                return await readAttention(id, session)
+            } catch (error) {
+                // Outra gravação chegou antes (ou outro dispositivo está com a trava): começa de novo, a partir do que ela deixou.
+                const conflict = (error as { hasErrorLabel?: (label: string) => boolean }).hasErrorLabel?.("TransientTransactionError")
+                if (!conflict || round === LOCK_ROUNDS || performance.now() >= limit) throw error
+                await session.abortTransaction().catch(() => undefined)
+                await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS))
             }
-            await session.abortTransaction().catch(() => undefined)
-            await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS))
         }
+    }
+    try {
+        return { reading: await within(read()), within, free }
+    } catch (error) {
+        free()
+        throw error
     }
 }
 
@@ -147,6 +177,8 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
     const finished = await Promise.all(
         Object.entries(delivery.devices).map(async ([deviceId, device]) => {
             const path = `delivery.devices.${deviceId}`
+            /** Só enquanto esta tentativa é a atual: a gravação que o banco atrasa não alcança a tentativa seguinte. */
+            const current = { ...mine, [`${path}.attempts`]: device.attempts }
             const finish = async () => {
                 await WorkbenchAttention.updateOne(mine, { $unset: { [path]: "" } })
                 return true
@@ -159,27 +191,30 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
                     return false
                 }
                 if (viewing === "seen") return await finish()
-                let free = () => {}
+                let hold: Hold | null = null
                 const compose = async (exclusive: boolean) => {
                     if (!exclusive) {
                         const reading = await readAttention(id)
                         return reading && composePayload(reading, device.keys)
                     }
-                    const held = await holdAttention(id)
-                    free = held.free
-                    return held.reading && composePayload(held.reading, device.keys)
+                    hold = await holdAttention(id)
+                    return hold.reading && composePayload(hold.reading, device.keys)
                 }
-                const mark = async () => (await WorkbenchAttention.updateOne({ ...mine, [path]: { $exists: true } }, { $set: { [`${path}.sending`]: true } })).matchedCount === 1
-                const outcome = await sendToDevice(deviceId, compose, { before: mark, after: () => free() })
+                const mark = async () => {
+                    const write = async () => await WorkbenchAttention.updateOne(current, { $set: { [`${path}.sending`]: true } })
+                    const { matchedCount } = await hold!.within(write())
+                    if (matchedCount !== 1) throw new Error("A entrega mudou antes do envio")
+                }
+                const outcome = await sendToDevice(deviceId, compose, { before: mark, after: () => hold?.free() })
                     .catch((error: unknown) => {
                         failed(deviceId, "preparar", error)
                         return "retry" as const
                     })
-                    .finally(() => free())
+                    .finally(() => hold?.free())
                 const attempts = device.attempts + 1
                 if (outcome !== "retry" || attempts >= MAX_ATTEMPTS) return await finish()
-                // Nada foi entregue: a marca sai, mesmo que a gravação dela tenha falhado sem resposta.
-                await WorkbenchAttention.updateOne(mine, { $set: { [`${path}.attempts`]: attempts }, $unset: { [`${path}.sending`]: "" } })
+                // Nada foi entregue: a marca sai, mesmo que a gravação dela tenha falhado sem resposta. Se ainda chegar, `current` a barra.
+                await WorkbenchAttention.updateOne(current, { $set: { [`${path}.attempts`]: attempts }, $unset: { [`${path}.sending`]: "" } })
                 return false
             } catch (error) {
                 failed(deviceId, "registrar", error)

@@ -49,13 +49,14 @@ async function crashAfterSending(id: string): Promise<void> {
     spy.mockRestore()
 }
 const change = (id: string, set: Record<string, unknown>) => mocks.workbenches.updateOne({ _id: id }, { $set: set })
-type Guard = { before: () => Promise<boolean>; after: () => void }
+type Guard = { before: () => Promise<void>; after: () => void }
 type Compose = (exclusive: boolean) => Promise<{ keys: string[]; body: string } | null>
 /** Envio que monta o conteúdo, como o real, e guarda o que foi entregue. */
 const delivered: { device: string; keys: string[]; body: string }[] = []
 const deliverAll = async (device: string, compose: Compose, guard?: Guard) => {
     const payload = await compose(guard !== undefined)
-    if (!payload || (guard && !(await guard.before()))) return "stale"
+    if (!payload) return "stale"
+    await guard?.before()
     guard?.after()
     delivered.push({ device, keys: payload.keys, body: payload.body })
     return "sent"
@@ -209,7 +210,7 @@ describe("observeWorkbench", () => {
         const id = await workbench()
         mocks.send.mockImplementationOnce(async (_: string, compose: Compose, guard: Guard) => {
             await compose(true)
-            expect(await guard.before()).toBe(true)
+            await guard.before()
             return "retry"
         })
         await observeWorkbench(id)
