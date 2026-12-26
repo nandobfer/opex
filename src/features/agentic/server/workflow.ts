@@ -254,7 +254,7 @@ export async function getWorkbenchByTask(taskId: string): Promise<WorkbenchDto |
 export async function listCentralWorkbenches(centralId: string): Promise<WorkbenchSummaryDto[]> {
     await dbConnect()
     const [docs, positions, slots] = await Promise.all([
-        AgenticWorkbench.find({ centralId }).select({ taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, forksDonePrompt: 1, refinementId: 1, refinementPending: 1, runOwner: 1, heartbeatAt: 1, turnStartedAt: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).lean(),
+        AgenticWorkbench.find({ centralId }).select({ taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, forksDonePrompt: 1, refinementId: 1, refinementPending: 1, sentinel: 1, runOwner: 1, heartbeatAt: 1, turnStartedAt: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).lean(),
         buildQueuePositions(),
         slotQueuePositions(),
     ])
@@ -3502,6 +3502,8 @@ async function finalizeDeletion(doc: IAgenticWorkbench): Promise<void> {
     await publishAgentic({ centralId: doc.centralId, workbenchId: id, taskId: doc.taskId })
     pumpQueue(doc)
     pumpBuildQueue()
+    // Auxiliar: por último, para não atrasar a auditoria nem as filas.
+    await import("./attention").then(({ forgetWorkbenchAttention }) => forgetWorkbenchAttention([id])).catch((error: unknown) => logger.warn({ err: error, workbenchId: id }, "[agentic] Falha ao remover os avisos da mesa"))
 }
 
 /**

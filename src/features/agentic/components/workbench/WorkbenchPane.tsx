@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/feedback/EmptyState"
 import { ErrorState } from "@/components/feedback/ErrorState"
 import { apiErrorMessage } from "@/lib/api"
 import { useWorkbenchByTask } from "../../hooks/useAgentic"
+import { useViewedWorkbench } from "../../hooks/useViewedWorkbench"
 import { WorkbenchUploadsProvider } from "../../hooks/useWorkbenchFiles"
 import type { CentralDto } from "../../types"
 import { StartWorkbench } from "./StartWorkbench"
@@ -69,6 +70,7 @@ function BackRow({ href }: { href: string }) {
  */
 export function WorkbenchPane({ central, taskId, scopeName, backHref = null }: { central: CentralDto; taskId: string | null; scopeName: string | null; backHref?: string | null }) {
     const workbench = useWorkbenchByTask(taskId)
+    useViewedWorkbench(taskId ? (workbench.data?.id ?? null) : null)
     const view = !taskId ? "empty" : workbench.isLoading ? "loading" : workbench.isError ? "error" : workbench.data ? "workbench" : "start"
     // A fila de anexos fica acima da tela da mesa: trocar de aba, de fork ou de etapa não perde os envios.
     return (

@@ -1,7 +1,7 @@
 # Módulo: Configurações e seletor de cores (`src/features/settings/`, `src/features/color-palette/`)
 
-Lugar central para as **preferências que as telas reaproveitam**. Hoje tem uma página, **Aparência**
-(cores favoritas), que alimenta o seletor de cores único do app (OPE-136, port do MT-34 do my-tasks). Uma preferência nova
+Lugar central para as **preferências que as telas reaproveitam**. Tem as páginas **Notificações**
+(avisos do navegador, ver `push-notifications.md`) e **Aparência** (cores favoritas), que alimenta o seletor de cores único do app (OPE-136, port do MT-34 do my-tasks). Uma preferência nova
 compartilhada entre telas entra como nova seção dessa página ou como novo item do grupo
 Configurações do menu.
 

@@ -142,7 +142,8 @@ expirar a sessão. Cada envio leva o build da aba em `tag`, para contar por vers
   `/integracoes/ia`; cada item leva a `/agente-<nome>`, ver `modules/agent-metrics.md`), **Contábil** (`Landmark`: Horas
   agênticas, Financeiro), o item **Integrações** (`Plug`, `panel: "integrations"`) e o grupo
   **Configurações** (`Settings`: Ambientes, Aparência — `/configuracoes/aparencia`, ícone `Palette`;
-  `/configuracoes` redireciona para ela, ver `modules/settings.md` — e Plugins, `/plugins`, ícone `Blocks`, ver
+  `/configuracoes` redireciona para ela, ver `modules/settings.md` —, Notificações, `/configuracoes/notificacoes`, ícone
+  `Bell`, ver `modules/push-notifications.md`, e Plugins, `/plugins`, ícone `Blocks`, ver
   `modules/plugins.md`). Os plugins ativos que declaram `nav` acrescentam, ao vivo, a seção **"Plugins"** no fim do
   menu (`useNavWithPlugins` no `AppLayoutShell`, páginas em `/x/{id}/...`). Dashboards não tem
   item (a logo leva a ela). Também exporta `HOME_HREF` (`/dashboard`), `PERSISTENT_PAGE_HREFS`,

@@ -1,6 +1,7 @@
 import { jobRetentionDays } from "@nandobfer/integracoes"
 import type { InternalJobRunner } from "@nandobfer/integracoes/server"
 import { cronsServer } from "@nandobfer/integracoes/crons/server"
+import { logger } from "@/lib/logger"
 import {
     AGENTIC_PR_WATCH_JOB_ID,
     AGENTIC_QUEUE_JOB_ID,
@@ -48,6 +49,13 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
         const { pumpBuildQueue } = await import("@/features/agentic/server/build-queue")
         const { processPendingSessionDeletions } = await import("@/features/agentic/server/session-cleanup")
         const { processPendingRefinementSessionDeletions } = await import("@/features/refinement/server/session-cleanup")
+        // Avisos ao dono (OPE-286): em paralelo, para um envio lento não atrasar as filas.
+        const { attentionEnabled } = await import("@/features/agentic/server/attention-schedule")
+        if (attentionEnabled()) {
+            void import("@/features/agentic/server/attention")
+                .then(({ observeAllWorkbenches }) => observeAllWorkbenches())
+                .catch((error: unknown) => logger.warn({ err: error }, "[agentic-attention] Falha na conferência das mesas"))
+        }
         // Execução dos épicos (OPE-274): cobre reinício e evento perdido, antes de as filas abrirem as mesas.
         await (await import("@/features/epics/server/execution/reconcile")).reconcileRunningEpics()
         const summary = await pumpAllCentralQueues()

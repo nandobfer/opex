@@ -561,7 +561,7 @@ export function workbenchWaitingReason(input: { stage: WorkbenchStage; runState:
  * `null` quando o agente trabalha, aguarda a vez do build (`build_queued`), aguarda vaga na central ou a mesa concluiu
  * (`done`). É o recorte de `workbenchWaitingReason` para o item da lista de tarefas/mesas.
  */
-export function workbenchUserWaitReason(input: { stage: WorkbenchStage; runState: RunState; pendingPermissions: number; pendingForms: number; waitingSlot?: boolean }): string | null {
+export function workbenchUserWaitReason(input: { stage: WorkbenchStage; runState: RunState; pendingPermissions: number; pendingForms: number; waitingSlot?: boolean; sentinelPending?: number }): string | null {
     if (input.waitingSlot) return null
     if (input.stage === "done" || input.stage === "build_queued") return null
     return workbenchWaitingReason(input)

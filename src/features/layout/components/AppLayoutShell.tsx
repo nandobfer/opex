@@ -6,6 +6,7 @@ import { ServerQuotaSidebarItem } from "@/features/host-metrics/components/Serve
 import { IntegrationsSidebarItem } from "@/features/integrations/components/sidebar/IntegrationsSidebarItem"
 import { useEpicExecutionToasts } from "@/features/epics/hooks/useEpicExecution"
 import { usePrognosticToasts } from "@/features/prognostic-agent/hooks/usePrognosticToasts"
+import { usePushClientBridge } from "@/features/push/hooks/usePushClientBridge"
 import { useRoutineAttentionToasts } from "@/features/routine-agents/hooks/useRoutineRealtime"
 import { AppShell } from "./AppShell"
 import type { AppSidebarItemPanels } from "./AppSidebar"
@@ -53,6 +54,8 @@ export function AppLayoutShell({ ownerName, version, children }: AppLayoutShellP
     useRoutineAttentionToasts()
     useEpicExecutionToasts()
     usePrognosticToasts()
+    // Notificações do navegador (OPE-286): responde ao service worker e mantém a inscrição do dispositivo.
+    usePushClientBridge()
     // Slot `sidebar.nav` (OPE-172): itens de menu declarados pelos plugins ativos.
     const sections = useNavWithPlugins(APP_NAV)
     return (

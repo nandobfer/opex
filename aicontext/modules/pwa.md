@@ -52,6 +52,8 @@ o layout raiz não declara `icons`.
   - todo o resto não é interceptado: `/api/*`, sessão, Pusher, requisições RSC, métodos que não são `GET` e
     outras origens. **Nenhum dado do app vai para o cache**, e com rede o app funciona como no navegador, com
     tempo real e dados atualizados.
+- **Notificações** (OPE-286): os eventos `push`, `notificationclick` e `pushsubscriptionchange` estão em
+  `push-notifications.md`.
 - **Instalação**: o SW baixa `/offline`, extrai do HTML os `/_next/static/...` referenciados (CSS, JS e fontes
   pré-carregadas) e guarda tudo, mais a marca. Assim, sem rede, a página offline aparece com o visual do tema.
   Sem rede na própria instalação, ela não falha: o SW entra sem a página offline.
@@ -103,5 +105,6 @@ HTML). Ainda falta conferir num aparelho Android, pelo domínio com HTTPS:
 - **HTTPS obrigatório**: só se instala em contexto seguro (domínio com HTTPS, ou `localhost`). Prévias em
   `http://IP:porta` não instalam, e o registrador nem tenta.
 - Sem rede no primeiro acesso, antes de o SW ter sido instalado, não há página offline.
-- Fora de escopo: notificações push (Web Push), offline com dados (cache de API, fila de mutações), o portal
+- Notificações do navegador (Web Push): ver `push-notifications.md`.
+- Fora de escopo: offline com dados (cache de API, fila de mutações), o portal
   `/cliente` como app separado e APK/loja.

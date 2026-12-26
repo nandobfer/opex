@@ -9,12 +9,15 @@ import { parseCentralConfig } from "../logic"
 import { defaultCentralConfig, type CentralConfig, type CreateCentralInput } from "../schemas"
 
 import type { CentralDto } from "../types"
+import { scheduleAttention } from "./attention-schedule"
 import { toCentralDto } from "./dto"
 import { centralLogger } from "./log"
 import { assertAgentConfigs } from "./settings"
 
 export async function publishAgentic(payload: Record<string, unknown>): Promise<void> {
     await publishAppEvent(AGENTIC_UPDATED_EVENT, payload).catch(() => undefined)
+    // Aviso ao dono (OPE-286): em segundo plano, sem segurar o fluxo da mesa.
+    scheduleAttention(payload.workbenchId)
 }
 
 export async function repoForProject(projectId: string): Promise<{ repo: string; repoUrl: string; sigla: string } | null> {
@@ -109,6 +112,7 @@ export async function deleteCentral(id: string, actorId: string): Promise<void> 
     const { deleteWorkbenchFiles } = await import("./files")
     for (const item of finished) await deleteWorkbenchFiles(String(item._id)).catch(() => undefined)
     await AgenticWorkbench.deleteMany({ centralId: id })
+    await import("./attention").then(({ forgetWorkbenchAttention }) => forgetWorkbenchAttention(finished.map((item) => String(item._id)))).catch((error: unknown) => centralLogger(id).warn("Falha ao remover os avisos das mesas", { error: error instanceof Error ? error.message : String(error) }))
     // Memórias do agente desenvolvedor desta central: o canal é arquivado no Engramind (recuperável); falha não bloqueia.
     const archived = await (await import("@/features/ai/server/agent-memory-service")).archiveCentralMemories(id)
     await AgenticCentral.deleteOne({ _id: doc._id })

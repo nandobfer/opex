@@ -199,6 +199,8 @@ export interface WorkbenchSummaryDto {
     pendingPermissions: number
     /** Perguntas do agente pendentes (o agente está parado esperando o usuário responder). */
     pendingForms: number
+    /** Decisões do plano pedidas pelo Agente Sentinela e ainda sem resposta. */
+    sentinelPending: number
     /** Mesa concluída perguntando o que fazer com os forks em aberto. */
     forksDonePrompt: boolean
     updatedAt: string

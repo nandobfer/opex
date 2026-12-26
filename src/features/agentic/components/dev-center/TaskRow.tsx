@@ -60,7 +60,7 @@ function ColumnDot({ column }: { column: BoardColumnView }) {
 export function TaskRow({ task, column, central, workbench, queueItem, blocks = [], active, compact = false }: TaskRowProps) {
     // Warning quando a mesa está parada aguardando o usuário (build_queued, espera por vaga e done não contam).
     const waitingFor = workbench
-        ? workbenchUserWaitReason({ stage: workbench.stage, runState: workbench.runState, pendingPermissions: workbench.pendingPermissions, pendingForms: workbench.pendingForms, waitingSlot: Boolean(workbench.slotQueue) })
+        ? workbenchUserWaitReason({ stage: workbench.stage, runState: workbench.runState, pendingPermissions: workbench.pendingPermissions, pendingForms: workbench.pendingForms, waitingSlot: Boolean(workbench.slotQueue), sentinelPending: workbench.sentinelPending })
         : null
     const product = taskProductLabel(task, central)
     const productColor = productColorProps(central?.config?.color)

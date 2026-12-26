@@ -461,6 +461,8 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
   (`aicontext/modules/integrations.md`). A interface da lib usa o pacote único `radix-ui` (dependência de par
   exigida pela lib ≥ 0.6.0), e o Opex também usa só `radix-ui`: diálogos e painéis do Opex e da lib dividem a mesma
   cópia do Radix (OPE-233)
+- Notificações do navegador: `web-push` (cifra e assinatura VAPID; o HTTPS sai com as checagens de endereço do `guarded-fetch`), com o service worker do
+  PWA (OPE-286, `aicontext/modules/push-notifications.md`)
 - Telemetria: SDK `@nandobfer/integracoes/telemetria` (OPE-275), único ponto de medição de uso, erros e tempo no navegador e no
   servidor; Prometheus e Umami compartilhados no host. Operação nova entra no catálogo `src/features/telemetry/catalog.ts`, com
   nomes fixos e sem dados do usuário (`aicontext/modules/telemetry.md`)

@@ -97,7 +97,7 @@ export function toWorkbenchDto(doc: IAgenticWorkbench, buildQueuePosition: numbe
 }
 
 export function toWorkbenchSummary(
-    doc: Pick<IAgenticWorkbench, "_id" | "taskId" | "taskCode" | "taskTitle" | "stage" | "runState" | "pendingPermissions" | "pendingForms" | "updatedAt"> & Partial<Pick<IAgenticWorkbench, "pendingTurn" | "forksDonePrompt" | "refinementPending">>,
+    doc: Pick<IAgenticWorkbench, "_id" | "taskId" | "taskCode" | "taskTitle" | "stage" | "runState" | "pendingPermissions" | "pendingForms" | "updatedAt"> & Partial<Pick<IAgenticWorkbench, "pendingTurn" | "forksDonePrompt" | "refinementPending" | "sentinel">>,
     buildQueuePosition: number | null = null,
     slotQueuePosition: number | null = null,
 ): WorkbenchSummaryDto {
@@ -113,6 +113,7 @@ export function toWorkbenchSummary(
         // Em "Refinando" as perguntas são as do refinamento (só as contagens ficam na mesa — OPE-137).
         pendingPermissions: (doc.pendingPermissions?.length ?? 0) + (doc.refinementPending?.permissions ?? 0),
         pendingForms: (doc.pendingForms?.length ?? 0) + (doc.refinementPending?.forms ?? 0),
+        sentinelPending: doc.sentinel?.pendingDecisions ?? 0,
         forksDonePrompt: Boolean(doc.forksDonePrompt),
         updatedAt: new Date(doc.updatedAt).toISOString(),
     }

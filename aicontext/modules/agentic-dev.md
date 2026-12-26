@@ -586,6 +586,12 @@ Opex) e a mesa só conclui depois de removê-lo. Pipeline: `preview-backup.ts` (
 - Página da tarefa: botão de ícone **Mesa de trabalho** leva à mesa; com mesa, assume a cor da
   etapa e a dica mostra o chip da etapa.
 
+## Aviso ao dono (OPE-286)
+
+Quando a mesa passa a esperar o dono, os dispositivos com as notificações ativas recebem um aviso, uma vez por pedido. A
+observação lê o estado salvo a partir de `publishAgentic` e da rotina `agentic-queue-pump`, sem alterar a mesa. Etapa nova que
+espera o dono precisa de texto em `workbenchWaitingReason`. Ver `push-notifications.md`.
+
 ## Mesa no celular (OPE-166)
 
 Decisão do dono na OPE-166 (plano v1, opção B): **barra de ações fixa no pé da mesa + folha "Mais ações"**,
