@@ -233,3 +233,6 @@ O deploy não usa Secrets.
   - Recomendação: remover o bump ataca a causa dos conflitos; o merge commit continua compatível com
     a integração da `main` por merge nas branches das tarefas. Reavaliar o squash só se os conflitos
     persistirem.
+## CI das mesas (OPE-287)
+
+`ci-cd.yml` executa quatro shards e TypeScript em PR ou dispatch fora da main. Build e deploy de produção continuam exclusivos da main. `preview.yml` aceita `image_only` para reconstruir a imagem sem repetir o CI. No modo integrado o script espera o job Build e artefato e valida manifesto, checksum e saúde mesmo quando a suíte ainda roda. Chamadas antigas continuam aguardando sucesso global.

@@ -36,7 +36,8 @@ import { HumanReviewGate } from "@/features/sentinel-agent/components/workbench/
 import { useSentinelRealtime, useSentinelSummarySync } from "@/features/sentinel-agent/hooks/useSentinel"
 import { isPluginTabId, usePluginSlotTabs, type PluginTabId } from "@/features/plugins/client/usePluginSlotTabs"
 
-type View = "description" | "spec" | "output" | "plan" | "sentinel" | "build" | "adversarial" | "architect" | "delivered" | "learning" | "forks" | PluginTabId
+import {VerificationSummary,VerificationView} from './VerificationView'
+type View = 'verification' | "description" | "spec" | "output" | "plan" | "sentinel" | "build" | "adversarial" | "architect" | "delivered" | "learning" | "forks" | PluginTabId
 
 /**
  * Mesa de trabalho: cabeçalho, etapas, descrição e spec. da tarefa (só leitura), saída ao vivo (ou o
@@ -125,6 +126,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
         { id: "plan", label: plans.length ? `Plano v${plans.length}` : "Plano", disabled: !plans.length },
         { id: "sentinel", label: `Sentinela (${sentinelTab.count})`, hidden: !sentinelTab.visible },
         { id: "build", label: `Build (${buildCount})`, hidden: !buildCount },
+        {id:'verification',label:'Verificações',hidden:!workbench.verification},
         { id: "adversarial", label: `Adversário (${adversarialTab.count})`, hidden: !adversarialTab.visible },
         { id: "architect", label: `Arquitetura (${architectTab.count})`, hidden: !architectTab.visible },
         { id: "delivered", label: deliveryTab.label, hidden: !deliveryTab.visible },
@@ -139,6 +141,7 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
         <SentinelNavProvider value={sentinelNav}>
         <div className="flex min-h-0 flex-1 flex-col">
             <WorkbenchHeader workbench={workbench} central={central} connected={connected} />
+            {workbench.verification && <VerificationSummary v={workbench.verification}/>}
             <StageSteps stage={workbench.stage} runState={workbench.runState} flow={workbench.agenticFlow} adversarial={workbench.adversarial} refinement={workbench.refinementPhase} kind={workbench.kind} />
             <WorkbenchTabs tabs={tabs} value={view} onChange={setView} label="Visão da mesa" indicatorId="workbench-view-tab" />
             <AnimatePresence mode="wait" initial={false}>
@@ -153,6 +156,8 @@ function WorkbenchMainView({ workbench, central }: { workbench: WorkbenchDto; ce
                         <PlanView plans={plans} workbench={workbench} />
                     ) : view === "sentinel" ? (
                         <SentinelTab workbench={workbench} />
+                    ) : view==='verification' ? (
+                        workbench.verification && <VerificationView id={workbench.id} v={workbench.verification} canRetry={(workbench.stage==='preview'||(workbench.stage==='building'&&workbench.runState==='failed'))&&!workbench.slotQueue}/>
                     ) : view === "build" ? (
                         <BuildLogView workbenchId={workbench.id} selectedId={buildId} onSelect={setBuildId} />
                     ) : view === "adversarial" ? (

@@ -24,7 +24,9 @@ const jobs = workflow.jobs ?? {}
 
 describe('workflow CI/CD (OPE-140)', () => {
   it('não roda a suíte Vitest no push da main', () => {
-    expect(jobs.vitest?.if).toBe("github.event_name == 'pull_request'")
+    expect(jobs.vitest?.if).toBe("github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')")
+    expect(jobs.typecheck?.if).toBe(jobs.vitest?.if)
+    expect(jobs.typecheck?.steps?.at(-1)?.run).toBe('pnpm exec tsc --noEmit')
   })
 
   it('o build não espera o job de testes', () => {

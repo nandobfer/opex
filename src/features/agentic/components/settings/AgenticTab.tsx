@@ -50,7 +50,7 @@ export function AgenticTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean) 
         return () => onDirtyChange(false)
     }, [dirty, onDirtyChange])
 
-    if (query.isLoading) return <Skeleton className="h-96 w-full" />
+    if (query.isLoading) return <div className="space-y-4"><Skeleton className="h-96 w-full" />{tab==='padrao' && <Skeleton className="h-80 w-full"/>}</div>
     if (query.isError || !query.data) return <ErrorState title="Não foi possível carregar a configuração" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />
 
     const data = query.data

@@ -38,6 +38,12 @@ const call = (action: string, body?: unknown) =>
 beforeEach(() => vi.clearAllMocks())
 
 describe('POST /api/agentic/workbenches/[id]/actions/[action]', () => {
+  it('aprovação excepcional exige SHA completo e identidade',async()=>{
+    const approval={id:'v',sha:'a'.repeat(40),force:true}
+    expect((await call('approve',{approval})).status).toBe(200)
+    expect((await call('approve',{approval:{...approval,sha:'abc'}})).status).toBe(400)
+    expect((await call('approve',{force:true})).status).toBe(400)
+  })
   it('correção exige texto e vai para o planejador', async () => {
     mocks.revisePlan.mockResolvedValue({ id: 'w1' })
     expect((await call('revise-plan', { text: 'x' })).status).toBe(400)

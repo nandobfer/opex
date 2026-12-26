@@ -87,6 +87,8 @@ export interface IWorkbenchPr {
 
 /** Retomada de uma mesa (etapa isenta ou concluída) aguardando vaga na central; FIFO por `queuedAt`. */
 export interface IPendingTurn {
+    verificationClaim?:Record<string,unknown>
+    approvalAudit?: import('@/lib/audit/record').RecordAuditInput & { id: string; timestamp: Date }
     action: string
     stage: string
     text: string
@@ -163,6 +165,10 @@ export interface IRestartMark {
 }
 
 export interface IAgenticWorkbench {
+    verification?: import('@/features/agentic/verification').Verification|null
+    publishedSha?:string|null
+    remoteWaiting?:boolean
+    failedImageVerification?:string|null
     _id: Types.ObjectId
     centralId: string
     taskId: string
@@ -344,6 +350,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         previewBuild: { type: Schema.Types.Mixed, default: null },
         previewUrl: { type: String, default: null },
         previewHealthy: { type: Boolean, default: null },
+        verification: Schema.Types.Mixed, publishedSha:String, remoteWaiting:Boolean, failedImageVerification:String,
         previewFingerprint: { type: String, default: null },
         previewVersionFor: { type: String, default: null },
         agenticFlow: { type: String, default: "preview" },
@@ -388,6 +395,7 @@ AgenticWorkbenchSchema.index({ port: 1 }, { unique: true, partialFilterExpressio
 AgenticWorkbenchSchema.index({ buildQueuedAt: 1 }, { partialFilterExpression: { buildQueuedAt: { $type: "date" } } })
 // Retomadas aguardando vaga na central, na ordem de chegada.
 AgenticWorkbenchSchema.index({ centralId: 1, "pendingTurn.queuedAt": 1 }, { partialFilterExpression: { "pendingTurn.queuedAt": { $type: "date" } } })
+AgenticWorkbenchSchema.index({'verification.status':1,stage:1})
 
 export interface IForkIntegration {
     target: string

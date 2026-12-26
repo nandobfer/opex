@@ -68,7 +68,7 @@ export function CentralPage({ id }: { id: string }) {
         loadedAt.current = central.updatedAt
     }, [central, dirty, form])
 
-    if (query.isLoading) return <Skeleton className="h-[480px] w-full" />
+    if (query.isLoading) return <div className="space-y-4"><Skeleton className="h-[480px] w-full" />{tab==='git' && <Skeleton className="h-96 w-full"/>}</div>
     if (query.isError || !central) return <ErrorState title="Não foi possível carregar a central" description={apiErrorMessage(query.error, "Ela pode ter sido excluída.")} onRetry={() => void query.refetch()} />
 
     const submit = form.handleSubmit(async (values) => {

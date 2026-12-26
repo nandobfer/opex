@@ -6,6 +6,8 @@ import { AgenticFork, AgenticWorkbench, type IAgenticFork, type IAgenticWorkbenc
 import { getOpencodeClient, type OpencodeClient } from "@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client"
 import { DEFAULT_PROVIDER_LIMIT_POLICY, type OpencodeFormDto, type OpencodePermissionDto } from "@/lib/ai/opencode-events"
 import { runAgentTurn } from "@/lib/ai/opencode-run"
+import {validationPermissions,validationPrompt} from '../validation-policy'
+import {verificationSettings} from '../verification'
 import { getLocalUser } from "@/lib/local-user"
 import { loggerFor } from "@/lib/logger"
 import {
@@ -429,11 +431,14 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
     const publish = (event: WorkbenchEventPayload) => publishWorkbenchEvent(id, event)
     const sessionId = fork.sessionId
     const { text, files } = attach ? { text: "", files: [] } : await forkPrompt(client, { ...fork, sessionId }, config, input, controller, options.fileIds)
+    const editable=!attach && !forkModeReadOnly(effectiveForkMode(fork.mode,fork.readOnly)) && (await AgenticWorkbench.findById(fork.workbenchId).lean())?.kind!=='plugin'
+    const restricted=editable && verificationSettings(config.git,settings.verification).enabled
+    if(editable && client.session?.update)await client.session.update({sessionID:sessionId,permissions:restricted?validationPermissions():[]})
     log.info({ forkId: id, workbenchId: fork.workbenchId, agent: agent.agent, model: agent.model, attach }, `Fork ${fork.number} ${fork.taskCode}: turno iniciado`)
     // Modelo/provedor falhou: segue com os modelos de fallback do papel Fork da conversa (só nesta mensagem).
     const result = await runWithFallback(
         agent,
-        text,
+        restricted?validationPrompt(text,'fork'):text,
         (attempt, prompt) =>
             runAgentTurn(
                 client,

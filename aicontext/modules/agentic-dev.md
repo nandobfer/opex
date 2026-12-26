@@ -2044,3 +2044,22 @@ retomada depois de um reinício (`restart-recovery`, `workflow-restart` e os cas
 `__tests__/deployment/preview-github.test.ts` (prévia remota, com e sem o dump obrigatório),
 `__tests__/components/agent-questions.test.tsx` (perguntas com descrição
 das opções) e `__tests__/lib/ai/opencode-events.test.ts`. O OpenCode e o GitHub são sempre mockados.
+## Verificações antes da aprovação (OPE-287)
+
+Quando o job da imagem falha junto com o CI, o build encerra sem iniciar correção genérica. A mesa vincula a falha da imagem à verificação; mesmo sem prévia publicada, o agendador pode reservar uma única correção de CI com os logs e o limite da central. A etapa de validação é identificada pelo comando declarado no workflow e pelo nome da etapa no job. Falhas de instalação sem evidência de código ficam para conferência. Evidência de indisponibilidade do runner tem prioridade.
+
+O disparo independente registra reserva, envio, confirmação ou recusa. A retomada pode publicar o mesmo SHA e concluir uma reserva. Após iniciar o envio, procura a execução antes de repetir. Uma resposta ambígua sem execução após três minutos permite recuperação manual. Na reexecução, cada run tem sua própria tentativa de origem e hora de envio. A rotina recupera intenções sem envio e, se a tentativa não avançar em três minutos, libera nova tentativa manual.
+
+Na prévia local, a reserva de CI e a entrada em `build_queued` são uma única gravação condicional, antes da publicação da branch. Sem `image_only`, com os checks aprovados no mesmo SHA, a nova reserva local usa o run original: reexecuta só o job da imagem se falhou ou se o artefato da tentativa original está ausente ou expirado. Uma falha de download com artefato disponível preserva o job. Se o GitHub recusar a reexecução, a mesa orienta conferir as permissões e o prazo. Sem confirmação da origem, não dispara outra suíte.
+
+Uma versão superada orienta a gerar nova prévia e não oferece aprovação excepcional. A aprovação excepcional grava a autorização e o evento de auditoria juntos em `pendingTurn`, mesmo havendo vaga. A abertura do PR exige entrega da auditoria estrita; após reinício a fila reapresenta o mesmo identificador de evento, sem duplicar o registro.
+
+O script de prévia grava a intenção de disparar antes da chamada. Se a resposta se perder, busca o título exato da tentativa até o prazo da prévia. Duas execuções com o mesmo título impedem a publicação.
+
+Se a prévia executa somente a suíte, o workflow independente configurado pode fornecer exclusivamente o TypeScript. O Opex associa os dois runs ao mesmo SHA e reexecuta só os que contêm falhas. A reconstrução exclusiva da imagem depende do input `image_only` no workflow de prévia. Em caso de resposta ambígua do disparo, o agendador procura uma execução única antes de associar qualquer resultado.
+
+A central herda o padrão global ligado, independentemente da herança da correção de CI. Personalize em Git e PR. A branch fica pública antes da aprovação em repositórios públicos. Testar central consulta os YAMLs e os jobs sem publicar. Mesas antigas em prévia sem verificação registrada continuam aprováveis. Plugins seguem o fluxo próprio. PR automático usa o CI do PR.
+
+Depois das revisões, a prévia local usa `workflow_dispatch` da branch quando o contrato é compatível. O servidor confere árvore limpa, origin, destino, SHA e ausência de diferenças nos workflows. A prévia GitHub usa o identificador da tentativa do script e o SHA do manifesto. CI e imagem têm resultados independentes. A espera remota não consome vaga. O agendador consulta execuções pendentes, inclusive após reinício, e o evento privado `agentic-updated` atualiza a aba Verificações. A mesa guarda a tentativa atual; `agentic_verifications` guarda as anteriores.
+
+Somente o sucesso de cada job esperado no commit da prévia libera a aprovação normal. Workflow incompatível gera aviso e preserva o fluxo antigo. Aprovar mesmo assim exige confirmação do dono, vinculada ao SHA e auditada. A ferramenta de aprovação do agente segue a regra normal. O CI do PR permanece obrigatório. Infraestrutura admite uma repetição automática por commit; erro inconclusivo pede intervenção. Falha de código usa a fila de retomadas e o limite de CI, contado à parte do PR. A correção precisa de novo commit e renova a prévia sem repetir a revisão adversária.

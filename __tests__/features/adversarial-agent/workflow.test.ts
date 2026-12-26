@@ -77,6 +77,8 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => undefined) }))
 vi.mock('@/features/tasks/server/service', () => ({ getTask: mocks.getTask, moveTask: vi.fn(async () => undefined) }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
+// A verificação no GitHub (OPE-287) tem testes próprios; aqui não há GitHub nem git no host.
+vi.mock('@/features/agentic/server/verification-service', () => ({ startVerification: vi.fn(async () => undefined), supersede: vi.fn(async () => undefined) }))
 vi.mock('@/features/adversarial-agent/server/workflow-hook', () => ({
   adversaryApplies: mocks.applies,
   adversaryAgent: vi.fn(async () => ({ agent: 'review', model: 'openai/gpt-5', variant: null, fallbacks: [] })),
@@ -92,6 +94,7 @@ vi.mock('@/features/adversarial-agent/server/workflow-hook', () => ({
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
+import { validationPrompt } from '@/features/agentic/validation-policy'
 import { adversarialFix, adversarialRerun, adversarialSkip, getWorkbench, implement, retry, sendLiveMessage } from '@/features/agentic/server/workflow'
 
 const model = AgenticWorkbench as unknown as { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
@@ -167,7 +170,7 @@ describe('fim da implementação com o agente adversário', () => {
     await implement(wb._id)
     await waitFor('pr_open')
     expect(stages()).toEqual(['implementing', 'implementing', 'opening_pr'])
-    expect(mocks.runTurn.mock.calls[1]![1].text).toBe('CORRIJA F1')
+    expect(mocks.runTurn.mock.calls[1]![1].text).toBe(validationPrompt('CORRIJA F1', 'implementing'))
     expect(mocks.round).toHaveBeenCalledTimes(2)
   })
 
@@ -222,7 +225,7 @@ describe('decisões no bloqueio', () => {
     await adversarialFix(wb._id, { text: 'F2 é intencional', excluded: ['F2'] })
     await waitFor('build_queued')
     expect(mocks.prepareUserFix).toHaveBeenCalledWith(wb._id, '/home/u/app/worktrees/opx-1', { text: 'F2 é intencional', excluded: ['F2'] })
-    expect(mocks.runTurn.mock.calls[0]![1]).toMatchObject({ stage: 'implementing', text: 'CORRIJA F1' })
+    expect(mocks.runTurn.mock.calls[0]![1]).toMatchObject({ stage: 'implementing', text: validationPrompt('CORRIJA F1', 'implementing') })
   })
 
   it('Revisar de novo: nova rodada sem passar pelo implementador', async () => {

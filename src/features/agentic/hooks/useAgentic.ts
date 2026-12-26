@@ -248,8 +248,8 @@ export function useWorkbenchAction(workbench: WorkbenchDto | null | undefined) {
     const queryClient = useQueryClient()
     const setWorkbench = useSetWorkbench()
     return useMutation({
-        mutationFn: async ({ action, text, fileIds }: { action: WorkbenchAction; text?: string; fileIds?: string[] }) =>
-            unwrapApi((await api.post<ApiResponse<WorkbenchDto>>(`/agentic/workbenches/${workbench!.id}/actions/${action}`, { ...(text === undefined ? {} : { text }), ...(fileIds?.length ? { fileIds } : {}) })).data),
+        mutationFn: async ({ action, text, fileIds,approval }: { action: WorkbenchAction; text?: string; fileIds?: string[];approval?:{id:string;sha:string;force:boolean} }) =>
+            unwrapApi((await api.post<ApiResponse<WorkbenchDto>>(`/agentic/workbenches/${workbench!.id}/actions/${action}`, { ...(approval?{approval}:{}),...(text === undefined ? {} : { text }), ...(fileIds?.length ? { fileIds } : {}) })).data),
         onMutate: async ({ action }) => {
             // Reconectar e interromper não marcam "executando" otimista: quem decide é o estado remoto.
             // Nova prévia não é turno: a mesa vai otimista para a fila do build.

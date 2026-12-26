@@ -97,3 +97,4 @@ detalhe), incluindo invalidação após reconexão. A ferramenta `list_pr_review
 Vitest em `__tests__/features/pr-review/` (`filters` e `list-query`: filtros da URL, query da API e
 filtro do Mongo; `prs-page`: página, ações e estados; `logic`, `queue`, `settings`, `service`, `gate`) e casos integrados em
 `__tests__/features/agentic/pr-watch.test.ts`. OpenCode e GitHub sempre mockados.
+> OPE-287: use a leitura do código e os checks do PR como evidência de validação. A entrega pode ter recebido aprovação excepcional antes do PR.

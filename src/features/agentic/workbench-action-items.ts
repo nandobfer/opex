@@ -56,6 +56,8 @@ export interface WorkbenchActionItem {
 }
 
 export interface ActionItemsInput {
+    blockedByCi?:boolean
+    stale?: boolean
     actions: readonly WorkbenchAction[]
     /** Mesa com falha ou interrompida (a correção vira "Voltar ao planejamento"). */
     failed: boolean
@@ -99,6 +101,8 @@ function actionItem(action: WorkbenchAction, input: ActionItemsInput): Workbench
             // Agente Sentinela (D7): decisões pendentes ou diferentes do plano bloqueiam o Implementar.
             return item(action, { kind: "run", label: "Implementar", ariaLabel: false, disabledReason: busy ?? input.implementBlockReason ?? input.sentinelBlockReason ?? null, title: input.implementBlockReason ?? input.sentinelBlockReason ?? null, ctrlEnter: true })
         case "approve":
+            if (input.stale) return null
+            if(input.blockedByCi)return item(action,{kind:'confirm',label:'Aprovar mesmo assim',variant:'outline',disabledReason:busy})
             if (input.plugin) return item(action, { kind: "confirm", label: "Aprovar e consolidar", disabledReason: busy })
             return input.prOpen ? item(action, { kind: "confirm", label: "Aprovar", disabledReason: busy }) : item(action, { kind: "confirm", label: "Aprovar e abrir PR", disabledReason: busy })
         case "reconnect":

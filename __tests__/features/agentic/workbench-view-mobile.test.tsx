@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({ remove: vi.fn(), replyPermission: vi.fn() }))
 // Guia da entrega (OPE-282).
 vi.mock('@/features/delivery-guide/hooks/useDeliveryGuide', () => ({ useDeliveryGuide: () => ({ data: undefined, isError: false, refetch: vi.fn() }), useGenerateDeliveryGuide: () => ({ mutate: vi.fn(), isPending: false }) }))
 vi.mock('framer-motion', () => framerMotionMock())
+vi.mock('@/features/agentic/hooks/useVerifications',()=>({useVerifications:()=>({history:{data:[]},retry:{mutate:vi.fn()}})}))
 // Abas de plugins da mesa (slot `workbench.panel`, OPE-172): sem plugins ativos.
 vi.mock('@/features/plugins/client/usePluginSlotTabs', () => ({ usePluginSlotTabs: () => [], isPluginTabId: (id: string) => id.startsWith('plugin:') }))
 vi.mock('@/features/plugins/client/PluginContribution', () => ({ PluginContribution: () => null }))
@@ -84,6 +85,23 @@ beforeEach(() => vi.clearAllMocks())
 afterEach(() => mockCompact(false))
 
 describe('WorkbenchView no celular (OPE-166)', () => {
+  it.each([false,true])('preserva a aba ao atualizar o CI e mostra os logs (compacto: %s)',async compact=>{
+    mockCompact(compact)
+    const verification:NonNullable<WorkbenchDto['verification']>={id:'one',source:'preview',sha:'a'.repeat(40),repo:'org/app',workflow:'preview.yml',branch:'task',expected:['Tipos'],jobs:[],ciFixAttempts:0,limit:null,retries:0,status:'queued',startedAt:'2026-01-01'}
+    const {rerender}=render(view(workbench({verification})))
+    expect(screen.getByText(/Na fila/)).toBeTruthy()
+    fireEvent.click(screen.getByText('Verificações'))
+    expect(await screen.findByText('Tipos')).toBeTruthy()
+    rerender(view(workbench({verification:{...verification,status:'failed',jobs:[{name:'Tipos',id:1,status:'completed',conclusion:'failure',output:{summary:'error TS1234'}}]}})))
+    expect(await screen.findByText('error TS1234')).toBeTruthy()
+    rerender(view(workbench({stage:'preview',runState:'idle',verification:{...verification,status:'failed',dispatch:{phase:'rejected',ref:'main',revision:'abc',at:'2026-01-01'}}})))
+    expect(await screen.findByRole('button',{name:'Tentar disparo novamente'})).toBeTruthy()
+    rerender(view(workbench({stage:'building',runState:'failed',verification:{...verification,status:'failed',kind:'infrastructure',runId:8,runAttempt:1}})))
+    expect(await screen.findByRole('button',{name:'Reexecutar jobs com falha'})).toBeTruthy()
+    rerender(view(workbench({verification:{...verification,id:'two',sha:'b'.repeat(40),status:'running'}})))
+    expect(screen.getByText('bbbbbbb')).toBeTruthy()
+    expect(screen.queryByText('error TS1234')).toBeNull()
+  })
   it('sem faixa de pedidos abaixo da saída: pedido novo abre a folha "Pedidos do agente" (um cartão só)', () => {
     mockCompact(true)
     const { rerender } = render(view(workbench()))

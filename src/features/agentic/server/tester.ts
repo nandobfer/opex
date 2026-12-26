@@ -33,6 +33,13 @@ export async function testCentral(id: string): Promise<CentralTestOutcome> {
     add(availability.available ? { label: "Feature", status: "ok", detail: "ativa e OpenCode conectado" } : { label: "Feature", status: settings.enabled ? "error" : "warn", detail: availability.reason ?? "indisponível" })
 
     const repo = await repoForProject(doc.projectId)
+    const verification=(await import('../verification')).verificationSettings(config.git,settings.verification)
+    if(repo && verification.enabled){
+        const remote=config.environment.previewMethod==='github'
+        const file=remote?config.environment.githubWorkflow:verification.workflow
+        const result=await (await import('./verification-branch')).contract(repo.repo,file,verification,remote,'task').catch(()=>undefined)
+        add({label:'Verificações',status:result?'ok':'warn',detail:result?`${file}: ${result.expected.join(', ')}`:result===null?'Workflow incompatível ou sem os jobs exigidos.':'Confira o acesso ao GitHub e o workflow.'})
+    }
     add(repo ? { label: "Repositório", status: "ok", detail: `${repo.repo} (vínculo do GitHub)` } : { label: "Repositório", status: "warn", detail: "produto sem repositório vinculado em Integrações › GitHub (o acompanhamento do PR usa a URL do PR)" })
 
     try {

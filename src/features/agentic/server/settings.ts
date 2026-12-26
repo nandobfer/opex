@@ -91,6 +91,7 @@ export async function saveAgenticSettings(input: AgenticSettings, actorId: strin
         agents: Object.fromEntries(AGENT_ROLES.map((role) => [role, normalizeAgent(input.agents[role])])) as AgenticSettings["agents"],
         columns: normalizeColumns(input.columns),
         ci: { fixCi: input.ci.fixCi, ciFixLimit: input.ci.ciFixLimit },
+        verification: input.verification,
         liveChat: input.liveChat === true,
         ports: { previewPortMin: input.ports.previewPortMin, previewPortMax: input.ports.previewPortMax },
     }

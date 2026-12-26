@@ -24,6 +24,8 @@ Antes de implementar, leia nesta ordem:
 
 ## 2. Regras não negociáveis
 
+**Mesas com verificação remota (OPE-287):** esta regra prevalece sobre as orientações gerais abaixo. Suíte e TypeScript ficam no GitHub Actions. No servidor rode apenas arquivos individuais de teste criados ou corrigidos nesta tarefa, por caminho explícito. Sem pastas, `related`, `--changed` ou typecheck do projeto. Faça commit local ao concluir a implementação; o Opex publica a branch.
+
 - Use TypeScript estrito. Evite `any`; não use `@ts-ignore` sem justificativa explícita.
 - Mantenha separação de responsabilidades:
   - `src/app`: rotas, páginas, layouts e handlers do Next.js
@@ -338,6 +340,8 @@ sem pedido explícito.
 
 ## 4. Fluxo obrigatório: implementar → documentar → testar
 
+Em mesa com verificação remota, aplique a seção 2 ao passo de testes e informe os arquivos executados e as verificações remotas pendentes.
+
 Toda tarefa de desenvolvimento (feature, fix ou refactor) **deve** seguir esta ordem, sem exceção.
 Não considere a tarefa concluída se qualquer etapa foi pulada.
 
@@ -471,6 +475,8 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
 
 ## 6. Padrão de testes
 
+As alternativas de seleção por dependências e diferenças abaixo só se aplicam fora das mesas com verificação remota.
+
 - Escreva testes em `__tests__/`.
 - Ao desenvolver, rode apenas os testes específicos do código afetado. Nunca execute a suíte
   completa (inclusive comandos sem filtro como `pnpm test` ou `vitest run`) sem solicitação
@@ -527,7 +533,7 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
 - `vitest.config.ts` fixa `maxWorkers: "100%"`: o default antigo (`numCPUs - 1`) virava 1 worker
   no runner de 2 vCPU do GitHub e a suíte rodava em série.
 - O CI roda a suíte em **4 shards paralelos** (`pnpm test --shard=i/4`, matriz em
-  `.github/workflows/ci-cd.yml`) **apenas em pull request**; o grupo de `concurrency` inclui o shard
+  `.github/workflows/ci-cd.yml`) em pull request e dispatch fora da main; o grupo de `concurrency` inclui o shard
   para um não cancelar o outro. Na `main` o CD não repete a suíte: vai direto para build + deploy.
   Para mudar a quantidade, edite só a lista `matrix.shard`. Os checks aparecem como "Vitest (1/4)" a
   "Vitest (4/4)": a proteção da `main` deve exigir esses nomes.
@@ -564,6 +570,8 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
   `node_modules` (rode `pnpm install` no worktree).
 
 ## 8. Checklist mínimo antes de encerrar
+
+Para mesas com verificação remota, substitua a seleção do item 6 pelos arquivos individuais da seção 2. Registre o resultado local separado do CI.
 
 1. Li o contexto certo em `aicontext/`.
 2. Não introduzi autenticação, permissões nem multiempresa **no app do dono** sem pedido explícito.

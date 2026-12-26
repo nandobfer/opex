@@ -1,6 +1,6 @@
 /**
  * Permissões do Agente Adversário (módulo PURO). Ele só LÊ: nunca altera arquivos, nunca roda testes,
- * build, typecheck, lint ou instalação (o implementador já rodou tudo e está verde) e nunca mexe no
+ * build, typecheck, lint ou instalação e nunca mexe no
  * git além de ler. As regras vão na criação da sessão (a última que casa vale) e o mesmo critério
  * decide os pedidos que ainda chegarem (aprovados ou negados na hora — ninguém responde).
  */

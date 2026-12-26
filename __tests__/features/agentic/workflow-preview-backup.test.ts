@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/features/agentic/server/verification-service',()=>({startVerification:vi.fn()}))
+vi.mock('@/features/agentic/server/developer-memories',()=>({syncDeveloperMemories:async()=>null,withDeveloperMemories:(_:unknown,text:string)=>text}))
+vi.mock('@/features/agentic/server/workbench-context',()=>({syncWorkbenchContext:async()=>null}))
+vi.mock('@/features/opex-agent/server/watch-events',()=>({watchWorkbenchChanged:vi.fn()}))
 
 /**
  * Backup do MongoDB da prévia (OPE-54): o agente cria o dump num turno curto antes de o app subir a

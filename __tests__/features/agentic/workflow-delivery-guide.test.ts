@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/features/agentic/server/verification-service',()=>({startVerification:vi.fn()}))
 
 /**
  * Execução única do guia da entrega (OPE-285) no fluxo real da mesa, com o módulo do guia real. O agente, o git e o banco

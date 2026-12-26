@@ -1,4 +1,6 @@
 import { ok } from "@/lib/api/responses"
+import {approvalSchema} from '@/features/agentic/schemas'
+import {z} from 'zod'
 import { DomainError, parseBody, withRoute } from "@/lib/api/route"
 import { feedbackSchema, optionalFeedbackSchema, setWorkbenchStageSchema } from "@/features/agentic/schemas"
 import { adversarialFix, adversarialRerun, adversarialSkip, approve, cancelWait, continueRefinementInWorkbench, generatePlan, implement, restartRefinementInWorkbench, interrupt, rebuildPreview, reconnect, reopen, requestCorrection, retry, revisePlan, sentinelApply, sentinelApprove, sentinelReplan, sentinelRetriage, sentinelSkip, setWorkbenchStage, submitPrFeedback } from "@/features/agentic/server/workflow"
@@ -30,6 +32,11 @@ const WITHOUT_BODY = { approve, retry, interrupt, reconnect, "cancel-wait": canc
  * interrompendo o turno em andamento; transição inválida responde 409.
  */
 export const POST = withRoute<{ id: string; action: string }>(async ({ req, params }) => {
+    if(params.action==='approve' && req.body){
+        const body=await parseBody(req,z.object({approval:approvalSchema.optional()}).strict())
+        if(!body.ok)return body.response
+        return ok(await (body.data.approval?approve(params.id,{approval:body.data.approval}):approve(params.id)))
+    }
     if (params.action in WITH_FEEDBACK) {
         const body = await parseBody(req, feedbackSchema)
         if (!body.ok) return body.response

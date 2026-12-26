@@ -4,6 +4,7 @@ import { cronsServer } from "@nandobfer/integracoes/crons/server"
 import { logger } from "@/lib/logger"
 import {
     AGENTIC_PR_WATCH_JOB_ID,
+    VERIFICATION_JOB_ID,
     AGENTIC_QUEUE_JOB_ID,
     AGENT_USAGE_DAILY_JOB_ID,
     ATTACHMENT_CLEANUP_JOB_ID,
@@ -33,6 +34,7 @@ import {
  * são da biblioteca.
  */
 const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
+    [VERIFICATION_JOB_ID]:async()=> (await import('@/features/agentic/server/verification-watch')).watchVerifications(),
     [GITHUB_ISSUE_SYNC_JOB_ID]: async () => (await import("@/features/github/server/sync")).syncGithubIssues(),
     [AGENTIC_PR_WATCH_JOB_ID]: async () => {
         const { watchPullRequests } = await import("@/features/agentic/server/pr-watch")

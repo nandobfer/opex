@@ -388,7 +388,7 @@ export function buildFixPrompt(
     ].join("\n") + extra(config, "build")
 }
 
-export function prPrompt(config: CentralConfig, ctx: WorkbenchContext, task: { code: string; title: string; url?: string }, existingPr: { number: number; url: string } | null, options: { fromPreview?: boolean } = {}): string {
+export function prPrompt(config: CentralConfig, ctx: WorkbenchContext, task: { code: string; title: string; url?: string }, existingPr: { number: number; url: string } | null, options: { fromPreview?: boolean; approvedSha?:string } = {}): string {
     const git = config.git
     const title = renderPattern(git.prTitlePattern, task)
     const commit = renderPattern(git.commitPattern, task)
@@ -398,9 +398,11 @@ export function prPrompt(config: CentralConfig, ctx: WorkbenchContext, task: { c
     return [
         intro,
         `- Trabalhe no worktree ${ctx.worktreePath}, branch ${ctx.branch}.`,
+        options.approvedSha?`- Confira a árvore limpa, branch, HEAD e origin. Só prossiga com o commit aprovado ${options.approvedSha}. Se houver divergência, pare e avise. Não edite nem faça commit. Se origin ainda não tiver a branch, publique exclusivamente esse SHA sem force.`:[
         validate ? `- Antes de tudo, rode a validação e corrija o que falhar:\n\`\`\`sh\n${validate}\n\`\`\`` : "",
         `- Faça commit de todas as alterações pendentes com a mensagem \`${commit}\` (siga a convenção do projeto, se houver; mantenha o código ${task.code} no título).`,
         `- \`git push -u origin ${ctx.branch}\`.`,
+        ].join('\n'),
         existingPr
             ? `- O PR #${existingPr.number} (${existingPr.url}) já existe: o push o atualiza. Comente nele um resumo do que mudou nesta rodada (\`gh pr comment ${existingPr.number}\`). Não abra outro PR.`
             : `- Abra o PR com o gh: \`gh pr create --base ${git.prTargetBranch} --head ${ctx.branch} --title "${title}" ${flags}\` com um corpo em Markdown: resumo, o que mudou, como testar${task.url ? ` e o link da tarefa (${task.url})` : ""}.`,

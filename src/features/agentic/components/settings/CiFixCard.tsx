@@ -36,7 +36,7 @@ export function CiFixCard({ idPrefix, value, onChange, limitError, globalValue, 
             <CardHeader>
                 <CardTitle className="text-base">Corrigir CI falho</CardTitle>
                 <CardDescription>
-                    Quando todas as verificações do PR terminam e alguma falhou, o agente lê os logs, corrige a branch do PR e faz push (falha de infraestrutura é só reexecutada). As mesmas falhas são tratadas uma vez só.
+                    O agente corrige falhas de código antes da aprovação e no PR. Cada fase tem sua própria contagem de tentativas. Falhas de infraestrutura são reexecutadas sem mudar o código.
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">

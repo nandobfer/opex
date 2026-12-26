@@ -526,3 +526,4 @@ lista) e o redator configurados.
 e `__tests__/features/ai/memories.test.ts` e `__tests__/features/ai/agent-memory-move.test.ts`. `__tests__/setup.ts` deixa o adversário de fora por
 padrão (mock de `server/workflow-hook` com `adversaryApplies` → `false` e o Mentor inativo:
 `mentorOnDone` → `null`).
+> OPE-287: a revisão lê o código sem presumir sucesso dos testes. A correção segue a política de validação da mesa. Com verificação remota, a suíte e o TypeScript rodam depois da revisão.
