@@ -59,6 +59,23 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }) })
 
 describe('prévia remota', () => {
+  it('sem image_only retoma o run e reexecuta apenas a imagem antes de baixar o artefato original',async()=>{
+    writeFileSync(state.currentPath,'two')
+    writeFileSync(statePath,JSON.stringify({...state,attempt:'two'}))
+    const base=mocks.exec.getMockImplementation()!
+    let retried=false
+    mocks.exec.mockImplementation((name:string,args:string[])=>{
+      if(args[1]==='repos/org/app/actions/runs/9')return JSON.stringify({event:'workflow_dispatch',path:'.github/workflows/preview.yml',display_title:'preview-one'})
+      if(args[1]==='repos/org/app/actions/jobs/17/rerun'){retried=true;return ''}
+      if(args[1]?.includes('/jobs?'))return JSON.stringify({jobs:[{id:16,name:'Vitest',conclusion:'success'},{id:retried?18:17,name:'Build e artefato',conclusion:retried?'success':'failure'}]})
+      if(args[1]==='download')expect(retried).toBe(true)
+      return base(name,args)
+    })
+    await runPreview(statePath,'two',`recover:9:one:${sha}`)
+    expect(mocks.exec.mock.calls.filter(([,args])=>args.includes('POST')).map(([,args])=>args[1])).toEqual(['repos/org/app/actions/jobs/17/rerun'])
+    expect(mocks.exec).not.toHaveBeenCalledWith('gh',expect.arrayContaining(['workflow','run']),expect.anything())
+    expect(JSON.parse(readFileSync(statePath,'utf8'))).toMatchObject({attempt:'two',runId:9,published:true})
+  })
   it('espera o CI quando a imagem falha antes do TypeScript',async()=>{
     const original=mocks.exec.getMockImplementation()!
     let reads=0

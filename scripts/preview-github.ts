@@ -29,6 +29,7 @@ export interface PreviewState {
     dumpRequired?: boolean
     sha?: string
     runId?: number
+    retriedImageJob?: number
     published?: boolean
 }
 
@@ -94,7 +95,14 @@ export async function runPreview(statePath: string, attempt: string, mode?: stri
     if (gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").toLowerCase() !== s.repo.toLowerCase())
         throw new Error("O origin do worktree não corresponde ao repositório da central")
     if (s.branch === defaultBranch) throw new Error("Não publique prévia a partir da branch padrão")
-    save({ sha })
+    const recovery = /^recover:(\d+):([\w-]+):([a-f0-9]{40})$/.exec(mode ?? '')
+    const artifactAttempt = recovery?.[2] ?? attempt
+    if (mode?.startsWith('recover:')) {
+        if (!recovery || sha !== recovery[3] || (s.runId && s.runId !== Number(recovery[1]))) throw new Error('Execução de origem inválida')
+        const run = JSON.parse(gh('api',`repos/${s.repo}/actions/runs/${recovery[1]}`))
+        if (run.event !== 'workflow_dispatch' || run.path !== `.github/workflows/${s.workflow}` || run.display_title !== `preview-${artifactAttempt}`) throw new Error('Execução de origem inválida')
+        save({sha,runId:Number(recovery[1]),dispatched:true})
+    } else save({ sha })
     const deadline = Date.now() + s.timeoutMinutes * 60_000
     const cancel = () => {
         if (s.runId) {
@@ -173,6 +181,22 @@ export async function runPreview(statePath: string, attempt: string, mode?: stri
         while (true) {
             check()
             const run = JSON.parse(gh("run", "view", String(s.runId), "--repo", s.repo, "--json", "status,conclusion")) as { status: string; conclusion: string }
+            if (recovery) {
+                // A reserva local é nova; o job, o manifesto e a imagem pertencem ao run original.
+                const jobs = JSON.parse(gh('api',`repos/${s.repo}/actions/runs/${s.runId}/jobs?filter=latest&per_page=100`)).jobs as {id:number;name:string;conclusion:string|null}[]
+                const images = jobs.filter(job=>job.name==='Build e artefato')
+                const image = images[0]
+                if (images.length!==1 || !image || !Number.isSafeInteger(image.id)) throw new Error('Job da imagem não identificado')
+                if (image.conclusion==='success') break
+                if (run.status==='completed' && image.id!==s.retriedImageJob) {
+                    if (s.retriedImageJob || !['failure','cancelled','timed_out'].includes(image.conclusion??'')) throw new Error(`Falha no job da imagem (${image.conclusion})`)
+                    save({retriedImageJob:image.id})
+                    gh('api',`repos/${s.repo}/actions/jobs/${image.id}/rerun`,'--method','POST')
+                    continue
+                }
+                await sleep(10000)
+                continue
+            }
             if (mode === "integrated" || mode === "image") {
                 const image = gh(
                     "api",
@@ -193,13 +217,13 @@ export async function runPreview(statePath: string, attempt: string, mode?: stri
             await sleep(10_000)
         }
         const artifactDir = mkdtempSync(resolve(dirname(statePath), `artifact-${attempt}-`))
-        command("gh", ["run", "download", String(s.runId), "--repo", s.repo, "--name", `preview-${attempt}`, "--dir", artifactDir], cwd, process.env, TRANSFER_TIMEOUT_MS)
+        command("gh", ["run", "download", String(s.runId), "--repo", s.repo, "--name", `preview-${artifactAttempt}`, "--dir", artifactDir], cwd, process.env, TRANSFER_TIMEOUT_MS)
         const archive = resolve(artifactDir, "image.tar.gz")
         const hash = createHash("sha256")
         for await (const chunk of createReadStream(archive)) hash.update(chunk)
         const checksum = hash.digest("hex")
         const manifest = JSON.parse(readFileSync(resolve(artifactDir, "manifest.json"), "utf8")) as { attempt: string; sha: string; image: string; checksum: string }
-        validateManifest(manifest, s, checksum)
+        validateManifest(manifest, { ...s, attempt:artifactAttempt }, checksum)
         check()
         // Sem o dump obrigatório na central (projetos sem banco de dados) o arquivo não é exigido; estados
         // antigos, sem o campo, continuam exigindo o backup.
@@ -215,7 +239,7 @@ export async function runPreview(statePath: string, attempt: string, mode?: stri
                 throw new Error("Porta reservada ocupada por outro processo; não será substituída")
         }
         command("docker", ["load", "-i", archive], cwd, process.env, TRANSFER_TIMEOUT_MS)
-        const image = `opex-preview:${attempt}`
+        const image = `opex-preview:${artifactAttempt}`
         const override = resolve(dirname(statePath), `compose-${attempt}.json`)
         writeFileSync(override, JSON.stringify({ services: { [s.service]: { image, pull_policy: "never" } } }))
         check()

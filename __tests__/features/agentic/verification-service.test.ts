@@ -61,8 +61,10 @@ describe("reserva da verificação", () => {
             complement: { workflow: "types.yml", name: "Types" },
         })
         await start(doc, "one")
-        Object.assign(doc.verification!, { runId: 11, status: "passed" })
+        Object.assign(doc.verification!, { runId: 11, status: "running" })
         await expect(start(doc, "two")).rejects.toThrow("reconstruir só a imagem")
+        doc.verification!.status='passed'
+        expect(await start(doc,'two')).toBe(`recover:11:one:${'a'.repeat(40)}`)
         expect(mock.request).toHaveBeenCalledTimes(1)
         expect(doc.verification).toMatchObject({ runId: 11, status: "passed" })
     })

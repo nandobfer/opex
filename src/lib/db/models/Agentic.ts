@@ -88,6 +88,7 @@ export interface IWorkbenchPr {
 /** Retomada de uma mesa (etapa isenta ou concluída) aguardando vaga na central; FIFO por `queuedAt`. */
 export interface IPendingTurn {
     verificationClaim?:Record<string,unknown>
+    approvalAudit?: import('@/lib/audit/record').RecordAuditInput & { id: string; timestamp: Date }
     action: string
     stage: string
     text: string

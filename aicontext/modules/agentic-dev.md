@@ -2050,7 +2050,9 @@ Quando o job da imagem falha junto com o CI, o build encerra sem iniciar correç
 
 O disparo independente registra reserva, envio, confirmação ou recusa. A retomada pode publicar o mesmo SHA e concluir uma reserva. Após iniciar o envio, procura a execução antes de repetir. Uma resposta ambígua sem execução após três minutos permite recuperação manual. Na reexecução, cada run tem sua própria tentativa de origem e hora de envio. A rotina recupera intenções sem envio e, se a tentativa não avançar em três minutos, libera nova tentativa manual.
 
-Sem suporte a `image_only` em todos os jobs de verificação da prévia, a mesa recusa reconstruir o mesmo SHA e explica a limitação. Uma versão superada orienta a gerar nova prévia e não oferece aprovação excepcional. A auditoria de exceção ocorre depois que o início ou o enfileiramento é aceito.
+Na prévia local, a reserva de CI e a entrada em `build_queued` são uma única gravação condicional, antes da publicação da branch. Sem `image_only`, com os checks aprovados no mesmo SHA, a nova reserva local usa o run original: reexecuta só o job da imagem se falhou e confere o artefato pela tentativa original. Sem confirmação da origem, não dispara outra suíte.
+
+Uma versão superada orienta a gerar nova prévia e não oferece aprovação excepcional. A aprovação excepcional grava a autorização e o evento de auditoria juntos em `pendingTurn`, mesmo havendo vaga. A abertura do PR exige entrega da auditoria estrita; após reinício a fila reapresenta o mesmo identificador de evento, sem duplicar o registro.
 
 O script de prévia grava a intenção de disparar antes da chamada. Se a resposta se perder, busca o título exato da tentativa até o prazo da prévia. Duas execuções com o mesmo título impedem a publicação.
 

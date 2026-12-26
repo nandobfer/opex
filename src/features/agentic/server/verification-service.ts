@@ -21,10 +21,10 @@ export async function supersede(v: Verification, workbenchId: string, remove = f
 export async function pastVerifications(workbenchId: string) {
     return (await history().find({ workbenchId }).sort({ _id: -1 }).limit(30).toArray()).map((row) => row.result)
 }
-export async function saveVerification(doc: IAgenticWorkbench, next: Verification) {
+type EnqueueBuild = (verification: Verification, filter: Record<string, unknown>) => Promise<boolean>
+export async function saveVerification(doc: IAgenticWorkbench, next: Verification, enqueue?: EnqueueBuild) {
     const v = doc.verification
-    const result = await Mesa.updateOne(
-        {
+    const filter = {
             _id: doc._id,
             deletionRequestedAt: null,
             stage: doc.stage,
@@ -45,17 +45,19 @@ export async function saveVerification(doc: IAgenticWorkbench, next: Verificatio
                       "verification.reruns": v.reruns ?? null,
                   }
                 : { verification: null }),
-        },
-        { $set: { verification: next, updatedAt: new Date() } },
-    )
-    if (!result.modifiedCount) return false
+        }
+    if (enqueue) {
+        if (!(await enqueue(next, filter))) return false
+        doc.stage = 'build_queued'
+        doc.runState = 'idle'
+    } else if (!(await Mesa.updateOne(filter,{ $set: { verification: next, updatedAt: new Date() } })).modifiedCount) return false
     const workbenchId = String(doc._id)
     if (v && (v.id !== next.id || (next.status === "rerunning" && v.status !== "rerunning"))) {
         await history().insertOne({ workbenchId, result: v })
         if (v.sha !== next.sha) await supersede(v, workbenchId)
     }
     doc.verification = next
-    await publishAgentic({ workbenchId, centralId: doc.centralId, taskId: doc.taskId })
+    if (!enqueue) await publishAgentic({ workbenchId, centralId: doc.centralId, taskId: doc.taskId })
     return true
 }
 
@@ -66,6 +68,7 @@ export async function startVerification(
     repo: string | null,
     limit: number | null,
     attempt?: string,
+    enqueue?: EnqueueBuild,
 ) {
     const old = doc.verification
     if (!settings.enabled || doc.kind === "plugin" || !doc.worktreePath || !doc.branch) {
@@ -87,7 +90,12 @@ export async function startVerification(
         (!(old.status === "failed" && !old.runId) || canRetryDispatch(old))
     ) {
         if (old.status === "correcting") throw new Error("A correção precisa gerar um novo commit.")
-        if (remote && old.attempt !== attempt && old.imageOnly === false) throw new Error(IMAGE_ONLY_UNAVAILABLE)
+        if (remote && old.attempt !== attempt && old.imageOnly === false) {
+            if (old.status === 'passed' && old.source === 'preview' && old.runId && old.attempt && /^[\w-]+$/.test(old.attempt) && /^\d+$/.test(String(old.runId)) && /^[a-f0-9]{40}$/.test(sha)) {
+                return `recover:${old.runId}:${old.attempt}:${sha}` as const
+            }
+            throw new Error(IMAGE_ONLY_UNAVAILABLE)
+        }
         if (canRetryDispatch(old)) await retryDispatch(doc, old)
         if (old.dispatch?.phase === "reserved") await resumeDispatch(doc, old)
         if (!remote) return
@@ -138,7 +146,7 @@ export async function startVerification(
     v.imageOnly = spec.imageOnly
     if (spec.complement) v.complement = { ...spec.complement, startedAt: v.startedAt }
     if (!remote || v.complement) v.dispatch = { phase: "reserved", ref: spec.ref, revision: spec.revision, at: v.startedAt }
-    if (!(await saveVerification(doc, v))) throw new Error("A mesa mudou durante a reserva do CI.")
+    if (!(await saveVerification(doc, v, enqueue))) throw new Error("A mesa mudou durante a reserva do CI.")
     if (v.dispatch) await resumeDispatch(doc, v)
     if (remote) return "integrated"
 }

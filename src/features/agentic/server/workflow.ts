@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto"
-import { isValidObjectId } from "mongoose"
+import { isValidObjectId, Types } from "mongoose"
 import { METRIC_EVENT, type MetricEventType } from "@/features/agent-metrics/constants"
 import { currentRunOwner } from "@/lib/process-id"
 import { DomainError } from "@/lib/api/route"
-import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
+import { AcaoAuditoria, dbConnect, recordAudit, recordAuditStrict } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench, type IPendingTurn, type IWorkbenchPr } from "@/lib/db/models/Agentic"
 import { TaskRefinement } from "@/lib/db/models/Refinement"
 import { REFINEMENT_IN_PROGRESS_REASON, refinementFilesOwner } from "@/features/refinement/constants"
@@ -443,11 +443,14 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
             throw new DomainError(409, "A mesa mudou de estado; atualize antes de tentar novamente", "WORKBENCH_BUSY")
         }
         const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ centralId: doc.centralId, pendingTurn: { $ne: null }, _id: { $ne: doc._id } })])
-        if (!othersWaiting && occupied < config.maxConcurrent) {
+        const available = !othersWaiting && occupied < config.maxConcurrent
+        // A exceção passa pela mesma reserva durável mesmo quando já há vaga.
+        if (available && !options.approvalAudit) {
             await launchTurn(loaded, turn, { ...options, reopen: flags.reopen })
             return true
         }
         const pendingTurn: IPendingTurn = {
+            ...(options.approvalAudit ? {approvalAudit:options.approvalAudit} : {}),
             ...(options.claim?{verificationClaim:options.claim}:{}),
             action,
             stage: turn.stage,
@@ -460,7 +463,12 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
             queuedAt: new Date(),
             ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}),
         }
-        if(!await update(doc, { pendingTurn },{},options.claim??{}))throw new DomainError(409,'A versão mudou','VERIFICATION_CHANGED')
+        const filter = options.approvalAudit ? {...options.claim,$or:[{turnClaim:null},{'turnClaim.at':{$lt:new Date(Date.now()-TURN_CLAIM_TTL_MS)}}]} : options.claim??{}
+        if(!await update(doc, { pendingTurn },{},filter))throw new DomainError(409,'A versão mudou',options.approvalAudit?'WORKBENCH_BUSY':'VERIFICATION_CHANGED')
+        if (options.approvalAudit) {
+            if (available) return (await startPendingTurn(id)) === 'started'
+            await deliverApprovalAudit(doc,pendingTurn)
+        }
         const position = await slotQueuePosition(id)
         await prepareHub(id)
         publishWorkbenchEvent(id, {
@@ -471,6 +479,19 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
         centralLogger(doc.centralId, doc.taskCode).info(`Aguardando vaga na central: ${PENDING_TURN_LABELS[action]}`, { workbenchId: id, position })
         return false
     })
+}
+
+async function deliverApprovalAudit(doc:IAgenticWorkbench,pending:IPendingTurn) {
+    const event = pending.approvalAudit
+    if (!event) return
+    try {
+        await recordAuditStrict(event)
+    } catch (error) {
+        // Queda após o insert e antes da baixa: só a duplicata do próprio evento comprova entrega.
+        const duplicate = error as {code?:number;keyValue?:{_id?:unknown}} | null
+        if (duplicate?.code!==11000 || String(duplicate.keyValue?._id)!==event.id) throw error
+    }
+    await AgenticWorkbench.updateOne({_id:doc._id,'pendingTurn.approvalAudit.id':event.id},{$unset:{'pendingTurn.approvalAudit':1}})
 }
 
 /** Motivo de o portão recusar o início da tarefa agora, ou `null`. Outras falhas são repassadas. */
@@ -494,6 +515,7 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
     const { doc } = loaded
     const pending = doc.pendingTurn
     if (!pending) return "dropped"
+    await deliverApprovalAudit(doc,pending)
     if (doc.deletionRequestedAt || asStage(doc.stage) !== pending.fromStage || isWorkbenchActive(id) || (await isEpicRoot(doc.taskId))) {
         await update(doc, { pendingTurn: null })
         await restoreSentinelAfterDroppedWait(id, pending)
@@ -578,6 +600,7 @@ export async function cancelWait(id: string): Promise<WorkbenchDto> {
         const doc = await loadWorkbench(id)
         assertAction(doc, "cancel-wait")
         const pending = doc.pendingTurn!
+        await deliverApprovalAudit(doc,pending)
         await update(doc, { pendingTurn: null,...(pending.action==='verification-fix'?{'verification.waitingFix':false}:{}) })
         await restoreSentinelAfterDroppedWait(id, pending)
         const label = PENDING_TURN_LABELS[pending.action as PendingTurnAction] ?? pending.action
@@ -666,12 +689,24 @@ async function autoPrTurn(loaded: Loaded): Promise<TurnPlan> {
  * na fila global do build (a porta é reservada na vez dela). Relê o fluxo: a chave "Gerar prévia" pode
  * ter sido trocada durante a etapa.
  */
-async function verifyDelivery(loaded:Loaded,attempt?:string){
+async function verifyDelivery(loaded:Loaded,attempt?:string, enqueue?: (v:Verification, filter:Record<string,unknown>)=>Promise<boolean>){
     const {doc,config,repo,ci}=loaded
     if(!doc.branch || !doc.worktreePath || doc.kind==='plugin'||asAgenticFlow(doc.agenticFlow)==='auto_pr')return
     const settings=config.git.verification
     if(!settings)return
-    return (await import('./verification-service')).startVerification(doc,config,settings,repo?.repo??null,ci.ciFixLimit,attempt)
+    return (await import('./verification-service')).startVerification(doc,config,settings,repo?.repo??null,ci.ciFixLimit,attempt,enqueue)
+}
+
+async function queueLocalDelivery(loaded:Loaded) {
+    const {doc}=loaded
+    const queue = { stage:'build_queued',runState:'idle',error:null,previewBuild:{method:'local'},buildQueuedAt:new Date() }
+    let queued = false
+    // A reserva já nasce numa etapa consultada pelo agendador, mesmo se o processo cair antes do push.
+    await verifyDelivery(loaded,undefined,async (verification,filter)=>{
+        queued = await update(doc,{...queue,verification},{},{...filter,branch:doc.branch,worktreePath:doc.worktreePath})
+        return queued
+    })
+    if (!queued) await update(doc,queue,{},{stage:doc.stage,deletionRequestedAt:null})
 }
 
 async function afterImplementation(loaded: Loaded): Promise<TurnPlan | null> {
@@ -687,9 +722,7 @@ async function afterImplementation(loaded: Loaded): Promise<TurnPlan | null> {
         notice("Implementação concluída. Iniciando testes e build no GitHub, sem fila local.")
         return prepareBuildTurn(loaded, "github")
     }
-    await verifyDelivery(loaded)
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewBuild: { method: "local" } } })
-    await update(doc, { stage: "build_queued", runState: "idle", buildQueuedAt: new Date() })
+    await queueLocalDelivery(loaded)
     notice("Implementação concluída. Aguardando a vez do build — um build por vez.")
     return null
 }
@@ -835,14 +868,12 @@ async function enterBuildQueueOrWait(loaded: Loaded): Promise<boolean> {
  * o build remoto começa na hora (sem fila local).
  */
 async function enterBuildQueue(loaded: Loaded): Promise<void> {
-    const { doc, config } = loaded
+    const { config } = loaded
     if (config.environment.previewMethod === "github") {
         await launchTurn(loaded, await prepareBuildTurn(loaded, "github"))
         return
     }
-    await verifyDelivery(loaded)
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewBuild: { method: "local" } } })
-    await update(doc, { stage: "build_queued", runState: "idle", error: null, buildQueuedAt: new Date() })
+    await queueLocalDelivery(loaded)
     pumpBuildQueue()
 }
 
@@ -1003,6 +1034,7 @@ async function trackBuild(id: string, action: () => Promise<unknown>): Promise<v
 }
 
 interface LaunchOptions {
+    approvalAudit?: IPendingTurn['approvalAudit']
     /** Texto do usuário exibido na mesa antes do turno. */
     userText?: string
     /** Pedido que origina a próxima versão do plano. */
@@ -2831,8 +2863,11 @@ export async function approve(id: string, options: { approvedBy?: string;approva
     const {doc}=loaded,v=doc.verification, input=options.approval
     const checked=v&&v.status!=='unavailable'?v:null
     if(input && !checked || checked && (!doc.worktreePath || doc.branch!==checked.branch || loaded.repo?.repo!==checked.repo || !canApprove(checked,doc.publishedSha,await (await import('./verification-branch')).cleanHead(doc.worktreePath,checked.branch),input)))throw new DomainError(409,'Confira o commit e as verificações da prévia.','VERIFICATION_CHANGED')
-    await launchOrQueue(loaded, "approve", { stage: "opening_pr", text: await withHumanReview(id, prPrompt(loaded.config, contextOf(loaded), { code: task.code, title: task.title }, pr,{approvedSha:checked?.sha})) }, { userText: "Prévia aprovada: abrir o Pull Request",...(checked?{claim:verificationClaim(checked)}:{}) })
-    if(checked && input?.force)await recordAudit({userId:actorId(),entidade:AGENTIC_AUDIT_WORKBENCH,entidadeId:id,acao:AcaoAuditoria.APROVAR,depois:{tarefa:task.code,excepcional:true,sha:checked.sha,estado:checked.status,execucao:checked.runId,execucaoTipos:checked.complement?.runId,tentativa:checked.runAttempt,falhas:checked.jobs.filter(j=>j.conclusion && j.conclusion!=='success').map(j=>j.name)}})
+    const approvalAudit: IPendingTurn['approvalAudit'] = checked && input?.force ? {
+        id:new Types.ObjectId().toHexString(), timestamp:new Date(), userId:actorId(), entidade:AGENTIC_AUDIT_WORKBENCH, entidadeId:id, acao:AcaoAuditoria.APROVAR,
+        depois:{tarefa:task.code,excepcional:true,sha:checked.sha,estado:checked.status,execucao:checked.runId,execucaoTipos:checked.complement?.runId,tentativa:checked.runAttempt,falhas:checked.jobs.filter(j=>j.conclusion && j.conclusion!=='success').map(j=>j.name)}
+    } : undefined
+    await launchOrQueue(loaded, "approve", { stage: "opening_pr", text: await withHumanReview(id, prPrompt(loaded.config, contextOf(loaded), { code: task.code, title: task.title }, pr,{approvedSha:checked?.sha})) }, { userText: "Prévia aprovada: abrir o Pull Request",approvalAudit,...(checked?{claim:verificationClaim(checked)}:{}) })
     return getWorkbench(id)
 }
 
