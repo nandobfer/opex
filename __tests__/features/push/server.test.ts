@@ -134,13 +134,16 @@ describe("envio", () => {
         expect(await sendToDevice((await register()).id, compose)).toBe("retry")
     })
 
-    it("no Safari, registra com a conexão aberta e confere o pedido antes e depois de registrar", async () => {
+    it("no Safari, libera com o aviso já montado e envia em seguida; se o pedido mudou, monta de novo", async () => {
         const steps: string[] = []
-        const step = (name: string) => async () => void steps.push(name)
         const composeStep = async () => {
             steps.push("montar")
             return payload
         }
+        const release = vi.fn(async () => {
+            steps.push("liberar")
+            return steps.filter((name) => name === "liberar").length > 1
+        })
         mocks.open.mockImplementation(async () => {
             steps.push("conectar")
             return { posted: true, post: mocks.post, close: mocks.close }
@@ -149,9 +152,14 @@ describe("envio", () => {
             steps.push("enviar")
             return 201
         })
-        await sendToDevice((await register(subscription(APPLE))).id, composeStep, step("registrar"))
-        await sendToDevice((await register()).id, composeStep, step("registrar"))
-        expect(steps).toEqual(["conectar", "montar", "registrar", "montar", "enviar", "conectar", "montar", "enviar"])
+        await sendToDevice((await register(subscription(APPLE))).id, composeStep, release)
+        await sendToDevice((await register()).id, composeStep, release)
+        expect(steps).toEqual(["conectar", "montar", "liberar", "montar", "liberar", "enviar", "conectar", "montar", "enviar"])
+    })
+
+    it("a mesa que não para de mudar fica para a próxima tentativa, sem enviar", async () => {
+        expect(await sendToDevice((await register(subscription(APPLE))).id, compose, async () => false)).toBe("retry")
+        expect(mocks.post).not.toHaveBeenCalled()
     })
 
     it("falha de rede vira nova tentativa, sem o endereço no log", async () => {

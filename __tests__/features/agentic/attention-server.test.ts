@@ -49,18 +49,19 @@ async function crashAfterSending(id: string): Promise<void> {
     spy.mockRestore()
 }
 const change = (id: string, set: Record<string, unknown>) => mocks.workbenches.updateOne({ _id: id }, { $set: set })
+type Release = () => Promise<boolean>
 type Compose = () => Promise<{ keys: string[]; body: string } | null>
 /** Envio que monta o conteúdo, como o real, e guarda o que foi entregue. */
 const delivered: { device: string; keys: string[]; body: string }[] = []
-const deliverAll = async (device: string, compose: Compose, beforeRequest?: () => Promise<unknown>) => {
+const deliverAll = async (device: string, compose: Compose, release?: Release) => {
     const payload = await compose()
     if (!payload) return "stale"
-    await beforeRequest?.()
+    if (release && !(await release())) return "retry"
     delivered.push({ device, keys: payload.keys, body: payload.body })
     return "sent"
 }
 /** Safari: registra que o envio não pode ser refeito, logo antes de ele sair. */
-const visibleOnly = (device: string, compose: Compose, beforeOnlySend: () => Promise<unknown>) => deliverAll(device, compose, beforeOnlySend)
+const visibleOnly = (device: string, compose: Compose, release: Release) => deliverAll(device, compose, release)
 const record = (id: string) => mocks.attention.docs.find((doc) => doc._id === id)
 
 beforeEach(() => {
@@ -183,7 +184,7 @@ describe("observeWorkbench", () => {
         mocks.send.mockImplementation(visibleOnly)
         const id = await workbench()
         await crashAfterSending(id)
-        expect(record(id)?.delivery).toMatchObject({ devices: { d1: { sending: true } } })
+        expect(mocks.workbenches.docs[0]).toMatchObject({ pushReleases: { d1: expect.stringMatching(/^stage:plan_review:/) }, updatedAt: OLD })
         for (let round = 0; round < 3; round++) await observeWorkbench(id)
         expect(delivered).toHaveLength(1)
         expect(record(id)?.delivery).toBeNull()
@@ -204,9 +205,9 @@ describe("observeWorkbench", () => {
 
     it("onde todo push precisa aparecer, a falha que com certeza não entregou ainda tenta de novo", async () => {
         const id = await workbench()
-        mocks.send.mockImplementationOnce(async (_: string, compose: Compose, beforeOnlySend: () => Promise<unknown>) => {
+        mocks.send.mockImplementationOnce(async (_: string, compose: Compose, release: Release) => {
             await compose()
-            await beforeOnlySend()
+            expect(await release()).toBe(true)
             return "retry"
         })
         await observeWorkbench(id)

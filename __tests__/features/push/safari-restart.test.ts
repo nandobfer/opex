@@ -36,6 +36,7 @@ vi.mock("@/features/agentic/server/hub", () => ({ isWorkbenchActive: () => false
 vi.mock("@/features/agentic/server/restart-state", () => ({ waitRestartSweep: async () => undefined, runObserver: () => ({ id: "este", preview: false }) }))
 
 import { observeWorkbench } from "@/features/agentic/server/attention"
+import { scheduleAttention } from "@/features/agentic/server/attention-schedule"
 import { registerPushDevice } from "@/features/push/server/subscriptions"
 
 let service: Awaited<ReturnType<typeof startPushService>>
@@ -44,7 +45,7 @@ const never = new Promise<never>(() => undefined)
 
 async function workbench(stage: string): Promise<string> {
     const run = { runState: "idle", pendingPermissions: [], pendingForms: [], turnStartedAt: STARTED }
-    await mocks.refinements.create({ taskId: "t1", ...run, resolved: true, closedAt: null })
+    await mocks.refinements.create({ taskId: "t1", ...run, updatedAt: STARTED, resolved: stage !== "refining", closedAt: null, ...(stage === "refining" ? { pendingForms: [{ id: "f1" }] } : {}) })
     return String((await mocks.workbenches.create({ taskId: "t1", taskCode: "OPE-1", taskTitle: "Tarefa", stage, updatedAt: STARTED, ...run }))._id)
 }
 
@@ -57,7 +58,15 @@ async function crashAt(id: string, reached: () => boolean): Promise<void> {
 }
 
 const delivery = (id: string) => mocks.attention.docs.find((doc) => doc._id === id)?.delivery
-const isMark = (update: Record<string, unknown>) => Object.keys((update.$set as object | undefined) ?? {}).some((path) => path.endsWith(".sending"))
+const isMark = (update: Record<string, unknown>) => Object.keys((update.$set as object | undefined) ?? {}).some((path) => path.startsWith("pushReleases."))
+/** Documento onde a espera de cada etapa é liberada por último. */
+const lastSource = (stage: string) => (stage === "refining" ? mocks.refinements : mocks.workbenches)
+
+/** Intercepta a gravação da marca; as outras seguem. */
+function onMark(model: MemoryModel, handle: (write: () => Promise<{ matchedCount: number; upsertedCount: number; modifiedCount: number }>) => ReturnType<MemoryModel["updateOne"]>) {
+    const updateOne = model.updateOne
+    vi.spyOn(model, "updateOne").mockImplementation((filter, update, options) => (isMark(update) ? handle(() => updateOne(filter, update, options)) : updateOne(filter, update, options)))
+}
 
 beforeEach(async () => {
     vi.stubEnv("NODE_ENV", "production")
@@ -85,7 +94,7 @@ describe("reinício durante a entrega ao Safari", () => {
         step.mockImplementationOnce(() => never)
         await crashAt(id, () => step.mock.calls.length === 1)
         expect(service.requests).toHaveLength(0)
-        expect(Object.values((delivery(id) as { devices: object }).devices)).toEqual([expect.not.objectContaining({ sending: true })])
+        expect(mocks.workbenches.docs[0]).not.toHaveProperty("pushReleases")
 
         await observeWorkbench(id)
         expect(service.requests).toHaveLength(1)
@@ -115,12 +124,10 @@ describe("reinício durante a entrega ao Safari", () => {
         expect(delivery(id)).toBeNull()
     })
 
-    it("a requisição só sai depois que a marca foi gravada", async () => {
-        const id = await workbench("plan_review")
-        const updateOne = mocks.attention.updateOne
+    it.each(["plan_review", "spec_ready", "refining"])("em %s, a requisição só sai depois que a marca foi gravada", async (stage) => {
+        const id = await workbench(stage)
         let marking = false
-        vi.spyOn(mocks.attention, "updateOne").mockImplementation(async (filter, update, options) => {
-            if (!isMark(update)) return updateOne(filter, update, options)
+        onMark(lastSource(stage), () => {
             marking = true
             return never
         })
@@ -129,6 +136,29 @@ describe("reinício durante a entrega ao Safari", () => {
 
         await observeWorkbench(id)
         expect(service.requests).toHaveLength(1)
+        expect(delivery(id)).toBeNull()
+    })
+
+    it.each(["plan_review", "spec_ready", "refining"])("em %s, gravada a marca, o aviso sai sem consultar mais o banco, e a queda seguinte não o repete", async (stage) => {
+        const id = await workbench(stage)
+        let marked = false
+        onMark(lastSource(stage), async (write) => {
+            const result = await write()
+            marked = true
+            // O banco para de responder a partir da marca.
+            for (const model of [mocks.workbenches, mocks.refinements]) {
+                vi.spyOn(model, "findById").mockImplementation(() => ({ select: () => ({ lean: () => never }) }) as never)
+                vi.spyOn(model, "findOne").mockImplementation(() => ({ select: () => ({ lean: () => never }) }) as never)
+            }
+            vi.spyOn(mocks.attention, "updateOne").mockImplementation(() => never)
+            return result
+        })
+        await crashAt(id, () => marked && service.requests.length === 1)
+
+        await observeWorkbench(id)
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(1)
+        expect(delivery(id)).toBeNull()
     })
 
     it("depois do aceite, antes de gravar o resultado: o processo novo não repete", async () => {
@@ -150,26 +180,58 @@ describe("reinício durante a entrega ao Safari", () => {
     })
 })
 
-describe("pedido resolvido enquanto a marca do envio é gravada", () => {
+describe("mesa que muda enquanto o envio é liberado", () => {
+    const WORKING = { stage: "implementing", runState: "running", heartbeatAt: new Date(), runOwner: "este" }
+
     it.each([
-        ["da mesa", "plan_review"],
-        ["do refinamento", "spec_ready"],
-    ])("%s: o aviso não sai", async (_, stage) => {
+        ["antes de a marca chegar ao banco", "plan_review", false],
+        ["antes de a marca chegar ao banco", "spec_ready", false],
+        ["antes de a resposta do banco voltar", "plan_review", true],
+        ["antes de a resposta do banco voltar", "spec_ready", true],
+    ])("pedido resolvido %s (%s): o aviso não sai", async (_, stage, written) => {
         const id = await workbench(stage)
-        const updateOne = mocks.attention.updateOne
-        let release: (() => void) | undefined
-        vi.spyOn(mocks.attention, "updateOne").mockImplementation(async (filter, update, options) => {
-            const written = await updateOne(filter, update, options)
-            if (isMark(update)) await new Promise<void>((resolve) => (release = resolve))
-            return written
-        })
-        const observing = observeWorkbench(id)
-        await vi.waitFor(() => expect(release).toBeDefined(), { timeout: 4_000 })
         // O dono decide pelo computador: a mesa volta a trabalhar.
-        await mocks.workbenches.updateOne({ _id: id }, { $set: { stage: "implementing", runState: "running", heartbeatAt: new Date(), runOwner: "este" } })
-        release!()
-        await observing
+        const decide = async () => {
+            await mocks.workbenches.updateOne({ _id: id }, { $set: { ...WORKING, updatedAt: new Date() } })
+            scheduleAttention(id)
+        }
+        onMark(lastSource(stage), async (write) => {
+            if (!written) await decide()
+            const result = await write()
+            if (written) await decide()
+            return result
+        })
+        await observeWorkbench(id)
         expect(service.requests).toHaveLength(0)
+        expect(delivery(id)).toBeNull()
+    })
+
+    it.each([
+        ["antes da marca do refinamento", "refinements"],
+        ["entre a marca da mesa e a do refinamento", "workbenches"],
+    ] as const)("pergunta do refinamento respondida %s: o aviso não sai", async (_, model) => {
+        const id = await workbench("refining")
+        const answer = () => mocks.refinements.updateOne({ taskId: "t1" }, { $set: { pendingForms: [], runState: "running", heartbeatAt: new Date(), runOwner: { id: "este", preview: false }, updatedAt: new Date() } })
+        onMark(mocks[model], async (write) => {
+            if (model === "refinements") await answer()
+            const result = await write()
+            if (model === "workbenches") await answer()
+            return result
+        })
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(0)
+    })
+
+    it("mudança que não resolve o pedido: lê de novo e avisa uma vez", async () => {
+        const id = await workbench("plan_review")
+        let changed = false
+        onMark(mocks.workbenches, async (write) => {
+            if (!changed) await mocks.workbenches.updateOne({ _id: id }, { $set: { taskTitle: "Outro", updatedAt: new Date() } })
+            changed = true
+            return write()
+        })
+        await observeWorkbench(id)
+        expect(service.requests).toHaveLength(1)
         expect(delivery(id)).toBeNull()
     })
 })

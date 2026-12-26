@@ -20,7 +20,7 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
 
 ## Observação
 
-- Lê o estado **salvo** e nunca altera a mesa. `publishAgentic` agenda (`scheduleAttention`) sem segurar o fluxo; a leitura
+- Lê o estado **salvo** e nunca muda a etapa, o turno nem as pendências da mesa (só anota `pushReleases`, abaixo). `publishAgentic` agenda (`scheduleAttention`) sem segurar o fluxo; a leitura
   acontece após 5 s sem mudanças (no máximo 20 s), o que descarta estados de passagem.
 - A rotina `agentic-queue-pump` (1 min) confere as mesas não concluídas: cobre reinício, gravações sem evento e entregas pendentes.
 - Só o Opex em produção observa: a prévia usa o mesmo banco e fica desligada (`attentionEnabled`).
@@ -35,11 +35,17 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   assim que o envio dele termina, sem esperar os outros. Uma queda entre o aceite e essa gravação reenvia as **mesmas chaves**, e
   o service worker não mostra de novo.
 - **No Safari não há reenvio** quando o resultado é incerto: todo push precisa aparecer, então repetir recriaria um aviso que o
-  dono já dispensou. O item recebe a marca `sending` só com a conexão já aberta (DNS e TLS prontos): uma queda na preparação
-  ainda tenta de novo. Gravar a marca é uma espera, então a mesa é relida depois dela, e o aviso resolvido nesse meio-tempo não
-  sai. Se a marca sobrar de uma queda, ou se a conexão cair sem resposta depois do envio (`unknown`), a entrega é encerrada. O
-  preço é que uma queda entre a marca e o envio (só essa releitura) pode deixar o iPhone sem o aviso; o pedido seguinte avisa
-  normalmente. Falha certa (a conexão caiu antes do envio, 408, 429, 5xx) continua tentando.
+  dono já dispensou. Com a conexão já aberta (DNS e TLS prontos), a mesa é lida, o aviso é montado e o envio é **liberado**: uma
+  gravação em `pushReleases.<dispositivo>` que só acontece se o documento não mudou desde a leitura (`updatedAt`, que ela não
+  altera). Validar e liberar são a mesma operação, então o banco não é consultado entre a liberação e o envio.
+  - Em "Refinando" e "Especificação pronta" a espera vem de dois documentos (`agentic_workbenches` e `task_refinements`): a
+    marca vai nos dois, por último naquele em que a resposta do dono é gravada, e só vale nos dois.
+  - Se algo mudou, a mesa é lida de novo (até 3 vezes; depois fica para a próxima tentativa). Mudança publicada enquanto a resposta
+    do banco voltava também conta (`attentionChanges`, em memória): a liberação é desfeita.
+  - Queda antes da liberação tenta de novo. Liberada e sem resultado gravado, ou com a conexão caindo sem resposta depois do envio
+    (`unknown`), a entrega é encerrada. O que resta sem garantia é a queda enquanto a resposta dessa última gravação volta: não há
+    como saber se o aviso saiu, e ele não se repete; o pedido seguinte avisa normalmente.
+  - Falha certa (a conexão caiu antes do envio, 408, 429, 5xx) desfaz a liberação e continua tentando.
 - A chave é registrada mesmo sem dispositivo ativo: ativar depois não dispara avisos antigos. Excluir a mesa apaga o documento.
 
 ## Envio
@@ -49,7 +55,7 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   conectar e de novo no endereço resolvido. Prazo de 15 s, sem redirecionamento, validade de 24 h e `Topic`/`tag` = id da mesa: o pedido novo substitui o anterior e alerta de novo.
 - Conteúdo: código e título da tarefa, motivo, link, id da mesa e chaves dos pedidos. Nada de texto do agente.
 - 404/410 apaga a inscrição. Rede, 408, 429 e 5xx tentam de novo na rotina, até 5 vezes, e só enquanto a mesa esperar o mesmo pedido.
-- Todo envio (o primeiro e as novas tentativas) relê a mesa por último, com a conexão pronta, e monta o conteúdo só com os pedidos daquele
+- Todo envio (o primeiro e as novas tentativas) relê a mesa com a conexão pronta e monta o conteúdo só com os pedidos daquele
   dispositivo que seguem abertos: cada um tem o próprio motivo, e o mais importante vai no texto. Sem nenhum, desiste (`stale`).
 - **Safari** (serviço `*.push.apple.com`): cancela a inscrição de quem recebe push sem mostrar nada, então a supressão da mesa em
   foco é decidida **antes** do envio. A janela em foco informa a mesa (`usePushViewingReport` → `POST /api/push/viewing`: ao

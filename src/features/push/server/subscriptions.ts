@@ -55,13 +55,13 @@ export async function pushViewing(id: string): Promise<IPushViewing | null> {
 }
 
 /**
- * Envia a um dispositivo; a inscrição que o navegador já descartou é apagada aqui. `compose` monta o conteúdo por último
- * (`null` = não há mais o que avisar). Onde todo push precisa aparecer, um envio repetido recriaria o aviso já dispensado:
- * `beforeOnlySend` é chamado com a conexão já aberta, para quem envia registrar que ele não pode ser refeito (uma queda até
- * ali ainda permite tentar de novo), `compose` roda antes e depois dele, e a falha sem certeza da entrega volta como `unknown`.
- * Nos outros, o service worker reconhece a repetição, e a mesma falha é `retry`.
+ * Envia a um dispositivo; a inscrição que o navegador já descartou é apagada aqui. `compose` lê e monta o conteúdo (`null` = não
+ * há mais o que avisar). Onde todo push precisa aparecer, um envio repetido recriaria o aviso já dispensado: `release` é chamado
+ * com a conexão já aberta, para quem envia registrar que ele não pode ser refeito, desde que o conteúdo ainda valha (uma queda
+ * até ali ainda permite tentar de novo), e a falha sem certeza da entrega volta como `unknown`. Nos outros, o service worker
+ * reconhece a repetição, e a mesma falha é `retry`.
  */
-export async function sendToDevice(id: string, compose: () => Promise<PushPayload | null>, beforeOnlySend?: () => Promise<unknown>): Promise<PushOutcome> {
+export async function sendToDevice(id: string, compose: () => Promise<PushPayload | null>, release?: () => Promise<boolean>): Promise<PushOutcome> {
     await dbConnect()
     const doc = (await PushSubscription.findById(id).lean()) as IPushSubscription | null
     if (!doc) return "gone"
@@ -71,7 +71,7 @@ export async function sendToDevice(id: string, compose: () => Promise<PushPayloa
         const payload = await compose()
         return payload && mustShow ? { ...payload, mustShow } : payload
     }
-    const outcome = await sendPush({ id, subscription, origin: doc.origin }, composeForDevice, mustShow ? beforeOnlySend : undefined)
+    const outcome = await sendPush({ id, subscription, origin: doc.origin }, composeForDevice, mustShow ? release : undefined)
     if (outcome === "gone") await PushSubscription.deleteOne({ _id: id })
     return outcome === "unknown" && !mustShow ? "retry" : outcome
 }

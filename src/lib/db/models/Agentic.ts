@@ -309,6 +309,8 @@ export interface IAgenticWorkbench {
      */
     guideTicket?: number
     guideRequestedAt?: Date | null
+    /** Avisos liberados (OPE-286): a última entrega que saiu para cada dispositivo que precisa mostrar todo push. Ver `server/attention.ts`. */
+    pushReleases?: Record<string, string>
     startedAt: Date
     completedAt: Date | null
     createdAt: Date
@@ -377,6 +379,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         guideAutoRun: { type: Schema.Types.Mixed, default: null },
         guideTicket: { type: Number, default: 0 },
         guideRequestedAt: { type: Date, default: null },
+        pushReleases: { type: Schema.Types.Mixed },
         startedAt: { type: Date, default: () => new Date() },
         completedAt: { type: Date, default: null },
     },
