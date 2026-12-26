@@ -33,10 +33,10 @@ beforeEach(() => {
     mocks.remove.mockReset().mockResolvedValue({})
     const store = new Map<string, Response>()
     vi.stubGlobal("caches", { open: async () => ({ match: async (url: string) => store.get(url)?.clone(), put: async (url: string, response: Response) => void store.set(url, response) }) })
-    let tail: Promise<unknown> = Promise.resolve()
-    const request = (_: string, run: () => Promise<unknown>) => {
-        const result = tail.then(run)
-        tail = result.catch(() => undefined)
+    const tails = new Map<string, Promise<unknown>>()
+    const request = (name: string, run: () => Promise<unknown>) => {
+        const result = (tails.get(name) ?? Promise.resolve()).then(run)
+        tails.set(name, result.catch(() => undefined))
         return result
     }
     Object.defineProperty(navigator, "locks", { value: { request }, configurable: true })
@@ -78,6 +78,64 @@ describe("desativar prevalece sobre o que está em andamento", () => {
     })
 })
 
+describe("uma tentativa que falha só desfaz a própria mudança", () => {
+    /** Próxima chamada presa até `fail()`. */
+    const hold = (mock: typeof mocks.get) => {
+        let fail!: (error: Error) => void
+        mock.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+        return () => fail(new Error("rede"))
+    }
+
+    it.each([
+        ["mais nova", true],
+        ["mais antiga", false],
+    ])("ativação %s que dá certo em outra aba fica, mesmo que esta falhe depois", async (_, newer) => {
+        let release!: (value: unknown) => void
+        const succeed = () => mocks.get.mockReturnValueOnce(new Promise((resolve) => (release = resolve)))
+        let fail!: () => void
+        if (newer) fail = hold(mocks.get)
+        else succeed()
+        const first = enablePushDevice()
+        await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1))
+        if (newer) succeed()
+        else fail = hold(mocks.get)
+        const second = enablePushDevice()
+        await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2))
+
+        const [good, bad] = newer ? [second, first] : [first, second]
+        release(config)
+        expect(await good).toBe("active")
+        fail()
+        await expect(bad).rejects.toThrow("rede")
+        expect(current).not.toBeNull()
+        expect(await readPushDevice()).toBe("active")
+    })
+
+    it("duas ativações que falham deixam o dispositivo desligado", async () => {
+        const failures = [hold(mocks.get), hold(mocks.get)]
+        const attempts = [enablePushDevice(), enablePushDevice()].map((attempt) => expect(attempt).rejects.toThrow("rede"))
+        await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2))
+        failures.forEach((fail) => fail())
+        await Promise.all(attempts)
+        await syncPushDevice()
+        expect(current).toBeNull()
+        expect(await readPushDevice()).toBe("inactive")
+    })
+
+    it("desativação que falha não religa o que outra aba desativou", async () => {
+        await enablePushDevice()
+        const fail = hold(mocks.remove)
+        const first = disablePushDevice()
+        await vi.waitFor(() => expect(mocks.remove).toHaveBeenCalledTimes(1))
+        const second = disablePushDevice()
+        fail()
+        await expect(first).rejects.toThrow("rede")
+        expect(await second).toBe("inactive")
+        await syncPushDevice()
+        expect(current).toBeNull()
+    })
+})
+
 describe("inscrição do dispositivo", () => {
     it("ao abrir, refaz a que o navegador perdeu e não ativa quem nunca ativou", async () => {
         await syncPushDevice()
@@ -103,14 +161,24 @@ describe("inscrição do dispositivo", () => {
         expect(await readPushDevice()).toBe("active")
     })
 
-    it("só o Safari informa ao servidor a mesa em foco", async () => {
+    it("só o Safari informa ao servidor a mesa em foco, com o instante observado na hora do servidor", async () => {
+        const report = (seq: number, observedAt: number) => reportPushViewing({ workbenchId: "w1", windowId: "janela", seq, observedAt })
         await enablePushDevice()
-        await reportPushViewing("w1", "janela")
+        await report(1, 0)
         expect(mocks.post).toHaveBeenCalledTimes(1)
         endpoint = "https://web.push.apple.com/abc"
         current = null
         await syncPushDevice()
-        await reportPushViewing("w1", "janela")
-        expect(mocks.post).toHaveBeenLastCalledWith("/push/viewing", { deviceId: expect.stringMatching(/^[a-f0-9]{64}$/), windowId: "janela", workbenchId: "w1" }, expect.anything())
+
+        const clock = vi.spyOn(performance, "now").mockReturnValue(1_000)
+        // O relógio do servidor está horas à frente do aparelho: só a resposta dele conta.
+        mocks.post.mockResolvedValue({ data: { data: { now: 9_000_000 } } })
+        await report(2, 900)
+        expect(mocks.post).toHaveBeenLastCalledWith("/push/viewing", { deviceId: expect.stringMatching(/^[a-f0-9]{64}$/), windowId: "janela", workbenchId: "w1", seq: 2, seenAt: null }, expect.anything())
+        // Observado 4 s depois daquela resposta e enviado só aos 60 s: vale o instante observado.
+        clock.mockReturnValue(61_000)
+        await report(3, 5_000)
+        expect(mocks.post.mock.lastCall![1]).toMatchObject({ seq: 3, seenAt: 9_004_000 })
+        clock.mockRestore()
     })
 })

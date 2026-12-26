@@ -24,9 +24,15 @@ const PushVapidSchema = new Schema<IPushVapid>(
 )
 
 export interface IPushViewing {
-    workbenchId: string
+    /** `null` depois que a janela deixa de mostrar a mesa. */
+    workbenchId: string | null
     windowId: string
+    /** Ordem do relato na janela: um relato atrasado não desfaz o seguinte. */
+    seq: number
+    /** Chegada do relato: só diz até quando a marca vale. */
     at: Date
+    /** Instante em que a janela viu a mesa em foco, na hora do servidor; `null` se ela ainda não sabe convertê-la. */
+    seenAt: Date | null
 }
 
 export interface IPushSubscription {
@@ -53,12 +59,21 @@ const PushSubscriptionSchema = new Schema<IPushSubscription>(
 )
 
 export interface IAttentionDelivery {
+    /** Identidade da reserva: o pedido mais recente dela. */
     key: string
-    reason: string
     /** Quando o pedido foi reservado. */
     at: Date
-    /** Por id do dispositivo: tentativas já feitas e pedidos que ele ainda não recebeu. Sai daqui assim que termina. */
-    devices: Record<string, { attempts: number; keys: string[] }>
+    /** Por id do dispositivo. Sai daqui assim que termina. */
+    devices: Record<string, IAttentionDevice>
+}
+
+export interface IAttentionDevice {
+    /** Tentativas já feitas. */
+    attempts: number
+    /** Pedidos que ele ainda não recebeu. */
+    keys: string[]
+    /** Envio que saiu sem resultado gravado, só onde todo push precisa aparecer: pode já ter sido mostrado, não se repete. */
+    sending?: boolean
 }
 
 export interface IWorkbenchAttention {

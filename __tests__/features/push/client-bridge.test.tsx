@@ -3,7 +3,7 @@
 import { cleanup, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const mocks = vi.hoisted(() => ({ push: vi.fn(), sync: vi.fn(async () => undefined), report: vi.fn(async () => undefined) }))
+const mocks = vi.hoisted(() => ({ push: vi.fn(), sync: vi.fn(async () => undefined), report: vi.fn(async (_: { workbenchId: string | null; seq: number; observedAt: number }) => undefined) }))
 vi.mock("next/navigation", () => ({ useRouter: () => mocks }))
 vi.mock("@/features/push/client", () => ({ syncPushDevice: mocks.sync, reportPushViewing: mocks.report }))
 
@@ -45,14 +45,32 @@ describe("usePushClientBridge", () => {
         renderHook(() => usePushClientBridge())
         const pane = renderHook(() => useViewedWorkbench("w1"))
         await vi.advanceTimersByTimeAsync(15_000)
-        const seen = () => mocks.report.mock.calls.map(([id]) => id as unknown)
+        const seen = () => mocks.report.mock.calls.map(([report]) => report.workbenchId)
         expect(seen()).toEqual(["w1", "w1"])
         window.dispatchEvent(new Event("blur"))
         focus.mockReturnValue(false)
         await vi.advanceTimersByTimeAsync(30_000)
         expect(seen()).toEqual(["w1", "w1", null])
+        expect(mocks.report.mock.calls.map(([report]) => report.seq)).toEqual([1, 2, 3])
         pane.unmount()
         focus.mockRestore()
+        vi.useRealTimers()
+    })
+
+    it("data o foco quando ele é observado, mesmo com o envio anterior ainda preso", async () => {
+        vi.useFakeTimers()
+        vi.spyOn(document, "hasFocus").mockReturnValue(true)
+        let release!: () => void
+        mocks.report.mockReturnValueOnce(new Promise((resolve) => (release = () => resolve(undefined))))
+        renderHook(() => usePushClientBridge())
+        renderHook(() => useViewedWorkbench("w1"))
+        await vi.advanceTimersByTimeAsync(15_000)
+        const observed = performance.now()
+        await vi.advanceTimersByTimeAsync(8_000)
+        release()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(mocks.report.mock.calls[1]![0]).toMatchObject({ seq: 2, observedAt: observed })
+        vi.restoreAllMocks()
         vi.useRealTimers()
     })
 

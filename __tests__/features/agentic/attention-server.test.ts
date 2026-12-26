@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
     attention: null as unknown as MemoryModel,
     devices: [] as string[],
     send: vi.fn(),
-    viewing: null as { workbenchId: string; windowId: string; at: Date } | null,
+    viewing: null as { workbenchId: string | null; at: Date; seenAt: Date | null } | null,
     preview: false,
     live: new Set<string>(),
     sweep: vi.fn(async () => undefined),
@@ -26,7 +26,7 @@ vi.mock("@/features/push/server/subscriptions", () => ({
     pushDeviceIds: async () => [...mocks.devices],
     pushViewing: async () => mocks.viewing,
     sendToDevice: mocks.send,
-    workbenchPushPayload: (workbench: { id: string }, attention: { key: string; reason: string }) => ({ workbenchId: workbench.id, key: attention.key, body: attention.reason }),
+    workbenchPushPayload: (workbench: { id: string }, requests: { key: string; reason: string }[]) => ({ workbenchId: workbench.id, keys: requests.map((request) => request.key), body: requests[0]!.reason }),
 }))
 
 import { forgetWorkbenchAttention, observeAllWorkbenches, observeWorkbench } from "@/features/agentic/server/attention"
@@ -38,7 +38,31 @@ async function workbench(overrides: Record<string, unknown> = {}): Promise<strin
     const doc = await mocks.workbenches.create({ taskId: "t1", taskCode: "OPE-1", taskTitle: "Tarefa", stage: "plan_review", runState: "idle", pendingPermissions: [], pendingForms: [], turnStartedAt: OLD, updatedAt: OLD, ...overrides })
     return String(doc._id)
 }
+/** O envio é aceito e o processo cai antes de gravar o resultado. */
+async function crashAfterSending(id: string): Promise<void> {
+    const updateOne = mocks.attention.updateOne
+    const spy = vi.spyOn(mocks.attention, "updateOne").mockImplementation(async (filter, update, options) => {
+        if ("$unset" in update) throw new Error("banco fora do ar")
+        return updateOne(filter, update, options)
+    })
+    await observeWorkbench(id)
+    spy.mockRestore()
+}
 const change = (id: string, set: Record<string, unknown>) => mocks.workbenches.updateOne({ _id: id }, { $set: set })
+type Compose = () => Promise<{ keys: string[]; body: string } | null>
+/** Envio que monta o conteúdo, como o real, e guarda o que foi entregue. */
+const delivered: { device: string; keys: string[]; body: string }[] = []
+const deliverAll = async (device: string, compose: Compose) => {
+    const payload = await compose()
+    if (!payload) return "stale"
+    delivered.push({ device, keys: payload.keys, body: payload.body })
+    return "sent"
+}
+/** Safari: registra que o envio não pode ser refeito antes de enviar. */
+const visibleOnly = async (device: string, compose: Compose, beforeOnlySend: () => Promise<unknown>) => {
+    await beforeOnlySend()
+    return deliverAll(device, compose)
+}
 const record = (id: string) => mocks.attention.docs.find((doc) => doc._id === id)
 
 beforeEach(() => {
@@ -49,7 +73,8 @@ beforeEach(() => {
     mocks.viewing = null
     mocks.live.clear()
     mocks.sweep.mockClear()
-    mocks.send.mockReset().mockResolvedValue("sent")
+    delivered.length = 0
+    mocks.send.mockReset().mockImplementation(deliverAll)
 })
 afterEach(() => {
     vi.useRealTimers()
@@ -98,7 +123,7 @@ describe("observeWorkbench", () => {
         await mocks.refinements.create({ taskId: "t1", runState: "idle", pendingForms: [{ id: "q1" }], pendingPermissions: [], turnStartedAt: OLD, resolved: false, closedAt: null })
         const before = structuredClone(mocks.workbenches.docs)
         await observeWorkbench(id)
-        expect(mocks.send).toHaveBeenCalledWith("d1", expect.objectContaining({ key: "form:q1" }), expect.any(Function))
+        expect(delivered).toEqual([{ device: "d1", keys: ["form:q1"], body: "Aguardando você responder uma pergunta" }])
         expect(mocks.workbenches.docs).toEqual(before)
     })
 
@@ -148,72 +173,139 @@ describe("observeWorkbench", () => {
         expect(record(id)?.delivery).toBeNull()
     })
 
-    it("queda entre o aceite e o registro reenvia com a mesma chave, que o service worker reconhece", async () => {
+    it("queda entre o aceite e o registro reenvia os mesmos pedidos, que o service worker reconhece", async () => {
         const id = await workbench()
-        const updateOne = mocks.attention.updateOne
-        const spy = vi.spyOn(mocks.attention, "updateOne").mockImplementation(async (filter, update, options) => {
-            if ("$unset" in update) throw new Error("banco fora do ar")
-            return updateOne(filter, update, options)
-        })
+        await crashAfterSending(id)
         await observeWorkbench(id)
-        spy.mockRestore()
-        await observeWorkbench(id)
-        expect(mocks.send).toHaveBeenCalledTimes(2)
-        expect(mocks.send.mock.calls[1]![1]).toEqual(mocks.send.mock.calls[0]![1])
+        expect(delivered).toHaveLength(2)
+        expect(delivered[1]).toEqual(delivered[0])
     })
 
-    it("confere a espera logo antes do envio: resposta dada depois da leitura cancela o aviso", async () => {
-        const answers: boolean[] = []
-        const id = await workbench({ stage: "preview" })
-        mocks.send.mockImplementation(async (_: string, __: unknown, stillValid: () => Promise<boolean>) => {
-            answers.push(await stillValid())
-            await change(id, { stage: "pr_opening", runState: "running" })
-            mocks.live.add(id)
-            answers.push(await stillValid())
-            return "stale"
-        })
-        await observeWorkbench(id)
-        expect(answers).toEqual([true, false])
+    it("onde todo push precisa aparecer, a mesma queda não reenvia: o aviso pode já ter sido dispensado", async () => {
+        mocks.send.mockImplementation(visibleOnly)
+        const id = await workbench()
+        await crashAfterSending(id)
+        expect(record(id)?.delivery).toMatchObject({ devices: { d1: { sending: true } } })
+        for (let round = 0; round < 3; round++) await observeWorkbench(id)
+        expect(delivered).toHaveLength(1)
         expect(record(id)?.delivery).toBeNull()
     })
 
-    it("pedido novo não apaga o que um dispositivo ainda não recebeu", async () => {
-        mocks.send.mockResolvedValue("retry")
-        const id = await workbench({ stage: "implementing", runState: "running", pendingForms: [{ id: "f1" }] })
+    it("depois dessa queda, um pedido novo avisa sem trazer de volta o que talvez já apareceu", async () => {
+        mocks.send.mockImplementation(visibleOnly)
+        const id = await workbench({ stage: "implementing", runState: "running", pendingPermissions: [{ id: "p1" }] })
         mocks.live.add(id)
-        await observeWorkbench(id)
-        await change(id, { pendingForms: [{ id: "f1" }, { id: "f2" }] })
-        await observeWorkbench(id)
+        await crashAfterSending(id)
         await change(id, { pendingForms: [{ id: "f1" }] })
-        const valid: boolean[] = []
-        mocks.send.mockImplementation(async (_: string, __: unknown, stillValid: () => Promise<boolean>) => {
-            valid.push(await stillValid())
-            return "sent"
+        await observeWorkbench(id)
+        expect(delivered.map(({ keys, body }) => [keys, body])).toEqual([
+            [["permission:p1"], "Aguardando você permitir uma ação"],
+            [["form:f1"], "Aguardando você responder uma pergunta"],
+        ])
+    })
+
+    it("onde todo push precisa aparecer, a falha que com certeza não entregou ainda tenta de novo", async () => {
+        const id = await workbench()
+        mocks.send.mockImplementationOnce(async (_: string, compose: Compose, beforeOnlySend: () => Promise<unknown>) => {
+            await beforeOnlySend()
+            await compose()
+            return "retry"
         })
         await observeWorkbench(id)
-        expect(valid).toEqual([true])
+        await observeWorkbench(id)
+        expect(delivered).toHaveLength(1)
+    })
+
+    it("sem certeza da entrega, encerra em vez de repetir", async () => {
+        const id = await workbench()
+        mocks.send.mockResolvedValue("unknown")
+        await observeWorkbench(id)
+        await observeWorkbench(id)
+        expect(mocks.send).toHaveBeenCalledTimes(1)
+    })
+
+    it("confere a espera logo antes do envio: resposta dada depois da leitura cancela o aviso", async () => {
+        const id = await workbench({ stage: "preview" })
+        mocks.send.mockImplementation(async (device: string, compose: Compose) => {
+            await change(id, { stage: "pr_opening", runState: "running" })
+            mocks.live.add(id)
+            return deliverAll(device, compose)
+        })
+        await observeWorkbench(id)
+        expect(mocks.send).toHaveBeenCalledTimes(1)
+        expect(delivered).toEqual([])
+        expect(record(id)?.delivery).toBeNull()
+    })
+
+    it("a nova tentativa leva o motivo do que segue aberto, não o do pedido já resolvido", async () => {
+        const id = await workbench({ stage: "implementing", runState: "running", pendingForms: [{ id: "f1" }] })
+        mocks.live.add(id)
+        mocks.send.mockResolvedValue("retry")
+        await observeWorkbench(id)
+        await change(id, { pendingPermissions: [{ id: "p1" }] })
+        await observeWorkbench(id)
+        // A permissão é concedida em outro dispositivo antes da nova tentativa.
+        await change(id, { pendingPermissions: [] })
+        mocks.send.mockImplementation(deliverAll)
+        await observeWorkbench(id)
+        expect(delivered).toEqual([{ device: "d1", keys: ["form:f1"], body: "Aguardando você responder uma pergunta" }])
+    })
+
+    it("a pergunta que chega com uma permissão já avisada leva o motivo dela", async () => {
+        const id = await workbench({ stage: "implementing", runState: "running", pendingPermissions: [{ id: "p1" }] })
+        mocks.live.add(id)
+        await observeWorkbench(id)
+        await change(id, { pendingForms: [{ id: "f1" }] })
+        await observeWorkbench(id)
+        expect(delivered.at(-1)).toMatchObject({ keys: ["form:f1"], body: "Aguardando você responder uma pergunta" })
     })
 
     it("dispositivo que precisa mostrar todo push: com a mesa em foco, nada é enviado", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
         const id = await workbench()
-        mocks.viewing = { workbenchId: id, windowId: "j1", at: new Date(Date.now() - 10_000) }
+        const before = new Date(Date.now() - 10_000)
+        mocks.viewing = { workbenchId: id, at: before, seenAt: before }
         // A última confirmação é de antes do pedido: aguarda a próxima.
         await observeWorkbench(id)
         expect(mocks.send).not.toHaveBeenCalled()
         expect(record(id)?.delivery).toBeTruthy()
 
         vi.setSystemTime(Date.now() + 5_000)
-        mocks.viewing.at = new Date()
+        mocks.viewing = { workbenchId: id, at: new Date(), seenAt: new Date() }
         await observeWorkbench(id)
         expect(mocks.send).not.toHaveBeenCalled()
         expect(record(id)?.delivery).toBeNull()
     })
 
+    it.each([
+        ["visto antes do pedido", -2_000],
+        ["sem instante conhecido", null],
+    ])("relato de foco que chega depois da reserva, mas %s, não encerra a entrega", async (_, seen) => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+        const id = await workbench()
+        const old = new Date(Date.now() - 10_000)
+        mocks.viewing = { workbenchId: id, at: old, seenAt: old }
+        const reservedAt = Date.now()
+        await observeWorkbench(id)
+
+        // O relato atrasou na rede: chega agora, com o app já em segundo plano.
+        vi.setSystemTime(reservedAt + 5_000)
+        mocks.viewing = { workbenchId: id, at: new Date(), seenAt: seen === null ? null : new Date(reservedAt + seen) }
+        await observeWorkbench(id)
+        expect(mocks.send).not.toHaveBeenCalled()
+        expect(record(id)?.delivery).toBeTruthy()
+
+        // A saída chega em seguida, e o aviso sai.
+        mocks.viewing = { workbenchId: null, at: new Date(), seenAt: null }
+        await observeWorkbench(id)
+        expect(delivered).toHaveLength(1)
+    })
+
     it("a mesa em foco que parou de confirmar recebe o aviso quando a marca vence", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
         const id = await workbench()
-        mocks.viewing = { workbenchId: id, windowId: "j1", at: new Date(Date.now() - 10_000) }
+        const before = new Date(Date.now() - 10_000)
+        mocks.viewing = { workbenchId: id, at: before, seenAt: before }
         await observeWorkbench(id)
         vi.setSystemTime(Date.now() + 31_000)
         await observeWorkbench(id)

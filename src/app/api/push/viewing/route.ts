@@ -1,6 +1,6 @@
 import { ok } from "@/lib/api/responses"
 import { parseBody, withRoute } from "@/lib/api/route"
-import { pushViewingSchema } from "@/features/push/schemas"
+import { pushViewingSchema, type PushViewingDto } from "@/features/push/schemas"
 import { setPushViewing } from "@/features/push/server/subscriptions"
 
 export const runtime = "nodejs"
@@ -11,5 +11,5 @@ export const POST = withRoute(async ({ req }) => {
     const body = await parseBody(req, pushViewingSchema)
     if (!body.ok) return body.response
     await setPushViewing(body.data)
-    return ok({ saved: true })
+    return ok<PushViewingDto>({ now: Date.now() })
 })

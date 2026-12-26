@@ -17,7 +17,7 @@ import { PWA_CACHE_PREFIX, PWA_OFFLINE_PATH } from "./constants"
  * - todo o resto (`/api/*`, sessão, Pusher, outra origem, métodos que não são `GET`) não é
  *   interceptado: nada de dado do app vai para o cache;
  * - **`push`** (OPE-286): mostra o aviso, exceto se a janela em foco já exibe a mesa avisada ou se o pedido já foi mostrado.
- *   Com `mustShow` (Safari) sempre mostra, e o pedido repetido só atualiza o cartão, sem alertar. O clique foca uma
+ *   Com `mustShow` (Safari) sempre mostra (o servidor não repete o envio). O clique foca uma
  *   janela do Opex e pede a navegação a ela (sem recarregar); sem janela, abre uma. As janelas do portal ficam de fora;
  * - **`pushsubscriptionchange`**: refaz a inscrição e a registra no servidor, se o dono não tiver desativado.
  */
@@ -188,19 +188,23 @@ export function opexServiceWorker(sw: ServiceWorkerScope, config: ServiceWorkerC
     }
 
     async function showPush(payload: PushPayload): Promise<void> {
-        // O servidor pode reenviar um pedido já aceito (reinício ou resposta perdida): a chave é a mesma.
+        // O servidor pode reenviar pedidos já aceitos (reinício ou resposta perdida). Dos que foram no aviso anterior, podem
+        // sobrar só alguns em aberto. Com `mustShow` o servidor não reenvia: aqui não daria para calar um aviso já dispensado.
         const shown = "shown/" + payload.tag
-        const repeated = payload.key ? (await pushState(shown).catch(() => null)) === payload.key : false
+        const keys = payload.keys || []
+        const known = await pushState(shown)
+            .then((saved) => (saved ? (JSON.parse(saved) as string[]) : []))
+            .catch(() => [] as string[])
+        const repeated = keys.length > 0 && keys.every((key) => known.includes(key))
         const focused = payload.workbenchId ? (await ownerWindows()).filter((client) => client.focused) : []
         const viewing = await Promise.all(focused.map((client) => isViewing(client, payload)))
         if (payload.mustShow || (!repeated && !viewing.includes(true))) {
             await sw.registration.showNotification(payload.title, { body: payload.body, tag: payload.tag, renotify: !repeated, silent: repeated, icon: config.basePath + config.notificationIcon, lang: "pt-BR", data: payload })
         }
-        if (payload.key && !repeated) {
-            const key = payload.key
+        if (keys.length > 0 && !repeated) {
             await sw.caches
                 .open(config.push.cache)
-                .then((cache) => cache.put(config.basePath + config.push.path + shown, new Response(key)))
+                .then((cache) => cache.put(config.basePath + config.push.path + shown, new Response(JSON.stringify(keys))))
                 .catch(() => undefined)
         }
     }
@@ -235,7 +239,8 @@ export function opexServiceWorker(sw: ServiceWorkerScope, config: ServiceWorkerC
         }
         await sw.navigator.locks.request(config.push.lock + config.basePath, async () => {
             // Desativado pelo dono enquanto isto esperava: não cria nem registra nada.
-            if ((await pushState("intent")) === "off") return
+            const choice = await pushState("choice")
+            if (choice && (JSON.parse(choice) as { intent: string }).intent === "off") return
             const current = event.newSubscription || (await sw.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }))
             await sw.fetch(config.basePath + "/api/push/subscriptions", {
                 method: "POST",

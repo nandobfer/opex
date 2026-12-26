@@ -1,8 +1,8 @@
 import { api, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import { needsVisiblePush } from "./constants"
-import { readPushIntent, savePushIntent, withPushLock } from "./device-state"
-import type { PushConfigDto, PushDeviceDto } from "./schemas"
+import { readPushIntent, revertPushChange, settlePushChange, startPushChange, withPushLock } from "./device-state"
+import type { PushConfigDto, PushDeviceDto, PushViewingDto } from "./schemas"
 import { pushSupport, readPushEnvironment, type PushDeviceState } from "./support"
 
 /** Inscrição deste dispositivo no navegador e no servidor (OPE-286). */
@@ -56,7 +56,9 @@ async function subscribeDevice(): Promise<PushDeviceDto | null> {
             subscription = null
         }
         subscription ??= await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
-        return unwrapApi((await api.post<ApiResponse<PushDeviceDto>>("/push/subscriptions", { subscription: subscription.toJSON() }, LOCKED_REQUEST)).data)
+        const device = unwrapApi((await api.post<ApiResponse<PushDeviceDto>>("/push/subscriptions", { subscription: subscription.toJSON() }, LOCKED_REQUEST)).data)
+        await settlePushChange("on")
+        return device
     })
 }
 
@@ -70,17 +72,16 @@ export async function readPushDevice(): Promise<PushDeviceState> {
 export async function enablePushDevice(): Promise<PushDeviceState> {
     const permission = await Notification.requestPermission()
     if (permission !== "granted") return permission === "denied" ? "blocked" : "inactive"
-    const previous = await readPushIntent()
-    await savePushIntent("on")
+    const attempt = await startPushChange("on")
     let device: PushDeviceDto | null
     try {
         device = await subscribeDevice()
     } catch (error) {
-        // Não ativou: a tela mostra desativada, e abrir o app não ativa sozinho depois.
-        if (previous !== "on") {
-            await savePushIntent("off")
-            await withPushLock(async () => (await currentSubscription())?.unsubscribe()).catch(() => undefined)
-        }
+        // Não ativou: a tela mostra desativada, e abrir o app não ativa sozinho depois. Se outra aba ativou ou assumiu a
+        // escolha enquanto isto falhava, a inscrição é dela e fica.
+        await withPushLock(async () => {
+            if ((await revertPushChange(attempt, "off")) === "off") await (await currentSubscription())?.unsubscribe()
+        }).catch(() => undefined)
         throw error
     }
     if (!device) throw new Error(DISABLED_MEANWHILE)
@@ -89,17 +90,18 @@ export async function enablePushDevice(): Promise<PushDeviceState> {
 
 /** A escolha é gravada antes de tudo: uma sincronização que esteja no meio do caminho em outra aba desiste. */
 export async function disablePushDevice(): Promise<PushDeviceState> {
-    const previous = await readPushIntent()
-    await savePushIntent("off")
+    const attempt = await startPushChange("off")
     try {
         await withPushLock(async () => {
             const subscription = await currentSubscription()
-            if (!subscription) return
-            await api.delete(`/push/subscriptions/${await deviceIdOf(subscription.endpoint)}`, LOCKED_REQUEST)
-            await subscription.unsubscribe()
+            if (subscription) {
+                await api.delete(`/push/subscriptions/${await deviceIdOf(subscription.endpoint)}`, LOCKED_REQUEST)
+                await subscription.unsubscribe()
+            }
+            await settlePushChange("off")
         })
     } catch (error) {
-        await savePushIntent(previous ?? "on")
+        await revertPushChange(attempt, "on")
         throw error
     }
     return "inactive"
@@ -118,10 +120,30 @@ export async function syncPushDevice(): Promise<void> {
     if (intent !== "off" && (intent === "on" || (await currentSubscription()))) await subscribeDevice()
 }
 
-/** Mesa em foco nesta janela (`null` ao sair), só no dispositivo que precisa mostrar todo push recebido. */
-export async function reportPushViewing(workbenchId: string | null, windowId: string): Promise<void> {
+export interface PushViewingReport {
+    /** Mesa em foco nesta janela; `null` ao sair. */
+    workbenchId: string | null
+    windowId: string
+    /** Ordem do relato na janela. */
+    seq: number
+    /** `performance.now()` de quando o foco foi observado: o envio pode demorar. */
+    observedAt: number
+}
+
+/** Hora do servidor recebida na última resposta e o `performance.now()` do recebimento. */
+let serverClock: { now: number; receivedAt: number } | null = null
+
+/**
+ * Relata a mesa em foco, só no dispositivo que precisa mostrar todo push recebido. O instante observado vai na hora do
+ * servidor, sem depender do relógio do aparelho: conta a partir da última resposta, que foi datada antes de chegar aqui.
+ * Assim ele nunca fica à frente do real, e um foco antigo não passa por confirmação de um pedido novo.
+ */
+export async function reportPushViewing({ workbenchId, windowId, seq, observedAt }: PushViewingReport): Promise<void> {
     if (pushSupport(readPushEnvironment()) !== "ready") return
     const subscription = await currentSubscription()
     if (!subscription || !needsVisiblePush(subscription.endpoint)) return
-    await api.post("/push/viewing", { deviceId: await deviceIdOf(subscription.endpoint), windowId, workbenchId }, LOCKED_REQUEST)
+    const deviceId = await deviceIdOf(subscription.endpoint)
+    const seenAt = serverClock ? Math.floor(serverClock.now + observedAt - serverClock.receivedAt) : null
+    const { now } = unwrapApi((await api.post<ApiResponse<PushViewingDto>>("/push/viewing", { deviceId, windowId, workbenchId, seq, seenAt }, LOCKED_REQUEST)).data)
+    serverClock = { now, receivedAt: performance.now() }
 }

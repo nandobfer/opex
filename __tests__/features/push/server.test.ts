@@ -32,7 +32,8 @@ function subscription(endpoint = ENDPOINT) {
     return { endpoint, keys: { p256dh: ecdh.getPublicKey("base64url"), auth: randomBytes(16).toString("base64url") } }
 }
 const register = (input = subscription()) => registerPushDevice({ subscription: input }, "https://opex.test", "dono")
-const payload = workbenchPushPayload({ id: "a".repeat(24), taskId: "t1", taskCode: "OPE-1", taskTitle: "Tarefa" }, { key: "form:f1", reason: "Aguardando você" })
+const payload = workbenchPushPayload({ id: "a".repeat(24), taskId: "t1", taskCode: "OPE-1", taskTitle: "Tarefa" }, [{ key: "form:f1", reason: "Aguardando você" }])
+const compose = async () => payload
 
 beforeEach(() => {
     vi.stubEnv("INTEGRATIONS_ENCRYPTION_KEY", randomBytes(32).toString("base64"))
@@ -70,7 +71,7 @@ describe("chaves e inscrições", () => {
 describe("envio", () => {
     it("assina, cifra e envia com validade, tópico da mesa e prazo", async () => {
         const { id } = await register()
-        expect(await sendToDevice(id, payload)).toBe("sent")
+        expect(await sendToDevice(id, compose)).toBe("sent")
         const [url, init] = mocks.fetch.mock.calls[0]!
         expect(url).toBe(ENDPOINT)
         expect(init.headers).toMatchObject({ TTL: "86400", Topic: "a".repeat(24), Urgency: "high", "Content-Encoding": "aes128gcm" })
@@ -82,7 +83,7 @@ describe("envio", () => {
 
     it("não sai se o aviso deixou de valer, e a inscrição fica", async () => {
         const { id } = await register()
-        expect(await sendToDevice(id, payload, async () => false)).toBe("stale")
+        expect(await sendToDevice(id, async () => null)).toBe("stale")
         expect(mocks.fetch).not.toHaveBeenCalled()
         expect(mocks.devices.docs).toHaveLength(1)
     })
@@ -92,28 +93,67 @@ describe("envio", () => {
         [ENDPOINT, undefined],
     ])("%s: marca o aviso que precisa aparecer", async (endpoint, mustShow) => {
         const { id } = await register(subscription(endpoint))
-        await sendToDevice(id, payload)
+        await sendToDevice(id, compose)
         expect(JSON.parse(String(vi.mocked(webPush.generateRequestDetails).mock.lastCall![1])).mustShow).toBe(mustShow)
     })
 
     it.each([404, 410])("%i remove a inscrição", async (status) => {
         const { id } = await register()
         mocks.fetch.mockResolvedValue(new Response(null, { status }))
-        expect(await sendToDevice(id, payload)).toBe("gone")
+        expect(await sendToDevice(id, compose)).toBe("gone")
         expect(mocks.devices.docs).toHaveLength(0)
     })
 
     it.each([429, 503])("%i mantém a inscrição para tentar de novo", async (status) => {
         const { id } = await register()
         mocks.fetch.mockResolvedValue(new Response(null, { status }))
-        expect(await sendToDevice(id, payload)).toBe("retry")
+        expect(await sendToDevice(id, compose)).toBe("retry")
         expect(mocks.devices.docs).toHaveLength(1)
+    })
+
+    const connection = (extra: object) => new TypeError("fetch failed", { cause: Object.assign(new Error("conexão"), extra) })
+    const APPLE = "https://web.push.apple.com/abc"
+
+    it.each([
+        ["endereço não resolvido", { code: "ENOTFOUND", syscall: "queryA" }],
+        ["conexão recusada", { code: "ECONNREFUSED", syscall: "connect" }],
+        ["conexão que não completou", { code: "UND_ERR_CONNECT_TIMEOUT" }],
+    ])("%s: nada foi entregue, tenta de novo até no Safari", async (_, extra) => {
+        const { id } = await register(subscription(APPLE))
+        mocks.fetch.mockRejectedValue(connection(extra))
+        expect(await sendToDevice(id, compose)).toBe("retry")
+    })
+
+    it.each([
+        ["conexão que caiu no meio", connection({ code: "UND_ERR_SOCKET" })],
+        ["conexão encerrada pelo outro lado", connection({ code: "ECONNRESET", syscall: "read" })],
+        ["sem resposta no prazo", new DOMException("prazo", "TimeoutError")],
+    ])("%s: pode ter sido entregue; só o Safari não repete", async (_, error) => {
+        mocks.fetch.mockRejectedValue(error)
+        expect(await sendToDevice((await register(subscription(APPLE))).id, compose)).toBe("unknown")
+        expect(await sendToDevice((await register()).id, compose)).toBe("retry")
+    })
+
+    it("no Safari, registra que o envio não se repete antes de montar e enviar", async () => {
+        const steps: string[] = []
+        const step = (name: string) => async () => void steps.push(name)
+        const composeStep = async () => {
+            steps.push("montar")
+            return payload
+        }
+        mocks.fetch.mockImplementation(async () => {
+            steps.push("enviar")
+            return new Response(null, { status: 201 })
+        })
+        await sendToDevice((await register(subscription(APPLE))).id, composeStep, step("registrar"))
+        await sendToDevice((await register()).id, composeStep, step("registrar"))
+        expect(steps).toEqual(["registrar", "montar", "enviar", "montar", "enviar"])
     })
 
     it("falha de rede vira nova tentativa, sem o endereço no log", async () => {
         const { id } = await register()
         mocks.fetch.mockRejectedValue(new TypeError(`fetch failed: ${ENDPOINT}`))
-        expect(await sendToDevice(id, payload)).toBe("retry")
+        expect(await sendToDevice(id, compose)).toBe("retry")
         expect(mocks.log).toHaveBeenCalled()
         expect(JSON.stringify(mocks.log.mock.calls)).not.toContain("push.test")
     })
@@ -139,16 +179,37 @@ describe("rotas /api/push", () => {
         expect(mocks.devices.docs).toHaveLength(0)
     })
 
-    it("guarda a mesa em foco; sair só apaga a marca da própria janela", async () => {
-        const { id } = await register()
-        const report = async (windowId: string, workbenchId: string | null) => (await VIEWING(new Request("https://opex.test/api/push/viewing", { method: "POST", body: JSON.stringify({ deviceId: id, windowId, workbenchId }) }) as never, { params: Promise.resolve({}) } as never)).status
-        expect(await report("j1", "a".repeat(24))).toBe(200)
-        expect(await report("j2", "b".repeat(24))).toBe(200)
-        await report("j1", null)
-        expect(await pushViewing(id)).toMatchObject({ workbenchId: "b".repeat(24), windowId: "j2" })
-        await report("j2", null)
-        expect(await pushViewing(id)).toBeNull()
-        expect(await report("j1", "x")).toBe(400)
+    describe("mesa em foco", () => {
+        const [A, B] = ["a".repeat(24), "b".repeat(24)]
+        const report = (id: string, windowId: string, seq: number, workbenchId: string | null, seenAt: number | null = null) =>
+            VIEWING(new Request("https://opex.test/api/push/viewing", { method: "POST", body: JSON.stringify({ deviceId: id, windowId, workbenchId, seq, seenAt }) }) as never, { params: Promise.resolve({}) } as never)
+
+        it("guarda o instante observado e responde a hora do servidor; sair só apaga a marca da própria janela", async () => {
+            const { id } = await register()
+            const { data } = await (await report(id, "j1", 1, A)).json()
+            expect(Math.abs(data.now - Date.now())).toBeLessThan(5_000)
+            await report(id, "j2", 1, B, 1_000)
+            await report(id, "j1", 2, null)
+            expect(await pushViewing(id)).toMatchObject({ workbenchId: B, windowId: "j2", seenAt: new Date(1_000) })
+            await report(id, "j2", 2, null)
+            expect((await pushViewing(id))?.workbenchId).toBeNull()
+            expect((await report(id, "j1", 3, "x")).status).toBe(400)
+        })
+
+        it("ignora o relato que chega depois do seguinte da mesma janela", async () => {
+            const { id } = await register()
+            await report(id, "j1", 1, A)
+            await report(id, "j1", 3, null)
+            await report(id, "j1", 2, A)
+            expect((await pushViewing(id))?.workbenchId).toBeNull()
+        })
+
+        it("a saída vale mesmo se a entrada ainda não chegou", async () => {
+            const { id } = await register()
+            await report(id, "j1", 2, null)
+            await report(id, "j1", 1, A)
+            expect((await pushViewing(id))?.workbenchId).toBeNull()
+        })
     })
 
     it("recusa endereço sem HTTPS e chave inválida", async () => {

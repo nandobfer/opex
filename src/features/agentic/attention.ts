@@ -35,11 +35,10 @@ export interface AttentionRefinement extends AttentionRun {
     closedAt?: When
 }
 
-export interface WorkbenchAttention {
-    /** Motivo da espera, em pt-BR. */
+/** Um pedido em aberto (cada pergunta e cada permissão é um), com o próprio motivo em pt-BR. */
+export interface AttentionRequest {
+    key: string
     reason: string
-    /** Um por pedido em aberto (cada pergunta e cada permissão tem o seu). */
-    keys: string[]
 }
 
 const stamp = (value: When): number => (value ? new Date(value).getTime() : 0)
@@ -54,11 +53,11 @@ const requestKeys = (prefix: string, items: unknown[] | null | undefined): strin
 const reconnectedAt = (run: AttentionRun): number => (run.reconnect && (run.reconnect.outcome === "attached" || run.reconnect.outcome === "recovered") ? stamp(run.reconnect.at) : 0)
 
 /**
- * Motivo e chaves do que a mesa espera do dono, ou `null` quando não há o que avisar: agente trabalhando (inclusive em
+ * Pedidos que a mesa faz ao dono, o mais importante primeiro, ou `null` quando não há o que avisar: agente trabalhando (inclusive em
  * outro processo), espera de vaga ou de build, mesa concluída ou em exclusão, retomada automática em curso, parada pedida
  * pelo próprio dono e etapa de execução que ainda vai começar. Em "Refinando" quem manda é o refinamento da tarefa.
  */
-export function workbenchAttention(workbench: AttentionWorkbench, refinement: AttentionRefinement | null, self: RunObserver, now = Date.now()): WorkbenchAttention | null {
+export function workbenchAttention(workbench: AttentionWorkbench, refinement: AttentionRefinement | null, self: RunObserver, now = Date.now()): AttentionRequest[] | null {
     const { stage } = workbench
     if (workbench.deletionRequestedAt || workbench.pendingTurn) return null
     const fromRefinement = (stage === "refining" || stage === "spec_ready") && refinement !== null
@@ -78,9 +77,14 @@ export function workbenchAttention(workbench: AttentionWorkbench, refinement: At
     const halted = runState === "failed" || runState === "interrupted"
     if (!halted && permissions.length + forms.length === 0 && stage !== "refining" && RUNNING_STAGES.includes(stage)) return null
 
-    const reason = workbenchUserWaitReason({ stage, runState, pendingPermissions: permissions.length, pendingForms: forms.length, sentinelPending: workbench.sentinel?.pendingDecisions ?? 0 })
-    if (!reason) return null
-    if (halted) return { reason, keys: [`halt:${stage}:${stamp(run.turnStartedAt)}:${reconnectedAt(run)}`] }
-    if (permissions.length + forms.length > 0) return { reason, keys: [...permissions, ...forms] }
-    return { reason, keys: [`stage:${stage}:${stamp(fromRefinement ? refinement.turnStartedAt : workbench.turnStartedAt)}`] }
+    const requests = (keys: string[], pending: { pendingPermissions?: number; pendingForms?: number } = {}): AttentionRequest[] => {
+        const reason = workbenchUserWaitReason({ stage, runState, pendingPermissions: 0, pendingForms: 0, sentinelPending: workbench.sentinel?.pendingDecisions ?? 0, ...pending })
+        return reason ? keys.map((key) => ({ key, reason })) : []
+    }
+    const open = halted
+        ? requests([`halt:${stage}:${stamp(run.turnStartedAt)}:${reconnectedAt(run)}`])
+        : permissions.length + forms.length > 0
+          ? [...requests(permissions, { pendingPermissions: permissions.length }), ...requests(forms, { pendingForms: forms.length })]
+          : requests([`stage:${stage}:${stamp(fromRefinement ? refinement.turnStartedAt : workbench.turnStartedAt)}`])
+    return open.length ? open : null
 }

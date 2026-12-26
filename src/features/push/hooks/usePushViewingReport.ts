@@ -15,12 +15,15 @@ export function usePushViewingReport(): void {
         if (typeof crypto.randomUUID !== "function") return
         const windowId = crypto.randomUUID()
         let sent: string | null = null
+        let seq = 0
         let queue: Promise<unknown> = Promise.resolve()
         const report = (viewing: string | null) => {
             if (!viewing && !sent) return
             sent = viewing
-            // Em ordem: a saída nunca chega antes da entrada. Se uma se perder, a marca vence sozinha no servidor.
-            queue = queue.then(() => reportPushViewing(viewing, windowId)).catch(() => undefined)
+            // Datado e numerado agora, não no envio: o servidor ignora o que chega fora de ordem. Se um relato se perder, a
+            // marca vence sozinha.
+            const observed = { workbenchId: viewing, windowId, seq: ++seq, observedAt: performance.now() }
+            queue = queue.then(() => reportPushViewing(observed)).catch(() => undefined)
         }
         const refresh = () => report(document.visibilityState === "visible" && document.hasFocus() ? viewedWorkbench() : null)
         const leave = () => report(null)

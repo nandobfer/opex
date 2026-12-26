@@ -16,8 +16,8 @@ export interface PushPayload {
     /** Avisos com a mesma marca se substituem no dispositivo. */
     tag: string
     workbenchId?: string
-    /** Identidade do pedido avisado. */
-    key?: string
+    /** Identidade dos pedidos avisados. */
+    keys?: string[]
     /** O navegador cancela a inscrição de quem recebe push sem mostrar nada: aqui o aviso sempre aparece. */
     mustShow?: boolean
 }
@@ -37,3 +37,5 @@ export const PUSH_STATE_CACHE = "push-state-v1"
 export const PUSH_STATE_PATH = "/__push-state/"
 /** Trava (Web Locks) de quem cria, registra ou remove a inscrição. */
 export const PUSH_LOCK = "opex-push-subscription"
+/** Trava curta de quem altera a escolha gravada; nunca é mantida durante uma requisição. */
+export const PUSH_CHOICE_LOCK = "opex-push-choice"

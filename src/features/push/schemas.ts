@@ -33,11 +33,19 @@ export const pushViewingSchema = z.object({
         .string()
         .regex(/^[a-f0-9]{24}$/, "Mesa inválida")
         .nullable(),
+    /** Ordem do relato na janela. */
+    seq: z.int().nonnegative(),
+    /** Instante observado na hora do servidor (ms); `null` até a janela receber a primeira resposta. */
+    seenAt: z.int().nonnegative().nullable(),
 })
 export type PushViewingInput = z.infer<typeof pushViewingSchema>
 
 export interface PushConfigDto {
     publicKey: string
+}
+export interface PushViewingDto {
+    /** Hora do servidor (ms), com que a janela data os próximos relatos. */
+    now: number
 }
 export interface PushDeviceDto {
     id: string

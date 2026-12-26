@@ -8,7 +8,12 @@ const STARTED = ago(10 * 60_000)
 
 const workbench = (overrides: Partial<AttentionWorkbench> = {}): AttentionWorkbench => ({ stage: "plan_review", runState: "idle", live: false, pendingPermissions: [], pendingForms: [], turnStartedAt: STARTED, ...overrides })
 const refinement = (overrides: Partial<AttentionRefinement> = {}): AttentionRefinement => ({ runState: "idle", live: false, pendingPermissions: [], pendingForms: [], turnStartedAt: STARTED, resolved: false, closedAt: null, ...overrides })
-const attention = (overrides: Partial<AttentionWorkbench> = {}, linked: AttentionRefinement | null = null) => workbenchAttention(workbench(overrides), linked, SELF, NOW)
+const requests = (overrides: Partial<AttentionWorkbench> = {}, linked: AttentionRefinement | null = null) => workbenchAttention(workbench(overrides), linked, SELF, NOW)
+/** Motivo do pedido principal e as chaves de todos. */
+const attention = (...args: Parameters<typeof requests>) => {
+    const open = requests(...args)
+    return open && { reason: open[0]!.reason, keys: open.map((request) => request.key) }
+}
 
 describe("workbenchAttention", () => {
     it.each(["spec_ready", "plan_review", "sentinel_blocked", "adversarial_blocked", "preview", "pr_open", "changes_requested"] as const)("etapa %s parada pede o dono, com uma chave por turno", (stage) => {
@@ -21,6 +26,13 @@ describe("workbenchAttention", () => {
     it("cada pergunta e cada permissão tem a própria chave, mesmo com o agente em execução", () => {
         expect(attention({ stage: "implementing", runState: "running", live: true, pendingForms: [{ id: "f1" }, { id: "f2" }] })?.keys).toEqual(["form:f1", "form:f2"])
         expect(attention({ stage: "implementing", runState: "running", live: true, pendingPermissions: [{ id: "p1" }] })?.keys).toEqual(["permission:p1"])
+    })
+
+    it("com pergunta e permissão abertas, cada uma leva o próprio motivo, e a permissão vem primeiro", () => {
+        expect(requests({ stage: "implementing", runState: "running", live: true, pendingForms: [{ id: "f1" }], pendingPermissions: [{ id: "p1" }] })).toEqual([
+            { key: "permission:p1", reason: "Aguardando você permitir uma ação" },
+            { key: "form:f1", reason: "Aguardando você responder uma pergunta" },
+        ])
     })
 
     it("o motivo do Sentinela usa as decisões pendentes, e responder uma delas não muda a chave", () => {

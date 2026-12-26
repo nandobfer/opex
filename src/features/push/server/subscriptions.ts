@@ -37,11 +37,16 @@ export async function pushDeviceIds(): Promise<string[]> {
     return docs.map((doc) => String(doc._id))
 }
 
-/** Registra a mesa em foco no dispositivo. Sair só apaga a marca da própria janela: o foco pode já estar em outra. */
-export async function setPushViewing({ deviceId, windowId, workbenchId }: PushViewingInput): Promise<void> {
+/**
+ * Registra a mesa em foco no dispositivo. O relato que chega fora de ordem é ignorado. Sair só apaga a marca da própria
+ * janela: o foco pode já estar em outra.
+ */
+export async function setPushViewing({ deviceId, windowId, workbenchId, seq, seenAt }: PushViewingInput): Promise<void> {
     await dbConnect()
-    if (workbenchId) await PushSubscription.updateOne({ _id: deviceId }, { $set: { viewing: { workbenchId, windowId, at: new Date() } } })
-    else await PushSubscription.updateOne({ _id: deviceId, "viewing.windowId": windowId }, { $set: { viewing: null } })
+    const viewing: IPushViewing = { workbenchId, windowId, seq, at: new Date(), seenAt: seenAt === null ? null : new Date(seenAt) }
+    const inOrder = { $or: [{ "viewing.windowId": { $ne: windowId } }, { "viewing.seq": { $lt: seq } }] }
+    const mine = { $or: [{ "viewing.workbenchId": null }, { "viewing.windowId": windowId }] }
+    await PushSubscription.updateOne({ _id: deviceId, $and: workbenchId ? [inOrder] : [inOrder, mine] }, { $set: { viewing } })
 }
 
 export async function pushViewing(id: string): Promise<IPushViewing | null> {
@@ -49,33 +54,43 @@ export async function pushViewing(id: string): Promise<IPushViewing | null> {
     return (await PushSubscription.findById(id).select({ viewing: 1 }).lean())?.viewing ?? null
 }
 
-/** Envia a um dispositivo; a inscrição que o navegador já descartou é apagada aqui. */
-export async function sendToDevice(id: string, payload: PushPayload, stillValid?: () => Promise<boolean>): Promise<PushOutcome> {
+/**
+ * Envia a um dispositivo; a inscrição que o navegador já descartou é apagada aqui. `compose` monta o conteúdo por último
+ * (`null` = não há mais o que avisar). Onde todo push precisa aparecer, um envio repetido recriaria o aviso já dispensado:
+ * `beforeOnlySend` é chamado antes dele, para quem envia registrar que ele não pode ser refeito, e a falha sem certeza da
+ * entrega volta como `unknown`. Nos outros, o service worker reconhece a repetição, e a mesma falha é `retry`.
+ */
+export async function sendToDevice(id: string, compose: () => Promise<PushPayload | null>, beforeOnlySend?: () => Promise<unknown>): Promise<PushOutcome> {
     await dbConnect()
     const doc = (await PushSubscription.findById(id).lean()) as IPushSubscription | null
     if (!doc) return "gone"
     const subscription = JSON.parse(decryptSecret(doc.secret)) as PushSubscriptionInput
-    const outcome = await sendPush({ id, subscription, origin: doc.origin }, needsVisiblePush(subscription.endpoint) ? { ...payload, mustShow: true } : payload, stillValid)
+    const mustShow = needsVisiblePush(subscription.endpoint)
+    const outcome = await sendPush({ id, subscription, origin: doc.origin }, async () => {
+        if (mustShow) await beforeOnlySend?.()
+        const payload = await compose()
+        return payload && mustShow ? { ...payload, mustShow } : payload
+    })
     if (outcome === "gone") await PushSubscription.deleteOne({ _id: id })
-    return outcome
+    return outcome === "unknown" && !mustShow ? "retry" : outcome
 }
 
 export async function sendTestPush(id: string): Promise<void> {
-    const outcome = await sendToDevice(id, { kind: "test", title: "Notificações do Opex", body: "Tudo certo: este dispositivo recebe os avisos das mesas de trabalho.", url: PUSH_SETTINGS_PATH, tag: "opex-teste" })
+    const outcome = await sendToDevice(id, async () => ({ kind: "test", title: "Notificações do Opex", body: "Tudo certo: este dispositivo recebe os avisos das mesas de trabalho.", url: PUSH_SETTINGS_PATH, tag: "opex-teste" }))
     if (outcome === "sent") return
     if (outcome === "gone") throw new DomainError(410, "O navegador descartou a inscrição deste dispositivo. Ative as notificações de novo.", "PUSH_DEVICE_GONE")
     throw new DomainError(502, "O serviço de notificações do navegador não aceitou o envio. Tente novamente em instantes.", "PUSH_SEND_FAILED")
 }
 
-/** Aviso de uma mesa que espera o dono. */
-export function workbenchPushPayload(workbench: { id: string; taskId: string; taskCode: string; taskTitle: string }, attention: { key: string; reason: string }): PushPayload {
+/** Aviso de uma mesa que espera o dono: `requests` são os pedidos em aberto, e o primeiro dá o motivo. */
+export function workbenchPushPayload(workbench: { id: string; taskId: string; taskCode: string; taskTitle: string }, requests: { key: string; reason: string }[]): PushPayload {
     return {
         kind: "workbench",
         title: `${workbench.taskCode} · ${workbench.taskTitle}`.slice(0, 200),
-        body: attention.reason,
+        body: requests[0]!.reason,
         url: workbenchPath(workbench.taskId),
         tag: workbench.id,
         workbenchId: workbench.id,
-        key: attention.key,
+        keys: requests.map((request) => request.key),
     }
 }

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { buildServiceWorkerScript, serviceWorkerConfig } from "@/features/pwa/service-worker"
 
 const ORIGIN = "https://opex.test"
-const payload = { kind: "workbench", title: "OPE-1 · Tarefa", body: "Aguardando revisão do plano", url: "/desenvolvimento/t1", tag: "w1", workbenchId: "w1", key: "stage:x" }
+const payload = { kind: "workbench", title: "OPE-1 · Tarefa", body: "Aguardando revisão do plano", url: "/desenvolvimento/t1", tag: "w1", workbenchId: "w1", keys: ["stage:x"] }
 
 /** Janela simulada: `viewing` é a mesa na tela; `null` não responde às mensagens. */
 function fakeWindow(path: string, options: { focused?: boolean; viewing?: string; silent?: boolean } = {}) {
@@ -73,16 +73,23 @@ describe("push no service worker", () => {
         await env.push()
         await env.push()
         expect(env.self.registration.showNotification).toHaveBeenCalledTimes(1)
-        await env.push({ ...payload, key: "stage:y" })
+        await env.push({ ...payload, keys: ["stage:y"] })
         expect(env.self.registration.showNotification).toHaveBeenCalledTimes(2)
     })
 
-    it("onde todo push precisa aparecer, mostra até com a mesa em foco, e o repetido só atualiza sem som", async () => {
+    it("reenviado só com parte dos pedidos do aviso anterior, também não alerta", async () => {
+        const env = setup()
+        await env.push({ ...payload, keys: ["permission:p1", "form:f1"] })
+        await env.push({ ...payload, keys: ["form:f1"] })
+        expect(env.self.registration.showNotification).toHaveBeenCalledTimes(1)
+        await env.push({ ...payload, keys: ["form:f2", "form:f1"] })
+        expect(env.self.registration.showNotification).toHaveBeenCalledTimes(2)
+    })
+
+    it("onde todo push precisa aparecer, mostra até com a mesa em foco", async () => {
         const env = setup([fakeWindow("/desenvolvimento/t1", { focused: true, viewing: "w1" })])
         await env.push({ ...payload, mustShow: true })
-        await env.push({ ...payload, mustShow: true })
-        expect(env.self.registration.showNotification).toHaveBeenCalledTimes(2)
-        expect(env.self.registration.showNotification).toHaveBeenLastCalledWith(payload.title, expect.objectContaining({ renotify: false, silent: true }))
+        expect(env.self.registration.showNotification).toHaveBeenCalledTimes(1)
     })
 
     it("o teste aparece mesmo com o Opex em foco", async () => {
@@ -130,7 +137,7 @@ describe("troca da inscrição pelo navegador", () => {
         const env = setup()
         // Desativada enquanto a chave pública era buscada.
         env.self.fetch.mockImplementationOnce(async () => {
-            env.state.set("/__push-state/intent", new Response("off"))
+            env.state.set("/__push-state/choice", new Response(JSON.stringify({ intent: "off" })))
             return new Response(JSON.stringify({ data: { publicKey: "chave" } }))
         })
         await env.dispatch("pushsubscriptionchange", { oldSubscription: { endpoint: "antiga", options: { applicationServerKey: null } } })
