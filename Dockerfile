@@ -48,8 +48,8 @@ ENV NEXT_PUBLIC_PUSHER_URL=$NEXT_PUBLIC_PUSHER_URL
 # Placeholders de build: evitam exigir segredos reais na imagem.
 ENV MONGODB_URI="mongodb://localhost:27017/dummy"
 ENV NEXT_TELEMETRY_DISABLED=1
-# Heap do Node para o `next build` (webpack). O tsc do TypeScript 7 é um binário nativo, fora desse heap.
-ENV NODE_OPTIONS=--max-old-space-size=4096
+# Heap do Node para o `next build` (webpack): com 4 GB a compilação do servidor estourava. O tsc do TypeScript 7 é um binário nativo, fora desse heap.
+ENV NODE_OPTIONS=--max-old-space-size=8192
 # O type check sai do `next build` (next.config.ts) e roda em processo próprio depois dele: somado ao
 # compilador dentro do mesmo build, ele estourava a memória do runner de 2 vCPU (cannot allocate
 # memory) com o projeto já neste tamanho. Em processo separado o pico é só o do tsc (TypeScript 7,
