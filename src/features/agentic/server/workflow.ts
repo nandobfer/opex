@@ -254,7 +254,7 @@ export async function getWorkbenchByTask(taskId: string): Promise<WorkbenchDto |
 export async function listCentralWorkbenches(centralId: string): Promise<WorkbenchSummaryDto[]> {
     await dbConnect()
     const [docs, positions, slots] = await Promise.all([
-        AgenticWorkbench.find({ centralId }).select({ taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, forksDonePrompt: 1, refinementId: 1, refinementPending: 1, runOwner: 1, heartbeatAt: 1, turnStartedAt: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).lean(),
+        AgenticWorkbench.find({ centralId }).select({ taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, forksDonePrompt: 1, refinementId: 1, refinementPending: 1, sentinel: 1, runOwner: 1, heartbeatAt: 1, turnStartedAt: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).lean(),
         buildQueuePositions(),
         slotQueuePositions(),
     ])
@@ -3495,6 +3495,7 @@ async function finalizeDeletion(doc: IAgenticWorkbench): Promise<void> {
     // Anexos das mensagens da mesa e dos forks (melhor esforço: falha no storage não segura a exclusão).
     await deleteWorkbenchFiles(id).catch((error) => logger.warn({ err: error, workbenchId: id }, "[agentic] Falha ao remover os anexos da mesa"))
     await AgenticWorkbench.deleteOne({ _id: doc._id })
+    await import("./attention").then(({ forgetWorkbenchAttention }) => forgetWorkbenchAttention([id])).catch((error: unknown) => logger.warn({ err: error, workbenchId: id }, "[agentic] Falha ao remover os avisos da mesa"))
     await import("@/features/opex-agent/server/watch-events").then(({ watchTargetDeleted }) => watchTargetDeleted("workbench", id, doc.taskCode)).catch(() => undefined)
     await syncWorkbenchTimer(id)
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.EXCLUIR, antes: { tarefa: doc.taskCode, etapa: doc.stage, limpezaAmbiente: Boolean(doc.deletionRequestedAt) } })

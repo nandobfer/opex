@@ -1,3 +1,4 @@
+import { PUSH_MESSAGE_NAVIGATE, PUSH_MESSAGE_VIEWING, type PushPayload } from "@/features/push/constants"
 import { PWA_CACHE_PREFIX, PWA_OFFLINE_PATH } from "./constants"
 
 /**
@@ -14,7 +15,10 @@ import { PWA_CACHE_PREFIX, PWA_OFFLINE_PATH } from "./constants"
  *   devolve a página offline. Resposta HTTP de erro passa direto;
  * - **`/_next/static`** (arquivos versionados) e os itens de `precache`: cache primeiro;
  * - todo o resto (`/api/*`, sessão, Pusher, outra origem, métodos que não são `GET`) não é
- *   interceptado: nada de dado do app vai para o cache.
+ *   interceptado: nada de dado do app vai para o cache;
+ * - **`push`** (OPE-286): mostra o aviso, exceto se a janela em foco já exibe a mesa avisada. O clique foca uma
+ *   janela do Opex e pede a navegação a ela (sem recarregar); sem janela, abre uma. As janelas do portal ficam de fora;
+ * - **`pushsubscriptionchange`**: refaz a inscrição e a registra no servidor.
  */
 
 export interface ServiceWorkerConfig {
@@ -26,6 +30,10 @@ export interface ServiceWorkerConfig {
     offlinePath: string
     /** Caminhos (sem `basePath`) guardados na instalação e servidos do cache. */
     precache: string[]
+    /** Ícone das notificações (sem `basePath`). */
+    notificationIcon: string
+    /** Tipos das mensagens trocadas com as janelas. */
+    messages: { viewing: string; navigate: string }
 }
 
 export interface ServiceWorkerEvent {
@@ -37,15 +45,47 @@ export interface ServiceWorkerFetchEvent extends ServiceWorkerEvent {
     respondWith(response: Response | Promise<Response>): void
 }
 
+export interface ServiceWorkerWindow {
+    url: string
+    focused: boolean
+    postMessage(message: unknown, transfer: Transferable[]): void
+    focus(): Promise<ServiceWorkerWindow>
+    navigate(url: string): Promise<ServiceWorkerWindow | null>
+}
+
+export interface ServiceWorkerPushEvent extends ServiceWorkerEvent {
+    data: { json(): unknown } | null
+}
+
+export interface ServiceWorkerNotificationEvent extends ServiceWorkerEvent {
+    notification: { data: unknown; close(): void }
+}
+
+export interface ServiceWorkerSubscriptionEvent extends ServiceWorkerEvent {
+    oldSubscription?: PushSubscription | null
+    newSubscription?: PushSubscription | null
+}
+
 /** Parte do `ServiceWorkerGlobalScope` usada pelo Opex (o `self` do worker). */
 export interface ServiceWorkerScope {
     location: { origin: string }
     caches: CacheStorage
-    clients: { claim(): Promise<void> }
+    clients: {
+        claim(): Promise<void>
+        matchAll(options: { type: "window"; includeUncontrolled: boolean }): Promise<readonly ServiceWorkerWindow[]>
+        openWindow(url: string): Promise<ServiceWorkerWindow | null>
+    }
+    registration: {
+        showNotification(title: string, options: NotificationOptions & { renotify?: boolean }): Promise<void>
+        pushManager: PushManager
+    }
     fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>
     skipWaiting(): Promise<void>
     addEventListener(type: "install" | "activate", listener: (event: ServiceWorkerEvent) => void): void
     addEventListener(type: "fetch", listener: (event: ServiceWorkerFetchEvent) => void): void
+    addEventListener(type: "push", listener: (event: ServiceWorkerPushEvent) => void): void
+    addEventListener(type: "notificationclick", listener: (event: ServiceWorkerNotificationEvent) => void): void
+    addEventListener(type: "pushsubscriptionchange", listener: (event: ServiceWorkerSubscriptionEvent) => void): void
 }
 
 export function opexServiceWorker(sw: ServiceWorkerScope, config: ServiceWorkerConfig): void {
@@ -112,6 +152,87 @@ export function opexServiceWorker(sw: ServiceWorkerScope, config: ServiceWorkerC
         return response
     }
 
+    /** Pergunta algo a uma janela; `false` se ela não responder no prazo. */
+    function ask(client: ServiceWorkerWindow, message: Record<string, unknown>, timeoutMs: number): Promise<boolean> {
+        return new Promise((resolve) => {
+            const channel = new MessageChannel()
+            const finish = (answer: boolean) => {
+                clearTimeout(timer)
+                channel.port1.close()
+                resolve(answer)
+            }
+            const timer = setTimeout(() => finish(false), timeoutMs)
+            channel.port1.onmessage = (event) => finish(event.data === true)
+            client.postMessage(message, [channel.port2])
+        })
+    }
+
+    async function ownerWindows(): Promise<ServiceWorkerWindow[]> {
+        const windows = await sw.clients.matchAll({ type: "window", includeUncontrolled: true })
+        const portal = config.basePath + "/cliente"
+        return windows.filter((client) => {
+            const path = new URL(client.url).pathname
+            return path.startsWith(config.basePath + "/") && path !== portal && !path.startsWith(portal + "/")
+        })
+    }
+
+    const isViewing = (client: ServiceWorkerWindow, payload: PushPayload) => (payload.workbenchId ? ask(client, { type: config.messages.viewing, workbenchId: payload.workbenchId }, 1000) : Promise.resolve(false))
+
+    async function showPush(payload: PushPayload): Promise<void> {
+        const focused = payload.workbenchId ? (await ownerWindows()).filter((client) => client.focused) : []
+        const viewing = await Promise.all(focused.map((client) => isViewing(client, payload)))
+        if (viewing.includes(true)) return
+        await sw.registration.showNotification(payload.title, { body: payload.body, tag: payload.tag, renotify: true, icon: config.basePath + config.notificationIcon, lang: "pt-BR", data: payload })
+    }
+
+    async function openPush(payload: PushPayload): Promise<void> {
+        const url = config.basePath + payload.url
+        const windows = await ownerWindows()
+        const viewing = await Promise.all(windows.map((client) => isViewing(client, payload)))
+        const already = viewing.indexOf(true)
+        const target = already >= 0 ? windows[already] : windows.find((client) => client.focused) || windows[0]
+        if (!target) {
+            await sw.clients.openWindow(url)
+            return
+        }
+        try {
+            await target.focus()
+            if (already >= 0) return
+            // A janela navega por dentro do app; a que não responde (login, offline) é levada pelo navegador.
+            if (!(await ask(target, { type: config.messages.navigate, url: payload.url }, 2000))) await target.navigate(url)
+        } catch {
+            await sw.clients.openWindow(url)
+        }
+    }
+
+    async function renewSubscription(event: ServiceWorkerSubscriptionEvent): Promise<void> {
+        const previous = event.oldSubscription
+        let current = event.newSubscription
+        if (!current) {
+            let key: BufferSource | string | null | undefined = previous && previous.options.applicationServerKey
+            if (!key) {
+                const response = await sw.fetch(config.basePath + "/api/push")
+                if (!response.ok) return
+                key = ((await response.json()) as { data: { publicKey: string } }).data.publicKey
+            }
+            current = await sw.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+        }
+        await sw.fetch(config.basePath + "/api/push/subscriptions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ subscription: current.toJSON(), replaces: previous ? previous.endpoint : null }),
+        })
+    }
+
+    sw.addEventListener("push", (event) => {
+        if (event.data) event.waitUntil(showPush(event.data.json() as PushPayload))
+    })
+    sw.addEventListener("notificationclick", (event) => {
+        event.notification.close()
+        event.waitUntil(openPush(event.notification.data as PushPayload))
+    })
+    // Falha aqui (sem rede ou sem sessão): o app refaz a inscrição quando abrir.
+    sw.addEventListener("pushsubscriptionchange", (event) => event.waitUntil(renewSubscription(event).catch(() => undefined)))
     sw.addEventListener("install", (event) => event.waitUntil(install()))
     sw.addEventListener("activate", (event) => event.waitUntil(activate()))
     sw.addEventListener("fetch", (event) => {
@@ -129,7 +250,7 @@ export function opexServiceWorker(sw: ServiceWorkerScope, config: ServiceWorkerC
 
 /** Configuração do SW para o build atual. */
 export function serviceWorkerConfig(version: string, basePath: string): ServiceWorkerConfig {
-    return { version, basePath, cachePrefix: PWA_CACHE_PREFIX, offlinePath: PWA_OFFLINE_PATH, precache: ["/opex-mark.png"] }
+    return { version, basePath, cachePrefix: PWA_CACHE_PREFIX, offlinePath: PWA_OFFLINE_PATH, precache: ["/opex-mark.png"], notificationIcon: "/pwa/icon-192.png", messages: { viewing: PUSH_MESSAGE_VIEWING, navigate: PUSH_MESSAGE_NAVIGATE } }
 }
 
 /** Texto do script do service worker: a função autocontida chamada com a configuração em JSON. */

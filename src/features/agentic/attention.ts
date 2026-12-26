@@ -1,0 +1,85 @@
+/**
+ * O que a mesa pede ao dono agora e a identidade desse pedido (OPE-286): regras puras, sem banco nem rede. A observação,
+ * a reserva e o envio ficam em `server/attention.ts`.
+ */
+
+import { RUNNING_STAGES, type RunState, type WorkbenchStage } from "./constants"
+import { workbenchUserWaitReason } from "./logic"
+import { isAliveElsewhere, isStoppedByUser, type RunObserver } from "./restart-recovery"
+
+type When = Date | string | null | undefined
+
+interface AttentionRun {
+    runState: RunState
+    /** Turno vivo neste processo. */
+    live: boolean
+    pendingPermissions?: unknown[] | null
+    pendingForms?: unknown[] | null
+    turnStartedAt?: When
+    heartbeatAt?: When
+    runOwner?: { id: string; preview: boolean } | null
+    restart?: { status: string } | null
+    stopRequestedAt?: When
+    reconnect?: { outcome?: string; at: Date | string } | null
+}
+
+export interface AttentionWorkbench extends AttentionRun {
+    stage: WorkbenchStage
+    pendingTurn?: unknown
+    deletionRequestedAt?: When
+    sentinel?: { pendingDecisions?: number } | null
+}
+
+export interface AttentionRefinement extends AttentionRun {
+    resolved?: boolean
+    closedAt?: When
+}
+
+export interface WorkbenchAttention {
+    /** Motivo da espera, em pt-BR. */
+    reason: string
+    /** Um por pedido em aberto (cada pergunta e cada permissão tem o seu). */
+    keys: string[]
+}
+
+const stamp = (value: When): number => (value ? new Date(value).getTime() : 0)
+
+const requestKeys = (prefix: string, items: unknown[] | null | undefined): string[] =>
+    (items ?? []).flatMap((item) => {
+        const id = (item as { id?: unknown } | null)?.id
+        return typeof id === "string" && id ? [`${prefix}:${id}`] : []
+    })
+
+/** Instante da última reconexão que voltou a acompanhar o turno: a queda seguinte é outro pedido. */
+const reconnectedAt = (run: AttentionRun): number => (run.reconnect && (run.reconnect.outcome === "attached" || run.reconnect.outcome === "recovered") ? stamp(run.reconnect.at) : 0)
+
+/**
+ * Motivo e chaves do que a mesa espera do dono, ou `null` quando não há o que avisar: agente trabalhando (inclusive em
+ * outro processo), espera de vaga ou de build, mesa concluída ou em exclusão, retomada automática em curso, parada pedida
+ * pelo próprio dono e etapa de execução que ainda vai começar. Em "Refinando" quem manda é o refinamento da tarefa.
+ */
+export function workbenchAttention(workbench: AttentionWorkbench, refinement: AttentionRefinement | null, self: RunObserver, now = Date.now()): WorkbenchAttention | null {
+    const { stage } = workbench
+    if (workbench.deletionRequestedAt || workbench.pendingTurn) return null
+    const fromRefinement = (stage === "refining" || stage === "spec_ready") && refinement !== null
+    if (fromRefinement && refinement.closedAt) return null
+    // Refinamento resolvido com a mesa ainda em "Refinando": ela está a caminho de "Especificação pronta".
+    if (stage === "refining" && refinement?.resolved && refinement.runState === "idle") return null
+
+    const run: AttentionRun = stage === "refining" && refinement ? refinement : workbench
+    let runState = run.runState
+    if (runState === "running" && !run.live && !isAliveElsewhere(run, self, now)) runState = "interrupted"
+    if (runState === "interrupted" && run.restart?.status === "pending") return null
+    if (runState !== "running" && runState !== "failed" && isStoppedByUser(run)) return null
+
+    const permissions = requestKeys("permission", run.pendingPermissions)
+    const forms = requestKeys("form", run.pendingForms)
+    const halted = runState === "failed" || runState === "interrupted"
+    if (!halted && permissions.length + forms.length === 0 && stage !== "refining" && RUNNING_STAGES.includes(stage)) return null
+
+    const reason = workbenchUserWaitReason({ stage, runState, pendingPermissions: permissions.length, pendingForms: forms.length, sentinelPending: workbench.sentinel?.pendingDecisions ?? 0 })
+    if (!reason) return null
+    if (halted) return { reason, keys: [`halt:${stage}:${stamp(run.turnStartedAt)}:${reconnectedAt(run)}`] }
+    if (permissions.length + forms.length > 0) return { reason, keys: [...permissions, ...forms] }
+    return { reason, keys: [`stage:${stage}:${stamp(fromRefinement ? refinement.turnStartedAt : workbench.turnStartedAt)}`] }
+}

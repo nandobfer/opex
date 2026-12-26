@@ -1,0 +1,78 @@
+# Módulo: Notificações do navegador (Web Push, OPE-286)
+
+Avisa o dono, mesmo com o Opex fechado, quando uma **mesa de trabalho passa a esperar uma ação dele**. Vale por
+dispositivo e só para o dono (o portal `/cliente` não participa).
+
+Código: `src/features/push/` (inscrições, envio, tela, ponte com o service worker), `src/features/agentic/attention.ts` (regra
+pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (observação), `src/features/pwa/service-worker.ts`
+(`push`, `notificationclick`, `pushsubscriptionchange`), `src/lib/db/models/Push.ts` e `src/app/api/push/`.
+
+## O que gera aviso
+
+- O motivo é o mesmo da lista da Central (`workbenchUserWaitReason`): pergunta ou permissão do agente, especificação pronta,
+  plano para revisar (inclusive com decisões do Sentinela), bloqueio do Sentinela ou do Adversário, prévia, Pull Request, mudanças
+  a descrever e falha ou interrupção. Em "Refinando" as perguntas e as falhas vêm de `TaskRefinement`.
+- **Não** gera aviso: agente trabalhando (inclusive em outro processo), espera de vaga ou de build, etapa de execução que
+  ainda vai começar, mesa concluída ou em exclusão, retomada automática em curso depois de um reinício (só avisa se ela
+  desistir) e parada pedida pelo próprio dono (Parar, Encerrar refinamento).
+- Perguntas de dentro de um fork ficam de fora.
+
+## Observação
+
+- Lê o estado **salvo** e nunca altera a mesa. `publishAgentic` agenda (`scheduleAttention`) sem segurar o fluxo; a leitura
+  acontece após 5 s sem mudanças (no máximo 20 s), o que descarta estados de passagem.
+- A rotina `agentic-queue-pump` (1 min) confere as mesas não concluídas: cobre reinício, gravações sem evento e entregas pendentes.
+- Só o Opex em produção observa: a prévia usa o mesmo banco e fica desligada (`attentionEnabled`).
+
+## Um aviso por pedido
+
+- Cada pedido tem uma chave: `form:<id>` e `permission:<id>`; `halt:<etapa>:<início do turno>:<última reconexão>` para falha e
+  interrupção; `stage:<etapa>:<início do turno>` para o resto. Responder uma de duas perguntas não avisa de novo.
+- `workbench_attention` guarda um documento por mesa com as chaves já avisadas (200 mais recentes) e o aviso por entregar. A
+  reserva é atômica e grava os dois juntos, então abas, reinício e reconexão não repetem nem perdem o aviso.
+- A chave é registrada mesmo sem dispositivo ativo: ativar depois não dispara avisos antigos. Excluir a mesa apaga o documento.
+
+## Envio
+
+- `web-push` cifra e assina; a conexão sai pelo `guarded-fetch` (o endereço vem do navegador), com prazo de 10 s, validade
+  de 24 h e `Topic`/`tag` = id da mesa: o pedido novo substitui o anterior e alerta de novo.
+- Conteúdo: código e título da tarefa, motivo, link, id da mesa e chave do pedido. Nada de texto do agente.
+- 404/410 apaga a inscrição. Rede, 408, 429 e 5xx tentam de novo na rotina, até 5 vezes, e só enquanto a mesa esperar o mesmo pedido.
+- Chaves VAPID: geradas no primeiro uso em `push_vapid`, com a privada cifrada por `encryptSecret` (exige
+  `INTEGRATIONS_ENCRYPTION_KEY`; sem variável nova). Trocar o par invalida as inscrições, que o app refaz ao abrir.
+- `push_subscriptions`: id = SHA-256 do endereço de entrega; endereço e chaves do navegador cifrados. Nunca vão para log,
+  auditoria ou resposta da API. Ativar e desativar são auditados (`push_subscription`).
+
+## Service worker
+
+- **`push`**: não mostra se uma janela **em foco** já exibe a mesa (pergunta por `postMessage`, prazo de 1 s;
+  `useViewedWorkbench` marca a mesa da tela). A regra é por dispositivo: a mesa aberta no computador não silencia o celular.
+- **Clique**: foca a janela que mostra a mesa ou outra do Opex, que navega por dentro do app sem recarregar. Janela que não
+  responde é levada por `navigate`; sem janela, abre uma. As do portal são ignoradas.
+- **`pushsubscriptionchange`**: refaz a inscrição e troca o registro no servidor. `usePushClientBridge` (`AppLayoutShell`)
+  confere a inscrição ao abrir o app, sem pedir permissão.
+
+## Tela (`/configuracoes/notificacoes`)
+
+- Chave "Neste dispositivo" (a permissão só é pedida no clique), com o estado: Ativada, Desativada, Bloqueada no navegador ou
+  Sem suporte, com o que fazer (sem HTTPS, iPhone/iPad fora da Tela de Início, navegador sem Web Push, ambiente de desenvolvimento).
+- "Enviar notificação de teste" aparece mesmo com o Opex em foco. "Sair" não desativa as notificações do dispositivo.
+
+## API (interna, sessão do dono)
+
+| Rota | Uso |
+|---|---|
+| `GET /api/push` | Chave pública |
+| `POST /api/push/subscriptions` | Registra ou confirma o dispositivo; devolve só `{ id }` |
+| `DELETE /api/push/subscriptions/[deviceId]` | Desativa |
+| `POST /api/push/test` | Envia o teste |
+
+## Testes
+
+`__tests__/features/agentic/attention.test.ts` e `attention-server.test.ts`, `__tests__/features/push/` e
+`__tests__/features/pwa/service-worker-push.test.ts`.
+
+## Verificação pendente em aparelho
+
+Com o Opex publicado em HTTPS: ativar e testar no Chrome (computador e Android) e no iPhone pela Tela de Início, com o app
+fechado; clique na notificação com e sem janela aberta.

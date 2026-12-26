@@ -20,7 +20,7 @@ const STATE_STAGES: Partial<Record<DevCenterState, readonly WorkbenchStage[]>> =
     github_actions: ["changes_requested", "resolving_conflicts", "fixing_ci", "merging_pr", "deleting_pr_branch", "finishing"],
 }
 export interface TaskWorkbenchState {
-    workbench?: { stage: WorkbenchStage; runState: RunState; pendingPermissions: number; pendingForms: number; slotQueue?: unknown }
+    workbench?: { stage: WorkbenchStage; runState: RunState; pendingPermissions: number; pendingForms: number; sentinelPending?: number; slotQueue?: unknown }
     queued?: boolean
 }
 export function matchesDevCenterState(state: DevCenterState, { workbench, queued = false }: TaskWorkbenchState): boolean {

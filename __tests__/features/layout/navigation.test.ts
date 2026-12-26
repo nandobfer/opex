@@ -49,7 +49,7 @@ describe("navegação em seções (padrão SideNavigation do DS Sipal)", () => {
                 ],
             ],
             ["Integrações", "/integracoes"],
-            ["Configurações", [["Ambientes", "/ambientes"], ["Observabilidade", "/observabilidade"], ["Aparência", "/configuracoes/aparencia"], ["Plugins", "/plugins"]]],
+            ["Configurações", [["Ambientes", "/ambientes"], ["Observabilidade", "/observabilidade"], ["Aparência", "/configuracoes/aparencia"], ["Notificações", "/configuracoes/notificacoes"], ["Plugins", "/plugins"]]],
         ])
     })
 
@@ -57,7 +57,7 @@ describe("navegação em seções (padrão SideNavigation do DS Sipal)", () => {
         const integracoes = APP_NAV[0]!.items.find((entry) => !isNavGroup(entry) && entry.href === "/integracoes")
         expect(integracoes && !isNavGroup(integracoes) ? [integracoes.label, integracoes.icon, integracoes.panel] : null).toEqual(["Integrações", Plug, "integrations"])
         const configuracoes = APP_NAV[0]!.items.filter(isNavGroup).find((group) => group.id === "configuracoes")
-        expect(configuracoes?.items.map((item) => item.href)).toEqual(["/ambientes", "/observabilidade", "/configuracoes/aparencia", "/plugins"])
+        expect(configuracoes?.items.map((item) => item.href)).toEqual(["/ambientes", "/observabilidade", "/configuracoes/aparencia", "/configuracoes/notificacoes", "/plugins"])
         expect(activeNavHref("/integracoes/github", APP_NAV_ITEMS)).toBe("/integracoes")
     })
 
@@ -86,6 +86,7 @@ describe("navegação em seções (padrão SideNavigation do DS Sipal)", () => {
             "/ambientes",
             "/observabilidade",
             "/configuracoes/aparencia",
+            "/configuracoes/notificacoes",
             "/plugins",
         ])
         expect(flattenNav(APP_NAV)).toEqual(APP_NAV_ITEMS)
