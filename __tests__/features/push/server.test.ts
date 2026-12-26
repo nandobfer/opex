@@ -134,15 +134,16 @@ describe("envio", () => {
         expect(await sendToDevice((await register()).id, compose)).toBe("retry")
     })
 
-    it("no Safari, marca entre a leitura e o envio; nos outros, só lê e envia", async () => {
+    it("no Safari, marca e relê antes do envio; nos outros, só lê e envia", async () => {
         const steps: string[] = []
         const composeStep = async () => {
             steps.push("ler")
             return payload
         }
         const mark = async () => {
+            // A releitura só vale se começar depois de confirmada a marca.
+            await new Promise((resolve) => setTimeout(resolve, 5))
             steps.push("marcar")
-            return true
         }
         mocks.open.mockImplementation(async () => {
             steps.push("conectar")
@@ -154,7 +155,7 @@ describe("envio", () => {
         })
         await sendToDevice((await register(subscription(APPLE))).id, composeStep, mark)
         await sendToDevice((await register()).id, composeStep, mark)
-        expect(steps).toEqual(["conectar", "ler", "marcar", "enviar", "conectar", "ler", "enviar"])
+        expect(steps).toEqual(["conectar", "ler", "marcar", "ler", "enviar", "conectar", "ler", "enviar"])
     })
 
     it("sem a marca gravada, o aviso não sai", async () => {
@@ -164,9 +165,13 @@ describe("envio", () => {
         expect(mocks.close).toHaveBeenCalled()
     })
 
-    it("a marca que descobre que o aviso deixou de valer encerra sem enviar", async () => {
-        expect(await sendToDevice((await register(subscription(APPLE))).id, compose, async () => false)).toBe("stale")
+    it("depois da marca, sai o que foi relido, e nada se o aviso deixou de valer", async () => {
+        const { id } = await register(subscription(APPLE))
+        const reread = (next: typeof payload | null) => vi.fn(async () => next).mockResolvedValueOnce(payload)
+        expect(await sendToDevice(id, reread(null), async () => {})).toBe("stale")
         expect(mocks.post).not.toHaveBeenCalled()
+        expect(await sendToDevice(id, reread({ ...payload, body: "Aguardando outra coisa" }), async () => {})).toBe("sent")
+        expect(JSON.parse(String(vi.mocked(webPush.generateRequestDetails).mock.lastCall![1])).body).toBe("Aguardando outra coisa")
     })
 
     it("falha de rede vira nova tentativa, sem o endereço no log", async () => {

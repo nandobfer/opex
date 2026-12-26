@@ -1,5 +1,6 @@
 import { isValidObjectId } from "mongoose"
 import { dbConnect } from "@/lib/db"
+import { inTime } from "@/lib/db/in-time"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { WorkbenchAttention, type IAttentionDelivery, type IWorkbenchAttention } from "@/lib/db/models/Push"
 import { TaskRefinement, type ITaskRefinement } from "@/lib/db/models/Refinement"
@@ -20,11 +21,8 @@ import { runObserver, waitRestartSweep } from "./restart-state"
 
 const MAX_ATTEMPTS = 5
 const KEEP_KEYS = 200
-/** Espera máxima pela gravação da marca de envio. Passou disso, o aviso fica para a próxima tentativa. */
-const MARK_LIMIT_MS = 2_000
-/** Intervalo entre as releituras da mesa enquanto a marca é gravada, e a idade máxima da última para o aviso sair. */
-const REREAD_MS = 20
-const READING_MAX_AGE_MS = 1_000
+/** Espera máxima por uma leitura da mesa: o aviso nunca sai com uma mais velha que isto. */
+const READ_LIMIT_MS = 1_000
 
 const WORKBENCH_FIELDS = { taskId: 1, taskCode: 1, taskTitle: 1, stage: 1, runState: 1, pendingPermissions: 1, pendingForms: 1, pendingTurn: 1, sentinel: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, deletionRequestedAt: 1 } as const
 const REFINEMENT_FIELDS = { runState: 1, pendingPermissions: 1, pendingForms: 1, turnStartedAt: 1, heartbeatAt: 1, runOwner: 1, restart: 1, stopRequestedAt: 1, reconnect: 1, resolved: 1, closedAt: 1 } as const
@@ -50,47 +48,13 @@ async function readAttention(id: string): Promise<Reading | null> {
     return { doc, requests }
 }
 
-/** Leitura com o instante em que foi pedida: ela vale, no mínimo, a partir dele. */
-interface Snapshot {
-    reading: Reading | null
-    at: number
-}
-
-async function snapshotAttention(id: string): Promise<Snapshot> {
-    const at = performance.now()
-    return { reading: await readAttention(id), at }
-}
+/** A mesa só é lida, nunca travada: a resposta do dono, gravada por qualquer processo, não espera o aviso. */
+const readInTime = (id: string): Promise<Reading | null> => inTime(readAttention(id), READ_LIMIT_MS)
 
 /**
- * Aguarda `work` relendo a mesa em paralelo e devolve a leitura mais nova que terminou antes dele (`from`, se nenhuma). A mesa só é
- * lida, nunca travada: a resposta do dono, gravada por qualquer processo, não espera o aviso. Terminado `work`, nada mais é
- * aguardado, nem a releitura em curso.
+ * Uma observação por mesa de cada vez: a do evento e a da rotina não enviam o mesmo aviso em paralelo. As consultas dela têm prazo
+ * (`inTime`): uma que não responde encerra a observação, sem segurar as próximas da mesa.
  */
-async function readWhile(id: string, from: Snapshot, work: Promise<unknown>): Promise<Reading | null> {
-    let last = from
-    let over = false
-    const follow = async () => {
-        while (!over) {
-            // Se falhar ou não responder, vale a anterior, até ficar velha demais.
-            const next = await snapshotAttention(id).catch(() => last)
-            if (!over) last = next
-            await new Promise((resolve) => setTimeout(resolve, REREAD_MS))
-        }
-    }
-    void follow()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const overdue = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("A gravação da marca demorou demais")), MARK_LIMIT_MS)))
-    try {
-        await Promise.race([work, overdue])
-    } finally {
-        over = true
-        clearTimeout(timer)
-    }
-    if (performance.now() - last.at > READING_MAX_AGE_MS) throw new Error("Leitura da mesa velha demais para avisar")
-    return last.reading
-}
-
-/** Uma observação por mesa de cada vez: a do evento e a da rotina não enviam o mesmo aviso em paralelo. */
 const STORE_KEY = Symbol.for("opex.workbench-attention-running")
 const holder = globalThis as unknown as Record<symbol, Map<string, Promise<void>> | undefined>
 
@@ -160,29 +124,24 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
             /** Só enquanto esta tentativa é a atual: a gravação que o banco atrasa não alcança a tentativa seguinte. */
             const current = { ...mine, [`${path}.attempts`]: device.attempts }
             const finish = async () => {
-                await WorkbenchAttention.updateOne(mine, { $unset: { [path]: "" } })
+                await inTime(WorkbenchAttention.updateOne(mine, { $unset: { [path]: "" } }))
                 return true
             }
             try {
                 if (device.sending) return await finish()
-                const viewing = await viewingState(deviceId, id, delivery.at)
+                const viewing = await inTime(viewingState(deviceId, id, delivery.at))
                 if (viewing === "hold") {
                     scheduleAttention(id)
                     return false
                 }
                 if (viewing === "seen") return await finish()
-                let read: Snapshot | null = null
-                const payloadOf = (reading: Reading | null) => reading && composePayload(reading, device.keys)
-                const compose = async () => payloadOf((read = await snapshotAttention(id)).reading)
-                /** Marca o envio e confere, sem esperar mais nada depois da marca, se o aviso montado ainda é o que a mesa pede. */
-                const mark = async (sending: PushPayload) => {
-                    const write = async () => {
-                        const { matchedCount } = await WorkbenchAttention.updateOne(current, { $set: { [`${path}.sending`]: true } })
-                        if (matchedCount !== 1) throw new Error("A entrega mudou antes do envio")
-                    }
-                    const latest = payloadOf(await readWhile(id, read!, write()))
-                    if (latest && (latest.body !== sending.body || String(latest.keys) !== String(sending.keys))) throw new Error("O pedido da mesa mudou antes do envio")
-                    return latest !== null
+                const compose = async () => {
+                    const latest = await readInTime(id)
+                    return latest && composePayload(latest, device.keys)
+                }
+                const mark = async () => {
+                    const { matchedCount } = await inTime(WorkbenchAttention.updateOne(current, { $set: { [`${path}.sending`]: true } }))
+                    if (matchedCount !== 1) throw new Error("A entrega mudou antes do envio")
                 }
                 const outcome = await sendToDevice(deviceId, compose, mark)
                     .catch((error: unknown) => {
@@ -192,7 +151,7 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
                 const attempts = device.attempts + 1
                 if (outcome !== "retry" || attempts >= MAX_ATTEMPTS) return await finish()
                 // Nada foi entregue: a marca sai, mesmo que a gravação dela tenha falhado sem resposta. Se ainda chegar, `current` a barra.
-                await WorkbenchAttention.updateOne(current, { $set: { [`${path}.attempts`]: attempts }, $unset: { [`${path}.sending`]: "" } })
+                await inTime(WorkbenchAttention.updateOne(current, { $set: { [`${path}.attempts`]: attempts }, $unset: { [`${path}.sending`]: "" } }))
                 return false
             } catch (error) {
                 failed(deviceId, "registrar", error)
@@ -200,7 +159,7 @@ async function deliver(id: string, delivery: IAttentionDelivery): Promise<void> 
             }
         }),
     )
-    if (finished.every(Boolean)) await WorkbenchAttention.updateOne(mine, { $set: { delivery: null } })
+    if (finished.every(Boolean)) await inTime(WorkbenchAttention.updateOne(mine, { $set: { delivery: null } }))
 }
 
 async function observe(id: string): Promise<void> {
@@ -208,18 +167,18 @@ async function observe(id: string): Promise<void> {
     await dbConnect()
     // Logo depois de um reinício, a varredura da retomada decide antes se a execução perdida volta sozinha.
     await waitRestartSweep()
-    const reading = await readAttention(id)
-    if (!reading) return forgetWorkbenchAttention([id])
+    const reading = await readInTime(id)
+    if (!reading) return inTime(forgetWorkbenchAttention([id]))
     const attention = reading.requests
-    const known = await WorkbenchAttention.findById(id).lean()
+    const known = await inTime(WorkbenchAttention.findById(id).lean())
     const pending = known?.delivery ?? null
     if (!attention) {
-        if (pending) await WorkbenchAttention.updateOne({ _id: id }, { $set: { delivery: null } })
+        if (pending) await inTime(WorkbenchAttention.updateOne({ _id: id }, { $set: { delivery: null } }))
         return
     }
-    const reserved = await reserve(id, attention, known)
+    const reserved = await inTime(reserve(id, attention, known))
     // Mesa excluída enquanto a reserva era gravada: o registro não pode sobrar.
-    if (reserved && !(await AgenticWorkbench.exists({ _id: id }))) return forgetWorkbenchAttention([id])
+    if (reserved && !(await inTime(AgenticWorkbench.exists({ _id: id })))) return inTime(forgetWorkbenchAttention([id]))
     if (reserved) return deliver(id, reserved)
     if (!pending) return
     // Entrega que ficou para depois: cada dispositivo só recebe se a mesa ainda esperar o que ele não viu.

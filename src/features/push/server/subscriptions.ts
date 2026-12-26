@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { DomainError } from "@/lib/api/route"
 import { decryptSecret, encryptSecret, isSecretBoxConfigured } from "@/lib/crypto/secretBox"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
+import { inTime } from "@/lib/db/in-time"
 import { PushSubscription, type IPushSubscription, type IPushViewing } from "@/lib/db/models/Push"
 import { workbenchPath } from "@/features/agentic/constants"
 import { PUSH_AUDIT_DEVICE, PUSH_SETTINGS_PATH, needsVisiblePush, type PushPayload } from "../constants"
@@ -57,12 +58,12 @@ export async function pushViewing(id: string): Promise<IPushViewing | null> {
 /**
  * Envia a um dispositivo; a inscrição que o navegador já descartou é apagada aqui. `compose` lê e monta o conteúdo com a conexão já
  * aberta (`null` = não há mais o que avisar). Onde todo push precisa aparecer, um envio repetido recriaria o aviso já dispensado:
- * `mark` registra o envio logo antes dele (uma queda antes disso ainda permite tentar de novo), e a falha sem certeza da entrega
- * volta como `unknown`. Nos outros, o service worker reconhece a repetição, e a mesma falha é `retry`.
+ * `mark` registra o envio (uma queda antes disso ainda permite tentar de novo), `compose` relê o conteúdo, e a falha sem certeza da
+ * entrega volta como `unknown`. Nos outros, o service worker reconhece a repetição, e a mesma falha é `retry`.
  */
 export async function sendToDevice(id: string, compose: () => Promise<PushPayload | null>, mark?: PushMark): Promise<PushOutcome> {
     await dbConnect()
-    const doc = (await PushSubscription.findById(id).lean()) as IPushSubscription | null
+    const doc = (await inTime(PushSubscription.findById(id).lean())) as IPushSubscription | null
     if (!doc) return "gone"
     const subscription = JSON.parse(decryptSecret(doc.secret)) as PushSubscriptionInput
     const mustShow = needsVisiblePush(subscription.endpoint)
@@ -71,7 +72,7 @@ export async function sendToDevice(id: string, compose: () => Promise<PushPayloa
         return payload && mustShow ? { ...payload, mustShow } : payload
     }
     const outcome = await sendPush({ id, subscription, origin: doc.origin }, composeForDevice, mustShow ? mark : undefined)
-    if (outcome === "gone") await PushSubscription.deleteOne({ _id: id })
+    if (outcome === "gone") await inTime(PushSubscription.deleteOne({ _id: id }))
     return outcome === "unknown" && !mustShow ? "retry" : outcome
 }
 

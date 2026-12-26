@@ -1,3 +1,4 @@
+import { inTime } from "@/lib/db/in-time"
 import { loggerFor } from "@/lib/logger"
 import type { PushPayload } from "../constants"
 import type { PushSubscriptionInput } from "../schemas"
@@ -24,11 +25,8 @@ export interface PushTarget {
     origin: string | null
 }
 
-/**
- * Onde o envio não pode ser refeito: registra que o aviso vai sair. Com `false` (deixou de valer) ou falha, ele não sai. Depois dele
- * nada é aguardado até o envio começar.
- */
-export type PushMark = (payload: PushPayload) => Promise<boolean>
+/** Onde o envio não pode ser refeito: registra que o aviso vai sair. Se falhar, ele não sai. */
+export type PushMark = () => Promise<void>
 
 export function pushOutcomeOf(status: number): PushOutcome {
     if (status >= 200 && status < 300) return "sent"
@@ -38,16 +36,20 @@ export function pushOutcomeOf(status: number): PushOutcome {
 
 /**
  * Cifra, assina e entrega um aviso. Nunca lança por falha de rede. A conexão é aberta primeiro, e `compose` lê e monta o conteúdo
- * com ela pronta.
+ * com ela pronta. Com `mark`, o conteúdo é relido depois dela: o que foi resolvido enquanto a marca era gravada não sai.
  */
 export async function sendPush(target: PushTarget, compose: () => Promise<PushPayload | null>, mark?: PushMark): Promise<PushOutcome> {
-    const [{ generateRequestDetails }, keys] = await Promise.all([import("web-push"), vapidKeys()])
+    const [{ generateRequestDetails }, keys] = await Promise.all([import("web-push"), inTime(vapidKeys())])
     // Só a classe do erro: a mensagem pode trazer o endereço de entrega.
     const networkFailure = (error: unknown) => log.warn({ deviceId: target.id, reason: error instanceof Error ? error.name : "desconhecido" }, "[push] Falha de rede no envio")
     const connection = await openPushConnection(target.subscription.endpoint, AbortSignal.timeout(TIMEOUT_MS)).catch(networkFailure)
     if (!connection) return "retry"
     try {
-        const payload = await compose()
+        let payload = await compose()
+        if (payload && mark) {
+            await mark()
+            payload = await compose()
+        }
         if (!payload) return "stale"
         const { headers, body } = generateRequestDetails(target.subscription, JSON.stringify(payload), {
             vapidDetails: { subject: target.origin ?? FALLBACK_SUBJECT, ...keys },
@@ -56,7 +58,6 @@ export async function sendPush(target: PushTarget, compose: () => Promise<PushPa
             topic: payload.tag,
             contentEncoding: "aes128gcm",
         })
-        if (mark && !(await mark(payload))) return "stale"
         const status = await connection.post(headers as Record<string, string | number>, body!).catch(networkFailure)
         if (status === undefined) return connection.posted ? "unknown" : "retry"
         const outcome = pushOutcomeOf(status)

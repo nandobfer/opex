@@ -35,21 +35,20 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   assim que o envio dele termina, sem esperar os outros. Uma queda entre o aceite e essa gravação reenvia as **mesmas chaves**, e
   o service worker não mostra de novo.
 - **No Safari não há reenvio** quando o resultado é incerto: todo push precisa aparecer, então repetir recriaria um aviso que o
-  dono já dispensou. Com a conexão já aberta (DNS e TLS prontos), a mesa é lida, o aviso é montado, a entrega é marcada como
-  `sending` e o aviso sai.
-  - A mesa **nunca é travada nem gravada** pelo envio: a resposta do dono, de qualquer processo do mesmo banco (a prévia inclusive),
-    não espera o aviso, mesmo com o banco lento.
-  - Enquanto a marca é gravada, a mesa (e o refinamento, em "Refinando" e "Especificação pronta") é relida em paralelo (`readWhile`,
-    a cada 20 ms). Confirmada a marca, vale a última leitura que terminou, e nada mais é aguardado: pedido resolvido encerra a
-    entrega, pedido que mudou fica para a próxima tentativa, já com o texto novo.
-  - O aviso não sai se a marca demora mais de 2 s (`MARK_LIMIT_MS`) ou se a última leitura tem mais de 1 s (`READING_MAX_AGE_MS`): fica
-    para a próxima tentativa. A marca vale só para a tentativa que a pediu (`attempts` no filtro): gravada depois, não alcança a seguinte.
-  - O que resta: uma resposta gravada depois da última leitura (normalmente poucos milissegundos antes do envio, no máximo 1 s) ainda pode
-    gerar o aviso, como a que chega com ele a caminho do aparelho. Fechar isso exigiria travar a mesa e atrasar a resposta.
+  dono já dispensou. Com a conexão já aberta (DNS e TLS prontos), a mesa é lida, a entrega é marcada como `sending`, a mesa é **relida**
+  e o aviso, montado com essa releitura, sai.
+  - A releitura só começa depois de confirmada a marca (inclui o refinamento em "Refinando" e "Especificação pronta"): pedido resolvido
+    enquanto a marca era gravada, por qualquer processo do mesmo banco (a prévia inclusive), encerra a entrega.
+  - A mesa **nunca é travada nem gravada** pelo envio: a resposta do dono não espera o aviso, mesmo com o banco lento. Por isso, uma
+    resposta gravada depois da releitura ainda pode gerar o aviso, como a que chega com ele a caminho do aparelho.
+  - A marca vale só para a tentativa que a pediu (`attempts` no filtro): gravada depois do prazo, não alcança a seguinte.
   - Queda antes da marca tenta de novo. Marcada e sem resultado gravado, ou com a conexão caindo sem resposta depois do envio
-    (`unknown`), a entrega é encerrada. O que resta sem garantia é a queda enquanto a resposta da gravação da marca volta: não há
+    (`unknown`), a entrega é encerrada. O que resta sem garantia é a queda entre a marca e o envio (a releitura, no máximo 1 s): não há
     como saber se o aviso saiu, e ele não se repete; o pedido seguinte avisa normalmente.
   - Falha certa (a conexão caiu antes do envio, 408, 429, 5xx) tira a marca e continua tentando.
+- **Nenhuma consulta sem resposta segura a mesa** (`inTime`, `src/lib/db/in-time.ts`): cada leitura da mesa espera no máximo 1 s
+  (`READ_LIMIT_MS`) e as outras consultas da observação, 2 s. Vencido o prazo, a observação termina, a próxima da mesa segue, e o aviso
+  fica para a próxima tentativa.
 - A chave é registrada mesmo sem dispositivo ativo: ativar depois não dispara avisos antigos. Excluir a mesa apaga o documento.
 
 ## Envio
