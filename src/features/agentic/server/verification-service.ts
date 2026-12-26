@@ -53,7 +53,12 @@ export async function saveVerification(doc: IAgenticWorkbench, next: Verificatio
     } else if (!(await Mesa.updateOne(filter,{ $set: { verification: next, updatedAt: new Date() } })).modifiedCount) return false
     const workbenchId = String(doc._id)
     if (v && (v.id !== next.id || (next.status === "rerunning" && v.status !== "rerunning"))) {
-        await history().insertOne({ workbenchId, result: v })
+        // Só consulta: uma falha aqui não pode derrubar o build que está reservando a verificação.
+        try {
+            await history().insertOne({ workbenchId, result: v })
+        } catch {
+            logger.warn({ workbenchId }, "Não foi possível guardar o histórico da verificação")
+        }
         if (v.sha !== next.sha) await supersede(v, workbenchId)
     }
     doc.verification = next

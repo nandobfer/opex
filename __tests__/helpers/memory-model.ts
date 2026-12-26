@@ -1,7 +1,7 @@
 /**
  * Coleção em memória com o subconjunto de Mongoose usado pelos serviços da integração GitHub
  * (find/findOne/findById/create/updateOne/updateMany/findOneAndUpdate/deleteOne/exists/
- * countDocuments/bulkWrite/distinct). Filtros: igualdade, `$in`, `$nin`, `$ne`, comparações, `$elemMatch`, `$and` e `$or` (topo); `$set` e `$unset`
+ * countDocuments/bulkWrite/distinct). Filtros: igualdade, `$in`, `$nin`, `$ne`, comparações, `$elemMatch`, `$and`, `$or` e `$nor` (topo); `$set` e `$unset`
  * aceitam caminhos com pontos (`pr.lastReviewId`) e `sort` aceita campo com pontos.
  */
 
@@ -80,6 +80,7 @@ const matches = (doc: Doc, filter: Doc): boolean =>
     Object.entries(filter).every(([key, value]) => {
         if (key === "$or") return (value as Doc[]).some((branch) => matches(doc, branch))
         if (key === "$and") return (value as Doc[]).every((branch) => matches(doc, branch))
+        if (key === "$nor") return !(value as Doc[]).some((branch) => matches(doc, branch))
         return matchValue(getPath(doc, key), value)
     })
 
