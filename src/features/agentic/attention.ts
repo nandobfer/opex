@@ -70,7 +70,8 @@ export function workbenchAttention(workbench: AttentionWorkbench, refinement: At
     let runState = run.runState
     if (runState === "running" && !run.live && !isAliveElsewhere(run, self, now)) runState = "interrupted"
     if (runState === "interrupted" && run.restart?.status === "pending") return null
-    if (runState !== "running" && runState !== "failed" && isStoppedByUser(run)) return null
+    // Só a interrupção: "Definir etapa" para o turno anterior com a mesma marca e deixa a mesa numa espera nova.
+    if (runState === "interrupted" && isStoppedByUser(run)) return null
 
     const permissions = requestKeys("permission", run.pendingPermissions)
     const forms = requestKeys("form", run.pendingForms)

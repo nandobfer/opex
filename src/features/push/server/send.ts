@@ -12,8 +12,9 @@ const TIMEOUT_MS = 10_000
 /** Contato exigido pelo protocolo quando a origem do dispositivo não é HTTPS (só `localhost`). */
 const FALLBACK_SUBJECT = "https://github.com/nandobfer/opex"
 
-/** `gone`: a inscrição não existe mais; `retry`: falha passageira; `rejected`: recusa que repetir não resolve. */
-export type PushOutcome = "sent" | "gone" | "retry" | "rejected"
+/** `gone`: a inscrição não existe mais; `retry`: falha passageira; `rejected`: recusa que repetir não resolve;
+ *  `stale`: o aviso deixou de valer antes da entrega. */
+export type PushOutcome = "sent" | "gone" | "retry" | "rejected" | "stale"
 
 export interface PushTarget {
     /** Id do dispositivo (o único dado dele que vai para o log). */
@@ -33,8 +34,8 @@ export function pushOutcomeOf(status: number): PushOutcome {
     return status === 408 || status === 429 || status >= 500 ? "retry" : "rejected"
 }
 
-/** Cifra, assina e entrega um aviso. Nunca lança por falha de rede. */
-export async function sendPush(target: PushTarget, payload: PushPayload): Promise<PushOutcome> {
+/** Cifra, assina e entrega um aviso. Nunca lança por falha de rede. `stillValid` é conferido por último, logo antes da requisição. */
+export async function sendPush(target: PushTarget, payload: PushPayload, stillValid?: () => Promise<boolean>): Promise<PushOutcome> {
     const { generateRequestDetails } = await import("web-push")
     const details = generateRequestDetails(target.subscription, JSON.stringify(payload), {
         vapidDetails: { subject: target.origin ?? FALLBACK_SUBJECT, ...(await vapidKeys()) },
@@ -45,8 +46,10 @@ export async function sendPush(target: PushTarget, payload: PushPayload): Promis
     })
     // O tamanho do corpo é calculado pelo próprio fetch.
     const headers = Object.fromEntries(Object.entries(details.headers).filter(([name]) => name.toLowerCase() !== "content-length").map(([name, value]) => [name, String(value)]))
+    const deliver = await pushFetch()
+    if (stillValid && !(await stillValid())) return "stale"
     try {
-        const response = await (await pushFetch())(details.endpoint, { method: details.method, headers, body: details.body ? new Uint8Array(details.body) : null, signal: AbortSignal.timeout(TIMEOUT_MS) })
+        const response = await deliver(details.endpoint, { method: details.method, headers, body: details.body ? new Uint8Array(details.body) : null, signal: AbortSignal.timeout(TIMEOUT_MS) })
         await response.body?.cancel().catch(() => undefined)
         const outcome = pushOutcomeOf(response.status)
         if (outcome !== "sent") log.warn({ deviceId: target.id, status: response.status, outcome }, "[push] Aviso não entregue")

@@ -25,6 +25,17 @@ export type RegisterPushInput = z.infer<typeof registerPushSchema>
 export const pushDeviceIdSchema = z.string().regex(/^[a-f0-9]{64}$/, "Dispositivo inválido")
 export const testPushSchema = z.object({ deviceId: pushDeviceIdSchema })
 
+/** Mesa em foco numa janela do dispositivo; `null` quando a janela deixa de mostrá-la. */
+export const pushViewingSchema = z.object({
+    deviceId: pushDeviceIdSchema,
+    windowId: z.string().min(1).max(64),
+    workbenchId: z
+        .string()
+        .regex(/^[a-f0-9]{24}$/, "Mesa inválida")
+        .nullable(),
+})
+export type PushViewingInput = z.infer<typeof pushViewingSchema>
+
 export interface PushConfigDto {
     publicKey: string
 }

@@ -44,6 +44,11 @@ describe("workbenchAttention", () => {
         expect(attention(overrides)).toBeNull()
     })
 
+    it("etapa definida à mão avisa, mesmo com a marca que parou o turno anterior", () => {
+        expect(attention({ stage: "pr_open", stopRequestedAt: ago(1000) })?.keys).toEqual([`stage:pr_open:${STARTED.getTime()}`])
+        expect(attention({ stage: "pr_open", runState: "interrupted", stopRequestedAt: ago(1000) })).toBeNull()
+    })
+
     it("falha, interrupção e turno sem batimento avisam; a queda depois de reconectar é outro pedido", () => {
         expect(attention({ stage: "implementing", runState: "failed" })?.keys).toEqual([`halt:implementing:${STARTED.getTime()}:0`])
         const orphan = attention({ stage: "implementing", runState: "running", runOwner: { id: "outro", preview: false }, heartbeatAt: ago(5 * 60_000) })

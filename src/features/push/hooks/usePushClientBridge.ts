@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation"
 import { syncPushDevice } from "../client"
 import { PUSH_MESSAGE_NAVIGATE, PUSH_MESSAGE_VIEWING } from "../constants"
 import { viewedWorkbench } from "../viewed-workbench"
+import { usePushViewingReport } from "./usePushViewingReport"
 
 /**
  * Lado da janela nas notificações (OPE-286): diz ao service worker qual mesa está na tela e navega por dentro do app quando
@@ -12,6 +13,7 @@ import { viewedWorkbench } from "../viewed-workbench"
  */
 export function usePushClientBridge(): void {
     const router = useRouter()
+    usePushViewingReport()
 
     useEffect(() => {
         if (!("serviceWorker" in navigator) || !navigator.serviceWorker) return

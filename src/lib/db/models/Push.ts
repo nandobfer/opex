@@ -23,6 +23,12 @@ const PushVapidSchema = new Schema<IPushVapid>(
     { collection: "push_vapid", versionKey: false, timestamps: true },
 )
 
+export interface IPushViewing {
+    workbenchId: string
+    windowId: string
+    at: Date
+}
+
 export interface IPushSubscription {
     /** SHA-256 do endereço de entrega: o mesmo dispositivo nunca vira dois registros. */
     _id: string
@@ -30,6 +36,8 @@ export interface IPushSubscription {
     secret: EncryptedSecret
     /** Origem pública usada para assinar o envio (`https://...`). */
     origin: string | null
+    /** Mesa que uma janela em foco deste dispositivo mostra (só os que precisam exibir todo push recebido). */
+    viewing?: IPushViewing | null
     createdAt: Date
     updatedAt: Date
 }
@@ -39,6 +47,7 @@ const PushSubscriptionSchema = new Schema<IPushSubscription>(
         _id: { type: String, required: true },
         secret: { type: Schema.Types.Mixed, required: true },
         origin: { type: String, default: null },
+        viewing: { type: Schema.Types.Mixed, default: null },
     },
     { collection: "push_subscriptions", versionKey: false, timestamps: true },
 )
@@ -46,7 +55,10 @@ const PushSubscriptionSchema = new Schema<IPushSubscription>(
 export interface IAttentionDelivery {
     key: string
     reason: string
-    devices: { id: string; attempts: number }[]
+    /** Quando o pedido foi reservado. */
+    at: Date
+    /** Por id do dispositivo: tentativas já feitas e pedidos que ele ainda não recebeu. Sai daqui assim que termina. */
+    devices: Record<string, { attempts: number; keys: string[] }>
 }
 
 export interface IWorkbenchAttention {

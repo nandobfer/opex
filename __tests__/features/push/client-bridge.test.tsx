@@ -3,9 +3,9 @@
 import { cleanup, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const mocks = vi.hoisted(() => ({ push: vi.fn(), sync: vi.fn(async () => undefined) }))
+const mocks = vi.hoisted(() => ({ push: vi.fn(), sync: vi.fn(async () => undefined), report: vi.fn(async () => undefined) }))
 vi.mock("next/navigation", () => ({ useRouter: () => mocks }))
-vi.mock("@/features/push/client", () => ({ syncPushDevice: mocks.sync }))
+vi.mock("@/features/push/client", () => ({ syncPushDevice: mocks.sync, reportPushViewing: mocks.report }))
 
 import { useViewedWorkbench } from "@/features/agentic/hooks/useViewedWorkbench"
 import { usePushClientBridge } from "@/features/push/hooks/usePushClientBridge"
@@ -37,6 +37,23 @@ describe("usePushClientBridge", () => {
         expect(send({ type: "opex:push-viewing", workbenchId: "w2" })).toHaveBeenCalledWith(true)
         pane.unmount()
         expect(send({ type: "opex:push-viewing", workbenchId: "w2" })).toHaveBeenCalledWith(false)
+    })
+
+    it("informa a mesa em foco ao entrar, a cada intervalo e ao perder o foco", async () => {
+        vi.useFakeTimers()
+        const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+        renderHook(() => usePushClientBridge())
+        const pane = renderHook(() => useViewedWorkbench("w1"))
+        await vi.advanceTimersByTimeAsync(15_000)
+        const seen = () => mocks.report.mock.calls.map(([id]) => id as unknown)
+        expect(seen()).toEqual(["w1", "w1"])
+        window.dispatchEvent(new Event("blur"))
+        focus.mockReturnValue(false)
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(seen()).toEqual(["w1", "w1", null])
+        pane.unmount()
+        focus.mockRestore()
+        vi.useRealTimers()
     })
 
     it("navega por dentro do app ao clicar na notificação e confere a inscrição ao abrir", async () => {

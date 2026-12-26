@@ -2,10 +2,10 @@ import { createHash } from "node:crypto"
 import { DomainError } from "@/lib/api/route"
 import { decryptSecret, encryptSecret, isSecretBoxConfigured } from "@/lib/crypto/secretBox"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
-import { PushSubscription, type IPushSubscription } from "@/lib/db/models/Push"
+import { PushSubscription, type IPushSubscription, type IPushViewing } from "@/lib/db/models/Push"
 import { workbenchPath } from "@/features/agentic/constants"
-import { PUSH_AUDIT_DEVICE, PUSH_SETTINGS_PATH, type PushPayload } from "../constants"
-import type { PushDeviceDto, PushSubscriptionInput, RegisterPushInput } from "../schemas"
+import { PUSH_AUDIT_DEVICE, PUSH_SETTINGS_PATH, needsVisiblePush, type PushPayload } from "../constants"
+import type { PushDeviceDto, PushSubscriptionInput, PushViewingInput, RegisterPushInput } from "../schemas"
 import { sendPush, type PushOutcome } from "./send"
 
 /** Dispositivos com as notificações ativas. O endereço e as chaves do navegador nunca saem daqui em claro. */
@@ -37,12 +37,25 @@ export async function pushDeviceIds(): Promise<string[]> {
     return docs.map((doc) => String(doc._id))
 }
 
+/** Registra a mesa em foco no dispositivo. Sair só apaga a marca da própria janela: o foco pode já estar em outra. */
+export async function setPushViewing({ deviceId, windowId, workbenchId }: PushViewingInput): Promise<void> {
+    await dbConnect()
+    if (workbenchId) await PushSubscription.updateOne({ _id: deviceId }, { $set: { viewing: { workbenchId, windowId, at: new Date() } } })
+    else await PushSubscription.updateOne({ _id: deviceId, "viewing.windowId": windowId }, { $set: { viewing: null } })
+}
+
+export async function pushViewing(id: string): Promise<IPushViewing | null> {
+    await dbConnect()
+    return (await PushSubscription.findById(id).select({ viewing: 1 }).lean())?.viewing ?? null
+}
+
 /** Envia a um dispositivo; a inscrição que o navegador já descartou é apagada aqui. */
-export async function sendToDevice(id: string, payload: PushPayload): Promise<PushOutcome> {
+export async function sendToDevice(id: string, payload: PushPayload, stillValid?: () => Promise<boolean>): Promise<PushOutcome> {
     await dbConnect()
     const doc = (await PushSubscription.findById(id).lean()) as IPushSubscription | null
     if (!doc) return "gone"
-    const outcome = await sendPush({ id, subscription: JSON.parse(decryptSecret(doc.secret)) as PushSubscriptionInput, origin: doc.origin }, payload)
+    const subscription = JSON.parse(decryptSecret(doc.secret)) as PushSubscriptionInput
+    const outcome = await sendPush({ id, subscription, origin: doc.origin }, needsVisiblePush(subscription.endpoint) ? { ...payload, mustShow: true } : payload, stillValid)
     if (outcome === "gone") await PushSubscription.deleteOne({ _id: id })
     return outcome
 }

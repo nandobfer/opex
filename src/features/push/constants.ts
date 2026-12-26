@@ -18,4 +18,22 @@ export interface PushPayload {
     workbenchId?: string
     /** Identidade do pedido avisado. */
     key?: string
+    /** O navegador cancela a inscrição de quem recebe push sem mostrar nada: aqui o aviso sempre aparece. */
+    mustShow?: boolean
 }
+
+/** Safari (iPhone, iPad e Mac): um push recebido precisa ser mostrado. Reconhecido pelo serviço de entrega da Apple. */
+export const needsVisiblePush = (endpoint: string): boolean => new URL(endpoint).hostname.endsWith(".push.apple.com")
+
+/** Intervalo com que a janela em foco confirma a mesa na tela e por quanto tempo a confirmação vale. */
+export const PUSH_VIEWING_BEAT_MS = 15_000
+export const PUSH_VIEWING_TTL_MS = 40_000
+
+/**
+ * Estado das notificações no dispositivo, lido pelas janelas e pelo service worker: a escolha do dono (`on`/`off`) e o último
+ * pedido mostrado por mesa. Fora do prefixo dos caches do PWA, que são apagados a cada versão.
+ */
+export const PUSH_STATE_CACHE = "push-state-v1"
+export const PUSH_STATE_PATH = "/__push-state/"
+/** Trava (Web Locks) de quem cria, registra ou remove a inscrição. */
+export const PUSH_LOCK = "opex-push-subscription"

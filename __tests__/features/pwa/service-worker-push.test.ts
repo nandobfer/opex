@@ -23,8 +23,11 @@ function fakeWindow(path: string, options: { focused?: boolean; viewing?: string
 
 function setup(windows: ReturnType<typeof fakeWindow>[] = [], basePath = "") {
     const listeners = new Map<string, (event: Record<string, unknown>) => void>()
+    const state = new Map<string, Response>()
     const self = {
         location: { origin: ORIGIN },
+        navigator: { locks: { request: vi.fn(async (_: string, run: () => Promise<unknown>) => run()) } },
+        caches: { open: async () => ({ match: async (url: string) => state.get(url)?.clone(), put: async (url: string, response: Response) => void state.set(url, response) }) },
         clients: { claim: vi.fn(), matchAll: vi.fn(async () => windows), openWindow: vi.fn(async () => null) },
         registration: { showNotification: vi.fn(async () => undefined), pushManager: { subscribe: vi.fn(async () => ({ toJSON: () => ({ endpoint: "nova" }) })) } },
         fetch: vi.fn(async () => new Response(JSON.stringify({ data: { publicKey: "chave" } }))),
@@ -37,7 +40,7 @@ function setup(windows: ReturnType<typeof fakeWindow>[] = [], basePath = "") {
         await Promise.all(pending)
     }
     const close = vi.fn()
-    return { self, close, push: (data: unknown = payload) => dispatch("push", { data: { json: () => data } }), click: () => dispatch("notificationclick", { notification: { data: payload, close } }), dispatch }
+    return { self, state, close, push: (data: unknown = payload) => dispatch("push", { data: { json: () => data } }), click: () => dispatch("notificationclick", { notification: { data: payload, close } }), dispatch }
 }
 
 beforeEach(() => vi.useRealTimers())
@@ -63,6 +66,23 @@ describe("push no service worker", () => {
         const env = setup([fakeWindow("/desenvolvimento/t1", options)])
         await env.push()
         expect(env.self.registration.showNotification).toHaveBeenCalledTimes(1)
+    })
+
+    it("o mesmo pedido reenviado não alerta de novo; outro pedido da mesa alerta", async () => {
+        const env = setup()
+        await env.push()
+        await env.push()
+        expect(env.self.registration.showNotification).toHaveBeenCalledTimes(1)
+        await env.push({ ...payload, key: "stage:y" })
+        expect(env.self.registration.showNotification).toHaveBeenCalledTimes(2)
+    })
+
+    it("onde todo push precisa aparecer, mostra até com a mesa em foco, e o repetido só atualiza sem som", async () => {
+        const env = setup([fakeWindow("/desenvolvimento/t1", { focused: true, viewing: "w1" })])
+        await env.push({ ...payload, mustShow: true })
+        await env.push({ ...payload, mustShow: true })
+        expect(env.self.registration.showNotification).toHaveBeenCalledTimes(2)
+        expect(env.self.registration.showNotification).toHaveBeenLastCalledWith(payload.title, expect.objectContaining({ renotify: false, silent: true }))
     })
 
     it("o teste aparece mesmo com o Opex em foco", async () => {
@@ -106,6 +126,18 @@ describe("clique na notificação", () => {
 })
 
 describe("troca da inscrição pelo navegador", () => {
+    it("não refaz a inscrição que o dono desativou", async () => {
+        const env = setup()
+        // Desativada enquanto a chave pública era buscada.
+        env.self.fetch.mockImplementationOnce(async () => {
+            env.state.set("/__push-state/intent", new Response("off"))
+            return new Response(JSON.stringify({ data: { publicKey: "chave" } }))
+        })
+        await env.dispatch("pushsubscriptionchange", { oldSubscription: { endpoint: "antiga", options: { applicationServerKey: null } } })
+        expect(env.self.registration.pushManager.subscribe).not.toHaveBeenCalled()
+        expect(env.self.fetch).toHaveBeenCalledTimes(1)
+    })
+
     it("inscreve de novo e troca o registro no servidor", async () => {
         const env = setup()
         await env.dispatch("pushsubscriptionchange", { oldSubscription: { endpoint: "antiga", options: { applicationServerKey: null } } })

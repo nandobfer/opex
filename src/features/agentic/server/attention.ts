@@ -1,10 +1,11 @@
 import { isValidObjectId } from "mongoose"
 import { dbConnect } from "@/lib/db"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
-import { WorkbenchAttention, type IAttentionDelivery } from "@/lib/db/models/Push"
+import { WorkbenchAttention, type IAttentionDelivery, type IWorkbenchAttention } from "@/lib/db/models/Push"
 import { TaskRefinement } from "@/lib/db/models/Refinement"
 import { logger } from "@/lib/logger"
-import { pushDeviceIds, sendToDevice, workbenchPushPayload } from "@/features/push/server/subscriptions"
+import { PUSH_VIEWING_TTL_MS } from "@/features/push/constants"
+import { pushDeviceIds, pushViewing, sendToDevice, workbenchPushPayload } from "@/features/push/server/subscriptions"
 import { workbenchAttention, type WorkbenchAttention as Attention } from "../attention"
 import { ATTENTION_SETTLE_MS, attentionEnabled, isAttentionScheduled, scheduleAttention } from "./attention-schedule"
 import { asRunState, asStage } from "./dto"
@@ -50,40 +51,80 @@ async function serialized(id: string, run: () => Promise<void>): Promise<void> {
 }
 
 /** Registra os pedidos ainda não vistos; `null` se todos já tinham sido avisados. */
-async function reserve(id: string, attention: Attention): Promise<IAttentionDelivery | null> {
-    const known = await WorkbenchAttention.findById(id).lean()
-    if (attention.keys.every((key) => known?.keys.includes(key))) return null
+async function reserve(id: string, attention: Attention, known: IWorkbenchAttention | null): Promise<IAttentionDelivery | null> {
+    const fresh = attention.keys.filter((key) => !known?.keys.includes(key))
+    if (fresh.length === 0) return null
     if (!known) {
         await WorkbenchAttention.updateOne({ _id: id }, { $setOnInsert: { keys: [], delivery: null } }, { upsert: true }).catch((error: unknown) => {
             if ((error as { code?: number }).code !== 11000) throw error
         })
     }
-    const devices = (await pushDeviceIds()).map((deviceId) => ({ id: deviceId, attempts: 0 }))
-    let reserved: IAttentionDelivery | null = null
-    for (const key of attention.keys) {
-        const delivery: IAttentionDelivery = { key, reason: attention.reason, devices }
-        // O aviso por entregar entra na mesma gravação da reserva: se o processo cair aqui, a rotina ainda o entrega.
-        const written = await WorkbenchAttention.updateOne({ _id: id, keys: { $ne: key } }, { $push: { keys: { $each: [key], $slice: -KEEP_KEYS } }, $set: { delivery: devices.length ? delivery : null } })
-        if (written.modifiedCount === 1) reserved = delivery
-    }
-    return reserved
+    const ids = await pushDeviceIds()
+    // O dispositivo que ainda não recebeu o aviso anterior continua devendo aqueles pedidos.
+    const devices = Object.fromEntries(ids.map((deviceId) => [deviceId, { attempts: 0, keys: [...fresh, ...(known?.delivery?.devices[deviceId]?.keys ?? [])] }]))
+    const delivery: IAttentionDelivery = { key: fresh.at(-1)!, reason: attention.reason, at: new Date(), devices }
+    // O aviso por entregar entra na mesma gravação da reserva: se o processo cair aqui, a rotina ainda o entrega.
+    const written = await WorkbenchAttention.updateOne({ _id: id, $and: fresh.map((key) => ({ keys: { $ne: key } })) }, { $push: { keys: { $each: fresh, $slice: -KEEP_KEYS } }, $set: { delivery: ids.length ? delivery : null } })
+    return written.modifiedCount === 1 ? delivery : null
 }
 
+const loadWorkbench = async (id: string) => (await AgenticWorkbench.findById(id).select(WORKBENCH_FIELDS).lean()) as IAgenticWorkbench | null
+
+/** A mesa ainda espera algum destes pedidos? Relê o estado salvo. */
+async function stillWaiting(id: string, keys: string[]): Promise<boolean> {
+    const doc = await loadWorkbench(id)
+    const attention = doc && (await attentionOf(doc))
+    return Boolean(attention?.keys.some((key) => keys.includes(key)))
+}
+
+/**
+ * Dispositivo que precisa mostrar todo push recebido (Safari) e está com a mesa em foco: não há como suprimir depois do envio.
+ * `seen`: a janela confirmou a mesa na tela depois do pedido; `hold`: aguarda essa confirmação, ou a marca vencer, para decidir.
+ */
+async function viewingState(deviceId: string, workbenchId: string, since: Date): Promise<"seen" | "hold" | null> {
+    const viewing = await pushViewing(deviceId)
+    if (viewing?.workbenchId !== workbenchId) return null
+    const at = new Date(viewing.at).getTime()
+    if (at > new Date(since).getTime()) return "seen"
+    return Date.now() - at < PUSH_VIEWING_TTL_MS ? "hold" : null
+}
+
+/**
+ * Entrega aos dispositivos que faltam. O resultado de cada um é gravado assim que sai, sem esperar os outros: um reinício no
+ * meio só repete quem ainda não terminou, e o service worker reconhece a chave repetida.
+ */
 async function deliver(doc: IAgenticWorkbench, delivery: IAttentionDelivery): Promise<void> {
     const id = String(doc._id)
     const payload = workbenchPushPayload({ id, taskId: doc.taskId, taskCode: doc.taskCode, taskTitle: doc.taskTitle }, delivery)
-    const left = await Promise.all(
-        delivery.devices.map(async (device) => {
-            const outcome = await sendToDevice(device.id, payload).catch((error: unknown) => {
-                logger.warn({ reason: error instanceof Error ? error.name : "desconhecido", deviceId: device.id, workbenchId: id }, "[agentic-attention] Falha ao preparar o aviso")
-                return "retry" as const
-            })
-            const attempts = device.attempts + 1
-            return outcome === "retry" && attempts < MAX_ATTEMPTS ? [{ id: device.id, attempts }] : []
+    const mine = { _id: id, "delivery.key": delivery.key }
+    const failed = (deviceId: string, step: string, error: unknown) => logger.warn({ reason: error instanceof Error ? error.name : "desconhecido", deviceId, workbenchId: id }, `[agentic-attention] Falha ao ${step} o aviso`)
+    const finished = await Promise.all(
+        Object.entries(delivery.devices).map(async ([deviceId, device]) => {
+            const path = `delivery.devices.${deviceId}`
+            try {
+                const viewing = await viewingState(deviceId, id, delivery.at)
+                if (viewing === "hold") {
+                    scheduleAttention(id)
+                    return false
+                }
+                const outcome =
+                    viewing === "seen"
+                        ? viewing
+                        : await sendToDevice(deviceId, payload, () => stillWaiting(id, device.keys)).catch((error: unknown) => {
+                              failed(deviceId, "preparar", error)
+                              return "retry" as const
+                          })
+                const attempts = device.attempts + 1
+                const done = outcome !== "retry" || attempts >= MAX_ATTEMPTS
+                await WorkbenchAttention.updateOne(mine, done ? { $unset: { [path]: "" } } : { $set: { [`${path}.attempts`]: attempts } })
+                return done
+            } catch (error) {
+                failed(deviceId, "registrar", error)
+                return false
+            }
         }),
     )
-    const devices = left.flat()
-    await WorkbenchAttention.updateOne({ _id: id, "delivery.key": delivery.key }, { $set: { delivery: devices.length ? { ...delivery, devices } : null } })
+    if (finished.every(Boolean)) await WorkbenchAttention.updateOne(mine, { $set: { delivery: null } })
 }
 
 async function observe(id: string): Promise<void> {
@@ -91,22 +132,22 @@ async function observe(id: string): Promise<void> {
     await dbConnect()
     // Logo depois de um reinício, a varredura da retomada decide antes se a execução perdida volta sozinha.
     await waitRestartSweep()
-    const doc = (await AgenticWorkbench.findById(id).select(WORKBENCH_FIELDS).lean()) as IAgenticWorkbench | null
+    const doc = await loadWorkbench(id)
     if (!doc) return forgetWorkbenchAttention([id])
     const attention = await attentionOf(doc)
-    const pending = (await WorkbenchAttention.findById(id).lean())?.delivery ?? null
+    const known = await WorkbenchAttention.findById(id).lean()
+    const pending = known?.delivery ?? null
     if (!attention) {
         if (pending) await WorkbenchAttention.updateOne({ _id: id }, { $set: { delivery: null } })
         return
     }
-    const reserved = await reserve(id, attention)
+    const reserved = await reserve(id, attention, known)
     // Mesa excluída enquanto a reserva era gravada: o registro não pode sobrar.
     if (reserved && !(await AgenticWorkbench.exists({ _id: id }))) return forgetWorkbenchAttention([id])
     if (reserved) return deliver(doc, reserved)
     if (!pending) return
-    // Entrega que falhou antes: só vale enquanto a mesa espera o mesmo pedido.
-    if (attention.keys.includes(pending.key)) await deliver(doc, pending)
-    else await WorkbenchAttention.updateOne({ _id: id }, { $set: { delivery: null } })
+    // Entrega que ficou para depois: cada dispositivo só recebe se a mesa ainda esperar o que ele não viu.
+    await deliver(doc, pending)
 }
 
 export const observeWorkbench = (id: string): Promise<void> => serialized(id, () => observe(id))

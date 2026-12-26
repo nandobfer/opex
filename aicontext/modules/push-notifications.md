@@ -14,7 +14,8 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   a descrever e falha ou interrupção. Em "Refinando" as perguntas e as falhas vêm de `TaskRefinement`.
 - **Não** gera aviso: agente trabalhando (inclusive em outro processo), espera de vaga ou de build, etapa de execução que
   ainda vai começar, mesa concluída ou em exclusão, retomada automática em curso depois de um reinício (só avisa se ela
-  desistir) e parada pedida pelo próprio dono (Parar, Encerrar refinamento).
+  desistir) e parada pedida pelo próprio dono (Parar, Encerrar refinamento). A marca da parada (`stopRequestedAt`) só cala a
+  interrupção: "Definir etapa" para o turno com ela e a espera da etapa nova avisa.
 - Perguntas de dentro de um fork ficam de fora.
 
 ## Observação
@@ -30,6 +31,9 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   interrupção; `stage:<etapa>:<início do turno>` para o resto. Responder uma de duas perguntas não avisa de novo.
 - `workbench_attention` guarda um documento por mesa com as chaves já avisadas (200 mais recentes) e o aviso por entregar. A
   reserva é atômica e grava os dois juntos, então abas, reinício e reconexão não repetem nem perdem o aviso.
+- O aviso por entregar (`delivery`) tem um item por dispositivo, com as tentativas e os pedidos que ele não recebeu. Cada item sai
+  assim que o envio dele termina, sem esperar os outros. Uma queda entre o aceite e essa gravação reenvia a **mesma chave**, e o
+  service worker não alerta de novo.
 - A chave é registrada mesmo sem dispositivo ativo: ativar depois não dispara avisos antigos. Excluir a mesa apaga o documento.
 
 ## Envio
@@ -38,6 +42,12 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
   de 24 h e `Topic`/`tag` = id da mesa: o pedido novo substitui o anterior e alerta de novo.
 - Conteúdo: código e título da tarefa, motivo, link, id da mesa e chave do pedido. Nada de texto do agente.
 - 404/410 apaga a inscrição. Rede, 408, 429 e 5xx tentam de novo na rotina, até 5 vezes, e só enquanto a mesa esperar o mesmo pedido.
+- Todo envio (o primeiro e as novas tentativas) relê a mesa logo antes da requisição e desiste se ela não espera mais nenhum dos
+  pedidos daquele dispositivo (`stale`).
+- **Safari** (serviço `*.push.apple.com`): cancela a inscrição de quem recebe push sem mostrar nada, então a supressão da mesa em
+  foco é decidida **antes** do envio. A janela em foco informa a mesa (`usePushViewingReport` → `POST /api/push/viewing`: ao
+  entrar, a cada 15 s e ao sair). Confirmada depois do pedido, nada é enviado; confirmada só antes dele, a entrega aguarda a
+  próxima confirmação ou a marca vencer (40 s). O que for enviado leva `mustShow` e sempre aparece.
 - Chaves VAPID: geradas no primeiro uso em `push_vapid`, com a privada cifrada por `encryptSecret` (exige
   `INTEGRATIONS_ENCRYPTION_KEY`; sem variável nova). Trocar o par invalida as inscrições, que o app refaz ao abrir.
 - `push_subscriptions`: id = SHA-256 do endereço de entrega; endereço e chaves do navegador cifrados. Nunca vão para log,
@@ -47,10 +57,15 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
 
 - **`push`**: não mostra se uma janela **em foco** já exibe a mesa (pergunta por `postMessage`, prazo de 1 s;
   `useViewedWorkbench` marca a mesa da tela). A regra é por dispositivo: a mesa aberta no computador não silencia o celular.
+  Guarda a chave do último pedido de cada mesa: o repetido não aparece de novo. Com `mustShow` (Safari) sempre mostra, e o
+  repetido só atualiza o cartão, sem som.
 - **Clique**: foca a janela que mostra a mesa ou outra do Opex, que navega por dentro do app sem recarregar. Janela que não
   responde é levada por `navigate`; sem janela, abre uma. As do portal são ignoradas.
 - **`pushsubscriptionchange`**: refaz a inscrição e troca o registro no servidor. `usePushClientBridge` (`AppLayoutShell`)
   confere a inscrição ao abrir o app, sem pedir permissão.
+- **Escolha do dono** (`device-state.ts`): `on`/`off` no Cache Storage `push-state-v1`, a mesma para as abas e o service worker.
+  Quem cria, registra ou remove a inscrição usa a mesma trava (Web Locks) e relê a escolha já com ela; desativar grava `off`
+  antes de tudo, então uma sincronização ou renovação em andamento desiste.
 
 ## Tela (`/configuracoes/notificacoes`)
 
@@ -66,6 +81,7 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
 | `POST /api/push/subscriptions` | Registra ou confirma o dispositivo; devolve só `{ id }` |
 | `DELETE /api/push/subscriptions/[deviceId]` | Desativa |
 | `POST /api/push/test` | Envia o teste |
+| `POST /api/push/viewing` | Mesa em foco no dispositivo (só o Safari usa) |
 
 ## Testes
 
@@ -75,4 +91,5 @@ pura), `src/features/agentic/server/attention.ts` e `attention-schedule.ts` (obs
 ## Verificação pendente em aparelho
 
 Com o Opex publicado em HTTPS: ativar e testar no Chrome (computador e Android) e no iPhone pela Tela de Início, com o app
-fechado; clique na notificação com e sem janela aberta.
+fechado; clique na notificação com e sem janela aberta. No iPhone, acompanhar várias mesas em foco (sem aviso) e confirmar que o
+aviso seguinte chega com o app fechado.

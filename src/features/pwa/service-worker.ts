@@ -1,4 +1,4 @@
-import { PUSH_MESSAGE_NAVIGATE, PUSH_MESSAGE_VIEWING, type PushPayload } from "@/features/push/constants"
+import { PUSH_LOCK, PUSH_MESSAGE_NAVIGATE, PUSH_MESSAGE_VIEWING, PUSH_STATE_CACHE, PUSH_STATE_PATH, type PushPayload } from "@/features/push/constants"
 import { PWA_CACHE_PREFIX, PWA_OFFLINE_PATH } from "./constants"
 
 /**
@@ -16,9 +16,10 @@ import { PWA_CACHE_PREFIX, PWA_OFFLINE_PATH } from "./constants"
  * - **`/_next/static`** (arquivos versionados) e os itens de `precache`: cache primeiro;
  * - todo o resto (`/api/*`, sessão, Pusher, outra origem, métodos que não são `GET`) não é
  *   interceptado: nada de dado do app vai para o cache;
- * - **`push`** (OPE-286): mostra o aviso, exceto se a janela em foco já exibe a mesa avisada. O clique foca uma
+ * - **`push`** (OPE-286): mostra o aviso, exceto se a janela em foco já exibe a mesa avisada ou se o pedido já foi mostrado.
+ *   Com `mustShow` (Safari) sempre mostra, e o pedido repetido só atualiza o cartão, sem alertar. O clique foca uma
  *   janela do Opex e pede a navegação a ela (sem recarregar); sem janela, abre uma. As janelas do portal ficam de fora;
- * - **`pushsubscriptionchange`**: refaz a inscrição e a registra no servidor.
+ * - **`pushsubscriptionchange`**: refaz a inscrição e a registra no servidor, se o dono não tiver desativado.
  */
 
 export interface ServiceWorkerConfig {
@@ -34,6 +35,8 @@ export interface ServiceWorkerConfig {
     notificationIcon: string
     /** Tipos das mensagens trocadas com as janelas. */
     messages: { viewing: string; navigate: string }
+    /** Estado das notificações dividido com as janelas (`src/features/push/device-state.ts`). */
+    push: { cache: string; path: string; lock: string }
 }
 
 export interface ServiceWorkerEvent {
@@ -69,6 +72,7 @@ export interface ServiceWorkerSubscriptionEvent extends ServiceWorkerEvent {
 /** Parte do `ServiceWorkerGlobalScope` usada pelo Opex (o `self` do worker). */
 export interface ServiceWorkerScope {
     location: { origin: string }
+    navigator: { locks: Pick<LockManager, "request"> }
     caches: CacheStorage
     clients: {
         claim(): Promise<void>
@@ -178,11 +182,27 @@ export function opexServiceWorker(sw: ServiceWorkerScope, config: ServiceWorkerC
 
     const isViewing = (client: ServiceWorkerWindow, payload: PushPayload) => (payload.workbenchId ? ask(client, { type: config.messages.viewing, workbenchId: payload.workbenchId }, 1000) : Promise.resolve(false))
 
+    async function pushState(name: string): Promise<string | null> {
+        const saved = await (await sw.caches.open(config.push.cache)).match(config.basePath + config.push.path + name)
+        return saved ? saved.text() : null
+    }
+
     async function showPush(payload: PushPayload): Promise<void> {
+        // O servidor pode reenviar um pedido já aceito (reinício ou resposta perdida): a chave é a mesma.
+        const shown = "shown/" + payload.tag
+        const repeated = payload.key ? (await pushState(shown).catch(() => null)) === payload.key : false
         const focused = payload.workbenchId ? (await ownerWindows()).filter((client) => client.focused) : []
         const viewing = await Promise.all(focused.map((client) => isViewing(client, payload)))
-        if (viewing.includes(true)) return
-        await sw.registration.showNotification(payload.title, { body: payload.body, tag: payload.tag, renotify: true, icon: config.basePath + config.notificationIcon, lang: "pt-BR", data: payload })
+        if (payload.mustShow || (!repeated && !viewing.includes(true))) {
+            await sw.registration.showNotification(payload.title, { body: payload.body, tag: payload.tag, renotify: !repeated, silent: repeated, icon: config.basePath + config.notificationIcon, lang: "pt-BR", data: payload })
+        }
+        if (payload.key && !repeated) {
+            const key = payload.key
+            await sw.caches
+                .open(config.push.cache)
+                .then((cache) => cache.put(config.basePath + config.push.path + shown, new Response(key)))
+                .catch(() => undefined)
+        }
     }
 
     async function openPush(payload: PushPayload): Promise<void> {
@@ -207,20 +227,22 @@ export function opexServiceWorker(sw: ServiceWorkerScope, config: ServiceWorkerC
 
     async function renewSubscription(event: ServiceWorkerSubscriptionEvent): Promise<void> {
         const previous = event.oldSubscription
-        let current = event.newSubscription
-        if (!current) {
-            let key: BufferSource | string | null | undefined = previous && previous.options.applicationServerKey
-            if (!key) {
-                const response = await sw.fetch(config.basePath + "/api/push")
-                if (!response.ok) return
-                key = ((await response.json()) as { data: { publicKey: string } }).data.publicKey
-            }
-            current = await sw.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+        let key: BufferSource | string | null | undefined = previous && previous.options.applicationServerKey
+        if (!event.newSubscription && !key) {
+            const response = await sw.fetch(config.basePath + "/api/push")
+            if (!response.ok) return
+            key = ((await response.json()) as { data: { publicKey: string } }).data.publicKey
         }
-        await sw.fetch(config.basePath + "/api/push/subscriptions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ subscription: current.toJSON(), replaces: previous ? previous.endpoint : null }),
+        await sw.navigator.locks.request(config.push.lock + config.basePath, async () => {
+            // Desativado pelo dono enquanto isto esperava: não cria nem registra nada.
+            if ((await pushState("intent")) === "off") return
+            const current = event.newSubscription || (await sw.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }))
+            await sw.fetch(config.basePath + "/api/push/subscriptions", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ subscription: current.toJSON(), replaces: previous ? previous.endpoint : null }),
+                signal: AbortSignal.timeout(10_000),
+            })
         })
     }
 
@@ -250,7 +272,7 @@ export function opexServiceWorker(sw: ServiceWorkerScope, config: ServiceWorkerC
 
 /** Configuração do SW para o build atual. */
 export function serviceWorkerConfig(version: string, basePath: string): ServiceWorkerConfig {
-    return { version, basePath, cachePrefix: PWA_CACHE_PREFIX, offlinePath: PWA_OFFLINE_PATH, precache: ["/opex-mark.png"], notificationIcon: "/pwa/icon-192.png", messages: { viewing: PUSH_MESSAGE_VIEWING, navigate: PUSH_MESSAGE_NAVIGATE } }
+    return { version, basePath, cachePrefix: PWA_CACHE_PREFIX, offlinePath: PWA_OFFLINE_PATH, precache: ["/opex-mark.png"], notificationIcon: "/pwa/icon-192.png", messages: { viewing: PUSH_MESSAGE_VIEWING, navigate: PUSH_MESSAGE_NAVIGATE }, push: { cache: PUSH_STATE_CACHE, path: PUSH_STATE_PATH, lock: PUSH_LOCK } }
 }
 
 /** Texto do script do service worker: a função autocontida chamada com a configuração em JSON. */
