@@ -10,6 +10,7 @@ import { OpexReturnedMessages } from "./OpexReturnedMessages"
 import { Button } from "@/components/ui/button"
 import { ReplyTextarea } from "@/components/agent-reply/ReplyTextarea"
 import { REPLY_PRIORITY } from "@/components/agent-reply/ReplyTargetProvider"
+import { useIsTouch } from "@/hooks/useMediaQuery"
 import { cn } from "@/lib/utils"
 import { OPEX_MESSAGE_MAX } from "../../constants"
 import { useOpexScope } from "../OpexScopeProvider"
@@ -53,9 +54,10 @@ interface OpexComposerProps {
 
 const MAX_HEIGHT = 180
 
-/** Campo do chat: Enter envia, Shift+Enter quebra linha; cresce até ~7 linhas. */
+/** Campo do chat: Enter envia e Shift+Enter quebra linha; no toque, Enter quebra linha e o botão envia. Cresce até ~7 linhas. */
 export const OpexComposer = forwardRef<OpexComposerHandle, OpexComposerProps>(function OpexComposer({ onSend, attachments, onStop, running, sending, stopping, disabledReason, initialText, draftId, focusKey }, ref) {
     const agentLabel = useOpexScope().agent.label
+    const touch = useIsTouch()
     const draft = useComposerDraft(draftId)
     const [text, setTextState] = useState(() => initialText ?? draft.initial)
     // Toda mudança do campo grava o rascunho da aba: fechar o popover desmonta o chat (OPE-195).
@@ -123,7 +125,7 @@ export const OpexComposer = forwardRef<OpexComposerHandle, OpexComposerProps>(fu
     const ready = attachments.items.filter((item) => item.status === "done").length
     const hasContent = text.trim().length > 0 || ready > 0
     const canSend = !blocked && !sending && !uploading && !failed && hasContent
-    const sendHint = uploading ? "Aguarde o envio dos arquivos" : failed ? "Remova ou reenvie os arquivos com erro" : running ? "Enviar para a resposta em andamento (Enter)" : "Enviar (Enter)"
+    const sendHint = uploading ? "Aguarde o envio dos arquivos" : failed ? "Remova ou reenvie os arquivos com erro" : `${running ? "Enviar para a resposta em andamento" : "Enviar"}${touch ? "" : " (Enter)"}`
 
     const canAttach = attachments.enabled !== false
     const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -137,7 +139,9 @@ export const OpexComposer = forwardRef<OpexComposerHandle, OpexComposerProps>(fu
     }
 
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+        // No toque, só o atalho de um teclado físico envia (Ctrl/⌘+Enter).
+        const sends = touch ? event.ctrlKey || event.metaKey : !event.shiftKey
+        if (event.key === "Enter" && sends && !event.nativeEvent.isComposing) {
             event.preventDefault()
             submit()
         }
@@ -159,6 +163,7 @@ export const OpexComposer = forwardRef<OpexComposerHandle, OpexComposerProps>(fu
                     maxLength={OPEX_MESSAGE_MAX}
                     disabled={blocked}
                     onKeyDown={onKeyDown}
+                    enterKeyHint={touch ? "enter" : undefined}
                     onPaste={onPaste}
                     placeholder={blocked ? (disabledReason ?? "") : `Peça algo ao ${agentLabel}…`}
                     aria-label={`Mensagem para o ${agentLabel}`}
@@ -178,7 +183,7 @@ export const OpexComposer = forwardRef<OpexComposerHandle, OpexComposerProps>(fu
                     {sending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <ArrowUp className="h-4 w-4" aria-hidden />}
                 </Button>
             </div>
-            <p className="mt-1.5 px-1 text-[10px] text-muted-foreground/70">Enter envia · Shift+Enter quebra linha{canAttach ? " · cole ou arraste arquivos" : ""} · ações destrutivas pedem sua confirmação</p>
+            <p className="mt-1.5 px-1 text-[10px] text-muted-foreground/70">{touch ? "Enter quebra linha · toque na seta para enviar" : `Enter envia · Shift+Enter quebra linha${canAttach ? " · cole ou arraste arquivos" : ""}`} · ações destrutivas pedem sua confirmação</p>
         </div>
     )
 })

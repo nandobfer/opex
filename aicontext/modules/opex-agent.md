@@ -137,6 +137,10 @@ Página `/agente-opex` (categoria **Agentes** da sidebar, OPE-122): Visão geral
   da IA da mesa): o bloco interno é observado (mensagem que cresce depois de medida — Markdown, imagem — mantém
   o fim) e só a rolagem do usuário (roda, toque, tecla, arrastar a barra) solta; a rolagem que a lista
   virtualizada faz sozinha ao montar não solta mais (antes deixava a conversa no topo).
+- **Enter no campo (OPE-3):** com mouse, Enter envia e Shift+Enter quebra a linha. Com ponteiro principal de toque (`useIsTouch`,
+  `(pointer: coarse)`), Enter quebra a linha e o envio é pelo botão, porque o teclado virtual não tem Shift+Enter; Ctrl/⌘+Enter
+  de um teclado físico envia. O texto de ajuda acompanha o modo. Vale para todo chat que usa o `OpexComposer` (Agente Opex, Maddox,
+  rotineiros e portal).
 - **Rascunho do campo por aba (OPE-195):** o texto digitado sobrevive ao fechamento do popover (Esc,
   clique fora, item da barra lateral, ícone do cabeçalho no celular, Fechar) e ao recarregar a página.
   Fica no `localStorage` em `composerDraftsKey(tabsKey)` (`<chave das abas>:composer-drafts:v1`: separa

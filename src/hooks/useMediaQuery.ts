@@ -38,3 +38,11 @@ export const MOBILE_MEDIA_QUERY = "(max-width: 767px)"
 export function useIsMobile(): boolean {
     return useMediaQuery(MOBILE_MEDIA_QUERY)
 }
+
+/** Ponteiro principal de toque: celular e tablet. Notebook com tela de toque continua com o ponteiro fino do mouse. */
+export const TOUCH_MEDIA_QUERY = "(pointer: coarse)"
+
+/** Aparelho de toque: o teclado virtual não tem Shift+Enter, então o Enter não pode ser o envio. */
+export function useIsTouch(): boolean {
+    return useMediaQuery(TOUCH_MEDIA_QUERY)
+}
