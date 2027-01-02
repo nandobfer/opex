@@ -14,6 +14,7 @@ import { epicTools } from "./epics"
 import { observabilityTools } from "./observability"
 import { fileTools } from "./files"
 import { githubTools } from "./github"
+import { githubLinkTools } from "./github-links"
 import { hostTools } from "./host"
 import { httpTools } from "./http"
 import { financeTools } from "./finance"
@@ -52,6 +53,7 @@ export const OPEX_TOOLS: readonly OpexTool[] = [
     ...centralTools,
     ...projectBootstrapTools,
     ...githubTools,
+    ...githubLinkTools,
     ...issueTools,
     ...integrationTools,
     ...jobTools,

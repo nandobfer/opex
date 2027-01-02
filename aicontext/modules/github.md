@@ -17,6 +17,8 @@ lado. Excluir uma coluna usada como entrada ou conclusão é bloqueado em `tasks
 - `createLink`/`updateLink`/`deleteLink`/`listLinks`; repositório único (409 `LINK_REPO_TAKEN`);
   trocar de repositório reinicia a importação inicial. Audita (`VinculoGithub`) e publica
   `github-updated { scope: "links" }`.
+- **Pelos agentes (OPE-2)**: o Agente Opex e o Maddox listam, criam e alteram vínculos por `list_repository_links`,
+  `link_repository` e `update_repository_link` (`modules/opex-agent.md`, "Repositórios GitHub").
 - A **coluna de entrada** precisa existir no quadro (`COLUMN_NOT_FOUND`). Excluir uma coluna usada
   como entrada é bloqueado em `tasks/server/columns.ts` (409 `COLUMN_IN_USE`).
 

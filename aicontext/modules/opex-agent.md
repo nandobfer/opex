@@ -450,7 +450,7 @@ risco (os catálogos são distintos).
 | Issues e dependências | `get_issue`, `list_issues`, `get_issue_dependencies`, `rank_ready_tasks` (qual tarefa começar), `add_issue_dependency`†, `add_sub_issue`†, `update_issue`†, `remove_issue_dependency`*, `remove_sub_issue`* — detalhes abaixo |
 | Épicos (OPE-272, OPE-274, OPE-289, OPE-290, OPE-291, OPE-292, OPE-293) | `list_epics`, `get_epic`, `list_epic_available_tasks`, `preview_epic_conversion`, `create_epic`, `resume_epic_operation`, `update_epic`, `import_epic_issues`, `link_epic_tasks`, `set_task_dependencies`, `sync_epic`, `get_epic_execution`, `configure_epic_execution`, `get_epic_promotion` (entrega final, só leitura: abrir o PR, aprovar e mergear ficam com o dono), `get_epic_models`, `set_epic_model` (modelo de uma etapa nas mesas do épico; `model: null` volta a herdar), `pause_epic_execution`, `preview_epic_branch`, `check_epic_branch`, `configure_epic_branch`*, `get_epic_test_status`, `get_epic_test_telemetry`, `preview_epic_sync`, `sync_epic_branch`*, `preview_epic_environment`, `publish_epic_environment`*, `stop_epic_environment`*, `start_epic_tasks`*, `start_epic_execution`*, `resume_epic_execution`*, `reopen_epic`*, `convert_to_epic`*, `unlink_epic_tasks`*, `transfer_epic_tasks`*, `conclude_epic`*, `archive_epic`* — os mesmos serviços da tela. Não há ferramenta de exceção de dependência: só o dono libera, pela interface. Ver `modules/epics.md` |
 | Observabilidade (OPE-276) | `read_observability` — o mesmo contrato de leitura da tela, até 90 dias por consulta. Cadastro dos projetos (OPE-283), pelos mesmos serviços da tela: `get_observability_project`, `list_observability_sources`, `check_observability_project`, `create_observability_project`†, `update_observability_project`†, `restore_observability_project`†, `archive_observability_project`*. Confirmar ou recusar vínculo é só do dono, pela interface. Fora do portal. Ver `modules/observability.md` |
-| Repositórios GitHub | `list_repositories`, `get_repo_tree`, `read_repo_file`, `search_repo_code`, `list_branches`, `list_commits`, `get_commit`, `compare_refs`, `create_branch`†, `write_repo_file`†, `delete_repo_file`*, `delete_branch`* — detalhes abaixo |
+| Repositórios GitHub | `list_repository_links`, `link_repository`†, `update_repository_link`† (vínculos; OPE-2), `list_repositories`, `get_repo_tree`, `read_repo_file`, `search_repo_code`, `list_branches`, `list_commits`, `get_commit`, `compare_refs`, `create_branch`†, `write_repo_file`†, `delete_repo_file`*, `delete_branch`* — detalhes abaixo |
 | Integrações | `list_integrations`, `get_integration` (sem segredos), `update_integration`* (grava segredos, nunca lê), `test_integration` |
 | Rotinas | `list_routines` (sem o `cronSecret`), `run_routine` |
 | Jobs agendados | `list_jobs` (dono e portal, filtro `origin`), `schedule_job`, `update_job` (só jobs do dono), `cancel_job`* (dono e portal) — ver "Jobs" |
@@ -591,6 +591,13 @@ token alcance. Só no app do dono (o catálogo do portal não tem o grupo).
   caracteres). **Destrutivas**: `delete_repo_file` e `delete_branch` (recusa a branch padrão e as
   branches base/destino da central). Escritas auditam na entidade `RepositorioGithub` (`entidadeId` =
   repositório). Snapshots só em memória do processo (nada persistido).
+- **Vínculos (OPE-2, `tools/github-links.ts`)**: `list_repository_links`, `link_repository` e `update_repository_link` usam os
+  serviços da aba Vínculos (`createLink`/`updateLink`, com a auditoria `VinculoGithub` e o evento deles) e chegam ao Maddox pelo
+  MCP do app. As duas escritas pedem confirmação por padrão; o card é montado no servidor (`describeConfirmation`) e a ação que
+  seria recusada nem chega a ele. Além das regras do serviço, recusam: repositório fora da lista do token (relida uma vez sem
+  cache), chave de coluna inexistente, entrada igual à conclusão e coluna de entrada que seja a **fila das mesas** (a da central do
+  projeto ou, sem central, a padrão global) ou de um **épico**. Na alteração, a entrada só é reavaliada quando muda. Trocar o
+  repositório de um vínculo e desvincular ficam só na tela.
 
 ### Issues e dependências
 
