@@ -129,6 +129,8 @@ Aba "Agente Adversário" (ícone `Swords`) com seções `OptionTabs` **Geral · 
 Revisões**, formulário acima delas e um Salvar (erro de validação leva à seção do campo). Documento
 `{ feature: "adversarial-agent" }` em `ai_feature_settings` (schema `adversarialSettingsSchema`, o
 mesmo na tela e na API; `withDefaults` completa campos novos).
+Os agentes Opex e Maddox leem e alteram a mesma configuração por `get_ai_feature_settings` e
+`update_ai_feature_settings` com `feature: "adversarial-agent"` (OPE-4).
 
 - **Geral**: ativação + disponibilidade; **Criticidade** (`Slider` com marcas em texto e painel
   "Bloqueia / Não bloqueia" animado); **Bloqueios e falhas**; **Agente do OpenCode**

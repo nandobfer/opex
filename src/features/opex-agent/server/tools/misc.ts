@@ -1,5 +1,7 @@
 import { z } from "zod"
 import type { ZodType } from "zod"
+import { adversarialSettingsSchema } from "@/features/adversarial-agent/schemas"
+import { getAdversarialSettings, saveAdversarialSettings } from "@/features/adversarial-agent/server/settings"
 import {
     budgetPreviewSettingsSchema,
     estimateHoursSettingsSchema,
@@ -46,6 +48,7 @@ const AI_FEATURES = {
     "estimate-hours": { schema: estimateHoursSettingsSchema, get: getEstimateHoursSettings, save: saveEstimateHoursSettings },
     "task-refinement": { schema: taskRefinementSettingsSchema, get: getTaskRefinementSettings, save: saveTaskRefinementSettings },
     "pr-review": { schema: prReviewSettingsSchema, get: getPrReviewSettings, save: savePrReviewSettings },
+    "adversarial-agent": { schema: adversarialSettingsSchema, get: getAdversarialSettings, save: saveAdversarialSettings },
     "plugin-version-summary": { schema: pluginVersionSummarySettingsSchema, get: getPluginVersionSummarySettings, save: savePluginVersionSummarySettings },
 } satisfies Record<string, FeatureSettingsHandler>
 
@@ -57,7 +60,7 @@ export const aiSettingsTools = [
         group: "ai-settings",
         label: "Ler feature de IA",
         risk: "read",
-        description: "Configuração de uma feature de IA do app (provedor, modelo, instruções...) e se ela pode ser usada agora. budget-preview é a feature \"Orçamentos\" (prévias).",
+        description: "Configuração de uma feature de IA do app (provedor, modelo, instruções...) e se ela pode ser usada agora. budget-preview é a feature \"Orçamentos\" (prévias); adversarial-agent é o Agente Adversário, que revisa o código das mesas (agent.model, scope.all ou scope.centralIds).",
         input: z.object({ feature: z.enum(AI_FEATURE_KEYS) }),
         execute: async ({ feature }) => AI_FEATURES[feature].get(),
     }),
